@@ -1,28 +1,32 @@
-/* App destinations sit under the run list, each icon over its name.
-   Nothing in the row shrinks: sidebar-footer.js moves what does not fit
-   into the More menu, and it measures the buttons at full size. */
+/* App destinations sit in the slim left navigation rail by default, or along the
+   sidebar's bottom bar when Position is Bottom or on phones. Items that do not
+   fit move into the More menu; non-pinned items can be hidden by right-click
+   or in Settings -> Appearance. */
 #sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: 0; padding: 2px 3px; border-top: 1px solid var(--border); }
 #sidebar-footer > * { flex-shrink: 0; }
-#sidebar-footer > [data-overflowed] { display: none; }
+#sidebar-footer > [data-overflowed],
+#sidebar-footer > [data-nav-hidden] { display: none !important; }
+#sidebar-footer > [data-rail-chrome],
+#sidebar-footer > #runs-btn { display: none; }
 #sidebar-footer > orc-icon-button::part(button), #sidebar-more::part(trigger) {
   flex-direction: column; gap: 1px; inline-size: auto; min-inline-size: 30px; block-size: auto; min-block-size: 36px; padding: 3px 2px;
 }
 #sidebar-more::part(trigger) { display: flex; align-items: center; justify-content: center; }
 #sidebar-footer .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
-[data-sidebar-collapsed] #sidebar-footer .footer-caption { display: none; }
-[data-sidebar-collapsed] #sidebar-footer > orc-icon-button::part(button) { inline-size: 1.875rem; min-block-size: 0; block-size: 1.875rem; padding: 0; }
+:root:not([data-nav-position="left"]:not([data-focus-mode]))[data-sidebar-collapsed] #sidebar-footer .footer-caption { display: none; }
+:root:not([data-nav-position="left"]:not([data-focus-mode]))[data-sidebar-collapsed] #sidebar-footer > orc-icon-button::part(button) { inline-size: 1.875rem; min-block-size: 0; block-size: 1.875rem; padding: 0; }
 /* Plugin toggles (Stay awake, Usage) are plain buttons, sized like the
    compact orc-icon-buttons beside them. */
-#sidebar-footer > :where(button[aria-pressed]) {
+#sidebar-footer > :where(button[aria-pressed], #rail-expand-btn, #qa-browser-btn) {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   min-width: 30px; min-height: 36px; padding: 3px 2px;
   border: 1px solid transparent; border-radius: 8px; background: none; color: var(--muted-strong); font: inherit;
   cursor: var(--orc-cursor-pointer, pointer); transition: background-color 120ms ease, color 120ms ease;
 }
-#sidebar-footer > :where(button[aria-pressed]):hover { background: var(--button-hover); color: var(--heading); }
-#sidebar-footer > :where(button[aria-pressed]):focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; color: var(--heading); }
+#sidebar-footer > :where(button[aria-pressed], #rail-expand-btn, #qa-browser-btn):hover { background: var(--button-hover); color: var(--heading); }
+#sidebar-footer > :where(button[aria-pressed], #rail-expand-btn, #qa-browser-btn):focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; color: var(--heading); }
 @media (pointer: coarse) {
-  #sidebar-footer > :where(button[aria-pressed]) { min-width: 44px; min-height: 44px; }
+  #sidebar-footer > :where(button[aria-pressed], #qa-browser-btn) { min-width: 44px; min-height: 44px; }
   #sidebar-footer > orc-icon-button::part(button), #sidebar-more::part(trigger) { min-inline-size: 44px; min-block-size: 44px; }
 }
 #sidebar-more { --orc-menu-min-width: 172px; }
@@ -34,6 +38,203 @@
   border: 0; background: none; color: var(--muted-strong); text-decoration: none; cursor: var(--orc-cursor-pointer, pointer);
 }
 #new-btn:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+
+/* Desktop Bottom mode with text labels off: icon-only compact bar. */
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer .footer-caption { display: none; }
+  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > orc-icon-button::part(button),
+  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > #sidebar-more::part(trigger),
+  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > :where(button[aria-pressed]) {
+    min-block-size: 32px; block-size: 32px; min-height: 32px; padding: 4px 6px;
+  }
+
+  /* Desktop Left rail: higher specificity beats theme plugin footer boxes. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    position: relative; z-index: 4;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px;
+    margin: 0; padding: 10px 7px;
+    border: 0; border-right: 1px solid var(--border); border-radius: 0; box-shadow: none;
+    background: var(--nav-rail-bg);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > [data-rail-chrome],
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #runs-btn {
+    display: flex;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more[hidden] { display: none; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand { order: -20; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-sep-top { order: -19; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #runs-btn { order: -10; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :not([data-rail-chrome]):not(#runs-btn):not(#sidebar-more):not(#stay-awake):not(#settings-btn) { order: 0; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more { order: 89; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-utility-sep { order: 90; margin-top: auto; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #stay-awake { order: 95; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-expand-btn { order: 97; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #settings-btn { order: 99; }
+
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-sep {
+    width: 24px; height: 1px; background: var(--border); margin: 4px 0; flex: none;
+  }
+  /* Movable rail dividers (sidebar-footer.js): a 1px hairline centered inside
+     a taller hit target so hover, drag, and right-click are easy to hit. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 14px;
+    margin: -1.5px 0;
+    border-radius: 6px;
+    background: transparent;
+    cursor: grab;
+    transition: background-color 120ms ease;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep::after {
+    content: "";
+    width: 20px;
+    height: 1px;
+    background: color-mix(in srgb, var(--border) 85%, transparent);
+    pointer-events: none;
+    transition: background-color 120ms ease;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep:is(:hover, :focus-visible, [data-sep-menu-open]) {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep:is(:hover, :focus-visible, [data-sep-menu-open])::after {
+    background: var(--muted-strong);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep:focus-visible {
+    outline: 1px solid var(--focus);
+    outline-offset: 1px;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep[data-drag-slot] {
+    background: color-mix(in srgb, var(--heading) 7%, transparent);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep[data-drag-slot]::after {
+    visibility: hidden;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep[data-sep-hidden] {
+    display: none !important;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand {
+    width: 34px; height: 34px; border-radius: 8px;
+    align-items: center; justify-content: center;
+    text-decoration: none; color: var(--heading);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand:hover {
+    background: var(--button-hover);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand:focus-visible {
+    outline: 1px solid var(--focus); outline-offset: 2px;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) #rail-logo-icon { flex: none; width: 24px; height: 24px; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) .rail-brand-word {
+    font-size: 14px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; color: var(--heading); white-space: nowrap;
+  }
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) .rail-brand-word,
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) .rail-count {
+    display: none;
+  }
+
+  /* Icon-only rail buttons & hover tooltips */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(orc-icon-button, #sidebar-more, #stay-awake, #rail-expand-btn, #qa-browser-btn) {
+    position: relative;
+  }
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > orc-icon-button::part(button),
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more::part(trigger),
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(#stay-awake, #rail-expand-btn, #qa-browser-btn) {
+    width: 34px; height: 34px; min-width: 34px; min-height: 34px;
+    inline-size: 34px; min-inline-size: 34px; block-size: 34px; min-block-size: 34px;
+    padding: 0; border-radius: 8px; flex-direction: row; align-items: center; justify-content: center; gap: 0;
+    overflow: visible;
+  }
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer .footer-caption {
+    position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%) translateX(-2px);
+    z-index: 40; pointer-events: none;
+    padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--panel); color: var(--heading);
+    font-size: 12px; font-weight: 500; line-height: 1.2; box-shadow: var(--float-shadow);
+    opacity: 0; visibility: hidden;
+    transition: opacity 110ms ease, transform 110ms ease;
+  }
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer > :where(:hover, :focus-visible, :focus-within) > .footer-caption,
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more:not([open]):where(:hover, :focus-within) .footer-caption {
+    opacity: 1; visibility: visible; transform: translateY(-50%);
+  }
+
+  /* Expanded rail (Show text labels = On, or mid-motion transition) */
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    align-items: stretch; padding: 10px 8px;
+  }
+  :root[data-nav-position="left"][data-nav-motion]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    overflow: hidden;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-sep {
+    width: 100%;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep {
+    padding: 0 8px;
+    box-sizing: border-box;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-group-sep::after {
+    width: 100%;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand {
+    width: 100%; justify-content: flex-start; gap: 8px; padding: 0 6px; overflow: hidden;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(orc-icon-button, #sidebar-more) {
+    width: 100%;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > orc-icon-button::part(button),
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more::part(trigger),
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(#stay-awake, #rail-expand-btn, #qa-browser-btn) {
+    box-sizing: border-box;
+    width: 100%; min-width: 0; height: 32px; min-height: 32px;
+    inline-size: 100%; min-inline-size: 0; block-size: 32px; min-block-size: 32px;
+    padding: 0 8px; border-radius: 8px;
+    flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer svg {
+    flex: none; order: 0;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer .footer-caption {
+    position: static; transform: none; opacity: 1; visibility: visible; transition: none;
+    border: 0; padding: 0; background: none; box-shadow: none;
+    font-size: 13px; font-weight: 500; line-height: 1.2; color: inherit;
+    order: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer :is(.rail-count, .footer-badge) {
+    position: static; inset: auto; order: 2; margin-left: auto;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) .rail-count {
+    font-size: 11px; font-weight: 600; line-height: 1; color: var(--muted-strong);
+    font-variant-numeric: tabular-nums;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) .rail-count[hidden] { display: none; }
+
+  /* Active destination fill & chevron rotation */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > orc-icon-button[data-nav-active]::part(button),
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > button[data-nav-active] {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--heading);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(orc-icon-button, button)[data-nav-active] svg {
+    color: var(--accent-text);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) .rail-expand-icon {
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  :root[data-nav-position="left"][data-nav-labels="on"]:not([data-focus-mode]) .rail-expand-icon {
+    transform: rotate(180deg);
+  }
+  :root[data-animations-off][data-nav-position="left"] .rail-expand-icon,
+  :root[data-animations-off][data-nav-position="left"] aside#run-sidebar > nav#sidebar-footer .footer-caption,
+  :root[data-animations-off][data-nav-position="left"] aside#run-sidebar > nav#sidebar-footer > .rail-group-sep,
+  :root[data-animations-off][data-nav-position="left"] aside#run-sidebar > nav#sidebar-footer > .rail-group-sep::after {
+    transition: none;
+  }
+}
+
 /* Dragging a button into a new place (sidebar-footer.js). A press never
    selects a caption, and a held finger picks the button up rather than
    panning or opening the link menu. */
@@ -55,6 +256,18 @@
   border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--heading);
   will-change: transform;
 }
+.footer-drag-ghost.is-rail-expanded {
+  flex-direction: row; width: 168px; height: 32px; min-height: 32px;
+  padding: 0 8px; gap: 8px; justify-content: flex-start;
+}
+.footer-drag-ghost.is-rail-expanded .footer-caption { font-size: 13px; }
+.footer-drag-ghost.is-rail-sep {
+  width: 34px; min-width: 34px; height: 18px; min-height: 18px; padding: 0 7px; border-radius: 6px;
+}
+.footer-drag-ghost.is-rail-sep.is-rail-expanded {
+  width: 168px; height: 20px; min-height: 20px; padding: 0 8px; justify-content: center;
+}
+.footer-drag-ghost-line { width: 100%; height: 1px; background: var(--muted-strong); }
 .footer-drag-ghost::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: var(--float-shadow); }
 .footer-drag-ghost .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
 [data-footer-dragging], [data-footer-dragging] * { cursor: grabbing !important; }

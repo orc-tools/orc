@@ -188,10 +188,26 @@
 .pg-dialog-actions { display: flex; align-items: center; gap: 8px; }
 
 @media (max-width: 760px) {
-  .pg-split { grid-template-columns: 1fr; grid-template-rows: minmax(0, 35%) minmax(0, 1fr); }
+  #postgres-view { overflow-y: auto; }
+  .pg-body, .pg-home, .pg-main-scroll, .pg-split { flex: none; }
+  .pg-editor-input, .pg-editor-paint { font-size: 16px; }
+  .pg-tabs { flex-wrap: wrap; padding-inline: 16px; }
+  .pg-tablist { flex-basis: 100%; }
+  .pg-split { grid-template-columns: minmax(0, 1fr); }
+  .pg-side { max-height: max(180px, 35dvh); }
+  .pg-main-scroll { max-height: 65dvh; overscroll-behavior-x: contain; }
+  .pg-qs-top, .pg-paste { flex-direction: column; gap: 10px; }
+  .pg-paste .pg-field { flex: none; }
+  .pg-dialog-actions, .pg-right, .pg-rowbar, .pg-runbar, .pg-foot, .pg-sub { flex-wrap: wrap; }
+  .pg-rowbar .pg-field { flex-basis: 100%; }
+  .pg-sub-name, .pg-dialog-note { overflow-wrap: anywhere; }
+  .pg-kbd { display: none; }
+  .pg-tab, .pg-table, .pg-recent, .pg-link, .pg-sort, .pg-check,
+  #postgres-view orc-button::part(button), .pg-label orc-select::part(trigger) { min-height: 44px; }
+  #postgres-view .pg-field { min-height: 44px; font-size: 16px; }
   .pg-side { border-right: 0; border-bottom: 1px solid var(--border); }
   .pg-qs { padding: 20px 16px 32px; }
   .pg-found li { flex-wrap: wrap; }
   .pg-bar { padding-left: 16px; }
-  .pg-fields { grid-template-columns: 1fr; }
+  .pg-dialog-form, .pg-fields, .pg-label { grid-template-columns: minmax(0, 1fr); }
 }

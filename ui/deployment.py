@@ -112,6 +112,26 @@ def participants(folder):
         yield pid, repo, row.get("buildBaseCommit") or "", guide
 
 
+def has_adapter(guide):
+    """True when the participant has a private `.deployment.json` adapter file."""
+    try:
+        return guide.exists() or guide.is_symlink()
+    except OSError:
+        return False
+
+
+def has_configured_adapter(folder, *, participant=None):
+    """True when any matching participant has a configured `.deployment.json` adapter."""
+    try:
+        return any(
+            has_adapter(guide)
+            for pid, _repo, _base, guide in participants(folder)
+            if not participant or pid == participant
+        )
+    except ERRORS:
+        return False
+
+
 def check_id(pid):
     return "deployment" if pid == "primary" else "deployment-" + digest(pid.encode())[:12]
 
@@ -138,7 +158,7 @@ def inputs(pid, repo, base, guide, *, known_head=_UNSET):
                     runtime=f"{sys.platform} · Python {platform.python_version()}", recipe="missing", version=1)
     driver = b""
     config = {}
-    if guide.exists() or guide.is_symlink():
+    if has_adapter(guide):
         try:
             if guide.parent.is_symlink() or guide.resolve().is_relative_to(Path(repo).resolve()):
                 raise ValueError()
@@ -433,6 +453,11 @@ def _ensure(folder, *, force=False, execute=True, participant=None, expected=Non
         if participant and pid != participant:
             continue
         check = check_id(pid)
+        if not has_adapter(guide):
+            existing = next((r for r in run_checks.checks(str(folder)) if r["id"] == check), None)
+            if existing:
+                run_checks.remove(str(folder), check)
+            continue
         main_repo = _participant_main_repo(folder, pid, repo)
         if not ignore_skip and project_settings.is_check_skipped(repo, "deployment", main_repo=main_repo):
             existing = next((r for r in run_checks.checks(str(folder)) if r["id"] == check), None)

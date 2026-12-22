@@ -4,13 +4,13 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const here = path.dirname(fileURLToPath(import.meta.url));
+const here = realpathSync(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.dirname(here);
 const distDir = path.join(here, 'dist');
 const jsDir = path.join(here, 'js');
@@ -66,19 +66,31 @@ const LAZY_CSS = new Set([
   '/diff-panel.css',
   '/answer-mode.css',
   '/plan-page.css',
+  '/model-upgrades.css',
+  '/chat-pr-merge.css',
+  '/run-banner.css',
+  '/connect-pairing.css',
   '/factory.css',
   '/skills.css',
   '/dev-servers.css',
   '/orchestrate.css',
   '/mcp-tab.css',
+  '/qa-tab.css',
+  '/qa-window.css',
+  '/qa-director.css',
+  '/qa-inspector.css',
+  '/qa-page.css',
   '/activity.css',
   '/waterfall.css',
   '/run-terminal.css',
   '/markdown-editor.css',
   '/files-browser.css',
   '/animations-gallery.css',
+  '/theme-creator.css',
   '/command-palette.css',
   '/provider-usage.css',
+  '/world.css',
+  '/now-playing.css',
 ]);
 
 const indexHtml = readFileSync(path.join(here, 'index.html'), 'utf8');
@@ -94,6 +106,7 @@ if (lazyCssSources.length !== LAZY_CSS.size) {
 }
 
 const cssResult = await esbuild.build({
+  absWorkingDir: root,
   stdin: {
     contents: coreCssSources.map(url => `@import ".${url}";`).join('\n'),
     resolveDir: here,
@@ -114,6 +127,7 @@ if (!coreCssBytes.length) throw new Error('ui/dist/core.css is empty');
 const lazyCss = {};
 for (const url of lazyCssSources) {
   const result = await esbuild.build({
+    absWorkingDir: root,
     entryPoints: [path.join(here, url.slice(1))],
     bundle: true,
     minify: true,
@@ -154,6 +168,7 @@ const externalsPlugin = {
 };
 
 const pass1 = await esbuild.build({
+  absWorkingDir: root,
   entryPoints: { main: path.join(jsDir, 'main.js') },
   bundle: true,
   format: 'esm',
@@ -209,9 +224,13 @@ const LAZY_VIEWS = [
 
 const lazyEntrySet = new Set(LAZY_VIEWS.map(([, inputPath]) => inputPath));
 // clip-player.js is a stateful singleton shared across lazy chunks and imported
-// dynamically via /js/clip-player.js, so emit it as a named lazy entry in
-// manifest.bridge without pulling it into main.js.
+// dynamically via /js/clip-player.js, and plan-builds.js is imported via
+// /js/plan-builds.js by plugins (feedback-recording), so emit both as named
+// lazy entries in manifest.bridge without pulling them into main.js.
 lazyEntrySet.add('ui/js/clip-player.js');
+if (existsSync(path.join(root, 'ui/js/plan-builds.js'))) {
+  lazyEntrySet.add('ui/js/plan-builds.js');
+}
 for (const output of Object.values(pass1.metafile.outputs)) {
   for (const imp of output.imports || []) {
     if (imp.kind !== 'dynamic-import' || imp.external) continue;
@@ -255,6 +274,19 @@ const toPosixRel = absPath => path.posix.relative(
   absPath.split(path.sep).join(path.posix.sep),
 );
 
+const coreBridgeRedirect = (rel, importer) => {
+  const hasExports = Object.keys(coreBridgeByRel.get(rel) || {}).length > 0;
+  const importerRel = importer
+    ? (path.isAbsolute(importer) ? toPosixRel(importer) : importer)
+    : '';
+  return {
+    path: `${rel}?from=${importerRel}`,
+    namespace: 'orc-core-bridge',
+    pluginData: { rel },
+    sideEffects: !hasExports,
+  };
+};
+
 const coreRedirectPlugin = {
   name: 'orc-ui-core-redirect',
   setup(build) {
@@ -265,13 +297,7 @@ const coreRedirectPlugin = {
     build.onResolve({ filter: /^\/js\/[^/]+\.js$/ }, args => {
       const rel = `ui${args.path}`;
       if (coreBridgeByRel.has(rel)) {
-        const hasExports = Object.keys(coreBridgeByRel.get(rel) || {}).length > 0;
-        return {
-          path: `${rel}?from=${args.importer}`,
-          namespace: 'orc-core-bridge',
-          pluginData: { rel },
-          sideEffects: !hasExports,
-        };
+        return coreBridgeRedirect(rel, args.importer);
       }
       return null;
     });
@@ -279,13 +305,7 @@ const coreRedirectPlugin = {
       if (args.namespace === 'orc-core-bridge' || !args.resolveDir) return null;
       const rel = toPosixRel(path.resolve(args.resolveDir, args.path));
       if (coreBridgeByRel.has(rel)) {
-        const hasExports = Object.keys(coreBridgeByRel.get(rel) || {}).length > 0;
-        return {
-          path: `${rel}?from=${args.importer}`,
-          namespace: 'orc-core-bridge',
-          pluginData: { rel },
-          sideEffects: !hasExports,
-        };
+        return coreBridgeRedirect(rel, args.importer);
       }
       return null;
     });
@@ -305,6 +325,7 @@ const lazyEntryPoints = Object.fromEntries(
   lazyEntryRels.map(rel => [path.posix.basename(rel, '.js'), path.join(root, rel)]),
 );
 const passLazy = await esbuild.build({
+  absWorkingDir: root,
   entryPoints: lazyEntryPoints,
   bundle: true,
   format: 'esm',
@@ -335,7 +356,7 @@ const virtualEntryPlugin = {
   name: 'orc-ui-virtual-entry',
   setup(build) {
     build.onResolve({ filter: /^orc-virtual-main$/ }, () => ({
-      path: path.join(jsDir, 'main.js'),
+      path: 'ui/js/main.js',
       namespace: 'orc-main-entry',
     }));
     build.onLoad({ filter: /.*/, namespace: 'orc-main-entry' }, () => ({
@@ -360,6 +381,7 @@ const lazyRedirectPlugin = {
 };
 
 const pass2 = await esbuild.build({
+  absWorkingDir: root,
   entryPoints: { main: 'orc-virtual-main' },
   bundle: true,
   format: 'esm',
@@ -447,9 +469,7 @@ const manifest = {
 
 writeFileSync(path.join(distDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
-if (process.argv.includes('--sync-public-files')) {
-  syncPublicFilesInventory(emittedFiles);
-}
+syncPublicFilesInventory(emittedFiles, { reconcileMerge: process.argv.includes('--sync-public-files') });
 
 const mainJsSize = readFileSync(path.join(distDir, 'main.js')).length;
 console.log(`Built ui/dist (${emittedFiles.length} assets, core.css=${coreCssBytes.length}B, main.js=${mainJsSize}B, version=${manifest.version})`);
@@ -488,11 +508,16 @@ function readPublicFilesLines(rev) {
   return new Set(raw.split(/\r?\n/).filter(Boolean));
 }
 
-function syncPublicFilesInventory(distFiles) {
+// The inventory is a reviewed list of what Orc publishes, so this only replaces
+// the lines for the bundle files it has just written and names any new bundle.
+// Every other file is added by hand. During a merge, --sync-public-files also
+// takes both sides' other lines (.orc-merge.json).
+function syncPublicFilesInventory(distFiles, { reconcileMerge }) {
   const inventoryPath = path.join(root, 'distribution', 'public-files.txt');
   if (!existsSync(inventoryPath)) return;
 
-  const mergeHead = tryGitText(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+  const before = readFileSync(inventoryPath, 'utf8').split(/\r?\n/).filter(Boolean);
+  const mergeHead = reconcileMerge && tryGitText(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
   const kept = new Set();
 
   if (mergeHead && mergeHead.trim()) {
@@ -506,10 +531,8 @@ function syncPublicFilesInventory(distFiles) {
       kept.add(entry);
     }
   } else {
-    for (const entry of readFileSync(inventoryPath, 'utf8').split(/\r?\n/)) {
-      if (entry && !entry.startsWith('ui/dist/')) {
-        kept.add(entry);
-      }
+    for (const entry of before) {
+      if (!entry.startsWith('ui/dist/')) kept.add(entry);
     }
   }
 
@@ -520,4 +543,12 @@ function syncPublicFilesInventory(distFiles) {
 
   const sorted = [...kept].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   writeFileSync(inventoryPath, `${sorted.join('\n')}\n`);
+
+  const bundleName = entry => entry.replace(/-[A-Z0-9]{8,}(?=\.(?:js|css)$)/, '');
+  const known = new Set(before.map(bundleName));
+  for (const entry of sorted) {
+    if (entry.startsWith('ui/dist/') && !known.has(bundleName(entry))) {
+      console.log(`New public file: ${entry} (added to distribution/public-files.txt)`);
+    }
+  }
 }

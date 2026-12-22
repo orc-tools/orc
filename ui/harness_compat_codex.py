@@ -618,7 +618,7 @@ def skill_launch_failures(s):
         return [failed]
     skills = s.orc(skills=["skills", str(s.work)])["skills"]
     if _crash(skills) or "orc:run" not in {skill.get("name") for skill in skills.get("skills") or []}:
-        failures.append("Orc's Codex skill catalog no longer lists orc:run alongside skills/list, so the Chat "
+        failures.append("Orc's Codex skill catalog does not list orc:run alongside skills/list, so the Chat "
                         "composer's skill menu leaves it out: %s" % (_crash(skills) or skills.get("error") or "not listed"))
     run_dir = s.run_dir()
     brief = "compat"
@@ -784,7 +784,7 @@ def app_server_failures(binary, root, env, cwd=None):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return ["`codex app-server generate-json-schema` failed, so Orc's app-server calls are unchecked: %s"
                 % error]
-    return (["Codex's app server no longer has the %s method Orc calls" % method
+    return (["Codex's app server has no %s method, which Orc calls" % method
              for method in CODEX_APP_SERVER_METHODS if method not in requests]
             + ["Codex's app server no longer accepts the %s notification Orc sends" % method
                for method in CODEX_APP_SERVER_NOTIFICATIONS if method not in notifications])

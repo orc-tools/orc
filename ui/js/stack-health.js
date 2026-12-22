@@ -1,6 +1,5 @@
 // The same live report appears above a plan's steps and in a parent build's Chat.
 import { esc } from './dom-text.js';
-import { runs } from './core.js';
 
 const views = new WeakMap();
 const time = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -185,12 +184,6 @@ function mount(host, id) {
 export function syncStack(host, run) {
   if (!host) return;
   const children = new Set((run.meta?.relationshipChildren || []).map(row => row.childRunId).filter(Boolean));
-  if (children.size < 2) {
-    for (const row of runs) {
-      if (row.meta?.openedByRun === run.id) children.add(row.id);
-      if (children.size >= 2) break;
-    }
-  }
   if (run.meta?.remote || children.size < 2) {
     views.get(host)?.stop();
     host.hidden = true;

@@ -30,9 +30,13 @@ import mcp_client
 import mcp_oauth
 
 # What Pull requests does in Slack: read review channels, find a channel by
-# name, read and add reactions, and name who reacted.
+# name, read and add reactions, name who reacted, and post a review ask when
+# you press Post on a run's PR card.
 SCOPES = ("channels:history", "groups:history", "reactions:read", "reactions:write", "users:read",
-          "search:read.public", "search:read.private")
+          "search:read.public", "search:read.private", "chat:write")
+# A sign-in made before posting was added lacks this one, so Ask for review
+# asks for a fresh sign-in instead of letting Slack turn the post away.
+POST_SCOPE = "chat:write"
 # Slack's user tokens say "user" where OAuth says "Bearer"; they are sent as Bearer.
 TOKEN_TYPES = ("bearer", "user")
 SECRET_PREFIX = "orc-slack."
@@ -149,6 +153,7 @@ class Link:
             return {"clientId": meta.get("clientId"),
                     "appSaved": bool(meta.get("clientId") and self._secret("client-secret")),
                     "signedIn": self.signed_in(mcp_url),
+                    "canPost": self.granted(mcp_url, POST_SCOPE),
                     "signedInAt": (sign_in or {}).get("at"),
                     "notice": meta.get("notice")}
 
@@ -158,6 +163,17 @@ class Link:
             sign_in = self._meta().get("signIn")
             return bool(isinstance(sign_in, dict) and sign_in.get("mcpUrl") == mcp_url
                         and (self._secret("access") or self._secret("refresh")))
+
+    def granted(self, mcp_url, scope):
+        """Whether the sign-in for ``mcp_url`` was given ``scope``. A sign-in
+        whose token answer named no scopes counts as given it: Slack then has
+        the last word."""
+        with self._lock:
+            sign_in = self._meta().get("signIn")
+            if not (isinstance(sign_in, dict) and sign_in.get("mcpUrl") == mcp_url):
+                return False
+            saved = sign_in.get("scope")
+            return not isinstance(saved, str) or not saved.strip() or scope in re.split(r"[\s,]+", saved)
 
     # -- the app and the sign-in --
 

@@ -153,7 +153,8 @@ function holdPlace(figure) {
     if (!delta) return;
     scroller.scrollTop += delta;
     if ('_chatLastTop' in scroller) {
-      scroller._chatLastTop = Math.min(scroller.scrollTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+      scroller._chatLastMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller._chatLastTop = Math.min(scroller.scrollTop, scroller._chatLastMax);
     }
   };
 }

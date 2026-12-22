@@ -6,23 +6,43 @@
 import { $, esc } from './core.js';
 import { cachedConfigData } from './config-data.js';
 import { CLOSE_ICON } from './toast.js';
+import { syncConflictOf, syncConflictText } from './sync-conflict.js';
 
 const DESKTOP_UPDATE_POLL_MS = 15000;
 
 // TESTABLE: desktop update model
-export function desktopUpdateModel(update) {
+// Only an update that is stuck warns. A pending one is Orc waiting for a
+// minute nobody uses it, and installs by itself (runtime_updates.py), unless
+// a window has kept focus for a whole day.
+const LONG_WAIT_SECONDS = 24 * 60 * 60;
+export const updateWaitedTooLong = (since, now = Date.now()) => typeof since === 'number' && now / 1000 - since >= LONG_WAIT_SECONDS;
+export function desktopUpdateModel(update, now = Date.now()) {
   const state = update?.state;
-  if (!['pending', 'blocked', 'failed', 'refused'].includes(state)) return null;
+  const conflict = state === 'blocked' ? syncConflictOf(update.conflict) : null;
+  if (state === 'pending' && updateWaitedTooLong(update.waitingSince, now)) {
+    return {
+      tone: 'warn', badge: 'Waiting to install',
+      todo: 'An Orc window has had focus all day, so the update is still waiting. Leave Orc alone for a minute and it installs.',
+      commits: `Installed ${String(update.installedCommit || 'none').slice(0, 12)} · Desired ${String(update.desiredCommit || 'unknown').slice(0, 12)}`,
+      recovery: '', needsAction: true, busy: false, sameAsNotInstalled: true, attention: false,
+      summary: "This laptop hasn't installed the latest Orc yet.",
+    };
+  }
+  if (!['blocked', 'failed', 'refused'].includes(state)) return null;
   const refused = state === 'refused';
   const failed = state === 'failed';
   const installed = String(update.installedCommit || 'none').slice(0, 12);
   const desired = String(update.desiredCommit || 'unknown').slice(0, 12);
   return {
     tone: failed || refused ? 'bad' : 'warn',
-    badge: refused ? 'Update refused' : failed ? 'Install failed' : state === 'blocked' ? 'Install blocked' : 'Not installed',
+    badge: refused ? 'Update refused' : failed ? 'Install failed' : 'Update blocked',
     todo: refused
       ? (update.reason || 'An update could not be verified and was not installed.')
-      : `${update.reason || 'An update is waiting to install.'} Orc retries automatically when the primary checkout is ready.`,
+      : failed
+        ? `${update.reason || 'The install did not finish.'} Orc tries again by itself.`
+        : conflict ? syncConflictText(conflict)
+          : (update.reason || "GitHub's latest Orc could not join this computer's checkout."),
+    conflict,
     commits: `Installed ${installed} · ${refused ? 'Refused' : 'Desired'} ${desired}`,
     recovery: refused ? '' : (update.recovery || ''),
     needsAction: true,
@@ -32,7 +52,7 @@ export function desktopUpdateModel(update) {
     attention: refused,
     summary: refused
       ? 'This laptop refused an unverified Orc update.'
-      : failed ? "This laptop's last desktop update failed." : "This laptop hasn't installed the latest Orc.",
+      : failed ? "This laptop's last desktop update failed." : "This laptop can't take GitHub's latest Orc.",
   };
 }
 
@@ -42,6 +62,7 @@ export function desktopUpdateRowHtml(row) {
       <div class="orc-machine-head"><span class="orc-machine-name">Desktop update</span><span class="orc-machine-badge">${esc(row.badge)}</span></div>
       <p class="orc-machine-todo">${esc(row.todo)}</p>
       <p class="orc-machine-commits" translate="no">${esc(row.commits)}</p>
+      ${row.conflict ? '<button type="button" class="settings-btn-inline" data-sync-fix="update">Fix with Orc</button>' : ''}
       ${retry}</li>`;
 }
 // END TESTABLE: desktop update model
@@ -298,6 +319,26 @@ async function refreshDesktopUpdate() {
   }
   applyDesktopUpdate(update, { startedWhilePosting, attempt });
 }
+
+// Orc installs an update only once no window has had focus for a minute
+// (runtime_updates.focus_quiet), so each window says while it has focus,
+// and when it loses it.
+const PRESENCE_BEAT_MS = 15000;
+const windowFocused = () => !document.hidden && document.hasFocus();
+function sendPresence(focused) {
+  fetch('/api/presence', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ focused }), keepalive: true,
+  }).catch(() => { /* the next beat says it again */ });
+}
+const presenceBeat = () => { if (windowFocused()) sendPresence(true); };
+// Focus moving into an embedded frame blurs the window but leaves it in use.
+const presenceLeft = () => setTimeout(() => { if (!windowFocused()) sendPresence(false); }, 100);
+setInterval(presenceBeat, PRESENCE_BEAT_MS);
+window.addEventListener('focus', presenceBeat);
+window.addEventListener('blur', presenceLeft);
+document.addEventListener('visibilitychange', () => (document.hidden ? presenceLeft() : presenceBeat()));
+presenceBeat();
 
 setInterval(refreshDesktopUpdate, DESKTOP_UPDATE_POLL_MS);
 window.addEventListener('focus', refreshDesktopUpdate);

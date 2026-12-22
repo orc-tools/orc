@@ -201,8 +201,7 @@ def enabled(config, service: str, now: float | None = None) -> bool:
     if not switched_on(config, service):
         return False
     if service == "github":
-        from github_provider import enabled as plugin_enabled
-        return plugin_enabled() and github_paused_until(now) is None
+        return github_paused_until(now) is None
     return True
 
 

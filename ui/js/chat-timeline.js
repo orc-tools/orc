@@ -1,4 +1,5 @@
 import { knownHarness } from './harnesses.js';
+import { hintedLabel, shortcutHint } from './shortcuts.js';
 // orc-ui: Chat timeline rules. Turns the items GET /api/runs/<id>/chat reads
 // out of a run's transcript into the rows the Chat tab draws. It touches no
 // DOM and fetches nothing, so the rules are testable on their own.
@@ -362,13 +363,14 @@ function turnDuration(turn) {
   return Number.isFinite(start) && Number.isFinite(last) && last >= start ? last - start : null;
 }
 
-// A stopped turn Orc paused, for whom ('queue' or 'you'), by turn index. Orc
+// A stopped turn Orc paused, for whom ('queue' or 'you'), or interrupted for a
+// new message ('message'), by turn index. Orc
 // notes a pause just after its interrupt lands, and some harnesses stamp the
 // interrupt a moment later still, so each pause goes to the stop nearest it
 // in time, within PAUSE_SLACK_MS. A stop with no pause by it was Stop.
 const PAUSE_SLACK_MS = 30000;
-// Who held a paused turn, as its fold line and lone pause line read.
-export const pausedLabel = by => (by === 'queue' ? 'Paused by the queue' : by === 'you' ? 'Paused by you' : 'Paused');
+// Why the turn ended early, as its fold line and lone line read.
+export const pausedLabel = by => (by === 'message' ? 'Interrupted by a new message' : by === 'queue' ? 'Paused by the queue' : by === 'you' ? 'Paused by you' : 'Paused');
 
 function pausedTurns(turns, pauses) {
   const found = new Map();
@@ -485,18 +487,80 @@ export function isBuildSyncNudge(item) {
     && BUILD_SYNC_NUDGE.test((item.text || '').trim());
 }
 
-// A reply that was only such a link draws no row at all, and previously
-// delivered mid-turn main-moved sync nudges stay hidden in Chat.
-function shownItems(items) {
-  return items.flatMap(item => {
-    if (isBuildSyncNudge(item)) {
-      return item.steer ? [] : [{ id: item.id, kind: 'handoff', at: item.at }];
-    }
-    if (item.kind !== 'assistant' || !item.text) return [item];
+const shownItemCache = new WeakMap();
+
+function shownItemOf(item) {
+  if (!item || typeof item !== 'object') return item;
+  if (shownItemCache.has(item)) return shownItemCache.get(item);
+  let out = item;
+  if (isBuildSyncNudge(item)) {
+    out = item.steer ? null : { id: item.id, kind: 'handoff', at: item.at };
+  } else if (item.kind === 'assistant' && item.text) {
     const text = withoutAppLinks(item.text);
-    if (text === item.text) return [item];
-    return text ? [{ ...item, text }] : [];
-  });
+    if (text !== item.text) out = text ? { ...item, text } : null;
+  }
+  shownItemCache.set(item, out);
+  return out;
+}
+
+const noticeTurns = new WeakSet();
+
+function turnsFromItems(items, cache) {
+  if (cache && cache.items === items && Array.isArray(cache.turns)) {
+    return cache.turns;
+  }
+  let turns = [];
+  let turnStarts = [];
+  let startIdx = 0;
+  if (cache && Array.isArray(cache.items) && Array.isArray(cache.turns) && Array.isArray(cache.turnStarts)) {
+    const prev = cache.items;
+    const limit = Math.min(prev.length, items.length);
+    let common = 0;
+    while (common < limit && prev[common] === items[common]) common += 1;
+    let keep = 0;
+    while (keep + 1 < cache.turns.length && cache.turnStarts[keep + 1] < common) {
+      keep += 1;
+    }
+    if (keep > 0) {
+      turns = cache.turns.slice(0, keep);
+      turnStarts = cache.turnStarts.slice(0, keep);
+      startIdx = cache.turnStarts[keep];
+    }
+  }
+  let turn = { prompt: null, body: [] };
+  let turnStart = -1;
+  let turnHasNotice = false;
+  const pushTurn = () => {
+    if (turn.prompt || turn.body.length) {
+      if (turnHasNotice) noticeTurns.add(turn);
+      turns.push(turn);
+      turnStarts.push(turnStart);
+    }
+  };
+  for (let i = startIdx; i < items.length; i += 1) {
+    const item = shownItemOf(items[i]);
+    if (!item) continue;
+    if (item.kind === 'model-switch') {
+      pushTurn();
+      turns.push({ divider: item, prompt: null, body: [] });
+      turnStarts.push(i);
+      turn = { prompt: null, body: [] };
+      turnStart = -1;
+      turnHasNotice = false;
+    } else if (startsTurn(item)) {
+      pushTurn();
+      turn = { prompt: item, body: [] };
+      turnStart = i;
+      turnHasNotice = false;
+    } else {
+      if (turnStart === -1) turnStart = i;
+      if (item.kind === 'notice') turnHasNotice = true;
+      turn.body.push(item);
+    }
+  }
+  pushTurn();
+  if (cache) Object.assign(cache, { items, turns, turnStarts });
+  return turns;
 }
 
 // Context-window errors say "context limit" too, so match only usage, rate,
@@ -583,46 +647,80 @@ function noticeDividerSpec(item) {
   return null;
 }
 
+const EMPTY_MAP = new Map();
+const EMPTY_SET = new Set();
+
 function passedNoticeDividers(turns, working, now) {
-  const afterNotice = new Map();
-  const afterTurn = new Map();
-  const switchedAfterNotice = new Set();
-  turns.forEach((turn, turnIndex) => {
-    if (turn.divider || !turn.body.some(item => item.kind === 'notice')) return;
+  let afterNotice = null;
+  let afterTurn = null;
+  let switchedAfterNotice = null;
+  const lastTurn = turns.length ? turns[turns.length - 1] : null;
+  let lastTurnHasError = null;
+  for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
+    const turn = turns[turnIndex];
+    if (turn.divider || !noticeTurns.has(turn)) continue;
     const active = turnIndex === turns.length - 1 && working;
-    const laterSlice = turns.slice(turnIndex + 1);
-    const nextSwitchIndex = laterSlice.findIndex(later => Boolean(later.divider));
-    const hasSwitchAfter = nextSwitchIndex !== -1;
-    const laterSameSession = hasSwitchAfter ? laterSlice.slice(0, nextSwitchIndex) : laterSlice;
-    turn.body.forEach((item, itemIndex) => {
+    let nextSwitchIndex = turns.length;
+    for (let t = turnIndex + 1; t < turns.length; t += 1) {
+      if (turns[t].divider) { nextSwitchIndex = t; break; }
+    }
+    const hasSwitchAfter = nextSwitchIndex < turns.length;
+    const body = turn.body;
+    for (let itemIndex = 0; itemIndex < body.length; itemIndex += 1) {
+      const item = body[itemIndex];
       const spec = noticeDividerSpec(item);
-      if (!spec) return;
+      if (!spec) continue;
       if (spec.kind === 'quota-reset' && hasSwitchAfter) {
-        switchedAfterNotice.add(item.id);
+        (switchedAfterNotice ??= new Set()).add(item.id);
       }
-      const restInTurn = turn.body.slice(itemIndex + 1);
       // Consecutive retries that hit the same wall with no agent work between
       // them collapse onto the last notice in that streak.
       let superseded = false;
-      for (const next of [...restInTurn, ...laterSameSession.flatMap(later => later.body)]) {
-        if (isAgentWork(next)) break;
+      let resumedInTurn = false;
+      for (let j = itemIndex + 1; j < body.length; j += 1) {
+        const next = body[j];
+        if (isAgentWork(next)) { resumedInTurn = true; break; }
         if (spec.match(next)) { superseded = true; break; }
       }
-      if (superseded) return;
-      const resumedInTurn = restInTurn.some(isAgentWork);
-      const resumedLater = laterSameSession.some(later => later.body.some(isAgentWork));
-      const activeAfter = !hasSwitchAfter && working && turns.length - 1 > turnIndex
-        && !turns.at(-1).divider && !turns.at(-1).body.some(isErrorNotice);
+      let resumedLater = false;
+      if (!superseded && !resumedInTurn) {
+        outer: for (let t = turnIndex + 1; t < nextSwitchIndex; t += 1) {
+          const laterBody = turns[t].body;
+          for (let j = 0; j < laterBody.length; j += 1) {
+            const next = laterBody[j];
+            if (isAgentWork(next)) { resumedLater = true; break outer; }
+            if (spec.match(next)) { superseded = true; break outer; }
+          }
+        }
+      }
+      if (superseded) continue;
+      if (!resumedInTurn && !resumedLater) {
+        outer2: for (let t = turnIndex + 1; t < nextSwitchIndex; t += 1) {
+          const laterBody = turns[t].body;
+          for (let j = 0; j < laterBody.length; j += 1) {
+            if (isAgentWork(laterBody[j])) { resumedLater = true; break outer2; }
+          }
+        }
+      }
+      let activeAfter = false;
+      if (!hasSwitchAfter && working && turns.length - 1 > turnIndex && !lastTurn.divider) {
+        if (lastTurnHasError === null) lastTurnHasError = lastTurn.body.some(isErrorNotice);
+        activeAfter = !lastTurnHasError;
+      }
       const resetAt = spec.kind === 'quota-reset' && !hasSwitchAfter ? quotaResetAt(item) : null;
       const clockPassed = resetAt !== null && now >= resetAt;
-      if (!resumedInTurn && !resumedLater && !activeAfter && !clockPassed) return;
+      if (!resumedInTurn && !resumedLater && !activeAfter && !clockPassed) continue;
       const id = `${spec.kind}:${item.id}`;
       const divider = { kind: 'divider', id, item: { id, kind: spec.kind, text: spec.text } };
-      if (resumedInTurn || active) afterNotice.set(item.id, divider);
-      else afterTurn.set(turnIndex, divider);
-    });
-  });
-  return { afterNotice, afterTurn, switchedAfterNotice };
+      if (resumedInTurn || active) (afterNotice ??= new Map()).set(item.id, divider);
+      else (afterTurn ??= new Map()).set(turnIndex, divider);
+    }
+  }
+  return {
+    afterNotice: afterNotice || EMPTY_MAP,
+    afterTurn: afterTurn || EMPTY_MAP,
+    switchedAfterNotice: switchedAfterNotice || EMPTY_SET,
+  };
 }
 
 // A message Orc resumed the run with. Whatever the person had queued went out
@@ -722,11 +820,15 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //                  (pr-status.js), one card each after the conversation
 //   settingChanges Orc settings this run changed (ui/chat_settings.py),
 //                  placed the same way, each with its Undo
+//   watches        watches this run set (Automations), each a card placed
+//                  where it was set and kept current
 //   autoMergeChanges  each time Auto merge was turned on or off, placed where
 //                  it happened, inside a turn too
 //   buildProgress  watched builds no PR card holds, one card each after it
 //   deploy         the run's Deploy after merge (ui/deploys.py), shown after
 //                  the conversation while it runs and once it has ended
+//   fixingDeploy   true while a Fix it repair for the current failed deploy is
+//                  running: hides the failure card and renames Thinking
 const HEX_SHA_RE = /^[0-9a-f]{4,64}$/i;
 const DEPLOY_PROVIDER_RES = [
   ['cloudflare', /(?:^|[\s&·])cloudflare(?=$|[\s&·])/i],
@@ -758,17 +860,12 @@ export function chatRows(items, {
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
   agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
   queueStranded = false, queueError = null, answer = null, turnFailure = null, stalled = null,
-  permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], pluginIntro = {},
-  autoMergeChanges = [], mergeConfirmation = null, background = null,
-  deploy = null, buildProgress = [], pauses = [], cache = null,
+  permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], runActions = [], watches = [], pluginIntro = {},
+  autoMergeChanges = [], mergeConfirmation = null,
+  deploy = null, fixingDeploy = false, buildProgress = [], pauses = [], cache = null,
 } = {}) {
-  let turns;
-  if (cache && cache.items === items) {
-    turns = cache.turns;
-  } else {
-    turns = splitTurns(shownItems(items));
-    if (cache) Object.assign(cache, { items, turns });
-  }
+  const liveLabel = fixingDeploy ? { label: 'Fixing deployment' } : {};
+  const turns = turnsFromItems(items, cache);
   const rows = [];
   if (permissionFallback) {
     const names = { bypass: 'bypass permissions', auto: 'auto mode', default: 'Manual mode' };
@@ -786,6 +883,8 @@ export function chatRows(items, {
   const updates = [
     ...(mergeConfirmation ? [{ kind: 'merge-confirmation', item: mergeConfirmation }] : []),
     ...settingChanges.map(item => ({ kind: 'setting-change', item })),
+    ...runActions.map(item => ({ kind: 'run-action', item })),
+    ...watches.filter(item => item.at).map(item => ({ kind: 'watch', item })),
     ...autoMergeChanges.map(change => ({ kind: 'auto-merge', item: { ...change, kind: 'auto-merge' } })),
   ].sort((a, b) => Date.parse(a.item.at) - Date.parse(b.item.at));
   const pushUpdatesBefore = at => {
@@ -814,7 +913,7 @@ export function chatRows(items, {
         rows.push(waitingOnYou
           ? { kind: 'working', id: `working:${turn.divider.id}`, since: null, label: `${agentName} is waiting on you`, steps: 0, detailed }
           : { kind: 'working', id: `working:${turn.divider.id}`, since: turn.divider.at || null, steps: 0, detailed });
-        rows.push({ kind: 'live', id: `thinking:${turn.divider.id}`, item: null, groupId: null, quiet: waitingOnYou });
+        rows.push({ kind: 'live', id: `thinking:${turn.divider.id}`, item: null, groupId: null, quiet: waitingOnYou, ...liveLabel });
       }
       return;
     }
@@ -837,7 +936,7 @@ export function chatRows(items, {
     // among its rows is drawn again, since those arrive apart from its items.
     const reusable = cache && turn.prompt && index < lastWorkTurnIndex
       && inside.length === turn.body.length && !since.length
-      && !turn.body.some(item => item.kind === 'notice');
+      && !noticeTurns.has(turn);
     const prior = reusable && cache.completed.get(turn.prompt);
     if (prior && prior.open === open && prior.filesOpen === filesOpen
         && prior.hasDiff === hasDiff && prior.pausedBy === pausedBy
@@ -875,14 +974,15 @@ export function chatRows(items, {
       // One slot at the turn's foot for the whole turn, so the live chip never
       // moves between rows. groupId keeps the step's toggle key once it lands
       // in that group's log.
-      rows.push({ kind: 'live', id: `thinking:${id}`, item: current, more, groupId: tail?.id || null, quiet: waitingOnYou });
+      rows.push({ kind: 'live', id: `thinking:${id}`, item: current, more, groupId: tail?.id || null, quiet: waitingOnYou, ...liveLabel });
       return;
     }
     // A paused turn folds away whole: Orc or the person paused it, so its
     // last message was a note mid-work, not a reply. The fold line says who
-    // paused it, in place of a line of its own.
+    // paused it, in place of a line of its own. One a new message interrupted
+    // keeps its last message, as a stopped turn does: it may be a reply.
     const stop = pausedBy ? body.find(item => item.kind === 'interrupt') : null;
-    const terminal = pausedBy ? null : [...body].reverse().find(item => item.kind === 'assistant') || null;
+    const terminal = pausedBy && pausedBy !== 'message' ? null : [...body].reverse().find(item => item.kind === 'assistant') || null;
     const publishedMedia = terminal ? publishedMediaImages(body) : [];
     const foldable = body.filter(item => item !== stop && !staysVisible(item, terminal));
     const shown = foldable.length && stop ? body.filter(item => item !== stop) : body;
@@ -949,7 +1049,7 @@ export function chatRows(items, {
   for (const build of buildProgress) {
     if (!deployCoversBuild(deploy, build)) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
   }
-  if (deploy?.state) rows.push({ kind: 'deploy', id: 'deploy', deploy });
+  if (deploy?.state && !fixingDeploy) rows.push({ kind: 'deploy', id: 'deploy', deploy });
   // With nothing readable, say why rather than show a start that never ends.
   // A fresh session records its id before its first transcript write, so a
   // missing transcript only means something once the agent has stopped.
@@ -959,13 +1059,13 @@ export function chatRows(items, {
                 item: { id: 'answer', kind: 'assistant', text: answer } });
   } else if (!turns.length && unreadable) {
     rows.push({ kind: 'empty', id: 'empty', text: !supported
-      ? `${agentName} conversations can't be shown here yet. Follow along in the terminal (⌘J); messages you send below still reach it.`
+      ? `${agentName} conversations can't be shown here yet. Follow along in the ${hintedLabel('terminal', shortcutHint('terminal'))}; messages you send below still reach it.`
       : 'This session left no transcript on this machine.' });
   } else if (!turns.length && working) {
     const trust = launch && launch.state === 'needs-trust';
     rows.push({ kind: 'working', id: 'working:start', since: null,
                 label: trust ? `${agentName} is waiting for you` : `Starting ${agentName}…` });
-    if (!trust) rows.push({ kind: 'live', id: 'thinking:start', item: null });
+    if (!trust) rows.push({ kind: 'live', id: 'thinking:start', item: null, ...liveLabel });
   }
   if (launch && launch.state === 'needs-trust') {
     rows.push({ kind: 'launch', id: 'launch', state: 'needs-trust',
@@ -976,20 +1076,10 @@ export function chatRows(items, {
   }
   if (turnFailure && !working) {
     rows.push({ kind: 'turn-failed', id: `turn-failed:${turnFailure.turn}`, turn: turnFailure.turn,
-                text: `${agentName} couldn't finish: ${turnFailure.error}`, stalled: stalled || null });
+                text: `${agentName} couldn't finish: ${turnFailure.error}`, stalled: stalled || null,
+                agentName, error: turnFailure.error });
   } else if (stalled && !working) {
-    rows.push({ kind: 'run-stalled', id: `run-stalled:${stalled.turn ?? 'idle'}:${stalled.kind}`, stalled });
-  }
-  // Active runs waiting on background tasks quietly name what Claude waits on;
-  // leftover tasks after a gate, question, or finished reply also carry
-  // settleAt / leftover so Chat offers Stop it now.
-  if (!working && background?.tasks?.length) {
-    rows.push({
-      kind: 'background', id: 'background',
-      tasks: background.tasks,
-      settleAt: background.settleAt || null,
-      ...(background.leftover ? { leftover: true } : {}),
-    });
+    rows.push({ kind: 'run-stalled', id: `run-stalled:${stalled.turn ?? 'idle'}:${stalled.kind}`, stalled, agentName });
   }
   for (const entry of outbox) rows.push({ kind: 'outbox', id: `outbox:${entry.id}`, entry });
   for (const entry of queued) rows.push({ kind: 'queued', id: `queued:${entry.id}`, entry, stranded: entry.stranded ?? queueStranded });
@@ -1053,11 +1143,11 @@ export function windowStart(rows, count, end = rows.length) {
   return start;
 }
 
-// The prompt text and the image and video attachment paths it references, the
-// same split ui/run_chat.py makes on the server.
+// The prompt text and the image, video, and audio attachment paths it
+// references, the same split ui/run_chat.py makes on the server.
 export function splitAttachments(text) {
   const attachments = [];
-  const rest = String(text || '').replace(/^\[(?:Image|Video) attachment: (\/[^\]\r\n]+)\]\s*$/gm, (line, path) => {
+  const rest = String(text || '').replace(/^\[(?:Image|Video|Audio) attachment: (\/[^\]\r\n]+)\]\s*$/gm, (line, path) => {
     attachments.push(path);
     return '';
   });
@@ -1076,6 +1166,7 @@ export function attachmentUrl(path) {
 }
 
 export const isVideoAttachment = path => /\.(mp4|mov|webm)$/i.test(String(path || ''));
+export const isAudioAttachment = path => /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|aif|aiff)$/i.test(String(path || ''));
 
 // Which runs get a Chat tab: every run whose agent session Orc can name, and
 // every run the composer launched, which has one on the way.
@@ -1134,9 +1225,20 @@ export function orcPrompt(item) {
   return null;
 }
 
+const promptSnippetCache = new WeakMap();
+
 // The person's words for a turn, as Chat shows that message: a context or
 // follow-up prompt by its request, gate answers by their page.
 function turnPromptSnippet(item) {
+  if (item && typeof item === 'object' && promptSnippetCache.has(item)) {
+    return promptSnippetCache.get(item);
+  }
+  const snippet = computeTurnPromptSnippet(item);
+  if (item && typeof item === 'object') promptSnippetCache.set(item, snippet);
+  return snippet;
+}
+
+function computeTurnPromptSnippet(item) {
   if (item?.promptFile?.body) {
     const [first, ...rest] = item.promptFile.body.trim().split('\n');
     const parent = /^#\s+(?:Context child|Follow-up):\s+(.+)$/.exec(first)?.[1];

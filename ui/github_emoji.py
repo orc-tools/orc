@@ -64,9 +64,6 @@ def fallback():
 
 
 def _fetch():
-    from github_provider import enabled
-    if not enabled():
-        return None
     gh = gh_path()
     if not gh:
         return None

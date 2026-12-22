@@ -1,10 +1,9 @@
 """Push notifications to the Orc iOS app through Apple's push service.
 
 Apple accepts a notification only from the holder of a signing key made in
-the developer account that owns the app. `bin/orc-push-setup` stores that key
-as ~/.orc/apns/key.p8 (0600) beside config.json, which names the team and the
-key. Each signed-in phone keeps its own address in ~/.orc/devices.json; see
-device_sessions.set_push.
+the developer account that owns the app. Orc keeps the signing key in
+the OS credential store. Only the team and key identifiers are in Orc's
+configuration. Each signed-in phone registers its notification address.
 
 stdlib-only, like the rest of ui/. The standard library has neither ES256
 nor HTTP/2, both of which Apple requires, so the signature comes from
@@ -21,6 +20,7 @@ import threading
 import time
 
 import device_sessions
+import keychain_secrets
 
 HOSTS = {"development": "api.sandbox.push.apple.com", "production": "api.push.apple.com"}
 TEAM_ID = re.compile(r"[A-Z0-9]{10}")
@@ -45,21 +45,62 @@ def home(config_dir):
     return os.path.join(str(config_dir), "apns")
 
 
-def credentials(config_dir):
-    """{"teamId", "keyId", "keyPath"}, or None until push is set up."""
+def _identity(config_dir):
     folder = home(config_dir)
-    key_path = os.path.join(folder, "key.p8")
     try:
         with open(os.path.join(folder, "config.json")) as stream:
             config = json.load(stream)
     except (OSError, ValueError):
         return None
-    if not isinstance(config, dict) or not os.path.isfile(key_path):
+    if not isinstance(config, dict):
         return None
     team, key = config.get("teamId"), config.get("keyId")
     if not (isinstance(team, str) and TEAM_ID.fullmatch(team) and isinstance(key, str) and KEY_ID.fullmatch(key)):
         return None
-    return {"teamId": team, "keyId": key, "keyPath": key_path}
+    return {"teamId": team, "keyId": key, "keyRef": _ref(team, key)}
+
+
+def _ref(team, key):
+    return "orc.apns.%s.%s" % (team, key)
+
+
+def credentials(config_dir):
+    found = _identity(config_dir)
+    try:
+        if found and keychain_secrets.exists(found["keyRef"]):
+            return found
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _store(team, key_id, key_file):
+    try:
+        with open(key_file, "rb") as stream:
+            key = stream.read(3073)
+    except OSError:
+        raise PushError("Could not read the Apple push key file.") from None
+    if b"BEGIN PRIVATE KEY" not in key or len(key) > 3072:
+        raise PushError("That file is not an Apple push key. Download the .p8 file from Certificates, IDs & Profiles > Keys.")
+    encoded = base64.b64encode(key).decode("ascii")
+    ref = _ref(team, key_id)
+    try:
+        keychain_secrets.save(ref, encoded)
+        if keychain_secrets.read(ref) != encoded:
+            raise ValueError()
+    except (ValueError, OSError):
+        raise PushError("Unlock the OS credential store and try saving the Apple push key again.") from None
+
+
+def migrate(config_dir):
+    """Remove only Orc's legacy copy, after verifying the OS can return the same key."""
+    old = os.path.join(home(config_dir), "key.p8")
+    if not os.path.isfile(old) or os.path.islink(old):
+        return
+    found = _identity(config_dir)
+    if found:
+        _store(found["teamId"], found["keyId"], old)
+        os.unlink(old)
 
 
 def save_credentials(config_dir, team_id, key_id, key_file):
@@ -67,25 +108,24 @@ def save_credentials(config_dir, team_id, key_id, key_file):
         raise PushError("The team ID is 10 letters and digits, shown under Membership details in your Apple developer account.")
     if not KEY_ID.fullmatch(key_id or ""):
         raise PushError("The key ID is 10 letters and digits, shown beside the key in your Apple developer account.")
-    try:
-        with open(key_file) as stream:
-            key = stream.read()
-    except (OSError, UnicodeDecodeError) as error:
-        raise PushError("Could not read the key file: %s" % error) from None
-    if "BEGIN PRIVATE KEY" not in key:
-        raise PushError("That file is not an Apple push key. Download the .p8 file from Certificates, IDs & Profiles > Keys.")
     folder = home(config_dir)
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    for name, body in (("key.p8", key), ("config.json", json.dumps({"teamId": team_id, "keyId": key_id}, indent=2))):
+    try:
+        old = os.path.join(folder, "key.p8")
+        if os.path.realpath(key_file) == os.path.realpath(old):
+            raise PushError("Choose the original downloaded key file outside Orc’s configuration.")
+        migrate(config_dir)
+        _store(team_id, key_id, key_file)
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".apns.", suffix=".tmp")
         try:
-            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w") as stream:
-                stream.write(body)
-            os.replace(tmp, os.path.join(folder, name))
+                json.dump({"teamId": team_id, "keyId": key_id}, stream, indent=2)
+            os.replace(tmp, os.path.join(folder, "config.json"))
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+    except OSError:
+        raise PushError("Orc could not update the push configuration.") from None
     with _lock:
         _token.clear()
     return credentials(config_dir)
@@ -115,17 +155,26 @@ def raw_signature(der):
     return r + s
 
 
-def _sign(key_path, message):
+def _sign(ref, message):
     openssl = "/usr/bin/openssl" if os.path.exists("/usr/bin/openssl") else shutil.which("openssl")
     if not openssl:
         raise PushError("openssl is not installed, so Orc cannot sign notifications.")
     try:
-        done = subprocess.run([openssl, "dgst", "-sha256", "-sign", key_path], input=message,
-                              capture_output=True, timeout=15, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise PushError("Could not sign the notification: %s" % error) from None
+        key = base64.b64decode(keychain_secrets.read(ref) or "", validate=True)
+        if not key or len(key) > 3072:
+            raise ValueError()
+        # OpenSSL reads the bounded key from an inherited pipe, with the message on stdin.
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as source:
+            with os.fdopen(writer, "wb") as sink:
+                sink.write(key)
+            done = subprocess.run([openssl, "dgst", "-sha256", "-sign", "/dev/fd/%d" % reader],
+                                  input=message, pass_fds=(source.fileno(),), capture_output=True,
+                                  timeout=15, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise PushError("Could not read the push key or sign the notification.") from None
     if done.returncode != 0:
-        raise PushError("The push key could not sign: %s" % (done.stderr.decode(errors="replace").strip() or "openssl failed"))
+        raise PushError("The Apple push key could not sign the notification.")
     return raw_signature(done.stdout)
 
 
@@ -140,7 +189,7 @@ def provider_token(found, now=None, sign=_sign):
         head = _b64(json.dumps({"alg": "ES256", "kid": found["keyId"]}, separators=(",", ":")).encode())
         claims = _b64(json.dumps({"iss": found["teamId"], "iat": int(now)}, separators=(",", ":")).encode())
         signed = "%s.%s" % (head, claims)
-        token = "%s.%s" % (signed, _b64(sign(found["keyPath"], signed.encode())))
+        token = "%s.%s" % (signed, _b64(sign(found["keyRef"], signed.encode())))
         _token[(found["teamId"], found["keyId"])] = (token, now)
         return token
 
@@ -196,7 +245,7 @@ def send(found, target, message, post=_post, sign=_sign):
     return status == 200, reason or ("" if status == 200 else "HTTP %d" % status)
 
 
-def notify(config_dir, devices_path, title, body, url=None, thread=None, post=_post, sign=_sign):
+def notify(config_dir, devices_path, title, body, url=None, thread=None, post=_post, sign=_sign, allowed=None):
     """Sends one notification to every phone with the Orc app signed in.
     Returns {"sent", "failed", "reason"}; never raises, because its callers
     are background loops that must outlive a failed delivery."""
@@ -209,6 +258,8 @@ def notify(config_dir, devices_path, title, body, url=None, thread=None, post=_p
         return dict(result, failed=len(targets), reason="Push is not set up. Run bin/orc-push-setup.")
     message = payload(title, body, url, thread)
     for target in targets:
+        if allowed and not allowed(target["device"]):
+            continue
         try:
             delivered, reason = send(found, target, message, post=post, sign=sign)
         except PushError as error:

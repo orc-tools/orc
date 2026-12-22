@@ -46,6 +46,15 @@ export function formatDuration(seconds) {
   return rest ? `${Math.floor(minutes / 60)}h ${String(rest).padStart(2, '0')}m` : `${Math.floor(minutes / 60)}h`;
 }
 
+// A check's time: a check takes seconds to minutes, so under ten minutes the
+// seconds stay.
+export function formatShortDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60 || total >= 600) return formatDuration(total);
+  const rest = total % 60;
+  return rest ? `${Math.floor(total / 60)}m ${String(rest).padStart(2, '0')}s` : `${total / 60}m`;
+}
+
 // A total over many runs: whole hours once the minutes stop mattering.
 export function formatTotal(seconds) {
   return seconds >= 10 * HOUR ? `${Math.round(seconds / HOUR)}h` : formatDuration(seconds);
@@ -153,7 +162,7 @@ export function matches(row, filters, except = []) {
   });
 }
 
-function quantile(sorted, share) {
+export function quantile(sorted, share) {
   if (!sorted.length) return 0;
   const position = (sorted.length - 1) * share;
   const below = Math.floor(position);
@@ -190,7 +199,7 @@ function tally(rows) {
 }
 
 // Signed whole-percent change, or null when there is nothing to compare with.
-function change(now, before) {
+export function change(now, before) {
   return before > 0 ? Math.round((now / before - 1) * 100) : null;
 }
 
@@ -478,13 +487,17 @@ export function nearestPoint(points, x, y, reach) {
 }
 
 // A trend as a smooth SVG path across `width` by `height`, with its closed
-// area. The curve's handles stay inside the box, so it never dips below zero.
-export function sparkPaths(values, width, height) {
-  const peak = Math.max(...values, 0);
-  if (!(peak > 0) || values.length < 2) return null;
+// area. The curve's handles stay inside the box, so it never dips below the
+// floor. A null value is a slice with no figure: the curve passes over it.
+// `floor` is the value drawn at the bottom, 0 unless a trend asks to show
+// its shape rather than its size.
+export function sparkPaths(values, width, height, floor = 0) {
+  const known = values.map((value, index) => [index, value]).filter(([, value]) => typeof value === 'number');
+  const peak = Math.max(...known.map(([, value]) => value), 0);
+  if (!(peak > floor) || known.length < 2) return null;
   const f = value => value.toFixed(1);
   const hold = y => Math.min(height - 1, Math.max(1, y));
-  const points = values.map((value, index) => [index / (values.length - 1) * width, height - 1 - value / peak * (height - 2)]);
+  const points = known.map(([index, value]) => [index / (values.length - 1) * width, height - 1 - (value - floor) / (peak - floor) * (height - 2)]);
   let line = `M${f(points[0][0])} ${f(points[0][1])}`;
   for (let index = 0; index < points.length - 1; index++) {
     const before = points[index - 1] || points[index], from = points[index];
@@ -493,5 +506,90 @@ export function sparkPaths(values, width, height) {
       + `${f(to[0] - (after[0] - from[0]) / 6)} ${f(hold(to[1] - (after[1] - from[1]) / 6))} ${f(to[0])} ${f(to[1])}`;
   }
   const [lastX, lastY] = points.at(-1);
-  return { line, area: `${line}L${f(width)} ${height}L0 ${height}Z`, lastX, lastY };
+  return { line, area: `${line}L${f(lastX)} ${height}L${f(points[0][0])} ${height}Z`, firstX: points[0][0], firstY: points[0][1], lastX, lastY };
+}
+
+// Breakdown's trend: a day a slice across two weeks or less, a week a slice
+// beyond, and never more than 26 slices.
+export function trendSlices(span) {
+  const per = span.days <= 14 ? 1 : 7;
+  const count = Math.max(2, Math.min(26, Math.ceil(span.days / per)));
+  const width = (span.end - span.start) / count;
+  return { count, width, days: span.days / count, start: span.start, starts: Array.from({ length: count }, (_, index) => span.start + index * width) };
+}
+
+// How a chart names its slices: "day by day" and "daily", "week by week" and
+// "weekly", or the slice's length in days for a long range.
+export function sliceWords(slices) {
+  if (slices.days <= 1.5) return { by: 'day by day', each: 'daily' };
+  if (slices.days <= 8) return { by: 'week by week', each: 'weekly' };
+  const days = Math.round(slices.days);
+  return { by: `${days} days at a time`, each: `${days}-day` };
+}
+
+export const sliceIndex = (day, slices) => Math.min(slices.count - 1, Math.max(0, Math.floor((day - slices.start) / slices.width)));
+
+// The median and middle half of each slice's timed rows, null for a slice
+// with none.
+export function slicedTimes(rows, slices, seconds = row => row.seconds) {
+  const buckets = Array.from({ length: slices.count }, () => []);
+  for (const row of rows) {
+    const value = seconds(row);
+    if (value > 0) buckets[sliceIndex(row.day, slices)].push(value);
+  }
+  return buckets.map(values => {
+    if (!values.length) return null;
+    values.sort((a, b) => a - b);
+    return { median: quantile(values, 0.5), lower: quantile(values, 0.25), upper: quantile(values, 0.75), count: values.length };
+  });
+}
+
+export const BREAKDOWN_ROWS = 8;
+
+// Breakdown: one row for each project, model or effort, busiest first, with
+// its runs, finished share, working time, typical run and its change on the
+// period before, cost and typical run slice by slice. Past BREAKDOWN_ROWS
+// the quietest fold into one row.
+export function breakdownRows(rows, earlier, span, facet) {
+  const slices = trendSlices(span);
+  const groups = new Map();
+  for (const row of rows) {
+    const of = row[facet];
+    const entry = groups.get(of.key) || { key: of.key, label: of.label, rows: [] };
+    entry.rows.push(row);
+    groups.set(of.key, entry);
+  }
+  const ranked = [...groups.values()].sort((a, b) => b.rows.length - a.rows.length || a.label.localeCompare(b.label));
+  const kept = ranked.length > BREAKDOWN_ROWS ? ranked.slice(0, BREAKDOWN_ROWS - 1) : ranked;
+  const rest = ranked.slice(kept.length);
+  if (rest.length) kept.push({ key: OTHER_KEY, label: plural(rest.length, `other ${facet}`), rows: rest.flatMap(item => item.rows), folded: true, keys: new Set(rest.map(item => item.key)) });
+  const busiest = Math.max(1, ...kept.map(item => item.rows.length));
+  return {
+    slices,
+    rows: kept.map(entry => {
+      const times = summarize(entry.rows);
+      const before = earlier ? summarize(earlier.filter(row => entry.keys ? entry.keys.has(row[facet].key) : row[facet].key === entry.key)) : null;
+      const finished = entry.rows.filter(row => FINISHED.has(row.outcome)).length;
+      return {
+        key: entry.key, label: entry.label, folded: Boolean(entry.folded),
+        runs: entry.rows.length, share: entry.rows.length / busiest,
+        finishedShare: finished / entry.rows.length,
+        agentSeconds: times.total, timed: times.count, median: times.median,
+        change: before && before.count && times.count ? change(times.median, before.median) : null,
+        cost: entry.rows.reduce((sum, row) => sum + (row.cost > 0 ? row.cost : 0), 0),
+        priced: entry.rows.some(row => row.cost > 0),
+        trend: slicedTimes(entry.rows, slices),
+      };
+    }),
+  };
+}
+
+// A log scale for durations from `top` (longest) to `bottom` (shortest), with
+// round ticks.
+export function durationScale(values, top, bottom) {
+  const finite = values.filter(value => value > 0);
+  const axis = durationAxis(finite.length ? Math.min(...finite) : MINUTE, finite.length ? Math.max(...finite) : HOUR);
+  const depth = Math.log(axis.hi / axis.lo);
+  const at = seconds => bottom - Math.log(Math.min(Math.max(seconds, axis.lo), axis.hi) / axis.lo) / depth * (bottom - top);
+  return { at, ticks: axis.ticks.map(tick => ({ y: at(tick), label: formatDuration(tick) })) };
 }

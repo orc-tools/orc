@@ -13,6 +13,8 @@ export const SHORTCUT_GROUPS = {
     { id: 'command-palette', label: 'Open the command palette', keys: ['Meta+K', 'Ctrl+K'], menu: 'commandPalette' },
     { id: 'new-conversation', label: 'Start a new conversation', keys: ['Meta+N', 'Ctrl+N'], menu: 'newConversation' },
     { id: 'search', label: 'Search runs', keys: ['/'] },
+    { id: 'switch-computer', label: 'Switch computer', keys: [SHORTCUT_IS_MAC ? 'Alt+Tab' : 'Ctrl+Shift+L'] },
+    { id: 'previous-laptop', label: 'Switch to the previous computer', keys: ['Mod+L'] },
     { id: 'next-run', label: 'Open the next run in the sidebar', keys: ['Mod+Alt+ArrowDown'] },
     { id: 'previous-run', label: 'Open the previous run in the sidebar', keys: ['Mod+Alt+ArrowUp'] },
   ],
@@ -33,7 +35,7 @@ export const SHORTCUT_GROUPS = {
     { id: 'fast-mode', label: 'Turn Fast mode on or off', keys: ['Shift+Mod+F'], menu: 'fastMode' },
     { id: 'effort-down', label: 'Lower the effort', keys: ['Mod+['] },
     { id: 'effort-up', label: 'Raise the effort', keys: ['Mod+]'] },
-    { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in the new-run composer and a run’s Chat while Offer Ship when done is on.', keys: ['Mod+S'] },
+    { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in the new-run composer and a run’s Chat.', keys: ['Mod+S'] },
   ],
 };
 
@@ -48,7 +50,7 @@ const SHORTCUT_FIND_KEYS = new Set(['Meta+F', 'Ctrl+F']);
 const SHORTCUT_RESERVED = {
   'Meta+Q': 'quits Orc.app', 'Meta+H': 'hides Orc.app', 'Meta+W': 'closes the tab',
   'Meta+R': 'reloads the page', 'Meta+T': 'opens a terminal tab',
-  'Meta+0': 'shows Orc',
+  'Meta+0': 'puts Orc back to 100%', 'Meta+=': 'zooms in', 'Shift+Meta+=': 'zooms in', 'Meta+-': 'zooms out',
   'Meta+Enter': 'sends a message', 'Ctrl+Enter': 'sends a message', 'Escape': 'closes dialogs',
 };
 for (const [key, does] of [['C', 'copies'], ['V', 'pastes'], ['X', 'cuts'], ['A', 'selects all'], ['Z', 'undoes']]) {
@@ -166,18 +168,39 @@ export function shortcutCommand(id) {
 export function shortcutKeys(id) {
   const command = shortcutCommand(id);
   if (!command) return [];
-  if (!(id in shortcutOverrides)) return command.keys.map(shortcutCanonical);
+  if (!(id in shortcutOverrides)) {
+    const defaults = command.keys.map(shortcutCanonical);
+    if (id === 'switch-computer') return defaults.filter(key => !Object.values(shortcutOverrides).includes(key));
+    return defaults;
+  }
   return shortcutOverrides[id] === false ? [] : [shortcutOverrides[id]];
 }
 
 // The key a tooltip names for `id`, such as ⌘. on a Mac and Ctrl+. elsewhere,
 // or '' when the shortcut has been removed. A command with a ⌘ and a Ctrl
 // default names the one this platform uses.
-export function shortcutHint(id) {
+// What a person on this platform can press. A default names both the Mac's key
+// and the other one, so only this platform's is shown; a key the user chose is
+// shown as it is.
+export const platformKeys = keys => {
+  const native = keys.filter(text => Boolean(parseShortcut(text)?.meta) === SHORTCUT_IS_MAC);
+  return native.length ? native : keys;
+};
+
+export function shownShortcutKeys(id) {
   const keys = shortcutKeys(id);
-  const native = keys.find(text => Boolean(parseShortcut(text)?.meta) === SHORTCUT_IS_MAC);
-  return shortcutKeyLabel(native || keys[0] || '');
+  return shortcutIsCustom(id) ? keys : platformKeys(keys);
 }
+
+export function shortcutHint(id) {
+  return shortcutKeyLabel(shownShortcutKeys(id)[0] || '');
+}
+
+export const hintedLabel = (label, key) => (key ? `${label} (${key})` : label);
+
+// The fixed key that sends a form, and how a screen reader says it.
+export const SUBMIT_KEY = shortcutKeyLabel('Mod+Enter');
+export const SUBMIT_KEY_NAME = SHORTCUT_IS_MAC ? 'Command Return' : 'Control Enter';
 
 export function shortcutIsCustom(id) {
   return id in shortcutOverrides;

@@ -1,12 +1,17 @@
 import { normPath } from './config-data.js';
 import { $, announce, esc, isConflictResolutionPending, isQuestionRun, runs } from './core.js';
 import { costCurrency, exchangeRate, formatCostNow, formatWholeCostNow } from './currency.js';
-import { runProject } from './filters.js';
+import { runProject, runProjectPath } from './filters.js';
 import { effortLabel } from './launch-options.js';
 import { modelLabel } from './run-presentation.js';
-import { GROUPS, OTHER_KEY, OUTCOMES, RANGES, clockLabel, costFigures, dayLabel, dayStartHour, figures, flowLayout, formatDuration, formatTotal, inSpan, joinRows, longDayLabel, matches, nearestPoint, paceLayout, placeRows, previousSpan, rangeSpan, rhythmLayout, ribbonPath, runStartMs, sparkPaths, spokenDuration } from './activity-model.js';
+import { prefillNewConversation } from './panel-navigation.js';
+import { checkFigures, checkRows, checkSamples, checkSpend, slowerChecks } from './activity-checks-model.js';
+import { readActivityCache, writeActivityCache } from './activity-cache.js';
+import { askPrompt, breakdownData, breakdownHtml, historySvg, speedUpPrompt, stripAxis, stripSvg, trendSvg, verificationHtml } from './activity-tabs.js';
+import { GROUPS, OTHER_KEY, OUTCOMES, RANGES, clockLabel, costFigures, dayLabel, dayStartHour, figures, flowLayout, formatDuration, formatTotal, inSpan, jitter, joinRows, longDayLabel, matches, nearestPoint, paceLayout, placeRows, previousSpan, rangeSpan, rhythmLayout, ribbonPath, runStartMs, sparkPaths, spokenDuration, trendSlices } from './activity-model.js';
 
 const REQUEST_TIMEOUT_MS = 30000;
+const CACHE_HYDRATE_TIMEOUT_MS = 50;
 // The server reads transcripts for about two seconds a request, so the next
 // request can follow at once.
 const PENDING_POLL_MS = 150;
@@ -29,9 +34,23 @@ let timingRows = [];
 let costRuns = {};
 let filters = { range: '7d', project: '', outcome: '', model: '', effort: '', day: null };
 let group = 'model';
+let breakdownGroup = 'project';
+let checkRaw = [];
+let pickedCheck = '';
+// The tab is a convenience for this browser alone, so storage that fails
+// only means Activity opens on Overview.
+const TAB_KEY = 'orcActivityTab';
+const TABS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'breakdown', label: 'Breakdown' },
+  { key: 'verification', label: 'Verification' },
+];
+let tab = (() => {
+  try { return TABS.some(item => item.key === localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'overview'; } catch { return 'overview'; }
+})();
 let state = null;
 let painted = '';
-let plots = { rhythm: null, flow: null, pace: null };
+let plots = { rhythm: null, flow: null, pace: null, strips: null };
 let hot = null;
 let lastPointerType = 'mouse';
 let byKeys = false;
@@ -62,6 +81,8 @@ function effortOf(effort) {
 
 // The model the run recorded for its own orchestrator, newest first.
 function recordedModel(meta) {
+  const launch = typeof meta.launchModel === 'string' ? meta.launchModel.trim() : '';
+  if (launch && !['unknown', '<synthetic>', 'claude-code', 'inherited'].includes(launch)) return launch;
   const recorded = meta.subagentModels && typeof meta.subagentModels === 'object' ? Object.values(meta.subagentModels) : [];
   for (const entries of recorded.reverse()) {
     const list = Array.isArray(entries) ? entries : [entries];
@@ -90,9 +111,15 @@ function listedRow(run) {
   const at = runStartMs(run.id);
   if (at === null) return null;
   return {
-    id: run.id, title: meta.title || run.id, at, project: runProject(run), outcome: outcomeOf(run),
+    id: run.id, title: meta.title || run.id, at, project: { ...runProject(run), path: runProjectPath(run) }, outcome: outcomeOf(run),
     model: modelOf(recordedModel(meta)), effort: effortOf(meta.launchEffort), seconds: null, turns: null, longestStepSeconds: null,
   };
+}
+
+// A project as the runs list names it, from its path.
+function projectOf(value) {
+  const path = String(value || '').trim();
+  return path ? { key: normPath(path).toLowerCase(), label: path.split('/').filter(Boolean).pop() || path, path } : { key: 'other', label: 'Other projects', path: '' };
 }
 
 // A timing brings the model and effort that wrote most of the run. A finished
@@ -108,7 +135,7 @@ function adoptTiming(timing, row) {
   const path = String(timing.project || '').trim();
   return {
     id: timing.id, title: timing.title || timing.id, at,
-    project: path ? { key: normPath(path).toLowerCase(), label: path.split('/').filter(Boolean).pop() || path } : { key: 'other', label: 'Other projects' },
+    project: projectOf(path),
     outcome: timing.status === 'complete' ? 'Completed' : 'Merged',
     model: modelOf(timing.model), effort: effortOf(timing.effort),
   };
@@ -132,19 +159,45 @@ function compute() {
   const earlier = before ? inSpan(placed, before).filter(row => matches(row, filters)) : null;
   // One picked day has no daily average to give.
   const spend = costFigures(lit, earlier, filters.day === null ? span.days : 1);
-  return { any: placed.length > 0, startHour, span, scoped, lit, figures: figures(lit, earlier, span), spend };
+  const earlierAll = before ? inSpan(placed, before) : null;
+  const next = { any: placed.length > 0, startHour, span, scoped, lit, earlierAll, figures: figures(lit, earlier, span), spend };
+  if (tab === 'verification') next.checks = computeChecks(placed, next, before);
+  if (tab === 'breakdown') next.breakdown = breakdownData({ state: next, filters, matches, breakdownGroup });
+  return next;
+}
+
+const UNKNOWN = { key: 'unknown', label: '' };
+
+// Verification's figures. A check takes its run's model, effort and outcome
+// for the page's filters, and its own finish time for the day it counts on.
+function computeChecks(placed, next, before) {
+  const runsById = new Map(placed.map(row => [row.id, row]));
+  const asRow = sample => {
+    const run = runsById.get(sample.runId);
+    return { project: sample.project, outcome: run?.outcome ?? '', model: run?.model ?? UNKNOWN, effort: run?.effort ?? UNKNOWN, day: sample.day };
+  };
+  const samples = placeRows(checkSamples(checkRaw, projectOf), next.startHour);
+  const history = samples.filter(sample => matches(asRow(sample), filters, ['day']));
+  const inView = inSpan(samples, next.span).filter(sample => matches(asRow(sample), filters));
+  const earlier = before ? inSpan(samples, before).filter(sample => matches(asRow(sample), filters)) : null;
+  const now = Date.now();
+  const table = checkRows(inView, history, now);
+  const slower = slowerChecks(history, now);
+  const picked = table.rows.find(row => row.key === pickedCheck)
+    || table.rows.find(row => slower.some(item => item.key === row.key && row.timed))
+    || table.rows.find(row => row.timed) || null;
+  return { figures: checkFigures(inView, earlier, next.figures.agentTime.value), table, slower, spend: checkSpend(inView), picked, count: samples.length };
 }
 
 // What a repaint would draw, so a poll that changed nothing leaves the page
 // alone under the reader's pointer.
 function signature(next) {
   let hash = 0;
-  for (const row of next.scoped) {
-    const text = `${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}${row.cost ?? ''}`;
-    for (let index = 0; index < text.length; index++) hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0;
-  }
-  return JSON.stringify([filters, group, next.span, next.startHour, next.scoped.length, hash,
-    ...[times, costs].flatMap(feed => [feed.pending, feed.failure, feed.loaded]), costCurrency(), exchangeRate()?.usdToGbp ?? null]);
+  const add = text => { for (let index = 0; index < text.length; index++) hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0; };
+  for (const row of next.scoped) add(`${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}${row.cost ?? ''}`);
+  if (next.checks) for (const item of checkRaw) add(`${item.runId}${item.id}${item.status}${item.at}${item.seconds ?? ''}`);
+  return JSON.stringify([filters, group, tab, breakdownGroup, pickedCheck, next.checks ? [next.checks.count, next.checks.figures.time.value, next.checks.picked?.key ?? null] : null, next.span, next.startHour, next.scoped.length, hash,
+    ...[times, costs, checkTimes].flatMap(feed => [feed.pending, feed.failure, feedReady(feed)]), costCurrency(), exchangeRate()?.usdToGbp ?? null]);
 }
 
 // ---- headline figures ----
@@ -175,7 +228,7 @@ function versus(delta, otherwise) {
 }
 
 function figuresHtml(data) {
-  const reading = !times.loaded;
+  const reading = !feedReady(times);
   const timedFoot = count => reading ? 'Reading run times…' : `Across ${plural(count, 'timed run')}`;
   return `<section class="act-figures" aria-label="Headline figures">
     ${figureHtml('Runs', String(data.runs.value), '', versus(deltaHtml(data.runs.change), `Across ${plural(new Set(state.lit.map(row => row.project.key)).size, 'project')}`), data.runs.trend)}
@@ -246,7 +299,7 @@ const costText = cost => cost >= 1000 ? formatWholeCostNow(cost) : formatCostNow
 
 function costStatusHtml(data) {
   const status = feedStatusHtml(costs, 'costs', 'more run cost');
-  if (status || !costs.loaded || !data.priced || !data.missing) return status;
+  if (status || !feedReady(costs) || !data.priced || !data.missing) return status;
   return `${plural(data.missing, 'run')} left out: no cost recorded.`;
 }
 
@@ -255,7 +308,7 @@ function costsHtml(data) {
   const head = `<div><h3 id="act-costs-title">What it cost</h3><p class="act-hint">Estimated from tokens at API prices.</p></div>`;
   const open = '<section class="act-panel act-costs" aria-labelledby="act-costs-title">';
   if (!data.priced) {
-    const empty = !costs.loaded ? 'Reading run costs…' : costs.pending || costs.failure ? '' : 'No cost is recorded for these runs.';
+    const empty = !feedReady(costs) ? 'Reading run costs…' : costs.pending || costs.failure ? '' : 'No cost is recorded for these runs.';
     return `${open}${head}${status}${empty ? `<p class="act-plot-empty">${empty}</p>` : ''}</section>`;
   }
   const typical = `${costText(data.typical)} for a typical run${data.perDay === null ? '' : `, ${costText(data.perDay)} a day`}`;
@@ -279,18 +332,14 @@ function emptyHtml() {
   return `<p class="act-empty">No runs in ${filters.range === 'all' ? 'this selection' : `the last ${rangeOf().label}`}. ${widen}</p>`;
 }
 
-function pageHtml() {
-  if (!state.any) {
-    return `<div class="act"><header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2></div></header>${firstRunHtml()}</div>`;
-  }
-  const rangeControl = `<orc-segmented id="act-range" label="Date range" value="${filters.range}">${
-    RANGES.map(range => `<button type="button" value="${range.key}">${range.label}</button>`).join('')}</orc-segmented>`;
-  const head = `<header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2>
-      <p class="act-sub"><span id="act-summary">${state.scoped.length ? esc(summaryText()) : ''}</span>${chipsHtml()}</p></div>${rangeControl}</header>`;
-  if (!state.scoped.length) return `<div class="act">${head}${emptyHtml()}</div>`;
+function tabsHtml() {
+  return `<div class="act-tabs" role="tablist" aria-label="Activity views">${TABS.map(item =>
+    `<button type="button" role="tab" id="act-tab-${item.key}" class="act-tab" data-tab="${item.key}" aria-selected="${tab === item.key}" aria-controls="act-tabpanel" tabindex="${tab === item.key ? 0 : -1}">${item.label}</button>`).join('')}</div>`;
+}
+
+function overviewHtml() {
   const dayNote = state.startHour ? ` A day runs from ${clockLabel(state.startHour)}, so a late night stays with the day it began.` : '';
-  return `<div class="act">${head}
-    ${figuresHtml(state.figures)}
+  return `${figuresHtml(state.figures)}
     <div class="act-lead">
     <section class="act-panel act-rhythm" aria-labelledby="act-rhythm-title">
       <div class="act-panel-head"><div><h3 id="act-rhythm-title">When you worked</h3>
@@ -312,7 +361,33 @@ function pageHtml() {
         <p id="act-status" class="act-status" role="status">${statusHtml()}</p>
         <div class="act-plot" id="act-pace" data-plot="pace" data-focus="plot:pace" tabindex="0" role="group" aria-label="Working time of finished runs. Left and right arrows step through the runs, Enter opens one."></div>
       </section>
-    </div>
+    </div>`;
+}
+
+// What the two new tabs draw from: the page's state and the helpers they share with Overview.
+function tabContext() {
+  return {
+    state, filters, matches, breakdownGroup, pickedCheck, sweep, checks: state.checks,
+    breakdown: state.breakdown,
+    rangeLabel: rangeOf().label, timesLoaded: feedReady(times), checksLoaded: feedReady(checkTimes),
+    slices: trendSlices(state.span), dayLabel, clip, costText, deltaHtml, versus, figureHtml,
+    statusHtml, checkStatusHtml: () => feedStatusHtml(checkTimes, 'checks', 'more run'),
+  };
+}
+
+function pageHtml() {
+  if (!state.any) {
+    return `<div class="act"><header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2></div></header>${firstRunHtml()}</div>`;
+  }
+  const rangeControl = `<orc-segmented id="act-range" label="Date range" value="${filters.range}">${
+    RANGES.map(range => `<button type="button" value="${range.key}">${range.label}</button>`).join('')}</orc-segmented>`;
+  const ask = state.scoped.length ? '<button type="button" class="settings-btn-inline act-ask" data-ask data-focus="ask">Ask about these numbers</button>' : '';
+  const head = `<header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2>
+      <p class="act-sub"><span id="act-summary">${state.scoped.length ? esc(summaryText()) : ''}</span>${chipsHtml()}</p></div>${rangeControl}</header><div class="act-bar">${tabsHtml()}${ask}</div>`;
+  if (!state.scoped.length) return `<div class="act">${head}<div id="act-tabpanel" role="tabpanel" aria-labelledby="act-tab-${tab}">${emptyHtml()}</div></div>`;
+  const body = tab === 'breakdown' ? breakdownHtml(tabContext()) : tab === 'verification' ? verificationHtml(tabContext()) : overviewHtml();
+  return `<div class="act">${head}
+    <div id="act-tabpanel" role="tabpanel" aria-labelledby="act-tab-${tab}">${body}</div>
     <div id="act-tip" class="act-tip" hidden></div>
   </div>`;
 }
@@ -328,6 +403,9 @@ function rhythmSvg(width) {
   const gap = layout.column > 7 ? 2 : layout.column > 3 ? 1 : 0;
   const weekends = state.span.days <= 120 ? layout.days.filter(day => day.weekend).map(day =>
     `<rect class="act-weekend" x="${f(day.x)}" y="${box.top}" width="${f(day.width)}" height="${box.bottom - box.top}"/>`).join('') : '';
+  const marginY = box.top - 16;
+  const marginLabels = `<text class="act-margin-label" x="${box.left - 8}" y="${marginY}" text-anchor="end">Daily</text>${
+    phone ? '' : `<text class="act-margin-label" x="${box.right + 10}" y="${marginY}" text-anchor="start">Hourly</text>`}`;
   const grid = layout.clockTicks.map(tick => `<line class="act-grid" x1="${box.left}" x2="${box.right}" y1="${f(tick.y)}" y2="${f(tick.y)}"/><text class="act-tick" x="${box.left - 8}" y="${f(tick.y)}" dy="0.32em" text-anchor="end">${tick.label}</text>`).join('');
   const frame = `<line class="act-grid" x1="${box.left}" x2="${box.right}" y1="${box.bottom}" y2="${box.bottom}"/>`;
   const barWidth = Math.min(24, Math.max(1, layout.column - gap));
@@ -349,7 +427,7 @@ function rhythmSvg(width) {
   plots.rhythm = { points, order, layout, box, phone };
   return `<svg class="act-chart${sweep ? ' act-sweep' : ''}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
     ${weekends}${pickedBand}<rect class="act-band" id="act-band" y="${box.top}" height="${box.bottom - box.top}"/>
-    ${grid}${frame}<line class="act-crosshair" id="act-hourline" x1="${box.left}" x2="${box.right}"/>
+    ${marginLabels}${grid}${frame}<line class="act-crosshair" id="act-hourline" x1="${box.left}" x2="${box.right}"/>
     <g class="act-marks">${dayBars}${hourBars}<g>${dots}</g></g>${dates}
     <circle class="act-ring" id="act-ring"/>
   </svg>`;
@@ -416,7 +494,7 @@ function paceSvg(width) {
   const timed = rows.filter(row => row.seconds > 0);
   if (!timed.length) {
     plots.pace = null;
-    return `<p class="act-plot-empty">${!times.loaded ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
+    return `<p class="act-plot-empty">${!feedReady(times) ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
   }
   const lanesCount = Math.min(6, new Set(timed.map(row => row[facet].key)).size);
   const rowHeight = Math.max(28, Math.min(46, Math.floor(208 / lanesCount)));
@@ -460,8 +538,29 @@ function paceSvg(width) {
   </svg>`;
 }
 
+function drawStrips() {
+  const cells = [...view.querySelectorAll('.act-strip[data-strip]')];
+  const rows = state.checks?.table.rows || [];
+  if (!cells.length) return;
+  const axis = stripAxis(rows);
+  const width = Math.max(120, Math.floor(cells[0].clientWidth));
+  for (const cell of cells) {
+    const row = cell.dataset.strip === 'axis' ? null : rows[+cell.dataset.strip];
+    cell.innerHTML = stripSvg(row, axis, width, jitter);
+  }
+}
+
 function drawPlots() {
   if (!view || !state?.scoped.length) return;
+  if (tab !== 'overview') {
+    const context = tabContext();
+    for (const [id, svg] of [['act-trendplot', trendSvg], ['act-historyplot', historySvg]]) {
+      const plot = $(id);
+      if (plot) plot.innerHTML = svg(context, Math.max(280, Math.floor(plot.clientWidth)));
+    }
+    drawStrips();
+    return;
+  }
   for (const [name, svg] of [['rhythm', rhythmSvg], ['flow', flowSvg], ['pace', paceSvg]]) {
     const plot = $(`act-${name}`);
     if (!plot) continue;
@@ -783,8 +882,51 @@ function onPointerMove(event) {
 
 function openRun(row) { location.hash = encodeURIComponent(row.id); }
 
+function showTab(next, { focus = false } = {}) {
+  if (next === tab || !TABS.some(item => item.key === next)) return;
+  tab = next;
+  try { localStorage.setItem(TAB_KEY, tab); } catch { /* a convenience only */ }
+  sweep = true;
+  render({ force: true });
+  if (tab === 'verification' && !checkTimes.loaded && !checkTimes.request) checkTimes.load();
+  if (focus) $(`act-tab-${tab}`)?.focus();
+  announce(`${TABS.find(item => item.key === tab).label} shown`);
+}
+
+// A new conversation, in the composer, that starts from what the page shows.
+function startConversation(text, project = '') {
+  prefillNewConversation(text, null, null, project);
+  location.hash = 'new';
+}
+
+function askAboutNumbers() {
+  const set = Object.keys(FILTER_NAMES).filter(facet => filters[facet] !== '' && filters[facet] !== null);
+  const project = filters.project ? state.scoped.find(row => row.project.key === filters.project)?.project.path || '' : '';
+  startConversation(askPrompt({ ...tabContext(), tab, summary: summaryText(),
+    filterText: set.map(facet => `${FILTER_NAMES[facet].toLowerCase()} ${filterLabel(facet)}`).join(', ') }), project);
+}
+
+function pickCheck(index) {
+  const row = state.checks?.table.rows[index];
+  if (!row) return;
+  pickedCheck = row.key;
+  render();
+  announce(`${row.label} in ${row.project.label} charted below`);
+}
+
 function onClick(event) {
   const target = event.target;
+  const tabButton = target.closest('[data-tab]');
+  if (tabButton) { showTab(tabButton.dataset.tab); return; }
+  if (target.closest('[data-ask]')) { askAboutNumbers(); return; }
+  const speedUp = target.closest('[data-speedup]');
+  if (speedUp) {
+    const item = state.checks?.slower[+speedUp.dataset.speedup];
+    if (item) startConversation(speedUpPrompt(item), item.project.path);
+    return;
+  }
+  const checkRow = target.closest('[data-check]');
+  if (checkRow) { pickCheck(+checkRow.dataset.check); return; }
   const clear = target.closest('[data-clear]');
   if (clear) {
     const facet = clear.dataset.clear;
@@ -794,7 +936,7 @@ function onClick(event) {
   }
   if (target.closest('[data-range]')) { change({ range: target.closest('[data-range]').dataset.range }); return; }
   const retry = target.closest('[data-retry]');
-  if (retry) { (retry.dataset.retry === 'costs' ? costs : times).load(); return; }
+  if (retry) { ({ costs, checks: checkTimes }[retry.dataset.retry] || times).load(); return; }
   if (target.closest('#act-rhythm')) {
     const at = rhythmAt(event);
     if (!at) return;
@@ -828,9 +970,22 @@ function onClick(event) {
 function onKeyDown(event) {
   const target = event.target;
   delete view.dataset.pointer;
-  if ((event.key === 'Enter' || event.key === ' ') && target.matches?.('g[data-pick]')) {
+  if (target.matches?.('[role="tab"]')) {
+    const at = TABS.findIndex(item => item.key === target.dataset.tab);
+    const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showTab(TABS[(next + TABS.length) % TABS.length].key, { focus: true });
+    return;
+  }
+  if ((event.key === 'Enter' || event.key === ' ') && target.matches?.('g[data-pick], .act-row[data-pick]')) {
     event.preventDefault();
     pick(target.dataset.pick, target.dataset.value);
+    return;
+  }
+  if ((event.key === 'Enter' || event.key === ' ') && target.matches?.('.act-row[data-check]')) {
+    event.preventDefault();
+    pickCheck(+target.dataset.check);
     return;
   }
   const name = target.dataset?.plot;
@@ -860,6 +1015,12 @@ function onFocusOut(event) {
 
 function onChange(event) {
   if (event.target.id === 'act-range') change({ range: event.detail.value });
+  if (event.target.id === 'act-bgroup') {
+    breakdownGroup = event.detail.value;
+    sweep = true;
+    render();
+    return;
+  }
   if (event.target.id === 'act-group') {
     group = event.detail.value;
     // A row picked under the old grouping has no row to show it under the new one.
@@ -869,14 +1030,32 @@ function onChange(event) {
   }
 }
 
+const feedReady = feed => feed.loaded || feed.hydrated;
+
 // One read the server gives in batches: each answer says how many runs are
-// still to read, and the next request follows at once.
-function makeFeed(url, what, take) {
-  const feed = { request: null, timer: 0, pending: 0, failure: '', loaded: false, at: 0 };
+// still to read, and the next request follows at once. Complete snapshots are
+// kept in IndexedDB so reopening Activity paints at once and sends If-None-Match.
+function makeFeed(url, what, { cacheKey, take, clear }) {
+  const feed = { request: null, timer: 0, pending: 0, failure: '', loaded: false, hydrated: false, etag: '', at: 0, cacheReady: false };
   feed.stop = () => {
     clearTimeout(feed.timer);
     feed.request?.abort();
     feed.request = null;
+  };
+  const hydrate = async controller => {
+    if (feed.cacheReady || feed.loaded) return;
+    let timer = 0;
+    const cached = await Promise.race([
+      readActivityCache(cacheKey),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), CACHE_HYDRATE_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    feed.cacheReady = true;
+    if (!cached || feed.request !== controller || !active || feed.loaded) return;
+    take(cached.data, feed);
+    feed.etag = typeof cached.etag === 'string' ? cached.etag : '';
+    feed.hydrated = true;
+    if (!hot) render();
   };
   feed.load = async () => {
     if (!active) return;
@@ -887,16 +1066,38 @@ function makeFeed(url, what, take) {
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
     feed.failure = '';
     try {
-      const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      await hydrate(controller);
+      if (feed.request !== controller || !active) return;
+      const headers = feed.etag ? { 'If-None-Match': feed.etag } : undefined;
+      const response = await fetch(url, { cache: 'no-store', headers, signal: controller.signal });
+      if (feed.request !== controller || !active) return;
+      if (response.status === 304 && feedReady(feed)) {
+        feed.pending = 0;
+        feed.loaded = true;
+        feed.hydrated = false;
+        feed.at = Date.now();
+        feed.request = null;
+        if (!hot) render();
+        return;
+      }
       if (!response.ok) throw new Error(`Orc answered ${response.status}.`);
       const body = await response.json();
       if (feed.request !== controller || !active) return;
       take(body, feed);
       feed.pending = Number(body.pending) || 0;
+      const nextEtag = response.headers.get('ETag') || '';
+      feed.etag = feed.pending ? '' : nextEtag;
+      feed.hydrated = false;
       if (feed.pending) feed.timer = setTimeout(feed.load, PENDING_POLL_MS);
+      else writeActivityCache(cacheKey, { etag: nextEtag, data: body, savedAt: Date.now() });
     } catch (error) {
       // A newer request, or leaving the page, aborted this one.
       if (feed.request !== controller || !active || (controller.signal.aborted && !timedOut)) return;
+      if (feed.hydrated && !feed.loaded) {
+        clear();
+        feed.hydrated = false;
+        feed.etag = '';
+      }
       feed.pending = 0;
       feed.failure = `${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
     } finally {
@@ -911,13 +1112,25 @@ function makeFeed(url, what, take) {
   return feed;
 }
 
-const times = makeFeed('/api/timings', 'Run times', (body, feed) => {
-  // The first run times give the dots their sizes, so the charts sweep in with them.
-  if (!feed.loaded) sweep = true;
-  timingRows = Array.isArray(body.runs) ? body.runs : [];
+const times = makeFeed('/api/timings', 'Run times', {
+  cacheKey: 'timings',
+  take: (body, feed) => {
+    // The first run times give the dots their sizes, so the charts sweep in with them.
+    if (!feedReady(feed)) sweep = true;
+    timingRows = Array.isArray(body.runs) ? body.runs : [];
+  },
+  clear: () => { timingRows = []; },
 });
-const costs = makeFeed('/api/costs', 'Run costs', body => {
-  costRuns = body.runs && typeof body.runs === 'object' ? body.runs : {};
+const costs = makeFeed('/api/costs', 'Run costs', {
+  cacheKey: 'costs',
+  take: body => { costRuns = body.runs && typeof body.runs === 'object' ? body.runs : {}; },
+  clear: () => { costRuns = {}; },
+});
+// Read only once Verification opens: it reads every run's transcript.
+const checkTimes = makeFeed('/api/check-timings', 'Check times', {
+  cacheKey: 'checks',
+  take: body => { checkRaw = Array.isArray(body.checks) ? body.checks : []; },
+  clear: () => { checkRaw = []; },
 });
 
 export function mountActivityPage(host) {
@@ -936,9 +1149,10 @@ export function mountActivityPage(host) {
   }
   const wasActive = active;
   active = true;
-  if (!wasActive) sweep = times.loaded;
+  if (!wasActive) sweep = feedReady(times);
   render({ force: !wasActive });
   for (const feed of [times, costs]) if (!wasActive || !feed.request) feed.load();
+  if (tab === 'verification' && (!wasActive || !checkTimes.request)) checkTimes.load();
 }
 
 // The runs poll calls this. A repaint keeps focus and scroll, so only a reader
@@ -948,6 +1162,7 @@ export function refreshActivityPage() {
   render();
   if (!times.request && !times.pending) times.load();
   if (!costs.request && !costs.pending && Date.now() - costs.at >= COSTS_EVERY_MS) costs.load();
+  if (tab === 'verification' && !checkTimes.request && !checkTimes.pending && Date.now() - checkTimes.at >= COSTS_EVERY_MS) checkTimes.load();
 }
 
 export function unmountActivityPage() {
@@ -956,6 +1171,7 @@ export function unmountActivityPage() {
   painted = '';
   times.stop();
   costs.stop();
+  checkTimes.stop();
   resizeWatch?.disconnect();
   resizeWatch = null;
 }

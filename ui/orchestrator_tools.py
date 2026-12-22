@@ -68,7 +68,7 @@ TOOLS = [
          "conversation history. A role listed under routes in orchestrator_capabilities runs on its "
          "route's provider and model whatever target says, at an effort held inside the route's "
          "range and in Fast mode only when the route says so. For any other role, choose model/options from orchestrator_capabilities; the child "
-         "runs on the coordinator's provider, omitted model/effort use Opus 5.5 or Sol 6.2 at medium, "
+         "runs on the coordinator's provider, omitted model/effort use Orc's own default model at medium, "
          "and explicit choices win. Permissions and Fast inherit. State the child's file "
          "ownership and deliverable in the task. Shared isolation uses the parent checkout; worktree isolation starts "
          "from its current commit and does not copy uncommitted changes. Prefer async for independent "
@@ -87,12 +87,28 @@ TOOLS = [
           "clientRequestId": string_schema(),
           "title": string_schema("Short topic-specific title for the child run, at most 60 characters. "
                                  "Describe the work, for example Compare OSRS item data sources."),
+          "handle": string_schema("Optional short @name handle for the Swarm map and board, e.g. sweep, tests, trace, check."),
+          "handoffTo": string_schema("Optional @name handle this worker hands off to when done."),
+          "handoffLabel": string_schema("Optional short label for the handoff arrow on the Swarm map."),
           "phase": string_schema(
               "Optional execution phase; mechanical phases (check, postcard, manifest, verify, ship) "
               "route to fast low-effort models unless explicitly overridden.",
               values=phase_routing.ALL_PHASES),
           "runtimeMode": string_schema(values=("inherit", "default", "auto", "bypassPermissions", "danger-full-access"))},
          ("task", "role")),
+    tool("add_design_variant",
+         "Design runs only, and only when the user asks for it: add one more variant to this run's "
+         "comparison on the agent, model, effort and Fast they name, such as Astra 6.3 on codex at "
+         "max effort. Orc checks it as the composer would and answers with its letter; delegate it "
+         "with role design and a target matching the returned variant, from the next round on. A "
+         "refusal names the reason: say it to the user as written.",
+         {"agent": string_schema("Agent that draws the variant, such as claude or codex."),
+          "model": string_schema("Model id, as the composer lists it."),
+          "effort": string_schema(), "fast": {"type": ["boolean", "string"]},
+          "variation": string_schema(values=("subtle", "balanced", "bold", "wild")),
+          "note": string_schema("Extra direction for this variant."),
+          "label": string_schema("Short name shown on the variant, such as Astra 6.3.")},
+         ("agent", "model")),
     tool("task_status",
          "Read a delegated task belonging to this parent. A completed turn with live nested tasks "
          "is not task completion. The final summary remains stable after publication. Reading a "
@@ -166,5 +182,17 @@ TOOLS = [
          {"missionId": MISSION_ID,
           "checkMergeability": {"type": "boolean"}},
          (), readonly=True),
+    tool("swarm_board_read",
+         "Read the Swarm's durable shared board messages, active members, handoffs, and blockers.",
+         {}, (), readonly=True),
+    tool("swarm_board_post",
+         "Post a message, handoff, or blocker to the Swarm's durable shared board. Mentioning "
+         "@name wakes the named worker or coordinator so teammates can coordinate across restarts.",
+         {"text": string_schema("Message text; use @name to mention and wake a worker or @coordinator."),
+          "kind": string_schema("Post kind.", values=("message", "handoff", "blocker", "status")),
+          "to": string_schema("Optional @name target handle to wake."),
+          "handoffLabel": string_schema("Optional short label shown on the map arrow for handoffs."),
+          "file": string_schema("Optional repository-relative file this note refers to.")},
+         ("text",)),
 ]
 TOOLS_BY_NAME = {item["name"]: item for item in TOOLS}

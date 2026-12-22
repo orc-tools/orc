@@ -1,4 +1,6 @@
-import { esc, relativeStamp } from '/js/core.js';
+import { cover, icon, library, repoLabel, repoOptions } from './library.js';
+import { dayLabel, dueHtml, plural } from './features.js';
+import { esc } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -20,7 +22,10 @@ export function relTime(iso) {
   if (!iso) return '';
   const dt = new Date(iso);
   if (!Number.isFinite(dt.getTime())) return '';
-  return relativeStamp(dt).replace(/^./, c => c.toLowerCase());
+  const minutes = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 60000));
+  if (minutes < 60) return minutes ? minutes + 'm' : 'now';
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h';
+  return Math.floor(minutes / 1440) + 'd';
 }
 
 export function renderMd(text) {
@@ -31,89 +36,13 @@ export function renderMd(text) {
 
 function modelLabel(models, modelId, effort) {
   const found = (models || []).find(m => m.id === modelId);
-  const base = found ? found.label : (modelId || 'Sonnet 5.5');
+  const base = found ? found.label : (modelId || 'Default model');
   return effort ? `${base} ${effort.charAt(0).toUpperCase() + effort.slice(1)}` : base;
 }
 
 function renderProgressBar(pct, label) {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   return `<div class="cmp-progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${clamped}" aria-valuemin="0" aria-valuemax="100"><div class="cmp-progress-fill" style="width:${clamped}%"></div></div>`;
-}
-
-function renderRail(campaigns, activeSlug) {
-  const rows = campaigns.map(c => {
-    const counts = c.runCounts || {};
-    const linearKey = c.linear?.key || (c.linear?.projectName ? 'Linear' : '');
-    const repoLabel = (c.repos || []).map(r => c.repoLabels?.[r] || r.split('/').pop()).slice(0, 1).join('');
-    const subParts = [repoLabel, linearKey ? `Linear ${linearKey}` : ''].filter(Boolean);
-    const active = c.slug === activeSlug;
-    return `<button type="button" class="cmp-rail-item${active ? ' is-active' : ''}" data-select-campaign="${esc(c.slug)}" aria-current="${active ? 'page' : 'false'}">
-      <div class="cmp-rail-row">
-        <span class="cmp-rail-name">${esc(c.name)}</span>
-        ${c.readyDrafts > 0 ? '<span class="cmp-dot cmp-dot-accent" title="Draft ready for review"></span>' : ''}
-      </div>
-      ${subParts.length ? `<div class="cmp-rail-sub">${esc(subParts.join(' · '))}</div>` : ''}
-      <div class="cmp-rail-stats">
-        <span><i class="cmp-dot cmp-dot-green"></i>${counts.merged || 0}/${counts.total || 0} merged</span>
-        ${counts.running > 0 ? `<span><i class="cmp-dot cmp-dot-accent"></i>${counts.running} working</span>` : ''}
-        ${counts.ship > 0 ? `<span><i class="cmp-dot cmp-dot-orange"></i>${counts.ship} at Ship</span>` : ''}
-      </div>
-    </button>`;
-  }).join('');
-
-  return `<aside class="cmp-rail" aria-label="Campaigns list">
-    <div class="cmp-rail-head">
-      <h2>Campaigns</h2>
-      <orc-split-button class="cmp-new-split" variant="ghost" size="compact" label="New campaign" menu-label="More ways to create a campaign">
-        <button type="button" class="cmp-btn cmp-btn-compact cmp-new-split-main" data-action="open-blank">New</button>
-        <button type="button" slot="menu" role="menuitem" class="cmp-split-item" data-action="open-import">New from Linear</button>
-      </orc-split-button>
-    </div>
-    <div class="cmp-rail-list">
-      ${rows || `<div class="cmp-rail-empty">
-        <p>No campaigns yet.</p>
-        <p class="cmp-muted">Create a new campaign or import one from Linear to share living context across Orc runs.</p>
-      </div>`}
-    </div>
-  </aside>`;
-}
-
-function renderHeader(detail, activeTab) {
-  const c = detail.campaign;
-  const linear = c.linear || {};
-  const counts = c.runCounts || {};
-  const repoChips = (c.repos || []).map(r => `<span class="cmp-chip">${esc(c.repoLabels?.[r] || r.split('/').pop())}</span>`).join('');
-  const linearChip = linear.projectName
-    ? `<span class="cmp-chip">${esc(`Linear · ${linear.teamName || linear.projectName}`)}</span>`
-    : '';
-  const pctChip = `<span class="cmp-chip">${c.progressPercent || 0}% complete</span>`;
-  const autoCount = (detail.automations || []).filter(a => a.enabled).length;
-  const runCount = counts.total || 0;
-  const readyDrafts = (detail.drafts || []).filter(d => d.status === 'ready').length;
-
-  const tabs = [
-    ['overview', 'Overview & Chat'],
-    ['context', 'Context & Decisions'],
-    ['diagram', 'Diagram'],
-    ['automations', `Automations (${autoCount})`],
-    ['runs', `Runs (${runCount})`],
-  ];
-
-  return `<header class="cmp-head">
-    <div class="cmp-head-top">
-      <div class="cmp-head-title-wrap">
-        <h1 id="campaigns-title">${esc(c.name)}</h1>
-        <div class="cmp-head-chips">${linearChip}${repoChips}${pctChip}</div>
-      </div>
-      <div class="cmp-head-actions">
-        ${readyDrafts > 0 ? `<button type="button" class="cmp-btn cmp-btn-compact cmp-btn-notice" data-tab="automations">${ICONS.bell}<span>${readyDrafts} draft ready</span></button>` : ''}
-        ${linear.projectId ? `<button type="button" class="cmp-btn cmp-btn-compact" data-action="sync-linear" title="Sync Linear project issues">${ICONS.refresh}<span>Sync Linear</span></button>` : ''}
-      </div>
-    </div>
-    <nav class="cmp-tabs" role="tablist" aria-label="Campaign sections">
-      ${tabs.map(([id, label]) => `<button type="button" role="tab" class="cmp-tab${activeTab === id ? ' is-active' : ''}" data-tab="${id}" aria-selected="${activeTab === id ? 'true' : 'false'}">${esc(label)}</button>`).join('')}
-    </nav>
-  </header>`;
 }
 
 function renderCardPill(card) {
@@ -128,33 +57,13 @@ function renderCardPill(card) {
   </${endTag}>`;
 }
 
-function renderOverviewTab(detail, state) {
+function composer(detail, state) {
   const c = detail.campaign;
-  const counts = c.runCounts || {};
-  const linear = c.linear || {};
-  const dc = detail.decisionCounts || {};
   const turns = detail.chat || [];
   const chatRunning = detail.chatState?.running;
   const models = detail.models || [];
-  const selectedModel = state.chatModel || c.defaultModel || 'claude-opus-5-5';
+  const selectedModel = state.chatModel || c.defaultModel || models[0]?.id;
   const selectedEffort = state.chatEffort || c.defaultEffort || 'high';
-
-  const summaryStrip = `<div class="cmp-summary-strip">
-    <div class="cmp-summary-runs">
-      <div class="cmp-summary-heading">${counts.total || 0} Linked Runs</div>
-      <div class="cmp-summary-dots">
-        <span><i class="cmp-dot cmp-dot-green"></i>${counts.merged || 0} merged</span>
-        <span><i class="cmp-dot cmp-dot-accent"></i>${counts.running || 0} running</span>
-        <span><i class="cmp-dot cmp-dot-orange"></i>${counts.ship || 0} at Ship</span>
-      </div>
-    </div>
-    <div class="cmp-summary-linear">
-      <div class="cmp-summary-linear-row">
-        <span>${linear.issuesTotal ? `Linear Progress: ${linear.issuesDone}/${linear.issuesTotal} issues done` : `Campaign Progress: ${c.progressPercent || 0}%`}</span>
-      </div>
-      ${renderProgressBar(c.progressPercent || 0, 'Campaign progress')}
-    </div>
-  </div>`;
 
   const chatMessages = turns.length
     ? turns.map(t => {
@@ -165,16 +74,13 @@ function renderOverviewTab(detail, state) {
         ? `<div class="cmp-msg-cards">${t.cards.map(renderCardPill).join('')}</div>`
         : '';
       const bodyHtml = t.pending
-        ? `<div class="pending-status">Reading campaign context…</div>`
+        ? `<div class="pending-status">Reading the feature's context…</div>`
         : t.error
           ? `<p class="cmp-error-text">${esc(t.error)}</p>`
           : `<div class="cmp-md">${renderMd(t.text)}</div>`;
       return `<div class="cmp-msg cmp-msg-assistant"><div class="cmp-msg-bubble">${bodyHtml}${cardsHtml}</div></div>`;
     }).join('')
-    : `<div class="cmp-chat-empty">
-      <p class="cmp-chat-empty-title">Grounded Campaign Chat</p>
-      <p class="cmp-muted">Ask questions grounded in <code>context.md</code>, <code>decisions.md</code>, Linear issues, and linked runs — or schedule reminders and automations naturally (for example: <em>"Every Monday at 10am draft me a Linear update in Sonnet 5.5 medium, and remind me to check in next Wednesday"</em>).</p>
-    </div>`;
+    : '<p class="cmp-muted">Ask a question or schedule a reminder to start a conversation.</p>';
 
   const modelOptions = models.map(m =>
     `<option value="${esc(m.id)}"${m.id === selectedModel ? ' selected' : ''}>${esc(m.label || m.id)}</option>`
@@ -184,51 +90,136 @@ function renderOverviewTab(detail, state) {
   ).join('');
 
   const composer = `<div class="cmp-composer">
-    <textarea id="cmp-chat-input" rows="2" placeholder="Ask with full campaign context, update context.md, or spin up a run…" aria-label="Campaign chat prompt">${esc(state.chatDraft || '')}</textarea>
+    <textarea id="cmp-chat-input" rows="2" placeholder="Ask about this feature or set a reminder…" aria-label="Feature chat prompt">${esc(state.chatDraft || '')}</textarea>
     <div class="cmp-composer-foot">
       <div class="cmp-composer-pickers">
         <orc-select id="cmp-chat-model" size="compact" aria-label="Chat model">${modelOptions}</orc-select>
         <orc-select id="cmp-chat-effort" size="compact" aria-label="Chat effort">${effortOptions}</orc-select>
       </div>
       <div class="cmp-composer-btns">
+        <button class="pj-link pj-history" data-action="history" aria-label="Chat history" aria-expanded="${!!state.history}">${icon('chat')}<span>Chat history</span></button>
         ${chatRunning ? `<button type="button" class="cmp-btn cmp-btn-compact" data-action="stop-chat">Stop</button>` : ''}
-        <button type="button" class="cmp-btn cmp-btn-primary cmp-btn-compact" data-action="send-chat" ${chatRunning ? 'disabled' : ''}>Send</button>
+        <button type="button" class="cmp-btn cmp-btn-primary cmp-btn-compact" aria-label="Send" data-action="send-chat" ${chatRunning ? 'disabled' : ''}>${icon('up')}</button>
       </div>
     </div>
   </div>`;
 
-  const upcomingRows = (detail.upcoming || []).slice(0, 4).map(u =>
-    `<div class="cmp-upcoming-row"><span class="cmp-upcoming-when">${esc(u.whenLabel)}</span><span class="cmp-upcoming-title">${esc(u.title)}</span></div>`
-  ).join('');
+  return `${state.history ? `<div class="cmp-chat-stream" id="cmp-chat-stream" aria-live="polite">${chatMessages}</div>` : ''}${composer}`;
+}
 
-  const rightRail = `<aside class="cmp-right-rail" aria-label="Campaign quick overview">
-    <button type="button" class="cmp-card cmp-card-link" data-tab="context">
-      <div class="cmp-card-title">Cached Context</div>
-      <div class="cmp-card-meta"><code>context.md</code> · Updated ${esc(relTime(c.contextUpdatedAt) || 'just now')}</div>
-      <div class="cmp-card-sub">Inherited by ${counts.total || 0} run${counts.total === 1 ? '' : 's'}</div>
-    </button>
-    <button type="button" class="cmp-card cmp-card-link" data-tab="context">
-      <div class="cmp-card-title">Decisions</div>
-      <div class="cmp-card-meta">${dc.included || 0} included · ${dc.excluded || 0} excluded${dc.decided ? ` · ${dc.decided} decided` : ''}</div>
-    </button>
-    <div class="cmp-card">
-      <div class="cmp-card-title">Upcoming</div>
-      ${upcomingRows || '<p class="cmp-muted cmp-small">No scheduled reminders or runs yet.</p>'}
-    </div>
-    <div class="cmp-card cmp-quick-actions">
-      ${linear.projectId ? `<button type="button" class="cmp-btn" data-action="draft-linear">Draft Linear update</button>` : ''}
-      <button type="button" class="cmp-btn" data-action="draft-notion">Export Notion doc</button>
-      <button type="button" class="cmp-btn" data-action="open-new-run">New run</button>
-    </div>
-  </aside>`;
+function recentRuns(detail) {
+  const rows = (detail.runs || []).slice(0, 5);
+  const count = detail.campaign.runCounts?.total || rows.length;
+  const list = rows.map(run => {
+    const mark = { merged: 'merge', ship: 'ship', running: 'run' }[run.bucket] || 'file';
+    return `<a class="pj-item pj-run" href="#${encodeURIComponent(run.id)}">
+      <span>${esc(run.title || run.id)}</span><code>${esc(run.linearRef || '')}</code>
+      <span class="pj-${esc(run.bucket)}">${icon(mark)} ${esc(run.stateLabel)}</span>
+      <small>${esc(relTime(run.updatedAt))}</small></a>`;
+  }).join('');
+  return `<section class="pj-recent">
+    <header class="pj-row"><h2>${rows.length ? 'Recent runs' : 'No runs yet'}</h2>
+      <div class="pj-actions"><button class="pj-link" data-tab="runs">${icon('link')} Link run</button>
+        ${count ? `<button class="pj-link" data-tab="runs">View all ${count} ${icon('arrow')}</button>` : ''}
+      </div>
+    </header>
+    ${list || '<p>Your first run will use this feature’s brief and context.</p>'}
+  </section>`;
+}
 
-  return `<div class="cmp-overview-grid">
-    <div class="cmp-overview-main">
-      ${summaryStrip}
-      <div class="cmp-chat-stream" id="cmp-chat-stream">${chatMessages}</div>
-      ${composer}
+function schedules(detail) {
+  const jobs = detail.automations || [];
+  const drafts = (detail.drafts || []).filter(d => d.status === 'ready');
+  const review = drafts.map(d => `<button class="pj-item" data-action="open-draft" data-draft-id="${esc(d.id)}">
+    <span>${icon('edit')} ${esc(d.title || 'Update')}</span><span class="pj-ship">Review draft</span>${icon('right')}</button>`);
+  const rows = jobs.filter(a => !drafts.some(d => d.automationId === a.id)).map(a =>
+    `<button class="pj-item" data-tab="automations"><span>${icon('calendar')} ${esc(a.title)}</span>
+      <small>${a.enabled ? esc(a.whenLabel || 'Scheduled') : 'Paused'}</small>${icon('right')}</button>`);
+  return `<section class="pj-autos">
+    <header class="pj-row"><h2>Automations</h2><button class="pj-link" data-tab="automations">
+      ${jobs.length ? 'View all ' + jobs.length : 'Set up'} ${icon('arrow')}</button></header>
+    ${[...review, ...rows].slice(0, 2).join('') || '<p>Schedule an update or a reminder in chat.</p>'}
+  </section>`;
+}
+
+export function memories(project, repo, data) {
+  const rows = data?.memories?.filter(m => !m.archived) || [];
+  const count = data?.total ?? rows.length;
+  const pinned = data?.pinned ?? rows.filter(m => m.pinned).length;
+  const button = !repo ? '<button class="pj-link" data-tab="runs">Choose a project</button>' :
+    `<button class="pj-link" data-action="memories">${count ? 'View all ' + count : 'Manage'} ${icon('arrow')}</button>`;
+  const label = esc(repoLabel(project, repo));
+  const note = !repo ? 'Put this feature under a project to use its memories.' : !data ? 'Loading memories…' :
+    data.error ? esc(data.error) : data.off ? 'Memory is off for every project' : !data.enabled ? `Memory is off for ${label}` :
+    (rows.length ? `Kept for ${label} and shared by all its features` : `No memories yet for ${label}`)
+      + (pinned ? ` · ${pinned} pinned` : '') + (data.recall ? '' : ' · Paused');
+  return `<header class="pj-row"><h2>Memories</h2>${button}</header><small>${note}</small>
+    ${rows.slice(0, 2).map(m => `<p${m.pinned ? ' class="pj-memory-pinned"' : ''}>${icon(m.pinned ? 'pin' : 'bookmark')}<span>${esc(m.text)}</span>${m.pinned ? '<span class="pj-memory-tag">Pinned</span>' : ''}</p>`).join('')}`;
+}
+
+function linearProjects(p) {
+  const rows = (p.linearProjects || []).map(project => {
+    const name = esc(project.projectName);
+    const when = project.completedAt ? `<span class="pf-tag pf-ok">Completed ${esc(dayLabel(project.completedAt))}</span>`
+      : project.targetDate ? `<span class="pf-num">Target ${esc(dayLabel(project.targetDate))}</span>`
+        : '<span class="pf-quiet">No target date</span>';
+    return `<li><span>${project.url ? `<a href="${esc(project.url)}" target="_blank" rel="noopener">${name}</a>` : name}</span>
+      <span class="pf-num pf-quiet">${project.issuesDone || 0} of ${plural(project.issuesTotal || 0, 'issue')}</span>${when}
+      <button class="pj-link" data-action="unlink-linear" data-project-id="${esc(project.projectId)}" aria-label="Unlink ${name}">Unlink</button></li>`;
+  }).join('');
+  return `<section class="pj-linear"><h2>Linear projects</h2>
+    ${rows ? `<ul role="list">${rows}</ul>
+      <p class="pj-fine">The deadline is the latest target date in Linear. Change it there.</p>`
+    : '<p class="pj-fine">Link a Linear project to follow its issues and take its target date as the deadline.</p>'}
+    <div class="pj-linear-acts"><button class="pj-link" data-action="open-link-linear">${rows ? 'Link another Linear project' : 'Link a Linear project'}</button>
+    ${rows ? '<button class="pj-link" data-action="sync-linear">Sync now</button>' : ''}</div>
+  </section>`;
+}
+
+// A feature's page. The left column says what it is, the right what is happening.
+function workspace(detail, state) {
+  const p = detail.campaign;
+  const { repos = [], linear } = p;
+  const repo = state.memoryRepo;
+  const home = detail.homes?.[0];
+  const brief = detail.context?.split(/^## Brief[ \t]*\r?$/m)[1]?.split(/^## /m)[0].trim() || linear?.description;
+  const link = (tab, mark, name, value) => `<button class="pj-item" data-tab="${tab}">
+    <span>${icon(mark)} ${name}</span><small>${esc(String(value))}</small>${icon('right')}</button>`;
+  // Linear owns a linked feature's date; one with no Linear project keeps its own.
+  const deadline = p.done ? '<span class="pf-tag pf-ok">Done</span>'
+    : p.linearProjects?.length ? dueHtml(p.deadline)
+      : `${p.deadline ? dueHtml(p.deadline) : ''}<label>Deadline <input type="date" id="pf-due" value="${esc(p.deadline?.date || '')}"></label>`;
+  return `<div class="pj-work">
+    <div class="pj-side">
+      ${home ? `<button class="pj-back pj-link" data-open-project="${esc(home.path)}">${icon('back')} ${esc(home.name)}</button>`
+        : `<a class="pj-back pj-link" href="#campaigns">${icon('back')} Projects</a>`}
+      <div class="pj-art">${cover(p.slug, true)}</div>
+      <header class="pj-head"><h1 id="campaigns-title">${esc(p.name)}</h1>
+        <div class="pj-facts">${deadline}
+          ${linear ? `<span class="pf-num">${linear.issuesDone || 0} of ${plural(linear.issuesTotal || 0, 'issue')} done</span>` : ''}
+          ${p.runCounts?.total ? `<span class="pf-num">${p.runCounts.merged || 0} of ${plural(p.runCounts.total, 'run')} merged</span>` : ''}
+          ${repos.length > 1 ? `<orc-select size="compact" id="pj-repository" aria-label="Project whose memories show">
+            ${repoOptions(repos, repo, path => repoLabel(p, path))}</orc-select>` : ''}
+          <button class="pj-link" data-action="rename-feature">Rename</button>
+        </div></header>
+      ${linearProjects(p)}
+      <section class="pj-brief"><h2>Feature brief</h2>
+        <p>${esc(brief || 'Add a brief in context notes.')}</p>
+        ${link('context','file','Context notes',relTime(p.contextUpdatedAt))}
+        ${link('context','decisions','Decisions',detail.decisions?.length || 'Add')}
+        ${link('diagram','diagram','Diagram',detail.diagrams?.[0]?.name || 'Add')}
+      </section>
+      <section class="pj-memory">${memories(p, repo, state.memory)}</section>
     </div>
-    ${rightRail}
+    <div class="pj-main">
+      <div class="pj-top">
+        <button class="cmp-btn" data-action="set-done" data-done="${!p.done}">${p.done ? 'Bring back' : 'Mark done'}</button>
+        <button class="cmp-btn cmp-btn-primary" data-action="open-new-run">${ICONS.plus} New run</button>
+      </div>
+      <section class="pj-chat">${composer(detail, state)}</section>
+      ${recentRuns(detail)}
+      ${schedules(detail)}
+    </div>
   </div>`;
 }
 
@@ -430,7 +421,7 @@ function renderAutomationsTab(detail, state) {
   </div>`).join('');
 
   const modelOpts = models.map(m =>
-    `<option value="${esc(m.id)}"${m.id === 'claude-sonnet-5-5' ? ' selected' : ''}>${esc(m.label || m.id)}</option>`
+    `<option value="${esc(m.id)}"${m.id === detail.automationModel ? ' selected' : ''}>${esc(m.label || m.id)}</option>`
   ).join('');
 
   const createForm = state.addingAutomation
@@ -509,16 +500,16 @@ function renderRunsTab(detail, state) {
     </div>`;
   }).join('');
 
-  const repoOpts = repos.map((r, idx) =>
-    `<option value="${esc(r)}"${idx === 0 ? ' selected' : ''}>${esc(c.repoLabels?.[r] || r)}</option>`
+  const repoOpts = repos.map(r =>
+    `<option value="${esc(r)}"${r === state.memoryRepo ? ' selected' : ''}>${esc(c.repoLabels?.[r] || r)}</option>`
   ).join('');
 
   const newRunForm = state.launchingRun
     ? `<div class="cmp-card cmp-auto-form">
-        <div class="cmp-card-head"><h3>New Campaign Run</h3></div>
+        <div class="cmp-card-head"><h3>New run</h3></div>
         <div class="cmp-form-grid">
-          <label>Repository
-            <orc-select id="cmp-run-repo" size="compact" aria-label="Target repository">${repoOpts || '<option value="" selected>No repo linked</option>'}</orc-select>
+          <label>Project
+            <orc-select id="cmp-run-repo" size="compact" aria-label="Project to run in">${repoOpts || '<option value="" selected>No project yet</option>'}</orc-select>
           </label>
           <label>Mode
             <orc-select id="cmp-run-mode" size="compact" aria-label="Launch mode">
@@ -527,6 +518,7 @@ function renderRunsTab(detail, state) {
             </orc-select>
           </label>
         </div>
+        <p class="pj-recall cmp-muted" role="status"></p>
         <label class="cmp-form-block">Prompt (automatically inherits context.md and decisions.md)<textarea id="cmp-run-prompt" rows="3" placeholder="What should this child run implement?">${esc(state.newRunPrompt || '')}</textarea></label>
         <div class="cmp-btn-row">
           <button type="button" class="cmp-btn cmp-btn-compact" data-action="cancel-new-run">Cancel</button>
@@ -554,48 +546,59 @@ function renderRunsTab(detail, state) {
 
   return `<div class="cmp-runs-wrap">
     <div class="cmp-section-head">
-      <h2>Linked Orc Runs</h2>
+      <h2>Linked runs</h2>
       <div class="cmp-btn-row">
         ${linkPicker}
         <button type="button" class="cmp-btn cmp-btn-primary cmp-btn-compact" data-action="open-new-run">${ICONS.plus}<span>New run</span></button>
       </div>
     </div>
+    ${Object.keys(detail.projects || {}).some(path => !repos.includes(path)) ? `<div class="cmp-link-existing">
+      <orc-select id="pj-link-repo" size="compact" aria-label="Repository to link">
+        ${repoOptions(Object.keys(detail.projects).filter(path => !repos.includes(path)), '', path => detail.projects[path] || path.split('/').pop())}
+      </orc-select><button class="cmp-btn" data-action="link-repository">${repos.length ? 'Show under this project too' : 'Put under this project'}</button></div>` :
+      !repos.length ? '<a href="#settings/projects">Add a project in Settings</a>' : ''}
     ${newRunForm}
     <div class="cmp-runs-list">
-      ${runRows || '<p class="cmp-muted">No linked runs yet. Start a run above and it will inherit this campaign’s context.md and decisions.md.</p>'}
+      ${runRows || '<p class="cmp-muted">No runs yet. Start a run above and it will inherit this feature’s context.md and decisions.md.</p>'}
     </div>
-    ${issues.length ? `<div class="cmp-section-head cmp-section-spaced"><h2>Linear Project Issues</h2></div>
+    ${c.linearProjects?.length ? `<div class="cmp-btn-row"><button class="cmp-btn" data-action="sync-linear">Sync Linear</button>
+      <button class="cmp-btn" data-action="draft-linear">Draft Linear update</button></div>` : ''}
+    ${issues.length ? `<div class="cmp-section-head cmp-section-spaced"><h2>Linear issues</h2></div>
     <div class="cmp-issues-list">${issueRows}</div>` : ''}
   </div>`;
 }
 
-function renderImportDrawer(state, listData) {
+// The drawer that makes a feature: blank, or from one or more Linear projects.
+// In `link` mode it adds Linear projects to the feature that is open.
+function renderImportDrawer(state, listData, detail) {
   if (!state.importOpen) return '';
   const mode = state.importMode || 'blank';
-  const linearProjects = state.linearProjects || [];
+  const linking = mode === 'link';
+  const taken = new Set(linking ? (detail?.campaign.linearProjects || []).map(p => p.projectId) : []);
+  const linearProjects = (state.linearProjects || []).filter(p => !taken.has(p.projectId));
   const query = (state.importSearch || '').trim().toLowerCase();
   const filtered = query
     ? linearProjects.filter(p => `${p.projectName} ${p.teamName} ${p.key}`.toLowerCase().includes(query))
     : linearProjects;
-  const selectedId = state.selectedLinearId || filtered[0]?.projectId || '';
+  const picked = state.selectedLinearIds;
   const repos = Object.entries(listData?.projects || {});
   const selectedRepo = state.importRepo ?? (repos[0]?.[0] || '');
 
   const projectCards = filtered.map(p => {
-    const selected = p.projectId === selectedId;
+    const selected = picked.has(p.projectId);
     const pct = p.issuesTotal ? Math.round((p.issuesDone / p.issuesTotal) * 100) : 0;
-    return `<button type="button" class="cmp-import-proj${selected ? ' is-selected' : ''}" data-select-linear="${esc(p.projectId)}">
+    return `<button type="button" class="cmp-import-proj${selected ? ' is-selected' : ''}" aria-pressed="${selected}" data-select-linear="${esc(p.projectId)}">
       <div class="cmp-import-proj-head">
         <span class="cmp-import-check">${selected ? ICONS.check : ''}</span>
         <span class="cmp-import-proj-name">${esc(p.projectName)}</span>
       </div>
-      <div class="cmp-import-proj-meta">${p.issuesTotal || 0} issues · ${esc(p.teamName || 'Linear')}</div>
+      <div class="cmp-import-proj-meta">${plural(p.issuesTotal || 0, 'issue')} · ${esc(p.teamName || 'Linear')}${p.targetDate ? ` · Target ${esc(dayLabel(p.targetDate))}` : ''}</div>
       ${renderProgressBar(pct, p.projectName)}
     </button>`;
   }).join('');
 
   const repoOpts = [
-    `<option value=""${!selectedRepo ? ' selected' : ''}>Choose repository…</option>`,
+    `<option value=""${!selectedRepo ? ' selected' : ''}>Choose project…</option>`,
     ...repos.map(([path, slug]) =>
       `<option value="${esc(path)}"${path === selectedRepo ? ' selected' : ''}>${esc(slug || path.split('/').pop())}</option>`
     ),
@@ -604,38 +607,41 @@ function renderImportDrawer(state, listData) {
   const linearBody = state.linearError
     ? `<div class="cmp-notice-inline">
         <p>${esc(state.linearError)}</p>
-        <p class="cmp-muted cmp-small">Save <code>LINEAR_API_KEY</code> in <a class="cmp-link" href="#settings/secrets">Settings → Secrets</a>, or switch to New.</p>
+        <p class="cmp-muted cmp-small">Save <code>LINEAR_API_KEY</code> in <a class="cmp-link" href="#settings/secrets">Settings → Secrets</a>${linking ? '' : ', or switch to New'}.</p>
       </div>`
     : state.linearLoading
       ? '<div class="pending-status">Loading Linear projects…</div>'
       : `<div class="cmp-import-list">${projectCards || '<p class="cmp-muted cmp-small">No matching Linear projects found.</p>'}</div>`;
+  const search = `<label class="cmp-search-box">${ICONS.search}<input id="cmp-import-search" type="search" value="${esc(state.importSearch || '')}" placeholder="Search Linear projects…" aria-label="Search Linear projects"></label>
+    <p class="cmp-muted cmp-small">${linking ? 'Pick the Linear projects to add to this feature.' : 'Pick one or more. Together they make one feature, named after the first.'}</p>${linearBody}`;
+  const heading = linking ? 'Link Linear projects' : mode === 'linear' ? 'Import from Linear' : 'New feature';
+  const count = filtered.filter(p => picked.has(p.projectId)).length;
 
-  const heading = mode === 'linear' ? 'New Campaign from Linear' : 'New Campaign';
-
-  return `<aside class="cmp-drawer" role="dialog" aria-label="${heading}">
+  return `<div class="cmp-drawer" role="dialog" aria-label="${heading}">
     <div class="cmp-drawer-head">
       <h2>${heading}</h2>
       <button type="button" class="cmp-icon-btn" data-action="close-import" aria-label="Close drawer">${ICONS.close}</button>
     </div>
-    <div class="cmp-drawer-mode">
+    ${linking ? '' : `<div class="cmp-drawer-mode">
       <button type="button" class="cmp-seg-btn${mode === 'blank' ? ' is-active' : ''}" data-import-mode="blank">New</button>
       <button type="button" class="cmp-seg-btn${mode === 'linear' ? ' is-active' : ''}" data-import-mode="linear">From Linear</button>
-    </div>
+    </div>`}
     <div class="cmp-drawer-body">
-      ${mode === 'linear'
-        ? `<label class="cmp-search-box">${ICONS.search}<input id="cmp-import-search" type="search" value="${esc(state.importSearch || '')}" placeholder="Search Linear projects…" aria-label="Search Linear projects"></label>${linearBody}`
-        : `<label class="cmp-field-label">Campaign name<input id="cmp-blank-name" type="text" value="${esc(state.blankName || '')}" placeholder="e.g. Anonymous Subdomains"></label>
-           <label class="cmp-field-label">Brief / goal<textarea id="cmp-blank-brief" rows="3" placeholder="What is this campaign trying to ship? (optional — seeds context.md)">${esc(state.blankBrief || '')}</textarea></label>`}
-      <label class="cmp-field-label">Repository
-        <orc-select id="cmp-import-repo" aria-label="Target repository">${repoOpts}</orc-select>
+      ${mode !== 'blank' ? search
+        : `<label class="cmp-field-label">Feature name<input id="cmp-blank-name" type="text" value="${esc(state.blankName || '')}" placeholder="e.g. Anonymous access"></label>
+           <label class="cmp-field-label">Brief / goal<textarea id="cmp-blank-brief" rows="3" placeholder="What is this feature trying to ship? (optional — seeds context.md)">${esc(state.blankBrief || '')}</textarea></label>
+           <label class="cmp-field-label">Deadline (optional)<input id="cmp-blank-due" type="date" value="${esc(state.blankDue || '')}"></label>`}
+      ${linking ? '' : `<label class="cmp-field-label">Project
+        <orc-select id="cmp-import-repo" aria-label="Project this feature belongs to">${repoOpts}</orc-select>
       </label>
+      <p class="pj-recall cmp-muted" role="status"></p>
       ${mode === 'linear' ? `<label class="cmp-check-row"><input id="cmp-seed-context" type="checkbox" ${state.seedContext !== false ? 'checked' : ''}><span>Seed <code>context.md</code> from brief</span></label>` : ''}
-      <label class="cmp-check-row"><input id="cmp-enable-presets" type="checkbox" ${state.enablePresets !== false ? 'checked' : ''}><span>Enable recommended automations</span></label>
+      <label class="cmp-check-row"><input id="cmp-enable-presets" type="checkbox" ${state.enablePresets !== false ? 'checked' : ''}><span>Enable recommended automations</span></label>`}
     </div>
     <div class="cmp-drawer-foot">
-      <button type="button" class="cmp-btn cmp-btn-primary cmp-btn-full" data-action="create-campaign">Create Campaign</button>
+      <button type="button" class="cmp-btn cmp-btn-primary cmp-btn-full" data-action="${linking ? 'link-linear' : 'create-campaign'}" ${mode !== 'blank' && !count ? 'disabled' : ''}>${linking ? `Link ${count ? plural(count, 'project') : 'projects'}` : 'Create feature'}</button>
     </div>
-  </aside>`;
+  </div>`;
 }
 
 function renderDraftDrawer(detail, state) {
@@ -643,7 +649,7 @@ function renderDraftDrawer(detail, state) {
   const draft = (detail?.drafts || []).find(d => d.id === state.openDraftId);
   if (!draft) return '';
   const isLinear = draft.kind === 'linear_update';
-  return `<aside class="cmp-drawer cmp-drawer-wide" role="dialog" aria-label="${esc(draft.title)}">
+  return `<div class="cmp-drawer cmp-drawer-wide" role="dialog" aria-label="${esc(draft.title)}">
     <div class="cmp-drawer-head">
       <h2>${esc(draft.title)}</h2>
       <button type="button" class="cmp-icon-btn" data-action="close-draft" aria-label="Close draft">${ICONS.close}</button>
@@ -660,46 +666,25 @@ function renderDraftDrawer(detail, state) {
         ? `<button type="button" class="cmp-btn cmp-btn-primary" data-action="post-linear" data-draft-id="${esc(draft.id)}">Post to Linear</button>`
         : `<button type="button" class="cmp-btn cmp-btn-primary" data-action="export-notion" data-draft-id="${esc(draft.id)}">Export Notion</button>`}
     </div>
-  </aside>`;
+  </div>`;
 }
 
 export function renderCampaignsScreen(listData, detail, state) {
-  const campaigns = listData?.campaigns || [];
-  const activeSlug = detail?.campaign?.slug || state.selectedSlug || '';
-  const tab = state.tab || 'overview';
-  const rail = renderRail(campaigns, activeSlug);
-
-  let mainHtml = '';
+  let body;
   if (state.error) {
-    mainHtml = `<div class="cmp-empty-stage"><p class="cmp-error-text">${esc(state.error)}</p></div>`;
+    body = `<p class="pj-empty" role="alert">${esc(state.error)} <a href="#campaigns">Projects</a>
+      <button data-action="retry">Retry</button></p>`;
+  } else if (!state.selectedSlug && listData) {
+    body = library(listData, state);
   } else if (!detail) {
-    mainHtml = `<div class="cmp-empty-stage">
-      <div class="cmp-empty-card">
-        <div class="cmp-empty-icon">${ICONS.flag}</div>
-        <h1>Coordinate multi-run features in Campaigns</h1>
-        <p class="cmp-muted">Create a campaign or import a Linear project. Campaigns keep cached living context (<code>context.md</code>), explicit <code>INCLUDED</code>/<code>EXCLUDED</code> decisions, living Mermaid diagrams, linked Orc runs, and scheduled drafts in one place.</p>
-        <div class="cmp-btn-row">
-          <orc-split-button class="cmp-new-split cmp-new-split-primary" size="compact" label="New campaign" menu-label="More ways to create a campaign">
-            <button type="button" class="cmp-btn cmp-btn-primary cmp-new-split-main" data-action="open-blank">New</button>
-            <button type="button" slot="menu" role="menuitem" class="cmp-split-item" data-action="open-import">New from Linear</button>
-          </orc-split-button>
-        </div>
-      </div>
-    </div>`;
+    body = '<p class="pj-empty" role="status">Loading…</p>';
+  } else if (state.tab === 'overview') {
+    body = workspace(detail, state);
   } else {
-    let tabBody = '';
-    if (tab === 'overview') tabBody = renderOverviewTab(detail, state);
-    else if (tab === 'context') tabBody = renderContextTab(detail, state);
-    else if (tab === 'diagram') tabBody = renderDiagramTab(detail, state);
-    else if (tab === 'automations') tabBody = renderAutomationsTab(detail, state);
-    else if (tab === 'runs') tabBody = renderRunsTab(detail, state);
-    mainHtml = `${renderHeader(detail, tab)}<div class="cmp-stage-body">${tabBody}</div>`;
+    const pages = { context: renderContextTab, diagram: renderDiagramTab, automations: renderAutomationsTab, runs: renderRunsTab };
+    body = `<div class="pj-page"><a class="pj-link" href="#campaigns/${encodeURIComponent(state.selectedSlug)}">
+      ${icon('back')} ${esc(detail.campaign.name)}</a>${pages[state.tab](detail, state)}</div>`;
   }
-
-  return `<div class="cmp-shell">
-    ${rail}
-    <div class="cmp-workspace">${mainHtml}</div>
-    ${renderImportDrawer(state, listData)}
-    ${renderDraftDrawer(detail, state)}
-  </div>`;
+  const drawer = renderImportDrawer(state, listData, detail) || renderDraftDrawer(detail, state);
+  return `<div class="cmp-shell"><div class="pj-scroll" ${drawer ? 'inert' : ''}>${body}</div>${drawer}</div>`;
 }

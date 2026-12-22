@@ -118,6 +118,14 @@ note names a point, inspect the named image. Use the latest `designRound` in
   variant count and per-variant variation levels (unless notes ask to change them), draw
   fresh options (streaming via `--design preview` as they finish), and publish with
   `--design compare`. Never repeat the interview.
+- When the user asks for one more variant on another agent, model or effort (such as
+  "add an Astra 6.3 max-effort one"), add it with the `add_design_variant` tool, passing
+  the `agent`, `model`, `effort` and a short `label` they named. It joins the comparison
+  under the letter it returns; draw it in the next round beside the others, delegated with
+  the target it returns. Add one only when the user asks. A refusal gives its reason: say it
+  to the user word for word, with what would fix it. A run with no Orchestrate tools was
+  started with one model and cannot hand a variant to another agent: say so, and that a
+  new Design run can pick each variant's agent and model in the composer.
 - For an answer without a change leave the current document intact. Keep its gate
   with `orc-plan-ready --run-dir <run-dir>`.
 

@@ -236,10 +236,17 @@ def _last_line(done):
 
 
 def missing_flags(text, argv):
-    """The options in ``argv`` that a CLI's help ``text`` no longer names."""
+    """The options in ``argv`` that a CLI's help ``text`` does not name."""
     flags = dict.fromkeys(arg.split("=", 1)[0] for arg in argv
                           if re.fullmatch(r"--?[A-Za-z][\w-]*(=.*)?", arg))
     return [flag for flag in flags if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(flag), text)]
+
+
+def missing_flag_failures(named, text, argv):
+    """What to report for each option in ``argv`` that the help ``text`` of the
+    command ``named`` lacks. The CLI may have dropped it or be too old to have
+    it, so this does not say which."""
+    return ["`%s --help` does not list %s, which Orc passes" % (named, flag) for flag in missing_flags(text, argv)]
 
 
 def flag_failures(binary, command, argv, env=None, cwd=None):
@@ -248,12 +255,13 @@ def flag_failures(binary, command, argv, env=None, cwd=None):
         done = run_help(binary, command, env, cwd=cwd)
     except (OSError, subprocess.SubprocessError) as error:
         return ["`%s --help` did not run: %s" % (named, error)]
-    missing = missing_flags(done.stdout + done.stderr, argv)
+    text = done.stdout + done.stderr
+    missing = missing_flags(text, argv)
     # The exit status alone does not say help is missing, so help that names
     # any option Orc passes is still read for the rest.
     if done.returncode and missing and missing == missing_flags("", argv):
         return ["`%s --help` stopped with status %d: %s" % (named, done.returncode, _last_line(done))]
-    return ["`%s --help` no longer lists %s, which Orc passes" % (named, flag) for flag in missing]
+    return missing_flag_failures(named, text, argv)
 
 
 class NotStarted(Exception):
@@ -662,17 +670,32 @@ def _named(result):
     return " ".join(filter(None, (result["label"], result.get("version"))))
 
 
+def _release(results, cli, release):
+    return next((item for item in results if item["cli"] == cli and item["release"] == release), None)
+
+
+def update_to(result, results):
+    """The newest release's version when updating to it fixes this failed
+    installed release, else None."""
+    newest = _release(results, result["cli"], "latest") if result["release"] == "installed" else None
+    return newest.get("version") if newest and newest.get("ok") else None
+
+
 def warning(result, results):
     """The line that says a failed result needs the user."""
     first = result["failures"][0].rstrip(".")
     more = len(result["failures"]) - 1
     detail = first + (" (and %d more)" % more if more else "")
     if result["release"] == "latest":
-        mine = next((item for item in results if item["cli"] == result["cli"] and item["release"] == "installed"), None)
+        mine = _release(results, result["cli"], "installed")
         held = (" Your %s still passes, so hold off updating it." % mine["version"]) if mine and mine["ok"] else ""
         return ("%s, the newest release, breaks something Orc relies on: %s.%s "
                 "Run `orc-harness-compat %s --last` for the full report."
                 % (_named(result), detail, held, result["cli"]))
+    update = update_to(result, results)
+    if update:
+        return ("The %s installed here is out of date: %s. Runs on it may fail or show an empty chat. "
+                "Update %s to %s, which works with Orc." % (_named(result), detail, result["label"], update))
     return ("The %s installed here breaks something Orc relies on: %s. Runs on it may fail or show an "
             "empty chat. Run `orc-harness-compat %s --last` for the full report." % (_named(result), detail, result["cli"]))
 
@@ -684,13 +707,14 @@ def _days(since, now):
 
 def warnings(state, now=None):
     """What needs the user, as ``{"key", "cli", "kind", "title", "text"}``: a
-    ``broken`` release, a release ``unchecked`` for STALE_AFTER, or a check
-    that has kept stopping for as long (``stopped``)."""
+    ``broken`` release (with the version to ``update`` to when that fixes it),
+    a release ``unchecked`` for STALE_AFTER, or a check that has kept stopping
+    for as long (``stopped``)."""
     now = _moment(now)
     results = _results(state)
     found = [{"key": "%s@%s" % (result["cli"], result.get("version") or "unknown"), "cli": result["cli"],
               "kind": "broken", "release": result["release"], "title": _named(result),
-              "text": warning(result, results)}
+              "update": update_to(result, results), "text": warning(result, results)}
              for result in results if result.get("ok") is False]
     labels = {result["cli"]: result["label"] for result in results}
     for slot, wait in sorted((state.get("waiting") or {}).items()):

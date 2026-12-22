@@ -91,7 +91,7 @@ export async function requestFileActions(options = {}) {
 }
 
 export function fileActionsSettingsHtml() {
-  return '<div class="settings-card" id="file-actions-card" data-settings-anchor="file-actions"></div>';
+  return '<div class="settings-card" id="file-actions-card" data-settings-anchor="file-actions" data-section-icon="file"></div>';
 }
 
 export function startFilesBrowser() {

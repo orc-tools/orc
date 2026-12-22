@@ -3,7 +3,8 @@
 // /api/vaults routes as Orc's Vaults screen (frontend.js), through the Orc
 // this phone is paired with, so what is added here is on that Mac at once.
 import {
-  vaultBuildEndedLine, vaultBuildSource, vaultKeepDraft, vaultLink, vaultMode, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageUrl, vaultQueue, vaultReadDraft, vaultToolLabel, vaultTrustsLink,
+  vaultBuildEndedLine, vaultBuildSource, vaultKeepDraft, vaultLink, vaultMode, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPageUrl, vaultQueue, vaultReadDraft, vaultToolLabel, vaultTrustsLink,
+  VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer,
 } from './vault-helpers.js';
 
 const slug = document.body.dataset.vault;
@@ -65,8 +66,8 @@ async function call(path, body) {
 
 function unreachable(result) {
   if (result.status === 401) return 'This phone is signed out of Orc. Reload to sign in again.';
-  if (result.status === 404) return result.data.error || 'This vault is not on that Mac any more.';
-  if (!result.status) return 'Orc cannot be reached. Its Mac has to be awake, online and on Tailscale.';
+  if (result.status === 404) return result.data.error || 'This vault is not on that computer any more.';
+  if (!result.status) return 'Orc cannot be reached. Its computer has to be awake, online and connected to Orc Connect.';
   return result.data.error || 'Orc could not load this vault. Try again.';
 }
 
@@ -330,6 +331,11 @@ function openLink(link) {
 function onMessage(event) {
   const fromPage = pageWindows().includes(event.source);
   if (!fromPage || !detail) return;
+  const kept = vaultPageStore(event.data);
+  if (kept) {
+    call('/page-state', { changes: kept });
+    return;
+  }
   const asked = vaultPageRequest(event.data);
   if (asked) {
     answerPage(asked, event.source);
@@ -374,7 +380,8 @@ function tellPages() {
 }
 
 // As on Orc's Vaults screen: the page's script could send an ask with nobody
-// there, so one goes through only while a tap or key of the user's is fresh.
+// there, so one goes through only while a tap or key of the user's is fresh,
+// and every ask is answered.
 async function answerPage(asked, source) {
   const now = performance.now();
   if (asked.ready) {
@@ -383,22 +390,32 @@ async function answerPage(asked, source) {
     tellPage(source);
     return;
   }
+  const reply = (error = '') => {
+    if (error) tellPage(source, error);
+    if (asked.id !== undefined) try { source.postMessage(vaultPageAnswer(asked.id, error), '*'); } catch {}
+  };
   if (!vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - ownInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) })) {
-    tellPage(source, 'Orc builds what this page sends only straight after you tap a button or press a key in it. Try it again.');
+    reply('Orc builds what this page sends only straight after you tap a button or press a key in it. Try it again.');
     return;
   }
   if (asked.stop) {
     if (building()) act('/stop', {});
     return;
   }
+  if (asked.tooLong) {
+    reply(VAULT_PAGE_TOO_LONG);
+    return;
+  }
+  const until = now + VAULT_PAGE_WAIT_MS;
+  while (busy && performance.now() < until) await new Promise(done => setTimeout(done, 100));
   if (busy) {
-    tellPage(source, 'Orc is still taking your last message. Send this again in a moment.');
+    reply('Orc is still taking your last message. Send this again in a moment.');
     return;
   }
   const failed = await startBuild(asked.ask);
   render();
   schedule();
-  if (failed) tellPage(source, failed);
+  reply(failed);
 }
 
 async function answerLink(open) {

@@ -8,7 +8,8 @@ export const mediaUrl = (runId, path, blob) => `/api/runs/${encodeURIComponent(r
 // A removed asset is gone from the checkout, so it plays from git. One the
 // run saved in its own folder is a run file, served beside its other files;
 // a plan's mockup is a file in the plan run's folder.
-export const assetUrl = (runId, asset) => (asset.planRun ? fileUrl(asset.planRun, asset.path)
+export const assetUrl = (runId, asset) => (asset.sourceMediaRun ? mediaUrl(asset.sourceMediaRun, asset.path, asset.blob || null)
+  : asset.planRun ? fileUrl(asset.planRun, asset.path)
   : asset.sourceRun ? fileUrl(asset.sourceRun, asset.path)
   : asset.runFolder ? fileUrl(runId, asset.path)
   : mediaUrl(runId, asset.path, asset.removed ? asset.blob : null));
@@ -195,8 +196,14 @@ export const assetsTab = {
   forcedOpen: new Set(),  // runId explicitly opened via a chat/doc link
   imageErrors: new Map(), // `${runId}:${path}` -> error text
   probing: false,
+  probe: null,
   scrubbing: false,
   videoFullscreen: false,
+  modalStandalone: false,
+  modalOpener: null,
+  modalRun: null,
+  modalAsset: null,
+  nativeFullscreen: null, // { runId, path, video } while a mobile native player owns the video
 };
 
 // What the Assets tab's menu renamed or deleted, by the path it had:
@@ -329,13 +336,30 @@ function checkoutRootsOf(run) {
   ].filter(root => typeof root === 'string' && root.trim()).map(root => root.replace(/\\/g, '/').replace(/\/+$/, ''));
 }
 
-export function resolveRunAsset(run, rawPath, existing, sourceRun = null) {
+export function resolveRunAsset(run, rawPath, existing, sourceRun = null, opts = null) {
   const normalized = unwrapMediaPath(rawPath);
   if (!normalized) return null;
   const media = mediaKind(normalized);
   if (!media) return null;
   let target = null;
-  if (sourceRun) {
+  if (opts?.checkout) {
+    const rel = normalized.replace(/^\/+/, '');
+    const sourceMediaRun = opts.sourceMediaRun || null;
+    const blob = opts.blob || null;
+    if (!sourceMediaRun && !blob) {
+      target = existing.find(asset => !asset.runFolder && !asset.sourceRun && !asset.planRun && !asset.removed
+        && (asset.path === rel || asset.listedPath === rel));
+    }
+    if (!target) {
+      target = {
+        path: rel,
+        media,
+        ...(sourceMediaRun ? { sourceMediaRun } : {}),
+        ...(blob ? { blob, removed: true } : {}),
+        linked: true,
+      };
+    }
+  } else if (sourceRun) {
     const rel = normalized.replace(/^\/+/, '');
     if (sourceRun === run.id) {
       target = existing.find(asset => asset.runFolder && (asset.path === rel || asset.listedPath === rel || (asset.prShot && (asset.before?.path === rel || asset.after?.path === rel))));

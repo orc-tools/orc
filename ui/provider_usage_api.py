@@ -28,13 +28,14 @@ def usage_excluded_windows(config):
 
 class Service:
     def __init__(self, *, read_config, config_guard, write_config, plugin_usage, name_usage,
-                 auto_reset, preview, may_mutate):
+                 auto_reset, preview, may_mutate, claude_auto_reset=None):
         self.read_config = read_config
         self.config_guard = config_guard
         self.write_config = write_config
         self.plugin_usage = plugin_usage
         self.name_usage = name_usage
         self.auto_reset = auto_reset
+        self.claude_auto_reset = claude_auto_reset
         self.preview = preview
         self.may_mutate = may_mutate
 
@@ -86,33 +87,48 @@ class Service:
             return result
 
     def post_codex_auto_reset(self, handler):
-        reset = self.auto_reset()
+        data = handler.read_json_object(1024)
+        if data is None:
+            return handler.json_error(400, "Send an account and whether to enable auto-reset.")
+        keys = set(data)
+        provider = data.get("provider", "codex")
+        if (keys not in ({"account", "enabled"}, {"provider", "account", "enabled"})
+                or provider not in ("codex", "claude")
+                or not isinstance(data.get("account"), str) or not isinstance(data.get("enabled"), bool)):
+            return handler.json_error(400, "Send an account and whether to enable auto-reset.")
+        reset = (self.claude_auto_reset() if callable(self.claude_auto_reset) else None) if provider == "claude" else self.auto_reset()
         if reset is None:
             return handler.json_error(409, "Auto-reset is available on your Orc host.")
-        data = handler.read_json_object(1024)
-        if (data is None or set(data) != {"account", "enabled"}
-                or not isinstance(data["account"], str) or not isinstance(data["enabled"], bool)):
-            return handler.json_error(400, "Send a Codex account and whether to enable auto-reset.")
+        label = "Claude" if provider == "claude" else "Codex"
         try:
             status = reset.set_enabled(data["account"], data["enabled"])
         except ValueError as error:
             return handler.json_error(409, str(error))
         except OSError:
-            return handler.json_error(500, "Could not save Codex auto-reset.")
-        return handler.send_body(json.dumps({"codexAutoReset": status}).encode(), "application/json")
+            return handler.json_error(500, f"Could not save {label} auto-reset.")
+        field = "claudeAutoReset" if provider == "claude" else "codexAutoReset"
+        return handler.send_body(json.dumps({field: status}).encode(), "application/json")
 
     def post_provider_reset(self, handler):
         if self.preview():
             return handler.json_error(409, "Reset redemption is disabled in previews.")
         data = handler.read_json_object(1024)
         if data is None or data.get('confirmed') is not True:
-            return handler.json_error(400, "Confirm spending one Codex usage limit reset.")
+            return handler.json_error(400, "Confirm spending one usage limit reset.")
+        provider = data.get("provider", "codex")
+        if provider not in ("codex", "claude"):
+            return handler.json_error(400, "Unsupported provider.")
         account = data.get("account")
+        label = "Claude" if provider == "claude" else "Codex"
         if account is not None and (not isinstance(account, str) or not account):
-            return handler.json_error(400, "Invalid Codex account.")
+            return handler.json_error(400, f"Invalid {label} account.")
         try:
-            result = (provider_usage.redeem_reset(data.get('idempotencyKey'), account=account)
-                      if account else provider_usage.redeem_reset(data.get('idempotencyKey')))
+            if provider == "claude":
+                result = (provider_usage.redeem_claude_reset(data.get('idempotencyKey'), account=account)
+                          if account else provider_usage.redeem_claude_reset(data.get('idempotencyKey')))
+            else:
+                result = (provider_usage.redeem_reset(data.get('idempotencyKey'), account=account)
+                          if account else provider_usage.redeem_reset(data.get('idempotencyKey')))
         except ValueError as error:
             return handler.json_error(400, str(error))
         except provider_usage.ProbeError as error:
@@ -158,9 +174,11 @@ class Service:
                                         plugin_usage=self.plugin_usage())
         self.name_usage(usage["providers"])
         reset = self.auto_reset()
+        claude_reset = self.claude_auto_reset() if callable(self.claude_auto_reset) else None
         usage = {**usage, "excludedWindows": usage_excluded_windows(config),
                  "codexAutoReset": reset.status() if reset else None,
-                 "codexAutoResets": reset.statuses() if reset else {}}
+                 "codexAutoResets": reset.statuses() if reset else {},
+                 "claudeAutoResets": claude_reset.statuses() if claude_reset else {}}
         handler.send_body(json.dumps(usage).encode(), "application/json")
         return True
 

@@ -116,14 +116,22 @@ def note(*args, **kwargs):
         print(f"Could not record deployment watch: {exc}", file=sys.stderr)
 
 
-def view(root, run):
+def view(root, run, *, resolve_url=None):
     if not (Path(root) / DB).is_file():
         return []
     with connection(root) as db:
-        return [dict(id=r["id"], provider=NAMES[r["provider"]], slug=r["slug"],
-                     branch=r["branch"], sha=r["sha"], environment=r["environment"],
-                     started=r["started"], state="waiting") | json.loads(r["result"])
-                for r in db.execute("SELECT * FROM watches WHERE run=? AND visible ORDER BY id", (run,))]
+        rows = db.execute("SELECT * FROM watches WHERE run=? AND visible ORDER BY id", (run,)).fetchall()
+    out = []
+    for r in rows:
+        item = dict(id=r["id"], provider=NAMES[r["provider"]], slug=r["slug"],
+                    branch=r["branch"], sha=r["sha"], environment=r["environment"],
+                    started=r["started"], state="waiting") | json.loads(r["result"])
+        if resolve_url and not item.get("details"):
+            url = resolve_url(r["repo"], item)
+            if isinstance(url, str) and url:
+                item["details"] = url
+        out.append(item)
+    return out
 
 
 def tick(root, observe, now=time.time, *, fallback=None):

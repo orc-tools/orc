@@ -166,7 +166,7 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
       return withPendingRuns(rows);
     },
     recover(id, draft = {}) {
-      if (draft.text?.trim() || draft.attachments?.length || draft.tickets?.length || draft.meeting || draft.planContext || draft.themeGuidance) return null;
+      if (draft.text?.trim() || draft.attachments?.length || draft.tickets?.length || draft.meeting || draft.planContext) return null;
       const attempt = attempts.get(id) || byRun.get(id);
       if (!attempt || attempt.state !== 'failed') return null;
       const material = attempt.recovery || attempt.startPrompt;

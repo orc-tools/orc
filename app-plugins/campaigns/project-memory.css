@@ -1,0 +1,154 @@
+/* Project preferences follow the composer, in the same scrolling column. */
+#nc-memory {
+  padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit;
+  text-decoration: underline; text-underline-offset: 2px; white-space: nowrap;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+#nc-memory[data-state="on"] { color: var(--green-text); }
+#nc-memory[data-state="off"] { color: var(--red-text); }
+#nc-memory:hover { color: var(--heading); }
+.pm-panel .pm-all { font-size: 12px; color: var(--muted-strong); }
+.pm-panel {
+  width: 100%; max-width: 820px; box-sizing: border-box; margin-inline: auto;
+  padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 55%, var(--bg));
+  font-size: 13px; line-height: 1.5; color: var(--text);
+  --pm-rule: color-mix(in srgb, var(--border) 60%, transparent);
+}
+.pm-panel[aria-busy] { pointer-events: none; }
+.pm-panel :is(h2, h3, p) { margin: 0; }
+.pm-panel :is(h2, h3) { font-size: 14px; line-height: 1.3; font-weight: 600; color: var(--heading); text-wrap: balance; }
+.pm-panel h2 { font-size: 17px; letter-spacing: -.01em; }
+.pm-panel p { max-width: 74ch; overflow-wrap: anywhere; text-wrap: pretty; }
+.pm-panel > p { margin: 12px 0; }
+.pm-panel :is(header, .pm-title, .pm-actions, .pm-bar) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+}
+.pm-panel :is(header, .pm-bar) { justify-content: space-between; }
+.pm-panel header { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.pm-panel :is(header, .pm-actions, button, .pm-health, details > p) {
+  font-size: 12px; color: var(--muted-strong);
+}
+.pm-panel button {
+  background: none; border: 0; padding: 0; border-radius: 4px; cursor: var(--orc-cursor-pointer, pointer);
+  font-family: inherit; text-underline-offset: 2px;
+}
+.pm-panel button:hover { color: var(--accent-text); text-decoration: underline; }
+.pm-panel button:is([data-action="enable"], [data-action="all-on"]) {
+  border-radius: 8px; min-height: 30px; padding: 4px 14px; color: var(--bg); background: var(--accent); font-size: 12.5px;
+}
+.pm-panel > .pm-actions { gap: 16px; margin-top: 14px; }
+.pm-panel button:is([data-action="enable"], [data-action="all-on"]):hover { background: color-mix(in srgb, var(--accent) 90%, var(--heading)); text-decoration: none; }
+.pm-panel .pm-bar { margin-top: 10px; }
+.pm-panel .pm-notice { margin-top: 8px; font-size: 12px; color: var(--red-text); }
+.pm-panel orc-switch { font-size: 12.5px; min-height: 30px; }
+.pm-note {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px;
+  align-items: center; padding: 10px 0;
+}
+.pm-note + .pm-note { border-top: 1px solid var(--pm-rule); }
+.pm-note:last-child { padding-bottom: 0; }
+.pm-note-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.pm-panel .pm-note button { padding: 4px 8px; min-height: 30px; }
+.pm-panel .pm-pin {
+  display: inline-flex; align-items: center; gap: 4px; border-radius: 6px;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.pm-panel .pm-pin svg { flex-shrink: 0; }
+.pm-panel .pm-pin[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.pm-panel .pm-pin[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  text-decoration: none;
+}
+.pm-panel .pm-pin:disabled {
+  opacity: .45; cursor: default; color: var(--muted-strong); text-decoration: none;
+}
+.pm-panel .pm-pin:disabled:hover { color: var(--muted-strong); text-decoration: none; }
+.pm-health {
+  display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 4px 12px;
+  align-items: center; padding: 14px 0; border-bottom: 1px solid var(--pm-rule);
+}
+.pm-health .orc { width: 48px; height: auto; color: var(--muted-strong); }
+.pm-health[data-awake=true] .orc { color: var(--green); }
+.pm-health[data-awake=true] strong { color: var(--green-text); }
+.pm-health .cheeks { fill: color-mix(in srgb, currentColor 74%, var(--panel)); }
+.pm-health .ears { fill: color-mix(in srgb, currentColor 57%, var(--panel)); }
+.pm-health .ink { fill: var(--panel); }
+.pm-health .teeth { fill: var(--heading); }
+.pm-health[data-awake=false] .awake, .pm-health[data-awake=true] .paused { display: none; }
+.pm-panel .pm-health p { margin-top: 3px; }
+.pm-limit { font-variant-numeric: tabular-nums; }
+.pm-panel details { margin-top: 2px; border-top: 1px solid var(--pm-rule); padding-top: 6px; }
+.pm-panel summary, .chat-row-memory summary {
+  display: flex; align-items: center; gap: 6px; min-height: 28px; width: fit-content; border-radius: 4px;
+  list-style: none; cursor: var(--orc-cursor-pointer, pointer); color: var(--muted-strong); font-size: 12.5px;
+}
+.pm-panel summary:hover { color: var(--text); }
+.pm-panel summary::-webkit-details-marker, .chat-row-memory summary::-webkit-details-marker { display: none; }
+.pm-panel details[open] summary svg, .chat-row-memory[open] summary > svg { transform: rotate(90deg); }
+.pm-source {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin-top: 3px;
+  font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere;
+}
+.pm-source a { color: var(--accent-text); text-decoration: none; text-underline-offset: 2px; }
+.pm-source a:hover { text-decoration: underline; }
+.pm-version { white-space: nowrap; }
+.pm-when::before { content: "· "; }
+.pm-pinned-tag {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px;
+  border-radius: 12px; font-size: 11px; font-weight: 600; color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.pm-pinned-tag svg { width: 12px; height: 12px; flex-shrink: 0; }
+#nc-memory:focus-visible, .pm-panel :is(button, summary):focus-visible, .pm-source a:focus-visible,
+.chat-row-memory summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-row-memory { font-size: 13px; line-height: 1.5; margin-bottom: 16px; }
+.chat-row-memory summary { width: 100%; font-size: 13px; color: var(--heading); font-weight: 600; }
+.chat-row-memory summary:hover { background: color-mix(in srgb, var(--chip) 45%, transparent); }
+.chat-row-memory summary > svg { margin-left: auto; color: var(--muted-strong); }
+.chat-row-memory ul { display: grid; gap: 10px; margin: 6px 0 4px 30px; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.chat-row-memory p { margin: 0; max-width: 75ch; text-wrap: pretty; }
+@media (max-width: 660px) {
+  .pm-panel { padding: 12px; }
+  .pm-note { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .pm-note-actions { gap: 10px; }
+  .pm-panel .pm-note button:not(.pm-pin[aria-pressed="true"]) { padding-inline: 0; }
+  .pm-health { grid-template-columns: 40px minmax(0, 1fr); gap: 2px 10px; padding: 12px 0; }
+  .pm-health .orc { width: 40px; align-self: start; }
+  .pm-limit { grid-column: 2; }
+  .pm-when { flex-basis: 100%; }
+  .pm-when::before { display: none; }
+}
+@media (pointer: coarse) {
+  #nc-memory, .pm-panel :is(button, summary, orc-switch), .chat-row-memory summary { min-height: 44px; }
+  /* The tray's link keeps its 44px target inside the tray's padding, so the
+     tray stays one line of text tall instead of growing to fit it. */
+  #nc-memory { margin-block: -13px; }
+}
+
+.pm-storage { font-size: 13px; line-height: 1.45; }
+.pm-storage :is(header, li) {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  padding: 12px 0; flex-wrap: wrap; overflow-wrap: anywhere;
+}
+.pm-storage h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--heading); }
+.pm-storage p { margin: 3px 0 0; color: var(--muted-strong); font-size: 12px; }
+.pm-storage ul { margin: 0; padding: 0; list-style: none; }
+.pm-storage li { border-top: 1px solid var(--border); }
+.pm-storage .settings-btn-inline { font-size: 12px; padding: 6px 10px; }
+
+dialog.pm-panel {
+  max-width: min(540px, 94vw);
+  max-height: 90vh;
+  padding: 20px;
+  overscroll-behavior: contain;
+  margin: auto;
+  background: var(--bg);
+}
+dialog.pm-panel::backdrop { background: color-mix(in srgb, var(--bg) 68%, transparent); }
+.pm-storage > a { color: var(--accent-text); }

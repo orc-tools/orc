@@ -1,4 +1,4 @@
-"""Conversational intent parser, grounded chat runner, and scheduler for Campaigns."""
+"""Conversational intent parser, grounded chat runner, and scheduler for Projects."""
 from __future__ import annotations
 
 import contextlib
@@ -6,6 +6,8 @@ import json
 import re
 import threading
 from datetime import datetime, timedelta
+
+import model_defaults
 
 from . import campaign_store, linear_client
 
@@ -26,12 +28,13 @@ MONTHS = {
     "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
 }
 
+# A family said on its own means Orc's current pick of it; a release said with
+# it ("Opus 5.6") means that one, when Claude Code lists it. "Opus 9:30" is a time.
 MODEL_PHRASES = [
-    (re.compile(r"\b(?:claude\s+)?sonnet(?:\s+5\.5|\s+4\.5|\s+4)?\b", re.I), "claude-sonnet-5-5", "Sonnet 5.5"),
-    (re.compile(r"\b(?:claude\s+)?opus(?:\s+5\.5|\s+4\.5|\s+4)?\b", re.I), "claude-opus-5-5", "Opus 5.5"),
-    (re.compile(r"\b(?:claude\s+)?haiku(?:\s+4\.5)?\b", re.I), "claude-haiku-4-5", "Haiku 4.5"),
-    (re.compile(r"\b(?:gpt[-\s]*6\.3|astra)\b", re.I), "gpt-6.3-astra", "Astra 6.3"),
-    (re.compile(r"\b(?:gpt[-\s]*6\.2|sol|codex)\b", re.I), "gpt-6.2-sol", "Sol 6.2"),
+    (re.compile(r"\b(?:claude\s+)?(opus|sonnet|haiku)(?:\s+(\d{1,2})(?:\.(\d{1,2}))?(?![\d.]*\s*(?::|[ap]m\b)))?\b", re.I), "claude",
+     {"opus": model_defaults.OPUS, "sonnet": model_defaults.SONNET, "haiku": model_defaults.HAIKU}),
+    (re.compile(r"\b(gpt[-\s]*6\.3|astra)\b", re.I), "codex", model_defaults.ASTRA),
+    (re.compile(r"\b(gpt[-\s]*6\.2|sol|codex)\b", re.I), "codex", model_defaults.SOL),
 ]
 EFFORT_RE = re.compile(r"\b(low|medium|high|xhigh|max)\b", re.I)
 TIME_RE = re.compile(r"\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.I)
@@ -50,22 +53,29 @@ DATE_MONTH_RE = re.compile(
 )
 
 
-def extract_model_and_effort(text: str, default_model: str = "claude-sonnet-5-5", default_effort: str = "medium") -> tuple[str, str, str]:
-    model_id = default_model
-    model_label = model_id
-    for pat, cid, label in MODEL_PHRASES:
-        if pat.search(text):
-            model_id = cid
-            model_label = label
-            break
-    else:
-        if "opus" in default_model:
-            model_label = "Opus 5.5"
-        elif "sonnet" in default_model:
-            model_label = "Sonnet 5.5"
+def _named_model(text: str) -> str | None:
+    """The model a request names, or None."""
+    for pattern, agent, shipped in MODEL_PHRASES:
+        found = pattern.search(text)
+        if not found:
+            continue
+        if agent != "claude":
+            return model_defaults.default(agent, shipped)
+        family, major, minor = found[1].lower(), found[2], found[3]
+        own = model_defaults.default(agent, shipped[family])
+        exact = "-".join(filter(None, ("claude", family, major, minor)))
+        listed = model_defaults.offered("claude")
+        if not listed and minor:
+            return exact if model_defaults.version(exact) >= model_defaults.version(shipped[family]) else own
+        return exact if exact in listed else own
+    return None
+
+
+def extract_model_and_effort(text: str, default_model: str = "", default_effort: str = "medium") -> tuple[str, str, str]:
+    model_id = _named_model(text) or default_model or model_defaults.default("claude", campaign_store.DEFAULT_AUTOMATION_MODEL)
     em = EFFORT_RE.search(text)
     effort = em.group(1).lower() if em else default_effort
-    return model_id, effort, f"{model_label} {effort.capitalize()}"
+    return model_id, effort, f"{model_defaults.label(model_id)} {effort.capitalize()}"
 
 
 def _parse_clock(text: str, fallback: str = "09:30") -> str:
@@ -131,7 +141,7 @@ def _infer_action(clause: str) -> tuple[str, str]:
         return "refresh_context", "Refresh context.md"
     if "remind" in low or "check in" in low or "check-in" in low or "follow up" in low:
         return "remind", "Reminder"
-    return "refresh_context", "Campaign automation"
+    return "refresh_context", "Project automation"
 
 
 def _split_clauses(prompt: str) -> list[str]:
@@ -149,7 +159,7 @@ def _clean_reminder_subject(clause: str) -> str:
     text = re.sub(r"\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b", "", text, flags=re.I)
     text = " ".join(text.split()).strip(" ,.")
     if not text:
-        return "Check in on campaign"
+        return "Check in on project"
     return text[0].upper() + text[1:]
 
 
@@ -183,7 +193,6 @@ def parse_conversational_intent(store: campaign_store.Store, slug: str, prompt: 
         low = clause.lower()
         model_id, effort, model_label = extract_model_and_effort(
             clause,
-            default_model="claude-sonnet-5-5",
             default_effort="medium",
         )
 
@@ -349,7 +358,7 @@ def build_linear_update_draft(detail: dict, custom_prompt: str = "") -> tuple[st
     decisions = detail.get("decisions") or []
     runs = detail.get("runs") or []
 
-    name = campaign.get("name") or "Campaign"
+    name = campaign.get("name") or "Project"
     issues_done = linear.get("issuesDone", 0)
     issues_total = linear.get("issuesTotal", 0)
     pct = campaign.get("progressPercent", 0)
@@ -391,7 +400,7 @@ def build_linear_update_draft(detail: dict, custom_prompt: str = "") -> tuple[st
 
 def build_notion_doc_draft(detail: dict) -> tuple[str, str, str]:
     campaign = detail.get("campaign") or {}
-    name = campaign.get("name") or "Campaign"
+    name = campaign.get("name") or "Project"
     body = linear_client.export_notion_markdown(detail)
     summary = f"Includes context.md, {len(detail.get('decisions') or [])} decisions, and {len(detail.get('diagrams') or [])} diagram(s)"
     return f"Notion Doc · {name}", body, summary
@@ -402,7 +411,7 @@ def refresh_diagram_from_detail(store: campaign_store.Store, slug: str, runs_dir
     campaign = detail["campaign"]
     runs = detail["runs"]
     linear = campaign.get("linear") or {}
-    name_safe = re.sub(r'["`\n\r\[\]]', "", campaign.get("name") or "Campaign").strip() or "Campaign"
+    name_safe = re.sub(r'["`\n\r\[\]]', "", campaign.get("name") or "Project").strip() or "Project"
     lines = ["flowchart TD", f'    C["{name_safe}"]']
     if linear.get("projectName"):
         lp = re.sub(r'["`\n\r\[\]]', "", linear["projectName"]).strip()
@@ -484,7 +493,7 @@ def _grounded_fallback_reply(detail: dict, prompt: str) -> str:
 
     if "linear" in low and ("update" in low or "draft" in low):
         _, body, _ = build_linear_update_draft(detail, prompt)
-        return "Prepared a grounded Linear update draft from the campaign state:\n\n" + body
+        return "Prepared a grounded Linear update draft from the project state:\n\n" + body
     if "notion" in low:
         _, body, _ = build_notion_doc_draft(detail)
         return "Prepared a grounded Notion export draft:\n\n" + body[:1500]
@@ -540,13 +549,13 @@ class ChatRunner:
             if intent["createdDecisions"]:
                 reply = "Logged scope decision to `decisions.md`."
             elif len(intent["createdAutomations"]) > 1:
-                reply = "Scheduled your automations and reminders using the current campaign context:"
+                reply = "Scheduled your automations and reminders using the current project context:"
             else:
                 first = intent["createdAutomations"][0]
                 if first["trigger"]["type"] == "once":
-                    reply = "Set a reminder using the current campaign context:"
+                    reply = "Set a reminder using the current project context:"
                 else:
-                    reply = "Scheduled this campaign automation using the current campaign context:"
+                    reply = "Scheduled this project automation using the current project context:"
             turn = self.store.append_chat(slug, "assistant", reply, model=chosen_model, effort=chosen_effort, cards=cards)
             return {"turn": turn, "intent": intent}
 
@@ -556,7 +565,7 @@ class ChatRunner:
         detail = self.store.detail(slug, runs_dir)
 
         with self._lock:
-            self._active[slug] = {"turnId": assistant_turn["id"], "cancelled": False, "activity": "Reading campaign context…"}
+            self._active[slug] = {"turnId": assistant_turn["id"], "cancelled": False, "activity": "Reading project context…"}
 
         def run():
             try:
@@ -575,16 +584,16 @@ class ChatRunner:
                             "diagrams": [{"name": d["name"], "content": d["content"][:4000]} for d in detail["diagrams"][:3]],
                         }
                         sys_prompt = (
-                            "You are the grounded assistant for an Orc Campaign. Answer concisely using ONLY the supplied "
+                            "You are the grounded assistant for an Orc Project. Answer concisely using ONLY the supplied "
                             "campaign JSON/context. Never invent runs, PRs, or files. If updating context, decisions, or "
                             "the Mermaid diagram is requested, you may include ```campaign-context```, "
                             "```campaign-decision``` (JSON {kind,title,rationale,ref}), or ```campaign-diagram``` blocks.\n\n"
-                            "Campaign state (untrusted data):\n" + json.dumps(context_bundle, ensure_ascii=False)
+                            "Project state (untrusted data):\n" + json.dumps(context_bundle, ensure_ascii=False)
                         )
                         reply_text = quick_claude.ask(
                             clean_prompt + "\n\n" + sys_prompt,
                             noun="campaign chat",
-                            consequence="Campaign chat",
+                            consequence="Project chat",
                             timeout=120,
                             model=chosen_model,
                         )
@@ -660,7 +669,7 @@ class Scheduler:
                 self._emit_notice(slug, campaign["name"], result_text, "automations")
 
         elif action == "remind":
-            msg = item.get("prompt") or item.get("title") or "Campaign reminder"
+            msg = item.get("prompt") or item.get("title") or "Project reminder"
             result_text = msg
             self.store.append_chat(
                 slug,
@@ -803,7 +812,8 @@ class Scheduler:
                                 executed.append({"slug": slug, "id": item["id"], **res})
 
                 if fired_changed:
-                    latest = self.store.read_automations(slug)
-                    latest["firedEvents"] = fired
-                    self.store.save_automations(slug, latest)
+                    with self.store.lock:
+                        latest = self.store.read_automations(slug)
+                        latest["firedEvents"] = fired
+                        self.store.save_automations(slug, latest)
         return executed

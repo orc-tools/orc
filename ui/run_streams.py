@@ -12,6 +12,7 @@ stdlib-only, like the rest of ui/.
 """
 
 import atexit
+import base64
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import time
 from urllib.parse import quote
 
 import run_files
+import windows_host
 
 PROVIDER_CANDIDATES = (
     ".orc-stream-provider",
@@ -83,8 +85,14 @@ def stream_checkout_dir(meta: dict | None) -> str | None:
     return None
 
 
+def _windows_provider(path: str) -> bool:
+    return (windows_host.WSL or os.name == "nt") and path.lower().endswith((".exe", ".ps1"))
+
+
 def _is_executable_file(path: str | None) -> bool:
-    return bool(path and os.path.isfile(path) and os.access(path, os.X_OK))
+    if not path or not os.path.isfile(path):
+        return False
+    return _windows_provider(path) or (os.name != "nt" and os.access(path, os.X_OK))
 
 
 def find_provider(checkout: str | None, repo_config: dict | None = None) -> str | None:
@@ -104,10 +112,12 @@ def find_provider(checkout: str | None, repo_config: dict | None = None) -> str 
                     candidate = None
             if _is_executable_file(candidate):
                 return candidate
+    suffixes = ("", ".exe", ".ps1") if windows_host.WSL or os.name == "nt" else ("",)
     for rel in PROVIDER_CANDIDATES:
         candidate = os.path.join(checkout, rel)
-        if _is_executable_file(candidate):
-            return candidate
+        for suffix in suffixes:
+            if _is_executable_file(candidate + suffix):
+                return candidate + suffix
     return None
 
 
@@ -274,6 +284,7 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
         tags = [str(tag).strip() for tag in (entry.get("tags") or []) if isinstance(tag, str) and tag.strip()][:20]
         target = {
             "id": tid,
+            "liveBot": entry.get("liveBot") is True,
             "title": title,
             "category": category,
             "kindLabel": kind_label,
@@ -372,9 +383,11 @@ def _provider_env(
     base_branch: str | None = None,
     branch: str | None = None,
     scope: str = "run",
+    live_only: bool = False,
 ) -> dict[str, str]:
     return {
         **os.environ,
+        "ORC_STREAM_LIVE_ONLY": "1" if live_only else "0",
         "ORC_RUN_ID": run_id,
         "ORC_RUN_DIR": run_dir,
         "ORC_CHECKOUT": checkout,
@@ -384,6 +397,112 @@ def _provider_env(
         "ORC_BASE_BRANCH": base_branch or "",
         "ORC_BRANCH": branch or "",
     }
+
+
+# The Windows host owns the job handle. Joining before running project code also
+# covers children started immediately by the game or encoder. EOF on the live
+# control pipe works across WSL interop, where a Linux PID is not a Windows PID.
+_WINDOWS_RUNNER = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$request = [Console]::In.ReadLine() | ConvertFrom-Json
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class CaptureJob {
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+        public long processTime, jobTime;
+        public uint flags;
+        public UIntPtr minWorkingSet, maxWorkingSet;
+        public uint activeProcesses;
+        public UIntPtr affinity;
+        public uint priority, schedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public BasicLimits basic;
+        public ulong readOps, writeOps, otherOps, readBytes, writeBytes, otherBytes;
+        public UIntPtr processMemory, jobMemory, peakProcessMemory, peakJobMemory;
+    }
+    [DllImport("kernel32", SetLastError=true)]
+    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool SetInformationJobObject(IntPtr job, int type, ref ExtendedLimits limits, int size);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    public static void Start(int timeoutMs) {
+        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        var limits = new ExtendedLimits();
+        limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (job == IntPtr.Zero ||
+            !SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)) ||
+            !AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var monitor = new Thread(delegate() {
+            if (timeoutMs > 0) Thread.Sleep(timeoutMs);
+            else Console.In.Read();
+            Process.GetCurrentProcess().Kill();
+        });
+        monitor.IsBackground = true;
+        monitor.Start();
+    }
+}
+'@
+[CaptureJob]::Start($request.timeoutMs)
+foreach ($entry in $request.env.psobject.Properties) {
+    [Environment]::SetEnvironmentVariable($entry.Name, [string]$entry.Value)
+}
+Set-Location -LiteralPath $request.cwd
+[Environment]::CurrentDirectory = $request.cwd
+if ($request.provider -like '*.ps1') {
+    $providerArgs = [string[]]$request.args
+    & $request.provider @providerArgs
+    exit $LASTEXITCODE
+}
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.UseShellExecute = $false
+$info.FileName = $request.provider
+$info.Arguments = $request.commandLine
+$info.WorkingDirectory = $request.cwd
+$info.RedirectStandardInput = $true
+$child = [Diagnostics.Process]::Start($info)
+$child.StandardInput.Close()
+$child.WaitForExit()
+exit $child.ExitCode
+"""
+
+
+def _provider_invocation(cmd, env):
+    if not _windows_provider(cmd[0]):
+        return cmd, None
+    paths = {}
+
+    def native(path):
+        if path not in paths:
+            paths[path] = windows_host.windows_path(path) if windows_host.WSL else path
+        return paths[path]
+
+    args = list(cmd[1:])
+    for index in range(1, len(args), 2):
+        if args[index] in ("--checkout", "--run-dir", "--session-dir", "--output-dir"):
+            args[index + 1] = native(args[index + 1])
+    context = {key: env[key] for key in (
+        "ORC_RUN_ID", "ORC_RUN_DIR", "ORC_CHECKOUT", "ORC_HOST", "ORC_STREAM_SCOPE",
+        "ORC_BASE_COMMIT", "ORC_BASE_BRANCH", "ORC_BRANCH", "ORC_STREAM_LIVE_ONLY",
+    )}
+    for key in ("ORC_RUN_DIR", "ORC_CHECKOUT"):
+        context[key] = native(context[key])
+    request = dict(provider=native(cmd[0]), args=args, env=context, cwd=context["ORC_CHECKOUT"],
+                   commandLine=subprocess.list2cmdline(args),
+                   timeoutMs=CATALOG_TIMEOUT * 1000 if args[0] == "catalog" else 0)
+    runner = base64.b64encode(_WINDOWS_RUNNER.encode("utf-16le")).decode("ascii")
+    binary = windows_host.powershell_command("")[0]
+    return [binary, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", runner], json.dumps(request) + "\n"
 
 
 class _StreamSession:
@@ -431,7 +550,9 @@ class _StreamSession:
         self.error: str | None = None
         self.started_at = time.time()
         self.proc: subprocess.Popen | None = None
+        self.process_lock = threading.Lock()
         self.pgid: int | None = None
+        self.live_only = False
         self.temporary = False
         self.stop_requested = False
         self.ready_event = threading.Event()
@@ -447,6 +568,7 @@ class _StreamSession:
                 "sessionId": self.session_id,
                 "runId": self.run_id,
                 "target": self.target,
+                "liveOnly": self.live_only,
                 "title": self.title,
                 "category": self.category,
                 "kindLabel": self.kind_label,
@@ -560,19 +682,12 @@ class StreamManager:
         if branch:
             cmd.extend(["--branch", branch])
         try:
+            env = _provider_env(run_id, run_dir, checkout, host, base_commit=base_commit,
+                                base_branch=base_branch, branch=branch, scope=scope)
+            cmd, request = _provider_invocation(cmd, env)
             done = subprocess.run(
-                cmd,
-                cwd=checkout,
-                env=_provider_env(
-                    run_id,
-                    run_dir,
-                    checkout,
-                    host,
-                    base_commit=base_commit,
-                    base_branch=base_branch,
-                    branch=branch,
-                    scope=scope,
-                ),
+                cmd, cwd=checkout, env=env, input=request,
+                encoding="utf-8", errors="replace",
                 capture_output=True,
                 text=True,
                 timeout=CATALOG_TIMEOUT,
@@ -668,36 +783,44 @@ class StreamManager:
 
     def _terminate_process(self, session: _StreamSession):
         proc = session.proc
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            if os.name != "nt" and session.pgid:
-                os.killpg(session.pgid, signal.SIGTERM)
-            else:
-                proc.terminate()
-        except OSError:
-            pass
-        deadline = time.monotonic() + STOP_GRACE_SECONDS
-        while proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if proc.poll() is None:
-            try:
-                if os.name != "nt" and session.pgid:
-                    os.killpg(session.pgid, signal.SIGKILL)
-                else:
+        with session.process_lock:
+            if proc is None:
+                return
+            if proc.stdin is not None:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=STOP_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
                     proc.kill()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.SubprocessError:
-                pass
+                    proc.wait()
+            elif session.pgid is not None:
+                pgid, session.pgid = session.pgid, None
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                    deadline = time.monotonic() + STOP_GRACE_SECONDS
+                    while time.monotonic() < deadline:
+                        proc.poll()
+                        os.killpg(pgid, 0)
+                        time.sleep(0.05)
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin can report EPERM for a group whose leader is exiting.
+                    proc.wait(timeout=1)
+                proc.wait()
+
+    def _reap_tree(self, session):
+        # Descendants can hold stdout open after the provider exits.
+        session.proc.wait()
+        self._terminate_process(session)
 
     def _stop_session(self, session: _StreamSession):
         with session.lock:
             if session.state in ("stopped", "complete", "error") and (
                 session.proc is None or session.proc.poll() is not None
             ):
+                self._terminate_process(session)
                 return
             session.stop_requested = True
             if session.state in ("starting", "live"):
@@ -711,35 +834,38 @@ class StreamManager:
         shutil.rmtree(session.session_dir, ignore_errors=True)
 
     def stop(self, run_id: str, session_id: str | None = None) -> dict | None:
-        with self._lock:
-            target: _StreamSession | None = None
-            if session_id:
-                candidate = self._sessions.get(session_id)
-                if candidate and candidate.run_id == run_id:
-                    target = candidate
-            elif self._active_id:
-                candidate = self._sessions.get(self._active_id)
-                if candidate and candidate.run_id == run_id:
-                    target = candidate
+        with self._start_lock:
+            with self._lock:
+                target: _StreamSession | None = None
+                if session_id:
+                    candidate = self._sessions.get(session_id)
+                    if candidate and candidate.run_id == run_id:
+                        target = candidate
+                elif self._active_id:
+                    candidate = self._sessions.get(self._active_id)
+                    if candidate and candidate.run_id == run_id:
+                        target = candidate
+                if target is None and not session_id:
+                    running = [
+                        s for s in self._sessions.values()
+                        if s.run_id == run_id and s.state in ("starting", "live")
+                    ]
+                    target = running[0] if running else None
+                if target and self._active_id == target.session_id:
+                    self._active_id = None
             if target is None:
-                running = [
-                    s for s in self._sessions.values()
-                    if s.run_id == run_id and s.state in ("starting", "live")
-                ]
-                target = running[0] if running else None
-            if target and self._active_id == target.session_id:
-                self._active_id = None
-        if target is None:
-            return None
-        self._stop_session(target)
-        return target.snapshot()
+                return None
+            self._stop_session(target)
+            return target.snapshot()
 
     def stop_all(self):
-        with self._lock:
-            sessions = [s for s in self._sessions.values() if s.state in ("starting", "live")]
-            self._active_id = None
-        for session in sessions:
-            self._stop_session(session)
+        with self._start_lock:
+            with self._lock:
+                sessions = [s for s in self._sessions.values() if s.state in ("starting", "live")
+                            or (s.proc and s.proc.poll() is None)]
+                self._active_id = None
+            for session in sessions:
+                self._stop_session(session)
 
     def _find_target_info(self, checkout: str, provider: str, run_id: str, target_id: str) -> dict | None:
         with self._catalog_lock:
@@ -752,14 +878,15 @@ class StreamManager:
 
     def release(self, owner: str, session_id: str):
         """Drop a temporary player session without touching a newer capture."""
-        with self._lock:
-            session = self._sessions.get(session_id)
-            if not session or session.run_id != owner:
-                return
-            del self._sessions[session_id]
-            if self._active_id == session_id:
-                self._active_id = None
-        self._stop_session(session)
+        with self._start_lock:
+            with self._lock:
+                session = self._sessions.get(session_id)
+                if not session or session.run_id != owner:
+                    return
+                del self._sessions[session_id]
+                if self._active_id == session_id:
+                    self._active_id = None
+            self._stop_session(session)
 
     def start(self, run_id, run_dir, meta, target_id, **options) -> dict:
         # Serialize replacement through process registration, not the readiness wait.
@@ -779,6 +906,7 @@ class StreamManager:
         repo_config: dict | None = None,
         host: str | None = None,
         temporary: bool = False,
+        live_only: bool = False,
     ) -> _StreamSession:
         if not isinstance(target_id, str):
             raise StreamError(400, "Choose a cutscene or playthrough target.")
@@ -791,12 +919,26 @@ class StreamManager:
         if isinstance(wt, dict) and wt.get("enabled") and checkout is None:
             raise StreamError(409, "This run's worktree is gone.")
         if not checkout:
-            raise StreamError(404, "This run has no checkout on this Mac.")
+            raise StreamError(404, "This run has no checkout on this host.")
         provider = find_provider(checkout, repo_config)
         if not provider:
             raise StreamError(404, "No stream provider is configured for this project.")
 
-        target_info = self._find_target_info(checkout, provider, run_id, target_id)
+        if live_only:
+            with self._lock:
+                active = self._sessions.get(self._active_id)
+                if (active and active.live_only and active.run_id == run_id and active.target == target_id
+                        and active.state in ("starting", "live") and active.proc.poll() is None):
+                    return active
+            catalog = self.catalog(run_id, run_dir, meta, repo_config=repo_config, host=host,
+                                   scope="explorer" if temporary else "run")
+            if catalog.get("error"):
+                raise StreamError(502, catalog["error"])
+            target_info = next((item for item in catalog["targets"] if item["id"] == target_id), None)
+            if not target_info or not target_info["liveBot"]:
+                raise StreamError(409, "This target does not offer a live bot stream.")
+        else:
+            target_info = self._find_target_info(checkout, provider, run_id, target_id)
         chosen_fps = _clean_int(fps, None, minimum=1, maximum=120)
         if fps is not None and chosen_fps is None:
             raise StreamError(400, "FPS must be between 1 and 120.")
@@ -862,33 +1004,47 @@ class StreamManager:
                 base_branch=base_branch,
                 branch=branch,
                 scope=scope,
+                live_only=live_only,
             ),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
             "bufsize": 1,
+            "encoding": "utf-8",
+            "errors": "replace",
         }
         if os.name != "nt":
             popen_kwargs["start_new_session"] = True
 
         try:
+            cmd, request = _provider_invocation(cmd, popen_kwargs["env"])
+            if request is not None:
+                popen_kwargs["stdin"] = subprocess.PIPE
             proc = subprocess.Popen(cmd, **popen_kwargs)
-        except OSError as exc:
+            if request is not None:
+                try:
+                    proc.stdin.write(request)
+                    proc.stdin.flush()
+                except OSError:
+                    proc.stdin.close()
+                    proc.wait()
+                    raise
+        except (OSError, subprocess.SubprocessError) as exc:
             shutil.rmtree(session_dir, ignore_errors=True)
             raise StreamError(500, f"Could not start stream provider: {exc}") from None
 
+        session.live_only = live_only
         session.temporary = temporary
         session.proc = proc
-        if os.name != "nt":
-            try:
-                session.pgid = os.getpgid(proc.pid)
-            except OSError:
-                session.pgid = proc.pid
+        if request is None and os.name != "nt":
+            session.pgid = proc.pid
 
         with self._lock:
             self._sessions[session_id] = session
             self._active_id = session_id
 
+        if session.pgid is not None:
+            threading.Thread(target=self._reap_tree, args=(session,), daemon=True).start()
         threading.Thread(target=self._watch_stderr, args=(session,), daemon=True).start()
         threading.Thread(target=self._watch_playlist, args=(session,), daemon=True).start()
         threading.Thread(target=self._read_events, args=(session, checkout), daemon=True).start()
@@ -995,6 +1151,11 @@ class StreamManager:
                 if isinstance(payload.get("message"), str) and payload["message"].strip():
                     session.message = payload["message"].strip()
             elif kind == "complete":
+                if session.live_only and (payload.get("cached") or session.state != "live"):
+                    session.state = "error"
+                    session.error = "The provider returned a clip without a fresh live bot capture."
+                    session.ready_event.set()
+                    return
                 rel = _validated_saved_media(session.run_dir, payload.get("path"))
                 if not rel:
                     session.state = "error"
@@ -1045,6 +1206,7 @@ class StreamManager:
                     pass
 
         code = proc.wait() if proc is not None else 0
+        self._terminate_process(session)
         # Give _watch_stderr a brief moment to finish capturing tail text.
         time.sleep(0.02)
         with session.lock:

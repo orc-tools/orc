@@ -1,11 +1,11 @@
-// orc-ui: Settings' Integrations section. One card each for Slack, GitHub and
+// orc-ui: Settings' Integrations section. One card each for Slack and
 // Notion: its switch (saved with the rest of Settings), whether it is
 // connected, and what Orc does with it on its own and how often.
 
 import { $, absoluteStamp, announce, esc } from './core.js';
 import { compactAge } from './filters.js';
 import { postGithubCliAction } from './github-cli.js';
-import { GITHUB_MARK_SVG } from './pr-badge.js';
+import { mountAlerts } from './github-alerts.js';
 
 // The status is read again while the section is open, so a Check now or a
 // sign-in shows up without a reload. Nothing it reads starts a Slack call.
@@ -17,10 +17,9 @@ const SWITCH_LABELS = {
   github: 'Keep pull requests and statuses up to date',
   notion: 'Let vault automations read Notion',
 };
-const NAMES = { slack: 'Slack', github: 'GitHub', notion: 'Notion' };
+const NAMES = { slack: 'Slack', notion: 'Notion' };
 const MARKS = {
   slack: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#E01E5A" d="M5.04 15.17a2.53 2.53 0 0 1-2.52 2.52A2.53 2.53 0 0 1 0 15.17a2.53 2.53 0 0 1 2.52-2.52h2.52v2.52zM6.31 15.17a2.53 2.53 0 0 1 2.52-2.52 2.53 2.53 0 0 1 2.52 2.52v6.31A2.53 2.53 0 0 1 8.83 24a2.53 2.53 0 0 1-2.52-2.52v-6.31z"/><path fill="#36C5F0" d="M8.83 5.04a2.53 2.53 0 0 1-2.52-2.52A2.53 2.53 0 0 1 8.83 0a2.53 2.53 0 0 1 2.52 2.52v2.52H8.83zM8.83 6.31a2.53 2.53 0 0 1 2.52 2.52 2.53 2.53 0 0 1-2.52 2.52H2.52A2.53 2.53 0 0 1 0 8.83a2.53 2.53 0 0 1 2.52-2.52h6.31z"/><path fill="#2EB67D" d="M18.96 8.83a2.53 2.53 0 0 1 2.52-2.52A2.53 2.53 0 0 1 24 8.83a2.53 2.53 0 0 1-2.52 2.52h-2.52V8.83zM17.69 8.83a2.53 2.53 0 0 1-2.52 2.52 2.53 2.53 0 0 1-2.52-2.52V2.52A2.53 2.53 0 0 1 15.17 0a2.53 2.53 0 0 1 2.52 2.52v6.31z"/><path fill="#ECB22E" d="M15.17 18.96a2.53 2.53 0 0 1 2.52 2.52A2.53 2.53 0 0 1 15.17 24a2.53 2.53 0 0 1-2.52-2.52v-2.52h2.52zM15.17 17.69a2.53 2.53 0 0 1-2.52-2.52 2.53 2.53 0 0 1 2.52-2.52h6.31A2.53 2.53 0 0 1 24 15.17a2.53 2.53 0 0 1-2.52 2.52h-6.31z"/></svg>',
-  github: GITHUB_MARK_SVG,
   notion: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.46 4.21c.75.6 1.03.56 2.43.47l13.21-.8c.28 0 .05-.28-.04-.32l-2.2-1.59c-.42-.33-.98-.7-2.05-.61L3.01 2.3c-.47.04-.56.28-.37.46zm.79 3.08V21.2c0 .74.37 1.02 1.21.98l14.53-.84c.84-.05.93-.56.93-1.17V6.35c0-.6-.23-.93-.74-.88l-15.18.88c-.56.05-.75.33-.75.94zm14.34.74c.1.42 0 .84-.42.89l-.7.14v10.26c-.61.33-1.17.52-1.64.52-.74 0-.93-.24-1.49-.94l-4.58-7.18v6.95l1.45.33s0 .84-1.17.84l-3.22.19c-.1-.19 0-.65.33-.75l.84-.23V9.85l-1.17-.09c-.09-.42.14-1.03.8-1.07l3.45-.24 4.77 7.28v-6.44l-1.22-.14c-.09-.51.28-.89.75-.93zM1.94 1.04 15.25.05c1.63-.14 2.05-.05 3.08.7l4.25 2.99c.7.51.93.65.93 1.21v16.38c0 1.03-.37 1.63-1.68 1.73l-15.46.93c-.98.05-1.45-.09-1.96-.75l-3.13-4.06c-.56-.75-.79-1.3-.79-1.96V2.67c0-.84.37-1.54 1.45-1.63z"/></svg>',
 };
 
@@ -68,7 +67,7 @@ function webhookSettings(config) {
   if (plugins && !plugins.some(p => p.id === 'automations' && p.enabled && !p.error)) {
     return `<div class="settings-card" data-settings-anchor="webhooks" id="webhooks">
       <fieldset class="settings-fieldset"><legend class="settings-label">Webhooks</legend>
-      <p class="settings-hint">Turn on Automations in <a href="#settings/plugins">Plugins</a> to send run updates.</p></fieldset>
+      <p class="settings-hint">Webhooks are managed in Automations, which did not load. Restart Orc to try again.</p></fieldset>
     </div>`;
   }
   return `<div class="settings-card" data-settings-anchor="webhooks" id="webhooks">
@@ -89,7 +88,7 @@ export function integrationsPanelHtml(config) {
   return `<p class="settings-hint integrations-lede">What Orc does on its own with other services, and how often. Each one is on until you switch it off. Off stops the background checks only: Ship and anything you click still work.</p>
     <div class="integrations-grid" hidden>
       ${cardHtml('slack', config)}
-      <div class="integrations-stack">${cardHtml('github', config)}${cardHtml('notion', config)}</div>
+      <div class="integrations-stack">${cardHtml('notion', config)}</div>
     </div>
     <p class="settings-note integrations-error" data-integrations-status role="status" aria-live="polite" hidden></p>
     ${webhookSettings(config)}`;
@@ -174,8 +173,7 @@ export function slackBodyHtml(slack, github) {
     ${slack.state === 'signed-out' ? '' : `<p class="settings-note">Signing in and Check now are in <a href="${SLACK_SETTINGS}">Slack settings</a>.</p>`}`;
 }
 
-export function githubBodyHtml(github, now = Date.now()) {
-  if (github.pluginOn === false) return stateHtml('warn', 'GitHub is off.', 'Enable the GitHub plugin in <a href="#settings/plugins">Plugins</a>.');
+export function githubBodyHtml(github) {
   const remote = typeof window !== 'undefined' && Boolean(window.ORC_INSTANCE?.remote);
   let state;
   let setup = '';
@@ -201,8 +199,12 @@ export function githubBodyHtml(github, now = Date.now()) {
         + '<div class="integration-actions"><orc-button size="compact" variant="primary" data-gh-action="sign-in">Sign in</orc-button><orc-button size="compact" variant="ghost" data-gh-action="check">Check again</orc-button></div>';
     }
   } else {
-    state = stateHtml('ok', 'Connected', `as <b>${esc(github.login)}</b>, through the GitHub CLI.`);
+    state = stateHtml('ok', 'Connected', `as <b>@${esc(github.login)}</b>`);
   }
+  return state + setup;
+}
+
+export function githubActivityHtml(github, now = Date.now()) {
   // A job the switch stops says so in its pace, so the table never claims a
   // check that is not running.
   const pace = job => (!github.enabled && job.switch
@@ -210,8 +212,7 @@ export function githubBodyHtml(github, now = Date.now()) {
     : `${esc(job.every)}${job.background ? `<small>${esc(job.background)}</small>` : ''}`);
   const rows = (github.jobs || []).map(job => `<tr${!github.enabled && job.switch ? ' data-off' : ''}><td>${esc(job.title)}<small>${esc(job.detail || '')}</small></td><td class="integration-num">${pace(job)}</td><td class="integration-num">${timeHtml(job.lastRan, now)}</td><td class="integration-num integration-count" data-unit=" calls this hour">${Number(job.pastHour) || 0}</td></tr>`).join('');
   const pollOff = github.mergePollOff ? '<p class="settings-note">Merge checks are off in <code translate="no">ui.prPoll</code>, so runs do not learn their pull request merged.</p>' : '';
-  return `${state}${setup}
-    <hr class="integration-rule">
+  return `
     <div class="integration-table-wrap"><table class="integration-table">
       <thead><tr><th scope="col">What Orc does</th><th scope="col">How often</th><th scope="col">Last ran</th><th scope="col" class="integration-count">Calls, past hour</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -243,9 +244,17 @@ function paint(data) {
   const now = Date.now();
   const bodies = {
     slack: () => slackBodyHtml(data.slack, data.github),
-    github: () => githubBodyHtml(data.github, now),
+    github: () => githubBodyHtml(data.github),
     notion: () => notionBodyHtml(data.notion, now),
   };
+  // Account's list of sections marks GitHub while its login needs the user.
+  if (mounted.slot.id === 'github-card' && data.github) {
+    const need = !data.github.installed ? 'The GitHub CLI is not installed.' : !data.github.login ? 'The GitHub CLI is not signed in.' : '';
+    mounted.slot.toggleAttribute('data-section-need', Boolean(need));
+    if (need) mounted.slot.dataset.sectionNeed = need;
+  }
+  const activity = mounted.slot.querySelector('[data-github-jobs]');
+  if (activity && data.github) activity.innerHTML = githubActivityHtml(data.github, now);
   for (const id of SERVICES) {
     const body = mounted.slot.querySelector(`[data-integration-body="${id}"]`);
     // A focused button keeps its place: the redraw waits for the next poll.
@@ -276,6 +285,8 @@ async function load() {
     if (!response.ok) throw new Error(`Couldn’t check integrations (${response.status}).`);
     const data = await response.json();
     if (mounted !== current) return;
+    if (current.data && (current.data.github?.login !== data.github?.login ||
+        current.data.github?.enabled !== data.github?.enabled)) current.refreshAlerts?.();
     current.data = data;
     showStatus('');
     paint(data);
@@ -283,20 +294,23 @@ async function load() {
     if (error.name === 'AbortError' || mounted !== current) return;
     showStatus(error.message || 'Couldn’t check integrations.', true);
   }
-  current.grid.hidden = false;
+  if (current.grid) current.grid.hidden = false;
   scheduleIntegrationsPoll();
 }
 
 async function githubAction(button) {
+  const current = mounted;
   const action = button.dataset.ghAction;
   const held = document.activeElement === button;
   button.disabled = true;
   try {
     const data = await postGithubCliAction(action);
+    if (mounted !== current) return;
     showStatus('');
     announce({ 'sign-in': 'Finish signing in to GitHub in the Terminal window that opened.', check: 'GitHub CLI checked.' }[action] || '');
     button.blur();
     if (mounted) {
+      mounted.refreshAlerts?.();
       mounted.data = data;
       paint(data);
       scheduleIntegrationsPoll();
@@ -305,19 +319,28 @@ async function githubAction(button) {
       }
     }
   } catch (error) {
+    if (mounted !== current) return;
     showStatus(error.message, true);
     if (button.isConnected) button.disabled = false;
   }
 }
 
-export function activateIntegrations() {
-  const slot = $('settings-panel-integrations');
+export function githubActivitySettings(config) {
+  return `<details><summary>GitHub activity</summary>
+    <orc-switch class="settings-check" id="set-integration-github" name="set-integration-github" label="${SWITCH_LABELS.github}" ${integrationOn(config, 'github') ? 'checked' : ''}></orc-switch>
+    <div class="integration-body" data-github-jobs></div></details>`;
+}
+
+export function activateIntegrations(tab) {
+  const slot = tab === 'account' ? $('github-card') : $('settings-panel-integrations');
   if (!slot || (mounted && mounted.slot === slot)) return;
   deactivateIntegrations();
   const controller = new AbortController();
   const grid = slot.querySelector('.integrations-grid');
   mounted = { slot, grid, controller, timer: null };
-  if (grid.hidden) showStatus('Checking integrations…');
+  const alerts = slot.querySelector('[data-github-alerts]');
+  if (alerts) mounted.refreshAlerts = mountAlerts(alerts, controller.signal);
+  if (grid?.hidden) showStatus('Checking integrations…');
   slot.addEventListener('click', event => {
     const ghButton = event.target.closest('[data-gh-action]');
     if (ghButton && !ghButton.disabled) githubAction(ghButton);

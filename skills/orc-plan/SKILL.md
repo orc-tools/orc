@@ -5,10 +5,11 @@ description: >
   and after mockup when the change is visual, and stop for the user to read it.
 ---
 
-# /orc:plan — a short plan before any work starts
+# /orc:plan — a short plan before Build
 
 Apply `../_shared/plain-language.md`. A plan run is what the composer's Start
-launches. It writes one short plan, builds nothing, and stops. The user reads
+launches. It writes one short plan, optionally saves a private prototype,
+and stops before Build. The user reads
 the plan, comments on it, and starts the build from the plan page or by asking for
 it. It runs on the planning route, so `../_shared/planning-session.md` owns
 the plan page, Start work and the route's boundaries; read it only where a step below sends
@@ -30,6 +31,10 @@ model with `orc-record-model <run-dir> planning orchestrator <model> inherited`.
    `../_shared/question-runs.md` first. Publish an informational request's
    answer with `orc-publish-question` and stop: there is nothing to build or
    review.
+   A request only to be reminded of something later ("remind me in an hour
+   to…") is not planned either: when the turn's context carries Reminders
+   guidance, follow it (`orc-remind`, then `orc-publish-question` with its
+   line) and stop.
 2. **Research before you write.** Read the repository instructions and enough
    code to answer every factual question yourself. Never ask the user a fact.
    When the code to change lives in another configured Orc project than the
@@ -78,7 +83,41 @@ In a plan of one repository, `Waits on step N.` matters to Split,
 which does the same and stacks the waiting step on that step's branch.
 
 The plan holds no file paths, no implementation diary, no checklist of
-checks and no decision record. The build run settles its own approach.
+checks and no decision record. Those go in the build brief.
+
+## The build brief
+
+Beside the plan, write `planning/build-brief.md` for the model that builds
+it, from the research you already did, as [brief.md](brief.md) says.
+
+## When to prototype
+
+Keep a straightforward plan light. Use a sketch for a quick direction check.
+When asked for deep planning, or when the design, motion or performance
+needs a working trial, do as much of the work as helps the user decide.
+A private prototype can cover most of the feature. Stay on the plan route.
+Never use the project checkout for edits or write delivery proof.
+
+1. Run `orc-worktree prototype prepare --run-dir <run-dir>` once. Work only in the
+   printed scratch copy of the committed base. It has no Git checkout.
+   Use fictional data. Keep dependency installs, builds and caches isolated.
+2. Try the real flow. For heavy renders use `orc-render -- <command> ...`
+   once around the job (Bricks already does this). Start with a representative
+   frame. Keep useful captures and measurements under the run's `media/`.
+   In the short plan say what works, what is simulated and what remains.
+   Show real frames in **What will change** in place of an HTML sketch
+   when they show the result better. Label them as prototype captures.
+3. Finish the plan and brief. Write `planning/experiment.md` with decisions,
+   discarded approaches, exact commands, inputs, environment, results and
+   failures, performance numbers and units, known gaps and remaining work.
+   Review the changed paths. Exclude secrets, caches and incidental output.
+4. Run `orc-worktree prototype save --run-dir <run-dir> --notes planning/experiment.md
+   --evidence media/frame.png --evidence media/timings.json -- <file> ...`.
+   List every intended changed, added and deleted file relative to the copy.
+   Repeat or omit `--evidence` as needed. Check the saved patch. Add
+   `--prototype <returned digest>` to `orc-plan-ready` below. After feedback,
+   reuse the trial and rerun only affected experiments. Save and attach the
+   revised version, or omit the flag to detach it. Never start Build yourself.
 
 ## Checks against real data
 
@@ -109,7 +148,7 @@ behaviour.`
 
 ## Mockups
 
-A visual change carries a cheap picture of it: the screen as it is today
+For a visual change without prototype captures, make a cheap picture of it: the screen as it is today
 beside standalone HTML of how it would look. It is a sketch to comment on,
 quick to redo, and never the real implementation. Read `../_shared/ui-craft.md`
 only when the change is visual: match `DESIGN.md` and the nearest sibling
@@ -186,7 +225,7 @@ example in the intro or `## What will change`). Orc shows those pages as
 ## Stop for the user
 
 Run `orc-plan-ready --run-dir <run-dir> --title "<title>"`. It checks the
-plan's parts, its length and that every picture and mockup it names exists,
+plan's parts, its length, its build brief and that every picture and mockup it names exists,
 marks the plan complete and opens the gate. Fix what it reports and run it
 again; never set `planning.state` or `status` by hand. Print the run
 identity and one link,
@@ -228,7 +267,8 @@ its check, and the reply says what it showed.
 ## Boundaries
 
 While it plans, a plan run changes nothing in the repository: no branch,
-worktree, commit or edit, and nothing written outside the run folder. It
+worktree, commit or edit. Keep files in the run folder and the run's private
+scratch copy. It
 starts the build only through Start work or `orc-plan-start` when asked, never
 on its own, never dispatches `plan`, `build` or `ship`, and never writes
 `plan.mdx`. Start work on the whole plan carries the run on into Build in

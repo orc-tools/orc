@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
-from urllib.parse import parse_qs, urlsplit
+import time
+import zlib
+from urllib.parse import parse_qs, quote, urlsplit
+
+import model_defaults
+import model_upgrades
 
 from . import pr_manager
-import github_provider
 
-GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos", "/api/prs/run-repos")
+GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos", "/api/prs/run-repos", "/api/prs/ask-review",
+              "/api/prs/slack-people")
 POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
                "/api/prs/archive", "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done",
-               "/api/prs/resolve-conflict")
+               "/api/prs/resolve-conflict", "/api/prs/ask-review")
 
 
 def _read_disk_config(config_dir):
@@ -24,8 +30,206 @@ def _read_disk_config(config_dir):
         return {}, None, str(error)
 
 
+# ---------- The widget it offers the Vaults page ----------
+
+WIDGET_ID = "pull-requests"
+NEEDS_YOU_SHOWN = 5
+WAITING_SHOWN = 3
+# Characters vault_board drops from widget text, so the text sent survives
+# its check unchanged.
+HIDDEN_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+TITLE_MAX = 120
+STRONG_MAX = 60
+META_MAX = 160
+NEVER_FETCHED = "Open Pull requests once to fill this in."
+
+
+def _line(text, limit, fallback=""):
+    """``text`` as one line of plain text, cut to ``limit`` characters."""
+    text = " ".join(HIDDEN_CHARS.sub("", text if isinstance(text, str) else "").split()) or fallback
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
+def pr_href(row):
+    """The Orc route that opens one pull request on the Pull requests screen,
+    built as the screen's own prHash() builds it."""
+    repo = "/".join(quote(part, safe="!*'()") for part in str(row.get("repo") or "").split("/"))
+    return "#prs/%s/%s" % (repo, quote(str(row.get("number")), safe="!*'()"))
+
+
+def age(stamp, now):
+    """How long ago an iso() stamp was, in a few words, or None."""
+    then = pr_manager._epoch(stamp)
+    if then is None:
+        return None
+    seconds = max(0, now - then)
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return "%d min ago" % (seconds // 60)
+    if seconds < 86400:
+        return "%d h ago" % (seconds // 3600)
+    if seconds < 2 * 86400:
+        return "yesterday"
+    return "%d days" % (seconds // 86400)
+
+
+def _where(row, now, stamp):
+    """"<repo> #<number> · <age>", the age left off when the stamp is missing."""
+    parts = ["%s #%s" % (str(row.get("repo") or "").split("/")[-1], row.get("number"))]
+    when = age(stamp, now)
+    if when:
+        parts.append(when)
+    review = row.get("zerohands") or {}
+    if review.get("approved"):
+        parts.append("Zerohands approved")
+    if review.get("risk"):
+        parts.append("%s risk" % review["risk"])
+    return " \u00b7 ".join(parts)
+
+
+def _hue(login):
+    return zlib.crc32(login.lower().encode()) % 360
+
+
+def _reviewer(row):
+    """The first reviewer asked for on a PR, a team by its slug, or None."""
+    for login in row.get("requestedReviewers") or ():
+        if isinstance(login, str) and login:
+            return login[len("team:"):] if login.startswith("team:") else login
+    return None
+
+
+def sort_mine(mine):
+    """Your open PRs, drafts left out, as (to fix, ready to merge, waiting)."""
+    bad, ready, wait = [], [], []
+    for row in mine:
+        if row.get("isDraft") or row.get("state", "OPEN") != "OPEN":
+            continue
+        reasons = row.get("actionReasons")
+        if reasons is None:
+            reasons = pr_manager.action_reasons(row)
+        if reasons:
+            bad.append((row, reasons))
+        elif row.get("reviewStatus") == "approved":
+            ready.append(row)
+        else:
+            wait.append(row)
+    return bad, ready, wait
+
+
+def _bad_reason(reasons):
+    first = reasons[0]
+    if first["kind"] == "changes":
+        return "Changes requested"
+    if first["kind"] == "feedback":
+        return "New feedback from %s" % first["label"]
+    return first["label"]
+
+
+def vault_widget(summary, now):
+    """The Pull requests widget for the Vaults page, from what
+    Manager.vault_summary() returned, in the shape vault_board.clean_offered
+    checks. With nothing fetched yet it still offers itself, saying how to
+    fill it in."""
+    widget = {"id": WIDGET_ID, "name": "Pull requests",
+              "about": "What needs you, what waits on others, and how many are open",
+              "icon": "pull-request", "size": "2x2",
+              "link": {"label": "Open pull requests", "href": "#prs"}}
+    if summary is None:
+        return {**widget, "lead": {"text": "Pull requests"}, "empty": NEVER_FETCHED}
+    archived = summary.get("archived") or {}
+    # What you archived on the Pull requests screen stays quiet here too.
+    shown = lambda rows: [row for row in rows or () if not pr_manager.still_archived(row, archived)]
+    reviews = [row for row in shown(summary.get("waiting")) if not row.get("isDraft")]
+    bad, ready, wait = sort_mine(shown(summary.get("mine")))
+    needs = []
+    for row in reviews:
+        author = _line(row.get("author"), STRONG_MAX - 25, "Someone")
+        href = pr_href(row)
+        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
+                      "strong": "%s asked for your review" % author,
+                      "meta": _line(_where(row, now, row.get("waitingSince") or row.get("updatedAt")), META_MAX),
+                      "mark": "you", "href": href,
+                      "action": {"label": "Review", "href": href, "primary": True}})
+    for row, reasons in bad:
+        href = pr_href(row)
+        failing = any(reason["kind"] == "checks" for reason in reasons)
+        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
+                      "strong": _line(_bad_reason(reasons), STRONG_MAX),
+                      "meta": _line(_where(row, now, row.get("updatedAt")), META_MAX),
+                      "mark": "bad", "href": href,
+                      "action": {"label": "See checks" if failing else "Open", "href": href}})
+    for row in ready:
+        href = pr_href(row)
+        approvers = [login for login in row.get("approvedBy") or () if isinstance(login, str) and login]
+        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
+                      "strong": _line("Approved by %s" % approvers[0], STRONG_MAX) if approvers else "Ready to merge",
+                      "meta": _line(_where(row, now, row.get("updatedAt")), META_MAX),
+                      "mark": "ready", "href": href,
+                      "action": {"label": "Open", "href": href}})
+    waiting = []
+    for row in wait:
+        reviewer = _reviewer(row)
+        who = "%s to review" % reviewer if reviewer else "In review"
+        waiting.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
+                        "meta": _line("%s \u00b7 %s" % (who, _where(row, now, row.get("updatedAt"))), META_MAX),
+                        "face": {"initial": reviewer[0].upper() if reviewer else "?",
+                                 "hue": _hue(reviewer or str(row.get("author") or ""))},
+                        "href": pr_href(row)})
+    bar = []
+    if reviews:
+        bar.append({"tone": "you", "count": len(reviews), "label": "%d to review" % len(reviews)})
+    if bad:
+        all_failing = all(any(reason["kind"] == "checks" for reason in reasons) for _row, reasons in bad)
+        bar.append({"tone": "bad", "count": len(bad),
+                    "label": "%d %s" % (len(bad), "failing" if all_failing else "to fix")})
+    if ready:
+        bar.append({"tone": "ready", "count": len(ready), "label": "%d ready to merge" % len(ready)})
+    if wait:
+        bar.append({"tone": "wait", "count": len(wait), "label": "%d waiting on others" % len(wait)})
+    count = len(needs)
+    lead = {"text": "Nothing needs you"} if not count else \
+        {"count": count, "text": "pull request needs you" if count == 1 else "pull requests need you"}
+    lead["meta"] = "%d open" % sum(part["count"] for part in bar)
+    widget["lead"] = lead
+    if bar:
+        widget["bar"] = bar
+    groups = []
+    if needs:
+        groups.append({"title": None, "rows": needs[:NEEDS_YOU_SHOWN]})
+    if waiting:
+        groups.append({"title": "Waiting on others", "rows": waiting[:WAITING_SHOWN]})
+    if groups:
+        widget["groups"] = groups
+    else:
+        widget["empty"] = "No open pull requests."
+    return widget
+
+
+# What Review in Orc starts on (PR_REVIEW_DEFAULT in ui/js/launch-options.js),
+# until Settings or a model upgrade saves another choice as `ui.prReview`.
+REVIEW_DEFAULT = {"agent": "claude", "model": model_defaults.OPUS, "effort": "high"}
+
+
+def review_choice(config):
+    ui = config.get("ui") if isinstance(config, dict) else None
+    saved = ui.get("prReview") if isinstance(ui, dict) else None
+    # A model only means something on its own agent, so the two are read together.
+    if (not isinstance(saved, dict)
+            or not all(isinstance(saved.get(key), str) and saved[key].strip() for key in ("agent", "model"))):
+        return dict(REVIEW_DEFAULT)
+    effort = saved.get("effort")
+    return {"agent": saved["agent"].strip(), "model": saved["model"].strip(),
+            "effort": effort if isinstance(effort, str) and effort else REVIEW_DEFAULT["effort"]}
+
+
 class Service:
     pr_manager = pr_manager
+
+    def model_places(self, config):
+        choice = review_choice(config)
+        return [model_upgrades.place("pr-review", "Pull request reviews", choice["agent"], ("ui", "prReview"), choice)]
 
     def __init__(self, context):
         self.context = context
@@ -60,7 +264,7 @@ class Service:
     def handle(self, handler, method, path):
         if not ((method == "GET" and path in GET_ROUTES) or (method == "POST" and path in POST_ROUTES)):
             return False
-        if not self.context["is_enabled"]() or not github_provider.enabled():
+        if not self.context["is_enabled"]():
             handler.json_error(404, "Pull requests is disabled.", False)
             return True
         try:
@@ -72,6 +276,12 @@ class Service:
                     handler.send_body(json.dumps(snapshot).encode(), "application/json")
                 elif path == "/api/prs/run-repos":
                     handler.send_body(json.dumps(manager.run_repositories()).encode(), "application/json")
+                elif path == "/api/prs/ask-review":
+                    offer = manager.ask_review_offer((query.get("url") or [""])[0])
+                    handler.send_body(json.dumps(offer).encode(), "application/json")
+                elif path == "/api/prs/slack-people":
+                    people = manager.slack_people((query.get("url") or [""])[0], (query.get("q") or [""])[0])
+                    handler.send_body(json.dumps(people).encode(), "application/json")
                 elif path == "/api/prs/pr":
                     detail = manager.detail((query.get("url") or [""])[0])
                     handler.send_body(json.dumps(detail).encode(), "application/json")
@@ -123,7 +333,14 @@ class Service:
                 if not isinstance(head, str) or not head:
                     handler.json_error(400, "headOid is required")
                     return True
-                result = self._active_manager().merge(url if isinstance(url, str) else "", head)
+                method, base = data.get("method"), data.get("base")
+                if not all(value is None or isinstance(value, str) for value in (method, base)):
+                    handler.json_error(400, "method and base must be strings")
+                    return True
+                url = url if isinstance(url, str) else ""
+                result = self._active_manager().merge(url, head, method, base)
+                # Runs linking the PR read it merged now, not at the next poll.
+                self.context.get("pr_merged", lambda _url: None)(url)
                 handler.send_body(json.dumps(result).encode(), "application/json")
                 return True
 
@@ -133,6 +350,15 @@ class Service:
                 return True
             if path in ("/api/prs/eyes", "/api/prs/done") and self.context.get("is_preview", lambda: False)():
                 handler.json_error(409, "React in Slack from Orc itself, not from a preview.")
+                return True
+            if path == "/api/prs/ask-review":
+                if self.context.get("is_preview", lambda: False)():
+                    handler.json_error(409, "Post to Slack from Orc itself, not from a preview.")
+                    return True
+                url, channel, text = (data.get(key) for key in ("url", "channel", "text"))
+                result = self._active_manager().ask_review(url if isinstance(url, str) else "", channel, text,
+                                                           self.context["update_config"])
+                handler.send_body(json.dumps(result).encode(), "application/json")
                 return True
             if path in ("/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done"):
                 manager = self._active_manager()
@@ -219,6 +445,13 @@ class Service:
                     pull["repo"], pull["number"], pull["start"]["reason"]))
             picked.append(pull)
         return picked
+
+    def vault_widgets(self, clock=time.time):
+        """The one widget Pull requests offers the Vaults page, from what the
+        Pull requests screen last fetched. It never asks GitHub or Slack."""
+        if not self.context["is_enabled"]():
+            return []
+        return [vault_widget(self._active_manager().vault_summary(), clock())]
 
     def reset_manager(self):
         with self._lock:

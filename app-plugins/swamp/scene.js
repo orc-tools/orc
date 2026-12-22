@@ -5,16 +5,14 @@ import {
 import { createOrc } from './orc-model.js';
 import { back, clamp, createStage, fall, keys, mix, out, pulse, range, smooth, whip, wobble } from '../../ui/yeet/stage.js';
 
-import { createClearScene } from './clear-scene.js';
-import { createPlanScene } from './plan-scene.js';
 import { createPrScene } from './pr-scene.js';
 import { createFactory } from '../../ui/yeet/factory.js';
 import factorySkin from './factory.js';
 export default {
   factory: (container, options) => createFactory(container, factorySkin, options),
-  yeet: createYeetScene, pr: createPrScene, plan: createPlanScene, clear: createClearScene,
+  yeet: createYeetScene, pr: createPrScene,
   look: {
-    words: { yeet: 'YEET.', pr: 'PR OPENED.', plan: 'PLAN READY.', clear: 'ALL SETTLED.' },
+    words: { yeet: 'YEET.', pr: 'PR OPENED.' },
     background: 'radial-gradient(ellipse at 50% 57%,light-dark(#f1f4ec,#34413b) 0%,light-dark(#dce2da,#18201d) 45%,light-dark(#c3ccc4,#0c100f) 100%)',
     ink: 'light-dark(#2c4632,#ecf4c7)',
     glow: '0 5px 0 light-dark(#b7cf95,#213f28),0 0 70px light-dark(#53743a40,#b9e46a50)',

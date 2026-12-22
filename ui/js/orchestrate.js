@@ -6,7 +6,7 @@
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import { esc, showToast } from './core.js';
 import { notifyLaunchPresets, provideLaunchPresets } from './launch-presets.js';
-import { subscribeModelCatalog } from './model-catalog.js';
+import { refreshModelCatalog, subscribeModelCatalog } from './model-catalog.js';
 import { trackUsage } from './usage-tracking.js';
 import { modelRacks } from './orchestrate-catalogue.js';
 import { launchPresetList, presetAvailability } from './orchestrate-routes.js';
@@ -15,7 +15,7 @@ import { loadStyles } from './lazy-css.js';
 const RULES = '/api/orchestrate/rules';
 // The board and the presets row repaint on this.
 const RULES_CHANGED = 'orc-orchestrate-rules';
-const SETTINGS_HASH = 'settings/orchestrate';
+const SETTINGS_HASH = 'settings/swarm';
 
 // The preset a launch uses, as the model picker last chose it. A browser keeps
 // its own, as it does the Claude account, while the presets themselves live in
@@ -96,6 +96,7 @@ async function saveRules(change) {
   saveSeq += 1;
   const seq = saveSeq;
   const body = await postRules(change);
+  refreshModelCatalog();
   const next = parsePresets(body);
   confirmedPresets = next;
   if (seq === saveSeq) {
@@ -193,6 +194,11 @@ export function startOrchestrate() {
   // last picked, which current() names.
   provideLaunchPresets({
     list: () => saved.loaded ? launchPresetList(saved.presets, racksNow()) : [],
+    details: id => {
+      if (!saved.loaded || !id) return null;
+      const found = saved.presets.find(preset => preset.id === id);
+      return found ? { id: found.id, name: found.name, ...(found.icon ? { icon: structuredClone(found.icon) } : {}), routes: structuredClone(found.routes || {}) } : null;
+    },
     current: () => presetById(picked)?.id || null,
     pick: id => {
       pick(id);
@@ -204,9 +210,22 @@ export function startOrchestrate() {
     max: MAX_PRESETS,
   });
   window.addEventListener(RULES_CHANGED, notifyLaunchPresets);
+  window.addEventListener('orc-model-routes-updated', event => {
+    saveSeq += 1;
+    keep(event.detail);
+  });
   window.addEventListener('orc-plugins-changed', notifyLaunchPresets);
 
   const refresh = () => loadRules().catch(() => {});
+  let lastCloudKey = '';
+  document.addEventListener('orc:cloud-account', event => {
+    const status = event.detail;
+    const key = status ? `${status.signedIn}:${status.swarmProfiles?.synced}:${status.lastSync?.at || ''}` : '';
+    if (key === lastCloudKey) return;
+    const hadPrevious = Boolean(lastCloudKey);
+    lastCloudKey = key;
+    if (hadPrevious) refresh();
+  });
   refresh();
   // The summary names models, and Ultra's availability arrives with config.
   if (!cachedConfigData()) fetchConfigData().then(() => window.dispatchEvent(new Event(RULES_CHANGED))).catch(() => {});

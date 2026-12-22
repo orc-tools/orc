@@ -5,18 +5,20 @@ import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { defaultCostCurrency, validCostCurrency } from './currency.js';
 import { $, announce, esc, powerModeOf, POWER_MODES, RUN_MODE_LABEL, themeMode } from './core.js';
 import { canOpenPluginSettings, hubPlugin } from './app-plugins.js';
+import { pluginEnabled } from './harnesses.js';
+import { qaBrowserEnabled } from './qa-launch.js';
 import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation.js';
-import { offersPermissionSwitch, permissionPreference, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
+import { effortLabel, offersPermissionSwitch, permissionPreference, prReviewChoice, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
+import { connectOwner } from './connect-status.js';
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
-import { animationsOff, factoryVisualsEnabled } from './motion.js';
+import { animationsOff } from './motion.js';
 import { sendOffsEnabled } from './send-offs-state.js';
 import { automuteDuringMeetings, quietNow } from './quiet.js';
 import {
-  PERMISSION_OPTIONS, SETTINGS_TABS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
+  CONNECT_ADMIN_TAB, PERMISSION_OPTIONS, SETTINGS_TABS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
   branchExample,
   defaultShipAction,
   mergedRepoEntry,
-  offerShipWhenDone,
   prPushActionOf,
   projectGeneratedFiles,
   projectName,
@@ -28,8 +30,9 @@ import {
   settingsViewActive,
   shipActionLabel,
 } from './settings.js';
-import { SHORTCUT_GROUPS, shortcutIsCustom, shortcutKeys, shortcutKeyLabel } from './shortcuts.js';
+import { SHORTCUT_GROUPS, shortcutIsCustom, shownShortcutKeys, shortcutKeyLabel } from './shortcuts.js';
 import { NO_SOUND, SOUND_EVENTS, allSounds, eventSound, soundVolume } from './sound.js';
+import { secretStoreName } from './platform.js';
 
 const SETTINGS_SEARCH_ICON_MAP = {
   general: SETTINGS_TABS.find(tab => tab.id === 'general')?.icon || '',
@@ -56,7 +59,7 @@ const SETTINGS_SEARCH_ICON_MAP = {
 };
 
 const SETTINGS_SEARCH_SECTION_ORDER = [
-  'general', 'projects', 'appearance', 'sounds', 'skills', 'orchestrate', 'integrations', 'account', 'instructions', 'plugins',
+  'general', 'projects', 'appearance', 'sounds', 'skills', 'orchestrate', 'integrations', 'account', 'connect-admin', 'instructions', 'plugins',
 ];
 
 const SETTINGS_SEARCH_SUGGESTIONS = ['Sounds', 'Shortcuts', 'Dark mode', 'Linked laptops', 'Ship action'];
@@ -491,13 +494,14 @@ export function buildSettingsIndex(overrides = {}) {
   const qaChatModelText = modelLabel(qaChat.model);
   const qaChatEffort = qaChat.effort;
   const qaChatEffortLabel = QA_CHAT_EFFORTS.find(([value]) => value === qaChatEffort)[1];
+  const prReview = prReviewChoice(ui);
+  const prReviewModelText = modelLabel(prReview.model);
+  const prReviewEffortLabel = effortLabel(prReview.effort);
   const shipDefault = defaultShipAction(config);
   const shipDefaultLabel = shipActionLabel(shipDefault);
-  const offerShipDone = offerShipWhenDone(config);
   const prPushLabel = prPushActionLabel(prPushActionOf(config));
   const showUsage = ui.showUsage !== false;
   const reduceMotion = overrides.animationsOff ?? animationsOff();
-  const factoryVisuals = overrides.factoryVisuals ?? factoryVisualsEnabled();
   const sendOffs = overrides.sendOffs ?? sendOffsEnabled();
   const currentThemeMode = overrides.themeMode ?? themeMode ?? 'system';
   const activeThemeId = overrides.activeThemeId ?? (savedFunMode() || paintedFunMode() || 'swamp');
@@ -509,16 +513,19 @@ export function buildSettingsIndex(overrides = {}) {
     legend: 'Keyboard shortcuts',
     group,
     rows: commands.map(({ id, label, note }) => ({
-      id, label, note, keys: shortcutKeys(id).map(shortcutKeyLabel), custom: shortcutIsCustom(id),
+      id, label, note, keys: shownShortcutKeys(id).map(shortcutKeyLabel), custom: shortcutIsCustom(id),
     })),
   }));
   const shortcutRows = shortcutGroups.flatMap(group => group.rows);
   const customShortcutCount = shortcutRows.filter(row => row.custom).length;
+  // Alerts plays Input is needed for an answered question run, so a search for
+  // that event lands on the row whose sound it uses.
+  const soundAlso = { attention: 'Question answered' };
   const soundRows = SOUND_EVENTS.map(ev => {
     const chosenId = eventSound(ev.id, ui.eventSounds);
     const chosenObj = allSounds().find(s => s.id === chosenId);
     const chosenLabel = chosenId === NO_SOUND ? 'No sound' : (chosenObj?.label || chosenId);
-    return { ...ev, chosenId, chosenLabel, active: chosenId !== NO_SOUND };
+    return { ...ev, chosenId, chosenLabel, active: chosenId !== NO_SOUND, also: soundAlso[ev.id] || '' };
   });
   const customSoundCount = allSounds().filter(s => s.custom).length;
 
@@ -533,11 +540,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'general',
       sectionLabel: 'General',
       title: 'Fast mode',
-      snippet: 'Show the Fast mode switch in the composer for quicker responses',
+      snippet: 'Show Codex’s Fast mode switch in the composer for quicker responses',
       pill: offerFast ? 'On' : 'Off',
       pillTone: offerFast ? 'green' : 'muted',
-      keywords: ['fast', 'speed', 'ultrafast', 'quick', 'billing', 'rate', 'composer', 'model', 'offer fast mode'],
-      controlsText: 'Offer Fast mode',
+      keywords: ['fast', 'speed', 'ultrafast', 'quick', 'billing', 'rate', 'composer', 'model', 'codex', 'offer fast mode'],
+      controlsText: 'Offer Codex Fast mode',
       icon: SETTINGS_SEARCH_ICON_MAP.bolt,
       href: '#settings/general/fast-mode',
       anchor: 'fast-mode',
@@ -548,9 +555,9 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'switch-card',
         legend: 'Fast mode',
         lit: offerFast,
-        switchLabel: 'Offer Fast mode',
+        switchLabel: 'Offer Codex Fast mode',
         checked: offerFast,
-        hint: 'Shows the Fast mode switch when you start a conversation. Saved on this computer only.',
+        hint: 'Shows Codex’s Fast switch when you start a conversation. Claude never offers Fast mode. Saved on this computer only.',
       },
     },
     {
@@ -586,7 +593,7 @@ export function buildSettingsIndex(overrides = {}) {
       pill: startedRun.value === 'background' ? 'Background' : startedRun.label,
       pillTone: 'accent',
       keywords: ['new runs', 'background', 'open', 'start', 'launch', 'composer', 'focus', 'chat', 'started run'],
-      controlsText: 'When a run starts Open it Open in background',
+      controlsText: 'When a run starts Open it Send to background',
       icon: SETTINGS_SEARCH_ICON_MAP.general,
       href: '#settings/general/new-runs',
       anchor: 'new-runs',
@@ -634,26 +641,73 @@ export function buildSettingsIndex(overrides = {}) {
       id: 'general-performance',
       section: 'general',
       sectionLabel: 'General',
-      title: 'Performance & storage',
-      snippet: 'Run mode (Standard or Queue mode), the space Orc uses and when it warns, settled runs’ cleanup, and data export',
+      title: 'Performance',
+      snippet: 'Run mode (Standard or Queue mode) and how many runs work at once',
       pill: runModeLabel,
       pillTone: runMode === 'low' ? 'accent' : 'green',
-      keywords: ['performance', 'run mode', 'queue mode', 'only queue build runs', 'runs working at once', 'batches', 'concurrency', 'queue size', 'at a time', 'standard', 'low power', 'parallel', 'battery', 'workers', 'cpu', 'slow', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'disk', 'storage', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
-      controlsText: `${RUN_MODE_LABEL} Standard Queue mode Runs working at once Only queue build runs Space Orc uses Warn when Orc’s files pass Clean up Move settled runs files to the Bin ${archiveLabel} Export data`,
+      keywords: ['performance', 'run mode', 'queue mode', 'only queue build runs', 'runs working at once', 'batches', 'concurrency', 'queue size', 'at a time', 'standard', 'low power', 'parallel', 'battery', 'workers', 'cpu', 'slow'],
+      controlsText: `${RUN_MODE_LABEL} Standard Queue mode Runs working at once Only queue build runs`,
       icon: SETTINGS_SEARCH_ICON_MAP.gauge,
       href: '#settings/general/performance',
       anchor: 'performance',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights Performance & storage.',
+      jumpNote: 'Jumps straight to General and highlights the Performance card.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'performance',
-        legend: 'Performance & storage',
+        legend: 'Performance',
         runMode,
-        archiveLabel,
       },
     },
     {
+      id: 'general-storage',
+      section: 'general',
+      sectionLabel: 'General',
+      title: 'Storage',
+      snippet: 'The space Orc uses and when it warns, settled runs’ cleanup, and data export',
+      pill: archiveLabel,
+      pillTone: 'muted',
+      keywords: ['storage', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'disk', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
+      controlsText: `Space Orc uses Warn when Orc’s files pass Clean up Move settled runs files to the Bin ${archiveLabel} Export data`,
+      icon: SETTINGS_SEARCH_ICON_MAP.gauge,
+      href: '#settings/general/storage-usage',
+      anchor: 'storage-usage',
+      tab: 'general',
+      jumpNote: 'Jumps straight to General and highlights the Storage card.',
+      openLabel: 'Open in General →',
+      preview: {
+        kind: 'storage',
+        legend: 'Storage',
+        archiveLabel,
+      },
+    },
+    ...(pluginEnabled('pull-requests') ? [{
+      id: 'general-pr-review',
+      section: 'general',
+      sectionLabel: 'General',
+      title: 'Pull request reviews',
+      snippet: 'The model and effort Review in Orc starts on',
+      pill: prReviewModelText,
+      pillTone: 'accent',
+      keywords: ['pull request', 'pr', 'review', 'reviewer', 'review in orc', 'code review', 'default reviewer', 'model', 'effort'],
+      controlsText: `Review model ${prReviewModelText} Review effort ${prReviewEffortLabel}`,
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/general/pr-review',
+      anchor: 'pr-review',
+      tab: 'general',
+      jumpNote: 'Jumps straight to General and highlights the Pull request reviews card.',
+      openLabel: 'Open in General →',
+      preview: {
+        kind: 'default-model',
+        legend: 'Pull request reviews',
+        label: 'Review model',
+        model: prReviewModelText,
+        efforts: [[prReview.effort, prReviewEffortLabel]],
+        effort: prReview.effort,
+        hint: 'What Review in Orc starts on.',
+      },
+    }] : []),
+    ...(qaBrowserEnabled() ? [{
       id: 'general-qa-window',
       section: 'general',
       sectionLabel: 'General',
@@ -661,7 +715,7 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'The model and effort Greg answers on when you chat in a QA window',
       pill: qaChatEffortLabel,
       pillTone: 'accent',
-      keywords: ['qa window', 'auto-qa', 'qa director', 'walkthrough', 'recording', 'break-it', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
+      keywords: ['qa window', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
       controlsText: `Chat model ${qaChatModelText} ${QA_CHAT_EFFORTS.map(([, label]) => label).join(' ')}`,
       icon: SETTINGS_SEARCH_ICON_MAP.general,
       href: '#settings/general/qa-window',
@@ -670,12 +724,37 @@ export function buildSettingsIndex(overrides = {}) {
       jumpNote: 'Jumps straight to General and highlights the QA window card.',
       openLabel: 'Open in General →',
       preview: {
-        kind: 'qa-window',
+        kind: 'default-model',
         legend: 'QA window',
+        label: 'Chat model',
         model: qaChatModelText,
+        efforts: QA_CHAT_EFFORTS,
         effort: qaChatEffort,
+        hint: 'The model Greg answers on when you chat in a QA window.',
       },
-    },
+    }, {
+      id: 'general-auto-qa',
+      section: 'general',
+      sectionLabel: 'General',
+      title: 'Auto-QA',
+      snippet: 'What the QA browser records in the background, and how it is attached to a pull request',
+      pill: '',
+      pillTone: 'muted',
+      keywords: ['auto-qa', 'qa director', 'walkthrough', 'recording', 'record', 'break-it', 'qa', 'captions', 'gif', 'mp4', 'pull request'],
+      controlsText: 'Record pull request reviews in the background Record my runs at Ship in the background Run Break-It after full walkthroughs Show the pointer and captions in recordings Recording size Desktop Phone PR attachment GIF MP4',
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/general/auto-qa',
+      anchor: 'auto-qa',
+      tab: 'general',
+      jumpNote: 'Jumps straight to General and highlights the Auto-QA card.',
+      openLabel: 'Open in General →',
+      preview: {
+        kind: 'tab-summary',
+        legend: 'Auto-QA',
+        hint: 'Records walkthroughs of pull requests and your own runs in the background.',
+        button: 'Open Auto-QA',
+      },
+    }] : []),
     {
       id: 'general-shortcuts',
       section: 'general',
@@ -727,7 +806,7 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Add repositories, open per-project settings, or reorder the sidebar list',
       pill: projects.length ? `${projects.length} project${projects.length === 1 ? '' : 's'}` : '',
       pillTone: 'muted',
-      keywords: ['projects', 'repo', 'repos', 'repository', 'folder', 'workspace', 'order', 'reorder', 'add repo', 'add project'],
+      keywords: ['projects', 'repo', 'repos', 'repository', 'folder', 'workspace', 'order', 'reorder', 'add repo', 'add project', 'default project location', 'new project folder'],
       controlsText: 'Search projects Reorder Add repo',
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: '#settings/projects/projects',
@@ -754,9 +833,9 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Default delivery button and PR push behaviour across your projects',
       pill: shipDefaultLabel,
       pillTone: 'accent',
-      keywords: ['ship', 'ship action', 'ship when done', 'offer ship when done', 'auto merge', 'merge', 'push', 'pr', 'pull request', 'yeet', 'main', 'delivery', 'default', 'merge into', 'branch',
+      keywords: ['ship', 'ship action', 'auto merge', 'merge', 'push', 'pr', 'pull request', 'yeet', 'main', 'delivery', 'default', 'merge into', 'branch',
         'push comments', 'push commits', 're-review', 'review comments', 'replies', 'git'],
-      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Offer Ship when done Have their own Push to a PR ${prPushLabel} Push everything & re-review Push comments & commits Push commits Branch prefix`,
+      controlsText: `Ship action ${shipDefaultLabel} Open PR Merge and push Yeet it (merge, push and settle) Merge to main Have their own Push to a PR ${prPushLabel} Push everything & re-review Push comments & commits Push commits Branch prefix`,
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: '#settings/projects/ship-action',
       anchor: 'ship-action',
@@ -767,7 +846,6 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'ship-action',
         legend: 'Git & delivery defaults',
         defaultLabel: shipDefaultLabel,
-        offerShipWhenDone: offerShipDone,
         prPush: prPushActionOf(config),
         branchPrefix,
         overrides: shipOverrides,
@@ -824,11 +902,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'appearance',
       sectionLabel: 'Appearance',
       title: 'Motion & visuals',
-      snippet: 'Reduce animations, toggle the Factory tab, and enable silent send-offs',
-      pill: reduceMotion ? 'Reduced' : sendOffs ? 'Send-offs on' : factoryVisuals ? 'Factory on' : 'Factory off',
-      pillTone: reduceMotion || !factoryVisuals ? 'accent' : 'green',
-      keywords: ['motion', 'factory', 'factory visuals', 'visuals', 'appearance', 'send-offs', 'send offs', 'send-off', 'yeet', '3d', 'floor', 'animations', 'reduce animations', 'disable animations', 'reduced motion', 'fireflies', 'particles', 'a11y', 'accessibility', 'still', 'static', 'cpu', 'battery'],
-      controlsText: 'Reduce animations Enable factory visuals Send-offs',
+      snippet: 'Reduce animations and enable silent send-offs',
+      pill: reduceMotion ? 'Reduced' : sendOffs ? 'Send-offs on' : 'Motion on',
+      pillTone: reduceMotion ? 'accent' : 'green',
+      keywords: ['motion', 'visuals', 'appearance', 'send-offs', 'send offs', 'send-off', 'yeet', 'animations', 'reduce animations', 'disable animations', 'reduced motion', 'fireflies', 'particles', 'a11y', 'accessibility', 'still', 'static', 'cpu', 'battery'],
+      controlsText: 'Reduce animations Send-offs',
       icon: SETTINGS_SEARCH_ICON_MAP.motion,
       href: '#settings/appearance/motion',
       anchor: 'motion',
@@ -836,10 +914,9 @@ export function buildSettingsIndex(overrides = {}) {
       jumpNote: 'Jumps straight to Appearance and highlights Motion & visuals.',
       openLabel: 'Open in Appearance →',
       preview: {
-        kind: 'motion-factory',
+        kind: 'motion',
         legend: 'Motion & visuals',
         reduceMotion,
-        factoryVisuals,
         sendOffs,
       },
     },
@@ -910,7 +987,7 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/sounds/sound-effects',
       anchor: 'sound-effects',
       tab: 'sounds',
-      jumpNote: 'Jumps straight to Sounds and highlights Sound effects, where the switch sits under the volume.',
+      jumpNote: 'Jumps straight to Sounds and highlights Sound, where the switch sits beside the volume.',
       openLabel: 'Open in Sounds →',
       preview: {
         kind: 'automute',
@@ -933,11 +1010,11 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/sounds/event-sounds',
       anchor: 'event-sounds',
       tab: 'sounds',
-      jumpNote: 'Jumps straight to Sounds and highlights Event sounds.',
+      jumpNote: 'Jumps straight to Sounds and highlights the sounds in Alerts.',
       openLabel: 'Open in Sounds →',
       preview: {
         kind: 'event-sounds',
-        legend: 'Event sounds',
+        legend: 'Alerts',
         rows: soundRows,
         customCount: customSoundCount,
       },
@@ -949,10 +1026,10 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Choose which run and vault events show a pop-up in Orc or reach signed-in iPhones',
       pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
       keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone'],
-      controlsText: 'Input is needed Plan is ready Question answered Ready to merge Run finished Merged Vault is ready Vault proposal waiting',
+      controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Vault is ready Vault proposal waiting Pop-up',
       href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
-      jumpNote: 'Jumps to Notifications in Sounds.', openLabel: 'Open in Sounds →',
-      preview: { kind: 'switch-card', legend: 'Notifications', switchLabel: 'Also send run and vault alerts to signed-in iPhones',
+      jumpNote: 'Jumps to Alerts in Sounds.', openLabel: 'Open in Sounds →',
+      preview: { kind: 'switch-card', legend: 'Alerts', switchLabel: 'Also send these alerts to signed-in iPhones',
         checked: ui.eventAlerts?.phone === true, lit: ui.eventAlerts?.phone === true,
         hint: 'Choose which automation alerts each vault sends in its Automations settings.' },
     },
@@ -983,29 +1060,29 @@ export function buildSettingsIndex(overrides = {}) {
       },
     },
 
-    // ---- Orchestrate ----
-    // Search finds the tab; its presets and board are its own to show.
+    // ---- Swarm ----
+    // Search finds the tab; its profiles and roles are its own to show.
     {
       id: 'orchestrate-tab',
       section: 'orchestrate',
-      sectionLabel: 'Orchestrate',
-      title: 'Orchestrate',
-      snippet: 'Presets for the model picker, and which model does each job when a run delegates',
+      sectionLabel: 'Swarm',
+      title: 'Swarm',
+      snippet: 'Profiles for the model picker, and which model does each job when a run delegates',
       pill: '',
       pillTone: 'muted',
-      keywords: ['orchestrate', 'orchestration', 'routes', 'route board', 'presets', 'preset', 'multi-agent', 'workers', 'delegate', 'delegation', 'lead', 'implementer', 'implementation', 'helpers', 'research', 'review', 'design', 'images', 'pictures', 'nano banana', 'image generation', 'test', 'effort', 'orc-routes'],
-      controlsText: 'New preset Export Import Planner Implementer Helpers Research Review Design Images Test General Effort',
+      keywords: ['swarm', 'profiles', 'profile', 'orchestrate', 'orchestration', 'routes', 'route board', 'presets', 'preset', 'multi-agent', 'workers', 'delegate', 'delegation', 'lead', 'implementer', 'implementation', 'helpers', 'research', 'review', 'design', 'images', 'pictures', 'nano banana', 'image generation', 'test', 'effort', 'orc-routes'],
+      controlsText: 'New profile Export Import Planner Coordinator Implementer Worker models Research Review Design Images Test General Effort',
       icon: SETTINGS_SEARCH_ICON_MAP.orchestrate,
       href: '#settings/orchestrate',
       anchor: null,
       tab: 'orchestrate',
-      jumpNote: 'Opens the Orchestrate tab.',
-      openLabel: 'Open Orchestrate →',
+      jumpNote: 'Opens the Swarm tab.',
+      openLabel: 'Open Swarm →',
       preview: {
         kind: 'tab-summary',
-        legend: 'Orchestrate',
-        hint: 'Each preset in the model picker launches a run led by its lead. Drag each job to the model that does it and set how hard it may think.',
-        button: 'Open Orchestrate',
+        legend: 'Swarm',
+        hint: 'Each Swarm profile in the model picker launches a run led by its lead. Choose which model handles each role and set how hard it may think.',
+        button: 'Open Swarm',
       },
     },
 
@@ -1043,29 +1120,6 @@ export function buildSettingsIndex(overrides = {}) {
       },
     },
     {
-      id: 'integrations-github',
-      section: 'integrations',
-      sectionLabel: 'Integrations',
-      title: 'GitHub calls',
-      snippet: 'Every job that calls the GitHub CLI, how often and its calls in the past hour',
-      pill: '',
-      pillTone: 'muted',
-      keywords: ['github', 'gh', 'cli', 'integrations', 'integration', 'pull requests', 'statuses', 'merged', 'deployments', 'calls', 'rate limit', 'background', 'automatic', 'poll'],
-      controlsText: 'Keep pull requests and statuses up to date How often Last ran Calls, past hour',
-      icon: SETTINGS_SEARCH_ICON_MAP.integrations,
-      href: '#settings/integrations/github',
-      anchor: 'github',
-      tab: 'integrations',
-      jumpNote: 'Jumps straight to Integrations and highlights the GitHub card.',
-      openLabel: 'Open in Integrations →',
-      preview: {
-        kind: 'tab-summary',
-        legend: 'GitHub calls',
-        hint: 'Keeps each run’s pull request, checks and merge state up to date. Off stops the background checks; Ship and clicks still work.',
-        button: 'Open Integrations',
-      },
-    },
-    {
       id: 'integrations-notion',
       section: 'integrations',
       sectionLabel: 'Integrations',
@@ -1099,17 +1153,18 @@ export function buildSettingsIndex(overrides = {}) {
       pill: showUsage ? 'In sidebar' : 'Hidden',
       pillTone: showUsage ? 'green' : 'muted',
       keywords: ['usage', 'quota', 'limit', 'allowance', 'billing', 'credits', 'sidebar', 'claude', 'codex', 'gemini', 'reset', 'renewal', 'meter'],
-      controlsText: 'Show usage in sidebar Check everything again usage windows plan renewal day',
+      controlsText: 'Show usage in sidebar Show 5-hour limits 5h Check everything again usage windows plan renewal day',
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/usage',
       anchor: 'usage',
       tab: 'account',
-      jumpNote: 'Jumps straight to Account & devices and highlights the bar above your logins.',
+      jumpNote: 'Jumps straight to Account & devices and highlights the Sidebar usage card.',
       openLabel: 'Open in Account & devices →',
       preview: {
         kind: 'usage',
         legend: 'Usage',
         showInSidebar: showUsage,
+        showFiveHourLimits: ui.showFiveHourLimits !== false,
       },
     },
     {
@@ -1117,11 +1172,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'account',
       sectionLabel: 'Account & devices',
       title: 'GitHub',
-      snippet: 'Sign in with GitHub to sync settings and let phones pair without a code',
-      pill: settingsSearchReadDomText('#github-card [data-github-state]') || '',
+      snippet: 'GitHub CLI, pull request alerts, and background activity',
+      pill: '',
       pillTone: 'accent',
-      keywords: ['github', 'sync', 'cloud', 'oauth', 'account', 'login', 'sign in', 'worker', 'backup'],
-      controlsText: 'Sign in with GitHub Sync now Sign out of this computer',
+      keywords: ['github', 'gh', 'cli', 'pull requests', 'reviews', 'checks', 'alerts', 'activity', 'calls', 'background', 'poll', 'login'],
+      controlsText: 'Keep pull requests and statuses up to date GitHub App instant alerts',
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/github',
       anchor: 'github',
@@ -1131,9 +1186,9 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'status-card',
         legend: 'GitHub',
-        status: settingsSearchReadDomText('#github-card [data-github-state]') || 'GitHub settings sync',
-        hint: 'Sign in to keep your settings with your GitHub account, and to let your phone sign in without a pairing code.',
-        actions: ['Sign in with GitHub', 'Sync now'],
+        status: 'GitHub CLI',
+        hint: 'The CLI handles repositories and pull requests.',
+        actions: ['GitHub CLI'],
       },
     },
     {
@@ -1169,7 +1224,7 @@ export function buildSettingsIndex(overrides = {}) {
       pill: '',
       pillTone: 'muted',
       keywords: ['cli', 'compatibility', 'compat', 'version', 'update', 'breaks', 'claude', 'codex', 'check', 'harness'],
-      controlsText: 'Agent CLI compatibility Works with Orc Breaks Orc Check everything again',
+      controlsText: 'Agent CLI compatibility Works with Orc Breaks Orc Update needed Check everything again',
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/cli-compat',
       anchor: 'cli-compat',
@@ -1193,7 +1248,7 @@ export function buildSettingsIndex(overrides = {}) {
       pill: '',
       pillTone: 'muted',
       keywords: ['secrets', 'api key', 'token', 'keychain', 'credential', 'password', 'orc-secret'],
-      controlsText: 'Secrets Name Value Save to Keychain Delete',
+      controlsText: `Secrets Name Value Save to ${secretStoreName()} Delete`,
       icon: SETTINGS_SEARCH_ICON_MAP.account,
       href: '#settings/account/secrets',
       anchor: 'secrets',
@@ -1205,33 +1260,57 @@ export function buildSettingsIndex(overrides = {}) {
         legend: 'Secrets',
         status: 'Stored in your local credential store',
         hint: 'Agents read saved secrets by name and ask for missing ones in Chat.',
-        actions: ['Save to Keychain'],
+        actions: [`Save to ${secretStoreName()}`],
       },
     },
     {
-      id: 'account-connected-devices',
+      id: 'account-connect',
       section: 'account',
       sectionLabel: 'Account & devices',
-      title: 'Connected devices',
-      snippet: 'See phones, browsers, and computers signed in to Orc and sign them out',
+      title: 'Orc Connect',
+      snippet: 'Sign in, sync settings and Swarm profiles, or connect a phone',
       pill: '',
       pillTone: 'muted',
-      keywords: ['devices', 'connected devices', 'sessions', 'sign out', 'revoke', 'phone', 'browser', 'computer'],
-      controlsText: 'Connected devices Sign out Sign out all devices',
+      keywords: ['devices', 'connected devices', 'sessions', 'sign out', 'revoke', 'phone', 'browser', 'computer', 'machine', 'pair'],
+      controlsText: 'Orc Connect Computers and phones Connect this computer Computer code Add computer Remote access Localhost previews Private MCP Phone notifications Public plan links Sync now Share usage details',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
-      href: '#settings/account/connected-devices',
-      anchor: 'connected-devices',
+      href: '#settings/account/connect',
+      anchor: 'connect',
       tab: 'account',
-      jumpNote: 'Jumps straight to Account & devices and highlights Connected devices.',
+      jumpNote: 'Jumps straight to Account & devices and highlights Orc Connect.',
       openLabel: 'Open in Account & devices →',
       preview: {
         kind: 'status-card',
-        legend: 'Connected devices',
-        status: 'Active phone, browser & computer sessions',
-        hint: 'Signing a device out ends its session at once.',
-        actions: ['Sign out all devices'],
+        legend: 'Orc Connect',
+        status: 'Account and approved devices',
+        hint: 'Choose what to sync and which devices can connect.',
+        actions: ['Sign in to Orc Connect'],
       },
     },
+    ...(connectOwner() ? [{
+      id: 'connect-admin',
+      section: 'connect-admin',
+      sectionLabel: CONNECT_ADMIN_TAB.label,
+      title: 'Connect Admin',
+      snippet: 'People, invitations and access rules for everyone on your Connect service',
+      pill: '',
+      pillTone: 'muted',
+      keywords: ['owner', 'members', 'access requests', 'invite', 'revoke access', 'suspend', 'github organization', 'github account', 'github username', 'allow someone', 'email requests', 'active users'],
+      controlsText: 'Overview People Invitations Access rules Approve Decline Withdraw Allowed on GitHub Email requests',
+      icon: CONNECT_ADMIN_TAB.icon,
+      href: '#settings/connect-admin',
+      anchor: null,
+      tab: 'connect-admin',
+      jumpNote: 'Opens Connect Admin.',
+      openLabel: 'Open Connect Admin →',
+      preview: {
+        kind: 'status-card',
+        legend: 'Connect Admin',
+        status: 'Affects everyone on this Connect service',
+        hint: 'See who is connected, answer requests and choose who can join.',
+        actions: ['Open Connect Admin'],
+      },
+    }] : []),
     {
       id: 'account-linked-laptops',
       section: 'account',
@@ -1240,8 +1319,8 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Link Orcs on your other laptops over Wi-Fi to switch windows between them',
       pill: '',
       pillTone: 'muted',
-      keywords: ['linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync'],
-      controlsText: 'Let my other laptops find this Orc Find Orcs on this Wi-Fi',
+      keywords: ['run list', 'combined', 'separate', 'alias', 'rename', 'linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync'],
+      controlsText: 'Link with my other computers Find Orcs on this Wi-Fi',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
       href: '#settings/account/linked-laptops',
       anchor: 'linked-laptops',
@@ -1383,7 +1462,7 @@ export function buildSettingsIndex(overrides = {}) {
       pill: runCount ? `${runCount} run${runCount === 1 ? '' : 's'}` : '',
       pillTone: 'muted',
       keywords: [name, project.path, 'project', 'repo', 'worktree', 'generated files', 'deploy after merge', 'deploy command', 'attribution', 'pr body', 'delete project', 'run queue', 'ship action'],
-      controlsText: `${name} ${project.path} ${shipOverride} Delivery Worktree Agent files Run queue Generated files Deploy after merge Live deployment Live URL GitHub environment Verification Set up verification Update steps Set up again Delete project`,
+      controlsText: `${name} ${project.path} ${shipOverride} Delivery Worktree Agent files Run queue Generated files Deploy after merge Live deployment Live URL GitHub environment Delete project`,
       icon: SETTINGS_SEARCH_ICON_MAP.projects,
       href: `#settings/project/${encodeURIComponent(key)}`,
       anchor: null,
@@ -1511,7 +1590,7 @@ export function renderSettingPreviewHtml(item, query = '') {
     `<span class="ss-fake-seg${opt.value === value ? ' active' : ''}">${esc(opt.label)}</span>`).join('')}</div>`;
 
   if (p.kind === 'event-sounds') {
-    const spotlightId = p.rows.find(r => query && settingsSearchRowMatchesQuery(`${r.label} ${r.chosenLabel} ${r.hint}`, query))?.id
+    const spotlightId = p.rows.find(r => query && settingsSearchRowMatchesQuery(`${r.label} ${r.chosenLabel} ${r.hint} ${r.also || ''}`, query))?.id
       || p.rows.find(r => r.active)?.id
       || p.rows[0]?.id;
     const rowsHtml = p.rows.map(r => `
@@ -1524,7 +1603,7 @@ export function renderSettingPreviewHtml(item, query = '') {
         <div class="ss-sound-sub">${esc(r.hint.replace(/\.$/, ''))}</div>
       </div>`).join('');
     return card(p.legend, `
-      <p class="ss-mini-hint">The sound each event plays when a run reaches it. Choosing one plays it.</p>
+      <p class="ss-mini-hint">What Orc does when a run reaches each point. Choosing a sound plays it.</p>
       <div class="ss-sound-grid">${rowsHtml}</div>
       <div class="ss-mini-custom">
         <span>${p.customCount ? `${p.customCount} custom clip${p.customCount === 1 ? '' : 's'} in ~/.orc/sounds` : 'Custom clips in ~/.orc/sounds'}</span>
@@ -1560,21 +1639,17 @@ export function renderSettingPreviewHtml(item, query = '') {
         : 'No sound while a meeting on your calendar is on.'}</p>`, { lampTone: p.enabled ? 'on' : 'idle' });
   }
 
-  if (p.kind === 'motion-factory') {
+  if (p.kind === 'motion') {
     return card(p.legend, `
       <div class="ss-fake-switch${p.reduceMotion ? ' on' : ''}">
         <span>Reduce animations</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
-      <div class="ss-fake-switch${p.factoryVisuals ? ' on' : ''}">
-        <span>Enable factory visuals</span>
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
       </div>
       <div class="ss-fake-switch${p.sendOffs ? ' on' : ''}">
         <span>Send-offs</span>
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
       </div>
-      <p class="ss-mini-hint">Saved in this browser only. Controls animations, the Factory tab, and silent send-offs.</p>`, { lampTone: p.factoryVisuals || p.sendOffs ? 'on' : 'idle' });
+      <p class="ss-mini-hint">Saved in this browser only. Controls animations and silent send-offs.</p>`, { lampTone: p.sendOffs ? 'on' : 'idle' });
   }
 
   if (p.kind === 'tab-summary') {
@@ -1614,9 +1689,14 @@ export function renderSettingPreviewHtml(item, query = '') {
     return card(p.legend, `
       <div class="ss-mini-field-label">${esc(RUN_MODE_LABEL)}</div>
       ${segments(POWER_MODES, p.runMode)}
+      <p class="ss-mini-hint">Controls how many runs work at once.</p>`);
+  }
+
+  if (p.kind === 'storage') {
+    return card(p.legend, `
       <div class="ss-mini-field-label">Settled runs’ files</div>
       <span class="ss-fake-select set"><span>${esc(p.archiveLabel)}</span><span aria-hidden="true">▾</span></span>
-      <p class="ss-mini-hint">Controls parallel runs and when large run assets move to the Bin.</p>`);
+      <p class="ss-mini-hint">Controls when large run files move to the Bin.</p>`);
   }
 
   if (p.kind === 'branch') {
@@ -1626,14 +1706,14 @@ export function renderSettingPreviewHtml(item, query = '') {
       <p class="ss-mini-hint">Example: <code>${esc(branchExample(p.prefix))}</code></p>`);
   }
 
-  if (p.kind === 'qa-window') {
+  if (p.kind === 'default-model') {
     return card(p.legend, `
-      <div class="ss-mini-field-label">Chat model</div>
+      <div class="ss-mini-field-label">${esc(p.label)}</div>
       <span class="ss-fake-select set"><span>${esc(p.model)}</span><span aria-hidden="true">▾</span></span>
-      <div class="ss-fake-segmented">${QA_CHAT_EFFORTS.map(([value, label]) =>
+      <div class="ss-fake-segmented">${p.efforts.map(([value, label]) =>
         `<span class="ss-fake-seg${value === p.effort ? ' active' : ''}">${label}</span>`).join('')}
       </div>
-      <p class="ss-mini-hint">The model Greg answers on when you chat in a QA window.</p>`);
+      <p class="ss-mini-hint">${esc(p.hint)}</p>`);
   }
 
   if (p.kind === 'shortcuts') {
@@ -1661,10 +1741,6 @@ export function renderSettingPreviewHtml(item, query = '') {
       <div class="ss-mini-field-label">Ship action</div>
       <span class="ss-fake-select set"><span>${esc(p.defaultLabel)}</span><span aria-hidden="true">▾</span></span>
       <p class="ss-mini-hint">${esc(overrideNote)}</p>
-      <div class="ss-fake-switch${p.offerShipWhenDone ? ' on' : ''}">
-        <span>Offer Ship when done</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
       <div class="ss-mini-field-label">Push to a PR</div>
       <div class="ss-fake-segmented">${prPushActions().map(action =>
         `<span class="ss-fake-seg${action.value === p.prPush ? ' active' : ''}">${esc(action.label)}</span>`).join('')}
@@ -1776,11 +1852,14 @@ export function renderSettingPreviewHtml(item, query = '') {
   }
 
   if (p.kind === 'usage') {
-    return card(p.legend, `
-      <div class="ss-fake-switch${p.showInSidebar ? ' on' : ''}">
-        <span>Show usage in sidebar</span>
+    const previewSwitch = (label, enabled) => `
+      <div class="ss-fake-switch${enabled ? ' on' : ''}">
+        <span>${label}</span>
         <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
+      </div>`;
+    return card(p.legend, `
+      ${previewSwitch('Show usage in sidebar', p.showInSidebar)}
+      ${previewSwitch('Show 5-hour limits', p.showFiveHourLimits)}
       <p class="ss-mini-hint">Each login's card shows what it has left: weekly and 5-hour allowances across Claude, Codex, and Gemini.</p>`, { lampTone: p.showInSidebar ? 'on' : 'idle' });
   }
 
@@ -2029,6 +2108,7 @@ settingsSearchInput?.addEventListener('keydown', event => {
   }
 });
 
+$('settings-search-cancel')?.addEventListener('click', () => closeSettingsSearch());
 settingsSearchClear?.addEventListener('click', () => {
   settingsSearchInput.value = '';
   settingsSearchUpdateQuery('');

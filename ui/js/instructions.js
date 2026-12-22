@@ -363,7 +363,7 @@ function accountsHtml() {
     </div>
     ${statusLine('ins-accounts-status', message, summaryParts())}
     ${list.length ? `<ul class="ins-list">${list.map(rowHtml).join('')}</ul>`
-    : '<p class="ins-quiet">No Claude login, Codex or Antigravity is set up on this Mac yet.</p>'}`;
+    : '<p class="ins-quiet">No Claude login, Codex or Antigravity is set up on this computer yet.</p>'}`;
 }
 
 function mainHtml() {
@@ -426,6 +426,22 @@ function renderAccounts() {
   const focused = slot.contains(document.activeElement) ? focusSelector(document.activeElement) : null;
   slot.innerHTML = accountsHtml();
   if (focused) focusControl(slot.querySelector(focused));
+}
+
+// Toggling the dirty state only changes whether sync and replace can run, so
+// update those buttons in place instead of replacing the Accounts fieldset
+// (which clamps #settings-view.scrollTop back to 0 in WebKit).
+function updateAccountsForDirty() {
+  const slot = $('ins-accounts-slot');
+  if (!slot) return;
+  if (confirming?.kind === 'adopt') {
+    renderAccounts();
+    return;
+  }
+  const disabled = Boolean(busy) || draft !== null;
+  slot.querySelectorAll('#ins-sync-all, #ins-replace-edited, orc-button[data-action="sync"], orc-button[data-action="replace"]').forEach(button => {
+    button.toggleAttribute('disabled', disabled);
+  });
 }
 
 // The editor is drawn once per main copy so typing never loses the caret;
@@ -693,7 +709,7 @@ function onInput(event) {
   if (wasDirty !== (draft !== null)) {
     const actions = $('ins-main-actions');
     if (actions) actions.innerHTML = mainActionsHtml();
-    renderAccounts();
+    updateAccountsForDirty();
   }
 }
 

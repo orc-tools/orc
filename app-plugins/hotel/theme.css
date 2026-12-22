@@ -350,6 +350,16 @@
   --orc-heading: #ffffff; --orc-text: #ffffff; --orc-muted-strong: #dbe7ee;
   --heading: #ffffff; --muted-strong: #dbe7ee; --accent: #8fd3fa; --accent-text: #8fd3fa;
 }
+/* On desktop, the left navigation rail replaces the dark toolbar with
+   --nav-rail-bg, so restore the mode's own inks instead of keeping white text
+   on the day rail. */
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  :root[data-hotel][data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    color: inherit;
+    --orc-heading: revert; --orc-text: revert; --orc-muted-strong: revert;
+    --heading: revert; --muted-strong: revert; --accent: revert; --accent-text: revert;
+  }
+}
 :root[data-hotel] #radio-now { padding-block: 6px; }
 /* The head of the sidebar is the hotel's sign: a title bar with the wordmark
    and the hotel's name after it in brass pixel letters inside a dark
@@ -360,7 +370,7 @@
   background: linear-gradient(180deg, var(--hotel-bar-a) 0 50%, var(--hotel-bar-b) 50%);
   box-shadow: inset 0 2px 0 rgb(255 255 255 / .22), var(--hotel-shadow);
 }
-:root[data-hotel] #sidebar-head :is(small, #sidebar-close, #sidebar-collapse, [data-part="qa-browser-button"], [data-part="focus-mode-exit"]) { color: #ffffff; }
+:root[data-hotel] #sidebar-head :is(#sidebar-runs-heading, small, #sidebar-close, #sidebar-collapse, [data-part="qa-browser-button"], [data-part="focus-mode-exit"]) { color: #ffffff; }
 :root[data-hotel] #sidebar-head :is(#focus-indicator, .link-switch) { background: var(--hotel-card); color: var(--heading); }
 :root[data-hotel] #sidebar-head :is(.logo-word, .logo-slash) {
   font: 400 16px/1 var(--hotel-pixel); letter-spacing: 0;

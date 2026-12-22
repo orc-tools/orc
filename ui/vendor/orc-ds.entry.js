@@ -16,6 +16,10 @@ class OrcPaneMenu extends OrcMenu {
         event.preventDefault();
       }
     });
+    // The package places the layer when it opens, so one whose rows change
+    // afterwards can grow off screen. syncOpenState re-places an open layer and
+    // leaves focus alone, where show() would move it to the first row.
+    new ResizeObserver(() => { if (this.open) this.syncOpenState(); }).observe(this.menu);
   }
 }
 

@@ -73,11 +73,9 @@ each on the page `worktree.relevantLinks` gives it. Base the QA steps on the
 real flows exercised during self-verification (`../_shared/self-verification.md`),
 keeping them host-free and short; fold brief observed outcomes or
 edge cases cleanly into the steps or a concise visible note without raw log
-dumps. Read `../_shared/qa-steps.md` **only when** a QA step is a command to
-run or an MCP call, or the change treats some setup differently that the QA
-steps never try (another plan, role or account): publish every step typed, QA
-steps then edge cases, since published steps replace the ones read from the
-body.
+dumps. Do not publish typed QA steps (`orc-qa-steps` / `../_shared/qa-steps.md`)
+during default Build runs; reserve `orc-qa-steps` for explicit PR QA or review
+runs (or when the user asks for typed QA steps).
 
 ## Review evidence
 

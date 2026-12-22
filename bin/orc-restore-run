@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Restore a cancelled run, as Restore in its red banner does.
+
+    orc-restore-run --run-dir <run-dir>
+
+Run it only when the user asks in chat to uncancel, restore or reopen a
+cancelled run. It posts what the banner's Restore sends to Orc
+(`/runs/<id>/restore`): the run takes back the status it had before Cancel,
+in the same phase, leaves the Settled shelf, and gets its worktree back if
+settling removed it. A superseded run, or one that is not cancelled, is
+refused. It prints the status the run is back at and its link.
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+def port():
+    return int(os.environ.get("ORC_UI_PORT") or 4173)
+
+
+def post(run_id):
+    url = "http://127.0.0.1:%d/runs/%s/restore" % (port(), urllib.parse.quote(run_id, safe=""))
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read()).get("error") or str(exc)
+        except (ValueError, AttributeError):
+            detail = str(exc)
+        raise ValueError(detail) from exc
+    except urllib.error.URLError as exc:
+        raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="orc-restore-run")
+    parser.add_argument("--run-dir", required=True)
+    args = parser.parse_args(argv)
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    if not (run_dir / "meta.json").is_file():
+        print("orc-restore-run: %s has no meta.json" % run_dir, file=sys.stderr)
+        return 2
+    # Orc knows a run by its folder's name under its runs folder; a copy
+    # elsewhere would restore the live run of the same name.
+    if run_dir.parent.name != "runs":
+        print("orc-restore-run: %s is not in Orc's runs folder" % run_dir, file=sys.stderr)
+        return 2
+    try:
+        reply = post(run_dir.name)
+    except ValueError as exc:
+        print("orc-restore-run: the run was not restored: %s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps({"ok": True, "runId": run_dir.name, "status": reply.get("status"),
+                      "worktreeRecreating": bool(reply.get("worktreeRecreating")),
+                      "link": "http://127.0.0.1:%d/#%s" % (port(), run_dir.name)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

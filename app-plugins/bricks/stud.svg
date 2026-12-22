@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 23 23" id="dark">
+  <style>
+    svg {
+      --lit: #f5f7fa; --top: #eef1f6; --low: #e9ecf2;
+      --glint: #fff; --shoulder: #dde0e7; --side: #c5ccd7; --base: #a3acb9;
+      --shade: #151b27; --cast: .17; --contact: .21;
+    }
+    svg:target {
+      --lit: #333a45; --top: #2e343e; --low: #272d36;
+      --glint: #848e9e; --shoulder: #4f5764; --side: #303641; --base: #13171f;
+      --shade: #000; --cast: .49; --contact: .51;
+    }
+  </style>
+  <defs>
+    <linearGradient id="cap" x1="24%" y1="0%" x2="73%" y2="100%">
+      <stop stop-color="var(--lit)"/>
+      <stop offset=".57" stop-color="var(--top)"/>
+      <stop offset="1" stop-color="var(--low)"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="15%" y1="0%" x2="86%" y2="98%">
+      <stop stop-color="var(--glint)"/>
+      <stop offset=".32" stop-color="var(--shoulder)"/>
+      <stop offset=".61" stop-color="var(--top)"/>
+      <stop offset="1" stop-color="var(--side)"/>
+    </linearGradient>
+    <linearGradient id="wall">
+      <stop stop-color="var(--side)"/>
+      <stop offset=".1" stop-color="var(--shoulder)"/>
+      <stop offset=".25" stop-color="var(--side)"/>
+      <stop offset=".77" stop-color="var(--base)"/>
+      <stop offset=".93" stop-color="var(--base)"/>
+      <stop offset="1" stop-color="var(--side)"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop offset=".45" stop-color="var(--shade)"/>
+      <stop offset=".68" stop-color="var(--shade)" stop-opacity=".84"/>
+      <stop offset=".85" stop-color="var(--shade)" stop-opacity=".33"/>
+      <stop offset="1" stop-color="var(--shade)" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="12.6" cy="13.6" rx="9.45" ry="8.75" fill="url(#shade)" opacity="var(--cast)"/>
+  <ellipse cx="11.8" cy="12.95" rx="8.2" ry="7.7" fill="url(#shade)" opacity="var(--contact)"/>
+  <path d="M4.4 9.9h14.2v2.3a7.1 6.8 0 0 1-14.2 0Z" fill="url(#wall)"/>
+  <ellipse cx="11.5" cy="10" rx="7.12" ry="6.9" fill="url(#edge)"/>
+  <ellipse cx="11.6" cy="10.25" rx="6.6" ry="6.35" fill="url(#cap)"/>
+  <path d="M5.7 6.7A6.8 6.6 0 0 1 13 3.58" fill="none" stroke="var(--glint)" stroke-width=".73" stroke-linecap="round"/>
+</svg>

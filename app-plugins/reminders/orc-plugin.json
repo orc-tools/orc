@@ -1,0 +1,18 @@
+{
+  "apiVersion": 1,
+  "id": "reminders",
+  "name": "Reminders",
+  "version": "1.0.0",
+  "description": "Ask any chat to remind you later, or press New reminder on project home. Each reminder is a note on project home that tells you when it is due.",
+  "icon": "icon.png",
+  "adoptOnUpgrade": true,
+  "onByDefault": true,
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py",
+    "turnPolicy": "turn_policy.py",
+    "commands": {
+      "orc-remind": "orc-remind"
+    }
+  }
+}

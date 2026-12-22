@@ -129,7 +129,7 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
       layer.append(paper);
       return paper;
     });
-    const said = word ?? sendOffWord(spec, look, caption);
+    const said = word ?? sendOffWord(spec, look, force && !queued ? undefined : caption);
     layer.querySelector('.orc-yeet-word').textContent = said;
     document.body.append(layer);
     show();

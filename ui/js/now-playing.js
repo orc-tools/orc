@@ -1,5 +1,6 @@
 import { announce, esc } from '/js/core.js';
 import { hideContextMenu, showContextMenu } from '/js/context-menu.js';
+import { loadStyle } from '/js/lazy-css.js';
 
 const UNMUTE_VOLUME = 50;
 const svg = (className, body) => `<svg class="${className}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -272,6 +273,11 @@ function ensureBar() {
   bar = document.createElement('section');
   bar.id = 'radio-now';
   bar.setAttribute('aria-label', 'Now playing');
+  // Its stylesheet loads with the first player, so the bar waits for it
+  // instead of flashing unstyled in the sidebar.
+  const shown = bar;
+  shown.hidden = true;
+  loadStyle('/now-playing.css').then(() => { shown.hidden = false; });
   bar.innerHTML = `<button type="button" class="radio-now-art" aria-label="Now playing"><canvas width="128" height="128" aria-hidden="true"></canvas></button><span class="radio-now-text"><span class="radio-now-title"></span><span class="radio-now-station"></span></span><span class="radio-now-controls">
     ${iconButton('radio-prev', 'Previous track', svg('', '<path d="M6 5.5v13"/><path d="M18 6.2v11.6a.8.8 0 0 1-1.25.66l-8.4-5.8a.8.8 0 0 1 0-1.32l8.4-5.8A.8.8 0 0 1 18 6.2Z"/>'))}
     ${iconButton('radio-pause', 'Pause', svg('radio-icon-pause', '<rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/>') + playIcon('radio-icon-resume'))}

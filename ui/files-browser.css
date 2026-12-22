@@ -62,7 +62,7 @@
 #run-files-action { max-width: 150px; min-width: 85px; }
 @media (max-width: 520px) {
   #run-files-bar { flex-wrap: wrap; }
-  #run-files-crumb { flex-basis: calc(100% - 110px); }
+  #run-files-crumb { flex-basis: 0; }
   #run-files-bar::after { content: ''; flex-basis: 100%; order: 0; }
   #run-files-action { order: 1; flex: 1 1 0; max-width: none; }
   #run-files-open-go { order: 2; }
@@ -70,3 +70,18 @@
 }
 
 @media (max-width: 720px) { #run-files-bar { padding-inline: 16px; } }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #run-files-bar { flex-shrink: 0; }
+  #run-files-bar orc-icon-button::part(button), #run-files-open-go::part(button),
+  #run-files-action::part(trigger), #run-files-search::part(input) { min-width: 44px; min-height: 44px; }
+  #run-files-search::part(input) { font-size: 16px; }
+  .files-row {
+    min-height: 44px; padding-inline: min(25%, calc(16px + var(--files-depth, 0) * 14px)) 16px;
+    font-size: 14px;
+  }
+  .files-row > span:not(.files-chevron-space):not(.files-dir), .files-row .files-dir {
+    white-space: normal; overflow-wrap: anywhere; direction: ltr;
+  }
+  .files-row:has(.files-dir) { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 2px 6px; padding-block: 6px; }
+  .files-row .files-dir { grid-column: 2; margin: 0; padding: 0; }
+}

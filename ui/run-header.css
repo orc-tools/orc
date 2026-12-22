@@ -54,16 +54,20 @@ main:has(#head:not([hidden])) {
 }
 /* Pinned to the logo's corner, over the dev-servers badge when both warn,
    so the header keeps its layout when the warning comes and goes. */
-#orc-version-warning {
-  position: absolute; top: -7px; left: 15px; z-index: 1;
+#orc-version-warning, #dev-servers-badge {
+  position: absolute; top: -7px; left: 15px;
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; padding: 0; color: var(--yellow-text);
   background: var(--panel); border: 0; border-radius: 50%; cursor: var(--orc-cursor-pointer, pointer);
 }
-#orc-version-warning::before { content: ""; position: absolute; inset: -6px; }
-#orc-version-warning[hidden] { display: none; }
-#orc-version-warning[aria-expanded="true"] { background: color-mix(in srgb, var(--yellow) 18%, var(--panel)); }
-#orc-version-warning:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+#orc-version-warning { z-index: 1; }
+#dev-servers-badge { z-index: 0; color: var(--yellow); }
+:is(#orc-version-warning, #dev-servers-badge)::before { content: ""; position: absolute; inset: -3px -4px -16px -17px; }
+:is(#orc-version-warning, #dev-servers-badge)[hidden] { display: none; }
+:is(#orc-version-warning, #dev-servers-badge):is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--yellow) 18%, var(--panel)); }
+:is(#orc-version-warning, #dev-servers-badge):focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+#logo-warning:has(:is(#orc-version-warning, #dev-servers-badge):is(:hover, [aria-expanded="true"])) #logo { background: var(--button-hover); }
+#logo-warning:has(#orc-version-warning:not([hidden])) #dev-servers-badge { pointer-events: none; }
 #orc-versions {
   position: absolute; top: 100%; left: 0; z-index: var(--z-tooltip);
   width: min(380px, calc(100vw - 32px)); padding: 14px;
@@ -113,6 +117,7 @@ main:has(#head:not([hidden])) {
 :where(.orc-machine) .settings-btn-inline { min-height: 32px; }
 .orc-machine .settings-btn-inline[aria-disabled="true"] { opacity: .5; cursor: default; }
 .orc-machine .settings-btn-inline[aria-disabled="true"]:hover { background: var(--chip); border-color: var(--border); }
+.orc-machine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .orc-machine-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 4px; }
 .orc-machine-foot .settings-btn-inline { margin-top: 0; }
 .orc-machine-foot > span { flex: 1 1 10em; min-width: 0; font-size: 11.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
@@ -121,10 +126,6 @@ main:has(#head:not([hidden])) {
 .orc-machine orc-accordion code { white-space: pre-wrap; overflow-wrap: anywhere; }
 #logo-warning { position: relative; display: flex; flex-shrink: 0; }
 #logo { position: relative; }
-#dev-servers-badge {
-  position: absolute; top: -5px; left: 17px; width: 14px; height: 14px;
-  color: var(--yellow); background: var(--panel); border-radius: 50%;
-}
 #dev-servers {
   position: absolute; top: 100%; left: 0; z-index: var(--z-tooltip);
   width: min(320px, calc(100vw - 32px)); padding: 12px;
@@ -133,10 +134,13 @@ main:has(#head:not([hidden])) {
   font-size: 12.5px; font-weight: 400; line-height: 1.55; color: var(--text);
   visibility: hidden;
 }
+#dev-servers::before { content: ""; position: absolute; inset: -8px 0 100% 0; }
+#dev-servers[hidden] { display: none; }
 #dev-servers strong { color: var(--yellow-text); }
 #dev-servers code { font-size: 12px; }
-#logo-warning:not([data-dismissed]):hover #dev-servers,
-#logo-warning:not([data-dismissed]):focus-within #dev-servers { visibility: visible; }
+#logo-warning:not([data-dismissed]):not(:has(#orc-version-warning:not([hidden]))):has(:is(#dev-servers-badge, #dev-servers):hover) #dev-servers,
+#logo-warning:not([data-dismissed]):not(:has(#orc-version-warning:not([hidden]))):has(#dev-servers-badge:focus-visible) #dev-servers,
+#logo-warning:has(#dev-servers-badge[aria-expanded="true"]) #dev-servers { visibility: visible; }
 #logo-warning:has(#orc-version-warning[aria-expanded="true"]) #dev-servers { visibility: hidden; }
 /* Automute during meetings (js/meeting-mute.js): the face dozes under rising
    z's, as a hushed assistant does, and its card says until when, with Unmute.
@@ -240,11 +244,16 @@ main:has(#head:not([hidden])) {
   border: 1px solid var(--border); background: color-mix(in srgb, var(--yellow) 12%, transparent);
   border-radius: 8px;
 }
+/* A run tab whose code went missing when Orc updated: the words, then Reload. */
+.tab-load-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 /* --run-tools-width is the run tools' measured width (artifact.js sets it
    on main), which grows when the side panel button carries a label such as
-   "4 files". The fallback is three bare buttons. */
+   "4 files". The fallback is three bare buttons. --run-tools-top and
+   --run-tools-right place them and the notification bell, so a theme moves
+   both at once. */
 #head {
   padding: 14px 22px 0; position: relative; --run-tool: 28px; --run-tool-gap: 4px;
+  --run-tools-top: 12px; --run-tools-right: 22px;
   --run-tools-room: calc(var(--run-tools-width, calc(3 * var(--run-tool) + 2 * var(--run-tool-gap))) + 14px);
 }
 #head h2 { margin: 0 0 8px; font-size: 17px; word-break: break-word; }
@@ -252,14 +261,29 @@ main:has(#head:not([hidden])) {
    wide as they are and one line tall, so only the title's first line gives
    them room and the lines below it run the full width. */
 #head h2::before { content: ""; float: right; height: 1lh; width: var(--run-tools-room); }
-/* With the side panel open the header is narrow, so the title keeps to one
-   line and ends in an ellipsis before the run tools. Only the words give
-   way: the release and delivery tags after them keep their place. A phone
-   keeps its title below the tools, where it has the full width. */
+/* On a desktop the title and its chips run on as one line of text, so the
+   chips follow a short title and drop below a long one, and the float above
+   still makes only the first line give way to the run tools. With the side
+   panel open the header is narrow, so the title keeps to one line and ends in
+   an ellipsis before the run tools. Only the words give way: the release and
+   delivery tags after them keep their place. A phone keeps its title below the
+   tools, where it has the full width. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  #head:has(.side-panel-chip[aria-expanded="true"]) h2 {
-    display: flex; align-items: center; padding-right: var(--run-tools-room);
+  #head { padding-bottom: 8px; }
+  #head > h2 { display: inline; margin-right: 10px; }
+  #head > #links { display: inline-flex; vertical-align: middle; margin: 3px 0; }
+  /* Only the run tools, which are out of flow: the row takes no room. */
+  #head > #links:where(:not(:has(> :not(.run-tools, [hidden])))) { display: contents; }
+  /* An open side panel makes the header a wrapping row beside the run tools,
+     so the chips that follow a shortened title never run under them. */
+  #head:not([hidden]):has(.side-panel-chip[aria-expanded="true"]) {
+    display: flex; flex-wrap: wrap; align-items: center;
+    padding-right: calc(var(--run-tools-right) + var(--run-tools-room));
   }
+  #head:has(.side-panel-chip[aria-expanded="true"]) > h2 {
+    display: flex; align-items: center; min-width: 0; margin: 0 10px 0 0;
+  }
+  #head:has(.side-panel-chip[aria-expanded="true"]) > orc-callout { flex-basis: 100%; margin-right: calc(-1 * var(--run-tools-room)); }
   #head:has(.side-panel-chip[aria-expanded="true"]) h2::before { content: none; }
   #head:has(.side-panel-chip[aria-expanded="true"]) h2 > * { flex: none; }
   #head:has(.side-panel-chip[aria-expanded="true"]) h2 > .run-title-text {
@@ -267,6 +291,8 @@ main:has(#head:not([hidden])) {
   }
 }
 #links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+/* Collapse the middle row when only the absolutely positioned run tools sit in #links. */
+#links:where(:not(:has(> :not(.run-tools, [hidden])))) { margin-bottom: 0; }
 #links :is(a, span, button):not(:where(.run-group-line, .run-group-line *)) {
   font: inherit; font-size: 12px; line-height: 15px; padding: 3px 10px; border-radius: 12px;
   background: var(--chip); border: 1px solid var(--border);
@@ -275,11 +301,24 @@ main:has(#head:not([hidden])) {
 #links a:hover:not(:where(.run-group-line *)),
 #links button:not(:disabled):hover:not(:where(.run-group-line *)) { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
 /* the GitHub mark leads the label here too — same gap rationale as .pr-tag */
-#links a.pr-link, #links .linear-ticket, #links a.slack-review, #links a.harness-thread { display: inline-flex; align-items: center; gap: 4px; }
+#head .linear-ticket {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font: inherit; font-size: 12px; font-weight: 500; line-height: 15px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--chip); border: 1px solid var(--border);
+  color: var(--heading); text-decoration: none;
+  vertical-align: middle; white-space: nowrap;
+}
+#head a.linear-ticket:hover { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
+#head span.linear-ticket { cursor: default; }
+#title .linear-ticket { margin-left: 8px; }
+#head .linear-ticket svg { width: 1em; height: 1em; flex-shrink: 0; }
+#links a.pr-link, #links a.slack-review, #links a.harness-thread { display: inline-flex; align-items: center; gap: 4px; }
 #links a.pr-link.is-prior { opacity: .72; }
 #links a.pr-link.is-prior:hover, #links a.pr-link.is-prior:focus-visible { opacity: 1; }
 #links a.harness-thread svg { width: 1em; height: 1em; flex-shrink: 0; }
 #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
+#links .qa-chip-step { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
 #links .worktree-app-chip svg, #links .qa-chip svg { flex-shrink: 0; }
 /* The Servers chip (ui/js/app-chips.js): a dot per server, green when it is
    up and red when it is down, and a menu with what each one offers. */
@@ -299,7 +338,6 @@ main:has(#head:not([hidden])) {
 #servers-chip-menu .servers-menu-label { flex: 1; min-width: 0; }
 #servers-chip-menu .servers-menu-state { font-size: 12px; color: var(--muted-strong); }
 #servers-chip-menu .servers-menu-state[data-app-state="offline"] { color: var(--red-text); }
-#links span.linear-ticket { cursor: default; }
 /* header link badges (related/blocked-by/superseded-by) — the icon is the
    subtle "this is a link" cue; the type label text carries the meaning, so
    nothing here depends on color alone. */
@@ -317,7 +355,7 @@ main:has(#head:not([hidden])) {
   --orc-border: color-mix(in srgb, var(--border) 60%, transparent);
 }
 #links .run-tools {
-  position: absolute; top: 12px; right: 22px;
+  position: absolute; top: var(--run-tools-top); right: var(--run-tools-right);
   display: flex; align-items: center; gap: var(--run-tool-gap);
 }
 #head #links .control-chip, #head #links .terminal-chip,
@@ -464,15 +502,16 @@ main:has(#head:not([hidden])) {
   --orc-space-4: 8px; --orc-space-5: 12px; --orc-radius-callout: 8px;
 }
 #run-state-note[hidden] { display: none; }
-#run-state-note:has(#run-state-settle:not([hidden]))::part(callout) {
+#run-state-note:has(.run-state-actions orc-button:not([hidden]))::part(callout) {
   padding: 6px 8px 6px 12px;
 }
 #run-state-note .run-state-note-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px 12px;
 }
 #run-state-note-text { flex: 1 1 auto; min-width: 0; }
-#run-state-settle { flex: none; }
-#run-state-settle[hidden] { display: none; }
+.run-state-actions { display: flex; flex: none; gap: 8px; }
+.run-state-actions orc-button[hidden] { display: none; }
+.run-state-restore-icon { flex: none; margin-inline-end: 6px; vertical-align: -2px; }
 /* stopped and cancelled stay the emphatic states; the informational note
    (read-only child, phase transition) keeps its lighter weight. */
 #run-state-note.stopped { font-weight: 600; overflow-wrap: anywhere; }
@@ -584,19 +623,21 @@ main:has(#head:not([hidden])) {
   font-size: 11px; line-height: 1.35; color: var(--heading);
   background: var(--chip); border: 1px solid var(--border); border-radius: 6px;
 }
-/* The tabs take the width they need and the run's times get what is left
-   of the row, so the times never cost the header a line of their own. */
+/* The tabs take the width they need, the run's times get what is left
+   and wrap away before the docked turns pill ever shrinks or clips. */
 #tabbar {
-  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); align-items: center;
-  column-gap: 10px; padding: 0 22px; background: var(--tab-bar-bg, transparent);
+  position: relative; z-index: 4;
+  display: flex; align-items: center; column-gap: 10px;
+  padding: 0 22px; background: var(--tab-bar-bg, transparent);
   border-bottom: 1px solid var(--tab-bar-border-color, var(--border)); flex-shrink: 0;
 }
+#tabbar:has(.chat-turns-popover:not([hidden])) { z-index: 20; }
 /* tabs hidden = no run open — collapse the whole row so its border doesn't paint */
 #tabbar:has(> #tabs[hidden]) { display: none; }
 /* 4px inner padding pulled back by margin: room for the 2px+2px
    focus-visible outline inside the scroll clip, gutter stays at 22px.
    isolation keeps the pill's negative z-index behind the labels only. */
-#tabs { position: relative; isolation: isolate; display: flex; gap: 2px; min-width: 0; overflow-x: auto; padding: 0 4px; margin: 0 -4px; }
+#tabs { position: relative; isolation: isolate; flex: 0 1 auto; display: flex; gap: 2px; min-width: 0; overflow-x: auto; padding: 0 4px; margin: 0 -4px; }
 #tabs > :not(button):not(.tab-indicator):not(.tab-hover-indicator) { display: contents; }
 #tabs button {
   border: var(--tab-border-width, 0px) solid transparent; border-radius: var(--tab-radius, 0px);
@@ -679,9 +720,12 @@ orc-select[size="compact"]::part(trigger) { padding-inline-end: 12px; }
    be placed, so Started is the first to go, and row-reverse draws the two
    back in reading order against the right edge. */
 #run-times {
-  display: flex; flex-flow: row-reverse wrap; height: 1lh; overflow: clip;
+  flex: 1 1 0; display: flex; flex-flow: row-reverse wrap; height: 1lh; overflow: clip;
   min-width: 0; font-size: 12px; color: var(--muted-strong);
 }
+#run-times[hidden] { display: none; }
+#tabbar > .chat-turns-nav { flex: none; margin-left: auto; }
+#tabbar > .plan-share-menu { margin-left: auto; }
 /* A line always keeps its first item, however wide. This empty one takes
    that place, so Last activity wraps away too when it does not fit. */
 #run-times::before { content: "\200b"; order: -2; }
@@ -729,16 +773,6 @@ orc-select[size="compact"]::part(trigger) { padding-inline-end: 12px; }
   padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--yellow) 32%, transparent);
 }
 #version-banner .refinement-block + .refinement-block { margin-top: 10px; }
-#version-banner .refinement-summary { margin: 0; }
-#version-banner .refinement-summary-row {
-  display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 6px 14px;
-  padding: 5px 0;
-}
-#version-banner .refinement-summary-row + .refinement-summary-row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-}
-#version-banner .refinement-summary dt { color: var(--muted-strong); font-weight: 600; }
-#version-banner .refinement-summary dd { margin: 0; color: var(--heading); overflow-wrap: anywhere; }
 #version-banner .refinement-empty { margin: 0; color: var(--muted-strong); }
 #version-banner .refinement-changes { margin: 0; padding-left: 18px; }
 #version-banner .refinement-changes li + li { margin-top: 3px; }
@@ -749,7 +783,6 @@ orc-select[size="compact"]::part(trigger) { padding-inline-end: 12px; }
 #version-banner .refinement-feedback-thread p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   #version-banner .version-banner-head { align-items: flex-start; flex-direction: column; gap: 4px; }
-  #version-banner .refinement-summary-row { grid-template-columns: 1fr; }
 }
 #version-banner .version-feedback { margin-top: 10px; }
 #version-banner .version-feedback label { display: block; margin-bottom: 6px; font-weight: 600; }
@@ -794,6 +827,7 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 }
 /* Focus mode (ui/js/focus-mode.js) keeps the run's title, tabs and pull
    request, the side panel's toggle and anything waiting on the person. */
+[data-focus-mode] #title .linear-ticket,
 [data-focus-mode] #head #links > :not(.run-tools, .questions-chip, .pr-link:not(.is-prior), .headless-turn-outcome),
 [data-focus-mode] #head #links .run-tools > :not(.side-panel-chip),
 [data-focus-mode] #run-times { display: none; }
@@ -802,12 +836,12 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 #notification-inbox { color: var(--text); font: 400 14px/1.55 var(--orc-font-sans); overflow-wrap: anywhere; }
 /* Reserve the bell's place in the measured toolbar so titles and tabs clear it too. */
 #head:has(#notification-inbox) .run-tools::after { content: ""; flex: none; width: var(--run-tool); }
-#head #notification-inbox .st-menu { top: 12px; right: 22px; }
+#head #notification-inbox .st-menu { top: var(--run-tools-top); right: var(--run-tools-right); }
 #head #notification-inbox .st-bell { width: var(--run-tool); height: var(--run-tool); }
 #head #notification-inbox h2::before { content: none; }
 #head #notification-inbox h2 { margin: 0; padding: 0; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  #head #notification-inbox .st-menu {
+  :is(#head, #new-view) #notification-inbox .st-menu {
     position: fixed; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top, 0px));
     right: max(14px, env(safe-area-inset-right)); max-width: calc(100vw - 28px); z-index: var(--z-sticky);
   }
@@ -822,7 +856,6 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 #notification-inbox #st-inbox p { padding: 0 11px 10px; font-size: 13px; }
 @media (max-width: 540px) {
   #notification-inbox .st-menu { top: 10px; right: 12px; max-width: calc(100% - 24px); }
-  #new-view:has(#notification-inbox) .nc-startbar { padding-top: 44px; }
 }
 #notification-inbox a, #notification-inbox button, #notification-inbox summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); text-underline-offset: 3px; }
 #notification-inbox a { text-decoration: none; }

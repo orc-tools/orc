@@ -3,6 +3,9 @@ import { prPushPending, prRepliesPending } from './run-presentation.js';
 export const DRAFT_FILE = 'pr-review-draft.json';
 const PR_REPLIES_FILE = 'pr-replies.json';
 export const REVIEW_KEY = '__review__';
+// What a message sent from Your review's chat box starts with
+// (review-chat.js), so the box finds its own exchanges and Chat labels them.
+export const REVIEW_ASK = /^About (your review|your comment "[^"\n]*"|Orc's finding "[^"\n]*")(?: \(([^)\n]*)\))?: /;
 
 export const cards = new Map();
 export const roundCards = new Map();

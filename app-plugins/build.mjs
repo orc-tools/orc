@@ -1,7 +1,7 @@
 // Builds the scene kit and every bundled theme's scene against it.
 //
-// The kit is three.js plus the stage, party and factory engines and Swamp's
-// own scene, built once into ui/vendor/theme-kit and served at
+// The kit is three.js plus the stage, party, factory and world engines and
+// Swamp's own scene, built once into ui/vendor/theme-kit and served at
 // /theme-kit/<apiVersion>/ (app-plugins/theme-surface.json lists what each
 // module promises). A theme's scene bundle then holds only the theme's own
 // code: its imports of three, ui/yeet and Swamp's scene become imports of
@@ -27,6 +27,7 @@ const kitSources = {
   party: path.join(repo, 'ui', 'yeet', 'party.js'),
   factory: path.join(repo, 'ui', 'yeet', 'factory.js'),
   'factory-layout': path.join(repo, 'ui', 'yeet', 'factory-layout.js'),
+  world: path.join(repo, 'ui', 'yeet', 'world.js'),
   swamp: path.join(root, 'swamp', 'scene.js'),
 };
 const promised = Object.keys(surface.sceneKit.modules).map(file => file.replace(/\.js$/, '')).sort();
@@ -65,7 +66,7 @@ function onKit(base, self = null) {
 // names stay put from one build to the next and every theme shares one copy.
 await rm(kitDir, { recursive: true, force: true });
 await Promise.all(Object.entries(kitSources).map(([name, source]) => build({
-  ...common, entryPoints: [source], plugins: [onKit('./', name + '.js')], outfile: path.join(kitDir, name + '.js') })));
+  ...common, entryPoints: [source], plugins: [onKit('./', name + '.js')], external: ['/js/*'], outfile: path.join(kitDir, name + '.js') })));
 
 for (const dir of [root, path.join(repo, 'private')]) {
   let entries;
@@ -92,7 +93,11 @@ for (const dir of [root, path.join(repo, 'private')]) {
     // Swamp's scene is in the kit already; its own bundle points there, so a
     // theme that builds on Swamp's scene shares the one copy.
     if (kitCopy) return writeFile(outfile, `export * from '${kitCopy}';\nexport { default } from '${kitCopy}';\n`);
-    await build({ ...common, entryPoints: [path.join(folder, manifest.build.scene)], plugins: [onKit(kitUrl)],
-      outfile });
+    // Raw Factory skins can already use the browser's kit URLs. Keep
+    // those imports intact when the same skin is bundled into a scene.
+    await build({
+      ...common, entryPoints: [path.join(folder, manifest.build.scene)], plugins: [onKit(kitUrl)],
+      external: promised.map(name => kitUrl + name + '.js'), outfile,
+    });
   }));
 }

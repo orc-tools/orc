@@ -1,9 +1,8 @@
 """Zerohands' review of one pull request, for the Pull request panel's
 Zerohands row. An enabled package's `pullRequestReviewer` names the reviewer:
 a run of its `workflow` in its `repository` titled `Review <owner>/<repo>#<n>`
-reviews that PR, then posts its verdict as a review on the PR by an account
-whose login starts with its `login`. This reads both through `gh` and says
-which state the newest review is in.
+reviews that PR, then posts a review from an account whose login starts
+with its `login`. The PR's labels carry the verdict and risk.
 
 Read-only and best effort: with no reviewer package enabled, without `gh`,
 signed out, without access to the reviewer's repository, or with no run for
@@ -39,7 +38,7 @@ POST_TIMEOUT = 20
 # A second click this soon after a request posts nothing: the first one is
 # still starting the reviewer's run.
 REQUEST_COOLDOWN_SECONDS = 60
-PASS = "✅ Looks good to merge"
+APPROVED_LABEL = "zerohands-approved"
 QUEUED = {"queued", "waiting", "pending", "requested"}
 DONE = {"success", "neutral", "skipped"}
 # "Review with Codex a second time" and "Try to break the change with Claude"
@@ -49,7 +48,10 @@ REVIEWER_RE = re.compile(r"\bwith (Claude|Codex)\b")
 _lock = threading.Lock()
 _runs_cache: tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None = None
 _jobs_cache: dict[int, tuple[float, list[str]]] = {}
-_review_links: dict[str, tuple[int, list[str]]] = {}
+_review_links: dict[str, tuple[int, list[str], list[dict[str, Any]]]] = {}
+# When a review's comments last failed to read: a failing `gh` is not asked
+# again for that review until CACHE_SECONDS have passed.
+_review_misses: dict[str, float] = {}
 _ORIG_REGISTRY = Registry
 _registry_cache: tuple[tuple[str, str], Registry] | None = None
 
@@ -138,48 +140,181 @@ def _running_reviewers(repo: str, run_id: int, now: float) -> list[str]:
     return names
 
 
-def _comment_details(review_id: str) -> tuple[int | None, list[str]]:
-    """Inline comments on a posted review, reused while it is in the cache."""
+def _comment_details(review_id: str) -> tuple[int | None, list[str], list[dict[str, Any]]]:
+    """Inline comments on a posted review: their count, their links (the
+    review's own first) and the comments themselves, reused while the review
+    is in the cache."""
     with _lock:
         if review_id in _review_links:
             return _review_links[review_id]
+        if time.time() - _review_misses.get(review_id, 0) < CACHE_SECONDS:
+            return None, [], []
     data = _gh(["api", "graphql", "-f",
-                "query=query($id:ID!){node(id:$id){... on PullRequestReview{url comments(first:100){totalCount nodes{url}}}}}",
+                "query=query($id:ID!){node(id:$id){... on PullRequestReview{url comments(first:100)"
+                "{totalCount nodes{url body path line originalLine}}}}}",
                 "-f", f"id={review_id}"])
     try:
         node = data["data"]["node"]
         comments = node["comments"]
         count = int(comments["totalCount"])
-        urls = [node.get("url")] + [item.get("url") for item in comments.get("nodes") or []]
-        details = count, [url for url in urls if url]
+        nodes = [item for item in comments.get("nodes") or [] if isinstance(item, dict)]
+        urls = [node.get("url")] + [item.get("url") for item in nodes]
+        details = count, [url for url in urls if url], nodes
     except (KeyError, TypeError, ValueError):
-        return None, []
+        with _lock:
+            keep_recent(_review_misses, review_id, time.time(), RUN_LIMIT)
+        return None, [], []
     with _lock:
+        _review_misses.pop(review_id, None)
         keep_recent(_review_links, review_id, details, RUN_LIMIT)
     return details
+
+
+# "Not blocking" opening a comment, bold or not, and the colon or dash after it.
+NOT_BLOCKING = re.compile(r"\s*(?:\*\*|__)?Not blocking\b(?:\*\*|__)?\s*[:.,\u2014\u2013-]?\s*(?:\*\*|__)?\s*", re.IGNORECASE)
+
+
+def _sentences(text: str) -> tuple[str, str]:
+    """A suggestion's first sentence, and the rest of its first paragraph,
+    without Markdown emphasis or code marks."""
+    paragraph = re.sub(r"\*\*|__|`", "", text.strip().split("\n\n")[0])
+    paragraph = re.sub(r"\s+", " ", paragraph).strip()
+    match = re.match(r"(.+?[.!?])\s+(?=[A-Z`\"(])(.*)", paragraph)
+    if match:
+        return match.group(1), match.group(2)
+    # One long sentence keeps its reason after ", so".
+    head, _, reason = paragraph.partition(", so ")
+    return (head, reason[:1].upper() + reason[1:]) if reason else (paragraph, "")
+
+
+def _suggestion(text: str, path: Any, line: Any, url: Any) -> dict[str, Any] | None:
+    headline, why = _sentences(text)
+    if not headline:
+        return None
+    return {"headline": headline[:1].upper() + headline[1:].rstrip("."), "why": why, "path": str(path or ""),
+            "line": line if type(line) is int else None, "url": str(url or "")}
+
+
+def _suggestions(review: dict[str, Any], comments: list[dict[str, Any]],
+                 review_url: str) -> tuple[list[dict[str, Any]], int]:
+    """What a passing review leaves as optional, in the order it posted them:
+    each inline comment that opens "Not blocking", then each nit from the
+    findings the review's body carries in its `zh-findings` note. Also how
+    many of its inline comments are not marked optional."""
+    found, others = [], 0
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        match = NOT_BLOCKING.match(body)
+        if not match:
+            others += 1
+        else:
+            text = re.sub(r"<!--.*?-->", "", body[match.end():], flags=re.S)
+            text = re.sub(r"```.*?(```|$)", "", text, flags=re.S)
+            line = comment.get("line") if comment.get("line") is not None else comment.get("originalLine")
+            found.append(_suggestion(text, comment.get("path"), line, comment.get("url")))
+    note = re.search(r"<!-- zh-findings (\{.*?\}) -->", str(review.get("body") or ""), re.S)
+    try:
+        nits = json.loads(note.group(1)).get("nits") if note else []
+    except (ValueError, AttributeError):
+        nits = []
+    for nit in nits if isinstance(nits, list) else []:
+        if isinstance(nit, dict) and nit.get("fix"):
+            found.append(_suggestion(str(nit["fix"]), nit.get("file"), nit.get("line"), review_url))
+    return [item for item in found if item], others
+
+
+def is_login(name: Any, login: str) -> bool:
+    """Whether `name` is an account of the reviewer whose login is `login`."""
+    return str(name or "").lower().startswith(login.lower())
 
 
 def _newest_review(reviews: Any, login: str, since: str) -> dict[str, Any] | None:
     """The reviewer's newest review posted since `since`, or None."""
     mine = [review for review in (reviews if isinstance(reviews, list) else [])
             if isinstance(review, dict) and isinstance(review.get("author"), dict)
-            and str(review["author"].get("login") or "").lower().startswith(login.lower())
+            and is_login(review["author"].get("login"), login)
             and (review.get("submittedAt") or "") >= since]
     return max(mine, key=lambda item: item.get("submittedAt") or "") if mine else None
 
 
-def _verdict(review: dict[str, Any] | None) -> dict[str, Any]:
-    """What the reviewer's review says; no review is a run that posted none."""
+def is_reviewer(login: str | None) -> bool:
+    return (login or "").lower().startswith("zerohands")
+
+
+def covered_by_approval(verdict, login, at):
+    """An approval covers the bot's review and its notes, but not a later reply."""
+    return bool(verdict.get("approved") and is_reviewer(login) and at and verdict.get("reviewedAt")
+                and at <= verdict["reviewedAt"])
+
+
+def review_labels(labels) -> dict[str, Any]:
+    """A push can withdraw approval while leaving the last risk rating."""
+    names = {name.casefold() for name in labels or () if isinstance(name, str)}
+    approved = APPROVED_LABEL in names
+    risk = next((level for level in ("high", "medium", "low") if f"zerohands-{level}-risk" in names), None)
+    if not approved and not risk:
+        return {}
+    return {"approved": approved, **({"risk": risk} if risk else {})}
+
+
+def _verdict(review: dict[str, Any] | None, labels) -> dict[str, Any]:
+    """Only a posted review can own the PR's labels and optional suggestions."""
     if review is None:
         return {"state": "done"}
-    if (review.get("body") or "").lstrip().startswith(PASS):
-        return {"state": "passed"}
-    count, urls = _comment_details(review["id"]) if review.get("id") else (None, [])
-    return {"state": "commented", "comments": count, "reviewer": review["author"]["login"], "feedbackUrls": urls}
+    count, urls, comments = _comment_details(review["id"]) if review.get("id") else (None, [], [])
+    reviewer = review["author"]["login"]
+    rating = review_labels(labels) if is_reviewer(reviewer) else {"approved": review.get("state") == "APPROVED"}
+    if rating.pop("approved", False):
+        suggestions, others = _suggestions(review, comments, urls[0] if urls else "")
+        if not suggestions:
+            return {"state": "passed", **rating}
+        verdict = {"state": "passed", **rating, "suggestions": suggestions, "reviewer": reviewer}
+        # Only a review whose every comment is optional stands for its
+        # GitHub card; one with other comments leaves that card's own
+        # Address feedback to reach them.
+        if others:
+            verdict["otherComments"] = others
+        else:
+            verdict["feedbackUrls"] = urls
+        return verdict
+    return {"state": "commented", **rating, "comments": count, "reviewer": reviewer, "feedbackUrls": urls}
+
+
+def _newest_run(config: dict[str, str], owner_repo: str, number: int | str,
+                now: float) -> dict[str, Any] | None:
+    """The reviewer's newest workflow run for the PR, its `startedAt` filled
+    in; {} when there is none, or None when gh cannot list runs."""
+    runs = _runs(config["repository"], config["workflow"], now)
+    if runs is None:
+        return None
+    title = f"review {owner_repo}#{number}".lower()
+    matches = [run for run in runs if str(run.get("displayTitle") or "").strip().lower() == title]
+    run = max(matches, key=lambda item: str(item.get("createdAt") or ""), default=None)
+    if run is None or not isinstance(run.get("databaseId"), int):
+        return {}
+    # A re-run keeps its createdAt; startedAt is when this attempt began.
+    return {**run, "startedAt": str(run.get("startedAt") or run.get("createdAt") or "")}
+
+
+def progress(owner_repo: str, number: int | str, now: float | None = None,
+             config: dict[str, str] | None = None) -> dict[str, Any] | None:
+    """Where the reviewer's newest run on the PR stands, from the shared run
+    listing alone, so the watch loop can ask about every run's PR:
+    {"state": "queued" | "reviewing" | "finished", "startedAt"}, {} when it
+    has no run, or None when that cannot be told."""
+    config = reviewer() if config is None else config
+    if not config or not owner_repo or not number:
+        return None
+    run = _newest_run(config, owner_repo, number, time.time() if now is None else now)
+    if not run:
+        return run
+    state = (run.get("status") or "").lower()
+    return {"state": "queued" if state in QUEUED else "finished" if state == "completed" else "reviewing",
+            "startedAt": run["startedAt"]}
 
 
 def status(owner_repo: str, number: int | str, reviews: Any = None,
-           now: float | None = None, config: dict[str, str] | None = None) -> dict[str, Any] | None:
+           now: float | None = None, config: dict[str, str] | None = None, *, labels=()) -> dict[str, Any] | None:
     """The reviewer's newest review of `owner_repo#number`, or None when there
     is none to show. `reviews` is the PR's `reviews` as `gh pr view` gives them;
     `config` is the reviewer (default: the enabled package's)."""
@@ -190,34 +325,25 @@ def status(owner_repo: str, number: int | str, reviews: Any = None,
         return None
     repo = config["repository"]
     now = time.time() if now is None else now
-    runs = _runs(repo, config["workflow"], now)
-    title = f"review {owner_repo}#{number}".lower()
-    matches = [run for run in runs or [] if str(run.get("displayTitle") or "").strip().lower() == title]
-    if not matches:
+    run = _newest_run(config, owner_repo, number, now)
+    if not run:
         return None
-    run = max(matches, key=lambda item: str(item.get("createdAt") or ""))
-    run_id = run.get("databaseId")
-    if not isinstance(run_id, int):
-        return None
-    # A re-run keeps its createdAt; startedAt is when this attempt began.
-    started = str(run.get("startedAt") or run.get("createdAt") or "")
+    run_id, started = run["databaseId"], run["startedAt"]
     out = {"url": f"https://github.com/{repo}/actions/runs/{run_id}", "startedAt": started or None}
     state = (run.get("status") or "").lower()
     if state in QUEUED:
         return {**out, "state": "queued"}
+    posted = _newest_review(reviews, config["login"], started)
     if state != "completed":
-        # The run posts its one review in its last job and finishes some
-        # seconds later. The review's own webhook is the nudge Orc hears, so
-        # a posted review is the verdict now, not when the run ends.
-        posted = _newest_review(reviews, config["login"], started)
-        if posted is not None:
-            return {**out, "finishedAt": posted.get("submittedAt") or None, **_verdict(posted)}
-        return {**out, "state": "reviewing", "running": _running_reviewers(repo, run_id, now)}
-    # A finished run's last update is when it finished.
-    out["finishedAt"] = str(run.get("updatedAt") or "") or None
-    if (run.get("conclusion") or "").lower() not in DONE:
-        return {**out, "state": "failed"}
-    return {**out, **_verdict(_newest_review(reviews, config["login"], started))}
+        # The last job posts the review before the workflow finishes.
+        if posted is None:
+            return {**out, "state": "reviewing", "running": _running_reviewers(repo, run_id, now)}
+        out["finishedAt"] = posted.get("submittedAt") or None
+    else:
+        out["finishedAt"] = str(run.get("updatedAt") or "") or None
+        if (run.get("conclusion") or "").lower() not in DONE:
+            return {**out, "state": "failed"}
+    return {**out, **_verdict(posted, labels)}
 
 
 def request_comment(config: dict[str, str] | None = None) -> str:
@@ -226,14 +352,17 @@ def request_comment(config: dict[str, str] | None = None) -> str:
     return str((config or {}).get("requestComment") or "").strip()
 
 
+def display_name(config: dict[str, str]) -> str:
+    """The reviewer's name as Orc writes it, such as Zerohands."""
+    login = str(config.get("login") or "").strip()
+    return login[:1].upper() + login[1:] if login else "the reviewer"
+
+
 def request_name(config: dict[str, str] | None = None) -> str | None:
     """The name of the reviewer a request comment asks, such as Zerohands,
     or None when no enabled reviewer takes a request comment."""
     config = reviewer() if config is None else config
-    if not request_comment(config):
-        return None
-    login = str(config.get("login") or "").strip()
-    return login[:1].upper() + login[1:] if login else "the reviewer"
+    return display_name(config) if request_comment(config) else None
 
 
 def request_model(meta: dict[str, Any], pr_url: str,

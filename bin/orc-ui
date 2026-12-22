@@ -546,9 +546,6 @@ if form_error:
     print("WARN: %s — %s; fix the questions file and open the gate again"
           % (run_id, form_error))
     sys.exit(0)
-if clean_title:
-    meta["title"] = clean_title
-    meta.pop("titlePending", None)
 if (os.path.basename(frag) == "planning.html" and meta.get("route") != "local-review"
         and isinstance(meta.get("planning"), dict)
         and meta["planning"].get("state") == "complete"):
@@ -557,7 +554,7 @@ if (os.path.basename(frag) == "planning.html" and meta.get("route") != "local-re
 
 def save():
     try:
-        write_meta(path, meta, caller="orc-ui open --gate")
+        write_meta(path, meta, caller="orc-ui open --gate", agent_title=clean_title)
     except (OSError, ValueError) as exc:
         sys.exit("WARN: %s" % exc)
 

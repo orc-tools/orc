@@ -185,7 +185,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 }
 .am-opt.am-other { align-items: center; }
 .am-other-key { display: inline-flex; align-items: center; cursor: var(--orc-cursor-pointer, pointer); }
-.am-other-input, .am-text, .am-notes textarea, .am-ask :is(input, textarea) {
+.am-other-input, .am-text, .am-notes textarea, .am-ask textarea {
   width: 100%; box-sizing: border-box; border: 0; background: transparent; color: var(--heading);
   font: inherit; font-size: 15px;
 }
@@ -240,7 +240,14 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
   display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
   background: var(--accent-soft); color: var(--accent-text, var(--accent)); font-weight: 800;
 }
-.am-ask :is(input, textarea) { padding: 6px 0; }
+.am-ask textarea { padding: 6px 0; line-height: 1.45; max-height: calc(6 * 1.45em + 12px); }
+.am-ask.is-multiline { align-items: end; border-radius: 22px; }
+/* The ? stays level with the first line; the attach button and Ask stay on the last. */
+.am-ask.is-multiline .am-ask-mark { align-self: start; margin-top: 3px; }
+/* While the ask box has focus the keys line says what Enter does there. */
+.am-keys .am-keys-ask { display: none; }
+.am-body:has(#am-ask-input:focus) .am-keys > span { display: none; }
+.am-body:has(#am-ask-input:focus) .am-keys > .am-keys-ask { display: inline-flex; }
 .am-ask .am-btn { padding: 6px 14px; font-size: 14px; }
 
 .am-thread {
@@ -546,6 +553,8 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 .prr-add-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .prr-row.is-editing { display: block; padding: 8px 0; }
 .prr-row .prr-at { margin-left: auto; }
+/* A comment's pencil ends its row, after the file and line when it has one. */
+.prr-row-text + .prr-row-jump { margin-left: auto; }
 .prr-at { flex: none; font: 12.5px var(--orc-font-mono, ui-monospace, monospace); color: var(--text); }
 @media (max-width: 600px) {
   .prr-row { flex-wrap: wrap; gap: 0 10px; }
@@ -558,6 +567,7 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
    buttons held at the foot of the view. */
 #content:has(> .prt) { padding-bottom: 0; }
 .prt { display: flex; flex-direction: column; min-height: 100%; max-width: 920px; margin: 0 auto; }
+.prt-content { display: flex; flex: 1 0 auto; flex-direction: column; }
 .prt-page { flex: 1 0 auto; padding-bottom: 24px; }
 .prt-title { margin: 0; font-size: 20px; line-height: 1.3; color: var(--heading); text-wrap: balance; }
 .prt-sub { margin: 4px 0 20px; font-size: 13px; color: var(--muted-strong); }
@@ -606,16 +616,52 @@ body.answer-mode-open #run-terminal.terminal-staged #run-terminal-maximise { dis
 }
 .prt-dropped-title { min-width: 0; overflow-wrap: anywhere; }
 .prt-dropped .prr-link { margin-left: auto; }
-.prt-bar {
-  position: sticky; bottom: 0; z-index: 1; margin: 0 -22px; border-top: 1px solid var(--border); background: var(--panel);
-}
+/* The chat box and the post bar stay in view at the foot of the page. */
+.prt-foot { position: sticky; bottom: 0; z-index: 1; margin: 0 -22px; background: var(--bg); }
+.prt-foot[hidden] { display: none; }
+.prt-bar { border-top: 1px solid var(--border); background: var(--panel); }
 .prt-bar .prr-foot { padding: 12px 22px; }
 .prt-bar .prr-post-error { padding: 10px 22px 0; }
+/* The note's line over the post buttons (pr-review-tab.js prtNoteLineHtml):
+   the same row as the note in Chat's card, or the note's box while it is
+   written there. */
+.prt-note-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; padding: 12px 22px 0; font-size: 14px; }
+.prt-note-line.is-editing { display: block; }
+.prt-note-line .prr-row-what { width: auto; }
+.prt-note-line .prr-row-text { flex: 0 1 auto; }
+.prt-note-line .prr-add-note { margin-right: 0; }
+.prt-note-suggest { min-width: 0; font-size: 13px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.prt-note-suggest q { color: var(--text); }
+.review-chat { padding: 12px 22px; border-top: 1px solid var(--border); }
+.review-chat-lane { display: flex; flex-direction: column; gap: 8px; max-height: min(200px, 25vh); margin: 0 0 10px; overflow-y: auto; }
+.review-chat-lane[hidden] { display: none; }
+.review-chat-msg { max-width: 78%; padding: 8px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.review-chat-msg p { margin: 0; white-space: pre-wrap; }
+.review-chat-msg.is-orc p { white-space: normal; }
+.review-chat-msg > * + * { margin-top: 6px; }
+.review-chat-msg.is-you { align-self: flex-end; background: var(--accent-soft); color: var(--heading); }
+.review-chat-msg.is-orc { align-self: flex-start; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+.review-chat-about { display: block; font-size: 12px; color: var(--muted-strong); }
+.review-chat-wait, .review-chat-error { margin: 0; font-size: 12.5px; color: var(--muted-strong); }
+.review-chat-error { color: var(--red-text, var(--red)); }
+.review-chat-chip { display: flex; padding: 8px 10px 0; }
+.review-chat-chip[hidden] { display: none; }
+.review-chat-chip-text, .review-chat-chip-clear { font-size: 12px; color: var(--accent-text); background: var(--accent-soft); }
+.review-chat-chip-text { min-width: 0; padding: 2px 4px 2px 8px; border-radius: 6px 0 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-chat-chip-clear { flex: none; padding: 0 8px 0 4px; border: 0; border-radius: 0 6px 6px 0; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
+.review-chat-chip-clear:hover { color: var(--heading); }
+.review-chat-info { display: block; font-size: 12px; color: var(--muted-strong); text-overflow: ellipsis; }
+/* In a short window the chat and the buttons would hold much of the screen,
+   so the foot ends the page there instead of staying in view. */
+@media (max-height: 760px) {
+  .prt-foot { position: static; }
+}
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  /* Three wrapped buttons would hold a fifth of a phone screen, so the bar
-     ends the page there instead of staying in view. */
-  .prt-bar { position: static; margin: 0 -16px; }
+  /* The same on a phone, where the page's own margin is narrower. */
+  .prt-foot { position: static; margin: 0 -16px; }
+  .review-chat { padding: 12px 16px; }
   .prt-bar .prr-foot { padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+  .prt-note-line { padding: 12px 16px 0; }
 }
 .prr-empty { color: var(--muted-strong); }
 .prr-suggest {
@@ -677,12 +723,36 @@ img.gh-emoji { width: 1.25em; height: 1.25em; vertical-align: -0.25em; }
 .am-ask.has-attach { grid-template-columns: auto 1fr auto auto; }
 .am-other .orc-attachment-field, .am-ask .orc-attachment-field { min-width: 0; }
 textarea.am-other-input, .am-ask textarea { display: block; overflow: hidden; resize: none; }
+/* The ask box scrolls inside itself once it reaches its tallest. */
+.am-ask textarea { overflow-y: auto; }
 /* An upload error spans the row rather than squeezing into a column. */
 .am-other .orc-attachment-status, .am-ask .orc-attachment-status { grid-column: 1 / -1; }
 .am-msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .am-msg-images img {
   display: block; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 6px; object-fit: cover;
 }
+.am-msg-video video {
+  display: block; max-width: min(260px, 100%); max-height: 180px; border: 1px solid var(--border); border-radius: 6px; background: #000;
+}
+.am-msg-audio {
+  display: flex; flex-direction: column; gap: 4px; width: min(260px, 100%);
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.am-msg-audio-name {
+  font-size: 11px; font-weight: 500; color: var(--heading);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.am-msg-audio audio { display: block; width: 100%; height: 28px; }
 .am-images-hint { margin: 10px 0 0; text-align: center; font-size: 13px; color: var(--muted-strong); }
 /* A one-line box keeps its hint on one line, as the input it replaced did. */
 textarea.am-other-input::placeholder, .am-ask textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .am-back, .am-change, .am-btn::part(button), .am-invite-opt { min-height: 44px; min-width: 44px; }
+  label.am-opt { grid-template-columns: minmax(0, 1fr) auto; }
+  :is(#answer-mode, #answer-card) label.am-opt > :first-child { display: none; }
+  .am-facts li, .am-invite-actions { flex-wrap: wrap; }
+  .am-facts li, .am-q, .am-why, .am-opt, .am-review-answer, .am-invite-opt { overflow-wrap: anywhere; }
+  .am-facts li { max-width: 100%; }
+  .am-stage textarea, .am-stage input[type="text"] { font-size: 16px; }
+}

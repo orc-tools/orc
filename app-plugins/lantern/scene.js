@@ -1,11 +1,10 @@
 import { createFactory } from '../../ui/yeet/factory.js';
-import { CLEAR_LANDS } from '../../ui/yeet/party.js';
 import { mix, pulse, range, smooth } from '../../ui/yeet/stage.js';
 import market, { banks } from './factory.js';
 
 // Match the host's word cues. Every pose is a function of time, so the
 // gallery and exported movies can jump directly to any frame.
-const LAND = { yeet: 3.32, pr: 3.05, plan: 2.55, clear: CLEAR_LANDS };
+const LAND = { yeet: 3.32, pr: 3.05 };
 const ink = '#132039', cream = '#fff2cc', gold = '#ffc85b', scarlet = '#df3a23';
 const jade = '#a4c764', shadow = '#63803e', rose = '#ff8269';
 const tau = Math.PI * 2;
@@ -183,27 +182,6 @@ function ferry(ctx) {
   }
 }
 
-function scroll(ctx, title, u) {
-  ctx.save();
-  ctx.translate(0, -55 - 10 * u);
-  const half = 8 + u * 183;
-  ctx.fillStyle = cream;
-  ctx.fillRect(-half, -25, half * 2, 50);
-  for (const x of [-half, half]) {
-    path(ctx, `M${x} -31V31`, null, ink, 12);
-    path(ctx, `M${x} -25V25`, null, gold, 9);
-  }
-  if (u > .75) {
-    ctx.globalAlpha = (u - .75) * 4;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 21px Inter, system-ui, sans-serif';
-    ctx.fillStyle = ink;
-    ctx.fillText(title, 0, 0, 335);
-  }
-  ctx.restore();
-}
-
 // Nose and tail follow the same parabola a fraction of a second apart.
 // Turn each section into the tangent of its flight, with a travelling
 // wave strongest at the tail. Clip the dive at the surface of the river.
@@ -274,11 +252,11 @@ function burst(ctx, age, x, y, color, water = false) {
   ctx.restore();
 }
 
-function drawRiver(ctx, name, title, t, width, height) {
+function drawRiver(ctx, name, t, width, height) {
   const scale = Math.min(width / 710, height / 610);
   const age = t - LAND[name];
   const release = smooth(range(age, -.65, .18));
-  const cheer = pulse(age, -.1, 1.1) + (name === 'clear' ? pulse(age, 1.45, 2.5) : 0);
+  const cheer = pulse(age, -.1, 1.1);
   ctx.save();
   ctx.translate(width / 2, height * .77);
   ctx.scale(scale, scale);
@@ -287,13 +265,6 @@ function drawRiver(ctx, name, title, t, width, height) {
     const x = ((i * 167) % 810) - 406 + 13 * sin(t + i);
     const y = -90 - (i * 57) % 270 - t * (14 + i * 2);
     light(ctx, x, y, .08 + .04 * (i % 4), .13 * sin(t * 3 + i));
-  }
-  if (name === 'clear') {
-    burst(ctx, age, -225, -272, gold);
-    burst(ctx, age - .36, 220, -310, rose);
-    burst(ctx, age - 1.18, 0, -330, '#9ef6eb');
-    burst(ctx, age - 1.8, -285, -245, rose);
-    burst(ctx, age - 2.14, 248, -281, gold);
   }
   const glide = smooth(range(t, 0, LAND[name] - .5));
   const exit = name === 'yeet' ? smooth(range(age, .35, 2)) : 0;
@@ -307,15 +278,12 @@ function drawRiver(ctx, name, title, t, width, height) {
     oval(ctx, -22 * phase, 34, 226 + 96 * phase, 12 + phase * 28, null, '#f9dfa973', 2);
   }
   ctx.rotate(rock);
-  const reach = name === 'clear' ? cheer : pulse(age, -1.5, .5);
+  const reach = pulse(age, -1.5, .5);
   const gaze = name === 'yeet' ? 1 - 2 * smooth(range(age, -1.42, -.12)) : .8 - release;
   crew(ctx, false, t, reach, cheer, gaze);
   crew(ctx, true, t + .22, reach, cheer, name === 'yeet' ? gaze : -gaze);
-  if (name === 'plan') scroll(ctx, title, smooth(range(age, -1.26, 0)));
-  else {
-    const fly = name === 'pr' ? smooth(range(age, -.9, 1.9)) : 0;
-    light(ctx, 28 * sin(t * 2) * fly, -75 - 54 * reach - 515 * fly, 1.02 - .65 * fly, .09 * sin(t * 3));
-  }
+  const fly = name === 'pr' ? smooth(range(age, -.9, 1.9)) : 0;
+  light(ctx, 28 * sin(t * 2) * fly, -75 - 54 * reach - 515 * fly, 1.02 - .65 * fly, .09 * sin(t * 3));
   ferry(ctx);
   ctx.restore();
 
@@ -330,7 +298,7 @@ function drawRiver(ctx, name, title, t, width, height) {
 }
 
 function scene(name) {
-  return (container, title) => {
+  return container => {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     canvas.setAttribute('aria-hidden', 'true');
@@ -339,7 +307,6 @@ function scene(name) {
     const night = getComputedStyle(canvas).colorScheme === 'dark';
     const river = new Image();
     river.src = night ? banks.dark : banks.light;
-    const caption = Array.from(title?.trim().replace(/\s+/g, ' ') || 'Plan').slice(0, 36).join('');
     let disposed = false;
     return {
       canvas,
@@ -359,7 +326,7 @@ function scene(name) {
         const scale = Math.max(width / river.width, height / river.height);
         const rw = river.width * scale, rh = river.height * scale;
         ctx.drawImage(river, (width - rw) / 2, (height - rh) / 2, rw, rh);
-        drawRiver(ctx, name, caption, time, width, height);
+        drawRiver(ctx, name, time, width, height);
       },
       dispose() {
         disposed = true;
@@ -372,9 +339,9 @@ function scene(name) {
 
 export default {
   factory: (container, options) => createFactory(container, market, options),
-  yeet: scene('yeet'), pr: scene('pr'), plan: scene('plan'), clear: scene('clear'),
+  yeet: scene('yeet'), pr: scene('pr'),
   look: {
-    words: { yeet: 'Merged!', pr: 'PR opened', plan: 'Plan ready', clear: 'All settled' },
+    words: { yeet: 'Merged!', pr: 'PR opened' },
     background: 'light-dark(#f8ecd6,#101f34)',
     ink: 'light-dark(#142d41,#fff1d1)',
     glow: '0 3px 0 light-dark(#ffbf63,#bf3729), 0 0 18px light-dark(#ffedc4,#06162d)',

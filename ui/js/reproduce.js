@@ -1,4 +1,4 @@
-import { openQaWindow, reserveQaWindow } from './qa-launch.js';
+import { openQaWindow, qaBrowserEnabled, reserveQaWindow } from './qa-launch.js';
 import { showToast } from './toast.js';
 
 const reference = /\b(?:linear\.app\/[^/\s]+\/issue\/|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+|sentry\.io\/(?:organizations\/[\w-]+\/)?issues\/\d+|[\w-]+\/[\w.-]+#\d+|sentry(?:\s+(?:error|issue|event))?[:#\s]+[\w-]+)/i;
@@ -20,6 +20,16 @@ function encode(file) {
 }
 
 const held = new WeakMap();
+// One listener for every bound composer, holding each only weakly: a listener
+// per composer on window would keep every old Chat composer alive.
+const bound = new Set();
+window.addEventListener('orc-plugins-changed', () => {
+  for (const ref of bound) {
+    const prompt = ref.deref();
+    if (!prompt) bound.delete(ref);
+    else if (prompt.isConnected) held.get(prompt)?.sync();
+  }
+});
 
 // Reports and images stay in memory until an explicit choice. Plan and Send
 // still use the normal attachment tray when the user chooses either.
@@ -51,7 +61,7 @@ export function bindReproduce(prompt, before, project) {
     if (!prompt.value) files.length = 0;
     // An edit may remove the ticket key while leaving personal text behind.
     if (report || !prompt.value) prompt.toggleAttribute('data-private-report', report);
-    button.hidden = !report;
+    button.hidden = !report || !qaBrowserEnabled();
     tray.hidden = !files.length;
     tray.textContent = 'Remove ' + files.length + (files.length === 1 ? ' local attachment' : ' local attachments');
   };
@@ -59,6 +69,7 @@ export function bindReproduce(prompt, before, project) {
   held.set(prompt, draft);
   tray.addEventListener('click', () => { files.length = 0; sync(); prompt.focus(); });
   prompt.addEventListener('input', sync, true);
+  bound.add(new WeakRef(prompt));
   // A rich clipboard can contain both the report and a screenshot. Claim
   // that paste before the shared tray uploads its file and drops the text.
   prompt.addEventListener('paste', event => {

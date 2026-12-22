@@ -2,11 +2,13 @@
 """Set up push notifications from this Mac to the Orc iOS app.
 
 Apple accepts a notification only when it is signed with a key from the
-developer account that owns the app. This saves that key under ~/.orc/apns
+developer account that owns the app. This saves that key in the OS credential store
 so Orc can sign with it. See docs/ios.md for where to make the key.
 """
 
 import argparse
+import http.client
+import json
 import os
 from pathlib import Path
 import sys
@@ -24,7 +26,7 @@ def status(config_dir, devices):
     else:
         print('Push is set up with key %s for team %s.' % (found['keyId'], found['teamId']))
     if phones:
-        print('%d phone%s will be notified.' % (len(phones), '' if len(phones) == 1 else 's'))
+        print('%d phone%s registered. Only currently authorized devices receive notifications.' % (len(phones), '' if len(phones) == 1 else 's'))
     else:
         print('No phone is registered yet. Open the Orc app on your phone, sign in and allow notifications.')
     return 0 if found is not None else 1
@@ -39,7 +41,7 @@ def main():
     parser.add_argument('--test', action='store_true', help='send a test notification to every registered phone')
     args = parser.parse_args()
     config_dir = os.environ.get('ORC_HOME') or os.path.join(os.path.expanduser('~'), '.orc')
-    devices = os.path.join(config_dir, 'devices.json')
+    devices = os.path.join(config_dir, 'connect', 'devices.json')
 
     if args.status:
         return status(config_dir, devices)
@@ -51,12 +53,25 @@ def main():
         except apns.PushError as error:
             print(str(error), file=sys.stderr)
             return 1
-        print('Saved. Orc signs notifications with key %s; the copy lives in %s.' % (args.key_id, apns.home(config_dir)))
+        print('Saved push key %s in the OS credential store.' % args.key_id)
     elif not args.test:
         parser.print_help()
         return 1
     if args.test:
-        result = apns.notify(config_dir, devices, 'Orc', 'Notifications from this Mac are working.')
+        # Only the running Mac can check current device and notification consent.
+        conn = http.client.HTTPConnection("127.0.0.1", 4173, timeout=30)
+        try:
+            conn.request("POST", "/api/connect/test-push", "{}", {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            result = json.load(response)
+            if response.status != 200:
+                print(result.get("error", "Enable phone notifications in Orc."), file=sys.stderr)
+                return 1
+        except (OSError, ValueError, http.client.HTTPException):
+            print("Open Orc on this Mac and try again.", file=sys.stderr)
+            return 1
+        finally:
+            conn.close()
         if result['sent']:
             print('Sent to %d phone%s.' % (result['sent'], '' if result['sent'] == 1 else 's'))
         if result['failed']:

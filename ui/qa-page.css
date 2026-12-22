@@ -1,0 +1,115 @@
+/* ---- The QA page (ui/js/qa-page.js) ----
+   A mode of project home: #new-view keeps its scene, and this sheet swaps the
+   composer and the notes for the page. The box takes the composer's own
+   tokens, so a theme that restyles one restyles the other. The switcher's
+   field and list are the picker's (.qa-pick-* in command-palette.css). */
+#new-view[data-qa] .nc-scroll > :not(.qa-home),
+#new-view[data-qa] :is(.nc-notes, .nc-note-tools, .nc-offline-link),
+#new-view:not([data-qa]) .qa-home { display: none; }
+
+.qa-home {
+  position: relative; z-index: 2; width: 100%; max-width: 716px; margin-inline: auto;
+  padding: clamp(44px, 7vh, 72px) 0 clamp(8px, 3vh, 28px);
+}
+/* The pill sits in the page's top padding, as home's Run on does. */
+.qa-home-target { display: flex; justify-content: center; align-items: flex-start; height: 40px; margin-top: -40px; }
+.qa-home-pill {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 4px 10px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
+  color: var(--muted-strong); font: inherit; font-size: 12px; line-height: 1.4;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.qa-home-pill:hover, .qa-home-pill[aria-expanded="true"] { border-color: var(--accent); }
+.qa-home-pill svg { flex: none; width: 14px; height: 14px; }
+.qa-home-pill svg:last-child { width: 12px; height: 12px; }
+.qa-home-pill strong { min-width: 0; color: var(--heading); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa-home .nc-title { min-height: 1.25em; }
+.qa-home .nc-title:focus { outline: none; }
+
+.qa-home-box {
+  border: var(--composer-border-width, 1px) solid var(--composer-border-color, var(--control-border));
+  border-radius: var(--composer-radius, 16px);
+  position: relative; z-index: 1; background: var(--composer-bg, var(--panel)); box-shadow: var(--composer-shadow, none);
+}
+.qa-home-box[aria-busy="true"] { cursor: progress; }
+.qa-home-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 6px; }
+.qa-home-tool, .qa-home-row {
+  border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: start;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.qa-home-tool {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr); align-content: start; gap: 1px 9px;
+  padding: 13px 12px 14px;
+}
+.qa-home-tool svg { margin-top: 2px; color: var(--accent); }
+.qa-home-tool b { color: var(--heading); font-size: 14px; font-weight: 600; line-height: 1.5; }
+.qa-home-tool small { grid-column: 2; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
+.qa-home-tool:disabled { cursor: inherit; }
+.qa-home-tool:disabled :is(svg, b) { opacity: .6; }
+:is(.qa-home-tool, .qa-home-row):hover:not(:disabled) { background: var(--chip); }
+
+.qa-home-under { padding: 10px 6px 8px; border-top: 1px solid var(--border); }
+.qa-home-under header {
+  display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 12px 4px;
+  color: var(--muted-strong); font-size: 12px;
+}
+.qa-home-under h3 { margin: 0; color: var(--heading); font-size: 12px; font-weight: 600; }
+.qa-home-under ul { margin: 0; padding: 0; list-style: none; }
+.qa-home-go { flex: none; margin-inline-start: auto; }
+.qa-home-row { display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 7px 12px; font-size: 13px; }
+.qa-home-row.is-next { background: color-mix(in srgb, var(--heading) 7%, transparent); }
+.qa-home-number { flex: none; min-width: 12px; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+.qa-home-row-title { min-width: 0; color: var(--heading); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa-home-row-meta { flex: none; margin-inline-start: auto; color: var(--muted-strong); font-size: 12px; }
+.qa-home-row-meta .is-gate { color: var(--gate); }
+.qa-home-row-meta .is-pass { color: var(--green-text); }
+.qa-home-row-meta .is-fail { color: var(--red-text); }
+.qa-home-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; padding: 14px 18px;
+  border-top: 1px solid var(--border); color: var(--muted-strong); font-size: 13px; line-height: 1.5;
+}
+p.qa-home-note { display: block; }
+.qa-home-note p { flex: 1 1 260px; margin: 0; }
+.qa-home-error { margin: 0; padding: 10px 18px; border-top: 1px solid var(--border); color: var(--red-text); font-size: 13px; }
+.qa-home-hint strong { color: var(--heading); font-weight: 600; }
+:is(.qa-home-pill, .qa-home-tool, .qa-home-row):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:is(.qa-home-tool, .qa-home-row):focus-visible { outline-offset: -2px; }
+
+.qa-home-switch {
+  position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: var(--float-shadow);
+  color: var(--text); font-size: 13px;
+}
+.qa-home-switch .qa-pick-group { letter-spacing: 0; text-transform: none; font-size: 12px; }
+.qa-home-switch .qa-pick-opt { position: relative; }
+.qa-home-switch .qa-pick-opt[aria-current="true"] { padding-inline-end: 30px; }
+.qa-home-switch .qa-pick-opt[aria-current="true"]::after {
+  content: "✓"; position: absolute; inset-inline-end: 10px; top: 50%; transform: translateY(-50%); color: var(--accent-text);
+}
+.qa-home-switch .qa-pick-desc { font-size: 12px; }
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .qa-home { padding-top: 44px; }
+  /* Clear of the bell in the corner, on both sides so it stays centred. */
+  .qa-home-pill { max-width: calc(100% - 88px); }
+  .qa-home-tools { grid-template-columns: minmax(0, 1fr); }
+  .qa-home-tool { grid-template-columns: 18px max-content minmax(0, 1fr); align-items: baseline; padding: 11px 12px; }
+  .qa-home-tool svg { align-self: center; margin: 0; }
+  .qa-home-tool small { grid-column: 3; text-align: end; }
+  .qa-home-row { flex-wrap: wrap; gap: 0 12px; padding-block: 9px; }
+  .qa-home-row:not(:has(.qa-home-number)) > * { flex: 1 1 100%; margin: 0; }
+  .qa-home-row:has(.qa-home-number) { flex-wrap: nowrap; }
+}
+@media (pointer: coarse) {
+  .qa-home-pill { min-height: 44px; }
+  .qa-home-target { height: 52px; margin-top: -52px; }
+  .qa-home { padding-top: 56px; }
+}
+/* A touch screen has no keyboard to start typing on. */
+@media (hover: none) and (pointer: coarse) {
+  .qa-home .qa-home-hint { display: none; }
+}
+@media (forced-colors: active) {
+  .qa-home-pill, .qa-home-box, .qa-home-switch { border: 1px solid CanvasText; }
+  .qa-home-row.is-next, .qa-home-switch .qa-pick-opt.is-active { outline: 1px solid Highlight; outline-offset: -1px; }
+}

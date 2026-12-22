@@ -1,4 +1,4 @@
-"""MCP server plugin backend: manages local client setup and LAN / Tailnet HTTP access."""
+"""MCP server plugin backend: manages local client setup and LAN / Connect HTTP access."""
 import http.client
 from ipaddress import ip_address
 import json
@@ -183,8 +183,8 @@ class Service:
                         proc.kill()
                         proc.wait()
 
-    def _tailscale_service(self):
-        getter = self.context.get('tailscale_service')
+    def _connect_service(self):
+        getter = self.context.get('connect_service')
         return getter() if callable(getter) else None
 
     def _lan_owner_code(self):
@@ -212,11 +212,11 @@ class Service:
         lan_url = ('http://%s:%d/mcp' % (lan_host, LAN_PORT)) if lan_host else None
         lan_enabled = bool(saved.get('enabled') and saved.get('mode') == 'lan')
 
-        ts = self._tailscale_service()
+        ts = self._connect_service()
         ts_status = ts.status() if ts and hasattr(ts, 'status') else None
         if isinstance(ts_status, dict):
             ts_mcp = ts_status.get('mcp') or {}
-            tailnet = {
+            connect = {
                 'available': bool(ts_status.get('eligible')),
                 'connected': bool(ts_status.get('eligible') and ts_status.get('connected')),
                 'host': ts_status.get('host'),
@@ -227,15 +227,15 @@ class Service:
                 'url': ts_mcp.get('url'),
             }
         else:
-            tailnet = {
+            connect = {
                 'available': False, 'connected': False, 'host': None,
-                'error': 'Turn on the Tailscale plugin in Settings → Plugins.',
+                'error': 'Enable remote access in Account & devices.',
                 'enabled': False, 'owned': False, 'running': False, 'url': None,
             }
 
-        mode = saved.get('mode') if saved.get('mode') in ('lan', 'tailnet') else 'lan'
-        if tailnet['enabled'] and not lan_enabled:
-            mode = 'tailnet'
+        mode = saved.get('mode') if saved.get('mode') in ('lan', 'connect') else 'lan'
+        if connect['enabled'] and not lan_enabled:
+            mode = 'connect'
         return {
             'eligible': True,
             'mode': mode,
@@ -247,13 +247,13 @@ class Service:
                 'url': lan_url,
                 'error': self.lan_error,
             },
-            'tailnet': tailnet,
+            'connect': connect,
         }
 
     def enable(self, mode='lan'):
-        if mode not in ('lan', 'tailnet'):
-            raise ValueError('Choose LAN only or Tailnet only.')
-        ts = self._tailscale_service()
+        if mode not in ('lan', 'connect'):
+            raise ValueError('Choose LAN only or Connect only.')
+        ts = self._connect_service()
         if mode == 'lan':
             if ts and hasattr(ts, 'mcp_disable'):
                 try:
@@ -270,21 +270,21 @@ class Service:
                 raise
             return self.status()
 
-        # Tailnet only
+        # Connect only
         if ts is None or not hasattr(ts, 'mcp_enable'):
-            raise ValueError('Tailnet access needs the Tailscale plugin. Turn it on in Settings → Plugins.')
+            raise ValueError('Connect access needs the Orc Connect. Enable remote access in Account & devices.')
         self._stop_lan()
         self.lan_error = None
-        self._save_network('tailnet', True)
+        self._save_network('connect', True)
         ts.mcp_enable()
         return self.status()
 
     def disable(self):
         saved = self._read_network()
-        mode = saved.get('mode') if saved.get('mode') in ('lan', 'tailnet') else 'lan'
+        mode = saved.get('mode') if saved.get('mode') in ('lan', 'connect') else 'lan'
         self._stop_lan()
         self.lan_error = None
-        ts = self._tailscale_service()
+        ts = self._connect_service()
         if ts and hasattr(ts, 'mcp_disable'):
             try:
                 status = ts.status()
@@ -298,10 +298,10 @@ class Service:
 
     def owner_code(self):
         current = self.status()
-        if current['mode'] == 'tailnet' and current['tailnet']['running']:
-            ts = self._tailscale_service()
+        if current['mode'] == 'connect' and current['connect']['running']:
+            ts = self._connect_service()
             if ts is None or not hasattr(ts, 'mcp_owner_code'):
-                raise ValueError('Tailnet access needs the Tailscale plugin.')
+                raise ValueError('Connect access needs Orc Connect.')
             return ts.mcp_owner_code()
         if current['lan']['running']:
             return self._lan_owner_code()
@@ -310,7 +310,7 @@ class Service:
     def accepts_bridge(self):
         return True
 
-    def tailscale_bot_provider(self):
+    def connect_bot_provider(self):
         command = self.context.get('plugin_command')
         cli = command('orc-mcp') if callable(command) else None
         return {

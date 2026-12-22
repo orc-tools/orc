@@ -38,7 +38,7 @@ The hook-created stub is adopted like any other run. Control writes:
 `planning.state` moves `grilling -> complete`. A plan run starts at
 `drafting`. `planning.round` counts
 published rounds. The launch stub writes `planReveal`; keep it as written.
-Orc UI adds `planReveal.revealedAt` when the user plays the plan reveal.
+Orc UI adds `planReveal.revealedAt` when the user first opens the plan.
 Never write `lifecycleVersion`, `phaseDispatch`, `gatedPhases` by hand,
 `branch`, `worktree`, or any Build or delivery field.
 
@@ -81,7 +81,7 @@ user-judgment calls reach the form. Probe with concrete edge-case scenarios,
 split an overloaded term the moment it appears, and never answer a question
 on the user's behalf.
 
-Orc UI keeps the session's tab hidden until the plan reveal. A round's
+Orc UI keeps the session's tab hidden until the plan is opened. A round's
 questions open in Answer mode, like Clarification, one step at a time, and
 the round link opens Chat with Answer mode open. Give questions that must be
 answered together the same `group` (see `question-form.md`). After folding a round's answers, the chat
@@ -157,10 +157,9 @@ nothing silently assumed. Write `## Work`, set `planning.state = "complete"`,
 clear `## Not yet specified`, remove `planning-questions.json`, and run
 `orc-ui open --gate '<run-id>/planning/planning.html'` once more so the run
 waits at `status=awaiting-gate`. Print the link and stop. Chat then offers
-one action, **View plan**. It plays the plan reveal, records
-`planReveal.revealedAt`, unhides the session's tab and opens the plan page.
-Opening the printed link before the reveal plays it too. The reveal plays once
-per plan. Sessions without `planReveal` show the tab with no reveal.
+one action, **View plan**. It records `planReveal.revealedAt`, unhides the
+session's tab and opens the plan page. Opening the printed link marks it seen
+too. Sessions without `planReveal` show the tab immediately.
 
 The plan page shows the document beside the steps of `## Work` and starts
 their runs: **Start run** for the whole plan, or one run per step. Read
@@ -232,7 +231,11 @@ One PR or Split choice made in chat.
 
 ## Boundaries
 
-A planning run never creates a branch, worktree, commit, diff, receipt,
+An ordinary `/orc:plan` may save a private prototype patch and evidence
+under its run as described in `../orc-plan/SKILL.md`. Its disposable copy
+lives in that run's scratch folder. No project changes are allowed.
+
+A planning run never creates a branch, worktree, commit, delivery diff, receipt,
 delivery authority, Ship artifact, or external write beyond a Notion draft
 the user asked for in chat (`/orc-docs notion`). It never claims a phase dispatch and never dispatches
 `plan`, `build`, or `ship`. Answered questions stay answered: a later round

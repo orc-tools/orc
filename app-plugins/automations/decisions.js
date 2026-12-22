@@ -1,6 +1,6 @@
 import { back, e, icon, relative } from './rules.js';
 
-const diffHtml = diff => `<pre>${diff.split('\n').map(line =>
+export const diffHtml = diff => `<pre>${diff.split('\n').map(line =>
   `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''}">${e(line)}</span>`).join('')}</pre>`;
 
 function repair(row) {

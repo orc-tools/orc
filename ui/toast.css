@@ -47,9 +47,8 @@
 .toast[data-tone="info"] .toast-icon { color: var(--accent); }
 .toast-spinner {
   width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent;
-  animation: toast-spin .7s linear infinite;
+  animation: pending-spin .7s linear infinite;
 }
-@keyframes toast-spin { to { transform: rotate(360deg); } }
 .toast-body { min-width: 0; }
 .toast-title { margin: 0; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
 .toast-description {

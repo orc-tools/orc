@@ -85,7 +85,7 @@ class Service:
         for name in removed:
             self.links.pop(name, None)
         for name, meta in metas.items():
-            parent = (meta or {}).get("openedByRun") or (meta or {}).get("parentRunId")
+            parent = (meta or {}).get("parentRunId")
             if run_relationships.valid_run_id(parent):
                 self.links[name] = parent
             else:
@@ -119,7 +119,7 @@ class Service:
         for key, owner in self.links.copy().items():
             if owner == parent and key not in detached:
                 meta = self.meta(key) or {}
-                if parent in (meta.get("openedByRun"), meta.get("parentRunId")):
+                if meta.get("parentRunId") == parent:
                     members.append({"childRunId": key})
         snap = snapshot(parent, self.runs, members, self.meta, self.configured, self.scripts, detached=detached)
         snap["originalPlan"] = state.get("originalPlan") or snap["plan"]

@@ -1,27 +1,76 @@
-// orc-ui: the sidebar's bottom row. Plugins add their buttons to it, the
-// ones that do not fit move into the More menu, and the person can drag
-// them, in the row or in the menu, into their own order.
+// orc-ui: Sidebar navigation rail (left by default) and bottom bar.
+// Plugins add their buttons here, items that do not fit move into More,
+// buttons can be reordered by drag (or Settings ribbon), and non-pinned items
+// can be hidden via right-click or Settings.
 
+import { hideEmbeddedQa } from './qa-host.js';
+import { isQaPageHash } from './qa-launch.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
-import { $ } from './core.js';
-import { announce } from './dom-text.js';
+import { $, foldSidebar, lastActiveRunId, PANE_MOTION, runs, toast } from './core.js';
+import { announce, esc } from './dom-text.js';
+import { DESKTOP_MEDIA, PHONE_MEDIA } from './layout-media.js';
 import { reducedMotion } from './motion.js';
+import {
+  hiddenNavIds, hideNavItem, navLabelsOn, navPosition, onNavPrefsChange,
+  PINNED_NAV_IDS, resetNavHidden, setNavLabelsOn, showNavItem, UTILITY_NAV_IDS,
+} from './sidebar-nav-prefs.js';
 
 const footer = $('sidebar-footer');
 const more = $('sidebar-more');
+const expandBtn = $('rail-expand-btn');
+const runsBtn = $('runs-btn');
+const navMenu = $('nav-item-menu');
 
-// One order for all of Orc in this browser, kept by each button's id.
+// One order for all of Orc in this browser, kept by each button's id and
+// optional left-rail separator tokens.
 const FOOTER_ORDER_KEY = 'orcSidebarFooterOrder';
-// A mouse drag starts after this many pixels, so a plain click still opens
-// the screen. A finger holds still this long to pick a button up instead.
+const RAIL_SEPS_KEY = 'orcSidebarRailSeps';
+const RAIL_SEP_PREFIX = '__rail_sep__:';
+const DEFAULT_NAV_ORDER = [
+  'runs-btn', 'qa-browser-btn', 'stats-btn', 'calendar-btn', 'servers-btn', 'vaults-btn',
+  'prs-btn', 'postgres-btn', 'mcp-btn', 'campaigns-btn', 'automations-btn',
+  'stay-awake', 'settings-btn',
+];
+const defaultRank = new Map(DEFAULT_NAV_ORDER.map((id, index) => [id, index]));
+const arrivalOrder = new Map();
+// The left rail groups its destinations: core views, then workspace tools,
+// then integrations and every other plugin.
+const RAIL_GROUPS = [
+  ['runs-btn', 'qa-browser-btn', 'stats-btn'],
+  ['calendar-btn', 'servers-btn', 'vaults-btn', 'prs-btn', 'campaigns-btn', 'postgres-btn'],
+];
+const railGroupOf = new Map(RAIL_GROUPS.flatMap((ids, group) => ids.map(id => [id, group])));
+const railGroup = item => railGroupOf.get(item.id) ?? RAIL_GROUPS.length;
 const DRAG_SLOP = 4;
 const HOLD_MS = 350;
 const HOLD_SLOP = 8;
 
-const buttons = () => [...footer.children].filter(item => item !== more);
+const isPhone = () => window.matchMedia(PHONE_MEDIA).matches;
+const isLeftRail = () => navPosition() === 'left' && !isPhone();
+
+const buttons = () => [...footer.children].filter(item => {
+  if (item === more || item.hasAttribute('data-rail-chrome')) return false;
+  if (!isLeftRail() && item === runsBtn) return false;
+  return true;
+});
+
 const buttonKey = item => item.id || item.getAttribute('label') || '';
-const shown = item => !('overflowed' in item.dataset) && item.getClientRects().length > 0;
+const isSepKey = key => typeof key === 'string' && key.startsWith(RAIL_SEP_PREFIX);
+const isGroupSep = item => Boolean(item?.classList?.contains('rail-group-sep'));
+const movableSeps = () => [...footer.querySelectorAll(':scope > .rail-group-sep')];
+const nodeKey = item => (isGroupSep(item) ? item.dataset.sepId || '' : buttonKey(item));
+const isMainButton = item => Boolean(item && !isGroupSep(item) && item !== runsBtn && !UTILITY_NAV_IDS.has(item.id));
+const shown = item => !('overflowed' in item.dataset) && !('navHidden' in item.dataset) && item.getClientRects().length > 0;
+const sepShown = sep => !('sepHidden' in sep.dataset) && sep.getClientRects().length > 0;
 const collapsed = () => Boolean(footer.closest('[data-sidebar-collapsed]'));
+
+const orderNodes = () => [...footer.children].filter(item => {
+  if (isGroupSep(item)) return true;
+  if (item === more || item.hasAttribute('data-rail-chrome')) return false;
+  if (!isLeftRail() && item === runsBtn) return false;
+  return true;
+});
 
 function savedOrder() {
   try {
@@ -30,45 +79,215 @@ function savedOrder() {
   } catch { return []; }
 }
 
+function hasCustomSeps() {
+  try {
+    if (localStorage.getItem(RAIL_SEPS_KEY) === '1') return true;
+  } catch {}
+  return savedOrder().some(isSepKey);
+}
+
+function markSepsCustom() {
+  try { localStorage.setItem(RAIL_SEPS_KEY, '1'); } catch {}
+}
+
+function nextSepId() {
+  let max = 0;
+  for (const key of [...savedOrder(), ...movableSeps().map(sep => sep.dataset.sepId || '')]) {
+    if (!isSepKey(key)) continue;
+    const num = Number(key.slice(RAIL_SEP_PREFIX.length));
+    if (Number.isFinite(num) && num > max) max = num;
+  }
+  return `${RAIL_SEP_PREFIX}${max + 1}`;
+}
+
+function createRailSep(id) {
+  const sep = document.createElement('div');
+  sep.className = 'rail-sep rail-group-sep';
+  sep.setAttribute('role', 'separator');
+  sep.setAttribute('aria-orientation', 'horizontal');
+  sep.setAttribute('aria-label', 'Navigation separator');
+  sep.tabIndex = 0;
+  sep.toggleAttribute('data-rail-chrome', true);
+  sep.dataset.sepId = id;
+  return sep;
+}
+
 // A plugin that is switched off keeps its place for when it comes back.
-function saveOrder() {
+function saveOrder({ includeSeps = isLeftRail() && hasCustomSeps() } = {}) {
+  if (includeSeps) {
+    const keys = orderNodes().map(nodeKey).filter(Boolean);
+    const absent = savedOrder().filter(key => !isSepKey(key) && !keys.includes(key));
+    try { localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify([...keys, ...absent])); } catch {}
+    return;
+  }
   const keys = buttons().map(buttonKey).filter(Boolean);
-  const absent = savedOrder().filter(key => !keys.includes(key));
+  if (hasCustomSeps()) {
+    const keySet = new Set(keys);
+    let idx = 0;
+    const merged = [];
+    for (const key of savedOrder()) {
+      if (isSepKey(key)) merged.push(key);
+      else if (keySet.has(key)) merged.push(keys[idx++]);
+      else merged.push(key);
+    }
+    while (idx < keys.length) merged.push(keys[idx++]);
+    try { localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify(merged)); } catch {}
+    return;
+  }
+  const absent = savedOrder().filter(key => !isSepKey(key) && !keys.includes(key));
   try { localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify([...keys, ...absent])); } catch {}
 }
 
-// Moves only the buttons out of place, ahead of More.
+const nextButton = item => {
+  let next = item.nextElementSibling;
+  while (isGroupSep(next)) next = next.nextElementSibling;
+  return next;
+};
+
+// Moves only the buttons out of place, ahead of More. A group divider
+// between two buttons leaves them in place; syncGroupSeps moves it.
 function arrange(wanted) {
-  wanted.forEach((item, index) => {
-    const there = footer.children[index];
-    if (there !== item) there.before(item);
-  });
+  let cursor = more;
+  for (let i = wanted.length - 1; i >= 0; i--) {
+    const item = wanted[i];
+    if (!item || item.parentElement !== footer || item === more) continue;
+    if (nextButton(item) !== cursor) cursor.before(item);
+    cursor = item;
+  }
 }
 
-// Buttons the saved order names take their places; one it does not name,
-// such as a newly installed plugin's, joins at the end. More stays last.
+// Moves buttons and custom separators together ahead of More.
+function arrangeNodes(wanted) {
+  let cursor = more;
+  for (let i = wanted.length - 1; i >= 0; i--) {
+    const item = wanted[i];
+    if (!item || item.parentElement !== footer || item === more) continue;
+    if (item.nextElementSibling !== cursor) cursor.before(item);
+    cursor = item;
+  }
+}
+
+// Keeps left-rail separators synced: default group hairlines until edited,
+// or user-placed separators with redundant edge/adjacent ones auto-hidden.
+function syncGroupSeps() {
+  if (drag?.active) return;
+  if (!isLeftRail()) {
+    if (!hasCustomSeps()) {
+      for (const sep of movableSeps()) sep.remove();
+    }
+    return;
+  }
+  if (hasCustomSeps()) {
+    const mainNodes = [...footer.children].filter(el => isGroupSep(el) || isMainButton(el));
+    let seenVisibleButton = Boolean(runsBtn && shown(runsBtn));
+    let prevVisibleWasSep = false;
+    for (let i = 0; i < mainNodes.length; i++) {
+      const el = mainNodes[i];
+      if (isMainButton(el)) {
+        if (shown(el)) {
+          seenVisibleButton = true;
+          prevVisibleWasSep = false;
+        }
+        continue;
+      }
+      const trailingButtons = mainNodes.slice(i + 1).filter(isMainButton);
+      const hasVisibleAfter = trailingButtons.some(shown);
+      const orphanedTrailing = trailingButtons.length > 0 && !hasVisibleAfter;
+      const isDragged = Boolean(drag?.active && drag.item === el);
+      const hide = !isDragged && (!seenVisibleButton || prevVisibleWasSep || orphanedTrailing);
+      if (hide) el.dataset.sepHidden = '';
+      else delete el.dataset.sepHidden;
+      if (!hide) prevVisibleWasSep = true;
+    }
+    return;
+  }
+  const items = buttons().filter(item => !UTILITY_NAV_IDS.has(item.id) && shown(item));
+  // runs-btn leads by its CSS order, wherever it sits among the others.
+  items.sort((a, b) => (b === runsBtn) - (a === runsBtn));
+  const starts = [];
+  for (let i = 1; i < items.length; i++) {
+    const group = railGroup(items[i]);
+    const prev = railGroup(items[i - 1]);
+    if (group < prev) { starts.length = 0; break; }
+    if (group > prev) starts.push(items[i]);
+  }
+  const seps = movableSeps();
+  starts.forEach((item, i) => {
+    const wantedId = `${RAIL_SEP_PREFIX}${i + 1}`;
+    let sep = seps[i];
+    if (!sep) sep = createRailSep(wantedId);
+    else if (sep.dataset.sepId !== wantedId) sep.dataset.sepId = wantedId;
+    delete sep.dataset.sepHidden;
+    if (sep.nextElementSibling !== item) item.before(sep);
+  });
+  for (const sep of seps.slice(starts.length)) sep.remove();
+}
+
+// Buttons and separators the saved order names take their places; new plugin
+// buttons join at the end. More stays last before the rail utility separator.
 function applyOrder() {
-  const rank = new Map(savedOrder().map((key, index) => [key, index]));
+  for (const item of buttons()) {
+    const key = buttonKey(item);
+    if (key && !arrivalOrder.has(key)) arrivalOrder.set(key, arrivalOrder.size);
+  }
+  const saved = savedOrder();
+  const rank = new Map(saved.map((key, index) => [key, index]));
+  if (hasCustomSeps()) {
+    const savedSepIds = new Set(saved.filter(isSepKey));
+    const existing = new Map(movableSeps().map(sep => [sep.dataset.sepId, sep]));
+    for (const sepId of savedSepIds) {
+      if (!existing.has(sepId)) {
+        const sep = createRailSep(sepId);
+        more.before(sep);
+        existing.set(sepId, sep);
+      }
+    }
+    for (const [sepId, sep] of existing) {
+      if (!savedSepIds.has(sepId)) sep.remove();
+    }
+    const nodes = orderNodes();
+    arrangeNodes(nodes.map((item, index) => ({ item, index, rank: rank.get(nodeKey(item)) ?? Infinity }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map(({ item }) => item));
+    return;
+  }
   arrange(buttons().map((item, index) => ({ item, index, rank: rank.get(buttonKey(item)) ?? Infinity }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ item }) => item));
 }
 
-// Themes hang decoration off the row's edge, which scrollWidth counts, so
-// the last button's own edge is what says whether the row fits.
+function applyHidden() {
+  const hidden = new Set(hiddenNavIds());
+  for (const item of buttons()) {
+    const key = buttonKey(item);
+    const isHidden = Boolean(key && !PINNED_NAV_IDS.has(key) && hidden.has(key));
+    if (isHidden) item.dataset.navHidden = '';
+    else delete item.dataset.navHidden;
+  }
+}
+
+// Themes hang decoration off the bar's edge, which scrollWidth counts, so
+// each item's own rect decides whether the bar or rail fits.
 function fits(includeMore = true) {
+  if (isLeftRail()) {
+    const padBottom = parseFloat(getComputedStyle(footer).paddingBottom) || 0;
+    const edge = footer.getBoundingClientRect().bottom - padBottom;
+    const visible = [...footer.children].filter(item => (includeMore || item !== more) && item.getClientRects().length > 0);
+    return !visible.length || Math.max(...visible.map(item => item.getBoundingClientRect().bottom)) <= edge + 0.5;
+  }
   const candidates = includeMore ? [...footer.children] : buttons();
-  const visible = candidates.filter(item => item.getClientRects().length);
-  const edge = footer.getBoundingClientRect().right - parseFloat(getComputedStyle(footer).paddingRight);
+  const visible = candidates.filter(item => !item.hasAttribute('data-rail-chrome') && item.getClientRects().length);
+  const edge = footer.getBoundingClientRect().right - (parseFloat(getComputedStyle(footer).paddingRight) || 0);
   return !visible.length || visible.at(-1).getBoundingClientRect().right <= edge + 0.5;
 }
 
 const overflowed = () => [...footer.querySelectorAll(':scope > [data-overflowed]')];
 
-// Each button names itself under its icon, so the row reads without hovering:
-// a plugin's short `data-caption`, else its label. Screen readers already hear
-// the label, so the caption stays out of the accessibility tree.
-const captionText = item => item.dataset.caption || item.getAttribute('label') || item.getAttribute('aria-label') || '';
+// Each button names itself for captions and tooltips.
+const captionText = item => {
+  if (item.id === 'stay-awake') return isLeftRail() ? (item.getAttribute('aria-label') || 'Stay awake') : (item.dataset.caption || 'Awake');
+  return item.dataset.caption || item.getAttribute('label') || item.getAttribute('aria-label') || '';
+};
 // A toggle's title says its state ("Stay awake: off"); its name alone does not.
 const menuText = item => item.getAttribute('label') || item.title || item.getAttribute('aria-label') || '';
 
@@ -114,8 +333,6 @@ function menuRow(item, row) {
 
 const menuRows = () => [...more.querySelectorAll('[role="menuitem"]')];
 
-// The trigger icon stays in place: a press that starts on a node which then
-// leaves the document never becomes a click.
 function fillMenu() {
   for (const row of menuRows()) row.remove();
   more.append(...overflowed().map(item => menuRow(item)));
@@ -129,8 +346,6 @@ function syncOpenMenu(items) {
   if (wanted.length === rows.length && wanted.every((row, index) => row === rows[index])) return;
 
   for (const row of rows) if (!wanted.includes(row)) row.remove();
-  // Keep surviving rows connected when only membership changes. A press on
-  // a detached row would never reach its link.
   let next = null;
   for (let index = wanted.length - 1; index >= 0; index--) {
     const row = wanted[index];
@@ -140,7 +355,6 @@ function syncOpenMenu(items) {
 
   if (!focused) return;
   const focus = wanted.includes(focused) ? focused : wanted[0];
-  // The menu's slotchange resets its tab stops after rows arrive or leave.
   queueMicrotask(() => {
     if (!more.open || focus.parentElement !== more) return;
     if (document.activeElement === document.body) focus.focus({ preventScroll: true });
@@ -150,24 +364,28 @@ function syncOpenMenu(items) {
   });
 }
 
-// The drag under way, if any. The button it drags along the row never
-// leaves the row mid-drag.
 let drag = null;
 let pinned = null;
 
 const isLink = item => item.matches('orc-icon-button[href]');
-
-// Orc's own destinations; a plugin's leave the row before these.
 const OWN_LINKS = new Set(['settings-btn', 'stats-btn', 'servers-btn']);
 
-// Which buttons leave the row first. Once the person has an order, its end
-// goes first, whatever it is. Until then the row keeps the look it has always
-// had: Settings stays, destinations leave from the end, a plugin's before
-// Orc's own, then one a plugin marks `data-keep` (the owner's Feedback, which
-// counts what is new), and a toggle such as the Stay awake cup, which shows
-// its state, leaves last.
 function leavingFirst(items) {
-  const candidates = items.filter(item => item !== pinned && item.getClientRects().length).reverse();
+  const candidates = items.filter(item => {
+    if (item === pinned || 'navHidden' in item.dataset || !item.getClientRects().length) return false;
+    if (isLeftRail() && PINNED_NAV_IDS.has(item.id)) return false;
+    return true;
+  }).reverse();
+  if (isLeftRail()) {
+    const main = candidates.filter(item => !UTILITY_NAV_IDS.has(item.id));
+    const utils = candidates.filter(item => UTILITY_NAV_IDS.has(item.id));
+    if (savedOrder().length) return [...main, ...utils];
+    const links = main.filter(isLink);
+    const kept = links.filter(item => 'keep' in item.dataset);
+    const own = links.filter(item => OWN_LINKS.has(item.id) && !kept.includes(item));
+    const plugins = links.filter(item => !own.includes(item) && !kept.includes(item));
+    return [...plugins, ...own, ...kept, ...main.filter(item => !isLink(item)), ...utils];
+  }
   if (savedOrder().length) return candidates;
   const movable = candidates.filter(item => item !== items[0]);
   const links = movable.filter(isLink);
@@ -177,29 +395,77 @@ function leavingFirst(items) {
   return [...plugins, ...own, ...kept, ...movable.filter(item => !isLink(item))];
 }
 
+function syncExpandButton() {
+  if (!expandBtn) return;
+  const expanded = navLabelsOn();
+  const label = expanded ? 'Minimize navigation' : 'Expand navigation';
+  const expStr = String(expanded);
+  if (expandBtn.getAttribute('aria-expanded') !== expStr) expandBtn.setAttribute('aria-expanded', expStr);
+  if (expandBtn.getAttribute('aria-label') !== label) expandBtn.setAttribute('aria-label', label);
+  if (expandBtn.title !== label) expandBtn.title = label;
+  const span = expandBtn.querySelector('.footer-caption');
+  const shortLabel = expanded ? 'Minimize' : 'Expand';
+  if (span && span.textContent !== shortLabel) span.textContent = shortLabel;
+}
+
+function syncActiveDestination() {
+  const hash = (typeof location !== 'undefined' ? location.hash.slice(1) : '') || '';
+  const items = buttons().filter(item => !('navHidden' in item.dataset));
+  let matched = null;
+  if (document.documentElement.hasAttribute('data-qa-open') || isQaPageHash(hash)) {
+    matched = $('qa-browser-btn');
+  } else if (hash === 'settings' || hash.startsWith('settings/') || hash === 'changelog' || hash === 'instructions') {
+    matched = $('settings-btn');
+  } else if (hash === 'stats' || hash === 'timings' || hash.startsWith('stats/')) {
+    matched = $('stats-btn');
+  } else if (hash === 'servers' || hash.startsWith('servers/')) {
+    matched = $('servers-btn');
+  } else {
+    matched = items.find(item => {
+      const target = (item.getAttribute('href') || '').replace(/^#/, '');
+      return target && (hash === target || hash.startsWith(`${target}/`));
+    }) || null;
+  }
+  if (!matched && isLeftRail()) matched = runsBtn;
+  for (const item of items) {
+    const active = item === matched;
+    if (active) {
+      if (!item.hasAttribute('data-nav-active')) item.setAttribute('data-nav-active', '');
+      if (item.getAttribute('aria-current') !== 'page') item.setAttribute('aria-current', 'page');
+    } else {
+      if (item.hasAttribute('data-nav-active')) item.removeAttribute('data-nav-active');
+      if (item.hasAttribute('aria-current')) item.removeAttribute('aria-current');
+    }
+  }
+}
+
+let layoutQueued = false;
 function layout() {
   const before = overflowed();
+  applyHidden();
   const items = buttons();
   for (const item of items) {
     caption(item);
     delete item.dataset.overflowed;
   }
-  // Measure the buttons without counting More. Hiding a live trigger also
-  // hides its focused menu item. The flex row starts at its leading edge
-  // when the buttons are too wide, so the last button still tells us if they fit.
+  syncExpandButton();
+  syncActiveDestination();
+  syncGroupSeps();
+
   more.hidden = fits(false);
   if (!more.hidden) {
     for (const item of leavingFirst(items)) {
       item.dataset.overflowed = '';
+      syncGroupSeps();
       if (fits()) break;
     }
   }
-  // Before any order is saved, the buttons in More go to the end, so the
-  // first drag saves the row as it looks.
-  if (!savedOrder().length && !drag?.active) {
+  if (!savedOrder().length && !hasCustomSeps() && !drag?.active) {
     const out = item => 'overflowed' in item.dataset;
     arrange([...items.filter(item => !out(item)), ...items.filter(out)]);
   }
+  // A group the More menu took leaves no divider of its own behind.
+  syncGroupSeps();
   const after = overflowed();
   if (more.open && after.length) {
     syncOpenMenu(after);
@@ -210,28 +476,112 @@ function layout() {
   fillMenu();
 }
 
-// The rows are rebuilt as the menu opens, so each carries its button's
-// current icon and state.
 for (const type of ['pointerdown', 'keydown']) {
   more.addEventListener(type, () => { if (!more.open) fillMenu(); }, true);
 }
 orcRegisterOverlayCloser('sidebar-more', () => more.close?.('programmatic', false));
 
+// ---- Expand / Minimize left rail motion ------------------------------------
 
-// ---- Moving buttons ---------------------------------------------------------
+let navMotion = null;
+function stopNavMotion() {
+  navMotion?.forEach(animation => animation.cancel());
+  navMotion = null;
+  document.documentElement.removeAttribute('data-nav-motion');
+}
+
+export function toggleNavLabelsAnimated() {
+  const want = !navLabelsOn();
+  if (!isLeftRail() || reducedMotion()) {
+    stopNavMotion();
+    setNavLabelsOn(want);
+    return;
+  }
+  const root = document.documentElement;
+  const sidebar = $('run-sidebar');
+  const moving = !!navMotion;
+  const captions = [...footer.querySelectorAll('.rail-brand-word, .footer-caption, .rail-count')];
+  const fromWidth = footer.getBoundingClientRect().width;
+  const fromSidebarWidth = sidebar.getBoundingClientRect().width;
+  const fromOpacity = captions.map(el => (moving ? Number(getComputedStyle(el).opacity) : want ? 0 : 1));
+  stopNavMotion();
+  setNavLabelsOn(want);
+  const toWidth = footer.getBoundingClientRect().width;
+  const toSidebarWidth = sidebar.getBoundingClientRect().width;
+  root.setAttribute('data-nav-motion', '');
+  const timing = { ...PANE_MOTION, fill: 'both' };
+  const animations = [
+    footer.animate({ width: [`${fromWidth}px`, `${toWidth}px`] }, timing),
+    sidebar.animate({ width: [`${fromSidebarWidth}px`, `${toSidebarWidth}px`] }, timing),
+    ...captions.map((el, index) => el.animate({ opacity: [fromOpacity[index], want ? 1 : 0] }, timing)),
+  ];
+  navMotion = animations;
+  animations[0].finished.then(() => {
+    if (navMotion === animations) {
+      stopNavMotion();
+      layout();
+    }
+  }, () => {});
+}
+
+footer?.addEventListener('click', event => {
+  if (!document.documentElement.hasAttribute('data-qa-open')) return;
+  const link = event.target?.closest?.('a[href], orc-icon-button[href]');
+  if (!link || link.id === 'qa-browser-btn') return;
+  hideEmbeddedQa({ restoreFocus: false, restoreHash: false });
+});
+window.addEventListener('orc:qa-visibility', () => syncActiveDestination());
+
+expandBtn?.addEventListener('click', toggleNavLabelsAnimated);
+
+runsBtn?.addEventListener('click', () => {
+  if (document.documentElement.hasAttribute('data-qa-open')) {
+    hideEmbeddedQa();
+    // A session opened from the QA page returns there; Runs goes on to a run.
+    if (!isQaPageHash(location.hash.slice(1))) return;
+  }
+  if (document.documentElement.hasAttribute('data-sidebar-collapsed')) {
+    foldSidebar(false, { save: true });
+  }
+  const hash = location.hash.slice(1);
+  const onNonRun = isQaPageHash(hash) || hash === 'settings' || hash.startsWith('settings/') || hash === 'stats' || hash.startsWith('stats/')
+    || hash === 'servers' || hash.startsWith('servers/') || hash === 'changelog' || hash === 'instructions'
+    || buttons().some(item => {
+      const target = (item.getAttribute('href') || '').replace(/^#/, '');
+      return target && !['settings', 'stats', 'servers'].includes(target)
+        && (hash === target || hash.startsWith(`${target}/`));
+    });
+  if (onNonRun) {
+    if (lastActiveRunId) location.hash = encodeURIComponent(lastActiveRunId);
+    else if (runs.length) location.hash = encodeURIComponent(runs[0].id);
+    else location.hash = 'new';
+  }
+});
+
+// ---- Moving buttons and separators ------------------------------------------
 
 function buttonAt(target) {
   let node = target;
   while (node && node.parentElement !== footer) node = node.parentElement;
-  return node && node !== more ? node : null;
+  if (!node || node === more || node.hasAttribute('data-rail-chrome')) return null;
+  return node;
+}
+
+function sepAt(target) {
+  let node = target;
+  while (node && node.parentElement !== footer) node = node.parentElement;
+  return isGroupSep(node) ? node : null;
 }
 
 function announcePlace(item) {
+  if (isGroupSep(item)) {
+    announce('Separator moved');
+    return;
+  }
   const items = buttons();
   announce(`${captionText(item) || menuText(item)} moved to ${items.indexOf(item) + 1} of ${items.length}`);
 }
 
-// Layout position along an axis, leaving out any slide still running.
 function place(element, axis) {
   const rect = element.getBoundingClientRect();
   const shift = new DOMMatrixReadOnly(getComputedStyle(element).transform);
@@ -242,7 +592,6 @@ function place(element, axis) {
 
 const edge = (element, axis) => element.getBoundingClientRect()[axis === 'x' ? 'left' : 'top'];
 
-// The others slide to their new places rather than jump.
 function slide(elements, axis, change) {
   const first = new Map(elements.map(element => [element, edge(element, axis)]));
   change();
@@ -256,7 +605,6 @@ function slide(elements, axis, change) {
   }
 }
 
-// The first of `others` whose middle lies past the pointer, or null for the end.
 function landingBefore(others, axis, pointer) {
   return others.find(element => {
     const { start, size } = place(element, axis);
@@ -264,8 +612,6 @@ function landingBefore(others, axis, pointer) {
   }) || null;
 }
 
-// Moves `moving` to land before `before`, or after `last` at the end. False
-// when it is already there.
 function land(moving, before, last) {
   if (before ? moving.nextElementSibling === before : !last || moving.previousElementSibling === last) return false;
   if (before) before.before(moving);
@@ -273,10 +619,20 @@ function land(moving, before, last) {
   return true;
 }
 
-
 function liftedCopy(item) {
   const ghost = document.createElement('div');
   ghost.className = 'footer-drag-ghost';
+  if (isGroupSep(item)) {
+    ghost.classList.add('is-rail-sep');
+    if (navLabelsOn()) ghost.classList.add('is-rail-expanded');
+    ghost.setAttribute('aria-hidden', 'true');
+    const line = document.createElement('span');
+    line.className = 'footer-drag-ghost-line';
+    ghost.append(line);
+    document.body.append(ghost);
+    return ghost;
+  }
+  if (isLeftRail() && navLabelsOn()) ghost.classList.add('is-rail-expanded');
   ghost.setAttribute('aria-hidden', 'true');
   const icon = item.querySelector('svg')?.cloneNode(true);
   const label = document.createElement('span');
@@ -294,30 +650,83 @@ function moveGhost() {
 function beginDrag() {
   clearTimeout(drag.timer);
   drag.active = true;
-  drag.order = buttons();
+  drag.order = orderNodes();
   (drag.row || drag.item).dataset.dragSlot = '';
-  if (!drag.row) pinned = drag.item;
+  if (!drag.row && !drag.isSep) pinned = drag.item;
   drag.ghost = liftedCopy(drag.item);
-  // Held where it was grabbed in the row, by its middle out of the menu, and
-  // lifted a little above the pointer either way.
   const ghostRect = drag.ghost.getBoundingClientRect();
   const itemRect = drag.item.getBoundingClientRect();
-  drag.grabX = drag.row ? ghostRect.width / 2 : drag.startX - itemRect.left;
-  drag.grabY = (drag.row ? ghostRect.height / 2 : drag.startY - itemRect.top) + 10;
+  drag.grabX = (drag.row || drag.isSep) ? ghostRect.width / 2 : drag.startX - itemRect.left;
+  drag.grabY = (drag.row || drag.isSep) ? ghostRect.height / 2 : (drag.startY - itemRect.top) + 10;
   document.documentElement.toggleAttribute('data-footer-dragging', true);
   moveGhost();
 }
 
 function overRow() {
   const rect = footer.getBoundingClientRect();
-  return drag.x >= rect.left && drag.x <= rect.right && drag.y >= rect.top - 6 && drag.y <= rect.bottom + 6;
+  return drag.x >= rect.left - 6 && drag.x <= rect.right + 6 && drag.y >= rect.top - 6 && drag.y <= rect.bottom + 6;
+}
+
+function sepSlots(movingSep) {
+  const mainNodes = [...footer.children].filter(el => {
+    if (el === movingSep) return false;
+    if (isGroupSep(el)) return sepShown(el);
+    return isMainButton(el) && shown(el);
+  });
+  const mainButtons = mainNodes.filter(isMainButton);
+  if (!mainButtons.length) return [];
+  const slots = [];
+  for (let i = 0; i <= mainButtons.length; i++) {
+    const prevBtn = i > 0 ? mainButtons[i - 1] : null;
+    const nextBtn = i < mainButtons.length ? mainButtons[i] : null;
+    const startIdx = prevBtn ? mainNodes.indexOf(prevBtn) + 1 : 0;
+    const endIdx = nextBtn ? mainNodes.indexOf(nextBtn) : mainNodes.length;
+    if (mainNodes.slice(startIdx, endIdx).some(isGroupSep)) continue;
+    let y;
+    if (!prevBtn) {
+      y = place(nextBtn, 'y').start;
+    } else if (!nextBtn) {
+      const prevRect = place(prevBtn, 'y');
+      y = prevRect.start + prevRect.size;
+    } else {
+      const prevRect = place(prevBtn, 'y');
+      const nextRect = place(nextBtn, 'y');
+      y = (prevRect.start + prevRect.size + nextRect.start) / 2;
+    }
+    slots.push({ before: nextBtn, last: prevBtn, y });
+  }
+  return slots;
+}
+
+function trackSep() {
+  const slots = sepSlots(drag.item);
+  if (!slots.length) return;
+  let best = slots[0];
+  let bestDist = Math.abs(best.y - drag.y);
+  for (let i = 1; i < slots.length; i++) {
+    const dist = Math.abs(slots[i].y - drag.y);
+    if (dist < bestDist) { best = slots[i]; bestDist = dist; }
+  }
+  const sliding = [...footer.children].filter(el => el !== drag.item
+    && (el === more || (isGroupSep(el) && sepShown(el)) || (isMainButton(el) && shown(el)))
+    && el.getClientRects().length);
+  slide(sliding, 'y', () => land(drag.item, best.before, best.last));
 }
 
 function trackRow() {
-  const others = buttons().filter(other => other !== drag.item && shown(other));
-  const before = landingBefore(others, 'x', drag.x);
+  const left = isLeftRail();
+  const axis = left ? 'y' : 'x';
+  const pointer = left ? drag.y : drag.x;
+  const others = left
+    ? [...footer.children].filter(other => {
+        if (other === drag.item) return false;
+        if (isGroupSep(other)) return sepShown(other);
+        return isMainButton(other) && shown(other);
+      })
+    : buttons().filter(other => other !== drag.item && shown(other));
+  const before = landingBefore(others, axis, pointer);
   const sliding = [...others, more].filter(element => element.getClientRects().length);
-  slide(sliding, 'x', () => land(drag.item, before, others.at(-1)));
+  slide(sliding, axis, () => land(drag.item, before, others.at(-1)));
 }
 
 function trackMenu() {
@@ -329,22 +738,25 @@ function trackMenu() {
   });
 }
 
-// A row dragged out of the menu over the row becomes a button again: the
-// menu closes and the drag carries on along the row.
 function bringOutOfMenu() {
   delete drag.row.dataset.dragSlot;
   drag.row = null;
   more.close('programmatic', false);
   pinned = drag.item;
   drag.item.dataset.dragSlot = '';
-  const others = buttons().filter(other => other !== drag.item && shown(other));
-  land(drag.item, landingBefore(others, 'x', drag.x), others.at(-1));
+  const left = isLeftRail();
+  const axis = left ? 'y' : 'x';
+  const others = left
+    ? [...footer.children].filter(other => other !== drag.item && (isGroupSep(other) ? sepShown(other) : (isMainButton(other) && shown(other))))
+    : buttons().filter(other => other !== drag.item && shown(other));
+  land(drag.item, landingBefore(others, axis, left ? drag.y : drag.x), others.at(-1));
   layout();
 }
 
 function track() {
   moveGhost();
-  if (drag.row && overRow()) bringOutOfMenu();
+  if (drag.isSep) trackSep();
+  else if (drag.row && overRow()) bringOutOfMenu();
   else if (drag.row) trackMenu();
   else trackRow();
 }
@@ -363,16 +775,16 @@ function endDrag(keep) {
   if (row) delete row.dataset.dragSlot;
   document.documentElement.removeAttribute('data-footer-dragging');
   if (!keep) {
-    arrange(order);
+    arrangeNodes(order);
     layout();
     return;
   }
+  if (isLeftRail()) markSepsCustom();
   saveOrder();
   layout();
   announcePlace(item);
 }
 
-// The release that ends a drag is not also a click on what it lands on.
 function swallowClick() {
   const swallow = event => { event.preventDefault(); event.stopImmediatePropagation(); };
   window.addEventListener('click', swallow, { capture: true, once: true });
@@ -386,7 +798,6 @@ const dragListeners = {
     drag.y = event.clientY;
     if (!drag.active) {
       const moved = Math.hypot(drag.x - drag.startX, drag.y - drag.startY);
-      // A finger that moves before the hold is up is scrolling or tapping.
       if (drag.touch) { if (moved > HOLD_SLOP) endDrag(false); return; }
       if (moved < DRAG_SLOP) return;
       beginDrag();
@@ -402,7 +813,6 @@ const dragListeners = {
   pointercancel(event) {
     if (event.pointerId === drag.pointerId) endDrag(false);
   },
-  // Escape puts everything back where it was.
   keydown(event) {
     if (event.key !== 'Escape' || !drag.active) return;
     event.preventDefault();
@@ -413,13 +823,26 @@ const dragListeners = {
 };
 
 footer.addEventListener('pointerdown', event => {
-  if (drag || event.button !== 0 || !event.isPrimary || collapsed()) return;
+  if (drag || event.button !== 0 || !event.isPrimary) return;
+  if (!isLeftRail() && collapsed()) return;
+  const sep = isLeftRail() ? sepAt(event.target) : null;
+  if (sep) {
+    drag = {
+      item: sep, isSep: true, row: null, pointerId: event.pointerId,
+      startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY,
+      touch: event.pointerType === 'touch', active: false, timer: 0,
+    };
+    if (drag.touch) drag.timer = setTimeout(() => { if (drag && !drag.active) beginDrag(); }, HOLD_MS);
+    for (const type of DRAG_EVENTS) window.addEventListener(type, dragListeners[type], true);
+    return;
+  }
   const row = event.target.closest?.('[role="menuitem"]');
   const fromMenu = Boolean(row && rowButtons.has(row));
   const item = fromMenu ? rowButtons.get(row) : buttonAt(event.target);
   if (!item) return;
+  if (!fromMenu && isLeftRail() && (PINNED_NAV_IDS.has(item.id) || UTILITY_NAV_IDS.has(item.id))) return;
   drag = {
-    item, row: fromMenu ? row : null, pointerId: event.pointerId,
+    item, isSep: false, row: fromMenu ? row : null, pointerId: event.pointerId,
     startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY,
     touch: event.pointerType === 'touch', active: false, timer: 0,
   };
@@ -427,37 +850,374 @@ footer.addEventListener('pointerdown', event => {
   for (const type of DRAG_EVENTS) window.addEventListener(type, dragListeners[type], true);
 });
 
-// Links would otherwise start the browser's own drag, and a held finger its
-// link menu.
 footer.addEventListener('dragstart', event => event.preventDefault(), true);
-footer.addEventListener('contextmenu', event => { if (drag?.touch) event.preventDefault(); }, true);
-
-// Option with an arrow moves the focused button one place. Its neighbour
-// steps around it, so focus never leaves it.
-footer.addEventListener('keydown', event => {
-  if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || drag || collapsed()) return;
-  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-  const item = step && buttonAt(event.target);
+footer.addEventListener('contextmenu', event => {
+  if (drag?.touch) { event.preventDefault(); return; }
+  if (isLeftRail()) {
+    const sep = sepAt(event.target);
+    if (sep) {
+      event.preventDefault();
+      openSepMenu(sep, event.clientX, event.clientY);
+      return;
+    }
+    if (event.target === footer) {
+      event.preventDefault();
+      openEmptyRailMenu(event.clientX, event.clientY);
+      return;
+    }
+  }
+  const item = buttonAt(event.target);
   if (!item) return;
   event.preventDefault();
-  const items = buttons();
+  openNavMenu(item, event.clientX, event.clientY);
+});
+
+footer.addEventListener('keydown', event => {
+  if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || drag) return;
+  if (!isLeftRail() && collapsed()) return;
+  const left = isLeftRail();
+  const step = (left ? { ArrowUp: -1, ArrowDown: 1 } : { ArrowLeft: -1, ArrowRight: 1 })[event.key];
+  if (!step) return;
+  const sep = left ? sepAt(event.target) : null;
+  if (sep) {
+    event.preventDefault();
+    const slots = sepSlots(sep);
+    if (!slots.length) return;
+    const nextVisBtn = (() => {
+      let cur = sep.nextElementSibling;
+      while (cur) {
+        if (isMainButton(cur) && shown(cur)) return cur;
+        cur = cur.nextElementSibling;
+      }
+      return null;
+    })();
+    const curIdx = slots.findIndex(slot => slot.before === nextVisBtn);
+    const target = curIdx >= 0 ? slots[curIdx + step] : null;
+    if (!target) return;
+    land(sep, target.before, target.last);
+    markSepsCustom();
+    saveOrder();
+    layout();
+    sep.focus();
+    announcePlace(sep);
+    return;
+  }
+  const item = buttonAt(event.target);
+  if (!item) return;
+  if (left && (PINNED_NAV_IDS.has(item.id) || UTILITY_NAV_IDS.has(item.id))) return;
+  event.preventDefault();
+  const items = left
+    ? [...footer.children].filter(el => (isGroupSep(el) && sepShown(el)) || (isMainButton(el) && shown(el)))
+    : buttons();
   const neighbour = items[items.indexOf(item) + step];
   if (!neighbour) return;
   if (step < 0) item.after(neighbour);
   else item.before(neighbour);
+  if (left) markSepsCustom();
   saveOrder();
   layout();
   if ('overflowed' in item.dataset) more.focus();
   announcePlace(item);
 });
 
-applyOrder();
-new ResizeObserver(layout).observe(footer);
-// A plugin's new button takes its saved place. A renamed button (Settings
-// reads Close settings while open) keeps its caption in step. The More
-// menu's own rows are rebuilt as it opens, which must not lay the row out again.
-new MutationObserver(records => {
-  if (!records.some(record => !more.contains(record.target))) return;
-  if (!drag?.active) applyOrder();
+// ---- Right-click navigation & separator menu (#nav-item-menu) ---------------
+
+let navMenuState = null;
+
+function visibleMainNodes() {
+  return [...footer.children].filter(el => (isGroupSep(el) && sepShown(el)) || (isMainButton(el) && shown(el)));
+}
+
+function hasVisibleSepBelow(item) {
+  const nodes = visibleMainNodes();
+  if (item === runsBtn) return isGroupSep(nodes[0]);
+  const index = nodes.indexOf(item);
+  return index >= 0 && isGroupSep(nodes[index + 1]);
+}
+
+function hasVisibleSepAtEnd() {
+  const nodes = visibleMainNodes();
+  return nodes.length > 0 && isGroupSep(nodes.at(-1));
+}
+
+function addSeparatorAfter(item) {
+  markSepsCustom();
+  const sep = createRailSep(nextSepId());
+  if (item === runsBtn) {
+    const firstMain = [...footer.children].find(el => isGroupSep(el) || isMainButton(el));
+    if (firstMain) firstMain.before(sep);
+    else more.before(sep);
+  } else if (item) {
+    item.after(sep);
+  } else {
+    const lastMain = [...footer.children].filter(el => isGroupSep(el) || isMainButton(el)).at(-1);
+    if (lastMain) lastMain.after(sep);
+    else more.before(sep);
+  }
+  saveOrder();
   layout();
+  announce('Added separator');
+}
+
+function removeSeparator(sep) {
+  if (!sep || !sep.isConnected) return;
+  markSepsCustom();
+  const sepId = sep.dataset.sepId || nextSepId();
+  const nodes = orderNodes();
+  const index = nodes.indexOf(sep);
+  const nextKeys = nodes.slice(index + 1).map(nodeKey).filter(Boolean);
+  const prevKeys = nodes.slice(0, Math.max(0, index)).reverse().map(nodeKey).filter(Boolean);
+  sep.remove();
+  saveOrder();
+  layout();
+  announce('Removed separator');
+  toast('Removed separator', {
+    actions: [{
+      label: 'Undo',
+      onClick: () => {
+        if (movableSeps().some(el => el.dataset.sepId === sepId)) return;
+        markSepsCustom();
+        const restored = createRailSep(sepId);
+        const byKey = new Map(orderNodes().map(el => [nodeKey(el), el]));
+        const nextAnchor = nextKeys.map(k => byKey.get(k)).find(Boolean);
+        const prevAnchor = prevKeys.map(k => byKey.get(k)).find(Boolean);
+        if (nextAnchor) nextAnchor.before(restored);
+        else if (prevAnchor) prevAnchor.after(restored);
+        else more.before(restored);
+        saveOrder();
+        layout();
+        announce('Restored separator');
+      },
+    }],
+  });
+}
+
+function closeNavMenu({ refocus = false } = {}) {
+  if (!navMenu || navMenu.hidden) return;
+  hideContextMenu(navMenu);
+  if (navMenuState?.kind === 'sep' && navMenuState.sep) {
+    delete navMenuState.sep.dataset.sepMenuOpen;
+  }
+  const target = navMenuState?.item || navMenuState?.sep || null;
+  if (refocus && target?.isConnected && !('navHidden' in target.dataset) && !('sepHidden' in target.dataset)) {
+    target.focus?.();
+  }
+  navMenuState = null;
+}
+
+function openSepMenu(sep, x, y) {
+  if (!navMenu) return;
+  closeNavMenu();
+  navMenuState = { kind: 'sep', sep };
+  sep.dataset.sepMenuOpen = '';
+  navMenu.innerHTML = [
+    '<button type="button" role="menuitem" data-nav-action="remove-sep" tabindex="-1"><span class="run-menu-label">Remove separator</span></button>',
+    '<div role="separator"></div>',
+    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
+  ].join('');
+  placeContextMenu(navMenu, sep, x, y);
+}
+
+function openEmptyRailMenu(x, y) {
+  if (!navMenu) return;
+  closeNavMenu();
+  navMenuState = { kind: 'empty' };
+  const disabled = hasVisibleSepAtEnd() || !visibleMainNodes().some(isMainButton);
+  navMenu.innerHTML = [
+    `<button type="button" role="menuitem" data-nav-action="add-sep-end"${disabled ? ' aria-disabled="true"' : ''} tabindex="-1"><span class="run-menu-label">Add separator</span></button>`,
+    '<div role="separator"></div>',
+    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
+  ].join('');
+  placeContextMenu(navMenu, footer, x, y);
+}
+
+function openNavMenu(item, x, y) {
+  if (!navMenu) return;
+  closeNavMenu();
+  navMenuState = { kind: 'button', item };
+  const id = buttonKey(item);
+  const label = captionText(item) || menuText(item) || 'item';
+  const canHide = Boolean(id && !PINNED_NAV_IDS.has(id));
+  const canAddSep = isLeftRail() && !UTILITY_NAV_IDS.has(id);
+  const sepBelow = canAddSep && hasVisibleSepBelow(item);
+  navMenu.innerHTML = [
+    canAddSep ? `<button type="button" role="menuitem" data-nav-action="add-sep-below"${sepBelow ? ' aria-disabled="true"' : ''} tabindex="-1"><span class="run-menu-label">Add separator below</span></button>` : '',
+    canHide ? `<button type="button" role="menuitem" data-nav-action="hide" tabindex="-1"><span class="run-menu-label">Hide ${esc(label)}</span></button>` : '',
+    (canAddSep || canHide) ? '<div role="separator"></div>' : '',
+    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
+  ].join('');
+  placeContextMenu(navMenu, item, x, y);
+}
+
+if (navMenu) {
+  navMenu.addEventListener('click', event => {
+    const actionBtn = event.target.closest('[data-nav-action]');
+    if (!actionBtn || actionBtn.getAttribute('aria-disabled') === 'true') return;
+    const state = navMenuState;
+    const action = actionBtn.dataset.navAction;
+    closeNavMenu({ refocus: action === 'hide' || action === 'add-sep-below' });
+    if (action === 'add-sep-below' && state?.item) {
+      addSeparatorAfter(state.item);
+    } else if (action === 'add-sep-end') {
+      addSeparatorAfter(null);
+    } else if (action === 'remove-sep' && state?.sep) {
+      removeSeparator(state.sep);
+    } else if (action === 'hide' && state?.item) {
+      const id = buttonKey(state.item);
+      const name = captionText(state.item) || menuText(state.item) || 'Item';
+      if (hideNavItem(id)) {
+        toast(`Hid ${name} from navigation`, {
+          actions: [{ label: 'Undo', onClick: () => showNavItem(id) }],
+        });
+      }
+    } else if (action === 'customize') {
+      location.hash = 'settings/appearance/sidebar-navigation';
+    }
+  });
+  bindContextMenu(navMenu, closeNavMenu);
+  orcRegisterOverlayCloser('nav-item-menu', () => closeNavMenu());
+}
+
+// ---- Public helpers for Settings ribbon editor ------------------------------
+
+function visualButtonOrder(items) {
+  if (!isLeftRail()) return items;
+  const top = items.filter(item => item.id === 'runs-btn');
+  const main = items.filter(item => item.id !== 'runs-btn' && !UTILITY_NAV_IDS.has(item.id));
+  const utilities = [
+    ...items.filter(item => item.id === 'stay-awake'),
+    ...items.filter(item => item.id === 'settings-btn'),
+    ...items.filter(item => UTILITY_NAV_IDS.has(item.id) && item.id !== 'stay-awake' && item.id !== 'settings-btn'),
+  ];
+  return [...top, ...main, ...utilities];
+}
+
+export function navItemsSnapshot() {
+  const hiddenSet = new Set(hiddenNavIds());
+  const all = visualButtonOrder(buttons());
+  const describe = item => {
+    const id = buttonKey(item);
+    return {
+      id,
+      label: id === 'stay-awake' ? (item.getAttribute('aria-label') || 'Stay awake') : (captionText(item) || menuText(item) || id),
+      pinned: PINNED_NAV_IDS.has(id),
+      utility: UTILITY_NAV_IDS.has(id),
+      iconHtml: item.querySelector('svg')?.outerHTML || '',
+    };
+  };
+  return {
+    shown: all.filter(item => !hiddenSet.has(buttonKey(item))).map(describe),
+    hidden: all.filter(item => hiddenSet.has(buttonKey(item)) && !PINNED_NAV_IDS.has(buttonKey(item))).map(describe),
+  };
+}
+
+export function reorderNavItems(orderedIds) {
+  const byId = new Map(buttons().map(item => [buttonKey(item), item]));
+  const seen = new Set();
+  const ordered = [];
+  for (const id of orderedIds || []) {
+    const item = byId.get(id);
+    if (item && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(item);
+    }
+  }
+  for (const item of buttons()) {
+    const id = buttonKey(item);
+    if (!seen.has(id)) ordered.push(item);
+  }
+  if (isLeftRail()) {
+    markSepsCustom();
+    const runs = ordered.filter(el => el === runsBtn);
+    const mainOrdered = ordered.filter(isMainButton);
+    const utils = ordered.filter(el => UTILITY_NAV_IDS.has(el.id));
+    let idx = 0;
+    const mergedMain = [...footer.children]
+      .filter(node => isGroupSep(node) || isMainButton(node))
+      .map(node => (isGroupSep(node) ? node : mainOrdered[idx++]));
+    while (idx < mainOrdered.length) mergedMain.push(mainOrdered[idx++]);
+    arrangeNodes([...runs, ...mergedMain, ...utils]);
+  } else {
+    arrange(ordered);
+  }
+  saveOrder();
+  layout();
+}
+
+export function resetNavDefaults() {
+  try {
+    localStorage.removeItem(FOOTER_ORDER_KEY);
+    localStorage.removeItem(RAIL_SEPS_KEY);
+  } catch {}
+  for (const sep of movableSeps()) sep.remove();
+  const restored = buttons().map((item, index) => {
+    const key = buttonKey(item);
+    const canon = defaultRank.get(key);
+    const arrival = arrivalOrder.get(key) ?? index;
+    return { item, canon: canon ?? DEFAULT_NAV_ORDER.length, arrival };
+  }).sort((a, b) => a.canon - b.canon || a.arrival - b.arrival).map(({ item }) => item);
+  arrange(restored);
+  resetNavHidden();
+  layout();
+}
+
+// Gary lives in the rail while it shows, so his warnings go with him: the
+// logo's holder and the versions card move beside the rail and back into the
+// header's title row for the bottom bar, Focus mode and the phone.
+const logoWarning = $('logo-warning');
+const versionPanel = $('orc-versions');
+const runsHeading = $('sidebar-runs-heading');
+const desktop = window.matchMedia(DESKTOP_MEDIA);
+function placeLogoWarning() {
+  if (!logoWarning || !versionPanel || !runsHeading) return;
+  const inRail = desktop.matches && navPosition() === 'left'
+    && !document.documentElement.hasAttribute('data-focus-mode');
+  if (inRail && logoWarning.parentElement !== footer.parentElement) footer.before(logoWarning, versionPanel);
+  else if (!inRail && logoWarning.previousElementSibling !== runsHeading) runsHeading.after(logoWarning, versionPanel);
+}
+placeLogoWarning();
+desktop.addEventListener('change', placeLogoWarning);
+new MutationObserver(placeLogoWarning)
+  .observe(document.documentElement, { attributes: true, attributeFilter: ['data-nav-position', 'data-focus-mode'] });
+
+applyOrder();
+layout();
+new ResizeObserver(layout).observe(footer);
+window.addEventListener('hashchange', syncActiveDestination);
+window.addEventListener('orc-plugins-changed', () => queueMicrotask(layout));
+onNavPrefsChange(() => {
+  applyOrder();
+  layout();
+});
+window.addEventListener('storage', event => {
+  if ([FOOTER_ORDER_KEY, RAIL_SEPS_KEY, null].includes(event.key)) {
+    applyOrder();
+    layout();
+  }
+});
+new MutationObserver(records => {
+  const relevant = records.some(record => {
+    if (more.contains(record.target)
+      || expandBtn?.contains(record.target)
+      || record.target.classList?.contains('rail-count')
+      || record.target.classList?.contains('footer-caption')
+      || isGroupSep(record.target)) return false;
+    // layout() adds and removes group dividers itself, so a record that only
+    // moves dividers is its own work: laying out again for it never stops.
+    if (record.type === 'childList') {
+      const changed = [...record.addedNodes, ...record.removedNodes];
+      if (changed.length && changed.every(isGroupSep)) return false;
+    }
+    return true;
+  });
+  if (!relevant) return;
+  if (drag?.active) return;
+  applyOrder();
+  if (!layoutQueued) {
+    layoutQueued = true;
+    queueMicrotask(() => {
+      layoutQueued = false;
+      layout();
+    });
+  }
 }).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep'] });

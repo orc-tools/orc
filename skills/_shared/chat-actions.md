@@ -56,6 +56,13 @@ A `[Video attachment: <path>]` line is a local video file. Sample frames with
 clips) and inspect the relevant frames. If `ffmpeg` is missing, say so instead
 of guessing.
 
+## Audio attachments in chat
+
+An `[Audio attachment: <path>]` line is a local audio file. Listen directly when
+your tools support audio input; otherwise inspect metadata or convert/transcribe
+with local audio tools (`ffprobe`, `ffmpeg`, or a local transcriber). If no audio
+inspection tool is available, say so instead of guessing.
+
 ## Notion docs in chat
 
 When the user asks during a run for a Notion doc or tech doc ("draft me a

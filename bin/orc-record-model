@@ -21,7 +21,7 @@ def main() -> int:
     run_dir, phase, role, model, source = sys.argv[1:]
 
     try:
-        record_models(run_dir, [(phase, role, model, source)])
+        recorded = record_models(run_dir, [(phase, role, model, source)])
     except OSError as exc:
         meta_path = os.path.join(run_dir, "meta.json")
         print(f"orc-record-model: cannot read {meta_path}: {exc}", file=sys.stderr)
@@ -30,7 +30,8 @@ def main() -> int:
         print(f"orc-record-model: {exc}", file=sys.stderr)
         return 1
 
-    print(f"recorded: {phase}/{role} -> {model} ({source})")
+    _, _, recorded_model, recorded_source = recorded[0]
+    print(f"recorded: {phase}/{role} -> {recorded_model} ({recorded_source})")
     return 0
 
 

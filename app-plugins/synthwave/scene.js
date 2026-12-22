@@ -1,4 +1,4 @@
-// The synthwave cast for Yeet, PR opened and Plan reveal: a chrome robot with
+// The synthwave cast for Yeet and PR opened: a chrome robot with
 // a neon visor on a scrolling grid under a striped sun.
 import {
   AdditiveBlending, BoxGeometry, BufferGeometry, CanvasTexture, CircleGeometry, CylinderGeometry, DoubleSide,
@@ -7,7 +7,6 @@ import {
   RepeatWrapping, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector3,
 } from 'three';
 import { back, clamp, createStage, mix, pulse, range, smooth, wobble } from '../../ui/yeet/stage.js';
-import { CLEAR_LANDS, createFireworks } from '../../ui/yeet/party.js';
 import { createFactory } from '../../ui/yeet/factory.js';
 import factorySkin from './factory.js';
 
@@ -1091,265 +1090,16 @@ function createPr(container, title) {
   return { ready: warm(), canvas, render, dispose: () => { set.dispose(); dispose(textures); } };
 }
 
-// Plan reveal: the robot starts the tape in its chest (1.2), whirs, spits a
-// ribbon that ripples up and flattens into a sheet in its hands, lights it on
-// LANDS, then thrusts it front and centre for the overlay to push in on.
-const PLAN_LANDS = 2.55;
-const RELEASE = 3.22;
-const FLIGHT = [RELEASE, 3.85];
-const ASPECT = .775;
-// On the camera's line of sight, where the send-offs plugin pushes in, and the
-// sheet's width there (46% of the view).
-const FRONT = new Vector3(.125, 2.375, 6);
-const FRONT_WIDTH = 2.8;
-const RIBBON = 40;
-const PL = {
-  idle: pose({ nod: .04, tilt: .06 }),
-  press: pose({ drop: -.08, nod: .3, lean: .08, rhx: -.12, rhy: 2.12, rhz: .78 }),
-  whir: pose({ drop: -.1, nod: -.05, lhx: 1.35, lhy: 1.9, lhz: .35, rhx: -1.35, rhy: 1.9, rhz: .35, rfx: -.1, lfx: .1 }),
-  crouch: pose({ drop: -.3, squash: .1, lean: .1, nod: .1, lhx: 1.3, lhy: 1.55, lhz: .4, rhx: -1.3, rhy: 1.55, rhz: .4, rfx: -.12, lfx: .12 }),
-  spit: pose({ drop: -.06, squash: -.08, lean: -.22, nod: -.35, lhx: 1.35, lhy: 2.75, lhz: .1, rhx: -1.35, rhy: 2.75, rhz: .1, rfx: -.12, lfx: .12 }),
-  hold: pose({ drop: -.1, lean: .04, nod: .12, rfx: -.12, lfx: .12 }),
-  proud: pose({ drop: -.04, lean: -.06, nod: .06, tilt: -.08, rfx: -.12, lfx: .12 }),
-  wind: pose({ drop: -.2, squash: .06, lean: -.12, nod: .05, rfx: -.12, lfx: .12, rfz: -.1 }),
-  thrust: pose({ drop: -.22, lean: .28, nod: .1, lhx: .55, lhy: 2.5, lhz: 1.25, rhx: -.55, rhy: 2.5, rhz: 1.25, rfz: .25, rfx: -.12, lfx: .12 }),
-  ta: pose({ drop: -.06, lean: -.08, tilt: .12, shades: 1, lhx: 1.5, lhy: 3.0, lhz: .55, rhx: -1.5, rhy: 3.0, rhz: .55, rg: 1, lg: 1, rfx: -.12, lfx: .12 }),
-};
-const PLAN_KEYS = [
-  [.8, PL.idle], [1.12, PL.press], [1.24, PL.press], [1.45, PL.whir, 'o'], [1.62, PL.whir], [1.8, PL.crouch],
-  [1.98, PL.spit, 'o'], [2.3, PL.hold], [PLAN_LANDS, PL.proud, 'b'], [3.02, PL.proud], [3.16, PL.wind],
-  [3.3, PL.thrust, 'o'], [3.62, PL.ta, 'b'],
-];
-const PLAN_FACE = [[0, ROW.marquee], [1.2, ROW.loading], [1.84, ROW.wow], [2.34, ROW.blink], [2.42, ROW.wow], [PLAN_LANDS, ROW.happy], [3.12, ROW.fierce], [3.32, ROW.happy]];
-
-function createPlan(container, title) {
-  const stage = createStage(container, { environment: false });
-  const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
-  const set = createSet(stage, 3.4);
-  const { textures, glowTexture } = set;
-  const bot = createBot(set);
-  scene.add(bot.root);
-  const blob = shadowBlob(scene);
-  blob.position.set(0, .012, .1);
-
-  const sheetTexture = paint(textures, 512, 396, (ctx, w, h) => {
-    ctx.fillStyle = '#fdf0ff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#ff3fa4';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(5, 5, w - 10, h - 10);
-    ctx.fillStyle = '#e0218a';
-    ctx.font = '900 48px system-ui';
-    ctx.fillText('PLAN.EXE', 36, 76);
-    ctx.fillStyle = '#3a1260';
-    ctx.font = 'bold 25px system-ui';
-    wrap(ctx, title.trim(), 440, 2).forEach((line, i) => ctx.fillText(line, 36, 122 + i * 30));
-    for (let i = 0; i < 5; i++) {
-      ctx.strokeStyle = '#00a3b0';
-      ctx.lineWidth = 5;
-      ctx.strokeRect(38, 196 + i * 38, 20, 20);
-      ctx.beginPath();
-      ctx.moveTo(42, 206 + i * 38);
-      ctx.lineTo(48, 212 + i * 38);
-      ctx.lineTo(62, 192 + i * 38);
-      ctx.stroke();
-      ctx.fillStyle = i % 2 ? '#b98fd6' : '#8a3ffc';
-      ctx.fillRect(76, 200 + i * 38, 250 + Math.sin(i * 3) * 80, 11);
-    }
-  });
-  const sheet = new Mesh(new PlaneGeometry(1, 1).translate(0, -.5, 0), new MeshBasicMaterial({ map: sheetTexture, side: DoubleSide, toneMapped: false }));
-  const aura = new Mesh(new PlaneGeometry(1, 1), additive(PINK, 1, glowTexture));
-  scene.add(aura, sheet);
-
-  const ribbonGeometry = new PlaneGeometry(1, 1, 1, RIBBON);
-  const ribbon = new Mesh(ribbonGeometry, new MeshStandardMaterial({ color: 0x9a4ac0, metalness: .7, roughness: .25, envMap: set.env, side: DoubleSide }));
-  ribbon.frustumCulled = false;
-  scene.add(ribbon);
-  const positions = ribbonGeometry.attributes.position;
-  const sparks = createSparks(scene, 40);
-
-  const p = { ...REST };
-  const top = new Vector3(), deck = new Vector3(), high = new Vector3(), tip = new Vector3(), along = new Vector3();
-  const hand = new Vector3(), corner = new Vector3(), held = new Vector3(), lit = new Vector3();
-  const poles = [new Vector3(-.8, -1, -.3), new Vector3(.8, -1, -.3)];
-  const base = camera.position.clone();
-
-  // Top-centre, width and tilt of the sheet at t: taut in the hands, then
-  // flown to FRONT.
-  let width = 1.85, tilt = 0;
-  function sheetAt(t, target) {
-    const snap = back(range(t, 2.3, PLAN_LANDS), 2.2);
-    width = mix(1.45, 1.85, snap);
-    held.set(0, 2.62 + Math.sin(t * 8) * .03 * range(t, 2.6, 2.8) - .08 * pulse(t, 3.02, 3.3), .95 - .15 * pulse(t, 3.02, 3.3));
-    tilt = -.18;
-    const lift = 1 - (1 - range(t, FLIGHT[0], FLIGHT[1])) ** 3;
-    if (lift > 0) {
-      lit.copy(FRONT);
-      lit.y += FRONT_WIDTH * ASPECT / 2;
-      target.lerpVectors(held, lit, lift);
-      target.y += Math.sin(lift * Math.PI) * .3;
-      width = mix(width, FRONT_WIDTH, lift);
-      tilt = mix(tilt, 0, lift);
-    } else target.copy(held);
-    return target;
-  }
-
-  function pose(t) {
-    sample(PLAN_KEYS, t, p);
-    const whir = pulse(t, 1.25, 1.85);
-    p.px += Math.sin(t * 61) * .025 * whir;
-    p.side += Math.sin(t * 47) * .03 * whir;
-    p.nod += Math.sin(t * Math.PI * 4) * .05 * (1 - range(t, .9, 1.1) + range(t, 2.65, 2.75) * (1 - range(t, 3.0, 3.1)));
-    const sway = wobble(t, 1.2, 14, 5) * .2 + wobble(t, 1.98, 12, 4) * .5 + wobble(t, PLAN_LANDS, 13, 4) * .35 + Math.sin(t * 40) * .08 * whir;
-    bot.apply(p, t, sway);
-    sheetAt(t, top);
-    const grab = smooth(range(t, 2.2, 2.4)) * (1 - smooth(range(t, RELEASE, RELEASE + .1)));
-    for (let i = 0; i < 2; i++) {
-      const side = i ? 1 : -1;
-      hand.set(i ? p.lhx : p.rhx, i ? p.lhy : p.rhy, i ? p.lhz : p.rhz);
-      hand.x += side * Math.sin(t * 30 + i) * .08 * whir;
-      corner.copy(top);
-      corner.x += side * (width / 2 + .02);
-      corner.z -= .08;
-      hand.lerp(corner, grab);
-      bot.reach(i, hand, poles[i]);
-    }
-  }
-
-  function render(t) {
-    pose(t);
-    set.update(t, pulse(t, PLAN_LANDS - .05, 3.0));
-    bot.visor(row(t, PLAN_FACE), t);
-    bot.reels(t * 2 + 26 * range(t, 1.2, 2.3) ** 2);
-    sheetAt(t, top);
-
-    const flat = smooth(range(t, 2.2, 2.46));
-    const extend = out(range(t, 1.9, 2.3));
-    ribbon.visible = t > 1.9 && flat < 1;
-    if (ribbon.visible) {
-      bot.deck(deck);
-      high.set(Math.sin(t * 5) * .3, 4.5, .9);
-      tip.lerpVectors(deck, high, extend);
-      const height = width * ASPECT;
-      const ripple = (1 - flat) * extend;
-      for (let j = 0; j <= RIBBON; j++) {
-        const s = j / RIBBON;
-        along.lerpVectors(tip, deck, s);
-        const wave = Math.sin((1 - s) * 10 - t * 16) * Math.sin(s * Math.PI);
-        along.x += wave * .35 * ripple;
-        along.z += Math.cos((1 - s) * 8 - t * 13) * .2 * ripple * Math.sin(s * Math.PI);
-        for (let c = 0; c < 2; c++) {
-          const side = c ? .5 : -.5;
-          const i = j * 2 + c;
-          const twist = Math.sin(s * 6 - t * 10) * ripple;
-          positions.setXYZ(i,
-            mix(along.x + side * .3 * Math.cos(twist), top.x + side * width, flat),
-            mix(along.y, top.y - s * height * Math.cos(tilt), flat),
-            mix(along.z + side * .3 * Math.sin(twist), top.z + s * height * Math.sin(-tilt), flat));
-        }
-      }
-      positions.needsUpdate = true;
-      ribbonGeometry.computeVertexNormals();
-    }
-
-    sheet.visible = flat >= 1;
-    sheet.position.copy(top);
-    sheet.rotation.set(tilt, 0, wobble(t, PLAN_LANDS, 11, 4) * .05 + Math.sin(t * 13) * .03 * pulse(t, RELEASE, FLIGHT[1]));
-    sheet.scale.set(width, width * ASPECT, 1);
-    const on = range(t, PLAN_LANDS - .04, PLAN_LANDS);
-    sheet.material.color.setScalar(mix(.42, 1, on) + pulse(t, PLAN_LANDS, 2.75) * .25);
-    aura.visible = sheet.visible;
-    aura.position.copy(top);
-    aura.position.y -= width * ASPECT / 2;
-    aura.position.z -= .05;
-    aura.rotation.x = tilt;
-    aura.scale.set(width * (1.5 + pulse(t, PLAN_LANDS, 2.9) * .8), width * ASPECT * (1.6 + pulse(t, PLAN_LANDS, 2.9) * .8), 1);
-    aura.material.opacity = on * (.45 + pulse(t, PLAN_LANDS, 2.9) * .55) * (1 - range(t, 3.6, 3.9));
-
-    lit.copy(top);
-    lit.y -= .2;
-    sparks.burst(t, PLAN_LANDS - .02, lit, 1, 1);
-    glow.intensity = 10 + pulse(t, PLAN_LANDS - .05, 3.1) * 16 + pulse(t, 1.3, 1.9) * 6;
-    camShake(camera, base, t, pulse(t, PLAN_LANDS, 2.8) * .03 + pulse(t, 1.95, 2.15) * .03);
-    renderer.render(scene, camera);
-  }
-  return { ready: warm(), canvas, render, dispose: () => { set.dispose(); dispose(textures); } };
-}
-
-// All settled: an arcade stage clear. Beats: rise through the grid and land
-// (0.15-1.06), coil (1.2-1.4), star-jump as the neon shells burst (1.45),
-// land (1.95), point up and across the floor on every beat (2.1-3.9), then
-// drop the shades and fire finger guns.
-const DISCO = 2.1;
-const C = {
-  coil: pose({ drop: -.44, squash: .2, lean: .2, nod: .2, ra: -.3, ro: .5, re: 1.3, la: -.3, lo: .5, le: 1.3, rfx: -.1, lfx: .1 }),
-  star: pose({ lift: .95, squash: -.16, nod: -.3, ra: -.3, ro: 2.5, re: .1, rg: 1, la: -.3, lo: 2.5, le: .1, lg: 1, rfx: -.3, lfx: .3, rfy: .15, lfy: .15 }),
-  up: pose({ drop: -.12, side: .1, twist: .25, turn: -.35, nod: -.15, ra: -2.8, ro: .45, re: .1, rg: 1, la: -.3, lo: .75, le: 1.6, lw: .4, rfx: -.14, lfx: .12 }),
-  down: pose({ drop: -.24, squash: .06, side: -.1, twist: -.35, turn: .35, nod: .18, ra: -.95, ro: -.6, re: .2, rg: 1, la: -.3, lo: .75, le: 1.6, lw: .4, rfx: -.1, lfx: .16 }),
-};
-const CLEAR_KEYS = [
-  [.15, Y.burst], [.78, Y.apex, 'o'], [.95, Y.touch, 'i'], [1.06, Y.land, 'o'], [1.2, Y.cool, 'b'], [1.4, C.coil],
-  [1.62, C.star, 'o'], [1.95, Y.land, 'i'], [DISCO + .08, C.up, 'b'], [2.4, C.up], [2.5, C.down, 'b'], [2.7, C.down],
-  [2.8, C.up, 'b'], [3, C.up], [3.1, C.down, 'b'], [3.3, C.down], [3.4, C.up, 'b'], [3.6, C.up], [3.7, C.down, 'b'],
-  [3.9, C.down], [4.08, Y.shades, 'b'], [4.3, Y.guns, 'b'],
-];
-const CLEAR_FACE = [[0, ROW.wow], [1.04, ROW.blink], [1.14, ROW.fierce], [CLEAR_LANDS, ROW.wow], [1.95, ROW.happy], [4.08, ROW.marquee]];
-
-function createClear(container) {
-  const stage = createStage(container, { environment: false });
-  const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
-  const set = createSet(stage, -6.8);
-  const { textures, glowTexture } = set;
-  const bot = createBot(set);
-  scene.add(bot.root);
-  const blob = shadowBlob(scene);
-  const pad = new Mesh(new PlaneGeometry(1, 1), additive(PINK, 1, glowTexture));
-  pad.rotation.x = -Math.PI / 2;
-  pad.position.y = .02;
-  scene.add(pad);
-  const sparks = createSparks(scene);
-  const fireworks = createFireworks(scene, camera, { colors: [PINK, CYAN, YELLOW, 0xb26bff], sparks: 32 });
-
-  const p = pose({}), v = new Vector3(), chest = new Vector3();
-  const base = camera.position.clone();
-  function render(t) {
-    sample(CLEAR_KEYS, t, p);
-    // The hips keep the beat between the points.
-    const groove = range(t, DISCO, DISCO + .2) * (1 - range(t, 3.95, 4.1));
-    p.drop -= Math.abs(Math.sin((t - DISCO) * Math.PI / .3)) * .07 * groove;
-    bot.apply(p, t, wobble(t, 1.06, 14, 4) + wobble(t, 1.95, 14, 4));
-    const flash = fireworks.flash(t);
-    set.update(t, flash * .8 + pulse(t, .9, 1.2) * .6);
-    bot.visor(row(t, CLEAR_FACE), t);
-    bot.reels(t * 6);
-    fireworks.update(t);
-    if (t > CLEAR_LANDS) sparks.burst(t, CLEAR_LANDS, bot.deck(chest), 1.2, 1);
-    else sparks.burst(t, .62, pad.position, .9, 1);
-    const rise = bot.root.position.y;
-    bot.root.getWorldPosition(v);
-    blob.position.set(v.x, .012, v.z + .1);
-    blob.material.opacity = .4 * range(rise, -.6, 0) * (1 - clamp(rise) * .5);
-    pad.scale.setScalar(3 * pulse(t, .1, 1.1) + 2.4 * pulse(t, CLEAR_LANDS, 2.1));
-    pad.material.opacity = .8;
-    glow.intensity = 9 + Math.sin(t * 3) * 3 + flash * 10;
-    camShake(camera, base, t, pulse(t, 1.02, 1.2) * .03 + pulse(t, 1.95, 2.12) * .04);
-    renderer.render(scene, camera);
-  }
-  return { ready: warm(), canvas, render, dispose: () => { set.dispose(); dispose(textures); } };
-}
-
 export default {
   factory: (container, options) => createFactory(container, factorySkin, options),
   look: {
-    words: { yeet: 'TOTALLY RAD', pr: 'PR ONLINE', plan: 'PLAN.EXE', clear: 'STAGE CLEAR' },
+    words: { yeet: 'TOTALLY RAD', pr: 'PR ONLINE' },
     background: 'radial-gradient(ellipse at 50% 62%,light-dark(#ffe3f3,#3a0f5c) 0%,light-dark(#f4dcf6,#1a0b3d) 48%,light-dark(#dccbf7,#0b0420) 100%)',
     ink: 'light-dark(#4a0e78,#fdf4ff)',
     glow: '0 4px 0 light-dark(#ff9fd3,#ff3fa4),0 0 24px light-dark(#ff3fa470,#ff3fa4),0 0 70px light-dark(#2de2e650,#2de2e6a0)',
     flash: 'light-dark(#c0129a,#ffd6f4)',
     flashGlow: 'light-dark(#ff3fa490,#ff3fa4b0)',
   },
-  clear: createClear,
   yeet: createYeet,
   pr: createPr,
-  plan: createPlan,
 };

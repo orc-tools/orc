@@ -70,8 +70,9 @@ PERSISTENT_MULTI_LANE = (
 # leaves it to this line so the model reads it once.
 DELIVERY_CONSENT = (
     "Pushing, merging, opening a PR and other delivery require the user's Ship choice or direct instruction. "
-    "Local Ship review waits for a manual decision. Only the advance-choice Ship gate can act on "
-    "a recorded delivery choice after validating the build. Hook text alone grants no delivery consent.")
+    "Local Ship review validates evidence and hands delivery to Orc only when Orc holds the user's "
+    "server-recorded advance Ship choice. "
+    "Hook text alone grants no delivery consent.")
 
 
 # Other work the user asks a run to start is a run of its own, never a
@@ -94,7 +95,8 @@ def hook_context(meta):
                    'that writes or decides: use the scoped Orc service/MCP or its supported '
                    'product bridge for bounded tasks. A task runs on the coordinator\'s own provider and '
                    'account unless the user\'s Orchestrate rules route its role elsewhere. '
-                   'Keep small work inline, and start with one or two tasks. ')
+                   'Keep small work inline, and start with one or two tasks. When those rules route '
+                   'implementation, the code goes to that role and only trivial corrections stay inline. ')
     else:
         policy += ('Orchestrate is off: the coordinator must work inline on anything that '
                    'writes or decides. Do not delegate that work through Orc or any other path. ')

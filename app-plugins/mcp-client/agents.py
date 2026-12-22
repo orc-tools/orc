@@ -29,6 +29,7 @@ from . import servers as store_module
 
 GLOBAL = "global"
 CODEX = "codex"
+GEMINI = "gemini"
 PATH_LIMIT = 1024
 AGENTS_TTL = 2.0
 HTTP, SSE, COMMAND = "http", "sse", "command"
@@ -115,6 +116,15 @@ def parse_shared(raw) -> dict:
         return specs(_table(json.loads(raw)).get("mcpServers")) if raw else {}
     except ValueError:
         return {}
+
+
+def parse_gemini(raw) -> dict:
+    """Antigravity / Gemini's ``mcp_config.json`` as its global servers."""
+    try:
+        data = _table(json.loads(raw)) if raw else {}
+    except ValueError:
+        return {"servers": {}}
+    return {"servers": specs(data.get("mcpServers"))}
 
 
 def parse_codex(raw) -> dict:
@@ -242,7 +252,20 @@ class Reader:
                     "login": login,
                     "label": codex_names.get(login) or agent_accounts.label("codex", login),
                 })
+        gemini_path = self.gemini_path()
+        if gemini_path.is_file() or (self.home / ".gemini").is_dir():
+            found.append({"id": GEMINI, "label": "Gemini"})
         return found
+
+    def gemini_path(self) -> Path:
+        antigravity = self.home / ".gemini" / "antigravity" / "mcp_config.json"
+        standard = self.home / ".gemini" / "config" / "mcp_config.json"
+        if standard.is_file() or not antigravity.is_file():
+            return standard
+        return antigravity
+
+    def _gemini(self) -> dict:
+        return self.files.read(self.gemini_path(), parse_gemini)
 
     def _claude(self, login) -> dict:
         folder = self.home if login == claude_accounts.DEFAULT else self.home / login
@@ -267,6 +290,10 @@ class Reader:
                          for name, entry in servers.items())
         shared = {} if project == GLOBAL else self.files.read(Path(project) / ".mcp.json", parse_shared)
         for agent in self.agents():
+            if agent["id"] == GEMINI:
+                if project == GLOBAL:
+                    take(agent, "global", self._gemini()["servers"])
+                continue
             if agent["id"] == CODEX or agent["id"].startswith("codex:"):
                 take(agent, "global" if project == GLOBAL else "project",
                      self._codex(agent.get("login"))["servers"] if project == GLOBAL else self._codex_project(project))
@@ -291,6 +318,8 @@ class Reader:
         found = set()
         codex_trusted = set()
         for agent in self.agents():
+            if agent["id"] == GEMINI:
+                continue
             if agent["id"] == CODEX or agent["id"].startswith("codex:"):
                 codex_trusted.update(self._codex(agent.get("login"))["trusted"])
             else:

@@ -94,13 +94,12 @@
   0% { transform: scale(.55); }
   60% { transform: scale(1.08); }
 }
-.nc-ticket-badge-label, .nc-ticket-badge-link {
+.nc-ticket-badge-link {
   display: inline-flex; align-items: center; gap: 6px; padding: 0 7px 0 8px;
   color: color-mix(in srgb, var(--tint) 40%, var(--heading));
   font: 650 11.5px/1 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em;
   text-decoration: none;
 }
-.nc-ticket-badge-label { letter-spacing: .02em; }
 .nc-ticket-badge-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .nc-ticket-badge-glyph { width: 13px; height: 13px; flex: none; }
 /* A meeting's or plan's badge names it in full; a long title ends in an ellipsis. */
@@ -151,6 +150,34 @@
   margin: 0 0 20px; color: var(--heading); text-align: center; text-wrap: balance;
   font-size: clamp(22px, 2.4vw, 30px); font-weight: 600; line-height: 1.25; letter-spacing: -.02em;
 }
+/* Borrow the top padding even while the list of computers is loading. */
+.nc-destination {
+  display: flex; justify-content: center; align-items: flex-start;
+  height: 40px; margin-top: -40px;
+}
+#nc-laptop { --orc-menu-min-width: min(230px, 100vw - 16px); --orc-menu-max-width: 230px; }
+#nc-laptop::part(menu) {
+  left: var(--picker-left) !important;
+  padding: 5px; border-radius: 10px; box-shadow: var(--float-shadow);
+  grid-template-columns: minmax(0, 1fr);
+}
+#nc-laptop-items { min-width: 0; line-height: 1.4; font-weight: 500; }
+#nc-laptop button[aria-checked="true"] { background: var(--chip); }
+#nc-laptop button:disabled { color: var(--muted-strong); background: none; cursor: default; }
+@media (pointer: coarse) {
+  #nc-laptop button { min-height: 44px; }
+}
+#nc-laptop[hidden] { display: none; }
+#nc-laptop::part(trigger) {
+  min-block-size: 0; block-size: auto; padding: 4px 9px; gap: 4px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
+  color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+}
+#nc-laptop:hover::part(trigger), #nc-laptop[open]::part(trigger) { border-color: var(--accent); }
+#nc-laptop [slot="trigger"] { display: flex; align-items: center; gap: 5px; }
+#nc-laptop-name { color: var(--heading); max-width: 40vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nc-laptop-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 8px; text-align: center; margin-bottom: 12px; }
+#nc-laptop-notice[hidden] { display: none; }
 .nc-title.unplaced .nc-title-in, .nc-title:not(.unplaced) .nc-title-unplaced { display: none; }
 .nc-title:has(#nc-project-name:empty) { visibility: hidden; }
 #new-view[data-no-project] :is(.nc-startbar-auto-merge, #nc-evals-panel) { display: none; }
@@ -162,7 +189,7 @@
   text-decoration: underline dotted var(--muted); text-decoration-thickness: 2px; text-underline-offset: .2em;
 }
 .nc-project-switch:hover, .nc-project-switch:focus-visible { color: var(--accent-text); text-decoration-color: currentColor; }
-.newconv { animation: nc-in .3s cubic-bezier(.22,1,.36,1) both; }
+.newconv { animation: orc-fade-in .3s cubic-bezier(.22,1,.36,1) both; }
 .nc-beam::before { animation: nc-swamp-beam 7s linear infinite; }
 /* Focus quickens the beam — the always-on cue that survives ring suppression. */
 .newconv-prompt:has(textarea:focus) .nc-beam::before { animation-duration: 3s; }
@@ -188,19 +215,17 @@
   0% { transform: translateX(8%); }
   100% { transform: translateX(-8%); }
 }
-@keyframes nc-in { from { opacity: 0; } }
 @keyframes nc-swamp-beam { to { transform: rotate(384deg) scale(3); } }
 .newconv-field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 200px; }
 .newconv-field orc-select { width: 100%; }
 /* Start bar: the question, the composer and its tray, centred above the
    board. The top padding grows with the window height, so a tall view gives
    the question room instead of pinning it to the top edge. It stacks above
-   what follows it, such as the Set up verification card (z-index 1), so the
-   composer's menus open over that card instead of under it. */
+   what follows it, so the composer's menus open over panels beneath it. */
 .nc-startbar {
   position: relative; z-index: 2;
   display: flex; flex-direction: column; width: 100%; max-width: 820px; margin-inline: auto;
-  padding: clamp(4px, 7vh, 72px) 0 clamp(8px, 3vh, 28px);
+  padding: clamp(44px, 7vh, 72px) 0 clamp(8px, 3vh, 28px);
 }
 /* Transparent borders keep the launch controls quiet until hovered or open. */
 .nc-startbar-config {
@@ -214,13 +239,13 @@
   content: ""; flex: none; width: 1px; height: 18px; margin-inline: 4px; background: var(--border);
 }
 .nc-startbar-config orc-model-picker { flex: 1; min-width: 0; }
-.nc-startbar-effort { width: 238px; }
+.nc-startbar-effort { width: 198px; }
 /* When every launch toggle has given up its name and the row still wraps,
    ui/js/launch-bar-fit.js marks it data-tight: it holds one line by
    narrowing the effort track first, then truncating the model's name. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   .nc-startbar-config[data-tight] { flex-wrap: nowrap; }
-  .nc-startbar-config[data-tight] > .nc-startbar-effort { flex: 0 3 238px; min-width: 190px; }
+  .nc-startbar-config[data-tight] > .nc-startbar-effort { flex-shrink: 3; min-width: 150px; }
   .nc-startbar-config[data-tight] > .nc-startbar-model { flex: 0 1 auto; min-width: 96px; }
   .nc-startbar-config[data-tight] orc-effort-slider { min-width: 0; }
 }
@@ -240,78 +265,68 @@
   background: color-mix(in srgb, var(--panel) 55%, var(--bg));
   color: var(--muted-strong); font-size: 12px;
 }
-/* While the prompt is typed in, the tray rises over the composer's typing
-   glow, clipped to start at the composer's bottom edge: under the glow its
-   straight sides show through as square corners. It stays beneath for a
-   keyboard focus ring or an open skills list, which reach below the
-   composer, and on a phone, where it sits too near the corners to clip. */
+/* On desktop the tray starts flush under the composer's bottom border instead
+   of tucking behind it and clipping, because a clip-path at a fractional y
+   coordinate can round onto the composer's 1px bottom border and erase the
+   seam (most visibly in themes where composer and tray share --panel). While
+   the prompt is typed in, the tray rises over the composer's typing glow; it
+   stays beneath for a keyboard focus ring or an open skills list, which reach
+   below the composer, and keeps the tucked margin on a phone, where the tray
+   sits near the rounded corners. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  .newconv-prompt:has(textarea:focus:not([aria-expanded="true"])) + .nc-tray {
-    position: relative; z-index: 2; clip-path: inset(12px -100vmax -100vmax);
+  .nc-tray {
+    margin-top: 0;
+    padding-top: calc(8px + var(--orc-font-sans-nudge, 0px));
   }
-  .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) + .nc-tray { z-index: auto; clip-path: none; }
+  .newconv-prompt:has(textarea:focus:not([aria-expanded="true"])) + .nc-tray {
+    position: relative; z-index: 2;
+  }
+  .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) + .nc-tray { z-index: auto; }
 }
 #nc-effort-notice, #nc-cli-notice { flex: 1 1 100%; }
-/* Set up verification (ui/js/verification-setup.js): a suggestion as wide
-   as the composer, under it, until the project tells runs how to verify
-   their work. */
-.nc-verify-card {
-  position: relative; z-index: 1; box-sizing: border-box; display: flex; align-items: flex-start; gap: 14px;
-  width: 100%; max-width: 820px; margin: 0 auto 8px; padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--green) 55%, var(--border)); border-radius: 12px;
-  background: var(--panel);
+/* Where to run when the project's default machine can't be used. It hangs in
+   the empty gap above the sticky notes and gives its height back, so nothing moves.
+   A phone wraps it and an open panel closes the gap, so there it takes room. */
+#nc-fallback {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  height: 18px; margin: 6px 0 -24px; padding: 0 14px;
+  color: var(--muted-strong); font-size: 12px; line-height: 18px; white-space: nowrap;
 }
-.nc-verify-card[hidden], #new-view[data-evals] .nc-verify-card, #new-view[data-design] .nc-verify-card { display: none; }
-.nc-verify-icon {
-  flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
-  background: color-mix(in srgb, var(--green) 20%, var(--panel)); color: var(--green-text, var(--green));
+#nc-fallback[hidden] { display: none; }
+#nc-fallback-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--heading); font-weight: 600; }
+#nc-fallback-reason ~ * { flex: none; }
+#nc-fallback button { padding: 0; border: 0; background: none; font: inherit; cursor: var(--orc-cursor-pointer, pointer); }
+#nc-fallback .nc-pick { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; font-weight: 600; }
+#nc-fallback .nc-quiet { padding: 0 8px; color: inherit; }
+.newconv:has(> .nc-plugin-panels > :not([hidden]), > section:not([hidden])) #nc-fallback { margin-bottom: 0; }
+/* The launch choices row from plan-builds.js: the plan page's Builds with
+   and plugins that reuse it. It sits in this always-loaded sheet so a page
+   without plan-page.css lays it out. */
+.plan-builds { display: grid; gap: 6px; min-width: 0; }
+.plan-builds[hidden] { display: none; }
+.plan-builds-label { margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 500; }
+.plan-builds-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px 16px; min-width: 0; }
+.plan-builds-field { color: var(--muted-strong); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.plan-builds-field.is-top { align-self: start; padding-top: 6px; }
+.plan-builds-picker { display: grid; gap: 4px; min-width: 0; width: 100%; }
+.plan-builds-lead {
+  display: flex; align-items: center; gap: 5px;
+  margin: 0; padding-left: 2px; color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+  overflow-wrap: anywhere;
 }
-.nc-verify-body { flex: 1; min-width: 0; }
-.nc-verify-eyebrow {
-  margin: 0 0 3px; color: var(--green-text, var(--green));
-  font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
-}
-.nc-verify-title { margin: 0 0 4px; color: var(--heading, var(--text)); font-size: 14px; font-weight: 650; }
-.nc-verify-text { margin: 0; color: var(--muted-strong); font-size: 12.5px; line-height: 1.45; text-wrap: pretty; }
-.nc-verify-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-/* Update steps from project Settings quotes what the user asked for. */
-.nc-verify-change {
-  margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: var(--code); color: var(--text);
-  font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.nc-verify-change[hidden], .nc-verify-field[hidden] { display: none; }
-/* Set up verification's two choices, as one small form under a rule: where
-   the steps are saved, and the setup run's model (plan-builds.js). Labels
-   share a left column and each note sits under the control it explains; the
-   Runs with row's own label, controls and note join its field's grid. */
-.nc-verify-choose {
-  display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px;
-  margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border);
-}
-.nc-verify-choose[hidden], .nc-verify-actions[hidden] { display: none; }
-.nc-verify-field { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 5px; align-items: start; }
-.nc-verify-field > *, .nc-verify-runs > * { grid-column: 2; }
-.nc-verify-runs:not([hidden]) { display: contents; }
-.nc-verify-field > .nc-verify-label, .nc-verify-runs > .plan-builds-label {
-  grid-column: 1; margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 600; line-height: 30px;
-}
-.nc-verify-choose .nc-verify-actions { grid-column: 1 / -1; margin-top: 2px; }
-.nc-verify-hint { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
-.nc-verify-hint[hidden] { display: none; }
-/* The repo choice takes the card's own font, and the model controls shrink
-   to its height so Start setup stays the strongest thing on the card. In
-   that font the label moves by the theme's nudge, down or up, still 24px
-   tall. */
-.nc-verify-field orc-segmented { justify-self: start; font-family: inherit; --orc-text: var(--heading); }
-.nc-verify-field orc-segmented::part(option) {
-  padding: max(0px, 2 * var(--orc-font-sans-nudge, 0px)) 12px max(0px, -2 * var(--orc-font-sans-nudge, 0px)); font-size: 12.5px;
-  line-height: calc(24px - 2 * max(var(--orc-font-sans-nudge, 0px), -1 * var(--orc-font-sans-nudge, 0px)));
-}
-.nc-verify-runs :is(orc-model-picker, orc-select)::part(trigger) { min-height: 30px; padding-block: 4px; font-size: 12.5px; }
-@media (max-width: 640px) {
-  .nc-verify-choose { grid-template-columns: minmax(0, 1fr); }
-  .nc-verify-field > *, .nc-verify-runs > *,
-  .nc-verify-field > .nc-verify-label, .nc-verify-runs > .plan-builds-label { grid-column: 1; line-height: 1.45; }
+.plan-builds-lead > svg { flex: none; width: 14px; height: 14px; }
+.plan-builds-lead[hidden] { display: none; }
+.plan-builds-swarm, .plan-builds-model { width: 100%; min-width: 0; max-width: 100%; }
+.plan-builds-effort-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.plan-builds-effort-row[data-no-effort] { grid-column: 1 / -1; }
+.plan-builds-effort { flex: 1 1 auto; width: auto; min-width: 0; }
+.plan-builds-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.plan-builds-flags[hidden], .plan-builds-flags > [hidden], .plan-builds-limit[hidden], .plan-builds-field[hidden], .plan-builds-effort-row[hidden] { display: none; }
+.plan-builds-limit { display: inline-flex; flex: none; }
+@media (max-width: 355px) {
+  .plan-builds-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .plan-builds-row > :not(.plan-builds-field) + .plan-builds-field { margin-top: 4px; }
+  .plan-builds-field.is-top { padding-top: 0; }
 }
 /* Project settings: per-project generated file regeneration rules. */
 .gen-rules-list { display: flex; flex-direction: column; gap: 6px; }
@@ -327,11 +342,8 @@
   font: 12.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .gen-rule-row input[type="text"]:focus-visible, #proj-deploy-command:focus-visible, #proj-live-url:focus-visible, #proj-deploy-env:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.proj-live-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
-.proj-live-fields .settings-field { max-width: none; }
-.proj-live-label { font-size: 12px; font-weight: 500; color: var(--text); }
 @media (max-width: 640px) {
-  .gen-rule-row, .proj-live-fields { grid-template-columns: 1fr; }
+  .gen-rule-row { grid-template-columns: 1fr; }
 }
 /* Evals candidates take the board's place under the composer: one row per
    candidate, each a strip of the composer's own launch controls, and what
@@ -342,10 +354,10 @@
   background: color-mix(in srgb, var(--panel) 55%, var(--bg));
 }
 .nc-evals[hidden] { display: none; }
-.nc-evals-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.nc-evals-head h3 { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; }
-.nc-evals-hint { flex: 1 1 240px; margin: 0; color: var(--muted-strong); font-size: 12px; }
-.nc-evals-count { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+.nc-evals-head, .nc-design-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.nc-evals-head h3, .nc-design-head h3 { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; }
+.nc-evals-hint, .nc-design-hint { flex: 1 1 240px; margin: 0; color: var(--muted-strong); font-size: 12px; }
+.nc-evals-count, .nc-design-count { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* Lineups: the box's saved sets of rows. The trigger is a pill like Add
    candidate; the panel, its placement and --float-shadow belong to <orc-menu>. */
 .nc-evals-lineups { align-self: center; --orc-menu-min-width: 300px; --orc-menu-max-width: 340px; }
@@ -383,9 +395,9 @@
 }
 .nc-lineup-manage-row:first-child { border-top: 0; }
 .nc-lineup-manage-acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 4px; }
-.nc-evals-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.nc-evals-row { padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-.nc-evals-row.is-unavailable { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+.nc-evals-rows, .nc-design-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.nc-evals-row, .nc-design-row { padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.nc-evals-row.is-unavailable, .nc-design-row.is-unavailable { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
 /* Transparent borders keep a row's controls as quiet as the composer's. */
 .nc-evals-setup {
   --orc-control-border: transparent;
@@ -400,10 +412,8 @@
 .nc-evals-model { grid-area: model; min-width: 0; }
 .nc-evals-effort { grid-area: effort; min-width: 0; }
 .nc-evals-effort orc-effort-slider { min-width: 0; }
-/* One composer has one goblin; a row keeps the track and the level. */
-.nc-evals-effort orc-effort-slider::part(face) { display: none; }
-.nc-evals-note { display: block; color: var(--muted-strong); font-size: 12px; line-height: 1.35; }
-.nc-evals-note[hidden] { display: none; }
+.nc-evals-note, .nc-design-note { display: block; color: var(--muted-strong); font-size: 12px; line-height: 1.35; }
+.nc-evals-note[hidden], .nc-design-note[hidden] { display: none; }
 .nc-evals-flags { grid-area: flags; display: flex; align-items: center; gap: 4px; }
 .nc-evals-own {
   grid-area: own; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px;
@@ -427,13 +437,13 @@
   font: inherit; font-size: 13px; line-height: 1.5;
 }
 .nc-evals-prompt[hidden] { display: none; }
-.nc-evals-add {
+.nc-evals-add, .nc-design-add {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
   border: 1px dashed var(--control-border, var(--border)); border-radius: 999px; background: none; color: var(--text);
   font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.nc-evals-add:hover:not(:disabled) { border-color: var(--orc-green, var(--border)); color: var(--heading); }
-.nc-evals-add:disabled { opacity: .45; cursor: not-allowed; }
+.nc-evals-add:hover:not(:disabled), .nc-design-add:hover:not(:disabled) { border-color: var(--orc-green, var(--border)); color: var(--heading); }
+.nc-evals-add:disabled, .nc-design-add:disabled { opacity: .45; cursor: not-allowed; }
 :is(.nc-evals-own, .nc-evals-remove, .nc-evals-add, .nc-evals-prompt):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-evals-setup {
@@ -452,7 +462,8 @@
   .nc-evals-own[aria-pressed="true"] svg { color: HighlightText; }
 }
 /* Design setup panel under the composer: mirrors Evals' structure in Orc's
-   accent hue, with the plain-English How different? scale and per-row overrides. */
+   accent hue, with the plain-English How different? scale and per-row overrides.
+   The rules both panels share sit with Evals' above. */
 .nc-design {
   container: design / inline-size;
   display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 820px; margin-inline: auto;
@@ -460,10 +471,6 @@
   background: color-mix(in srgb, var(--panel) 55%, var(--bg));
 }
 .nc-design[hidden] { display: none; }
-.nc-design-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.nc-design-head h3 { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; }
-.nc-design-hint { flex: 1 1 240px; margin: 0; color: var(--muted-strong); font-size: 12px; }
-.nc-design-count { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
 .nc-design-variance {
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
   padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
@@ -504,9 +511,6 @@
 }
 .nc-design-popover-list strong { color: var(--heading); font-weight: 600; }
 .nc-design-variance-note { flex: 1 1 200px; margin: 0; color: var(--muted-strong); font-size: 12px; }
-.nc-design-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.nc-design-row { padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-.nc-design-row.is-unavailable { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
 .nc-design-setup {
   --orc-control-border: transparent;
   display: grid; grid-template-columns: 22px minmax(150px, 1fr) minmax(130px, 150px) 28px auto auto 28px;
@@ -520,9 +524,6 @@
 .nc-design-model { grid-area: model; min-width: 0; }
 .nc-design-effort { grid-area: effort; min-width: 0; }
 .nc-design-effort orc-effort-slider { min-width: 0; }
-.nc-design-effort orc-effort-slider::part(face) { display: none; }
-.nc-design-note { display: block; color: var(--muted-strong); font-size: 12px; line-height: 1.35; }
-.nc-design-note[hidden] { display: none; }
 .nc-design-flags { grid-area: flags; display: flex; align-items: center; justify-content: center; }
 .nc-design-row-seg {
   grid-area: variance; display: inline-flex; align-items: center; padding: 3px; gap: 2px;
@@ -536,6 +537,14 @@
 .nc-design-row-stop:hover { color: var(--heading); }
 .nc-design-row-stop.is-inherited { background: var(--chip); color: var(--heading); font-weight: 600; }
 .nc-design-row-stop.is-override { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); color: var(--accent-text); font-weight: 600; }
+/* The labels have no descenders, so centre the capitals rather than the line box:
+   WebKit otherwise rounds them about 1px high. The floors keep today's heights where
+   trimming would round a pill a pixel shorter. */
+@supports (text-box: trim-both cap alphabetic) {
+  :is(.nc-design-seg, .nc-design-row-stop) { box-sizing: border-box; text-box: trim-both cap alphabetic; }
+  .nc-design-seg { min-height: 26px; padding-block: 8.5px; }
+  .nc-design-row-stop { min-height: 23px; padding-block: 7px; }
+}
 .nc-design-own {
   grid-area: own; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px;
   border: 1px solid transparent; border-radius: 999px; background: none; color: var(--muted-strong);
@@ -559,13 +568,6 @@
   font: inherit; font-size: 13px; line-height: 1.5;
 }
 .nc-design-prompt[hidden] { display: none; }
-.nc-design-add {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
-  border: 1px dashed var(--control-border, var(--border)); border-radius: 999px; background: none; color: var(--text);
-  font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
-}
-.nc-design-add:hover:not(:disabled) { border-color: var(--orc-green, var(--border)); color: var(--heading); }
-.nc-design-add:disabled { opacity: .45; cursor: not-allowed; }
 :is(.nc-design-seg, .nc-design-info, .nc-design-row-stop, .nc-design-own, .nc-design-remove, .nc-design-add, .nc-design-prompt):focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
@@ -594,7 +596,7 @@
     border-color: Highlight; background: Highlight; color: HighlightText;
   }
 }
-orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px; }
+orc-effort-slider { display: block; width: 100%; min-width: 170px; height: 34px; }
 /* The new-conversation prompt owns this glowing-composer treatment. */
 .newconv-prompt {
   position: relative; isolation: isolate;
@@ -658,16 +660,17 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
   padding: 13px 14px 8px; border: 0; outline: 0; background: transparent;
   color: var(--text); font: inherit; line-height: 1.5;
 }
+/* No divider above the footer: every composer is one clean box, as
+   project home's has been since its redesign. */
 .newconv-prompt footer {
   min-height: 45px; display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 5px 8px 6px 13px; border-top: 1px solid var(--border);
+  gap: 12px; padding: 4px 10px 10px 13px;
   color: var(--muted-strong); font-size: 11px;
 }
-/* Project home's composer, sized and rounded like a chat prompt: the
-   toolbar replaces the footer's hint line, so the divider above it goes. */
+/* Project home's composer, sized and rounded like a chat prompt. */
 .nc-startbar .newconv-prompt { z-index: 1; border-radius: var(--composer-radius, 16px); }
 #nc-prompt { min-height: 0; max-height: 40vh; overflow-y: auto; padding: 16px 18px 6px; font-size: 15px; }
-.nc-startbar .newconv-prompt footer { border-top: 0; padding: 4px 10px 10px; }
+.nc-startbar .newconv-prompt footer { padding-inline-start: 10px; }
 .nc-startbar .newconv-prompt footer:has(> .nc-startbar-config[hidden]) { justify-content: flex-end; }
 .nc-repeat {
   position: absolute; inset: 0; display: flex; flex-direction: column;
@@ -754,8 +757,33 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
   }
 }
 .nc-status { flex: 1 1 auto; min-width: 0; }
+.nc-ship-preview { flex: 1 1 0; min-width: 0; line-height: 1.5; color: var(--muted-strong); }
+.nc-ship-preview[hidden] { display: none; }
+.nc-ship-preview summary {
+  list-style: none; cursor: var(--orc-cursor-pointer, pointer);
+  color: var(--muted-strong); width: fit-content; max-width: 100%; border-radius: 4px;
+}
+.nc-ship-preview summary::-webkit-details-marker { display: none; }
+.nc-ship-preview summary:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }
+.nc-ship-preview summary:hover, .nc-ship-preview[open] summary { color: var(--heading); }
+.nc-ship-preview summary strong { color: var(--heading); font-weight: 600; }
+.nc-ship-preview summary code { font: 400 12px/1.4 var(--orc-font-mono); color: var(--heading); overflow-wrap: anywhere; }
+.nc-ship-preview summary svg {
+  display: inline-block; width: 13px; height: 13px; vertical-align: -2px; margin-left: 2px;
+  stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linejoin: round; stroke-linecap: round;
+}
+.nc-ship-preview[open] summary svg { transform: rotate(180deg); }
+.nc-ship-preview-more { margin: 6px 0 0; text-wrap: pretty; color: var(--muted-strong); }
+.nc-ship-preview-more strong { color: var(--heading); font-weight: 600; white-space: nowrap; }
+.nc-sp-touch, .nc-sp-short { display: none; }
+.nc-sp-scope { white-space: nowrap; }
+.nc-sp-nowrap { white-space: nowrap; }
+.nc-sp-project { color: var(--text); }
+.nc-sp-error { color: var(--red-text, var(--red)); }
+.nc-tray[data-tight] .nc-sp-long { display: none; }
+.nc-tray[data-tight] .nc-sp-short { display: inline; }
 .nc-newline-hint { flex: none; white-space: nowrap; }
-#nc-status:is(.launching, .error, .needs-trust, .blocked, :not(.keys)) + .nc-newline-hint { display: none; }
+#nc-status:is(.launching, .error, .needs-trust, .blocked, :not(.keys)) ~ .nc-newline-hint { display: none; }
 /* Enter writes a plan where it used to build, so the hint leads with that. */
 .nc-status > strong { color: var(--heading); font-weight: 600; }
 .nc-setup-link {
@@ -824,6 +852,7 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
 #nc-start > #nc-send { --orc-button-radius: var(--orc-split-button-radius) 0 0 var(--orc-split-button-radius); }
 #nc-start[data-no-choice]::part(trigger) { display: none; }
 #nc-start[data-no-choice] > #nc-send { --orc-button-radius: var(--orc-split-button-radius); }
+#nc-start[data-no-choice] > #nc-send::part(button) { min-width: 60px; }
 /* Pointing at either half, or opening the menu, lights both halves: the arrow
    takes the hover fill on its own, so the button takes it too, or the step
    between the two fills reads as a second line beside the divider. */
@@ -881,7 +910,7 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
      scroller's own padding keeps the last note clear of the indicator. */
   #new-view { margin-bottom: calc(-1 * var(--orc-safe-bottom, 0px)); }
   .nc-scroll { padding: 16px 16px max(24px, var(--orc-safe-bottom, 0px)); }
-  .nc-startbar { padding-top: 8px; }
+  .nc-startbar { padding-top: 44px; }
   .nc-fireflies, .nc-mist { display: none; }
   .nc-startbar .nc-beam { display: none; }
   .newconv-field { min-width: min(200px, 100%); }
@@ -908,7 +937,34 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
   .nc-actions { align-self: flex-end; }
   /* A finger cannot drag the corner grip. */
   #nc-prompt { height: 6.5em; resize: none; }
+  .nc-ship-preview:not([hidden]) ~ .nc-newline-hint { display: none; }
   .nc-tray { margin-inline: 8px; }
+  #nc-fallback { flex-wrap: wrap; height: auto; margin-bottom: 0; white-space: normal; text-align: center; }
+  #nc-fallback-choices { line-height: 32px; }
+  #nc-fallback .nc-setup-link { max-width: none; padding-block: 13px; overflow: visible; vertical-align: baseline; }
+  .nc-tray:has(> #nc-ship-preview:not([hidden])) {
+    display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 0;
+  }
+  .nc-tray:has(> #nc-ship-preview:not([hidden])) > #nc-ship-preview {
+    grid-column: 1; grid-row: 1;
+  }
+  .nc-tray:has(> #nc-ship-preview:not([hidden])) > #nc-memory:not([hidden]) {
+    grid-column: 1; grid-row: 1; justify-self: end; margin-top: 22px;
+  }
+  .nc-tray:has(> #nc-ship-preview:not([hidden])) > :is(#nc-effort-notice, #nc-cli-notice) {
+    grid-column: 1; margin-bottom: 4px;
+  }
+  .nc-ship-preview { flex: 1 1 100%; }
+  .nc-sp-desktop { display: none; }
+  .nc-sp-touch { display: inline; }
+  .nc-sp-scope { display: block; width: fit-content; margin-top: 4px; }
+  .nc-ship-preview-more { margin-top: 8px; }
+  .nc-tray[data-tight] .nc-sp-long { display: inline; }
+  .nc-tray[data-tight] .nc-sp-short { display: none; }
+}
+@media (max-width: 345px) {
+  .nc-sp-long { display: none; }
+  .nc-sp-short { display: inline; }
 }
 /* Keyboard shortcuts mean nothing on a touch keyboard, so ncSyncIntent()
    writes the mode line there instead and marks only key hints .keys. A key
@@ -976,4 +1032,27 @@ orc-effort-slider { display: block; width: 100%; min-width: 210px; height: 34px;
 .nc-duration-error:empty { display: none; }
 @media (hover: none) and (pointer: coarse) {
   .nc-duration :is(input, button) { min-height: 44px; font-size: 16px; }
+}
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .nc-note-buttons > button, .nc-offline-link, .note-menu:not(.radio-menu) button,
+  .newconv-prompt :is(orc-button, orc-icon-button)::part(button),
+  #nc-start::part(trigger) { min-width: 44px; min-height: 44px; }
+  .note-menu:not(.radio-menu) {
+    animation: none; box-sizing: border-box; max-width: calc(100vw - 12px);
+    max-height: calc(100dvh - 24px - var(--orc-safe-top, 0px) - var(--orc-safe-bottom, 0px));
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .note-menu.is-adjusting:not([hidden]) { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .note-menu.is-adjusting [data-key="done"] { grid-column: 1 / -1; justify-content: center; }
+  .note-menu kbd { display: none; }
+  .nc-ticket-badge { height: auto; min-height: 44px; max-width: 100%; }
+  .nc-ticket-badge-remove { flex: none; width: 44px; }
+  .nc-ticket-badge-link, .nc-status.error { overflow-wrap: anywhere; }
+  .nc-startbar-config > .newconv-field > orc-icon-button::part(button) { min-width: 44px; min-height: 44px; }
+  .nc-actions, .prompt-dictation-panel { max-width: 100%; flex-wrap: wrap; }
+  .nc-actions:has(> .prompt-dictation-progress:not([hidden])) { flex-wrap: wrap; }
+  .nc-actions .prompt-dictation-progress { flex: 1 1 100%; }
+  .nc-startbar-config > .nc-startbar-model { flex-basis: min(150px, 100%); }
+  #nc-prompt { font-size: 16px; height: clamp(60px, 15dvh, 104px); }
 }

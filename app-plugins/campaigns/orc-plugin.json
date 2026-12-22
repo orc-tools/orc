@@ -1,16 +1,18 @@
 {
-  "apiVersion": 1,
+  "apiVersion": 3,
   "id": "campaigns",
-  "name": "Campaigns",
-  "version": "1.0.0",
-  "description": "Coordinate multi-run features from Linear projects with cached living context, explicit scope decisions, living Mermaid diagrams, grounded chat, and conversational automations.",
+  "name": "Projects",
+  "version": "3.0.0",
+  "description": "Part of Orc. Lists every repository you work in with its features, deadlines and runs, and keeps project memory: preferences saved locally from chat corrections, with pinned ones plus up to three relevant ones sent to the agent per run.",
+  "required": true,
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",
     "backend": "backend.py",
     "turnPolicy": "turn_policy.py",
     "commands": {
-      "orc-campaign": "orc-campaign"
+      "orc-campaign": "orc-campaign",
+      "orc-remember": "orc-remember"
     },
     "skills": [
       "skills/campaigns"

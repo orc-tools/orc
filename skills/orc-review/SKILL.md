@@ -108,5 +108,5 @@ Write a result JSON and publish with `orc-local-review publish --run-dir <run-di
   optional notes (`file:line`, failure path, suggested fix), say the GitHub review
   is drafted (nothing posted yet), and stop.
 
-A published PR review keeps its Chat: when the user asks to re-check the PR, or
-look at new commits or replies, read `references/another-round.md` and follow it.
+A published PR review keeps its Chat: to re-check the PR, new commits or replies, follow `references/another-round.md`.
+Only for a message from Your review's chat box (`About your review`, `About your comment`, `About Orc's finding`), read `references/talking-over.md`.

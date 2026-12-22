@@ -1,10 +1,8 @@
-// Opening a run's QA window (ui/qa.html at /qa/<run-id>): its own window in
-// Orc.app, which gives it a browser beside the steps, a popup in a browser on
-// this Mac, and this tab on another machine unless it chose its own window
-// (qaOwnWindow in qa-picker.js).
+// Opening a run's QA browser: in place inside Orc's shell on this Mac
+// (Orc.app and local desktop browsers), and in this tab on another machine or
+// a linked laptop unless it chose its own window (qaOwnWindow in qa-picker.js).
 import { showToast } from './toast.js';
-import { openQaPicker, qaOpensInPlaceByDefault, qaOwnWindow } from './qa-picker.js';
-import { loadStyle } from './lazy-css.js';
+import { qaOwnWindow } from './qa-picker.js';
 import { pluginEnabled } from './harnesses.js';
 import { isDone, isFinalReady, isOrchestrationWorker, isPlanningClosed, isPlanningComplete, isPlanUnseen, isPlanningRun, isQaRun, isQuestionRun } from './run-presentation.js';
 
@@ -20,18 +18,32 @@ const hasReachedShip = meta => !!meta && !isOrchestrationWorker(meta) && meta.st
   || meta.status === 'merging-to-parent'
 );
 
+export const qaBrowserEnabled = () => (globalThis.ORC_APP_PLUGINS === undefined ? true : pluginEnabled('qa-browser'));
+
 // A QA run, and the review of a pull request, always have the window: the
 // review writes its steps while it reviews. Any other run has it once it has
 // reached its Ship gate (or delivered past it) and has steps to walk: the
 // ones its agent published, or its PR body's QA section. While a run is
 // still building or working before Ship, pr-body.md may already be on disk
 // before the change is ready to QA. A paired phone or browser has it too:
-// the app it tests comes through Tailscale's localhost forwarding.
+// the app it tests comes through Orc Connect's localhost forwarding.
 export function qaAvailable(run) {
+  if (!qaBrowserEnabled()) return false;
   const meta = run?.meta;
   if (isQaRun(meta) || isPullRequestReview(meta)) return true;
   if (!hasReachedShip(meta) || runDocs(run).length) return false;
   return (run?.files || []).some(file => file?.path === 'qa/steps.json' || file?.path === 'pr-body.md');
+}
+
+export const QA_KEY = '__qa__';
+
+// Saved evidence can be reviewed during Build, before opening the live app is available.
+export function qaTabAvailable(run) {
+  const meta = run?.meta;
+  if (!meta || meta.status === 'cancelled' || isOrchestrationWorker(meta) || isQuestionRun(run)
+      || isPlanningRun(meta) || meta.source === 'reproduction' || runDocs(run).length) return false;
+  return (run.files || []).some(({ path }) => ['qa/steps.json', 'qa/results.json', 'checks.json',
+    'shots/manifest.json', 'pr-body.md', 'qa/director/manifest.json', 'qa/director/guided.json'].includes(path));
 }
 
 export const docPlace = run => (run?.meta?.htmlDocsPlace === 'run' ? 'run' : 'checkout');
@@ -68,6 +80,7 @@ async function openRunDoc(runId, path) {
 // walk steps against, so its QA is Review in Orc on that PR: the QA window of
 // the review already under way, else the Pull requests view that starts one.
 export function pullRequestQa(run, allRuns = []) {
+  if (!qaBrowserEnabled()) return null;
   const pr = PULL_URL.exec(run?.meta?.sourcePrUrl || '');
   if (!pr) return null;
   const key = match => `${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
@@ -81,45 +94,57 @@ export function pullRequestQa(run, allRuns = []) {
     title: 'Review this PR in Orc: check it out, start its app and walk its QA steps' };
 }
 
-// Orc.app's QA window loads this Mac's own Orc, so a linked laptop's window,
+// Orc.app's QA host loads this Mac's own Orc, so a linked laptop's window,
 // which shows the other laptop's runs, opens QA as a browser would.
 const nativeQa = () => (window.ORC_LINK_VIEW ? null : window.webkit?.messageHandlers?.orcQa || null);
+const qaHost = () => (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW ? null : window.orcQaHost || null);
 const POPUP = 'popup,width=1440,height=900';
 
 // A popup must open before the first await, or the browser blocks it: a
 // caller that waits for its run opens the window first and fills it later
-// (openQaWindow's `reserved`). Null where QA opens in Orc.app or in place.
+// (openQaWindow's `reserved`). Null when QA opens in place inside Orc or in
+// Orc.app.
 export function reserveQaWindow() {
+  if (qaHost()) return null;
   return !nativeQa() && qaOwnWindow() ? window.open('about:blank', '_blank', POPUP) : null;
 }
 
-export function openQaWindow(runId, reserved = null) {
-  const page = `/qa/${encodeURIComponent(runId)}`;
+// `step` is the QA step to open at, and `tool` (browser, terminal, mcp or api)
+// the tab to open beside the steps.
+export function openQaWindow(runId, reserved = null, step = null, tool = null) {
+  const at = { ...(step && { step }), ...(tool && { tool }) };
+  const page = `/qa/${encodeURIComponent(runId)}` + (step || tool ? '?' + new URLSearchParams(at) : '');
   if (reserved) return reserved.location.replace(page);
+  const host = qaHost();
+  if (host) {
+    return host.open(runId, { step, ...(tool && { tool }) });
+  }
   const bridge = nativeQa();
-  if (bridge) return bridge.postMessage({ action: 'open', runId });
+  if (bridge) {
+    // Standalone Orc.app QA window reuses its window. Its two WebViews share origin storage.
+    if (step || tool) {
+      try { localStorage.setItem('orc-qa-jump:' + runId, JSON.stringify({ ...at, at: Date.now() })); } catch {}
+    }
+    return bridge.postMessage({ action: 'open', runId });
+  }
   // A blocked popup opens QA in this tab instead.
-  if (!qaOwnWindow() || !window.open(page, `orc-qa-${runId}`, POPUP)) location.assign(page);
+  if (qaOwnWindow() && window.open(page, `orc-qa-${runId}`, POPUP)) return;
+  // In this tab, Back to Orc returns to the QA page it was opened from.
+  const from = (location.hash || '').slice(1);
+  location.assign(isQaPageHash(from) ? `/qa/${encodeURIComponent(runId)}?${new URLSearchParams({ ...at, from })}` : page);
 }
 
-// Open QA browser, beside Hide sidebar and in ⌘K: pick a run, a pull
-// request or a fresh session, and its QA window opens. A pull request no run
-// of yours has goes to Review in Orc's setup page, which starts the review.
-export async function openQaBrowser() {
-  // The picker's styles live with the palette's, which load on first use.
-  await loadStyle('/command-palette.css').catch(() => {});
-  openQaPicker({
-    windowSwitch: qaOpensInPlaceByDefault(),
-    onPick: pick => {
-      if (pick.kind === 'review') location.hash = pick.hash;
-      else openQaWindow(pick.runId);
-    },
-  });
-}
+export const isQaPageHash = hash => hash === 'qa' || hash.startsWith('qa/');
 
-const qaBrowserButton = document.getElementById('qa-browser-btn');
-if (qaBrowserButton) {
-  qaBrowserButton.addEventListener('click', openQaBrowser);
+// Open QA browser, in the navigation rail and ⌘K: the QA page (qa-page.js).
+// A session opened from the page leaves its address in place, so hiding the
+// session is enough to be back on it.
+export function openQaBrowser() {
+  if (!qaBrowserEnabled()) return;
+  const host = qaHost();
+  const covered = Boolean(host?.isOpen?.());
+  if (covered) host.hide({ restoreFocus: false, restoreHash: false, refreshRun: false });
+  if (!covered || !isQaPageHash(location.hash.slice(1))) location.hash = 'qa';
 }
 
 // Every link to a QA window opens that window, wherever the link is: the run

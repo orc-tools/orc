@@ -1,5 +1,6 @@
 // orc-ui: Settings screen state and persistence.
 
+import { revealCreditSetup } from './secrets.js';
 import { normPath } from './config-data.js';
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
 import { defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
@@ -14,9 +15,10 @@ import { activateOrchestrate, deactivateOrchestrate } from './orchestrate.js';
 import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
 import { hideSkills, showSkills } from './secondary-screens.js';
+import { sectionTop, settingsRowHtml } from './settings-sections.js';
 import {
   MERGE_BRANCH_MODES, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, defaultShipAction, knownShipAction,
-  mergedRepoEntry, offerShipWhenDone, pendingSpotlightKey, prPushActionOf, projectMergeBranchMode, projectName,
+  mergedRepoEntry, pendingSpotlightKey, prPushActionOf, projectMergeBranchMode, projectName,
   projectSettingsHash, projectShipOverride,
   registerProjectSpotlightHandler,
   setPendingSpotlightKey, setSettingsDirty,
@@ -26,7 +28,7 @@ import {
 export {
   DEFAULT_SHIP_ACTION, MERGE_INTO_CHOICES, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, SHIP_ACTION_SETTINGS_HASH,
   defaultShipAction, mergedRepoEntry, projectMergeBranchMode,
-  offerShipWhenDone, prPushActionOf, projectName, projectOrderFromConfigPayload,
+  prPushActionOf, projectName, projectOrderFromConfigPayload,
   projectSettingsTargetHash, projectShipAction, projectShipOverride, requestDeployCommandEdit,
   requestDevServerSetup, requestSettingsSpotlight, setSettingsData, setSettingsDeferredData,
   setSettingsDirty, setSettingsRenderedHash, settingsData, settingsDeferredData, settingsDirty,
@@ -50,6 +52,7 @@ export function projectKeyFromSettingsHash(hash = location.hash.slice(1)) {
   catch { return ''; }
 }
 export function pluginIdFromSettingsHash(hash = location.hash.slice(1)) {
+  if (hash === 'settings/plugin/project-memory') return 'campaigns';
   const prefix = 'settings/plugin/';
   if (!hash.startsWith(prefix)) return null;
   try { return decodeURIComponent(hash.slice(prefix.length)); }
@@ -60,7 +63,7 @@ export function pluginIdFromSettingsHash(hash = location.hash.slice(1)) {
 export const SETTINGS_TABS = [
   { id: 'general', label: 'General', icon: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>' },
   { id: 'plugins', label: 'Plugins', icon: '<path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>' },
-  { id: 'orchestrate', label: 'Orchestrate', icon: ORCHESTRATE_MARK_PATHS },
+  { id: 'orchestrate', label: 'Swarm', icon: ORCHESTRATE_MARK_PATHS },
   { id: 'projects', label: 'Projects', icon: '<path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>' },
   { id: 'appearance', label: 'Appearance', icon: '<path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5c0-2.2-4-4-9-4Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/>' },
   { id: 'sounds', label: 'Sounds', icon: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>' },
@@ -74,13 +77,20 @@ export const SETTINGS_TABS = [
 // subroutes, and draws it into the panel's host. The panel sits after
 // Settings' form, not in it, because that screen has forms and dialogs of
 // its own that a parent form would swallow, and none of it is config.
-const SETTINGS_TAB_VIEWS = new Set(['skills']);
+// Connect Admin works the same way, for the owner of a Connect service alone.
+const SETTINGS_TAB_VIEWS = new Set(['skills', 'connect-admin']);
+export const CONNECT_ADMIN_TAB = { id: 'connect-admin', label: 'Connect Admin', icon: '<path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.3 7 9 4.1-1.7 7-4.7 7-9V6Z"/><circle cx="12" cy="10.3" r="2"/><path d="M8.8 16a3.3 3.3 0 0 1 6.4 0"/>' };
+let connectAdmin = false;
 const SETTINGS_TAB_ALIASES = {
+  swarm: 'orchestrate',
   themes: 'appearance',
   visuals: 'appearance',
   devices: 'account',
+  // Only for someone who has no such tab.
+  'connect-admin': 'account',
 };
-const settingsTabs = () => SETTINGS_TABS;
+const settingsTabs = () => connectAdmin
+  ? SETTINGS_TABS.flatMap(tab => tab.id === 'account' ? [tab, CONNECT_ADMIN_TAB] : tab) : SETTINGS_TABS;
 const TAB_ICON_ATTRS = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const settingsTabHash = id => id === 'general' ? '#settings' : `#settings/${id}`;
 // Detail routes must bypass tab-only navigation; unknown tabs fall back to General.
@@ -98,13 +108,17 @@ export function settingsAnchorFromHash(hash = location.hash.slice(1)) {
   const tab = settingsTabFromHash(hash);
   // `#settings/skills/<slug>` names a skill's page, not an element to find.
   if (!tab || SETTINGS_TAB_VIEWS.has(tab)) return null;
+  if (hash.startsWith('settings/connect-admin')) return 'connect';
   const prefixes = [
     `settings/${tab}/`,
     ...Object.entries(SETTINGS_TAB_ALIASES).filter(([, target]) => target === tab).map(([old]) => `settings/${old}/`),
   ];
   const prefix = prefixes.find(candidate => hash.startsWith(candidate));
   if (!prefix) return null;
-  try { return decodeURIComponent(hash.slice(prefix.length)) || null; }
+  try {
+    const key = decodeURIComponent(hash.slice(prefix.length));
+    return tab === 'account' && key === 'connected-devices' ? 'connect' : key || null;
+  }
   catch { return null; }
 }
 const ANCHOR_WAIT_MS = 10000;
@@ -172,7 +186,11 @@ function ringProjectSpotlight() {
     : (projectSpotlight.section === 'live-deployment' ? '[data-proj-live-deployment]' : '[data-proj-deploy]');
   const block = $('settings-view').querySelector(selector);
   if (!block) return null;
-  const target = isDevServer && block.hidden ? $('proj-wt').closest('.settings-field') : block;
+  if (!isDevServer) {
+    const details = block.matches?.('details') ? block : block.closest?.('details');
+    if (details && !details.open) details.open = true;
+  }
+  const target = isDevServer && block.hidden ? $('proj-wt').closest('.proj-wt-wrap, .settings-field') : block;
   if (isDevServer && block.hidden) projectSpotlight.fromWorktree = true;
   if (target !== spotlightNode) {
     spotlightSettingsElement(target, { stay: true });
@@ -212,10 +230,13 @@ function revealProjectSpotlight() {
     focusControl(target.querySelector('orc-switch, orc-select'));
   }
 }
+// A section of a page split into sections rests at the top, where its entry in
+// the list would put it. Anything smaller is centred, its section around it.
 function scrollAnchorIntoView(target) {
   const view = $('settings-view');
   const fits = !view || target.getBoundingClientRect().height <= view.clientHeight - 48;
-  target.scrollIntoView({ block: fits ? 'center' : 'start' });
+  if (target.matches('.settings-sections .settings-card')) sectionTop(target).scrollIntoView({ block: 'start' });
+  else target.scrollIntoView({ block: fits ? 'center' : 'start' });
 }
 function holdAnchorInView(panel, target) {
   if (typeof ResizeObserver !== 'function') return;
@@ -276,8 +297,11 @@ export function revealSettingsAnchor() {
     if (hiddenPluginPanel) {
       panel.querySelector(`[data-plugin-tab="${hiddenPluginPanel.dataset.pluginPanel}"]`)?.click();
     }
+    if (key === 'secrets') revealCreditSetup();
     scrollAnchorIntoView(target);
     holdAnchorInView(panel, target);
+    // The list beside the page lights the section this landed in.
+    target.dispatchEvent(new CustomEvent('orc:settings-anchor', { bubbles: true }));
     const shouldSpotlight = pendingSpotlightKey === key;
     if (shouldSpotlight) {
       setPendingSpotlightKey(null);
@@ -301,31 +325,68 @@ export function revealSettingsAnchor() {
   anchorWatch.observe(panel, { childList: true, subtree: true });
   anchorWatch.timer = setTimeout(stopAnchorWatch, ANCHOR_WAIT_MS);
 }
+const sectionLabel = tab => `<svg ${TAB_ICON_ATTRS}>${tab.icon}</svg><span>${tab.label}</span>`;
+const sectionsSummary = tab => `${sectionLabel(tab)}<small>All sections</small><svg ${TAB_ICON_ATTRS}>${CHEVRON_PATH}</svg>`;
+
 export function settingsTabsHtml(active) {
   const arrow = direction => {
     const label = `Show more tabs to the ${direction}`;
     return `<button type="button" class="settings-tab-arrow" data-direction="${direction}" aria-label="${label}" title="${label}" aria-controls="settings-tabs" hidden><svg ${TAB_ICON_ATTRS}>${CHEVRON_PATH}</svg></button>`;
   };
-  return `<orc-settings-rail class="cp-rail">${arrow('left')}<div id="settings-tabs" role="tablist" aria-label="Settings sections">${settingsTabs().map(tab => {
+  const current = settingsTabs().find(tab => tab.id === active);
+  return `<details id="settings-sections">
+    <summary>${sectionsSummary(current)}</summary>
+    <nav aria-label="Other settings sections">${settingsTabs().map(tab =>
+      `<a href="${settingsTabHash(tab.id)}"${tab === current ? ' hidden' : ''}>${sectionLabel(tab)}</a>`).join('')}</nav>
+  </details>
+  <orc-settings-rail class="cp-rail">${arrow('left')}<div id="settings-tabs" role="tablist" aria-label="Settings sections">${settingsTabs().map(tab => {
     const selected = tab.id === active;
-    return `<a class="cp-key" role="tab" id="settings-tab-${tab.id}" href="${settingsTabHash(tab.id)}" aria-controls="settings-panel-${tab.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><svg ${TAB_ICON_ATTRS}>${tab.icon}</svg><span>${tab.label}</span></a>`;
+    return `<a class="cp-key" role="tab" id="settings-tab-${tab.id}" href="${settingsTabHash(tab.id)}" aria-controls="settings-panel-${tab.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">${sectionLabel(tab)}</a>`;
   }).join('')}</div>${arrow('right')}</orc-settings-rail>`;
 }
 // Draws each tab-view panel (see SETTINGS_TAB_VIEWS) with its host.
+const settingsTabViewPanelHtml = (id, active) => settingsPanelHtml(id, active,
+  `<div data-settings-tab-host="${id}"><p class="settings-note" role="status">Loading…</p></div>`,
+  `settings-panel-single settings-panel-wide settings-tab-view settings-${id}-panel`);
 export function settingsTabViewPanelsHtml(active) {
-  return [...SETTINGS_TAB_VIEWS].map(id => settingsPanelHtml(id, active,
-    `<div data-settings-tab-host="${id}"><p class="settings-note" role="status">Loading…</p></div>`,
-    `settings-panel-single settings-panel-wide settings-tab-view settings-${id}-panel`)).join('');
+  return settingsTabs().filter(tab => SETTINGS_TAB_VIEWS.has(tab.id)).map(tab => settingsTabViewPanelHtml(tab.id, active)).join('');
+}
+// Adds the owner's tab, or takes it away, without redrawing the form beside it.
+export function setConnectAdmin(on) {
+  if (connectAdmin === on) return;
+  const before = settingsTabFromHash();
+  connectAdmin = on;
+  const rail = $('settings-tabs')?.parentElement;
+  if (!rail) return;
+  const tab = settingsTabFromHash() || 'general';
+  const focused = document.activeElement?.closest('#settings-tabs, #settings-sections') && document.activeElement.id;
+  $('settings-sections').remove();
+  rail.outerHTML = settingsTabsHtml(tab);
+  if (on) $('settings-body').insertAdjacentHTML('afterend', settingsTabViewPanelHtml(CONNECT_ADMIN_TAB.id, tab));
+  else $(`settings-panel-${CONNECT_ADMIN_TAB.id}`)?.remove();
+  wireSettingsTabs();
+  if (focused) $(focused)?.focus({ preventScroll: true });
+  if (tab === before) return;
+  selectSettingsTab(tab);
+  syncSettingsTabView();
+  revealSettingsAnchor();
 }
 // Draws the open tab's view into its host. Settings calls this after every
 // redraw and tab switch; route() hides the view whenever the hash leaves it.
 export function syncSettingsTabView(hash = location.hash.slice(1)) {
   const tab = settingsTabFromHash(hash);
   if (!SETTINGS_TAB_VIEWS.has(tab)) return;
+  if (tab === CONNECT_ADMIN_TAB.id) {
+    import('./connect-admin.js').then(mod => {
+      const host = document.querySelector(`[data-settings-tab-host="${tab}"]`);
+      if (host && settingsTabFromHash() === tab) mod.showConnectAdmin(host, location.hash.slice(1));
+    }).catch(() => {});
+    return;
+  }
   const own = hash === `settings/${tab}` || hash.startsWith(`settings/${tab}/`);
   showSkills(own ? hash : `settings/${tab}`);
 }
-export function settingsPanelHtml(id, active, inner, className = 'settings-masonry') {
+export function settingsPanelHtml(id, active, inner, className = '') {
   return `<div role="tabpanel" id="settings-panel-${id}" class="settings-panel ${className}" aria-labelledby="settings-tab-${id}"${id === active ? '' : ' hidden'}>${inner}</div>`;
 }
 // Every panel stays in the form so buildConfigFromForm() and the autosave
@@ -339,17 +400,34 @@ export function selectSettingsTab(id) {
     if (panel) panel.hidden = !selected;
     if (selected) tab.closest('orc-settings-rail').reveal(tab);
   }
-  const actions = $('settings-actions');
-  if (actions) actions.hidden = SETTINGS_TABS_SAVING_THEMSELVES.has(id);
+  const sections = $('settings-sections');
+  sections.querySelector('summary').innerHTML = sectionsSummary(settingsTabs().find(tab => tab.id === id));
+  for (const link of sections.querySelectorAll('a')) link.hidden = link.hash === settingsTabHash(id);
+  sections.open = false;
+  syncSettingsActions(id);
   if (id === 'instructions') activateInstructions();
   else deactivateInstructions();
   if (id === 'orchestrate') activateOrchestrate();
   else deactivateOrchestrate();
-  if (id === 'integrations') activateIntegrations();
+  if (id === 'integrations' || id === 'account') activateIntegrations(id);
   else deactivateIntegrations();
   if (id !== 'skills') hideSkills();
 }
 export function wireSettingsTabs() {
+  const sections = $('settings-sections');
+  const close = () => {
+    sections.open = false;
+    sections.querySelector('summary').focus({ preventScroll: true });
+  };
+  sections.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !sections.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  });
+  sections.addEventListener('click', event => {
+    if (event.target.closest('a') && !event.metaKey && !event.ctrlKey && !event.shiftKey) close();
+  });
   const list = $('settings-tabs');
   if (list) list.parentElement.reveal(list.querySelector('[aria-selected="true"]'));
   list?.addEventListener('keydown', event => {
@@ -579,10 +657,6 @@ export function writeDefaultShipAction(config, key, value) {
   const action = knownShipAction(value);
   if (action) config[key] = action;
 }
-export function writeOfferShipWhenDone(config, checked) {
-  if (checked) delete config.offerShipWhenDone;
-  else config.offerShipWhenDone = false;
-}
 export function writePrPushAction(config, value) {
   if (knownPrPushAction(value) === defaultPrPushAction()) delete config.prPushAction;
   else config.prPushAction = knownPrPushAction(value);
@@ -616,8 +690,6 @@ export function shipDefaultCardHtml(config, projects) {
         </orc-select>
         <p class="settings-hint" id="hint-ship-action">Every project uses this, new ones too, unless it has its own.</p>
         ${overridesHtml}
-        <orc-switch class="settings-check" id="set-offer-ship-when-done" name="set-offer-ship-when-done" label="Offer Ship when done" aria-describedby="hint-offer-ship-when-done" ${offerShipWhenDone(config) ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-offer-ship-when-done">Adds a Ship when done button to the composer and Chat, to skip planning and ship as soon as a build finishes.</p>
       </section>
       <section class="ship-settings-group" aria-labelledby="title-pr-push-action">
         <p class="ship-settings-title" id="title-pr-push-action">Push to a PR</p>
@@ -789,9 +861,9 @@ export function writeProjectBoolean(base, field, checked) {
   if (checked !== defaultValue) base[field.key] = checked;
 }
 
-export const SETTINGS_TABS_WITHOUT_CONFIG = new Set(['appearance', 'instructions', 'skills', 'orchestrate']);
+export const SETTINGS_TABS_WITHOUT_CONFIG = new Set(['appearance', 'instructions', 'skills', 'orchestrate', 'connect-admin']);
 // Tabs that save each change themselves, so Settings' Save bar stays hidden.
-export const SETTINGS_TABS_SAVING_THEMSELVES = new Set(['instructions', 'orchestrate']);
+export const SETTINGS_TABS_SAVING_THEMSELVES = new Set(['instructions', 'orchestrate', 'connect-admin']);
 // A fresh /api/config that landed while such a tab showed. The form keeps the
 // data it was built from until the next tab or detail rebuilds it.
 let settingsInited = false;
@@ -804,7 +876,11 @@ export const setSettingsSaving = value => { settingsSaving = value; };
 export let settingsSaveQueued = false;
 export const setSettingsSaveQueued = value => { settingsSaveQueued = value; };
 export let settingsPendingConfig = null;
-export const setSettingsPendingConfig = value => { settingsPendingConfig = value; };
+let saveStatus = null;
+export const setSettingsPendingConfig = value => {
+  settingsPendingConfig = value;
+  if (!value) saveStatus = null;
+};
 export let settingsSaveTimer = null;
 export const setSettingsSaveTimer = value => { settingsSaveTimer = value; };
 export let settingsRevision = 0;
@@ -822,8 +898,16 @@ export const settingsStatusBarHtml = () => `<div id="settings-actions">
 // busy, saved, warn or error. The element is looked up afresh, since a save
 // can outlive the form it started in.
 export function paintSettingsStatus(text, tone = '', state = tone || (text ? 'busy' : 'idle')) {
+  saveStatus = { text, tone, state };
+  syncSettingsActions();
+}
+
+export function syncSettingsActions(tab = settingsTabFromHash()) {
   const status = $('settings-status');
   if (!status) return;
+  const { text, tone, state } = saveStatus || { text: '', tone: '', state: 'idle' };
+  $('settings-actions').hidden = SETTINGS_TABS_SAVING_THEMSELVES.has(tab) && !text;
+  $('settings-retry-save').hidden = state !== 'error';
   status.className = tone ? `settings-note ${tone}` : 'settings-note';
   // Writing the same words again would have a screen reader repeat them on
   // every key typed.
@@ -886,7 +970,7 @@ function paintSettingsSkin() {
 window.addEventListener('orc-theme-painted', paintSettingsSkin);
 window.addEventListener('orc-plugins-changed', paintSettingsSkin);
 
-export function settingsHeaderHtml({ version = settingsData?.version || '', breadcrumb = false, backHref = breadcrumb ? '#settings' : '', backLabel = 'Back to settings', headerId = '', skin = settingsSkinLabel() } = {}) {
+export function settingsHeaderHtml({ version = settingsData?.version || '', breadcrumb = false, backHref = breadcrumb ? '#settings' : '', backLabel = 'Back to settings', headerId = '', skin = settingsSkinLabel(), projectHeaderHtml = '' } = {}) {
   const versionBadge = breadcrumb
     ? `<span id="changelog-version" class="settings-version"${version ? ` aria-label="Version ${esc(version)}"` : ' hidden'}>${esc(version)}</span>`
     : `<a id="settings-version" class="settings-version" href="#changelog"${version ? ` aria-label="View changelog for version ${esc(version)}"` : ' hidden'}>${esc(version)}</a>`;
@@ -899,7 +983,7 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
   const searchButton = breadcrumb ? '' : `<button type="button" id="settings-search-btn" class="settings-search-trigger" aria-label="Search settings (${searchKey})" aria-haspopup="dialog" aria-keyshortcuts="${isMac ? 'Meta+F' : 'Control+F'}">${SETTINGS_SEARCH_ICON}<span class="settings-search-trigger-label">Search settings…</span><kbd class="settings-search-trigger-kbd" aria-hidden="true">${searchKey}</kbd></button>`;
   const id = headerId || (breadcrumb ? 'changelog-head' : 'settings-head');
   if (backHref) {
-    return `<header id="${id}" class="settings-head settings-head-sub"><nav class="settings-breadcrumb" aria-label="Breadcrumb"><a class="settings-back" href="${esc(backHref)}">${SETTINGS_BACK_ICON}<span data-back-label>${esc(backLabel)}</span></a></nav><div class="settings-head-actions"><h2 class="settings-sub-label" tabindex="-1">Settings</h2>${versionRow}${searchButton}${themeButton}</div></header>`;
+    return `<header id="${id}" class="settings-head settings-head-sub${projectHeaderHtml ? ' settings-head-project' : ''}"><nav class="settings-breadcrumb" aria-label="Breadcrumb"><a class="settings-back" href="${esc(backHref)}">${SETTINGS_BACK_ICON}<span data-back-label>${esc(backLabel)}</span></a></nav>${projectHeaderHtml}<div class="settings-head-actions"><h2 class="settings-sub-label" tabindex="-1">Settings</h2>${versionRow}${searchButton}${themeButton}</div></header>`;
   }
   const readout = (name, value, extra = '') => `<div class="cp-readout"${extra}><span class="cp-readout-name">${name}</span>${value}</div>`;
   const skinChip = `<a id="settings-skin" class="cp-skin" href="${esc(settingsSkinHref())}" aria-label="Theme: ${esc(skin)}. Open Appearance">${SETTINGS_SKIN_ICON}<span data-skin-label>${esc(skin)}</span></a>`;
@@ -978,6 +1062,9 @@ export function showSettings() {
   $('settings-view').hidden = false;
   setSettingsViewActive(true);
   $('settings-btn').setAttribute('label', 'Close settings');
+  if (['#settings/plugin/github', '#settings/integrations/github', '#settings/plugins/plugin-github'].includes(location.hash)) {
+    history.replaceState(history.state, '', '#settings/account/github');
+  }
   const requestedHash = location.hash.slice(1);
   if (!settingsInited || !settingsData) {
     settingsInited = true;
@@ -1020,6 +1107,7 @@ export function showSettings() {
 }
 export function hideSettings() {
   const keepPendingForm = settingsDirty || settingsSaving || settingsSaveTimer !== null;
+  $('settings-sections')?.removeAttribute('open');
   window.orcCloseSettingsSearch?.();
   endProjectSpotlight();
   clearSettingsSpotlight();
@@ -1120,7 +1208,7 @@ export function hideChangelog() { $('changelog-view').hidden = true; }
 
 export const STARTED_RUN_OPTIONS = [
   { value: 'open', label: 'Open it', hint: 'Go straight to the new run’s Chat.' },
-  { value: 'background', label: 'Open in background', hint: 'Stay in the composer while the run continues in the sidebar.' },
+  { value: 'background', label: 'Send to background', hint: 'Stay in the composer while the run continues in the sidebar.' },
 ];
 export const startedRunOption = ui => STARTED_RUN_OPTIONS.find(option => option.value === ui.startedRun) || STARTED_RUN_OPTIONS[0];
 export const STARTED_RUN_KEY = SHORTCUT_IS_MAC ? '⌘Enter' : 'Ctrl+Enter';
@@ -1138,14 +1226,11 @@ export function costCurrencyCardHtml(ui) {
   const rateText = rate
     ? `Today’s rate: $1 is £${rate.usdToGbp.toFixed(4)}${rate.date ? `, the European Central Bank’s for ${esc(rate.date)}` : ''}.`
     : 'Orc has no rate yet, so costs stay in dollars until it fetches one.';
-  return `<div class="settings-card" data-settings-anchor="costs">
+  return `<div class="settings-card" data-settings-anchor="costs" data-section-icon="cost">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Costs</legend>
-      <div class="settings-field">
-        <span aria-hidden="true">Show costs in</span>
-        <orc-segmented id="set-cost-currency" label="Show costs in" aria-describedby="hint-cost-currency" value="${value}"><button type="button" value="usd">Dollars ($)</button><button type="button" value="gbp">Pounds (£)</button></orc-segmented>
-      </div>
-      <p class="settings-hint" id="hint-cost-currency">Every cost Orc shows is worked out in US dollars at API prices. Pounds convert with a rate Orc fetches once a day. ${rateText}</p>
+      ${settingsRowHtml('Show costs in', `<orc-segmented id="set-cost-currency" label="Show costs in" aria-describedby="hint-cost-currency" value="${value}"><button type="button" value="usd">Dollars ($)</button><button type="button" value="gbp">Pounds (£)</button></orc-segmented>`,
+        { hint: `Every cost Orc shows is worked out in US dollars at API prices. Pounds convert with a rate Orc fetches once a day. ${rateText}`, hintId: 'hint-cost-currency' })}
     </fieldset>
     </div>`;
 }

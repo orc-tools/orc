@@ -48,7 +48,7 @@
   font-family: var(--laptop-switch-font, inherit);
   text-shadow: none; letter-spacing: normal; text-transform: none;
 }
-#laptop-switch.is-fading { opacity: 0; transition: opacity 200ms ease-out; }
+#laptop-switch.is-fading { opacity: 0; transition: opacity 140ms ease-out; }
 .laptop-switch-laptop { display: flex; flex-direction: column; align-items: center; margin-bottom: 16px; }
 /* A share of the window each way, so the drawn screen has the window's own
    shape, but never narrower than a laptop's: a phone's tall window would
@@ -62,20 +62,19 @@
   height: calc(var(--ls-share) * 1vh); height: calc(var(--ls-share) * 1dvh);
   border: 3px solid var(--ls-text); border-radius: 4px;
   background: color-mix(in srgb, var(--ls-accent) 10%, var(--ls-bg));
-  transition: background-color 160ms ease-out;
+  transition: background-color 70ms ease-out;
 }
 .laptop-switch-screen::after {
   content: ''; position: absolute; inset: 0; transform: translateX(-100%);
   background: linear-gradient(100deg, transparent 18%, color-mix(in srgb, var(--ls-accent) 62%, transparent) 50%, transparent 82%);
-  animation: laptop-switch-sweep 1600ms cubic-bezier(.45, 0, .25, 1) var(--laptop-switch-phase, 0ms) infinite;
-  transition: opacity 120ms ease-out;
+  animation: orc-sweep 1600ms cubic-bezier(.45, 0, .25, 1) var(--laptop-switch-phase, 0ms) infinite;
+  transition: opacity 60ms ease-out;
 }
 .laptop-switch-laptop::after {
   content: ''; width: 126%; height: 5px; margin-top: 2px; border-radius: 1px 1px 6px 6px; background: var(--ls-text);
 }
 #laptop-switch.is-ready .laptop-switch-screen { background: color-mix(in srgb, var(--ls-accent) 42%, var(--ls-bg)); }
 #laptop-switch.is-ready .laptop-switch-screen::after { opacity: 0; }
-@keyframes laptop-switch-sweep { to { transform: translateX(100%); } }
 @keyframes laptop-switch-pulse { from { opacity: .25; } to { opacity: .8; } }
 #laptop-switch-name { margin: 0; max-width: min(100%, 28ch); font-size: clamp(20px, 2.2vw, 26px); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
 #laptop-switch-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ls-muted); }
@@ -99,8 +98,21 @@
 }
 #laptop-switch-failed[hidden] { display: none; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  #laptop-switch { --ls-share: 18; }
-  #laptop-switch-cancel { min-height: 44px; padding-inline: 22px; }
+  #laptop-switch {
+    --ls-share: 18;
+    justify-content: flex-start; overflow-y: auto; overscroll-behavior: contain;
+    padding: max(16px, var(--orc-safe-top, 0px)) max(24px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  }
+  #laptop-switch > * { flex: none; overflow-wrap: anywhere; }
+  #laptop-switch-note, #laptop-switch-cancel { max-width: 100%; }
+  #laptop-switch .laptop-switch-laptop { margin-top: auto; }
+  #laptop-switch-failed {
+    right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
+    max-width: calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere;
+  }
+  #laptop-switch-cancel { min-height: 44px; padding-inline: 22px; margin-bottom: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .laptop-switch-screen::after {
@@ -117,3 +129,38 @@
 }
 /* Leaving, the page is the old layer and has to shrink over the cover. */
 :root[data-laptop-switch="pull"]::view-transition-old(root) { z-index: 1; }
+
+#computer-picker {
+  width: min(880px, calc(100% - 16px)); max-width: none;
+  padding: 0; border: 0; background: transparent; color: var(--heading);
+}
+#computer-picker::backdrop { background: rgb(0 0 0 / .48); }
+.computer-picker-frame, #computer-picker footer {
+  background: var(--panel); border: 1px solid var(--border);
+}
+.computer-picker-frame { border-radius: var(--dialog-radius, 12px); padding: 10px; }
+#computer-picker-title { margin: 0 2px 7px; font-size: 14px; font-weight: 600; }
+.computer-picker-choices {
+  display: flex; align-items: flex-start; justify-content: safe center; gap: 6px; overflow-x: auto;
+}
+.computer-picker-choices button {
+  flex: 0 0 calc((100% - 12px) / 3); min-width: 0; padding: 2px;
+  border: 2px solid transparent; border-radius: 8px; overflow-wrap: anywhere;
+  text-align: start; color: inherit; background: transparent; cursor: var(--orc-cursor-pointer, pointer);
+  font: 600 13px/1.4 var(--orc-font-sans);
+}
+.computer-picker-choices button:focus { border-color: var(--accent); outline: none; }
+.computer-picker-preview {
+  display: grid; place-items: center; aspect-ratio: 1280 / 710; background: var(--bg); border-radius: 5px;
+  overflow: hidden; margin-bottom: 3px;
+}
+.computer-picker-preview > * { grid-area: 1 / 1; }
+.computer-picker-preview > span { color: var(--muted-strong); text-transform: capitalize; }
+.computer-picker-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.computer-picker-choices small { margin-inline-start: 6px; color: var(--muted-strong); font-size: 11px; font-weight: 400; }
+#computer-picker footer {
+  display: flex; justify-content: center; gap: 12px; width: fit-content;
+  margin: 7px auto 0; border-radius: 24px; padding: 5px 13px;
+  font-size: 12px; color: var(--muted-strong);
+}
+#computer-picker kbd { font: inherit; font-weight: 600; color: var(--text); }

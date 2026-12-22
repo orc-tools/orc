@@ -1,7 +1,7 @@
 // Synthwave mode. data-synthwave on <html> is the whole switch: theme.css
 // repaints the shell and the artifact pages from it, and this module stands
 // the drawn sunset behind the page (stars, haze, the sun's bands, clouds,
-// hills, the grid floor and palms) and adds click strikes, press trails and
+// skyline, road, grid floor and palms) and adds click strikes, press trails and
 // typing sparks. Every picture and every movement is theme.css's; the pieces
 // made here only give them somewhere to be.
 
@@ -9,17 +9,13 @@ import { defineFunMode } from '/js/fun-modes.js';
 
 const SYNTHWAVE_SET_ID = 'synthwave-set';
 const SYNTHWAVE_DRAWN_WIDTH = 1300;
-// The stars large enough to have points: where each stands in main, as
-// shares of its width and height, and how large it is. The first five stand
-// along the top of the new-run screen, where a run's title would be, so they
-// come out there only. The rest stand in the margins either side of the
-// composer, which are the transcript's margins too.
+// The large stars twinkle only on the new conversation screen.
 const SYNTHWAVE_STARS = [
-  { x: '4.6%', y: '6%', s: .8, show: true },
-  { x: '21.2%', y: '4%', s: .55, show: true },
-  { x: '50.8%', y: '3.5%', s: .6, show: true },
-  { x: '72.9%', y: '5.5%', s: 1, show: true },
-  { x: '92%', y: '7%', s: .85, show: true },
+  { x: '4.6%', y: '6%', s: .8 },
+  { x: '21.2%', y: '4%', s: .55 },
+  { x: '50.8%', y: '3.5%', s: .6 },
+  { x: '72.9%', y: '5.5%', s: 1 },
+  { x: '92%', y: '7%', s: .85 },
   { x: '6.5%', y: '30%', s: .6 },
   { x: '94.5%', y: '24%', s: .8 },
   { x: '2.8%', y: '52%', s: .5 },
@@ -78,7 +74,7 @@ function synthwaveSetLayer({ piece }) {
   set.id = SYNTHWAVE_SET_ID;
   set.setAttribute('aria-hidden', 'true');
   const show = name => 'synthwave-' + name + ' synthwave-show';
-  SYNTHWAVE_STARS.forEach((star, i) => set.append(piece(star.show ? show('star') : 'synthwave-star', {
+  SYNTHWAVE_STARS.forEach((star, i) => set.append(piece(show('star'), {
     '--x': star.x,
     '--y': star.y,
     '--s': String(star.s),
@@ -93,19 +89,26 @@ function synthwaveSetLayer({ piece }) {
     sun.append(band);
   }
   const floor = piece('synthwave-floor');
-  const grid = piece('synthwave-grid');
+  const grid = piece(show('grid'));
   grid.append(piece('synthwave-rays'));
   for (let i = 0; i < SYNTHWAVE_FLOOR_LINES; i++) grid.append(piece('synthwave-line'));
   floor.append(piece('synthwave-shine'), grid);
+  const skyline = side => {
+    const city = piece('synthwave-range synthwave-' + side);
+    const road = piece('synthwave-road');
+    road.append(piece('synthwave-stripes'));
+    city.append(road);
+    return city;
+  };
   land.append(
-    piece('synthwave-haze'),
+    piece(show('haze')),
     piece(show('glow')),
     ...SYNTHWAVE_CLOUDS.map(place => piece(show('cloud'), place)),
     sun,
-    piece('synthwave-ridge'),
-    piece('synthwave-range synthwave-left'),
-    piece('synthwave-range synthwave-right'),
-    piece('synthwave-horizon'),
+    piece(show('ridge')),
+    skyline('left'),
+    skyline('right'),
+    piece(show('horizon')),
     floor,
     ...SYNTHWAVE_PALMS.map(place => piece(show('palm'), place)),
     piece(show('meteor')),

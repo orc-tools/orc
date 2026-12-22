@@ -17,6 +17,10 @@ from project_trust import ProjectTrustError as InitError, atomic_write_json, rea
 import config_guard
 import project_settings
 import project_setup
+import windows_host
+import ubuntu_storage
+import ubuntu_copy
+import ubuntu_disk
 
 
 SETUP_VERSION = project_setup.SETUP_VERSION
@@ -389,7 +393,7 @@ def ignore_agent_files(target: Path, block: str = AGENT_IGNORE) -> None:
 
 
 def save_configuration(
-    target: Path, use_defaults: bool, interactive: bool,
+    target: Path, use_defaults: bool, interactive: bool, imported=None,
 ) -> tuple[bool, dict, bool]:
     path = home() / ".orc" / "config.json"
     config = read_config(path)
@@ -407,6 +411,8 @@ def save_configuration(
     for alias in aliases:
         repos.pop(alias, None)
     repos[key] = entry
+    if imported:
+        config.setdefault(ubuntu_storage.KEY, {}).setdefault("aliases", {})[imported] = key
     refusal = config_guard.test_refusal(path)
     if refusal:
         raise InitError(refusal)
@@ -553,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
             "task handoff needs --harness codex or --harness claude"
         )
 
-    target = expand_path(arguments.path)
+    target = expand_path(windows_host.project_path(arguments.path))
     if target.exists() and not target.is_dir():
         raise InitError(f"target is not a directory: {target}")
     if arguments.set_attribution:
@@ -565,6 +571,28 @@ def main(argv: list[str] | None = None) -> int:
             allow_attribution(target)
         print(f"Agent attributions {arguments.set_attribution}: {target}")
         return 0
+    imported = None
+    if windows_host.WSL:
+        config = read_config(home() / ".orc/config.json")
+        key = ubuntu_storage.active(config, portable(target))
+        target = expand_path(key)
+        saved = ubuntu_storage.state(config)
+        reason = ubuntu_storage.blocked(config, key)
+        if reason:
+            raise InitError(reason)
+        if key not in config.get("repos", {}) and (ubuntu_disk.windows_folder(target) or saved.get("disk")):
+            try:
+                root = ubuntu_disk.root(saved, create=True)
+                if not target.exists():
+                    target = root / target.name
+                    if os.path.lexists(target):
+                        raise InitError(f"Ubuntu destination is occupied: {target}")
+                elif not target.is_relative_to(root) or ubuntu_disk.windows_folder(target):
+                    reject_ancestor_repository(target)
+                    imported = key
+                    target = ubuntu_copy.prepare([target], root)[0].destination
+            except ubuntu_storage.ERRORS as exc:
+                raise InitError(str(exc)) from exc
     reject_ancestor_repository(target)
     created = not target.exists()
     originally_empty = target.is_dir() and not any(
@@ -578,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
 
     interactive = sys.stdin.isatty()
     fresh, entry, reconfigured = save_configuration(
-        main_repo(target), arguments.defaults, interactive
+        main_repo(target), arguments.defaults, interactive, imported
     )
     # A fresh setup and an answered rerun both write their project files; a
     # non-interactive rerun stays a read-only settings review. They land before

@@ -1,4 +1,5 @@
 import { esc } from '/js/core.js';
+import { secretStoreName } from '/js/platform.js';
 
 export const CALENDAR_GLYPH = '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>';
 const FEED_MARK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CALENDAR_GLYPH}</svg>`;
@@ -68,7 +69,7 @@ export function connectForm(submitLabel, { prefix = 'calendar', embedded = false
       <input id="${prefix}-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off" required placeholder="https://… or webcal://…" aria-describedby="${prefix}-url-hint ${prefix}-connect-error">
       <button type="${embedded ? 'button' : 'submit'}" id="${prefix}-connect" class="cal-primary" data-label="${esc(submitLabel)}">${esc(submitLabel)}</button>
     </div>
-    <p id="${prefix}-url-hint" class="cal-note">Orc keeps the address in the macOS Keychain and only reads it on this Mac. Treat it like a password.</p>
+    <p id="${prefix}-url-hint" class="cal-note">Orc keeps the address in the ${secretStoreName()} and only reads it on this computer. Treat it like a password.</p>
     <p id="${prefix}-connect-error" class="cal-error" role="alert"></p>
   </${tag}>`;
 }
@@ -84,7 +85,7 @@ export function mountConnections(card, pluginSignal, changed) {
       'Read-only meetings from iCal addresses, for Google Calendar, Outlook, iCloud and any other calendar. Orc never changes these.')}
     <div data-calendar-list></div>
     <div data-calendar-form hidden>${connectForm('Connect', { prefix: 'calendar-settings', embedded: true })}</div>
-    <p class="settings-note" data-calendar-remote hidden>Add the calendar address in Orc on the Mac that runs it. Network viewers can read meetings but cannot manage connections.</p>
+    <p class="settings-note" data-calendar-remote hidden>Add the calendar address in Orc on the computer that runs it. Network viewers can read meetings but cannot manage connections.</p>
     <a href="#calendar" class="cal-settings-link">Open Calendar</a>
     <orc-accordion class="cal-provider-help" label="Find your iCal address · Google, Outlook, iCloud or another calendar"><div class="cal-help-body">${connectSteps({ prefix: 'calendar-settings-help' })}</div></orc-accordion>
   </fieldset>`;
@@ -170,7 +171,7 @@ export function mountConnections(card, pluginSignal, changed) {
   }, { signal });
   list.addEventListener('click', async event => {
     const button = event.target.closest('[data-disconnect]');
-    if (!button || !local || busy || !confirm('Disconnect this calendar? Orc removes its address from the Keychain.')) return;
+    if (!button || !local || busy || !confirm(`Disconnect this calendar? Orc removes its address from the ${secretStoreName()}.`)) return;
     busy = true;
     button.disabled = true;
     status.textContent = 'Disconnecting…';

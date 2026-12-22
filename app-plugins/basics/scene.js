@@ -2,8 +2,8 @@
 // paper (the plain choreography in ui/js/scene-poses.js), an accent rule draws
 // out from the seam, the run's title and one word land in ink, and a tick
 // draws in the accent. It is a 2D canvas, so the gallery's export can copy it
-// frame by frame like any other scene. Plan reveal, All settled and the
-// Factory floor stay off in Basics, so it names only the two send-offs.
+// frame by frame like any other scene. The Factory floor stays off in Basics,
+// so it names only the two send-offs.
 export default {
   yeet: (container, title, word) => createScene(container, title, word ?? 'Merged', 3.32),
   pr: (container, title, word) => createScene(container, title, word ?? 'PR opened', 3.05),

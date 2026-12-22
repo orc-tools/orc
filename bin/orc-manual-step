@@ -29,16 +29,14 @@ def run_dir_for(args):
     return run_dir_args.resolve(args, "orc-manual-step")
 
 
-def deploy_command_for(run_dir):
+def deploy_advice_for(run_dir):
     try:
         meta = json.loads((Path(run_dir) / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
+        return "", ""
     if not isinstance(meta, dict):
-        return ""
-    repo = meta.get("mainRepoPath") or meta.get("repoPath")
-    return project_settings.deploy_command(
-        project_settings.entry(repo, os.environ.get("ORC_CONFIG_DIR")))
+        return "", ""
+    return project_settings.deploy_advice(meta, os.environ.get("ORC_CONFIG_DIR"))
 
 
 def add(args):
@@ -49,12 +47,18 @@ def add(args):
                             follow_up=args.follow_up)
     message = (
         "Recorded step %s: %s. Orc lists it in this run's Chat and will not settle the run "
-        "until the user ticks or skips it. Name it in your reply too. If the user asks you to run "
-        "it, run it and then `orc-manual-step done %s`."
-        % (step["id"], step["title"], step["id"])
+        "until the user ticks or skips it. Name it in your reply too."
+        % (step["id"], step["title"])
     )
-    if not args.follow_up:
-        deploy_cmd = deploy_command_for(run_dir)
+    guidance, deploy_cmd = ("", "") if args.follow_up else deploy_advice_for(run_dir)
+    if guidance:
+        message += (
+            " %s Keep uncovered operator steps. Only if this step is already covered on this branch, "
+            "remove it with `orc-manual-step remove %s`." % (guidance, step["id"])
+        )
+    else:
+        message += (" If the user asks you to run it, run it and then `orc-manual-step done %s`."
+                    % step["id"])
         if deploy_cmd:
             message += (
                 " Note: this project's Deploy after merge already runs `%s` once a merge reaches origin. "

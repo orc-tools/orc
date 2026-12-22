@@ -26,6 +26,7 @@ import {
 } from './skills-model.js';
 import { crestSvg } from './skills-crest.js';
 import { ICON_ATTRS, SKILLS_HASH, harnessChipsHtml, skillListHtml, skillTagsHtml } from './skills-list.js';
+import { shortcutKeyLabel } from './shortcuts.js';
 
 export const TRASH_PATH = '~/.orc/skills-manager/.trash';
 
@@ -64,7 +65,7 @@ function relativeOrNever(iso) {
 
 export function addHintHtml(text) {
   const hint = detectSkillInputKind(text);
-  const paste = 'Press <kbd class="skills-kbd">⌘V</kbd> anywhere on this screen to paste and add.';
+  const paste = `Press <kbd class="skills-kbd">${shortcutKeyLabel('Mod+V')}</kbd> anywhere on this screen to paste and add.`;
   return hint.valid
     ? `<span class="skills-detected">Detected ${esc(hint.label)}: <code class="skills-mono" translate="no">${esc(hint.summary)}</code></span>`
     : `<span>Takes a GitHub repo or subfolder, a <code class="skills-mono" translate="no">skills.sh</code> link, <code class="skills-mono" translate="no">npx skills add</code>, a raw <code class="skills-mono" translate="no">SKILL.md</code> URL or a local folder.</span> <span>${paste}</span>`;
@@ -93,7 +94,7 @@ function addOpen(state) {
 function addRegion(state) {
   if (!state.snapshot) return { html: '' };
   if (!canManage(state)) {
-    return { html: '<p class="skills-note">Open Orc on this Mac to add, move, update or sync skills.</p>' };
+    return { html: '<p class="skills-note">Open Orc on this computer to add, move, update or sync skills.</p>' };
   }
   if (!addOpen(state)) return { html: '' };
   const projects = state.snapshot.projects || [];
@@ -135,7 +136,7 @@ function tidyRegion(state) {
   const manage = canManage(state);
   const syncing = state.busyKey === 'sync-all';
   return `<section class="skills-tidy" aria-label="Sync all">
-    <p><strong>${esc(line.lead)}</strong> ${manage ? esc(line.text) : 'Open Orc on this Mac to sync them.'}</p>
+    <p><strong>${esc(line.lead)}</strong> ${manage ? esc(line.text) : 'Open Orc on this computer to sync them.'}</p>
     ${manage ? `<button type="button" class="settings-btn-inline skills-primary" id="skills-sync-all-btn" data-act="sync-all" ${state.busyKey ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync all'}</button>` : ''}
   </section>`;
 }

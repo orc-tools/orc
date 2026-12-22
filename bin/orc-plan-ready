@@ -6,11 +6,12 @@
 A plan run (skills/orc-plan/SKILL.md) writes planning/planning.mdx and stops
 for the user to read it. This is the one command that makes that stop. It
 refuses a plan that is missing a part, runs past one screen, or names a
-picture that is not in the run folder (ui/plan_check.py), and prints each
-reason. Otherwise it sets planning.state to "complete" and opens the planning
-gate, so the plan page offers Start work. When the plan has a saved Claude
-artifact that updates with each revision (ui/plan_exports.py), it starts that
-update. `--check` only checks.
+picture that is not in the run folder (ui/plan_check.py), and an ordinary
+plan without its build brief (planning/build-brief.md) or with one that
+misses a part, runs long or names too many hand-offs, and prints each reason.
+Otherwise it sets planning.state to "complete" and opens the planning gate,
+so the plan page offers Start work. When the plan has a saved Claude artifact
+that updates with each revision (ui/plan_exports.py), it starts that update. `--check` only checks.
 """
 
 import argparse
@@ -34,12 +35,24 @@ QUESTIONS = "planning-questions.json"
 ROUTE = "planning-session"
 
 
+def brief_problems(run_dir):
+    """Why the plan's build brief is not ready, or nothing when it is."""
+    try:
+        brief = (run_dir / plan_check.BRIEF).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ["Write the build brief in `%s` (skills/orc-plan/brief.md)." % plan_check.BRIEF]
+    except (OSError, UnicodeDecodeError) as exc:
+        return ["The build brief cannot be read: %s" % exc]
+    return plan_check.brief_check(brief)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="orc-plan-ready")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--title", help="the run's title, at most 80 characters")
     parser.add_argument("--check", action="store_true",
                         help="check the plan and change nothing")
+    parser.add_argument("--prototype", metavar="SHA256", help="include this orc-worktree prototype save result")
     design = parser.add_mutually_exclusive_group()
     design.add_argument("--design", choices=("preview", "compare", "plan"),
                         help="publish planning/design.json as a visual round")
@@ -79,6 +92,17 @@ def main():
         print("orc-plan-ready: %s" % exc, file=sys.stderr)
         return 1
     problems = plan_check.check(text, run_dir)
+    if meta.get("designMode") is not True:
+        problems += brief_problems(run_dir)
+    if args.prototype:
+        import plan_prototype
+        try:
+            repo = plan_prototype.planning_repo(meta)
+            saved, _, _ = plan_prototype.load(run_dir, args.prototype)
+            if saved.get("project") != str(repo):
+                problems.append("Prototype belongs to a different project.")
+        except (OSError, ValueError) as exc:
+            problems.append(f"Cannot include prototype: {exc}")
     if problems:
         print("orc-plan-ready: the plan is not ready to read:", file=sys.stderr)
         for problem in problems:
@@ -91,6 +115,10 @@ def main():
     preview = args.design == "preview"
     meta["planning"] = {**planning, "state": "preview" if preview else "complete",
                         "round": planning.get("round", 0)}
+    # A new revision gets only the experiment the planner explicitly attached.
+    meta["planning"].pop("prototype", None)
+    if args.prototype:
+        meta["planning"]["prototype"] = args.prototype
     if record:
         meta["planning"].update(
             designStage=record["stage"],

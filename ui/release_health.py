@@ -13,8 +13,8 @@ check needs no running viewer and touches none of the user's runs. That
 server must answer the page and the APIs every screen loads first, and
 still answer a moment later, so a release that crashes on start or soon
 after never stays installed. When the installer restarted the default
-viewer onto the release, that viewer must answer the same way, except that
-its run list may still be loading.
+viewer onto the release, check the slim config and live list a window loads
+at startup. Its run list may still be loading.
 
 Python 3.9 runs this on a Mac with only Apple's Command Line Tools.
 """
@@ -32,14 +32,13 @@ import time
 import urllib.error
 import urllib.request
 
-PATHS = ('', 'api/app', 'api/runs', 'api/config')
-# The restarted viewer reads every run folder before its first run list, which
-# takes a minute on a few thousand runs on a busy Mac. A viewer that answers
-# the other paths and is still building the list is up, not broken: rolling
-# it back would only cost a second cold start, and the automatic retry would
-# repeat both every few minutes. The empty-home boot holds the list to the
-# same deadline as the other paths.
-VIEWER_LOADING_PATHS = ('api/runs',)
+# Ask for config before the first list can start a full scan. Require an
+# answer from the app endpoint even after a slow list, to catch a hung viewer.
+PATHS = ('', 'api/config', 'api/runs', 'api/app')
+VIEWER_HEADERS = {
+    'api/config': {'X-Orc-Config-Scope': 'slim'},
+    'api/runs': {'X-Orc-Runs-Part': 'live'},
+}
 BOOT_SECONDS = 30
 SETTLE_SECONDS = 2
 REQUEST_SECONDS = 5
@@ -77,20 +76,23 @@ def timed_out(error):
     return isinstance(error, socket.timeout) or isinstance(getattr(error, 'reason', None), socket.timeout)
 
 
-def unanswered(url, loading=(), request=REQUEST_SECONDS):
-    """The first of PATHS that url does not answer with 200, as a reason,
-    or '' when it answers them all. A path in loading may also run past
-    request seconds, which says the server is up but still working on it."""
+def unanswered(url, viewer=False, request=REQUEST_SECONDS):
+    """Require 200 on every path except a restarted viewer's still-loading list."""
     for path in PATHS:
+        headers = VIEWER_HEADERS.get(path, {}) if viewer else {}
+        # Even slim config counts runs per project. Give that first scan
+        # time to finish instead of starting another copy every five seconds.
+        timeout = 2 * request if viewer and path == 'api/config' else request
         try:
-            with urllib.request.urlopen(url + path, timeout=request) as response:
+            probe = urllib.request.Request(url + path, headers=headers)
+            with urllib.request.urlopen(probe, timeout=timeout) as response:
                 response.read()
                 code = response.status
         except urllib.error.HTTPError as error:
             code = error.code
             error.close()
         except (OSError, ValueError) as error:
-            if path in loading and timed_out(error):
+            if viewer and path == 'api/runs' and timed_out(error):
                 continue
             return '/%s did not answer: %s' % (path, getattr(error, 'reason', error))
         if code != 200:
@@ -98,16 +100,16 @@ def unanswered(url, loading=(), request=REQUEST_SECONDS):
     return ''
 
 
-def serving(url, alive=lambda: True, boot=BOOT_SECONDS, settle=SETTLE_SECONDS, loading=(),
+def serving(url, alive=lambda: True, boot=BOOT_SECONDS, settle=SETTLE_SECONDS, viewer=False,
             request=REQUEST_SECONDS):
     """'' once url answers PATHS and still does settle seconds later, else
     the reason it does not. alive says whether the server is still running;
-    loading and request are as for unanswered()."""
+    viewer and request are as for unanswered()."""
     deadline = time.monotonic() + boot
     while True:
         if not alive():
             return 'the server exited while starting'
-        reason = unanswered(url, loading, request)
+        reason = unanswered(url, viewer, request)
         if not reason:
             break
         if time.monotonic() >= deadline:
@@ -116,7 +118,7 @@ def serving(url, alive=lambda: True, boot=BOOT_SECONDS, settle=SETTLE_SECONDS, l
     time.sleep(settle)
     if not alive():
         return 'the server exited %ds after it started answering' % settle
-    reason = unanswered(url, loading, request)
+    reason = unanswered(url, viewer, request)
     return reason and 'stopped answering %ds after it started: %s' % (settle, reason)
 
 
@@ -137,7 +139,8 @@ def stop(process):
 def boot_problem(release, **timing):
     """'' when the release's own server boots and serves in an empty home,
     else why not, with the end of its log."""
-    serve = Path(release) / 'ui' / 'serve.py'
+    # The child runs in the empty home, even for a relative --release path.
+    serve = Path(release).absolute() / 'ui' / 'serve.py'
     if not serve.is_file():
         return 'the release has no ui/serve.py'
     with tempfile.TemporaryDirectory(prefix='orc-release-health-') as home:
@@ -164,7 +167,7 @@ def check(release=None, viewer=None, **timing):
     if reason:
         return 'the new release does not serve: ' + reason
     if viewer:
-        reason = serving(viewer, loading=VIEWER_LOADING_PATHS, **timing)
+        reason = serving(viewer, viewer=True, **timing)
         if reason:
             return 'the restarted viewer at %s does not serve: %s' % (viewer, reason)
     return ''

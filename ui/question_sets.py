@@ -14,6 +14,7 @@ import os
 import re
 
 import run_files
+import staged_images
 
 FACT_TONES = ("ok", "warn", "bad", "info")
 MAX_FACTS = 6
@@ -135,9 +136,7 @@ def _qid(question, index):
     return value if isinstance(value, str) and value else "q%d" % index
 
 
-# The most questions one Clarification form takes. The
-# longest form any Orc step asks for is verification setup's four
-# (skills/_shared/verification-setup.md).
+# The most independent questions one Clarification form takes.
 MAX_FORM_QUESTIONS = 4
 # Keys that would make one question depend on another's answer. A form asks
 # only independent questions; dependent ones get their own later form.
@@ -290,14 +289,19 @@ def _answer(question, answers, index):
     return picked, _text(answer.get("other")), _text(answer.get("text"))
 
 
-# What an answer made only of images reads as, beside its image lines.
+# What an answer made only of attachments reads as, beside its attachment lines.
 IMAGES_ONLY = "(an image, no words)"
+ATTACHMENTS_ONLY = "(an attachment, no words)"
+
+
+def _attachments_only_label(paths):
+    return IMAGES_ONLY if all(staged_images.attachment_label(p) == "Image" for p in paths or ()) else ATTACHMENTS_ONLY
 
 
 def image_lines(paths):
-    """The lines a composer attaches images with, one per path, so the agent
-    looks at each picture an answer carries."""
-    return "".join("\n[Image attachment: %s]" % path for path in paths or ())
+    """The lines a composer attaches media with, one per path, so the agent
+    inspects each image, video, or audio clip an answer carries."""
+    return "".join("\n%s" % staged_images.attachment_line(path) for path in paths or ())
 
 
 def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
@@ -325,7 +329,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
             if picked or other:
                 raise ValueError("question %d takes a written answer" % (index + 1))
             els.append({"v": text})
-            reply = text or (IMAGES_ONLY if pictures else "")
+            reply = text or (_attachments_only_label(pictures) if pictures else "")
         else:
             labels = [str(option.get("label") or "") for option in _options(question)]
             if any(label not in labels for label in picked) or len(set(picked)) != len(picked):
@@ -341,7 +345,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
                 els.append({"v": other})
             reply = ", ".join(label for label in labels if label in picked)
             if other or pictures:
-                reply += (" — other: " if reply else "") + (other or IMAGES_ONLY)
+                reply += (" — other: " if reply else "") + (other or _attachments_only_label(pictures))
         if not reply and requires_answer(question, clarification=clarification):
             raise ValueError("question %d needs an answer" % (index + 1))
         prompt = _prompt(question) + "?"
@@ -353,7 +357,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
     if schema.get("notes"):
         els.append({"v": note})
     if schema.get("notes") and notes_images:
-        lines.append("Notes: " + (note or IMAGES_ONLY) + image_lines(notes_images))
+        lines.append("Notes: " + (note or _attachments_only_label(notes_images)) + image_lines(notes_images))
     elif note:
         lines.append("Notes: " + note)
     return els, lines

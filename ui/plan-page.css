@@ -188,9 +188,27 @@
   font-size: 13px; line-height: 1.45;
 }
 .plan-work-steps { display: grid; gap: 12px; min-width: 0; }
+.plan-work-head { display: grid; gap: 4px; min-width: 0; }
+.plan-work-planned { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
 .plan-work-title { margin: 0; color: var(--heading); font-size: 14px; font-weight: 600; line-height: 1.35; }
 /* Focus lands here when a Start gives way to Starting…; the heading needs no ring. */
 .plan-work-title:focus { outline: none; }
+.plan-eval-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+[data-plan-eval] {
+  display: grid; place-items: center; width: 30px; height: 30px; margin: -6px -6px -5px 0;
+  color: var(--muted-strong); background: transparent; border: 0; border-radius: 8px; cursor: var(--orc-cursor-pointer, pointer);
+}
+[data-plan-eval] svg { width: 18px; height: 18px; }
+[data-plan-eval]:is(:hover, :focus-visible) { color: var(--heading); background: var(--chip); }
+.plan-eval .nc-evals-own { display: none; }
+.plan-eval .nc-evals-setup {
+  grid-template-columns: 22px minmax(0, 1fr) auto 32px;
+  grid-template-areas: "number model model remove" "effort effort flags flags";
+}
+@media (max-width: 480px) {
+  .plan-eval .nc-evals-setup { grid-template-areas: "number model model remove" "effort effort effort effort" "flags flags flags flags"; }
+  [data-plan-eval] { width: 44px; height: 44px; margin-block: -12px; }
+}
 .plan-start-all { justify-self: start; }
 /* One PR or Split, before the steps it draws its PRs on, in the page's own type. */
 .plan-start-choice { justify-self: start; font-family: inherit; --orc-text: var(--heading); }
@@ -204,7 +222,19 @@
 .plan-work-go:empty { display: none; }
 .plan-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-self: stretch; }
 /* Ship when done at the row's right end, the same place before and after Start. */
-.plan-ship { margin-left: auto; }
+.plan-ship { margin-left: auto; display: inline-flex; align-items: center; white-space: nowrap; }
+/* The help button tucks its empty inset under the label's end, so the question
+   mark reads as part of "Ship this run only" while its target stays 24px. */
+.plan-ship [data-plan-ship-help] {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; margin-left: -2px;
+  background: none; border: 0; border-radius: 4px; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
+}
+.plan-ship [data-plan-ship-help]:focus-visible { outline: var(--orc-focus-ring); }
+.plan-ship svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+@media (pointer: coarse) {
+  .plan-ship [data-plan-ship-help] { width: 44px; height: 44px; }
+}
+.plan-ship-error { margin: 0; color: var(--red-text, var(--red)); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 /* A step's PR in Split, at the end of its name's line; a step that waits
    names the PR it stacks on. */
 .plan-step-pr {
@@ -213,6 +243,8 @@
   margin-top: -2px; color: var(--text); font-size: 11.5px; line-height: 1; white-space: nowrap;
 }
 .plan-step-pr svg { flex: none; color: var(--green-text); }
+/* A step that shares its repository's run points at the step that lists it. */
+.plan-step-shared { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
 .plan-step-pr b { color: var(--heading); font-weight: 600; }
 .plan-step-pr small { color: var(--muted-strong); font-size: 11px; }
 
@@ -259,6 +291,8 @@
 /* Beside a repository label the name gives way first, wrapping, down to room
    for a word or two a line; only then does the label shorten. */
 .plan-step-head .plan-step-name { flex: 1 1000 auto; min-width: min(7em, 50%); }
+/* A PR and a Start beside it leave the name less room before it wraps. */
+.plan-step-head:has(> .plan-step-pr) .plan-step-name { min-width: min(5.5em, 40%); }
 .plan-step-name:hover { color: var(--accent-text); }
 .plan-step-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .plan-step[data-state="todo"] .plan-step-name { color: var(--text); font-weight: 500; }
@@ -295,6 +329,8 @@
   flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   color: var(--muted-strong); font-size: 12px; line-height: 1.6;
 }
+/* Below the name, where a PR and a Start share the name's line. */
+.plan-step-body > .plan-step-repo { max-width: 100%; margin-top: -2px; }
 .plan-step-repo .project-icon { flex: none; width: 16px; height: 16px; font-size: 11px; }
 .plan-step-repo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-step-waiting .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); }
@@ -305,7 +341,7 @@
 }
 .plan-step-talk q { color: var(--text); }
 .plan-step-talk-state { color: var(--accent-text); }
-/* .plan-start-ring and @keyframes plan-wait live in shell-base.css: the PR
+/* .plan-start-ring and @keyframes pending-spin live in core sheets: the PR
    review's Start step shows the ring too, and this sheet loads only with Plan. */
 /* Dimmed like any disabled button, but busy rather than refused. */
 orc-button[data-plan-starting]::part(button) { cursor: progress; }
@@ -317,15 +353,17 @@ orc-button[data-plan-starting]::part(button) { cursor: progress; }
 /* A plan one run builds has no name to sit under. */
 .plan-steps[data-count="1"] .plan-step-body > orc-button:first-child { margin-top: 0; }
 
+.plan-start-notes { text-wrap: pretty; }
+.plan-start-notes strong { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-start-notes span { display: block; color: var(--text); }
 .plan-start-note { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
-/* The build paired with the plan: its state and model in the model row's
-   place, ruled off as that row is and as tall, then Open Chat where Start
-   work was, so the section links below stay where they were. */
+/* The build paired with the plan: its state and model ruled off above
+   Open Chat, sized to fit its contents with room for long model names. */
 .plan-building { display: grid; gap: 14px; justify-items: start; min-width: 0; }
 .plan-building-state {
   justify-self: stretch; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  min-height: var(--plan-builds-h, 46px); margin: 0; padding-top: 12px; border-top: 1px solid var(--border);
-  color: var(--text);
+  min-height: 46px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border);
+  color: var(--text); overflow-wrap: anywhere;
 }
 /* The label takes its state's colour from the sidebar's .state-* rules, so
    Working here reads as it does in the run list. */
@@ -345,33 +383,28 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 }
 /* What Start builds on: the composer's launch choices in one row, ruled off
    from the steps above it. */
-.plan-builds { display: grid; gap: 6px; min-width: 0; }
+/* The row's own layout is in project-home.css, which every page loads. */
 .plan-work > .plan-builds { padding-top: 12px; border-top: 1px solid var(--border); }
-.plan-builds[hidden] { display: none; }
-/* From Start until the build is listed, the row stays, greyed and out of reach. */
-.plan-builds[inert], .plan-start-choice[inert] { opacity: .55; }
-.plan-builds-label { margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 500; }
-.plan-builds-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.plan-builds-model { min-width: 0; max-width: 100%; }
-.plan-builds-effort { flex: none; width: auto; min-width: 0; }
-.plan-builds-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.plan-builds-flags > [hidden], .plan-builds-limit[hidden] { display: none; }
-.plan-builds-limit { display: inline-flex; flex: none; }
+/* From Start until the build is listed, the row stays, dimmed for contrast and out of reach. */
+.plan-builds[inert], .plan-start-choice[inert] { opacity: .8; }
 /* The time limit pill stands as tall as the controls beside it. */
 .plan-work .plan-builds-limit .nc-time-limit::part(trigger) { height: 30px; block-size: 30px; min-block-size: 30px; }
-.plan-work :is(.plan-builds-model, .plan-builds-effort)::part(trigger) {
-  gap: 6px; padding: 4px 8px;
+.plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort)::part(trigger) {
+  gap: 6px; min-height: 30px; padding: 4px 8px;
+}
+@media (min-width: 356px) and (max-width: 700px), (min-width: 356px) and (max-height: 500px) and (pointer: coarse) {
+  .plan-work .plan-builds-field.is-top { padding-top: 9px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   /* Extend the hit areas into the gaps, including between wrapped rows. */
-  .plan-work :is(.plan-builds-row, .plan-builds-flags) { row-gap: 10px; }
+  .plan-work :is(.plan-builds-effort-row, .plan-builds-flags) { row-gap: 10px; }
   .plan-work .plan-builds-flags { column-gap: 8px; }
-  .plan-work :is(.plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger),
+  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger),
   .plan-work .plan-builds-flags > *::part(button) {
     position: relative; min-height: 36px;
   }
   .plan-work .plan-builds-flags > *::part(button) { width: auto; min-width: 36px; height: 36px; }
-  .plan-work :is(.plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger)::after,
+  .plan-work :is(.plan-builds-swarm, .plan-builds-model, .plan-builds-effort, .nc-time-limit)::part(trigger)::after,
   .plan-work .plan-builds-flags > *::part(button)::after {
     content: ""; position: absolute; inset: -5px -1px;
   }
@@ -418,11 +451,6 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   content: ""; position: absolute; inset: auto 0 8px; height: 16px; pointer-events: none;
   box-shadow: 0 16px 0 var(--bg);
 }
-.plan-chat-model {
-  display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 3px 7px;
-  color: var(--muted-strong); font-size: 12px; line-height: 1.3; overflow: hidden;
-}
-.plan-chat-model[hidden] { display: none; }
 /* Rows are as tall as what they hold. An auto row lets a row that clips its
    own content (the revising card) shrink to nothing once the box reaches its
    height limit; with max-content rows the box scrolls instead. */
@@ -440,15 +468,46 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   margin-bottom: calc(-1 * var(--plan-notes-tuck)); border-bottom: 0; border-radius: 10px 10px 0 0;
 }
 .plan-notes[hidden] { display: none; }
-/* The minimize button ends the box's first row, in the fold arrows' chip. */
-.plan-notes-minimize {
-  display: grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
-  background: color-mix(in srgb, var(--muted-strong) 14%, transparent); color: var(--muted-strong);
-  cursor: var(--orc-cursor-pointer, pointer);
+/* The fold arrow ends the box's first row, as the PR card's does above Chat's
+   message box (ui/chat.css .chat-pr-min): down while the box is open, turned
+   to point right once it is one row. */
+.plan-notes-collapse {
+  display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
-.plan-notes-minimize:hover { color: var(--heading); background: color-mix(in srgb, var(--muted-strong) 24%, transparent); }
-.plan-notes-minimize:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.plan-notes-earlier-head > .plan-notes-minimize { margin-left: auto; }
+.plan-notes-collapse svg { width: 14px; height: 14px; transition: transform .15s ease; }
+.plan-notes-collapse[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.plan-notes-collapse:hover { background: var(--chip); color: var(--heading); }
+.plan-notes-collapse:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .plan-notes-collapse svg { transition: none; } }
+.plan-notes-earlier-head > .plan-notes-collapse { margin-left: auto; }
+/* A first part with no heading row of its own, such as the revising card,
+   takes the arrow beside it. */
+.plan-notes-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.plan-notes-lead > :first-child { flex: 1 1 0; min-width: 0; }
+/* Minimized, the box is one full-width row of its own 8px above the chat box,
+   no longer tucked behind its corners, as Chat's folded cards stand. A click
+   anywhere on it opens the box again. */
+.plan-notes[data-minimized] {
+  padding: 6px 8px 6px 14px; overflow: hidden; cursor: var(--orc-cursor-pointer, pointer);
+}
+.plan-chat-lane:has(> .newconv-prompt:not([hidden])) > .plan-notes[data-minimized] {
+  --plan-notes-tuck: 0px;
+  margin-bottom: 8px; border-bottom: 1px solid var(--border); border-radius: var(--card-radius, 10px);
+}
+/* The lane is solid behind the row, so no plan shows in the gap above the box. */
+.plan-chat-lane:has(> .plan-notes[data-minimized]) { background-size: 100% 100%; }
+.plan-notes-min { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
+.plan-notes-min-title {
+  flex: none; color: var(--heading); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.plan-notes-min-meta {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.plan-notes-min-meta.is-error { color: var(--red-text, var(--red)); }
+.plan-notes-min-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .plan-notes-subtitle { margin: 0; color: var(--muted-strong); font-size: 12px; font-weight: 600; }
 .plan-notes-fold-meta { color: var(--muted-strong); font-size: 12px; }
 /* Orc's answers' heading row folds them wherever it is clicked, as the chat's
@@ -492,7 +551,7 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   .plan-notes-revisions { margin-left: 12px; }
   .plan-notes-revisions .plan-notes-answers { margin-left: 14px; }
 }
-.plan-notes-hint, .plan-notes-status { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
+.plan-notes-status { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
 .plan-notes-status.is-error { color: var(--red-text, var(--red)); overflow-wrap: anywhere; }
 .plan-review-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0;
@@ -501,7 +560,7 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   padding-top: 8px; border-top: 1px solid var(--border);
 }
 .plan-review-summary {
-  display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  display: inline-flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0;
   padding: 2px 0; border: 0; border-radius: 4px; background: none;
   color: inherit; font: inherit; font-size: 12.5px; line-height: 1.4; text-align: left;
   cursor: var(--orc-cursor-pointer, pointer);
@@ -512,9 +571,19 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
   width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--orange);
 }
 .plan-review-count { flex: none; color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
-.plan-review-cue {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--muted-strong); font-size: 12px;
+.plan-review-cue { color: var(--accent-text); font-size: 12px; }
+.plan-revision-summary {
+  min-width: 0; margin-right: 4px; color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+  font-variant-numeric: tabular-nums; text-align: right;
+}
+.plan-chat .chat-actions { flex-wrap: nowrap; }
+.plan-chat [data-plan-chat-send] { flex: none; }
+@media (max-width: 540px) {
+  .plan-chat .chat-actions { flex: 1 1 100%; }
+  .plan-chat [data-plan-note-attach] { margin-right: auto; }
+}
+@media (max-width: 355px) {
+  .plan-clear-noun { display: none; }
 }
 .plan-review-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .plan-review-actions [data-plan-notes-clear]::part(button) {
@@ -670,7 +739,7 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   transform: translateX(50%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.plan-note-pin, .plan-note-mark).is-working::after { animation: plan-wait 900ms linear infinite; }
+  :is(.plan-note-pin, .plan-note-mark).is-working::after { animation: pending-spin 900ms linear infinite; }
   .plan-notes-revising-bar::after, .plan-page[data-plan-revising]::before { animation: plan-sweep 1.6s ease-in-out infinite; }
 }
 @keyframes plan-sweep {
@@ -700,6 +769,9 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
 }
 .plan-tool-link { color: var(--accent-text); font-size: 12px; text-decoration: none; }
 .plan-tool-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* The build brief's link names what it is for in the panel's quieter voice. */
+.plan-tool-brief { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.plan-tool-note { color: var(--muted-strong); font-size: 12px; }
 
 /* ---- one column ---- */
 @container plan-page (max-width: 899px) {
@@ -719,7 +791,7 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   .plan-tools { border-top: 1px solid var(--border); }
 }
 @container plan-page (max-width: 600px) {
-  .plan-review-cue { display: none; }
+  .plan-review-summary { min-height: 44px; }
 }
 @container plan-page (max-width: 520px) {
   .plan-lede { font-size: 15px; }
@@ -879,3 +951,45 @@ button.plan-notes-quote:hover { color: var(--accent-text); }
   .plan-page .design-final .design-brief { overflow: visible; }
   .plan-page .design-final .plan-title { font-size: 20px; }
 }
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .plan-head { flex-wrap: wrap; gap: 8px; }
+  .plan-head .plan-title { flex-basis: 100%; font-size: 20px; overflow-wrap: anywhere; }
+  .plan-actions { max-width: 100%; }
+  #tabbar > .plan-share-menu { justify-self: end; }
+  .plan-share-menu::part(trigger), .plan-share-menu [role^="menuitem"],
+  .plan-work orc-button::part(button), .plan-start-choice::part(option),
+  .plan-step-name, .plan-notes-delete, .plan-notes-collapse { min-height: 44px; }
+  .plan-notes-delete, .plan-notes-collapse { min-width: 44px; }
+  .plan-step-head { flex-wrap: wrap; }
+  .plan-step-head .plan-step-name { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* ---- Share plan ---- */
+.connect-share-card {
+  display: grid; gap: 8px; margin-top: 12px; padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel, var(--bg));
+}
+.connect-share-card p { margin: 0; }
+/* A message under the buttons is one quiet line, not a box. */
+.connect-share-card.connect-share-plain { margin-top: 10px; padding: 0; border: 0; border-radius: 0; background: none; }
+.connect-share-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--heading); }
+.connect-share-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green-text); }
+.connect-share-note { font-size: 12.5px; line-height: 1.5; color: var(--muted-strong); }
+.connect-share-link { display: flex; gap: 8px; align-items: center; }
+.connect-share-url {
+  flex: 1 1 auto; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: 12px/1.4 var(--orc-font-mono, ui-monospace, monospace); text-overflow: ellipsis;
+}
+.connect-share-url:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.connect-share-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 12px; color: var(--muted-strong); }
+.connect-share-stop {
+  padding: 0; border: 0; background: none; color: var(--red-text); font: inherit; font-weight: 600;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.connect-share-stop:hover { text-decoration: underline; text-underline-offset: 2px; }
+.connect-share-stop:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.connect-share-error { font-size: 12.5px; color: var(--red-text); overflow-wrap: anywhere; }
+.connect-share-off { display: flex; align-items: flex-start; gap: 7px; font-size: 12.5px; line-height: 1.5; color: var(--muted-strong); }
+.connect-share-off svg { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.connect-share-off a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }

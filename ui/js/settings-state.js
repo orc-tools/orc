@@ -111,8 +111,6 @@ export function defaultShipAction(config) {
 export function projectShipOverride(entry) {
   return knownShipAction(entry?.shipAction) || (entry?.offerMergeToMain === false ? 'pr' : '');
 }
-// Mirrors offer_ship_when_done in project_settings.py: on unless saved off.
-export const offerShipWhenDone = config => config?.offerShipWhenDone !== false;
 export function projectShipAction(config, projectPath) {
   if (!projectPath) return '';
   return projectShipOverride(mergedRepoEntry(config?.repos, projectPath)) || defaultShipAction(config);
@@ -121,6 +119,8 @@ export function projectShipAction(config, projectPath) {
 // (project_settings.pr_push_action): the config's top-level `prPushAction`.
 export const prPushActionOf = config => knownPrPushAction(config?.prPushAction);
 export const SHIP_ACTION_SETTINGS_HASH = '#settings/projects/ship-action';
+// Settings › General › Proactive planning: its switch, model and effort.
+export const PROACTIVE_PLANNING_SETTINGS_HASH = '#settings/general/proactive-planning';
 
 export let settingsData = null; // { config, configMtime, projects, home, configError? } from GET /api/config
 export const setSettingsData = value => { settingsData = value; };

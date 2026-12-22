@@ -51,9 +51,8 @@ def _restore_headless_launch(meta, run_dir):
     need_effort = not meta.get("launchEffort")
     need_model = not meta.get("launchModel")
     harness = meta.get("harness")
-    need_account = bool(harness and harness_accounts.available(harness)
-                        and (not harness_accounts.account_from_meta(meta)
-                             or (harness == "claude" and not meta.get("claudeAccount"))))
+    need_account = bool(harness and (not harness_accounts.account_from_meta(meta)
+                                     or (harness == "claude" and not meta.get("claudeAccount"))))
     if not (need_backend or need_effort or need_model or need_account):
         return meta
     launch = headless_session.read_launch(run_dir)
@@ -74,7 +73,8 @@ def _restore_headless_launch(meta, run_dir):
         if model:
             extra["launchModel"] = model
     saved_account = harness_accounts.account_from_launch(launch)
-    if need_account and saved_account:
+    # Asked last: it lists the login folders, and Amp's answer starts its CLI.
+    if need_account and saved_account and harness_accounts.available(harness):
         extra["agentAccount"] = saved_account
         if harness == "claude":
             extra["claudeAccount"] = saved_account

@@ -1,5 +1,5 @@
 // Shared GitHub CLI (gh) status fetcher and sign-in/check actions for
-// #welcome and Settings → Integrations.
+// #welcome and Settings → Account.
 
 export const GITHUB_CLI_GUIDE = 'https://cli.github.com';
 

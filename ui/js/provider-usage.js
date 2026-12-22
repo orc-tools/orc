@@ -1,6 +1,7 @@
 // What each subscription has left. The rows at the foot of the sidebar are
 // drawn here; Settings → Account draws each login's card (account-logins.js)
 // from the pieces this file exports.
+import { prepareCreditSetup } from './secrets.js';
 import { newRequestId } from './request-id.js';
 import { GEAR_ICON, afterFirstPaint, esc } from './core.js';
 import { harnessFor } from './harnesses.js';
@@ -161,11 +162,28 @@ async function moveLegacyExcluded(hostChoices) {
   if (keys.length) renderUsage();
 }
 
-function headlineWindow(provider) {
+function lowestWindow(provider, include) {
   const windows = Array.isArray(provider.windows) ? provider.windows : [];
-  return windows.filter(window => isHeadline(provider, window) && !excluded(provider, window) &&
-      typeof window.remainingPercent === 'number' && Number.isFinite(window.remainingPercent))
+  return windows.filter(window => Number.isFinite(window?.remainingPercent) && include(window))
     .reduce((lowest, window) => !lowest || window.remainingPercent < lowest.remainingPercent ? window : lowest, null);
+}
+
+function isFableWindow(window) {
+  return window.label === 'Weekly · Fable';
+}
+
+function headlineWindow(provider, separateFable = false) {
+  return lowestWindow(provider, window => isHeadline(provider, window) &&
+    !(separateFable && isFableWindow(window)) && !excluded(provider, window));
+}
+
+function fiveHourWindow(provider) {
+  if (globalThis.ORC_SHOW_FIVE_HOUR_LIMITS === false || isPluginRow(provider)) return null;
+  return lowestWindow(provider, window => {
+    if (window.label === '5-hour') return true;
+    if (typeof window.label !== 'string' || !window.label.endsWith(' · 5-hour')) return false;
+    return !excluded(provider, { label: window.label.replace(/5-hour$/, 'Weekly') });
+  });
 }
 
 function shortResetText(value) {
@@ -270,7 +288,7 @@ function tooltipRowHtml(key, valueHtml, separator = ': ') {
 }
 
 function tooltipCreditsRowHtml(provider) {
-  const label = isPluginRow(provider) ? 'Credits' : 'Usage credits';
+  const label = provider.creditSetup ? 'API key credits' : isPluginRow(provider) ? 'Credits' : 'Usage credits';
   if (provider.provider === 'codex' ? !provider.usageCredits : !isPluginRow(provider) || provider.status !== 'available') return '';
   const value = creditsValue(provider);
   if (!value) return tooltipRowHtml(label, 'Not reported');
@@ -292,10 +310,14 @@ function tooltipResetsHtml(provider) {
   const available = count !== null && count > 0;
   const key = accountKey(provider);
   const codex = provider.provider === 'codex';
-  const retry = codex && pendingResetKey(key);
-  const auto = codex ? autoResetFor(provider) : null;
+  const claude = provider.provider === 'claude';
+  const controls = codex || (claude && resetControlsAvailable(provider));
+  const auto = (codex || claude) ? autoResetFor(provider) : null;
+  const retry = controls && pendingResetKey(key, provider.provider);
   const resetMsg = resetMessages[key] || '';
-  const active = codex && (auto || retry || redeemingKey === key || resetMsg);
+  const active = codex
+    ? (auto || retry || redeemingKey === key || resetMsg)
+    : claude && (auto?.enabled || auto?.outcome || auto?.unsupported || retry || redeemingKey === key || resetMsg);
   if (!available && !active) {
     return { row: count === 0 ? tooltipRowHtml('Usage resets', 'None available') : '', card: '' };
   }
@@ -305,11 +327,15 @@ function tooltipResetsHtml(provider) {
   const expiryHtml = available
     ? `<span class="usage-tip-reset-expiry">${esc(resetExpiryText(count, provider.nextResetExpiresAt))}<span class="sr-only">. </span></span>`
     : '';
-  const hintHtml = provider.provider === 'claude' ? `<span class="usage-tip-reset-hint">${esc(CLAUDE_RESET_HINT)}</span>` : '';
+  const fallback = claude && !controls;
+  const hintText = auto?.unsupported
+    ? `Automatic reset is unavailable here. ${CLAUDE_RESET_HINT}.`
+    : CLAUDE_RESET_HINT;
+  const hintHtml = fallback ? `<span class="usage-tip-reset-hint">${esc(hintText)}</span>` : '';
   return {
     row: '',
     card: `<div class="usage-tip-reset-card">
-      <div class="usage-tip-reset-head"><span class="usage-tip-reset-text"><span class="usage-tip-reset-count">${countHtml}<span class="sr-only">. </span></span>${expiryHtml}${hintHtml}</span>${codex ? redeemButtonHtml(available, retry, provider) : ''}</div>${codex ? autoResetControlHtml(provider) : ''}${codex ? `<span class="settings-note usage-tip-reset-status" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : ''}</div>`,
+      <div class="usage-tip-reset-head"><span class="usage-tip-reset-text"><span class="usage-tip-reset-count">${countHtml}<span class="sr-only">. </span></span>${expiryHtml}${hintHtml}</span>${controls ? redeemButtonHtml(available, retry, provider) : ''}</div>${controls ? autoResetControlHtml(provider) : ''}${controls ? `<span class="settings-note usage-tip-reset-status" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : ''}</div>`,
   };
 }
 
@@ -331,15 +357,30 @@ function windowToggleHtml(provider, window, label = window.label.replace(/^Weekl
 }
 
 function tooltipWindowHtml(provider, window, primary) {
-  const passed = window.resetsAt && new Date(window.resetsAt).getTime() <= Date.now();
-  const remaining = Math.max(0, Math.min(100, window.remainingPercent));
-  const left = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(remaining);
+  const { remaining, elapsed: passed, percent: left, level } = windowState(window);
   const comma = '<span class="sr-only">, </span>';
-  const state = (passed ? '' : ` usage-level-${usageLevel(remaining)}${remaining === 0 ? ' usage-exhausted' : ''}`)
-    + (excluded(provider, window) ? ' usage-tip-excluded' : '');
+  const state = level + (excluded(provider, window) ? ' usage-tip-excluded' : '');
   return `<span class="usage-tip-window${primary ? ' usage-tip-primary' : ''}${state}"><span class="usage-tip-label">${esc(window.label)}</span>${passed
     ? `<span class="usage-tip-passed">${comma}reset passed; awaiting next check</span>`
     : `<span class="usage-battery" style="--usage-cells: ${Math.ceil(remaining / 20)}" aria-hidden="true"></span><span class="usage-tip-percent">${comma}${esc(left)}%<span class="sr-only"> left</span></span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
+}
+
+function mcpText(provider) {
+  const when = dateText(provider.mcpVerifiedAt);
+  return when ? 'MCP verified ' + when : '';
+}
+
+function creditActionHtml(provider) {
+  if (!provider.creditSetup) return '';
+  const action = provider.creditAction;
+  const verified = provider.mcpVerifiedAt ? 'MCP verified' : '';
+  const label = action === 'retry' ? 'Credits unavailable' : verified;
+  const link = action === 'retry'
+    ? '<button type="button" class="usage-credit-action" data-credit-retry>Retry</button>'
+    : action === 'connect' || action === 'fix'
+      ? `<a href="#settings/account/secrets" class="usage-credit-action" data-usage-settings data-credit-setup="${esc(provider.provider)}">${action === 'fix' ? 'Fix credits' : 'Connect credits'}</a>`
+      : '';
+  return link ? `<span class="usage-credit-state">${esc(label)}${link}</span>` : '';
 }
 
 function tooltipHtml(provider, id, headline) {
@@ -358,6 +399,7 @@ function tooltipHtml(provider, id, headline) {
   const settings = `<a class="usage-tip-settings" href="${esc(settingsHref(provider))}" data-usage-settings data-track="Open account settings"
     aria-label="${esc(`${name} account settings`)}" title="Account settings">${GEAR_ICON}</a>`;
   return `<div class="usage-tooltip" id="${id}" role="tooltip"><span class="usage-tip-corner">${toggles ? `<span class="usage-tip-toggles">${toggles}</span>` : ''}${settings}</span><strong>${esc(name)}</strong>${emailText(provider) ? `<span class="usage-tooltip-email">${esc(emailText(provider))}</span>` : ''}
+    ${mcpText(provider) ? `<span class="usage-tooltip-email">${esc(mcpText(provider))}</span>` : ''}
     ${usage}<div class="usage-tip-meta">${rows ? `<div class="usage-tip-rows">${rows}</div>` : ''}${resets.card}${checkedHtml}</div></div>`;
 }
 
@@ -434,39 +476,54 @@ function submitRenewal(form) {
 }
 
 const RESET_ATTEMPT_KEY = 'orc-codex-reset-attempt';
+const CLAUDE_RESET_ATTEMPT_KEY = 'orc-claude-reset-attempt';
 let redeemingKey = null;
 const resetMessages = {};
 let codexAutoReset = null;
 let codexAutoResets = {};
+let claudeAutoResets = {};
 let autoResetSaving = false;
 const autoResetErrors = {};
 let autoResetRevision = 0;
 
+const resetProviderLabel = provider => (provider === 'claude' ? 'Claude' : 'Codex');
+
 function autoResetFor(provider) {
   const key = accountKey(provider);
+  if (provider.provider === 'claude') return claudeAutoResets[key] || null;
   return codexAutoResets[key] || (key === 'codex' ? codexAutoReset : null);
+}
+
+function resetControlsAvailable(provider) {
+  if (provider.provider === 'codex') return true;
+  if (provider.provider !== 'claude') return false;
+  const status = autoResetFor(provider);
+  return Boolean(status) && status.unsupported !== true;
 }
 
 function autoResetControlHtml(provider) {
   const status = autoResetFor(provider);
-  if (!status) return '';
+  if (!status || status.unsupported === true) return '';
   const key = accountKey(provider);
+  const name = resetProviderLabel(provider.provider);
   const messages = {
     pending: 'Automatic reset could not be confirmed.',
     reset: 'Usage reset redeemed automatically.',
     alreadyRedeemed: 'Usage reset redeemed automatically.',
-    nothingToReset: 'Codex reported no eligible limits to reset.',
+    nothingToReset: `${name} reported no eligible limits to reset.`,
     noCredit: 'No usage limit resets remain.',
+    notNextGrant: `${name} requires claiming your next reset grant first.`,
+    rejected: `${name} rejected the reset request. ${CLAUDE_RESET_HINT}.`,
   };
   const message = autoResetErrors[status.account] || (status.enabled && messages[status.outcome]) || '';
   return `<div class="usage-auto-reset">
     <button type="button" class="usage-tip-toggle" role="switch" aria-checked="${status.enabled}"
-      aria-disabled="${autoResetSaving}" ${status.enabled ? '' : 'aria-haspopup="dialog"'} data-usage-auto-reset="${esc(status.account)}" data-usage-key="${esc(key)}" data-track="Toggle Codex auto-reset">
+      aria-disabled="${autoResetSaving}" ${status.enabled ? '' : 'aria-haspopup="dialog"'} data-usage-auto-reset="${esc(status.account)}" data-usage-key="${esc(key)}" data-usage-provider="${esc(provider.provider)}" data-track="Toggle ${name} auto-reset">
       <span class="usage-switch" aria-hidden="true"></span>Auto-reset at 0%
     </button><span class="settings-note" role="status">${esc(message)}</span></div>`;
 }
 
-function applyAutoReset(status, statuses = null) {
+function applyAutoReset(status, statuses = null, claudeStatuses = undefined) {
   const valid = item => typeof item?.account === 'string' && typeof item.enabled === 'boolean';
   const next = valid(status) ? status : null;
   if (next?.account !== codexAutoReset?.account) delete autoResetErrors[codexAutoReset?.account];
@@ -476,58 +533,79 @@ function applyAutoReset(status, statuses = null) {
   } else if (next) {
     codexAutoResets = { ...codexAutoResets, ...(codexAutoResets.codex?.account === next.account || !Object.keys(codexAutoResets).length ? { codex: next } : {}) };
   }
+  if (claudeStatuses !== undefined) {
+    claudeAutoResets = claudeStatuses && typeof claudeStatuses === 'object'
+      ? Object.fromEntries(Object.entries(claudeStatuses).filter(([, v]) => valid(v)))
+      : {};
+  }
 }
 
-async function saveAutoReset(account, enabled) {
+async function saveAutoReset(account, enabled, provider = 'codex') {
   if (autoResetSaving) return;
+  const label = resetProviderLabel(provider);
+  const field = provider === 'claude' ? 'claudeAutoReset' : 'codexAutoReset';
   autoResetSaving = true;
   delete autoResetErrors[account];
   renderUsage();
   try {
+    const body = provider === 'claude' ? { provider, account, enabled } : { account, enabled };
     const response = await fetch('/api/provider-usage/auto-reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account, enabled }),
+      body: JSON.stringify(body),
     });
     const data = await response.json();
     if (!response.ok) {
-      autoResetErrors[account] = data?.error || 'Could not save Codex auto-reset.';
+      autoResetErrors[account] = data?.error || `Could not save ${label} auto-reset.`;
       return;
     }
-    if (data?.codexAutoReset?.account !== account || data.codexAutoReset.enabled !== enabled) {
-      throw new Error('Could not confirm Codex auto-reset.');
+    const saved = data?.[field];
+    if (saved?.account !== account || saved.enabled !== enabled) {
+      throw new Error(`Could not confirm ${label} auto-reset.`);
     }
     autoResetRevision++;
-    if (codexAutoReset?.account === account) codexAutoReset = data.codexAutoReset;
-    for (const [key, item] of Object.entries(codexAutoResets)) {
-      if (item.account === account) codexAutoResets[key] = data.codexAutoReset;
+    if (provider === 'claude') {
+      for (const [key, item] of Object.entries(claudeAutoResets)) {
+        if (item.account === account) claudeAutoResets[key] = saved;
+      }
+    } else {
+      if (codexAutoReset?.account === account) codexAutoReset = saved;
+      for (const [key, item] of Object.entries(codexAutoResets)) {
+        if (item.account === account) codexAutoResets[key] = saved;
+      }
     }
   } catch {
-    if (!autoResetErrors[account]) autoResetErrors[account] = 'Could not save Codex auto-reset.';
+    if (!autoResetErrors[account]) autoResetErrors[account] = `Could not save ${label} auto-reset.`;
   } finally {
     autoResetSaving = false;
     renderUsage();
   }
 }
 
-const resetStorageKey = key => (key === 'codex' ? RESET_ATTEMPT_KEY : `${RESET_ATTEMPT_KEY}:${key}`);
+const resetStorageKey = (key, provider = 'codex') => {
+  if (provider === 'claude') return key === 'claude' ? CLAUDE_RESET_ATTEMPT_KEY : `${CLAUDE_RESET_ATTEMPT_KEY}:${key}`;
+  return key === 'codex' ? RESET_ATTEMPT_KEY : `${RESET_ATTEMPT_KEY}:${key}`;
+};
 
-function pendingResetKey(key = 'codex') {
-  return sessionStorage.getItem(resetStorageKey(key));
+function pendingResetKey(key = 'codex', provider = 'codex') {
+  return sessionStorage.getItem(resetStorageKey(key, provider));
 }
 
 function redeemButtonHtml(available, retry, provider) {
   const key = accountKey(provider);
   const busy = redeemingKey === key;
   if (!available && !retry && !busy) return '';
-  return `<button type="button" class="settings-btn-inline" data-usage-redeem="${esc(provider?.account || '')}" data-usage-key="${esc(key)}" aria-haspopup="dialog"
+  return `<button type="button" class="settings-btn-inline" data-usage-redeem="${esc(provider?.account || '')}" data-usage-key="${esc(key)}" data-usage-provider="${esc(provider?.provider || 'codex')}" aria-haspopup="dialog"
     ${redeemingKey ? 'disabled' : ''}>${busy ? 'Redeeming…' : retry ? 'Retry usage reset' : 'Redeem usage reset'}</button>`;
 }
 
 // The line under a login's row for what its plan holds beyond the windows:
-// Codex's usage credits, the resets a plan was granted, and Codex's controls
-// for spending one. Claude Code spends its own, so Claude gets the hint.
+// Codex's usage credits, the resets a plan was granted, and controls for
+// spending one when available. Falls back to /limit-reset on Claude otherwise.
 function usageStripHtml(provider) {
   const codex = provider.provider === 'codex';
+  const claude = provider.provider === 'claude';
+  const controls = codex || (claude && resetControlsAvailable(provider));
+  const auto = (codex || claude) ? autoResetFor(provider) : null;
   const key = accountKey(provider);
   const facts = [];
   const credits = codex && codexCreditsValue(provider.usageCredits);
@@ -539,48 +617,55 @@ function usageStripHtml(provider) {
   if (count) {
     const expiry = dateText(provider.nextResetExpiresAt);
     facts.push(`<strong>${count}</strong> usage ${count === 1 ? 'reset' : 'resets'}, ${expiry ? `${count === 1 ? 'expires' : 'next expires'} ${esc(expiry)}` : 'expiry not reported'}`);
-    if (provider.provider === 'claude') facts.push(esc(CLAUDE_RESET_HINT));
+    if (claude && !controls) {
+      facts.push(esc(auto?.unsupported ? `Automatic reset is unavailable here. ${CLAUDE_RESET_HINT}` : CLAUDE_RESET_HINT));
+    }
   } else if (count === 0 && codex) {
     facts.push('No usage resets');
   }
-  const retry = codex && pendingResetKey(key);
+  const retry = controls && pendingResetKey(key, provider.provider);
   const resetMsg = resetMessages[key] || '';
-  const actions = codex ? `${autoResetControlHtml(provider)}${redeemButtonHtml(count > 0, retry, provider)}` : '';
-  const status = codex && (actions || resetMsg)
+  const showActions = codex || (claude && controls && (count > 0 || auto?.enabled || auto?.outcome || retry || redeemingKey === key));
+  const actions = showActions ? `${autoResetControlHtml(provider)}${redeemButtonHtml(count > 0, retry, provider)}` : '';
+  const status = controls && (showActions || resetMsg)
     ? `<span class="settings-note" role="status" data-usage-reset-status>${esc(resetMsg)}</span>` : '';
   if (!facts.length && !actions && !status) return '';
   return `<div class="login-strip"><p class="login-strip-facts"><span class="login-dots">${facts.map(fact => `<span>${fact}</span>`).join(' ')}</span></p>
     ${actions || status ? `<div class="login-strip-actions">${actions}${status}</div>` : ''}</div>`;
 }
 
-function showResetConfirmation(autoAccount = null, resetTarget = null) {
-  if (autoAccount ? autoResetSaving : Boolean(redeemingKey)) return;
+function showResetConfirmation(autoTarget = null, resetTarget = null) {
+  if (autoTarget ? autoResetSaving : Boolean(redeemingKey)) return;
+  const provider = (autoTarget || resetTarget)?.provider === 'claude' ? 'claude' : 'codex';
+  const name = resetProviderLabel(provider);
+  const autoAccount = typeof autoTarget === 'string' ? autoTarget : autoTarget?.account || null;
   let dialog = document.getElementById('usage-reset-dialog');
   if (!dialog) {
     dialog = document.createElement('orc-dialog');
     dialog.id = 'usage-reset-dialog';
   }
-  dialog.setAttribute('heading', autoAccount ? 'Enable Codex auto-reset?' : 'Redeem a Codex usage reset?');
+  dialog.setAttribute('heading', autoAccount ? `Enable ${name} auto-reset?` : `Redeem a ${name} usage reset?`);
   const description = autoAccount
-    ? '<p>When a Codex allowance reaches 0%, Orc will spend one available reset on this account. Orc checks while the host is running, even when the window is closed.</p>'
-    : '<p>This spends one available reset on your signed-in Codex account and resets eligible usage limits. It cannot be undone.</p><p>Retrying an unconfirmed attempt will not spend a second reset.</p>';
+    ? `<p>When a ${name} allowance reaches 0%, Orc will spend one available reset on this account. Orc checks while the host is running, even when the window is closed.</p>`
+    : `<p>This spends one available reset on your signed-in ${name} account and resets eligible usage limits. It cannot be undone.</p><p>Retrying an unconfirmed attempt will not spend a second reset.</p>`;
   dialog.innerHTML = `${description}
-    <div slot="footer"><button type="button" class="settings-btn-inline" data-reset-confirm>${autoAccount ? 'Enable auto-reset' : 'Redeem reset'}</button>
-    <button type="button" class="settings-btn-inline" data-reset-cancel autofocus>Cancel</button></div>`;
+    <div slot="footer"><button type="button" class="settings-btn-inline" data-reset-cancel autofocus>Cancel</button>
+    <button type="button" class="settings-btn-inline" data-reset-confirm>${autoAccount ? 'Enable auto-reset' : 'Redeem reset'}</button></div>`;
   dialog.querySelector('[data-reset-cancel]').onclick = () => dialog.close();
   dialog.querySelector('[data-reset-confirm]').onclick = () => {
     dialog.close();
-    if (autoAccount) saveAutoReset(autoAccount, true);
+    if (autoAccount) saveAutoReset(autoAccount, true, provider);
     else redeemReset(resetTarget);
   };
   if (!dialog.isConnected) document.body.append(dialog);
   dialog.show();
 }
 
-async function redeemReset({ account = '', usageKey = 'codex' } = {}) {
+async function redeemReset({ account = '', usageKey = 'codex', provider = 'codex' } = {}) {
   if (redeemingKey) return;
-  const storageKey = resetStorageKey(usageKey);
-  const key = pendingResetKey(usageKey) || newRequestId();
+  const name = resetProviderLabel(provider);
+  const storageKey = resetStorageKey(usageKey, provider);
+  const key = pendingResetKey(usageKey, provider) || newRequestId();
   sessionStorage.setItem(storageKey, key);
   redeemingKey = usageKey;
   resetMessages[usageKey] = 'Redeeming usage reset…';
@@ -588,15 +673,27 @@ async function redeemReset({ account = '', usageKey = 'codex' } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {
+    const body = {
+      confirmed: true,
+      idempotencyKey: key,
+      ...(account ? { account } : {}),
+      ...(provider === 'claude' ? { provider } : {}),
+    };
     const response = await fetch('/api/provider-usage/redeem-reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirmed: true, idempotencyKey: key, ...(account ? { account } : {}) }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
     const data = await response.json();
+    const fallbackHint = provider === 'claude' ? ` ${CLAUDE_RESET_HINT}.` : '';
     const messages = {
-      reset: 'Usage reset redeemed.', alreadyRedeemed: 'This usage reset was already redeemed.',
-      nothingToReset: 'No usage limits currently need resetting.', noCredit: 'No usage limit resets remain.',
+      reset: 'Usage reset redeemed.',
+      alreadyRedeemed: 'This usage reset was already redeemed.',
+      nothingToReset: 'No usage limits currently need resetting.',
+      noCredit: 'No usage limit resets remain.',
+      notNextGrant: `${name} requires claiming your next reset grant first.${fallbackHint}`,
+      unsupported: `Automatic redemption is unavailable for this account.${fallbackHint}`,
+      rejected: `${name} rejected the reset request.${fallbackHint}`,
     };
     if (!response.ok && typeof data?.error === 'string') {
       resetMessages[usageKey] = data.error;
@@ -606,7 +703,9 @@ async function redeemReset({ account = '', usageKey = 'codex' } = {}) {
     resetMessages[usageKey] = messages[data.outcome];
     sessionStorage.removeItem(storageKey);
   } catch (_) {
-    resetMessages[usageKey] = 'Could not confirm the reset. Check usage, then retry this attempt. You may need to update Codex or sign in again.';
+    resetMessages[usageKey] = provider === 'claude'
+      ? `Could not confirm the reset. Check usage, then retry this attempt. ${CLAUDE_RESET_HINT}.`
+      : 'Could not confirm the reset. Check usage, then retry this attempt. You may need to update Codex or sign in again.';
   } finally {
     clearTimeout(timeout);
     redeemingKey = null;
@@ -617,21 +716,73 @@ async function redeemReset({ account = '', usageKey = 'codex' } = {}) {
   }
 }
 
-function providerRowHtml(provider) {
+const WEEK_LABEL = '<span class="usage-week">Weekly</span><span class="usage-week-short">Wk</span>';
+
+function sidebarLimit(name, window, label = '') {
+  const { remaining, elapsed, level, percent } = windowState(window, 0);
+  const value = elapsed ? '<span class="usage-row-unavailable">Reset passed</span>' : `<span class="usage-battery" style="--usage-cells: ${Math.ceil(remaining / 20)}"><meter min="0" max="100" value="${remaining}" aria-label="${esc(name + ' allowance remaining, ' + window.label)}" aria-valuetext="${esc(percent)}% left"></meter></span>
+    <span class="usage-row-percent">${esc(percent)}%<span class="sr-only"> left</span></span>`;
+  if (label) return `<span class="usage-limit${level}"><span class="usage-period">${label}</span>${value}</span>`;
+  if (elapsed) return value;
+  const reset = shortResetText(window.resetsAt);
+  return `${value}
+    <span class="usage-row-reset">${reset ? `<span class="sr-only">resets ${/m$/.test(reset) ? 'in ' : ''}</span>${esc(reset)}` : 'Reset unknown'}</span>`;
+}
+
+// Headings and cells use the same order, including blanks for missing limits.
+const SIDEBAR_COLUMNS = [
+  ['fable', 'Fable'],
+  ['short', '5h'],
+  ['headline', 'Weekly'],
+];
+
+function sidebarSummaryHtml(providers, dense) {
+  const rows = providers.map(provider => {
+    const available = provider.status === 'available';
+    const separateFable = dense && available && provider.provider === 'claude';
+    return {
+      provider,
+      headline: available && headlineWindow(provider, separateFable),
+      fable: separateFable && lowestWindow(provider, window => isFableWindow(window) && !excluded(provider, window)),
+      short: available && fiveHourWindow(provider),
+    };
+  });
+  const columns = dense ? SIDEBAR_COLUMNS.filter(([key]) =>
+    rows.some(row => !isPluginRow(row.provider) && row[key])) : [];
+  const headings = columns.length ? `<div class="usage-headings" aria-hidden="true">${columns.map(([, label]) =>
+    `<span>${label}</span>`).join('')}</div>` : '';
+  return headings + rows.map(row => providerRowHtml(row, dense, columns)).join('');
+}
+
+function providerRowHtml(row, dense, columns) {
+  const { provider, headline, fable, short } = row;
   const name = providerName(provider);
-  const headline = headlineWindow(provider);
-  const elapsed = headline?.resetsAt && new Date(headline.resetsAt).getTime() <= Date.now();
-  const available = provider.status === 'available' && headline;
-  const remaining = available ? Math.max(0, Math.min(100, headline.remainingPercent)) : 0;
-  const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(remaining);
+  const plugin = isPluginRow(provider);
   const id = `usage-tooltip-${provider.provider}${provider.account ? `-${provider.account.replace(/[^\w-]/g, '')}` : ''}`;
-  const reset = shortResetText(headline?.resetsAt);
-  return `<div class="usage-row${available ? ` usage-level-${usageLevel(remaining)}` : ''}${available && remaining === 0 ? ' usage-exhausted' : ''}" tabindex="0" role="group" aria-label="${esc(name)} subscription usage" aria-describedby="${id}">
-    <div class="usage-row-name"><span class="usage-row-label">${esc(name)}</span>${tooltipHtml(provider, id, headline)}</div>
-    ${!available || elapsed ? `<span class="usage-row-unavailable">${elapsed ? 'Reset passed' : 'Unavailable'}</span>` : `
-    <span class="usage-battery" style="--usage-cells: ${Math.ceil(remaining / 20)}"><meter min="0" max="100" value="${remaining}" aria-label="${esc(name + ' allowance remaining, ' + headline.label)}" aria-valuetext="${esc(percent)}% left"></meter></span>
-    <span class="usage-row-percent">${esc(percent)}%<span class="sr-only"> left</span></span>
-    <span class="usage-row-reset">${reset ? `<span class="sr-only">resets ${/m$/.test(reset) ? 'in ' : ''}</span>${esc(reset)}` : 'Reset unknown'}</span>`}
+  const action = creditActionHtml(provider);
+  const balance = headline && provider.creditSetup;
+  const verified = balance && provider.mcpVerifiedAt;
+  const stale = balance && provider.stale;
+  const label = `<span class="usage-row-label">${esc(name)}</span>`;
+  const identity = verified
+    ? `<span class="usage-credit-identity">${label}<span class="usage-credit-status">MCP verified</span></span>` : label;
+  const shared = dense && !plugin && (headline || fable || short);
+  const level = headline && !shared && !short ? windowState(headline).level : '';
+  let limits = '<span class="usage-row-unavailable">Unavailable</span>';
+  if (shared) {
+    const cells = columns.map(([key, label]) => row[key]
+      ? sidebarLimit(name, row[key], label) : '<span aria-hidden="true"></span>');
+    limits = `<span class="usage-limits">${cells.join('')}</span>`;
+  } else if (short) {
+    const weekly = headline ? sidebarLimit(name, headline, WEEK_LABEL) : '';
+    limits = `<span class="usage-limits">${sidebarLimit(name, short, '5h')}${weekly}</span>`;
+  } else if (headline) {
+    const period = dense && plugin ? `<span class="usage-period">${esc(headline.label)}</span>` : '';
+    limits = period + sidebarLimit(name, headline);
+  }
+  return `<div class="usage-row${plugin ? ' usage-plugin' : ''}${action || verified || stale ? ' usage-credit-row' : ''}${level}" tabindex="0" role="group" aria-label="${esc(name)} subscription usage" aria-describedby="${id}">
+    <div class="usage-row-name">${identity}${stale ? '<span class="usage-credit-status">Stale</span>' : ''}${tooltipHtml(provider, id, headline)}</div>
+    ${action || limits}
     </div>`;
 }
 
@@ -640,12 +791,12 @@ function hasHeadlineWindows(provider) {
     provider.windows.some(window => isHeadline(provider, window) && typeof window.remainingPercent === 'number' && Number.isFinite(window.remainingPercent));
 }
 
-function windowState(provider, window) {
+function windowState(window, maximumFractionDigits = 1) {
   const remaining = Math.max(0, Math.min(100, window.remainingPercent));
   const elapsed = Boolean(window.resetsAt) && new Date(window.resetsAt).getTime() <= Date.now();
   return {
     remaining, elapsed,
-    percent: new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(remaining),
+    percent: new Intl.NumberFormat(undefined, { maximumFractionDigits }).format(remaining),
     level: elapsed ? '' : ` usage-level-${usageLevel(remaining)}${remaining === 0 ? ' usage-exhausted' : ''}`,
   };
 }
@@ -663,7 +814,7 @@ function usageBarHtml(remaining, percent, label) {
 // wait, switch login or spend a reset.
 function usageExhausted(provider) {
   const headline = provider?.status === 'available' ? headlineWindow(provider) : null;
-  return Boolean(headline) && headline.remainingPercent <= 0 && !windowState(provider, headline).elapsed;
+  return Boolean(headline) && headline.remainingPercent <= 0 && !windowState(headline).elapsed;
 }
 
 // The middle of a login's card: the window its sidebar bar shows, when that
@@ -678,7 +829,7 @@ function usageMeterHtml(provider) {
       : `Unavailable. ${provider.message || 'Weekly usage is not reported.'}`;
     return `<div class="login-meter"><p class="login-meter-note">${esc(note)}</p>${renewal ? `<div class="login-meter-foot"><div class="login-dots">${renewal}</div></div>` : ''}</div>`;
   }
-  const { remaining, percent, elapsed, level } = windowState(provider, headline);
+  const { remaining, percent, elapsed, level } = windowState(headline);
   const foot = [`<span>${elapsed ? 'Awaiting next check' : esc(sentence(resetText(headline.resetsAt)))}</span>`,
     provider.stale ? `<span>${esc(`Showing the check from ${dateText(provider.checkedAt) || 'earlier'}. ${provider.message || ''}`.trim())}</span>` : '',
     renewal].filter(Boolean).join(' ');
@@ -701,7 +852,7 @@ function usageWindowsHtml(provider) {
   if (!details.length) return '';
   const name = providerName(provider);
   return `<div class="login-windows" role="group" aria-label="${esc(name)} usage windows">${details.map(window => {
-    const { remaining, percent, elapsed, level } = windowState(provider, window);
+    const { remaining, percent, elapsed, level } = windowState(window);
     const when = elapsed ? 'reset passed; check again' : resetText(window.resetsAt);
     const toggle = windowToggleHtml(provider, window, 'Counts in headline');
     return `<div class="login-window${level}${excluded(provider, window) ? ' usage-window-excluded' : ''}">
@@ -718,19 +869,19 @@ function allowanceHtml(provider) {
   const name = providerName(provider);
   const headline = provider.status === 'available' ? headlineWindow(provider) : null;
   const plan = planText(provider) ? `<span class="agent-account-plan" translate="no">${esc(planText(provider))}</span>` : '';
-  const head = `<span class="login-allowance-name">${esc(name)}</span>${plan}`;
+  const who = `<div class="login-allowance-who"><span class="login-allowance-name">${esc(name)}</span>${plan}</div>`;
   const anchor = `data-settings-anchor="${esc(summaryAnchor(provider))}"`;
   if (!headline) {
-    return `<div class="login-meter login-allowance" ${anchor}><div class="login-meter-top">${head}</div>
-      <p class="login-meter-note">Unavailable. ${esc(provider.message || 'Its allowance is not reported.')}</p></div>`;
+    return `<div class="login-meter login-allowance" ${anchor}>${who}
+      <p class="login-meter-note">Unavailable. ${esc(provider.message || 'Its allowance is not reported.')}</p>${creditActionHtml(provider)}</div>`;
   }
-  const { remaining, percent, elapsed, level } = windowState(provider, headline);
+  const { remaining, percent, elapsed, level } = windowState(headline);
   const credits = pluginCreditsValue(provider.credits);
   const left = credits ? `<strong title="${esc(credits.text)}">${esc(credits.strong)} credits left</strong>` : `<strong>${esc(percent)}% left</strong>`;
-  return `<div class="login-meter login-allowance${level}" ${anchor}>
-    <div class="login-meter-top">${head}${elapsed ? '<span class="login-meter-passed">Reset passed</span>' : left}</div>
+  return `<div class="login-meter login-allowance${level}" ${anchor}>${who}
+    <div class="login-meter-top"><span>${esc(headline.label)}${provider.creditSetup ? ' API key credits' : ''}</span>${elapsed ? '<span class="login-meter-passed">Reset passed</span>' : left}</div>
     ${elapsed ? '' : usageBarHtml(remaining, percent, `${name} allowance remaining, ${headline.label}`)}
-    <div class="login-meter-foot"><div class="login-dots"><span>${esc(headline.label)}</span> <span>${elapsed ? 'awaiting next check' : esc(resetText(headline.resetsAt).replace(/^resets/, 'refills'))}</span>${provider.stale
+    <div class="login-meter-foot"><div class="login-dots"><span>${elapsed ? 'Awaiting next check' : esc(sentence(resetText(headline.resetsAt).replace(/^resets/, 'refills')))}</span>${provider.stale
       ? ` <span>${esc(`Showing the check from ${dateText(provider.checkedAt) || 'earlier'}. ${provider.message || ''}`.trim())}</span>` : ''}</div></div></div>`;
 }
 
@@ -776,6 +927,8 @@ function renderUsage() {
   const resetControl = ['[data-usage-redeem]', '[data-usage-auto-reset]']
     .find(selector => document.activeElement?.matches(selector));
   const resetFocusRoot = resetControl && document.activeElement.closest('#sidebar-usage');
+  const resetFocusRow = resetFocusRoot && document.activeElement.closest('.usage-row')?.getAttribute('aria-label');
+  const resetFocusKey = resetFocusRoot && document.activeElement.dataset.usageKey;
   const panel = document.getElementById('sidebar-usage');
   if (panel) {
     const target = panel.querySelector('[data-usage-summary]');
@@ -784,7 +937,9 @@ function renderUsage() {
       const focused = active?.closest('.usage-row')?.getAttribute('aria-label');
       const toggle = active?.dataset.usageWindowToggle;
       const rows = providers ? providers.filter(visibleInSidebar) : null;
-      target.innerHTML = rows ? rows.map(providerRowHtml).join('')
+      const dense = rows?.length >= 4;
+      target.classList.toggle('usage-dense', dense);
+      target.innerHTML = rows ? sidebarSummaryHtml(rows, dense)
         : `<p class="settings-note">${failed ? 'Usage unavailable. Check everything again in Settings.' : 'Checking usage…'}</p>`;
       const row = focused && Array.from(target.querySelectorAll('.usage-row')).find(item => item.getAttribute('aria-label') === focused);
       const control = toggle && Array.from(row?.querySelectorAll('[data-usage-window-toggle]') || []).find(item => item.dataset.usageWindowToggle === toggle);
@@ -794,8 +949,11 @@ function renderUsage() {
     }
   }
   if (resetFocusRoot) {
-    const button = resetFocusRoot.querySelector(`${resetControl}:not(:disabled)`);
-    (button || resetFocusRoot.querySelector('.usage-row[aria-label="Codex subscription usage"]'))?.focus();
+    const row = Array.from(resetFocusRoot.querySelectorAll('.usage-row'))
+      .find(item => item.getAttribute('aria-label') === (resetFocusRow || 'Codex subscription usage'));
+    const selector = resetFocusKey ? `${resetControl}[data-usage-key="${CSS.escape(resetFocusKey)}"]:not(:disabled)` : `${resetControl}:not(:disabled)`;
+    const button = (row || resetFocusRoot).querySelector(selector);
+    (button || row)?.focus();
   }
   // Settings → Account redraws its login cards, keeping its own focus.
   document.dispatchEvent(new CustomEvent('orc:provider-usage'));
@@ -844,12 +1002,12 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
     if (request !== controller) return;
     providers = [...claude, ...codex, ...(geminiEnabled ? agy : []), ...plugins];
     applyExcluded(data.excludedWindows);
-    if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets);
+    if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets, data.claudeAutoResets);
     failed = false;
     if (data.excludedWindows !== undefined) moveLegacyExcluded(data.excludedWindows);
   } catch (_) {
     if (request !== controller) return;
-    if (providers?.some(provider => provider.status === 'available')) {
+    if (providers?.some(provider => provider.status === 'available' || provider.creditSetup)) {
       providers = providers.map(provider => provider.status !== 'available' || provider.stale ? provider
         : { ...provider, stale: true, message: 'Could not reach Orc to check usage.' });
     } else {
@@ -934,7 +1092,12 @@ function stopRequest() {
 // Show usage in sidebar off (`ui.showUsage`).
 // provider-usage.css loads on demand, so the rows stay hidden until it has.
 let usageStyled = false;
-function showSidebarUsage(shown) {
+function showSidebarUsage(shown, fiveHour = globalThis.ORC_SHOW_FIVE_HOUR_LIMITS) {
+  globalThis.ORC_SHOW_USAGE = shown;
+  if (fiveHour !== globalThis.ORC_SHOW_FIVE_HOUR_LIMITS) {
+    globalThis.ORC_SHOW_FIVE_HOUR_LIMITS = fiveHour;
+    renderUsage();
+  }
   const panel = document.getElementById('sidebar-usage');
   if (panel) panel.hidden = !shown || !usageStyled;
 }
@@ -969,21 +1132,31 @@ export function startProviderUsage() {
       showResetConfirmation(null, {
         account: redeem.dataset.usageRedeem || '',
         usageKey: redeem.dataset.usageKey || 'codex',
+        provider: redeem.dataset.usageProvider || 'codex',
       });
     }
     const autoReset = event.target.closest('[data-usage-auto-reset]');
     if (autoReset && !autoResetSaving) {
-      const key = autoReset.dataset.usageKey || 'codex';
-      const account = autoReset.dataset.usageAutoReset || codexAutoReset?.account;
-      const status = codexAutoResets[key] || (account && Object.values(codexAutoResets).find(s => s.account === account)) || codexAutoReset;
+      const provider = autoReset.dataset.usageProvider || 'codex';
+      const key = autoReset.dataset.usageKey || provider;
+      const account = autoReset.dataset.usageAutoReset || (provider === 'codex' ? codexAutoReset?.account : null);
+      const status = provider === 'claude'
+        ? claudeAutoResets[key] || (account && Object.values(claudeAutoResets).find(s => s.account === account))
+        : codexAutoResets[key] || (account && Object.values(codexAutoResets).find(s => s.account === account)) || codexAutoReset;
       if (status?.account) {
         autoReset.focus();
-        if (status.enabled) saveAutoReset(status.account, false);
-        else showResetConfirmation(status.account);
+        if (status.enabled) saveAutoReset(status.account, false, provider);
+        else showResetConfirmation({ account: status.account, provider });
       }
     }
+    if (event.target.closest('[data-credit-retry]')) refreshUsage(true);
     const settings = event.target.closest('[data-usage-settings]');
     if (settings) {
+      const setup = settings.dataset.creditSetup;
+      if (setup && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        const row = providers?.find(item => item.provider === setup);
+        if (row) prepareCreditSetup(row);
+      }
       // The pointer is still over the tooltip, which would stay open over Settings.
       settings.closest('.usage-row')?.classList.add('usage-tooltip-dismissed');
     }
@@ -1008,6 +1181,7 @@ export function startProviderUsage() {
     refreshUsage(true);
   };
   window.addEventListener('orc:account-sign-in', refreshLoginUsage);
+  window.addEventListener('orc:secret-changed', refreshLoginUsage);
   // Settings can discover a Codex logout before the next sidebar poll.
   let signedOutCodex = new Set();
   document.addEventListener('orc:agent-accounts', event => {

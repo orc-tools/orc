@@ -2,7 +2,9 @@ import { LINEAR_MARK_SVG, SLACK_MARK_SVG } from '/js/agent-marks.js';
 import { $, announce, esc } from '/js/core.js';
 import { showToast, toast } from '/js/toast.js';
 import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
-import { createLaunchSelection } from '/js/launch-selection.js';
+import { cachedConfigData, fetchConfigData } from '/js/config-data.js';
+import { prReviewChoice } from '/js/launch-options.js';
+import { createLaunchSelection, createStandaloneSelection } from '/js/launch-selection.js';
 import { prefillNewConversation } from '/js/panel-navigation.js';
 import {
   DEFAULT_LISTS, DESCRIPTION_MAX, NAME_MAX, addBackDefault, addList, arrangeList, boardLists, deleteList, deletedDefaults, describeList, duplicateList, filterList,
@@ -13,7 +15,7 @@ import { mountBoardSetup, slackBlocked } from './board-setup.js';
 import { bindDragReorder, bindLongPress, openListEditor } from './list-editor.js';
 import { hideContextMenu, placeContextMenu, bindContextMenu } from '/js/context-menu.js';
 import {
-  ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, hasTag, matchesFilters, matchesRunFilters, menuOptions,
+  ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, hasTag, listsReviewRequests, matchesFilters, matchesRunFilters, menuOptions,
   normalizeFilters, readFilters, toggled, uniqueRows, without, writeFilters,
 } from './pr-filters.js';
 let reviewPickersLoading = null;
@@ -28,7 +30,6 @@ const IDLE_POLL_MS = 60000;
 const DAY_MS = 86400000;
 const TEAM_KEY = 'orc.prManager.team';
 const TAB_KEY = 'orc.prManager.tab';
-const REVIEW_DEFAULT = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' };
 const PASSED_CHECKS_SHOWN = 6;
 // The description and conversation are GitHub-rendered HTML written by anyone
 // who can comment, so they get no scripts, no connections and no plugins.
@@ -291,6 +292,36 @@ function slackBy(slack) {
   return names.length ? `by ${NAME_LIST.format(names)}` : '';
 }
 
+// The people behind a picked-up or approved Slack post, you first, each with
+// their Slack picture when Orc found one.
+const FACES_SHOWN = 3;
+function slackPeople(slack) {
+  if (!slack || slack.state === 'waiting') return [];
+  const people = (slack.people || []).filter(person => person?.name);
+  return [...people.filter(person => person.you), ...people.filter(person => !person.you)];
+}
+
+// Up to three overlapping pictures; a person with none shows their initials.
+function faces(people) {
+  return `<span class="prs-faces">${people.slice(0, FACES_SHOWN).map(person => logo('person', person.name, [safeUrl(person.avatarUrl)])).join('')}</span>`;
+}
+
+// "Picked up by Juno and Kit", or "Picked up by A, B, C and 2 more".
+function pickedUpBy(slack, people) {
+  if (slack.byYou) return 'Picked up by you';
+  const names = people.map(person => person.name);
+  const extra = names.length - FACES_SHOWN;
+  return `Picked up by ${NAME_LIST.format(extra > 0 ? [...names.slice(0, FACES_SHOWN), `${extra} more`] : names)}`;
+}
+
+// The Slack state's words and mark: the pickers' faces and names once Orc
+// knows who they are, else the state's emoji.
+function slackFaces(slack, text, mark) {
+  const people = slackPeople(slack);
+  if (!people.length) return [text, mark ? emoji(mark) : null];
+  return [slack.state === 'picked-up' ? pickedUpBy(slack, people) : text, faces(people)];
+}
+
 function emoji(char) {
   return char ? `<span class="prs-emoji" aria-hidden="true">${char}</span>` : icon('neutral');
 }
@@ -344,8 +375,19 @@ function checksSignal(row) {
 function reviewSignal(row) {
   if (row.reviewStatus === 'changes_requested') return signal('fail', 'Changes requested');
   if (row.reviewStatus === 'approved') return signal('ok', row.approvals > 1 ? `${row.approvals} approvals` : 'Approved');
-  if (row.reviewStatus === 'review_required') return signal('neutral', row.hasCommentReviews ? 'Comments, no approval' : 'No reviews yet');
+  if (row.reviewStatus === 'review_required') return signal('neutral', row.hasCommentReviews ? 'Comments, no approval' : row.zerohands ? 'No human reviews yet' : 'No reviews yet');
   return '';
+}
+
+const zerohandsFeedback = reason => reason.kind === 'feedback' && reason.bot && reason.label === 'Zerohands';
+
+function zerohandsSignal(row) {
+  const { approved, risk } = row.zerohands || {};
+  const feedback = row.actionReasons?.some(zerohandsFeedback);
+  if (!approved && !risk && !feedback) return '';
+  const label = approved && feedback ? 'Zerohands replied after approval' : approved ? 'Zerohands approved' : 'Zerohands reviewed';
+  return signal(feedback ? 'active' : approved ? 'ok' : 'neutral',
+    esc([label, risk && `${risk} risk`].filter(Boolean).join(' · ')), icon(approved && !feedback ? 'ok' : 'reply'));
 }
 
 // More than one person's reaction is worth its count: two pairs of eyes
@@ -359,9 +401,14 @@ function slackSignal(row) {
   const counted = name => (marks ? marks.includes(name) : name.includes('check'));
   const count = (row.slack.reactions || []).reduce((sum, reaction) => sum + (counted(String(reaction.name)) ? reaction.count || 0 : 0), 0);
   const by = slackBy(row.slack);
+  const tooltip = by && `${text} ${by}`;
+  if (slackPeople(row.slack).length) {
+    const [label, faceMarks] = slackFaces(row.slack, text, mark);
+    return signal(tone, esc(label), faceMarks, tooltip);
+  }
   const label = row.slack.byYou && row.slack.state === 'picked-up' ? 'Picked up by you'
     : count > 1 && mark ? `${text} · ${count}` : text;
-  return signal(tone, label, emoji(mark), by && `${text} ${by}`);
+  return signal(tone, label, emoji(mark), tooltip);
 }
 
 // How long since anything happened on the PR or its Slack post. Slack does not
@@ -1006,7 +1053,9 @@ function groupLabel(kind, rows) {
   return ['Linked', tickets.size === 1 ? [...tickets][0] : '', repos > 1 ? `${repos} repos` : `${rows.length} PRs`].filter(Boolean).join(' · ');
 }
 
-function rowsHtml(rows, render) {
+// A stack runs from its base up, unless the rows come sorted by the age of
+// their Slack post: then a stack keeps that order too.
+function rowsHtml(rows, render, sorted = false) {
   const counts = new Map();
   for (const row of rows) if (row.group) counts.set(row.group.id, (counts.get(row.group.id) || 0) + 1);
   const shown = new Set();
@@ -1015,7 +1064,8 @@ function rowsHtml(rows, render) {
     if (!id || counts.get(id) < 2) return render(row, new Set());
     if (shown.has(id)) return '';
     shown.add(id);
-    const members = rows.filter(other => other.group?.id === id).sort((a, b) => a.group.position - b.group.position);
+    const members = rows.filter(other => other.group?.id === id);
+    if (!sorted) members.sort((a, b) => a.group.position - b.group.position);
     const near = new Set(members.map(member => member.url));
     const label = groupLabel(row.group.kind, members);
     return `<li class="prs-group" data-kind="${esc(row.group.kind)}"><p class="prs-group-label">${icon(row.group.kind === 'stack' ? 'stack' : 'link')}<span>${esc(label)}</span></p>
@@ -1036,11 +1086,11 @@ function reviewRow(row, near, team = false) {
     ? `<div class="prs-wait" data-tone="${tone}">${dial}<span class="prs-wait-value">${waited}</span><span class="prs-wait-label">${unpicked ? 'waiting' : 'ago'}</span></div>`
     : '<div class="prs-wait"></div>';
   const tag = !team && row.slack?.tag ? `<span class="prs-tag"><span class="sr-only">Slack tag </span>${esc(row.slack.tag)}</span>` : '';
-  const signals = [team ? slackSignal(row) : '', team && row.reviewRequestedFromYou ? signal('gate', 'Requested from you') : '',
-    ...boardFields(row, ['checks']), team && row.reviewStatus === 'approved' ? reviewSignal(row) : '',
+  const signals = [row.isDraft ? signal('neutral', 'Draft') : '', team ? slackSignal(row) : '', team && row.reviewRequestedFromYou ? signal('gate', 'Requested from you') : '',
+    ...boardFields(row, ['checks']), team && row.reviewStatus === 'approved' ? reviewSignal(row) : '', zerohandsSignal(row),
     row.reviewStatus === 'changes_requested' ? signal('fail', 'Changes requested') : '',
     row.mergeable === 'CONFLICTING' ? signal('fail', 'Conflict', icon('conflict')) : ''];
-  const start = `<a class="prs-start" href="${esc(reviewHash(row))}"${unpicked ? ' data-lead="true"' : ''} aria-label="Review ${esc(prRef(row))} in Orc" data-focus-key="start:${esc(row.url)}">Review in Orc</a>`;
+  const start = `<a class="prs-start" href="${esc(reviewHash(row))}" data-review-url="${esc(row.url)}"${unpicked ? ' data-lead="true"' : ''} aria-label="Review ${esc(prRef(row))} in Orc" data-focus-key="start:${esc(row.url)}">Review in Orc</a>`;
   return `<li class="prs-row prs-row-waiting">${lead}
     <div class="prs-row-body">${rowTitle(row)}
       ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket']), tag, ...relations(row, near), ...signals])}</div>
@@ -1059,7 +1109,7 @@ function staleRow(row) {
     : '';
   return `<li class="prs-row prs-row-stale"><div class="prs-age" data-tone="${old ? 'fail' : 'warn'}"><b>${esc(age || '')}</b><span>no reaction</span></div>
     <div class="prs-row-body">${rowTitle(row)}
-      ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket', 'checks']), tag])}</div>
+      ${meta([...boardFields(row, ['repo', 'author', 'size', 'ticket', 'checks']), tag, zerohandsSignal(row)])}</div>
     <div class="prs-row-links">${open}${archiveButton(row)}${githubLink(row)}</div></li>`;
 }
 
@@ -1123,7 +1173,7 @@ function ownRow(row, near, doNext = false) {
 }
 
 const nextRow = (row, near) => ownRow(row, near, true);
-// A review post nobody has picked up, shown as the team list shows it.
+// A review you owe, or a post nobody has picked up, shown as the team list shows it.
 const unpickedRow = (row, near) => reviewRow(row, near, true);
 
 // One line says each fact about your PR once: a reason the server gives
@@ -1142,9 +1192,11 @@ function ownSignals(row, status) {
   const conflict = reasons.find(reason => reason.kind === 'conflict')?.label || `Conflicts with ${row.baseRef || 'its base branch'}`;
   const named = new Set(changes ? requesters : []);
   const feedback = reasons.filter(reason => reason.kind === 'feedback' && (reason.bot || !named.has(reason.label)))
-    .map(reason => signal('active', esc(reason.bot ? `${reason.label} reviewed` : `Comments from ${reason.label}`), icon('reply')));
+    .map(reason => zerohandsFeedback(reason) ? zerohandsSignal(row)
+      : signal('active', esc(reason.bot ? `${reason.label} reviewed` : `Comments from ${reason.label}`), icon('reply')));
   const signals = [row.isDraft && status.id !== 'draft' ? signal('neutral', 'Draft') : '', ...boardFields(row, ['checks']), review,
     row.mergeable === 'CONFLICTING' ? signal('fail', esc(conflict), icon('conflict')) : '', ...feedback,
+    reasons.some(zerohandsFeedback) ? '' : zerohandsSignal(row),
     row.isDraft ? '' : slackSignal(row)].join('');
   if (!signals) return '';
   return `<p class="prs-signals">${reasons.length ? '<span class="sr-only">Why it needs you: </span>' : ''}${signals}</p>`;
@@ -1234,7 +1286,7 @@ function reviewedRow(row, near) {
   const reviewed = shortAge(row.reviewActivity?.reviewedAt);
   return `<li class="prs-row prs-row-own prs-row-reviewed">${statusHtml(status)}
     <div class="prs-row-body">${rowTitle(row)}
-      ${meta([...boardFields(row, ['repo', 'author']), reviewed ? `you reviewed ${reviewed} ago` : '', ...boardFields(row, ['size', 'ticket']), ...relations(row, near), ...boardFields(row, ['checks'])])}</div>
+      ${meta([...boardFields(row, ['repo', 'author']), reviewed ? `you reviewed ${reviewed} ago` : '', ...boardFields(row, ['size', 'ticket']), ...relations(row, near), ...boardFields(row, ['checks']), zerohandsSignal(row)])}</div>
     ${rowLinks(row)}</li>`;
 }
 
@@ -1362,9 +1414,9 @@ async function readSlackNow(button) {
   refreshDashboard();
 }
 
-function waitingGroup(id, shape, title, hint, rows, render = reviewRow) {
+function waitingGroup(id, shape, title, hint, rows, render = reviewRow, sorted = false) {
   return `<section class="prs-sub" aria-label="${esc(title)}"><h4 id="${id}" tabindex="-1" data-focus-key="group:${id}">${shape ? shaped(shape, '', 'prs-sub-mark') : ''}${esc(title)} <span class="prs-count">${rows.length}</span></h4>
-    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, render)}</ul></section>`;
+    ${hint ? `<p class="prs-hint">${hint}</p>` : ''}<ul class="prs-rows">${rowsHtml(rows, render, sorted)}</ul></section>`;
 }
 
 // Your team's posts by who has them: nobody yet, you, then a colleague. A
@@ -1610,8 +1662,8 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
 
   // Do next leads with what one click finishes: your PRs that can merge now.
   // Then what blocks you most: your PRs that need a fix or an answer, runs
-  // ready to open, reviews an author came back on, approved PRs whose checks
-  // still run, then reviews of yours gone quiet.
+  // ready to open, reviews an author came back on, reviews you owe, approved
+  // PRs whose checks still run, then reviews of yours gone quiet.
   const mergeable = row => ownStatus(row).id === 'ready';
   const chasing = row => splitActions && ownStatus(row).id === 'chase' && forNow(row);
   const others = sections.flatMap(section => {
@@ -1621,23 +1673,36 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
   });
   const backFromNow = row => reviewedStatus(row).tone === 'gate' && doNext && forNow(row);
   const reviewed = (snapshot.reviewed || []).filter(narrow('reviewed'));
-  const teamRows = team ? (snapshot.posted || []).filter(narrow('team-reviews', row => tagged(row, team) && keep(row))) : [];
+  // Reviews you owe: those GitHub asked of you and posts you picked up in
+  // Slack, until you review them, oldest first. Do next takes them from the
+  // lists that would otherwise hold them.
+  const reviewedByYou = new Set((snapshot.reviewed || []).map(row => row.url));
+  const owes = row => !row.isDraft && !isMine(row) && !reviewedByYou.has(row.url)
+    && (row.reviewRequestedFromYou || (!!row.slack?.byYou && row.slack.state === 'picked-up'));
+  const owed = doNext ? uniqueRows([snapshot.waiting || [], snapshot.posted || []])
+    .filter(row => keep(row) && forNow(row) && owes(row))
+    .sort((a, b) => String(a.waitingSince || '').localeCompare(String(b.waitingSince || ''))) : [];
+  const inNow = new Set(owed.map(row => row.url));
+  // A team post waits on a reviewer only once it is out of draft.
+  const teamRows = team ? (snapshot.posted || []).filter(narrow('team-reviews', row => tagged(row, team) && !row.isDraft
+    && !inNow.has(row.url) && keep(row))) : [];
   // A row shows once: a team post stays in the team list, marked when it is
   // also requested from you.
   const inTeam = new Set(usesTeamList ? teamRows.map(row => row.url) : []);
-  const waiting = (snapshot.waiting || []).filter(narrow('waiting', row => !inTeam.has(row.url) && keep(row)));
+  const waiting = (snapshot.waiting || []).filter(narrow('waiting', row => !inTeam.has(row.url) && !inNow.has(row.url) && keep(row)));
   const keepOwn = narrow('own');
   const lists = {
     ready: top('ready').filter(mergeable),
     action: top('needs-action'),
     opening: (snapshot.readyToOpen || []).filter(narrowRuns('now')),
     rereview: (snapshot.reviewed || []).filter(row => keep(row) && backFromNow(row)),
+    owed,
     approved: top('ready').filter(row => !mergeable(row)),
     chase: others.flatMap(section => section.items.filter(row => keep(row) && chasing(row))),
     // Last in Do next: others' review posts for your team or All that nobody
     // has picked up in Slack yet.
     unpicked: doNext ? (snapshot.posted || []).filter(row => keep(row) && forNow(row) && !isMine(row) && !row.isDraft
-      && row.slack?.state === 'waiting' && (tagged(row, 'All') || (!!team && tagged(row, team)))) : [],
+      && !inNow.has(row.url) && row.slack?.state === 'waiting' && (tagged(row, 'All') || (!!team && tagged(row, team)))) : [],
     quiet: reviewed.filter(row => !backFromNow(row)),
     stale: (snapshot.stale || []).filter(narrow('stale')),
     team: teamRows,
@@ -1646,18 +1711,27 @@ function collectLists(keepIn, keepRuns, { team, splitActions, usesTeamList, entr
     rest: others.map(section => ({ ...section, items: section.items.filter(row => keepOwn(row) && !chasing(row)) }))
       .filter(section => section.items.length),
     custom: {},
+    // For each list that follows a Slack tag or channel, how many drafts it
+    // has: what its Show drafts toggle on the page adds or takes away.
+    drafts: {},
   };
   const everything = allPullRequests();
   for (const entry of entries) {
     if (isDefault(entry.id)) continue;
     // A list that picks Slack tags or channels lists review requests:
-    // others' open pull requests, as the team list does, never your own or a draft.
-    const picked = listFilters(entry);
-    const pool = picked.tag.length || picked.channel.length ? everything.filter(row => !isMine(row) && !row.isDraft) : everything;
-    lists.custom[entry.id] = sortRows(pool.filter(narrow(entry.id)), entry.sort);
+    // others' open pull requests, as the team list does, never your own, and
+    // drafts only while its Show drafts is on. One that picks you as author
+    // lists your own pull requests from those channels instead.
+    if (!listsReviewRequests(listFilters(entry), context.viewer)) {
+      lists.custom[entry.id] = sortRows(everything.filter(narrow(entry.id)), entry.sort);
+      continue;
+    }
+    const matching = everything.filter(row => !isMine(row)).filter(narrow(entry.id));
+    lists.drafts[entry.id] = matching.filter(row => row.isDraft).length;
+    lists.custom[entry.id] = sortRows(entry.drafts === true ? matching : matching.filter(row => !row.isDraft), entry.sort);
   }
   lists.counts = {
-    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.approved.length + lists.chase.length + lists.unpicked.length,
+    now: lists.ready.length + lists.action.length + lists.opening.length + lists.rereview.length + lists.owed.length + lists.approved.length + lists.chase.length + lists.unpicked.length,
     stale: lists.stale.length,
     'team-reviews': lists.team.length,
     waiting: lists.requested.length + lists.open.length,
@@ -1699,11 +1773,14 @@ function anyRow(row, near) {
 // When a pull request was asked about: its first Slack post, else when it opened.
 const postedAt = row => row.slack?.postedAt || row.createdAt || row.updatedAt || '';
 
-// A list of your own in its order: recently updated first, or by the age of its post.
+// A list of your own in its order: recently updated first, or by the age of
+// its post. Stacked PRs posted at the same moment take the stack's order:
+// its top first when the newest post leads, its base first when the oldest does.
 function sortRows(rows, sort) {
   const by = sort ? postedAt : row => row.updatedAt || '';
   const sign = sort === 'oldest' ? 1 : -1;
-  return [...rows].sort((a, b) => sign * String(by(a)).localeCompare(String(by(b))));
+  const position = row => row.group?.position ?? 0;
+  return [...rows].sort((a, b) => sign * (String(by(a)).localeCompare(String(by(b))) || position(a) - position(b)));
 }
 
 // The team a pull request's author is in: typed in Settings, else read from
@@ -1733,10 +1810,30 @@ function groupedRow(row, near) {
   return isMine(row) || !row.waitingSince ? anyRow(row, near) : reviewRow(row, near, true);
 }
 
+// Under a list that follows a Slack tag or channel, a quiet line that
+// shows or hides its drafts in place, the way the filters' note reads. It
+// stays away while there are no drafts to show and none are shown.
+function draftsNoteHtml(entry, count) {
+  if (count === undefined || (!count && entry.drafts !== true)) return '';
+  const on = entry.drafts === true;
+  const said = on ? `Showing ${plural(count, 'draft')}.` : `${plural(count, 'draft')} hidden.`;
+  return `<p class="prs-hidden-note prs-drafts-note">${said}<button type="button" class="prs-clear-filters" data-drafts-toggle="${esc(entry.id)}" aria-pressed="${on}" data-focus-key="drafts:${esc(entry.id)}">${on ? 'Hide drafts' : 'Show drafts'}</button></p>`;
+}
+
+// Show or Hide drafts under a Slack tag list: saved at once, the list redrawn.
+function toggleDrafts(id) {
+  const now = pendingLists || currentLists();
+  const entry = now.find(item => item.id === id);
+  if (!entry) return;
+  const drafts = entry.drafts !== true;
+  saveLists(arrangeList(now, id, { ...entry, drafts }), `${drafts ? 'Showing' : 'Hiding'} drafts in ${entry.name || id}.`);
+}
+
 function customListHtml(entry, rows) {
-  if (!entry.group) return `<ul class="prs-rows">${rowsHtml(rows, anyRow)}</ul>`;
+  const sorted = !!entry.sort;
+  if (!entry.group) return `<ul class="prs-rows">${rowsHtml(rows, anyRow, sorted)}</ul>`;
   return customGroups(entry, rows).filter(group => group.rows.length)
-    .map(group => waitingGroup(`prs-${entry.id}-${group.key}`, '', group.title, group.hint ? esc(group.hint) : '', group.rows, groupedRow)).join('');
+    .map(group => waitingGroup(`prs-${entry.id}-${group.key}`, '', group.title, group.hint ? esc(group.hint) : '', group.rows, groupedRow, sorted)).join('');
 }
 
 function renderDashboard() {
@@ -1780,18 +1877,18 @@ function renderDashboard() {
   const empty = (id, searchText, quiet) => (hidden(id) ? filteredEmpty(hidden(id), labels[id])
     : searching ? emptyHtml(searchText, '', 'search') : quiet);
   // A line you wrote shows even over an empty list; Orc's own lines only over rows.
-  const fill = (id, html, emptied, orcLine = '') => {
+  const fill = (id, html, emptied, orcLine = '', foot = '') => {
     if (!byId.has(id)) return;
     const entry = byId.get(id);
     const line = descriptionHtml(entry, orcLine);
     const yours = typeof entry.description === 'string' ? line : '';
-    replaceHtml($(`prs-${id}`), lists.counts[id] ? line + html + hiddenNote(hidden(id), labels[id]) : yours + emptied);
+    replaceHtml($(`prs-${id}`), (lists.counts[id] ? line + html + hiddenNote(hidden(id), labels[id]) : yours + emptied) + foot);
   };
   for (const entry of entries) count(entry.id, labels[entry.id], lists.counts[entry.id]);
 
-  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}${rowsHtml(lists.unpicked, unpickedRow)}</ul>`,
+  fill('now', `<ul class="prs-rows">${rowsHtml(lists.ready, nextRow)}${rowsHtml(lists.action, nextRow)}${lists.opening.map(readyToOpenRow).join('')}${rowsHtml(lists.rereview, reviewedRow)}${rowsHtml(lists.owed, unpickedRow)}${rowsHtml(lists.approved, nextRow)}${rowsHtml(lists.chase, nextRow)}${rowsHtml(lists.unpicked, unpickedRow)}</ul>`,
     loading ? '' : empty('now', 'Nothing that needs you matches your search.',
-      emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews, quiet reviews to chase or review posts to pick up.', 'clear')));
+      emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews, reviews you owe, quiet reviews to chase or review posts to pick up.', 'clear')));
 
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
@@ -1822,7 +1919,8 @@ function renderDashboard() {
   for (const [id, rows] of Object.entries(lists.custom)) {
     fill(id, customListHtml(byId.get(id), rows),
       loading ? '' : empty(id, `Nothing in ${labels[id]} matches your search.`,
-        emptyHtml('Nothing matches this list right now.', ' Right-click its tab to edit its filters.', 'clear')));
+        emptyHtml('Nothing matches this list right now.', ' Right-click its tab to edit its filters.', 'clear')),
+      '', loading ? '' : draftsNoteHtml(byId.get(id), lists.drafts[id]));
   }
 
   // Your other pull requests and Waiting on authors leave the page when
@@ -2377,12 +2475,13 @@ function headline(pr) {
 }
 
 function overviewHtml(pr) {
-  const [slackTone, slackText, slackMark] = slackSummary(pr.slack);
+  const [slackTone, stateText, stateMark] = slackSummary(pr.slack);
+  const [slackText, slackMark] = slackFaces(pr.slack, stateText, stateMark);
   const cells = [
     ['Checks', ...checksSummary(pr)],
     ['Reviews', ...reviewsSummary(pr)],
     ['Merge', ...mergeSummary(pr)],
-    ...(pr.slackShown === false ? [] : [['Slack', slackTone, slackText, slackMark ? emoji(slackMark) : null]]),
+    ...(pr.slackShown === false ? [] : [['Slack', slackTone, slackText, slackMark]]),
   ].map(([label, tone, text, mark]) => {
     const glyph = typeof mark === 'string' && ICON_PATHS[mark] ? icon(mark) : mark || icon(tone);
     return `<div class="prs-overview-item" data-tone="${tone}"><dt>${label}</dt><dd>${glyph}<span>${esc(text)}</span></dd></div>`;
@@ -2422,7 +2521,7 @@ function detailMetaHtml(pr) {
 function detailRefHtml(pr) {
   const state = pr.isDraft && pr.state === 'OPEN' ? pill('Draft', 'neutral') : pill(...(STATE_LABELS[pr.state] || ['Open', 'ok']));
   const labels = (pr.labels || []).map(label => `<span class="prs-label">${esc(label.name)}</span>`).join('');
-  return `<span class="prs-ref">${esc(prRef(pr))}</span>${state}${ticketChip(pr.ticket)}${labels}`;
+  return `<span class="prs-ref">${esc(prRef(pr))}</span>${state}${ticketChip(pr.ticket)}${zerohandsSignal(pr)}${labels}`;
 }
 
 const MERGE_LABELS = { MERGE: 'Merge', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' };
@@ -2458,7 +2557,7 @@ function renderDetail() {
   const reviewClass = conflict ? 'settings-btn-inline prs-link-btn' : 'prs-primary';
   $('prs-detail-body').innerHTML = `<div class="prs-actions">${conflict}
       ${review.available
-    ? `<a id="prs-review" class="${reviewClass}" href="${esc(reviewHash(pr))}">Review in Orc</a>`
+    ? `<a id="prs-review" class="${reviewClass}" href="${esc(reviewHash(pr))}" data-review-url="${esc(pr.url)}">Review in Orc</a>`
     : '<button type="button" id="prs-review" class="prs-primary" aria-describedby="prs-review-note" disabled>Review in Orc</button>'}
       <a class="settings-btn-inline prs-link-btn" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a>${run}
       ${conflict && !pr.conflictRun ? '<p id="prs-conflict-note" class="prs-review-note" role="status"></p>' : ''}
@@ -2506,8 +2605,7 @@ async function loadDetail() {
     if (response.status === 404) return renderDetailError('Pull request not found.', false);
     if (!response.ok) return renderDetailError(data.error || 'Could not load the pull request.', true);
     detail = { url: target.url, repo: `${target.owner}/${target.repo}`, number: Number(target.number), ...data };
-    if (target.review) renderReviewSetup();
-    else renderDetail();
+    renderDetail();
   } catch {
     if (request === controller) renderDetailError('Could not reach Orc to load the pull request.', true);
   } finally {
@@ -2521,7 +2619,6 @@ function showDetail(path) {
   closeSetup();
   detailPath = path;
   detail = null;
-  reviewSetup = null;
   releaseFrames();
   const view = $('pr-manager-view');
   delete view.dataset.onboarding;
@@ -2533,14 +2630,17 @@ function showDetail(path) {
   loadDetail();
 }
 
-const STEP_ORDER = ['eyes', 'reviewer', 'start'];
-// With Slack off or not connected there is no post to put your eyes on.
-const stepOrder = pr => STEP_ORDER.filter(id => id !== 'eyes' || pr?.slackShown !== false);
-const STEP_TEXT = {
-  eyes: { mark: '👀', title: 'Put your eyes on the Slack post', approve: 'Approve', working: 'Adding your reaction in Slack…', done: 'Your eyes are on the post.' },
-  reviewer: { mark: icon('gate'), title: 'Assign yourself as a reviewer on GitHub', approve: 'Approve', working: 'Asking GitHub…', done: 'You are a reviewer on GitHub.' },
-  start: { mark: icon('search'), title: 'Start the review and QA', approve: 'Start review', starting: 'Starting…', working: 'Preparing a review checkout…', done: '' },
+// ---- Review in Orc: one dialog over the page you are on ----
+// Pick the model, tick what else to do, and Start review does it all: your
+// eyes on the Slack post, you as a reviewer on GitHub, then the review. A
+// task only runs when you press Start review, so nothing reaches Slack or
+// GitHub before you ask.
+const REVIEW_TASKS = ['eyes', 'reviewer'];
+const TASK_TEXT = {
+  eyes: { endpoint: '/api/prs/eyes', working: 'Adding your 👀 in Slack…', done: 'Your 👀 are on the post.' },
+  reviewer: { endpoint: '/api/prs/reviewer', working: 'Asking GitHub…', done: 'You are a reviewer on GitHub.' },
 };
+const STARTING_TEXT = 'Preparing a review checkout…';
 
 // What Start review sets going, in the order it happens: the apps are what
 // you need soonest, so they come before the review and the QA steps.
@@ -2561,70 +2661,71 @@ function linkedWhy(pull) {
   return pull.via === 'linking' ? 'Links to this pull request' : 'Linked in the description';
 }
 
-function linkedListHtml(pr, busy) {
+function linkedListHtml(pr) {
   const pulls = linkedPulls(pr);
   if (!pulls.length) {
-    return pr.linked?.error ? `<p class="prs-step-detail prs-linked-error prs-step-wide">Orc could not read the linked pull requests: ${esc(pr.linked.error)}</p>` : '';
+    return pr.linked?.error ? `<p class="prs-review-note" data-error="true">Orc could not read the linked pull requests: ${esc(pr.linked.error)}</p>` : '';
   }
   const row = (pull, own) => {
     const ref = `${pull.repo}#${pull.number}`;
     const can = own || pull.start?.available;
     const ticked = own || (can && reviewSetup.linked.has(pull.url));
-    const box = `<input type="checkbox" class="prs-linked-tick"${ticked ? ' checked' : ''}${own || !can || busy ? ' disabled' : ''}${own ? '' : ` data-linked-url="${esc(pull.url)}"`} aria-label="${esc(own ? `${ref}, this pull request` : can ? `Start ${ref}` : `${ref} can't start`)}">`;
+    const box = `<input type="checkbox" class="prs-linked-tick"${ticked ? ' checked' : ''}${own || !can ? ' disabled' : ''}${own ? '' : ` data-linked-url="${esc(pull.url)}"`} aria-label="${esc(own ? `${ref}, this pull request` : can ? `Start ${ref}` : `${ref} can't start`)}">`;
     return `<li${can ? '' : ' data-off'}>${box}<span class="prs-linked-what"><a class="prs-ref" href="${esc(prHash(pull))}">${esc(ref)}</a><span class="prs-linked-title">${esc(pull.title || '')}</span></span><span class="prs-linked-why">${own ? 'This pull request' : linkedWhy(pull)}</span></li>`;
   };
-  return `<ul class="prs-linked prs-step-wide" aria-label="Pull requests that start together">${row(pr, true)}${pulls.map(pull => row(pull, false)).join('')}</ul>`;
+  return `<ul class="prs-linked" aria-label="Pull requests that start together">${row(pr, true)}${pulls.map(pull => row(pull, false)).join('')}</ul>`;
 }
 
-// `off` is a step this pull request has no use for; it says why and asks nothing.
-function reviewSteps(pr) {
+// The tasks this pull request has a use for: no Slack post (or Slack off)
+// leaves out the eyes, and your own PR leaves out the reviewer. One already
+// done says so in place of its box.
+function reviewTasks(pr) {
   const viewer = String(pr.viewer?.login || '').toLowerCase();
-  const own = isOwn(pr.author, viewer);
   const asked = !!viewer && (pr.requestedReviewers || []).some(login => login.toLowerCase() === viewer);
-  return {
-    eyes: pr.slack ? { state: 'open' } : { state: 'off', note: `Not posted in ${channelNames(pr)}, so there is no post to react to.` },
-    reviewer: own ? { state: 'off', note: 'This is your own pull request.' }
-      : asked ? { state: 'done', note: 'You are already a requested reviewer.' } : { state: 'open' },
-    start: pr.review?.available ? { state: 'open' } : { state: 'off', note: pr.review?.reason || 'Review locally is not available for this pull request.' },
-  };
+  const tasks = {};
+  if (pr.slack && pr.slackShown !== false) tasks.eyes = { ticked: true, state: pr.slack.byYou ? 'done' : 'open', error: '' };
+  if (!isOwn(pr.author, viewer)) tasks.reviewer = { ticked: true, state: asked ? 'done' : 'open', error: '' };
+  return tasks;
 }
 
-function stepDetail(id, pr) {
-  if (id === 'eyes') {
-    const post = pr.slack?.permalink
-      ? ` <a href="${esc(pr.slack.permalink)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : '';
-    const taken = pr.slack?.state === 'picked-up' ? ' Someone else is already looking.' : '';
-    return `Shows ${channelNames(pr)} that you have picked this up.${taken}${post}`;
-  }
-  if (id === 'reviewer') return 'Adds you to the reviewers on the pull request.';
-  const ticked = reviewSetup ? tickedLinked() : [];
-  if (ticked.length) {
-    const how = ticked.every(pull => pull.via !== 'linking') ? 'it links to' : 'linked with it';
-    return `Starts this pull request's app and ${ticked.length === 1 ? 'the one' : `the ${ticked.length}`} ${how}, so you can test them together. Then a child run reviews the code and Orc writes your QA steps.`;
-  }
-  return 'Starts the pull request\'s app first, so you can test straight away. Then a child run reviews the code and Orc writes your QA steps.';
+function taskLabel(id, pr) {
+  if (id === 'eyes') return `Put your 👀 on the post in ${channelNames(pr)}`;
+  return 'Assign yourself as a reviewer on GitHub';
 }
 
-function stepHtml(id) {
-  const step = reviewSetup.steps[id];
-  const text = STEP_TEXT[id];
-  const note = step.error || step.note || (step.state === 'working' ? text.working : step.state === 'done' ? text.done : step.state === 'dismissed' ? 'Skipped.' : '');
-  const busy = step.state === 'working';
-  // A step that takes a while to start says so on its button, with the plan
-  // page's turning ring, so the press visibly took.
-  const label = busy && text.starting ? `<span class="plan-start-ring" aria-hidden="true"></span>${text.starting}` : text.approve;
-  const actions = step.state === 'open' || busy
-    ? `<button type="button" class="prs-primary" data-step-act="approve"${busy ? ' aria-disabled="true"' : ''}>${label}<span class="sr-only">: ${esc(text.title)}</span></button>
-       <button type="button" class="settings-btn-inline" data-step-act="dismiss"${busy ? ' aria-disabled="true"' : ''}>Dismiss<span class="sr-only">: ${esc(text.title)}</span></button>`
-    : step.state === 'dismissed'
-      ? `<button type="button" class="settings-btn-inline" data-step-act="undo">Undo<span class="sr-only"> skipping: ${esc(text.title)}</span></button>` : '';
-  const picker = id === 'start' && (step.state === 'open' || busy)
-    ? `${linkedListHtml(reviewSetup.pr, busy)}<div class="prs-step-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model"></orc-model-picker>${startOrder(1 + tickedLinked().length)}<orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : '';
-  return `<span class="prs-step-mark" aria-hidden="true">${step.state === 'done' ? icon('ok') : text.mark}</span>
-    <div class="prs-step-body"><p class="prs-step-title">${esc(text.title)}</p>
-      ${step.state === 'open' || busy ? `<p class="prs-step-detail">${stepDetail(id, reviewSetup.pr)}</p>` : ''}
-      <p class="prs-step-note" role="status" data-error="${step.error ? 'true' : 'false'}">${esc(note)}</p></div>
-    <div class="prs-step-actions">${actions}</div>${picker}`;
+function taskHtml(id) {
+  const { pr, tasks } = reviewSetup;
+  const task = tasks[id];
+  const logo = `<span class="prs-review-logo${id === 'reviewer' ? ' is-github' : ''}">${id === 'eyes' ? SLACK_MARK_SVG : GITHUB_MARK_SVG}</span>`;
+  const post = id === 'eyes' && pr.slack?.permalink
+    ? `<a class="prs-review-post" href="${esc(pr.slack.permalink)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : '';
+  const note = task.error || (task.state === 'working' ? TASK_TEXT[id].working : '');
+  const noteHtml = `<span class="prs-review-note" role="status" data-error="${task.error ? 'true' : 'false'}">${esc(note)}</span>`;
+  if (task.state === 'done') {
+    return `<li class="prs-review-task" data-task="${id}" data-state="done"><span class="prs-review-done">${icon('ok')}</span>${logo}<span class="prs-review-label">${esc(TASK_TEXT[id].done)}</span>${post}</li>`;
+  }
+  return `<li class="prs-review-task" data-task="${id}" data-state="${task.state}"><label class="prs-review-check"><input type="checkbox" data-review-task="${id}"${task.ticked ? ' checked' : ''}>${logo}<span class="prs-review-label">${taskLabel(id, pr)}</span></label>${post}${noteHtml}</li>`;
+}
+
+function reviewBodyHtml() {
+  const { pr, tasks, starting, error } = reviewSetup;
+  const review = pr.review || { available: false, reason: 'Review locally is not available for this pull request.' };
+  const ids = REVIEW_TASKS.filter(id => tasks[id]);
+  const busy = starting || ids.some(id => tasks[id].state === 'working');
+  const label = busy ? `<span class="plan-start-ring" aria-hidden="true"></span>Starting…` : 'Start review';
+  const status = error || (starting ? STARTING_TEXT : review.available ? '' : review.reason || '');
+  const facts = [`<span class="prs-ref">${esc(prRef(pr))}</span>`, esc(pr.author || 'unknown'), diffStat(pr)].filter(Boolean).join(' · ');
+  const linkedHtml = review.available ? linkedListHtml(pr) : '';
+  return `<p class="prs-review-facts">${facts}</p>
+    <div class="prs-review-card"${busy ? ' data-busy' : ''}>
+      ${review.available ? `<div class="prs-review-model"${busy ? ' inert' : ''}><orc-model-picker id="prs-review-model" floating></orc-model-picker><orc-effort-slider id="prs-review-effort"></orc-effort-slider></div>` : ''}
+      ${ids.length ? `<ul class="prs-review-tasks" aria-label="Also do"${busy ? ' inert' : ''}>${ids.map(taskHtml).join('')}</ul>` : ''}
+      ${review.available && linkedHtml ? `<div${busy ? ' inert' : ''}>${linkedHtml}</div>` : ''}
+      <div class="prs-review-foot">${review.available ? startOrder(1 + tickedLinked().length) : ''}
+        <button type="button" id="prs-review-start" class="prs-primary"${review.available ? '' : ' disabled'}${busy ? ' aria-disabled="true"' : ''} aria-describedby="prs-review-status">${label}</button></div>
+      <p id="prs-review-status" class="prs-review-note" role="status" data-error="${error ? 'true' : 'false'}"${starting ? ' data-working' : ''}>${esc(status)}</p>
+    </div>
+    <p class="prs-review-links"><a href="${esc(prHash(pr))}" data-review-close>Read the pull request</a> · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a></p>`;
 }
 
 function paintReviewModel() {
@@ -2636,88 +2737,172 @@ function paintReviewModel() {
   $('prs-review-effort').hidden = !state.takesEffort;
 }
 
-function renderStep(id) {
-  const item = document.querySelector(`#prs-steps [data-step="${id}"]`);
-  if (!item || !reviewSetup) return;
-  item.dataset.state = reviewSetup.steps[id].state;
-  item.innerHTML = stepHtml(id);
-  if (id === 'start') paintReviewModel();
+// Draws the dialog again, keeping focus on the control that had it.
+function renderReviewDialog() {
+  const dialog = reviewSetup?.dialog;
+  if (!dialog) return;
+  const focused = document.activeElement;
+  const key = focused?.dataset?.reviewTask ? `[data-review-task="${focused.dataset.reviewTask}"]`
+    : focused?.dataset?.linkedUrl ? `[data-linked-url="${CSS.escape(focused.dataset.linkedUrl)}"]`
+      : focused?.id === 'prs-review-start' ? '#prs-review-start' : '';
+  dialog.setAttribute('heading', `Review: ${reviewSetup.pr.title || prRef(reviewSetup.pr)}`);
+  dialog.querySelector('.prs-review-body').innerHTML = reviewBodyHtml();
+  paintReviewModel();
+  if (key) dialog.querySelector(key)?.focus({ preventScroll: true });
 }
 
-// The picks stay on this page: what the composer remembers as your usual
-// model is not changed by reviewing one PR with another.
-function reviewSelection() {
-  const kept = new Map();
-  const selection = createLaunchSelection({ storage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)) } });
-  selection.restore(REVIEW_DEFAULT);
-  return selection;
+// The default comes from Settings → General → Pull request reviews. The picks
+// stay in the dialog: reviewing one PR with another model changes neither that
+// default nor what the composer remembers as your usual model.
+async function loadReviewSelection(setup) {
+  const data = await fetchConfigData().catch(cachedConfigData);
+  setup.selection = await createStandaloneSelection(prReviewChoice(data?.config?.ui));
 }
 
-function renderReviewSetup() {
-  const pr = detail;
-  const same = reviewSetup?.pr?.url === pr.url;
-  reviewSetup = {
-    pr, steps: reviewSteps(pr), selection: same ? reviewSetup.selection : reviewSelection(),
-    // Every linked pull request that can start is ticked until you untick it.
-    linked: same ? reviewSetup.linked : new Set(startableLinked(pr).map(pull => pull.url)),
-  };
-  $('pr-manager-title').textContent = `Review: ${pr.title || prRef(pr)}`;
-  $('prs-detail-ref').innerHTML = detailRefHtml(pr);
-  $('prs-detail-meta').innerHTML = `<p class="prs-detail-facts">${[esc(pr.author || 'unknown'), diffStat(pr), `<a href="${esc(prHash(pr))}">Read the pull request</a>`,
-    `<a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a>`].filter(Boolean).join(' · ')}</p>`;
-  $('prs-detail-body').innerHTML = `<p class="prs-steps-intro">Approve or dismiss each step. Nothing is sent until you approve it.</p>
-    <ol id="prs-steps" class="prs-steps">${stepOrder(pr).map(id => `<li class="prs-step" data-step="${id}"></li>`).join('')}</ol>`;
-  stepOrder(pr).forEach(renderStep);
+async function postJson(endpoint, body) {
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'That did not work. Try again.');
+  return result;
 }
 
-function focusStep(after) {
-  const order = stepOrder(reviewSetup?.pr);
-  const next = [...order.slice(order.indexOf(after) + 1), ...order]
-    .map(id => document.querySelector(`#prs-steps [data-step="${id}"] [data-step-act]`)).find(Boolean);
-  (next || $('pr-manager-title'))?.focus({ preventScroll: true });
-}
-
-async function approveStep(id) {
+// Slack, then GitHub, then the review. A task that fails stops the rest, so
+// the review never starts with a step half done; its tick stays, and Start
+// review again carries on from it. Tasks already done are not sent again.
+async function startReview() {
   const setup = reviewSetup;
-  const step = setup.steps[id];
-  const settle = (state, error = '') => {
-    Object.assign(step, { state, error });
-    if (active && reviewSetup === setup) renderStep(id);
-  };
-  settle('working');
-  try {
-    const { agent, model, effort } = setup.selection.value;
-    const linked = id === 'start' ? tickedLinked().map(pull => pull.url) : [];
-    const body = id === 'start' ? { url: setup.pr.url, agent, model, effort, ...(linked.length ? { linked } : {}) } : { url: setup.pr.url };
-    const response = await fetch({ eyes: '/api/prs/eyes', reviewer: '/api/prs/reviewer', start: '/api/prs/review' }[id], {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || (id === 'start' && !result.runId)) throw new Error(result.error || 'That did not work. Try again.');
-    if (id === 'start') {
-      if (active && reviewSetup === setup) location.hash = result.runId;
+  if (!setup || setup.starting || !setup.pr.review?.available) return;
+  const live = () => active && reviewSetup === setup;
+  setup.error = '';
+  for (const id of REVIEW_TASKS) {
+    const task = setup.tasks[id];
+    if (!task || !task.ticked || task.state === 'done') continue;
+    Object.assign(task, { state: 'working', error: '' });
+    if (live()) renderReviewDialog();
+    try {
+      await postJson(TASK_TEXT[id].endpoint, { url: setup.pr.url });
+      task.state = 'done';
+      // Closing the dialog stops the rest: nothing more is sent once you leave it.
+      if (!live()) return;
+    } catch (error) {
+      Object.assign(task, { state: 'open', error: error.message });
+      if (live()) {
+        renderReviewDialog();
+        setup.dialog.querySelector(`[data-review-task="${id}"]`)?.focus({ preventScroll: true });
+      }
       return;
     }
-    settle('done');
-    if (active && reviewSetup === setup) focusStep(id);
+  }
+  if (!live()) return;
+  setup.starting = true;
+  renderReviewDialog();
+  try {
+    const { agent, model, effort } = setup.selection.value;
+    const linked = tickedLinked().map(pull => pull.url);
+    const result = await postJson('/api/prs/review', { url: setup.pr.url, agent, model, effort, ...(linked.length ? { linked } : {}) });
+    if (!result.runId) throw new Error('That did not work. Try again.');
+    if (!live()) return;
+    setup.dialog.close();
+    location.hash = result.runId;
   } catch (error) {
-    settle('open', error.message);
-    if (active && reviewSetup === setup) document.querySelector(`#prs-steps [data-step="${id}"] [data-step-act="approve"]`)?.focus({ preventScroll: true });
+    Object.assign(setup, { starting: false, error: error.message });
+    if (live()) renderReviewDialog();
   }
 }
 
-function stepAction(button) {
-  const id = button.closest('[data-step]')?.dataset.step;
-  const step = reviewSetup?.steps[id];
-  if (!step || button.getAttribute('aria-disabled') === 'true') return;
-  const act = button.dataset.stepAct;
-  if (act === 'approve' && step.state === 'open') approveStep(id);
-  else if ((act === 'dismiss' && step.state === 'open') || (act === 'undo' && step.state === 'dismissed')) {
-    Object.assign(step, { state: act === 'undo' ? 'open' : 'dismissed', error: '' });
-    renderStep(id);
-    if (act === 'undo') document.querySelector(`#prs-steps [data-step="${id}"] [data-step-act="approve"]`)?.focus({ preventScroll: true });
-    else focusStep(id);
+function closeReviewDialog() {
+  reviewSetup?.dialog?.close();
+}
+
+function wireReviewDialog(dialog) {
+  dialog.addEventListener('change', event => {
+    const target = event.target;
+    const setup = reviewSetup;
+    if (!setup) return;
+    if (target.dataset?.reviewTask) {
+      const task = setup.tasks[target.dataset.reviewTask];
+      Object.assign(task, { ticked: target.checked, error: '' });
+      renderReviewDialog();
+    } else if (target.dataset?.linkedUrl) {
+      if (target.checked) setup.linked.add(target.dataset.linkedUrl);
+      else setup.linked.delete(target.dataset.linkedUrl);
+      renderReviewDialog();
+    } else if (target.id === 'prs-review-model') {
+      const { agent, model } = target.choice;
+      setup.selection.choose({ agent });
+      if (model) setup.selection.choose({ model });
+      paintReviewModel();
+    } else if (target.id === 'prs-review-effort') {
+      setup.selection.choose({ effort: target.value });
+      paintReviewModel();
+    }
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target.closest('#prs-review-start')?.getAttribute('aria-disabled') === 'true') return;
+    if (event.target.closest('#prs-review-start')) startReview();
+    else if (event.target.closest('#prs-review-retry')) loadReviewDialog(reviewSetup);
+    // A link to a page inside Orc leaves the dialog behind it.
+    else if (event.target.closest('a[data-review-close], a.prs-ref, a[href^="#settings"]')) closeReviewDialog();
+  });
+}
+
+async function loadReviewDialog(setup) {
+  const body = setup.dialog.querySelector('.prs-review-body');
+  body.innerHTML = '<p class="prs-note" role="status">Loading pull request…</p>';
+  try {
+    const response = await fetch(`/api/prs/pr?url=${encodeURIComponent(setup.url)}`, { cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (reviewSetup !== setup) return;
+    if (!response.ok) {
+      const message = response.status === 404 ? 'Pull request not found.' : data.error || 'Could not load the pull request.';
+      body.innerHTML = `<p class="prs-error" role="alert">${esc(message)}</p>${response.status === 404 ? '' : '<button type="button" id="prs-review-retry" class="settings-btn-inline">Retry</button>'}`;
+      return;
+    }
+    await setup.selected;
+    if (reviewSetup !== setup) return;
+    const [, repo, number] = setup.url.match(/github\.com\/(.+)\/pull\/(\d+)/) || [];
+    showReviewPr(setup, { url: setup.url, repo, number: Number(number), ...data });
+  } catch {
+    if (reviewSetup === setup) body.innerHTML = '<p class="prs-error" role="alert">Could not reach Orc to load the pull request.</p><button type="button" id="prs-review-retry" class="settings-btn-inline">Retry</button>';
   }
+}
+
+function showReviewPr(setup, pr) {
+  Object.assign(setup, {
+    pr, tasks: reviewTasks(pr), starting: false, error: '',
+    // Every linked pull request that can start is ticked until you untick it.
+    linked: new Set(startableLinked(pr).map(pull => pull.url)),
+  });
+  renderReviewDialog();
+  requestAnimationFrame(() => {
+    if (reviewSetup === setup) (setup.dialog.querySelector('#prs-review-start:not([disabled])') || setup.dialog.querySelector('.prs-review-links a'))?.focus({ preventScroll: true });
+  });
+}
+
+// Opens Review in Orc for `url` over the page you are on. `pr` is the pull
+// request when the page already read it; otherwise the dialog reads it.
+function openReviewDialog(url, pr = null, opener = null) {
+  closeReviewDialog();
+  const dialog = document.createElement('orc-dialog');
+  dialog.className = 'prs-review-dialog';
+  dialog.setAttribute('heading', 'Review in Orc');
+  dialog.innerHTML = '<div class="prs-review-body"><p class="prs-note" role="status">Loading pull request…</p></div>';
+  document.body.append(dialog);
+  const setup = { url, dialog, opener, selection: null, pr: null, tasks: {}, linked: new Set(), starting: false, error: '' };
+  reviewSetup = setup;
+  wireReviewDialog(dialog);
+  dialog.addEventListener('close', () => {
+    if (reviewSetup === setup) reviewSetup = null;
+    dialog.remove();
+    // The list may have redrawn under the dialog, so the row's own key finds its new link.
+    const key = setup.opener?.dataset.focusKey;
+    const back = setup.opener?.isConnected ? setup.opener : key ? document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`) : null;
+    if (active && back && (!document.activeElement || document.activeElement === document.body)) back.focus({ preventScroll: true });
+  }, { once: true });
+  dialog.show();
+  setup.selected = loadReviewSelection(setup);
+  if (pr) setup.selected.then(() => { if (reviewSetup === setup) showReviewPr(setup, pr); });
+  else loadReviewDialog(setup);
 }
 
 async function startMerge(button) {
@@ -2798,26 +2983,6 @@ function wireView(view) {
   });
   view.addEventListener('change', event => {
     const target = event.target;
-    if (target.dataset?.linkedUrl && reviewSetup) {
-      const url = target.dataset.linkedUrl;
-      if (target.checked) reviewSetup.linked.add(url);
-      else reviewSetup.linked.delete(url);
-      renderStep('start');
-      [...document.querySelectorAll('#prs-steps [data-linked-url]')].find(box => box.dataset.linkedUrl === url)?.focus({ preventScroll: true });
-      return;
-    }
-    if (target.id === 'prs-review-model' && reviewSetup) {
-      const { agent, model } = target.choice;
-      reviewSetup.selection.choose({ agent });
-      if (model) reviewSetup.selection.choose({ model });
-      paintReviewModel();
-      return;
-    }
-    if (target.id === 'prs-review-effort' && reviewSetup) {
-      reviewSetup.selection.choose({ effort: target.value });
-      paintReviewModel();
-      return;
-    }
     if (target.id === 'prs-team') {
       writeStore(TEAM_KEY, target.value);
       renderDashboard();
@@ -2825,6 +2990,12 @@ function wireView(view) {
     }
   });
   view.addEventListener('click', event => {
+    const reviewLink = event.target.closest('a[data-review-url]');
+    if (reviewLink && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      openReviewDialog(reviewLink.dataset.reviewUrl, detail?.url === reviewLink.dataset.reviewUrl ? detail : null, reviewLink);
+      return;
+    }
     const draft = event.target.closest('a[data-conflict-draft]');
     if (draft && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
       event.preventDefault();
@@ -2840,12 +3011,12 @@ function wireView(view) {
       else openSettingsMenu(button);
     }
     else if (button.id === 'prs-retry') loadDetail();
-    else if (button.dataset.stepAct) stepAction(button);
     else if (button.id === 'prs-merge') startMerge(button);
     else if (button.id === 'prs-conflict') startConflictRun(button);
     else if (button.dataset.cancelRun) cancelReadyRun(button.dataset.cancelRun);
     else if (button.dataset.archive) setArchived(button.dataset.archive, true, button.closest('[role="tabpanel"]')?.id.replace(/^prs-panel-/, '') || '', button);
     else if (button.dataset.unarchive) setArchived(button.dataset.unarchive, false, '', button);
+    else if (button.dataset.draftsToggle) toggleDrafts(button.dataset.draftsToggle);
     else if (button.dataset.tab) pickTab(button);
     else if (button.id === 'prs-filters') {
       if ($('prs-filter-menu').hidden) openFilterMenu();
@@ -2948,6 +3119,16 @@ export function showPrManager(hash = '#prs') {
   clearTimeout(timer);
   request?.abort();
   request = null;
+  const review = parseDetailPath(path.split('/').slice(1));
+  if (review?.review) {
+    // An old /review link opens the dialog over the list, which keeps its own address.
+    history.replaceState(null, '', '#prs');
+    showDashboard();
+    $('pr-manager-title')?.focus();
+    openReviewDialog(review.url);
+    return;
+  }
+  closeReviewDialog();
   if (path.includes('/')) showDetail(path);
   else showDashboard();
   $('pr-manager-title')?.focus();
@@ -2958,6 +3139,7 @@ export function hidePrManager() {
   closeListMenu();
   clearTimeout(timer);
   closeSetup();
+  closeReviewDialog();
   request?.abort();
   request = null;
   releaseFrames();

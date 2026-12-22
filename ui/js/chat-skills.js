@@ -1,12 +1,13 @@
 // The composer's `/` skill and `@` run pickers, and the pills that mark a
 // skill or a run named in the draft.
-import { esc, presentRun, stateText } from './core.js';
+import { esc, presentRun } from './core.js';
 import { COMMAND, findSkill, foldSkill } from './chat-skills-state.js';
 export { findSkill, skillRefsHtml } from './chat-skills-state.js';
-import { runProject } from './filters.js';
+import { runSummary } from './filters.js';
 import { bindHoverCard, hideHoverCard, showHoverCard } from './hover-card.js';
 import { MENTION_PAD, RUN_REF, mentionAt, onRunsChange, padRunRefs, runCardHtml, runMentionsIn, runRefIn, searchRuns, unpadRunRefs } from './run-refs.js';
 import { codeRanges, matchesOutsideCode, replaceOutsideCode } from './user-markdown.js';
+import { draftLinearBadges, linearBadgesIn, linearCardHtml, sentLinearLinks } from './linear-issues.js';
 
 const MIRRORED = ['boxSizing', 'font', 'letterSpacing', 'lineHeight', 'textIndent',
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth',
@@ -57,8 +58,13 @@ function draftMentions(text, mentioned) {
 
 // A title can hold a slash or an id, which is then part of the mention.
 function draftRefs(text, lookup, mentioned) {
+  const code = codeRanges(text);
+  const issues = linearBadgesIn(text).filter(badge => !code.some(([start, end]) => badge.index >= start && badge.index < end));
   const mentions = draftMentions(text, mentioned).map(mention => ({ ...mention, run: mention.run.id }));
-  const free = ref => !mentions.some(mention => ref.index < mention.index + mention.text.length && mention.index < ref.index + ref.text.length);
+  const clear = taken => ref => !taken.some(other => ref.index < other.index + other.text.length && other.index < ref.index + ref.text.length);
+  const outsideIssues = clear(issues);
+  const kept = mentions.filter(outsideIssues);
+  const free = clear([...issues, ...kept]);
   const skills = matchesOutsideCode(text, COMMAND).flatMap(command => {
     const skill = lookup(command[1]);
     return skill ? [{ index: command.index, text: command[0], skill: skill.name }] : [];
@@ -71,17 +77,20 @@ function draftRefs(text, lookup, mentioned) {
     const end = after + (text[after] === MENTION_PAD ? 1 : 0);
     return [{ index: start, text: text.slice(start, end), run: ref.id }];
   });
-  return [...mentions, ...[...skills, ...named].filter(free)].sort((a, b) => a.index - b.index);
+  return [...issues, ...kept, ...[...skills, ...named].filter(free)].sort((a, b) => a.index - b.index);
 }
 
 // What is sent: each `@Title` becomes its run's id, which the agent can look up
-// and the transcript shows as the run's badge.
+// and the transcript shows as the run's badge, and each Linear badge its link.
 function sentText(text, mentioned) {
-  return unpadRunRefs(draftMentions(text, mentioned).reverse()
-    .reduce((sent, mention) => sent.slice(0, mention.index) + mention.run.id + sent.slice(mention.index + mention.text.length), text));
+  return sentLinearLinks(unpadRunRefs(draftMentions(text, mentioned).reverse()
+    .reduce((sent, mention) => sent.slice(0, mention.index) + mention.run.id + sent.slice(mention.index + mention.text.length), text)));
 }
 
 function markCardHtml(mark, lookup) {
+  if (mark.dataset.linear) {
+    return linearCardHtml(linearBadgesIn(mark.textContent)[0]?.issue || { ref: mark.dataset.linear, title: '' });
+  }
   if (mark.dataset.run) {
     const run = runRefIn(mark.dataset.run)?.run;
     return run ? runCardHtml(run) : '';
@@ -115,7 +124,10 @@ function bindSkillMark(area, surface, lookup, mentioned, signal) {
     line.replaceChildren(...refs.flatMap(ref => {
       const mark = document.createElement('mark');
       mark.textContent = ref.text;
-      if (ref.run) {
+      if (ref.issue) {
+        mark.className = 'is-linear';
+        mark.dataset.linear = ref.ref;
+      } else if (ref.run) {
         mark.className = 'is-run';
         mark.dataset.run = ref.run;
       } else mark.dataset.skill = ref.skill;
@@ -169,7 +181,7 @@ function runOptionHtml(run, id) {
   const state = presentRun(run).state;
   const title = run.meta?.title || run.id;
   return `<li id="${id}" role="option" aria-selected="false" data-run="${esc(run.id)}">
-      <strong>${esc(title)}</strong><span class="chat-skills-run" title="${esc(run.id)}"><span class="chat-run-card-dot" style="background:${esc(state.color)}"></span><span>${esc([stateText(state), run.id, runProject(run).label].filter(Boolean).join(' · '))}</span></span></li>`;
+      <strong>${esc(title)}</strong><span class="chat-skills-run" title="${esc(run.id)}"><span class="chat-run-card-dot" style="background:${esc(state.color)}"></span><span>${esc(runSummary(run, { project: true }))}</span></span></li>`;
 }
 
 // `/` opens the skills and `@` the runs; either inside a word is a path or an
@@ -387,13 +399,35 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
     area.dispatchEvent(new Event('input', { bubbles: true }));
   };
   area.addEventListener('input', update);
-  // A pasted run id gets the padding a chosen one has. Quoted code is left as it was pasted.
+  // A pasted run id gets the padding a chosen one has, and a Linear issue link
+  // becomes its badge one step after the link itself, so Undo brings the link
+  // back. Quoted code is left as it was pasted.
   area.addEventListener('paste', event => {
     const pasted = event.clipboardData?.getData('text/plain') || '';
-    const padded = pasted.includes('`') ? pasted : padRunRefs(pasted);
-    if (event.defaultPrevented || padded === pasted) return;
+    const quoted = pasted.includes('`');
+    const padded = quoted ? pasted : padRunRefs(pasted);
+    const badged = quoted ? padded : draftLinearBadges(padded);
+    if (event.defaultPrevented || badged === pasted) return;
     event.preventDefault();
-    document.execCommand('insertText', false, padded);
+    if (badged !== padded) {
+      const start = area.selectionStart;
+      document.execCommand('insertText', false, padded);
+      area.setSelectionRange(start, start + padded.length);
+    }
+    document.execCommand('insertText', false, badged);
+  });
+  // A Linear badge goes as one piece, as a pill would.
+  area.addEventListener('keydown', event => {
+    const back = event.key === 'Backspace';
+    if ((!back && event.key !== 'Delete') || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
+        || area.selectionStart !== area.selectionEnd) return;
+    const caret = area.selectionStart;
+    const badge = linearBadgesIn(area.value).find(({ index, text }) =>
+      (back ? caret > index : caret >= index) && (back ? caret <= index + text.length : caret < index + text.length));
+    if (!badge) return;
+    event.preventDefault();
+    area.setSelectionRange(badge.index, badge.index + badge.text.length);
+    document.execCommand('delete');
   });
   area.addEventListener('focus', update);
   area.addEventListener('click', update);

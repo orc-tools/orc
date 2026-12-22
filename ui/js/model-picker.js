@@ -1,4 +1,4 @@
-import { modelIsHidden, modelIsPinned, subscribeModelCatalog, syncModelCatalog, toggleModelPin, toggleModelVisibility } from './model-catalog.js';
+import { modelIsHidden, modelIsNew, modelIsPinned, subscribeModelCatalog, syncModelCatalog, toggleModelPin, toggleModelVisibility } from './model-catalog.js';
 import { canCreateLaunchPreset, canReorderLaunchPresets, configureLaunchPreset, createLaunchPreset, launchPresets, launchPresetsMax, reorderLaunchPresets, subscribeLaunchPresets } from './launch-presets.js';
 import { ORCHESTRATE_MARK_PATHS, agentMarkHtml, bindModelIcons, modelIconHtml } from './agent-marks.js';
 import { esc } from './core.js';
@@ -19,6 +19,8 @@ const ORCHESTRATES = `<svg class="orchestrates" viewBox="0 0 24 24" fill="none" 
 const CHEVRON = '<svg class="chevron" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const FLOAT_MAX_HEIGHT = 360;
 const GLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' };
+const HOLD_MS = 350;
+const HOLD_SLOP = 8;
 const REORDER_HINT = 'Drag to reorder. Alt+Up or Alt+Down to move with the keyboard.';
 
 const agentLabel = knownAgentLabel;
@@ -41,7 +43,7 @@ export function agentSetupLabel(setup) {
 }
 
 // A preset's icon: the picture it was given, the logo of an agent (its
-// planner's, or its implementer's when Planner is unplugged, unless another
+// planner's, or its coordinator's when Planner is unplugged, unless another
 // was picked), or the Presets glyph when it has neither.
 const presetIconHtml = icon => {
   if (typeof icon?.image === 'string' && icon.image.startsWith('data:image/')) {
@@ -76,6 +78,7 @@ class OrcModelPicker extends HTMLElement {
            quieter than it, and the chevron still at the far end. */
         .value[data-orchestrates] { flex: 0 1 auto; }
         .orchestrates { flex: none; width: 14px; height: 14px; margin: 0 auto 0 -2px; color: var(--orc-muted-strong); }
+        :host([profile-caption]) .value { color: var(--heading); font-weight: 600; }
         .evals-pill { flex: none; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--yellow) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow-text); font-size: 11px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
         .design-lead-pill { flex: none; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-size: 11px; font-weight: 600; line-height: 1.4; }
         .chevron { flex-shrink: 0; color: var(--orc-muted-strong); }
@@ -93,6 +96,7 @@ class OrcModelPicker extends HTMLElement {
         .panel-header { display: none; }
         .rail { flex: 0 0 52px; min-height: 0; max-height: calc(var(--panel-max-height) - 2px); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--heading) 3%, var(--panel)); }
         .visibility { margin-top: auto; flex-shrink: 0; }
+        .visibility[hidden] { display: none; }
         .visibility > svg { fill: none; }
         li.hidden-model .name { color: var(--muted-strong); }
         .rail hr { width: 28px; margin: 2px 0; border: 0; border-top: 1px solid var(--border); }
@@ -106,16 +110,19 @@ class OrcModelPicker extends HTMLElement {
         .preset-image > img { width: 100%; height: 100%; border-radius: 4px; object-fit: cover; }
         .main, .list { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
         .main { max-height: calc(var(--panel-max-height) - 2px); }
+        .list.favourites { display: block; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+        .list.favourites > ul { flex: none; overflow: visible; }
         .search { flex-shrink: 0; display: flex; align-items: center; gap: 8px; margin: 10px 12px 6px; padding: 0 2px 8px; border-bottom: 1px solid var(--border); color: var(--muted-strong); }
         .search:focus-within { border-bottom-color: var(--accent); }
         .search svg { width: 16px; height: 16px; flex: none; }
         .search input { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: transparent; color: var(--heading); font: inherit; font-size: 14px; outline: none; }
         .search input::placeholder { color: var(--placeholder); opacity: 1; }
         .heading { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 14px 4px; color: var(--muted-strong); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+        .menu-notice { flex-shrink: 0; margin: 0 14px 6px; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
         .heading:has(.add-preset) { margin: 2px 12px 0 14px; }
         ul { position: relative; flex: 1 1 auto; min-height: 0; max-height: none; list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; overscroll-behavior: contain; }
         li { display: flex; align-items: center; gap: 2px; border-radius: 8px; }
-        li[data-reorder] { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        li[data-reorder] { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
         li:hover { background: color-mix(in srgb, var(--heading) 7%, transparent); }
         li:has(.row[aria-current="true"]) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
         ul.reordering, ul.reordering * { cursor: grabbing; }
@@ -140,6 +147,7 @@ class OrcModelPicker extends HTMLElement {
         .row[aria-disabled="true"] > .model-icon, .row[aria-disabled="true"] .text { opacity: .55; }
         .unavailable { margin: 0 14px 6px; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
         .tag { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); font-size: 10.5px; font-weight: 600; line-height: 1.5; }
+        .tag.new { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
         kbd { flex: none; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--heading) 7%, transparent); color: var(--muted-strong); font-family: inherit; font-size: 11px; line-height: 1.4; }
         :is(.star, .hide-model, .configure, .add-preset) { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-right: 4px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
         .add-preset { margin-right: 0; }
@@ -150,6 +158,9 @@ class OrcModelPicker extends HTMLElement {
         .add-preset:disabled:hover { color: var(--muted-strong); background: transparent; }
         .star[aria-pressed="true"] { color: var(--yellow); }
         .star[aria-pressed="true"] svg { fill: currentColor; }
+        .tab[data-tab="presets"][aria-pressed="true"] svg { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+        .tab[data-tab="presets"]:not([aria-pressed="true"]) svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+        ul + .heading { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 2px; }
         .empty { margin: 18px 16px; color: var(--muted-strong); font-size: 12px; line-height: 1.5; text-align: center; }
         summary:focus-visible { outline: var(--orc-focus-ring, 1px solid #9dc76b); outline-offset: 1px; }
         .tab:focus-visible, .visibility:focus-visible, li:has(> .row:focus-visible), .star:focus-visible, .hide-model:focus-visible, .configure:focus-visible, .add-preset:focus-visible, .close:focus-visible { outline: var(--orc-focus-ring, 2px solid #9dc76b); outline-offset: -2px; }
@@ -179,6 +190,7 @@ class OrcModelPicker extends HTMLElement {
           kbd { display: none; }
         }
         @media (forced-colors: active) {
+          .list.favourites { scrollbar-color: auto; }
           .tab[aria-pressed="true"], .row[aria-current="true"] { outline: 2px solid Highlight; }
           li.dragging { outline: 2px solid Highlight; }
           summary[data-evals], summary[data-design-lead] { border-color: Highlight; }
@@ -195,7 +207,8 @@ class OrcModelPicker extends HTMLElement {
           <div class="panel-header" part="header"><span>Agent and model</span><button type="button" class="close" part="close" aria-label="Close model picker">Close</button></div>
           <div class="rail" part="rail" role="group" aria-label="Categories"></div>
           <div class="main">
-            <label class="search" part="search">${SEARCH}<input part="input" type="search" placeholder="Search models…" aria-label="Search models" autocomplete="off" spellcheck="false"></label>
+            <label class="search" part="search">${SEARCH}<input part="input" type="search" placeholder="Search models and profiles…" aria-label="Search models and profiles" autocomplete="off" spellcheck="false"></label>
+            <p class="menu-notice" part="notice" hidden></p>
             <div class="list" part="list"></div>
           </div>
         </div>
@@ -266,6 +279,7 @@ class OrcModelPicker extends HTMLElement {
       }
     };
     this.searchInput = this.shadowRoot.querySelector('input');
+    this.noticeEl = this.shadowRoot.querySelector('.menu-notice');
     this.details.addEventListener('toggle', () => {
       if (!this.details.open) {
         this.cancelDrag?.();
@@ -277,6 +291,7 @@ class OrcModelPicker extends HTMLElement {
     });
     this.searchInput.addEventListener('input', () => {
       this.query = this.searchInput.value.trim().toLowerCase();
+      this.shadowRoot.querySelector('.list').scrollTop = 0;
       this.renderList();
     });
     this.dragging = null;
@@ -297,6 +312,14 @@ class OrcModelPicker extends HTMLElement {
     };
   }
 
+  static get observedAttributes() { return ['presets', 'profile-caption']; }
+
+  attributeChangedCallback() {
+    this.drawnPresetsKey = this.presetsKey();
+    if (this.selected) this.renderSummary();
+    if (this.details.open) this.redrawKeepingFocus();
+  }
+
   _upgradeProp(prop) {
     if (Object.prototype.hasOwnProperty.call(this, prop)) {
       const value = this[prop];
@@ -308,6 +331,7 @@ class OrcModelPicker extends HTMLElement {
   connectedCallback() {
     this._upgradeProp('planMode');
     this._upgradeProp('selection');
+    this._upgradeProp('menuNotice');
     this.unsubscribeCatalog = subscribeModelCatalog(() => {
       this.renderSummary();
       if (this.details.open) this.redrawKeepingFocus({ listOnly: true });
@@ -389,6 +413,16 @@ class OrcModelPicker extends HTMLElement {
 
   get planMode() { return this._planMode || ''; }
 
+  set menuNotice(value) {
+    const next = typeof value === 'string' ? value.trim() : '';
+    this._menuNotice = next;
+    if (!this.noticeEl) return;
+    this.noticeEl.textContent = next;
+    this.noticeEl.hidden = !next;
+  }
+
+  get menuNotice() { return this._menuNotice || ''; }
+
   get agent() { return this.state.agent; }
 
   get value() { return this.state.model || undefined; }
@@ -409,6 +443,16 @@ class OrcModelPicker extends HTMLElement {
 
   // Setting details.open = true queues toggle asynchronously; preparing synchronously in
   // open() and skipping that queued turn keeps immediate tab clicks from being overwritten.
+  starredModels() {
+    return this.agentOptions().flatMap(([agent]) => (this.state.catalogue?.models || launchModels())[agent]
+      .map(([model, label, caption, glyph]) => ({ kind: 'model', agent, model, label, caption, glyph }))
+      .filter(entry => modelIsPinned(entry.agent, entry.model) && (this.showHidden || !modelIsHidden(entry.agent, entry.model))));
+  }
+
+  hasFavourites() {
+    return this.presets().length > 0 || this.starredModels().length > 0;
+  }
+
   prepareOpen() {
     syncModelCatalog();
     this.preparedOpen = true;
@@ -417,10 +461,10 @@ class OrcModelPicker extends HTMLElement {
     this.query = this.searchInput.value = '';
     const available = this.agentOptions().map(([id]) => id);
     const fallback = available.includes(this.state.agent) ? this.state.agent : available[0] || this.state.agent;
-    // With presets to move between, they come first. Presets read after the
-    // picker opened move it there too, until the user picks a tab.
-    this.tab = this.presets().length > 1 ? 'presets' : fallback;
+    // Favourites groups Swarm profiles and starred models first when either exists.
+    this.tab = this.hasFavourites() ? 'presets' : fallback;
     this.tabPicked = false;
+    this.shadowRoot.querySelector('.list').scrollTop = 0;
     this.renderPanel();
     this.updatePresentation();
     (this.mobileMedia.matches ? this.panel : this.searchInput).focus({ preventScroll: true });
@@ -457,7 +501,8 @@ class OrcModelPicker extends HTMLElement {
   agentOptions() {
     // Where a separate toggle picks execution, a cloud harness runs the chosen
     // model rather than being an agent tab of its own.
-    return ncAgentOptions().filter(([agent]) => !this.state.hidden?.includes(agent)
+    if (this.state.catalogue) return this.state.catalogue.options;
+    return ncAgentOptions(this.state.externalRuns).filter(([agent]) => !this.state.hidden?.includes(agent)
       && (!harnessFor(agent)?.cloud || !this.hasAttribute('independent-execution')));
   }
 
@@ -468,7 +513,7 @@ class OrcModelPicker extends HTMLElement {
   // Evals this picker chooses the judge, which orchestrates nothing.
   presets() {
     return this.hasAttribute('presets') && !this.state.evals
-      ? launchPresets().filter(preset => !preset.sleeping)
+      ? (this.state.catalogue?.presets || launchPresets()).filter(preset => !preset.sleeping)
       : [];
   }
 
@@ -476,51 +521,90 @@ class OrcModelPicker extends HTMLElement {
   // Evals candidate's picker have their own.
   presetsKey() { return JSON.stringify(this.presets()); }
 
-  entries() {
+  entries({ includeHidden = this.showHidden } = {}) {
     const presets = this.presets().map(preset => ({ kind: 'preset', ...preset, label: preset.name }));
     const all = this.agentOptions().flatMap(([agent]) => {
-      const models = launchModels()[agent]
+      const models = (this.state.catalogue?.models || launchModels())[agent]
         .map(([model, label, caption, glyph]) => ({ kind: 'model', agent, model, label, caption, glyph }))
-        .filter(entry => this.showHidden || !modelIsHidden(entry.agent, entry.model));
+        .filter(entry => includeHidden || !modelIsHidden(entry.agent, entry.model));
       // Pinned models lead their agent's list, each group in catalogue order.
       return [...models.filter(entry => modelIsPinned(agent, entry.model)), ...models.filter(entry => !modelIsPinned(agent, entry.model))];
     });
     if (this.query) {
-      const matches = entry => [entry.label, entry.caption, entry.agent && agentLabel(entry.agent)].join(' ').toLowerCase().includes(this.query);
+      const matches = entry => [entry.label, entry.kind === 'preset' ? this.presetCaption(entry) : entry.caption, entry.agent && agentLabel(entry.agent)].join(' ').toLowerCase().includes(this.query);
       return [...presets, ...all].filter(matches);
     }
-    return this.tab === 'presets' ? presets : all.filter(entry => entry.agent === this.tab);
+    if (this.tab === 'presets') {
+      return [...presets, ...all.filter(entry => modelIsPinned(entry.agent, entry.model))];
+    }
+    return all.filter(entry => entry.agent === this.tab);
   }
 
   isCurrent(entry) {
     const { agent, model, preset } = this.state;
     if (entry.kind === 'preset') return Boolean(preset) && entry.id === preset;
+    if (this.hasAttribute('profile-caption') && preset) return false;
     return entry.agent === agent && entry.model === model;
+  }
+
+  modelEntryFor(agent, model) {
+    if (!agent) return null;
+    const found = this.state.catalogue?.models?.[agent]?.find(([id]) => id === model);
+    return found || modelEntry(agent, model);
+  }
+
+  modelNameFor(agent, model, explicitName = '') {
+    if (explicitName) return explicitName;
+    return this.modelEntryFor(agent, model)?.[1] || model || agentLabel(agent);
+  }
+
+  presetCaption(entry) {
+    if (entry.caption) return entry.caption;
+    if (!entry.lead) return 'No Coordinator yet';
+    const leadName = this.modelNameFor(entry.lead.agent, entry.lead.model, entry.lead.name);
+    const code = entry.implementer
+      ? ` · ${this.modelNameFor(entry.implementer.agent, entry.implementer.model, entry.implementer.name)} writes code` : '';
+    if (entry.planner) {
+      const plannerName = this.modelNameFor(entry.planner.agent, entry.planner.model, entry.planner.name);
+      return entry.planner.agent === entry.lead.agent && entry.planner.model === entry.lead.model
+        ? `${plannerName} plans and coordinates${code}`
+        : `${plannerName} plans · ${leadName} coordinates${code}`;
+    }
+    const parts = [
+      leadName,
+      launchTakesEffort({ agent: entry.lead.agent, model: entry.lead.model }) && effortLabel(entry.lead.effort),
+      fastLabel(launchFastChoice(entry.lead)),
+    ].filter(Boolean);
+    return parts.length ? parts.join(' · ') + code : 'No Coordinator yet';
   }
 
   renderSummary() {
     const { agent, model, fast, evals, designLead, orchestration } = this.state;
     const leadingDesign = Boolean(designLead && !evals);
-    const entry = agent ? modelEntry(agent, model) : null;
+    const entry = this.modelEntryFor(agent, model);
     const label = entry?.[1] || model || agentLabel(agent);
     // The pill always names the model that runs first: on a preset, its
     // lead's, its planner's while Start plans, or its design model (falling
     // back to its planner) while Start designs. The preset's name stays in the
     // panel and the title, never the pill. A preset that routes jobs adds
-    // Orchestrate's mark (the label and title say "Orchestrate"); a lead-only
-    // one reads like that model picked by hand.
+    // Orchestrate's mark (the label and title say "Orchestrate") — except where
+    // `profile-caption` places the Swarm mark and profile name directly below.
     const preset = this.state.preset ? this.presets().find(entry => entry.id === this.state.preset) || null : null;
     const presetOrchestrates = Boolean(preset && preset.orchestrates !== false && orchestration);
     const mode = !evals ? this.planMode : '';
     const first = mode === 'design' ? (preset?.design || preset?.planner || null)
       : mode === 'plan' ? (preset?.planner || null)
       : null;
+    const profileCaption = this.hasAttribute('profile-caption') && Boolean(preset) && !evals && !leadingDesign && !first;
+    const showSwarmGlyph = !profileCaption && presetOrchestrates;
+    const firstName = first ? this.modelNameFor(first.agent, first.model, first.name) : '';
     const firstEffort = mode === 'design' && first?.effort ? effortLabel(first.effort) : '';
     const firstVerb = mode === 'design' ? 'designed' : 'planned';
-    const firstNamed = first ? (firstEffort ? `${first.name} (${firstEffort})` : first.name) : '';
+    const firstNamed = first ? (firstEffort ? `${firstName} (${firstEffort})` : firstName) : '';
     const shown = first
-      ? [this.hasAttribute('show-agent') && agentLabel(first.agent), first.name].filter(Boolean).join(' · ')
-      : [this.hasAttribute('show-agent') && agentLabel(agent), label].filter(Boolean).join(' · ');
+      ? [this.hasAttribute('show-agent') && agentLabel(first.agent), firstName].filter(Boolean).join(' · ')
+      : [(this.hasAttribute('show-agent') || harnessFor(agent)?.externalRun) && agentLabel(agent), label].filter(Boolean).join(' · ');
+    const summaryIcon = agentMarkHtml(first ? first.agent : agent);
     const summary = this.shadowRoot.querySelector('summary');
     // During Evals the composer's own model only compares the candidates;
     // during mixed-model Design it leads the interview and orchestrates variants.
@@ -528,22 +612,28 @@ class OrcModelPicker extends HTMLElement {
     summary.toggleAttribute('data-design-lead', leadingDesign);
     const rolePill = evals ? '<span class="evals-pill">Judge</span>'
       : leadingDesign ? '<span class="design-lead-pill">Lead</span>' : '';
-    summary.innerHTML = `${agentMarkHtml(first ? first.agent : agent)}<span class="value" part="value"${presetOrchestrates ? ' data-orchestrates' : ''}>${esc(shown)}</span>${presetOrchestrates ? ORCHESTRATES : ''}${rolePill}${CHEVRON}`;
+    summary.innerHTML = `${summaryIcon}<span class="value" part="value"${!profileCaption && presetOrchestrates ? ' data-orchestrates' : ''}>${esc(shown)}</span>${showSwarmGlyph ? ORCHESTRATES : ''}${rolePill}${CHEVRON}`;
     const speed = fast ? `, ${fastLabel(fast).toLowerCase()} mode` : '';
+    const profileWorkers = profileCaption && typeof preset.workers === 'number' && preset.workers > 0
+      ? `${preset.workers} ${preset.workers === 1 ? 'worker' : 'workers'}`
+      : '';
     summary.setAttribute('aria-label', !agent ? 'Agent and model: none connected'
       : evals
         ? `Judge agent and model: ${agentLabel(agent)}, ${label}`
         : leadingDesign
-          ? `Design lead agent and model: ${agentLabel(first?.agent || agent)}, ${first?.name || label}`
-          : first
-            ? `Agent and model: ${firstVerb} by ${firstNamed} on ${agentLabel(first.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
-            : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
-    const about = !agent ? '' : entry ? `${agentLabel(agent)} · ${label} · ${entry[2]}` : agentLabel(agent);
+          ? `Design lead agent and model: ${agentLabel(first?.agent || agent)}, ${firstName || label}`
+          : profileCaption
+            ? `Build with ${label}, ${preset.name} profile${profileWorkers ? `, ${profileWorkers}` : ''}${speed}`
+            : first
+              ? `Agent and model: ${firstVerb} by ${firstNamed} on ${agentLabel(first.agent)}, built by ${label} on ${agentLabel(agent)}${speed}${presetOrchestrates ? ', Orchestrate' : ''}, ${preset.name} preset`
+              : `Agent and model: ${agentLabel(agent)}, ${label}${presetOrchestrates ? ', Orchestrate' : ''}${speed}${preset ? `, ${preset.name} preset` : ''}`);
+    const about = !agent ? '' : [agentLabel(agent), label, entry?.[2]].filter(Boolean).join(' · ');
     // A preset with routed jobs plans and delegates; a lead-only preset or
     // plain model launches without Orchestrate.
     const led = first ? `${firstVerb} by ${firstNamed}, built by ${about}` : `led by ${about}`;
     summary.title = evals ? `Judge: ${about}. Compares the candidates and writes the report.`
       : leadingDesign ? `Lead: ${first ? `${agentLabel(first.agent)} · ${firstNamed}` : about}. Runs any interview and orchestrates the design variants.`
+      : profileCaption ? `${about} · ${preset.name} profile${profileWorkers ? ` · ${profileWorkers}` : ''}`
       : preset ? (presetOrchestrates
         ? `${preset.name}: Orchestrate, ${led}. Pick a model instead to launch without Orchestrate.`
         : `${preset.name}: ${first ? led : about}. No jobs are routed, so this preset launches without Orchestrate.`)
@@ -558,95 +648,141 @@ class OrcModelPicker extends HTMLElement {
     const tab = held?.dataset?.tab;
     if (listOnly) this.renderList();
     else this.renderPanel();
-    if (!held || held.isConnected) return;
+    if (!held || (held.isConnected && !held.hidden)) return;
     // A model can move to a different index when the catalogue changes.
     if (entry?.kind === 'model') {
       const movedTo = this.visible.findIndex(other => other.kind === 'model' && other.agent === entry.agent && other.model === entry.model);
       index = movedTo < 0 ? undefined : movedTo;
     }
-    const selector = tab ? `.tab[data-tab="${tab}"]` : kind === 'add-preset' ? '.add-preset' : kind && index !== undefined ? `.${kind}[data-index="${index}"]` : '';
-    this.shadowRoot.querySelector(selector || 'input')?.focus({ preventScroll: true });
+    const selector = tab ? `.tab[data-tab="${tab}"]` : ['add-preset', 'visibility'].includes(kind) ? `.${kind}:not([hidden])` : kind && index !== undefined ? `.${kind}[data-index="${index}"]` : '';
+    ((selector && this.shadowRoot.querySelector(selector)) || this.searchInput).focus({ preventScroll: true });
   }
 
   renderPanel() {
     const options = this.agentOptions();
     this.drawnAgentsKey = options.map(([id]) => id).join(',');
     const available = options.map(([id]) => id);
-    const presets = this.presets().length > 0;
-    if (this.tab === 'presets' ? !presets : !available.includes(this.tab)) {
+    const hasFav = this.hasFavourites();
+    if (this.tab === 'presets' ? !hasFav : !available.includes(this.tab)) {
       this.tab = available.includes(this.state.agent) ? this.state.agent : available[0] || 'presets';
     }
     const judging = Boolean(this.state.evals);
     const leadingDesign = Boolean(this.state.designLead && !judging);
-    this.panel.setAttribute('aria-label', judging ? 'Choose the judge' : leadingDesign ? 'Choose the design lead' : 'Choose agent and model');
-    this.shadowRoot.querySelector('.panel-header > span').textContent = judging ? 'Judge' : leadingDesign ? 'Design lead' : 'Agent and model';
-    const tabs = [...presets ? [['presets', 'Presets']] : [], ...options];
+    const offersPresets = this.hasAttribute('presets') && !judging;
+    this.panel.setAttribute('aria-label', judging ? 'Choose the judge' : leadingDesign ? 'Choose the design lead' : offersPresets ? 'Choose a model or Swarm profile' : 'Choose a model');
+    this.shadowRoot.querySelector('.panel-header > span').textContent = judging ? 'Judge' : leadingDesign ? 'Design lead' : offersPresets ? 'Model or profile' : 'Model';
+    const searchLabel = offersPresets ? 'Search models and profiles' : 'Search models';
+    this.searchInput.placeholder = `${searchLabel}…`;
+    this.searchInput.setAttribute('aria-label', searchLabel);
+    const tabs = [...hasFav ? [['presets', 'Favourites']] : [], ...options];
     this.shadowRoot.querySelector('.rail').innerHTML = tabs.map(([tab, label], index) => `
-      ${presets && index === 1 ? '<hr>' : ''}
+      ${hasFav && index === 1 ? '<hr>' : ''}
       <button type="button" class="tab" data-tab="${tab}" aria-label="${label}" title="${esc(this.unavailableReason(tab) ? `${label}: ${this.unavailableReason(tab)}` : label)}">
-        ${tab === 'presets' ? PRESETS : agentMarkHtml(tab)}
+        ${tab === 'presets' ? STAR : agentMarkHtml(tab)}
       </button>`).join('') + `<button type="button" class="visibility" aria-label="Show hidden models" title="Show hidden models" aria-pressed="false">${EYE}</button>`;
     this.renderList();
   }
 
   renderList() {
+    if (!this.dragging) this.cancelDrag?.();
     const visibility = this.shadowRoot.querySelector('.visibility');
+    // The eye only shows while this list has hidden models for it to reveal or conceal.
+    const hasHidden = this.entries({ includeHidden: true }).some(entry => entry.kind === 'model' && modelIsHidden(entry.agent, entry.model));
     if (visibility) {
+      visibility.hidden = !hasHidden;
       visibility.setAttribute('aria-pressed', String(Boolean(this.showHidden)));
       visibility.setAttribute('aria-label', this.showHidden ? 'Conceal hidden models' : 'Show hidden models');
       visibility.title = visibility.getAttribute('aria-label');
     }
     this.shadowRoot.querySelectorAll('.tab[data-tab]').forEach(tab => tab.setAttribute('aria-pressed', String(!this.query && tab.dataset.tab === this.tab)));
     const entries = this.visible = this.entries();
-    const heading = this.query ? 'Results' : this.tab === 'presets' ? 'Presets' : agentLabel(this.tab);
     const empty = this.query
       ? `<p class="empty">No models match “${esc(this.searchInput.value.trim())}”.</p>`
-      : '<p class="empty">All models are hidden. Use the eye button to show and restore them.</p>';
+      : `<p class="empty">${hasHidden ? 'All models are hidden. Use the eye button to show and restore them.' : 'No models to show.'}</p>`;
     const models = entries.filter(entry => entry.kind === 'model');
     const notes = [...new Set(models.map(entry => entry.agent))].filter(agent => this.unavailableReason(agent))
       .map(agent => `<p class="unavailable" id="unavailable-${agent}">${esc(this.unavailableReason(agent))}</p>`).join('');
-    const reorderable = !this.query && this.tab === 'presets' && entries.length > 1 && canReorderLaunchPresets();
-    const rows = entries.map((entry, index) => {
+    const presetRows = entries.filter(entry => entry.kind === 'preset');
+    const reorderable = !this.state.catalogue && !this.query && this.tab === 'presets' && presetRows.length > 1 && canReorderLaunchPresets();
+    const renderRow = (entry, index) => {
       const blocked = this.blockedBy(entry);
       const key = numberPickLabel(index) && !blocked ? `<kbd aria-hidden="true">${numberPickLabel(index)}</kbd>` : '';
       if (entry.kind === 'preset') {
-        const lead = entry.lead && modelSetupParts(entry.lead).join(' · ');
+        const useProfileCaption = this.hasAttribute('profile-caption') && Boolean(entry.lead);
+        let metaHtml;
+        if (useProfileCaption) {
+          const leadName = this.modelNameFor(entry.lead.agent, entry.lead.model, entry.lead.name);
+          const workers = typeof entry.workers === 'number' && entry.workers > 0 ? entry.workers : 0;
+          const leadMeta = workers
+            ? `Led by ${leadName} · ${workers} ${workers === 1 ? 'worker' : 'workers'}`
+            : `Led by ${leadName}`;
+          metaHtml = `<span class="meta">${agentMarkHtml(entry.lead.agent)}<span>${esc(leadMeta)}</span></span>`;
+        } else {
+          metaHtml = `<span class="meta"><span>${esc(this.presetCaption(entry))}</span></span>`;
+        }
+        const defaultAgent = entry.planner?.agent || entry.lead?.agent;
+        const icon = entry.icon || (defaultAgent ? { agent: defaultAgent } : null);
         return `<li data-index="${index}" data-preset="${esc(entry.id)}"${reorderable ? ' data-reorder' : ''}>
         <button type="button" class="row" part="option" data-index="${index}" aria-current="${this.isCurrent(entry)}"${reorderable ? ` aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="${REORDER_HINT}"` : ''}>
-          ${presetIconHtml(entry.icon)}
+          ${presetIconHtml(icon)}
           <span class="text">
             <span class="name"><span>${esc(entry.name)}</span></span>
-            <span class="meta"><span>${esc(entry.caption || lead || 'No Implementer yet')}</span></span>
+            ${metaHtml}
           </span>
           ${key}
         </button>
-        <button type="button" class="configure" data-index="${index}" aria-label="Configure ${esc(entry.name)}" title="Configure ${esc(entry.name)}">${GEAR}</button>
+        ${this.state.catalogue ? '' : `<button type="button" class="configure" data-index="${index}" aria-label="Edit ${esc(entry.name)}" title="Edit ${esc(entry.name)}">${GEAR}</button>`}
       </li>`;
       }
       const pinned = modelIsPinned(entry.agent, entry.model);
-      const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${entry.label}`;
+      const fresh = !this.state.catalogue && modelIsNew(entry.agent, entry.model) && !modelIsHidden(entry.agent, entry.model);
+      const external = harnessFor(entry.agent)?.externalRun;
+      const name = external ? agentLabel(entry.agent) : entry.label;
+      const subtitle = external ? [entry.label, external.caption] : [agentLabel(entry.agent), entry.caption];
+      const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${name}`;
       return `<li data-index="${index}" class="${modelIsHidden(entry.agent, entry.model) ? 'hidden-model' : ''}">
         <button type="button" class="row" part="option" data-index="${index}" ${blocked ? `aria-disabled="true" aria-describedby="${blocked}"` : ''} aria-current="${this.isCurrent(entry)}">
-          ${modelIconHtml(entry.glyph, entry.agent)}
+          ${external ? agentMarkHtml(entry.agent) : modelIconHtml(entry.glyph, entry.agent)}
           <span class="text">
-            <span class="name"><span>${esc(entry.label)}</span>${this.unavailableReason(entry.agent) ? '<span class="tag">Unavailable</span>' : ''}</span>
-            <span class="meta">${agentMarkHtml(entry.agent)}<span>${esc(agentLabel(entry.agent))}${entry.caption ? ` · ${esc(entry.caption)}` : ''}</span></span>
+            <span class="name"><span>${esc(name)}</span>${this.unavailableReason(entry.agent) ? '<span class="tag">Unavailable</span>' : fresh ? '<span class="tag new">New</span>' : ''}</span>
+            <span class="meta">${external ? '' : agentMarkHtml(entry.agent)}<span>${esc(subtitle.filter(Boolean).join(' · '))}</span></span>
           </span>
           ${key}
         </button>
         ${this.visibilityButton(entry, index)}
         <button type="button" class="star" data-index="${index}" aria-pressed="${pinned}" aria-label="${esc(pinLabel)}" title="${esc(`${pinLabel} ${pinned ? 'from' : 'to'} the top of ${agentLabel(entry.agent)}`)}">${STAR}</button>
       </li>`;
-    }).join('');
-    const addPreset = !this.query && this.tab === 'presets' && canCreateLaunchPreset()
+    };
+    const offersPresets = this.hasAttribute('presets') && !this.state.evals;
+    const addPreset = !this.state.catalogue && !this.query && this.tab === 'presets' && offersPresets && canCreateLaunchPreset()
       ? (() => {
         const max = launchPresetsMax();
         const full = launchPresets().length >= max;
-        const title = full ? `Orchestrate keeps up to ${max} presets` : 'New preset';
-        return `<button type="button" class="add-preset" aria-label="New preset" title="${esc(title)}"${full ? ' disabled' : ''}>${PLUS}</button>`;
+        const title = full ? `Swarm keeps up to ${max} profiles` : 'New Swarm profile';
+        return `<button type="button" class="add-preset" aria-label="New Swarm profile" title="${esc(title)}"${full ? ' disabled' : ''}>${PLUS}</button>`;
       })()
       : '';
-    this.shadowRoot.querySelector('.list').innerHTML = `<p class="heading"><span>${esc(heading)}</span>${addPreset}</p>${notes}${rows ? `<ul>${rows}</ul>` : empty}`;
+    const list = this.shadowRoot.querySelector('.list');
+    const isFavourites = !this.query && this.tab === 'presets';
+    const viewChanged = list.classList.contains('favourites') !== isFavourites;
+    list.classList.toggle('favourites', isFavourites);
+    if (isFavourites) {
+      const profileItems = entries.map((entry, index) => entry.kind === 'preset' ? renderRow(entry, index) : '').join('');
+      const starredItems = entries.map((entry, index) => entry.kind === 'model' ? renderRow(entry, index) : '').join('');
+      const parts = [];
+      if (profileItems || addPreset) {
+        parts.push(`<p class="heading"><span>Swarm profiles</span>${addPreset}</p>${profileItems ? `<ul>${profileItems}</ul>` : ''}`);
+      }
+      if (starredItems) {
+        parts.push(`<p class="heading"><span>Starred models</span></p>${notes}<ul>${starredItems}</ul>`);
+      }
+      list.innerHTML = parts.length ? parts.join('') : empty;
+    } else {
+      const heading = this.query ? 'Results' : agentLabel(this.tab);
+      const rows = entries.map(renderRow).join('');
+      list.innerHTML = `<p class="heading"><span>${esc(heading)}</span></p>${notes}${rows ? `<ul>${rows}</ul>` : empty}`;
+    }
+    if (viewChanged || !isFavourites) list.scrollTop = 0;
     this.syncModelIcons();
     if (this.details.open) this.updatePresentation();
   }
@@ -673,6 +809,12 @@ class OrcModelPicker extends HTMLElement {
     else this.choose({ agent: entry.agent, model: entry.model });
   }
 
+  focusRow(el) {
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    (el.closest('li') || el).scrollIntoView({ block: 'nearest' });
+  }
+
   commitPresetReorder(ids, movedId, { keepFocus = '' } = {}) {
     const moved = this.presets().find(preset => preset.id === movedId);
     const position = ids.indexOf(movedId) + 1;
@@ -681,7 +823,7 @@ class OrcModelPicker extends HTMLElement {
     }
     const focusMoved = () => {
       if (!keepFocus || !this.details.open) return;
-      this.shadowRoot.querySelector(`li[data-preset="${CSS.escape(movedId)}"] > .${keepFocus}`)?.focus({ preventScroll: true });
+      this.focusRow(this.shadowRoot.querySelector(`li[data-preset="${CSS.escape(movedId)}"] > .${keepFocus}`));
     };
     Promise.resolve(reorderLaunchPresets(ids)).then(focusMoved);
     focusMoved();
@@ -692,13 +834,16 @@ class OrcModelPicker extends HTMLElement {
     delete this.panel.dataset.keyboard;
     const held = event.target.closest?.('li[data-preset][data-reorder]');
     if (!held || event.target.closest?.('.configure') || event.button !== 0 || !event.isPrimary || this.dragging) return;
+    this.cancelDrag?.();
     const ul = held.closest('ul');
     if (!ul) return;
+    const scroller = ul.closest('.list.favourites') || ul;
     const start = held.getBoundingClientRect();
+    const touch = event.pointerType === 'touch';
     const drag = {
-      ul, held, id: held.dataset.preset, pointer: event.pointerId,
+      ul, held, id: held.dataset.preset, pointer: event.pointerId, touch,
       x: event.clientX, y: event.clientY, grabY: event.clientY - start.top,
-      moved: false, dy: start.top,
+      moved: false, dy: start.top, timer: 0,
     };
 
     const syncBadges = () => {
@@ -729,22 +874,45 @@ class OrcModelPicker extends HTMLElement {
       held.style.transform = `translateY(${y - at.top}px)`;
     };
 
+    const beginDrag = () => {
+      if (drag.moved) return;
+      if (!held.isConnected || !ul.isConnected || !this.details.open) {
+        cancel();
+        return;
+      }
+      drag.moved = true;
+      this.dragging = drag;
+      try { ul.setPointerCapture(drag.pointer); } catch {}
+      ul.classList.add('reordering');
+      held.classList.add('dragging');
+    };
+
+    const blockTouchScroll = e => {
+      if (drag.moved) e.preventDefault();
+    };
+
+    const blockContextMenu = e => {
+      e.preventDefault();
+    };
+
     const move = e => {
       if (e.pointerId !== drag.pointer) return;
-      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
       if (!drag.moved) {
-        drag.moved = true;
-        this.dragging = drag;
-        try { ul.setPointerCapture(drag.pointer); } catch {}
-        ul.classList.add('reordering');
-        held.classList.add('dragging');
+        const dist = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
+        if (drag.touch) {
+          if (dist > HOLD_SLOP) cancel();
+          return;
+        }
+        if (dist < 5) return;
+        beginDrag();
       }
       drag.dy = e.clientY - drag.grabY;
-      const bounds = ul.getBoundingClientRect();
-      if (ul.scrollHeight > ul.clientHeight) {
-        if (e.clientY < bounds.top + 28) ul.scrollTop -= Math.min(12, bounds.top + 28 - e.clientY);
-        else if (e.clientY > bounds.bottom - 28) ul.scrollTop += Math.min(12, e.clientY - (bounds.bottom - 28));
+      const scrollBounds = scroller.getBoundingClientRect();
+      if (scroller.scrollHeight > scroller.clientHeight) {
+        if (e.clientY < scrollBounds.top + 28) scroller.scrollTop -= Math.min(12, scrollBounds.top + 28 - e.clientY);
+        else if (e.clientY > scrollBounds.bottom - 28) scroller.scrollTop += Math.min(12, e.clientY - (scrollBounds.bottom - 28));
       }
+      const bounds = ul.getBoundingClientRect();
       const ulTop = bounds.top - ul.scrollTop;
       const others = [...ul.querySelectorAll('li[data-preset]')].filter(other => other !== held);
       const anchor = others.find(other => e.clientY < ulTop + other.offsetTop + other.offsetHeight / 2) || null;
@@ -758,9 +926,17 @@ class OrcModelPicker extends HTMLElement {
     };
 
     const cleanup = () => {
+      if (drag.timer) {
+        clearTimeout(drag.timer);
+        drag.timer = 0;
+      }
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
+      if (drag.touch) {
+        window.removeEventListener('touchmove', blockTouchScroll);
+        held.removeEventListener('contextmenu', blockContextMenu);
+      }
       ul.removeEventListener('lostpointercapture', finish);
       if (ul.hasPointerCapture?.(drag.pointer)) {
         try { ul.releasePointerCapture(drag.pointer); } catch {}
@@ -795,9 +971,10 @@ class OrcModelPicker extends HTMLElement {
       const pendingPaint = this.paintAfterDrag;
       this.paintAfterDrag = false;
       if (changed) {
-        const byId = new Map((this.visible || []).map(entry => [entry.id, entry]));
+        const byId = new Map((this.visible || []).filter(entry => entry.kind === 'preset').map(entry => [entry.id, entry]));
         const reordered = ids.map(id => byId.get(id)).filter(Boolean);
-        if (reordered.length === ids.length) this.visible = reordered;
+        const others = (this.visible || []).filter(entry => entry.kind !== 'preset');
+        if (reordered.length === ids.length) this.visible = [...reordered, ...others];
         [...ul.querySelectorAll('li[data-preset]')].forEach((li, index) => {
           li.dataset.index = String(index);
           li.querySelectorAll('[data-index]').forEach(el => { el.dataset.index = String(index); });
@@ -819,6 +996,14 @@ class OrcModelPicker extends HTMLElement {
     };
 
     this.cancelDrag = cancel;
+    if (drag.touch) {
+      drag.timer = setTimeout(() => {
+        drag.timer = 0;
+        if (!drag.moved) beginDrag();
+      }, HOLD_MS);
+      window.addEventListener('touchmove', blockTouchScroll, { passive: false });
+      held.addEventListener('contextmenu', blockContextMenu);
+    }
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
@@ -841,6 +1026,7 @@ class OrcModelPicker extends HTMLElement {
       this.tab = target.dataset.tab;
       this.tabPicked = true;
       this.query = this.searchInput.value = '';
+      this.shadowRoot.querySelector('.list').scrollTop = 0;
       this.renderList();
       return;
     }
@@ -934,7 +1120,7 @@ class OrcModelPicker extends HTMLElement {
       event.preventDefault();
       this.panel.dataset.keyboard = '';
       if (next < 0) this.searchInput.focus();
-      else rows[Math.min(next, rows.length - 1)]?.focus();
+      else this.focusRow(rows[Math.min(next, rows.length - 1)]);
     }
   }
 }

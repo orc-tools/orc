@@ -39,14 +39,14 @@ changed, and high-quality 2x PNGs only when asked.
 ## Manifest and validation
 
 Whoever writes under `shots/` updates `shots/manifest.json` in the same step
-(no orphan images) with `label`, `flow`, relative `before`/`after` paths, and
-helper-returned `capture.before` / `capture.after` framing metadata
-(`captureVersion: 1`). A flow
-built to a plan's mockup also carries `mockup`, the mockup's picture copied
-under `shots/mockup/`; the run's Assets tab shows it beside the real screen,
-and it stays out of the PR body. Validate
-immediately with `orc-validate-shots --strict shots/manifest.json` (or
-`"$RUN_DIR/shots"`).
+(no orphan images) with unique `label`, `flow`, relative `before`/`after` paths,
+and optional helper-returned `capture.before` / `capture.after` framing
+metadata. A flow built to a plan's mockup also carries `mockup`, the mockup's
+picture copied under `shots/mockup/`; the run's Assets tab shows it beside the
+real screen, and it stays out of the PR body. Validate immediately with
+`orc-validate-shots --strict shots/manifest.json` (or `"$RUN_DIR/shots"`), which
+checks unique labels and verifies that referenced screenshots and GIFs exist
+and are valid media.
 
 ## Playwright fallback
 

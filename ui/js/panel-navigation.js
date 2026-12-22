@@ -5,7 +5,7 @@ export let refresh;
 export let route;
 export let prefillNewConversation;
 export let openPlanComposer;
-export let openThemeComposer;
+export let openContextComposer;
 export let ncSwitchProject;
 export let restoreFailedLaunchPrompt;
 export let applyUiConfig;
@@ -15,7 +15,7 @@ export let markRunRead = () => null;
 let restoreFailedRead = () => null;
 export function bindActivityNavigation(handlers) {
   ({
-    hasRunSnapshot, refresh, route, prefillNewConversation, openPlanComposer, openThemeComposer, ncSwitchProject,
+    hasRunSnapshot, refresh, route, prefillNewConversation, openPlanComposer, openContextComposer, ncSwitchProject,
     restoreFailedLaunchPrompt, applyUiConfig, applyMergeQueueChanges, syncSettingsPowerMode,
     markRunRead = () => null, restoreFailedRead = () => null,
   } = handlers);

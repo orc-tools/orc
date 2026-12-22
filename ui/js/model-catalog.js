@@ -11,18 +11,55 @@ let pending;
 let refreshedAt = 0;
 let queue = Promise.resolve();
 let revision = 0;
+let upgrades = [];
+// Whether something saved still uses the old model: a star, a Swarm profile or
+// a place (a default model kept elsewhere, such as the one reviews start on).
+export const upgradeIsSaved = offer => Boolean(offer.pinned || offer.presets.length || offer.places?.length);
+export const modelUpgrades = () => upgrades.filter(item => !modelIsHidden(item.agent, item.target));
 const listeners = new Set();
+const firstSeen = new Map();
+const NEW_FOR_MS = 7 * 24 * 60 * 60 * 1000;
+export const modelIsNew = (agent, model) => {
+  const since = firstSeen.get(agent)?.get(model);
+  return Boolean(since && Date.now() - since < NEW_FOR_MS);
+};
+
+// The first nonempty list for each provider is a baseline. Remember IDs even
+// across sign-outs and incomplete results so a returning model isn't new.
+function recordModels(models, baseline = false) {
+  const arrivals = [];
+  for (const [agent, rows] of Object.entries(models)) {
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const seen = firstSeen.get(agent) || new Map();
+    const established = seen.size > 0 && !baseline;
+    for (const { id } of rows) {
+      if (!id || id === 'default' || seen.has(id)) continue;
+      const fresh = established && !modelIsHidden(agent, id);
+      seen.set(id, fresh ? Date.now() : 0);
+      if (fresh) arrivals.push({ agent, target: id });
+    }
+    firstSeen.set(agent, seen);
+  }
+  return arrivals;
+}
 try {
   const saved = JSON.parse(localStorage.getItem('orcModelCatalog'));
   if (saved?.models && typeof saved.models === 'object') globalThis.ORC_DISCOVERED_MODELS = saved.models;
   for (const mark of Object.keys(marks)) if (Array.isArray(saved?.[mark])) marks[mark] = saved[mark];
+  for (const [agent, times] of Object.entries(saved?.firstSeen || {})) {
+    firstSeen.set(agent, new Map(Object.entries(times)));
+  }
+  recordModels(saved?.models || {}, true);
   // Favourites became pins, which the host keeps.
   localStorage.removeItem('orcNewConvFavourites');
 } catch {}
 const remember = () => {
-  try { localStorage.setItem('orcModelCatalog', JSON.stringify({ models: globalThis.ORC_DISCOVERED_MODELS || {}, ...marks })); } catch {}
+  try {
+    const times = Object.fromEntries(Array.from(firstSeen, ([agent, seen]) => [agent, Object.fromEntries(seen)]));
+    localStorage.setItem('orcModelCatalog', JSON.stringify({ models: globalThis.ORC_DISCOVERED_MODELS || {}, firstSeen: times, ...marks }));
+  } catch {}
 };
-const notify = () => listeners.forEach(listener => listener());
+const notify = (arrivals = []) => listeners.forEach(listener => listener(arrivals));
 const has = (mark, agent, model) => marks[mark].some(entry => entry.agent === agent && entry.model === model);
 export const modelIsHidden = (agent, model) => has('hidden', agent, model);
 export const modelIsPinned = (agent, model) => has('pinned', agent, model);
@@ -43,11 +80,52 @@ export function syncModelCatalog() {
     if (asked === revision) {
       marks.hidden = data.hidden;
       if (Array.isArray(data.pinned)) marks.pinned = data.pinned;
+      upgrades = Array.isArray(data.upgrades) ? data.upgrades : [];
     }
+    const arrivals = recordModels(data.models);
     remember();
-    notify();
+    notify(arrivals);
   }).catch(() => {}).finally(() => { pending = null; });
   return pending;
+}
+
+// Serialize upgrades with star clicks. A slow catalog read must not put a
+// declined offer back or restore the pin that just moved.
+export function saveModelUpgrade(choice) {
+  revision += 1;
+  const save = queue.then(async () => {
+    const response = await fetch('/api/model-upgrade', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(choice),
+    });
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.pinned)) {
+      // After a 500 some of the choice may be saved, so ask what is left.
+      refreshModelCatalog();
+      throw new Error(data.error || 'Could not save the model choice. Try again.');
+    }
+    revision += 1;
+    marks.pinned = data.pinned;
+    const { offer } = choice;
+    const declined = choice.dismiss || choice.pin !== offer.pinned || choice.presets.length !== offer.presets.length
+      || choice.places.length !== (offer.places || []).length;
+    // Moving the star doesn't change a plain model already selected in a draft.
+    // Keep the launch warning for it, without the references we just moved.
+    upgrades = upgrades.flatMap(item => {
+      if (item.agent !== offer.agent || item.model !== offer.model) return [item];
+      return declined ? [] : [{ ...item, pinned: false, presets: [], places: [] }];
+    });
+    remember();
+    notify();
+    return data.rules;
+  });
+  queue = save.catch(() => {});
+  return save;
+}
+
+export async function refreshModelCatalog() {
+  await pending;
+  refreshedAt = 0;
+  return syncModelCatalog();
 }
 
 function toggleMark(mark, agent, model) {
@@ -63,6 +141,7 @@ function toggleMark(mark, agent, model) {
     marks[mark] = data[mark];
     remember();
     notify();
+    if (upgrades.length || (mark === 'hidden' && !modelIsHidden(agent, model))) refreshModelCatalog();
   }).catch(() => { showToast(MARKS[mark].failed); });
   return queue;
 }

@@ -23,11 +23,12 @@ before they were renamed; that key is still read when `presets` is absent.
 
 `planner` is the agent a plan run starts on when a launch on the preset
 writes a plan; with none, the plan runs on the lead. `lead` is the run's own
-agent, which Settings calls the Implementer: it writes the code from the
-plan. When it has no route, the Planner also builds. The other jobs are the helper roles a coordinator may delegate to. A job
-with no route stays the coordinator's call. `implementation` is a task role
-but never routed: its work is the lead's, so it runs on the lead's model, and
-a route saved for it before is dropped on read. `provider` is an agent core launches (`claude`, `codex`)
+agent, which Settings calls the Coordinator. When it has no route, the Planner
+also leads the build. The other jobs are the task roles a coordinator delegates
+to. `implementation`, which Settings calls the Implementer, writes the code;
+with no route the coordinator writes it. It works at one effort, so a range
+saved for it before 5 December 2026 reads as its upper level. Any other job
+with no route stays the coordinator's call. `provider` is an agent core launches (`claude`, `codex`)
 or a harness package's id, and `model` is that agent's own id for it. `fast` is
 saved only when on: true requests Fast and "ultrafast" requests Ultrafast
 for Codex Sol 6.2. The computer must offer the speed control. A preset's
@@ -44,12 +45,10 @@ import re
 CONFIG_KEY = "orchestrate"
 PLANNER = "planner"
 LEAD = "lead"
-TASK_ROLES = ("implementation", "research", "review", "design", "images", "test", "general")
-# The task roles a route may send to another model. Implementation is the
-# lead's own work, so it stays on the lead's model.
-ROUTED_ROLES = tuple(role for role in TASK_ROLES if role != "implementation")
+IMPLEMENTATION = "implementation"
+TASK_ROLES = (IMPLEMENTATION, "research", "review", "design", "images", "test", "general")
 # The planner and the lead run a run themselves; only TASK_ROLES are delegated.
-JOBS = (PLANNER, LEAD, *ROUTED_ROLES)
+JOBS = (PLANNER, LEAD, *TASK_ROLES)
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 PROVIDER = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}")
@@ -96,7 +95,11 @@ def route(value):
 
 def _routes(value):
     value = value if isinstance(value, dict) else {}
-    return {job: route(value[job]) for job in JOBS if route(value.get(job))}
+    found = {job: route(value[job]) for job in JOBS if route(value.get(job))}
+    builder = found.get(IMPLEMENTATION)
+    if builder and "effort" in builder:
+        builder["effort"] = [builder["effort"][1]] * 2
+    return found
 
 
 def icon(value):
@@ -254,14 +257,26 @@ def lines(rules):
     return out
 
 
-def implementer_route(routes):
+def lead_route(routes):
+    """The route the run's own agent works on: the lead's, else the planner's."""
     return routes.get(LEAD) or routes.get(PLANNER)
 
 
 def has_task_routes(rules):
     """Whether rules routes at least one delegated task role beyond lead."""
     routes = (rules or {}).get("routes") or {}
-    return any(role in routes for role in ROUTED_ROLES)
+    return any(role in routes for role in TASK_ROLES)
+
+
+INLINE_POLICY = ("Keep implementation inline unless the plan has separate "
+                 "pieces with no shared files. ")
+IMPLEMENTER_POLICY = (
+    "The user chose an Implementer, so do not write the code yourself: hand it over as "
+    "implementation tasks, however tightly coupled it is. Use one task when the work shares files "
+    "or must go in order, and another only for a separate piece with no shared files. "
+    "Commit what a task needs before you delegate it. Check the commits that come back against the "
+    "request, send real problems back to the Implementer, and make only trivial corrections yourself. "
+    "If the implementation route cannot run on this computer, write the code inline and say so. ")
 
 
 def policy(rules):
@@ -272,10 +287,11 @@ def policy(rules):
     if not routed:
         return None
     unrouted = [role for role in TASK_ROLES if role not in rules["routes"]]
-    text = ("Start with one or two tasks. Keep implementation inline unless the plan has separate "
-            "pieces with no shared files. For a trivial single operation, do it directly. "
+    text = ("Start with one or two tasks. "
+            + (IMPLEMENTER_POLICY if IMPLEMENTATION in rules["routes"] else INLINE_POLICY)
+            + "For a trivial single operation, do it directly. "
             "The chosen parent agent, model and account remain the coordinator. "
-            "The user's Orchestrate rules route these roles: " + "; ".join(routed) + ". "
+            "The user's Swarm profile routes these worker roles: " + "; ".join(routed) + ". "
             "A task with one of those roles runs on its route's agent and model whatever target "
             "you pass, at an effort held inside the route's range and at the speed the "
             "route specifies, so pass only options.effort for it. A route on another agent draws on that agent's usage limit, not yours. "

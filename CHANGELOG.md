@@ -7,6 +7,25 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v3.989.0 (2026-12-22)
+
+- Dino's Home is now a living valley with a volcano, rivers for your runs, lava and a rex you can pet. Bricks has a bigger workshop that grows with your project's runs, with little rooms opening as the crew grows.
+- New theme creator: build a theme from a full-screen, three-step wizard.
+- Cloudflare: connect your Cloudflare account and deploy its sites from Orc. The deploy card names the site and shows a live badge, and the plugin has its own settings page.
+- Chat now shows what a run is doing in one banner above the reply box, with background tasks and what Swarm workers used. The Swarm appears as a single line joined to the reply box, and its side panel can be resized.
+- The PR card shows when a PR is approved and lets you merge from it. You can switch between the current draft and full saved review rounds, and review approval and risk now come from GitHub labels.
+- Automations is now part of Orc and on for everyone. You can also run your own Bash, Python or TypeScript script as a step.
+- Orc offers to upgrade your saved models to newer ones, covering favourites, Swarm profiles, new runs, automations and the PR reviewer. Opus 5.6 and Sonnet 5.6 now run through Amp, and Amp and ElevenLabs are now public bundled plugins.
+- Projects is now part of Orc, with a Projects list, features on project home, and folders. You can create local Git projects from Welcome in a default folder, and Orc asks for your Git identity before local builds if it's missing.
+- Orc Connect: it now comes first in Settings with a live picture of your devices. Computers signed in to the same account link automatically. Pairing uses a two-digit number and phone approval, and owners can allow GitHub organizations or single accounts. Organizations can also offer a plugin to their verified members.
+- Settings is split into sections with a jump list. Zoom Orc with ⌘+, ⌘− and ⌘0, with a badge showing the size.
+- Sidebar usage can show five-hour usage next to weekly, and Fable's allowance is shown separately for Claude accounts. Claude reset redemption is available, with an opt-in for automatic reset.
+- You can switch between a run and QA in one Orc window, and choose what to test from a page beside your runs.
+- Swarm profiles can have an Implementer that writes the code. Plugin pages can take the full width of Orc.
+- Home asks where to run when a project's default machine is unavailable. A sync conflict opens in a new conversation with Fix with Orc, and Orc rebuilds generated files when a sync conflicts in them.
+- You can mention Slack people from Ask for review's message box, and Ask for review is hidden on merged PRs. Installed external agents can now run and answer through Chat.
+- Pilot has been removed, and Stay awake is now macOS only. Windows messages no longer mention the Mac, Finder or Keychain. Many smaller fixes to chat, phone layouts, search, sidebar, dialogs and model pickers.
+
 ## v3.460.0 (2026-12-17)
 
 - Campaigns is a new plugin for running a set of related runs together, with a New split button that can start from Linear, plus notifications and Automations support.

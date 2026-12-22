@@ -1,10 +1,16 @@
 # Database performance review
 
-The Build agent does this inline for every changed participant after committing,
-including fixes. It requires no simulation adapter. Inspect the actual base-to-head
-diff, affected callers, generated SQL, indexes and project guidance (AGENTS.md,
-CLAUDE.md, verification guides). Follow through serializers, templates, hooks and
-jobs even if the changed lines contain no SQL. A clean keyword scan proves nothing.
+Database performance review is **opt-in**: run it only when the repository
+enables `database-review` via `.orc.json` `checks.include`
+(`{"checks": {"include": ["database-review"]}}`, or `.orc-checks.json` /
+`~/.orc/config.json`). Repos without that opt-in do not run `orc-check database`.
+
+When enabled, the Build agent does this inline for every changed participant
+after committing, including fixes. It requires no simulation adapter. Inspect
+the actual base-to-head diff, affected callers, generated SQL, indexes and
+project guidance (AGENTS.md, CLAUDE.md, verification guides). Follow through
+serializers, templates, hooks and jobs even if the changed lines contain no SQL.
+A clean keyword scan proves nothing.
 
 - Check N+1 or repeated lookups in loops, lazy association loads and duplicate
   counts. Compare query growth as the collection grows.

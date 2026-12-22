@@ -79,7 +79,7 @@ export function startHostTheme() {
   const hostTheme = window.ORC_HOST_THEME;
   if (hostTheme) {
     followHostTheme(hostTheme);
-  } else if (themeMode !== 'system' || savedFunMode() !== defaultTheme() || savedBasicsAccent() !== 'green') {
+  } else if (!window.ORC_LINK_VIEW && (themeMode !== 'system' || savedFunMode() !== defaultTheme() || savedBasicsAccent() !== 'green')) {
     // A host with nothing saved takes the first choice a browser brings. A browser
     // with no choice sends nothing, so a new device cannot overwrite that choice.
     unsaved = true;
@@ -89,6 +89,7 @@ export function startHostTheme() {
   onFunModeSaved(themeChanged);
   // Picking up a laptop is what shows another device's choice.
   window.addEventListener('focus', pullHostTheme);
+  window.addEventListener('orc-link-mode-changed', pullHostTheme);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pullHostTheme();
   });

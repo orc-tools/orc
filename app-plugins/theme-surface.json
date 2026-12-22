@@ -204,6 +204,14 @@
         "what": "A background-image behind the sidebar head (none by default)"
       },
       {
+        "name": "--run-tools-top",
+        "what": "How far down #head the run tools and the notification bell sit (12px by default); set it on #head"
+      },
+      {
+        "name": "--run-tools-right",
+        "what": "Their distance from #head's right edge (22px by default); set it on #head"
+      },
+      {
         "name": "--typing-glow",
         "what": "A box-shadow on the composer while you type (none by default)"
       },
@@ -260,6 +268,10 @@
       {
         "name": "--sidebar-surface",
         "what": "Solid colour of the runs sidebar (--panel by default). --sidebar-bg falls back to it, and the parts drawn over the list match it: project headings, the Settled shelf and its scrim, and the fades at the list's ends"
+      },
+      {
+        "name": "--nav-rail-bg",
+        "what": "Solid background of the left navigation rail and its status badges. Set it on the runs sidebar (aside#run-sidebar) where the rail colour is defined"
       },
       {
         "name": "--sidebar-shadow",
@@ -520,6 +532,10 @@
       {
         "name": "--nc-mist-alpha-high",
         "what": "High mist opacity"
+      },
+      {
+        "name": "--world-scrim",
+        "what": "How strong the patch is that a living world puts behind the heading and the hint line, as a percentage"
       }
     ],
     "notes": [
@@ -600,6 +616,10 @@
       {
         "name": "--note-tint",
         "what": "Set by Orc on each .nc-note: the colour of its project, one of --yellow, --green, --cyan, --orange and --purple"
+      },
+      {
+        "name": "--nav-rail-width",
+        "what": "Set by Orc on <html> on a wide window with the nav on the left, outside Focus mode: the rail's width (48px, or 184px with labels). Unset with a bottom nav bar, in Focus mode and on a phone, so read it with a 0px fallback"
       }
     ]
   },
@@ -624,6 +644,10 @@
       {
         "name": "sidebar-head",
         "what": "The top of the sidebar, around #logo"
+      },
+      {
+        "name": "sidebar-runs-heading",
+        "what": "The Runs heading in the sidebar head, shown only while the navigation sits on the left"
       },
       {
         "name": "sidebar-close",
@@ -742,6 +766,10 @@
         "what": "The chat composer's Send button"
       },
       {
+        "name": "nc-prompt",
+        "what": "The new-run screen's text box, inside its composer"
+      },
+      {
         "name": "nc-send",
         "what": "The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send"
       },
@@ -784,12 +812,28 @@
         "what": "The beam of light that runs round a composer's rim, drawn from --green and --yellow"
       },
       {
+        "name": "world",
+        "what": "A living world behind project home, from world.js in the scene kit; its data-world is painting, warming, live or freed"
+      },
+      {
+        "name": "world-tag",
+        "what": "The name beside something in a living world, in its <b>; data-kind is waiting, merged or empty"
+      },
+      {
+        "name": "world-scrim",
+        "what": "The patch of the page's own colour a living world puts behind the heading and the hint line, as strong as --world-scrim"
+      },
+      {
         "name": "nc-notes",
         "what": "The sticky notes board on project home, between the start bar and the foot of the screen"
       },
       {
         "name": "nc-note",
         "what": "A sticky note on project home; set the --note-… tokens on it"
+      },
+      {
+        "name": "nc-note-flyer",
+        "what": "The copy of a note that flies into the composer when you attach it; set the same --note-… tokens on it as on .nc-note"
       },
       {
         "name": "nc-note-paper",
@@ -1065,7 +1109,7 @@
       },
       {
         "name": "run-tools",
-        "what": "The run header's buttons in its top right corner, placed over the title's first line; move it with #head's top padding"
+        "what": "The run header's buttons in its top right corner, placed over the title's first line; move it and the bell with --run-tools-top and --run-tools-right"
       },
       {
         "name": "dot",
@@ -1074,6 +1118,14 @@
       {
         "name": "chat-body",
         "what": "The chat's message column"
+      },
+      {
+        "name": "chat-scroll",
+        "what": "The scrolling transcript inside the chat body"
+      },
+      {
+        "name": "chat-gutter-time",
+        "what": "A row’s timestamp shown on hover or keyboard focus"
       },
       {
         "name": "chat-reviews",
@@ -1203,7 +1255,7 @@
       },
       {
         "name": "data-sidebar-collapsed",
-        "what": "On <html> while the sidebar is collapsed to its 44px strip on a wide window"
+        "what": "On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip when navigation is at the bottom or in Focus mode"
       },
       {
         "name": "data-sidebar-motion",
@@ -1212,6 +1264,10 @@
       {
         "name": "data-focus-mode",
         "what": "On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded"
+      },
+      {
+        "name": "data-nav-position",
+        "what": "On <html>: left while the nav sits on a rail beside the run list, which then ends --nav-rail-width further right; bottom while it sits in a bar under the list"
       },
       {
         "name": "data-orc-shot",
@@ -1426,10 +1482,6 @@
         "what": "Status dot inside <orc-chip> and <orc-select>"
       },
       {
-        "name": "face",
-        "what": "Interactive face inside <orc-effort-slider>"
-      },
-      {
         "name": "field",
         "what": "Field frame inside <orc-input>, <orc-textarea>, and <orc-select>"
       },
@@ -1589,6 +1641,18 @@
           "slotPosition"
         ]
       },
+      "world.js": {
+        "what": "What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; the rest serves the scene",
+        "exports": [
+          "STANDING",
+          "beforeEvents",
+          "createFeed",
+          "createMergeGroup",
+          "createTags",
+          "createWorld",
+          "growth"
+        ]
+      },
       "swamp.js": {
         "what": "Swamp's scene module, to build on",
         "exports": [
@@ -1635,8 +1699,9 @@
         ]
       },
       "/js/activity.js": {
-        "what": "Sound preference and quiet hours",
+        "what": "Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. Pass {workingOnly: true} as the second argument for unsettled sessions marked working in the sidebar. Listen for orc:runs and orc:settled-changed on the document; the oldest merged sessions can arrive an event after the rest.",
         "exports": [
+          "extendProjectComposer",
           "soundsAreEnabled"
         ]
       },

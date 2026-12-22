@@ -25,8 +25,14 @@ export function placeContextMenu(menu, anchor, x, y) {
   const box = menu.getBoundingClientRect();
   const under = anchor.getBoundingClientRect();
   const left = x || under.left + 16, top = y || under.bottom;
+  const viewport = window.visualViewport;
+  const offset = viewport?.offsetTop || 0;
+  const bottom = offset + (viewport?.height || innerHeight);
+  const style = getComputedStyle(document.body);
+  const safeTop = offset + (parseFloat(style.paddingTop) || 0);
+  const safeBottom = bottom - (parseFloat(style.paddingBottom) || 0);
   menu.style.left = `${Math.max(4, Math.min(left, innerWidth - box.width - 4))}px`;
-  menu.style.top = `${Math.max(4, Math.min(top, innerHeight - box.height - 4))}px`;
+  menu.style.top = `${Math.max(safeTop + 4, Math.min(top, safeBottom - box.height - 4))}px`;
   menu.querySelector('[role^="menuitem"]').focus();
 }
 

@@ -241,9 +241,6 @@ def active_meta(run_dir):
 
 
 def gh_json(repo, *args):
-    from github_provider import enabled
-    if not enabled():
-        return None
     env = {k: v for k, v in os.environ.items() if k not in review_context.HOOK_GIT_ENV}
     try:
         integrations.note("actions")

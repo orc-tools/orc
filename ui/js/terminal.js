@@ -5,7 +5,7 @@ import { canChangeScreen, changeScreen } from './screen-change.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { terminalTree, terminalTreeRows } from './terminal-tree.js';
 import { esc } from './dom-text.js';
-import { SHORTCUT_IS_MAC, shortcutMatches } from './shortcuts.js';
+import { SHORTCUT_IS_MAC, shortcutMatches, hintedLabel, shortcutHint, shortcutKeyLabel } from './shortcuts.js';
 
 // Phosphor terminal-window, light weight — the header chip's glyph.
 export const TERMINAL_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M126,128a6,6,0,0,1-2.25,4.69l-40,32a6,6,0,0,1-7.5-9.38L110.4,128,76.25,100.69a6,6,0,1,1,7.5-9.38l40,32A6,6,0,0,1,126,128Zm50,26H136a6,6,0,0,0,0,12h40a6,6,0,0,0,0-12Zm54-98V200a14,14,0,0,1-14,14H40a14,14,0,0,1-14-14V56A14,14,0,0,1,40,42H216A14,14,0,0,1,230,56Zm-12,0a2,2,0,0,0-2-2H40a2,2,0,0,0-2,2V200a2,2,0,0,0,2,2H216a2,2,0,0,0,2-2Z"/></svg>';
@@ -792,7 +792,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     const focused = strip.contains(document.activeElement) ? document.activeElement.getAttribute('data-key') : null;
     strip.replaceChildren(...herdrTabs.map(herdrItem), ...tabs.filter(tab => tab.kind === 'shell').map(shellItem));
     $('run-terminal-new').hidden = false;
-    $('run-terminal-new').setAttribute('label', 'New tab (⌘T)');
+    $('run-terminal-new').setAttribute('label', hintedLabel('New tab', shortcutKeyLabel('Mod+T')));
     if (!focused) return;
     const buttons = strip.querySelectorAll('button');
     const find = key => [...buttons].find(button => button.getAttribute('data-key') === key);
@@ -1753,6 +1753,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     if (event.target.closest?.('#links .terminal-chip')) toggleTerminal();
   });
 
+  $('run-terminal-hide').setAttribute('label', hintedLabel('Hide terminal', shortcutHint('terminal')));
   $('run-terminal-hide').addEventListener('click', () => { if (staged) restore({ close: true }); else hide(); });
   $('run-terminal-maximise').addEventListener('click', toggleStage);
   $('run-terminal-new').addEventListener('click', newShell);

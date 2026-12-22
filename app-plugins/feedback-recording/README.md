@@ -1,0 +1,249 @@
+# Feedback recording
+
+Talk through changes while you test a game or a website, or record isolated
+call audio from Zoom or a Slack huddle with speaker labels and opt-in local
+voice matching. Orc records one window, its app's sound and your microphone,
+transcribes your voice locally and keeps the recording for review.
+Ships with Orc and stays off until you turn it on in
+Settings → Plugins.
+
+On Windows 11, rerun the updated Windows installer to get the native recorder.
+Enable Feedback recording, switch to the window and press Ctrl+Shift+R.
+Windows captures that window and isolates audio to its process tree.
+For a call, open the Zoom or Slack desktop window first. The transcript
+distinguishes your mic from the remote audio. Assign individual speakers
+by editing lines. Automatic voice matching is Mac-only. If Windows speech
+recognition is unavailable, recording continues without a transcript.
+Windows writes recording.mp4 for video and call.m4a for audio alone.
+
+On Mac, recording a window needs Orc.app on macOS 13 or later (Apple Speech needs
+macOS 26 for the live transcript). **Record call audio** requires Orc.app on
+macOS 14.2 or later (using Core Audio process taps to isolate only Zoom or
+Slack audio, stopping immediately if isolation fails). Any browser with a
+microphone, such as Orc on a phone, can record a voice session instead:
+Record voice on the Recordings screen (#recordings) records the microphone only,
+never the screen, and transcribes with the browser's own speech recognition
+where it has one.
+
+## Check feedback against Wispr Notetaker
+
+Connect Wispr Flow in Recordings. Start Notetaker manually alongside a window
+or voice recording, then stop both. When you suggest runs on this computer,
+Orc checks recent meetings over MCP for one visible match by start time,
+duration when available and shared wording. Orc sends matching speech to the
+same analysis model alongside the local transcript and any video frames.
+It keeps the original transcript and playback times. Orc never uploads audio
+to Wispr or calls the metered transcription API. Notetaker handles its own
+recording and cloud storage.
+
+If the match is ambiguous, offline or still processing, Orc uses the local
+transcript. Choose **Re-summarize** from the recording menu once Wispr finishes,
+before adding notes or starting runs. This checks Wispr again. Calls, imported
+meetings and Scratchpad notes stay separate.
+
+## Files
+
+- `frontend.js`: setup, call acknowledgment/consent/cutoff
+  dialogs, Settings → Plugins card, the global shortcut row in
+  Settings → Keyboard shortcuts, the Recordings screen, the editable feedback
+  review list (with `review.js`), and Ask Orc.
+- `backend.py`, `review.py`, `wispr.py`: `/api/feedback-recording/*`, settings in
+  `config.json` under `feedbackRecording` and `feedbackRecordingCall`, local
+  `voice-profiles.json`, Wispr Flow OAuth & direct Streamable HTTP MCP client
+  (`wispr.json` + Keychain tokens), saved sessions, `review.json` summarization
+  & concurrent/dependent run launching, and read-only Ask Orc.
+- `voice.js`: the browser voice session (microphone, speech recognition and
+  uploads).
+- `clock.js`: times, speaker display names, and labels shared by the page and
+  the badge.
+- `badge.html`, `badge.js`, `badge.css`: the floating badge, right-click menu,
+  live transcript (including inline speaker labeling, single-line editing,
+  separate Ask consent, and `Forget` voice controls), and live Ask Orc. Orc.app
+  shows them in a floating panel over other apps; the backend serves them at
+  `/api/feedback-recording/badge.html`.
+- `fluid-diarizer/`: optional SwiftPM helper using FluidAudio CoreML speaker
+  diarization (`~/.orc/feedback/bin/orc-fluid-diarizer`); Orc falls back to its
+  built-in `Accelerate` acoustic embedding matcher when absent.
+
+## Sessions on disk
+
+Each recording is a folder `~/.orc/feedback/<session-id>/` (under `ORC_HOME`
+when set):
+
+- `session.json`: `{id, app, title?, bundleId, windowTitle, startedAt, endedAt,
+  sources: {video, appAudio, mic}, state, stopReason, bytes}` plus for call
+  sessions `{kind: "call", callApp: "zoom"|"slack", callAudioOff, consent,
+  speakers}`. `state` is `recording`, `paused`, `call-stopped`, `saved` or
+  `interrupted`; `stopReason` is `stopped`, `size-limit`, `low-disk` or
+  `error`. Paused sessions also carry `pauseReason`, `pausedAt`,
+  `pausedSeconds`, and `elapsedSeconds`. Times are ISO 8601 UTC.
+- `recording.mov`: H.264 video of the window (at most 1920 px wide, 30 fps),
+  with the app's sound and the microphone as separate AAC tracks. Absent when
+  only audio sources were on and nothing was captured.
+- `call.m4a`: fragmented AAC audio for call sessions (app audio + optional
+  microphone).
+- `voice.m4a`, `voice.webm` or `voice.ogg`: a browser voice session's audio,
+  named in `session.json` as `voice`, beside `origin: "browser"`.
+- `transcript.jsonl`: one finished line per row,
+  `{id, start, end, text, speaker}` (with optional `speakerLabel`,
+  `matchStatus`, `edited`, and `channel` for calls) with `start`/`end` in
+  seconds from the start of the recording and `speaker` `"you"` or
+  `"speaker-N"`.
+- `app-transcript.jsonl`: optional separate on-device transcript of a window
+  recording's app audio track (`channel: "app"`, `speaker: "computer"`,
+  `speakerLabel: "Computer"`), kept local to the displayed transcript and
+  merged in time order while dropping clear echoes on the microphone. Ask Orc
+  and run suggestions continue to read only `transcript.jsonl`.
+- `rapids-dialogue.jsonl`: optional local playback events for new macOS Orc
+  Rapids window recordings with both mic and app audio. At stop, Orc reads
+  the game's `user://orc-voice-<pid>.jsonl` for the captured process. Each
+  playback has `startMs` (Unix time), `durationMs`, `speaker` and `text`.
+  Orc keeps only overlapping events with movie-relative `start` and `end`
+  in seconds, `speakerLabel` and `text`. A unique speaker matching both time
+  and words replaces Computer in the saved view and copied text. Ambiguous
+  or missing matches keep Computer. The original transcripts are unchanged.
+- `speaker-embeddings.json`: local normalized per-speaker embeddings for
+  opting in to save a voice profile.
+- `~/.orc/feedback/voice-profiles.json` (mode `0600`): opted-in local speaker
+  profiles (`id`, `label`, `embedding`, `sampleCount`, `backend`). **Forget**
+  removes a profile here without touching any saved session's transcript.
+- `review.json`: `{state, project, defaultLaunch, defaultComputer, items, groups, launches, notes?, revisions?, chat?}`
+  holding summarized, code-grouped proposed runs, spoken corrections/withdrawals,
+  request edits, group launch/computer overrides, launch progress, draft notes and revision replies.
+  Under a saved session, GET `/review` refreshes progress and POST `/review`
+  saves edits. POST `/revise` sends pending notes with the editable proposals.
+  POST `/plan-chat` accepts `{message}` and sends plan text, selection state and the last
+  12 exchanges to the default model. It saves the conversation with this recording.
+  Only an edit request can revise plans. Draft notes, queued runs and started runs stay intact.
+  POST `/start-group` accepts `{groupKey}` for one group. POST `/start` starts all remaining
+  selected groups. Queued groups wait for their prerequisites to reach Ship.
+  Starting a group never starts a prerequisite on its own.
+
+## Ask Orc
+
+`POST /api/feedback-recording/ask` accepts `{question, lines, model}` (plus
+`sessionId` for call sessions, where `consent.askAgreed` must be `true`) and
+shares only the question and displayed lines (stripping speaker labels). It runs
+with no tools or workspace access and never creates tasks or runs.
+
+A recording pauses at each 20 GB milestone or when the disk has under 2 GB
+free, keeping what has been recorded until you choose **Resume** or **Finish
+and save**. Below 2 GB free, Orc keeps polling the recording drive and enables
+**Resume** once at least 2 GB is free. While paused, video, audio,
+transcription and the timer pause together, and resuming keeps transcript
+timestamps aligned without turning call audio back on after it has been
+stopped. Orc removes disposable temporary files (`*.tmp`, `*.part`,
+`*.partial`) after saving and on restart while protecting recoverable
+recordings. A session left in `recording`, `paused` or `call-stopped` when
+Orc.app starts again was cut short: Orc.app marks it `interrupted` and keeps
+what was written. Confirming deletion removes the entire recording and reports
+any files that could not be deleted (keeping `session.json` last so partial
+failures stay visible). A browser voice session sends its finished lines every
+few seconds and its audio when it stops; one left untouched for 15 minutes
+reads as `interrupted`, with its lines but no audio.
+
+## Backend API routes
+
+- `GET/POST /api/feedback-recording/settings`: window/mic settings.
+- `GET/POST /api/feedback-recording/call-settings`: one-time call recording
+  acknowledgment (`feedbackRecordingCall`).
+- `GET/POST /api/feedback-recording/voices`, `POST …/voices/match`,
+  `POST …/voices/<id>/forget`: opt-in local voice profile storage, clear-match
+  evaluation (threshold `0.78`, margin `0.08`), and `Forget`.
+- `POST /api/feedback-recording/sessions/<id>/speakers`: label or reset a
+  numbered speaker during or after a call, and optionally save a consented
+  voice profile.
+- `POST /api/feedback-recording/sessions/<id>/transcript/<line-id>`: edit a
+  line's text and/or reassign its speaker.
+- `POST /api/feedback-recording/sessions/<id>/consent`: record `askAgreed`
+  updates or immediate `stopCallAudio` consent cutoff.
+- `POST /api/feedback-recording/sessions/<id>/rename`: set or clear the
+  recording's optional display `title` while keeping `app`.
+- `POST /api/feedback-recording/sessions/<id>/open` and `…/reveal`: open the
+  saved media file in its default app or reveal the recording in Finder.
+- `GET /api/feedback-recording/sessions/<id>/excerpts?purpose=finish|ask`:
+  returns consent-gated transcript excerpts with speaker labels and voice IDs
+  stripped.
+- `GET /api/feedback-recording/sessions/<id>/call-audio`: streams `call.m4a`
+  (or `recording.mov` fallback) with byte-range support.
+- `GET/POST /api/feedback-recording/wispr*`: Wispr Flow OAuth connect/callback,
+  disconnect, forced index refresh, hidden item list, and local hide/restore.
+- `POST /api/feedback-recording/voice` (`{app}`),
+  `POST …/sessions/<id>/voice/lines`, `…/voice/audio`, and `…/voice/finish`:
+  browser voice session upload flow.
+
+## Native bridge
+
+The page talks to Orc.app through the `orcFeedback` script message handler,
+on the main window and on the badge panel:
+
+```js
+window.webkit.messageHandlers.orcFeedback.postMessage(message)
+```
+
+Messages from the page:
+
+- `{type: 'configure', enabled, shortcut, sources, micDeviceId}`:
+  sent when the plugin starts and after every save. `shortcut` is
+  `{code, key, modifiers}` (`code` a `KeyboardEvent.code` such as `KeyR`,
+  `modifiers` a subset of `control`, `option`, `shift`, `command`) or `null`.
+  `enabled: false` unregisters the global shortcut and hides the idle badge.
+  The badge stays hidden until requested with `openRecorder` or a recording
+  starts, stays visible throughout a recording, and closes when saved.
+- `{type: 'openRecorder'}`: main window only; shows the idle floating Record
+  button until you start recording, hide it, or disable the plugin.
+- `{type: 'hideRecorder'}`: hides the idle floating Record button without
+  affecting an active recording.
+- `{type: 'start'}`, `{type: 'stop'}`: the same as the global shortcut.
+- `{type: 'startCall', callApp, includeMic, suggestOnStop, recordingAgreed,
+  sharingAgreed}`: starts an isolated Zoom or Slack call audio capture on
+  macOS 14.2+ after per-call consent.
+- `{type: 'stopCallAudio'}`: immediately stops the Core Audio process tap,
+  microphone, and automatic sharing, entering `call-stopped` (or staying
+  `paused` when invoked during a pause).
+- `{type: 'resume'}`: resumes a paused recording if at least 2 GB is free and
+  an active source remains (advancing the 20 GB milestone when resuming from a
+  size pause).
+- `{type: 'finishCallLocally'}`, `{type: 'startMicOnly'}`: finishes a stopped
+  or paused call locally or continues recording microphone only.
+- `{type: 'openCallDialog'}`, `{type: 'openSetup'}`: badge panel only; brings
+  Orc.app forward to open the requested dialog.
+- `{type: 'status'}`: answered with a `state` event.
+- `{type: 'devices'}`: answered with a `devices` event.
+- `{type: 'capabilities'}`: answered with `{type: 'capabilities',
+  callAudioSupported, fluidAudioAvailable}`.
+- `{type: 'transcript', open}`: badge panel only; grows the panel to show the
+  live transcript, or shrinks it back to the badge.
+- `{type: 'resize', width, height}`: badge panel only; its content size in CSS
+  pixels.
+
+Events to the page, on both web views:
+
+```js
+window.dispatchEvent(new CustomEvent('orc-feedback', {detail}))
+```
+
+- `{type: 'state', state, session, pause?, error, callAudioSupported,
+  fluidAudioAvailable}`: `state` is `idle`, `starting`, `recording`, `paused`,
+  `call-stopped` or `stopping`; `session` is `{id, app, windowTitle,
+  startedAt, sources, kind?, callApp?, callAudioOff?, consent?, speakers?,
+  pausedAt?, pausedSeconds?, pauseReason?, elapsedSeconds?, nextSizeLimit?}`
+  or `null`; `pause` (when `paused`) is `{reason, freeBytes, requiredFreeBytes,
+  recordedBytes, limitBytes, nextLimitBytes, canResume}`; `error` a sentence
+  for the person, or absent.
+- `{type: 'line', sessionId, id, start, end, text, final, speaker?,
+  speakerLabel?, matchStatus?, channel?}`: a transcript line, repeated as it
+  grows; `final: true` once it is written to `transcript.jsonl`.
+- `{type: 'devices', devices: [{id, name}]}`: microphones.
+- `{type: 'capabilities', callAudioSupported, fluidAudioAvailable}`: call-audio
+  and diarizer capabilities.
+- `{type: 'open-call-dialog'}`, `{type: 'open-setup'}`: badge right-click
+  actions forwarded to the main window.
+- `{type: 'saved', sessionId, stopReason}`: the session folder is complete.
+- `{type: 'notice', sessionId, message}`: something the person should know
+  while it keeps recording, such as the microphone dropping out.
+
+Pressing the shortcut starts recording the front window of the app in front.
+With Orc itself in front there is nothing to record, and the `state` event
+carries an error asking to switch to the app first. Orc's own windows (the
+badge and transcript) are never in the recording.

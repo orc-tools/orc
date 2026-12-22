@@ -1,5 +1,6 @@
 """Trusted application packages, distinct from Claude/Codex harness plugins."""
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import hashlib
@@ -47,8 +48,10 @@ HOST_THEME_IDS = {'theme', 'fun-mode', 'orc-embedded', 'orc-questions-only', 'or
 # surface drops a promise. Older packages still load, marked as made for an
 # older Orc.
 API_VERSION = 3
+PLATFORMS = ('darwin', 'linux', 'win32')
+_PLATFORM_NAMES = {'darwin': 'macOS', 'linux': 'Linux', 'win32': 'Windows'}
 # Bundled packages retired or moved by a release, by their old manifest names.
-RETIRED_THEMES = {'forest': 'Forest', 'hive': 'Hive'}
+RETIRED_THEMES = {'forest': 'Forest', 'hive': 'Hive', 'comic-strip': 'Comic Strip', 'grand-theft-orc': 'Grand Theft Orc', 'ninetyseven': 'Orcsoft 97', 'pocket': 'Pocket'}
 RETIRED_BUNDLED = {
     'msn': 'MSN Messenger',
     'usage': 'Subscription usage',
@@ -71,13 +74,17 @@ RENAMED_BUNDLED = {
 def saved_theme(theme):
     """Resolve a theme saved by an earlier release, preserving its colour scheme."""
     name = theme["funMode"]
-    return {**theme, "funMode": "swamp" if name in RETIRED_THEMES else RENAMED_BUNDLED.get(name, name)}
+    resolved = RENAMED_BUNDLED.get(name, name)
+    return {**theme, "funMode": "swamp" if resolved in RETIRED_THEMES else resolved}
 
 
 # Packages whose core support was removed: a pinned or linked copy could no
 # longer run, so its record goes on upgrade too. Its files stay on disk.
 REMOVED_PACKAGES = {
+    "tailscale": "Tailscale",
+    'github': 'GitHub',
     **RETIRED_THEMES,
+    'leonida': 'Grand Theft Orc',
     'memory-bank': 'Memory bank',
     'radio': 'Radio',
     # Part of core now: a pinned or linked copy would offer a second set of
@@ -100,7 +107,6 @@ REMOVED_PACKAGES = {
     'files-browser': 'Files browser',
     'qa-director': 'QA Director',
 }
-AUTO_MERGE_OPT_OUT_PENDING = 'autoMergeOptOutPending'
 # Optional packages an older Orc switched on only for being new to the
 # catalog. Each is switched off once where that is how it came on (it is in
 # upgradeAdopted without an adoption flag); switching it back on sticks.
@@ -122,10 +128,12 @@ class Conflict(PluginError):
 class GitFailure(PluginError):
     """Git refused a source. ``kind`` says why, for the Install from Git
     form: ``auth`` (sign-in turned down), ``missing`` (no such repository),
-    ``branch`` (no such branch) or ``other``; ``stderr`` is Git's own text."""
+    ``branch`` (no such branch) or ``other``; ``stderr`` is Git's own text.
+    ``kinds`` holds the reason each address tried gave."""
     def __init__(self, message, kind='other', stderr='', transport=None):
         super().__init__(message)
         self.kind = kind
+        self.kinds = {kind}
         self.stderr = stderr
         self.transport = transport
 
@@ -264,7 +272,21 @@ def enabled_module(registry, identifier, entry):
     return cached_module('orc_%s_' % identifier.replace('-', '_'), root, entry) if root else None
 
 
-def _validate_qa_browser(root, spec, *, _resolved_root=None):
+def _validate_catalog_shortcuts(shortcuts):
+    """A global shortcut a package lists in Settings before it is turned on."""
+    if not isinstance(shortcuts, list):
+        raise PluginError('catalogShortcuts must be a list')
+    for entry in shortcuts:
+        if (not isinstance(entry, dict) or entry.get('scope') != 'global'
+                or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ('id', 'label'))
+                or not IDENTIFIER.fullmatch(entry['id'])
+                or not isinstance(entry.get('note', ''), str)
+                or not isinstance(entry.get('keys'), list) or not entry['keys']
+                or not all(isinstance(key, str) and key for key in entry['keys'])):
+            raise PluginError('Each catalog shortcut needs an id, a label, keys and the global scope')
+
+
+def _validate_qa_browser(root, spec, *, _resolved_root=None, _regular_files=None):
     """Toolbar buttons and a page script for the QA window's browser, on the
     hosts the plugin names."""
     if not isinstance(spec, dict) or spec.keys() != {'hosts', 'script', 'buttons'}:
@@ -274,7 +296,7 @@ def _validate_qa_browser(root, spec, *, _resolved_root=None):
         raise PluginError('QA browser hosts must be host names, where * stands for part of one label')
     if not str(spec['script']).endswith('.js'):
         raise PluginError('QA browser script must be a .js file')
-    package_file(root, spec['script'], _resolved_root=_resolved_root)
+    package_file(root, spec['script'], _resolved_root=_resolved_root, _regular_files=_regular_files)
     buttons = spec['buttons']
     if not isinstance(buttons, list) or not buttons or not all(
             isinstance(button, dict) and button.keys() == {'id', 'label'}
@@ -322,8 +344,13 @@ def relative_path(value):
     return path
 
 
-def package_file(root, value, *, _resolved_root=None):
-    path = root / relative_path(value)
+def package_file(root, value, *, _resolved_root=None, _regular_files=None):
+    rel = relative_path(value)
+    path = root / rel
+    if _regular_files is not None:
+        if rel.as_posix() not in _regular_files:
+            raise PluginError('Missing or unsafe package file: ' + value)
+        return path
     resolved_root = _resolved_root if _resolved_root is not None else root.resolve()
     if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
         raise PluginError('Missing or unsafe package file: ' + value)
@@ -335,7 +362,7 @@ def _nonempty_str_list(value, label):
         raise PluginError(label)
 
 
-def _validate_theme_declarative(root, theme, *, _resolved_root=None):
+def _validate_theme_declarative(root, theme, *, _resolved_root=None, _regular_files=None):
     if 'favicon' in theme:
         fav = theme['favicon']
         if not isinstance(fav, str) or not fav.strip():
@@ -346,7 +373,7 @@ def _validate_theme_declarative(root, theme, *, _resolved_root=None):
         else:
             if Path(fav).suffix.lower() not in ('.svg', '.png', '.ico'):
                 raise PluginError('Theme favicon file must be .svg, .png or .ico')
-            package_file(root, fav, _resolved_root=_resolved_root)
+            package_file(root, fav, _resolved_root=_resolved_root, _regular_files=_regular_files)
     if 'announce' in theme:
         ann = theme['announce']
         if isinstance(ann, str):
@@ -410,12 +437,45 @@ def trust(data):
 _FORBIDDEN_PACKAGE_NAMES = frozenset({'.git', '.env', 'node_modules', '__pycache__'})
 _CATALOG_POLICY_LOCK = threading.RLock()
 _CATALOG_POLICY_CACHE = {}
+_CATALOG_POLICY_FIND_CACHE = {}
+_SHARED_CACHE_LOCK = threading.RLock()
+_SHARED_MANIFEST_CACHE = {}
+_SHARED_SCAN_CACHE = {}
+_SHARED_DIGEST_CACHE = {}
+_UNSET = object()
+_REAL_THREAD = threading.Thread
+
+
+def _map_io(fn, items):
+    """Run read-only package I/O in parallel unless threading.Thread is patched."""
+    if len(items) <= 1 or threading.Thread is not _REAL_THREAD:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 def _find_catalog_policy(base):
+    base_str = str(base)
+    try:
+        base_st = os.stat(base_str)
+    except OSError:
+        return None
+    dir_stamp = (base_st.st_mtime_ns, base_st.st_ino)
+    with _CATALOG_POLICY_LOCK:
+        cached = _CATALOG_POLICY_FIND_CACHE.get(base_str)
+    if cached is not None and cached[0] == dir_stamp:
+        parent_dir = cached[1]
+        if parent_dir is None:
+            return None
+        try:
+            st = os.stat(os.path.join(parent_dir, 'catalog_policy.py'))
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            return parent_dir, (st.st_ino, st.st_size, st.st_mtime_ns)
     candidates = []
     try:
-        with os.scandir(base) as entries:
+        with os.scandir(base_str) as entries:
             for entry in entries:
                 if not entry.is_dir(follow_symlinks=True):
                     continue
@@ -429,9 +489,14 @@ def _find_catalog_policy(base):
     except OSError:
         return None
     if not candidates:
+        if base_str == str(ROOT):
+            with _CATALOG_POLICY_LOCK:
+                _CATALOG_POLICY_FIND_CACHE[base_str] = (dir_stamp, None)
         return None
     candidates.sort(key=lambda item: item[0])
     _, parent_dir, stamp = candidates[0]
+    with _CATALOG_POLICY_LOCK:
+        _CATALOG_POLICY_FIND_CACHE[base_str] = (dir_stamp, parent_dir)
     return parent_dir, stamp
 
 
@@ -474,32 +539,75 @@ def _validate_deployment_workflows(workflows):
                 raise PluginError('Deployment workflow must be a YAML filename')
 
 
-def manifest(root):
-    root = Path(root)
+def _validate_walked_tree(root, key):
+    """Derive regular-file set and tree validation error from a ``tree_key`` tuple."""
+    top, entries = key
+    if stat.S_ISLNK(top) or not stat.S_ISDIR(top):
+        return None, 'Package must be a real directory'
+    root_prefix = str(root).rstrip(os.sep) + os.sep
+    regular_files = set()
+    for entry_path, mode, _, _, _ in entries:
+        if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            return None, 'Packages cannot contain symlinks or special files: ' + entry_path
+        if os.path.basename(entry_path) in _FORBIDDEN_PACKAGE_NAMES:
+            return None, 'Package contains local state: ' + entry_path
+        if stat.S_ISREG(mode):
+            rel = entry_path[len(root_prefix):] if entry_path.startswith(root_prefix) else os.path.relpath(entry_path, str(root))
+            regular_files.add(rel.replace(os.sep, '/'))
+    return frozenset(regular_files), None
+
+
+def _walk_package_tree(root):
+    """Walk ``root`` once with lstat/scandir for both cache keying and validation."""
+    root_str = str(root)
     try:
-        root_stat = os.lstat(root)
+        top = os.lstat(root_str).st_mode
     except OSError:
-        raise PluginError('Package must be a real directory') from None
-    if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
-        raise PluginError('Package must be a real directory')
-    pending = [str(root)]
+        return None, None, 'Package must be a real directory'
+    if stat.S_ISLNK(top) or not stat.S_ISDIR(top):
+        return None, None, 'Package must be a real directory'
+    entries = []
+    regular_files = set()
+    walk_error = None
+    pending = [(root_str, '')]
     while pending:
-        with os.scandir(pending.pop()) as entries:
-            for entry in entries:
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
-                    raise PluginError('Packages cannot contain symlinks or special files: ' + entry.path) from None
-                mode = info.st_mode
-                if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-                    raise PluginError('Packages cannot contain symlinks or special files: ' + entry.path)
-                if entry.name in _FORBIDDEN_PACKAGE_NAMES:
-                    raise PluginError('Package contains local state: ' + entry.path)
-                if stat.S_ISDIR(mode):
-                    pending.append(entry.path)
-    resolved_root = root.resolve()
+        folder, prefix = pending.pop()
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        return None, None, walk_error or ('Packages cannot contain symlinks or special files: ' + entry.path)
+                    mode = info.st_mode
+                    entries.append((entry.path, mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+                    if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                        if walk_error is None:
+                            walk_error = 'Packages cannot contain symlinks or special files: ' + entry.path
+                        continue
+                    if entry.name in _FORBIDDEN_PACKAGE_NAMES and walk_error is None:
+                        walk_error = 'Package contains local state: ' + entry.path
+                    rel = entry.name if not prefix else prefix + '/' + entry.name
+                    if stat.S_ISDIR(mode):
+                        pending.append((entry.path, rel))
+                    else:
+                        regular_files.add(rel)
+        except OSError:
+            return None, None, walk_error or 'Package must be a real directory'
+    key = (top, tuple(sorted(entries)))
+    return key, (frozenset(regular_files) if walk_error is None else None), walk_error
+
+
+def manifest(root, *, _policy=_UNSET, _tree_key=None):
+    root = Path(root)
+    if _tree_key is not None:
+        regular_files, walk_error = _validate_walked_tree(root, _tree_key)
+    else:
+        _, regular_files, walk_error = _walk_package_tree(root)
+    if walk_error is not None:
+        raise PluginError(walk_error)
     try:
-        value = json.loads(package_file(root, 'orc-plugin.json', _resolved_root=resolved_root).read_text())
+        value = json.loads(package_file(root, 'orc-plugin.json', _regular_files=regular_files).read_text())
     except (OSError, ValueError) as error:
         raise PluginError('Invalid orc-plugin.json: ' + str(error)) from error
     if not isinstance(value, dict) or type(value.get('apiVersion')) is not int or value['apiVersion'] < 1:
@@ -514,11 +622,18 @@ def manifest(root):
     for key in ('required', 'adoptOnUpgrade', 'onByDefault', 'pairedSwitch'):
         if key in value and not isinstance(value[key], bool):
             raise PluginError(key + ' must be a boolean')
+    if 'platforms' in value:
+        platforms = value['platforms']
+        if (not isinstance(platforms, list) or not platforms
+                or not all(isinstance(item, str) and item in PLATFORMS for item in platforms)):
+            raise PluginError('platforms must be a nonempty list of platform names: ' + ', '.join(PLATFORMS))
     if value.get('onByDefault') and value.get('required'):
         raise PluginError('onByDefault is for an optional plugin; a required one is always on')
-    policy = catalog_policy()
+    policy = catalog_policy() if _policy is _UNSET else _policy
     if policy is not None and hasattr(policy, 'validate_manifest'):
         policy.validate_manifest(value, PluginError)
+    if 'catalogShortcuts' in value:
+        _validate_catalog_shortcuts(value['catalogShortcuts'])
     if 'postInstall' in value:
         post = value['postInstall']
         if not isinstance(post, list) or not post or not all(isinstance(item, str) and item for item in post):
@@ -536,13 +651,13 @@ def manifest(root):
     if 'icon' in value:
         if not isinstance(value['icon'], str) or not value['icon'].lower().endswith('.png'):
             raise PluginError('Plugin icon must be a PNG')
-        package_file(root, value['icon'], _resolved_root=resolved_root)
+        package_file(root, value['icon'], _regular_files=regular_files)
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
     for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal', 'turnPolicy'):
         if key in contributions:
-            path = package_file(root, contributions[key], _resolved_root=resolved_root)
+            path = package_file(root, contributions[key], _regular_files=regular_files)
             if key == 'qaWindow' and path.suffix != '.js':
                 raise PluginError('qaWindow entrypoint must be a .js file')
             if key == 'turnPolicy' and path.suffix != '.py':
@@ -553,7 +668,7 @@ def manifest(root):
     for name, target in commands.items():
         if not IDENTIFIER.fullmatch(name):
             raise PluginError('Invalid command name')
-        if not os.access(package_file(root, target, _resolved_root=resolved_root), os.X_OK):
+        if not os.access(package_file(root, target, _regular_files=regular_files), os.X_OK):
             raise PluginError('Command must be executable: ' + name)
     rules = contributions.get('repositoryRules', {})
     if not isinstance(rules, dict):
@@ -561,7 +676,7 @@ def manifest(root):
     for owner, target in rules.items():
         if not IDENTIFIER.fullmatch(owner):
             raise PluginError('Invalid GitHub owner for repository rules: ' + owner)
-        package_file(root, target, _resolved_root=resolved_root)
+        package_file(root, target, _regular_files=regular_files)
     for key, label in (('buildGuides', 'build guide'), ('verificationGuides', 'verification guide'),
                        ('qaGregGuides', 'QA setup guide'), ('qaReproduction', 'QA reproduction provider'),
                        ('qaAccess', 'QA access module')):
@@ -571,7 +686,7 @@ def manifest(root):
         for slug, target in guides.items():
             if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
                 raise PluginError('Invalid GitHub owner/repo for a %s: %s' % (label, slug))
-            entry = package_file(root, target, _resolved_root=resolved_root)
+            entry = package_file(root, target, _regular_files=regular_files)
             if key == 'qaReproduction' and not target.endswith('.py'):
                 raise PluginError('A QA reproduction provider must be a Python module')
             if key == 'qaAccess' and entry.suffix != '.mjs':
@@ -586,7 +701,7 @@ def manifest(root):
     if not isinstance(skills, list):
         raise PluginError('Skills must be a list of package directories')
     for target in skills:
-        package_file(root, str(relative_path(target) / 'SKILL.md'), _resolved_root=resolved_root)
+        package_file(root, str(relative_path(target) / 'SKILL.md'), _regular_files=regular_files)
     external = contributions.get('externalService')
     if external is not None:
         required = {'files', 'pidFiles', 'stopCommand'}
@@ -605,9 +720,9 @@ def manifest(root):
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
                 raise PluginError('External service requires an explicit ' + ('stop' if key == 'stopCommand' else 'start')
                                   + ' command')
-            package_file(root, command[0], _resolved_root=resolved_root)
+            package_file(root, command[0], _regular_files=regular_files)
     if 'qaBrowser' in contributions:
-        _validate_qa_browser(root, contributions['qaBrowser'], _resolved_root=resolved_root)
+        _validate_qa_browser(root, contributions['qaBrowser'], _regular_files=regular_files)
     if 'qaSetupFixes' in contributions:
         _validate_qa_setup_fixes(contributions['qaSetupFixes'])
     harness = contributions.get('harness')
@@ -617,7 +732,9 @@ def manifest(root):
             raise PluginError('Harness requires an id that is not a built-in agent')
         if not isinstance(harness.get('label'), str) or not harness['label'].strip():
             raise PluginError('Harness requires a label')
-        package_file(root, harness.get('module'), _resolved_root=resolved_root)
+        package_file(root, harness.get('module'), _regular_files=regular_files)
+        if 'externalRun' in harness:
+            _validate_external_run(harness)
     theme = contributions.get('theme')
     if theme is not None:
         if not isinstance(theme, dict) or not isinstance(theme.get('id'), str) or not IDENTIFIER.fullmatch(theme['id']):
@@ -630,7 +747,7 @@ def manifest(root):
         # packages made for it still install.
         for key in ('css', 'icon', 'gary', 'sheila', 'scene', 'terminal', 'components', 'tokens'):
             if key in theme:
-                package_file(root, theme[key], _resolved_root=resolved_root)
+                package_file(root, theme[key], _regular_files=regular_files)
         # The assistant's in-app faces: character cutouts, unlike icon.png,
         # which keeps its tile for the Dock.
         for key in ('gary', 'sheila'):
@@ -638,7 +755,7 @@ def manifest(root):
                 raise PluginError('Theme %s must be a PNG' % key)
         if 'css' not in theme:
             raise PluginError('Theme requires CSS')
-        _validate_theme_declarative(root, theme, _resolved_root=resolved_root)
+        _validate_theme_declarative(root, theme, _regular_files=regular_files)
     return value
 
 
@@ -652,6 +769,30 @@ def valid_review_request(text):
     REVIEW_REQUEST_MAX characters."""
     return (isinstance(text, str) and bool(text.strip()) and '\n' not in text
             and len(text) <= REVIEW_REQUEST_MAX)
+
+
+def _validate_external_run(harness):
+    spec = harness['externalRun']
+    modes = harness.get('modes')
+    if (not isinstance(spec, dict) or harness.get('cloud') or not isinstance(modes, list)
+            or len(modes) != 1 or not isinstance(modes[0], dict)
+            or not all(isinstance(modes[0].get(k), str) and modes[0][k].strip() for k in ('id', 'label'))):
+        raise PluginError('An external agent needs one fixed model and its own execution settings')
+    if not isinstance(spec.get('actions'), list) or not spec['actions']:
+        raise PluginError('An external agent needs start actions')
+    seen = set()
+    for action in spec['actions']:
+        if (not isinstance(action, dict)
+                or not all(isinstance(action.get(k), str) and action[k].strip() for k in ('id', 'label', 'description'))
+                or not IDENTIFIER.fullmatch(action['id']) or action['id'] in seen
+                or type(action.get('cloudRequiresPr', False)) is not bool):
+            raise PluginError('Each start action needs a unique id, label and description')
+        seen.add(action['id'])
+    if (not isinstance(spec.get('attachmentHint'), str) or not spec['attachmentHint'].strip()
+            or type(spec.get('defaultCloud', False)) is not bool
+            or not all(isinstance(spec.get(key, ''), str) for key in ('cloudLabel', 'caption', 'placeholder'))
+            or (spec.get('defaultCloud') and not spec.get('cloudLabel'))):
+        raise PluginError('Check the external agent’s attachment hint and cloud settings')
 
 
 def _validate_pull_request_reviewer(value):
@@ -835,31 +976,44 @@ def zip_adds(data):
 
 
 def tree_key(root):
-    """One lstat per entry under ``root``: equal keys mean manifest() would
-    read the same tree. None when the tree cannot be walked."""
-    try:
-        top = os.lstat(root).st_mode
-        entries, pending = [], [str(root)]
-        while pending:
-            with os.scandir(pending.pop()) as found:
-                for entry in found:
-                    info = entry.stat(follow_symlinks=False)
-                    entries.append((entry.path, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-                    if stat.S_ISDIR(info.st_mode):
-                        pending.append(entry.path)
-    except OSError:
-        return None
-    return top, tuple(sorted(entries))
+    """File metadata for package scans, or None when the tree cannot be walked."""
+    key, _, _ = _walk_package_tree(root)
+    return key
+
+
+def _digest_files(root, files):
+    files.sort(key=lambda item: item[0])
+    result = hashlib.sha256()
+    for path, mode in files:
+        result.update(str(path.relative_to(root)).encode() + b'\0')
+        result.update(str(mode).encode() + b'\0')
+        result.update(path.read_bytes())
+    return result.hexdigest()
 
 
 def digest(root):
-    result = hashlib.sha256()
-    for path in sorted(root.rglob('*')):
-        if path.is_file():
-            result.update(str(path.relative_to(root)).encode() + b'\0')
-            result.update(str(path.stat().st_mode & 0o777).encode() + b'\0')
-            result.update(path.read_bytes())
-    return result.hexdigest()
+    root = Path(root)
+    files = []
+    pending = [str(root)]
+    while pending:
+        with os.scandir(pending.pop()) as found:
+            for entry in found:
+                try:
+                    info = entry.stat(follow_symlinks=True)
+                except OSError:
+                    continue
+                mode = info.st_mode
+                if stat.S_ISDIR(mode):
+                    pending.append(entry.path)
+                elif stat.S_ISREG(mode):
+                    files.append((Path(entry.path), mode & 0o777))
+    return _digest_files(root, files)
+
+
+def _digest_from_tree_key(root, key):
+    root = Path(root)
+    files = [(Path(entry_path), mode & 0o777) for entry_path, mode, _, _, _ in key[1] if stat.S_ISREG(mode)]
+    return _digest_files(root, files)
 
 
 def atomic_json(path, value):
@@ -875,14 +1029,48 @@ def atomic_json(path, value):
         Path(name).unlink(missing_ok=True)
 
 
+_TEST_HOME = []
+
+
+def default_home():
+    """The home a Registry made without one reads: the user's, except under
+    bin/test (ORC_TEST_REAL_HOME). There it is an empty home of this test
+    process, so a plugin the user turned off cannot fail tests that never
+    asked for it, and an install never lands in their ~/.orc or ~/.local/bin.
+    A test that wants plugins brings its own home."""
+    home = Path.home()
+    real = os.environ.get('ORC_TEST_REAL_HOME')
+    if not real or home.resolve() != Path(real).resolve():
+        return home
+    if not _TEST_HOME:
+        # Inside ORC_RUNS_DIR, which bin/test removes when it ends.
+        runs = os.environ.get('ORC_RUNS_DIR')
+        if runs:
+            os.makedirs(runs, exist_ok=True)
+        _TEST_HOME.append(Path(tempfile.mkdtemp(prefix='orc-test-plugin-home.', dir=runs or None)))
+    return _TEST_HOME[0]
+
+
+def platform_supported(data, current=None):
+    platforms = data.get('platforms') if isinstance(data, dict) else None
+    return not platforms or (sys.platform if current is None else current) in platforms
+
+
+def _unsupported_platform_error(data):
+    names = [_PLATFORM_NAMES.get(name, name) for name in data.get('platforms', ())]
+    listed = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+    return '%s is only available on %s' % (data.get('name') or data['id'], listed)
+
+
 class Registry:
-    def __init__(self, home=None, root=ROOT):
-        self.home = Path(home or Path.home()).resolve()
+    def __init__(self, home=None, root=ROOT, *, platform=None):
+        self.home = Path(home or default_home()).resolve()
         try:
             self.data_boundary = configured_target(self.home) or self.home
         except ValueError:
             self.data_boundary = self.home
         self.root = Path(root).resolve()
+        self.platform = platform
         self.store = self.home / '.orc/app-plugins'
         self.state_path = self.home / '.orc/app-plugins.json'
         self.bin = self.home / '.local/bin'
@@ -890,7 +1078,6 @@ class Registry:
         self._catalog_cache = None
         self._state_cache = None
         self._digests = {}
-        self._linked_digests = {}
         self._manifests = {}
         self._policy = catalog_policy(self.root)
 
@@ -906,12 +1093,66 @@ class Registry:
             return value
         return None
 
+    def _folder_scan_stamp(self, folder_path):
+        """Lightweight stamp of a bundled plugin folder's children and orc-plugin.json stats."""
+        try:
+            with os.scandir(folder_path) as entries:
+                items = []
+                for entry in entries:
+                    if not entry.is_dir(follow_symlinks=True):
+                        continue
+                    manifest_path = os.path.join(entry.path, 'orc-plugin.json')
+                    try:
+                        st = os.stat(manifest_path)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode):
+                        items.append((entry.name, st.st_ino, st.st_size, st.st_mtime_ns))
+        except OSError:
+            return None
+        items.sort(key=lambda item: item[0])
+        return tuple(items)
+
+    def _scan_single(self, folder, identifier):
+        """Inspect a single bundled folder ``<root>/<folder>/<identifier>`` without scanning siblings."""
+        if folder in self._scans:
+            return self._scans[folder].get(identifier)
+        candidate = self.root / folder / identifier
+        manifest_path = candidate / 'orc-plugin.json'
+        try:
+            st = os.stat(manifest_path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        try:
+            value = self._manifest(candidate)
+        except PluginError:
+            value = self._unvalidated_manifest(manifest_path)
+            if value is None:
+                return None
+        if value.get('id') != identifier:
+            return None
+        return candidate, value
+
     def _scan(self, folder):
         if folder not in self._scans:
-            found = {}
-            for path in sorted((self.root / folder).glob('*/orc-plugin.json')):
+            folder_path = self.root / folder
+            stamp = self._folder_scan_stamp(folder_path)
+            if stamp is None:
+                self._scans[folder] = {}
+                return self._scans[folder]
+            shared_key = (str(self.root), folder, id(self._policy))
+            with _SHARED_CACHE_LOCK:
+                cached = _SHARED_SCAN_CACHE.get(shared_key)
+            if cached is not None and cached[0] == stamp:
+                self._scans[folder] = dict(cached[1])
+                return self._scans[folder]
+            def _load_one(name):
+                pkg_dir = folder_path / name
+                path = pkg_dir / 'orc-plugin.json'
                 try:
-                    value = self._manifest(path.parent)
+                    value = self._manifest(pkg_dir)
                 except PluginError:
                     # A package that fails validation (a stray __pycache__
                     # from running its tests, say) stays in the catalog:
@@ -919,13 +1160,35 @@ class Registry:
                     # own row, instead of one bad package taking down every
                     # caller of the registry.
                     value = self._unvalidated_manifest(path)
-                    if value is None:
-                        continue
+                return pkg_dir, value
+
+            names = [name for name, _, _, _ in stamp]
+            loaded = _map_io(_load_one, names)
+            found = {}
+            for pkg_dir, value in loaded:
+                if value is None:
+                    continue
                 if value['id'] in found:
                     raise PluginError('Duplicate bundled plugin id')
-                found[value['id']] = (path.parent, value)
+                found[value['id']] = (pkg_dir, value)
+            with _SHARED_CACHE_LOCK:
+                _SHARED_SCAN_CACHE[shared_key] = (stamp, dict(found))
             self._scans[folder] = found
         return self._scans[folder]
+
+    def has(self, identifier):
+        """Whether this package is here, on or off: installed, part of Orc,
+        or removed with its service still stopping."""
+        state = self._state_readonly()
+        return (identifier in state['installed'] or identifier in self.catalog()
+                or bool(self._retired_row(identifier, state)))
+
+    def git_source(self, identifier):
+        """The Git source a package was installed from, or {}."""
+        return (self._state_readonly()['installed'].get(identifier) or {}).get('gitSource') or {}
+
+    def platform_supported(self, data):
+        return platform_supported(data, self.platform)
 
     def allows_feature(self, feature):
         """Whether an optional catalog policy enables a checkout-local feature."""
@@ -936,7 +1199,9 @@ class Registry:
         return bool(self._policy and hasattr(self._policy, 'is_always_on')
                     and self._policy.is_always_on(self, identifier, catalog))
 
-    def _blocked_by_policy(self, identifier, catalog):
+    def _blocked_by_policy(self, identifier, catalog, *, single=False):
+        if single and self._policy and hasattr(self._policy, 'is_blocked_single'):
+            return bool(self._policy.is_blocked_single(self, identifier, catalog))
         return bool(self._policy and hasattr(self._policy, 'is_blocked')
                     and self._policy.is_blocked(self, identifier, catalog))
 
@@ -958,19 +1223,35 @@ class Registry:
         self._catalog_cache = (key, catalog)
         return catalog
 
-    def _manifest(self, root):
+    def _manifest(self, root, *, _reuse_cached=False):
         """manifest(root), validated again only when an entry under it
         changed: every listing and plugin asset request reads it again."""
+        root_str = str(root)
+        if _reuse_cached:
+            cached = self._manifests.get(root_str)
+            if cached is not None:
+                if isinstance(cached[1], PluginError):
+                    raise PluginError(str(cached[1]))
+                return cached[1]
         key = tree_key(root)
-        cached = self._manifests.get(str(root))
+        shared_key = (root_str, id(self._policy))
+        cached = self._manifests.get(root_str)
+        if key is not None and (cached is None or cached[0] != key):
+            with _SHARED_CACHE_LOCK:
+                shared = _SHARED_MANIFEST_CACHE.get(shared_key)
+            if shared is not None and shared[0] == key:
+                cached = shared
+                self._manifests[root_str] = cached
         if key is None or cached is None or cached[0] != key:
             try:
-                result = manifest(root)
+                result = manifest(root, _policy=self._policy, _tree_key=key)
             except PluginError as error:
                 result = error
             cached = (key, result)
             if key is not None:
-                self._manifests[str(root)] = cached
+                self._manifests[root_str] = cached
+                with _SHARED_CACHE_LOCK:
+                    _SHARED_MANIFEST_CACHE[shared_key] = cached
         if isinstance(cached[1], PluginError):
             raise PluginError(str(cached[1]))
         return cached[1]
@@ -1050,9 +1331,40 @@ class Registry:
 
     def list(self):
         state = self._state_readonly()
+        scans_before = set(self._scans)
         catalog = self.catalog()
-        rows = [row for identifier in sorted(catalog.keys() | state['installed'].keys())
-                if (row := self._row(identifier, state, catalog))]
+        fresh_roots = set()
+        for folder in set(self._scans) - scans_before:
+            for pkg_root, _ in self._scans[folder].values():
+                if str(pkg_root) in self._manifests:
+                    fresh_roots.add(str(pkg_root))
+        # Prefetch uncached bundled manifests and digests in parallel to cut cold-start I/O latency.
+        installed = state['installed']
+        missing_manifests = []
+        missing_digests = []
+        for identifier, (pkg_root, _) in catalog.items():
+            record = installed.get(identifier)
+            if record and record.get('linked'):
+                continue
+            root_str = str(pkg_root)
+            if root_str not in fresh_roots:
+                missing_manifests.append(pkg_root)
+            if root_str not in self._digests:
+                missing_digests.append(pkg_root)
+        if len(missing_manifests) > 1:
+            def _warm_manifest(pkg_root):
+                try:
+                    self._manifest(pkg_root)
+                except PluginError:
+                    pass
+            _map_io(_warm_manifest, missing_manifests)
+            for pkg_root in missing_manifests:
+                if str(pkg_root) in self._manifests:
+                    fresh_roots.add(str(pkg_root))
+        if len(missing_digests) > 1:
+            _map_io(self._bundled_digest, missing_digests)
+        rows = [row for identifier in sorted(catalog.keys() | installed.keys())
+                if (row := self._row(identifier, state, catalog, _fresh_roots=fresh_roots))]
         by_id = {row['id']: row for row in rows}
         for identifier in state.get('retired', {}):
             row = self._retired_row(identifier, state)
@@ -1071,7 +1383,7 @@ class Registry:
             return self._policy.row_extras(self, identifier, data, always_on)
         return {'private': False, 'hidden': False}
 
-    def _row(self, identifier, state, catalog):
+    def _row(self, identifier, state, catalog, *, _fresh_roots=()):
         """list()'s row for a catalog or installed package, reading only that
         package's files. None when ``identifier`` is neither."""
         record = state['installed'].get(identifier)
@@ -1080,6 +1392,10 @@ class Registry:
         if always_on:
             record = None
         elif self._blocked_by_policy(identifier, catalog):
+            return None
+        if (identifier == "github" and record and not bundled
+                and record["manifest"].get("name") == "GitHub"):
+            # Requests can reach the runtime before deferred upgrade cleanup.
             return None
         if not record and not bundled:
             return None
@@ -1092,23 +1408,25 @@ class Registry:
             # Keep the choice for a package this edition omits without retiring.
             return None
         error = None
+        linked = bool(record and record.get('linked'))
+        revision = 'missing'
         try:
-            data = self._manifest(root)
+            if linked:
+                data, revision = self._linked_package(root)
+            else:
+                data = self._manifest(root, _reuse_cached=str(root) in _fresh_roots)
         except PluginError as exc:
             error = str(exc)
             data = record['manifest'] if record else bundled[1]
         data = self._with_catalog_icon(identifier, data)
+        if not self.platform_supported(data):
+            return None
         # A required package is part of Orc: a record left disabled by an
         # older Orc, when it was still a plugin you could switch off, does not
         # turn it off.
         enabled = bool(required or always_on or (record and record['enabled']))
-        linked = bool(record and record.get('linked'))
-        if linked:
-            revision = self._linked_digest(root)
-        else:
-            if str(root) not in self._digests:
-                self._digests[str(root)] = digest(root)
-            revision = record['digest'] if record and not bundled else self._digests[str(root)]
+        if not linked:
+            revision = record['digest'] if record and not bundled else self._bundled_digest(root)
         row = {**data, 'installed': bool(record) or required or always_on,
                'enabled': enabled, 'required': required, 'bundled': bool(bundled),
                **self._row_extras(identifier, data, always_on),
@@ -1134,33 +1452,81 @@ class Registry:
                 'digest': record['digest'], 'root': str(self._root(record, pinned=True)),
                 'error': None, 'state': 'stopping', 'message': self.recovery_message(record)}
 
-    def _linked_digest(self, root):
-        """A linked folder's digest, worked out again only when an entry
-        under it changed, so an edit gets a new asset URL on the next list."""
+    def _bundled_digest(self, root):
+        root_str = str(root)
+        cached = self._digests.get(root_str)
+        if cached is not None:
+            return cached
+        manifest_cached = self._manifests.get(root_str)
+        key = manifest_cached[0] if manifest_cached is not None else tree_key(root)
+        if key is not None:
+            with _SHARED_CACHE_LOCK:
+                shared = _SHARED_DIGEST_CACHE.get(root_str)
+            if shared is not None and shared[0] == key:
+                self._digests[root_str] = shared[1]
+                return shared[1]
+        if key is not None and manifest_cached is not None and not isinstance(manifest_cached[1], PluginError):
+            value = _digest_from_tree_key(root, key)
+        else:
+            value = digest(root)
+        self._digests[root_str] = value
+        if key is not None:
+            with _SHARED_CACHE_LOCK:
+                _SHARED_DIGEST_CACHE[root_str] = (key, value)
+        return value
+
+    def _linked_package(self, root):
+        # Same-size saves can share both mtime and ctime. Validate the current
+        # manifest and hash the files from that walk on every linked refresh.
         key = tree_key(root)
-        cached = self._linked_digests.get(str(root))
         if key is None:
-            return 'missing'
-        if cached is None or cached[0] != key:
-            try:
-                cached = (key, digest(root))
-            except OSError:
-                return 'missing'
-            self._linked_digests[str(root)] = cached
-        return cached[1]
+            raise PluginError('Cannot read linked package')
+        data = manifest(root, _policy=self._policy, _tree_key=key)
+        try:
+            return data, _digest_from_tree_key(root, key)
+        except OSError as exc:
+            raise PluginError('Cannot read linked package: ' + str(exc)) from exc
 
     def enabled_root(self, identifier):
         """Where package ``identifier`` runs from while it is enabled and sound,
         else None. Unlike list(), it reads no other package."""
+        if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier):
+            return None
+        installed = self._state_readonly()['installed']
+        policy_key = (self._policy.catalog_key(self)
+                      if self._policy and hasattr(self._policy, 'catalog_key') else None)
+        cache_key = (policy_key, self.state_key())
+        if self._catalog_cache is not None and self._catalog_cache[0] == cache_key:
+            package = self._enabled_package(identifier, installed, self._catalog_cache[1])
+            return package[0] if package else None
+        can_single = (
+            self._policy is None
+            or (hasattr(self._policy, 'single_extra_catalog')
+                and hasattr(self._policy, 'is_blocked_single'))
+        )
+        if can_single:
+            bundled = self._scan_single('app-plugins', identifier)
+            extra = (self._policy.single_extra_catalog(self, identifier, installed, PluginError)
+                     if self._policy else None)
+            if bundled is not None and extra is not None:
+                raise PluginError('Duplicate bundled plugin id')
+            single_catalog = {}
+            if bundled is not None:
+                single_catalog[identifier] = bundled
+            elif extra is not None:
+                single_catalog[identifier] = extra
+            if single_catalog or self._blocked_by_policy(identifier, single_catalog, single=True):
+                package = self._enabled_package(identifier, installed, single_catalog, single=True)
+                return package[0] if package else None
         catalog = self.catalog()
-        package = self._enabled_package(identifier, self._state_readonly()['installed'], catalog)
+        package = self._enabled_package(identifier, installed, catalog)
         return package[0] if package else None
 
-    def _enabled_package(self, identifier, installed, catalog):
+    def _enabled_package(self, identifier, installed, catalog, *, single=False):
         record = installed.get(identifier)
         if self._always_on(identifier, catalog):
             root = catalog[identifier][0]
-        elif self._blocked_by_policy(identifier, catalog):
+        elif self._blocked_by_policy(identifier, catalog, single=single):
             root = None
         elif record is None:
             bundled = catalog.get(identifier)
@@ -1171,7 +1537,8 @@ class Registry:
         if root is None:
             return None
         try:
-            return root, self._manifest(root)
+            data = manifest(root, _policy=self._policy) if record and record.get('linked') else self._manifest(root)
+            return (root, data) if self.platform_supported(data) else None
         except PluginError:
             return None
 
@@ -1203,6 +1570,12 @@ class Registry:
         catalog = self.catalog()
         providers = []
         for identifier in sorted(catalog.keys() | installed.keys()):
+            record = installed.get(identifier)
+            if not (record and record.get('linked')):
+                bundled = catalog.get(identifier)
+                candidate = bundled[1] if bundled else (record.get('manifest') if record else None)
+                if not isinstance(candidate, dict) or kind not in candidate.get('contributes', {}):
+                    continue
             package = self._enabled_package(identifier, installed, catalog)
             if package is None:
                 continue
@@ -1320,10 +1693,11 @@ class Registry:
     def browser_state(self):
         state = self.list()
         for row in state['plugins']:
-            # Only release-owned catalog policy can supply UI before activation.
-            row.pop('catalogShortcuts', None)
-            if not row['error'] and self._policy and hasattr(self._policy, 'catalog_ui'):
-                row.update(self._policy.catalog_ui(self, row))
+            # Only a package the release bundles can supply UI before it is
+            # turned on. An installed package cannot.
+            shortcuts = row.pop('catalogShortcuts', None)
+            if shortcuts and row['bundled'] and not row['error']:
+                row['catalogShortcuts'] = shortcuts
             row.pop('root')
             row['base'] = '/app-plugin-assets/' + row['id'] + '/' + row['digest'] + '/'
         # The required theme paints first, then the packages that are part
@@ -1401,6 +1775,8 @@ class Registry:
             if not legacy and not root.is_dir():
                 continue
             data = manifest(root) if not legacy and record['id'] in self.catalog() else record['manifest']
+            if not legacy and not self.platform_supported(data):
+                continue
             for name, target in data.get('contributes', {}).get('commands', {}).items():
                 path = self.bin / name
                 if path in links:
@@ -1426,7 +1802,9 @@ class Registry:
                 raise PluginError('Owned links cannot traverse symlinks: ' + str(path))
             if path.exists() or path.is_symlink():
                 if not path.is_symlink() or name not in old or os.readlink(path) != str(old[name]):
-                    raise PluginError('Refusing to replace unowned command: ' + str(path))
+                    kind = 'command' if path.parent == self.bin else 'skill'
+                    raise PluginError(f'You already have a {kind} named {path.name}, which this plugin did not add: '
+                                      f'{path}. Orc left it alone. Rename or remove it, then try again.')
         return old, new, changed
 
     def _commit(self, before, after, adopted=None):
@@ -1533,6 +1911,8 @@ class Registry:
         ``service_stops`` checks a plan whose caller stops an enabled copy's
         running external service first (install_over)."""
         identifier = data['id']
+        if not self.platform_supported(data):
+            raise PluginError(_unsupported_platform_error(data))
         if data.get('required') and not bundled:
             raise PluginError('Only bundled policy can require a package')
         self._validate_collisions(identifier, data, before)
@@ -1632,6 +2012,8 @@ class Registry:
         """Refusals for a zip that installing would otherwise accept or word
         for the terminal: one of Orc's own packages, or this very version."""
         identifier = data['id']
+        if not self.platform_supported(data):
+            raise PluginError(_unsupported_platform_error(data))
         if identifier in self.catalog():
             raise PluginError('this Orc already ships %s. Turn it on in the plugin list instead' % data['name'])
         record = state['installed'].get(identifier)
@@ -1712,6 +2094,8 @@ class Registry:
         source = Path(source).absolute()
         data = manifest(source)
         identifier = data['id']
+        if not self.platform_supported(data):
+            raise PluginError(_unsupported_platform_error(data))
         if set(data.get('contributes', {})) - LINKABLE:
             raise PluginError('Only themes, with an optional frontend, can be linked; install this package instead')
         if identifier in self.catalog():
@@ -1777,6 +2161,8 @@ class Registry:
             after = json.loads(json.dumps(before))
             record = after['installed'][identifier]
             data = manifest(self._root(record))
+            if enabled and not self.platform_supported(data):
+                raise PluginError(_unsupported_platform_error(data))
             if enabled:
                 self._validate_collisions(identifier, data, before)
                 record['skillHomes'] = list(dict.fromkeys([*record.get('skillHomes', []), *self._skill_homes()]))
@@ -1806,13 +2192,15 @@ class Registry:
 
     def _public_themes(self, catalog):
         return {identifier for identifier, (source, data) in catalog.items()
-                if source.parent == self.root / 'app-plugins' and data.get('contributes', {}).get('theme')}
+                if source.parent == self.root / 'app-plugins' and data.get('contributes', {}).get('theme')
+                and self.platform_supported(data)}
 
     def _pending_adoptions(self, state, catalog):
         excluded = (self._policy.exclude_from_adoptions
                     if self._policy and hasattr(self._policy, 'exclude_from_adoptions') else lambda _r, _d: False)
         tools = {identifier: data for identifier, (_, data) in catalog.items()
-                 if 'theme' not in data.get('contributes', {}) and not excluded(self, data)}
+                 if 'theme' not in data.get('contributes', {}) and not excluded(self, data)
+                 and self.platform_supported(data)}
         # Tools opt in to adoption. Themes use catalog history so a removal
         # sticks even when there is no installed record left to migrate.
         upgrade = {identifier for identifier, data in tools.items()
@@ -1844,7 +2232,7 @@ class Registry:
     def _adopt_marker(self, data):
         """Whether ``adoptOnUpgradeIf`` names a file this home has: core used
         to keep that state, so this machine already uses what the package now
-        holds (Tailscale's saved routes)."""
+        holds."""
         marker = data.get('adoptOnUpgradeIf')
         if not marker:
             return False
@@ -1866,8 +2254,12 @@ class Registry:
             raise PluginError('Setup accepts bundled plugin ids only')
         if self._policy and hasattr(self._policy, 'filter_setup_choices'):
             choices = self._policy.filter_setup_choices(self, choices, catalog)
+        for item in choices:
+            if not self.platform_supported(catalog[item][1]):
+                raise PluginError(_unsupported_platform_error(catalog[item][1]))
         adoptable = sorted(identifier for identifier, (_, data) in catalog.items()
-                           if data.get('adoptOnUpgrade') or 'adoptOnUpgradeIf' in data)
+                           if (data.get('adoptOnUpgrade') or 'adoptOnUpgradeIf' in data)
+                           and self.platform_supported(data))
         with self._lock(expected_revision) as before:
             if include_themes and not before.get('setupComplete'):
                 choices = [*choices, *sorted(self._public_themes(catalog) - set(choices))]
@@ -1906,7 +2298,7 @@ class Registry:
     def setup_defaults(self, expected_revision=None):
         """Enable public themes alongside required and default packages."""
         choices = [identifier for identifier, (_, data) in self.catalog().items()
-                   if data.get('onByDefault')]
+                   if data.get('onByDefault') and self.platform_supported(data)]
         return self.setup(choices, expected_revision, include_themes=True)
 
     def _add_bundled(self, state, identifier):
@@ -1954,7 +2346,8 @@ class Registry:
         switch off. Its commands and agent skills are linked only from an
         enabled record."""
         return sorted(identifier for identifier, (_, data) in catalog.items()
-                      if data.get('required') and not (state['installed'].get(identifier) or {}).get('enabled'))
+                      if data.get('required') and self.platform_supported(data)
+                      and not (state['installed'].get(identifier) or {}).get('enabled'))
 
     def ensure_required(self):
         """Install or switch on every required package, so its commands and
@@ -1988,10 +2381,47 @@ class Registry:
                 renamed.append((old_id, new_id))
         return renamed
 
+    @staticmethod
+    def _projects_upgrade(state, catalog):
+        projects = catalog.get('campaigns')
+        if not projects or 'orc-remember' not in projects[1]['contributes'].get('commands', {}):
+            return False
+        installed = state['installed']
+        memory = installed.get('project-memory')
+        current = installed.get('campaigns')
+        return bool((memory and memory['manifest']['name'] == 'Project Memory') or
+                    (current and not current.get('linked') and current['manifest']['name'] == 'Campaigns'))
+
+    def _combine_projects(self, before, catalog):
+        # Move both commands in the same registry transaction. A separate
+        # uninstall would briefly leave the old and new command owners racing.
+        after = json.loads(json.dumps(before))
+        installed = after['installed']
+        memory = installed.get('project-memory')
+        if memory and memory['manifest']['name'] == 'Project Memory':
+            installed.pop('project-memory')
+        else:
+            memory = None
+        if 'campaigns' not in installed:
+            self._add_bundled(after, 'campaigns')
+            installed['campaigns']['enabled'] = False
+        record = installed['campaigns']
+        if not record.get('linked'):
+            source, data = catalog['campaigns']
+            record.update(manifest=data, digest=digest(source))
+        if memory and memory['enabled']:
+            record['enabled'] = True
+        self._commit(self._without_replaced_links(before), after)
+
     def adopt_upgrades(self):
         """Remember old catalogs without overriding their optional choices."""
         catalog = self.catalog()
         state = self._state()
+        if self._projects_upgrade(state, catalog):
+            with self._lock(None) as before:
+                if self._projects_upgrade(before, catalog):
+                    self._combine_projects(before, catalog)
+            state = self._state()
         if self._renamed_bundled(state, catalog):
             with self._lock(None) as before:
                 renamed = self._renamed_bundled(before, self.catalog())
@@ -2013,10 +2443,7 @@ class Registry:
                 if retired:
                     after = json.loads(json.dumps(before))
                     for identifier in retired:
-                        record = after['installed'].pop(identifier)
-                        if identifier == 'auto-merge' and record.get('enabled') is False:
-                            # Installer and CLI adoption can run before the viewer can save settings.
-                            after[AUTO_MERGE_OPT_OUT_PENDING] = True
+                        after['installed'].pop(identifier)
                     self._commit(self._without_replaced_links(before), after)
             state = self._state()
         if not state.get('setupComplete'):
@@ -2060,12 +2487,6 @@ class Registry:
             after['catalogSeen'] = sorted(set(before.get('catalogSeen', [])) | catalog.keys())
             self._commit(before, after, retired)
         return self.list()
-
-    def clear_auto_merge_opt_out(self):
-        with self._lock(None) as state:
-            if state.get(AUTO_MERGE_OPT_OUT_PENDING) is True:
-                del state[AUTO_MERGE_OPT_OUT_PENDING]
-                atomic_json(self.state_path, state)
 
     def _retired_core_links(self, data):
         """Links an older Orc made for the package's commands while core still
@@ -2214,25 +2635,34 @@ class Registry:
         if not raw:
             raise PluginError('Enter the repository to install from.')
         link = parse_git_link(raw)
-        tries = [('https', link['https']), ('ssh', link['ssh'])] if link else [(None, raw)]
+        url, transport, default, branches = self._first_readable(raw, link)
+        branch, subdir = split_branch_path(link['rest'], branches) if link and link['rest'] else (default or '', '')
+        result = {'url': url, 'transport': transport, 'branch': branch, 'subdir': subdir,
+                  'defaultBranch': default, 'fromLink': bool(link and link['rest'])}
+        if branch and branch not in branches:
+            result['error'] = {'kind': 'branch', 'message': '%s has no branch %s.' % (link['path'] if link else url, branch)}
+        return result
+
+    def readable_git(self, source):
+        """The address of ``source`` that this machine's sign-in can read:
+        HTTPS, else SSH. Raises the GitFailure resolve_git would."""
+        return self._first_readable(source, parse_git_link(source))[0]
+
+    def _first_readable(self, raw, link):
+        """(url, transport, default branch, branch names) over the first
+        transport that can read the repository."""
         failures = []
-        for transport, url in tries:
+        for transport, url in [('https', link['https']), ('ssh', link['ssh'])] if link else [(None, raw)]:
             try:
-                default, branches = self.remote_branches(url)
+                return (url, transport, *self.remote_branches(url))
             except GitFailure as failure:
                 failures.append(failure)
-                continue
-            branch, subdir = split_branch_path(link['rest'], branches) if link and link['rest'] else (default or '', '')
-            result = {'url': url, 'transport': transport, 'branch': branch, 'subdir': subdir,
-                      'defaultBranch': default, 'fromLink': bool(link and link['rest'])}
-            if branch and branch not in branches:
-                result['error'] = {'kind': 'branch', 'message': '%s has no branch %s.' % (link['path'] if link else url, branch)}
-            return result
         # SSH reaching the server but finding nothing says more than HTTPS
         # being turned down, since GitHub hides private repositories.
         worst = next((failure for failure in failures if failure.kind != 'auth'), failures[0])
         if len(failures) > 1 and all(failure.kind == 'auth' for failure in failures):
             raise GitFailure("This Mac's Git sign-in was turned down over HTTPS and SSH for %s." % link['path'], 'auth')
+        worst.kinds = {failure.kind for failure in failures}
         raise worst
 
     def _clone(self, source, tmp, branch=None):
@@ -2263,11 +2693,14 @@ class Registry:
                     raise PluginError('Git package contains links or special files')
         return package
 
-    def install_git(self, source, subdir='', ref=None, *, branch=None, follow=False, **kwargs):
+    def install_git(self, source, subdir='', ref=None, *, branch=None, follow=False, expected_id=None, approved=None, **kwargs):
         """Installs the package at ``subdir`` of a Git repository. With
         ``branch`` it installs that branch's current commit and remembers the
         branch: pinned there, or following it when ``follow`` is true. Without
-        one it installs ``ref`` (HEAD by default) and remembers nothing."""
+        one it installs ``ref`` (HEAD by default) and remembers nothing.
+        ``expected_id`` refuses any other package before it installs.
+        ``approved`` locks the package to that full commit of the branch: it
+        installs that one, and only approve_git moves it to another."""
         self._validate_git_source(source)
         subdir = (subdir or '').strip('/')
         if subdir:
@@ -2276,6 +2709,8 @@ class Registry:
             self._validate_branch(branch)
             if ref is not None:
                 raise PluginError('Choose a branch or a revision, not both')
+        if approved is not None and (not branch or not self.COMMIT.fullmatch(approved)):
+            raise PluginError('An approved version is a branch and a full commit ID')
         ref = ref or 'HEAD'
         if ref.startswith('-') or any(c.isspace() for c in ref):
             raise PluginError('Invalid Git revision')
@@ -2284,10 +2719,13 @@ class Registry:
                 clone = self._clone(source, tmp, branch)
             except GitFailure as failure:
                 raise git_failure(failure.stderr, source, branch) from None
-            commit = self._git('-C', str(clone), 'rev-parse', '--verify',
-                               ('refs/heads/' + branch if branch else ref) + '^{commit}').stdout.decode().strip()
+            commit = self._branch_target(clone, branch, approved) if branch else self._git(
+                '-C', str(clone), 'rev-parse', '--verify', ref + '^{commit}').stdout.decode().strip()
             package = self._package_at(clone, commit, subdir, tmp)
-            git_source = {'url': source, 'subdir': subdir, 'branch': branch, 'follow': bool(follow)} if branch else None
+            if expected_id is not None and (found := manifest(package)['id']) != expected_id:
+                raise PluginError('The repository holds the plugin %s, not %s' % (found, expected_id))
+            git_source = {'url': source, 'subdir': subdir, 'branch': branch, 'follow': bool(follow),
+                          **({'approved': approved} if approved else {})} if branch else None
             commits = self._branch_commits(clone, commit, subdir) if branch else []
             result = self.install_over(package, source_revision=commit, git_source=git_source, **kwargs)
         if branch:
@@ -2295,6 +2733,33 @@ class Registry:
             result = {**self.list(), **{key: result[key] for key in ('installedId', 'message') if key in result}}
         result['sourceRevision'] = commit
         return result
+
+    COMMIT = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+    def _branch_target(self, clone, branch, approved=None):
+        """The commit a Git package should be at: its branch's tip or, when
+        locked, the approved commit, whatever else was pushed."""
+        if not approved:
+            return self._git('-C', str(clone), 'rev-parse', '--verify',
+                             'refs/heads/%s^{commit}' % branch).stdout.decode().strip()
+        if self._git('-C', str(clone), 'merge-base', '--is-ancestor', approved, 'refs/heads/' + branch, check=False).returncode:
+            raise PluginError('the approved version %s is not on the branch %s' % (approved[:7], branch))
+        return approved
+
+    def approve_git(self, identifier, commit, run=subprocess.run, sleep=time.sleep):
+        """Moves a locked package's lock to another commit, and the package
+        with it unless it is pinned. Says whether the lock moved."""
+        if not self.COMMIT.fullmatch(commit):
+            raise PluginError('An approved version is a full commit ID')
+        with self._lock(None) as before:
+            source = (before['installed'].get(identifier) or {}).get('gitSource') or {}
+            if source.get('approved') in (None, commit):
+                return False
+            after = json.loads(json.dumps(before))
+            after['installed'][identifier]['gitSource']['approved'] = commit
+            self._commit(before, after)
+        self.check_git(identifier, run=run, sleep=sleep)
+        return True
 
     # Results of the last check of each Git package's branch. They change on
     # every check, so they live beside the registry state, not in it: a check
@@ -2399,8 +2864,9 @@ class Registry:
         return self.list()
 
     def update_git(self, identifier, expected_revision=None, run=subprocess.run, sleep=time.sleep):
-        """Installs the newest commit on a Git package's branch, whether it
-        follows the branch or is pinned. A failure keeps the working copy."""
+        """Installs the newest commit on a Git package's branch (the approved
+        one when it is locked), whether it follows the branch or is pinned. A
+        failure keeps the working copy."""
         record = self._git_record(identifier)
         if expected_revision is not None and self._state()['revision'] != expected_revision:
             raise Conflict('Plugins changed elsewhere; reload and try again')
@@ -2413,7 +2879,8 @@ class Registry:
     def check_git(self, identifier=None, run=subprocess.run, sleep=time.sleep):
         """Checks each Git package's branch (or only ``identifier``'s): a
         following package updates to a newer commit; a pinned one notes how
-        many commits it is behind. Returns one line per package checked. A
+        many commits it is behind. For a locked package the approved commit
+        stands in for the branch's newest. Returns one line per package checked. A
         failure keeps the working copy and is shown on its card."""
         installed = self._state()['installed']
         lines = []
@@ -2431,8 +2898,7 @@ class Registry:
         try:
             with tempfile.TemporaryDirectory(prefix='orc-app-plugin-') as tmp:
                 clone = self._clone(source['url'], tmp, source['branch'])
-                latest = self._git('-C', str(clone), 'rev-parse', '--verify',
-                                   'refs/heads/%s^{commit}' % source['branch']).stdout.decode().strip()
+                latest = self._branch_target(clone, source['branch'], source.get('approved'))
                 counted = self._git('-C', str(clone), 'rev-list', '--count', '%s..%s' % (commit, latest), check=False)
                 behind = int(counted.stdout) if not counted.returncode else None
                 commits = self._branch_commits(clone, latest, source['subdir'])
@@ -2482,6 +2948,14 @@ class Runtime:
         self.synced = None
         self.lock = threading.RLock()
 
+    def shutdown(self):
+        """The server is closing: let each running backend end processes that would outlive it."""
+        for identifier, (_revision, service) in list(self.active.items()):
+            try:
+                getattr(service, 'shutdown', lambda: None)()
+            except Exception as error:
+                print('%s did not shut down cleanly: %s' % (identifier, error), file=sys.stderr)
+
     def sync(self):
         with self.lock:
             # Read before the listing: a change during it must sync again.
@@ -2520,9 +2994,7 @@ class Runtime:
                                 if row['contributes'].get('externalService') else '',
                             'themes': lambda: [theme['id'] for _root, theme in self.registry.contributions('theme')],
                             'theme_manifests': lambda: [theme for _root, theme in self.registry.contributions('theme')],
-                            'is_enabled': lambda key=identifier, revision=row['digest']: any(
-                                item['id'] == key and item['digest'] == revision and item['enabled'] and not item['error']
-                                for item in self.registry.list()['plugins'])})
+                            'is_enabled': lambda key=identifier, revision=row['digest']: self._enabled_copy(key, revision)})
                     self.active[identifier] = (row['digest'], service)
                     self.errors.pop(identifier, None)
                 except Exception as error:
@@ -2540,8 +3012,23 @@ class Runtime:
                         'Finishing existing work. New requests are blocked; retry Apply when it finishes.'))
             self.routes = {row['id']: self.active[row['id']][1] for row in state['plugins']
                            if row['active'] and row['enabled'] and row['state'] == 'enabled'}
-            self.synced = (key, self.clock())
+            self.synced = (key, self.clock(), {(identifier, row['digest']) for identifier, row in desired.items()})
             return state
+
+    def _sync_is_fresh(self, synced):
+        return (synced is not None and synced[0] == self.registry.state_key()
+                and self.clock() - synced[1] < self.RESYNC_SECONDS)
+
+    def _enabled_copy(self, identifier, revision):
+        """Whether this copy of a package is the enabled one. Backends ask
+        from their own loops, several times a second between them, so the last
+        sync answers while it is fresh. Takes no lock: a backend may ask while
+        a sync waits for that backend to stop."""
+        synced = self.synced
+        if self._sync_is_fresh(synced):
+            return (identifier, revision) in synced[2]
+        return any(row['id'] == identifier and row['digest'] == revision and row['enabled'] and not row['error']
+                   for row in self.registry.list()['plugins'])
 
     def _service_pending(self, record):
         """Whether the external service of this running copy is still up.
@@ -2564,8 +3051,7 @@ class Runtime:
         the server asks, so this syncs only when it has to: the registry
         changed, a service is still stopping, or the last sync is old."""
         with self.lock:
-            if (self.stopping or self.synced is None or self.synced[0] != self.registry.state_key()
-                    or self.clock() - self.synced[1] >= self.RESYNC_SECONDS):
+            if self.stopping or not self._sync_is_fresh(self.synced):
                 self.sync()
             return self.routes
 

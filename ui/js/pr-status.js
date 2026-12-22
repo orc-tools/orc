@@ -61,6 +61,34 @@ export function buildTone(state) {
   if (['deployed', 'ready', 'success'].includes(state)) return 'ok';
   return BUILD_LIVE.has(state) && state !== 'waiting' ? 'live' : 'quiet';
 }
+export const CLOUDFLARE_DASHBOARD_URL = 'https://dash.cloudflare.com/?to=/:account/workers-and-pages';
+
+export function safeWebUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const parsed = new URL(value.trim());
+    if (['https:', 'http:'].includes(parsed.protocol) && parsed.hostname && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch (_) { /* ignore invalid URLs */ }
+  return '';
+}
+
+export function buildLink(build) {
+  const url = safeWebUrl(build?.details);
+  const isCloudflare = build?.provider === 'Cloudflare';
+  if (url) {
+    const waitingCloudflare = isCloudflare
+      && (build.state === 'waiting' || build.state === 'unreported')
+      && !build.providerId && !build.checkId && !build.context;
+    return { url, label: waitingCloudflare ? 'Open in Cloudflare ↗' : 'View deployment' };
+  }
+  if (isCloudflare) {
+    return { url: CLOUDFLARE_DASHBOARD_URL, label: 'Open in Cloudflare ↗' };
+  }
+  return null;
+}
+
 const buildUrl = build => (/^[\w.-]+\/[\w.-]+$/.test(build.slug || '') && build.pr
   ? `https://github.com/${build.slug}/pull/${build.pr}` : null);
 const buildAt = build => new Date((Number(build.started) || 0) * 1000).toISOString();
@@ -145,6 +173,36 @@ function belongsToReview(entry, push, review) {
   return (!push || pr === push.url) && login(entry.who) === login(review.reviewer)
     && (review.feedbackUrls?.includes(entry.url)
       || (at >= time(review.startedAt) && at <= time(review.finishedAt)));
+}
+
+// Whether GitHub counts the PR approved: its own decision, or, on a
+// repository with no review rule (no decision), someone's approval with no
+// one asking for changes. Zerohands' label alone is never enough.
+export function prApproved(detail) {
+  if (!detail) return false;
+  if (detail.reviewDecision) return detail.reviewDecision === 'APPROVED';
+  const outcomes = (detail.reviewers || []).map(reviewer => reviewer?.outcome);
+  return outcomes.includes('approved') && !outcomes.includes('changes_requested');
+}
+
+// GitHub has not said yet whether an approved PR can merge.
+export const mergeUnsettled = detail => detail?.state === 'open' && prApproved(detail)
+  && [detail.mergeable, detail.mergeState].includes('UNKNOWN');
+
+// What the card's merge line says for an approved, open PR: ready, or the
+// first thing holding it back. null when there is no line to show.
+function mergeState(detail, checks, review, unpushed) {
+  if (detail?.state !== 'open' || !prApproved(detail)) return null;
+  const base = detail.baseBranch || 'the base branch';
+  const reason = detail.mergeable === 'CONFLICTING' || detail.mergeState === 'DIRTY' ? `Conflicts with ${base}`
+    : unpushed ? 'Commits not on the PR yet'
+      : checks.failed ? `${plural(checks.failed, 'check')} failed`
+        : checks.running ? `${plural(checks.running, 'check')} still running`
+          : review.live ? `${review.reviewerName} is still reviewing`
+            : mergeUnsettled(detail) ? 'GitHub is still checking'
+              : detail.mergeState === 'BEHIND' ? `The branch is behind ${base}`
+                : detail.mergeState === 'BLOCKED' ? 'GitHub is holding this merge' : '';
+  return { state: reason ? 'blocked' : 'ready', reason, base, head: detail.headOid || '' };
 }
 
 // Whether Chat should read the PR again in 30 seconds: a review the push
@@ -235,6 +293,8 @@ function checksRow(card, detail) {
     link: { url: https(last.url) || checksUrl, label: failed.length === 1 ? 'Open check' : 'Open checks' } };
 }
 
+export const reviewRisk = review => review?.risk ? `${review.risk} risk` : '';
+
 function zerohandsRow(review, name, push, now) {
   const run = https(review.url) ? { url: review.url, label: 'Open run' } : null;
   const openReview = https(push?.url) ? { url: push.url, label: 'Open review' } : null;
@@ -254,7 +314,8 @@ function zerohandsRow(review, name, push, now) {
       const since = review.startedAt ? `since ${clock(review.startedAt, now)}` : '';
       return { tone: 'live', state: `${name} reviewing`, detail: [[who, since].filter(Boolean).join(', ')], link: run };
     }
-    case 'passed': return { tone: 'ok', state: `${name}: looks good to merge`, detail: [finished], link: openReview };
+    case 'passed': return { tone: 'ok', state: `${name}: looks good to merge`, detail: [finished], link: openReview,
+      optional: suggestionsOf(review).length };
     case 'commented':
       return { tone: 'warn', state: `${name} left ${review.comments ? plural(review.comments, 'comment') : 'a review'}`,
         detail: [finished], link: openReview };
@@ -264,11 +325,24 @@ function zerohandsRow(review, name, push, now) {
   }
 }
 
+// The suggestions a passing review marks optional (ui/zerohands_review.py).
+// Each field is coerced to what the card draws, so a stray type from the
+// host cannot break Chat's render.
+export const suggestionsOf = review => (review?.state === 'passed' && Array.isArray(review.suggestions)
+  ? review.suggestions.filter(item => item?.headline).map(item => ({
+    headline: String(item.headline), why: item.why ? String(item.why) : '', path: item.path ? String(item.path) : '',
+    line: Number.isInteger(item.line) ? item.line : null, url: https(String(item.url || '')) }))
+  : []);
+
 function reviewRow(card, detail, reviewerName, now) {
   const push = followedPush(card.items);
   const review = shownReview(card.items, detail);
   const name = push?.push?.reviewer || reviewerName || 'Zerohands';
-  const covered = review?.state === 'commented' && review.reviewer
+  // The review's own comment cards: the row stands for them, so they leave
+  // the Review row's "also" and History's Address feedback.
+  // A pass stands for its card only when every comment it left is optional;
+  // otherwise the card keeps its own Address feedback for the rest.
+  const covered = (review?.state === 'commented' || (suggestionsOf(review).length && !review.otherComments)) && review.reviewer
     ? card.items.filter(item => belongsToReview(item, push, review)) : [];
   const coveredIds = new Set(covered.map(item => item.id));
   // Each reviewer's newest card that the re-review does not already stand for.
@@ -287,7 +361,8 @@ function reviewRow(card, detail, reviewerName, now) {
   let row = null;
   if (review) {
     row = zerohandsRow(review, name, push, now);
-    if (row) row.address = covered.findLast(item => item.address) || null;
+    // A pass offers Address suggestions in its own section instead.
+    if (row) row.address = review.state === 'commented' ? covered.findLast(item => item.address) || null : null;
   } else if (push?.push?.reviewError) {
     row = { tone: 'fail', state: `${push.push.reviewer || 'The reviewer'} not asked`, detail: [push.push.reviewError] };
   }
@@ -307,8 +382,17 @@ function reviewRow(card, detail, reviewerName, now) {
     }
   }
   const live = reviewLive(review, push, now);
-  return { name: 'Review', live, ...row, detail: [...row.detail, ...also],
-    covered: coveredIds };
+  return { name: 'Review', live, reviewerName: name, ...row, risk: reviewRisk(review), detail: [...row.detail, ...also],
+    covered: coveredIds, suggestions: optionalSuggestions(review, push, card) };
+}
+
+// What the card's Optional suggestions section lists and asks about: the
+// suggestions, who left them, and the review to open; null without any.
+function optionalSuggestions(review, push, card) {
+  const items = suggestionsOf(review);
+  if (!items.length) return null;
+  const url = [...(review.feedbackUrls || []), push?.url, card.url].find(https) || '';
+  return { items, reviewer: review.reviewer, url, number: card.number, prUrl: card.url };
 }
 
 function deployRow(card, now) {
@@ -320,13 +404,13 @@ function deployRow(card, now) {
   const sha = String(build.sha || '').slice(0, 7);
   return { name: 'Deploy', tone: buildTone(build.state), state: buildTitle(build), commit: '',
     detail: [sha ? `for ${sha}` : '', live ? `${formatElapsed(elapsed * 1000)} elapsed` : '', left],
-    link: https(build.details) || /^http:\/\//.test(build.details || '') ? { url: build.details, label: 'View deployment' } : null,
+    link: buildLink(build),
     lines: (live || build.state === 'failed') && build.lines?.length ? build.lines : null, live };
 }
 
 // ---------- history ----------
 function historyEntry(item, prUrl) {
-  // A link that only opens the PR again is left to the card's Open PR.
+  // A link that only opens the PR again is left to the card's View PR.
   const own = https(item.url) && item.url !== prUrl ? item.url : '';
   const base = { at: item.at, id: item.id, link: own, tone: 'quiet' };
   const info = item.push || {};
@@ -351,18 +435,22 @@ function historyEntry(item, prUrl) {
 function buildEntry(build) {
   // Builds keep their own link: the run that decided them.
   const sha = String(build.sha || '').slice(0, 7);
+  const link = buildLink(build);
   return { at: buildAt(build), id: `build-${build.id}`, tone: buildTone(build.state),
     text: buildTitle(build), commit: '', detail: [sha ? `for ${sha}` : ''],
-    link: https(build.details) ? build.details : '' };
+    link: link?.url || '' };
 }
 
 // ---------- the card ----------
 // Everything the card draws for one PR. `detail` is the PR as the Pull
 // request panel last read it, or null; `reviewerName` names the review bot
 // a push asks when the push card does not.
-export function prStatus(card, { detail = null, reviewerName = null, now = Date.now() } = {}) {
+export function prStatus(card, { detail = null, reviewerName = null, unpushed = false, now = Date.now() } = {}) {
   const review = reviewRow(card, detail, reviewerName, now);
-  const rows = [pushedRow(card, detail, now), checksRow(card, detail), review, deployRow(card, now)].filter(Boolean);
+  const checks = checksRow(card, detail);
+  const approved = prApproved(detail);
+  review.approved = approved && review.tone === 'ok';
+  const rows = [pushedRow(card, detail, now), checks, review, deployRow(card, now)].filter(Boolean);
   const inRow = new Set(rows.map(row => row.address?.id).filter(Boolean));
   const history = [
     ...card.items.map(item => {
@@ -382,9 +470,14 @@ export function prStatus(card, { detail = null, reviewerName = null, now = Date.
     .filter(Boolean).join(', '), history.length ? `since ${clock(history[0].at, now)}` : ''].filter(Boolean).join(' ');
   return {
     key: card.key, url: card.url, number: card.number, repo: card.repo, rows, history,
+    // 'open', 'merged' or 'closed' once Chat has read the PR, else null.
+    state: detail?.state || null,
+    approved,
+    merge: mergeState(detail, checks, review, unpushed),
     historyLabel: history.length ? label : '',
     failedChecks: rows.find(row => row.name === 'Checks')?.failed || 0,
     reviewRunning: review.live,
+    suggestions: review.suggestions,
     headline: prHeadline(rows),
   };
 }

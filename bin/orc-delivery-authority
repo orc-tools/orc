@@ -26,6 +26,7 @@ import branch_patch
 import deployment
 import conflict_clear
 import qa_sharing
+import ship_when_done
 from delivery_record import DeliveryError, meta_lock
 from linked_pr import linked_pr_url
 from merge_queue import MergeQueue, ProtocolError, entry_for
@@ -369,7 +370,8 @@ def ship_template(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
-    deployment.ensure(args.run_dir)
+    if deployment.has_configured_adapter(args.run_dir):
+        deployment.ensure(args.run_dir)
     filled, stale = run_checks.proven_commands(
         str(args.run_dir), {item["participantId"]: item["head"] for item in participants})
     template = {
@@ -491,7 +493,8 @@ def prepare_gate_evidence(args, participants, supplied):
     # Sync can move either endpoint even when command proof carries forward.
     # Never start an adapter under the publication lock.
     # The assessment feeds the Pull request panel; it never goes in pr-body.md.
-    deployment.ensure(args.run_dir, execute=False)
+    if deployment.has_configured_adapter(args.run_dir):
+        deployment.ensure(args.run_dir, execute=False)
     original = pr_body_dest.read_text()
     shared = qa_sharing.for_ship(args.run_dir, read_object(args.run_dir / "meta.json"), primary["head"], original)
     refreshed = deployment.strip_ship_text(shared)
@@ -563,6 +566,7 @@ def require_reviewable(run_dir, meta):
 
 
 def open_review_gate(run_dir, meta):
+    meta.pop("shipHandoff", None)
     meta.update(phase=SHIP_REVIEW, status="awaiting-gate")
     meta.pop("shipClaim", None)
     meta.pop("shipHold", None)
@@ -624,7 +628,7 @@ def published_evidence(args, participants, supplied):
         raise
 
 
-def report_gate(run_dir, updated_meta, proof, linked):
+def report_gate(run_dir, updated_meta, proof, linked, delivery=None):
     import run_diff
 
     with contextlib.suppress(Exception):
@@ -641,6 +645,8 @@ def report_gate(run_dir, updated_meta, proof, linked):
         "diffBytes": diff_bytes,
         "gateUrl": f"http://127.0.0.1:{port}/#{run_id}/pr-body.md",
     }
+    if delivery is not None:
+        summary["delivery"] = delivery
     if linked:
         summary["linkedPrUrl"] = linked
     print(json.dumps(summary, sort_keys=True))
@@ -687,7 +693,24 @@ def review(args: argparse.Namespace) -> int:
     with checked_gate(args, manual=True) as (meta, participants, supplied):
         with published_evidence(args, participants, supplied) as proof:
             updated = open_review_gate(args.run_dir, meta)
-        return report_gate(args.run_dir, updated, proof, linked_pr_url(updated))
+        delivery = hand_off(args.run_dir, updated, proof[0], held=getattr(args, "no_handoff", False))
+        return report_gate(args.run_dir, updated, proof, linked_pr_url(updated), delivery)
+
+
+def hand_off(run_dir, meta, authority, held=False):
+    """Record the hand-off for the user's live advance Ship choice, bound to
+    this review's authority, action and destination, so Orc's watchers can
+    deliver it. The agent runs no second command: auto mode refuses one that
+    reads as a merge or push nobody asked for in this turn. `held` (review
+    --no-handoff) leaves delivery to a manual Ship decision."""
+    intent = ship_when_done.review_intent(run_dir, meta, authority, os.environ.get("ORC_CONFIG_DIR"))
+    if held and intent.get("intent"):
+        intent = {key: value for key, value in intent.items() if key != "intent"}
+        intent["reason"] = "Held by review --no-handoff. Ship manually."
+    if intent.get("intent"):
+        meta["shipHandoff"] = intent["intent"]
+        write_meta(run_dir / "meta.json", meta, caller="orc-delivery-authority review")
+    return intent
 
 
 def ship(args: argparse.Namespace) -> int:
@@ -796,7 +819,8 @@ def reverify(args: argparse.Namespace) -> int:
             print(f"Moved the diff base from {reset[0][:7]} to {reset[1][:7]}, the main commit "
                   "the branch already holds.", file=sys.stderr)
         total = rerun_checks(run_dir, participant, mark)
-        deployment.ensure(run_dir)
+        if deployment.has_configured_adapter(run_dir):
+            deployment.ensure(run_dir)
         if git_head(participant["repoPath"]) != head:
             raise ValueError("the branch moved during re-verify; run `orc-delivery-authority reverify` again")
         filled, _stale = run_checks.proven_commands(str(run_dir), {participant["participantId"]: head})
@@ -846,6 +870,9 @@ def parser() -> argparse.ArgumentParser:
         gate.add_argument("--run-dir", type=Path, required=True)
         gate.add_argument("--input", required=True)
         gate.add_argument("--pr-body", type=Path)
+        if name == "review":
+            gate.add_argument("--no-handoff", action="store_true",
+                              help="open review without handing a saved Ship choice to Orc")
         gate.set_defaults(handler=handler)
     reverify_parser = commands.add_parser(
         "reverify", help="rerun the recorded checks at the live commit and publish local Ship review again")

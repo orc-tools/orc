@@ -6,6 +6,11 @@ assumed, and what it leaves out. Earlier plans ran to thousands of words and
 went unread, so `bin/orc-plan-ready` refuses a plan that is missing a part,
 runs long, or names a picture that is not in the run folder.
 
+Beside it the plan run writes planning/build-brief.md, the build brief: what
+the planner found in the code, for the model that builds the plan. Nobody has to
+read it, so it runs longer, and `brief_check` holds it to its parts, its
+length and at most three hand-offs to the roles of the user's swarm profile.
+
 When a guess hangs on production data, the plan puts a check under it: a
 read-only SQL query for the read replica or an `aws` command in a fenced
 block, for the user to run and paste back. Checks do not count toward the
@@ -15,11 +20,26 @@ import os
 import re
 import shlex
 
+import orchestrate_rules
 import plan_steps
 
 WORD_LIMIT = 300
 # A plan that several runs build names each of them under `## Work`.
 WORD_LIMIT_WITH_STEPS = 450
+# The build brief: the model's reading, not the user's.
+BRIEF = "planning/build-brief.md"
+BRIEF_WORD_LIMIT = 1500
+BRIEF_PARTS = ("Where it lands", "How it works today", "Approach", "Traps", "Proof")
+MAX_HANDOFFS = 3
+# The roles a brief may hand work to. The code itself is the whole brief's, so
+# implementation is no hand-off.
+HANDOFF_ROLES = tuple(role for role in orchestrate_rules.TASK_ROLES
+                      if role != orchestrate_rules.IMPLEMENTATION)
+# A hand-off is a top-level item of a bulleted or numbered list; an item
+# indented two spaces or more is part of the one above it.
+_LIST_ITEM = re.compile(r"^ ?(?:[-*+]|\d{1,9}[.)])\s+\S")
+_THEMATIC_BREAK = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
+_HANDOFF_ROLE = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+\*\*\s*([A-Za-z]+)")
 MAX_PAIRS = 3
 MAX_CHECKS = 3
 SQL_LANGUAGES = {"sql", "postgres", "postgresql", "psql", "pgsql", "mysql"}
@@ -271,6 +291,50 @@ def check(text, run_dir=None):
                                 "mockups in it." % path)
             elif not os.path.isfile(real):
                 problems.append("`%s` is not in the run folder." % path)
+    return problems
+
+
+def brief_check(text):
+    """Every reason a build brief is not ready to hand to the build, in
+    reading order. Empty when it is. A part with nothing in it says `None.`;
+    `## Hand-offs` may be left out."""
+    title, _intro, sections = _outline(_FRONT_MATTER.sub("", text))
+    problems = []
+    if title is None:
+        problems.append("Open the build brief with `# Build brief: <what the user gets>`.")
+    found = [name.lower() for _key, name, _body in sections]
+    wanted = [part.lower() for part in BRIEF_PARTS]
+    for part in BRIEF_PARTS:
+        if part.lower() not in found:
+            problems.append("Add `## %s` to the build brief. Write `None.` under it when "
+                            "it has nothing in it." % part)
+    order = [name for name in found if name in wanted]
+    if order != [name for name in wanted if name in order]:
+        problems.append("Put the build brief's parts in this order: %s."
+                        % ", ".join(BRIEF_PARTS))
+    for _key, name, body in sections:
+        if name.lower() in wanted and not body:
+            problems.append("`## %s` in the build brief is empty. Write `None.` when it has "
+                            "nothing in it." % name)
+        # `## Handoffs` or `## Hand-offs (optional)` hand work off just the same.
+        if not re.sub(r"[^a-z]", "", name.lower()).startswith("handoff"):
+            continue
+        items = [row for row in _fences(body)[0].split("\n")
+                 if _LIST_ITEM.match(row) and not _THEMATIC_BREAK.match(row)]
+        if len(items) > MAX_HANDOFFS:
+            problems.append("The build brief names %d hand-offs. Keep at most %d: the work a "
+                            "role does better than the Implementer." % (len(items), MAX_HANDOFFS))
+        for row in items:
+            role = _HANDOFF_ROLE.match(row)
+            if not role or role.group(1).lower() not in HANDOFF_ROLES:
+                problems.append("Start each hand-off with its role in bold, one of %s: `%s`."
+                                % (", ".join("**%s**" % name.capitalize()
+                                             for name in HANDOFF_ROLES),
+                                   row.strip()))
+    count = words(text)
+    if count > BRIEF_WORD_LIMIT:
+        problems.append("The build brief is %d words. Cut it to %d or fewer."
+                        % (count, BRIEF_WORD_LIMIT))
     return problems
 
 

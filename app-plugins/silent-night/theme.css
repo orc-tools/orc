@@ -74,7 +74,6 @@
   --orc-button-text: var(--panel);
 }
 :root[data-silent-night] orc-effort-slider { --green: var(--accent); }
-:root[data-silent-night] orc-effort-slider::part(face) { --green: var(--cyan); }
 :root[data-silent-night] :is(#chat-send, #nc-send)[disabled]::part(button),
 :root[data-silent-night] #nc-start:has(#nc-send[disabled])::part(trigger) {
   background: var(--silent-night-rest);

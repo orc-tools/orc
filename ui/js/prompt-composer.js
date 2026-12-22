@@ -1,23 +1,26 @@
 import { announce, esc } from './core.js';
 
 // The paperclip on every box that takes images.
-// What the upload endpoint takes (staged_images.TYPES and VIDEO_TYPES in
-// ui/staged_images.py): images only, or images and videos.
+// What the upload endpoint takes (staged_images.TYPES, VIDEO_TYPES, and
+// AUDIO_TYPES in ui/staged_images.py).
 export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif';
-export const ATTACH_ACCEPT = `${IMAGE_ACCEPT},video/mp4,video/quicktime,video/webm`;
+export const AUDIO_MIME_ACCEPT = 'audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/flac,audio/aac,audio/aiff';
+export const AUDIO_ACCEPT = `${AUDIO_MIME_ACCEPT},.mp3,.wav,.m4a,.ogg,.oga,.opus,.flac,.aac,.aif,.aiff`;
+export const ATTACH_ACCEPT = `${IMAGE_ACCEPT},video/mp4,video/quicktime,video/webm,${AUDIO_ACCEPT}`;
+export const ATTACH_LABEL = 'Attach images, videos, or audio';
 export const ATTACH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>';
 
-// The images a box of the shared image tray (ATTACHMENTS_JS in ui/serve.py)
+// The files a box of the shared attachment tray (ATTACHMENTS_JS in ui/serve.py)
 // holds, as the paths its uploads were staged at.
 export const trayImages = field => window.orcTextareaAttachments?.(field) || [];
 
-// Holds the boxes inside `container` to `max` images each, however they come:
-// pasted, dropped, or picked with a paperclip (`attach`). `fieldFor(event)` is
-// the box an event is for, or null; `holder` names it in the message.
-export function limitTrayImages(container, { max, fieldFor, holder }) {
+// Holds the boxes inside `container` to `max` attachments each, however they
+// come: pasted, dropped, or picked with a paperclip (`attach`). `fieldFor(event)`
+// is the box an event is for, or null; `holder` names it in the message.
+export function limitTrayImages(container, { max, fieldFor, holder, noun = 'attachments' }) {
   const roomFor = (field, files) => {
     const room = max - trayImages(field).length;
-    if (files.length > room) announce(`${holder} holds at most ${max} images`);
+    if (files.length > room) announce(`${holder} holds at most ${max} ${noun}`);
     return [...files].slice(0, Math.max(0, room));
   };
   const attach = (field, files) => {
@@ -81,8 +84,8 @@ const growState = new WeakMap();
 // Holding the box's height while the composer collapses to be measured stops
 // the timeline growing for that instant: WebKit clamps its scroll to fit and
 // never restores it, so each keystroke would drop the view off the latest message.
-export function autoGrow(prompt) {
-  const maxH = Math.round(window.innerHeight * 0.4);
+export function autoGrow(prompt, { maxHeight } = {}) {
+  const maxH = Math.round(maxHeight ?? window.innerHeight * 0.4);
   const value = prompt.value || '';
   if (!value) {
     if (prompt.style.height) prompt.style.height = '';

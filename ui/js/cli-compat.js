@@ -16,6 +16,9 @@ export function cliCompatTextHtml(text) {
   return esc(String(text || '')).replace(/`([^`]+)`/g, '<code translate="no">$1</code>');
 }
 
+// The newest release's version when updating to it fixes a failing installed one.
+const cliCompatUpdateTo = row => (row?.installed?.ok === false && row.latest?.ok === true && row.latest.version) || '';
+
 export function cliCompatWarningRows(status) {
   return (status?.warnings || []).map(warning => {
     const broken = warning.kind === 'broken';
@@ -24,12 +27,13 @@ export function cliCompatWarningRows(status) {
       key: warning.key,
       tone: broken && installed ? 'bad' : 'warn',
       name: warning.title,
-      badge: !broken ? 'Not checked' : installed ? 'Breaks Orc' : 'Newest release breaks Orc',
+      badge: !broken ? 'Not checked' : warning.update ? 'Update needed' : installed ? 'Breaks Orc' : 'Newest release breaks Orc',
       todo: warning.text,
       needsAction: true,
       busy: false,
       attention: true,
-      summary: broken ? (installed ? `The ${warning.title} installed here breaks Orc.` : `${warning.title}, the newest release, breaks Orc.`)
+      summary: warning.update ? `The ${warning.title} installed here is out of date. Update it to ${warning.update}.`
+        : broken ? (installed ? `The ${warning.title} installed here breaks Orc.` : `${warning.title}, the newest release, breaks Orc.`)
         : warning.kind === 'stopped' ? 'The agent CLI compatibility check keeps stopping.'
           : `Orc has not checked ${warning.title} for days.`,
     };
@@ -68,6 +72,10 @@ export function cliCompatLines(status) {
       const missing = installed?.why === 'not-installed';
       return { ...line, tone: 'muted', state: missing ? 'Not installed' : 'Not checked', detail: missing ? '' : installed?.reason || '' };
     }
+    const update = cliCompatUpdateTo(row);
+    if (update) {
+      return { ...line, tone: 'red', state: 'Update needed', warn: true, detail: `${cliCompatFailure(installed)}. Runs on it may fail or show an empty chat. Update ${row.label} to ${update}, which works with Orc.` };
+    }
     if (!installed.ok) {
       return { ...line, tone: 'red', state: 'Breaks Orc', warn: true, detail: `${cliCompatFailure(installed)}. Runs on it may fail or show an empty chat.` };
     }
@@ -105,6 +113,8 @@ export function cliCompatLaunchNotice(status, cli) {
   const row = (status?.clis || []).find(entry => entry.cli === cli);
   if (row?.installed?.ok !== false) return '';
   const name = [row.label, row.installed.version].filter(Boolean).join(' ');
+  const update = cliCompatUpdateTo(row);
+  if (update) return `The ${name} installed here is out of date, so this run may fail or show an empty chat. Update ${row.label} to ${update} first.`;
   return `The ${name} installed here breaks something Orc relies on, so this run may fail or show an empty chat. Settings → Account has the details.`;
 }
 // END TESTABLE: cli compatibility model

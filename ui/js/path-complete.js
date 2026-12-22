@@ -8,7 +8,7 @@ import { nativeInput } from './core.js';
 
 let listCount = 0;
 
-export function attachPathComplete(orcInput, { after = orcInput, repos = null } = {}) {
+export function attachPathComplete(orcInput, { after = orcInput, repos = null, onPath = null } = {}) {
   const field = orcInput?.input;
   if (!field) return;
   const list = document.createElement('ul');
@@ -86,6 +86,7 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
       return repos.pick(repo);
     }
     orcInput.value = descend ? `${path}/` : path;
+    onPath?.();
     if (descend) suggest();
     else close();
   };
@@ -111,7 +112,11 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null } 
       if (mine !== request) return;
       if (paths.length) render(paths);
       const found = await searching;
-      if (mine !== request || !found.length) return;
+      if (mine !== request) return;
+      if (!found.length) {
+        if (!paths.length) repos.empty?.(name);
+        return;
+      }
       render([...paths, ...found.map(repo => ({ repo }))], true);
       return;
     }

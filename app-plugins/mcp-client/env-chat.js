@@ -174,7 +174,7 @@ function paint() {
   if (follow) scroller.scrollTop = scroller.scrollHeight;
   const intro = root.querySelector('.mcpc-chat-intro');
   intro.hidden = Boolean(chat) || view.sending;
-  intro.textContent = !agents.length ? 'Neither Claude Code nor Codex is installed on this Mac, so there is no agent to chat with.'
+  intro.textContent = !agents.length ? 'Neither Claude Code nor Codex is installed on this computer, so there is no agent to chat with.'
     : view.environment.servers?.length
       ? 'Start a chat to have an agent try these servers. It loads only this environment\'s servers, signed in as Orc is, and works in the environment\'s folder.'
       : 'Add a server first, then start a chat to have an agent try it. The agent loads only this environment\'s servers.';

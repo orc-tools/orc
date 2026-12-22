@@ -751,7 +751,9 @@ class DirectorRunner:
         video.encode_gif(mp4_path, gif_path)
 
         # Slice short clips for failing/warning chapters so reviewers can jump straight to them.
+        hashes = {step["id"]: qa_steps.step_hash(step) for step in steps}
         for ch in chapters:
+            ch["hash"] = hashes.get(ch.get("stepId"))
             if ch.get("verdict") in ("fail", "warn"):
                 clip_rel = f"clips/{ch['stepId']}.mp4"
                 try:

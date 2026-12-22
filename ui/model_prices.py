@@ -45,15 +45,17 @@ GPT_LONG = {"above": token_usage.CODEX_LONG_CONTEXT, "input": 2, "cacheRead": 2,
 # long-context cache rates are not published, so those tokens price as unknown.
 HAIKU_LONG = {"above": 100_000, "input": 5, "output": 5}
 
-# Claude rates verified 2026-11-13 and OpenAI rates 2026-10-15 (gpt-6.1-terra
-# and gpt-5.6-luna 2026-11-13, gpt-6.2-astra and gpt-6.2-sol 2026-11-17,
-# gpt-6.3-astra 2026-12-12), each against its source page.
+# Claude rates verified 2026-11-13 (claude-opus-5-6 2026-12-21) and OpenAI
+# rates 2026-10-15 (gpt-6.1-terra and gpt-5.6-luna 2026-11-13, gpt-6.2-astra
+# and gpt-6.2-sol 2026-11-17, gpt-6.3-astra 2026-12-12), each against its
+# source page.
 PRICES = {
     "claude-fable-5-2": claude(8.0, 40.0, 0.20),
     "claude-mythos-5-2": claude(8.0, 40.0, 0.20),
     "claude-fable-5-1": claude(10.0, 50.0, 0.25),
     "claude-mythos-5-1": claude(10.0, 50.0, 0.25),
     "claude-fable-5": claude(10.0, 50.0, 1.0),
+    "claude-opus-5-6": claude(4.0, 20.0, 0.20),
     "claude-opus-5-5": claude(4.0, 20.0, 0.20),
     "claude-opus-5": claude(5.0, 25.0, 0.50),
     "claude-opus-4-8": claude(5.0, 25.0, 0.50),

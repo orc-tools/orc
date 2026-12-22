@@ -191,7 +191,7 @@
 
 .mcp-suggest { display: flex; align-items: center; gap: 8px; }
 .mcp-suggest-hint {
-  box-sizing: border-box; flex: 1; min-width: 0; padding: 5px 10px;
+  resize: none; box-sizing: border-box; flex: 1; min-width: 0; padding: 5px 10px;
   border: 1px dashed var(--border); border-radius: 8px; background: transparent; color: var(--heading);
   font: inherit; font-size: 12.5px;
 }
@@ -294,5 +294,23 @@
   .mcp-list { max-height: 40vh; overflow: auto; }
   .mcp-main { overflow: visible; padding: 14px 16px 24px; }
   .mcp-shortcut { display: none; }
+  .mcp-form, .mcp-fields, .mcp-field, .mcp-result { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+  .mcp-field-label { font-size: 13px; }
+  .mcp-required, .mcp-field-type { font-size: 12px; }
+  .mcp-suggest { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .mcp-suggest-button { justify-self: end; }
+  .mcp-run { flex-wrap: wrap; justify-content: flex-end; }
+  .mcp-sections { flex-wrap: wrap; }
+  .mcp-data-fields > div { grid-template-columns: minmax(0, 1fr); }
+  .mcp-data-fields dt { padding-bottom: 0; background: transparent; }
+  .mcp-data-fields dd { padding-top: 2px; }
+  :is(.mcp-messages, .mcp-raw, .mcp-recent)::part(summary) { min-height: 44px; }
+  .mcp :is(.mcp-modes button, .mcp-sections button, .mcp-item, .mcp-recent button, summary),
+  .mcp orc-button::part(button), .mcp-copy::part(button), .mcp-search button { min-height: 44px; }
+  .mcp-filter { font-size: 16px; min-height: 44px; }
+  .mcp .mcp-field :is(input, textarea), .mcp .mcp-suggest-hint, .mcp-field orc-select::part(trigger) {
+    min-height: 44px; padding: 8px 10px; font-size: 16px;
+  }
+  .mcp .mcp-suggest-hint { width: 100%; line-height: 1.4; min-height: 4em; max-height: 40vh; }
   .mcp-setup-run { width: 44px; height: 44px; margin-right: 0; }
 }

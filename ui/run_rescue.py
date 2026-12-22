@@ -19,6 +19,7 @@ import harness_accounts
 import harness_context
 import harnesses
 import headless_session
+import permission_modes
 import power_mode
 import session_identity
 import session_paths
@@ -788,6 +789,9 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, exp
             meta['sessionBackend'] = 'headless'
             meta['launchEffort'] = launch_effort_val
             meta['launchFast'] = launch_fast_val
+            rescued_mode = permission_modes.rescue_mode(meta, agent, extra_args)
+            if rescued_mode is not None:
+                meta['launchPermissionMode'] = rescued_mode
             if launch_model:
                 meta['launchModel'] = launch_model
             if target_account:
@@ -843,10 +847,11 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, exp
                     turn_fn = target_module.turn_prompt if target_module is not None else harness_context.turn_prompt
                     prompt = turn_fn(meta, raw_prompt, rescue_checkpoint=saved, run_dir=str(run))
                 # Resuming carries on the user's turn; a fresh launch or typed prompt is a user turn.
-                headless_session.start_turn(run, agent=agent, argv=argv, prompt=prompt, cwd=cwd, env=env,
-                                            user_turn=bool(stub or cleaned_prompt), on_exit=on_exit,
-                                            warm=(agent == 'claude' and claude_warm_worker.eligible_meta(meta)),
-                                            session_id=meta.get('sessionId'), account=chosen_account)
+                harness_context.start_project_turn(
+                    meta, run, agent=agent, argv=argv, prompt=prompt, cwd=cwd, env=env,
+                    user_turn=bool(stub or cleaned_prompt), on_exit=on_exit,
+                    warm=(agent == 'claude' and claude_warm_worker.eligible_meta(meta)),
+                    session_id=meta.get('sessionId'), account=chosen_account)
             # Release the queue only once the new turn owns the session, so a
             # flush waits for that turn to end instead of racing its start.
             paused = _release_follow_ups_locked(run)

@@ -1,15 +1,22 @@
+import { botTarget, gameCatalog, openBotViewer, playGame } from './game-launch.js';
 import { orcRegisterOverlayCloser, reflectRunChange } from './panel-navigation.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { cachedConfigData, normPath } from './config-data.js';
 // orc-ui: Command palette (Cmd/Ctrl+K).
 
-import { ncCurrentProject, ncFetchProjects, ncProjectName, ncProjects, ncSwitchProject, refresh, syncSettingsPowerMode } from './activity.js';
+import { ncChooseLaunchProject, ncCurrentProject, ncFetchProjects, ncProjectName, ncProjects, ncSwitchProject, refresh, syncSettingsPowerMode } from './activity.js';
+import { hasLinkedLaunchLaptops, launchCatalogState, launchProjectGroups, refreshLaunchCatalogs } from './launch-picker.js';
+import {
+  defaultMachineForPath, defaultMachineIsLocal, defaultMachineLabel, defaultMachineTargetId,
+  defaultMachineMatchesComputer, normalizeDefaultMachine, sortSwitchProjectRows,
+} from './default-machine.js';
+import { githubRepoName, projectRepos, repoQuery, repoSize } from './project-repos.js';
 import { openQueueModeModal } from './queue-mode-modal.js';
 import { STATUS_VALUES, forkIntoComposer } from './control.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, esc, fileUrl, isReadOnlyRun, isShipReady, powerMode, runs, previewThemeMode, setPowerMode, setThemeMode, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
-import { clearMergeQueue, openAddProject, openCancel, openLinkPr, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
-import { openAdjacentRun, projectOrderKeys, queryRank, rememberSettle, runProject, selectProjectFilter } from './filters.js';
+import { clearMergeQueue, openAddProject, openLinkPr, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
+import { openAdjacentRun, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
 import { runAction, runActionCopy, runActionItems } from './run-actions.js';
 import { renderedRunTabs } from './artifact.js';
 import { buildSettingsIndex, openSettingItem, searchSettingsIndex } from './settings-search.js';
@@ -18,21 +25,23 @@ import { animationsOff, onReducedMotionChange, setAnimationsOff, systemReducedMo
 import { openYearInReview, skillsCommands } from './secondary-screens.js';
 import { openFeedback } from './feedback.js';
 import { focusSettingsHeading } from './settings.js';
-import { requestSettingsSpotlight } from './settings-state.js';
+import { launchLaptops, laptops, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode, thisComputerOnly } from './linked-runs.js';
+import { requestSettingsSpotlight, settingsProjectForPath } from './settings-state.js';
 import { syncInstructionsFromCommand } from './instructions.js';
 import { TICKET_STATUS_LABELS } from './tickets.js';
 import { currentMuteSoundRow, saveSoundsEnabled } from './sound-mute.js';
 import { trackUsage } from './usage-tracking.js';
+import { cloudAccountStatus } from './connect-status.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { configurablePlugins, pluginCommands } from './app-plugins.js';
 import { focusModeOn, setFocusMode } from './focus-mode.js';
-import { openQaBrowser } from './qa-launch.js';
 import { requestPluginGitInstall } from './plugin-settings.js';
 import { downloadPrivatePlugin, formatBytes, revealInFinder } from './finder.js';
 import {
   basicsAccents, chooseFunMode, defaultTheme, isCustomAccent, paintedFunMode, pendingFunMode, pickableFunModes, previewBasicsAccent, previewFunMode, savedBasicsAccent,
   savedCustomAccent, savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
+import { fileManagerName, showInFileManagerLabel } from './platform.js';
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
 // page instead of handing it back to the app (the handoff below).
 const STAY_IN_BROWSER_PARAM = 'stay';
@@ -105,7 +114,7 @@ function openCurrentPageInBrowser() {
     const carries = [theme && `Starts on ${theme.name}`, plugins.length && `With ${pluginNames(plugins)}`].filter(Boolean);
     const pending = toast(`Building the ${name}…`, {
       tone: 'loading',
-      description: [...carries, exporting ? 'Finder shows the zip when it finishes' : 'It opens when the build finishes'].join(' · '),
+      description: [...carries, exporting ? `${fileManagerName()} shows the zip when it finishes` : 'It opens when the build finishes'].join(' · '),
     });
     const request = { preview };
     if (exporting) request.export = true;
@@ -126,7 +135,7 @@ function openCurrentPageInBrowser() {
       }
       pending.update({
         title: preview ? 'Installer preview opened' : 'Installer opened', tone: 'success',
-        description: preview ? 'Click through it freely: it changes nothing on this Mac' : '',
+        description: preview ? 'Click through it freely: it changes nothing on this computer' : '',
       });
     } catch {
       pending.update({ title: `The ${name} did not open`, tone: 'error', description: 'Orc is not answering' });
@@ -134,22 +143,21 @@ function openCurrentPageInBrowser() {
   }
   // The demo is offered only from Orc's source checkout, on this Mac, to its owner.
   let demo = { available: false, running: false };
-  // Whether a phone can reach Orc: the Tailscale plugin is on and its Phone
-  // access is running. null until /api/lan answers, which keeps the phone
-  // commands usable rather than greying them on a guess.
-  let phoneAccess = null;
-  async function loadPhoneAccess() {
-    try {
-      const res = await fetch('/api/lan', { cache: 'no-store' });
-      phoneAccess = res.ok ? (await res.json())?.running === true : null;
-    } catch {
-      phoneAccess = null;
-    }
-  }
   // Whether MCP network access can mint an owner code from this browser:
-  // 'on' when LAN or Tailnet HTTP is running, 'off' when the plugin or
+  // 'on' when LAN or Connect HTTP is running, 'off' when the plugin or
   // network access is off, 'host-only' on a paired remote browser, and null
   // before /api/mcp-server answers.
+  let privateOrigin = null;
+  async function loadPrivateOrigin() {
+    privateOrigin = null;
+    if (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW) return;
+    try {
+      const response = await fetch('/api/connect', { cache: 'no-store' });
+      if (!response.ok) return;
+      const status = await response.json();
+      if (status.online && status.remote && status.phoneUrl) privateOrigin = new URL(status.phoneUrl).origin;
+    } catch {}
+  }
   let mcpAccess = null;
   async function loadMcpAccess() {
     try {
@@ -158,7 +166,7 @@ function openCurrentPageInBrowser() {
       if (!res.ok) { mcpAccess = null; return; }
       const status = await res.json();
       if (status?.eligible === false) { mcpAccess = 'host-only'; return; }
-      const running = Boolean((status?.mode === 'tailnet' && status?.tailnet?.running) || status?.lan?.running);
+      const running = Boolean((status?.mode === 'connect' && status?.connect?.running) || status?.lan?.running);
       mcpAccess = running ? 'on' : 'off';
     } catch {
       mcpAccess = null;
@@ -204,7 +212,7 @@ function openCurrentPageInBrowser() {
       }
       pending.update({
         title: `Saved ${body.name}`, tone: 'success', description: [formatBytes(body.size), 'Downloads'].filter(Boolean).join(' · '),
-        actions: [{ label: 'Show in Finder', onClick: () => revealInFinder(body.path) }],
+        actions: [{ label: showInFileManagerLabel(), onClick: () => revealInFinder(body.path) }],
       });
     } catch {
       pending.update({ title: 'The demo did not download', tone: 'error', description: 'Orc is not answering' });
@@ -244,8 +252,8 @@ function openCurrentPageInBrowser() {
     hint.className = 'settings-hint';
     hint.slot = 'description';
     const tick = installerPrivatePlugins.length ? ' and tick any plugins it sets up' : '';
-    hint.textContent = preview ? `Pick a theme to start on${tick}. Nothing on this Mac changes.`
-      : `Pick a theme to start on${tick}. Finder shows the zip when it finishes.`;
+    hint.textContent = preview ? `Pick a theme to start on${tick}. Nothing on this computer changes.`
+      : `Pick a theme to start on${tick}. ${fileManagerName()} shows the zip when it finishes.`;
     const body = document.createElement('div');
     body.style.cssText = 'display: flex; flex-direction: column; gap: 18px;';
     const themeField = document.createElement('div');
@@ -366,6 +374,11 @@ function openCurrentPageInBrowser() {
     }
   }
 
+  let switchComputer = 'all';
+  let projectSelectionMoved = false;
+  let copiesState = null;
+  let computersBar = null;
+  let computersKey = '';
   function installPaletteChrome() {
     const root = combo.shadowRoot;
     if (!root || root.querySelector('[data-orc-palette-chrome]')) return;
@@ -392,6 +405,42 @@ function openCurrentPageInBrowser() {
       input:focus-visible {
         border-block-end-color: var(--focus, var(--orc-green, #9dc76b));
         outline: none;
+      }
+      .computers {
+        display: flex;
+        flex-wrap: wrap;
+        flex: 0 0 auto;
+        gap: 2px;
+        padding: 8px 6px 2px;
+      }
+      .computers[hidden] { display: none; }
+      .computers button {
+        padding: 5px 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        font: inherit;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--muted-strong);
+        cursor: var(--orc-cursor-pointer, pointer);
+        overflow-wrap: anywhere;
+      }
+      .computers button:hover { color: var(--heading); }
+      .computers button[aria-checked="true"] {
+        color: var(--accent-text);
+        font-weight: 600;
+        background: color-mix(in srgb, var(--accent) 16%, transparent);
+      }
+      .computers button:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
+      }
+      @media (max-width: 440px) {
+        .computers button { padding-inline: 8px; }
+      }
+      @media (pointer: coarse) {
+        .computers button { min-height: 44px; padding-block: 12px; }
       }
       .results {
         flex: 1 1 auto;
@@ -456,6 +505,12 @@ function openCurrentPageInBrowser() {
       .option[aria-disabled="true"] .option-description {
         font-style: italic;
       }
+      :host([switch-project]) .option[aria-disabled="true"] {
+        color: var(--muted-strong);
+      }
+      :host([switch-project]) .option[aria-disabled="true"] .option-description {
+        font-style: normal;
+      }
       .status {
         position: absolute;
         width: 1px;
@@ -484,14 +539,48 @@ function openCurrentPageInBrowser() {
       }
     `;
     root.append(style);
+    const resultsEl = root.querySelector('.results');
+    if (resultsEl?.parentNode) {
+      computersBar = document.createElement('div');
+      computersBar.className = 'computers';
+      computersBar.setAttribute('role', 'radiogroup');
+      computersBar.setAttribute('aria-label', 'Show projects on');
+      computersBar.hidden = true;
+      const selectComputer = value => {
+        if (switchComputer === value) return;
+        switchComputer = value;
+        searchSwitchRepos();
+        render(true);
+      };
+      computersBar.addEventListener('click', event => {
+        const button = event.target.closest('button[role="radio"]');
+        if (button) selectComputer(button.dataset.computer);
+      });
+      computersBar.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+        const buttons = [...computersBar.querySelectorAll('button[role="radio"]')];
+        const index = buttons.indexOf(event.target);
+        if (index < 0 || !buttons.length) return;
+        event.preventDefault();
+        let next = index;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % buttons.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = buttons.length - 1;
+        selectComputer(buttons[next].dataset.computer);
+        buttons[next].focus();
+      });
+      resultsEl.parentNode.insertBefore(computersBar, resultsEl);
+    }
   }
   installPaletteChrome();
 
   const runName = r => r.id.replace(/-\d{8}-\d{4,6}$/, '');
   const runLabel = r => (r.meta || {}).title || (r.meta || {}).sourceRef || runName(r);
 
-  function runRow(r) {
-    return { optionKey: `run:${r.id}`, label: runLabel(r), track: 'Open run', sub: r.id, action: () => { location.hash = encodeURIComponent(r.id); closePalette(); } };
+  // The folder name is the row's tooltip, and a query still matches it.
+  function runRow(r, { project = false } = {}) {
+    return { optionKey: `run:${r.id}`, label: runLabel(r), track: 'Open run', sub: runSummary(r, { project }), title: r.id, action: () => { location.hash = encodeURIComponent(r.id); closePalette(); } };
   }
 
   // ---- current-run tier: commands scoped to whatever run the hash names ----
@@ -607,7 +696,7 @@ function openCurrentPageInBrowser() {
     location.hash = 'tickets/' + encodeURIComponent(result.ticket.id);
   }
   function linkTargetRow(run, target) {
-    return { label: runLabel(target), track: 'Link to run', sub: target.id, action: () => submitRunLink(run.id, linkFlowType, target.id) };
+    return { label: runLabel(target), track: 'Link to run', sub: runSummary(target), title: target.id, action: () => submitRunLink(run.id, linkFlowType, target.id) };
   }
   async function submitRunLink(runId, type, targetRunId) {
     closePalette();
@@ -705,41 +794,6 @@ function openCurrentPageInBrowser() {
     $('cmdk-pairing-copy').disabled = true;
     $('cmdk-pairing-copy').textContent = 'Copy code';
   }
-  async function showPairingCode() {
-    const generation = ++pairingGeneration;
-    pairingCode = '';
-    openCodeView('pairing', 'pairing', 'Pairing code', 'Getting pairing code…');
-    try {
-      const response = await fetch('/api/lan');
-      if (!response.ok) throw new Error('status unavailable');
-      let status = await response.json();
-      if (!codeViewCurrent('pairing', generation)) return;
-      if (!status.running) {
-        $('cmdk-pairing-status').textContent = 'Turn on the Tailscale plugin and its Phone access to show a pairing code.';
-        return;
-      }
-      if (status.customCodeSet) {
-        $('cmdk-pairing-status').textContent = 'Your custom pairing code is saved and hidden. Change it in Settings on the host machine.';
-        return;
-      }
-      if (!status.pairing?.code) {
-        const created = await fetch('/api/lan/pairing-code', { method: 'POST' });
-        if (!created.ok) throw new Error('code unavailable');
-        status = await created.json();
-      }
-      if (!codeViewCurrent('pairing', generation)) return;
-      pairingCode = status.pairing?.code;
-      if (!pairingCode) throw new Error('code unavailable');
-      $('cmdk-pairing-code').textContent = pairingCode;
-      $('cmdk-pairing-status').textContent = 'Enter this code on your phone to pair with Orc.';
-      $('cmdk-pairing-copy').disabled = false;
-      $('cmdk-pairing-copy').focus();
-    } catch {
-      if (codeViewCurrent('pairing', generation)) {
-        $('cmdk-pairing-status').textContent = 'Could not get a pairing code. Go back and try again.';
-      }
-    }
-  }
   async function showOwnerCode() {
     const generation = ++pairingGeneration;
     pairingCode = '';
@@ -809,6 +863,7 @@ function openCurrentPageInBrowser() {
       try { buttons = [...frame.contentDocument.querySelectorAll('#orc-next button')]; } catch {}
       const seen = new Set();
       return buttons.filter(button => {
+        if (run.meta?.gameLaunches?.length && button.closest('.orc-worktree-links')) return false;
         if (button.hidden || button.matches('.orc-next-feedback-toggle')) return false;
         const label = button.textContent.trim().replace(/\s+/g, ' ');
         if (!label || seen.has(label)) return false;
@@ -833,7 +888,7 @@ function openCurrentPageInBrowser() {
     const id = run.id, meta = run.meta || {};
     const { urls } = resolvePrUrls(meta);
     // The run menu's actions (run-actions.js), so right-click and ⌘K offer the
-    // same ones. Its copy rows and Delete come below, beside the palette's own.
+    // same ones. Its copy rows and danger actions come below, beside the palette's own.
     const shared = runActionItems(id).filter(item => !item.separator && !runActionCopy(id, item.key));
     const sharedRow = item => ({
       label: item.paletteLabel || item.label,
@@ -843,15 +898,14 @@ function openCurrentPageInBrowser() {
       track: item.paletteLabel || item.label,
       action: () => { closePalette(); runAction(id, item.key); },
     });
-    const rows = [...shipRows(run), ...shared.filter(item => item.key !== 'delete').map(sharedRow), forkRunRow(run)];
+    const rows = [...gameScenes([run]), ...shipRows(run), ...shared.filter(item => !item.danger).map(sharedRow), forkRunRow(run)];
     rows.push({ label: 'Link PR…', action: () => { closePalette(); openLinkPr(id); } });
     if (urls.length) rows.push({
       label: 'Open PR ↗', action: () => { closePalette(); window.open(urls[0], '_blank', 'noopener'); },
     });
     rows.push({ label: 'Change status…', action: () => resetTier('status') });
     rows.push(linkRunRow(run));
-    rows.push({ label: 'Cancel run…', action: () => { closePalette(); openCancel(id); } });
-    rows.push(...shared.filter(item => item.key === 'delete').map(sharedRow));
+    rows.push(...shared.filter(item => item.danger).map(sharedRow));
     rows.push(copyRow('Copy run id', id));
     rows.push(viewPromptRow(run));
     rows.push(copyPromptRow(run));
@@ -859,6 +913,7 @@ function openCurrentPageInBrowser() {
       resumeId(meta), 'no session id recorded'));
     rows.push(copyRow('Copy branch', meta.branch, 'no branch yet'));
     rows.push(copyRow('Copy path', meta.repoPath || meta.mainRepoPath, 'no path recorded'));
+    if (privateOrigin && !meta.remote) rows.push(copyRow('Copy private phone link', `${privateOrigin}/#${encodeURIComponent(id)}`));
     rows.push(copyRow('Copy run link', `${location.origin}/#${encodeURIComponent(id)}`));
     if (urls.length) rows.push(copyRow('Copy PR URL', urls[0]));
     // The tabs the run's strip shows while it is open; otherwise its main pages.
@@ -928,63 +983,13 @@ function openCurrentPageInBrowser() {
       action: () => openSettingsPage(targetHash),
     };
   }
-  // The phone app's setup screen names Show phone QR code word for word.
-  const PHONE_KEYWORDS = ['phone', 'iphone', 'qr code', 'pair', 'tailscale', 'connect phone'];
-  const NEEDS_PHONE_ACCESS = "Needs Tailscale's Phone access";
-  function tailscalePlugin() {
-    return (globalThis.ORC_APP_PLUGINS?.plugins || []).find(plugin => plugin.id === 'tailscale') || null;
-  }
-  const tailscaleOn = plugin => Boolean(plugin?.enabled && plugin.state === 'enabled');
-  // The plugin's own page while it is on (the page loads its card itself),
-  // else its row in the plugin hub, where it is turned on.
-  function tailscaleSettingsHash() {
-    return phoneAccess || tailscaleOn(tailscalePlugin()) ? 'settings/plugin/tailscale' : 'settings/plugins/plugin-tailscale';
-  }
-  let phoneQrWatch = null;
-  function stopPhoneQrWatch() {
-    if (!phoneQrWatch) return;
-    phoneQrWatch.observer.disconnect();
-    clearTimeout(phoneQrWatch.timer);
-    phoneQrWatch = null;
-  }
-  // The plugin draws its card after its own fetch, so wait for the code. A
-  // card left from an earlier visit can still be in a hidden view, so only a
-  // drawn one counts.
-  function revealPhoneQr() {
-    stopPhoneQrWatch();
-    const reveal = () => {
-      const qr = [...document.querySelectorAll('[data-ts-qr]')].find(node => !node.hidden && node.getClientRects().length);
-      if (!qr) return false;
-      stopPhoneQrWatch();
-      qr.scrollIntoView({ block: 'center' });
-      return true;
-    };
-    if (reveal() || typeof MutationObserver !== 'function') return;
-    const observer = new MutationObserver(reveal);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
-    phoneQrWatch = { observer, timer: setTimeout(stopPhoneQrWatch, 8000) };
-  }
-  function openTailscaleSettings(showQr) {
-    const target = tailscaleSettingsHash();
-    closePalette();
-    if (location.hash.replace(/^#/, '') !== target) location.hash = target;
-    if (showQr) revealPhoneQr();
-  }
   function phoneRows() {
-    const qrRow = {
-      label: 'Show phone QR code', sub: 'Opens Tailscale settings at the code',
-      keywords: PHONE_KEYWORDS, action: () => openTailscaleSettings(true),
-    };
-    const pairingRow = { label: 'Show pairing code', sub: 'Pair a phone with Orc', keywords: ['phone', 'pair'], action: showPairingCode };
-    if (phoneAccess !== false) return [qrRow, pairingRow];
-    const pluginOn = tailscaleOn(tailscalePlugin());
-    const off = row => ({ ...row, disabled: true, sub: NEEDS_PHONE_ACCESS, title: `Turn on Phone access in Tailscale settings to ${row === qrRow ? 'show the QR code' : 'show a pairing code'}.` });
-    return [off(qrRow), {
-      label: 'Open Tailscale settings', sub: pluginOn ? 'Turn on Phone access' : 'Turn on the Tailscale plugin',
-      track: 'Open plugin settings',
-      keywords: [...PHONE_KEYWORDS, 'open tailscale settings', 'phone access'],
-      action: () => openTailscaleSettings(false),
-    }, off(pairingRow)];
+    if (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW) return [];
+    return [{
+      label: 'Connect a phone', sub: 'Open Account & devices',
+      keywords: ['phone', 'iphone', 'qr code', 'pair', 'remote access'],
+      action: () => { closePalette(); location.hash = cloudAccountStatus()?.signedIn ? 'settings/account/connect-phone' : 'settings/account/connect'; },
+    }];
   }
   const MCP_OWNER_KEYWORDS = ['owner code', 'one-time owner code', 'one-time', 'mcp', 'mcp server', 'bot', 'your bot', 'consent', 'oauth', 'authorize'];
   const NEEDS_MCP_NETWORK = "Needs MCP server's Network access";
@@ -1061,6 +1066,184 @@ function openCurrentPageInBrowser() {
     ];
     return rows.filter(row => !row.needs || entry(row.needs));
   }
+  const GITHUB_REPO_KEYWORDS = ['github', 'open on github', 'open repo', 'repo', 'repository'];
+  function currentProjectPath() {
+    const base = String(location.hash || '').slice(1).split('?')[0];
+    if (base === 'new' || base.startsWith('new/')) return String(ncCurrentProject() || '').trim();
+    const run = currentRun();
+    return run ? runProjectPath(run) : '';
+  }
+  function knownProjects() {
+    const data = cachedConfigData();
+    if (Array.isArray(data?.projects)) return data.projects;
+    const projects = ncProjects();
+    return Array.isArray(projects) ? projects : [];
+  }
+  function githubSlugOf(project) {
+    const slug = typeof project?.githubRepo === 'string' ? project.githubRepo.trim() : '';
+    return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : '';
+  }
+  function openGithubRepo(slug) {
+    window.open(`https://github.com/${slug}`, '_blank', 'noopener');
+  }
+  function githubProjectRows() {
+    const seen = new Set();
+    const list = [];
+    for (const project of knownProjects()) {
+      const slug = githubSlugOf(project);
+      const path = project?.path || project?.key || project?.checkoutPath || '';
+      if (!slug || !path) continue;
+      const key = normPath(path).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        label: ncProjectName(path),
+        sub: slug,
+        track: 'Open project on GitHub',
+        keywords: [slug, path],
+        notranslate: true,
+        title: `https://github.com/${slug}`,
+        action: () => { closePalette(); openGithubRepo(slug); },
+      });
+    }
+    return list;
+  }
+  function openGithubRow() {
+    const projects = knownProjects();
+    const loading = !cachedConfigData() && !projects.length;
+    const activePath = currentProjectPath();
+    if (activePath) {
+      if (loading) {
+        return { label: 'Open on GitHub ↗', sub: 'Loading…', track: 'Open on GitHub', keywords: GITHUB_REPO_KEYWORDS, disabled: true };
+      }
+      const slug = githubSlugOf(settingsProjectForPath(activePath, projects));
+      if (slug) {
+        return {
+          label: 'Open on GitHub ↗',
+          sub: slug,
+          track: 'Open on GitHub',
+          keywords: [...GITHUB_REPO_KEYWORDS, slug],
+          action: () => { closePalette(); openGithubRepo(slug); },
+        };
+      }
+      return {
+        label: 'Open on GitHub ↗',
+        sub: 'No GitHub origin remote',
+        title: 'Add a github.com origin remote to open this project on GitHub.',
+        track: 'Open on GitHub',
+        keywords: GITHUB_REPO_KEYWORDS,
+        disabled: true,
+      };
+    }
+    const githubProjects = githubProjectRows();
+    if (!githubProjects.length) {
+      return {
+        label: 'Open on GitHub ↗',
+        sub: loading ? 'Loading…' : 'No projects have a GitHub origin remote',
+        track: 'Open on GitHub',
+        keywords: GITHUB_REPO_KEYWORDS,
+        disabled: true,
+      };
+    }
+    if (githubProjects.length === 1) {
+      const only = githubProjects[0];
+      return {
+        label: 'Open on GitHub ↗',
+        sub: only.sub,
+        track: 'Open on GitHub',
+        keywords: [...GITHUB_REPO_KEYWORDS, only.sub, only.label],
+        action: only.action,
+      };
+    }
+    return {
+      label: 'Open on GitHub…',
+      sub: 'Choose a project to open on GitHub',
+      track: 'Open on GitHub',
+      keywords: GITHUB_REPO_KEYWORDS,
+      action: () => resetTier('open-github'),
+    };
+  }
+  function themeKeywords(mode) {
+    return mode.name === 'bricks' ? ['lego'] : [];
+  }
+
+  let gameChoice = null;
+  function chooseGame(run, launch) {
+    const choice = { run, launch, reason: 'Checking the game host…' };
+    gameChoice = choice;
+    resetTier('game-actions');
+    gameCatalog(run.id).then(catalog => {
+      choice.catalog = catalog;
+      choice.target = botTarget(launch, catalog.targets || []);
+      choice.reason = choice.target ? '' : 'No bot for this scene';
+    }).catch(() => { choice.reason = 'Game host unavailable'; }).finally(() => {
+      if (gameChoice === choice && tier === 'game-actions' && dialog.open) render();
+    });
+  }
+  function gameRuns() {
+    return thisComputerOnly ? runs : linkedSidebar(runs, {}).runs;
+  }
+  let gameHosts = new Map();
+  function separateGameHosts() {
+    return thisComputerOnly || laptops.length ? [] : launchLaptops.filter(host => !host.current && !host.hidden);
+  }
+  function openGamePicker() {
+    const hosts = new Map();
+    gameHosts = hosts;
+    for (const host of separateGameHosts()) {
+      const entry = { rows: [], message: host.asleep || !host.href ? 'Host offline' : 'Loading games…' };
+      hosts.set(host.id, entry);
+      if (!host.href) continue;
+      readLinkedGames(host.id).then(rows => {
+        entry.rows = rows;
+        entry.message = host.asleep ? 'Host offline' : '';
+      }).catch(() => { entry.message = 'Host unavailable'; }).finally(() => {
+        if (gameHosts === hosts && dialog.open && tier === 'games') render();
+      });
+    }
+    resetTier('games');
+  }
+  function gamePickerRows() {
+    const rows = gameScenes(gameRuns());
+    for (const host of separateGameHosts()) {
+      const entry = gameHosts.get(host.id);
+      if (entry?.rows.length) rows.push(...gameScenes(entry.rows));
+      else if (entry?.message) rows.push({ label: host.name, sub: entry.message, disabled: true });
+    }
+    return rows.length ? rows : [{ label: 'No game scenes available', disabled: true }];
+  }
+  function gameScenes(source) {
+    return source.flatMap(run => {
+      const owner = run.owner && launchLaptops.find(item => item.id === run.owner);
+      const offline = run.hostOffline || (owner && (owner.asleep || !owner.href));
+      return (run.meta?.gameLaunches || []).map(launch => ({
+        label: launch.title, sub: [runLabel(run), owner?.name, offline && 'Host offline'].filter(Boolean).join(' · '),
+        keywords: [runLabel(run), 'play', 'watch bot'], track: 'Choose game scene', disabled: offline,
+        action: () => {
+          if (!owner) return chooseGame(run, launch);
+          closePalette();
+          openLaptop(owner.id, encodeURIComponent(run.originalId) + '/__game_menu_' + launch.sceneKey + '__', {});
+        },
+      }));
+    });
+  }
+  function gameActions() {
+    const { run, launch, target, reason, catalog } = gameChoice;
+    return [
+      { label: 'Play', sub: launch.title, action: async () => {
+        closePalette();
+        try {
+          location.hash = encodeURIComponent(run.id) + '/' + CHAT_KEY;
+          const detail = await playGame(run.id, launch);
+          document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail }));
+        } catch (error) { toast(error.message, { tone: 'error' }); }
+      } },
+      { label: 'Watch bot', sub: reason || launch.title, disabled: !target, action: () => {
+        closePalette();
+        openBotViewer(run.id, target, catalog).catch(error => toast(error.message, { tone: 'error' }));
+      } },
+    ];
+  }
   function rootCommandRows() {
     // Two project rows, two different actions: 'Filter by project…' narrows the
     // sidebar roster, 'Switch project…' changes which project home describes.
@@ -1069,14 +1252,13 @@ function openCurrentPageInBrowser() {
       { label: 'Filter by project…', action: () => resetTier('project') },
       { label: 'Switch project…', shortcut: 'switch-project', action: () => openSwitchProjectTier() },
     ];
-    cmds.push({ label: 'New conversation', shortcut: 'new-conversation', action: () => { location.hash = 'new'; closePalette(); } });
-    cmds.push({
-      label: 'Open QA browser', sub: 'Test a run, a pull request or a project’s main checkout',
-      keywords: ['qa', 'test', 'browser', 'pull request', 'review'],
-      action: () => { closePalette(); openQaBrowser(); },
+    if (separateGameHosts().length || gameRuns().some(run => run.meta?.gameLaunches?.length)) cmds.push({
+      label: 'Play or watch a game…', keywords: ['watch bot', 'scene'], action: openGamePicker,
     });
+    cmds.push({ label: 'New conversation', shortcut: 'new-conversation', action: () => { location.hash = 'new'; closePalette(); } });
     cmds.push({ label: 'Open merge queue', action: () => openQueueCommand() });
     cmds.push({ label: 'Clear merge queue', action: () => openQueueCommand(true) });
+    cmds.push(openGithubRow());
     const focusOn = focusModeOn();
     cmds.push({
       label: focusOn ? 'Turn off Focus mode' : 'Turn on Focus mode',
@@ -1110,7 +1292,7 @@ function openCurrentPageInBrowser() {
     cmds.push({ label: 'Browse themes', sub: 'Install and manage themes in Settings', action: () => { location.hash = 'settings/visuals'; closePalette(); } });
     cmds.push(leavingFocus(defaultThemeRow()));
     for (const mode of installed) cmds.push(leavingFocus({
-      label: `Use ${mode.label} theme`, sub: mode.blurb,
+      label: `Use ${mode.label} theme`, sub: mode.blurb, keywords: themeKeywords(mode),
       action: mode.name === 'basics' ? openBasicsAccentTier : () => { chooseFunMode(mode.name, paintedFunMode()); closePalette(); },
     }));
     cmds.push({
@@ -1144,9 +1326,9 @@ function openCurrentPageInBrowser() {
       action: () => { closePalette(); syncInstructionsFromCommand(); },
     });
     cmds.push(settingsPageRow({
-      label: 'Open Orchestrate',
-      sub: 'Presets for the model picker, and which model does each job when a run delegates',
-      keywords: ['Orchestrate', 'routes', 'presets'],
+      label: 'Open Swarm',
+      sub: 'Profiles for the model picker, and which model does each job when a run delegates',
+      keywords: ['Swarm', 'profiles', 'routes', 'presets', 'orchestrate'],
     }, 'settings/orchestrate'));
     cmds.push(...shortcutCommandRows());
     cmds.push({ label: 'Open changelog', sub: 'What changed in each Orc release', keywords: ['release notes', 'what’s new', 'version'], action: () => { location.hash = 'changelog'; closePalette(); } });
@@ -1155,7 +1337,7 @@ function openCurrentPageInBrowser() {
     // With Phone access or MCP Network access off, the matching settings row
     // already sits beside the greyed command.
     for (const plugin of configurablePlugins()) {
-      if ((plugin.id !== 'tailscale' || phoneAccess !== false) && (plugin.id !== 'mcp' || mcpAccess !== 'off')) {
+      if (plugin.id !== 'mcp' || mcpAccess !== 'off') {
         cmds.push(pluginSettingsRow(plugin));
       }
     }
@@ -1168,6 +1350,16 @@ function openCurrentPageInBrowser() {
       sub: queueModeOn ? 'Switch to Standard mode' : 'Choose which runs to queue',
       action: () => { closePalette(); choosePowerMode(nextMode); },
     });
+    if (linkRunListMode) {
+      const isCombined = linkRunListMode === 'combined';
+      cmds.push({
+        label: isCombined ? 'Switch run list to Separate' : 'Switch run list to Combined',
+        track: 'Run list mode',
+        keywords: ['linked laptops', 'sidebar mode', 'combined', 'separate', 'run list', 'toggle run list'],
+        sub: isCombined ? 'Currently Combined — show one laptop at a time' : 'Currently Separate — show all linked laptops together',
+        action: () => { closePalette(); setLinkRunListMode(isCombined ? 'separate' : 'combined'); },
+      });
+    }
     cmds.push({ label: 'Back up runs', sub: 'Download every run as a zip', action: () => { closePalette(); backupRuns(); } });
     if (window.ORC_SHOW_ANIMATIONS_GALLERY === true) {
       cmds.push({ label: 'View animations', action: () => { location.hash = 'gallery'; closePalette(); } });
@@ -1246,6 +1438,55 @@ function openCurrentPageInBrowser() {
     background: var(--cmdk-swatch);
   }`);
   const swatchStyle = shadowStyle(combo, '');
+  const chevronStyle = shadowStyle(combo, '');
+  function paintChevronHints() {
+    if (!chevronStyle) return;
+    const ids = rows.flatMap((row, index) => (
+      row.chevron ? [JSON.stringify(optionIdOf(row, index))] : []
+    ));
+    if (!ids.length) { chevronStyle.textContent = ''; return; }
+    const descs = `.option:is(${ids.map(id => `[data-option-id=${id}]`).join(', ')}) .option-description`;
+    chevronStyle.textContent = `${descs} {
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; max-inline-size: 55%;
+  }
+  ${descs}::after {
+    content: ""; flex: none; width: 5px; height: 5px; margin-inline-end: 2px;
+    border-inline-end: 1.5px solid currentColor; border-block-start: 1.5px solid currentColor;
+    transform: rotate(45deg);
+  }`;
+  }
+  function paintComputersBar() {
+    if (!computersBar) return;
+    const show = tier === 'switch-project' && hasLinkedLaunchLaptops();
+    computersBar.hidden = !show;
+    if (!show) return;
+    if (switchComputer !== 'all' && !launchLaptops.some(item => item.id === switchComputer)) {
+      switchComputer = 'all';
+    }
+    const items = [
+      { id: 'all', label: 'All computers', translate: true },
+      ...launchLaptops.map(item => ({ id: item.id, label: item.name, translate: false })),
+    ];
+    const nextKey = items.map(item => `${item.id}\0${item.label}`).join('\n');
+    if (nextKey !== computersKey) {
+      computersKey = nextKey;
+      computersBar.textContent = '';
+      for (const item of items) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('role', 'radio');
+        button.dataset.computer = item.id;
+        button.textContent = item.label;
+        if (!item.translate) button.setAttribute('translate', 'no');
+        computersBar.append(button);
+      }
+    }
+    for (const button of computersBar.querySelectorAll('button[role="radio"]')) {
+      const checked = button.dataset.computer === switchComputer;
+      button.setAttribute('aria-checked', String(checked));
+      button.tabIndex = checked ? 0 : -1;
+    }
+  }
   // <orc-combobox> options have a label and a description only, so a row's
   // keyboard shortcut is drawn after them, in a column of its own, from here.
   // Its empty alt text keeps the key out of the option's name: "Search runs",
@@ -1385,6 +1626,7 @@ function openCurrentPageInBrowser() {
     return pickableFunModes().map(funTheme => ({
       label: funTheme.label,
       sub: funTheme.blurb || undefined,
+      keywords: themeKeywords(funTheme),
       track: 'Toggle theme',
       funMode: funTheme.name,
       active: funTheme.name === funThemeStart,
@@ -1412,6 +1654,16 @@ function openCurrentPageInBrowser() {
   }
   onReducedMotionChange(() => {
     if (dialog.open && tier === 'root') render();
+  });
+  document.addEventListener('orc:launch-catalogs', () => {
+    if (!dialog.open) return;
+    if (tier === 'switch-project') render();
+    else if (tier === 'switch-project-copies') paintCopiesView();
+  });
+  document.addEventListener('orc:launch-laptops', () => {
+    if (!dialog.open) return;
+    if (tier === 'switch-project') render();
+    else if (tier === 'switch-project-copies') paintCopiesView();
   });
   window.addEventListener('orc-plugins-changed', () => {
     if (dialog.open && (tier === 'root' || tier === 'fun-theme')) render();
@@ -1455,51 +1707,530 @@ function openCurrentPageInBrowser() {
   // Switching project is a different action from the project *filter* above:
   // these rows retarget project home, they do not narrow the run roster. The
   // list is whatever the composer last loaded, refreshed as the tier opens.
-  function switchProjectRows() {
+  const exactProjectName = name => name.toLowerCase() === query.trim().toLowerCase();
+  // Selecting the current home only dismisses the picker. Disabling this row
+  // would give Enter to the next partial match and switch projects instead.
+  const currentHomeRow = project => ({
+    optionKey: 'current:' + project.path,
+    currentHome: true,
+    lastRun: project.lastRun,
+    label: ncProjectName(project.path),
+    sub: 'Current',
+    path: project.path,
+    repo: project.githubRepo,
+    track: 'Switch to project',
+    notranslate: true,
+    action: closePalette,
+  });
+  const currentSwitch = () => {
     const run = currentRun();
     const home = location.hash.slice(1).split('/')[0] === 'new';
-    const current = home
+    const project = run && runProject(run);
+    // From a run, an exact search is also a way back to that project's home.
+    const currentPath = home
       ? normPath(ncCurrentProject()).toLowerCase()
-      : run ? runProject(run).key : '';
+      : project && !exactProjectName(project.label) ? project.key : '';
+    const onNoProject = home ? !ncCurrentProject() : project?.key === 'other';
+    return { home, currentPath, onNoProject };
+  };
+  const isCurrentCopy = (copy, currentPath) => Boolean(
+    copy.computer.current && currentPath && copy.project.path && normPath(copy.project.path).toLowerCase() === currentPath
+  );
+  const copyUnavailableReason = (copy, isCurrent) => (
+    isCurrent ? 'Current'
+      : copy.computer.asleep ? 'Asleep'
+        : copy.unavailable ? 'Unavailable'
+          : ''
+  );
+  const linkedSwitchEnabled = () => Boolean(typeof hasLinkedLaunchLaptops === 'function' && hasLinkedLaunchLaptops());
+  const activeSwitchFilter = () => {
+    if (switchComputer === 'all') return null;
+    return launchLaptops.find(item => item.id === switchComputer) || null;
+  };
+  const isShowingLocalActions = () => {
+    const filter = activeSwitchFilter();
+    return !filter || Boolean(filter.current);
+  };
+  function resolveGroupDefaultMachine(group, config) {
+    const localCopy = group.copies.find(copy => copy.computer.current);
+    if (localCopy?.project?.path) {
+      const localChoice = defaultMachineForPath(config, localCopy.project.path, normPath);
+      if (localChoice) return localChoice;
+    }
+    for (const copy of group.copies) {
+      const remoteChoice = normalizeDefaultMachine(copy.project?.defaultMachine);
+      if (remoteChoice) return remoteChoice;
+    }
+    return null;
+  }
+  function switchProjectRows() {
+    const { currentPath, onNoProject } = currentSwitch();
+    const configData = cachedConfigData();
+    const config = configData?.config || null;
+    const selfId = configData?.selfId || null;
     const projects = ncProjects();
-    const rows = projects.filter(project => normPath(project.path).toLowerCase() !== current).map(project => ({
-      label: ncProjectName(project.path),
-      track: 'Switch to project',
-      sub: project.path,
-      notranslate: true,
-      title: project.path,
-      action: () => { closePalette(); ncSwitchProject(project.path); },
-    }));
+    const rows = projects.flatMap(project => {
+      const name = ncProjectName(project.path);
+      const isCurrent = normPath(project.path).toLowerCase() === currentPath;
+      if (isCurrent) {
+        if (exactProjectName(name)) return currentHomeRow(project);
+        return query.trim() ? [] : { ...currentHomeRow(project), disabled: true };
+      }
+      const saved = defaultMachineForPath(config, project.path, normPath);
+      const choice = thisComputerOnly && saved && !defaultMachineIsLocal(saved, selfId) ? null : saved;
+      const isLocal = !choice || defaultMachineIsLocal(choice, selfId);
+      const label = choice ? defaultMachineLabel(choice, launchLaptops, selfId) : '';
+      const sub = choice ? (isLocal ? label : `${label} · Unavailable`) : project.path;
+      return {
+        label: name,
+        optionKey: 'local:' + project.path,
+        track: 'Switch to project',
+        sub,
+        lastRun: project.lastRun,
+        notranslate: true,
+        title: choice ? `${label} · ${project.path}` : project.path,
+        action: () => {
+          closePalette();
+          ncSwitchProject(project.path, project.checkoutKey || project.launchKey, choice ? { defaultMachine: choice, focusFallback: true } : undefined);
+        },
+      };
+    });
+    const sorted = sortSwitchProjectRows(rows);
     // Last, as in the project list: a run with no repository, for a one-off
     // chore, working in a folder of its own.
-    const onNoProject = home ? !ncCurrentProject() : run && runProject(run).key === 'other';
-    if (projects.length && !onNoProject) rows.push({
+    if (projects.length && !onNoProject) sorted.push({
       label: 'No project',
+      optionKey: 'no-project',
       track: 'Switch to project',
       sub: 'Works in a folder of its own, with no branch',
       action: () => { closePalette(); ncSwitchProject(''); },
     });
-    return rows;
+    return sorted;
+  }
+  function localCloneTarget(group, current) {
+    const repo = group.repo;
+    if (!current?.name || !repo || githubRepoName(repo) !== repo) return null;
+    const slug = repo.toLowerCase();
+    if (group.copies.some(({ computer, project }) => computer.current
+      || (project.githubRepo && project.githubRepo.toLowerCase() !== slug))) return null;
+    const key = group.copies[0].project.launchKey;
+    if (knownProjects().some(project => (key && project.launchKey === key)
+      || project.githubRepo?.toLowerCase() === slug)) return null;
+    return current.name;
+  }
+  function linkedSwitchProjectRows() {
+    const { currentPath } = currentSwitch();
+    const configData = cachedConfigData();
+    const config = configData?.config || null;
+    const current = launchLaptops.find(item => item.current);
+    const selfId = current?.peerId || configData?.selfId || null;
+    const filter = activeSwitchFilter();
+    const showingAll = !filter;
+    const local = ncProjects().map(project => ({ ...project, name: ncProjectName(project.path) }));
+    const groups = launchProjectGroups(local, current);
+    const result = [];
+    for (const group of groups) {
+      const copies = filter ? group.copies.filter(copy => copy.computer.id === filter.id) : group.copies;
+      if (!copies.length) continue;
+      const lastRun = Math.max(...copies.map(copy => copy.project.lastRun || 0));
+      const groupDefault = showingAll ? resolveGroupDefaultMachine(group, config) : null;
+      const exactCopy = copies.find(copy => exactProjectName(copy.project.name));
+      const name = filter && query.trim() ? copies[0].project.name : exactCopy?.project.name || group.name;
+      if (exactCopy && isCurrentCopy(exactCopy, currentPath)) {
+        result.push(currentHomeRow(exactCopy.project));
+        // Keep an explicit route to other copies or a saved remote destination.
+        if (groupDefault ? groupDefault.kind === 'computer' && defaultMachineIsLocal(groupDefault, selfId)
+          : copies.length === 1) continue;
+      }
+      const cloneTarget = showingAll && exactCopy ? localCloneTarget(group, current) : null;
+      if (showingAll && groupDefault) {
+        const destLabel = defaultMachineLabel(groupDefault, launchLaptops, selfId);
+        const localCopy = group.copies.find(copy => copy.computer.current);
+        const targetCopy = group.copies.find(copy => defaultMachineMatchesComputer(groupDefault, copy.computer, selfId));
+        const targetComputer = targetCopy?.computer || launchLaptops.find(item => defaultMachineMatchesComputer(groupDefault, item, selfId)) || null;
+        const catalog = targetComputer && !targetComputer.current ? launchCatalogState(targetComputer.id) : null;
+        const isCurrentLocal = Boolean(targetCopy && groupDefault.kind === 'computer' && isCurrentCopy(targetCopy, currentPath));
+        let suffix = '';
+        if (!targetComputer) {
+          suffix = 'Unavailable';
+        } else if (targetComputer.asleep) {
+          suffix = 'Asleep';
+        } else if (catalog?.offline || (!targetComputer.current && !targetComputer.href)) {
+          suffix = 'Unavailable';
+        } else if (!targetCopy) {
+          if (!targetComputer.current && !catalog?.rows) {
+            suffix = 'Loading…';
+          } else {
+            suffix = 'Missing copy';
+          }
+        } else if (targetCopy.unavailable) {
+          suffix = 'Unavailable';
+        }
+        const sub = isCurrentLocal ? 'Current' : suffix ? `${destLabel} · ${suffix}` : destLabel;
+        result.push({
+          optionKey: 'default:' + group.key,
+          label: name,
+          sub,
+          disabled: isCurrentLocal,
+          lastRun,
+          notranslate: true,
+          track: 'Switch to project',
+          keywords: [group.repo, destLabel, ...group.copies.flatMap(copy => [copy.computer.name, copy.project.githubRepo, copy.project.path])].filter(Boolean),
+          title: group.repo || destLabel,
+          repo: group.repo || '', cloneTarget,
+          path: targetCopy?.project?.path || localCopy?.project.path || '',
+          action: () => {
+            closePalette();
+            // The composer asks for another computer when this one can't be used.
+            if (suffix && localCopy) {
+              const { path, checkoutKey, launchKey } = localCopy.project;
+              ncSwitchProject(path, checkoutKey || launchKey, { defaultMachine: groupDefault, focusFallback: true });
+              return;
+            }
+            if (suffix) {
+              ncChooseLaunchProject({
+                project: targetCopy?.project,
+                computer: targetComputer || { id: defaultMachineTargetId(groupDefault), name: destLabel, asleep: true },
+                origin: { name, launchKey: group.copies[0].project.launchKey, cloneRepo: localCloneTarget(group, current) ? group.repo : '' },
+                defaultMachine: groupDefault,
+                focusFallback: true,
+              });
+              return;
+            }
+            ncChooseLaunchProject({
+              computer: targetCopy.computer,
+              project: targetCopy.project,
+              key: targetCopy.project.checkoutKey || targetCopy.project.launchKey,
+              defaultMachine: groupDefault,
+            });
+          },
+        });
+        continue;
+      }
+      if (showingAll && copies.length > 1) {
+        const names = copies.map(copy => copy.computer.name).join(', ');
+        result.push({
+          optionKey: 'group:' + group.key,
+          lastRun,
+          label: name,
+          sub: names,
+          chevron: true,
+          notranslate: true,
+          track: 'Choose computer',
+          keywords: [group.repo, ...copies.flatMap(copy => [copy.computer.name, copy.project.githubRepo, copy.project.path])].filter(Boolean),
+          title: group.repo || names,
+          repo: group.repo, cloneTarget,
+          action: () => openCopiesTier(group),
+        });
+        continue;
+      }
+      const copy = copies[0];
+      const isCurrent = isCurrentCopy(copy, currentPath);
+      const reason = copyUnavailableReason(copy, isCurrent);
+      const detail = copy.computer.current
+        ? (copy.project.path || copy.project.githubRepo || '')
+        : (copy.project.githubRepo || copy.project.path || '');
+      const sub = showingAll
+        ? (reason ? (isCurrent ? 'Current' : `${copy.computer.name} · ${reason}`) : copy.computer.name)
+        : (reason || detail);
+      result.push({
+        optionKey: `copy:${copy.computer.id}:${group.key}`,
+        lastRun,
+        label: name,
+        sub,
+        disabled: Boolean(reason && !exactCopy),
+        notranslate: true,
+        track: 'Switch to project',
+        keywords: [group.repo, copy.project.githubRepo, copy.computer.name, copy.project.path].filter(Boolean),
+        title: copy.project.githubRepo || copy.project.path || copy.computer.name,
+        repo: copy.project.githubRepo || group.repo || '', cloneTarget,
+        path: copy.project.path || '',
+        action: () => {
+          closePalette();
+          if (reason) {
+            toast(`${name} on ${copy.computer.name} · ${reason}. Your draft is here.`, { tone: 'error' });
+            return;
+          }
+          ncChooseLaunchProject({
+            computer: copy.computer,
+            project: copy.project,
+            key: copy.project.checkoutKey || copy.project.launchKey,
+          });
+        },
+      });
+    }
+    return sortSwitchProjectRows(result);
+  }
+  function linkedStatusRows() {
+    const filter = activeSwitchFilter();
+    const showingAll = !filter;
+    const statusRows = [];
+    for (const computer of launchLaptops) {
+      if (computer.current) continue;
+      if (filter && filter.id !== computer.id) continue;
+      const catalog = launchCatalogState(computer.id);
+      if (catalog?.rows?.length) continue;
+      const status = computer.asleep ? 'Asleep' : catalog?.offline || !computer.href ? 'Unavailable' : !catalog?.rows ? 'Loading…' : '';
+      if (status) {
+        statusRows.push({
+          optionKey: 'status:' + computer.id,
+          label: showingAll ? `${computer.name} · ${status}` : status,
+          disabled: true,
+        });
+      }
+    }
+    return statusRows;
+  }
+  function copiesElements() {
+    return {
+      section: $('cmdk-copies'),
+      project: $('cmdk-copies-project'),
+      list: $('cmdk-copies-list'),
+    };
+  }
+  function setActiveCopyRow(list, target) {
+    for (const row of list.querySelectorAll('.cmdk-copy-row')) {
+      row.setAttribute('aria-selected', String(row === target));
+    }
+  }
+  function liveCopiesGroup(saved) {
+    if (!saved) return null;
+    const current = launchLaptops.find(item => item.current);
+    const local = ncProjects().map(project => ({ ...project, name: ncProjectName(project.path) }));
+    const fresh = launchProjectGroups(local, current).find(group => group.key === saved.key);
+    return fresh || saved;
+  }
+  function paintCopiesView({ focus = false } = {}) {
+    const { section, project, list } = copiesElements();
+    if (!section || !project || !list || !copiesState) return;
+    const group = liveCopiesGroup(copiesState.group);
+    copiesState.group = group;
+    const { currentPath } = currentSwitch();
+    project.textContent = group.name;
+    const focused = document.activeElement;
+    const focusedKey = focused && list.contains(focused) ? focused.dataset.copyComputer || (focused.hasAttribute('data-copy-back') ? '__back__' : null) : null;
+    list.textContent = '';
+    const buttons = [];
+    for (const copy of group.copies) {
+      const isCurrent = isCurrentCopy(copy, currentPath);
+      const reason = copyUnavailableReason(copy, isCurrent);
+      const detail = reason || (copy.computer.current
+        ? (copy.project.path || copy.project.githubRepo || '')
+        : (copy.project.githubRepo || copy.project.path || ''));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cmdk-copy-row';
+      button.setAttribute('role', 'option');
+      button.dataset.copyComputer = copy.computer.id;
+      button.setAttribute('aria-disabled', String(Boolean(reason)));
+      if (reason) button.disabled = true;
+      const name = document.createElement('span');
+      name.setAttribute('translate', 'no');
+      name.textContent = copy.computer.name;
+      button.append(name);
+      if (detail) {
+        const small = document.createElement('small');
+        small.textContent = detail;
+        button.append(small);
+      }
+      button.addEventListener('click', () => {
+        if (button.disabled) return;
+        closePalette();
+        ncChooseLaunchProject({
+          computer: copy.computer,
+          project: copy.project,
+          key: copy.project.checkoutKey || copy.project.launchKey,
+        });
+      });
+      list.append(button);
+      buttons.push(button);
+    }
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'cmdk-copy-row';
+    back.setAttribute('role', 'option');
+    back.setAttribute('data-copy-back', '');
+    const backLabel = document.createElement('span');
+    backLabel.textContent = 'Back';
+    back.append(backLabel);
+    back.addEventListener('click', pop);
+    list.append(back);
+    buttons.push(back);
+    const enabled = buttons.filter(btn => !btn.disabled);
+    const restore = focusedKey && enabled.find(btn => (
+      focusedKey === '__back__' ? btn.hasAttribute('data-copy-back') : btn.dataset.copyComputer === focusedKey
+    ));
+    const initial = restore || enabled[0] || back;
+    setActiveCopyRow(list, initial);
+    if (focus || restore) initial.focus();
+  }
+  function openCopiesTier(group) {
+    clearTimeout(repoTimer);
+    repoSearch = null;
+    copiesState = { group, query, filter: switchComputer };
+    tier = 'switch-project-copies';
+    render(true);
+    paintCopiesView({ focus: true });
+  }
+  {
+    const { list } = copiesElements();
+    if (list) {
+      list.addEventListener('focusin', event => {
+        const row = event.target.closest('.cmdk-copy-row:not(:disabled)');
+        if (row) setActiveCopyRow(list, row);
+      });
+      list.addEventListener('pointermove', event => {
+        const row = event.target.closest('.cmdk-copy-row:not(:disabled)');
+        if (row) setActiveCopyRow(list, row);
+      });
+      list.addEventListener('keydown', event => {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        const enabled = [...list.querySelectorAll('.cmdk-copy-row:not(:disabled)')];
+        if (!enabled.length) return;
+        event.preventDefault();
+        const current = enabled.indexOf(document.activeElement);
+        let next = 0;
+        if (event.key === 'ArrowDown') next = current < 0 ? 0 : Math.min(enabled.length - 1, current + 1);
+        else if (event.key === 'ArrowUp') next = current < 0 ? enabled.length - 1 : Math.max(0, current - 1);
+        else if (event.key === 'End') next = enabled.length - 1;
+        enabled[next].focus();
+      });
+    }
   }
   // Kept out of the query filter: a search that finds no project is exactly
   // when adding one is wanted. What was typed, a path or a name to search for,
   // is carried into the dialog.
-  function addProjectRow(q) {
+  function addProjectRow(q, github) {
     const text = q.trim();
     const path = /^[~/.]/.test(text);
     return {
+      optionKey: 'add-project',
       label: !text ? 'Add project…' : path ? `Add project ${text}` : `Add project “${text}”…`,
       track: 'Add project',
-      sub: path || !text ? 'Register a folder on this machine' : 'Search for a project by that name',
+      sub: path || !text ? 'Register a folder on this machine' : github ? 'Search for a folder or repo' : 'Search for a project by that name',
       action: () => { closePalette(); openAddProject(text); },
     };
   }
+  let repoSearch = null;
+  let repoTimer;
+  function searchSwitchRepos() {
+    clearTimeout(repoTimer);
+    repoSearch = null;
+    const name = tier === 'switch-project' && (!linkedSwitchEnabled() || isShowingLocalActions()) && repoQuery(query);
+    if (!name) return;
+    const search = repoSearch = {};
+    repoTimer = setTimeout(async () => {
+      const github = await projectRepos(name);
+      if (search !== repoSearch || !dialog.open || !github.available) return;
+      search.github = github;
+      render();
+    }, 120);
+  }
+
+  function githubProjectOption(repo, github) {
+    const size = repoSize(repo);
+    return {
+      optionKey: 'repo:' + repo.name,
+      label: repo.name,
+      track: repo.project ? 'Switch to project' : 'Add project',
+      notranslate: true,
+      sub: repo.project || [repo.private && 'Private', size && `About ${size}`].filter(Boolean).join(' · '),
+      action() {
+        closePalette();
+        if (repo.project) ncSwitchProject(repo.project);
+        else openAddProject(repo.name, repo, github);
+      },
+    };
+  }
+
+  function withLocalCloneOptions(projects, github) {
+    const offered = new Set();
+    return projects.flatMap(row => {
+      if (!row.cloneTarget) return [row];
+      const slug = row.repo.toLowerCase();
+      const repo = github?.repos?.find(item => item.name.toLowerCase() === slug) || { name: row.repo };
+      if (repo.project || offered.has(slug)) return [row];
+      offered.add(slug);
+      const label = `Clone to ${row.cloneTarget}…`;
+      return [row, {
+        optionKey: 'clone:' + slug,
+        label, sub: repo.name, title: `${label} ${repo.name}`,
+        track: 'Add project',
+        action() {
+          closePalette();
+          openAddProject(repo.name, repo, github, null, (body, picked) => {
+            ncSwitchProject(body.key, undefined, { explicit: picked === repo });
+          });
+        },
+      }];
+    });
+  }
+
+  function switchProjectGroups(local, above) {
+    if (linkedSwitchEnabled()) {
+      const localActions = isShowingLocalActions();
+      const { onNoProject } = currentSwitch();
+      const status = linkedStatusRows();
+      const actions = [];
+      if (localActions) {
+        if (ncProjects().length && !onNoProject && (!query.trim() || 'no project'.includes(query.trim().toLowerCase()))) {
+          actions.push({
+            label: 'No project',
+            optionKey: 'no-project',
+            track: 'Switch to project',
+            sub: 'Works in a folder of its own, with no branch',
+            action: () => { closePalette(); ncSwitchProject(''); },
+          });
+        }
+        actions.push(addProjectRow(query, repoSearch?.github));
+      }
+      const github = localActions ? repoSearch?.github : null;
+      const current = normPath(ncCurrentProject()).toLowerCase();
+      const existingRepos = new Set(local.map(row => row.repo?.toLowerCase()).filter(Boolean));
+      const existingPaths = new Set(local.map(row => row.path ? normPath(row.path).toLowerCase() : '').filter(Boolean));
+      const remote = (github?.repos || []).filter(repo => {
+        if (repo.name && existingRepos.has(repo.name.toLowerCase())) return false;
+        if (!repo.project) return true;
+        const projPath = normPath(repo.project).toLowerCase();
+        return projPath !== current && !existingPaths.has(projPath);
+      }).map(repo => githubProjectOption(repo, github));
+      const mainRows = [...withLocalCloneOptions(local, github), ...status];
+      const groups = [];
+      if (mainRows.length) groups.push({ rows: mainRows });
+      if (remote.length) groups.push({ label: 'GitHub', rows: remote });
+      if (actions.length) groups.push({ rows: actions });
+      if (above.length) groups.push({ rows: above });
+      return groups;
+    }
+    const github = repoSearch?.github;
+    const current = normPath(ncCurrentProject()).toLowerCase();
+    const remote = (github?.repos || []).filter(repo => !repo.project ||
+      (normPath(repo.project).toLowerCase() !== current && !local.some(row => row.sub === repo.project))
+    ).map(repo => githubProjectOption(repo, github));
+    const add = addProjectRow(query, github);
+    if (!remote.length) return [{ rows: [...above, ...local, add] }];
+    // With no local match, the placeholder gives way to the first real match.
+    if (!local.length) add.optionKey = 'add-another';
+    return [
+      ...(local.length ? [{ rows: local }] : []),
+      { label: 'GitHub', rows: remote },
+      { rows: [add, ...above] },
+    ];
+  }
+
   // The cached list renders straight away so the tier is usable on the first
   // keystroke; the refetch only ever adds a project added in Settings since.
   function fetchSwitchProjects() {
-    ncFetchProjects().then(() => { if (dialog.open && tier === 'switch-project') render(); }, () => {});
+    refreshLaunchCatalogs();
+    ncFetchProjects().then(() => {
+      if (!dialog.open) return;
+      if (tier === 'switch-project') render();
+      else if (tier === 'switch-project-copies') paintCopiesView();
+    }, () => {});
   }
   function openSwitchProjectTier() {
+    switchComputer = 'all';
+    copiesState = null;
     resetTier('switch-project');
     fetchSwitchProjects();
   }
@@ -1657,13 +2388,18 @@ function openCurrentPageInBrowser() {
     };
     // A row's keywords are other names for it, so "light mode" finds Toggle
     // dark mode… and ranks as if the label had said it.
-    const matchRank = row => [row.label, ...(row.keywords || [])]
-      .map(textRank).filter(rank => rank >= 0).reduce((a, b) => Math.min(a, b), Infinity);
+    const matchRank = row => {
+      const labelRank = textRank(row.label);
+      const keywordRank = (row.keywords || []).map(textRank).filter(rank => rank >= 0)
+        .reduce((a, b) => Math.min(a, b), Infinity);
+      if (tier === 'switch-project') return labelRank >= 0 ? labelRank : 3 + keywordRank;
+      return labelRank >= 0 ? Math.min(labelRank, keywordRank) : keywordRank;
+    };
     // Among equally good matches, the commands used most recently lead.
     const recent = recentCommands();
     const recency = row => { const at = recent.indexOf(recentKey(row)); return at === -1 ? Infinity : at; };
     const filterRows = list => q
-      ? list.map(row => ({ row, rank: matchRank(row), used: recency(row) }))
+      ? list.map(row => ({ row, rank: row.projectRank ?? matchRank(row), used: recency(row) }))
         .filter(x => x.rank !== Infinity)
         .sort((a, b) => a.rank - b.rank || (a.used === b.used ? 0 : a.used < b.used ? -1 : 1))
         .map(({ row }) => row)
@@ -1680,13 +2416,26 @@ function openCurrentPageInBrowser() {
       if (q) return [...projectGroups(titledRuns(q), q, runRow, RUN_ROWS), ...insideGroups(q), { label: null, rows: above }];
       return [{ label: null, rows: above }, ...projectGroups(runs, q, runRow, RUN_ROWS)];
     }
+    if (tier === 'games') return subTier(gamePickerRows());
+    if (tier === 'game-actions' && gameChoice) return subTier(gameActions());
     if (tier === 'project') return subTier(projectRows());
     if (tier === 'merge-queue' || tier === 'clear-merge-queue') {
       const projects = queueProjectRows(tier === 'clear-merge-queue');
       return subTier(projects.length ? projects : [{ label: 'No projects with runs yet', disabled: true }]);
     }
+    if (tier === 'open-github') {
+      const projects = githubProjectRows();
+      return subTier(projects.length ? projects : [{ label: 'No projects have a GitHub origin remote', disabled: true }]);
+    }
     if (tier === 'switch-project') {
-      return [{ label: null, rows: [...above, ...filterRows(switchProjectRows()), addProjectRow(query.trim())] }];
+      const source = linkedSwitchEnabled() ? linkedSwitchProjectRows() : switchProjectRows();
+      if (q) {
+        for (const row of source) {
+          if (row.optionKey === 'no-project' || !exactProjectName(row.label)) continue;
+          row.projectRank = row.currentHome ? -2 : -1;
+        }
+      }
+      return switchProjectGroups(filterRows(source), above);
     }
     if (tier === 'theme') return subTier(themeRows());
     if (tier === 'private-plugin') {
@@ -1734,23 +2483,39 @@ function openCurrentPageInBrowser() {
     groups.push({ label: 'Settings', rows: settingRows(q) });
     // Typing at the root also finds a few runs by title, short of Search runs.
     if (q) groups.push({ label: 'Runs', rows: runs.map(r => ({ r, rank: queryRank(r, q) })).filter(x => x.rank >= 0)
-      .sort((a, b) => a.rank - b.rank).slice(0, ROOT_RUN_ROWS).map(({ r }) => runRow(r)) });
+      .sort((a, b) => a.rank - b.rank).slice(0, ROOT_RUN_ROWS).map(({ r }) => runRow(r, { project: true })) });
     return groups.filter(g => g.rows.length);
   }
   function render(resetSelection = false) {
     const pairing = isCodeTier(tier);
+    const pickingCopies = tier === 'switch-project-copies';
     const pickingAccent = tier === 'basics-accent';
     if (pickingAccent) combo.setAttribute('basics-accent', '');
     else combo.removeAttribute('basics-accent');
-    combo.hidden = pairing;
+    if (tier === 'switch-project') combo.setAttribute('switch-project', '');
+    else combo.removeAttribute('switch-project');
+    combo.hidden = pairing || pickingCopies;
+    const copiesSection = $('cmdk-copies');
+    if (copiesSection) copiesSection.hidden = !pickingCopies;
     $('cmdk-pairing').hidden = !pairing;
     $('cmdk-footer').textContent = pairing ? 'esc back' : '↑↓ navigate · ↵ select · esc back';
     $('cmdk-preview-hint').hidden = tier !== 'fun-theme' && !pickingAccent;
+    paintComputersBar();
     if (pairing) { crumb.hidden = true; return; }
+    if (pickingCopies) {
+      crumb.hidden = false;
+      crumb.textContent = 'Choose computer';
+      return;
+    }
     const groups = buildGroups();
     // The combobox preserves option IDs across updates; a new query or tier
     // starts at its first result instead of retaining a previous hover.
-    if (resetSelection) combo.options = [];
+    // Follow a late exact match or newer project until the user picks a row.
+    if (resetSelection) projectSelectionMoved = false;
+    const exactArrived = groups[0]?.rows[0]?.projectRank != null && rows[0]?.projectRank == null;
+    const newestArrived = tier === 'switch-project' && !query.trim()
+      && groups[0]?.rows.find(row => !row.disabled)?.optionKey !== rows.find(row => !row.disabled)?.optionKey;
+    if (resetSelection || (!projectSelectionMoved && (exactArrived || newestArrived))) combo.options = [];
     // A Back row is an escape hatch, not the thing Enter should do — the
     // element makes the first enabled option active, so Back sorts last.
     rows = groups.flatMap(g => g.rows).sort((a, b) => (a.back ? 1 : 0) - (b.back ? 1 : 0));
@@ -1761,6 +2526,7 @@ function openCurrentPageInBrowser() {
         : []).join('\n')
       : '';
     paintShortcutHints();
+    paintChevronHints();
     // buildGroups() already filtered against the current tier and query, which
     // knows more than a substring match over one row can. Carrying the query as
     // a keyword tells the element's own filter that the row already matched, so
@@ -1779,9 +2545,10 @@ function openCurrentPageInBrowser() {
     optionTitles = new Map(rows.filter(row => row.title).map(row => [optionIdOf(row, rows.indexOf(row)), row.title]));
     applyOptionTitles();
     crumb.hidden = tier === 'root';
-    crumb.textContent = tier === 'runs' ? 'Search runs' : tier === 'project' ? 'Filter by project'
+    crumb.textContent = tier === 'games' ? 'Choose a game scene' : tier === 'game-actions' ? gameChoice.launch.title : tier === 'runs' ? 'Search runs' : tier === 'project' ? 'Filter by project'
       : tier === 'merge-queue' ? 'Open merge queue — Choose project'
       : tier === 'clear-merge-queue' ? 'Clear merge queue — Choose project'
+      : tier === 'open-github' ? 'Open on GitHub — Choose project'
       : tier === 'switch-project' ? 'Switch project'
       : tier === 'theme' ? 'Toggle dark mode'
       : tier === 'private-plugin' ? 'Download private plugin'
@@ -1791,8 +2558,8 @@ function openCurrentPageInBrowser() {
       : tier === 'link-ticket' ? 'Link run — Ticket'
       : tier === 'link-target' ? `Link run — ${LINK_TYPE_LABELS[linkFlowType] || ''}` : '';
     combo.setAttribute('placeholder', tier === 'runs' ? 'Search runs…' : tier === 'project' ? 'Search projects…'
-      : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects…'
-      : tier === 'switch-project' ? 'Search projects to switch to…'
+      : tier === 'merge-queue' || tier === 'clear-merge-queue' || tier === 'open-github' ? 'Search projects…'
+      : tier === 'switch-project' ? (linkedSwitchEnabled() ? 'Search projects…' : 'Search projects to switch to…')
       : tier === 'basics-accent' ? 'Filter colours…'
       : tier === 'theme' || tier === 'fun-theme' ? 'Filter themes…' : tier === 'status' ? 'Filter statuses…'
       : tier === 'link-type' ? 'Choose a link type…' : tier === 'link-target' ? 'Search runs to link…'
@@ -1801,6 +2568,7 @@ function openCurrentPageInBrowser() {
       : 'Type a command or search…');
     combo.setAttribute('aria-label', tier === 'project' ? 'Search projects to filter by'
       : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects for merge queue'
+      : tier === 'open-github' ? 'Search projects to open on GitHub'
       : tier === 'switch-project' ? 'Search projects to switch to'
       : tier === 'basics-accent' ? 'Filter Basics accent colours'
       : 'Search runs or commands');
@@ -1818,8 +2586,13 @@ function openCurrentPageInBrowser() {
     if (isCodeTier(tier) && next !== tier) { pairingGeneration++; pairingCode = ''; }
     if (next !== 'basics-accent' && next !== 'fun-theme' && (tier === 'fun-theme' || tier === 'basics-accent')) endFunThemePreview();
     if (tier === 'theme' && next !== 'theme') endThemeModePreview();
+    if (next === 'switch-project' && tier !== 'switch-project-copies') {
+      switchComputer = 'all';
+      copiesState = null;
+    }
     insideLimit = 0;
     tier = next; query = initialQuery; combo.value = initialQuery;
+    searchSwitchRepos();
     render(true);
     focusPaletteInput();
   }
@@ -1836,7 +2609,17 @@ function openCurrentPageInBrowser() {
   // Escape returns to the parent tier, or closes at the floor. Backspace
   // only goes back when the input is already empty.
   function pop() {
-    if (tier === 'basics-accent') {
+    if (tier === 'switch-project-copies') {
+      const saved = copiesState;
+      copiesState = null;
+      tier = 'switch-project';
+      query = saved?.query ?? '';
+      switchComputer = saved?.filter ?? 'all';
+      combo.value = query;
+      searchSwitchRepos();
+      render();
+      focusPaletteInput();
+    } else if (tier === 'basics-accent') {
       endFunThemePreview();
       openFunThemeTier();
     } else if (tier !== floorTier) resetTier(floorTier);
@@ -1854,7 +2637,7 @@ function openCurrentPageInBrowser() {
     resetTier(initialTier, initialQuery);
     (async () => {
       try {
-        await Promise.all([refresh({ force: true }), loadInstallerAvailability(), loadDemoAvailability(), loadPhoneAccess(), loadMcpAccess()]);
+        await Promise.all([refresh({ force: true }), ncFetchProjects().catch(() => {}), loadInstallerAvailability(), loadDemoAvailability(), loadMcpAccess(), loadPrivateOrigin()]);
       } catch (_) {
         // The palette's local commands remain useful while the viewer is
         // disconnected. refresh() owns connection-state reporting.
@@ -1872,14 +2655,22 @@ function openCurrentPageInBrowser() {
     openGeneration++;
     pairingGeneration++;
     pairingCode = '';
+    copiesState = null;
+    if (dialog.dataset) delete dialog.dataset.loadingPalette;
     if (dialog.open) dialog.close();
   };
   dialog.addEventListener('close', () => {
+    clearTimeout(repoTimer);
+    repoSearch = null;
     if (!dialog.open && (funThemePreviewing || themeModePainted !== null)) closePalette();
   });
   orcRegisterOverlayCloser('cmdk', closePalette);
   // Stable entry point shared by browser shortcuts and Orc.app's native menu.
   window.orcOpenCommandPalette = openPalette;
+  window.orcShowGameActions = (run, launch) => {
+    openPaletteAt('root');
+    chooseGame(run, launch);
+  };
   // Control tab's "Link run…" button jumps straight to the type tier — the
   // hash already names the current run, so currentRun() resolves the same way.
   window.orcOpenLinkRunPalette = () => openPaletteAt('link-type');
@@ -1897,10 +2688,15 @@ function openCurrentPageInBrowser() {
   };
   // Arrows, Home, End, Enter and the aria-activedescendant that follows them
   // belong to <orc-combobox>; Backspace-to-pop is this palette's own tier idiom.
-  combo.addEventListener('input', () => { insideLimit = 0; query = combo.value; render(true); });
+  combo.addEventListener('input', () => { insideLimit = 0; query = combo.value; searchSwitchRepos(); render(true); });
   // Content matches arrive after the title matches; drawing them keeps the
   // selection where it was.
   if (typeof onContentResults === 'function') onContentResults(term => { if (dialog.open && tier === 'runs' && term === contentQuery(query)) render(); });
+  combo.addEventListener('keydown', event => {
+    if (tier === 'switch-project' && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+      projectSelectionMoved = true;
+    }
+  }, true);
   let pointerPosition = null;
   document.addEventListener('pointermove', event => {
     const moved = pointerPosition
@@ -1909,6 +2705,9 @@ function openCurrentPageInBrowser() {
     pointerPosition = { x: event.clientX, y: event.clientY };
     // Replacing results beneath a parked pointer must not change selection.
     if (!moved && event.composedPath().includes(combo)) event.stopPropagation();
+    if (moved && tier === 'switch-project' && event.composedPath().some(node => node.dataset?.optionId)) {
+      projectSelectionMoved = true;
+    }
   }, true);
   combo.addEventListener('activate', e => { runAt(e.detail.id); });
 
@@ -1968,7 +2767,7 @@ function openCurrentPageInBrowser() {
   combo.addEventListener('cancel', () => { pop(); });
   // Fires even with an input/textarea focused — modifier-based, not a bare key.
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && dialog.open && isCodeTier(tier)) {
+    if (e.key === 'Escape' && dialog.open && (isCodeTier(tier) || tier === 'switch-project-copies')) {
       e.preventDefault(); pop(); return;
     }
     const palette = shortcutMatches('command-palette', e);

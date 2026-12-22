@@ -7,6 +7,7 @@
 import { $, CHAT_KEY, esc, fileUrl } from './core.js';
 import { closeSidePanelSheet } from './panel-navigation.js';
 import { reviewTabAvailable, reviewTabHref } from './pr-review-state.js';
+import { askAboutInReview } from './review-chat.js';
 
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 const OPEN_STATUSES = ['awaiting-gate', 'running'];
@@ -33,10 +34,15 @@ function yourReviewLine(draft, status) {
   };
 }
 
-function findingHtml(item) {
-  const where = item.file ? `<code>${esc(item.file)}${item.line ? `:${esc(String(item.line))}` : ''}</code>` : '';
+const findingWhere = item => item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : '';
+
+// A finding, with Ask while Your review's chat box can take it.
+function findingHtml(item, askable) {
+  const where = item.file ? `<code>${esc(findingWhere(item))}</code>` : '';
   const detail = item.evidence || item.decision || '';
-  return `<li class="rr-finding"><span class="rr-finding-title">${esc(item.title || '')}</span>${where}
+  const ask = askable && item.title
+    ? `<button type="button" class="prr-link rr-ask" data-rr-ask="${esc(item.title)}" data-rr-where="${esc(findingWhere(item))}">Ask<span class="sr-only"> Orc about ${esc(item.title)}</span></button>` : '';
+  return `<li class="rr-finding"><span class="rr-finding-head"><span class="rr-finding-title">${esc(item.title || '')}</span>${ask}</span>${where}
       ${detail ? `<p>${esc(detail)}</p>` : ''}${item.fix ? `<p class="rr-fix"><span>Suggested fix:</span> ${esc(item.fix)}</p>` : ''}</li>`;
 }
 
@@ -58,6 +64,7 @@ function checksTitle(checks) {
 // panel keeps one look. Returns { card, sections: [{ id, title, html }] }.
 export function reviewRecapParts(runId, model, { draft = null, status = '' } = {}) {
   const line = yourReviewLine(draft, status);
+  const askable = line.open && draft?.state === 'ready';
   const tone = model.verdict === 'ship' ? 'ship' : 'hold';
   const button = line.open
     ? '<orc-button class="rr-open-review" variant="primary" size="compact" data-open-your-review>Open your review</orc-button>' : '';
@@ -73,7 +80,7 @@ export function reviewRecapParts(runId, model, { draft = null, status = '' } = {
     </section>`;
   const sections = (model.groups || []).map(group => ({
     id: `review-${group.id}`, title: `${group.heading} · ${group.items.length}`,
-    html: `<ul class="rr-findings" data-group="${esc(group.id)}">${group.items.map(findingHtml).join('')}</ul>`,
+    html: `<ul class="rr-findings" data-group="${esc(group.id)}">${group.items.map(item => findingHtml(item, askable)).join('')}</ul>`,
   }));
   const checks = model.checks || [];
   if (checks.length || model.checksNotApplicable) {
@@ -110,6 +117,12 @@ export function loadReviewRecap(run, onLoad) {
     }, () => { entry.error = 'Could not load the review.'; })
     .finally(() => { entry.loading = false; if (recaps.get(run.id) === entry) onLoad(); });
   return entry;
+}
+
+// Ask on a finding: Your review opens with the finding in its chat box.
+export function askAboutFinding(run, button) {
+  askAboutInReview(run.id, { kind: 'finding', title: button.dataset.rrAsk, where: button.dataset.rrWhere || '' });
+  openYourReview(run);
 }
 
 // Open your review: the run's Your review tab (pr-review-tab.js), where the

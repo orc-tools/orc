@@ -17,6 +17,7 @@ import harness_accounts
 import harness_context
 import harnesses
 import headless_session
+import permission_modes
 import phase_routing
 import power_mode
 import run_chat
@@ -155,19 +156,33 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
             resume = bool(session_id)
         launch_account = harness_accounts.account_from_launch(launch)
         account = launch_account or harness_accounts.account_from_meta(meta)
-        if account and not launch_account:
+        raw_extra = list(launch.get("extraArgs") or [])
+        recovered_extra, recovered_mode = permission_modes.recover_auto_args(
+            agent, meta, raw_extra
+        )
+        if recovered_mode is not None:
+            raw_extra = recovered_extra
+        if (account and not launch_account) or recovered_mode is not None:
             with contextlib.suppress(OSError):
                 headless_session.save_launch(
                     run_dir,
                     agent=launch["agent"],
                     cwd=launch["cwd"],
-                    extra_args=launch.get("extraArgs") or [],
+                    extra_args=raw_extra,
                     claude_account=account if launch["agent"] == "claude" else None,
                     account=account,
                     first_turn=launch.get("firstTurn") or 1,
                 )
+        if recovered_mode is not None and meta.get("launchPermissionMode") != recovered_mode:
+            meta_path = Path(run_dir) / "meta.json"
+            with contextlib.suppress(OSError, ValueError):
+                disk_meta = run_lifecycle.Snapshot(json.loads(meta_path.read_text(encoding="utf-8")))
+                if disk_meta.get("launchPermissionMode") in permission_modes.AUTO_PERMISSION_MODES:
+                    disk_meta["launchPermissionMode"] = recovered_mode
+                    run_lifecycle.write_meta(meta_path, disk_meta, caller="permission mode recovery")
+                    meta = dict(meta, launchPermissionMode=recovered_mode)
         account_env = harness_accounts.launch_env(agent, account) if account else {}
-        extra_args = current_release_args(launch["extraArgs"])
+        extra_args = current_release_args(raw_extra)
         if phase is not None and agent in ("codex", "claude"):
             route = phase_routing.resolve(
                 agent,
@@ -214,12 +229,14 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                     handoff_checkpoint = candidate
                 except compaction_handoff.HandoffError:
                     handoff_checkpoint = None
+        interrupted = interrupted_messages(run_dir)
+        carried = {"interrupted": interrupted} if interrupted else {}
         if module is not None:
-            text = module.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir)
+            text = module.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir, **carried)
         else:
             text = harness_context.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint,
                                                handoff_checkpoint=handoff_checkpoint,
-                                               run_dir=run_dir, fresh_session=not resume)
+                                               run_dir=run_dir, fresh_session=not resume, **carried)
     except headless_session.HeadlessBusy:
         return Delivery("definitely_unsent", (409, "the agent is still working, so the text was not sent"), busy=True)
     except run_rescue.RescueError as exc:
@@ -228,9 +245,9 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
         return Delivery("definitely_unsent", (500, "could not start the agent's next turn: " + str(exc)))
     try:
         warm = (agent == "claude" and claude_warm_worker.eligible_meta(meta, fork_from=fork_from))
-        headless_session.start_turn(run_dir, agent=agent, argv=argv, prompt=text, cwd=cwd, env=env,
-                                    turn_base=turn_base, user_turn=user_turn, on_exit=on_exit,
-                                    warm=warm, session_id=session_id, account=account)
+        harness_context.start_project_turn(meta, run_dir, agent=agent, argv=argv, prompt=text, cwd=cwd, env=env,
+                                           turn_base=turn_base, user_turn=user_turn, on_exit=on_exit,
+                                           warm=warm, session_id=session_id, account=account)
     except headless_session.HeadlessBusy:
         if shell:
             # The command already ran; a busy retry would run it again.
@@ -244,6 +261,13 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                      and exc.code in ("no_cwd", "spawn_failed") else "uncertain")
         return Delivery(certainty, (500, "could not start the agent's next turn: " + str(exc)))
     return Delivery("accepted")
+
+
+def interrupted_messages(run_dir):
+    """The user's messages that newer ones interrupted before a reply, oldest first."""
+    messages = (run_chat.prompt_message(headless_session.turn_prompt(run_dir, turn))
+                for turn in headless_session.unanswered_turns(run_dir))
+    return [message for message in messages if message]
 
 
 def run_shell(command, cwd, env):

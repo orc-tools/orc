@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Ask Orc about this run's Cloudflare site, or deploy it.
+
+  orc-cloudflare sites                  the connected account's sites
+  orc-cloudflare status                 this run's site and its last builds
+  orc-cloudflare log [--build <id>]     a build's log: the newest failed one
+  orc-cloudflare deploy                 deploy what has merged
+
+  orc-cloudflare preview --project DIR  compare release steps without executing them
+  orc-cloudflare adopt --project DIR    review and confirm transfer in a local terminal
+  orc-cloudflare undo --project DIR     confirm restoration of the previous owner
+
+Run commands take --run-id or --run-dir; with neither it is the run Orc started this
+session for. deploy publishes the site, so run it only when the user asked for
+a deploy in this run in their own words. Orc holds the Cloudflare sign-in and
+makes every request; nothing here prints or needs a token.
+"""
+import argparse
+import json
+import os
+import secrets
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+TOOL = "orc-cloudflare"
+
+
+def call(route, payload=None):
+    url = "http://127.0.0.1:%d/api/cloudflare%s" % (int(os.environ.get("ORC_UI_PORT") or 4173), route)
+    request = urllib.request.Request(url, data=None if payload is None else json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read()).get("error") or str(error)
+        except (ValueError, AttributeError):
+            detail = str(error)
+        raise SystemExit("%s: %s" % (TOOL, detail)) from None
+    except urllib.error.URLError as error:
+        raise SystemExit("%s: Orc could not be reached: %s" % (TOOL, error.reason)) from None
+
+
+def run_id(args):
+    found = Path(args.run_dir).expanduser().resolve().name if args.run_dir else args.run_id or os.environ.get("ORC_RUN_ID")
+    if not found:
+        raise SystemExit("%s: pass --run-dir or --run-id (ORC_RUN_ID is not set)" % TOOL)
+    return found
+
+
+def how(site):
+    if site.get("owner"):
+        return site["owner"].rstrip(".")
+    if site["builds"]:
+        return "Cloudflare deploys each push to %s" % (site["branch"] or "its branches")
+    return "Orc deploys it after each merge" if site["deployAfterMerge"] else "deploys only when asked"
+
+
+def show_site(site):
+    print("%s: %s. %s." % (site["name"], site["liveUrl"] or "no public address", how(site)))
+    if site.get("branch"):
+        print("  Branch: " + site["branch"])
+    if site.get("config"):
+        print("  %s (%s)" % (site["config"], site["environment"]))
+    show_steps(site)
+
+
+def show_steps(site):
+    for number, step in enumerate(site.get("steps", []), 1):
+        print("  %d. %s" % (number, step))
+    for step in site.get("manual", []):
+        print("  Operator: " + step)
+
+
+def handover(args):
+    project = str(Path(args.project).expanduser().resolve())
+    payload = {"project": project, "action": "preview"}
+    if args.command != "preview" and (not sys.stdin.isatty() or not sys.stdout.isatty()
+                                      or os.environ.get("ORC_RUN_ID")):
+        raise SystemExit("Only the owner can switch delivery from a local terminal outside a run.")
+    plan = call("/handover", payload)
+    adopting = plan["action"] == "adopt"
+    owners = ("project command", "Cloudflare plugin") if adopting else ("Cloudflare plugin", "project command")
+    print("Account: " + plan["account"])
+    print("%s · %s · %s · %s (%s)" % (plan["project"], plan["worker"], plan["branch"],
+                                      plan["config"], plan["environment"]))
+    print("Current owner: %s. Proposed owner: %s. Same ordered procedure after merge." % owners)
+    show_steps(plan)
+    print("No build, migration or deployment was run.")
+    if args.command == "preview":
+        return
+    if args.command != plan["action"]:
+        raise SystemExit("The proposed owner is already selected.")
+    phrase = args.command + " " + plan["worker"]
+    if input("Confirm the account, credentials, release files and triggers. Type '%s': " % phrase) != phrase:
+        raise SystemExit("No change.")
+    result = confirmed_call("/handover", {**payload, "action": args.command,
+                                         "approval": plan["id"], "confirm": phrase}, plan["id"] + " " + phrase)
+    print("Delivery owner: %s. Nothing was published." % result["owner"])
+
+
+def confirmed_call(route, payload, confirmation):
+    # Bind the local owner's one-use receipt to the action they confirmed.
+    folder = Path(os.environ.get("ORC_CONFIG_DIR") or Path.home() / ".orc") / "cloudflare"
+    nonce = secrets.token_hex(24)
+    receipt = folder / ("approval-" + nonce)
+    with receipt.open("x") as handle:
+        handle.write(confirmation)
+    try:
+        return call(route, {**payload, "receipt": nonce})
+    finally:
+        receipt.unlink(missing_ok=True)
+
+
+def show_build(build):
+    print("build %s: %s, %s at %s, %s" % (build["id"], build["state"], build["branch"] or "no branch",
+                                           build["commit"][:7] or "no commit", build["startedAt"] or "no date"))
+
+
+def sites(_args):
+    status = call("")
+    if not status["account"]:
+        raise SystemExit("%s: Cloudflare is not connected. The user can connect it in Settings, Plugins, Cloudflare." % TOOL)
+    print("Connected to %s." % status["account"]["name"])
+    for site in status["sites"]:
+        show_site(site)
+    if status["error"]:
+        print(status["error"])
+
+
+def status(args):
+    found = call("/run?" + urllib.parse.urlencode({"run": run_id(args)}))
+    show_site(found["site"])
+    deploy = found["deploy"]
+    if deploy:
+        print("This run's deploy: %s%s%s." % (deploy["state"], " at %s" % deploy["commit"] if deploy["commit"] else "",
+                                              ": %s" % deploy["error"].rstrip(".") if deploy["error"] else ""))
+    for build in found["builds"]:
+        show_build(build)
+
+
+def log(args):
+    query = {"run": run_id(args), **({"build": args.build} if args.build else {})}
+    found = call("/log?" + urllib.parse.urlencode(query))
+    if not found["build"]:
+        print("Cloudflare has no such build. A deploy Orc made itself logs to deploy.log in the run's folder.")
+        return
+    show_build(found["build"])
+    print("\n".join(found["lines"]))
+
+
+def deploy(args):
+    if args.reconciled and (not sys.stdin.isatty() or os.environ.get("ORC_RUN_ID")
+                            or input("Type 'checked' after verifying the live version and migration state: ") != "checked"):
+        raise SystemExit("Retry requires the owner's reconciliation in a local terminal.")
+    payload = {"runId": run_id(args), "reconciled": args.reconciled}
+    found = (confirmed_call("/deploy", payload, "checked " + payload["runId"])
+             if args.reconciled else call("/deploy", payload))
+    print("Orc is deploying %s. The run's Chat shows the deploy until it is live; tell the user in one line, and do "
+          "not wait for it." % found["site"])
+
+
+def main():
+    parser = argparse.ArgumentParser(prog=TOOL, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, func in (("sites", sites), ("status", status), ("log", log), ("deploy", deploy)):
+        command = commands.add_parser(name)
+        command.add_argument("--run-dir")
+        command.add_argument("--run-id")
+        if name == "deploy":
+            command.add_argument("--reconciled", action="store_true", help="Confirm the live release state before retry")
+        if name == "log":
+            command.add_argument("--build", help="a build's id, as status prints it")
+        command.set_defaults(func=func)
+    for name in ("preview", "adopt", "undo"):
+        command = commands.add_parser(name)
+        command.add_argument("--project", required=True)
+        command.set_defaults(func=handover)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

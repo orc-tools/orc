@@ -1,9 +1,9 @@
-"""Turn policy hook: automatically injects Campaign context.md, decisions.md,
-and living diagram paths into child runs spawned from or linked to a Campaign.
+"""Turn policy hook: automatically injects Project context.md, decisions.md,
+and living diagram paths into child runs spawned from or linked to a Project.
 """
 from __future__ import annotations
 
-import importlib.util
+from . import campaign_store, project_memory
 from pathlib import Path
 
 SETTLED = {"merged", "complete", "done", "cancelled"}
@@ -11,15 +11,11 @@ CONTEXT_LIMIT = 10000
 DECISIONS_LIMIT = 4000
 
 
-def _load_store_module():
-    path = Path(__file__).resolve().parent / "campaign_store.py"
-    spec = importlib.util.spec_from_file_location("orc_campaign_store_tp", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def guidance(config_dir, meta) -> str:
+    return "\n\n".join(filter(None, (project_guidance(config_dir, meta), project_memory.guidance(config_dir, meta))))
+
+
+def project_guidance(config_dir, meta) -> str:
     if not isinstance(meta, dict):
         return ""
     if meta.get("route") == "orchestration-worker":
@@ -27,8 +23,7 @@ def guidance(config_dir, meta) -> str:
     if str(meta.get("status") or "").lower() in SETTLED:
         return ""
     run_id = str(meta.get("runId") or "")
-    store_mod = _load_store_module()
-    store = store_mod.Store(Path(config_dir).expanduser())
+    store = campaign_store.Store(Path(config_dir).expanduser())
     cmeta = store.campaign_for_run(run_id, meta)
     if not cmeta:
         return ""
@@ -41,8 +36,8 @@ def guidance(config_dir, meta) -> str:
     linear = cmeta.get("linear") or {}
 
     lines = [
-        f"## Active Orc Campaign: {cmeta.get('name')} (`{slug}`)",
-        f"Campaign folder: `{folder}`",
+        f"## Active Orc Project: {cmeta.get('name')} (`{slug}`)",
+        f"Project folder: `{folder}`",
     ]
     if linear.get("projectName"):
         team = f" ({linear['teamName']})" if linear.get("teamName") else ""
@@ -55,7 +50,7 @@ def guidance(config_dir, meta) -> str:
     if context_text:
         if len(context_text) > CONTEXT_LIMIT:
             context_text = context_text[:CONTEXT_LIMIT].rstrip() + f"\n\n...(truncated; full file at `{folder / 'context.md'}`)"
-        lines.extend(["", "### Cached Campaign Context (`context.md`)", context_text])
+        lines.extend(["", "### Cached Project Context (`context.md`)", context_text])
 
     if decisions_text:
         if len(decisions_text) > DECISIONS_LIMIT:
@@ -68,7 +63,7 @@ def guidance(config_dir, meta) -> str:
 
     lines.extend([
         "",
-        "### Updating this Campaign",
+        "### Updating this Project",
         f"- Record newly discovered architecture notes, key files, or PR links in `context.md`: `orc-campaign update-context {slug} --append --text \"...\"`",
         f"- Log explicit scope or engineering decisions: `orc-campaign add-decision {slug} --kind included|excluded|decided --title \"...\" --rationale \"...\" --ref \"...\"`",
         f"- Update a living Mermaid diagram when architecture changes: `orc-campaign update-diagram {slug} --name flow.mmd --text \"...\"`",

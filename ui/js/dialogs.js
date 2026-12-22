@@ -2,10 +2,13 @@
 
 import { ncSwitchProject, refresh, reflectRunChange } from './panel-navigation.js';
 import { isStyleLoaded, loadStyles } from './lazy-css.js';
-import { $, announce, esc, nativeInput, presentRun, runs, setRuns, showToast, stateText, toast } from './core.js';
-import { focusControl, renderList } from './filters.js';
+import { $, EDIT_ICON, isOtherComputerWindow, announce, esc, nativeInput, presentRun, runs, setRuns, showToast, stateText, toast } from './core.js';
+import { beginCancel, focusControl, renderList, syncSettledRuns } from './filters.js';
 import { evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-state.js';
 import { playingScene } from './page-scene.js';
+import { githubRepoName, projectRepos, repoSize, readClone } from './project-repos.js';
+import { cancelPick, editProjectLocation, folderPicker, pickFolder, projectRequest } from './project-location.js';
+import { ensureGitIdentity } from './git-identity.js';
 import { attachPathComplete } from './path-complete.js';
 import { agentWorking } from './run-presentation.js';
 
@@ -63,8 +66,7 @@ let cancelDone = null;
 let cancelHooks = {};
 let cancelBusy = false;
 
-// The confirm says it is working while Orc cancels, and the dialog cannot be
-// dismissed half way.
+// Screens with their own progress feedback keep the dialog until the reply.
 function setCancelBusy(busy) {
   cancelBusy = busy;
   const confirm = $('cancel-confirm');
@@ -104,8 +106,8 @@ $('cancel-dismiss').onclick = () => cancelDialog.close();
 $('cancel-input').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); $('cancel-confirm').click(); }
 });
-// Cancels one run and mirrors it into the local cache. Resolves to the
-// server's reply, or `{ error }` when the run was not cancelled.
+// Restore may already have won by the time the interrupt finishes. Read
+// the current run state rather than replaying an old cancellation locally.
 async function postCancel(id, reason) {
   let res;
   try {
@@ -117,11 +119,6 @@ async function postCancel(id, reason) {
   if (!res || !res.ok) {
     const msg = res ? ((await res.json().catch(() => ({}))).error) : null;
     return { error: msg || 'Failed to cancel run.' };
-  }
-  const run = runs.find(r => r.id === id);
-  if (run && run.meta) {
-    run.meta.status = 'cancelled';
-    if (reason) run.meta.cancelReason = reason;
   }
   return res.json().catch(() => ({}));
 }
@@ -156,15 +153,28 @@ $('cancel-confirm').onclick = async () => {
   const { onCancelling, onFailed } = cancelHooks;
   setCancelBusy(true);
   onCancelling?.(id);
-  const reply = await postCancel(id, reason);
+  const request = postCancel(id, reason);
+  let finish;
+  if (!done) {
+    cancelTarget = null;
+    cancelDialog.close();
+    finish = beginCancel(id);
+  }
+  const reply = await request;
   const { error, stopped, closed, note } = reply;
-  setCancelBusy(false);
+  if (finish) {
+    if (!error) await syncSettledRuns();
+    finish();
+    renderList();
+  } else {
+    setCancelBusy(false);
+    if (!error) cancelDialog.close();
+  }
   if (error) {
     onFailed?.(id);
     return showToast(error);
   }
-  cancelDialog.close();
-  reflectRunChange(id);
+  refresh({ force: true });
   done?.(id, reply);
   if (!stopped && note) return surfaceStopNotices('Run cancelled', [note]);
   announce(closed ? 'Run cancelled — agent stopped'
@@ -264,7 +274,7 @@ async function cancelOtherCandidates(offer) {
     done += 1;
     if (!stopped && note) notes.push(note);
   }
-  renderList();
+  refresh({ force: true });
   const cancelled = `${done} other candidate${done === 1 ? '' : 's'} cancelled`;
   if (failed.length) alert(`${cancelled}. Not cancelled:\n\n${failed.join('\n')}`);
   if (notes.length) return surfaceStopNotices(cancelled, notes);
@@ -356,17 +366,15 @@ $('link-pr-confirm').onclick = async () => {
 // Project home's way in for a machine with no projects yet; Settings keeps its
 // own Add repo row for bulk setup.
 const addProjectDialog = $('add-project-dialog');
-const ADD_PROJECT_HINT = $('add-project-hint').textContent;
-// { cloneDir } while gh is signed in to GitHub, else null: the dialog then
-// takes folder paths only and never mentions GitHub.
+const projectPathExample = () => window.ORC_INSTANCE?.windows ? '/Projects/my-repo' : '~/Projects/my-repo';
+
+// Only Existing project needs GitHub. A signed-out search still finds local folders.
 let addProjectGithub = null;
 let addProjectPicked = null;
 let addProjectAskDir = false;
 let addProjectOpening = 0;
-const githubRepoName = text => {
-  const match = /^(?:(?:https?:\/\/|ssh:\/\/git@)github\.com\/|git@github\.com:)?([a-z\d][a-z\d-]*)\/([\w.][\w.-]*?)(?:\.git)?\/?$/i.exec(text.trim());
-  return match ? `${match[1]}/${match[2]}` : '';
-};
+let linkedClone = null;
+let addProjectCompletion = null;
 // The repo the field names: the one picked from the list, or a typed
 // owner/name or GitHub URL.
 function addProjectRepo() {
@@ -380,36 +388,224 @@ function setAddProjectError(msg) {
   const el = $('add-project-error');
   el.textContent = msg || '';
   el.hidden = !msg;
-  nativeInput($('add-project-input'), { 'aria-invalid': msg ? 'true' : 'false' });
+  nativeInput(newMode() ? newName : existingInput, { 'aria-invalid': msg ? 'true' : 'false' });
 }
 function renderAddProjectClone() {
+  if (newMode()) return;
   const repo = addProjectRepo();
+  const waiting = addProjectPicked && !addProjectGithub && existingInput.value === addProjectPicked.name;
+  if (!addProjectDialog.hasAttribute('data-cloning')) confirmProject.disabled = Boolean(waiting);
   const cloning = repo && !repo.project;
   const dir = addProjectGithub?.cloneDir;
-  const askDir = Boolean(cloning && (addProjectAskDir || !dir));
+  const creating = cloning && addProjectGithub?.createCloneDir;
+  const askDir = Boolean(cloning && !window.ORC_INSTANCE?.windows && (addProjectAskDir || !dir));
   $('add-project-clone').hidden = !repo || askDir;
-  $('add-project-clone-change').hidden = !cloning;
+  $('add-project-clone-change').hidden = !cloning || Boolean(window.ORC_INSTANCE?.windows);
   $('add-project-dir-row').hidden = !askDir;
+  const size = cloning && repoSize(repo);
+  $('add-project-size').hidden = !size;
+  $('add-project-size').textContent = size ? `Estimated repo size ${size}` : '';
   if (repo?.project) $('add-project-clone-text').textContent = `${repo.name} is already on this machine at ${repo.project}.`;
+  else if (cloning && !dir && window.ORC_INSTANCE?.windows) $('add-project-clone-text').textContent = 'Check the Ubuntu drive in Settings → Projects.';
+  else if (creating) $('add-project-clone-text').textContent = `Orc will create ${dir} in Ubuntu and clone ${repo.name.split('/')[1]} there.`;
   else if (cloning && !askDir) $('add-project-clone-text').textContent = `Clones into ${dir}/${repo.name.split('/')[1]}.`;
   if (askDir) $('add-project-dir-label').textContent = `Folder to clone ${repo.name} into`;
-  $('add-project-confirm').textContent = cloning ? 'Clone and add' : 'Add project';
+  confirmProject.textContent = waiting && !githubReady ? 'Checking GitHub…'
+    : creating ? 'Create folder and clone' : cloning || waiting ? 'Clone and add' : 'Add project';
 }
-async function searchAddProjectRepos(query) {
-  try {
-    const res = await fetch('/api/github-repos?q=' + encodeURIComponent(query));
-    return res.ok ? (await res.json()).repos || [] : [];
-  } catch {
-    return [];
+
+const cloneLog = $('clone-log');
+const cloneLines = cloneLog.querySelector('pre');
+function clearCloneLog() {
+  cloneLog.hidden = true;
+  cloneLog.open = false;
+  cloneLines.textContent = '';
+}
+function showCloneProgress({ step, percent, received, line }) {
+  const value = percent == null ? '' : `${percent}%`;
+  const bytes = received ? `${received.replace(/(\.\d*?)0+ /, '$1 ').replace('. ', ' ')} received` : '';
+  if ($('clone-step').textContent !== step) $('clone-step').textContent = step;
+  $('clone-count').textContent = [value, bytes].filter(Boolean).join(' · ');
+  const track = $('clone-track');
+  track.hidden = !value;
+  if (value) {
+    track.setAttribute('aria-valuenow', percent);
+    track.style.setProperty('--progress', value);
+  }
+  if (line) {
+    const follow = !cloneLog.open || cloneLines.scrollHeight - cloneLines.scrollTop <= cloneLines.clientHeight + 2;
+    cloneLog.hidden = false;
+    cloneLines.append(document.createTextNode(line + '\n'));
+    if (cloneLines.childNodes.length > 100) cloneLines.firstChild.remove();
+    if (follow) cloneLines.scrollTop = cloneLines.scrollHeight;
   }
 }
+cloneLog.addEventListener('toggle', () => {
+  if (cloneLog.open) cloneLines.scrollTop = cloneLines.scrollHeight;
+});
+function setCloning(repo, folder) {
+  addProjectDialog.toggleAttribute('data-cloning', !!repo);
+  addProjectDialog.setAttribute('heading', repo ? `Cloning ${repo.name}` : 'Add project');
+  $('clone-progress').hidden = !repo;
+  if (!repo) return;
+  clearCloneLog();
+  const destination = `${folder.replace(/[\\/]+$/, '')}/${repo.name.split('/')[1]}`;
+  $('clone-location').textContent = [destination, $('add-project-size').textContent].filter(Boolean).join(' · ');
+  showCloneProgress({ step: 'Connecting to GitHub…' });
+}
+const mode = $('add-project-mode');
+const newName = $('new-project-name');
+const existingInput = $('add-project-input');
+const confirmProject = $('add-project-confirm');
+const browse = $('add-project-browse');
+const noMatches = $('add-project-new');
+const useExisting = $('new-project-existing');
+const newMode = () => mode.value === 'new';
+const plainName = text => /^[^~.\\/:*?"<>|\x00-\x1f][^\\/:*?"<>|\x00-\x1f]*$/u.test(text) && !text.endsWith('.');
+let preview = null;
+let previewRevision = 0;
+let previewTimer;
+let writing = false;
+let githubReady = false;
+
+function clearPreview() {
+  clearTimeout(previewTimer);
+  previewRevision++;
+  preview = null;
+  useExisting.hidden = true;
+}
+
+function previewProject(message = '') {
+  clearPreview();
+  const revision = previewRevision;
+  const name = newName.value.trim();
+  const note = $('new-project-preview');
+  setAddProjectError(message);
+  confirmProject.disabled = true;
+  note.textContent = name ? 'Checking folder…' : 'Type a name. Orc will choose a folder for you.';
+  previewTimer = setTimeout(async () => {
+    try {
+      const result = await projectRequest(name ? 'preview' : 'location', { name });
+      if (revision !== previewRevision) return;
+      const path = document.createElement('code');
+      path.textContent = result.path || result.directory;
+      const where = window.ORC_INSTANCE?.windows ? ' in Ubuntu' : '';
+      if (!name) {
+        note.replaceChildren('Type a name. Orc will save your project in ', path, where + '.');
+      } else if (result.existing) {
+        note.replaceChildren(path, ' already exists. Use that folder or change the name.');
+        useExisting.hidden = false;
+        useExisting.onclick = () => {
+          setExistingPath(result.path);
+          switchProjectMode('existing', true);
+        };
+      } else {
+        note.replaceChildren('Orc will create ', path, where + '.', result.missing ? ' Orc will also create the parent folder.' : '');
+        preview = { name, path: result.path };
+        confirmProject.disabled = false;
+      }
+    } catch (error) {
+      if (revision !== previewRevision) return;
+      note.textContent = 'Check the name or edit the default location.';
+      setAddProjectError(error.message);
+    }
+  }, name ? 160 : 0);
+}
+
+function setExistingPath(path) {
+  existingInput.value = path;
+  addProjectComplete?.close();
+  addProjectPicked = null;
+  noMatches.hidden = true;
+  setAddProjectError('');
+  renderAddProjectClone();
+}
+
+function switchProjectMode(value, focus = false) {
+  clearPreview();
+  cancelPick(browse);
+  addProjectComplete?.close();
+  dirComplete?.close();
+  noMatches.hidden = true;
+  mode.value = value;
+  $('existing-project').hidden = newMode();
+  $('new-project').hidden = !newMode();
+  setAddProjectError('');
+  clearCloneLog();
+  const query = existingInput.value.trim();
+  if (newMode()) {
+    linkedClone = null;
+    if (plainName(query)) newName.value = query;
+    confirmProject.textContent = 'Create project';
+    previewProject();
+    if (focus) newName.focus();
+  } else {
+    if (!query || plainName(query)) existingInput.value = newName.value;
+    confirmProject.disabled = false;
+    renderAddProjectClone();
+    if (focus) existingInput.focus();
+  }
+}
+
+async function createProject() {
+  const target = preview;
+  const current = () => target === preview && newMode() && addProjectDialog.open && target.name === newName.value.trim();
+  if (!target || !current() || confirmProject.disabled) return;
+  confirmProject.disabled = true;
+  setAddProjectError('');
+  let result, started = false;
+  try {
+    if (!await ensureGitIdentity({ newProject: true }, current) || !current()) return;
+    started = writing = true;
+    addProjectDialog.toggleAttribute('no-close', true);
+    $('add-project-cancel').disabled = newName.disabled = $('new-project-edit').disabled = true;
+    $('add-project-choice').inert = true;
+    confirmProject.textContent = 'Creating…';
+    result = await projectRequest('create', target);
+  } catch (error) {
+    if (!current()) return;
+    if (error.body?.refresh || error.body?.existing) previewProject(error.message);
+    else setAddProjectError(error.message);
+  } finally {
+    if (started) {
+      writing = false;
+      $('add-project-choice').inert = false;
+      addProjectDialog.removeAttribute('no-close');
+      $('add-project-cancel').disabled = newName.disabled = $('new-project-edit').disabled = false;
+      confirmProject.textContent = 'Create project';
+    }
+    if (current()) confirmProject.disabled = false;
+  }
+  if (result?.key) finishProject(result, addProjectCompletion);
+}
+
+nativeInput(newName, { autocomplete: 'off', spellcheck: 'false' });
+newName.addEventListener('input', () => previewProject());
+mode.addEventListener('change', () => switchProjectMode(mode.value));
+noMatches.onclick = () => switchProjectMode('new', true);
+$('new-project-edit').innerHTML = EDIT_ICON;
+$('new-project-edit').onclick = () => editProjectLocation(() => {
+  if (newMode() && addProjectDialog.open) previewProject();
+});
+addProjectDialog.addEventListener('cancel', event => { if (writing) event.preventDefault(); });
+addProjectDialog.addEventListener('close', () => {
+  if (addProjectDialog.open) return;
+  clearPreview();
+  cancelPick(browse);
+});
+
 nativeInput($('add-project-input'), { autocomplete: 'off', spellcheck: 'false' });
 nativeInput($('add-project-dir'), { autocomplete: 'off', spellcheck: 'false' });
 const addProjectComplete = attachPathComplete($('add-project-input'), {
   after: $('add-project-field'),
+  onPath: () => setAddProjectError(''),
   repos: {
-    search: query => (addProjectGithub ? searchAddProjectRepos(query) : []),
+    search: async query => addProjectGithub ? (await projectRepos(query)).repos : [],
+    empty(name) {
+      if (githubReady && !newMode() && plainName(name) && !isOtherComputerWindow()) noMatches.hidden = false;
+    },
     pick(repo) {
+      noMatches.hidden = true;
       addProjectPicked = repo;
       $('add-project-input').value = repo.name;
       setAddProjectError('');
@@ -417,39 +613,20 @@ const addProjectComplete = attachPathComplete($('add-project-input'), {
     },
   },
 });
-attachPathComplete($('add-project-dir'));
-$('add-project-input').addEventListener('input', renderAddProjectClone);
-// The Mac and Windows apps open the system's folder picker; a browser tab or
-// a phone has none, so it keeps the typed path.
-const addProjectFolderPicker = () => window.orcWindowsPickFolder || window.webkit?.messageHandlers?.orcPickFolder;
-let addProjectPicking = false;
-// The app answers with the chosen folder's path, or null when cancelled.
-window.orcFolderPicked = path => {
-  const waiting = addProjectPicking;
-  addProjectPicking = false;
-  $('add-project-browse').disabled = false;
-  // A late answer after the dialog closed, or a cancel, changes nothing.
-  if (!waiting || !addProjectDialog.open || typeof path !== 'string' || !path) return;
-  const input = $('add-project-input');
-  input.value = path;
-  addProjectComplete?.close();
+const dirComplete = attachPathComplete($('add-project-dir'));
+existingInput.addEventListener('input', () => {
+  cancelPick(browse);
+  noMatches.hidden = true;
   addProjectPicked = null;
   setAddProjectError('');
+  clearCloneLog();
   renderAddProjectClone();
-  input.focus();
-};
-$('add-project-browse').onclick = () => {
-  const picker = addProjectFolderPicker();
-  if (!picker || addProjectPicking) return;
-  addProjectPicking = true;
-  $('add-project-browse').disabled = true;
-  try {
-    picker.postMessage({ action: 'pick' });
-  } catch {
-    addProjectPicking = false;
-    $('add-project-browse').disabled = false;
-  }
-};
+});
+browse.onclick = () => pickFolder(browse, path => {
+  if (!addProjectDialog.open || newMode()) return;
+  setExistingPath(path);
+  existingInput.focus();
+});
 $('add-project-clone-change').onclick = () => {
   addProjectAskDir = true;
   $('add-project-dir').value = addProjectGithub?.cloneDir ? `${addProjectGithub.cloneDir}/` : '';
@@ -457,59 +634,93 @@ $('add-project-clone-change').onclick = () => {
   $('add-project-dir').focus();
 };
 
-export function openAddProject(path = '') {
+export function openAddProject(path = '', picked = null, github = null, clone = null, onAdded = null, startNew = false) {
+  if (writing) return;
+  if (addProjectDialog.hasAttribute('data-cloning')) {
+    addProjectDialog.show();
+    return;
+  }
+  addProjectCompletion = onAdded;
+  linkedClone = clone && githubRepoName(path) === path ? { ...clone, repo: path } : null;
+  addProjectGithub = github;
+  clearCloneLog();
+  $('add-project-input').setAttribute('placeholder', `my-repo or ${projectPathExample()}`);
   $('add-project-input').value = path;
   $('add-project-dir').value = '';
-  addProjectPicked = null;
+  addProjectPicked = picked;
   addProjectAskDir = false;
+  cancelPick(browse);
+  addProjectComplete?.close();
+  dirComplete?.close();
+  githubReady = false;
+  browse.hidden = !folderPicker();
+  $('add-project-choice').hidden = isOtherComputerWindow();
+  mode.value = 'existing';
+  newName.value = '';
+  clearPreview();
+  $('new-project').hidden = true;
+  $('existing-project').hidden = false;
+  noMatches.hidden = true;
+  confirmProject.disabled = false;
   setAddProjectError('');
-  $('add-project-confirm').disabled = false;
-  // An answer to a pick from an earlier opening is ignored.
-  addProjectPicking = false;
-  $('add-project-browse').disabled = false;
-  $('add-project-browse').hidden = !addProjectFolderPicker();
   renderAddProjectClone();
   const mine = ++addProjectOpening;
   const showDialog = () => {
     addProjectDialog.show();
-    $('add-project-input').focus();
+    if (startNew && !isOtherComputerWindow()) switchProjectMode('new', true);
+    else existingInput.focus();
   };
-  if (isStyleLoaded('/settings.css')) showDialog();
-  else loadStyles(['/settings.css']).then(() => {
+  const ready = isStyleLoaded('/settings.css') ? Promise.resolve() : loadStyles(['/settings.css']);
+  ready.then(() => {
     if (mine === addProjectOpening) showDialog();
   });
-  fetch('/api/github-repos').then(res => (res.ok ? res.json() : null)).catch(() => null).then(body => {
+  Promise.all([ready, github || projectRepos()]).then(([, body]) => {
     if (mine !== addProjectOpening) return;
-    addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '' } : null;
-    $('add-project-hint').textContent = addProjectGithub
-      ? 'Choose the project’s folder, type its name to find it on this machine or its repo on GitHub, or paste the path. Orc starts new conversations there.'
-      : ADD_PROJECT_HINT;
+    addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '', createCloneDir: body.createCloneDir } : null;
+    githubReady = true;
+    $('add-project-label').textContent = addProjectGithub ? 'Find a folder or GitHub repo' : 'Find a folder';
+    $('add-project-hint').textContent = window.ORC_INSTANCE?.windows
+      ? 'Orc copies Windows folders into Ubuntu and keeps the originals.'
+      : 'Type a name to search or paste a folder path' + (addProjectGithub ? ' or GitHub link.' : '.');
+    if (newMode()) return;
     renderAddProjectClone();
+    if (addProjectDialog.open && picked && addProjectPicked === picked && !addProjectGithub && existingInput.value === picked.name) {
+      setAddProjectError('Check your connection and sign in to GitHub on this computer, then reopen the clone option.');
+    } else if (linkedClone && addProjectGithub && addProjectDialog.open && existingInput.value === linkedClone.repo) {
+      if (!$('add-project-dir-row').hidden) $('add-project-dir').focus();
+      else if (addProjectGithub.createCloneDir) $('add-project-confirm').focus();
+      else $('add-project-confirm').click();
+    }
     // A name carried in from the palette lists its matches straight away.
-    if (path) addProjectComplete?.suggest();
+    if (!picked && $('add-project-input').value) addProjectComplete?.suggest();
   });
 }
 window.orcOpenAddProject = openAddProject;
+window.orcOpenNewProject = () => openAddProject('', null, null, null, null, true);
 $('add-project-cancel').onclick = () => addProjectDialog.close();
-for (const id of ['add-project-input', 'add-project-dir']) {
+for (const id of ['add-project-input', 'add-project-dir', 'new-project-name']) {
   $(id).addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); $('add-project-confirm').click(); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); confirmProject.click(); }
   });
 }
-$('add-project-confirm').onclick = async () => {
+confirmProject.onclick = async () => {
+  if (newMode()) return createProject();
   const path = $('add-project-input').value.trim();
   const repo = addProjectRepo();
   const cloning = repo && !repo.project;
+  const onAdded = addProjectCompletion;
+  const clone = cloning && linkedClone?.repo === repo.name ? linkedClone : null;
   const askDir = !$('add-project-dir-row').hidden;
   const dir = $('add-project-dir').value.trim();
+  const example = projectPathExample();
   if (!path) {
-    setAddProjectError('Type a project’s name and pick it from the list, or enter the path of a folder, like ~/Projects/my-repo.');
+    setAddProjectError(`Type a project’s name and pick it from the list, or enter the path of a folder, like ${example}.`);
     $('add-project-input').focus();
     return;
   }
   const windowsPath = window.ORC_INSTANCE?.windows && /^(?:[A-Z]:[\\/]|\\\\(?:wsl\.localhost|wsl\$)\\)/i.test(path);
   if (!repo && !windowsPath && !/^~?\//.test(path)) {
-    setAddProjectError(`Pick a folder${addProjectGithub ? ' or repo' : ''} from the list, or enter the path of a folder, like ~/Projects/my-repo.`);
+    setAddProjectError(`Pick a folder${addProjectGithub ? ' or repo' : ''} from the list, or enter the path of a folder, like ${example}.`);
     $('add-project-input').focus();
     return;
   }
@@ -519,18 +730,20 @@ $('add-project-confirm').onclick = async () => {
     return;
   }
   $('add-project-confirm').disabled = true;
-  if (cloning) $('add-project-confirm').textContent = 'Cloning…';
+  if (cloning) setCloning(repo, askDir ? dir : addProjectGithub.cloneDir);
   setAddProjectError('');
   let body = {};
   try {
     const res = await fetch(cloning ? '/api/project-clone' : '/api/project-add', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: cloning ? 'application/x-ndjson' : 'application/json' },
       body: JSON.stringify(cloning ? { repo: repo.name, ...(askDir ? { dir } : {}) } : { path: repo?.project || path }),
     });
-    body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    const { status, result } = await readClone(res, showCloneProgress);
+    body = result;
+    if (status >= 400 || !body.key) throw new Error(body.error || `HTTP ${status}`);
   } catch (e) {
+    if (cloning) setCloning(null);
     $('add-project-confirm').disabled = false;
     // The server could not tell where this machine keeps its projects.
     if (body.code === 'clone-dir-needed') {
@@ -539,17 +752,25 @@ $('add-project-confirm').onclick = async () => {
     }
     renderAddProjectClone();
     setAddProjectError(cloning ? `Couldn’t clone ${repo.name}: ${e.message}` : `Couldn’t add project: ${e.message}`);
+    if (!addProjectDialog.open) {
+      toast($('add-project-error').textContent, { tone: 'error', actions: [{ label: 'Retry', onClick: () => addProjectDialog.show() }] });
+      return;
+    }
     (cloning && !$('add-project-dir-row').hidden ? $('add-project-dir') : $('add-project-input')).focus();
     return;
   }
-  addProjectDialog.close();
-  // Welcome keeps its place and folds its project step; anywhere else the
-  // composer opens on the new project.
-  if (location.hash !== '#welcome') ncSwitchProject(body.key);
-  // Welcome and a composer prompt held for a project pick up from here.
-  document.dispatchEvent(new CustomEvent('orc:project-added', { detail: { key: body.key } }));
-  announce(body.cloned ? `Cloned and added ${body.key}` : body.added ? `Added ${body.key}` : `${body.key} is already a project`);
+  if (cloning) setCloning(null);
+  finishProject(body, onAdded, clone, repo);
 };
+
+function finishProject(body, onAdded, clone = null, repo = null) {
+  addProjectDialog.close();
+  if (onAdded) onAdded(body, repo);
+  else if (location.hash !== '#welcome') ncSwitchProject(body.key, clone?.launchKey);
+  // Notify Welcome and linked clone listeners after selecting the project.
+  document.dispatchEvent(new CustomEvent('orc:project-added', { detail: { key: body.key, linkedClone: !!clone, missingAgent: clone?.missingAgent } }));
+  announce(body.cloned ? `Cloned and added ${body.key}` : body.added ? `Added ${body.key}` : `${body.key} is already a project`);
+}
 
 // ---- merge queue modal ----
 // A print-queue view of the repo's merge queue: every entry read from queue

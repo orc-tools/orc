@@ -12,14 +12,25 @@ import json
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 
+import zerohands_review
+from iso_time import iso_epoch
 from keychain_secrets import _locked, _write_json
+from run_pull_request import key_for_url
 
 UPDATES_FILE = "pr-updates.json"
 LOCK_FILE = ".pr-updates.lock"
 ITEMS_MAX = 50
 REVIEW_RANK = {"waiting": 0, "picked-up": 1, "approved": 2}
+# A GitHub login's picture, without a call: GitHub redirects it to the avatar.
+GITHUB_PICTURE = "https://github.com/%s.png?size=64"
+# How long a review may run, or a request wait for one, before the run stops
+# reading as with the review bot (ASKED_WATCH_MS in ui/js/pr-status.js).
+REVIEW_WAIT_SECONDS = 2 * 60 * 60
+# The reviewer's workflow run states that mean it still has the PR.
+REVIEWER_LIVE = ("queued", "reviewing")
 # A run that takes no more work on its PR; its saved review state no longer applies.
 CLOSED_STATUSES = ("cancelled", "merged", "merged-to-parent")
 # The cards that bring review comments a round can address.
@@ -67,9 +78,21 @@ def review_state(row):
     return "waiting"
 
 
+def _https(url):
+    return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+def slack_pictures(slack):
+    """Each Slack reactor's picture by name, as the Pull requests plugin found it."""
+    people = (slack or {}).get("people") or []
+    return {person["name"]: _https(person.get("avatarUrl")) for person in people
+            if isinstance(person, dict) and isinstance(person.get("name"), str) and _https(person.get("avatarUrl"))}
+
+
 def facts(row):
     """What a later read is compared against."""
-    return {
+    pictures = slack_pictures(row.get("slack"))
+    result = {
         "url": row.get("url"),
         "number": row.get("number"),
         "requested": sorted(_people(row.get("requestedReviewers"))),
@@ -80,6 +103,11 @@ def facts(row):
         "slackBy": list((row.get("slack") or {}).get("by") or []),
         "review": review_state(row),
     }
+    if pictures:
+        result["slackPictures"] = pictures
+    if row.get("zerohands"):
+        result["zerohands"] = row["zerohands"]
+    return result
 
 
 def changes(previous, row, channel=None):
@@ -145,11 +173,33 @@ def record(run_dir, rows, channel=None, now=None):
         cards.sort(key=lambda card: card["at"])
         if prs == saved and not cards:
             return False, []
-        result = {"prs": prs, "items": (items + cards)[-ITEMS_MAX:]}
-        if cards or data.get("attentionAt"):
-            result["attentionAt"] = now if cards else data["attentionAt"]
-        _write_json(os.path.join(run_dir, UPDATES_FILE), result)
+        data["prs"] = prs
+        _save_updates(run_dir, data, items, cards, now)
         return True, cards
+
+
+def _save_updates(run_dir, data, items, cards, now):
+    """A label can arrive after its review. Retire covered bot cards without
+    clearing a person's unread feedback or losing the saved history."""
+    verdicts = {pr["url"]: pr.get("zerohands", {}) for pr in (data.get("prs") or {}).values()
+                if isinstance(pr, dict) and pr.get("url")}
+    unread = set(data.get("unreadIds", ()))
+    if data.get("attentionAt") and "unreadIds" not in data:
+        unread.update(item["id"] for item in items if item.get("id") and item.get("kind") not in PUSH_KINDS + ("body-updated",))
+    unread.update(card["id"] for card in cards)
+    data["items"] = (items + cards)[-ITEMS_MAX:]
+    for item in data["items"]:
+        if item.get("bot") and zerohands_review.covered_by_approval(
+                verdicts.get(item.get("prUrl"), {}), item.get("who"), item.get("at")):
+            item["superseded"] = True
+            item.setdefault("addressedAt", now)
+    data["unreadIds"] = [item["id"] for item in data["items"]
+                         if not item.get("superseded") and item.get("id") in unread]
+    if data["unreadIds"]:
+        data["attentionAt"] = now if cards else data.get("attentionAt", now)
+    else:
+        data.pop("attentionAt", None)
+    _write_json(os.path.join(run_dir, UPDATES_FILE), data)
 
 
 def note(run_dir, kind, url=None, now=None, push=None):
@@ -169,7 +219,7 @@ def note(run_dir, kind, url=None, now=None, push=None):
         return card
 
 
-def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None):
+def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None, bot=None, risk=None):
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
         items = data.get("items") or []
@@ -178,8 +228,9 @@ def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None):
         now = _now()
         card = {"id": key, "kind": kind, "message": message, "prUrl": pr_url, "url": url,
                 "at": event_at or now, "number": int(pr_url.rsplit("/", 1)[1])}
-        data.update(items=(items + [card])[-ITEMS_MAX:], attentionAt=now)
-        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        if bot:
+            card.update(who=bot, bot=True, risk=risk)
+        _save_updates(run_dir, data, items, [card], now)
 
 
 def acknowledge(run_dir):
@@ -188,25 +239,96 @@ def acknowledge(run_dir):
         return False
     with _locked(run_dir, LOCK_FILE):
         data = _read(run_dir)
+        data.pop("unreadIds", None)
         if not data.pop("attentionAt", None):
             return False
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return True
 
 
-def summary(run_dir, meta):
+def record_reviewer_runs(run_dir, runs):
+    """Save where the review bot's workflow run stands on each PR, keyed by PR
+    URL (zerohands_review.progress). A None, which is gh not answering, keeps
+    what was saved. Returns (changed, finished): whether anything moved, and
+    whether a review ended since the last read."""
+    with _locked(run_dir, LOCK_FILE):
+        data = _read(run_dir)
+        saved = data.get("reviewerRuns") if isinstance(data.get("reviewerRuns"), dict) else {}
+        current, finished = dict(saved), False
+        for url, run in runs.items():
+            key = key_for_url(url)
+            if not key or run is None:
+                continue
+            finished |= key in saved and run.get("state") == "finished" and run != saved[key]
+            current[key] = run
+        if current == saved:
+            return False, False
+        data["reviewerRuns"] = current
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return True, finished
+
+
+def _posted_at(data, pr, key, login):
+    """When the review bot last said something on the PR, as far as the run
+    has read, in epoch seconds (0 when it has not)."""
+    times = [at for name, at in (pr.get("feedback") or {}).items() if zerohands_review.is_login(name, login)]
+    times.append((pr.get("zerohands") or {}).get("reviewedAt"))
+    times += [item.get("at") for item in data.get("items") or []
+              if isinstance(item, dict) and item.get("bot") and zerohands_review.is_login(item.get("who"), login)
+              and key_for_url(item.get("prUrl")) == key]
+    return max((iso_epoch(at) or 0 for at in times), default=0)
+
+
+def _with_reviewer(data, meta, prs, now):
+    """(name, until) while the review bot has one of the run's PRs, else None.
+    It has a PR while its workflow run there is queued or running, or a review
+    you asked for is unanswered, and it has not posted since."""
+    request = meta.get("reviewRequest") if isinstance(meta.get("reviewRequest"), dict) else {}
+    asked_key = key_for_url(request.get("pr")) if isinstance(request.get("pr"), str) else None
+    saved = data.get("reviewerRuns") if isinstance(data.get("reviewerRuns"), dict) else {}
+    runs = {key: run for key, run in saved.items() if isinstance(run, dict)}
+    if not asked_key and not any(run.get("state") in REVIEWER_LIVE for run in runs.values()):
+        return None
+    config = zerohands_review.reviewer()
+    if not config:
+        return None
+    by_key = {key_for_url(pr.get("url")): pr for pr in prs}
+    since = []
+    # The request's own PR counts only before the first read: after it, a PR
+    # that is not listed has merged or closed, and its run is no longer read.
+    for key in (set(by_key) or {asked_key}) - {None}:
+        run = runs.get(key) or {}
+        started = iso_epoch(run.get("startedAt"))
+        posted = _posted_at(data, by_key.get(key) or {}, key, config["login"])
+        if run.get("state") in REVIEWER_LIVE and started and posted < started:
+            since.append(started)
+        asked = iso_epoch(request.get("at")) if key == asked_key else None
+        # A finished run that started after the request answered it, pass or
+        # fail; the minute covers the two clocks disagreeing.
+        if asked and posted < asked and not (run.get("state") == "finished" and started and started >= asked - 60):
+            since.append(asked)
+    until = max(since, default=0) + REVIEW_WAIT_SECONDS
+    return (zerohands_review.display_name(config), until) if until > now else None
+
+
+def summary(run_dir, meta, now=None):
     """The review state of the run's open PRs for the run list, or None. A
-    run with several PRs is approved only when every one is."""
+    run with several PRs is approved only when every one is. ``reviewing``
+    names the review bot while it has one of them."""
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") == "closed":
         return None
-    if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
+    saved = os.path.exists(os.path.join(run_dir, UPDATES_FILE))
+    if not saved and not meta.get("reviewRequest"):
         return None
-    data = _read(run_dir)
+    data = _read(run_dir) if saved else {}
     prs = [pr for pr in (data.get("prs") or {}).values() if isinstance(pr, dict)]
     states = [pr.get("review") for pr in prs]
-    if not states:
+    reviewing = _with_reviewer(data, meta, prs, time.time() if now is None else now)
+    if not states and not reviewing:
         return None
-    if "changes_requested" in states:
+    if not states:
+        state = "waiting"
+    elif "changes_requested" in states:
         state = "changes_requested"
     elif all(value == "approved" for value in states):
         state = "approved"
@@ -214,16 +336,26 @@ def summary(run_dir, meta):
         state = "picked-up"
     else:
         state = "waiting"
-    # Who got it there: the approvers once approved, else whoever reacted in Slack.
-    by = []
+    # Who got it there: the approvers once approved, else the people asked
+    # to review on GitHub; then whoever reacted in Slack. GitHub people show
+    # their GitHub picture, Slack people the one the plugin found.
+    people = {}
     for pr in prs:
-        if state == "approved":
-            by += pr.get("approvedBy") or []
+        logins = pr.get("approvedBy") if state == "approved" else pr.get("requested") if state == "picked-up" else []
+        for login in logins or []:
+            people.setdefault(login, GITHUB_PICTURE % login)
         if pr.get("slack") == state:
-            by += pr.get("slackBy") or []
+            pictures = pr.get("slackPictures") or {}
+            for name in pr.get("slackBy") or []:
+                if not people.get(name):
+                    people[name] = pictures.get(name)
     result = {"state": state, "attention": bool(data.get("attentionAt"))}
-    if by and state in ("picked-up", "approved"):
-        result["by"] = list(dict.fromkeys(by))
+    if people and state in ("picked-up", "approved"):
+        result["by"] = list(people)
+        result["people"] = [{"name": name, **({"avatarUrl": url} if url else {})} for name, url in people.items()]
+    if reviewing:
+        result["reviewing"] = reviewing[0]
+        result["reviewingUntil"] = datetime.fromtimestamp(reviewing[1], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return result
 
 
@@ -331,12 +463,21 @@ def _push_failures(cards):
     return shown
 
 
+def items(run_dir):
+    """Every saved card, oldest first, as recorded."""
+    return [card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]
+
+
 def view(run_dir, meta=None):
     """The run's cards as Chat shows them (see ``_shown`` and
     ``_push_failures``), oldest first."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return []
-    entries = _push_failures(_shown([card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]))
+    data = _read(run_dir)
+    risks = {pr.get("url"): pr["zerohands"].get("risk") for pr in (data.get("prs") or {}).values()
+             if isinstance(pr, dict) and pr.get("zerohands")}
+    entries = _push_failures(_shown([card for card in data.get("items") or []
+                                     if isinstance(card, dict) and not card.get("superseded")]))
     cards = [card for card, _ids in entries]
     addressable = _addressable(cards, meta)
     result = []
@@ -350,6 +491,9 @@ def view(run_dir, meta=None):
             item["who"] = _name(card)
             if card.get("bot"):
                 item["bot"] = True
+                risk = risks.get(card.get("prUrl"), card.get("risk"))
+                if risk and zerohands_review.is_reviewer(item["who"]):
+                    item["text"] += f" · {risk} risk"
         elif card.get("kind") == "github-discussion":
             author = re.fullmatch(r"(\S+) (?:reviewed|commented on) your PR", item["text"])
             if author:

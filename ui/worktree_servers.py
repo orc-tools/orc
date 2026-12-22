@@ -317,14 +317,18 @@ def launch_server(repo: Path, worktree: dict, state_dir: Path, save,
     # Dev servers can shift ports after losing the bind race.
     band = list(range(config["port"],
                       min(config["port"] + SERVER_PORT_SPAN, 65536)))
+    band.remove(port)
+    band.insert(0, port)
     pgid = host.process_group(process.pid)
     deadline = time.monotonic() + config["readyTimeout"]
     exit_grace = None
     owned = None
     while time.monotonic() < deadline:
         found = announced_ports(log, log_offset)
-        candidates = found + [candidate for candidate in [port] + band
-                              if candidate not in found]
+        # On WSL a refused connection can take a second per idle port.
+        # Scan the band once so the next poll can see a late listener.
+        live = host.listening_ports(band)
+        candidates = found + [p for p in band if p in live and p not in found]
         owned = owned_port(worktree, candidates, pgid)
         if owned is not None:
             break

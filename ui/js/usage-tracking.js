@@ -6,12 +6,12 @@ const EVENT_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
 const PROP_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const SEGMENT_MAX = 60;
 const APP_ROUTES = {
-  '': 'Home', 'new': 'New conversation', 'tickets': 'New conversation', 'stats': 'Activity',
+  '': 'Home', 'new': 'New conversation', 'new-theme': 'Theme creator', 'tickets': 'New conversation', 'stats': 'Activity',
   'settings': 'Settings', 'changelog': 'Changelog',
   'servers': 'Servers', 'prs': 'Pull requests', 'gallery': 'Gallery',
   'calendar': 'Calendar', 'timings': 'Activity',
 };
-const SPECIAL_TABS = { __chat__: 'Chat', __control__: 'Control', __shots__: 'Shots', __review__: 'Your review', 'diff.patch': 'Diff' };
+const SPECIAL_TABS = { __chat__: 'Chat', __qa__: 'QA', __control__: 'Control', __shots__: 'Shots', __review__: 'Your review', 'diff.patch': 'Diff' };
 const KEY_NAMES = {
   Enter: '↵', Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
   ' ': 'Space', Backspace: '⌫', Delete: '⌦', Tab: '⇥',
@@ -158,20 +158,20 @@ const INTERACTIVE = [
     .map(role => `[role="${role}"]`),
 ].join(', ');
 const ORC_CONTROLS = new Set([
-  'orc-button', 'orc-icon-button', 'orc-split-button', 'orc-checkbox', 'orc-switch', 'orc-select',
+  'orc-button', 'orc-icon-button', 'orc-split-button', 'orc-checkbox', 'orc-switch', 'orc-select', 'orc-model-select',
   'orc-input', 'orc-textarea', 'orc-combobox', 'orc-segmented', 'orc-tabs', 'orc-menu',
   'orc-copy-button', 'orc-theme-toggle', 'orc-model-picker', 'orc-effort-slider', 'orc-fast-toggle', 'orc-permission-toggle',
   'orc-auto-merge-toggle', 'orc-account-toggle',
 ]);
 // Items inside these hosts' shadow roots are the real choice; a string replaces
 // item text that can carry user content (run titles, project names).
-const COMPOSITE_ITEMS = { 'orc-tabs': null, 'orc-segmented': null, 'orc-menu': null, 'orc-combobox': 'Result', 'orc-select': 'Option' };
+const COMPOSITE_ITEMS = { 'orc-tabs': null, 'orc-segmented': null, 'orc-menu': null, 'orc-combobox': 'Result', 'orc-select': 'Option', 'orc-model-select': 'Option' };
 const ITEM_ROLES = new Set(['tab', 'radio', 'option', 'menuitem', 'menuitemradio', 'menuitemcheckbox']);
 const TEXT_HOSTS = new Set(['orc-input', 'orc-textarea', 'orc-combobox']);
 const TEXT_INPUTS = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'password', 'number', 'date',
   'datetime-local', 'month', 'week', 'time']);
 const CHECKED_HOSTS = new Set(['orc-checkbox', 'orc-switch', 'orc-fast-toggle', 'orc-permission-toggle', 'orc-auto-merge-toggle']);
-const VALUE_HOSTS = new Set(['orc-segmented', 'orc-select', 'orc-model-picker', 'orc-effort-slider']);
+const VALUE_HOSTS = new Set(['orc-segmented', 'orc-select', 'orc-model-select', 'orc-model-picker', 'orc-effort-slider']);
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
 // Controls whose text, aria-label or title carries runs, paths, prompts,
@@ -248,8 +248,8 @@ const AREAS = {
   'run-panel-head': 'Side panel', 'run-panel-diff': 'Diff', 'run-panel-files': 'Files',
   'answer-mode': 'Answer mode', 'answer-card': 'Answer mode', 'run-panel-answer': 'Answer', 'run-panel-diagram': 'Diagram', 'run-panel-techdoc': 'Tech doc', 'run-panel-review': 'Review',
   'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'settings-view': 'Settings',
-  'changelog-view': 'Changelog', 'new-view': 'New conversation',
-  'servers-view': 'Servers', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
+  'changelog-view': 'Changelog', 'new-view': 'New conversation', 'qa-home': 'QA page',
+  'theme-creator-view': 'Theme creator', 'servers-view': 'Servers', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
   'restore-sessions': 'Restore sessions', 'toast-region': 'Toast', 'conn': 'Connection', 'cmdk': 'Palette',
   'lightbox': 'Lightbox',
 };

@@ -86,5 +86,8 @@
   #dd-detail { padding: 14px; }
   #dd-detail figure { margin: 14px 0; padding: 12px 0; }
   .dd-actions { gap: 6px; }
+  #datadog-view orc-button::part(button) { min-height: 44px; }
+  #datadog-view nav a, #datadog-view button, :is(#dd-form, #dd-pick) input:not([type="checkbox"]) { min-height: 44px; }
+  .dd-watch nav strong { overflow-wrap: anywhere; }
   #dd-detail .dd-spread { gap: 3px 10px; }
 }

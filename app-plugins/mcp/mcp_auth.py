@@ -43,7 +43,8 @@ EXPIRED_REQUEST = 'This connection request has expired or was already used. Star
 WRONG_OWNER_CODE = 'That owner code did not work. It may be mistyped, already used, or expired. Get a new code and try again.'
 CODE_TTL = 60
 ACCESS_TTL = 900
-REFRESH_TTL = 7 * 24 * 60 * 60
+REFRESH_TTL = 90 * 24 * 60 * 60
+REFRESH_RETRY_TTL = 30
 # Network access exposes authorize to connected clients; cap pending requests.
 MAX_PENDING = 100
 CLIENT_PREFIX = 'oc1.'
@@ -219,8 +220,14 @@ def _client_key(db):
     return key
 
 
-def _client_mac(key, kind, value):
+def _mac(key, kind, value):
     return base64.urlsafe_b64encode(hmac.digest(key, kind + value.encode(), 'sha256')).decode().rstrip('=')
+
+
+def _rotated_pair(previous, nonce):
+    # A retry needs the presented secret and the latest rotation's random nonce.
+    # This lets separate processes return the same pair without storing bearer tokens.
+    return _mac(nonce, b'access:', previous), _mac(nonce, b'refresh:', previous)
 
 
 def _signed_client(db, client_info):
@@ -230,8 +237,8 @@ def _signed_client(db, client_info):
     packed = base64.urlsafe_b64encode(zlib.compress(json.dumps(fields, separators=(',', ':')).encode(), 9))
     payload = CLIENT_PREFIX + packed.decode().rstrip('=')
     key = _client_key(db)
-    client_id = payload + '.' + _client_mac(key, b'id:', payload)
-    secret = _client_mac(key, b'secret:', client_id) if client_info.client_secret else None
+    client_id = payload + '.' + _mac(key, b'id:', payload)
+    secret = _mac(key, b'secret:', client_id) if client_info.client_secret else None
     return client_id, secret
 
 
@@ -243,7 +250,7 @@ def _load_client(db, client_id, model):
     if not payload.startswith(CLIENT_PREFIX) or len(client_id) > 4096:
         return None
     key = _client_key(db)
-    if not hmac.compare_digest(mac, _client_mac(key, b'id:', payload)):
+    if not hmac.compare_digest(mac, _mac(key, b'id:', payload)):
         return None
     try:
         packed = payload[len(CLIENT_PREFIX):]
@@ -253,7 +260,7 @@ def _load_client(db, client_id, model):
     fields.pop('orc_nonce', None)
     fields['client_id'] = client_id
     if fields.get('token_endpoint_auth_method') != 'none':
-        fields['client_secret'] = _client_mac(key, b'secret:', client_id)
+        fields['client_secret'] = _mac(key, b'secret:', client_id)
     return model.model_validate(fields)
 
 
@@ -307,6 +314,8 @@ def _transaction(path):
         connection.execute('CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires REAL NOT NULL, family TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, client TEXT NOT NULL, resource TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)')
         connection.execute('CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, family TEXT NOT NULL, scopes TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)')
+        connection.execute('CREATE INDEX IF NOT EXISTS active_tokens ON tokens(family) WHERE used = 0')
+        connection.execute('CREATE TABLE IF NOT EXISTS refresh_retries (family TEXT PRIMARY KEY, previous TEXT NOT NULL, nonce BLOB NOT NULL, issued INTEGER NOT NULL)')
         connection.execute('CREATE TABLE IF NOT EXISTS static_tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER, revoked INTEGER NOT NULL DEFAULT 0, last_used INTEGER)')
         yield connection
         connection.commit()
@@ -673,10 +682,9 @@ class OrcOAuthProvider:
                                      expires_at=row['expires'], subject='owner',
                                      **{key: value for key, value in params.items() if key != 'state'})
 
-    def _issue_tokens(self, db, family, scopes, expires):
-        access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        now = int(time.time())
-        access_expires = min(now + ACCESS_TTL, expires)
+    def _issue_tokens(self, db, family, scopes, now, access, refresh):
+        access_expires = now + ACCESS_TTL
+        expires = now + REFRESH_TTL
         for value, kind, deadline in [(access, 'access', access_expires), (refresh, 'refresh', expires)]:
             db.execute('INSERT INTO tokens VALUES (?, ?, ?, ?, ?, 0)',
                        (_hash(value), kind, family, json.dumps(scopes), deadline))
@@ -693,11 +701,12 @@ class OrcOAuthProvider:
                     db.execute('UPDATE families SET revoked = 1 WHERE id = ?', (row['family'],))
                 elif row['expires'] > time.time() and data['params']['resource'] == self.resource_url:
                     family = secrets.token_urlsafe(32)
-                    expires = int(time.time()) + REFRESH_TTL
+                    now = int(time.time())
                     db.execute('INSERT INTO families VALUES (?, ?, ?, ?, 0)',
-                               (family, client.client_id, self.resource_url, expires))
+                               (family, client.client_id, self.resource_url, now + REFRESH_TTL))
                     db.execute('UPDATE codes SET family = ? WHERE hash = ?', (family, row['hash']))
-                    tokens = self._issue_tokens(db, family, data['params']['scopes'], expires)
+                    tokens = self._issue_tokens(db, family, data['params']['scopes'], now,
+                                                secrets.token_urlsafe(32), secrets.token_urlsafe(32))
         if tokens is None:
             raise TokenError('invalid_grant', 'Invalid authorization code')
         return tokens
@@ -734,36 +743,57 @@ class OrcOAuthProvider:
                                expires_at=row['expires'], resource=row['resource'], subject='owner',
                                claims={'iss': self.issuer_url})
 
+    def _refresh_grant(self, db, client, token, now):
+        row = self._token_row(db, token, 'refresh')
+        if not row or row['client'] != client.client_id or row['resource'] != self.resource_url or row['revoked']:
+            return None, None
+        if not row['used']:
+            return (row, None) if self._active(row) else (None, None)
+
+        # Only the direct predecessor can recover a lost response. Never move
+        # the retry deadline on reuse, even when two requests loaded it together.
+        retry = db.execute('SELECT nonce, issued FROM refresh_retries WHERE family = ? AND previous = ?',
+                           (row['family'], row['hash'])).fetchone()
+        if retry and 0 <= now - retry['issued'] < REFRESH_RETRY_TTL:
+            access, refresh = _rotated_pair(token, retry['nonce'])
+            current = self._token_row(db, refresh, 'refresh')
+            if self._active(current) and current['family'] == row['family']:
+                return current, OAuthToken(access_token=access, refresh_token=refresh,
+                                           expires_in=retry['issued'] + ACCESS_TTL - now,
+                                           scope=' '.join(json.loads(current['scopes'])))
+        db.execute('UPDATE families SET revoked = 1 WHERE id = ?', (row['family'],))
+        return None, None
+
     async def load_refresh_token(self, client, refresh_token):
         with _transaction(self.state_path) as db:
-            row = self._token_row(db, refresh_token, 'refresh')
-            if not row or row['client'] != client.client_id:
-                return None
-            if row['used']:
-                db.execute('UPDATE families SET revoked = 1 WHERE id = ?', (row['family'],))
-                return None
-            if not self._active(row):
+            row, _ = self._refresh_grant(db, client, refresh_token, int(time.time()))
+            if not row:
                 return None
             return RefreshToken(token=refresh_token, client_id=row['client'], scopes=json.loads(row['scopes']),
                                 expires_at=row['expires'], resource=row['resource'], subject='owner')
 
     async def exchange_refresh_token(self, client, refresh_token, scopes):
-        tokens = None
         error = 'invalid_grant'
         with _transaction(self.state_path) as db:
-            row = self._token_row(db, refresh_token.token, 'refresh')
-            if row and row['client'] == client.client_id:
-                if row['used']:
-                    db.execute('UPDATE families SET revoked = 1 WHERE id = ?', (row['family'],))
-                elif self._active(row):
-                    if not set(scopes).issubset(json.loads(row['scopes'])):
-                        error = 'invalid_scope'
-                    else:
-                        db.execute('UPDATE tokens SET used = 1 WHERE family = ?', (row['family'],))
-                        tokens = self._issue_tokens(db, row['family'], list(dict.fromkeys(scopes)), row['family_expires'])
-        if tokens is None:
-            raise TokenError(error, 'Invalid refresh grant')
-        return tokens
+            now = int(time.time())
+            row, retry = self._refresh_grant(db, client, refresh_token.token, now)
+            if row:
+                granted = set(json.loads(row['scopes']))
+                if not set(scopes).issubset(granted) or (retry and set(scopes) != granted):
+                    error = 'invalid_scope'
+                elif retry:
+                    return retry
+                else:
+                    family = row['family']
+                    nonce = secrets.token_bytes(32)
+                    db.execute('UPDATE families SET expires = ? WHERE id = ?', (now + REFRESH_TTL, family))
+                    db.execute('UPDATE tokens SET used = 1 WHERE family = ? AND used = 0', (family,))
+                    db.execute('INSERT OR REPLACE INTO refresh_retries VALUES (?, ?, ?, ?)',
+                               (family, row['hash'], nonce, now))
+                    return self._issue_tokens(db, family, list(dict.fromkeys(scopes)), now,
+                                              *_rotated_pair(refresh_token.token, nonce))
+        # Commit any replay revocation before reporting the failed exchange.
+        raise TokenError(error, 'Invalid refresh grant')
 
     async def verify_token(self, token):
         return await self.load_access_token(token)
@@ -836,7 +866,7 @@ class OrcOAuthProvider:
             pending = request.query_params.get('pending', '')
             with _transaction(self.state_path) as db:
                 # Every load of one request gets the same token, so a reload, second tab or link preview keeps earlier forms valid.
-                csrf = _client_mac(_client_key(db), b'csrf:', pending)
+                csrf = _mac(_client_key(db), b'csrf:', pending)
                 row = db.execute('SELECT data FROM pending WHERE hash = ? AND expires > ?',
                                  (_hash(pending), time.time())).fetchone()
                 if not row:

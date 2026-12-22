@@ -85,23 +85,14 @@ export function setAnimationsOff(off) {
 }
 
 export function factoryVisualsEnabled() {
-  try { return localStorage.getItem(FACTORY_VISUALS_OFF_KEY) !== '1'; }
-  catch { return true; }
+  return true;
 }
 
 export function onFactoryVisualsChange(listener, { signal } = {}) {
   window.addEventListener(FACTORY_VISUALS_CHANGED, listener, { signal });
 }
 
-export function setFactoryVisualsEnabled(enabled) {
-  const on = Boolean(enabled);
-  const was = factoryVisualsEnabled();
-  try {
-    if (on) localStorage.removeItem(FACTORY_VISUALS_OFF_KEY);
-    else localStorage.setItem(FACTORY_VISUALS_OFF_KEY, '1');
-  } catch {}
-  if (on !== was) window.dispatchEvent(new Event(FACTORY_VISUALS_CHANGED));
-}
+export function setFactoryVisualsEnabled() {}
 
 window.addEventListener('storage', event => {
   if (event.key === ANIMATIONS_OFF_KEY) paintAnimationsOff(event.newValue === '1' || (event.newValue === null && hostAnimationsOff()));

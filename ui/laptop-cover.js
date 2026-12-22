@@ -1,8 +1,8 @@
 // orc-ui: the laptop switch's cover, before first paint. A page that arrives
 // from another laptop carries a ticket in its address; this paints the cover
-// from it and counts the page's requests until ui/js/laptop-switch.js takes
-// over. It is a classic script because modules run after first paint, and a
-// file because index.html holds no application code.
+// from it until ui/js/laptop-switch.js takes over. It is a classic script
+// because modules run after first paint, and a file because index.html holds
+// no application code.
 
 window.orcLaptopCover = (() => {
   const root = document.documentElement;
@@ -66,6 +66,33 @@ window.orcLaptopCover = (() => {
 (() => {
   const params = new URLSearchParams(location.search);
   const raw = params.get('orc-switch');
+  // Start the destination reads while the module graph is still loading.
+  // Consume each response once, and never reuse it for a later run change.
+  if ((params.get('orc-transfer') || raw) && performance.getEntriesByType('navigation')[0]?.type !== 'reload') {
+    const reads = new Map();
+    const start = (path, headers = {}, signal) => {
+      reads.set(path, fetch(path, {
+        cache: 'no-store', signal, headers: { 'X-Orc-Link-Arrival': '1', ...headers },
+      }).catch(() => null));
+    };
+    start('/api/runs', { 'X-Orc-Runs-Part': 'live' });
+    const run = /^#([A-Za-z0-9][A-Za-z0-9_.-]{0,127})(?:\/__chat__)?$/.exec(location.hash);
+    const chat = run && run[1] !== 'new' ? '/api/runs/' + run[1] + '/chat' : null;
+    const controller = chat && new AbortController();
+    if (chat) {
+      start(chat, {}, controller.signal);
+      window.addEventListener('hashchange', () => {
+        if (reads.delete(chat)) controller.abort();
+      }, { once: true });
+    }
+    start('/api/link');
+    window.orcTakeLaptopRead = (path, signal) => {
+      const read = reads.get(path);
+      reads.delete(path);
+      if (read && path === chat) signal?.addEventListener('abort', () => controller.abort(), { once: true });
+      return read;
+    };
+  }
   if (raw === null) return;
   // One use: a reload or a bookmark of this address must load as usual.
   params.delete('orc-switch');
@@ -73,16 +100,13 @@ window.orcLaptopCover = (() => {
   history.replaceState(history.state, '', location.pathname + (query ? '?' + query : '') + location.hash);
   let ticket = null;
   try { ticket = JSON.parse(raw); } catch (error) {}
-  const pageFetch = window.fetch;
   const started = Date.now();
   const arrival = {
+    from: ticket?.from,
     at: ticket && Number.isFinite(ticket.at) && ticket.at <= started && started - ticket.at < 60000 ? ticket.at : started,
-    inFlight: 0,
-    changedAt: performance.now(),
     done() {
       if (window.orcLaptopArrival !== arrival) return;
       delete window.orcLaptopArrival;
-      window.fetch = pageFetch;
       window.orcLaptopCover.clear();
     },
   };
@@ -103,13 +127,6 @@ window.orcLaptopCover = (() => {
   arrival.to = document.getElementById('laptop-switch-name').textContent;
   window.orcLaptopArrival = arrival;
   document.documentElement.dataset.laptopSwitch = 'wait';
-  window.fetch = function (...args) {
-    const settle = () => { arrival.inFlight -= 1; arrival.changedAt = performance.now(); };
-    arrival.inFlight += 1;
-    const request = pageFetch.apply(this, args);
-    request.then(settle, settle);
-    return request;
-  };
   // A page whose scripts never load still has to show. Once they do load,
   // laptop-switch.js takes over and stops this: a slow boot that is still
   // making progress keeps its cover rather than showing half built. A page

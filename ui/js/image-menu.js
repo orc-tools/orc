@@ -3,9 +3,9 @@
 // the default browser, revealing its local file in Finder or Explorer, copying
 // the image or its URL, and saving a copy.
 
-import { $, announce, esc, toast } from './core.js';
+import { $, announce, downloadFile, esc, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { fileManagerName, revealImageInFileManager, revealInFileManagerLabel } from './finder.js';
+import { fileManagerName, localImageAction, revealInFileManagerLabel } from './finder.js';
 
 const CHROME_IMAGE = [
   '#logo-icon',
@@ -118,9 +118,7 @@ function loadImageElement(src) {
 }
 
 async function imageToPngBlob(href) {
-  const response = await fetch(href);
-  if (!response.ok) throw new Error('Could not load the image');
-  const blob = await response.blob();
+  const blob = await fetchImage(href);
   if (blob.type === 'image/png') return blob;
   const objectUrl = URL.createObjectURL(blob);
   try {
@@ -142,10 +140,21 @@ async function imageToPngBlob(href) {
   }
 }
 
+function reportImageCopy(promise) {
+  promise.then(
+    () => toast('Copied image', { tone: 'success' }),
+    error => toast('Could not copy image', { tone: 'error', description: error?.message || 'Clipboard write failed' }),
+  );
+}
+
 function startCopyImage(url, filename) {
   if (hasNativeActions() && url.origin === location.origin) {
     postNativeAction('copyImage', url.href, filename);
     toast('Copied image', { tone: 'success' });
+    return;
+  }
+  if (window.ORC_INSTANCE?.windows && /\.gif$/i.test(filename) && canRevealImageOnDisk(url)) {
+    reportImageCopy(localImageAction('copy-gif', url.href));
     return;
   }
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
@@ -160,10 +169,7 @@ function startCopyImage(url, filename) {
   } catch {
     writePromise = pngPromise.then(png => navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]));
   }
-  writePromise.then(
-    () => toast('Copied image', { tone: 'success' }),
-    error => toast('Could not copy image', { tone: 'error', description: error?.message || 'Clipboard write failed' }),
-  );
+  reportImageCopy(writePromise);
 }
 
 function startCopyAddress(url, filename) {
@@ -183,20 +189,53 @@ function startCopyAddress(url, filename) {
   );
 }
 
+async function fetchImage(href) {
+  const response = await fetch(href);
+  if (!response.ok) throw new Error('Could not load the image');
+  return response.blob();
+}
+
+// The browser's own save dialog, as in Chrome, Edge and the Windows app. Gives
+// null when there is none to show, and rejects with AbortError on Cancel.
+async function pickSaveFile(filename) {
+  if (typeof window.showSaveFilePicker !== 'function') return null;
+  const extension = filename.match(/\.[a-z0-9]{1,10}$/i)?.[0];
+  try {
+    return await window.showSaveFilePicker({
+      suggestedName: filename,
+      ...(extension && { types: [{ description: 'Image', accept: { 'image/*': [extension] } }] }),
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    return null;
+  }
+}
+
 async function saveImageAs(url, filename) {
   if (hasNativeActions() && url.origin === location.origin) {
     postNativeAction('saveImage', url.href, filename);
     return;
   }
+  let file;
   try {
-    const response = await fetch(url.href);
-    if (!response.ok) throw new Error('Could not download the image');
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    const link = Object.assign(document.createElement('a'), { href: blobUrl, download: filename });
-    document.body.append(link);
-    link.click();
-    link.remove();
+    // Before any fetch: the dialog only opens while the click still counts.
+    file = await pickSaveFile(filename);
+  } catch {
+    return;
+  }
+  if (file) {
+    try {
+      const blob = await fetchImage(url.href);
+      await blob.stream().pipeTo(await file.createWritable());
+      toast('Saved image', { tone: 'success', description: file.name });
+    } catch (error) {
+      toast('Could not save image', { tone: 'error', description: error?.message });
+    }
+    return;
+  }
+  try {
+    const blobUrl = URL.createObjectURL(await fetchImage(url.href));
+    downloadFile(blobUrl, filename);
     setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   } catch {
     const link = Object.assign(document.createElement('a'), {
@@ -214,7 +253,7 @@ function imageMenuRows(url, filename) {
     canRevealImageOnDisk(url) && {
       key: 'reveal',
       label: revealInFileManagerLabel(),
-      run: () => revealImageInFileManager(url.href).then(() => announce(`Opened in ${fileManagerName()}`)),
+      run: () => localImageAction('reveal', url.href).then(() => announce(`Opened in ${fileManagerName()}`)),
     },
   ].filter(Boolean);
   const secondary = [

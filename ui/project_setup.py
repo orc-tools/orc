@@ -12,22 +12,31 @@ from typing import Any, Callable
 
 import config_guard
 import project_settings
+from review_context import HOOK_GIT_ENV
 
 SETUP_VERSION = 1
 
 
 def git_env() -> dict[str, str]:
     env = dict(os.environ)
-    for name in (
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ):
+    for name in HOOK_GIT_ENV:
         env.pop(name, None)
     return env
+
+
+def initialize_repo(target: Path) -> None:
+    """Give an Orc-created folder a branch and a commit for worktrees."""
+    def git(*args, check=True):
+        result = subprocess.run(["git", *args], cwd=target, env=git_env(),
+                                timeout=10, capture_output=True, text=True)
+        if check and result.returncode:
+            raise ValueError(result.stderr.strip() or "Git could not set up the project.")
+        return result.returncode
+
+    if not (target / ".git").exists():
+        git("init", "-b", "main")
+    if git("rev-parse", "--verify", "HEAD", check=False):
+        git("commit", "--allow-empty", "--only", "-m", "Initial commit")
 
 
 def canonical_repo(raw: str | os.PathLike[str], *, expanduser: Callable[[str], str] = os.path.expanduser) -> Path:

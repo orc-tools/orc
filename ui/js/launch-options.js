@@ -7,11 +7,11 @@ const CORE_AGENT_OPTIONS = [
   ['codex', 'Codex'],
 ];
 // Core's agents (each only while signed in), then each enabled harness package's.
-export const ncAgentOptions = () => [
+export const ncAgentOptions = (externalRuns = false) => [
   ...CORE_AGENT_OPTIONS.filter(([id]) => (id !== 'claude' || claudeSignedIn()) && (id !== 'codex' || codexSignedIn())),
-  ...enabledHarnesses().map(harness => [harness.id, harness.label]),
+  ...enabledHarnesses().filter(harness => externalRuns || !harness.externalRun).map(harness => [harness.id, harness.label]),
 ];
-export const ncAgents = () => ncAgentOptions().map(([value]) => value);
+export const ncAgents = externalRuns => ncAgentOptions(externalRuns).map(([value]) => value);
 export const ncDefaultAgent = () => ncAgents()[0] || null;
 // Display label for any core, built-in or package agent, offered now or not,
 // so old runs, switch dividers and preset captions keep naming signed-out agents.
@@ -33,12 +33,21 @@ export const NC_EFFORT_OPTIONS = [
 // report levels no launch offers.
 export const effortLabel = level => NC_EFFORT_OPTIONS.find(([key]) => key === level)?.[1].replace(' effort', '')
   || (level === 'none' ? 'None' : level === 'minimal' ? 'Minimal' : '');
+// Gemini reports Neon as either a model id or a display name with effort.
+function displayModel(name) {
+  const neon = /^gemini[- ](?:4[- ])?neon(?:-(low|medium|high|xhigh)| \((low|medium|high|xhigh|extra high)\))?$/i.exec(name);
+  if (!neon) return { model: name };
+  const level = (neon[1] || neon[2])?.toLowerCase();
+  return { model: 'Gemini 4 Neon', embedded: level === 'extra high' ? 'xhigh' : level };
+}
+
 // A run's model and effort as each part of a plan and its build names them,
 // such as "Opus 5.5 · Medium". `fallback` stands in for a launch that named
 // no model.
 export function runModelLabel(meta, fallback = '') {
-  const model = modelLabel(meta?.launchModel).replace(/^Claude (?=\S)/, '') || fallback;
-  return [model, effortLabel(meta?.launchEffort)].filter(Boolean).join(' · ');
+  const { model, embedded } = displayModel(modelLabel(meta?.launchModel));
+  const name = model.replace(/^Claude (?=\S)/, '') || fallback;
+  return [name, effortLabel(embedded || meta?.launchEffort)].filter(Boolean).join(' · ');
 }
 export const NC_DEFAULT_EFFORT = 'medium';
 
@@ -93,42 +102,53 @@ export function timeLimitDeadline(meta) {
 // does not offer, means the default.
 export const QA_CHAT_DEFAULT = { model: 'claude-sonnet-5-5', effort: NC_DEFAULT_EFFORT };
 export const QA_CHAT_EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
-export function qaChatChoice(ui) {
-  const saved = ui?.qaChat && typeof ui.qaChat === 'object' ? ui.qaChat : {};
+// One saved {model, effort} pair, falling back to `fallback` for anything
+// missing or not offered.
+function claudeModelChoice(saved, fallback) {
+  const value = saved && typeof saved === 'object' ? saved : {};
   return {
-    model: typeof saved.model === 'string' && saved.model.trim() ? saved.model.trim() : QA_CHAT_DEFAULT.model,
-    effort: QA_CHAT_EFFORTS.some(([value]) => value === saved.effort) ? saved.effort : QA_CHAT_DEFAULT.effort,
+    model: typeof value.model === 'string' && value.model.trim() ? value.model.trim() : fallback.model,
+    effort: QA_CHAT_EFFORTS.some(([effort]) => effort === value.effort) ? value.effort : fallback.effort,
   };
+}
+export const qaChatChoice = ui => claudeModelChoice(ui?.qaChat, QA_CHAT_DEFAULT);
+// The model and effort that plan a review's comments in the background
+// (ui/pr_proactive.py), saved as `ui.proactivePlanningModel`.
+export const PROACTIVE_PLANNING_DEFAULT = { model: 'claude-opus-5-5', effort: 'medium' };
+export const proactivePlanningChoice = ui => claudeModelChoice(ui?.proactivePlanningModel, PROACTIVE_PLANNING_DEFAULT);
+// What Review in Orc starts on, saved as `ui.prReview`. The Pull requests
+// plugin's backend reads the same setting (REVIEW_DEFAULT in its backend.py). A
+// model only means something on its own agent, so the two are read together.
+export const PR_REVIEW_DEFAULT = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' };
+export function prReviewChoice(ui) {
+  const saved = ui?.prReview;
+  const named = value => typeof value === 'string' && value.trim() !== '';
+  if (!named(saved?.agent) || !named(saved?.model)) return { ...PR_REVIEW_DEFAULT };
+  return { agent: saved.agent.trim(), model: saved.model.trim(), effort: named(saved.effort) ? saved.effort : PR_REVIEW_DEFAULT.effort };
+}
+// Proactive planning (ui/pr_proactive.py): whether Orc plans a review's
+// comments as soon as they land, and on which model. index.html's
+// ORC_PROACTIVE_PLANNING holds it when not the default, off on Opus 5.5 at
+// medium effort, and a Settings save or the menu's switch keeps it current.
+export function proactivePlanning(value = globalThis.ORC_PROACTIVE_PLANNING) {
+  return { on: value?.on === true, ...claudeModelChoice(value, PROACTIVE_PLANNING_DEFAULT) };
 }
 // A harness's own modes may pick their effort; the launch refuses one on those.
 export const launchTakesEffort = launch => harnessTakesEffort(launch?.agent, launch?.model);
-export const launchTakesFast = launch => harnessTakesFast(launch?.agent, launch?.claudeAccount);
+export const launchTakesFast = launch => harnessTakesFast(launch?.agent);
 export const launchTakesUltrafast = ({ agent, model }) => agent === 'codex' && model === 'gpt-6.2-sol';
 export const isFastChoice = fast => typeof fast === 'boolean' || fast === 'ultrafast';
-export function launchFastChoice({ agent, model, fast, claudeAccount }) {
-  if (!launchTakesFast({ agent, claudeAccount }) || !isFastChoice(fast)) return false;
+export function launchFastChoice({ agent, model, fast }) {
+  if (!launchTakesFast({ agent }) || !isFastChoice(fast)) return false;
   return fast === 'ultrafast' && launchTakesUltrafast({ agent, model }) ? fast : Boolean(fast);
-}
-export const CLAUDE_ACCOUNT_FAST_UNAVAILABLE = 'Fast mode is unavailable on this account';
-
-// Keep Fast mode in its slot as disabled while cycling Claude accounts when
-// another configured account offers it, so the 1/2/3 badge does not shift.
-export function launchFastControlState(state) {
-  if (state?.takesFast) return { visible: true, unavailable: '' };
-  const accounts = Array.isArray(state?.claudeAccounts) ? state.claudeAccounts : [];
-  const otherAccountTakesFast = !state?.cloud && state?.agent === 'claude' && accounts.length > 1
-    && accounts.some(claudeAccount => launchTakesFast({ agent: 'claude', claudeAccount }));
-  return otherAccountTakesFast
-    ? { visible: true, unavailable: CLAUDE_ACCOUNT_FAST_UNAVAILABLE }
-    : { visible: false, unavailable: '' };
 }
 export const fastLabel = fast => fast === 'ultrafast' ? 'Ultrafast' : fast ? 'Fast' : '';
 // The lightning bolt that marks Fast and Ultrafast wherever a launch shows its speed.
 export const boltIcon = (attrs = '') => `<svg${attrs ? ` ${attrs}` : ''} viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4.5 13.5h6.5l-1.5 8.5 9-11.5h-6.5Z"/></svg>`;
 
 export function switchDividerLabel(item = {}) {
-  const model = modelLabel(item.model);
-  const effort = effortLabel(item.effort);
+  const { model, embedded } = displayModel(modelLabel(item.model));
+  const effort = effortLabel(item.effort || embedded);
   const agentName = (item.harness === 'claude' ? 'Claude' : knownAgentLabel(item.harness)) || '';
   const name = [model || agentName, effort].filter(Boolean).join(' ');
   if (!name) return item.text || 'Switched model';
@@ -143,18 +163,36 @@ export function switchDividerLabel(item = {}) {
 // under Chat and under a plan name them: "Claude Opus 5.5 High", then one bolt
 // for Fast or two for Ultrafast. `session` is what the live session reported
 // (`model`, `effort`, `harness`), which outranks what the launch chose.
-export function sessionModelBadge(meta, session = {}) {
-  const effort = session.effort?.level ? session.effort : { level: meta?.launchEffort, source: 'launch' };
-  const effortName = effortLabel(effort.level);
+function resolveSessionModel(meta, session = {}) {
+  if (meta?.route === 'external') {
+    const { harness: agent, launchModel: rawModel } = meta;
+    const modelName = knownHarness(agent)?.modes?.find(mode => mode.id === rawModel)?.label || modelLabel(rawModel);
+    return { agent, rawModel, modelName, text: modelName, title: knownAgentLabel(agent), speedName: '' };
+  }
   const orchestrators = Object.values(meta?.subagentModels || {}).flat()
     .filter(entry => entry?.role === 'orchestrator');
   const activeHarness = session.harness || meta?.harness || '';
   const harnessFallback = (activeHarness === 'claude' ? 'Claude' : knownAgentLabel(activeHarness)) || '';
-  const modelName = modelLabel(session.model)
+  const rawLaunch = typeof meta?.launchModel === 'string' ? meta.launchModel.trim() : '';
+  const explicitLaunchModel = rawLaunch && rawLaunch !== 'claude-code' ? modelLabel(rawLaunch) : '';
+  const rawModel = session.model
+    || (meta?.sessionRescue ? (meta?.launchModel || '') : '')
+    || (rawLaunch && rawLaunch !== 'claude-code' ? rawLaunch : '')
+    || meta?.orchestratorModel || meta?.model
+    || orchestrators.at(-1)?.model
+    || meta?.launchModel
+    || '';
+  const { model: modelName, embedded } = displayModel(modelLabel(session.model)
     || (meta?.sessionRescue ? (modelLabel(meta?.launchModel) || harnessFallback) : '')
+    || explicitLaunchModel
     || modelLabel(meta?.orchestratorModel || meta?.model)
     || modelLabel(orchestrators.at(-1)?.model)
-    || modelLabel(meta?.launchModel);
+    || modelLabel(meta?.launchModel));
+  const effort = session.effort?.level && session.effort.source !== 'launch'
+    ? session.effort
+    : embedded ? { level: embedded, source: 'session' }
+    : { level: session.effort?.level || meta?.launchEffort, source: 'launch' };
+  const effortName = effortLabel(effort.level);
   const speedName = fastLabel(launchFastChoice({
     agent: session.harness || meta?.harness || 'claude', model: session.model || meta?.launchModel, fast: meta?.launchFast,
   }));
@@ -188,10 +226,20 @@ export function sessionModelBadge(meta, session = {}) {
     }
   }
   return {
-    text: [[modelName, effortName].filter(Boolean).join(' '), limitSuffix].filter(Boolean).join(' · '),
+    agent: activeHarness,
+    rawModel,
+    modelName,
+    effortName,
+    limitSuffix,
     speedName,
+    text: [[modelName, effortName].filter(Boolean).join(' '), limitSuffix].filter(Boolean).join(' · '),
     title: `${title}${limitTitle}`,
   };
+}
+
+export function sessionModelBadge(meta, session = {}) {
+  const { text, speedName, title } = resolveSessionModel(meta, session);
+  return { text, speedName, title };
 }
 // The bolts after a session's model and effort; nothing at standard speed.
 export const sessionSpeedHtml = speedName => (speedName
@@ -200,6 +248,27 @@ export const sessionSpeedHtml = speedName => (speedName
 // shrinking span so it ellipsizes while any speed bolts stay pinned beside it.
 export const sessionModelBadgeHtml = badge => (badge?.text
   ? `<span class="chat-session-label">${esc(badge.text)}</span>` : '') + sessionSpeedHtml(badge?.speedName);
+
+const SESSION_CARET_SVG = '<svg class="chat-session-caret" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// Interactive model pill markup shared by Chat and plan-page composers:
+// agent mark, compact model name (dropping redundant "Claude" beside its mark),
+// dot-separated effort/limit, speed bolts, and a dropdown caret.
+export function sessionModelPillHtml(meta, session = {}, { markFor } = {}) {
+  const info = resolveSessionModel(meta, session);
+  if (!info.text && !info.speedName) return '';
+  const mark = markFor?.(info.rawModel, info.agent) || '';
+  const shortModel = mark ? info.modelName.replace(/^Claude (?=\S)/, '') : info.modelName;
+  const parts = [];
+  if (shortModel) parts.push(esc(shortModel));
+  if (info.effortName) parts.push(`<span class="chat-session-effort">${esc(info.effortName)}</span>`);
+  if (info.limitSuffix) parts.push(`<span class="chat-session-effort">${esc(info.limitSuffix)}</span>`);
+  const sep = ' <span class="chat-session-sep" aria-hidden="true">·</span> ';
+  return (mark ? `<span class="chat-session-mark" aria-hidden="true">${mark}</span>` : '')
+    + (parts.length ? `<span class="chat-session-label">${parts.join(sep)}</span>` : '')
+    + sessionSpeedHtml(info.speedName)
+    + (meta?.route === 'external' ? '' : SESSION_CARET_SVG);
+}
 
 // Each core agent's auto mode. Keys only: serve.py's NEW_CONV_PERMISSION_MODES owns the flags.
 const AUTO_PERMISSION_MODES = { claude: 'auto', codex: 'fullAuto' };
@@ -210,10 +279,10 @@ export const offersPermissionSwitch = ui => ui?.offerPermissionSwitch === true;
 // The composer's permissions switch, shown for an agent with an auto mode
 // once Settings offer it. Hidden, a launch names no mode and the server uses
 // the Settings default.
-export const launchTakesPermissions = agent => globalThis.ORC_OFFER_PERMISSIONS === true
+export const launchTakesPermissions = (agent, source = globalThis) => source.ORC_OFFER_PERMISSIONS === true
   && Object.hasOwn(AUTO_PERMISSION_MODES, agent);
 export const permissionPreference = value => value === 'bypass' ? 'bypass' : 'auto';
-export const permissionDefaultSkips = () => permissionPreference(globalThis.ORC_PERMISSION_DEFAULT) === 'bypass';
+export const permissionDefaultSkips = (source = globalThis) => permissionPreference(source.ORC_PERMISSION_DEFAULT) === 'bypass';
 export const launchPermissionMode = (agent, skip) => skip ? 'bypass' : AUTO_PERMISSION_MODES[agent];
 // Ultra is Codex-only and depends on the model, so a proposal's setup offers up to Max.
 export const PROPOSAL_EFFORT_OPTIONS = NC_EFFORT_OPTIONS.filter(([key]) => key !== 'ultra' && key !== 'persistent');
@@ -258,12 +327,12 @@ function rememberLaunchChoice(key, choices, value, storage = browserLaunchStorag
   return true;
 }
 
-export function ncSavedAgent(storage = browserLaunchStorage) {
-  return savedLaunchChoice('orcNewConvAgent', ncAgents(), ncDefaultAgent(), storage);
+export function ncSavedAgent(storage = browserLaunchStorage, externalRuns = false) {
+  return savedLaunchChoice('orcNewConvAgent', ncAgents(externalRuns), ncAgents(externalRuns)[0] || null, storage);
 }
 
-export function rememberLaunchAgent(agent, storage = browserLaunchStorage) {
-  return rememberLaunchChoice('orcNewConvAgent', ncAgents(), agent, storage);
+export function rememberLaunchAgent(agent, storage = browserLaunchStorage, externalRuns = false) {
+  return rememberLaunchChoice('orcNewConvAgent', ncAgents(externalRuns), agent, storage);
 }
 
 export function agentAccountsMap(config) {

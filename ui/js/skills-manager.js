@@ -12,6 +12,7 @@ import {
   listRegions,
 } from './skills-views.js';
 import { SKILLS_HASH, skillHash } from './skills-list.js';
+import { shortcutKeyLabel } from './shortcuts.js';
 
 const ENTER_MS = 1100;
 const PASTE_FLASH_MS = 950;
@@ -854,7 +855,7 @@ async function pasteFromClipboardButton() {
     $('skills-quickadd-input')?.focus();
   };
   if (!navigator.clipboard?.readText) {
-    prompt('Press ⌘V inside the field above to paste your link.');
+    prompt(`Press ${shortcutKeyLabel('Mod+V')} inside the field above to paste your link.`);
     return;
   }
   try {
@@ -867,7 +868,7 @@ async function pasteFromClipboardButton() {
     flashAdd();
     await submitQuickInstall(clip);
   } catch {
-    prompt('Press ⌘V to paste your link directly.');
+    prompt(`Press ${shortcutKeyLabel('Mod+V')} to paste your link directly.`);
   }
 }
 

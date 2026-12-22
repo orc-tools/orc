@@ -1,4 +1,5 @@
 import { esc } from './core.js';
+import { hasLinearBadge, sentLinearLinks } from './linear-issues.js';
 
 // Trailing sentence punctuation is not part of the name: "run /orc:review."
 export const COMMAND = /(?<=^|\s)\/([\w:.-]*\w)(?=[.,!?;:)]*(?:\s|$))/g;
@@ -108,7 +109,8 @@ export function bindChatSkills(area, source, options = {}) {
 
   const invocation = async draft => {
     if (real) return real(draft);
-    if (!/(?:^|\s)[/@]/.test(draft || '') && (!findsSkills || !/\/[\w:.-]*\w/.test(draft || ''))) return draft;
+    // A Linear badge needs no picker to turn back into its link.
+    if (!/(?:^|\s)[/@]/.test(draft || '') && (!findsSkills || !/\/[\w:.-]*\w/.test(draft || ''))) return sentLinearLinks(draft);
     const inv = await ensure();
     return inv ? inv(draft) : draft;
   };
@@ -122,7 +124,7 @@ export function bindChatSkills(area, source, options = {}) {
     if (real) real.refresh();
     else refreshRequested = true;
   };
-  invocation.mentions = draft => (real ? real.mentions(draft) : draft);
+  invocation.mentions = draft => (real ? real.mentions(draft) : sentLinearLinks(draft));
   invocation.skill = name => (real ? real.skill(name) : null);
   invocation.preload = () => {
     if (real) real.preload();
@@ -131,6 +133,7 @@ export function bindChatSkills(area, source, options = {}) {
       ensure().catch(() => {});
     }
   };
-  if (/(?:^|\s)[/@]/.test(area.value)) ensure().catch(() => {});
+  // A restored draft paints its pills straight away.
+  if (/(?:^|\s)[/@]/.test(area.value) || hasLinearBadge(area.value)) ensure().catch(() => {});
   return invocation;
 }

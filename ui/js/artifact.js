@@ -1,16 +1,17 @@
 // orc-ui: Artifact shell: tabs and version history.
 
-import { chatTabAvailable } from './chat-timeline.js';
+import { chatTabAvailable, mediaKind } from './chat-timeline.js';
 import { refresh, bindRunNavigation, hasRunSnapshot, markRunRead, reflectRunChange, revealDiffPanel } from './panel-navigation.js';
 import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
 import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
-import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene } from './filters.js';
+import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene, syncSettledRuns } from './filters.js';
+import { showToast } from './toast.js';
 import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
-import { TERMINAL_ICON, handPlanPageOver, isTerminalOpen, mcpMounted, openAnswerMode, planPageMounted, reviewTabMounted, syncAnswerCard, syncAnswerMode, unmountMcp, unmountPlanPage, unmountReviewTab, updateEvalsPage, updateMcpRun, updatePlanPage, updateReviewTab } from './secondary-screens.js';
+import { TERMINAL_ICON, handPlanPageOver, isTerminalOpen, mcpMounted, openAnswerMode, openRunAsset, planPageMounted, reviewTabMounted, syncAnswerCard, syncAnswerMode, unmountMcp, unmountPlanPage, unmountReviewTab, updateEvalsPage, updateMcpRun, updatePlanPage, updateReviewTab } from './secondary-screens.js';
 import { DIFF_ICON, isDiffPanelOpen, sidePanelAvailable, syncDiffPanel } from './diff-panel-state.js';
 import { amAskHolds, markSentQuestions, questionsPending, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
 import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
@@ -19,13 +20,13 @@ import { EVALS_REPORT } from './evals-state.js';
 import { isPlanRevealPending, isPlanTabHidden, isPlanningComplete, isProjectRedirect, planOf, presentRun, runGroupOf } from './run-presentation.js';
 import { chatMounted, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
-import { factoryVisualsEnabled } from './motion.js';
 import { appChipsHtml } from './app-chips.js';
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
 import { REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
 import { planPageShows } from './plan-page-state.js';
-import { docPlace, pullRequestQa, qaAvailable, runDocs } from './qa-launch.js';
+import { docPlace, pullRequestQa, QA_KEY, qaTabAvailable, qaAvailable, qaBrowserEnabled, runDocs } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
+import { hintedLabel, shortcutHint } from './shortcuts.js';
 
 // A checklist: the QA window's steps.
 const QA_ICON = '<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4"/><path d="m3 17 2 2 4-4"/><path d="M13 7h8"/><path d="M13 17h8"/></svg>';
@@ -41,9 +42,9 @@ const SLACK_REVIEW_STATES = {
 // artifact features. Pointer-focused text controls use their border cue;
 // keyboard-focused controls retain the full focus ring.
 const orcTextEntry = el => el instanceof Element
-  && el.matches('textarea, select, orc-select, input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"])');
+  && el.matches('textarea, select, orc-select, orc-model-select, input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"])');
 document.addEventListener('pointerdown', e => {
-  const t = e.target instanceof Element && e.target.closest('input, textarea, select, orc-select');
+  const t = e.target instanceof Element && e.target.closest('input, textarea, select, orc-select, orc-model-select');
   if (orcTextEntry(t)) t.dataset.suppressFocusRing = '';
 }, true);
 document.addEventListener('input', e => {
@@ -501,6 +502,14 @@ export function openRun(id, file, opts) {
   // Diff lost its tab to the diff panel (⌘B). A link minted back then opens
   // the panel over the run's default tab, and the hash drops it below so a
   // later poll cannot reopen a panel the user has since closed.
+  const gameMenu = /^__game_menu_([0-9a-f]{24})__$/.exec(file || '');
+  if (gameMenu) {
+    file = null;
+    const launch = meta.gameLaunches?.find(scene => scene.sceneKey === gameMenu[1]);
+    if (launch) window.orcShowGameActions(run, launch);
+    else showToast('This game scene is no longer available on the host.');
+  }
+  if (file === '__game_assets__') { file = null; revealDiffPanel('assets'); }
   const diffLink = file === 'diff.patch';
   if (diffLink) { file = null; revealDiffPanel(); }
   // PR bodies moved the same way, to the panel's Pull request view.
@@ -518,6 +527,13 @@ export function openRun(id, file, opts) {
     file = null;
     revealDiffPanel('answer');
   }
+  // Direct hash link to a video file opens the in-window full-screen viewer.
+  const videoLink = file && mediaKind(file) === 'video' ? file : null;
+  if (videoLink) {
+    file = null;
+    openRunAsset(run, videoLink, { play: true });
+    history.replaceState(null, '', `#${encodeURIComponent(id)}`);
+  }
   // The living diagram and the tech doc have no tab of their own; a link to
   // either opens the panel's view.
   if (file === 'diagram.md' && paths.includes('diagram.md')) {
@@ -533,7 +549,15 @@ export function openRun(id, file, opts) {
     : ` <span class="settings-version" aria-label="Release ${esc(meta.releaseVersion)}">${esc(meta.releaseVersion)}</span>`;
   const deliveryTag = deliveryTagHtml(meta, { files: paths });
   const serversTag = serversTaskTagHtml(meta);
+  const ticket = meta.linearTicket;
+  const ticketBadge = !ticket ? '' : (() => {
+    const content = `${LINEAR_MARK_SVG}${esc(ticket.ref)}`;
+    return ticket.url
+      ? ` <a class="linear-ticket" href="${esc(ticket.url)}" target="_blank" rel="noopener" aria-label="Linear ticket ${esc(ticket.ref)}">${content}</a>`
+      : ` <span class="linear-ticket" title="Linear ticket">${content}</span>`;
+  })();
   const titleHtml = `<span class="run-title-text">${esc(meta.title || run.id)}</span>`
+    + ticketBadge
     + (serversTag ? ` ${serversTag}` : '')
     + releaseBadge
     + (deliveryTag ? ` ${deliveryTag}` : '');
@@ -546,7 +570,6 @@ export function openRun(id, file, opts) {
   // Servers and QA go FIRST, then a headless turn's outcome and background
   // tasks, then the badge pills (source link, PRs, linked runs). Anything new
   // goes after those.
-  const ticket = meta.linearTicket;
   // Frozen repository delivery is authoritative when present. The flattened
   // prUrls field remains a compatibility projection for older clients.
   const { urls: prUrls, groupedPrs } = resolvePrUrls(meta);
@@ -576,8 +599,13 @@ export function openRun(id, file, opts) {
       links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
     }
   } else if (!answered && qaAvailable(run)) {
-    // qa-launch.js opens the window; the href is where it lives.
-    links.push(`<a class="qa-chip" href="/qa/${encodeURIComponent(id)}" title="Walk through the QA steps in their own window">${QA_ICON}QA</a>`);
+    // qa-launch.js opens QA in Orc (or its own window remotely); the href is where it lives.
+    const retained = window.orcQaHost?.session?.();
+    const isResume = retained && retained.runId === id && !window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW;
+    const stepMeta = isResume && retained.stepNumber && retained.total ? ` <span class="qa-chip-step">· Step ${esc(String(retained.stepNumber))} of ${esc(String(retained.total))}</span>` : '';
+    const label = isResume ? `Resume QA${stepMeta}` : `QA${qaTabAvailable(run) ? ' browser' : ''}`;
+    const title = isResume ? 'Resume the open QA session' : (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW ? 'Walk through the QA steps in Orc' : 'Walk through the QA steps in their own window');
+    links.push(`<a class="qa-chip${isResume ? ' is-resume' : ''}" data-qa-run-id="${esc(id)}" href="/qa/${encodeURIComponent(id)}" title="${title}">${QA_ICON}${label}</a>`);
   } else {
     const prQa = pullRequestQa(run, runs);
     if (prQa) links.push(`<a class="qa-chip" href="${esc(prQa.href)}" title="${esc(prQa.title)}">${QA_ICON}QA</a>`);
@@ -593,12 +621,6 @@ export function openRun(id, file, opts) {
     if (background) links.push(background);
   }
   if (meetingChip || sourceLink) links.push(meetingChip || sourceLink);
-  if (ticket) {
-    const content = `${LINEAR_MARK_SVG}${esc(ticket.ref)}`;
-    links.push(ticket.url
-      ? `<a class="linear-ticket" href="${esc(ticket.url)}" target="_blank" rel="noopener" aria-label="Linear ticket ${esc(ticket.ref)}">${content}</a>`
-      : `<span class="linear-ticket" title="Linear ticket">${content}</span>`);
-  }
   if (meta.threadLink?.url) {
     const { url, name, agent } = meta.threadLink;
     const label = `${harnessMark(agent)?.[0] || 'Agent'} thread`;
@@ -652,14 +674,21 @@ export function openRun(id, file, opts) {
   }
   const linkedTab = linkedMarkdownTab(run, file);
   if (linkedTab && !tabs.some(tab => tab.key === linkedTab.key)) tabs.push(linkedTab);
-  const factory = chat && factoryVisualsEnabled();
-  if (chat) tabs.unshift({ key: CHAT_KEY, label: 'Chat' }, ...(factory ? [{ key: FACTORY_KEY, label: 'Factory' }] : []));
+  const isSwarm = chat && (
+    (meta.orchestration === true && meta.outcome !== 'question')
+    || meta.route === 'orchestration-worker'
+    || meta.route === 'evals'
+    || Boolean(run.tasks?.length || run.subagents?.length)
+  );
+  const factory = isSwarm;
+  if (chat) tabs.unshift({ key: CHAT_KEY, label: 'Chat' }, ...(factory ? [{ key: FACTORY_KEY, label: 'Swarm' }] : []));
   if (mcpTabAvailable(run)) tabs.splice(chat ? (factory ? 2 : 1) : 0, 0, { key: MCP_KEY, label: 'MCP' });
   // A review of a colleague's PR reads as GitHub will show it in Your review,
   // beside Chat, once its drafted comments are walked. Its model loads here
   // too, so the tab is there when a link or a reload lands on it.
   if (prDraftFile(run)) loadPrReview(run, () => reflectRunChange(run.id));
   if (reviewTabAvailable(run)) tabs.splice(chat ? 1 : 0, 0, { key: REVIEW_KEY, label: 'Your review' });
+  if (qaTabAvailable(run) && !tabs.some(tab => tab.label === 'QA')) tabs.push({ key: QA_KEY, label: 'QA' });
   // Swapping run from another run's Factory stays in the Factory, where the
   // floor travels to this run's town.
   const factoryHop = bare && !planLanding && factory && !!opts?.fromFactory;
@@ -670,7 +699,7 @@ export function openRun(id, file, opts) {
   }
   links.push('<div class="run-tools" role="group" aria-label="Run tools">');
   if (sidePanelAvailable(run)) {
-    links.push(`<button type="button" class="side-panel-chip" aria-label="Side panel" title="Side panel (⌘B)" aria-controls="run-diff" aria-expanded="${isDiffPanelOpen()}">${DIFF_ICON}</button>`);
+    links.push(`<button type="button" class="side-panel-chip" aria-label="Side panel" title="${esc(hintedLabel('Side panel', shortcutHint('side-panel')))}" aria-controls="run-diff" aria-expanded="${isDiffPanelOpen()}">${DIFF_ICON}</button>`);
   }
   if (meta.worktree?.path || meta.repoPath || meta.mainRepoPath) {
     links.push(`<button type="button" class="terminal-chip" aria-label="Terminal" title="Terminal" aria-controls="run-terminal" aria-expanded="${isTerminalOpen()}">${TERMINAL_ICON}</button>`);
@@ -815,6 +844,9 @@ export function openRun(id, file, opts) {
   } else if (current === FACTORY_KEY && id + '/' + FACTORY_KEY === requestedArtifactKey && factoryMounted(id)) {
     lastEmptySlotData = null;
     updateFactoryRun(run);
+  } else if (current === QA_KEY && id + '/' + QA_KEY === renderedArtifactKey
+      && requestedArtifactKey === renderedArtifactKey && $('content').firstElementChild?.updateQa) {
+    $('content').firstElementChild.updateQa(run);
   } else if (current === MCP_KEY && id + '/' + MCP_KEY === requestedArtifactKey && mcpMounted(id)) {
     lastEmptySlotData = null;
     updateMcpRun(run);
@@ -874,7 +906,7 @@ export function openRun(id, file, opts) {
     unmountPlanPage();
     const hasDiff = paths.includes('diff.patch');
     const emptyMessage = hasDiff
-      ? 'No artifacts yet. The change so far is in the side panel (⌘B).'
+      ? `No artifacts yet. The change so far is in the ${hintedLabel('side panel', shortcutHint('side-panel'))}.`
       : 'No artifacts yet';
     lastEmptySlotData = run.pending ? null : { kind: 'no-artifacts', message: emptyMessage, hasDiff, runId: id };
     $('content').innerHTML = run.pending ? runPendingPlaceholderHtml()
@@ -938,6 +970,10 @@ function syncMountedThemeSlots() {
   if ($('content') && !$('content').hidden && lastEmptySlotData && typeof renderEmptyStateSlot === 'function') {
     const emptyNode = $('content').querySelector?.('#empty');
     if (emptyNode) renderEmptyStateSlot(emptyNode, lastEmptySlotData);
+  }
+  const qaOff = !qaBrowserEnabled();
+  for (const chip of $('links')?.querySelectorAll?.('a.qa-chip:not(.doc-chip)') || []) {
+    chip.hidden = qaOff;
   }
 }
 
@@ -1019,6 +1055,42 @@ function syncRunStateSettle(run) {
     && !isSidebarDone(meta, run.files || []));
   button.hidden = !canSettle;
   button.dataset.runId = canSettle ? run.id : '';
+  // A superseded run is replaced by the run it redirected to, and a run of
+  // a retired lifecycle stays read-only history; only a run the user
+  // cancelled comes back.
+  const restore = $('run-state-restore');
+  if (!restore) return;
+  const retired = meta.lifecycleVersion != null && ![3, 4].includes(meta.lifecycleVersion);
+  const canRestore = Boolean(run && meta.status === 'cancelled' && !isProjectRedirect(meta) && !retired);
+  restore.hidden = !canRestore;
+  restore.dataset.runId = canRestore ? run.id : '';
+}
+
+// Restore undoes Cancel on the server: the run takes back the status it had
+// and leaves the Settled shelf. The local copy follows at once so the banner
+// goes without waiting for the next poll.
+async function restoreRun(id) {
+  let res = null;
+  try {
+    res = await fetch(`/runs/${encodeURIComponent(id)}/restore`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+  } catch {}
+  const body = res ? await res.json().catch(() => ({})) : {};
+  if (!res?.ok) {
+    showToast(body.error ? `Could not restore the run: ${body.error}` : 'Could not restore the run.');
+    return false;
+  }
+  const run = runById(id);
+  if (run?.meta) {
+    run.meta.status = body.status || 'running';
+    delete run.meta.cancelReason;
+    delete run.meta.settleOnCancel;
+  }
+  await syncSettledRuns();
+  reflectRunChange(id);
+  announce('Run restored');
+  return true;
 }
 
 // markdown/text tabs scroll #content itself; html tabs scroll inside the
@@ -1037,6 +1109,17 @@ $('run-state-settle')?.addEventListener('click', async event => {
   button.disabled = true;
   try {
     await settleWithScene(runId);
+  } finally {
+    button.disabled = false;
+  }
+});
+$('run-state-restore')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const runId = button.dataset.runId;
+  if (!runId || button.disabled) return;
+  button.disabled = true;
+  try {
+    await restoreRun(runId);
   } finally {
     button.disabled = false;
   }
@@ -1088,3 +1171,17 @@ export function runGroupLineHtml(id, meta) {
 }
 
 bindRunNavigation(openRun);
+
+document.addEventListener('orc:qa-session-change', () => {
+  const retained = window.orcQaHost?.session?.();
+  for (const chip of $('links')?.querySelectorAll?.('a.qa-chip[data-qa-run-id]') || []) {
+    const id = chip.dataset.qaRunId;
+    const isResume = Boolean(retained && retained.runId === id && !window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW);
+    chip.classList.toggle('is-resume', isResume);
+    chip.title = isResume ? 'Resume the open QA session' : (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW ? 'Walk through the QA steps in Orc' : 'Walk through the QA steps in their own window');
+    const stepMeta = isResume && retained.stepNumber && retained.total ? ` <span class="qa-chip-step">· Step ${esc(String(retained.stepNumber))} of ${esc(String(retained.total))}</span>` : '';
+    const run = runs.find(r => r.id === id);
+    const label = isResume ? `Resume QA${stepMeta}` : `QA${run && qaTabAvailable(run) ? ' browser' : ''}`;
+    chip.innerHTML = `${QA_ICON}${label}`;
+  }
+});

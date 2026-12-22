@@ -75,6 +75,14 @@ SUPERSEDED_JOURNALS = "merge-main-superseded"
 # drops it.
 MAIN_MOVED = "mergeMainMoved"
 RETRY_SECONDS = 60
+# Errors from a merge helper that timed out or failed to run while holding an
+# open journal, including the legacy message written before timeouts were split
+# out. Until the single automatic recovery retry is spent, these recover on
+# their own instead of pinning the queue.
+_AUTO_RECOVERABLE_HELPER_ERRORS = (
+    "Merge helper did not run",
+    "Merge helper timed out",
+)
 # How long a session may hold a resolution it was sent before it must have
 # started working on it. Covers the gap between the paste and its turn starting.
 # A resolution whose send never finished skips it: see resolution_send_lost.
@@ -425,17 +433,30 @@ class MergeQueue:
         # error in cooldown or an escalated main conflict can be passed.
         return entry_stalled(entry, self.read_run(entry["runId"]) or {})
 
-    def _require_free_slot(self, data, run_id):
+    def _other_active_claim(self, data, run_id):
         # Only one entry may hold a claim. A later entry dispatched past a
         # stalled one keeps its claim until it finishes; a new claim waits for
         # it. A merged entry's claim is spent even before dispatch releases it.
         for entry in data["entries"]:
             if (entry["runId"] != run_id and entry.get("claimToken")
                     and self.read_run(entry["runId"]).get("status") != "merged"):
-                raise ProtocolError("merge blocked by %s" % entry["runId"])
+                return entry["runId"]
+        return None
+
+    def _require_free_slot(self, data, run_id):
+        blocker = self._other_active_claim(data, run_id)
+        if blocker is not None:
+            raise ProtocolError("merge blocked by %s" % blocker)
 
     def _dispatchable(self, data, index):
-        return index is not None and all(self.stalled(e) for e in data["entries"][:index])
+        if index is None:
+            return False
+        entry = data["entries"][index]
+        if entry.get("claimToken"):
+            # An already-claimed entry outranks earlier unclaimed runs (such as
+            # one waiting on Git because this claim left a merge open).
+            return not any(e.get("claimToken") for e in data["entries"][:index])
+        return all(self.stalled(e) for e in data["entries"][:index])
 
     def _journal(self, run_id):
         path = self.runs / run_id / "merge-main-transaction.json"
@@ -606,7 +627,7 @@ class MergeQueue:
             self._save(data)
         return True
 
-    def failed(self, run_id, token, detail):
+    def failed(self, run_id, token, detail, *, recoverable=False):
         data = self.read()
         _, entry = entry_for(data, run_id)
         if entry is None or entry.get("claimToken") != token:
@@ -622,6 +643,12 @@ class MergeQueue:
         if unfinished:
             # Keep ownership of an interrupted merge. A closed journal from an
             # older claim does not establish that this helper started a merge.
+            if (recoverable and tx and tx.get("stage") in _OPEN_STAGES
+                    and self._owns_journal(entry, tx)
+                    and not entry.get("recoveryDispatchedAt")):
+                _clear_error(entry)
+                self._save(data)
+                return
             _set_error(entry, detail)
             self._save(data)
             return
@@ -696,6 +723,12 @@ class MergeQueue:
         )
         if meta.get("status") == "escalated" and isinstance(meta.get("mergeConflict"), dict) and not prepared_conflict:
             return Dispatch("pinned")
+        if not entry.get("claimToken") and self._other_active_claim(data, run_id):
+            # Another run holds the merge slot, so any Git merge open in the
+            # main checkout belongs to it. Never stamp checkoutWait ahead of it.
+            if entry.pop("checkoutWait", None):
+                self._save(data)
+            return Dispatch("pinned")
         ready = (meta.get("host") == checks.local_host
                  and (meta.get("status") == "awaiting-gate" or prepared_conflict)
                  and checks.final_phase(meta.get("phase")))
@@ -710,7 +743,17 @@ class MergeQueue:
                 if "default checkout is dirty:" in entry.get("dispatchError", ""):
                     _clear_error(entry)
                 self._save(data)
-        if entry.get("dispatchError") and (entry.get("claimToken") or not _error_expired(entry)):
+        auto_recover_helper = (
+            bool(entry.get("claimToken"))
+            and not entry.get("recoveryDispatchedAt")
+            and isinstance(entry.get("dispatchError"), str)
+            and entry["dispatchError"].startswith(_AUTO_RECOVERABLE_HELPER_ERRORS)
+            and isinstance(tx, dict)
+            and self._owns_journal(entry, tx)
+            and tx.get("stage") in _OPEN_STAGES
+        )
+        if entry.get("dispatchError") and not auto_recover_helper and (
+                entry.get("claimToken") or not _error_expired(entry)):
             return Dispatch("pinned")
         token = entry.get("claimToken")
         resolution = False

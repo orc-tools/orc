@@ -8,9 +8,9 @@ other laptop.
 Two ways swap the certificates. With a pairing code, the code the other
 laptop shows is mixed into an HMAC over both fingerprints and both names, so
 a machine sitting between the laptops cannot complete it without the code.
-Between laptops signed in to the same GitHub account, the user's Worker lists
-each laptop's certificate, so they link with no code as soon as they see
-each other on the Wi-Fi.
+Between laptops signed in to the same Orc Connect account, Connect lists each
+one's certificate, so they link with no code as soon as one sees the other on
+the network. Being on the same network never earns trust by itself.
 
 The link listener speaks a few JSON endpoints plus CONNECT, which tunnels a
 paired laptop to this laptop's loopback Orc (or a run's worktree app). Bonjour
@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LINK_PORT = 4177
@@ -51,12 +52,16 @@ TUNNEL_IDLE = 3600
 # fingerprint, which is also what its Bonjour advert carries.
 ID_LENGTH = 16
 SNI_SUFFIX = ".orc-link"
-VIA_CODE, VIA_ACCOUNT = "code", "github"
+VIA_CODE, VIA_CONNECT, VIA_GITHUB = "code", "connect", "github"
+# Where state.json keeps the certificates each kind of account vouches for.
+# GitHub is the sign-in through a personal Worker, from before Orc Connect.
+ACCOUNT_KEYS = {VIA_CONNECT: "connect", VIA_GITHUB: "account"}
+CODE_PEER_UNTRUSTED = "peer_untrusted"
 
 
-# Named in a laptop's hello when its Orc honours peer_view.PHONE_HEADER, so a
-# phone's request never reaches an Orc that would treat it as its own window.
+# Tell older peers that this Mac refuses relayed phones. Each Mac approves its own devices.
 PHONE_CAPABILITY = "phoneVia"
+DRAFT_ATTACHMENTS_CAPABILITY = "draftAttachments"
 
 
 class LinkError(Exception):
@@ -216,6 +221,36 @@ def _address(sock, fallback=None):
         return fallback
 
 
+def _file_sig(path):
+    """(mtime_ns, size, ino) for cache invalidation, or None when missing."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _set_nodelay(sock):
+    """Disable Nagle's algorithm on link sockets to avoid delayed-ACK stalls."""
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
+def _peer_rejected_cert(exc):
+    """Whether the other laptop sent a TLS alert refusing this laptop's
+    client certificate, rather than this laptop rejecting theirs."""
+    if not isinstance(exc, ssl.SSLError) or isinstance(exc, ssl.SSLCertVerificationError):
+        return False
+    reason = (getattr(exc, "reason", None) or str(exc)).upper()
+    return any(tag in reason for tag in (
+        "UNKNOWN_CA", "UNKNOWN CA",
+        "BAD_CERTIFICATE", "BAD CERTIFICATE",
+        "CERTIFICATE_UNKNOWN", "CERTIFICATE UNKNOWN",
+    ))
+
+
 class PeerHandle:
     """One linked laptop, with the calls a view of it makes."""
 
@@ -296,11 +331,12 @@ class Link:
     def __init__(self, directory, orc_port, version=lambda: None, tunnel_ports=lambda: (),
                  on_forget=lambda reason, peer: 0, openssl=None, link_port=LINK_PORT, dns_sd="dns-sd",
                  checkout=lambda: None, remote_url=lambda: None, on_nudge=lambda: None,
-                 processes=list_processes):
+                 processes=list_processes, appearance=lambda: None):
         self.dir = directory
         self.orc_port = orc_port
         self.link_port = link_port
         self.version = version
+        self.appearance = appearance
         self.checkout = checkout
         self.remote_url = remote_url
         self.tunnel_ports = tunnel_ports
@@ -313,6 +349,13 @@ class Link:
         self._lock = threading.RLock()
         self._incoming = None
         self._live = {}
+        self._tunnels = {}
+        self._outgoing = {}
+        self._state_version = 0
+        self._identity_cache = None
+        self._fp_cache = None
+        self._server_tls_cache = None
+        self._client_tls_cache = {}
         self.server = None
         self.error = None
         self._advert = None
@@ -333,6 +376,8 @@ class Link:
     def _save(self, data):
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         _write_private(self._path("state.json"), json.dumps(data, indent=2) + "\n")
+        with self._lock:
+            self._state_version += 1
 
     def _update(self, **fields):
         with self._lock:
@@ -402,7 +447,13 @@ class Link:
         self.set_live(self._first(), hello=value)
 
     def enabled(self):
-        return self.state().get("enabled") is True
+        """On by choice, or because this laptop is signed in to Orc Connect
+        and nobody turned linking off here."""
+        data = self.state()
+        return data.get("enabled") is True or ("enabled" not in data and isinstance(data.get("connect"), dict))
+
+    def turned_off(self):
+        return self.state().get("enabled") is False
 
     def self_name(self):
         return self.state().get("selfName") or socket.gethostname().split(".")[0]
@@ -413,7 +464,12 @@ class Link:
         """(cert path, key path, cert PEM), made on first use."""
         cert, key = self._path("identity.crt"), self._path("identity.key")
         with self._lock:
-            if not (os.path.exists(cert) and os.path.exists(key)):
+            cert_sig, key_sig = _file_sig(cert), _file_sig(key)
+            if (self._identity_cache is not None
+                    and cert_sig is not None and key_sig is not None
+                    and self._identity_cache[:2] == (cert_sig, key_sig)):
+                return self._identity_cache[2:]
+            if not (cert_sig is not None and key_sig is not None):
                 os.makedirs(self.dir, mode=0o700, exist_ok=True)
                 tool = self.openssl or shutil.which("openssl") or "/usr/bin/openssl"
                 subprocess.run(
@@ -423,18 +479,64 @@ class Link:
                      "-addext", "keyUsage=critical,digitalSignature,keyCertSign"],
                     check=True, capture_output=True, timeout=30)
                 os.chmod(key, 0o600)
+                cert_sig, key_sig = _file_sig(cert), _file_sig(key)
             with open(cert) as stream:
-                return cert, key, stream.read()
+                pem = stream.read()
+            self._identity_cache = (cert_sig, key_sig, cert, key, pem)
+            self._fp_cache = None
+            self._server_tls_cache = None
+            self._client_tls_cache.clear()
+            return cert, key, pem
+
+    def existing_peer_id(self):
+        """This computer's peer ID when an identity cert already exists, else None.
+        Never generates a cert."""
+        with self._lock:
+            if self._fp_cache is not None:
+                return peer_id(self._fp_cache[1])
+        cert = self._path("identity.crt")
+        if not os.path.isfile(cert):
+            return None
+        try:
+            with open(cert) as stream:
+                pem = stream.read()
+            fp = fingerprint(pem)
+        except (OSError, ValueError):
+            return None
+        with self._lock:
+            self._fp_cache = (pem, fp)
+        return peer_id(fp)
 
     def own_fingerprint(self):
-        return fingerprint(self.identity()[2])
+        pem = self.identity()[2]
+        with self._lock:
+            if self._fp_cache is not None and self._fp_cache[0] == pem:
+                return self._fp_cache[1]
+        fp = fingerprint(pem)
+        with self._lock:
+            self._fp_cache = (pem, fp)
+        return fp
 
     # ---------- TLS ----------
 
     def _server_context(self):
         cert, key, _ = self.identity()
+        cert_sig, key_sig = _file_sig(cert), _file_sig(key)
+        state_sig = _file_sig(self._path("state.json"))
+        with self._lock:
+            fast_key = (self._state_version, state_sig, cert, key, cert_sig, key_sig)
+            if self._server_tls_cache is not None and self._server_tls_cache[0] == fast_key:
+                return self._server_tls_cache[2]
+
         data = self.state()
         pems = {entry["fingerprint"]: entry["cert"] for entry in [*self.trusted(data), *data["peers"]]}
+        pems_key = (cert, key, cert_sig, key_sig, tuple(sorted(pems.items())))
+
+        with self._lock:
+            if self._server_tls_cache is not None and self._server_tls_cache[1] == pems_key:
+                _, _, base_context, sni_contexts = self._server_tls_cache
+                self._server_tls_cache = (fast_key, pems_key, base_context, sni_contexts)
+                return base_context
 
         def trusting(certs):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -452,29 +554,61 @@ class Link:
                     pass
             return context
 
+        sni_contexts = {}
+        sni_lock = threading.Lock()
+
         def trust_the_named_caller(sock, name, _context):
             caller = (name or "")[:-len(SNI_SUFFIX)] if (name or "").endswith(SNI_SUFFIX) else ""
-            named = [pem for found, pem in pems.items() if len(caller) == ID_LENGTH and found.startswith(caller)]
-            if named:
-                sock.context = trusting(named)
+            if len(caller) != ID_LENGTH:
+                return
+            with sni_lock:
+                cached = sni_contexts.get(caller)
+                if cached is not None:
+                    sock.context = cached
+                    return
+            named = [pem for found, pem in pems.items() if found.startswith(caller)]
+            if not named:
+                return
+            ctx = trusting(named)
+            with sni_lock:
+                cached = sni_contexts.setdefault(caller, ctx)
+            sock.context = cached
 
-        context = trusting(pems.values())
-        context.sni_callback = trust_the_named_caller
-        return context
+        base_context = trusting(pems.values())
+        base_context.sni_callback = trust_the_named_caller
+        with self._lock:
+            self._server_tls_cache = (fast_key, pems_key, base_context, sni_contexts)
+        return base_context
 
     def _client_context(self, pinned, show_own=True):
+        if not pinned:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            return context
+
+        own_key = None
+        if show_own:
+            cert, key, _ = self.identity()
+            own_key = (cert, key, _file_sig(cert), _file_sig(key))
+        cache_key = (pinned["cert"], bool(show_own), own_key)
+        with self._lock:
+            cached = self._client_tls_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.check_hostname = False
-        if pinned:
-            context.verify_mode = ssl.CERT_REQUIRED
-            context.load_verify_locations(cadata=pinned["cert"])
-            if show_own:
-                cert, key, _ = self.identity()
-                context.load_cert_chain(cert, key)
-        else:
-            context.verify_mode = ssl.CERT_NONE
-        return context
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=pinned["cert"])
+        if own_key is not None:
+            context.load_cert_chain(own_key[0], own_key[1])
+        with self._lock:
+            if len(self._client_tls_cache) >= 64:
+                self._client_tls_cache.clear()
+            return self._client_tls_cache.setdefault(cache_key, context)
 
     def _sni_name(self, pinned):
         """Says which certificate this laptop is about to show, so the other
@@ -486,7 +620,7 @@ class Link:
         other laptop must show that certificate, and sees this laptop's
         unless `show_own` is off. A LinkError's `reached` says a laptop
         answered at all, as opposed to none being there."""
-        last, reached = None, False
+        last, reached, cert_rejected = None, False, False
         for host in hosts:
             if not host:
                 continue
@@ -495,6 +629,7 @@ class Link:
             except OSError as exc:
                 last = exc
                 continue
+            _set_nodelay(raw)
             reached = True
             try:
                 tls = self._client_context(pinned, show_own).wrap_socket(
@@ -502,6 +637,8 @@ class Link:
             except (OSError, ssl.SSLError) as exc:
                 raw.close()
                 last = exc
+                if pinned and show_own and _peer_rejected_cert(exc):
+                    cert_rejected = True
                 continue
             seen = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
             if pinned and seen != pinned["fingerprint"]:
@@ -510,7 +647,8 @@ class Link:
             if pinned:
                 self.remember_peer_address(seen, _address(tls))
             return tls, seen
-        raise LinkError(503, "Can't reach the other laptop%s." % (": %s" % last if last else ""), reached=reached)
+        raise LinkError(503, "Can't reach the other laptop%s." % (": %s" % last if last else ""),
+                        reached=reached, cert_rejected=cert_rejected)
 
     def _peer_hosts(self, peer):
         return [peer.get("host"), peer.get("mdnsHost")]
@@ -540,7 +678,8 @@ class Link:
             response = conn.getresponse()
             raw = response.read(MAX_BODY + 1)
         except (OSError, http.client.HTTPException) as exc:
-            raise LinkError(503, "The other laptop stopped answering: %s" % exc, reached=True)
+            raise LinkError(503, "The other laptop stopped answering: %s" % exc,
+                            reached=True, cert_rejected=_peer_rejected_cert(exc))
         finally:
             conn.close()
         try:
@@ -553,8 +692,9 @@ class Link:
         return data
 
     def _taken_names(self, data, apart_from=None):
-        return [data.get("selfName") or self.self_name()] + [
-            peer["name"] for peer in data["peers"] if peer["fingerprint"] != apart_from]
+        return [data.get("selfName") or self.self_name(), data.get("alias") or ""] + [
+            name for peer in data["peers"] if peer["fingerprint"] != apart_from
+            for name in (peer["name"], peer.get("alias") or "")]
 
     # ---------- pairing (the laptop typing the code) ----------
 
@@ -590,6 +730,9 @@ class Link:
         """Save a newly linked laptop over any earlier link with it."""
         with self._lock:
             data = self.state()
+            known = next((p for p in data["peers"] if p["fingerprint"] == peer["fingerprint"]), None)
+            if known and known.get("alias"):
+                peer["alias"] = known["alias"]
             data["peers"] = [other for other in data["peers"] if other["fingerprint"] != peer["fingerprint"]] + [peer]
             data["declined"] = [fp for fp in data.get("declined") or [] if fp != peer["fingerprint"]]
             data.update(fields, enabled=True)
@@ -649,18 +792,64 @@ class Link:
             self._keep(peer, selfName=own_name)
         return {"cert": self.identity()[2], "name": own_name, "orcPort": self.orc_port}
 
-    # ---------- laptops on the same GitHub account ----------
+    # ---------- laptops on the same account ----------
 
     def trusted(self, data=None):
-        """The laptops the Worker last listed for this GitHub login."""
-        account = (self.state() if data is None else data).get("account")
-        machines = account.get("machines") if isinstance(account, dict) else None
-        return [machine for machine in machines or [] if _is_peer_record(machine)]
+        """The laptops this laptop's accounts last listed, each with the kind
+        of account that vouches for it as `via`."""
+        data = self.state() if data is None else data
+        found = {}
+        for via, key in ACCOUNT_KEYS.items():
+            account = data.get(key)
+            for machine in (account.get("machines") if isinstance(account, dict) else None) or []:
+                if _is_peer_record(machine):
+                    found.setdefault(machine["fingerprint"], {**machine, "via": via})
+        return list(found.values())
 
-    def set_trusted(self, machines):
-        """Take the Worker's list of this GitHub login's laptops, or None once
-        this laptop is signed out. A laptop linked through the account that
-        the list no longer names is forgotten."""
+    def set_account(self, account, via=VIA_CONNECT):
+        """Say which account this laptop is signed in to, or None. Trust that
+        came from any other account ends here, before its list is fetched."""
+        key = ACCOUNT_KEYS[via]
+        with self._lock:
+            data = self.state()
+            saved = data.get(key) if isinstance(data.get(key), dict) else None
+            if account is None:
+                if key not in data:
+                    return
+                del data[key]
+            elif saved and saved.get("id") == account:
+                return
+            else:
+                # A list saved before accounts were named belongs to this one.
+                kept = saved.get("machines") or [] if saved and "id" not in saved else []
+                data[key] = {"id": account, "machines": kept}
+            self._save(data)
+        self._drop_unvouched()
+
+    def _drop_unvouched(self):
+        """Forget the laptops linked through an account that no account lists
+        any more. Links made with a pairing code stay."""
+        with self._lock:
+            data = self.state()
+            vouched = {machine["fingerprint"]: machine["via"] for machine in self.trusted(data)}
+            linked = [peer for peer in data["peers"] if peer.get("via") in ACCOUNT_KEYS]
+            gone = [peer["fingerprint"] for peer in linked if peer["fingerprint"] not in vouched]
+            moved = [peer for peer in linked if vouched.get(peer["fingerprint"], peer["via"]) != peer["via"]]
+            for peer in moved:
+                peer["via"] = vouched[peer["fingerprint"]]
+            if moved:
+                self._save(data)
+        for found in gone:
+            self.forget("it is no longer signed in to your account", found)
+
+    def set_trusted(self, machines, via=VIA_CONNECT, account=None):
+        """Take an account's list of its laptops, or None once this laptop is
+        signed out. A laptop linked through an account that the list no
+        longer names is forgotten. Unlinking by hand outlasts the list, so a
+        laptop that signs out and back in stays unlinked. `account` is whose
+        list it is: one that arrives after that account signed out is dropped."""
+        if machines is None:
+            return self.set_account(None, via)
         own = self.own_fingerprint()
         kept = []
         for machine in machines or []:
@@ -671,18 +860,16 @@ class Link:
             if found != own and all(found != other["fingerprint"] for other in kept):
                 kept.append({"machineId": machine.get("machineId"), "cert": machine["cert"], "fingerprint": found,
                              "name": " ".join(str(machine.get("name") or "").split())[:NAME_LIMIT]})
-        names = {machine["fingerprint"] for machine in kept}
+        key = ACCOUNT_KEYS[via]
         with self._lock:
             data = self.state()
-            gone = [peer for peer in data["peers"]
-                    if peer.get("via") == VIA_ACCOUNT and peer["fingerprint"] not in names]
-            before = (self.trusted(data), data.get("declined") or [])
-            declined = [found for found in before[1] if found in names]
-            if (kept, declined) != before:
-                data["account"], data["declined"] = {"machines": kept}, declined
+            saved = data.get(key) if isinstance(data.get(key), dict) else {}
+            if account is not None and saved.get("id") != account:
+                return []
+            if saved.get("machines") != kept:
+                data[key] = {**saved, "machines": kept}
                 self._save(data)
-        for peer in gone:
-            self.forget("it is no longer signed in to your GitHub account", peer["fingerprint"])
+        self._drop_unvouched()
         return kept
 
     def _trusted_machine(self, found, data=None):
@@ -691,8 +878,8 @@ class Link:
         return next((machine for machine in self.trusted(data) if machine["fingerprint"].startswith(found)), None)
 
     def candidates(self, found):
-        """Orcs seen on this Wi-Fi that the GitHub account vouches for, are
-        not linked yet, and were not unlinked by hand."""
+        """Orcs seen on this network that an account vouches for, are not
+        linked yet, and were not unlinked by hand."""
         data = self.state()
         skip = {peer["fingerprint"] for peer in data["peers"]} | set(data.get("declined") or [])
         wanted = {peer_id(machine["fingerprint"]): machine["fingerprint"]
@@ -704,12 +891,35 @@ class Link:
         skip = {peer["fingerprint"] for peer in data["peers"]} | set(data.get("declined") or [])
         return any(machine["fingerprint"] not in skip for machine in self.trusted(data))
 
+    def wants_browse(self):
+        """Whether a look at the network could link or find a laptop."""
+        return self.wants_account_peers() or any(not self.is_online(peer["fingerprint"]) for peer in self.peers())
+
+    def find_moved(self, found):
+        """Try linked laptops that stopped answering at the address they
+        advertise now, so two that both changed network find each other. The
+        advert is only a hint: the pinned certificate decides."""
+        for peer in self.peers():
+            for entry in found:
+                if (entry.get("fp") != peer_id(peer["fingerprint"]) or self.is_online(peer["fingerprint"])
+                        or entry["port"] == peer["port"] and entry["host"] in self._peer_hosts(peer)):
+                    continue
+                try:
+                    sock, _ = self._dial([entry["host"]], entry["port"], peer, 3)
+                except (LinkError, OSError):
+                    continue
+                address = _address(sock)
+                sock.close()
+                self.update_peer(peer["fingerprint"], port=entry["port"],
+                                 **({"mdnsHost": entry["host"]} if entry["host"] != address else {}))
+                break
+
     def link_account(self, host, port, found, asked=False):
-        """Link with a laptop the GitHub account vouches for. `asked` says the
+        """Link with a laptop an account vouches for. `asked` says the
         user chose it, which also lifts an earlier unlink on both laptops."""
         machine = self._trusted_machine(found)
         if not machine:
-            raise LinkError(403, "That laptop isn't signed in to your GitHub account.")
+            raise LinkError(403, "That laptop isn't signed in to your account.")
         theirs = machine["fingerprint"]
         if self.peer(theirs):
             raise LinkError(409, "That laptop is already linked.")
@@ -725,19 +935,30 @@ class Link:
             if exc.data.get("declined"):
                 self._decline(theirs)
             elif exc.data.get("reached"):
-                self._nudge(host, port)
+                nudged = self._nudge(host, port)
+                if exc.data.get("cert_rejected") or exc.status == 403 or (exc.status == 503 and nudged):
+                    name = machine.get("name") or "The other laptop"
+                    raise LinkError(
+                        403,
+                        "%s doesn't recognize this laptop's sign-in yet. Check that %s is signed in to Orc "
+                        "Connect with the same account, try again in a few seconds, or pair with a code instead."
+                        % (name, name),
+                        reached=True,
+                        code=CODE_PEER_UNTRUSTED,
+                    ) from exc
             raise
         return self._adopt(machine, reply.get("name") or machine["name"], address,
                            host if host != address else None, port, reply.get("orcPort"), asked)
 
     def _nudge(self, host, port):
-        """Ask a laptop that doesn't know this one yet to look at the GitHub
-        account again, so it need not wait for its own next look."""
+        """Ask a laptop that doesn't know this one yet to look at its account
+        again, so it need not wait for its own next look."""
         try:
             sock, _ = self._dial([host], port, None, 3)
             self._call(sock, "POST", "/account/nudge", {}, timeout=3)
+            return True
         except (LinkError, ssl.SSLError, OSError):
-            pass
+            return False
 
     def _decline(self, found):
         with self._lock:
@@ -758,9 +979,9 @@ class Link:
             peer = {"name": _unique_name(wanted, self._taken_names(data, theirs)), "host": host,
                     "mdnsHost": mdns_host, "port": int(port), "cert": machine["cert"], "fingerprint": theirs,
                     "orcPort": int(orc_port or self.orc_port), "pairedAt": time.time(),
-                    "via": VIA_ACCOUNT, "machineId": machine.get("machineId")}
+                    "via": machine["via"], "machineId": machine.get("machineId")}
             if known:
-                peer.update({key: known[key] for key in ("name", "pairedAt", "via", "viewPort", "lastSeen")
+                peer.update({key: known[key] for key in ("name", "alias", "pairedAt", "via", "viewPort", "lastSeen")
                              if key in known})
             data["peers"] = [other for other in data["peers"] if other["fingerprint"] != theirs] + [peer]
             if asked:
@@ -773,7 +994,7 @@ class Link:
         state = self.state()
         machine = self._trusted_machine(caller_fp, state) if caller_fp and len(caller_fp) == 64 else None
         if not machine:
-            raise LinkError(403, "This laptop isn't signed in to the same GitHub account.")
+            raise LinkError(403, "This laptop isn't signed in to the same account.")
         try:
             name = clean_name(data["name"])
             link_port, orc_port = int(data["linkPort"]), int(data["orcPort"])
@@ -792,18 +1013,23 @@ class Link:
         linked = bool(caller_fp and any(hmac.compare_digest(caller_fp, peer["fingerprint"])
                                         for peer in state["peers"]))
         return {"name": self.self_name(), "fingerprint": self.own_fingerprint(),
-                "orcPort": self.orc_port, "version": self.version(), "checkout": self.checkout(),
+                "orcPort": self.orc_port,
+                # Anyone on the network can ask, and only a linked laptop needs these.
+                "version": self.version() if linked else None, "checkout": self.checkout() if linked else None,
                 "linked": linked, "declined": bool(caller_fp) and caller_fp in (state.get("declined") or []),
                 # A linked laptop on an older Orc opens this one's own phone
                 # address from its phone badge.
                 "remoteUrl": self.remote_url() if linked else None,
-                PHONE_CAPABILITY: True}
+                **({"appearance": self.appearance()} if linked else {}),
+                PHONE_CAPABILITY: False, DRAFT_ATTACHMENTS_CAPABILITY: True}
 
     def open_tunnel(self, port=None, timeout=5, fingerprint=None):
         """A pinned TLS socket already CONNECTed to `port` on a linked laptop's loopback."""
         peer = self.peer(fingerprint)
         if not peer:
             raise LinkError(409, "No laptop is linked.")
+        if self.turned_off():
+            raise LinkError(503, "Linked laptops are off on this computer.")
         port = peer.get("orcPort", self.orc_port) if port is None else port
         try:
             sock, _ = self._dial(self._peer_hosts(peer), peer["port"], peer, timeout)
@@ -815,21 +1041,37 @@ class Link:
             raise
         try:
             sock.sendall(("CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % (port, port)).encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"):
-                chunk = sock.recv(1)
-                if not chunk or len(head) > 4096:
+            head = bytearray()
+            while True:
+                sep = head.find(b"\r\n\r\n")
+                if sep != -1:
+                    break
+                if len(head) > 4096:
+                    sock.close()
                     raise LinkError(502, "The other laptop closed the tunnel.")
-                head += chunk
+                chunk = sock.recv(4096)
+                if not chunk:
+                    sock.close()
+                    raise LinkError(502, "The other laptop closed the tunnel.")
+                head.extend(chunk)
+            if sep > 4096:
+                sock.close()
+                raise LinkError(502, "The other laptop closed the tunnel.")
+            header_bytes = bytes(head[:sep])
         except OSError as exc:
             sock.close()
             raise LinkError(503, "The other laptop stopped answering: %s" % exc)
-        status = head.split(b" ", 2)[1:2]
+        status = header_bytes.split(b" ", 2)[1:2]
         if status != [b"200"]:
             sock.close()
-            raise LinkError(502, "The other laptop refused the tunnel (%s)." % head.split(b"\r\n", 1)[0].decode("latin-1"))
+            raise LinkError(502, "The other laptop refused the tunnel (%s)." % header_bytes.split(b"\r\n", 1)[0].decode("latin-1"))
         sock.settimeout(None)
-        return sock
+        with self._lock:
+            if self.peer(peer["fingerprint"]) and not self.turned_off():
+                self._outgoing.setdefault(peer["fingerprint"], weakref.WeakSet()).add(sock)
+                return sock
+        sock.close()
+        raise LinkError(503, "That laptop's link ended.")
 
     def orc_request(self, method, path, body=None, timeout=15, fingerprint=None):
         """(status, parsed JSON) for a request to a linked laptop's own Orc."""
@@ -880,9 +1122,9 @@ class Link:
         A laptop that no longer knows this one has unlinked, so it is
         forgotten here too."""
         peer = self.peer(fingerprint)
-        if not peer:
+        if not peer or self.turned_off():
             return None
-        theirs, by_account = peer["fingerprint"], peer.get("via") == VIA_ACCOUNT
+        theirs, by_account = peer["fingerprint"], peer.get("via") in ACCOUNT_KEYS
         try:
             hello = self._ask_hello(peer)
         except LinkError as exc:
@@ -907,10 +1149,16 @@ class Link:
             self.set_live(theirs, online=False)
             return None
         if not hello.get("linked"):
-            self.forget("the other laptop unlinked", theirs, decline=by_account)
+            self.forget("the other laptop unlinked", theirs, decline=by_account or hello.get("declined") is True)
             return None
         self.set_live(theirs, online=True, hello=hello)
-        self.update_peer(theirs, lastSeen=time.time())
+        appearance = hello.get("appearance")
+        if not (isinstance(appearance, dict) and set(appearance) == {"mode", "theme"}
+                and appearance["mode"] in ("light", "dark", "system")
+                and isinstance(appearance["theme"], str)
+                and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", appearance["theme"])):
+            appearance = None
+        self.update_peer(theirs, lastSeen=time.time(), appearance=appearance)
         return hello
 
     def unlink(self, fingerprint=None):
@@ -922,11 +1170,12 @@ class Link:
             self._call(sock, "POST", "/unlink", {}, timeout=3)
         except (LinkError, ssl.SSLError, OSError):
             pass
-        return self.forget("unlinked here", peer["fingerprint"], decline=peer.get("via") == VIA_ACCOUNT)
+        # Even a link made with a code: the account would bring it straight back.
+        return self.forget("unlinked here", peer["fingerprint"], decline=True)
 
     def forget(self, reason, fingerprint=None, decline=False):
-        """Drop a linked laptop. `decline` keeps the GitHub account from
-        linking it again until someone asks for it."""
+        """Drop a linked laptop and hang up on it. `decline` keeps an account
+        from linking it again until someone asks for it."""
         with self._lock:
             data = self.state()
             peer = next((peer for peer in data["peers"]
@@ -937,9 +1186,81 @@ class Link:
             data["peers"] = [other for other in data["peers"] if other["fingerprint"] != theirs]
             if decline and theirs not in (data.get("declined") or []):
                 data["declined"] = [*(data.get("declined") or []), theirs]
+            self._prune_hidden_laptops(data)
             self._save(data)
         self._live.pop(theirs, None)
+        self._hang_up(theirs)
         return {"dropped": self.on_forget(reason, peer) or 0, "reason": reason, "name": peer["name"]}
+
+    def _valid_laptop_ids(self, data):
+        return ["self", *(peer_id(p["fingerprint"]) for p in data["peers"])]
+
+    def _hidden_laptops(self, data):
+        valid = self._valid_laptop_ids(data)
+        hidden = []
+        for item in (data.get("hiddenLaptops") or []):
+            if item in valid and item not in hidden:
+                hidden.append(item)
+        return [] if len(hidden) >= len(valid) else hidden
+
+    def _prune_hidden_laptops(self, data):
+        if "hiddenLaptops" not in data:
+            return
+        kept = self._hidden_laptops(data)
+        if kept:
+            data["hiddenLaptops"] = kept
+        else:
+            data.pop("hiddenLaptops", None)
+
+    def set_local_only(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError
+        self._update(localOnly=enabled)
+
+    def set_display(self, target=None, alias=None, mode=None, hidden=None):
+        """Viewer-local names and sidebar preferences never enter discovery,
+        pairing or the network advert."""
+        with self._lock:
+            data = self.state()
+            if mode is not None:
+                if mode not in ("combined", "separate"):
+                    raise ValueError
+                data["runList"] = mode
+            elif hidden is not None:
+                if not isinstance(hidden, bool):
+                    raise ValueError
+                valid = self._valid_laptop_ids(data)
+                if not isinstance(target, str) or target not in valid:
+                    raise LinkError(404, "That laptop is no longer linked.")
+                current = self._hidden_laptops(data)
+                if hidden:
+                    if target not in current:
+                        if len(current) + 1 >= len(valid):
+                            raise LinkError(409, "Keep at least one laptop visible.")
+                        current.append(target)
+                else:
+                    current = [item for item in current if item != target]
+                if current:
+                    data["hiddenLaptops"] = current
+                else:
+                    data.pop("hiddenLaptops", None)
+            else:
+                if not isinstance(alias, str) or len(alias.strip()) > NAME_LIMIT:
+                    raise LinkError(400, "Use up to %d characters." % NAME_LIMIT)
+                rows = {"self": (data, self.self_name())}
+                rows.update({peer_id(p["fingerprint"]): (p, p["name"]) for p in data["peers"]})
+                if not isinstance(target, str) or target not in rows:
+                    raise LinkError(404, "That laptop is no longer linked.")
+                row, original = rows[target]
+                name = " ".join(alias.split())
+                if name and any(name.casefold() in (other.casefold(), item.get("alias", "").casefold())
+                                for key, (item, other) in rows.items() if key != target):
+                    raise LinkError(409, "Another laptop already uses that name.")
+                if name and name != original:
+                    row["alias"] = name
+                else:
+                    row.pop("alias", None)
+            self._save(data)
 
     def rename(self, my_name=None, peer_name=None, fingerprint=None):
         with self._lock:
@@ -982,6 +1303,35 @@ class Link:
     def set_enabled(self, enabled):
         self._update(enabled=bool(enabled))
         self.sync()
+        if not enabled:
+            for found in list(self._live):
+                self.set_live(found, online=False)
+            self._hang_up()
+
+    def admit(self, fingerprint, upstream):
+        """Let a linked laptop's tunnel open, unless its link ended meanwhile.
+        `upstream` is what `_hang_up` closes to end the tunnel."""
+        with self._lock:
+            if not self.peer(fingerprint) or self.turned_off():
+                return False
+            self._tunnels.setdefault(fingerprint, set()).add(upstream)
+            return True
+
+    def release(self, fingerprint, upstream):
+        with self._lock:
+            self._tunnels.get(fingerprint, set()).discard(upstream)
+
+    def _hang_up(self, fingerprint=None):
+        """End the tunnels open to and from a laptop, or every laptop."""
+        with self._lock:
+            ended = [set(tunnels.pop(found)) for tunnels in (self._tunnels, self._outgoing)
+                     for found in list(tunnels) if fingerprint in (None, found)]
+        for sock in set().union(*ended):
+            try:
+                # Not SSLSocket's own, which drops the TLS state a reader is still using.
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def restart_advert(self):
         self._stop_advert()
@@ -1061,15 +1411,20 @@ class Link:
 
     def public_peer(self, peer):
         return {"id": peer_id(peer["fingerprint"]), "name": peer["name"],
+                **({"alias": peer["alias"]} if peer.get("alias") else {}),
+                **({"appearance": peer["appearance"]} if peer.get("appearance") else {}),
                 "online": self.is_online(peer["fingerprint"]), "host": peer.get("host"),
                 "lastSeen": peer.get("lastSeen"), "pairedAt": peer.get("pairedAt"),
                 "via": peer.get("via") or VIA_CODE}
 
     def status(self):
-        peers = [self.public_peer(peer) for peer in self.peers()]
+        state = self.state()
+        peers = [self.public_peer(peer) for peer in state["peers"]]
         return {
             "enabled": self.enabled(), "running": self.server is not None, "error": self.error,
-            "selfName": self.self_name(), "linkPort": self.link_port,
+            "selfName": self.self_name(), "selfId": self.existing_peer_id(), "linkPort": self.link_port,
+            "selfAlias": state.get("alias"), "runList": state.get("runList", "combined"),
+            "hiddenLaptops": self._hidden_laptops(state), "localOnly": state.get("localOnly") is True,
             "peers": peers, "peer": peers[0] if peers else None,
             "incoming": self.incoming(),
         }
@@ -1092,6 +1447,7 @@ class _LinkHandler(BaseHTTPRequestHandler):
 
     def setup(self):
         self.request.settimeout(10)
+        _set_nodelay(self.request)
         self.request = self.server.link._server_context().wrap_socket(self.request, server_side=True)
         super().setup()
 
@@ -1165,8 +1521,7 @@ class _LinkHandler(BaseHTTPRequestHandler):
                 if not peer:
                     raise LinkError(403, "Not linked.")
                 self._body()
-                link.forget("the other laptop unlinked", peer["fingerprint"],
-                            decline=peer.get("via") == VIA_ACCOUNT)
+                link.forget("the other laptop unlinked", peer["fingerprint"], decline=True)
                 return self._reply(200, {"ok": True})
             raise LinkError(404, "Not found.")
         except LinkError as exc:
@@ -1185,6 +1540,11 @@ class _LinkHandler(BaseHTTPRequestHandler):
             upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
         except OSError:
             return self._reply(502, {"error": "Nothing is listening on port %d." % port})
+        _set_nodelay(upstream)
+        caller = self._caller_fp()
+        if not link.admit(caller, upstream):
+            upstream.close()
+            return self._reply(403, {"error": "Not linked."})
         self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         self.wfile.flush()
         # open_tunnel waits for this 200 before it sends a byte, so rfile
@@ -1192,4 +1552,7 @@ class _LinkHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         upstream.settimeout(None)
         self.connection.settimeout(None)
-        pipe(self.connection, upstream)
+        try:
+            pipe(self.connection, upstream)
+        finally:
+            link.release(caller, upstream)

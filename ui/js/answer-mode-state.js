@@ -34,6 +34,7 @@ export function amPrReviewRound(run) {
 // Orc's drafted review of someone else's PR waits on Answer mode while its
 // card model says "drafting" (and until that model has loaded).
 export function questionsPending(run) {
+  if (run?.meta.route === 'external') return run.meta.status === 'running' && run.meta.externalRun?.status === 'needs-you';
   if (prDraftFile(run)) return run.meta.status === 'awaiting-gate' && ['unknown', 'drafting'].includes(prReviewState(run));
   if (amPrReviewRound(run)) return run.meta.status === 'awaiting-gate';
   if (amPlanningRound(run)) return run.meta.phase === 'planning' && run.meta.status === 'awaiting-gate';
@@ -42,6 +43,7 @@ export function questionsPending(run) {
 }
 
 export function amQuestionsKey(run) {
+  if (run.meta.route === 'external') return JSON.stringify([run.id, 'external', run.meta.externalRun?.generation]);
   // The draft file changes under an Ask that redrafts a comment; the walk
   // stays open through that.
   if (prDraftFile(run)) return JSON.stringify([run.id, 'pr-draft']);
@@ -66,6 +68,7 @@ export function pendingQuestionKey(run) {
 
 function amSentRow(run, sent) {
   const meta = { ...run.meta, sessionActivity: 'running' };
+  if (meta.route === 'external') meta.externalRun = { ...meta.externalRun, status: 'working' };
   if (sent.gateKey) meta.status = 'running';
   if (sent.pendingKey) {
     delete meta.pendingQuestion;

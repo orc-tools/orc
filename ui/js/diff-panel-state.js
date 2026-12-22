@@ -148,6 +148,11 @@ function loadDiffPanel() {
   ));
 }
 
+export async function openBranchFile(runId, row, signal) {
+  const panel = await loadDiffPanel();
+  if (!signal.aborted) return panel.openBranchFile(runId, row, signal);
+}
+
 function activeRun() {
   const id = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
   return id && !$('head')?.hidden ? runById(id) : null;
@@ -184,12 +189,22 @@ export function syncDiffPanel() {
   }
 }
 
-export function toggleDiffPanel() {
+// Chat's Slack message box (chat-slack-ask.js) formats with ⌘B, which is also
+// this panel's key: while the box has focus, the key bolds instead.
+export function boldInMessageBox(target = document.activeElement) {
+  const box = target?.closest?.('[data-slack-editor]');
+  if (!box) return false;
+  // The box's own keydown already bolded for this press.
+  if (Date.now() - Number(box.dataset.boldKeyAt || 0) > 500) document.execCommand('bold');
+  return true;
+}
+
+export function toggleDiffPanel(branch = false) {
   if (diffPanelImpl) {
-    diffPanelImpl.toggle();
+    diffPanelImpl.toggle(branch);
     return;
   }
-  loadDiffPanel().then(impl => impl?.toggle()).catch(() => {});
+  loadDiffPanel().then(impl => impl?.toggle(branch)).catch(() => {});
 }
 
 bindSidePanelNavigation((view, options) => {
@@ -197,6 +212,7 @@ bindSidePanelNavigation((view, options) => {
 });
 
 window.orcToggleDiff = ({ sidePanelOnly = false } = {}) => {
+  if (boldInMessageBox()) return;
   if (!sidePanelOnly && !activeRun() && shortcutsShareKey('side-panel', 'build-mode') && window.orcToggleBuildMode?.()) {
     return;
   }
@@ -206,7 +222,7 @@ window.orcToggleDiff = ({ sidePanelOnly = false } = {}) => {
 const macBoot = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || '');
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || !shortcutMatches('side-panel', event)) return;
-  if (!activeRun()) return;
+  if (!activeRun() || event.target?.closest?.('[data-slack-editor]')) return;
   if (!macBoot && event.ctrlKey && $('run-terminal')?.contains(document.activeElement)) return;
   event.preventDefault();
   event.stopPropagation();
@@ -214,5 +230,6 @@ document.addEventListener('keydown', event => {
 }, true);
 
 document.addEventListener('click', event => {
-  if (event.target.closest?.('#links .side-panel-chip')) toggleDiffPanel();
+  const chip = event.target.closest?.('#links .side-panel-chip');
+  if (chip) toggleDiffPanel(!!chip.querySelector('.side-panel-chip-count'));
 });

@@ -35,7 +35,7 @@ function candidateRow(key) {
 }
 
 function paintCandidateRow(row, candidate, index, state) {
-  const painted = JSON.stringify([index, candidate, state.hidden, state.unavailable]);
+  const painted = JSON.stringify([index, candidate, state.hidden, state.unavailable, state.catalogue]);
   if (row.dataset.painted === painted) return;
   row.dataset.painted = painted;
   const number = index + 1;
@@ -45,7 +45,7 @@ function paintCandidateRow(row, candidate, index, state) {
   row.querySelector('orc-model-picker').selection = {
     agent: candidate.agent, model: candidate.model, effort: candidate.effort, fast: candidate.fast,
     orchestration: candidate.orchestration, preset: candidate.preset,
-    hidden: state.hidden, unavailable: state.unavailable,
+    catalogue: state.catalogue, hidden: state.hidden, unavailable: state.unavailable,
   };
   const slider = row.querySelector('orc-effort-slider');
   const showEffort = candidate.takesEffort || Boolean(candidate.fixedEffort);

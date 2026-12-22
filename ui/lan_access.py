@@ -1,11 +1,7 @@
-"""Pairing for the phone listener Tailscale serves.
+"""Cookie and redirect helpers shared with Orc Connect.
 
-The loopback listener stays unauthenticated, as it always was. Anything that
-arrives on the phone listener must carry the device cookie, which a phone gets
-by entering the short pairing code shown in Settings on the Mac. The cookie
-is named for the Wi-Fi listener Orc once had, so phones paired then stay
-signed in. The older shared secret lives in ~/.orc/lan-secret (0600);
-rotating it signs out every phone still on it.
+The legacy code and secret helpers are for old listener fixtures. Connect
+uses device keys, an authenticated approval and a separate session store.
 
 stdlib-only, like the rest of ui/.
 """
@@ -70,24 +66,38 @@ def cookie_value(headers, cookie=COOKIE):
 
 def set_cookie_header(secret):
     # SameSite=Strict keeps another site from riding the cookie into a POST.
-    # The caller adds Secure for the HTTPS origin Tailscale serves.
+    # The caller adds Secure for the HTTPS origin Connect serves.
     return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict" % (
         COOKIE, secret, COOKIE_MAX_AGE)
 
 
 # A vault's own app (app-plugins/vaults), which a phone opens from its home screen.
 VAULT_APP_PATH = re.compile(r"/vault/[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?")
+RUN_PAGE_PATH = re.compile(r"/runs/[A-Za-z0-9][A-Za-z0-9._-]{0,200}/.+")
 
 
 def pairing_return_path(candidate):
     if isinstance(candidate, str) and VAULT_APP_PATH.fullmatch(candidate):
         return candidate
-    if not isinstance(candidate, str) or not (candidate == "/" or candidate.startswith("/#")):
+    if not isinstance(candidate, str):
         return "/"
-    decoded = unquote(candidate)
-    if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in decoded):
-        return "/"
-    return quote(candidate, safe="/#?=&%:+,;@!$'()*-._~")
+    if candidate == "/" or candidate.startswith("/#"):
+        decoded = unquote(candidate)
+        if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in decoded):
+            return "/"
+        return quote(candidate, safe="/#?=&%:+,;@!$'()*-._~")
+    if RUN_PAGE_PATH.fullmatch(candidate):
+        decoded = unquote(candidate)
+        if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in decoded):
+            return "/"
+        path_only = unquote(candidate.split("#", 1)[0].split("?", 1)[0])
+        if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in path_only):
+            return "/"
+        parts = path_only.split("/")
+        if len(parts) < 4 or any(not part or part.startswith(".") for part in parts[3:]):
+            return "/"
+        return quote(candidate, safe="/#?=&%:+,;@!$'()*-._~")
+    return "/"
 
 
 def set_custom_code(path, code):

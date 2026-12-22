@@ -100,17 +100,18 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
     for row in [*rows, *(item for item in root.get("forks") or [] if isinstance(item, dict))]:
         key = row.get("childRunId")
         step = row.get("planStep")
+        # A run that builds one repository's steps stands for each of them.
+        covers = run_relationships.plan_row_steps(row)
         if not run_relationships.valid_run_id(key) or key == parent:
-            if step and row.get("state") in ("waiting", "launching"):
-                pending.append(step)
+            if covers and row.get("state") in ("waiting", "launching"):
+                pending.extend(covers)
             continue
         if key in children or row.get("state", "launched") != "launched":
             continue
         meta = meta_of(key) or {}
         if key in excluded or meta.get("status") == "cancelled":
             excluded.add(key)
-            if step:
-                excluded_steps.add(step)
+            excluded_steps.update(covers)
             continue
         if (meta.get("outcome") == "question"
                 or meta.get("route") in ("planning-session", "local-review", "orchestration-worker", "qa")
@@ -144,7 +145,7 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
         start = meta.get("buildBaseCommit")
         deps = [item["runId"] for item in meta.get("stackedOn") or [meta.get("basedOnRun")]
                 if isinstance(item, dict) and run_relationships.valid_run_id(item.get("runId"))]
-        child = {"id": key, "step": step, "label": label, "title": meta.get("title") or label,
+        child = {"id": key, "step": step, "steps": covers, "label": label, "title": meta.get("title") or label,
                  "repo": repo, "head": head, "landed": landed, "branch": branch,
                  "start": start if isinstance(start, str) and SHA.fullmatch(start) else None,
                  "depends": deps, "waits": row.get("waitsOn") or row.get("stackedOn") or [],
@@ -157,14 +158,14 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
     for child in ordered:
         child["depends"] = [key for key in child["depends"] if key not in excluded]
         for number in child.pop("waits"):
-            parents = [row["id"] for row in ordered if row["step"] == number]
+            parents = [row["id"] for row in ordered if number in row["steps"]]
             if not parents and number in excluded_steps:
                 continue
             if len(parents) != 1:
                 errors.append("%s needs an unambiguous build for step %s." % (child["label"], number))
             elif parents[0] not in child["depends"]:
                 child["depends"].append(parents[0])
-    pending.extend(i for i in range(1, len(steps) + 1) if not any(c["step"] == i for c in ordered))
+    pending.extend(i for i in range(1, len(steps) + 1) if not any(i in c["steps"] for c in ordered))
     return {"children": ordered, "bases": bases, "plan": plan, "pending": sorted(set(pending)),
             "tests": list(tests.values()), "errors": errors, "parent": parent, "context": _context(directory, root)}
 

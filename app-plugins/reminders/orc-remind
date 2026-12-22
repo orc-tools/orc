@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Set a reminder from a run's Chat: a note on project home that alerts when due."""
+import argparse
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+
+package = Path(__file__).resolve().parent
+config = Path.home() / ".orc"
+# A bundled plugin sits inside the Orc it shipped with, whose tickets_api
+# knows `remindAt`; an installed runtime could be older than this script.
+core = package.parents[1]
+if not (core / "ui" / "app_plugins.py").is_file():
+    core = config / "runtime" / "current"
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(package), str(core / "ui")]
+
+import reminders  # noqa: E402
+import run_relationships  # noqa: E402
+import tickets_api  # noqa: E402
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def ticket_store():
+    root = Path(os.environ.get("ORC_TICKETS_DIR") or config / "tickets")
+    # Only create_ticket and list_tickets run here, which use none of the
+    # route-only callbacks.
+    return tickets_api.Service(root=lambda: str(root), run_meta=lambda _run: {},
+                               copy_images=None, read_json=read_json,
+                               write_json=None, launch=None)
+
+
+def list_reminders(store):
+    tickets, _broken = store.list_tickets()
+    found = sorted(((when, ticket) for ticket in tickets
+                    if ticket.get("status") not in ("done", "cancelled")
+                    and (when := reminders.remind_time(ticket)) is not None), key=lambda pair: pair[0])
+    for when, ticket in found:
+        text = next((line.strip() for line in ticket.get("body", "").splitlines() if line.strip()), "")
+        print("%s  %s  %s" % (tickets_api.ticket_key(ticket["id"]), reminders.describe(when), text))
+    if not found:
+        print("No reminders")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-id")
+    when_group = parser.add_mutually_exclusive_group()
+    when_group.add_argument("--at", help="a local time such as 2026-12-21T09:00, or ISO with a zone")
+    when_group.add_argument("--in", dest="within", help="a duration such as 90m, 1h, 2h30m or 1d")
+    text_group = parser.add_mutually_exclusive_group()
+    text_group.add_argument("--text", help="what to do, in the user's words")
+    text_group.add_argument("--text-file", help="a file holding what to do, for words a shell would trip on")
+    parser.add_argument("--list", action="store_true", help="list open reminders")
+    args = parser.parse_args()
+    store = ticket_store()
+    if args.list:
+        return list_reminders(store)
+
+    if args.text_file:
+        try:
+            args.text = Path(args.text_file).expanduser().read_text()
+        except (OSError, UnicodeDecodeError) as error:
+            parser.error("cannot read --text-file: %s" % error)
+    if not args.run_id or not args.text or not (args.at or args.within):
+        parser.error("needs --run-id, --at or --in, and --text or --text-file")
+    if not run_relationships.valid_run_id(args.run_id):
+        parser.error("not a run id: %s" % args.run_id)
+    runs = Path(os.environ.get("ORC_RUNS_DIR") or config / "runs")
+    meta = read_json(runs / args.run_id / "meta.json")
+    if not isinstance(meta, dict) or meta.get("runId") != args.run_id:
+        parser.error("no run %s" % args.run_id)
+    text = args.text.strip()
+    if not text:
+        parser.error("--text is empty")
+
+    now = datetime.now(timezone.utc)
+    when = reminders.parse_at(args.at) if args.at else reminders.parse_in(args.within, now)
+    if when is None:
+        parser.error("cannot read the time %r" % (args.at or args.within))
+    if when <= now:
+        parser.error("%s is in the past; it is now %s" % (
+            reminders.describe(when, now), reminders.describe(now, now)))
+
+    ticket = store.create_ticket(text, status="todo", remind_at=reminders.utc_text(when),
+                                 run_ids=[args.run_id])
+    if ticket is None:
+        raise SystemExit("The reminder could not be saved")
+    print("Reminder set for %s" % reminders.describe(when, now))
+    print(tickets_api.ticket_key(ticket["id"]))
+
+
+if __name__ == "__main__":
+    main()

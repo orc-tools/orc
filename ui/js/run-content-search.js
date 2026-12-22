@@ -4,6 +4,7 @@
 // the index orc-ui keeps on its own machine (ui/run_search.py). Sidebar search
 // and the palette's Search runs both read it here, below their own instant
 // title matches.
+import { laptops, linkedId } from './linked-runs.js';
 import { esc } from './core.js';
 import { prQuery } from './pr-badge.js';
 
@@ -48,11 +49,14 @@ function remember(term, entry) {
   while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
 }
 
-async function fetchPage(term, offset) {
+async function fetchPage(term, offset, owner) {
   const params = new URLSearchParams({ q: term, limit: String(FETCH_LIMIT), offset: String(offset) });
-  const response = await fetch(`/api/run-search?${params}`, { cache: 'no-store' });
+  const endpoint = owner ? '/api/link/sidebar/' + encodeURIComponent(owner) + '/search' : '/api/run-search';
+  const response = await fetch(`${endpoint}?${params}`, { cache: 'no-store' });
   if (!response.ok) throw new Error(`run search ${response.status}`);
-  return response.json();
+  const page = await response.json();
+  if (owner && page.hits) page.hits = page.hits.map(hit => ({ ...hit, id: linkedId(owner, hit.id) }));
+  return page;
 }
 
 function requestPages(term, read) {
@@ -62,17 +66,26 @@ function requestPages(term, read) {
   return inflight.get(term);
 }
 
+function hiddenLaptopKey() {
+  if (typeof laptops === 'undefined') return '';
+  return laptops.filter(item => item.hidden).map(item => item.id).sort().join(',');
+}
+
 async function readPage(term, previous) {
   const offset = previous?.depth || 0;
-  const page = await fetchPage(term, offset);
-  if (page.available === false) throw new Error('Run search unavailable');
-  const additions = page.hits || [];
+  const hiddenKey = hiddenLaptopKey();
+  const others = typeof laptops === 'undefined' ? [] : laptops.filter(item => !item.current && !item.hidden && item.href);
+  // Advance every index by one page, even when another has already run out.
+  const pages = (await Promise.all([null, ...others].map(item =>
+    fetchPage(term, offset, item?.id).catch(() => null)))).filter(page => page && page.available !== false);
+  if (!pages.length) throw new Error('Run search unavailable');
+  const additions = pages.flatMap(page => page.hits || []);
   const hits = new Map((previous?.hits || []).map(hit => [hit.id, hit]));
   additions.forEach(hit => hits.set(hit.id, hit));
-  const depth = offset + additions.length;
-  const remaining = additions.length ? Math.max(0, page.total - depth) : 0;
-  return { status: 'done', hits: [...hits.values()], total: hits.size + remaining, depth,
-    indexing: page.indexing, at: Date.now() };
+  const depth = offset + Math.max(...pages.map(page => page.hits?.length || 0));
+  const remaining = pages.reduce((count, page) => count + (page.hits?.length ? Math.max(0, page.total - depth) : 0), 0);
+  return { status: 'done', hits: [...hits.values()], total: hits.size + remaining, depth, hiddenKey,
+    indexing: pages.find(page => page.indexing)?.indexing || null, at: Date.now() };
 }
 
 async function refreshPages(term, previous) {
@@ -85,7 +98,7 @@ async function refreshPages(term, previous) {
     }
   } catch {
     entry = previous ? { ...previous, at: Date.now() }
-      : { status: 'unavailable', hits: [], total: 0, indexing: null, at: Date.now() };
+      : { status: 'unavailable', hiddenKey: hiddenLaptopKey(), hits: [], total: 0, indexing: null, at: Date.now() };
   }
   remember(term, entry);
   if (entry.indexing) {
@@ -96,6 +109,11 @@ async function refreshPages(term, previous) {
   return entry;
 }
 
+export function retryContentSearch(q) {
+  cache.delete(contentQuery(q));
+  return contentResult(q);
+}
+
 // The content result for a query as it stands, starting a load when there is
 // none or it has gone stale. `status` is idle (query too short), loading,
 // done or unavailable.
@@ -103,10 +121,11 @@ export function contentResult(q) {
   const term = contentQuery(q);
   if (!term) return { status: 'idle', hits: [], total: 0, indexing: null };
   const entry = cache.get(term);
-  if (!inflight.has(term) && (!entry || Date.now() - entry.at > FRESH_MS)) {
-    requestPages(term, () => refreshPages(term, entry));
+  const visibilityChanged = entry && entry.hiddenKey !== hiddenLaptopKey();
+  if (!inflight.has(term) && (!entry || visibilityChanged || Date.now() - entry.at > FRESH_MS)) {
+    requestPages(term, () => refreshPages(term, visibilityChanged ? undefined : entry));
   }
-  return entry || { status: 'loading', hits: [], total: 0, indexing: null };
+  return visibilityChanged ? { status: 'loading', hits: [], total: 0, indexing: null } : (entry || { status: 'loading', hits: [], total: 0, indexing: null });
 }
 
 // The best `limit` hits a list draws, and how many runs matched in all: runs

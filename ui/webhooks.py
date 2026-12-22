@@ -81,11 +81,15 @@ def resolve(hooks, current):
         hook = item.copy()
         keep = hook.pop("hasSecret", False)
         old = saved.get(hook["id"]) if isinstance(hook.get("id"), str) else None
-        if keep and old and not hook.get("secret"):
-            if old.get("url") == hook.get("url") and hook.get("auth", mode(old)) == mode(old):
-                hook["secret"] = old.get("secret")
-            elif hook.get("auth") != "none":
+        if keep and not hook.get("secret") and hook.get("auth") != "none":
+            # A redacted entry from config.get: put the saved secret back, or
+            # say why not rather than saving the webhook unsigned.
+            if not (old and old.get("secret")):
+                raise ValueError("Webhook %s has no saved secret to keep: enter the secret, "
+                                 "or set auth to \"none\"." % json.dumps(hook.get("id")))
+            if old.get("url") != hook.get("url") or hook.get("auth", mode(old)) != mode(old):
                 raise ValueError("Re-enter the secret after changing the URL or authentication method.")
+            hook["secret"] = old["secret"]
         if mode(hook) == "none":
             hook.pop("secret", None)
         validate(hook)

@@ -152,6 +152,10 @@
 .prs-signal { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-strong); white-space: nowrap; }
 .prs-signal .prs-icon { color: var(--prs-tone); }
 .prs-signal:is([data-tone="fail"], [data-tone="warn"], [data-tone="gate"]) { color: var(--prs-tone-text); font-weight: 600; }
+/* Who picked a Slack post up: their pictures, overlapping, each ringed in the page colour. */
+.prs-faces { display: inline-flex; flex-shrink: 0; }
+.prs-faces .prs-logo { box-shadow: 0 0 0 2px var(--bg); }
+.prs-faces .prs-logo + .prs-logo { margin-left: -6px; }
 .prs-emoji { display: inline-block; width: 14px; font-size: 12px; line-height: 1; text-align: center; flex-shrink: 0; }
 .prs-wait { position: relative; display: grid; justify-items: center; width: 40px; }
 .prs-dial { display: block; width: 40px; height: 40px; rotate: -90deg; }
@@ -239,39 +243,41 @@ a.prs-ticket:hover { border-color: var(--accent); }
 .prs-primary:disabled, .prs-primary[aria-disabled="true"] { opacity: .5; cursor: default; }
 a.prs-link-btn { color: var(--heading); text-decoration: none; }
 .prs-detail a.prs-primary { display: inline-block; color: var(--bg); text-decoration: none; }
-.prs-steps-intro { margin: 18px 0 0; font-size: 13px; color: var(--muted-strong); }
-.prs-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; max-width: 760px; }
-.prs-step { --prs-step: var(--accent); display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: start; gap: 4px 12px; padding: 13px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--prs-step) 40%, var(--border)); background: color-mix(in srgb, var(--prs-step) 5%, var(--panel)); }
-.prs-step[data-state="done"] { --prs-step: var(--green); }
-.prs-step:is([data-state="dismissed"], [data-state="off"]) { --prs-step: var(--muted); background: transparent; }
-.prs-step-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; font-size: 15px; line-height: 1; color: var(--prs-step); background: color-mix(in srgb, var(--prs-step) 12%, transparent); }
-.prs-step-body { display: grid; gap: 3px; min-width: 0; }
-.prs-step-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; color: var(--heading); }
-.prs-step:is([data-state="dismissed"], [data-state="off"]) .prs-step-title { color: var(--muted-strong); font-weight: 500; }
-.prs-step-detail, .prs-step-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted-strong); overflow-wrap: anywhere; }
-.prs-step-note:empty { display: none; }
-/* A step at work says what it is doing in the accent, apart from the grey detail. */
-.prs-step[data-state="working"] .prs-step-note { color: var(--accent-text); }
-.prs-step-note[data-error="true"] { color: var(--red-text); }
-.prs-step[data-state="done"] .prs-step-note { color: var(--green-text); }
-/* Its own row under the text and the buttons, so the order pills reach the card's right edge. */
-.prs-step-model { grid-column: 2 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 4px 0 2px; }
-/* The slider keeps the width it had beside the text, under a row that is now wider. */
-.prs-step-model orc-effort-slider { max-width: 580px; }
+/* Review in Orc: one card in a dialog. The model leads, the Slack and GitHub
+   tasks sit under it as boxes, and Start review does them all. */
+.prs-review-dialog { --orc-dialog-max-width: 580px; }
+.prs-review-facts { margin: -4px 0 12px; font-size: 12.5px; color: var(--muted-strong); }
+.prs-review-facts .prs-ref { color: var(--heading); }
+.prs-review-card { display: grid; gap: 14px; padding: 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
+.prs-review-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.prs-review-model orc-effort-slider { flex: 1; min-width: 200px; }
+.prs-review-tasks { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
+.prs-review-task { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; color: var(--text); }
+.prs-review-check { display: inline-flex; align-items: center; gap: 10px; cursor: var(--orc-cursor-pointer, pointer); }
+.prs-review-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.prs-review-logo { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: var(--chip); font-size: 14px; }
+.prs-review-logo.is-github { color: var(--heading); }
+.prs-review-logo svg { width: 14px; height: 14px; }
+.prs-review-done { display: inline-grid; place-items: center; width: 15px; color: var(--green-text); }
+.prs-review-task[data-state="done"] .prs-review-label { color: var(--green-text); }
+.prs-review-post, .prs-review-links a { color: var(--accent-text); font-size: 12.5px; }
+/* A task's note gets its own line under the box, so an error never squeezes the label. */
+.prs-review-task .prs-review-note { flex-basis: 100%; padding-left: 57px; }
+.prs-review-task[data-state="working"] .prs-review-note, #prs-review-status[data-working] { color: var(--accent-text); }
+.prs-review-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.prs-review-foot .prs-step-order { margin: 0 auto 0 0; }
+.prs-review-foot .prs-primary { display: inline-flex; align-items: center; gap: 6px; }
+/* Busy rather than refused: Start review waits, and the picks fade with it. */
+.prs-review-card[data-busy] .prs-primary[aria-disabled="true"] { cursor: progress; }
+.prs-review-card [inert] { opacity: .5; }
+.prs-review-links { margin: 10px 0 0; font-size: 12.5px; color: var(--muted-strong); }
 .prs-step-order { list-style: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 0 auto; padding: 0; font-size: 12px; color: var(--muted-strong); }
 .prs-step-order li { display: inline-flex; align-items: center; gap: 10px; }
 /* The arrow sits between the pills, not in one. */
 .prs-step-order li + li::before { content: "→"; }
 .prs-step-order span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; border-radius: 999px; background: var(--chip); color: var(--heading); font-weight: 550; white-space: nowrap; }
 .prs-step-order i { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--bg); font-style: normal; font-size: 11px; font-weight: 700; }
-.prs-step-actions { display: flex; align-items: center; gap: 8px; }
-.prs-step-actions:empty { display: none; }
-.prs-step-actions [aria-disabled="true"] { opacity: .5; cursor: default; }
-/* Busy rather than refused: Start review fades and waits, and the model picks fade with it. */
-.prs-step[data-state="working"] .prs-step-actions [aria-disabled="true"] { cursor: progress; }
-.prs-step-model[inert] { opacity: .5; }
-.prs-step-wide { grid-column: 2 / -1; }
-.prs-linked { list-style: none; margin: 8px 0 4px; padding: 0; border: 1px solid var(--border); border-radius: 8px; }
+.prs-linked { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; }
 .prs-linked li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px; font-size: 12.5px; }
 .prs-linked li + li { border-top: 1px solid var(--border); }
 .prs-linked-tick { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
@@ -430,10 +436,8 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-overview dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 640px) {
-  .prs-step { grid-template-columns: 28px minmax(0, 1fr); }
   .prs-linked li { grid-template-columns: auto minmax(0, 1fr); }
   .prs-linked-why { grid-column: 2; white-space: normal; }
-  .prs-step-actions { grid-column: 2; }
   .prs-row-own, .prs-row-waiting { grid-template-columns: 40px minmax(0, 1fr); }
   .prs-row-stale { grid-template-columns: 44px minmax(0, 1fr); }
   .prs-row-stale > .prs-row-links { grid-column: 2; justify-content: flex-start; margin-top: 6px; }
@@ -450,9 +454,10 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-search { flex: 1 1 100%; min-width: 0; }
   .prs-advanced-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .prs-advanced input, .prs-filter-menu button { min-height: 44px; }
-  .prs-chip-x { position: relative; }
-  /* Stretches the chip's remove button to a 44px touch target. */
-  .prs-chip-x::after { content: ""; position: absolute; inset: -12px; }
+  .prs-chip-x { flex: none; width: 44px; height: 44px; }
+  .prs-chip em, .prs-row-title, .prs-list-option { white-space: normal; overflow-wrap: anywhere; }
+  .prs-list-dialog .prs-list-option { min-height: 44px; }
+  .prs-search input, .prs-advanced input, .prs-list-dialog input[type="text"] { font-size: 16px; }
   .prs-clear-filters { min-height: 44px; }
   .prs-search input { width: 100%; }
   .prs-header h2, .prs-detail-head h2 { font-size: 20px; }
@@ -465,8 +470,9 @@ a.prs-link-btn { color: var(--heading); text-decoration: none; }
   .prs-tab .prs-section-mark { --prs-shape-size: 24px; }
   .prs-tab .prs-section-mark .prs-icon { width: 12px; height: 12px; }
   .prs-row-title { padding: 4px 0; }
-  .prs-icon-link { width: 44px; height: 44px; }
-  #prs-refresh, #prs-settings, #prs-filters, .prs-primary, a.prs-link-btn, .prs-search input, .prs-team orc-select::part(trigger), .prs-tab, .prs-step-actions button { min-height: 44px; }
+  .prs-row-links .prs-icon-link { width: 44px; height: 44px; flex: none; }
+  .prs-row-links { flex-wrap: wrap; }
+  #prs-refresh, #prs-settings, #prs-filters, .prs-primary, a.prs-link-btn, .prs-search input, .prs-team orc-select::part(trigger), .prs-tab, .prs-review-check { min-height: 44px; }
   .prs-row a.prs-start, .prs-row a.prs-open-slack { display: inline-flex; align-items: center; min-height: 44px; }
   a.prs-link-btn { display: inline-flex; align-items: center; }
   .prs-row-actions .prs-link-btn { position: relative; min-height: 30px; padding: 4px 10px; display: inline-flex; align-items: center; }

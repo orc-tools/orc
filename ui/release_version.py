@@ -271,23 +271,26 @@ def merge_changelog_driver(base_path, ours_path, theirs_path):
     return 0
 
 
-def _merge_release(repo, ours_rev, merged_rev):
+def _merge_release(repo, ours_rev, theirs_rev, merged_rev):
     """(version, changelog text) a merge needs when it brings in another
-    machine's release, else None. Every changelog entry the merge has and our
-    side lacks came from the other side, since the changelog only grows."""
+    machine's release, else None. Checking theirs_rev rather than merged_rev
+    keeps releases written inside the merge commit itself (such as
+    orc-merge-main's bump or a retried pre-commit) from being mistaken for an
+    incoming release."""
     ours = version_at(repo, ours_rev)
     ours_blocks = set(_split_changelog(read_at(repo, ours_rev, CHANGELOG_FILE) or "")[1])
-    changelog = read_at(repo, merged_rev, CHANGELOG_FILE) or ""
-    incoming = [_block_version(block) for block in _split_changelog(changelog)[1]
+    theirs_changelog = read_at(repo, theirs_rev, CHANGELOG_FILE) or ""
+    incoming = [_block_version(block) for block in _split_changelog(theirs_changelog)[1]
                 if block not in ours_blocks]
     if not incoming or ours is None:
         return None
+    changelog = read_at(repo, merged_rev, CHANGELOG_FILE) or ""
     newest = max([ours] + incoming)
     merged = parse(read_at(repo, merged_rev, VERSION_FILE) or "")
     target = merged if merged is not None and merged > newest \
         else next_version(repo, newest, PATCH)
     if any(release["version"] == label(target) for release in parse_changelog(changelog)):
-        return (None if target == merged else target), changelog
+        return None if target == merged else (target, changelog)
     changes = ["chore: merge release %s into %s" % (label(max(incoming)), label(ours))]
     return target, add_entry(changelog, render_entry(label(target), today(), changes))
 
@@ -303,6 +306,30 @@ def _on_main(repo):
     return git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip() == DEFAULT_BRANCH_REF
 
 
+def _is_fast_forward(repo):
+    """True when the merge that triggered post-merge fast-forwarded HEAD to an
+    existing commit rather than creating a new merge commit."""
+    # A newly created merge commit always has ORIG_HEAD as its first parent.
+    orig = git(repo, "rev-parse", "-q", "--verify", "ORIG_HEAD").stdout.strip()
+    parent1 = git(repo, "rev-parse", "-q", "--verify", "HEAD^1").stdout.strip()
+    if orig and parent1 and orig != parent1:
+        return True
+    # A 1-commit fast-forward onto an existing merge commit has ORIG_HEAD == HEAD^1,
+    # so check the reflog subject Git writes for every fast-forward merge/pull,
+    # and fall back to whether HEAD is already on @{upstream} when reflogs are off.
+    subject = git(repo, "log", "-g", "-1", "--format=%gs", "HEAD").stdout.strip()
+    if subject.endswith(": Fast-forward"):
+        return True
+    return git(repo, "merge-base", "--is-ancestor", "HEAD", "@{upstream}").returncode == 0
+
+
+def release_merge(repo):
+    """Put the release a merge under way needs into its index."""
+    release = _merge_release(repo, "HEAD", "MERGE_HEAD", "")
+    if release:
+        _write_release(repo, *release)
+
+
 def reconcile_merge(repo):
     """pre-commit for a merge finished by hand: put the bump in the merge
     itself. Only main releases, as in reconcile_merged: a run branch that
@@ -310,9 +337,7 @@ def reconcile_merge(repo):
     its own into orc-merge-main."""
     if not _on_main(repo) or git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode:
         return 0
-    release = _merge_release(repo, "HEAD", "")
-    if release:
-        _write_release(repo, *release)
+    release_merge(repo)
     return 0
 
 
@@ -327,8 +352,10 @@ def reconcile_merged(repo):
     if not _on_main(repo):
         return 0
     if git(repo, "rev-parse", "-q", "--verify", "HEAD^2").returncode:
-        return 0  # fast-forward or squash: no second side
-    release = _merge_release(repo, "HEAD^1", "HEAD")
+        return 0  # single-parent commit or squash: no second side
+    if _is_fast_forward(repo):
+        return 0  # fast-forward onto an existing merge commit: nothing new to release
+    release = _merge_release(repo, "HEAD^1", "HEAD^2", "HEAD")
     if not release:
         return 0
     _write_release(repo, *release)

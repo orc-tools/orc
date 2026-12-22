@@ -695,6 +695,7 @@ KIT_SOURCES = {
     'party.js': ROOT / 'ui' / 'yeet' / 'party.js',
     'factory.js': ROOT / 'ui' / 'yeet' / 'factory.js',
     'factory-layout.js': ROOT / 'ui' / 'yeet' / 'factory-layout.js',
+    'world.js': ROOT / 'ui' / 'yeet' / 'world.js',
     'swamp.js': ROOT / 'app-plugins' / 'swamp' / 'scene.js',
 }
 

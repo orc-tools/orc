@@ -7,6 +7,7 @@ import { playingScene } from './page-scene.js';
 import { mountScene, playPrOpened, playYeet, recordScene } from './send-offs.js';
 import { defaultTheme, pickableFunModes } from './fun-modes.js';
 import { formatBytes, revealInFinder } from './finder.js';
+import { showInFileManagerLabel } from './platform.js';
 // The full scenes tear the whole page, so the cards loop only the silent 3D
 // stage and the play button runs the silent full-screen scene.
 const GALLERY_DELIVERY_SCENES = [
@@ -82,7 +83,7 @@ async function exportGalleryScene(item, capture) {
     } else if (body.path) {
       note.update({
         tone: 'success', title: `Saved ${body.name}`, description: [size, 'Downloads'].filter(Boolean).join(' · '),
-        actions: [{ label: 'Show in Finder', onClick: () => revealInFinder(body.path) }],
+        actions: [{ label: showInFileManagerLabel(), onClick: () => revealInFinder(body.path) }],
       });
     } else {
       const a = document.createElement('a');

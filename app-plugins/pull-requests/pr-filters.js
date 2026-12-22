@@ -116,6 +116,21 @@ export function slackTags(row) {
 
 export const hasTag = (row, tag) => slackTags(row).some(own => lower(own) === lower(tag));
 
+// Whether a list asks for your own pull requests: You ticked under Author,
+// or you, me or your GitHub name typed in Advanced search's Author.
+export function picksViewer(filters, viewer = '') {
+  const me = lower(viewer);
+  if (!me) return false;
+  return filters.author.includes(me) || (!!filters.advanced.author && person(filters.advanced.author, viewer) === me);
+}
+
+// A list that follows a Slack tag or channel lists review requests, as the
+// team list does: others' pull requests, drafts only on request. A list that
+// asks for your own pull requests is a list of yours however it is filtered.
+export function listsReviewRequests(filters, viewer = '') {
+  return (filters.tag.length > 0 || filters.channel.length > 0) && !picksViewer(filters, viewer);
+}
+
 // A Slack channel's name as Slack allows it, without its #; pr_manager.py's SLACK_CHANNEL_NAME_RE.
 export const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 

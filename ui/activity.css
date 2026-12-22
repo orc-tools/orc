@@ -3,6 +3,7 @@
    its mark carries, so a dot, a ribbon and a legend key agree in every theme. */
 .act {
   --act-line: color-mix(in srgb, var(--border) 50%, transparent);
+  --act-divider: color-mix(in srgb, var(--border) 85%, transparent);
   --act-surface: color-mix(in srgb, var(--panel) 72%, var(--bg));
   max-width: 1600px; min-width: 0; margin-inline: auto;
 }
@@ -45,8 +46,8 @@
 .act-delta.bad { color: var(--red-text); }
 .act-delta-arrow { margin-right: 3px; font-size: 9px; vertical-align: 1px; }
 .act-spark { position: absolute; right: 14px; bottom: 13px; width: 84px; height: 26px; overflow: visible; }
-.act-spark-area { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
-.act-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.act-spark-area { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.act-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
 .act-spark-end { fill: var(--accent); stroke: var(--act-surface); stroke-width: 1.5; }
 
 .act-panel { min-width: 0; margin-top: 14px; padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--act-surface); }
@@ -78,6 +79,7 @@
 .act-chart { display: block; max-width: 100%; overflow: visible; touch-action: pan-y; }
 .act-grid { stroke: var(--act-line); stroke-width: 1; }
 .act-tick { fill: var(--muted-strong); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.act-margin-label { fill: var(--muted-strong); font-size: 11px; }
 .act-plot-empty, .act-empty { margin: 0; color: var(--muted-strong); font-size: 13px; }
 .act-plot-empty { padding: 28px 0 34px; }
 .act-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 22px 16px; border: 1px solid var(--border); border-radius: 12px; }
@@ -97,18 +99,18 @@
 
 /* What it cost. The total is a figure, so it takes the headline figures' size. */
 .act-costs { display: flex; flex-direction: column; }
-.act-cost-total { margin-top: 14px; color: var(--heading); font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.act-cost-total { margin-top: 12px; color: var(--heading); font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .act-cost-foot { margin-top: 4px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.act-cost-group { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--act-line); color: var(--muted-strong); font-size: 11.5px; }
+.act-cost-group { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--act-divider); color: var(--muted-strong); font-size: 11.5px; }
 .act-cost-list { margin: 4px 0 6px; padding: 0; list-style: none; }
-.act-cost-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 5px 0; font-size: 12px; }
+.act-cost-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 4px 0; font-size: 12px; }
 .act-cost-list span, .act-cost-top a span { overflow: hidden; color: var(--heading); text-overflow: ellipsis; white-space: nowrap; }
 .act-cost-list b, .act-cost-top b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
 .act-cost-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--heading) 7%, transparent); }
 .act-cost-bar i { display: block; height: 100%; min-width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); }
-.act-costs .act-status { margin-bottom: 8px; }
+.act-costs .act-status { margin: 0 0 12px; }
 /* The dearest run sits at the foot, level with the chart's dates. */
-.act-cost-top { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--act-line); font-size: 12px; }
+.act-cost-top { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--act-divider); font-size: 12px; }
 .act-cost-top .act-cost-group { margin: 0 0 2px; padding: 0; border: 0; }
 .act-cost-top a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; border-radius: 4px; color: inherit; text-decoration: none; }
 .act-cost-top a:hover span { text-decoration: underline; }
@@ -120,7 +122,7 @@
    tell the two apart by colour alone. */
 .act-dot.o-Answered { fill: var(--act-surface); fill-opacity: 1; stroke: var(--oc); stroke-width: 1.75; }
 .act-dot.is-off { fill: var(--muted); fill-opacity: .16; stroke: none; }
-.act-daybar, .act-hourbar { fill: color-mix(in srgb, var(--muted-strong) 46%, transparent); }
+.act-daybar, .act-hourbar { fill: color-mix(in srgb, var(--accent) 36%, transparent); }
 .act-daybar.is-hot, .act-hourbar.is-hot, .act-daybar.is-picked { fill: var(--accent); }
 .act-band { fill: color-mix(in srgb, var(--accent) 9%, transparent); pointer-events: none; }
 .act-band:not([data-on], .is-picked), .act-crosshair:not([data-on]), .act-ring:not([data-on]) { display: none; }
@@ -195,4 +197,100 @@
 }
 @media (max-width: 480px) {
   .act-spark { display: none; }
+}
+
+/* Overview, Breakdown and Verification: tabs as DESIGN.md draws them. */
+/* The tabs, with Ask about these numbers at the far end of their row. */
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: -4px 0 12px; }
+.act-ask { flex: none; white-space: nowrap; }
+.act-tabs { display: flex; min-width: 0; gap: 2px; margin-left: -10px; overflow-x: auto; scrollbar-width: none; }
+.act-tab {
+  padding: 5px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
+  font: inherit; font-size: 13px; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
+}
+.act-tab:hover { color: var(--heading); }
+.act-tab[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
+.act-figures-flat .act-figure-foot { padding-right: 0; }
+.act-figures-flat .act-spark { display: none; }
+
+/* Breakdown and the checks: a table of rows on one grid. */
+.act-table { margin-top: 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.act-row { display: grid; align-items: center; column-gap: 16px; min-height: 40px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; color: var(--text); }
+.act-row > * { min-width: 0; }
+.act-row + .act-row { border-top: 1px solid var(--act-line); }
+.act-row-head { min-height: 0; padding-bottom: 6px; color: var(--muted-strong); font-size: 11.5px; }
+.act-row[tabindex] { cursor: var(--orc-cursor-pointer, pointer); }
+.act-row[tabindex]:hover { background: color-mix(in srgb, var(--heading) 4%, transparent); }
+.act-row.is-picked, .act-row.is-picked + .act-row { border-top-color: transparent; }
+.act-row.is-picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.act-row.is-off { opacity: .55; }
+.act-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.act-row-name { overflow: hidden; color: var(--heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.act-row-name small { display: block; overflow: hidden; color: var(--muted-strong); font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; }
+.act-num { text-align: right; }
+.act-strong { color: var(--heading); font-weight: 600; }
+.act-muted { color: var(--muted-strong); }
+.act-runs { color: var(--heading); font-weight: 600; }
+.act-btable .act-row { grid-template-columns: minmax(0, 1.3fr) 48px 70px 80px 80px 80px 224px 120px; }
+.act-btable.no-change .act-row { grid-template-columns: minmax(0, 1.3fr) 48px 70px 80px 80px 80px 224px; }
+.act-btable .act-row-head .act-c-trend { padding-left: 4px; }
+/* A row's typical run over the range, coloured as its change is. */
+.act-row-spark { --spark: color-mix(in srgb, var(--muted-strong) 75%, transparent); display: block; overflow: visible; }
+.act-row-spark.is-up { --spark: var(--red-text); }
+.act-row-spark.is-down { --spark: var(--green-text); }
+.act-row-spark .act-spark-area { fill: color-mix(in srgb, var(--spark) 16%, transparent); }
+.act-row-spark .act-spark-line { fill: none; stroke: var(--spark); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.act-row-spark .act-spark-held { fill: none; stroke: var(--spark); stroke-width: 1.5; stroke-dasharray: 2 3; stroke-linecap: round; opacity: .55; }
+.act-row-spark circle { fill: var(--spark); stroke: var(--act-surface); stroke-width: 1.5; }
+.act-row-spark.is-on .act-spark-area { fill: color-mix(in srgb, var(--spark) 26%, transparent); }
+
+.act-trend-line { fill: none; stroke: color-mix(in srgb, var(--muted-strong) 55%, transparent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.act-trend-line.is-on { stroke: var(--accent); stroke-width: 2; }
+.act-trend-band { fill: color-mix(in srgb, var(--accent) 13%, transparent); }
+.act-trend-end { fill: var(--accent); stroke: var(--act-surface); stroke-width: 1.5; }
+.act-trend-label { fill: var(--muted-strong); font-size: 11.5px; }
+.act-trend-label.is-on { fill: var(--heading); font-weight: 600; }
+
+/* Verification. */
+.act-flags { margin: 8px 0 0; padding: 0; list-style: none; }
+.act-flags li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 9px 0; font-size: 12.5px; }
+.act-flags li + li { border-top: 1px solid var(--act-line); }
+.act-flags p { margin: 0; color: var(--text); }
+.act-flags b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.act-flags-none { padding: 8px 0 4px; }
+.act-ctable .act-row { grid-template-columns: minmax(120px, 200px) minmax(0, 1fr) 62px 92px; min-height: 48px; }
+.act-ctable .act-axis { min-height: 0; padding-top: 2px; border-top: 0; }
+.act-strip { display: block; height: 34px; }
+.act-axis .act-strip { height: 16px; }
+.act-strip svg { display: block; overflow: visible; }
+.act-pace-dot.is-failed { fill: var(--red); fill-opacity: .85; }
+
+@media (max-width: 900px) {
+  .act-btable .act-c-wide { display: none; }
+  .act-btable .act-row { grid-template-columns: minmax(0, 1fr) 40px 72px 224px 110px; }
+  .act-btable.no-change .act-row { grid-template-columns: minmax(0, 1fr) 40px 72px 224px; }
+}
+@media (max-width: 620px) {
+  .act-btable .act-row { column-gap: 10px; grid-template-columns: minmax(0, 1fr) 32px 64px 64px; }
+  .act-btable.no-change .act-row { grid-template-columns: minmax(0, 1fr) 32px 64px; }
+  .act-btable .act-c-trend { display: none; }
+  .act-ctable .act-row { grid-template-columns: minmax(0, 1fr) 62px 80px; }
+  .act-ctable .act-strip, .act-ctable .act-row > :nth-child(2) { display: none; }
+}
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .act-tabs { flex-wrap: wrap; margin-left: 0; }
+  .act :is(.act-tab, .act-key, .act-chip, .act-ask, .linkish), .act orc-segmented::part(option) {
+    min-height: 44px; white-space: normal; overflow-wrap: anywhere;
+  }
+  .act-tab { flex: 1 1 auto; padding-inline: 6px; }
+  .act :is(.act-ask, .act-chip, orc-segmented) { max-width: 100%; }
+  /* The five ranges stay on one row, sharing its width by the length of each. */
+  .act #act-range { width: 100%; }
+  .act #act-range::part(group) { box-sizing: border-box; inline-size: 100%; flex-wrap: nowrap; gap: 2px; }
+  .act #act-range::part(option) { flex: 1 1 auto; padding-inline: 5px; font-size: 12px; white-space: nowrap; }
+  .act-figure { overflow-wrap: anywhere; }
+}
+@media (max-width: 340px) {
+  .act #act-range::part(option) { padding-inline: 1px; font-size: 11px; }
 }

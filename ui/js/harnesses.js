@@ -1,10 +1,22 @@
+// Shared launch helpers read the window's catalogue unless a linked composer
+// is computing a selection. Keep the scope synchronous, including nested reads.
+let host = globalThis;
+export function withLaunchHost(source, read) {
+  const previous = host;
+  host = source || globalThis;
+  try { return read(); }
+  finally { host = previous; }
+}
+
+export const discoveredModels = () => host.ORC_DISCOVERED_MODELS || {};
+
 // Agents beside Claude and Codex: Orc's built-in ones (Gemini), served in
 // window.ORC_BUILTIN_HARNESSES with whether each CLI is signed in, then the
 // ones application packages add, read from the plugin state the page was
 // served with (window.ORC_APP_PLUGINS). A signed-in or enabled harness is
 // offered; any other is only named, so its old runs still read as its own.
-const plugins = () => globalThis.ORC_APP_PLUGINS?.plugins || [];
-export const builtinHarnesses = () => globalThis.ORC_BUILTIN_HARNESSES || [];
+const plugins = () => host.ORC_APP_PLUGINS?.plugins || [];
+export const builtinHarnesses = () => host.ORC_BUILTIN_HARNESSES || [];
 const builtinIds = () => new Set(builtinHarnesses().map(harness => harness.id));
 const packageHarnesses = () => plugins()
   .filter(plugin => plugin.contributes?.harness && !builtinIds().has(plugin.contributes.harness.id));
@@ -34,7 +46,7 @@ export function setBuiltinSignedIn(id, signedIn) {
 // Served in window.ORC_CLAUDE_SIGNED_IN / window.ORC_CODEX_SIGNED_IN and
 // refreshed by /api/app-plugins and /api/agent-accounts; undefined defaults to
 // offered for isolated test contexts.
-export const claudeSignedIn = () => globalThis.ORC_CLAUDE_SIGNED_IN !== false;
+export const claudeSignedIn = () => host.ORC_CLAUDE_SIGNED_IN !== false;
 
 export function setClaudeSignedIn(signedIn) {
   if (typeof signedIn !== 'boolean') return;
@@ -43,7 +55,7 @@ export function setClaudeSignedIn(signedIn) {
   if (was !== signedIn) globalThis.dispatchEvent?.(new Event('orc-plugins-changed'));
 }
 
-export const codexSignedIn = () => globalThis.ORC_CODEX_SIGNED_IN !== false;
+export const codexSignedIn = () => host.ORC_CODEX_SIGNED_IN !== false;
 
 export function setCodexSignedIn(signedIn) {
   if (typeof signedIn !== 'boolean') return;
@@ -61,12 +73,12 @@ export const cloudHarness = () => enabledHarnesses().find(harness => harness.clo
 export const harnessTakesEffort = (agent, model) => {
   if (!agent) return false;
   const harness = knownHarness(agent);
-  const discovered = (globalThis.ORC_DISCOVERED_MODELS || {})[agent]?.find(row => row.id === model);
+  const discovered = discoveredModels()[agent]?.find(row => row.id === model);
   if (discovered && Array.isArray(discovered.effortLevels)) return discovered.effortLevels.length > 0;
   return !harness || (harness.effortModes || []).includes(model);
 };
 export const harnessEffortLevels = (agent, model = null) => {
-  const discovered = (globalThis.ORC_DISCOVERED_MODELS || {})[agent]?.find(row => row.id === model);
+  const discovered = discoveredModels()[agent]?.find(row => row.id === model);
   if (Array.isArray(discovered?.effortLevels)) return discovered.effortLevels;
   const harness = knownHarness(agent);
   if (!harness) return null;
@@ -90,14 +102,10 @@ export const harnessFixedEffort = (agent, model) => {
   if (effortLevels && !effortLevels.includes(mode.fixedEffort)) return null;
   return { effort: mode.fixedEffort, effortLevels };
 };
-// Settings can turn Fast mode off for this computer, which hides it for every agent.
-// Claude bills Fast mode only to extra usage, so a Claude login whose last Fast
-// turn came back without it (window.ORC_CLAUDE_FAST_UNAVAILABLE) hides it too.
-export const claudeFastUnavailable = (account = '.claude') =>
-  (globalThis.ORC_CLAUDE_FAST_UNAVAILABLE || []).includes(account || '.claude');
-export const harnessTakesFast = (agent, account) => Boolean(agent)
-  && globalThis.ORC_OFFER_FAST_MODE !== false
-  && knownHarness(agent)?.fast !== false && !(agent === 'claude' && claudeFastUnavailable(account));
+// Orc never offers Claude's Fast mode, and Settings can turn it off for every
+// other agent on this computer.
+export const harnessTakesFast = agent => Boolean(agent) && agent !== 'claude'
+  && host.ORC_OFFER_FAST_MODE !== false && knownHarness(agent)?.fast !== false;
 
 const canonicalHarnessPath = value => {
   const text = String(value || '').replace(/\/+$/, '');

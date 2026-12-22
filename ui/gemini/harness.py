@@ -219,7 +219,7 @@ def compat_probe(binary):
     except (OSError, harness_compat.subprocess.SubprocessError) as error:
         return failures + ['`agy models --help` did not run: %s' % error]
     if not re.search(r'Usage: agy models\b', listed):
-        failures.append('agy no longer has the `agy models` command Orc lists models with')
+        failures.append('agy has no `agy models` command, which Orc lists models with')
     return failures
 
 

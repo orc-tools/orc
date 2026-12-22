@@ -35,6 +35,7 @@ import re
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
@@ -75,7 +76,7 @@ def summary_line(run_dir, item):
 
 
 def clip(text):
-    return text if len(text) <= run_checks.DETAIL_MAX else text[:run_checks.DETAIL_MAX - 1] + "…"
+    return run_checks.clip_detail(text)
 
 
 def report(args):
@@ -102,9 +103,15 @@ def report(args):
             head = run_checks.commit(meta["repoPath"])
     item = run_checks.report(str(run_dir), args.id, STATUS_FOR[args.command], label=args.label,
                              verification_head=head,
-                             detail=args.detail, artifact=args.artifact,
+                             detail=clip(args.detail), artifact=args.artifact,
                              on_main=getattr(args, "on_main", False))
     print(summary_line(run_dir, item))
+
+
+def reused(lines):
+    """True when bin/test reused an earlier pass: the command's own time then
+    says nothing about how long the check takes."""
+    return any(line.startswith("REUSED ") for line in lines)
 
 
 def last_line(lines):
@@ -261,6 +268,11 @@ def run(args, argv):
         cancel_event.set()
 
     signal.signal(signal.SIGTERM, stopped)
+    started_at, started = run_checks._now(), time.monotonic()
+
+    def took():
+        return {"startedAt": started_at, "seconds": round(time.monotonic() - started, 1)}
+
     try:
         result = execute_watched(
             argv,
@@ -271,11 +283,14 @@ def run(args, argv):
             cancel_event=cancel_event,
         )
     except KeyboardInterrupt:
-        run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command))
+        run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command),
+                          timing=took())
         raise SystemExit(130)
     if result["status"] == "cancelled":
-        run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command))
+        run_checks.report(str(run_dir), args.id, "fail", detail=clip("Stopped before it finished: `%s`" % command),
+                          timing=took())
         raise SystemExit(130)
+    timing = took()
     code = result["exitCode"]
     lines = result["lines"]
     log_text = result["logText"]
@@ -285,9 +300,10 @@ def run(args, argv):
         proof.update(participantId=checkout[0], head=before)
     artifact = ""
     split = run_checks.over_budget(lines) if code == 4 else None
-    if split:
+    refused = run_checks.too_many_specs(lines) if code == 4 and not split else None
+    if split or refused:
         _remove_failure_log(run_dir, args.id)
-        detail = clip(run_checks.over_budget_detail(split))
+        detail = clip(refused or run_checks.over_budget_detail(split))
     elif code == 0:
         _remove_failure_log(run_dir, args.id)
         detail = last_line(lines) or "exit 0"
@@ -303,8 +319,9 @@ def run(args, argv):
         artifact = _write_failure_log(run_dir, args.id, log_text)
         detail = failure_summary(lines, code)
     try:
-        item = run_checks.report(str(run_dir), args.id, "skip" if split else "pass" if code == 0 else "fail",
-                                 detail=detail, artifact=artifact, proof=proof, split=split)
+        item = run_checks.report(str(run_dir), args.id, "skip" if split or refused else "pass" if code == 0 else "fail",
+                                 detail=detail, artifact=artifact, proof=proof, split=split,
+                                 timing=None if split or refused else run_checks.UNTIMED if reused(lines) else timing)
     except run_checks.CheckError as error:
         print("orc-check: the command exited %d but its result was not recorded: %s" % (code, error),
               file=sys.stderr)
@@ -319,12 +336,14 @@ def run(args, argv):
     if split:
         nudge = (" Nothing ran. Report each part as `orc-check run %s-<I> --label \"%s <I>/%d\" -- ...`: "
                  "Chat shows them as one row in place of this one." % (args.id, item["label"], split["parts"]))
+    elif refused:
+        nudge = " Report each list as its own `orc-check run %s-<I> -- ...`." % args.id
     elif code != 0:
         log_note = " Saved output to %s." % artifact if artifact else ""
         nudge = ("%s Fix and rerun `orc-check run %s`, or if it fails on the base commit too "
                  "mark it with `orc-check fail %s --on-main --detail \"...\"`." % (log_note, args.id, args.id))
     print("orc-check: %s%s%s" % (summary_line(run_dir, item), note, nudge), file=sys.stderr)
-    if "head" in proof:
+    if "head" in proof and deployment.has_configured_adapter(run_dir, participant=checkout[0]):
         deployment.ensure(run_dir, participant=checkout[0], expected=before)
     raise SystemExit(code)
 
@@ -336,10 +355,10 @@ def simulate(args):
         return
     if args.compare:
         raise run_checks.CheckError("Supply --replay REPORT with --compare COMMIT.")
+    matched = [p for p in deployment.participants(run_dir)
+               if not args.participant or p[0] == args.participant]
     if not getattr(args, "ignore_skip", False):
         import project_settings
-        matched = [p for p in deployment.participants(run_dir)
-                   if not args.participant or p[0] == args.participant]
         if matched and all(
                 project_settings.is_check_skipped(
                     p[1], "deployment",
@@ -347,6 +366,14 @@ def simulate(args):
                 for p in matched):
             print("Deployment simulation skipped by repository configuration.")
             return
+    if matched and not any(deployment.has_adapter(p[3]) for p in matched):
+        existing_ids = {r["id"] for r in run_checks.checks(str(run_dir))}
+        for p in matched:
+            cid = deployment.check_id(p[0])
+            if cid in existing_ids:
+                run_checks.remove(str(run_dir), cid)
+        print("Deployment simulation skipped: no .deployment.json adapter configured.")
+        return
     deployment.ensure(
         run_dir,
         force=True,
@@ -440,7 +467,7 @@ def main():
             reported.add_argument("id", help="a short name you reuse for this check, such as tests")
         reported.add_argument("--label", default="", help="what the check is, in a few words")
         reported.add_argument("--detail", default="",
-                              help="one line on what happened; `backticks` mark a command")
+                              help="one line on what happened (truncated to 200 chars); `backticks` mark a command")
         reported.add_argument("--artifact", default="",
                               help="a file in the run folder that shows it, such as shots/after/sign-in.jpg")
         if name == "fail":

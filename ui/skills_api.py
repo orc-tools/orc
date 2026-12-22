@@ -22,7 +22,12 @@ def _only(data: dict, *allowed: str) -> None:
 
 def _can_manage(handler) -> bool:
     checker = getattr(handler, "_secret_entry_local", None)
-    return bool(checker()) if callable(checker) else True
+    if callable(checker):
+        if checker():
+            return True
+        mcp_scope = getattr(handler, "_mcp_has_scope", None)
+        return bool(callable(mcp_scope) and mcp_scope("orc:admin"))
+    return True
 
 
 class Service:

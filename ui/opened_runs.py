@@ -1,30 +1,24 @@
 """Runs another run opened for you (`orc-start-run`).
 
-A run you ask to start other work opens it as a run of its own, nested under
-it, as the composer would: a plan run (which also answers a plain question),
-a build run, or a review of a pull request. Each child carries
-`openedByRun` in its meta. This module says where each child has got to, and
-keeps `<config_dir>/opened-run-notes.json`: the notes already sent to the
-opener, so a restart never sends one twice. The server delivers the notes
-into the opener's Chat. The opener never presses Start work or Ship for you.
+A run you ask to start other work opens it as a top-level run of its own, as
+the composer would: a plan run (which also answers a plain question), a build
+run, or a review of a pull request. Each opened run carries `openedByRun` in
+its meta and a `related` link in `relationships.json`. This module reports
+where each opened run has got to for `orc-start-run --list` and checks for
+likely duplicate active or queued runs before launching. The opener never
+presses Start work or Ship for you.
 """
 from __future__ import annotations
 
-import contextlib
-import fcntl
-import json
 import os
 import re
-import tempfile
 
 import run_relationships
 
-STORE_NAME = "opened-run-notes.json"
 META_KEY = "openedByRun"
 KINDS = ("plan", "build", "review")
 SHIPPED_STATUSES = ("merged", "merged-to-parent", "complete")
 SHIP_PHASES = ("ship", "ship-review")
-MAX_ENTRIES = 2000
 
 
 def opened_by(meta):
@@ -94,89 +88,6 @@ def progress(run_id, meta, launches, meta_of):
             "stage": stage, "phase": meta.get("phase"), "status": status, "builds": builds}
 
 
-def events(state):
-    """The notes one opened run's progress calls for, as (key, text) pairs.
-    Keys are stable, so a note goes out once however often this is read."""
-    title, stage, kind = state["title"], state["stage"], state["kind"]
-    if stage == "answered":
-        return [("answered", '"%s" is answered; its answer is on run %s.'
-                 % (title, state["runId"]))]
-    if kind == "review":
-        return [("reviewed", 'The review "%s" is done; read it on run %s.'
-                 % (title, state["runId"]))] if stage == "reviewed" else []
-    if kind == "build":
-        found = []
-        if stage in ("at-ship", "shipped"):
-            found.append(("ship", 'Run %s ("%s") is ready for the user\'s Ship review; '
-                                  "do not ship it yourself." % (state["runId"], title)))
-        if stage == "shipped":
-            found.append(("shipped", 'Run %s ("%s") shipped.' % (state["runId"], title)))
-        return found
-    found = []
-    if stage not in ("planning", "cancelled"):
-        found.append(("ready", 'The plan "%s" is ready. It waits for the user to read it '
-                               "and press Start work; do not start it yourself." % title))
-    for build in state["builds"]:
-        found.append(("build:" + build["runId"],
-                      'Work on the plan "%s" started as run %s.' % (title, build["runId"])))
-        if build["shipped"]:
-            found.append(("shipped:" + build["runId"],
-                          'Run %s, building the plan "%s", shipped.' % (build["runId"], title)))
-    return found
-
-
-def store_path(config_dir):
-    return os.path.join(config_dir, STORE_NAME)
-
-
-def _load(config_dir):
-    try:
-        with open(store_path(config_dir), encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-@contextlib.contextmanager
-def _locked(config_dir):
-    os.makedirs(config_dir, exist_ok=True)
-    with open(store_path(config_dir) + ".lock", "a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield
-
-
-def sent_by_run(config_dir):
-    """One read for a notification sweep. Writers always reload under the lock."""
-    return {run_id: {key for key in keys if isinstance(key, str)}
-            for run_id, keys in _load(config_dir).items()
-            if isinstance(keys, list)}
-
-
-def sent(config_dir, run_id):
-    return sent_by_run(config_dir).get(run_id, set())
-
-
-def mark_sent(config_dir, run_id, keys):
-    """Record notes as sent for `run_id`, atomically."""
-    with _locked(config_dir):
-        data = _load(config_dir)
-        current = data.get(run_id) if isinstance(data.get(run_id), list) else []
-        data[run_id] = current + [key for key in keys if key not in current]
-        if len(data) > MAX_ENTRIES:
-            for stale in list(data)[:len(data) - MAX_ENTRIES]:
-                data.pop(stale, None)
-        fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".opened-run-notes.")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=2, sort_keys=True)
-            os.replace(tmp, store_path(config_dir))
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
-
-
 PR_REF_RE = re.compile(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.I)
 _ATTACHMENT_LINE_RE = re.compile(r"^\[(?:Image|Video) attachment: [^\r\n]+\][ \t]*$", re.M)
 _TIME_LIMIT_RE = re.compile(r"\n\nTime limit: finish within [^\n]+\.\Z")
@@ -222,7 +133,7 @@ def normalize_text(text):
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
-def meaningful_tokens(text):
+def meaningful_tokens(text, *, exclude=None):
     """Significant word tokens and hyphenated identifiers from text."""
     if not isinstance(text, str) or not text:
         return set()
@@ -235,16 +146,30 @@ def meaningful_tokens(text):
         parts = compound.split("-")
         if any(part not in _STOP_WORDS for part in parts):
             tokens.add(compound)
+    if exclude:
+        tokens.difference_update(exclude)
     return tokens
 
 
-def match_candidate(item, candidate):
+def repo_name_tokens(repo):
+    """Meaningful tokens derived from a repository path or folder name."""
+    if not isinstance(repo, str) or not repo.strip():
+        return frozenset()
+    name = os.path.basename(repo.strip().rstrip("/\\"))
+    return frozenset(meaningful_tokens(name))
+
+
+def match_candidate(item, candidate, *, repo_name=None):
     """Compare a candidate launch item against an active or queued run record.
 
-    Returns ``{"score": float, "reason": str}`` when they overlap, else None.
+    Returns ``{"score": float, "reason": str, "blocking": bool}`` when they
+    overlap, else None. Only matching PR URLs and exact normalized prompt or
+    title duplicates set ``blocking`` to True; symmetric containment and
+    Jaccard keyword overlaps return non-blocking warnings.
     """
     if not isinstance(item, str) or not item.strip() or not isinstance(candidate, dict):
         return None
+    cleaned_item = clean_prompt(item)
     cleaned_prompt = clean_prompt(candidate.get("prompt"))
     title = candidate.get("title") or ""
 
@@ -252,26 +177,43 @@ def match_candidate(item, candidate):
     if item_prs:
         cand_prs = pr_refs(candidate.get("prUrl")) | pr_refs(title) | pr_refs(cleaned_prompt)
         if item_prs & cand_prs:
-            return {"score": 1.0, "reason": "same pull request"}
+            return {"score": 1.0, "reason": "same pull request", "blocking": True}
 
-    norm_item = normalize_text(item)
+    norm_item = normalize_text(cleaned_item)
     if norm_item:
         for target_raw in (title, cleaned_prompt):
             norm_target = normalize_text(target_raw)
-            if not norm_target:
-                continue
-            if norm_item == norm_target:
-                return {"score": 1.0, "reason": "matches active run"}
-            shorter, longer = (norm_item, norm_target) if len(norm_item) <= len(norm_target) else (norm_target, norm_item)
-            if len(shorter) >= 12 and shorter in longer and len(meaningful_tokens(shorter)) >= 2:
-                return {"score": 0.95, "reason": "matches active run"}
+            if norm_target and norm_item == norm_target:
+                return {"score": 1.0, "reason": "matches active run", "blocking": True}
 
-    item_tokens = meaningful_tokens(item)
+    excluded = repo_name_tokens(repo_name) | repo_name_tokens(
+        candidate.get("repoName") or candidate.get("mainRepoPath") or candidate.get("repoPath")
+    )
+    item_text = PR_REF_RE.sub(" ", cleaned_item)
+    item_tokens = meaningful_tokens(item_text, exclude=excluded)
     if not item_tokens:
         return None
+
+    norm_item_fuzzy = normalize_text(item_text)
+    if norm_item_fuzzy:
+        for target_raw in (title, cleaned_prompt):
+            norm_target = normalize_text(PR_REF_RE.sub(" ", target_raw))
+            if not norm_target:
+                continue
+            shorter, longer = (
+                (norm_item_fuzzy, norm_target) if len(norm_item_fuzzy) <= len(norm_target)
+                else (norm_target, norm_item_fuzzy)
+            )
+            if len(shorter) >= 12 and shorter in longer and len(shorter) / len(longer) >= 0.5:
+                shorter_tokens = meaningful_tokens(shorter, exclude=excluded)
+                longer_tokens = meaningful_tokens(longer, exclude=excluded)
+                if (len(shorter_tokens) >= 2 and longer_tokens
+                        and len(shorter_tokens & longer_tokens) / len(shorter_tokens | longer_tokens) >= 0.5):
+                    return {"score": 0.95, "reason": "matches active run", "blocking": False}
+
     best = None
     for target_raw in (title, cleaned_prompt):
-        target_tokens = meaningful_tokens(target_raw)
+        target_tokens = meaningful_tokens(PR_REF_RE.sub(" ", target_raw), exclude=excluded)
         if not target_tokens:
             continue
         shared = item_tokens & target_tokens
@@ -282,24 +224,24 @@ def match_candidate(item, candidate):
             score = 0.85
         elif len(shared) >= 2:
             jaccard = len(shared) / len(item_tokens | target_tokens)
-            overlap = len(shared) / min(len(item_tokens), len(target_tokens))
-            if jaccard >= 0.4 or (overlap >= 0.65 and len(shared) >= 3) or (overlap >= 0.75 and len(shared) >= 2):
-                score = round(max(jaccard, overlap * 0.85), 2)
+            if jaccard >= 0.4:
+                score = round(jaccard, 2)
         if score is not None and (best is None or score > best["score"]):
             best = {
                 "score": score,
                 "reason": "overlapping terms: " + ", ".join(sorted(shared)[:4]),
+                "blocking": False,
             }
     return best
 
 
-def find_overlaps(items, candidates, *, limit=3):
+def find_overlaps(items, candidates, *, limit=3, repo_name=None):
     """Find overlapping active/queued runs for each requested item."""
     overlaps = []
     for item in items or ():
         matches = []
         for candidate in candidates or ():
-            hit = match_candidate(item, candidate)
+            hit = match_candidate(item, candidate, repo_name=repo_name)
             if not hit:
                 continue
             matches.append({
@@ -310,14 +252,25 @@ def find_overlaps(items, candidates, *, limit=3):
                 "phase": candidate.get("phase"),
                 "score": hit["score"],
                 "reason": hit["reason"],
+                "blocking": bool(hit.get("blocking")),
             })
         if matches:
-            matches.sort(key=lambda m: (-m["score"], m["runId"]))
+            matches.sort(key=lambda m: (-int(m["blocking"]), -m["score"], m["runId"]))
             overlaps.append({"item": item, "matches": matches[:limit]})
     return overlaps
 
 
-def format_overlap_error(overlaps):
+def blocking_overlaps(overlaps):
+    """Filter overlaps to exact duplicate prompts and matching PR URLs."""
+    blocking = []
+    for entry in overlaps or ():
+        matches = [m for m in (entry.get("matches") or ()) if m.get("blocking")]
+        if matches:
+            blocking.append({"item": entry["item"], "matches": matches})
+    return blocking
+
+
+def format_overlap_error(overlaps, *, override="--allow-duplicate"):
     """Human-readable 409 error message describing overlapping active/queued runs."""
     parts = []
     for entry in overlaps or ():
@@ -332,5 +285,5 @@ def format_overlap_error(overlaps):
     return (
         "Possible duplicate or overlapping run: "
         + "; ".join(parts)
-        + ". Re-run with --allow-duplicate to launch anyway."
+        + ". Re-run with " + override + " to launch anyway."
     )

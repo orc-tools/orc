@@ -9,9 +9,8 @@ import { reducedMotion } from './motion.js';
 // TESTABLE: laptop switch
 // Counted from the end of the page's own boot, which can take seconds alone.
 const LAPTOP_ARRIVAL_CAP_MS = 8000;
-const LAPTOP_ARRIVAL_QUIET_MS = 300;
 // From the click, so a laptop that answers at once still shows its name.
-const LAPTOP_COVER_MIN_MS = 900;
+const LAPTOP_COVER_MIN_MS = 320;
 const DIVE_STEPS = 16;
 // The share of the dive the page takes to fade up on the drawn screen.
 const DIVE_LIT_BY = 0.15;
@@ -53,10 +52,9 @@ export function laptopDive(screen, windowSize) {
   return { origin: `${px(x)} ${px(y)}`, cover, page };
 }
 
-export function laptopArrivalSettled({ ready, fontsLoaded, imagesLoaded, inFlight, quietMs, coverMs, waitedMs }) {
+export function laptopArrivalSettled({ ready, fontsLoaded, imagesLoaded, coverMs, waitedMs }) {
   if (waitedMs >= LAPTOP_ARRIVAL_CAP_MS) return true;
-  return ready && fontsLoaded && imagesLoaded && inFlight === 0
-    && quietMs >= LAPTOP_ARRIVAL_QUIET_MS && coverMs >= LAPTOP_COVER_MIN_MS;
+  return ready && fontsLoaded && imagesLoaded && coverMs >= LAPTOP_COVER_MIN_MS;
 }
 
 // A computed colour as the #rrggbb a ticket carries, or null for a form the
@@ -71,16 +69,16 @@ export function laptopLookColour(computed) {
 }
 // END TESTABLE: laptop switch
 
-const PULL_MS = 520;
+const PULL_MS = 220;
 const PULL_EASE = 'cubic-bezier(.45, 0, .15, 1)';
 // A navigation can end without replacing this page, which would leave the
 // cover up for good.
 const LEAVE_GIVE_UP_MS = 15000;
-const DIVE_MS = 780;
+const DIVE_MS = 320;
 const DIVE_EASE = 'cubic-bezier(.65, 0, .2, 1)';
-const POWER_ON_MS = 160;
-const FADE_MS = 200;
-const SETTLE_CHECK_MS = 50;
+const POWER_ON_MS = 70;
+const FADE_MS = 140;
+const SETTLE_CHECK_MS = 25;
 
 const pageRoot = document.documentElement;
 const afterMs = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -130,8 +128,17 @@ async function transitionOver(transition, animateLayers) {
 let departure = null;
 
 // `putBadgeBack` redraws the badge if the switch is called off.
-export function leaveForLaptop({ name, asleep, href, putBadgeBack }) {
+export function leaveForLaptop({ from, name, asleep, href, putBadgeBack, seamless = false, hasCache = true }) {
   if (departure || pageRoot.dataset.laptopSwitch) return;
+  if (seamless) {
+    if (asleep && hasCache === false) {
+      putBadgeBack?.();
+      showToast(`Couldn’t reach ${name}. Try again when it’s awake.`);
+      return;
+    }
+    location.href = href;
+    return;
+  }
   const cover = $('laptop-switch');
   // A switched window can run this script from a newer Orc than the laptop
   // that sent its page, and an older page has no cover to raise.
@@ -140,7 +147,7 @@ export function leaveForLaptop({ name, asleep, href, putBadgeBack }) {
     return;
   }
   const cameFrom = document.activeElement;
-  const ticket = { to: name, asleep: !!asleep, at: Date.now() };
+  const ticket = { from, to: name, asleep: !!asleep, at: Date.now() };
   const timers = [];
   const cancel = message => {
     if (!departure) return;
@@ -194,6 +201,9 @@ function imagesOnScreenLoaded() {
 async function diveIn() {
   const cover = $('laptop-switch');
   if (withoutMotion()) {
+    if (!document.hidden && typeof requestAnimationFrame === 'function') {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
     cover.classList.add('is-fading');
     await afterMs(FADE_MS);
     return;
@@ -206,8 +216,8 @@ async function diveIn() {
   await transitionOver(transition, () => playDive(dive, { duration: DIVE_MS, easing: DIVE_EASE }));
 }
 
-// `ready` says whether the page's own first loads have landed. The rest is
-// read off the page: nothing in flight, nothing still being added.
+// `ready` says whether the core shell, active theme, live runs, active view,
+// and link badge have landed; fonts and visible images settle alongside them.
 export async function arriveFromLaptop(ready) {
   // A page that started after its cover gave up has opened after all.
   const failed = $('laptop-switch-failed');
@@ -216,13 +226,11 @@ export async function arriveFromLaptop(ready) {
   if (!arrival) return;
   clearTimeout(arrival.unattended);
   const booted = performance.now();
-  const changes = new MutationObserver(() => { arrival.changedAt = performance.now(); });
-  changes.observe(document.body, { childList: true, subtree: true, characterData: true });
   await new Promise(resolve => {
     const check = () => {
       const now = performance.now();
       const settled = !window.orcLaptopArrival || laptopArrivalSettled({
-        ready: ready(), inFlight: arrival.inFlight, quietMs: now - arrival.changedAt,
+        ready: ready(),
         coverMs: Date.now() - arrival.at, waitedMs: now - booted,
         fontsLoaded: document.fonts.status === 'loaded', imagesLoaded: imagesOnScreenLoaded(),
       });
@@ -231,7 +239,6 @@ export async function arriveFromLaptop(ready) {
     };
     check();
   });
-  changes.disconnect();
   if (!window.orcLaptopArrival) return;
   await diveIn();
   arrival.done();

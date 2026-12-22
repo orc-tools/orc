@@ -1,6 +1,6 @@
 import { registerRunTab } from './plugin-run-tabs.js';
 import { clearPluginViewGroups, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
-import { afterFirstPaint } from './core.js';
+import { afterFirstPaint, foldSidebarForPage } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
 import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
@@ -110,6 +110,7 @@ const matchesView = (view, hash) => view.hash === hash || Boolean(view.subroutes
 export function hidePluginViews(hash) {
   for (const view of views.values()) if (!matchesView(view, hash)) view.hide();
   syncPluginViewGroups(hash);
+  foldSidebarForPage([...views.values()].some(view => view.wide && matchesView(view, hash)));
 }
 
 export function showPluginView(hash) {
@@ -197,6 +198,7 @@ function syncAccountSlots() {
       const card = document.createElement('div');
       card.className = agents ? 'settings-card login-module' : 'settings-card';
       card.dataset.pluginAccount = id;
+      card.dataset.settingsAnchor = id;
       card.orcMount = mount;
       slot.append(card);
       try {
@@ -383,6 +385,7 @@ async function activateTheme(running) {
   }
 }
 
+let startupThemesReady = false;
 let startupSettled = false;
 let startupDone;
 const startup = new Promise(resolve => { startupDone = resolve; });
@@ -402,7 +405,7 @@ setThemeLoader(themeLoader);
 // Any other hash (such as #prs, #vaults, #mcp-client, #calendar, #radio) may
 // belong to a plugin view, so non-theme plugins activate immediately for it.
 const CORE_BOOT_ROUTES = new Set([
-  '', 'new', 'settings', 'stats', 'activity', 'servers', 'changelog',
+  '', 'new', 'new-theme', 'settings', 'stats', 'activity', 'servers', 'changelog',
   'gallery', 'welcome', 'bots', 'skills',
 ]);
 function isCoreBootHash(rawHash = typeof location === 'object' ? location.hash : '') {
@@ -414,7 +417,7 @@ function isCoreBootHash(rawHash = typeof location === 'object' ? location.hash :
   return false;
 }
 
-export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
+export function applyAppPlugins(state, { deferNonThemes = null, settleStartup = false } = {}) {
   applying = applying.catch(() => {}).then(async () => {
     const paintedAtStart = document.documentElement.dataset.funMode;
     const before = paintedFunMode();
@@ -470,6 +473,7 @@ export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
     }
     if (!listed(wantedSaved)) chooseFunMode(defaultTheme(), wantedSaved);
     previewFunMode(listed(wantedPainted) ? wantedPainted : defaultTheme());
+    startupThemesReady = true;
     if (appPlugins.length && deferNonThemes) {
       await deferNonThemes;
     }
@@ -495,6 +499,11 @@ export function applyAppPlugins(state, { deferNonThemes = null } = {}) {
     }
     syncAccountSlots();
     mountPluginSettingsCards(document.getElementById('settings-body'));
+    if (settleStartup) {
+      startupThemesReady = true;
+      startupSettled = true;
+      startupDone();
+    }
     window.dispatchEvent(new Event('orc-plugin-status'));
     window.dispatchEvent(new Event('orc-plugins-changed'));
     if (pluginSkills(state) !== skillsBefore) window.dispatchEvent(new Event('orc-skills-changed'));
@@ -550,6 +559,7 @@ export function refreshAppPlugins({ force = false } = {}) {
   return entry.promise;
 }
 
+export const appThemeReady = () => startupThemesReady;
 export const appPluginsSettled = () => startupSettled;
 
 export async function mutatePlugins(state, action, extra = {}) {
@@ -560,7 +570,7 @@ export async function mutatePlugins(state, action, extra = {}) {
   });
   const result = await response.json();
   // `code` names a Git failure (auth, missing, branch) so a form can offer a retry.
-  if (!response.ok) throw Object.assign(new Error(result.error || `Plugin action failed (${response.status})`), { code: result.code });
+  if (!response.ok) throw Object.assign(new Error(result.error || `Plugin action failed (${response.status})`), { code: result.code, status: response.status });
   await applyAppPlugins(result);
   return result;
 }
@@ -572,7 +582,11 @@ export async function startAppPlugins({ deferNonThemes } = {}) {
   const defer = deferNonThemes !== undefined
     ? (isCoreBootHash() ? deferNonThemes : null)
     : (isCoreBootHash() ? new Promise(resolve => afterFirstPaint(resolve, { timeout: 600 })) : null);
-  await applyAppPlugins(window.ORC_APP_PLUGINS, { deferNonThemes: defer }).finally(() => { startupSettled = true; startupDone(); });
+  await applyAppPlugins(window.ORC_APP_PLUGINS, { deferNonThemes: defer, settleStartup: true }).finally(() => {
+    startupThemesReady = true;
+    startupSettled = true;
+    startupDone();
+  });
   lastPollAt = Date.now();
   window.addEventListener('focus', () => refreshAppPlugins().catch(() => {}));
   document.addEventListener('visibilitychange', () => {

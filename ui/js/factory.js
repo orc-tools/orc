@@ -29,8 +29,10 @@ import { onReducedMotionChange, reducedMotion } from './motion.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { preloadScenes } from './theme-scenes.js';
 import { factoryFrames } from './factory-frames.js';
-import { factoryLabelArea, factoryLabelSlots } from './factory-labels.js';
+import { factoryLabelArea, factoryLabelSlots, factoryNameplateSlots } from './factory-labels.js';
 import { createFactoryChart } from './factory-chart.js';
+import { mountSwarmPanel } from './swarm-panel.js';
+import { isSwarmRun } from './swarm-summary.js';
 
 import { FACTORY_KEY } from './secondary-screens.js';
 
@@ -55,6 +57,12 @@ const FACTORY_ZOOM_STEP = 1.3;
 const FACTORY_WHEEL_ZOOM = 0.0015;
 const FACTORY_PINCH_ZOOM = 0.01;
 const FACTORY_ROSTER_HIDDEN_KEY = 'orcFactoryRosterHidden';
+const SWARM_PANEL_WIDTH_KEY = 'orcSwarmPanelWidth';
+const SWARM_PANEL_STACKED_MEDIA = '(max-width: 900px)';
+const SWARM_PANEL_MIN_WIDTH = 360;
+const SWARM_STAGE_MIN_WIDTH = 260;
+const SWARM_PANEL_RESIZE_STEP = 20;
+const SWARM_PANEL_RESIZE_BIG_STEP = 80;
 // Where each key moves the roster pick from row `at` of `count` (-1: none yet).
 // The ends wrap.
 const FACTORY_ROSTER_KEYS = {
@@ -113,6 +121,38 @@ const FACTORY_CLOUD_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="current
 const FACTORY_PERSISTENT_ICON = '<svg viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.2 8C3.1 8 1.5 6.7 1.5 5s1.6-3 3.7-3c1.6 0 2.5 1.3 2.8 3 .3 1.7 1.2 3 2.8 3 2.1 0 3.7-1.3 3.7-3s-1.6-3-3.7-3c-1.6 0-2.5 1.3-2.8 3-.3 1.7-1.2 3-2.8 3Z"/></svg>';
 
 // ---------- what the floor shows (pure, so tests/test-factory.js runs it) ----------
+
+// Bounds for the resizable Swarm side panel inside the Factory grid.
+// Keeps 360px for the panel when space permits while reserving room for the
+// map controls on the stage.
+export function swarmPanelWidthBounds(containerWidth, min = SWARM_PANEL_MIN_WIDTH, minStage = SWARM_STAGE_MIN_WIDTH) {
+  const room = Number.isFinite(containerWidth) ? Math.floor(containerWidth) : 0;
+  const max = Math.max(0, room - minStage);
+  return { min: Math.min(min, max), max };
+}
+
+export function swarmPanelClampWidth(width, containerWidth, min = SWARM_PANEL_MIN_WIDTH, minStage = SWARM_STAGE_MIN_WIDTH) {
+  const bounds = swarmPanelWidthBounds(containerWidth, min, minStage);
+  return Math.round(Math.min(bounds.max, Math.max(bounds.min, width)));
+}
+
+export function parseSwarmPanelWidth(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+}
+
+function readSwarmPanelWidth() {
+  try { return parseSwarmPanelWidth(localStorage.getItem(SWARM_PANEL_WIDTH_KEY)); } catch { return null; }
+}
+
+function writeSwarmPanelWidth(width) {
+  try { localStorage.setItem(SWARM_PANEL_WIDTH_KEY, String(width)); } catch {}
+}
+
+function clearSwarmPanelWidth() {
+  try { localStorage.removeItem(SWARM_PANEL_WIDTH_KEY); } catch {}
+}
 
 // The main agent's own work from Run Control's waterfall (`work`, from
 // run_waterfall._work): what it is doing now (a FACTORY_WORK_LABELS key, null
@@ -1064,10 +1104,11 @@ function factoryLabelHead(name, effort, entry = null, now = Date.now()) {
 }
 
 // `retired` when the agent's station stands decommissioned.
-export function factoryLabelHtml(agent, retired = false) {
+export function factoryLabelHtml(agent, retired = false, nameplate = false) {
   const status = retired && FACTORY_CLOSED.has(agent.state) ? 'Decommissioned' : FACTORY_STATE_LABELS[agent.state] || '';
-  const meta = [factoryModelText(agent.model), status].filter(Boolean).join(' · ');
-  return `${factoryLabelHead(agent.name, agent.effort, agent)}${meta ? `<span class="factory-label-meta">${esc(meta)}</span>` : ''}`;
+  const meta = (nameplate ? [status, factoryEffortText(agent.effort)] : [factoryModelText(agent.model), status])
+    .filter(Boolean).join(' · ');
+  return `${factoryLabelHead(agent.name, nameplate ? '' : agent.effort, agent)}${meta ? `<span class="factory-label-meta">${esc(meta)}</span>` : ''}`;
 }
 
 // `judged` is the judge's own count (factoryJudgedText); a hall that is no
@@ -1201,7 +1242,7 @@ export function mountFactory(run, container) {
     return;
   }
   unmountFactory();
-  container.innerHTML = `<section class="factory" data-run-id="${esc(run.id)}" aria-label="Factory">
+  container.innerHTML = `<section class="factory" data-run-id="${esc(run.id)}" aria-label="Swarm">
     <div class="factory-stage" data-part="factory-stage" data-state="loading">
       <div class="factory-labels" aria-hidden="true"></div>
       <section class="factory-ticket" aria-live="polite" hidden></section>
@@ -1213,9 +1254,10 @@ export function mountFactory(run, container) {
         </div>
         <button type="button" class="factory-roster-toggle" aria-controls="factory-roster"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
       </div>
-      <p class="factory-stage-note" aria-hidden="true">Opening the factory…</p>
+      <p class="factory-stage-note" aria-hidden="true">Opening the Swarm map…</p>
     </div>
-    <div class="factory-roster" id="factory-roster" data-part="factory-roster" role="complementary" aria-label="Agents in this run"></div>
+    <div class="factory-roster" id="factory-roster" data-part="factory-roster" role="complementary" aria-label="Swarm board and members"></div>
+    <div class="swarm-side-host" id="swarm-side-host" data-swarm-side-host hidden></div>
   </section>`;
   const root = container.querySelector('.factory');
   const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -1286,6 +1328,222 @@ export function mountFactory(run, container) {
   factoryPaint(state);
 }
 
+// The Swarm panel takes the roster's place once the run's coordinator has
+// started a worker, and hands it back when the floor travels to a run that
+// has none.
+function mountSwarmSideResizer(state, host, signal) {
+  const handle = document.createElement('div');
+  handle.className = 'swarm-side-resize';
+  handle.setAttribute('role', 'separator');
+  handle.tabIndex = 0;
+  handle.setAttribute('aria-orientation', 'vertical');
+  handle.setAttribute('aria-controls', host.id || 'swarm-side-host');
+  handle.setAttribute('aria-label', 'Resize Swarm panel');
+  host.prepend(handle);
+
+  const stackedQuery = matchMedia(SWARM_PANEL_STACKED_MEDIA);
+  let preferred = readSwarmPanelWidth();
+  let drag = null;
+
+  const isResizable = () => !host.hidden && !stackedQuery.matches && !state.root.hasAttribute('data-swarm-expanded');
+  const containerWidth = () => state.root.getBoundingClientRect().width;
+
+  const applyBounds = widthNow => {
+    const room = containerWidth();
+    if (!room) return null;
+    const bounds = swarmPanelWidthBounds(room);
+    handle.setAttribute('aria-valuemin', String(bounds.min));
+    handle.setAttribute('aria-valuemax', String(bounds.max));
+    if (widthNow !== null && widthNow !== undefined) {
+      handle.setAttribute('aria-valuenow', String(Math.round(widthNow)));
+    }
+    return bounds;
+  };
+
+  const syncWidth = () => {
+    if (!isResizable()) return;
+    const room = containerWidth();
+    if (!room) return;
+    const bounds = swarmPanelWidthBounds(room);
+    let shown;
+    if (preferred === null) {
+      state.root.style.removeProperty('--swarm-side-width');
+      shown = Math.round(host.getBoundingClientRect().width);
+    } else {
+      shown = swarmPanelClampWidth(preferred, room);
+      state.root.style.setProperty('--swarm-side-width', `${shown}px`);
+    }
+    handle.setAttribute('aria-valuemin', String(bounds.min));
+    handle.setAttribute('aria-valuemax', String(bounds.max));
+    handle.setAttribute('aria-valuenow', String(shown));
+  };
+
+  const commitWidth = width => {
+    const room = containerWidth();
+    if (!room) return;
+    const clamped = swarmPanelClampWidth(width, room);
+    preferred = clamped;
+    state.root.style.setProperty('--swarm-side-width', `${clamped}px`);
+    applyBounds(clamped);
+    writeSwarmPanelWidth(clamped);
+  };
+
+  const resetWidth = () => {
+    preferred = null;
+    clearSwarmPanelWidth();
+    state.root.style.removeProperty('--swarm-side-width');
+    syncWidth();
+  };
+
+  const endDrag = () => {
+    if (!drag) return;
+    const active = drag;
+    drag = null;
+    state.root.classList.remove('is-swarm-resizing');
+    try {
+      if (handle.hasPointerCapture?.(active.pointerId)) {
+        handle.releasePointerCapture(active.pointerId);
+      }
+    } catch {}
+  };
+
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false || !isResizable()) return;
+    event.preventDefault();
+    endDrag();
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: host.getBoundingClientRect().width,
+      moved: false,
+      lastSaved: null,
+    };
+    state.root.classList.add('is-swarm-resizing');
+    try { handle.setPointerCapture(event.pointerId); } catch {}
+  }, { signal });
+
+  handle.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.moved && event.clientX === drag.startX) return;
+    drag.moved = true;
+    const room = containerWidth();
+    if (!room) return;
+    const clamped = swarmPanelClampWidth(drag.startWidth + (drag.startX - event.clientX), room);
+    preferred = clamped;
+    state.root.style.setProperty('--swarm-side-width', `${clamped}px`);
+    applyBounds(clamped);
+    if (clamped !== drag.lastSaved) {
+      drag.lastSaved = clamped;
+      writeSwarmPanelWidth(clamped);
+    }
+  }, { signal });
+
+  const finishPointer = event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    endDrag();
+  };
+  handle.addEventListener('pointerup', finishPointer, { signal });
+  handle.addEventListener('pointercancel', finishPointer, { signal });
+  handle.addEventListener('lostpointercapture', finishPointer, { signal });
+
+  handle.addEventListener('dblclick', () => {
+    if (!isResizable()) return;
+    resetWidth();
+  }, { signal });
+
+  handle.addEventListener('keydown', event => {
+    if (!isResizable() || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      resetWidth();
+      return;
+    }
+    const room = containerWidth();
+    if (!room) return;
+    const bounds = swarmPanelWidthBounds(room);
+    const step = event.shiftKey ? SWARM_PANEL_RESIZE_BIG_STEP : SWARM_PANEL_RESIZE_STEP;
+    const current = host.getBoundingClientRect().width;
+    let next = null;
+    if (event.key === 'ArrowLeft') next = current + step;
+    else if (event.key === 'ArrowRight') next = current - step;
+    else if (event.key === 'Home') next = bounds.min;
+    else if (event.key === 'End') next = bounds.max;
+    else return;
+    event.preventDefault();
+    commitWidth(next);
+  }, { signal });
+
+  const observer = new ResizeObserver(() => syncWidth());
+  observer.observe(state.root);
+  stackedQuery.addEventListener('change', () => {
+    endDrag();
+    syncWidth();
+  }, { signal });
+  signal.addEventListener('abort', () => {
+    endDrag();
+    observer.disconnect();
+    handle.remove();
+  }, { once: true });
+
+  syncWidth();
+  return { syncWidth, endDrag };
+}
+
+function factorySyncSwarm(state) {
+  const host = state.root.querySelector('[data-swarm-side-host]');
+  if (!host) return;
+  const show = isSwarmRun({ meta: state.run?.meta, tasks: state.payload?.tasks });
+  if (state.swarmPanel && (!show || state.swarmPanel.runId !== state.runId)) {
+    state.swarmPanel.controller.abort();
+    state.swarmPanel = null;
+    state.root.removeAttribute('data-swarm-expanded');
+    state.root.style.removeProperty('--swarm-side-width');
+    state.root.classList.remove('is-swarm-resizing');
+    host.replaceChildren();
+  }
+  host.hidden = !show;
+  state.roster.hidden = show;
+  if (show) state.root.dataset.swarmLayout = 'true';
+  else delete state.root.dataset.swarmLayout;
+  if (!show || state.swarmPanel) return;
+  const controller = new AbortController();
+  state.controller.signal.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
+  let resizer = null;
+  const panel = mountSwarmPanel(host, {
+    runId: state.runId,
+    signal: controller.signal,
+    onSelectMember: handle => {
+      if (!state.crew) return;
+      if (handle === 'coordinator') {
+        factorySelect(state, 'main');
+        return;
+      }
+      const match = (state.crew.agents || []).find(agent => {
+        const id = String(agent.id || '').toLowerCase();
+        const name = String(agent.name || agent.title || '').toLowerCase();
+        return id === handle || name.startsWith(handle);
+      });
+      if (match) factorySelect(state, match.id);
+    },
+    onToggleExpand: expanded => {
+      state.root.toggleAttribute('data-swarm-expanded', expanded);
+      if (expanded) {
+        resizer?.endDrag();
+        return;
+      }
+      resizer?.syncWidth();
+      factoryResize(state);
+      factoryVisibility(state);
+      if (state.scene && state.area?.width && state.area?.height) {
+        state.labelsDirty = true;
+        state.frames.request();
+      }
+    },
+  });
+  resizer = mountSwarmSideResizer(state, host, controller.signal);
+  state.swarmPanel = { ...panel, runId: state.runId, controller };
+}
+
 function factoryRosterHidden() {
   try {
     return localStorage.getItem(FACTORY_ROSTER_HIDDEN_KEY) === '1';
@@ -1342,6 +1600,8 @@ export function unmountFactory() {
   if (!state) return;
   factoryState = null;
   state.sceneToken += 1;
+  state.swarmController?.abort();
+  state.swarmPanel?.destroy?.();
   state.controller.abort();
   state.frames.cancel();
   factoryStopReads(state);
@@ -1622,6 +1882,7 @@ function factoryPaintRoster(state, crew, parent) {
 }
 
 function factoryPaint(state, refresh = false) {
+  factorySyncSwarm(state);
   const crew = factoryCrew(state.run, state.payload, runs, state.candidateFeeds, state.work);
   const parent = factoryParent(state.run);
   // Run-list and candidate polls can change independently of the main feed.
@@ -1647,6 +1908,7 @@ function factoryPaint(state, refresh = false) {
   state.shownRetired = state.scene?.retired.size;
   factorySyncDim(state);
   factoryPaintRoster(state, crew, parent);
+  state.swarmPanel?.setCrewMembers(crew.agents || []);
   factoryPaintTally(state);
   // A finished run that picks up again starts the tally ticking once more.
   if (crew.main.state === 'working' && !state.tallyTimer && !state.tallyLoading) factoryLoadTally(state);
@@ -1723,7 +1985,7 @@ function factoryPaintLabels(state) {
     // the floor need a label and a size observer.
     if (state.scene.hasStation?.(agent.id) === false) continue;
     const retired = state.scene.retired.has(agent.id) && FACTORY_CLOSED.has(agent.state);
-    wanted.set(agent.id, { node: agent, html: factoryLabelHtml(agent, retired), retired });
+    wanted.set(agent.id, { node: agent, html: factoryLabelHtml(agent, retired, state.scene.nameplates), retired });
   }
   if (crew.advisor) wanted.set('advisor', { node: crew.advisor, html: factoryAdvisorLabelHtml(crew.advisor) });
   for (const candidate of crew.candidates) {
@@ -1817,9 +2079,9 @@ function factoryPlaceLabels(state, moved) {
   const { crew } = state;
   const compact = width < 600;
   // A phone's floor has room for a few full labels; past that, names only.
-  state.labels.classList.toggle('is-crowded', crew.agents.length + crew.candidates.length > (compact ? 3 : 8));
+  state.labels.classList.toggle('is-crowded', !state.scene.nameplates && crew.agents.length + crew.candidates.length > (compact ? 3 : 8));
   const now = performance.now();
-  const ease = reducedMotion() ? 1 : 1 - Math.exp(-Math.min(now - (state.labelsAt ?? now), 100) / 70);
+  const ease = compact || reducedMotion() ? 1 : 1 - Math.exp(-Math.min(now - (state.labelsAt ?? now), 100) / 70);
   state.labelsAt = now;
   const anchors = state.scene.anchors();
   // An agent with no station has no place on the floor to label.
@@ -1845,16 +2107,37 @@ function factoryPlaceLabels(state, moved) {
   for (const { label } of visible) {
     label._size ??= { w: label.offsetWidth, h: label.offsetHeight };
   }
-  const rank = item => (item.id === state.hot ? 0 : item.id === state.selected ? 1 : item.id === 'main' ? 2 : 3);
+  const rank = item => {
+    if (state.scene.nameplates) {
+      if (item.id === state.selected || item.id === 'main') return 0;
+      if (item.label.dataset.state === 'failed') return 1;
+      return item.id === state.hot ? 2 : 3;
+    }
+    return item.id === state.hot ? 0 : item.id === state.selected ? 1 : item.id === 'main' ? 2 : 3;
+  };
   visible.sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+  if (state.scene.nameplates) {
+    const slots = factoryNameplateSlots(visible.map(({ label, anchor }) => ({ ...anchor, ...label._size })),
+      state.area, state.scene.keepClear());
+    visible.forEach(({ label }, index) => {
+      const slot = slots[index];
+      label.toggleAttribute('data-occluded', !slot);
+      if (!slot) return;
+      label.toggleAttribute('data-below', slot.below);
+      factoryPositionLabel(label, slot.x, slot.y);
+    });
+    return false;
+  }
   const items = visible.map(({ id, label, anchor }) => {
     const spread = compact && id !== 'main' ? (anchor.x < width / 2 ? -10 : 10) : 0;
-    return { ...place(anchor.x + spread, anchor.y, label._size, label._slot), free: id === 'main' };
+    return { ...place(anchor.x + spread, anchor.y, label._size, label._slot), compact, free: id === 'main' };
   });
   // No other pill hides the main agent's pile.
   const slots = factoryLabelSlots(items, height, state.scene.keepClear?.() || []);
   let easing = false;
   visible.forEach(({ label, anchor }, index) => {
+    label.toggleAttribute('data-occluded', !slots[index]);
+    if (!slots[index]) return;
     const { slot, y } = slots[index];
     label._slot = slot;
     // The pill glides to a new slot rather than jumping, and keeps up with its
@@ -1863,13 +2146,17 @@ function factoryPlaceLabels(state, moved) {
     label._lift = label._lift == null ? lift : label._lift + (lift - label._lift) * ease;
     if (Math.abs(lift - label._lift) < 0.5) label._lift = lift;
     else easing = true;
-    const transform = `translate(${Math.round(items[index].x)}px, ${Math.round(anchor.y + label._lift)}px) translate(-50%, -100%)`;
-    if (label._transform !== transform) {
-      label._transform = transform;
-      label.style.transform = transform;
-    }
+    factoryPositionLabel(label, items[index].x, anchor.y + label._lift);
   });
   return easing;
+}
+
+function factoryPositionLabel(label, x, y) {
+  const transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -100%)`;
+  if (label._transform !== transform) {
+    label._transform = transform;
+    label.style.transform = transform;
+  }
 }
 
 function factoryTick(state) {

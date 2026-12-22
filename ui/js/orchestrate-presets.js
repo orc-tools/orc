@@ -3,24 +3,23 @@
 // them. The first preset is the one a launch gets when it picks none.
 import { agentMarkHtml } from './agent-marks.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { esc } from './core.js';
+import { announce, esc } from './core.js';
+import { cloudAccountStatus, loadCloud, syncSwarmProfiles } from './connect-status.js';
 import { knownAgentLabel, ncAgentOptions } from './launch-options.js';
 import { glideAll, glideFrom, placesOf } from './motion.js';
 import { trackUsage } from './usage-tracking.js';
 import { MAX_ICON, NAME_LENGTH, presetAvailability, presetDefaultAgent, presetIcon, savedIcon, sharedPreset, shareText, unusedName } from './orchestrate-routes.js';
 
 const PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
-const PASTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3H4.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1M6 2.5h4v1.5H6zM8 6.5v5M5.8 9.3 8 11.5l2.2-2.2"/></svg>';
+const MORE = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg>';
 
-// Presets live in the host's config; each browser keeps its own pick.
-const SHARED_HINT = 'Saved on the host, so your paired computers share these presets. Each computer keeps its own pick.';
 const REORDER_HINT = 'Drag to reorder. Alt+Left or Alt+Right to move with the keyboard.';
 
 const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 8);
 // An uploaded icon is drawn to this square and saved as a PNG.
 const ICON_SIZE = 64;
 const ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-// The Presets glyph, for a preset with neither Planner nor Implementer routed.
+// The Presets glyph, for a preset with neither Planner nor Coordinator routed.
 const TREE = '<svg class="orch-preset-tree" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v6M5 16v-6h14v6"/><circle cx="12" cy="3" r="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg>';
 // Crescent moon for a sleeping preset whose required model/agent is unavailable here.
 const MOON = '<svg class="orch-sleep-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
@@ -53,27 +52,33 @@ async function iconFromFile(file) {
 export function freshName(presets) {
   const taken = new Set(presets.map(preset => preset.name.toLowerCase()));
   let number = presets.length + 1;
-  while (taken.has(`preset ${number}`)) number += 1;
-  return `Preset ${number}`;
+  while (taken.has(`profile ${number}`)) number += 1;
+  return `Profile ${number}`;
 }
 
 const html = () => `
-  <div class="orch-presets" data-track-area="Orchestrate presets">
+  <div class="orch-presets" data-track-area="Swarm profiles">
     <div class="orch-presets-bar">
-      <div class="orch-presets-list" role="group" aria-label="Presets" data-orch-presets-list></div>
-      <button type="button" class="orch-presets-add" data-orch-presets-add>${PLUS}<span>New preset</span></button>
-      <button type="button" class="orch-presets-add" data-orch-presets-import data-track="Import preset">${PASTE}<span>Import</span></button>
-      <div class="orch-presets-side">
+      <div class="orch-presets-list" role="group" aria-label="Swarm profiles" data-orch-presets-list></div>
+      <div class="orch-presets-actions">
+        <button type="button" class="orch-presets-add" data-orch-presets-add>${PLUS}<span>New profile</span></button>
+        <button type="button" class="orch-presets-more" data-orch-presets-more aria-label="Profile actions" title="Profile actions" aria-haspopup="menu">${MORE}</button>
+      </div>
+      <div class="orch-presets-side" hidden>
         <p class="settings-note" data-orch-presets-status role="status" aria-live="polite"></p>
         <button type="button" class="orch-presets-act" data-orch-presets-undo hidden>Undo</button>
       </div>
+    </div>
+    <div class="orch-profile-sync" data-orch-presets-sync hidden>
+      <p class="settings-hint" id="orch-profile-sync-scope" data-orch-presets-sync-hint></p>
+      <button type="button" class="settings-btn-inline" data-orch-presets-sync-btn aria-describedby="orch-profile-sync-scope" hidden></button>
     </div>
     <div id="orch-preset-menu" class="orc-menu" role="menu" popover="manual" hidden></div>
     <div class="orch-presets-share" data-orch-presets-share hidden>
       <label class="orch-presets-share-label" for="orch-presets-share-text" data-orch-presets-share-label></label>
       <textarea id="orch-presets-share-text" rows="3" autocomplete="off" spellcheck="false" data-orch-presets-share-text></textarea>
       <div class="orch-presets-share-actions">
-        <button type="button" class="orch-presets-act" data-orch-presets-share-add>Add preset</button>
+        <button type="button" class="orch-presets-act" data-orch-presets-share-add>Add profile</button>
         <button type="button" class="orch-presets-act" data-orch-presets-share-close>Close</button>
       </div>
     </div>
@@ -85,7 +90,7 @@ const html = () => `
       </div>
       <button type="button" class="orch-preset-sleep-delete" data-orch-presets-sleep-delete hidden></button>
     </div>
-    <fieldset class="orch-preset-icons" data-orch-presets-icons>
+    <fieldset class="orch-preset-icons" data-orch-presets-icons hidden>
       <legend class="orch-preset-icons-legend">Icon</legend>
       <div class="orch-preset-icons-list" data-orch-presets-icon-list></div>
       <label class="orch-preset-icon orch-preset-upload" title="A PNG, JPEG or WebP image, cropped to a square">
@@ -93,7 +98,7 @@ const html = () => `
         <span>Upload…</span>
       </label>
     </fieldset>
-    <p class="settings-hint orch-presets-hint" data-orch-presets-hint></p>
+    <p class="settings-hint orch-presets-hint" data-orch-presets-hint hidden></p>
   </div>`;
 
 // `shown()` is the id of the preset the board shows and `show(id)` moves it.
@@ -112,14 +117,44 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   let dragging = null;
   // Swallows the click that ends a drag, so dropping a tab does not show it.
   let dropClick = false;
+  let syncBusy = false;
+  let cloudStatus = cloudAccountStatus();
 
   const listed = () => draft ? [...saved.presets, draft] : saved.presets;
   const current = () => saved.presets.find(preset => preset.id === shown()) || saved.presets[0];
+  const syncLabel = count => count === 1 ? 'Sync 1 profile' : `Sync all ${count} profiles`;
+
+  function paintSync() {
+    const row = part('sync');
+    const hint = part('sync-hint');
+    const btn = part('sync-btn');
+    if (!row || !hint || !btn) return;
+    if (!cloudStatus?.signedIn || !cloudStatus.sync) {
+      row.hidden = true;
+      btn.hidden = true;
+      return;
+    }
+    row.hidden = false;
+    const synced = Boolean(cloudStatus.swarmProfiles?.synced);
+    if (synced) {
+      btn.hidden = true;
+      hint.textContent = cloudStatus.swarmProfiles?.offline
+        ? 'Offline — showing your last synced profiles.'
+        : `Synced across computers signed in as ${cloudStatus.login}.`;
+      return;
+    }
+    hint.textContent = 'Keep these profiles in sync across computers signed in to Orc Connect.';
+    const count = saved.presets.length;
+    btn.hidden = !count;
+    btn.disabled = syncBusy || Boolean(draft);
+    btn.textContent = syncBusy ? 'Syncing…' : syncLabel(count);
+  }
 
   function setStatus(text, { undo = false, error = false } = {}) {
     part('status').textContent = text;
     part('status').classList.toggle('error', error);
     part('undo').hidden = !undo;
+    slot.querySelector('.orch-presets-side').hidden = !text && !undo;
   }
 
   // A tab's badge: the preset's icon, or its place when it has none.
@@ -130,7 +165,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   };
 
   // The Icon choices for the preset shown: its planner's agent (falling back
-  // to the implementer's when Planner is unplugged), every agent the composer
+  // to the coordinator's when Planner is unplugged), every agent the composer
   // offers, and an uploaded image once there is one.
   let iconKey = null;
   function paintIcons(preset) {
@@ -222,21 +257,18 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       sleepDelete.hidden = !several;
       sleepDelete.textContent = `Delete ${preset.name}`;
     }
-    part('hint').textContent = activeStatus?.sleeping
-      ? SHARED_HINT
-      : `${several ? 'Pick a preset in the model picker’s Presets tab. ' : 'Add a preset to keep another set of routes, then pick it in the model picker’s Presets tab. '}${SHARED_HINT}`;
+    part('hint').hidden = true;
     const full = presets.length >= max;
     part('add').disabled = full || Boolean(draft);
-    part('add').title = full ? `Orchestrate keeps up to ${max} presets` : 'Starts as a copy of the preset shown';
-    part('import').disabled = full || Boolean(draft);
-    part('import').title = full ? `Orchestrate keeps up to ${max} presets` : 'Add a preset someone shared with you from the clipboard';
+    part('add').title = full ? `Swarm keeps up to ${max} profiles` : 'Starts as a copy of the profile shown';
+    paintSync();
   }
 
   // Saves the whole list. `then` runs once it is saved, and `done` is the
   // status shown then.
   function save(presets, { undo = false, rollback = null, then = null, done = '' } = {}) {
     const before = rollback || saved.presets;
-    setStatus('Saving…');
+    setStatus('');
     const run = saving.then(async () => {
       try {
         await saveRules({ presets });
@@ -319,6 +351,15 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     return save(presets, { undo: true, then: () => show(showing) });
   }
 
+  async function movePreset(id, offset) {
+    const ids = saved.presets.map(entry => entry.id);
+    const from = ids.indexOf(id), to = from + offset;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    await reorder(ids);
+    tab(id)?.focus();
+  }
+
   const menu = slot.querySelector('#orch-preset-menu');
   let menuId = null;
 
@@ -329,22 +370,38 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     menuId = null;
   }
 
-  function openMenu(id, x, y) {
+  function openMenu(id, x, y, anchorEl = null) {
     if (dragging) return;
     settle();
-    const anchor = tab(id);
+    const anchor = anchorEl || tab(id);
     if (!anchor) return;
-    menuId = id;
-    menu.setAttribute('aria-label', 'Actions for ' + anchor.querySelector('.orch-preset-name').textContent);
+    const targetPreset = saved.presets.find(entry => entry.id === id) || current();
+    if (!targetPreset) return;
+    menuId = targetPreset.id;
+    const full = saved.presets.length >= max;
+    const iconsOpen = !part('icons').hidden;
+    menu.setAttribute('aria-label', 'Actions for ' + targetPreset.name);
+    const index = saved.presets.indexOf(targetPreset);
     menu.innerHTML = `
       <button type="button" role="menuitem" tabindex="-1" data-action="rename">Rename</button>
+      <button type="button" role="menuitem" tabindex="-1" data-action="icon">${iconsOpen ? 'Hide icon picker' : 'Change icon'}</button>
       <button type="button" role="menuitem" tabindex="-1" data-action="export">Export</button>
+      <button type="button" role="menuitem" tabindex="-1" data-action="import"${full || draft ? ' disabled' : ''}>Import…</button>
+      ${index > 0 ? '<button type="button" role="menuitem" tabindex="-1" data-action="earlier">Move earlier</button>' : ''}
+      ${index < saved.presets.length - 1 ? '<button type="button" role="menuitem" tabindex="-1" data-action="later">Move later</button>' : ''}
       ${saved.presets.length > 1 ? `<div role="separator"></div>
         <button type="button" role="menuitem" tabindex="-1" data-action="delete" class="is-danger">Delete</button>` : ''}`;
     placeContextMenu(menu, anchor, x, y);
   }
 
   bindContextMenu(menu, closeMenu, { signal });
+  part('more').addEventListener('click', () => {
+    const preset = current();
+    if (!preset) return;
+    if (!menu.hidden) { closeMenu(); return; }
+    const rect = part('more').getBoundingClientRect();
+    openMenu(preset.id, rect.right, rect.bottom + 4, part('more'));
+  }, { signal });
   list.addEventListener('contextmenu', event => {
     const anchor = event.target.closest('[data-preset]');
     if (!anchor) return;
@@ -352,13 +409,25 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (event.pointerType === 'touch') dropClick = true;
     if (menu.hidden) openMenu(anchor.dataset.preset, event.clientX, event.clientY);
   }, { signal });
-  menu.addEventListener('click', event => {
+  menu.addEventListener('click', async event => {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     const preset = saved.presets.find(entry => entry.id === menuId);
     closeMenu({ refocus: true });
+    if (action === 'import') {
+      let text = null;
+      try { text = await navigator.clipboard.readText(); } catch {}
+      if (typeof text !== 'string') {
+        openShare();
+        return;
+      }
+      if (addShared(text)) closeShare();
+      return;
+    }
     if (!preset) return;
+    if (action === 'earlier' || action === 'later') movePreset(preset.id, action === 'earlier' ? -1 : 1);
     if (action === 'rename') rename(preset.id);
+    if (action === 'icon') { part('icons').hidden = !part('icons').hidden; }
     if (action === 'export') exportPreset(preset);
     if (action === 'delete') deletePreset(preset);
   }, { signal });
@@ -473,12 +542,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     }
     if (anchor?.hasAttribute('data-reorder') && event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
-      const ids = saved.presets.map(entry => entry.id), from = ids.indexOf(anchor.dataset.preset);
-      const to = from + (event.key === 'ArrowLeft' ? -1 : 1);
-      if (from < 0 || to < 0 || to >= ids.length) return;
-      ids.splice(to, 0, ...ids.splice(from, 1));
-      await reorder(ids);
-      tab(anchor.dataset.preset)?.focus();
+      await movePreset(anchor.dataset.preset, event.key === 'ArrowLeft' ? -1 : 1);
       return;
     }
     if (event.target !== nameInput()) return;
@@ -570,19 +634,9 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     return true;
   }
 
-  part('import').addEventListener('click', async () => {
-    let text = null;
-    try { text = await navigator.clipboard.readText(); } catch {}
-    if (typeof text !== 'string') {
-      openShare();
-      return;
-    }
-    if (addShared(text)) closeShare();
-  }, { signal });
-
   async function exportPreset(preset) {
     const text = shareText(preset);
-    trackUsage('orchestrate.preset', 'Orchestrate presets › Export', { routes: Object.keys(preset.routes || {}).length });
+    trackUsage('orchestrate.preset', 'Swarm profiles › Export', { routes: Object.keys(preset.routes || {}).length });
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -597,7 +651,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   part('share-add').addEventListener('click', () => {
     if (addShared(shareField.value)) closeShare();
   }, { signal });
-  const shareOrigin = () => sharedId ? tab(sharedId) || tab(current().id) : part('import');
+  const shareOrigin = () => sharedId ? tab(sharedId) || tab(current().id) : part('more');
   part('share-close').addEventListener('click', () => closeShare({ refocus: shareOrigin() }), { signal });
   // A paste into the empty box adds the preset straight away.
   shareField.addEventListener('paste', () => {
@@ -632,6 +686,32 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
 
   part('sleep-delete').addEventListener('click', () => deletePreset(current()), { signal });
 
+  part('sync-btn').addEventListener('click', async () => {
+    if (syncBusy || !saved.presets.length) return;
+    const count = saved.presets.length;
+    syncBusy = true;
+    setStatus('');
+    paintSync();
+    try {
+      cloudStatus = await syncSwarmProfiles();
+      const message = count === 1
+        ? 'Synced 1 profile to Orc Connect.'
+        : `Synced all ${count} profiles to Orc Connect.`;
+      setStatus(message);
+      announce(message);
+    } catch (error) {
+      setStatus(`${error.message}.`, { error: true });
+    } finally {
+      syncBusy = false;
+      paint();
+    }
+  }, { signal });
+
+  document.addEventListener('orc:cloud-account', event => {
+    cloudStatus = event.detail || null;
+    paintSync();
+  }, { signal });
+
   part('undo').addEventListener('click', () => {
     if (undoTo) save(undoTo);
   }, { signal });
@@ -644,4 +724,5 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   window.addEventListener('hashchange', maybeStartPendingCreate, { signal });
   paint();
   maybeStartPendingCreate();
+  loadCloud().catch(() => {});
 }

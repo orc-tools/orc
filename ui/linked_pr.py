@@ -179,9 +179,6 @@ def _gh_api(repo, endpoint):
 
 
 def query_open_pr(repo, branch, slug=None):
-    from github_provider import enabled
-    if not enabled():
-        return None
     matches = same_repo_head_urls(_gh_api(repo, open_prs_endpoint(branch, slug)), branch)
     if len(matches) > 1:
         raise ValueError("multiple open PRs use the run branch")
@@ -197,9 +194,6 @@ def list_open_prs(repo, slug, max_pages):
     same-repository PRs, read a page at a time and at most `max_pages` pages.
     `complete` is False when more pages remain: a branch missing from that
     listing may still have a PR. None when the GitHub switch is off."""
-    from github_provider import enabled
-    if not enabled():
-        return None
     by_branch = {}
     for page in range(1, max_pages + 1):
         rows = _gh_api(repo, "repos/%s/pulls?state=open&per_page=%d&page=%d"

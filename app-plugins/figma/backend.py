@@ -202,7 +202,7 @@ class Service:
             if self.context.get("is_preview", lambda: False)() or self.context.get("is_demo", lambda: False)():
                 return self.respond(handler, 409, {"error": "Connect Figma from Orc itself, not from a preview."})
             if not handler._secret_entry_local():
-                return self.respond(handler, 403, {"error": "Connect Figma from Orc on this Mac."})
+                return self.respond(handler, 403, {"error": "Connect Figma from Orc on this computer."})
         try:
             # Signed in, or carry on without it: either way the run stops waiting.
             body = self.connect(run_id) if data["action"] == "connect" else \

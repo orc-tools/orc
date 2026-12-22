@@ -67,9 +67,6 @@ def request(host, path, auth=None, body=None, *, image=False):
 
 
 def github(path):
-    from github_provider import enabled
-    if not enabled():
-        raise ValueError("Enable the GitHub plugin to read GitHub issues.")
     if not shutil.which("gh"):
         return request("api.github.com", path)
     response = subprocess.run(["gh", "api", "--hostname", "github.com", path],

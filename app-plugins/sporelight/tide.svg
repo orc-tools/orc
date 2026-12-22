@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 112" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="pool" x2="0" y2="1"><stop stop-color="#72fff3" stop-opacity=".53"/><stop offset=".28" stop-color="#136285" stop-opacity=".75"/><stop offset="1" stop-color="#071220" stop-opacity=".9"/></linearGradient>
+  </defs>
+  <path d="M-2 29 Q38 5 80 25 T153 20V114H-2" fill="#9280ee" fill-opacity=".27" stroke="#c490fc"/>
+  <path d="M-2 26 C51 20 72 58 152 25V114H-2" fill="url(#pool)" stroke="#8ffdf8"/>
+  <path d="M20 47q20-3 40 1m-11 4 29 2m42 17q-28 3-46 0m5 5 18 1" fill="none" stroke="#93fcfb" stroke-opacity=".55"/>
+</svg>

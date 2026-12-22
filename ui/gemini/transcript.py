@@ -1,3 +1,4 @@
+import collections
 import contextlib
 from datetime import datetime, timezone
 import json
@@ -52,11 +53,246 @@ SETTLED = 'orc_settled'
 INTERRUPTED = '[Request interrupted by user]'
 BRIEF_LIMIT = 240
 _BRAIN_CACHE_MAX = 64
-_BRAIN_CACHE = {}
+_BRAIN_CACHE = collections.OrderedDict()
 _BRAIN_LOCK = threading.Lock()
+_RAW_CACHE_MAX = 64
+_BOARD_CACHE_MAX = 64
+_ROSTER_CACHE_MAX = 64
+_ROSTER_CACHE = collections.OrderedDict()
+_ROSTER_LOCK = threading.Lock()
+_BRAIN_STEP_CACHE_MAX = 64
+_BRAIN_STEP_CACHE = collections.OrderedDict()
+_BRAIN_STEP_LOCK = threading.Lock()
+_CHILD_STATS_CACHE_MAX = 128
+_CHILD_STATS_CACHE = collections.OrderedDict()
+_CHILD_STATS_LOCK = threading.Lock()
 _SYNC_CACHE_MAX = 64
-_SYNC_CACHE = {}
+_SYNC_CACHE = collections.OrderedDict()
 _SYNC_LOCK = threading.Lock()
+_SYNC_STATE_MAX = 64
+_SYNC_STATE = collections.OrderedDict()
+_SYNC_STATE_LOCK = threading.Lock()
+
+
+class _JsonlTailCache:
+    """Thread-safe LRU cache that tails append-only JSONL files by byte offset."""
+
+    def __init__(self, max_entries, cache=None, lock=None):
+        self._max = max_entries
+        self._cache = cache if cache is not None else collections.OrderedDict()
+        self._lock = lock if lock is not None else threading.Lock()
+
+    def read(self, path):
+        if path is None:
+            return []
+        key = str(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            with self._lock:
+                self._cache.pop(key, None)
+            return []
+        sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None and cached[0] == sig:
+                self._cache.move_to_end(key)
+                return cached[1]
+        base_records = None
+        start_offset = 0
+        prev_anchors = None
+        if cached is not None and len(cached) == 5:
+            prev_sig, _, prev_offset, prev_complete, anchors = cached
+            if (prev_sig[0], prev_sig[1]) == (st.st_dev, st.st_ino) and st.st_size >= prev_offset:
+                base_records = prev_complete
+                start_offset = prev_offset
+                prev_anchors = anchors
+        new_complete = []
+        trailing = []
+        complete_offset = start_offset
+        head_anchor = prev_anchors[0] if prev_anchors is not None else b''
+        tail_anchor = prev_anchors[1] if prev_anchors is not None else b''
+        try:
+            with open(path, 'rb') as handle:
+                fst = os.fstat(handle.fileno())
+                sig = (fst.st_dev, fst.st_ino, fst.st_mtime_ns, fst.st_size)
+                if base_records is not None:
+                    same_file = (fst.st_dev, fst.st_ino) == (st.st_dev, st.st_ino) and fst.st_size >= start_offset
+                    if same_file and start_offset > 0 and prev_anchors is not None:
+                        head_len = min(start_offset, 64)
+                        handle.seek(0)
+                        if handle.read(head_len) != prev_anchors[0]:
+                            same_file = False
+                        else:
+                            tail_start = max(0, start_offset - 64)
+                            handle.seek(tail_start)
+                            if handle.read(start_offset - tail_start) != prev_anchors[1]:
+                                same_file = False
+                    if not same_file:
+                        base_records = None
+                        start_offset = 0
+                        complete_offset = 0
+                        head_anchor = b''
+                        tail_anchor = b''
+                if start_offset:
+                    handle.seek(start_offset)
+                else:
+                    handle.seek(0)
+                while True:
+                    raw_line = handle.readline()
+                    if not raw_line:
+                        break
+                    terminated = raw_line.endswith(b'\n')
+                    if terminated:
+                        complete_offset = handle.tell()
+                    line = raw_line.decode('utf-8', errors='replace').strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict):
+                        if terminated:
+                            new_complete.append(record)
+                        else:
+                            trailing.append(record)
+                if complete_offset > 0 and (base_records is None or complete_offset != start_offset):
+                    head_len = min(complete_offset, 64)
+                    handle.seek(0)
+                    head_anchor = handle.read(head_len)
+                    tail_start = max(0, complete_offset - 64)
+                    handle.seek(tail_start)
+                    tail_anchor = handle.read(complete_offset - tail_start)
+        except OSError:
+            return []
+        if base_records is None:
+            complete_records = new_complete
+        elif new_complete:
+            complete_records = base_records + new_complete
+        else:
+            complete_records = base_records
+        records = complete_records + trailing if trailing else complete_records
+        with self._lock:
+            self._cache[key] = (sig, records, complete_offset, complete_records, (head_anchor, tail_anchor))
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._max:
+                self._cache.popitem(last=False)
+        return records
+
+
+_BRAIN_TAILER = _JsonlTailCache(_BRAIN_CACHE_MAX, cache=_BRAIN_CACHE, lock=_BRAIN_LOCK)
+_RAW_TAILER = _JsonlTailCache(_RAW_CACHE_MAX)
+_BOARD_TAILER = _JsonlTailCache(_BOARD_CACHE_MAX)
+
+
+class _ConversationChildrenCache:
+    """Reuses one read-only SQLite connection to conversation_summaries.db and
+    invalidates cached child lookups via PRAGMA data_version."""
+
+    def __init__(self, max_entries=128):
+        self._max = max_entries
+        self._lock = threading.Lock()
+        self._conn = None
+        self._file_id = None
+        self._data_version = None
+        self._has_summaries = False
+        self._has_parents = False
+        self._rows = collections.OrderedDict()
+
+    def _close_locked(self):
+        if self._conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                self._conn.close()
+        self._conn = None
+        self._file_id = None
+        self._data_version = None
+        self._has_summaries = False
+        self._has_parents = False
+        self._rows.clear()
+
+    def _refresh_tables_locked(self):
+        tables = {row[0] for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self._has_summaries = 'conversation_summaries' in tables
+        self._has_parents = 'conversation_parents' in tables
+
+    def get(self, db_path, parent_id):
+        try:
+            st = os.stat(db_path)
+        except OSError:
+            with self._lock:
+                self._close_locked()
+            return []
+        file_id = (str(db_path), st.st_dev, st.st_ino)
+        with self._lock:
+            try:
+                if self._conn is None or self._file_id != file_id:
+                    self._close_locked()
+                    self._conn = sqlite3.connect(
+                        db_path.as_uri() + '?mode=ro', uri=True, timeout=0.1, check_same_thread=False)
+                    self._file_id = file_id
+                    self._refresh_tables_locked()
+                version = self._conn.execute("PRAGMA data_version").fetchone()[0]
+                if version != self._data_version:
+                    self._rows.clear()
+                    self._data_version = version
+                    self._refresh_tables_locked()
+                if not self._has_summaries:
+                    return []
+                cached = self._rows.get(parent_id)
+                if cached is not None:
+                    self._rows.move_to_end(parent_id)
+                    return [dict(row) for row in cached]
+                if self._has_parents:
+                    query = """
+                        WITH RECURSIVE children(id) AS (
+                            SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
+                            UNION
+                            SELECT conversation_id FROM conversation_parents WHERE parent_id = ?
+                            UNION
+                            SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
+                            UNION
+                            SELECT p.conversation_id FROM conversation_parents p JOIN children c ON p.parent_id = c.id
+                            LIMIT 128
+                        )
+                        SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
+                        FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
+                        WHERE s.conversation_id != ?
+                    """
+                    raw_rows = self._conn.execute(query, (parent_id, parent_id, parent_id)).fetchall()
+                else:
+                    query = """
+                        WITH RECURSIVE children(id) AS (
+                            SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
+                            UNION
+                            SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
+                            LIMIT 128
+                        )
+                        SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
+                        FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
+                        WHERE s.conversation_id != ?
+                    """
+                    raw_rows = self._conn.execute(query, (parent_id, parent_id)).fetchall()
+                result = [{
+                    'id': row[0],
+                    'agentName': row[1] or '',
+                    'title': row[2] or '',
+                    'status': row[3] or '',
+                    'notFullyIdle': bool(row[4]),
+                    'killed': bool(row[5]),
+                    'updatedAt': _iso_stamp(row[6]),
+                } for row in raw_rows if isinstance(row[0], str) and CONVERSATION.fullmatch(row[0])]
+                self._rows[parent_id] = result
+                self._rows.move_to_end(parent_id)
+                while len(self._rows) > self._max:
+                    self._rows.popitem(last=False)
+                return [dict(row) for row in result]
+            except (OSError, sqlite3.Error):
+                self._close_locked()
+                return []
+
+
+_CHILDREN_DB = _ConversationChildrenCache()
 
 
 def split_model(raw):
@@ -94,10 +330,28 @@ def _usage_counts(usage):
 
 
 def _brain_step_map(conversation_id):
-    records = _read_brain_records(brain_log(conversation_id))
+    path = brain_log(conversation_id)
+    records = _read_brain_records(path)
+    if not records:
+        return {}
+    key = str(path)
+    with _BRAIN_STEP_LOCK:
+        cached = _BRAIN_STEP_CACHE.get(key)
+        if cached is not None and cached[0] is records:
+            _BRAIN_STEP_CACHE.move_to_end(key)
+            return cached[2]
+    start = 0
     steps = {}
     last_model = None
-    for record in records:
+    if cached is not None:
+        prev_records, prev_last_model, prev_steps = cached
+        prev_len = len(prev_records)
+        if (prev_len > 0 and len(records) >= prev_len
+                and records[0] is prev_records[0] and records[prev_len - 1] is prev_records[-1]):
+            start = prev_len
+            last_model = prev_last_model
+            steps = dict(prev_steps)
+    for record in records[start:]:
         rtype = record.get('type')
         if rtype not in ('PLANNER_RESPONSE', 'CHECKPOINT'):
             continue
@@ -111,6 +365,11 @@ def _brain_step_map(conversation_id):
                 'usage': _usage_counts(record),
                 'at': _iso_stamp(record.get('created_at')),
             }
+    with _BRAIN_STEP_LOCK:
+        _BRAIN_STEP_CACHE[key] = (records, last_model, steps)
+        _BRAIN_STEP_CACHE.move_to_end(key)
+        while len(_BRAIN_STEP_CACHE) > _BRAIN_STEP_CACHE_MAX:
+            _BRAIN_STEP_CACHE.popitem(last=False)
     return steps
 
 
@@ -303,6 +562,19 @@ def _read_swarm_roster(swarm_dir):
     if swarm_dir is None:
         return None
     path = swarm_dir / 'members.json'
+    key = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _ROSTER_LOCK:
+            _ROSTER_CACHE.pop(key, None)
+        return None
+    sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _ROSTER_LOCK:
+        cached = _ROSTER_CACHE.get(key)
+        if cached is not None and cached[0] == sig:
+            _ROSTER_CACHE.move_to_end(key)
+            return cached[1]
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='replace'))
     except (OSError, ValueError):
@@ -310,29 +582,19 @@ def _read_swarm_roster(swarm_dir):
     if not isinstance(data, dict):
         return None
     members = _object(data.get('members'))
-    return {'title': data.get('title') if isinstance(data.get('title'), str) else '', 'members': members}
+    result = {'title': data.get('title') if isinstance(data.get('title'), str) else '', 'members': members}
+    with _ROSTER_LOCK:
+        _ROSTER_CACHE[key] = (sig, result)
+        _ROSTER_CACHE.move_to_end(key)
+        while len(_ROSTER_CACHE) > _ROSTER_CACHE_MAX:
+            _ROSTER_CACHE.popitem(last=False)
+    return result
 
 
 def _read_swarm_board(swarm_dir):
     if swarm_dir is None:
         return []
-    path = swarm_dir / 'board.jsonl'
-    try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        return []
-    out = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(msg, dict):
-            out.append(msg)
-    return out
+    return _BOARD_TAILER.read(swarm_dir / 'board.jsonl')
 
 
 def _swarm_role(name, member):
@@ -404,94 +666,14 @@ def _has_active_children(conversation_id):
 
 
 def _read_brain_records(path):
-    if path is None:
-        return []
-    key = str(path)
-    try:
-        st = os.stat(path)
-    except OSError:
-        with _BRAIN_LOCK:
-            _BRAIN_CACHE.pop(key, None)
-        return []
-    sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
-    with _BRAIN_LOCK:
-        cached = _BRAIN_CACHE.get(key)
-        if cached is not None and cached[0] == sig:
-            return cached[1]
-    records = []
-    try:
-        with open(path, 'r', encoding='utf-8', errors='replace') as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict):
-                    records.append(record)
-    except OSError:
-        return []
-    with _BRAIN_LOCK:
-        if len(_BRAIN_CACHE) >= _BRAIN_CACHE_MAX:
-            _BRAIN_CACHE.pop(next(iter(_BRAIN_CACHE)), None)
-        _BRAIN_CACHE[key] = (sig, records)
-    return records
+    return _BRAIN_TAILER.read(path)
 
 
 def conversation_children(parent_id):
     if not isinstance(parent_id, str) or not CONVERSATION.fullmatch(parent_id):
         return []
     db = BRAIN.parent / 'conversation_summaries.db'
-    if not db.is_file():
-        return []
-    try:
-        with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as conn:
-            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if 'conversation_summaries' not in tables:
-                return []
-            if 'conversation_parents' in tables:
-                query = """
-                    WITH RECURSIVE children(id) AS (
-                        SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
-                        UNION
-                        SELECT conversation_id FROM conversation_parents WHERE parent_id = ?
-                        UNION
-                        SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
-                        UNION
-                        SELECT p.conversation_id FROM conversation_parents p JOIN children c ON p.parent_id = c.id
-                        LIMIT 128
-                    )
-                    SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
-                    FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
-                    WHERE s.conversation_id != ?
-                """
-                rows = conn.execute(query, (parent_id, parent_id, parent_id)).fetchall()
-            else:
-                query = """
-                    WITH RECURSIVE children(id) AS (
-                        SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
-                        UNION
-                        SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
-                        LIMIT 128
-                    )
-                    SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
-                    FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
-                    WHERE s.conversation_id != ?
-                """
-                rows = conn.execute(query, (parent_id, parent_id)).fetchall()
-    except (OSError, sqlite3.Error):
-        return []
-    return [{
-        'id': row[0],
-        'agentName': row[1] or '',
-        'title': row[2] or '',
-        'status': row[3] or '',
-        'notFullyIdle': bool(row[4]),
-        'killed': bool(row[5]),
-        'updatedAt': _iso_stamp(row[6]),
-    } for row in rows if isinstance(row[0], str) and CONVERSATION.fullmatch(row[0])]
+    return _CHILDREN_DB.get(db, parent_id)
 
 
 def _planner_tokens(record):
@@ -516,8 +698,14 @@ def _extract_user_prompt(content):
     return text.strip() or None
 
 
-def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
-    records = _read_brain_records(brain_log(conversation_id))
+def _child_brain_summary(conversation_id, records):
+    if not records:
+        return (None, None, None, None, None, None, None, None, (), True)
+    with _CHILD_STATS_LOCK:
+        cached = _CHILD_STATS_CACHE.get(conversation_id)
+        if cached is not None and cached[0] is records:
+            _CHILD_STATS_CACHE.move_to_end(conversation_id)
+            return cached[1]
     model = None
     effort = None
     started = None
@@ -547,7 +735,7 @@ def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
         step_tokens = _planner_tokens(record)
         if step_tokens is not None:
             tokens = (tokens or 0) + step_tokens
-            if billed is not None and raw_model:
+            if raw_model:
                 usage = {
                     'input_tokens': record.get('input_tokens') or 0,
                     'cache_read_tokens': record.get('cache_read_tokens') or 0,
@@ -566,14 +754,28 @@ def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
                     finish_text = res
                 elif res is not None:
                     finish_text = json.dumps(res)
+    turn_open = _brain_turn_open(records, allow_send_message=True)
+    summary = (model, effort, started, updated, tokens, last_text, finish_text, first_prompt, tuple(calls), turn_open)
+    with _CHILD_STATS_LOCK:
+        _CHILD_STATS_CACHE[conversation_id] = (records, summary)
+        _CHILD_STATS_CACHE.move_to_end(conversation_id)
+        while len(_CHILD_STATS_CACHE) > _CHILD_STATS_CACHE_MAX:
+            _CHILD_STATS_CACHE.popitem(last=False)
+    return summary
+
+
+def _child_brain_stats(conversation_id, active, db_row=None, billed=None):
+    records = _read_brain_records(brain_log(conversation_id))
+    model, effort, started, updated, tokens, last_text, finish_text, first_prompt, calls, turn_open = \
+        _child_brain_summary(conversation_id, records)
     if billed is not None and calls:
-        billed[conversation_id] = calls
+        billed[conversation_id] = list(calls)
     updated = updated or (db_row or {}).get('updatedAt')
     if db_row and db_row.get('killed'):
         status, ended = 'interrupted', updated
     elif db_row and db_row.get('status') == 'CASCADE_RUN_STATUS_IDLE' and not db_row.get('notFullyIdle'):
         status, ended = 'done', updated
-    elif records and not _brain_turn_open(records, allow_send_message=True) and not (db_row and db_row.get('notFullyIdle')):
+    elif records and not turn_open and not (db_row and db_row.get('notFullyIdle')):
         status, ended = 'done', updated
     else:
         status, ended = ('running' if active else 'unknown'), None
@@ -1523,7 +1725,7 @@ def _normalise(records, run_dir, previous):
                 error_slot = (len(out), stamp)
                 out.append(None)
             if step.get('state') == 'DONE' and key not in seen_usage_steps:
-                step_usage = _usage_counts(step.get('usage'))
+                step_usage = _usage_counts(step.get('usage')) or (brain_steps.get(key) or {}).get('usage')
                 if step_usage:
                     step_model = _resolve_step_model(key, init_model, phase, brain_steps)
                     msg_id = 'gemini:%s:%d' % (conv_id, key) if conv_id else identity
@@ -1649,6 +1851,70 @@ def _sync_signature(run_dir, conv_id=None):
     return (tuple(entries), meta_sig, brain_sig)
 
 
+def _target_stat_sig(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _extract_previous_users(normalised):
+    previous = {}
+    for record in normalised:
+        uid = record.get('uuid', '')
+        if isinstance(uid, str) and uid.startswith('gemini-user-'):
+            previous[uid] = {
+                'text': record['message']['content'][0]['text'],
+                'timestamp': record.get('timestamp'),
+            }
+    return previous
+
+
+def _load_existing_sync_state(target):
+    key = str(target)
+    sig = _target_stat_sig(target)
+    if sig is None:
+        with _SYNC_STATE_LOCK:
+            _SYNC_STATE.pop(key, None)
+        return None, {}
+    with _SYNC_STATE_LOCK:
+        cached = _SYNC_STATE.get(key)
+        if cached is not None and cached[0] == sig:
+            _SYNC_STATE.move_to_end(key)
+            return cached[1], cached[2]
+    try:
+        existing_text = target.read_text()
+    except OSError:
+        return None, {}
+    previous = {}
+    for line in existing_text.splitlines():
+        record = json.loads(line)
+        if record.get('uuid', '').startswith('gemini-user-'):
+            previous[record['uuid']] = {
+                'text': record['message']['content'][0]['text'],
+                'timestamp': record.get('timestamp'),
+            }
+    with _SYNC_STATE_LOCK:
+        _SYNC_STATE[key] = (sig, existing_text, previous)
+        _SYNC_STATE.move_to_end(key)
+        while len(_SYNC_STATE) > _SYNC_STATE_MAX:
+            _SYNC_STATE.popitem(last=False)
+    return existing_text, previous
+
+
+def _store_sync_state(target, data, previous):
+    sig = _target_stat_sig(target)
+    if sig is None:
+        return
+    key = str(target)
+    with _SYNC_STATE_LOCK:
+        _SYNC_STATE[key] = (sig, data, previous)
+        _SYNC_STATE.move_to_end(key)
+        while len(_SYNC_STATE) > _SYNC_STATE_MAX:
+            _SYNC_STATE.popitem(last=False)
+
+
 def sync(run_dir, final=False, strict=False):
     target = Path(headless_session.harness_transcript(run_dir, 'gemini'))
     cache_key = str(run_dir)
@@ -1662,33 +1928,31 @@ def sync(run_dir, final=False, strict=False):
     raw = raw_transcript(run_dir, final=final, strict=strict)
     conv_id = None
     with headless_session._locked(run_dir, '.gemini-transcript.lock'):
-        try:
-            with headless_session._locked(run_dir, '.transcript.lock'):
-                records = [json.loads(line) for line in Path(raw).read_text().splitlines()]
-        except FileNotFoundError:
-            if target.exists():
-                target.unlink()
-            with _SYNC_LOCK:
-                _SYNC_CACHE.pop(cache_key, None)
-            return str(target)
+        raw_path = Path(raw)
+        with headless_session._locked(run_dir, '.transcript.lock'):
+            if not raw_path.exists():
+                if target.exists():
+                    target.unlink()
+                with _SYNC_LOCK:
+                    _SYNC_CACHE.pop(cache_key, None)
+                with _SYNC_STATE_LOCK:
+                    _SYNC_STATE.pop(str(target), None)
+                return str(target)
+            records = _RAW_TAILER.read(raw_path)
         conv_id = _conversation_id(records)
-        previous = {}
-        existing_text = target.read_text() if target.exists() else None
-        if existing_text is not None:
-            for line in existing_text.splitlines():
-                record = json.loads(line)
-                if record.get('uuid', '').startswith('gemini-user-'):
-                    previous[record['uuid']] = {'text': record['message']['content'][0]['text'],
-                                                'timestamp': record.get('timestamp')}
-        data = ''.join(json.dumps(record) + '\n' for record in _normalise(records, run_dir, previous))
+        existing_text, previous = _load_existing_sync_state(target)
+        normalised = _normalise(records, run_dir, previous)
+        data = ''.join(json.dumps(record) + '\n' for record in normalised)
+        next_previous = _extract_previous_users(normalised)
         if existing_text == data:
             if not final and not strict:
                 sig = _sync_signature(run_dir, conv_id)
                 if sig is not None:
                     with _SYNC_LOCK:
-                        if len(_SYNC_CACHE) >= _SYNC_CACHE_MAX:
-                            _SYNC_CACHE.pop(next(iter(_SYNC_CACHE)), None)
                         _SYNC_CACHE[cache_key] = (sig, conv_id)
+                        _SYNC_CACHE.move_to_end(cache_key)
+                        while len(_SYNC_CACHE) > _SYNC_CACHE_MAX:
+                            _SYNC_CACHE.popitem(last=False)
             return str(target)
         if existing_text and data.startswith(existing_text):
             with open(target, 'a') as handle:
@@ -1702,18 +1966,21 @@ def sync(run_dir, final=False, strict=False):
                 with os.fdopen(fd, 'w') as handle:
                     handle.write(data)
                     handle.flush()
-                    os.fsync(handle.fileno())
+                    if final:
+                        os.fsync(handle.fileno())
                 os.replace(temporary, target)
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
+        _store_sync_state(target, data, next_previous)
     if not final and not strict and target.is_file():
         sig = _sync_signature(run_dir, conv_id)
         if sig is not None:
             with _SYNC_LOCK:
-                if len(_SYNC_CACHE) >= _SYNC_CACHE_MAX:
-                    _SYNC_CACHE.pop(next(iter(_SYNC_CACHE)), None)
                 _SYNC_CACHE[cache_key] = (sig, conv_id)
+                _SYNC_CACHE.move_to_end(cache_key)
+                while len(_SYNC_CACHE) > _SYNC_CACHE_MAX:
+                    _SYNC_CACHE.popitem(last=False)
     return str(target)
 
 

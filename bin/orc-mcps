@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Manage MCP servers across Antigravity/Gemini, Claude Code accounts, and Codex accounts.
+
+  orc-mcps list [--json]
+  orc-mcps show <name> [--json]
+  orc-mcps add <name> --command <cmd> [--arg <arg> ...] [--env KEY=VAL ...] [--target <id> ...] [--replace] [--json]
+  orc-mcps add <name> --url <url> [--transport http|sse] [--header "Key: Value" ...] [--target <id> ...] [--replace] [--json]
+  orc-mcps import <name> [--from <target-id>] [--replace] [--json]
+  orc-mcps sync [<name> | --all] [--target <id> ...] [--prefer <store|target-id>] [--apply] [--json]
+  orc-mcps remove <name> [--target <id> ...] [--keep-store] [--apply] [--json]
+  orc-mcps undo <token> [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
+import mcp_config_edit  # noqa: E402
+import mcp_store  # noqa: E402
+
+
+def _resolve_store(home_arg: str | None) -> mcp_store.McpStore:
+    if home_arg:
+        home = pathlib.Path(home_arg).expanduser().resolve()
+        config_dir = home / ".orc"
+    else:
+        home = pathlib.Path.home().resolve()
+        config_dir = pathlib.Path(os.environ.get("ORC_HOME", str(home / ".orc"))).expanduser().resolve()
+    return mcp_store.McpStore(config_dir, home)
+
+
+def _parse_kv(items: list[str] | None, *, sep: str, label: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in items or []:
+        if sep not in raw:
+            raise mcp_store.McpStoreError(f"Invalid {label} '{raw}': expected KEY{sep}VALUE.")
+        key, value = raw.split(sep, 1)
+        key = key.strip()
+        value = value.strip() if sep == ":" else value
+        if not key:
+            raise mcp_store.McpStoreError(f"Invalid {label} '{raw}': key cannot be empty.")
+        out[key] = value
+    return out
+
+
+def _describe_spec(spec: dict | None) -> str:
+    if not spec:
+        return "unmanaged"
+    if spec["transport"] == "stdio":
+        parts = [spec["command"], *(spec.get("args") or [])]
+        env_keys = sorted((spec.get("env") or {}).keys())
+        env_note = f" (env: {', '.join(env_keys)})" if env_keys else ""
+        return f"stdio: {' '.join(parts)}{env_note}"
+    headers = spec.get("headers") or {}
+    hdr_note = f" (headers: {', '.join(sorted(headers))})" if headers else ""
+    return f"{spec['transport']}: {spec['url']}{hdr_note}"
+
+
+def _print_list(snap: dict) -> None:
+    targets = snap["targets"]
+    summary = snap["summary"]
+    present_targets = [t for t in targets if t["present"]]
+    print(
+        "Targets (%d detected): %s"
+        % (
+            len(present_targets),
+            ", ".join(f"{t['shortLabel']} ({t['displayPath']})" for t in present_targets) or "none",
+        )
+    )
+    print(
+        "Servers: %d total (%d managed, %d unmanaged, %d synced, %d drifted, %d conflicts)"
+        % (
+            summary["total"],
+            summary["managed"],
+            summary["unmanaged"],
+            summary["synced"],
+            summary["drifted"],
+            summary["conflicts"],
+        )
+    )
+    if not snap["servers"]:
+        print("No MCP servers registered or discovered yet. Run `orc-mcps add <name> ...`.")
+        return
+    for item in snap["servers"]:
+        badge = item["syncStatus"].upper()
+        spec = item["spec"] or next((i["spec"] for i in item["instances"] if i.get("spec")), None)
+        synced = [i["shortLabel"] for i in item["instances"] if i["state"] in ("synced", "unmanaged")]
+        needs = [
+            f"{i['shortLabel']} ({i['state']})"
+            for i in item["instances"]
+            if i["state"] in ("missing", "outdated", "diverged", "unsupported", "error")
+        ]
+        print(f"- {item['name']} [{badge}] — {_describe_spec(spec)}")
+        where = ", ".join(synced) or "none"
+        tail = f" | attention: {', '.join(needs)}" if needs else ""
+        print(f"    targets: {where}{tail}")
+
+
+def _print_actions(actions: list[dict]) -> None:
+    if not actions:
+        print("No targets matched.")
+        return
+    for item in actions:
+        act = item["action"].upper()
+        reason = f" — {item['reason']}" if item.get("reason") else ""
+        print(f"  - [{act}] {item['server']} -> {item['label']} ({item['displayPath']}){reason}")
+
+
+def _normalize_argv(argv: list[str]) -> list[str]:
+    """Allow flag-like values after --arg (such as `--arg -y` or `--arg --stdio`)."""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--arg" and i + 1 < len(argv):
+            out.append(f"--arg={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="orc-mcps",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--home", help="isolated home directory (defaults to ~)")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="subcommand", required=True)
+
+    commands.add_parser("list", parents=[sub_common], help="list registered and discovered MCP servers")
+
+    show = commands.add_parser("show", parents=[sub_common], help="inspect one MCP server across all targets")
+    show.add_argument("name")
+
+    add = commands.add_parser("add", parents=[sub_common], help="register an MCP server in Orc without editing harness configs")
+    add.add_argument("name")
+    add.add_argument("--command", dest="server_command", help="stdio server executable")
+    add.add_argument("--arg", action="append", dest="server_args", help="stdio command argument (repeatable)")
+    add.add_argument("--env", action="append", dest="envs", help="stdio environment variable KEY=VALUE (repeatable)")
+    add.add_argument("--url", help="remote MCP server URL (http:// or https://)")
+    add.add_argument("--transport", choices=("stdio", "http", "sse"), help="explicit transport (defaults from --command or --url)")
+    add.add_argument("--header", action="append", dest="headers", help="remote HTTP header 'Name: Value' (repeatable)")
+    add.add_argument("--target", action="append", dest="targets", help="limit default sync to named target id or provider")
+    add.add_argument("--replace", action="store_true", help="update an already registered server in Orc's store")
+
+    imp = commands.add_parser("import", parents=[sub_common], help="import an existing server from a harness config into Orc")
+    imp.add_argument("name")
+    imp.add_argument("--from", dest="from_target", help="target id to import from (e.g. claude:.claude, codex:.codex, gemini)")
+    imp.add_argument("--replace", action="store_true", help="overwrite an already registered server in Orc's store")
+
+    sync = commands.add_parser("sync", parents=[sub_common], help="preview or apply MCP server sync across targets")
+    sync.add_argument("name", nargs="?")
+    sync.add_argument("--all", action="store_true", dest="sync_all")
+    sync.add_argument("--target", action="append", dest="targets", help="target id or provider to sync (repeatable)")
+    sync.add_argument("--prefer", help="resolve diverged local configs using 'store' or a target id")
+    sync.add_argument("--apply", action="store_true", help="write planned changes to target configs (default is dry-run preview)")
+
+    rem = commands.add_parser("remove", parents=[sub_common], help="preview or apply removal of an MCP server")
+    rem.add_argument("name")
+    rem.add_argument("--target", action="append", dest="targets", help="limit removal to specific target id or provider")
+    rem.add_argument("--keep-store", action="store_true", help="remove from target configs only, keeping the entry in Orc's store")
+    rem.add_argument("--apply", action="store_true", help="write planned removals (default is dry-run preview)")
+
+    undo = commands.add_parser("undo", parents=[sub_common], help="undo a previous sync or remove by its token")
+    undo.add_argument("token")
+
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(_normalize_argv(raw_argv))
+    store = _resolve_store(args.home)
+
+    try:
+        if args.subcommand == "list":
+            snap = store.snapshot()
+            if args.json:
+                print(json.dumps(snap, indent=2, ensure_ascii=False))
+            else:
+                _print_list(snap)
+            return 0
+
+        if args.subcommand == "show":
+            detail = store.detail(args.name)
+            if args.json:
+                print(json.dumps(detail, indent=2, ensure_ascii=False))
+            else:
+                server = detail["server"]
+                print(f"{server['name']} [{server['syncStatus'].upper()}] ({'managed' if server['managed'] else 'unmanaged'})")
+                if server["spec"]:
+                    print(f"Store: {_describe_spec(server['spec'])}")
+                print("\nTargets:")
+                for inst in server["instances"]:
+                    reason = f" — {inst['reason']}" if inst.get("reason") else ""
+                    print(f"  - {inst['label']} ({inst['targetId']}): {inst['state']} ({inst['displayPath']}){reason}")
+            return 0
+
+        if args.subcommand == "add":
+            if bool(args.server_command) == bool(args.url):
+                raise mcp_store.McpStoreError("Provide either --command (for stdio) or --url (for http/sse), not both.")
+            if args.server_command:
+                if args.transport and args.transport != "stdio":
+                    raise mcp_store.McpStoreError("--command requires stdio transport.")
+                spec = {
+                    "transport": "stdio",
+                    "command": args.server_command,
+                    "args": list(args.server_args or []),
+                    "env": _parse_kv(args.envs, sep="=", label="--env"),
+                }
+            else:
+                transport = args.transport or "http"
+                if transport == "stdio":
+                    raise mcp_store.McpStoreError("--url requires http or sse transport.")
+                spec = {
+                    "transport": transport,
+                    "url": args.url,
+                    "headers": _parse_kv(args.headers, sep=":", label="--header"),
+                }
+            result = store.add_server(args.name, spec, targets=args.targets, replace=args.replace)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                verb = "Updated" if result["updated"] else "Registered"
+                print(f"{verb} '{result['name']}' in Orc's MCP store (no harness configs modified yet).")
+                print("Planned sync targets:")
+                _print_actions(result["plan"]["actions"])
+                print(f"Run `orc-mcps sync {result['name']} --apply` after approval to write these targets.")
+            return 0
+
+        if args.subcommand == "import":
+            result = store.import_server(args.name, from_target=args.from_target, replace=args.replace)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(f"Imported '{result['name']}' from {result['importedFrom']} into Orc's MCP store.")
+                print("Planned sync targets:")
+                _print_actions(result["plan"]["actions"])
+                print(f"Run `orc-mcps sync {result['name']} --apply` after approval to sync remaining targets.")
+            return 0
+
+        if args.subcommand == "sync":
+            target_name = None if (args.sync_all or not args.name) else args.name
+            if not args.apply:
+                result = store.plan_sync(target_name, targets=args.targets, prefer=args.prefer)
+                if args.json:
+                    print(json.dumps(result, indent=2, ensure_ascii=False))
+                else:
+                    print("Dry-run preview (no files changed):")
+                    _print_actions(result["actions"])
+                    s = result["summary"]
+                    print(
+                        "Summary: %d add, %d update, %d noop, %d conflict, %d skip."
+                        % (s["add"], s["update"], s["noop"], s["conflict"], s["skip"])
+                    )
+                    if s["add"] or s["update"]:
+                        cmd = f"orc-mcps sync {target_name or '--all'} --apply"
+                        print(f"Run `{cmd}` after user approval to apply.")
+                return 0
+
+            result = store.apply_sync(target_name, targets=args.targets, prefer=args.prefer)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                _print_actions(result["actions"])
+                if result["undoToken"]:
+                    print(f"Applied to {len(result['changedTargets'])} target(s).")
+                    print(f"Undo with: orc-mcps undo {result['undoToken']}")
+                else:
+                    print("Nothing to apply.")
+            return 0
+
+        if args.subcommand == "remove":
+            if not args.apply:
+                result = store.plan_remove(args.name, targets=args.targets, keep_store=args.keep_store)
+                if args.json:
+                    print(json.dumps(result, indent=2, ensure_ascii=False))
+                else:
+                    print("Dry-run preview (no files changed):")
+                    if result["removeFromStore"]:
+                        print(f"  - [REMOVE] {result['server']} -> Orc canonical store")
+                    _print_actions(result["actions"])
+                    print(f"Run `orc-mcps remove {result['server']} --apply` after user approval to apply.")
+                return 0
+
+            result = store.apply_remove(args.name, targets=args.targets, keep_store=args.keep_store)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                if result["removedFromStore"]:
+                    print(f"Removed '{result['server']}' from Orc's MCP store.")
+                _print_actions(result["actions"])
+                print(f"Undo with: orc-mcps undo {result['undoToken']}")
+            return 0
+
+        if args.subcommand == "undo":
+            result = store.undo(args.token)
+            if args.json:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                print(f"Undid {result['undone']} ({len(result['restoredFiles'])} file(s) restored).")
+            return 0
+
+    except (mcp_store.McpStoreError, mcp_config_edit.EditError, OSError) as error:
+        print(f"orc-mcps: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,11 +6,13 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 
 WSL = platform.system() == "Linux" and "microsoft" in platform.release().lower()
-POWERSHELL = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command"]
+SYSTEM_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+POWERSHELL_FLAGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command"]
 
 
 def project_path(value):
@@ -31,11 +33,19 @@ def windows_path(path):
     return subprocess.check_output(["wslpath", "-aw", os.fspath(path)], text=True, timeout=10).rstrip("\r\n")
 
 
-def powershell(script, value, *, run=subprocess.run):
+def powershell_command(script):
+    binary = "powershell.exe"
+    if WSL and not shutil.which(binary):
+        binary = SYSTEM_POWERSHELL
+    return [binary, *POWERSHELL_FLAGS, "$ErrorActionPreference='Stop';" + script]
+
+
+def powershell(script, value, *, run=None):
     # A path or secret can contain PowerShell syntax. Only data crosses stdin.
-    return run([*POWERSHELL, "$ErrorActionPreference='Stop';"
-                "$data=[Convert]::FromBase64String([Console]::In.ReadToEnd());" + script],
-               input=base64.b64encode(value), capture_output=True, timeout=30)
+    command = powershell_command("$data=[Convert]::FromBase64String([Console]::In.ReadToEnd());" + script)
+    if run is None:
+        run = subprocess.run
+    return run(command, input=base64.b64encode(value), capture_output=True, timeout=30)
 
 
 def desktop_open(target, *, select=False):
@@ -48,7 +58,8 @@ def desktop_open(target, *, select=False):
     else:
         script = "Start-Process -FilePath $p"
     result = powershell("$p=[Text.Encoding]::UTF8.GetString($data);" + script, path.encode())
-    return subprocess.CompletedProcess(result.args, result.returncode, "", result.stderr.decode(errors="replace"))
+    stderr = result.stderr.decode(errors="replace") if isinstance(result.stderr, bytes) else (result.stderr or "")
+    return subprocess.CompletedProcess(result.args, result.returncode, "", stderr)
 
 
 def open_link(link):
@@ -70,7 +81,7 @@ def credential_file(name, account):
     return Path.home() / ".orc" / "credentials" / key
 
 
-def protect(value, *, decrypt=False, run=subprocess.run):
+def protect(value, *, decrypt=False, run=None):
     operation = "Unprotect" if decrypt else "Protect"
     result = powershell("Add-Type -AssemblyName System.Security;"
                         "$bytes=[Security.Cryptography.ProtectedData]::" + operation +
@@ -81,7 +92,7 @@ def protect(value, *, decrypt=False, run=subprocess.run):
     return base64.b64decode(result.stdout.strip(), validate=True)
 
 
-def save_credential(path, value, *, run):
+def save_credential(path, value, *, run=None):
     encrypted = protect(value.encode(), run=run)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:

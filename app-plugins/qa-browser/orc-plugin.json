@@ -1,0 +1,13 @@
+{
+  "apiVersion": 3,
+  "id": "qa-browser",
+  "name": "QA browser",
+  "version": "1.0.0",
+  "description": "Open the QA browser from the sidebar or command palette to test runs, pull requests, and main checkouts beside QA steps.",
+  "icon": "icon.png",
+  "adoptOnUpgrade": true,
+  "onByDefault": true,
+  "contributes": {
+    "frontend": "frontend.js"
+  }
+}

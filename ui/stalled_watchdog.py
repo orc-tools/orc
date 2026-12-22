@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 
 import delegation_policy
 import headless_session
+import limit_wait
 import run_diff
 import run_lifecycle
 import run_rescue
@@ -20,6 +22,8 @@ import run_wait
 import turn_nudges
 
 STATE_FILE = "watchdog.json"
+# The watch tick and the Chat's buttons both read, change and write it.
+_STATE_LOCK = threading.Lock()
 AUTO_RECOVERY_GRACE_SECONDS = 12.0
 NON_BUILD_ROUTES = frozenset({
     "planning-session",
@@ -41,7 +45,7 @@ CORRUPTED_SESSION_RE = re.compile(
 )
 QUOTA_ERROR_RE = re.compile(
     r"\b(?:quota|rate[-_ ]limit(?:ed|_error)?|usage\s+limit"
-    r"|(?:daily|weekly|monthly|session)\s+limit|hit\s+your\s+(?:[\w-]+\s+)?limit"
+    r"|(?:daily|weekly|monthly|session|spend|spending|\d+-hour)\s+limit|hit\s+your\s+(?:[\w-]+\s+){0,3}limit"
     r"|resets?\s+(?:in|at|after)\b)|·\s*resets?\b",
     re.I,
 )
@@ -100,12 +104,16 @@ def record_auto_attempt(
     error: str | None = None,
 ) -> dict:
     """Persist one-shot auto-recovery attempt metadata atomically."""
-    path = _state_path(run_dir)
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with _STATE_LOCK:
+        return _record_auto_attempt(run_dir, user_turn=user_turn, turn=turn, kind=kind, action=action, error=error)
+
+
+def _record_auto_attempt(run_dir, *, user_turn, turn, kind, action, error) -> dict:
     current = read_state(run_dir)
     prev = current.get("autoAttempts") if isinstance(current.get("autoAttempts"), dict) else {}
     count = (prev.get("count") or 0) + 1 if prev.get("userTurn") == user_turn else 1
     record = {
+        **current,
         "schemaVersion": 1,
         "autoAttempts": {
             "userTurn": user_turn,
@@ -117,6 +125,31 @@ def record_auto_attempt(
             "error": str(error)[:300] if error else None,
         },
     }
+    _write_state(run_dir, record)
+    return record
+
+
+def read_limit_wait(run_dir) -> dict:
+    """The usage-limit wait record (``limit_wait``) for the run's failed turn."""
+    record = read_state(run_dir).get("limitWait")
+    return record if isinstance(record, dict) else {}
+
+
+def update_limit_wait(run_dir, change) -> dict:
+    """Apply ``change`` to the usage-limit wait record under the state lock,
+    writing only when it changed, and return the record."""
+    with _STATE_LOCK:
+        state = read_state(run_dir)
+        record = state.get("limitWait") if isinstance(state.get("limitWait"), dict) else {}
+        updated = change(record)
+        if updated != record:
+            _write_state(run_dir, {**state, "schemaVersion": 1, "limitWait": updated})
+        return updated
+
+
+def _write_state(run_dir, record: dict) -> None:
+    path = _state_path(run_dir)
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".watchdog-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -129,7 +162,6 @@ def record_auto_attempt(
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
         raise
-    return record
 
 
 def has_auto_attempted(run_dir, *, user_turn: int | None, kind: str) -> tuple[bool, str | None]:
@@ -225,7 +257,10 @@ def detect(
         return None
     if meta.get("status") != "running" or meta.get("outcome"):
         return None
-    if meta.get("route") in NON_BUILD_ROUTES:
+    # A plan run that hits a usage limit mid-draft still continues after it;
+    # nothing else stalls one.
+    limits_only = meta.get("route") == "planning-session"
+    if meta.get("route") in NON_BUILD_ROUTES and not limits_only:
         return None
     if meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES:
         return None
@@ -284,10 +319,29 @@ def detect(
     )
 
     err = ""
+    limit = None
     if outcome == "failed":
         err = str(turn_data.get("error") or turn_data.get("cause") or "").strip()
         err_class = classify_error(err)
-        if err_class == "corrupted_session":
+    if limits_only and (outcome != "failed" or err_class != "quota"):
+        return None
+    if outcome == "failed":
+        if err_class == "quota":
+            failed_at = _parse_iso_epoch(turn_data.get("idleAt") or turn_data.get("endedAt"))
+            limit = limit_wait.describe(
+                err,
+                failed_at=failed_at,
+                record=limit_wait.start(read_limit_wait(run_dir), turn=turn_num, failed_at=failed_at),
+                turn=turn_num,
+                harness=meta.get("harness"),
+                now=now,
+            )
+            kind = "limit_reached"
+            action = "continue"
+            auto_safe = limit["state"] in ("scheduled", "usage")
+            action_label = "Continue now" if auto_safe else "Continue"
+            summary = _limit_summary(limit)
+        elif err_class == "corrupted_session":
             kind = "corrupted_session"
             action = "fresh_session"
             auto_safe = True
@@ -367,9 +421,14 @@ def detect(
     else:
         return None
 
-    auto_attempted, auto_error = has_auto_attempted(run_dir, user_turn=user_turn, kind=kind)
+    if limit is not None:
+        # One continue per failed turn, so a continued turn that hits the
+        # limit again waits again even though Orc, not the user, started it.
+        auto_attempted, auto_error = limit["continued"], None
+    else:
+        auto_attempted, auto_error = has_auto_attempted(run_dir, user_turn=user_turn, kind=kind)
     recovering = False
-    if auto_safe and not auto_attempted and not preview and grace_seconds > 0:
+    if auto_safe and limit is None and not auto_attempted and not preview and grace_seconds > 0:
         idle_ts = _parse_iso_epoch(turn_data.get("idleAt"))
         now_ts = time.time() if now is None else now
         if idle_ts is not None and now_ts - idle_ts < grace_seconds:
@@ -392,15 +451,40 @@ def detect(
     }
     if err:
         result["detail"] = err[:300]
+    if limit is not None:
+        result["limit"] = limit
     if auto_error:
         result["autoError"] = auto_error[:300]
     return result
+
+
+def _limit_summary(limit: dict) -> str:
+    state = limit.get("state")
+    if state == "scheduled":
+        return "Hit a usage limit. Orc continues the run when it resets."
+    if state == "usage":
+        return "Hit a usage limit. Orc continues the run once your usage frees up."
+    if state == "stopped":
+        return "Hit a usage limit again after Orc continued. Continue the run once it lifts."
+    return "Hit a usage limit. Continue the run once it lifts."
 
 
 def continuation_prompt(run_id: str, meta: dict, stalled: dict | None, *, automatic: bool) -> str:
     """Build the continuation prompt sent to resume a stalled run."""
     stalled = stalled or {}
     kind = stalled.get("kind") or "idle_mid_work"
+    if kind == "limit_reached":
+        lead = (
+            f"[Orc] Run `{run_id}` stopped on a usage limit, which has now lifted."
+            if automatic
+            else f"Continue run `{run_id}`: the previous turn stopped on a usage limit."
+        )
+        return (
+            f"{lead} Pick up from where it stopped: check recent progress"
+            + (" and `git status`" if stalled.get("branch") or meta.get("branch") else "")
+            + ", do not repeat external actions already done, and carry on with the task. "
+            "This grants no delivery consent."
+        )
     branch = stalled.get("branch") or meta.get("branch")
     dirty = bool(stalled.get("dirty"))
     dirty_files = int(stalled.get("dirtyFiles") or 0)
@@ -430,8 +514,7 @@ def continuation_prompt(run_id: str, meta: dict, stalled: dict | None, *, automa
     parts.append(
         "Inspect `git status` and recent progress, do not repeat already-completed external actions, "
         "finish any remaining implementation and targeted verification, and open the Ship gate "
-        "(`orc-delivery-authority review`, or `orc-delivery-authority ship` only when an advance Ship "
-        "choice is recorded) — or call `orc-escalate` if you need a decision from the user. "
+        "(`orc-delivery-authority review`) — or call `orc-escalate` if you need a decision from the user. "
         "This nudge grants no delivery consent."
     )
     return " ".join(parts)
@@ -466,8 +549,14 @@ def fresh_session_notes(meta: dict, stalled: dict | None) -> dict:
     }
 
 
-def evaluate_auto_recovery(run_dir, meta: dict, *, config_dir=None, queue: dict | None = None) -> dict | None:
-    """Decide whether Orc should safely auto-recover a stalled run once."""
+def evaluate_auto_recovery(
+    run_dir, meta: dict, *, config_dir=None, queue: dict | None = None, usage=None, now: float | None = None,
+) -> dict | None:
+    """Decide whether Orc should safely auto-recover a stalled run once.
+
+    A usage-limit failure returns ``{"action": "wait"}`` until it is due, so
+    the caller keeps checking it. ``usage`` reads the run's provider usage
+    windows (or None) for a run that waits on a limit."""
     run_id = (meta or {}).get("runId") or Path(run_dir).name
     pending = 0
     if config_dir is not None:
@@ -483,9 +572,12 @@ def evaluate_auto_recovery(run_dir, meta: dict, *, config_dir=None, queue: dict 
         dirty_max_age=0.0,
         grace_seconds=0.0,
         preview=False,
+        now=now,
     )
     if not stalled or not stalled.get("autoSafe") or stalled.get("autoAttempted"):
         return None
+    if stalled.get("kind") == "limit_reached":
+        return _limit_recovery(run_id, run_dir, meta, stalled, usage=usage, now=now)
     if stalled.get("action") == "fresh_session":
         return {
             "action": "fresh_session",
@@ -497,3 +589,48 @@ def evaluate_auto_recovery(run_dir, meta: dict, *, config_dir=None, queue: dict 
         "stalled": stalled,
         "prompt": continuation_prompt(run_id, meta, stalled, automatic=True),
     }
+
+
+def _limit_recovery(run_id, run_dir, meta, stalled, *, usage=None, now=None) -> dict:
+    now = time.time() if now is None else now
+    turn = stalled["turn"]
+    failed_at = _parse_iso_epoch((headless_session.turn_state(str(run_dir)) or {}).get("idleAt"))
+    windows = usage() if callable(usage) else None
+    before = read_limit_wait(run_dir)
+    record = update_limit_wait(run_dir, lambda current: limit_wait.observe(
+        limit_wait.start(current, turn=turn, failed_at=failed_at), turn=turn, windows=windows))
+    if record != before:
+        stalled = detect(run_dir, meta, dirty_max_age=0.0, grace_seconds=0.0, now=now) or stalled
+    limit = stalled.get("limit") or {}
+    if stalled.get("kind") != "limit_reached" or not stalled.get("autoSafe"):
+        return {"action": "wait", "stalled": stalled}
+    if not limit_wait.due(limit, record, now):
+        return {"action": "wait", "stalled": stalled}
+    return {
+        "action": "nudge",
+        "stalled": stalled,
+        "prompt": continuation_prompt(run_id, meta, stalled, automatic=True),
+    }
+
+
+def record_limit_continue(run_dir, turn, now: float | None = None) -> None:
+    """Note that Orc sent its one continue for this limit-stopped turn."""
+    now = time.time() if now is None else now
+    failed_at = _parse_iso_epoch((headless_session.turn_state(str(run_dir)) or {}).get("idleAt"))
+    update_limit_wait(run_dir, lambda current: limit_wait.continued(
+        limit_wait.start(current, turn=turn, failed_at=failed_at), turn=turn, now=now))
+
+
+def set_limit_auto(run_dir, turn, enabled: bool) -> None:
+    """Turn Orc's automatic continue off (or back on) for this limit-stopped turn."""
+    failed_at = _parse_iso_epoch((headless_session.turn_state(str(run_dir)) or {}).get("idleAt"))
+
+    def change(current):
+        record = limit_wait.start(current, turn=turn, failed_at=failed_at)
+        if enabled:
+            record.pop("dismissed", None)
+        else:
+            record["dismissed"] = True
+        return record
+
+    update_limit_wait(run_dir, change)

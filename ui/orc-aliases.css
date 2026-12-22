@@ -102,4 +102,9 @@
   :root:not([data-animations-off]) .pending-status::before,
   :root:not([data-animations-off]) .status-spinner { animation: pending-spin 900ms linear infinite; }
 }
+/* Shared motion: the spinner turn, plain fades and the skeleton sweep, for every
+   core and lazy sheet, so no sheet repeats its own copy. */
 @keyframes pending-spin { to { transform: rotate(360deg); } }
+@keyframes orc-fade-in { from { opacity: 0; } }
+@keyframes orc-fade-out { to { opacity: 0; } }
+@keyframes orc-sweep { to { transform: translateX(100%); } }

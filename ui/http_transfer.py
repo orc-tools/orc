@@ -35,19 +35,20 @@ def accepts_gzip(header):
     return quality > 0 and quality >= weights.get("identity", 0)
 
 
-def _compression_plan(status, body_len, ctype, request, headers, linked_header):
+def _compression_plan(status, body_len, ctype, request, headers, linked_header=None):
     """Apply Vary headers for compressible responses and report whether gzip applies."""
     media_type = (ctype or "").partition(";")[0].strip().lower()
     if (status not in (200, 304) or media_type not in COMPRESSIBLE
             or "Content-Encoding" in headers or "Content-Range" in headers):
         return False
-    # Linked laptop proxies rewrite HTML and replay saved data as plain bytes.
+    # Linked laptop proxies handle gzip directly and decompress only when rewriting or caching.
     vary = [name.strip() for name in headers.get("Vary", "").split(",") if name.strip()]
     if "*" not in vary:
         known = {name.lower() for name in vary}
-        vary.extend(name for name in ("Accept-Encoding", linked_header) if name.lower() not in known)
+        if "accept-encoding" not in known:
+            vary.append("Accept-Encoding")
         headers["Vary"] = ", ".join(vary)
-    return (body_len >= 512 and not request.get(linked_header)
+    return (body_len >= 512
             and not request.get("Range")
             and accepts_gzip(request.get("Accept-Encoding", "")))
 
@@ -106,7 +107,7 @@ class BodyReader:
 
 
 class StaticAssetCache:
-    """Thread-safe bounded LRU cache of static asset bytes keyed by (path, mtime_ns, size)."""
+    """Thread-safe bounded LRU cache of static asset bytes keyed by path, stat and revision."""
 
     def __init__(self, max_entries=512, max_bytes=32 * 1024 * 1024, max_file_bytes=4 * 1024 * 1024):
         self.max_entries = max_entries
@@ -145,10 +146,10 @@ class StaticAssetCache:
             self._by_path.clear()
             self._total_bytes = 0
 
-    def read_and_encode(self, path, st, ctype, request, headers, linked_header):
+    def read_and_encode(self, path, st, ctype, request, headers, linked_header, *, revision=None):
         """Return cached raw or gzipped bytes for ``path``, updating ``headers``."""
         path_str = os.fspath(path)
-        key = (path_str, st.st_mtime_ns, st.st_size)
+        key = (path_str, st.st_mtime_ns, st.st_size, revision)
         if st.st_size > self.max_file_bytes:
             with open(path_str, "rb") as f:
                 raw = f.read()

@@ -2,10 +2,12 @@
 // its own sign-in, and Gemini's one agy login (ui/agent_accounts.py). The first-run #welcome view lists them as rows
 // here; Settings → Account draws each as a login card (account-logins.js)
 // from the same parts and the same click handling.
-import { $, announce, esc, focusTemporarily } from './core.js';
-import { githubAccountHtml, mountGithubAccount, syncText } from './cloud-account.js';
+import { $, isOtherComputerWindow, announce, esc, focusTemporarily } from './core.js';
+import { connectHtml, mountConnect } from './cloud-account.js';
+import { confirmChange } from './confirm-change.js';
 import { GITHUB_CLI_GUIDE, githubCliInstallCommand, githubCliSnapshot, githubCliState, loadGithubCli, postGithubCliAction } from './github-cli.js';
 import { harnessMark } from './agent-marks.js';
+import { locationRow, mountProjectLocation } from './project-location.js';
 import { fetchConfigData } from './config-data.js';
 import { builtinHarnesses, setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
 import { GITHUB_MARK_SVG } from './pr-badge.js';
@@ -335,7 +337,6 @@ async function postAccountAction(action, body) {
   return data;
 }
 
-// Resolves true only for the confirm button; Cancel, Escape and any other close resolve false.
 const ACCOUNT_CHANGES = {
   agy: { verb: 'Sign out of', ok: 'Sign out', done: 'Signed out of agy.',
     text: 'This clears the saved Antigravity CLI (agy) sign-in on this computer, including in Terminal. To use Gemini again, select Sign in on its card.' },
@@ -347,19 +348,7 @@ const ACCOUNT_CHANGES = {
     text: 'This signs the account out of Claude Code and takes it off this list, so it can no longer be restored. Its folder and transcripts stay on this computer.' },
 };
 
-function confirmAccountChange(change, label) {
-  const dialog = $('account-confirm-dialog');
-  dialog.setAttribute('heading', `${change.verb} ${label}?`);
-  $('account-confirm-desc').textContent = change.text;
-  $('account-confirm-ok').textContent = change.ok;
-  return new Promise(resolve => {
-    let confirmed = false;
-    $('account-confirm-ok').onclick = () => { confirmed = true; dialog.close(); };
-    $('account-confirm-cancel').onclick = () => dialog.close();
-    dialog.addEventListener('close', () => resolve(confirmed), { once: true });
-    dialog.show();
-  });
-}
+const confirmAccountChange = (change, label) => confirmChange({ heading: `${change.verb} ${label}?`, text: change.text, ok: change.ok });
 
 const SIGN_IN_NOTE = 'Finish signing in in the browser or Terminal window that opened. This updates on its own.';
 const RECONNECT_NOTE = 'Finish signing in in the browser or Terminal window that opened. The current login stays until you do.';
@@ -511,7 +500,6 @@ export function mountAgentAccounts(host) {
 // sync from another computer waits behind a link in step 2.
 
 const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
-const CHEVRON = '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>';
 const REFRESH_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>';
 // null while unknown; agents: whether one is signed in, projects: the
 // configured project keys, github: GitHub CLI status from /api/integrations.
@@ -587,14 +575,12 @@ function welcomeSteps() {
       </div>
       <div class="welcome-step-body" data-welcome-body>
         <h3>Add your first project</h3>
-        <p class="settings-hint">Orc plans and builds inside a folder on this computer, usually a Git checkout. Pick the one you want to work in first.</p>
-        <div class="welcome-project"><button type="button" class="settings-btn-inline welcome-primary" id="welcome-add-project">Add a project</button></div>
-      </div>
-      <button type="button" class="welcome-restore" id="welcome-restore-toggle" aria-expanded="false" aria-controls="welcome-restore-panel">${CHEVRON}Used Orc on another computer? Restore your projects and settings</button>
-      <div class="welcome-restore-panel" id="welcome-restore-panel" hidden>
-        <p class="settings-hint">Your settings live in your own Cloudflare Worker under your GitHub account, and your phone signs in with GitHub instead of a code. Skip this if you haven’t set up the Worker.</p>
-        ${githubAccountHtml('welcome-github')}
-        <p class="settings-hint" id="welcome-restore" role="status">Signing in brings back the projects, sounds and power mode you saved from another computer.</p>
+        <p class="settings-hint">${isOtherComputerWindow() ? 'Pick the folder you want to work in.' : 'Keep the suggested folder or change it below. Choose Create a project, then type a name. If you already have a folder, choose Add a project.'}</p>
+        ${locationRow('welcome-location')}
+        <div class="welcome-project">
+          ${isOtherComputerWindow() ? '' : '<button type="button" class="settings-btn-inline welcome-primary" id="welcome-create-project">Create a project</button>'}
+          <button type="button" class="settings-btn-inline" id="welcome-add-project">Add a project</button>
+        </div>
       </div>
     </li>
     <li class="welcome-step" id="welcome-step-github">
@@ -735,11 +721,12 @@ export function showWelcome() {
         <h2 id="welcome-title" tabindex="-1">Welcome to Orc</h2>
         <p id="welcome-lede">Two steps to your first run. You can change all of it later in Settings.</p>
       </header>
-      <ol class="welcome-steps" data-welcome-steps>${welcomeSteps()}</ol>
       <div class="welcome-foot">
-        <button type="button" class="welcome-continue" id="welcome-continue">Start using Orc</button>
-        <p class="settings-note" id="welcome-ready" role="status" aria-live="polite"></p>
+        <button type="button" class="welcome-continue" id="welcome-continue">Continue locally</button>
+        ${connectHtml()}
       </div>
+      <ol class="welcome-steps" data-welcome-steps>${welcomeSteps()}</ol>
+      <p class="settings-note" id="welcome-ready" role="status" aria-live="polite"></p>
     </div>`;
     $('welcome-continue').addEventListener('click', () => {
       try { localStorage.setItem(WELCOME_DONE_KEY, '1'); } catch {}
@@ -750,19 +737,8 @@ export function showWelcome() {
       paintWelcome();
       $('welcome-step-agents').querySelector('[data-welcome-body] button:not([disabled])')?.focus();
     });
+    $('welcome-create-project')?.addEventListener('click', () => window.orcOpenNewProject?.());
     $('welcome-add-project').addEventListener('click', () => window.orcOpenAddProject?.());
-    $('welcome-restore-toggle').addEventListener('click', event => {
-      const panel = $('welcome-restore-panel');
-      panel.hidden = !panel.hidden;
-      event.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
-    });
-    document.addEventListener('orc:cloud-account', event => {
-      const note = $('welcome-restore');
-      const status = event.detail;
-      if (note && status?.signedIn) note.textContent = syncText(status);
-      // A restore can bring projects back.
-      if (status?.signedIn && !$('welcome-view').hidden) loadWelcomeProjects();
-    });
     document.addEventListener('orc:agent-accounts', event => {
       if (!event.detail) return;
       welcome.agents = Boolean(event.detail.anyReady);
@@ -789,8 +765,9 @@ export function showWelcome() {
     welcome.github = githubCliSnapshot();
   }
   view.querySelectorAll('[data-agent-accounts]').forEach(mountAgentAccounts);
-  view.querySelectorAll('[data-github-account]').forEach(mountGithubAccount);
+  mountConnect(view.querySelector('[data-connect]'));
   view.querySelectorAll('[data-github-cli]').forEach(mountWelcomeGithubCli);
+  mountProjectLocation('welcome-location');
   loadWelcomeProjects();
   loadGithubCli().catch(error => {
     welcome.githubError = error.message || 'Could not check GitHub CLI.';

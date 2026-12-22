@@ -124,8 +124,9 @@ function planStartRelease(planId, hold) {
 }
 
 // Start work was pressed for `step` (none for the whole plan, or a plan of one
-// step). `whole` says the plan has several steps and this run builds them all.
-export function holdPlanStart(planRun, { step = 0, whole = false } = {}) {
+// step). `whole` says the plan has several steps and this run builds them all;
+// `covers` names the steps of one repository a run builds together.
+export function holdPlanStart(planRun, { step = 0, whole = false, covers = null } = {}) {
   const planId = planRun.id;
   // The launches listed now, which may be newer than the caller's copy.
   const listed = runs.find(run => run.id === planId) || planRun;
@@ -134,7 +135,7 @@ export function holdPlanStart(planRun, { step = 0, whole = false } = {}) {
     known: new Set(planLaunchRows(listed.meta).map(row => row.launchToken).filter(Boolean)),
     childRunId: '',
     row: { state: 'launching', mode: 'orc', held: true, requestedAt: new Date().toISOString(),
-      ...(step ? { planStep: step } : whole ? { planWhole: true } : {}) },
+      ...(step ? { planStep: step, ...(covers ? { planCovers: covers } : {}) } : whole ? { planWhole: true } : {}) },
   };
   hold.timer = setTimeout(() => planStartRelease(planId, hold), PLAN_START_ANSWER_MS);
   planStartHolds.set(planId, [...(planStartHolds.get(planId) || []), hold]);

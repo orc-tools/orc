@@ -58,6 +58,11 @@ OWN_BOX_READ = 64 * 1024
 BRIEF = "PAGE-BRIEF.md"
 AUTOMATIONS = "automations.json"
 SETTINGS = "settings.json"
+# What the page itself remembers (a ticked box, a section left open): its
+# frame has no browser storage, so Orc keeps it here, beside the settings.
+PAGE_STATE = "page-state.json"
+PAGE_STATE_KEY_MAX = 200
+PAGE_STATE_MAX_BYTES = 64 * 1024
 LOG = "log.jsonl"
 SNAPSHOTS = "history"
 ENTRIES = "entries.json"
@@ -117,7 +122,10 @@ PAGE_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"
               ".txt": "text/plain", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
               ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
               ".avif": "image/avif", ".bmp": "image/bmp",
-              ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
+              ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+              ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+              ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".aac": "audio/aac",
+              ".aif": "audio/aiff", ".aiff": "audio/aiff"}
 PAGE_FILE_MAX_BYTES = 5 * 1024 * 1024
 # Where the pictures and videos the user attaches in the chat are kept,
 # beside the page so it can show them, and the most one ask carries.
@@ -169,10 +177,12 @@ def _stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
-def _write(path, text):
+def _write(path, text, *, after_ns=0):
     """Replace ``path`` with ``text`` (or bytes) in one step."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        after_ns = max(after_ns, path.stat().st_mtime_ns)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".vault-", suffix=".tmp")
     binary = isinstance(text, bytes)
     try:
@@ -181,10 +191,28 @@ def _write(path, text):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
+        if after_ns and path.stat().st_mtime_ns <= after_ns:
+            # Linux/WSL ext4 clocks tick every few milliseconds, so step past
+            # prior mtime by >1 float64 ULP (~238ns) to keep stale checks and
+            # newest-first note ordering reliable.
+            bumped = max(time.time_ns(), after_ns + 1_000)
+            os.utime(path, ns=(bumped, bumped))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
         raise
+
+
+def _latest_note_mtime_ns(folder):
+    latest = 0
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [name for name in dirs if not name.startswith(".") and name != PAGE]
+        for name in files:
+            if name in (SOUL, META) or name.startswith("."):
+                continue
+            with contextlib.suppress(OSError):
+                latest = max(latest, os.stat(os.path.join(root, name)).st_mtime_ns)
+    return latest
 
 
 def _write_json(path, value):
@@ -730,6 +758,10 @@ class Store:
                 "notes": self._notes(folder), "proposals": pending, "decided": decided,
                 "settings": self.settings(slug), "snapshots": len(self._snapshots(slug))}
 
+    def note_exists(self, slug, path):
+        """Whether ``slug`` has the note ``path``, without reading it."""
+        return self._inside(self._folder(slug), note_path(path)).is_file()
+
     def read_note(self, slug, path):
         folder = self._folder(slug)
         relative = note_path(path)
@@ -855,6 +887,36 @@ class Store:
         self._folder(slug)
         return self._state(slug)
 
+    def page_state(self, slug):
+        """What the page last saved about itself: text under names."""
+        saved = (_read_json(self._state(slug) / PAGE_STATE) or {}).get("values")
+        if not isinstance(saved, dict):
+            return {}
+        return {key: value for key, value in saved.items() if isinstance(key, str) and isinstance(value, str)}
+
+    def save_page_state(self, slug, changes):
+        """Apply the page's changes: text sets a name, null clears it. The
+        whole is capped, so a page cannot fill the disk."""
+        self._folder(slug)
+        if not isinstance(changes, dict):
+            raise invalid("changes must be an object.")
+        for key, value in changes.items():
+            if not isinstance(key, str) or not key or len(key) > PAGE_STATE_KEY_MAX:
+                raise invalid("A saved name is 1 to %d characters." % PAGE_STATE_KEY_MAX)
+            if value is not None and not isinstance(value, str):
+                raise invalid("A saved value is text or null.")
+        with self._locked():
+            values = self.page_state(slug)
+            for key, value in changes.items():
+                if value is None:
+                    values.pop(key, None)
+                else:
+                    values[key] = value
+            if len(json.dumps(values, ensure_ascii=False).encode("utf-8")) > PAGE_STATE_MAX_BYTES:
+                raise VaultError(413, "The page saves more than %s." % _size(PAGE_STATE_MAX_BYTES), "page_state_full")
+            _write_json(self._state(slug) / PAGE_STATE, {"values": values})
+        return values
+
     def _read_settings(self, slug):
         saved = _read_json(self._state(slug) / SETTINGS) or {}
         settings = {"model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT, "account": None, "tools": [], "links": [],
@@ -904,6 +966,18 @@ class Store:
             result = change(settings)
             self._write_settings(slug, settings)
         return result
+
+    def saved_model(self, slug):
+        """The model the page builds with, or None when its settings are
+        damaged: moving that would write the defaults over what is left."""
+        path = self._state(slug) / SETTINGS
+        return None if path.exists() and _read_json(path) is None else self.settings(slug)["model"]
+
+    def move_model(self, slug, old, new):
+        """Build the page with ``new`` if it still builds with ``old``."""
+        with self._locked():
+            if self.saved_model(slug) == old:
+                self._write_settings(slug, {**self._read_settings(slug), "model": new})
 
     def save_settings(self, slug, data):
         checks = {"model": model_setting, "effort": effort_setting, "account": account_setting}
@@ -1250,7 +1324,7 @@ class Store:
             if base_mtime != mtime:
                 raise VaultError(409, "The soul changed since you opened it.", "stale",
                                  current={"text": current, "mtime": mtime})
-            _write(folder / SOUL, text)
+            _write(folder / SOUL, text, after_ns=int(mtime * 1_000_000_000))
             self._touch(folder)
         return self.detail(slug)
 
@@ -1264,7 +1338,28 @@ class Store:
                 raise VaultError(409, "%s already has a note %s." % (slug, relative))
             if len(self._notes(folder)) >= NOTES_MAX:
                 raise VaultError(409, "A vault holds up to %d notes." % NOTES_MAX)
-            _write(target, text)
+            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
+            self._touch(folder)
+        return self.read_note(slug, relative)
+
+    def edit_note(self, slug, path, change):
+        """Rewrite one note as ``change(current text or None)`` returns it, in
+        one step under the store's lock, making the note when there is none."""
+        relative = note_path(path)
+        with self._locked():
+            folder = self._folder(slug)
+            target = self._inside(folder, relative)
+            current = None
+            if target.exists():
+                if not target.is_file():
+                    raise VaultError(409, "%s is a folder, not a note." % relative)
+                current = self.read_note(slug, relative)["text"]
+            elif len(self._notes(folder)) >= NOTES_MAX:
+                raise VaultError(409, "A vault holds up to %d notes." % NOTES_MAX)
+            text = change(current)
+            if len(text.encode("utf-8")) > NOTE_MAX_BYTES:
+                raise VaultError(413, "%s would pass %s." % (relative, _size(NOTE_MAX_BYTES)))
+            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
             self._touch(folder)
         return self.read_note(slug, relative)
 
@@ -1279,7 +1374,7 @@ class Store:
             if base_mtime != target.stat().st_mtime:
                 raise VaultError(409, "%s changed since you opened it." % relative, "stale",
                                  current=self.read_note(slug, relative))
-            _write(target, text)
+            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
             self._touch(folder)
         return self.read_note(slug, relative)
 
@@ -1397,9 +1492,11 @@ class Store:
         folder = self._folder(slug)
         return self._meta(folder).get("name") or slug
 
-    def _append(self, folder, relative, text, key, origin):
+    def _append(self, folder, relative, text, key, origin, place=None):
         """Add ``text`` to the end of a note, making it if need be, once per
-        ``key``. A hidden line before the entry names its key and origin."""
+        ``key``. A hidden line before the entry names its key and origin.
+        With ``place``, given the note's lines, the entry goes before the
+        line it returns instead, when it returns one."""
         target = self._inside(folder, relative)
         mark = "<!-- vault entry %s" % key
         current = ""
@@ -1416,13 +1513,18 @@ class Store:
                 return False
         elif len(self._notes(folder)) >= NOTES_MAX:
             raise VaultError(409, "A vault holds up to %d notes." % NOTES_MAX)
-        lead = current.rstrip("\n") + "\n\n" if current.strip() else ""
         # An entry that quoted another entry's mark would make that one look saved.
         text = text.strip("\n").replace("<!-- vault entry", "<!-- vault-entry")
-        joined = "%s%s: %s -->\n%s\n" % (lead, mark, origin, text)
+        lines = current.split("\n")
+        at = place(lines) if place and current.strip() else None
+        if at is None:
+            lead = current.rstrip("\n") + "\n\n" if current.strip() else ""
+            joined = "%s%s: %s -->\n%s\n" % (lead, mark, origin, text)
+        else:
+            joined = "\n".join([*lines[:at], "%s: %s -->" % (mark, origin), text, *lines[at:]])
         if len(joined.encode("utf-8")) > NOTE_MAX_BYTES:
             raise VaultError(413, "%s would pass %s. Save it to a new note instead." % (relative, _size(NOTE_MAX_BYTES)))
-        _write(target, joined)
+        _write(target, joined, after_ns=_latest_note_mtime_ns(folder))
         self._touch(folder)
         if self._page(folder)["exists"]:
             path = self._state(folder.name) / ENTRIES
@@ -1431,7 +1533,7 @@ class Store:
             _write_json(path, {"entries": [*waiting, {"file": relative, "text": text}][-ENTRIES_WAITING_MAX:]})
         return True
 
-    def append(self, slug, path, text, *, key, origin):
+    def append(self, slug, path, text, *, key, origin, place=None):
         """Save an approved entry; saving the same ``key`` again changes nothing."""
         relative = note_path(path)
         text = _text(text, "The entry", TEXT_MAX)
@@ -1440,10 +1542,15 @@ class Store:
         if not isinstance(origin, str) or not re.fullmatch(r"[A-Za-z0-9 ,:._-]{1,200}", origin):
             raise invalid("An entry's origin is a short line of plain text.")
         with self._locked():
-            saved = self._append(self._folder(slug), relative, text, key, origin)
+            saved = self._append(self._folder(slug), relative, text, key, origin, place)
         return {"vault": slug, "file": relative, "saved": saved}
 
     # ---------- Proposals ----------
+
+    def pending_proposals(self, slug):
+        """The proposals waiting for ``slug``, oldest first."""
+        pending, _decided = self._proposals(self._folder(slug))
+        return pending
 
     def pending_proposal_ids(self, slug):
         pending, _decided = self._proposals(self._folder(slug))

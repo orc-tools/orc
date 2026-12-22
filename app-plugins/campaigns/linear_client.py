@@ -7,15 +7,18 @@ import re
 
 from .campaign_store import CampaignError
 
-PROJECTS_QUERY = """query CampaignProjects($first: Int!) {
-  projects(first: $first, orderBy: updatedAt) {
-    nodes {
+# What Orc reads of one Linear project. `targetDate` is the day Linear plans
+# to finish it and `completedAt` the moment it was finished.
+PROJECT_FIELDS = """
       id
       name
       description
       url
       state
       progress
+      targetDate
+      completedAt
+      canceledAt
       teams(first: 4) { nodes { name key } }
       issues(first: 50) {
         nodes {
@@ -29,33 +32,24 @@ PROJECTS_QUERY = """query CampaignProjects($first: Int!) {
           assignee { name }
         }
       }
-    }
+"""
+
+PROJECTS_QUERY = """query CampaignProjects($first: Int!) {
+  projects(first: $first, orderBy: updatedAt) {
+    nodes {%s}
   }
-}"""
+}""" % PROJECT_FIELDS
 
 PROJECT_BY_ID_QUERY = """query CampaignProject($id: String!) {
-  project(id: $id) {
-    id
-    name
-    description
-    url
-    state
-    progress
-    teams(first: 4) { nodes { name key } }
-    issues(first: 50) {
-      nodes {
-        id
-        identifier
-        title
-        url
-        priority
-        updatedAt
-        state { name type }
-        assignee { name }
-      }
-    }
+  project(id: $id) {%s}
+}""" % PROJECT_FIELDS
+
+# `id` takes an issue's identifier, such as ZER-414, as well as its UUID.
+ISSUE_PROJECT_QUERY = """query CampaignIssueProject($id: String!) {
+  issue(id: $id) {
+    project {%s}
   }
-}"""
+}""" % PROJECT_FIELDS
 
 PROJECT_UPDATE_MUTATION = """mutation CampaignProjectUpdate($input: ProjectUpdateCreateInput!) {
   projectUpdateCreate(input: $input) {
@@ -124,6 +118,8 @@ def _normalize_project(node: dict) -> dict:
         "description": str(node.get("description") or ""),
         "url": str(node.get("url") or ""),
         "state": str(node.get("state") or ""),
+        "targetDate": str(node.get("targetDate") or ""),
+        "completedAt": str(node.get("completedAt") or node.get("canceledAt") or ""),
         "teamName": team_name,
         "key": team_key,
         "issuesTotal": len(issues),
@@ -145,14 +141,27 @@ def list_projects(token: str, query: str = "") -> list[dict]:
     return projects
 
 
-def fetch_project(token: str, project_id: str) -> dict:
+def fetch_project(token: str, project_id: str, *, timeout: int = 25) -> dict:
     if not project_id:
         raise CampaignError(400, "Linear project ID is required.", "invalid")
-    data = _graphql(token, PROJECT_BY_ID_QUERY, {"id": project_id})
+    data = _graphql(token, PROJECT_BY_ID_QUERY, {"id": project_id}, timeout=timeout)
     node = data.get("project")
     if not isinstance(node, dict):
         raise CampaignError(404, "Linear project not found.", "linear_not_found")
     return _normalize_project(node)
+
+
+def project_for_issue(token: str, identifier: str, *, timeout: int = 25) -> dict | None:
+    """The Linear project issue `identifier` belongs to, or None when the
+    issue has no project or Linear does not know it."""
+    try:
+        data = _graphql(token, ISSUE_PROJECT_QUERY, {"id": identifier}, timeout=timeout)
+    except CampaignError as error:
+        if error.code == "linear_graphql":
+            return None
+        raise
+    node = (data.get("issue") or {}).get("project")
+    return _normalize_project(node) if isinstance(node, dict) else None
 
 
 def post_project_update(token: str, project_id: str, body: str, health: str = "onTrack") -> dict:

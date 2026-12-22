@@ -1,9 +1,10 @@
 {
   "apiVersion": 1,
+  "pairedSwitch": false,
   "id": "mcp",
   "name": "MCP server",
   "version": "1.0.0",
-  "description": "Connect Claude Code, Codex and other MCP clients to Orc with orc-mcp, or share it over your local network or tailnet.",
+  "description": "Connect Claude Code, Codex and other MCP clients to Orc with orc-mcp, or share it over your local network or Orc Connect.",
   "icon": "icon.png",
   "postInstall": ["orc-mcp", "setup", "--clients", "auto"],
   "contributes": {

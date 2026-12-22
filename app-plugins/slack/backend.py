@@ -172,7 +172,7 @@ class Service:
                 return {"error": error.message}, error.status
             return self.status(redirect_uri), 200
         if not handler._secret_entry_local():
-            return {"error": "Sign in to Slack from Orc on this Mac."}, 403
+            return {"error": "Sign in to Slack from Orc on this computer."}, 403
         link = self.link()
         try:
             if action == "save-app":
@@ -187,7 +187,7 @@ class Service:
         except slack_link.SlackError as error:
             return {"error": str(error)}, 400 if action == "save-app" else 409
         except (keychain_secrets.SecretError, OSError):
-            return {"error": "Orc could not reach the Keychain to keep the Slack sign-in. Try again."}, 503
+            return {"error": f"Orc could not reach the {keychain_secrets.STORE} to keep the Slack sign-in. Try again."}, 503
         return self.status(redirect_uri), 200
 
     def callback(self, handler):
@@ -197,7 +197,7 @@ class Service:
             handler.json_error(404, "The Slack plugin is off.", False)
             return True
         if not handler._secret_entry_local():
-            handler.json_error(403, "Sign in to Slack from Orc on this Mac.", False)
+            handler.json_error(403, "Sign in to Slack from Orc on this computer.", False)
             return True
         try:
             notice = self.link().finish(parse_qs(urlsplit(handler.path).query))

@@ -57,21 +57,19 @@ restrict scopes for stdio:
 }
 ```
 
-## Private network access (LAN only or Tailnet only)
+## Private network access
 
-Open **Settings → Plugins → MCP server** on the host machine to allow remote
-clients or bots over private networks. **Public internet / Funnel access is
-disabled.**
+Enable **Settings → Plugins → MCP server** on the host. Use **LAN only** to
+listen on the machine's private IPv4 LAN address at `http://<lan-ip>:4174/mcp`.
+This allows loopback and the local subnet, with a /24 fallback.
 
-- **LAN only (default):** Listens directly on this machine's private IPv4 LAN
-  address (`http://<lan-ip>:4174/mcp`) and restricts requests to loopback or
-  clients on the host's subnet (`/24` fallback when netmask is unavailable).
-- **Tailnet only:** Coordinates with the **Tailscale** plugin to start a private
-  Tailscale Serve route (`https://<machine>.<tailnet>.ts.net/mcp` on port 443)
-  reachable only inside your tailnet.
+For remote access, enable **Allow remote access to this machine** and **Private MCP**
+under **Account & devices**. Use the Connect address shown in the MCP plugin,
+`https://mcp-<id>.orc.tools/mcp`. This route has its own MCP authentication.
+A phone approval gives no MCP permissions. Choose one listener on port 4174.
+[Orc Connect](orc-connect.md) explains upgrades and revocation.
 
-Clients connecting over LAN or Tailnet authenticate through OAuth with owner
-consent or with a revocable static token:
+Both options require OAuth consent or a revocable token.
 
 - **Owner consent:** Press **⌘K** (**Ctrl+K**) and choose **Show owner code**,
   click **Show owner code** in plugin settings, or run
@@ -86,7 +84,7 @@ consent or with a revocable static token:
   ```
 
   Orc stores only a hash and writes the token once to `~/.orc/mcp/lan/tokens/my-bot.token`
-  (or `~/.orc/mcp/tailscale/<host>/tokens/` for Tailnet). Use
+  (or `~/.orc/mcp/connect/<host>/tokens/` for Connect). Use
   `orc-mcp token list` and `orc-mcp token revoke my-bot` with the same
   `--state-dir` to inspect or revoke tokens, or `orc-mcp auth revoke` to revoke
   all OAuth grants and static tokens.
@@ -100,6 +98,8 @@ require TLS (`--ssl-certfile`, `--ssl-keyfile`) and an `https://` `--public-url`
 
 Clients discover live tools from `docs/mcp-operations.json`, covering runs,
 plans, gates, tasks, tickets, projects, pull requests, servers, skills, usage,
-and merge queue while enforcing Orc's run-state and delivery guards. Tool
+Queue mode and run scheduling, everyday settings, themes, models, search,
+Orchestrate rules, instructions, bundled plugins, storage, and merge queue while
+enforcing Orc's run-state and delivery guards. Tool
 discovery filters to the caller's granted scopes and every call verifies scope
 requirements and host/origin boundaries before executing.

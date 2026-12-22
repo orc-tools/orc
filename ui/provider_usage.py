@@ -44,6 +44,12 @@ CLAUDE_USAGE_ARGS = ('-p', '--input-format', 'stream-json', '--output-format', '
                      '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}')
 AGY_USAGE_ARGS = ('-p', '/usage', '--output-format', 'json')
 CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1'
+CLAUDE_RESET_URL_TEMPLATE = 'https://api.anthropic.com/api/oauth/organizations/{org_uuid}/reset_rate_limits'
+CLAUDE_OAUTH_BETA = 'oauth-2025-04-20'
+_UUID4_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+_UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
+_GRANT_ID_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+_CLAUDE_RESET_UNCONFIRMED = frozenset({'reset_unconfirmed', 'stamp_indeterminate'})
 
 
 def _number(value):
@@ -455,19 +461,179 @@ def _claude_access_token(account=None):
     return token
 
 
-def _fetch_claude_reset_grants(account=None):
+def _claude_grant_ready(grant, now_iso):
+    if not isinstance(grant, dict) or grant.get('paused') is True:
+        return False
+    grant_id = grant.get('id')
+    if not isinstance(grant_id, str) or not _GRANT_ID_RE.fullmatch(grant_id):
+        return False
+    left = grant.get('resets_left')
+    if not isinstance(left, int) or isinstance(left, bool) or not 1 <= left <= 9007199254740991:
+        return False
+    if grant.get('usable_now') is False:
+        return False
+    ends_at = _date(grant.get('ends_at'))
+    if ends_at and ends_at <= now_iso:
+        return False
+    cooldown = _date(grant.get('cooldown_until'))
+    if cooldown and cooldown > now_iso:
+        return False
+    return True
+
+
+def _select_claude_grant(block, *, exhausted=False, now=None):
+    """Pick the next claimable cedar_ember grant ID, or (None, outcome_reason).
+    Respects paused state, expiry, cooldown, usable_now, use_requires_limit,
+    and top-level next_grant_id ordering."""
+    if not isinstance(block, dict) or block.get('eligible') is not True:
+        return None, 'nothingToReset'
+    now_iso = now or datetime.now(timezone.utc).isoformat()
+    grants = [grant for grant in (block.get('grants') if isinstance(block.get('grants'), list) else [])
+              if isinstance(grant, dict)]
+    available = [grant for grant in grants
+                 if grant.get('paused') is not True
+                 and isinstance(grant.get('resets_left'), int)
+                 and not isinstance(grant.get('resets_left'), bool)
+                 and grant.get('resets_left') > 0]
+    if not available:
+        return None, 'noCredit'
+    next_id = block.get('next_grant_id')
+    if next_id is not None:
+        if not isinstance(next_id, str) or not _GRANT_ID_RE.fullmatch(next_id):
+            return None, 'rejected'
+        candidates = [grant for grant in available if grant.get('id') == next_id]
+        if not candidates:
+            return None, 'notNextGrant'
+    else:
+        candidates = available
+    ready = [grant for grant in candidates
+             if _claude_grant_ready(grant, now_iso)
+             and not (grant.get('use_requires_limit') is True and not exhausted)]
+    if not ready:
+        return None, 'nothingToReset'
+    ready.sort(key=lambda grant: _date(grant.get('ends_at')) or '9999-12-31T23:59:59+00:00')
+    return ready[0]['id'], None
+
+
+def _fetch_claude_reset_block(account=None):
     token = _claude_access_token(account)
     if token is None:
         raise ProbeError('No saved Claude sign-in token.')
     request = urllib.request.Request(CLAUDE_USAGE_URL, headers={
-        'Authorization': f'Bearer {token}', 'anthropic-beta': 'oauth-2025-04-20',
+        'Authorization': f'Bearer {token}', 'anthropic-beta': CLAUDE_OAUTH_BETA,
         'User-Agent': 'orc-usage/1.0'})
     with urllib.request.urlopen(request, timeout=PROBE_SECONDS) as response:
         body = json.loads(response.read(1024 * 1024 + 1)[:1024 * 1024])
     block = body.get('cedar_ember') if isinstance(body, dict) else None
     if isinstance(block, dict) and block.get('ineligible_reason') == 'unavailable':
         raise ProbeError('Claude reset grants are unavailable right now.')
-    return claude_reset_grants(block)
+    return block
+
+
+def _fetch_claude_reset_grants(account=None):
+    return claude_reset_grants(_fetch_claude_reset_block(account))
+
+
+def _claude_reset_error_code(payload):
+    if not isinstance(payload, dict):
+        return None
+    err = payload.get('error')
+    if isinstance(err, dict):
+        for field in ('code', 'reason', 'type'):
+            val = err.get(field)
+            if isinstance(val, str) and val:
+                return val.strip().lower()
+    elif isinstance(err, str) and err:
+        return err.strip().lower()
+    for field in ('reason', 'code', 'outcome', 'status'):
+        val = payload.get(field)
+        if isinstance(val, str) and val:
+            return val.strip().lower()
+    return None
+
+
+def _map_claude_reset_code(code):
+    if code in ('reset', 'redeemed'):
+        return 'reset'
+    if code in ('already_used', 'already_redeemed', 'alreadyredeemed'):
+        return 'alreadyRedeemed'
+    if code in ('nothing_to_reset', 'nothingtoreset', 'not_limited', 'ineligible', 'paused', 'cooldown'):
+        return 'nothingToReset'
+    if code in ('no_grant', 'nocredit', 'no_credit'):
+        return 'noCredit'
+    if code == 'not_next_grant':
+        return 'notNextGrant'
+    if code == 'other_experiment':
+        return 'unsupported'
+    if code in ('unknown_grant', 'grant_id_required'):
+        return 'rejected'
+    return None
+
+
+def _parse_claude_reset_reply(status_code, body):
+    if status_code in (404, 405, 410, 501):
+        return 'unsupported'
+    if isinstance(body, str):
+        try:
+            payload = json.loads(body) if body.strip() else None
+        except ValueError as error:
+            if 200 <= status_code < 300:
+                raise ProbeError('Claude returned an unreadable reset response.') from error
+            payload = None
+    else:
+        payload = body
+    code = _claude_reset_error_code(payload)
+    if code in _CLAUDE_RESET_UNCONFIRMED:
+        raise ProbeError('Could not confirm the Claude reset. Check usage before retrying.')
+    if 200 <= status_code < 300:
+        if not isinstance(payload, dict) or not payload:
+            raise ProbeError('Claude returned an unreadable reset response.')
+        if payload.get('error') or payload.get('ok') is False or payload.get('success') is False:
+            mapped = _map_claude_reset_code(code)
+            if mapped:
+                return mapped
+            raise ProbeError('Claude refused the reset request. Check usage or run /limit-reset in Claude Code.')
+        mapped = _map_claude_reset_code(code)
+        if mapped:
+            return mapped
+        if payload.get('already_redeemed') is True or payload.get('alreadyRedeemed') is True:
+            return 'alreadyRedeemed'
+        if payload.get('reset') is True or payload.get('ok') is True or payload.get('success') is True:
+            return 'reset'
+        raise ProbeError('Claude returned an unsupported reset response.')
+    if status_code in (400, 403, 409, 422):
+        mapped = _map_claude_reset_code(code)
+        if mapped:
+            return mapped
+    raise ProbeError('Could not confirm the Claude reset. Check usage, then retry this attempt or run /limit-reset.')
+
+
+def _claim_claude_reset(org_uuid, token, grant_id, idempotency_key):
+    if (not isinstance(org_uuid, str) or not _UUID_RE.fullmatch(org_uuid)
+            or not isinstance(token, str) or not token
+            or not isinstance(grant_id, str) or not _GRANT_ID_RE.fullmatch(grant_id)
+            or not isinstance(idempotency_key, str) or not _UUID4_RE.fullmatch(idempotency_key)):
+        raise ValueError('A valid Claude organization, grant ID, and reset attempt UUID are required.')
+    url = CLAUDE_RESET_URL_TEMPLATE.format(org_uuid=org_uuid)
+    payload = json.dumps({
+        'program': 'cedar_ember',
+        'grant_id': grant_id,
+        'request_id': idempotency_key,
+    }).encode()
+    request = urllib.request.Request(url, data=payload, method='POST', headers={
+        'Authorization': f'Bearer {token}',
+        'anthropic-beta': CLAUDE_OAUTH_BETA,
+        'Content-Type': 'application/json',
+        'User-Agent': 'orc-usage/1.0',
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=PROBE_SECONDS) as response:
+            status_code = getattr(response, 'status', 200)
+            raw = response.read(1024 * 1024 + 1)[:1024 * 1024].decode('utf-8', errors='replace')
+    except urllib.error.HTTPError as error:
+        status_code = error.code
+        raw = error.read(1024 * 1024 + 1)[:1024 * 1024].decode('utf-8', errors='replace')
+    return _parse_claude_reset_reply(status_code, raw)
 
 
 def _claude_resets(key, account=None):
@@ -547,6 +713,18 @@ def read_provider(provider, refresh=False, account=None):
         return result
 
 
+def cached_windows(provider, account=None, max_age=CACHE_SECONDS):
+    """The usage windows of a recent check of one login, without probing, or
+    None when there is no fresh one."""
+    cached = _CACHE.get(f'{provider}:{account}' if account else provider)
+    if not cached or time.monotonic() - cached[0] > max_age:
+        return None
+    result = cached[1]
+    if result.get('status') != 'available' or result.get('stale'):
+        return None
+    return result.get('windows') or None
+
+
 def invalidate(provider, account=None):
     """Drop cached usage for one login after Orc signs it in or out."""
     if account in (claude_accounts.DEFAULT, codex_accounts.DEFAULT):
@@ -564,9 +742,51 @@ def _reset_outcome(result):
     return outcome
 
 
-def redeem_reset(idempotency_key, account=None):
-    if not isinstance(idempotency_key, str) or not re.fullmatch(
-            r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', idempotency_key):
+def redeem_claude_reset(idempotency_key, account=None, grant_id=None):
+    if not isinstance(idempotency_key, str) or not _UUID4_RE.fullmatch(idempotency_key):
+        raise ValueError('A reset attempt UUID is required.')
+    if account == claude_accounts.DEFAULT:
+        account = None
+    key = f'claude:{account}' if account else 'claude'
+    with _provider_lock(key):
+        try:
+            org_uuid, _ = _claude_reset_account(account)
+            if not org_uuid:
+                return {'outcome': 'unsupported'}
+            token = _claude_access_token(account)
+            if token is None:
+                raise ProbeError('No saved Claude sign-in token. Reconnect Claude and try again.')
+            chosen_grant = grant_id
+            if chosen_grant is None:
+                block = _fetch_claude_reset_block(account)
+                windows = cached_windows('claude', account=account, max_age=CACHE_SECONDS * 5) or ()
+                exhausted = any(
+                    isinstance(w.get('remainingPercent'), (int, float)) and w['remainingPercent'] <= 0
+                    for w in windows if isinstance(w, dict)
+                )
+                chosen_grant, reason = _select_claude_grant(block, exhausted=exhausted)
+                if chosen_grant is None:
+                    return {'outcome': reason}
+            outcome = _claim_claude_reset(org_uuid, token, chosen_grant, idempotency_key)
+            return {'outcome': outcome}
+        except ValueError:
+            raise
+        except ProbeError:
+            raise
+        except (OSError, TypeError) as error:
+            raise ProbeError('Could not confirm the Claude reset. Check usage, then retry this attempt '
+                             'or run /limit-reset in Claude Code.') from error
+        finally:
+            _CACHE.pop(key, None)
+            _RESET_GRANTS.pop(key, None)
+
+
+def redeem_reset(idempotency_key, account=None, provider='codex'):
+    if provider == 'claude':
+        return redeem_claude_reset(idempotency_key, account=account)
+    if provider != 'codex':
+        raise ValueError('Unsupported provider.')
+    if not isinstance(idempotency_key, str) or not _UUID4_RE.fullmatch(idempotency_key):
         raise ValueError('A reset attempt UUID is required.')
     if account == codex_accounts.DEFAULT:
         account = None
@@ -634,6 +854,213 @@ def _codex_sign_in(account=None, home=None):
     except (IndexError, ValueError):
         return {}
     return claims if isinstance(claims, dict) else {}
+
+
+def codex_session_owner():
+    """Identity used by Codex's local thread index for the current login."""
+    auth = _codex_sign_in().get('https://api.openai.com/auth')
+    if isinstance(auth, dict):
+        account, user = auth.get('chatgpt_account_id'), auth.get('chatgpt_user_id')
+        if all(isinstance(value, str) and value for value in (account, user)):
+            return Path(os.environ.get('CODEX_HOME') or Path.home() / codex_accounts.DEFAULT).resolve(), account, user
+
+
+def _claude_reset_account(account=None):
+    oauth = _claude_sign_in(account) if account else _claude_sign_in()
+    org_uuid = oauth.get('organizationUuid')
+    account_uuid = oauth.get('accountUuid')
+    if (not isinstance(org_uuid, str) or not _UUID_RE.fullmatch(org_uuid)
+            or not isinstance(account_uuid, str) or not account_uuid):
+        return None, None
+    return org_uuid, hashlib.sha256(json.dumps(['claude', org_uuid, account_uuid]).encode()).hexdigest()
+
+
+def _active_claude_windows(windows, now, excluded_labels=()):
+    excluded = set(excluded_labels or ())
+    active = {}
+    for window in windows or ():
+        if not isinstance(window, dict):
+            continue
+        label = window.get('label')
+        if not isinstance(label, str) or label in excluded:
+            continue
+        remaining = window.get('remainingPercent')
+        resets_at = window.get('resetsAt')
+        if _number(remaining) and isinstance(resets_at, str) and resets_at > now:
+            active[f'{label}@{resets_at}'] = remaining
+    return active
+
+
+class ClaudeAutoReset:
+    def __init__(self, config_dir, *, excluded_windows=None):
+        self.directory = Path(config_dir) / 'claude-auto-reset'
+        self._excluded_windows = excluded_windows
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+
+    def _state(self, account):
+        state = _read_json(self.directory / f'{account}.json') or {}
+        attempt = state.get('attempt')
+        windows = state.get('windows')
+        return {**state, 'attempt': attempt if isinstance(attempt, dict) else {},
+                'windows': windows if isinstance(windows, dict) else {}}
+
+    def status(self, account_name=None):
+        _, account = _claude_reset_account(account_name)
+        if not account:
+            return None
+        state = self._state(account)
+        enabled = state.get('enabled') is True
+        unsupported = state.get('unsupported') is True
+        outcome = state['attempt'].get('outcome') if (enabled or unsupported) else None
+        return {'account': account, 'enabled': enabled, 'outcome': outcome, 'unsupported': unsupported}
+
+    def statuses(self):
+        out = {}
+        for folder in claude_accounts.available():
+            acct = None if folder == claude_accounts.DEFAULT else folder
+            key = f'claude:{acct}' if acct else 'claude'
+            info = self.status(acct)
+            if info is not None:
+                out[key] = info
+        return out
+
+    def set_enabled(self, account, enabled):
+        with self._lock:
+            matched = any(
+                _claude_reset_account(None if folder == claude_accounts.DEFAULT else folder)[1] == account
+                for folder in claude_accounts.available()
+            )
+            if not account or not matched:
+                raise ValueError('The Claude sign-in changed. Refresh usage and try again.')
+            state = self._state(account)
+            updated = {**state, 'enabled': enabled}
+            if enabled:
+                updated['unsupported'] = False
+                if state['attempt'].get('outcome') == 'unsupported':
+                    updated['attempt'] = {}
+            self._save(account, updated)
+            outcome = updated['attempt'].get('outcome') if (enabled or updated.get('unsupported') is True) else None
+            unsupported = updated.get('unsupported') is True
+        if enabled:
+            self._wake.set()
+        return {'account': account, 'enabled': enabled, 'outcome': outcome, 'unsupported': unsupported}
+
+    def _save(self, account, state):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        app_plugins.atomic_json(self.directory / f'{account}.json', state)
+
+    def _excluded_labels_for(self, cache_key):
+        if not callable(self._excluded_windows):
+            return ()
+        prefix = f'{cache_key}|'
+        try:
+            items = self._excluded_windows() or ()
+        except Exception:  # noqa: BLE001 - config read failure must not crash watcher
+            return ()
+        return [item[len(prefix):] for item in items if isinstance(item, str) and item.startswith(prefix)]
+
+    def check(self):
+        for folder in claude_accounts.available():
+            acct = None if folder == claude_accounts.DEFAULT else folder
+            self._check_account(acct)
+
+    def _check_account(self, account_name=None):
+        org_uuid, account = _claude_reset_account(account_name)
+        if not account:
+            return
+        initial = self._state(account)
+        if initial.get('enabled') is not True or initial.get('unsupported') is True:
+            return
+        cache_key = f'claude:{account_name}' if account_name else 'claude'
+        attempt_key = None
+        with _provider_lock(cache_key):
+            windows = cached_windows('claude', account=account_name, max_age=CACHE_SECONDS)
+            if windows is None:
+                try:
+                    data = (_probe('claude', account=account_name)
+                            if account_name else _probe('claude'))
+                except (ProbeError, OSError, ValueError, TypeError):
+                    return
+                windows = normalize('claude', data)
+            now = datetime.now(timezone.utc).isoformat()
+            active = _active_claude_windows(windows, now, self._excluded_labels_for(cache_key))
+            exhausted = {window for window, remaining in active.items() if remaining == 0}
+            with self._lock:
+                state = self._state(account)
+                if (state.get('enabled') is not True or state.get('unsupported') is True
+                        or _claude_reset_account(account_name) != (org_uuid, account)):
+                    return
+                attempt = state['attempt']
+                previous = state['windows']
+                blocked = {window: key for window, key in previous.items()
+                           if window.partition('@')[2] > now and active.get(window, 0) == 0}
+                seen = exhausted.intersection(blocked)
+                retry_key = attempt.get('key') if attempt.get('outcome') == 'pending' else None
+                retry_grant = attempt.get('grantId') if isinstance(attempt.get('grantId'), str) else None
+                retry = (isinstance(retry_key, str) and bool(retry_grant)
+                         and any(blocked[window] == retry_key for window in seen))
+                can_start = bool(exhausted and not seen)
+                if not (retry or can_start):
+                    if blocked != previous:
+                        self._save(account, {**state, 'windows': blocked})
+                    return
+            token = _claude_access_token(account_name)
+            if token is None:
+                return
+            chosen_grant = retry_grant if retry else None
+            if not retry:
+                try:
+                    block = _fetch_claude_reset_block(account_name)
+                except (ProbeError, OSError, ValueError, TypeError):
+                    return
+                chosen_grant, _ = _select_claude_grant(block, exhausted=True, now=now)
+                if chosen_grant is None:
+                    return
+            with self._lock:
+                state = self._state(account)
+                if (state.get('enabled') is not True or state.get('unsupported') is True
+                        or _claude_reset_account(account_name) != (org_uuid, account)):
+                    return
+                previous = state['windows']
+                blocked = {window: key for window, key in previous.items()
+                           if window.partition('@')[2] > now and active.get(window, 0) == 0}
+                seen = exhausted.intersection(blocked)
+                key = retry_key if retry else str(uuid.uuid4())
+                blocked.update({window: key for window in exhausted - seen})
+                self._save(account, {
+                    **state,
+                    'windows': blocked,
+                    'attempt': {'key': key, 'grantId': chosen_grant, 'outcome': 'pending'},
+                })
+                attempt_key = key
+            try:
+                outcome = _claim_claude_reset(org_uuid, token, chosen_grant, attempt_key)
+            except (ProbeError, OSError, ValueError, TypeError):
+                return
+            finally:
+                if attempt_key:
+                    _CACHE.pop(cache_key, None)
+                    _RESET_GRANTS.pop(cache_key, None)
+            with self._lock:
+                state = self._state(account)
+                attempt = state['attempt']
+                if attempt.get('key') == attempt_key:
+                    updated = {**state, 'attempt': {**attempt, 'outcome': outcome}}
+                    if outcome == 'unsupported':
+                        updated['unsupported'] = True
+                        updated['enabled'] = False
+                    self._save(account, updated)
+
+    def watch(self, available):
+        while True:
+            self._wake.clear()
+            try:
+                if available():
+                    self.check()
+            except (OSError, ValueError):
+                pass
+            self._wake.wait(CACHE_SECONDS)
 
 
 def _codex_reset_account(account=None):

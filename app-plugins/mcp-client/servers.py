@@ -208,7 +208,7 @@ class Store:
                 values[header["name"]] = value
             packed = json.dumps(values) if values else None
             if packed and len(packed) > keychain_secrets.VALUE_MAX:
-                raise StoreError("The header values add up to more than the Keychain holds. Shorten them.")
+                raise StoreError(f"The header values add up to more than the {keychain_secrets.STORE} holds. Shorten them.")
             other_client = current is not None and (current.get("clientId") != client_id or (moved and not client_id))
             reset = current is not None and (current.get("url") != url or other_client or secret_typed)
             drop_secret = current is not None and not secret_typed and (other_client or moved)

@@ -40,7 +40,7 @@ function regionEl() {
 
 // Same clear-then-set as core.js announce(): an error toast is its own alert,
 // anything calmer is read out politely.
-function speak(text) {
+export function speak(text) {
   const el = document.getElementById('announcer');
   if (!el) return;
   el.textContent = '';
@@ -88,7 +88,9 @@ function render(item, next) {
   if (kind) el.dataset.kind = kind;
   else delete el.dataset.kind;
   el.setAttribute('role', tone === 'error' ? 'alert' : 'status');
-  el.querySelector('.toast-icon').innerHTML = ICONS[tone] || ICONS.info;
+  const icon = el.querySelector('.toast-icon');
+  if (item.options.icon) icon.replaceChildren(item.options.icon);
+  else icon.innerHTML = ICONS[tone] || ICONS.info;
   el.querySelector('.toast-title').textContent = title;
   const desc = el.querySelector('.toast-description');
   desc.replaceChildren(...descriptionNodes(description));
@@ -99,8 +101,13 @@ function render(item, next) {
   quote.hidden = !detail;
   const row = el.querySelector('.toast-actions');
   if (next.actions) row.replaceChildren(...actions.map(action => {
-    const button = document.createElement('button');
-    button.type = 'button';
+    const link = action.href?.startsWith('https://');
+    const button = document.createElement(link ? 'a' : 'button');
+    if (link) {
+      button.href = action.href;
+      button.target = '_blank';
+      button.rel = 'noopener noreferrer';
+    } else button.type = 'button';
     button.className = 'toast-action';
     button.textContent = action.label;
     button.addEventListener('click', () => {

@@ -3,29 +3,30 @@
 // Orc.app's browser is a native view above the page: the menu lives in the
 // pane and is cut out of it (`data-qa-cutout`), so it shows over the page.
 
-import { openQaPicker, stepsWord } from './qa-picker.js';
+import { BROWSER_ICON, fetchQaBrowser, openQaPicker, stepsWord } from './qa-picker.js';
 
 const FOLD_KEY = 'orcQaRailFolded';
 const svg = (paths, width = 1.6, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const SIDEBAR_ICON = svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>');
 const SWITCH_ICON = svg('<path d="M4 8h14l-3.5-3.5"/><path d="M20 16H6l3.5 3.5"/>');
-const BROWSER_ICON = svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M6 6.5h.01M8.5 6.5h.01"/>');
 const CHECK_ICON = svg('<path d="m5 12 5 5 9-10"/>', 2.2);
 
 function stored(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
-export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, openRun, onLayout = () => {} }) {
+export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, openRun, onLayout = () => {}, onSwap = null, isActive = () => true, embedded = false, railId = 'qa-rail' }) {
   let menu = null;
+  const ac = new AbortController();
+  const { signal } = ac;
 
   const strip = document.createElement('nav');
   strip.className = 'qa-fold-strip';
   strip.setAttribute('aria-label', 'QA');
-  strip.innerHTML = `<button type="button" class="qa-icon-btn" data-qa-fold aria-label="Show sidebar" title="Show sidebar" aria-controls="qa-rail" aria-expanded="false">${SIDEBAR_ICON}</button>
+  strip.innerHTML = `<button type="button" class="qa-icon-btn" data-qa-fold aria-label="Show sidebar" title="Show sidebar" aria-controls="${railId}" aria-expanded="false">${SIDEBAR_ICON}</button>
     <button type="button" class="qa-icon-btn" data-qa-switch aria-label="Switch QA environment" title="Switch QA environment" aria-haspopup="menu" aria-expanded="false">${SWITCH_ICON}</button>
     <button type="button" class="qa-icon-btn" data-qa-another aria-label="Open another" title="Open another">${BROWSER_ICON}</button>`;
-  root.prepend(strip);
+  if (!embedded) root.prepend(strip);
 
   const folded = () => root.hasAttribute('data-rail-folded');
   function setFolded(fold, { save = true } = {}) {
@@ -42,12 +43,15 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
   // its place, and a browser loads the run's page in this tab.
   function swap(id) {
     if (!id || id === runId) return;
+    if (onSwap) return onSwap(id);
     if (native()) post({ action: 'swap', runId: id });
     else location.assign('/qa/' + encodeURIComponent(id));
   }
 
   function openAnother() {
     closeMenu();
+    // Inside Orc the QA page is the place to choose; a window of its own has no page.
+    if (embedded) return openRun('qa');
     openQaPicker({
       onToggle: onLayout,
       onPick: pick => (pick.kind === 'review' ? openRun(pick.hash) : swap(pick.runId)),
@@ -77,6 +81,7 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
   // The rail can be redrawn while the menu is open. Find the visible
   // button again, including when a folded rail stacks above the pane.
   function switchButton() {
+    if (embedded) return root.querySelector('[data-qa-switch]');
     return strip.getClientRects().length ? strip.querySelector('[data-qa-switch]') : root.querySelector('.qa-rail [data-qa-switch]');
   }
 
@@ -108,12 +113,7 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
     root.querySelectorAll('[data-qa-switch]').forEach(node => node.setAttribute('aria-expanded', 'true'));
     onLayout();
     menu.querySelector('[role^="menuitem"]')?.focus();
-    fetch('/api/qa/browser', { cache: 'no-store' })
-      .then(async response => {
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(body.error || 'Orc couldn’t list the QA environments.');
-        return body;
-      })
+    fetchQaBrowser()
       .then(body => { if (menu) fill(body, current()); })
       .catch(failure => {
         if (!menu) return;
@@ -134,7 +134,9 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
 
   let currentRun = () => null;
   document.addEventListener('click', event => {
+    if (!isActive()) return;
     const target = event.target.closest?.('[data-qa-fold], [data-qa-switch], [data-qa-another], .qa-switch-row');
+    if (target && !root.contains(target)) return;
     if (!target) {
       if (menu && !menu.contains(event.target)) closeMenu();
       return;
@@ -146,9 +148,9 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
       closeMenu();
       swap(target.dataset.run);
     }
-  });
+  }, { signal });
   document.addEventListener('keydown', event => {
-    if (!menu) return;
+    if (!menu || !isActive()) return;
     const items = [...menu.querySelectorAll('[role^="menuitem"]')];
     const at = items.indexOf(document.activeElement);
     if (event.key === 'Escape') {
@@ -159,16 +161,24 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
       const next = (at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       items[next]?.focus();
     } else if (event.key === 'Tab') closeMenu();
-  });
-  window.addEventListener('resize', place);
+  }, { signal });
+  window.addEventListener('resize', () => { if (isActive()) place(); }, { signal });
 
   return {
     button() {
-      return `<button type="button" class="qa-switch" data-qa-switch data-act="switch-environment" aria-haspopup="menu" aria-expanded="${Boolean(menu)}">Switch environment</button>`;
+      const chevron = embedded ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' : '';
+      return `<button type="button" class="qa-switch" data-qa-switch data-act="switch-environment" aria-haspopup="menu" aria-expanded="${Boolean(menu)}">Switch environment${chevron}</button>`;
     },
     place,
     foldButton() {
-      return `<button type="button" class="qa-icon-btn qa-fold-btn" data-qa-fold aria-label="Hide sidebar" title="Hide sidebar" aria-controls="qa-rail" aria-expanded="true">${SIDEBAR_ICON}</button>`;
+      const label = embedded ? 'Hide steps' : 'Hide sidebar';
+      return `<button type="button" class="qa-icon-btn qa-fold-btn" data-qa-fold aria-label="${label}" title="${label}" aria-controls="${railId}" aria-expanded="true">${SIDEBAR_ICON}</button>`;
+    },
+    closeMenu,
+    dispose() {
+      closeMenu();
+      ac.abort();
+      strip.remove();
     },
     // What the menu says about this window while its app is not up.
     current(fn) { currentRun = fn; },

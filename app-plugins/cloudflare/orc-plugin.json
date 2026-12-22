@@ -1,0 +1,15 @@
+{
+  "apiVersion": 3,
+  "id": "cloudflare",
+  "name": "Cloudflare",
+  "version": "1.0.0",
+  "description": "Connect your Cloudflare account with one button. Chat shows each deploy of your sites until it is live, and Orc can deploy a site after each merge when you switch that on.",
+  "icon": "icon.png",
+  "pairedSwitch": false,
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py",
+    "commands": {"orc-cloudflare": "orc-cloudflare"},
+    "skills": ["skills/orc-cloudflare"]
+  }
+}

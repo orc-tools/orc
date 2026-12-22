@@ -6,6 +6,7 @@
 import { $, afterFirstPaint, esc, toast } from './core.js';
 import { revealInFinder } from './finder.js';
 import { prefillNewConversation } from './panel-navigation.js';
+import { showInFileManagerLabel } from './platform.js';
 
 const DEFAULT_GB = 40;
 const LIMIT_CHOICES = [20, 40, 80, 160];
@@ -18,8 +19,6 @@ const CHECK_EVERY_MS = 30 * 60 * 1000;
 // New conversation's project value for "No project": these folders are Orc's
 // own, not a repository's.
 const NO_PROJECT = '';
-
-const showLabel = () => (window.ORC_INSTANCE?.windows ? 'Show in Explorer' : 'Show in Finder');
 
 // Decimal units, as Finder counts.
 export function formatSize(bytes) {
@@ -133,7 +132,7 @@ export function storageUsageHtml(usage, limitBytes = usage.limitBytes) {
       <span class="storage-usage-name">${esc(folder.label)}</span>
       ${folderSizeHtml(folder.bytes, usage.totalBytes)}
       ${folder.hint ? `<small>${esc(folder.hint)}</small>` : ''}
-      <span class="storage-usage-actions"><button type="button" class="storage-usage-reveal" data-storage-reveal="${esc(folder.path)}">${showLabel()}</button><button type="button" class="storage-usage-reveal" data-storage-optimize="${index}" aria-label="Optimize ${esc(folder.label)}">Optimize</button>${cleanHtml(folder, usage)}</span>
+      <span class="storage-usage-actions"><button type="button" class="storage-usage-reveal" data-storage-reveal="${esc(folder.path)}">${showInFileManagerLabel()}</button><button type="button" class="storage-usage-reveal" data-storage-optimize="${index}" aria-label="Optimize ${esc(folder.label)}">Optimize</button>${cleanHtml(folder, usage)}</span>
     </li>`).join('');
   return `<div class="storage-usage-head"><p class="settings-subblock-title">Space Orc uses</p>${totalHtml(usage, limitBytes)}</div>
     ${rows ? `<ul class="storage-usage-list" role="list" aria-label="Folders and their share of Orc's storage">${rows}</ul>` : ''}`;

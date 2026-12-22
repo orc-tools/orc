@@ -1,10 +1,12 @@
+import { currentLaptopId, laptops, laptopLabel, linkedSidebar, laptopArrival, onLinkedLaptopsChecked, openLaptop, refForRunId, resolveTransferRunId, warmLaptop } from './linked-runs.js';
 // orc-ui: Saved filter views, the filter menu, search, and the run list.
 
 import { clearFailedRead, markRunRead, refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
 import { chatTabAvailable } from './chat-timeline.js';
 import { landingTab, openSameRunPlan } from './plan-reveal.js';
-import { matchingPrUrl, prBadgeHtml, prQuery, resolvePrUrls } from './pr-badge.js';
-import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, CONTROL_KEY } from './core.js';
+import { matchingPrUrl, prBadgeHtml, prQuery, prReviewCardHtml, resolvePrUrls } from './pr-badge.js';
+import { bindHoverCard } from './hover-card.js';
+import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, needsYouLampHtml, CONTROL_KEY } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { cachedConfigData, normPath } from './config-data.js';
 import { effortLabel } from './launch-options.js';
@@ -13,11 +15,14 @@ import { knownHarnesses } from './harnesses.js';
 import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
 import { isDesignRun, externalReviewAuthor, groupCountsLabel, groupWaitLabel, groupStepOf, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
 import { waitForPaneClosed } from './session-close.js';
+import { JOB_VERBS, jobRole } from './orchestrate-routes.js';
 import { shortcutMatches } from './shortcuts.js';
 import { flushManualSteps } from './manual-steps-state.js';
 import { paintedFunMode } from './fun-modes.js';
 import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-components.js';
-import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereHtml } from './run-content-search.js';
+import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, retryContentSearch, whereHtml } from './run-content-search.js';
+import { activeFilterToken, buildAgeOptions, buildProjectOptions, matchesAgeFilter, matchesProjectFilter, parseSearchQuery, replaceFilterToken } from './search-filters.js';
+import { checkTerminals, confirmSettle, settleScope } from './settle-preview.js';
 import { PHONE_MEDIA } from './layout-media.js';
 // [{ id, name, conds: [{ key, op: 'is'|'not'|'any', value }] }] —
 // persisted so filters survive a refresh. Single-value operators keep string
@@ -27,7 +32,16 @@ import { PHONE_MEDIA } from './layout-media.js';
 // project=rails). `groups` is an array of groups, each an array of conds.
 // orchestration.py's ROLES; each has a branch-line colour in index.html
 // The sidebar on a machine that has never started a run.
+// A reviewed PR chip in a run row names who picked it up or approved it.
+if (globalThis.document?.addEventListener) {
+  bindHoverCard(document, '#list .pr-tag[data-review]', chip => {
+    const run = runById(chip.closest('.run')?.dataset.id);
+    return run ? prReviewCardHtml(run.meta, chip.getAttribute('href')) : '';
+  });
+}
+
 const NO_RUNS_HTML = '<p><strong>No runs yet</strong></p><p>Your first plan will show up here.</p>';
+const HIDDEN_LAPTOPS_EMPTY_HTML = '<p><strong>No runs shown</strong></p><p>Runs from hidden laptops are hidden.</p>';
 const WORKER_ROLE_LABELS = {
   research: 'Research', implementation: 'Implementation', review: 'Review',
   design: 'Design', test: 'Test', general: 'General',
@@ -245,7 +259,7 @@ function loadRunIds(key) {
 }
 // Runs used to be pinnable in the sidebar; clear the list they were kept in.
 try { localStorage.removeItem('orcPinnedRunIds'); } catch (e) {}
-const GROUP_LABELS = { project: 'Project', none: 'None' };
+const GROUP_LABELS = { project: 'Project', laptop: 'Laptop', none: 'None' };
 const SORT_LABELS = {
   newest: 'Newest',
   oldest: 'Oldest',
@@ -359,6 +373,21 @@ export function clearPriorityRoot(id) {
   announce(`Removed ${priorityRunTitle(id)} from the priority order`);
   return true;
 }
+// A slow interrupt must not hold the list open. Keep provisional moves out
+// of localStorage so another client cannot import a refused cancellation.
+const cancelling = new Map();
+export function beginCancel(id) {
+  const pending = { at: Date.now() };
+  cancelling.set(id, pending);
+  const open = decodeURIComponent(location.hash.slice(1).split('/')[0]) === id;
+  if (open) location.hash = 'new';
+  const allSettled = renderList();
+  if (open && allSettled) setSidebarOpen(false);
+  return () => {
+    if (cancelling.get(id) === pending) cancelling.delete(id);
+  };
+}
+
 let settledAt = {};
 {
   let parsed = null;
@@ -372,24 +401,24 @@ let settledAt = {};
 // A review still open under a parent that finished on its own has no listed
 // row to sit beneath, so it takes a top-level row of its own. A parent settled
 // by hand takes its reviews to the shelf with it.
-function strandedReviewIds(byId) {
-  return new Set(runs.filter(run => {
-    const parent = reviewParent(run, runs, byId);
-    return parent && !(parent.id in settledAt) && !(run.id in settledAt)
+function strandedReviewIds(byId, list = runs, marks = settledAt) {
+  return new Set(list.filter(run => {
+    const parent = reviewParent(run, list, byId);
+    return parent && !(parent.id in marks) && !(run.id in marks)
       && isSidebarDone(parent.meta || {}, parent.files || [])
       && !isSidebarDone(run.meta || {}, run.files || []);
   }).map(run => run.id));
 }
-function inheritedSettledReviewIds(stranded = strandedReviewIds(), byId = new Map(runs.map(run => [run.id, run]))) {
+function inheritedSettledReviewIds(stranded = strandedReviewIds(), byId = new Map(runs.map(run => [run.id, run])), marks = settledAt) {
   const result = new Set();
-  for (const run of runs) {
+  for (const run of byId.values()) {
     if (stranded.has(run.id)) continue;
     let current = run;
     const seen = new Set([run.id]);
     while (isLocalReviewRun(current.meta)) {
       const parent = byId.get(current.meta.parentRunId);
       if (!parent || seen.has(parent.id)) break;
-      if (parent.id in settledAt || isSidebarDone(parent.meta || {}, parent.files || [])) {
+      if (parent.id in marks || isSidebarDone(parent.meta || {}, parent.files || [])) {
         result.add(run.id);
         break;
       }
@@ -472,14 +501,18 @@ function queueSettledRequest(task) {
   settledQueue = result.catch(() => {});
   return result;
 }
-async function requestSettledState(data) {
+async function requestSettledState(data, expectedPlan) {
   const headers = !data && lastSidebarSettledEtag ? { 'If-None-Match': lastSidebarSettledEtag } : undefined;
   const response = await fetch('/api/sidebar-settled', {
     cache: 'no-store', signal: AbortSignal.timeout(data ? 15000 : 5000),
     ...(headers ? { headers } : {}),
-    ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}),
+    ...(data ? { method: 'POST', headers: {
+      'Content-Type': 'application/json',
+      ...(expectedPlan ? { 'X-Orc-Settle-Plan': expectedPlan } : {}),
+    }, body: JSON.stringify(data) } : {}),
   });
   if (response.status === 304) return false;
+  if (response.status === 412) throw new Error('The paired plan changed', { cause: 'plan-changed' });
   if (response.status === 409) {
     // The host refuses to settle a run whose steps for the user are not ticked.
     const refusal = new Error('Settle refused');
@@ -495,6 +528,9 @@ async function requestSettledState(data) {
   // is written only when the answer differs from the one already held.
   if (JSON.stringify(next) === JSON.stringify(settledAt)) return false;
   settledAt = next;
+  for (const id of cancelling.keys()) {
+    if (id in next) cancelling.delete(id);
+  }
   try { localStorage.setItem(SETTLED_RUNS_KEY, JSON.stringify(settledAt)); } catch (e) {}
   if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     document.dispatchEvent(new CustomEvent('orc:settled-changed'));
@@ -514,14 +550,15 @@ export function syncSettledRuns(expectedEtag = null) {
     return requestSettledState();
   }).catch(() => false);
 }
-async function toggleSettledRun(id, settled = !(id in settledAt)) {
+async function toggleSettledRun(id, settled = !(id in settledAt), expectedPlan) {
   clearRunWarning(id, { kind: 'action', render: true });
   return queueSettledRequest(async () => {
     await importSettledRuns();
-    await requestSettledState({ runId: id, settled });
+    await requestSettledState({ runId: id, settled }, expectedPlan);
     runWarnings.delete(id);
     return true;
   }).catch(error => {
+    if (error.cause === 'plan-changed') return 'plan-changed';
     if (error.reason) {
       const steps = openManualSteps(runs.find(run => run.id === id)?.meta);
       const count = steps || stepsCountFromReason(error.reason);
@@ -579,28 +616,10 @@ export const isSettledByHand = id => id in settledAt;
 // leaves for the shelf ahead of the page, so the settle scene has the gap to
 // close.
 let leavingRunId = null;
-export function groupedPlanBuild(plan, byId = null) {
+export function groupedPlanBuild(plan, byId = null, marks = settledAt) {
   const build = pairedBuildOf(plan, runs, byId);
-  if (build && (isSettledByHand(plan.id) || !isSettledByHand(build.id))) return build;
+  if (build && (plan.id in marks || !(build.id in marks))) return build;
   return null;
-}
-// A review settles with the run it reviews, so it is never offered. An
-// Orchestrate worker, with all beneath it, is listed only inside its parent,
-// so it settles with the parent unasked.
-function unsettledDescendants(run) {
-  const found = new Map();
-  const collect = (parentId, underWorker) => runs.forEach(child => {
-    if ((child.meta || {}).parentRunId !== parentId || child.id === run.id || found.has(child.id)) return;
-    const worker = underWorker || isOrchestrationWorker(child.meta);
-    found.set(child.id, { child, worker });
-    collect(child.id, worker);
-  });
-  collect(run.id, false);
-  const open = [...found.values()].filter(({ child }) => !(child.id in settledAt) && !isLocalReviewRun(child.meta));
-  return {
-    workers: open.filter(entry => entry.worker).map(entry => entry.child),
-    offered: open.filter(entry => !entry.worker).map(entry => entry.child),
-  };
 }
 // A Your turn run whose branch never left where it started leaves no work
 // behind, so it settles unasked. When Orc can't tell, it still asks.
@@ -609,64 +628,56 @@ async function branchUnchanged(id) {
   const data = response?.ok ? await response.json().catch(() => null) : null;
   return data?.changes === false;
 }
-// Whether settling this run (or its companions / unsettled children) would
-// stop a command running in a terminal. When Orc can't tell, it still warns.
-async function activeTerminals(run, workers = [], offered = []) {
-  if (run.meta?.remote) return { run: false, child: false };
-  const also = [...workers, ...offered].filter(c => !c.meta?.remote).map(c => c.id);
-  const query = also.length ? `?also=${encodeURIComponent(also.join(','))}` : '';
-  const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/active-terminals${query}`).catch(() => null);
-  const data = response?.ok ? await response.json().catch(() => null) : null;
-  if (!data || typeof data.busy !== 'boolean') return { run: true, child: false };
-  if (!data.busy) return { run: false, child: false };
-  const offeredIds = new Set(offered.map(c => c.id));
-  const busyIds = Array.isArray(data.runIds) ? data.runIds : [];
-  const child = busyIds.some(id => offeredIds.has(id));
-  const runBusy = !busyIds.length || busyIds.some(id => !offeredIds.has(id));
-  return { run: runBusy, child };
+// Compare identities, not sidebar order. A refresh can finish while the host
+// checks terminals, so never apply an answer to a different group.
+function scopeKey(scope) {
+  const key = r => [r.id, !!r.meta?.remote, presentRun(r).state.key];
+  const members = group => group.map(key).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([key(scope.run), members(scope.workers), members(scope.offered)]);
 }
-function settleConfirmReason(stateLabel, childCount, { activeTerminal = false, childActiveTerminal = false } = {}) {
-  const children = childCount === 1 ? "1 child run that isn't settled" : `${childCount} child runs that aren't settled`;
-  if (!activeTerminal && !childActiveTerminal) {
-    return !childCount ? `isn't done (${stateLabel}). Settle it anyway?`
-      : stateLabel ? `isn't done (${stateLabel}) and has ${children}. Settle it anyway?`
-      : `has ${children}. Settle them with it?`;
-  }
-  if (activeTerminal) {
-    if (!childCount) {
-      return stateLabel
-        ? `isn't done (${stateLabel}) and has an active terminal running, which settling will stop. Settle it anyway?`
-        : 'has an active terminal running, which settling will stop. Settle it anyway?';
+
+async function inspectSettlement(id, previous = null) {
+  const read = () => {
+    const run = runs.find(r => r.id === id);
+    return run && !(id in settledAt) ? settleScope(run, runs, settledAt) : null;
+  };
+  let scope = read();
+  while (scope) {
+    const key = scopeKey(scope);
+    const { state, unfinished } = presentRun(scope.run);
+    const [terminals, unchanged] = await Promise.all([
+      checkTerminals(scope),
+      !previous && unfinished && state.key === 'idle' ? branchUnchanged(id) : false,
+    ]);
+    scope = read();
+    if (!scope || scopeKey(scope) !== key) continue;
+    const plans = new Map();
+    for (const [buildId, planId] of terminals.plans) {
+      plans.set(buildId, runs.find(r => r.id === planId) || { id: planId, meta: {} });
     }
-    return stateLabel
-      ? `isn't done (${stateLabel}), has ${children}, and has an active terminal running, which settling will stop. Settle it anyway?`
-      : `has ${children} and an active terminal running, which settling will stop. Settle it anyway?`;
+    const changed = previous && (key !== previous.key || plans.size !== previous.plans.size
+      || [...plans].some(([id, plan]) => previous.plans.get(id)?.id !== plan.id)
+      || (terminals.unknown && !previous.terminals.unknown)
+      || [...terminals.busy].some(rid => !previous.terminals.busy.has(rid)));
+    const confirm = (unfinished && !unchanged) || scope.offered.length || terminals.unknown || terminals.busy.size;
+    return { ...scope, key, plans, terminals, changed, confirm };
   }
-  return stateLabel
-    ? `isn't done (${stateLabel}) and has ${children} (one with an active terminal running, which settling will stop). Settle it anyway?`
-    : `has ${children} (one with an active terminal running, which settling will stop). Settle them with it?`;
+  return null;
 }
-// Resolves 'run' or 'all' for the two Settle buttons; Cancel, Escape and any other close resolve null.
-function confirmSettle(title, stateLabel, childCount, { activeTerminal = false, childActiveTerminal = false } = {}) {
-  const dialog = $('settle-confirm-dialog');
-  $('settle-confirm-name').textContent = title;
-  $('settle-confirm-reason').textContent = settleConfirmReason(stateLabel, childCount, {
-    activeTerminal,
-    childActiveTerminal,
-  });
-  $('settle-confirm-ok').textContent = childCount ? 'Just this run' : 'Settle';
-  $('settle-confirm-ok').classList.toggle('danger', activeTerminal);
-  $('settle-confirm-all').hidden = !childCount;
-  $('settle-confirm-all').classList.toggle('danger', activeTerminal || childActiveTerminal);
-  return new Promise(resolve => {
-    let choice = null;
-    $('settle-confirm-ok').onclick = () => { choice = 'run'; dialog.close(); };
-    $('settle-confirm-all').onclick = () => { choice = 'all'; dialog.close(); };
-    $('settle-confirm-cancel').onclick = () => dialog.close();
-    dialog.addEventListener('close', () => resolve(choice), { once: true });
-    dialog.show();
-  });
+
+let checkingSettlement = false;
+async function chooseSettlement(id, changed = false) {
+  if (checkingSettlement) return null;
+  checkingSettlement = true;
+  try {
+    const scope = await inspectSettlement(id);
+    return scope && (scope.confirm || changed)
+      ? await confirmSettle(scope, previous => inspectSettlement(id, previous), changed) : scope;
+  } finally {
+    checkingSettlement = false;
+  }
 }
+
 async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
   if (settled) await flushManualSteps(id);
   const listed = runs.find(r => r.id === id);
@@ -677,30 +688,29 @@ async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
   if (openSteps) {
     return showStepsLeft(run.id, stepsWarningText(openSteps));
   }
-  const { state, unfinished: notDone } = presentRun(run);
-  // A step's run under its plan settles its own runs with it, as a top-level run does.
-  const { workers, offered } = settled && (!run.meta?.parentRunId || groupStepOf(run.meta, run.id) !== null)
-    ? unsettledDescendants(run) : { workers: [], offered: [] };
-  const [unchanged, terminalBusy] = settled
-    ? await Promise.all([
-      notDone && state.key === 'idle' ? branchUnchanged(run.id) : false,
-      activeTerminals(run, workers, offered),
-    ])
-    : [false, { run: false, child: false }];
-  const unfinished = settled && notDone && !unchanged;
-  const choice = settled && (unfinished || offered.length || terminalBusy.run)
-    ? await confirmSettle(title, unfinished ? state.label : '', offered.length, {
-      activeTerminal: terminalBusy.run,
-      childActiveTerminal: terminalBusy.child,
-    }) : 'run';
+  let choice = settled ? await chooseSettlement(id) : { workers: [], offered: [] };
   if (!choice) return false;
   const plan = settled && !run.meta?.parentRunId && runs.find(r => r.id === run.meta?.planRunId);
   const planWasSettled = plan && isSettledByHand(plan.id);
-  if (!await toggleSettledRun(run.id, settled)) return false;
+  const expectedPlan = target => settled && !target.meta?.remote && (choice.plans.get(target.id)?.id || '-');
+  let result = await toggleSettledRun(run.id, settled, expectedPlan(run));
+  if (result === 'plan-changed') {
+    choice = await chooseSettlement(id, true);
+    if (!choice) return false;
+    result = await toggleSettledRun(run.id, settled, expectedPlan(run));
+  }
+  if (result === 'plan-changed') return setRunWarning(id, 'The paired plan changed. Try settling again.');
+  if (!result) return false;
+  const { workers, offered, include } = choice;
   const settledNow = run.id in settledAt;
   const children = [];
-  for (const child of settledNow ? [...workers, ...(choice === 'all' ? offered : [])] : []) {
-    if (!await toggleSettledRun(child.id, true)) break;
+  for (const child of settledNow ? [...workers, ...(include ? offered : [])] : []) {
+    const saved = await toggleSettledRun(child.id, true, expectedPlan(child));
+    if (saved === 'plan-changed') {
+      setRunWarning(child.id, 'The paired plan changed. Settle this run separately.');
+      break;
+    }
+    if (!saved) break;
     forgetSettleUndo(child.id);
     children.push({ id: child.id });
     closeSettledSession(child);
@@ -727,7 +737,10 @@ export async function toggleSettle(id, { unsettle = false, control = null } = {}
   const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { row: open ? null : row });
   if (!await settled) {
     // a refresh while the confirm was open replaced the button it hands focus back to
-    if (control && !control.isConnected) [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id)?.focus();
+    if (location.hash === startHash && (control || row?.querySelector('.run-options')?.offsetWidth)) {
+      const trigger = control?.isConnected ? control : [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id);
+      (trigger?.offsetWidth ? trigger : trigger?.closest('.run')?.querySelector('.run-options') || $('search'))?.focus();
+    }
     return false;
   }
   if (location.hash !== startHash) return true;
@@ -872,7 +885,7 @@ export function matchesConds(meta, groups, runId = '', files = []) {
     const matchesValue = value => {
       if (c.key === 'session-status') return sessionStatus(meta) === value;
       if (c.key === 'conversation') return isOpenConversation(meta, files) === (value === 'open');
-      if (c.key === 'settled') return (runId in settledAt) === (value === 'true');
+      if (c.key === 'settled') return (runId in settledAt && !meta.planProgress?.addedWork) === (value === 'true');
       if (c.key === 'done') return isSidebarDone(meta, files) === (value === 'true');
       if (c.key === 'attention') return needsAttention(meta) === (value === 'true');
       if (c.key === 'outcome') return isQuestionRun(meta, files) === (value === 'answered');
@@ -896,6 +909,7 @@ export function matchesConds(meta, groups, runId = '', files = []) {
         return hasForks === (value === 'true');
       }
       if (c.key === 'model') return runHarness(meta) === value;
+      if (c.key === 'feature') return (meta.feature || '') === value;
       return true;   // unknown key: neutral, ignored
     };
     if (c.op === 'any') return Array.isArray(c.value) && c.value.some(matchesValue);
@@ -1095,6 +1109,16 @@ function runAgeDate(r, now) {
   const date = new Date(ms);
   return Number.isNaN(date.getTime()) ? null : date;
 }
+// What a list of runs says under a title: how the run stands and how long ago
+// it moved, since its folder name says neither. An Evals candidate leads with
+// its model, as its title repeats its parent's.
+export function runSummary(run, { project = false, now = Date.now() } = {}) {
+  const parentId = run.meta?.parentRunId;
+  const candidate = parentId ? evalsCandidateLabel(run.id, runs.find(r => r.id === parentId)?.meta) : '';
+  const date = runAgeDate(run, now);
+  return [candidate, stateText(presentRun(run, { now }).state), date && compactAge(date, new Date(now)), project && runProject(run).label]
+    .filter(Boolean).join(' · ');
+}
 function runAgeHtml(r, now) {
   const date = runAgeDate(r, now);
   if (!date) return '';
@@ -1136,28 +1160,40 @@ export function projectOrderKeys() {
   return (typeof sidebarProjectOrder === 'undefined' ? [] : sidebarProjectOrder).map(p => String(p).toLowerCase());
 }
 // Query tolerance: 0 = substring hit, or every word of the query found in
-// any order ("search sidebar" for "Sidebar search"), 1 = loose (in-order
-// characters) hit, -1 = miss. Loose matching is what lets a half-remembered or
-// mistyped query ("cmk plt") still land on the run; word hits stay ranked above
-// it. (The Settings matcher's typo tolerance costs 200ms a key over 5,000 runs.)
-// ponytail: subsequence over a handful of short fields — no scoring library.
+// any order ("search sidebar" for "Sidebar search"), 1 = loose hit, -1 = miss.
+// A loose hit is what lets a half-remembered or mistyped word ("cmk plt") still
+// land on the run; word hits stay ranked above it. Each typed word has to sit
+// in one word of the run's name, so letters scattered over a title or a folder
+// path never match. (The Settings matcher's typo tolerance costs 200ms a key
+// over 5,000 runs.)
+// ponytail: subsequence over a handful of short words — no scoring library.
 function subsequenceOf(needle, hay) {
   let i = 0;
   for (let j = 0; j < hay.length && i < needle.length; j++) if (hay[j] === needle[i]) i++;
   return i === needle.length;
 }
+// Inside the word, or its letters in order from the same first letter, in a word
+// no more than about twice as long.
+function looseHit(typed, word) {
+  return word.includes(typed) || (typed.length >= 3 && word[0] === typed[0]
+    && word.length <= typed.length * 2 + 1 && subsequenceOf(typed, word));
+}
 // A run's searchable text, lowercased once rather than on every key. A rename
 // or a phase change edits meta in place, so the cache holds the values it
-// lowercased and redoes them when one differs. The first three are its name.
+// lowercased and redoes them when one differs. The first three are its name,
+// whose words are what a loose hit looks in.
 const searchFieldCache = new WeakMap();
 function searchFields(r) {
   const meta = r.meta || {};
-  const source = [r.id, meta.title, meta.sourceRef, meta.phase, meta.branch, runProjectPath(r)];
+  const source = [r.originalId || r.id, meta.title, meta.sourceRef, meta.phase, meta.branch, runProjectPath(r),
+    typeof laptops === 'undefined' ? '' : laptops.find(item => r.owner ? item.id === r.owner : item.current)?.name];
   const cached = r.meta && searchFieldCache.get(r.meta);
-  if (cached && cached.source.every((value, index) => value === source[index])) return cached.fields;
+  if (cached && cached.source.every((value, index) => value === source[index])) return cached;
   const fields = source.map(v => (v ? String(v).toLowerCase() : ''));
-  if (r.meta) searchFieldCache.set(r.meta, { source, fields });
-  return fields;
+  const words = fields.slice(0, 3).flatMap(v => v.split(/[^\p{L}\p{N}]+/u)).filter(Boolean);
+  const entry = { source, fields, words };
+  if (r.meta) searchFieldCache.set(r.meta, entry);
+  return entry;
 }
 function hasEveryWord(fields, q) {
   const words = q.split(/\s+/).filter(Boolean);
@@ -1168,21 +1204,22 @@ export function queryRank(r, q) {
     const query = prQuery(q);
     if (query) return matchingPrUrl(resolvePrUrls(r.meta).urls, query) ? 0 : -1;
   }
-  const fields = searchFields(r);
+  const { fields, words } = searchFields(r);
   if (fields.some(v => v && v.includes(q)) || hasEveryWord(fields, q)) return 0;
-  return fields.some(v => v && subsequenceOf(q, v)) ? 1 : -1;
+  const typed = q.split(/\s+/).filter(Boolean);
+  return typed.length && typed.every(t => words.some(w => looseHit(t, w))) ? 1 : -1;
 }
 function matchesQuery(r, q) {
   return queryRank(r, q) >= 0;
 }
 // Sidebar relevance, lower is better: the query in the run's own name, then
-// in another field it carries (branch, phase, project path), then as a fuzzy
-// subsequence. An ancestor pulled in only for context never counts.
+// in another field it carries (branch, phase, project path), then as a loose
+// hit. An ancestor pulled in only for context never counts.
 function searchTier(r, q) {
   const rank = queryRank(r, q);
   if (rank < 0) return Infinity;
   if (rank > 0) return 2;
-  const name = searchFields(r).slice(0, 3);
+  const name = searchFields(r).fields.slice(0, 3);
   return name.some(v => v && v.includes(q)) || hasEveryWord(name, q) ? 0 : 1;
 }
 // ---- settled shelf ----
@@ -1206,6 +1243,7 @@ function drawerMotionNow() {
   return elapsed < DRAWER_MS[drawerMotion.dir] ? { dir: drawerMotion.dir, elapsed } : null;
 }
 function setSettledExpanded(open) {
+  cancelPendingScrollRestore();
   settledExpanded = open;
   if (open) settledLimit = SETTLED_FIRST_PAGE;
   try { localStorage.setItem(SETTLED_EXPANDED_KEY, open ? '1' : '0'); } catch (e) {}
@@ -1222,9 +1260,15 @@ const expandedForkRuns = new Set();
 const SEARCH_PAGE = 50;
 let searchLimit = SEARCH_PAGE;
 let listedQuery = '';
+let listedRawQuery = '';
 let insideLimit = 0;
 let searchDrawn = 0;
 let searchMatched = 0;
+let searchFilterPickerOpen = false;
+let searchFilterState = null;
+let searchFilterActiveIndex = 0;
+let searchFilterDismissed = null;
+let searchFilterAnnounceTimer;
 // Typing draws the list once it pauses this long, not on every key.
 const SEARCH_DEBOUNCE_MS = 150;
 let searchRenderTimer;
@@ -1238,17 +1282,17 @@ function searchShownText() {
     : `${$('count').textContent} runs shown`;
 }
 // A search spans every run, so it leaves nothing to settle.
-export function settledRuns(shownIds, q, now, byId, inheritedIds) {
+export function settledRuns(shownIds, q, now, byId, inheritedIds, list = runs, marks = settledAt) {
   if (q) return [];
   byId ??= new Map(runs.map(run => [run.id, run]));
   inheritedIds ??= inheritedSettledReviewIds(undefined, byId);
-  const filtered = runs.filter(r => !reviewParent(r, runs, byId) && !shownIds.has(r.id)
-    && (r.id in settledAt || inheritedIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || [])));
+  const filtered = list.filter(r => !reviewParent(r, list, byId) && !shownIds.has(r.id)
+    && (r.id in marks || inheritedIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || [])));
   const settledTimes = new Map();
   const startedTimes = new Map();
   for (const r of filtered) {
-    settledTimes.set(r.id, settledAt[r.id] ?? (runActivity(r, now) || 0));
-    startedTimes.set(r.id, runStarted(r, runs, byId));
+    settledTimes.set(r.id, marks[r.id] ?? (runActivity(r, now) || 0));
+    startedTimes.set(r.id, runStarted(r, list, byId));
   }
   return filtered.sort((a, b) => (settledTimes.get(b.id) - settledTimes.get(a.id))
     || (startedTimes.get(b.id) - startedTimes.get(a.id)));
@@ -1276,9 +1320,12 @@ function settledShelfHtml(settled, trees, renderRun, count) {
     <div id="settled-body" role="group" aria-labelledby="settled-head">${page.map(row => renderRun(row, true, true)).join('')}${more > 0 ? `<button id="settled-more" class="settled-more" type="button" data-key="settled-more">Show ${Math.min(more, SETTLED_PAGE)} more</button>` : ''}</div></div>`;
 }
 function clearFilters({ clearSearch, cleared }) {
+  cancelPendingScrollRestore();
   if (clearSearch) {
     cancelSearchPause();
     $('search').value = '';
+    searchFilterDismissed = null;
+    if (typeof closeSearchFilterPicker === 'function') closeSearchFilterPicker({ restoreList: false });
     syncSearchClear();
   } else { activeViewId = fallbackViewId(); saveActiveViewId(); updateFilterBtn(); }
   renderList();
@@ -1391,7 +1438,7 @@ let glidingScroller = null;
 // The row the list last scrolled to, and the scroller it sits in. Until the
 // reader moves the list, a redraw keeps this row where it landed.
 let keptRow = null;
-function cancelRevealAlign() {
+export function cancelRevealAlign() {
   if (revealAlignFrame) cancelAnimationFrame(revealAlignFrame);
   revealAlignFrame = 0;
   glidingRunId = null;
@@ -1400,12 +1447,204 @@ function cancelRevealAlign() {
     glidingScroller = null;
   }
 }
+const SEPARATE_SCROLL_KEY_PREFIX = 'orcSeparateSidebarScroll:';
+const INITIAL_HOLD_MS = 450;
+const LATE_ANCHOR_MS = 5000;
+let pendingScrollRestore = null;
+let separateRestoreChecked = false;
+let initialHoldActive = Boolean(typeof laptopArrival !== 'undefined' && laptopArrival);
+let initialHoldTimer = 0;
+let initialHoldTransferDone = !initialHoldActive;
+let initialHoldRunsReady = false;
+let initialHoldOwnerReady = !initialHoldActive;
+let initialHoldNeedsRender = false;
+let sidebarEditedDuringTransfer = false;
+
+function cancelPendingScrollRestore() {
+  if (!initialHoldTransferDone) sidebarEditedDuringTransfer = true;
+  pendingScrollRestore = null;
+}
+
+function armPendingScrollRestore(state) {
+  if (!state) return;
+  pendingScrollRestore = {
+    scrollTop: Number.isFinite(state.scrollTop) ? state.scrollTop : 0,
+    rawAnchor: state.anchor || null,
+    anchor: null,
+    drawerScroll: Number.isFinite(state.drawerScroll) ? state.drawerScroll : 0,
+    rawDrawerAnchor: state.drawerAnchor || null,
+    drawerAnchor: null,
+    rawExpandedForks: Array.isArray(state.expandedForks) ? state.expandedForks : null,
+    refsResolved: false,
+    skipReveal: Boolean(state.skipReveal),
+    preserveCollapsed: Boolean(state.preserveCollapsed),
+    until: null,
+  };
+  resolvePendingScrollRestoreRefs();
+}
+
+function resolvePendingScrollRestoreRefs() {
+  if (!pendingScrollRestore || pendingScrollRestore.refsResolved) return;
+  const currentId = typeof currentLaptopId === 'function' ? currentLaptopId() : null;
+  const resolveRef = raw => {
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof resolveTransferRunId !== 'function') return null;
+    const id = resolveTransferRunId(raw, currentId);
+    if (!id) return null;
+    return Number.isFinite(raw.offset) ? { id, offset: raw.offset } : null;
+  };
+  if (pendingScrollRestore.rawAnchor?.owner && !currentId) return;
+  if (pendingScrollRestore.rawDrawerAnchor?.owner && !currentId) return;
+  if (pendingScrollRestore.rawExpandedForks?.some(ref => ref?.owner) && !currentId) return;
+  pendingScrollRestore.anchor = resolveRef(pendingScrollRestore.rawAnchor);
+  pendingScrollRestore.drawerAnchor = resolveRef(pendingScrollRestore.rawDrawerAnchor);
+  if (pendingScrollRestore.rawExpandedForks) {
+    expandedForkRuns.clear();
+    for (const ref of pendingScrollRestore.rawExpandedForks) {
+      const id = typeof resolveTransferRunId === 'function' ? resolveTransferRunId(ref, currentId) : null;
+      if (id) expandedForkRuns.add(id);
+    }
+  }
+  pendingScrollRestore.refsResolved = true;
+}
+
+function applyAnchoredPosition(scroller, anchor, fallbackTop) {
+  if (!scroller || !scroller.isConnected || !scroller.clientHeight) return false;
+  const isDrawer = scroller.id === 'settled-body';
+  if (anchor?.id) {
+    const target = [...scroller.querySelectorAll('.run')].find(
+      el => el.dataset.id === anchor.id && Boolean(el.closest('#settled-body')) === isDrawer
+    );
+    if (target && target.getClientRects().length) {
+      const topEdge = scroller.getBoundingClientRect().top + scroller.clientTop;
+      const desiredTop = scroller.scrollTop + (target.getBoundingClientRect().top - topEdge) - anchor.offset;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const clamped = Math.max(0, Math.min(maxScroll, desiredTop));
+      if (Math.abs(scroller.scrollTop - clamped) > 0.5) scroller.scrollTop = clamped;
+      return true;
+    }
+  }
+  if (Number.isFinite(fallbackTop) && fallbackTop >= 0) {
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const clamped = Math.max(0, Math.min(maxScroll, fallbackTop));
+    if (Math.abs(scroller.scrollTop - clamped) > 0.5) scroller.scrollTop = clamped;
+  }
+  return false;
+}
+
+function releaseInitialHold() {
+  if (!initialHoldActive) return;
+  initialHoldActive = false;
+  if (initialHoldTimer) {
+    clearTimeout(initialHoldTimer);
+    initialHoldTimer = 0;
+  }
+  if (initialHoldNeedsRender) {
+    initialHoldNeedsRender = false;
+    renderList();
+  }
+}
+
+function maybeReleaseInitialHold() {
+  if (!initialHoldActive) return;
+  if (initialHoldTransferDone && initialHoldRunsReady && initialHoldOwnerReady) {
+    releaseInitialHold();
+  }
+}
+
+if (initialHoldActive) {
+  initialHoldTimer = setTimeout(releaseInitialHold, INITIAL_HOLD_MS);
+}
+
+export function captureSidebarSwitchState() {
+  const listEl = $('list');
+  const drawerEl = $('settled-drawer') && $('settled-body');
+  const currentId = typeof currentLaptopId === 'function' ? currentLaptopId() : null;
+  const refOf = id => (typeof refForRunId === 'function' ? refForRunId(id, currentId) : (id ? { owner: currentId, id } : null));
+  const anchorOf = scroller => {
+    const a = captureScrollAnchor(scroller);
+    if (!a) return null;
+    const ref = refOf(a.id);
+    if (!ref) return null;
+    const offset = Number.isFinite(a.offset)
+      ? a.offset
+      : a.top - (scroller.getBoundingClientRect().top + scroller.clientTop);
+    return { ...ref, offset: Math.round(offset * 100) / 100 };
+  };
+  const filter = activeViewId === CUSTOM_VIEW_ID ? customFilterGroups : filterViews.find(view => view.id === activeViewId)?.groups;
+  return {
+    group: sidebarGroupBy,
+    sort: sidebarSortBy,
+    query: $('search')?.value || '',
+    view: activeViewId,
+    filter,
+    settledExpanded,
+    settledLimit,
+    collapsedGroups: { ...collapsedGroups },
+    expandedForks: [...expandedForkRuns].map(refOf).filter(Boolean),
+    scrollTop: listEl ? listEl.scrollTop : 0,
+    anchor: listEl ? anchorOf(listEl) : null,
+    drawerScroll: drawerEl ? drawerEl.scrollTop : 0,
+    drawerAnchor: drawerEl ? anchorOf(drawerEl) : null,
+    skipReveal: true,
+  };
+}
+
+export function saveSeparateSidebarState(laptopId) {
+  try {
+    const key = `${SEPARATE_SCROLL_KEY_PREFIX}${laptopId || 'self'}`;
+    const state = captureSidebarSwitchState();
+    sessionStorage.setItem(key, JSON.stringify({
+      scrollTop: state.scrollTop,
+      anchor: state.anchor,
+      drawerScroll: state.drawerScroll,
+      drawerAnchor: state.drawerAnchor,
+      savedAt: Date.now(),
+    }));
+  } catch {}
+}
+
+export function restoreSeparateSidebarState(laptopId) {
+  if (separateRestoreChecked) return false;
+  separateRestoreChecked = true;
+  if (typeof laptopArrival !== 'undefined' && laptopArrival) return false;
+  const key = `${SEPARATE_SCROLL_KEY_PREFIX}${laptopId || 'self'}`;
+  const navType = typeof performance !== 'undefined' ? performance.getEntriesByType?.('navigation')?.[0]?.type : '';
+  if (navType === 'reload') {
+    try { sessionStorage.removeItem(key); } catch {}
+    return false;
+  }
+  const returning = Boolean(globalThis.orcLaptopArrival) || navType === 'back_forward';
+  if (!returning) return false;
+  let saved = null;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return false;
+    saved = JSON.parse(raw);
+    sessionStorage.removeItem(key);
+  } catch {
+    return false;
+  }
+  if (!saved || typeof saved !== 'object') return false;
+  armPendingScrollRestore({
+    scrollTop: saved.scrollTop,
+    anchor: saved.anchor,
+    drawerScroll: saved.drawerScroll,
+    drawerAnchor: saved.drawerAnchor,
+    skipReveal: true,
+    preserveCollapsed: false,
+  });
+  if (runsLoaded) renderList();
+  return true;
+}
+
 // The reader's own scroll, press or key wins over the list's. A Mac trackpad
 // sends wheel events that move nothing, as a gesture ends or a finger lands,
 // and those leave the glide running.
 function yieldRevealToReader(event) {
   if (event.type === 'wheel' && !event.deltaX && !event.deltaY) return;
   keptRow = null;
+  cancelPendingScrollRestore();
   cancelRevealAlign();
 }
 for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
@@ -1419,6 +1658,10 @@ export function followOpenRun(id) {
   followedRunId = revealPending = id;
   revealPendingInsets = null;
   cancelRevealAlign();
+  if (pendingScrollRestore?.skipReveal) {
+    if (!initialHoldActive) revealOpenRunRow(id, null, { instant: true });
+    return;
+  }
   revealOpenRunRow();
 }
 // Scrolls a run's row into view without opening it, as the run list's edge
@@ -1528,7 +1771,7 @@ function scheduleRevealAlign(id, row, scroller, fromTop, duration, insets = null
   };
   revealAlignFrame = requestAnimationFrame(step);
 }
-function revealOpenRunRow(id = revealPending, insets = revealPendingInsets) {
+function revealOpenRunRow(id = revealPending, insets = revealPendingInsets, { instant = false } = {}) {
   const list = $('list');
   // A collapsed sidebar lays out no list. The row is shown once it opens.
   if (!id || !list?.getClientRects?.().length) return;
@@ -1556,6 +1799,10 @@ function revealOpenRunRow(id = revealPending, insets = revealPendingInsets) {
   // The shortest way there, and a row taller than the list shows from its top.
   const fromTop = above || box.height > bottom - top;
   keptRow = { id, scroller };
+  if (instant) {
+    scroller.scrollTop = revealTargetScrollTop(row, scroller, fromTop, insets).target;
+    return;
+  }
   const initialDelta = fromTop ? box.top - top : box.bottom - bottom;
   const smooth = !reducedMotion() && typeof requestAnimationFrame === 'function';
   if (!smooth) scroller.scrollTop = revealTargetScrollTop(row, scroller, fromTop, insets).target;
@@ -1581,7 +1828,7 @@ function captureScrollAnchor(scroller) {
     const rect = el.getBoundingClientRect();
     if (!rect.height || rect.bottom <= topEdge) continue;
     if (rect.top >= bottomEdge) break;
-    const anchor = { id: el.dataset.id, top: rect.top };
+    const anchor = { id: el.dataset.id, top: rect.top, offset: rect.top - topEdge };
     if (el.dataset.id === kept) return anchor;
     partial ||= anchor;
     if (!whole && rect.top >= topEdge - 1) {
@@ -1598,7 +1845,8 @@ function restoreScrollAnchor(scroller, anchor) {
     el => el.dataset.id === anchor.id && Boolean(el.closest('#settled-body')) === isDrawer
   );
   if (!target || !target.getClientRects().length) return;
-  const delta = target.getBoundingClientRect().top - anchor.top;
+  const topEdge = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const delta = (target.getBoundingClientRect().top - topEdge) - anchor.offset;
   if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
 }
 let lastSavedCollapsedGroupsJson = null;
@@ -1721,12 +1969,14 @@ $('list')?.addEventListener?.('pointerleave', () => {
 });
 // A plan's step waiting on another run: its repository, its name and what it
 // waits on, in the plan's group until its own run starts and takes the row.
-function waitingStepRowHtml(r, last, withProject) {
+function waitingStepRowHtml(r, last, withProject, owner) {
+  const target = r.owner ? ` data-owner="${esc(r.owner)}" data-original="${esc(r.originalId)}"` : '';
+  const href = (r.owner ? owner.href : '') + '#' + encodeURIComponent(r.originalId || r.planId);
   const step = r.waitingStep;
   const since = step.since ? new Date(step.since) : new Date((r.mtime || 0) * 1000);
-  return `<div class="run fork-child run-waiting-step${last ? ' fork-last' : ''}" data-id="${esc(r.id)}" data-opens="${esc(r.planId)}" data-part="run-row" data-state="waiting">
+  return `<div class="run fork-child run-waiting-step${last ? ' fork-last' : ''}" data-id="${esc(r.id)}" data-opens="${esc(r.planId)}"${target} data-part="run-row" data-state="waiting">
     ${withProject && r.spans && step.repo ? `<div class="run-project" data-part="run-project">${step.path ? projectIconHtml(step.path, step.repo) : projectMonogramHtml(step.repo)}<span class="run-project-name">${esc(step.repo)}</span></div>` : ''}
-    <a class="run-link" href="#${encodeURIComponent(r.planId)}" data-id="${esc(r.planId)}" title="${esc(step.title)}"><div class="name" data-part="run-title"><span class="sr-only">Step ${step.step} of the plan — </span>${esc(step.title)}</div></a>
+    <a class="run-link" href="${esc(href)}" data-id="${esc(r.planId)}" title="${esc(step.title)}"><div class="name" data-part="run-title"><span class="sr-only">Step ${step.step} of the plan — </span>${esc(step.title)}</div></a>
     <div class="sub" data-part="run-meta"><span class="sub-tags"><span class="state-tag state-waiting" data-part="state-tag" data-state="waiting" title="Starts by itself when that run reaches Ship">${esc(groupWaitLabel(step))}</span></span><span class="run-end">${Number.isNaN(since.getTime()) ? '' : `<time class="run-age" datetime="${since.toISOString()}">${compactAge(since)}</time>`}</span></div>
   </div>`;
 }
@@ -1742,31 +1992,78 @@ export function sidebarRunTitle({ id, meta }) {
   return meta?.title || meta?.sourceRef || id.replace(/-\d{8}-\d{4,6}$/, '');
 }
 
+export function sidebarRunUnread(run, rows, activeId, badges = presentRun(run).badges, reviewing) {
+  if (!badges.unread || (run.id === activeId && document.hasFocus())) return false;
+  if (reviewing === undefined && run.meta?.route === 'qa') {
+    const review = reviewsForRun(run.id, rows).at(-1);
+    reviewing = review && presentRun(review).state.key === 'working';
+  }
+  return !reviewing;
+}
+
 export function renderList({ trustRunRefs = false } = {}) {
   if (listPressHeld || priorityDragId) {
     listRenderPending = true;
     return;
   }
+  if (initialHoldActive) {
+    if (runsLoaded) initialHoldRunsReady = true;
+    initialHoldNeedsRender = true;
+    maybeReleaseInitialHold();
+    return;
+  }
   listRenderPending = false;
+  const marks = cancelling.size ? { ...settledAt } : settledAt;
+  for (const [id, pending] of cancelling) marks[id] = pending.at;
+  const sidebar = typeof linkedSidebar === 'function' ? linkedSidebar(runs, marks) : { runs, settledAt: marks };
+  return renderSidebarRows(sidebar, trustRunRefs);
+}
+
+function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
+  resolvePendingScrollRestoreRefs();
+  if (pendingScrollRestore?.until && Date.now() > pendingScrollRestore.until) {
+    pendingScrollRestore = null;
+  }
   const focusedBefore = typeof document !== 'undefined' ? document.activeElement : null;
   const focus = captureFocus();
   const drawerScroll = $('settled-drawer') && $('settled-body')?.scrollTop;
   const activeView = filterViews.find(v => v.id === activeViewId) || null;
   const conds = activeViewId === CUSTOM_VIEW_ID ? (customFilterGroups || []) : activeView ? activeView.groups : [];
   // A run refresh still updates the rows while the next query waits for its pause.
-  const q = searchRenderTimer === undefined ? ($('search').value || '').trim().toLowerCase() : listedQuery;
+  const rawQuery = searchRenderTimer === undefined ? ($('search').value || '') : listedRawQuery;
+  const q = rawQuery.trim().toLowerCase();
+  const parsedQuery = q ? parseSearchQuery(rawQuery) : { raw: '', project: null, age: null, tokens: [], text: '' };
+  const textQuery = parsedQuery.text;
+  const exactProjectLabels = parsedQuery.project
+    ? new Set(runs.map(run => runProject(run).label.toLowerCase())) : null;
+  const matchesStructured = run => {
+    if (parsedQuery.project && !matchesProjectFilter(run, parsedQuery.project.value, {
+      runProjectPath, runProject, exactLabels: exactProjectLabels,
+    })) return false;
+    if (parsedQuery.age) {
+      const ageDate = runAgeDate(run, now);
+      const createdSec = typeof runCreated === 'function' ? runCreated(run) : NaN;
+      const ageMs = ageDate ? ageDate.getTime() : (Number.isFinite(createdSec) ? createdSec * 1000 : NaN);
+      if (!matchesAgeFilter(ageMs, parsedQuery.age.parsed, now)) return false;
+    }
+    return true;
+  };
   const tagged = !q && (!!activeView || activeViewId === CUSTOM_VIEW_ID);
   const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
   const now = Date.now();
   const byId = new Map(runs.map(run => [run.id, run]));
-  const stranded = strandedReviewIds(byId);
+  const stranded = strandedReviewIds(byId, runs, settledAt);
   // A review lives in its run's Chat, and a plan paired with its build in
   // the build's row (plan-pair.js), so neither lists a row of its own.
-  const pairedPlans = new Set(runs.filter(run => groupedPlanBuild(run, byId)).map(run => run.id));
+  const pairedPlans = new Set(runs.filter(run => groupedPlanBuild(run, byId, settledAt)).map(run => run.id));
   const rowless = run => pairedPlans.has(run.id) || (!stranded.has(run.id) && reviewParent(run, runs, byId));
   const parentOf = run => stranded.has(run.id) ? undefined : (run.meta || {}).parentRunId;
-  const inheritedIds = inheritedSettledReviewIds(stranded, byId);
+  const inheritedIds = inheritedSettledReviewIds(stranded, byId, settledAt);
   const settledIds = new Set([...Object.keys(settledAt), ...inheritedIds]);
+  // A former build may have taken the plan onto the shelf with it.
+  for (const id of settledIds) {
+    if (byId.get(id)?.meta?.planProgress?.addedWork) settledIds.delete(id);
+  }
   // A starting run's pane is not up yet, so session filters would read it as
   // offline and drop it until the agent adopts it, then bring it back.
   const filterMeta = r => (r.pending ? { ...r.meta, sessionAlive: true } : r.meta || {});
@@ -1804,9 +2101,10 @@ export function renderList({ trustRunRefs = false } = {}) {
   });
   // A run found inside whose title only matches loosely is listed with the
   // content matches, where it says what matched.
-  const insideResult = typeof contentResult === 'function' ? contentResult(q) : null;
+  const insideResult = textQuery && typeof contentResult === 'function' ? contentResult(textQuery) : null;
   const insideIds = new Set(insideResult ? insideResult.hits.map(hit => hit.id) : []);
-  const matched = q ? runs.filter(r => (insideIds.has(r.id) ? queryRank(r, q) === 0 : matchesQuery(r, q)))
+  const matched = q ? runs.filter(r => matchesStructured(r)
+    && (!textQuery || (insideIds.has(r.id) ? queryRank(r, textQuery) === 0 : matchesQuery(r, textQuery))))
     : runs.filter(r => !settledIds.has(r.id) && !collapsedIds.has(r.id) && matchesConds(filterMeta(r), conds, r.id, r.files || []));
   // A search spans every run. Say so when it finds one the filter would hide.
   const filterName = activeView ? activeView.name : activeViewId === CUSTOM_VIEW_ID ? 'Custom' : '';
@@ -1816,7 +2114,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   if (scopeNote) {
     // A live region: write only a change, or every redraw reads it out again.
     const note = !beyondFilter ? '' : filterName ? `Searching all runs, not only ${filterName}` : 'Searching all runs, settled ones too';
-    scopeNote.hidden = !beyondFilter;
+    scopeNote.hidden = !beyondFilter || Boolean(searchFilterPickerOpen);
     if (scopeNote.textContent !== note) scopeNote.textContent = note;
   }
   const matchedIds = new Set(matched.map(r => r.id));
@@ -1840,20 +2138,20 @@ export function renderList({ trustRunRefs = false } = {}) {
   // is listed for that run's sake, unless a parent of its own takes them.
   const listedBelow = (id, seen = new Set([id])) => (childRuns.get(id) || []).some(child => !seen.has(child.id)
     && seen.add(child.id) && (matchedIds.has(child.id) || listedBelow(child.id, seen)));
-  const shelvedUnderParent = run => settledIds.has(run.id) && byId.has((run.meta || {}).parentRunId);
   const heldOpen = new Set(activeRun && !q && restsOnShelf(activeRun)
-    && (shelvedUnderParent(activeRun) || !listedBelow(activeRun.id)) ? [activeRun.id] : []);
-  // A child settled by hand stays on the shelf even while its own children
-  // are listed; they nest under its nearest listed ancestor instead.
+    && (settledIds.has(activeRun.id) || !listedBelow(activeRun.id)) ? [activeRun.id] : []);
+  // Skip manually settled ancestors in the active list. With none left,
+  // the follow-up becomes a root here and keeps its original run history.
+  // A review settled only with its parent has no row of its own to stand on,
+  // so opened from the shelf it brings that parent back with it.
   const listedParent = new Map();
   for (let index = 0; index < shown.length; index++) {
     const run = shown[index];
     let pid = parentOf(run);
     const skipped = new Set([run.id]);
-    while (!q && pid && !skipped.has(pid) && !shownIds.has(pid) && settledIds.has(pid)
-      && byId.has((byId.get(pid)?.meta || {}).parentRunId)) {
+    while (!q && !(heldOpen.has(run.id) && inheritedIds.has(run.id)) && pid && !skipped.has(pid) && !shownIds.has(pid) && settledIds.has(pid)) {
       skipped.add(pid);
-      pid = byId.get(pid).meta.parentRunId;
+      pid = byId.get(pid)?.meta?.parentRunId;
     }
     if (skipped.size > 1) listedParent.set(run.id, pid);
     if (pid && !shownIds.has(pid)) {
@@ -1920,11 +2218,11 @@ export function renderList({ trustRunRefs = false } = {}) {
     }
   }
   const ownParentId = r => parentOf(r) || planHosts.get(r.id)?.id;
-  const sidebarParentId = r => listedParent.get(r.id) || ownParentId(r);
+  const sidebarParentId = r => listedParent.has(r.id) ? listedParent.get(r.id) : ownParentId(r);
   // A search that finds a paired plan, or the plan opened on one of its own
   // pages, lists the build it shows as.
   for (const plan of shown.filter(run => pairedPlans.has(run.id) && (q || run.id === activeId))) {
-    const build = groupedPlanBuild(plan, byId);
+    const build = groupedPlanBuild(plan, byId, settledAt);
     if (!shownIds.has(build.id)) {
       shown.push(build);
       shownIds.add(build.id);
@@ -1963,7 +2261,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   let settled = [];
   let settledCount = 0;
   if (shelfDrawn) {
-    const shelved = new Map(settledRuns(shownIds, q, now, byId, inheritedIds)
+    const shelved = new Map(settledRuns(shownIds, q, now, byId, inheritedIds, runs, settledAt)
       .filter(run => !collapsedIds.has(run.id) && !rowless(run)).map(run => [run.id, run]));
     for (const run of [...shelved.values()]) {
       const family = [run];
@@ -2006,7 +2304,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     const settledShelvedWithParent = [];
     for (const r of runs) {
       if (shownIds.has(r.id) || collapsedIds.has(r.id) || rowless(r) || reviewParent(r, runs, byId)) continue;
-      if (!(r.id in settledAt || inheritedIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || []))) continue;
+      if (!(settledIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || []))) continue;
       shelvedIds.add(r.id);
       if (!settledIds.has(r.id)) unsettledShelved.push(r);
       else if (sidebarParentId(r)) settledShelvedWithParent.push(r);
@@ -2057,20 +2355,28 @@ export function renderList({ trustRunRefs = false } = {}) {
   // already listed by its title stays there, once, on top.
   if (q !== listedQuery) insideLimit = 0;
   const insideOptions = {
-    known: { has: id => byId.has(id) && !rowless(byId.get(id)) },
+    known: { has: id => byId.has(id) && !rowless(byId.get(id)) && matchesStructured(byId.get(id)) },
     // A loose title match moves here when a later page finds it inside the run.
-    exclude: { has: id => shownIds.has(id) && (insideIds.has(id) || queryRank(byId.get(id), q) === 0) },
+    exclude: { has: id => shownIds.has(id) && (insideIds.has(id) || !textQuery || queryRank(byId.get(id), textQuery) === 0) },
   };
   const inside = insideResult
     ? insideHits(insideResult, { ...insideOptions, limit: insideLimit || SIDEBAR_INSIDE_ROWS })
     : { hits: [], count: 0 };
-  const insideShown = !!insideResult && (insideResult.status === 'loading' || !!insideResult.indexing || inside.count > 0);
+  const retryInside = insideResult?.status === 'unavailable' && window.matchMedia(PHONE_MEDIA).matches;
+  const insideShown = !!insideResult && (retryInside || insideResult.status === 'loading' || !!insideResult.indexing || inside.count > 0);
   const insideEntries = inside.hits.map(hit => [byId.get(hit.id), 0, false, hit]);
   const insideMore = Math.max(0, inside.count - insideEntries.length);
   const totalCount = runs.filter(run => !rowless(run)).length;
   $('count').textContent = !runsLoaded ? '' : q || tagged ? `${visibleCount}/${totalCount}` : totalCount;
+  const railCount = $('runs-rail-count');
+  if (railCount) {
+    const countText = runsLoaded && visibleCount > 0 ? String(visibleCount) : '';
+    if (railCount.textContent !== countText) railCount.textContent = countText;
+    railCount.hidden = !countText;
+  }
   // A machine with no runs yet has nothing for a filter to hide.
   const noRuns = runsLoaded && !q && !totalCount;
+  const noRunsHtml = typeof laptops !== 'undefined' && Array.isArray(laptops) && laptops.some(item => item.hidden) ? HIDDEN_LAPTOPS_EMPTY_HTML : NO_RUNS_HTML;
   // search or filters active, nothing matches — explain the miss and offer recovery
   const emptyMatch = runsLoaded && !visibleCount && (q || tagged) && !insideShown && !noRuns;
   // With every run settled or done, no filter is hiding one: the list is clear.
@@ -2135,7 +2441,7 @@ export function renderList({ trustRunRefs = false } = {}) {
       // Children arrive in step order already; a stable sort slots each wait in.
       rows.sort((a, b) => a.step - b.step);
       rows.forEach(({ run, member }) => (run ? walkInto(run, depth + 1, into)
-        : into.push([{ id: `${r.id}~step-${member.step}`, waitingStep: member, planId: r.id, spans: r.meta.runGroup.repos > 1, meta: {}, mtime: r.mtime }, depth + 1])));
+        : into.push([{ id: `${r.id}~step-${member.step}`, waitingStep: member, planId: r.id, owner: r.owner, originalId: r.originalId, spans: r.meta.runGroup.repos > 1, meta: {}, mtime: r.mtime }, depth + 1])));
     };
     const markLast = tree => {
       if (tree.length > 1) tree[tree.length - 1].push(true);
@@ -2156,15 +2462,16 @@ export function renderList({ trustRunRefs = false } = {}) {
   // A tree is grouped by its root so a matching fork never becomes separated
   // from the parent that provides its stacked-branch context.
   const trees = makeTrees(shown);
-  const treeTier = new Map(trees.map(tree => [tree, q ? Math.min(...tree.map(([r]) => searchTier(r, q))) : 0]));
+  const treeTier = new Map(trees.map(tree => [tree, textQuery ? Math.min(...tree.map(([r]) => searchTier(r, textQuery))) : 0]));
   // While searching, the best-matching trees lead, grouped or not, and the
   // most recently active wins a tie: that is the run the searcher means.
   if (q) {
     const treeActivity = new Map(trees.map(tree => [tree, Math.max(...tree.map(([r]) => runActivity(r, now) || 0))]));
     trees.sort((a, b) => (treeTier.get(a) - treeTier.get(b)) || (treeActivity.get(b) - treeActivity.get(a)));
   }
-  const groupBy = typeof sidebarGroupBy !== 'undefined' && sidebarGroupBy === 'project' ? 'project' : 'none';
-  const groupKey = root => (groupBy === 'project' ? runProject(root).key : '');
+  const groupBy = ownerOf && sidebarGroupBy === 'laptop' ? 'laptop'
+    : typeof sidebarGroupBy !== 'undefined' && sidebarGroupBy === 'project' ? 'project' : 'none';
+  const groupKey = root => groupBy === 'laptop' ? ownerOf(root).id : (groupBy === 'project' ? runProject(root).key : '');
   const priorityRoot = new Map();
   priorityGroups = new Map();
   priorityGroupOf = new Map();
@@ -2174,6 +2481,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     trees.sort((a, b) => position(a) - position(b));
     trees.forEach(tree => {
       const root = tree[0][0];
+      if (root.owner) return;
       const group = groupKey(root);
       if (!priorityGroups.has(group)) priorityGroups.set(group, []);
       priorityGroups.get(group).push(root.id);
@@ -2195,7 +2503,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   closedGroupHeads.clear();
   const rowSlotData = new Map();
   const renderRun = ([r, depth, last, hit], withProject = groupBy !== 'project', shelved = false) => {
-    if (r.waitingStep) return waitingStepRowHtml(r, last, withProject);
+    if (r.waitingStep) return waitingStepRowHtml(r, last, withProject, ownerOf?.(r));
     renderedRunIds.add(r.id);
     const meta = r.meta || {};
     const title = sidebarRunTitle(r);
@@ -2251,7 +2559,7 @@ export function renderList({ trustRunRefs = false } = {}) {
       : `${shelved || settledInList ? '' : `<button class="settle-run" type="button" data-key="settle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Settle ${title}`)}" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history."><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</button>`}`;
     const priorityRootId = !shelved && priorityRoot.get(r.id);
     // The reader is on this run already; opening it reports it read.
-    const unread = Boolean(badges.unread && !reviewing && !(r.id === activeId && document.hasFocus()));
+    const unread = sidebarRunUnread(r, runs, activeId, badges, reviewing);
     const planMatch = hit?.where === 'plan' && r.files?.some(file => file.path === PLANNING_PAGE)
       && (!isPlanTabHidden(meta) || isPlanRevealPending(meta));
     const forksLabel = `${nForks} fork${nForks > 1 ? 's' : ''}`;
@@ -2264,36 +2572,45 @@ export function renderList({ trustRunRefs = false } = {}) {
     const openSteps = !shelved && !settledInList ? shownManualSteps(meta, r.files || []) : 0;
     const warning = runWarnings.get(r.id)?.message || '';
     const wait = !reviewing && state.key === 'working' && meta.taskWait;
-    const waitName = wait && (wait.title.split(' · ')[0] || 'worker');
-    const waitLabel = wait && `Waiting on ${waitName}`;
+    // Named by its job, as the chat's handoff badge names it; the title is the hover.
+    const waitLabel = wait && JOB_VERBS[jobRole(wait.role)][0];
+    const owner = ownerOf?.(r);
+    const laptop = owner ? laptopLabel(owner) : '';
+    const runHref = id => (r.owner ? owner.href : '') + '#' + encodeURIComponent(id);
+    const href = runHref(r.originalId || r.id);
     const waitTag = wait && wait.runId
-      ? `<a class="state-tag state-working" data-part="state-tag" data-state="working" data-task-wait href="#${encodeURIComponent(wait.runId)}" title="${esc(wait.title)}">${esc(waitLabel)}</a>`
+      ? `<a class="state-tag state-working" data-part="state-tag" data-state="working" data-task-wait href="${esc(runHref(wait.runId))}" title="${esc(wait.title)}">${esc(waitLabel)}</a>`
       : '';
     const mergeReadyLabel = state.key === 'ready' && state.want === 'merge' ? state.detail : '';
+    // A live run that waits on the reader leads its state with the Gate Orange
+    // lamp; a top-level row also takes the warm tint and hairline, and a
+    // nested child keeps the lamp alone.
+    const sessionLamp = ['queued', 'paused'].includes(state.key) ? '' : sessionStatusHtml(reviewing ? latestReview.meta : meta);
+    const needsYou = state.key === 'blocked' && !state.merged && !shelved && !settledInList && !reviewTag && !sessionLamp;
     rowSlotData.set(r.id, {
       id: r.id, title, state: state.key, stateLabel: waitLabel || mergeReadyLabel || stateText(state), stateDetail: state.detail || '',
       active: r.id === activeId, settled: shelved || settledInList, depth, workerRole, forks: nForks,
       project: project ? (project.key === 'other' ? 'No project' : project.label) : '',
       questions: badges.questions || 0, attention: Boolean(badges.attention && !reviewing), unread,
-      stale: Boolean(sidebar.stale), openSteps, warning, agent: meta.harness || '', href: '#' + encodeURIComponent(r.id),
+      stale: Boolean(sidebar.stale), openSteps, warning, agent: meta.harness || '', href,
     });
-    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
-      <div class="run-actions" data-part="run-actions">${actions}</div>
-      ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}${designTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span></div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span></div>` : ''}
-      <a class="run-link" href="#${encodeURIComponent(r.id)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
-      <div class="name" data-part="run-title">${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, q)}</span>` : highlightSearchMatch(title, q)}</div>
+    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}${needsYou && !depth ? ' needs-you' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${r.owner ? ` data-owner="${esc(r.owner)}" data-original="${esc(r.originalId)}"` : ''}${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
+      <div class="run-actions" data-part="run-actions">${actions}${r.owner ? '' : `<button type="button" class="run-options" data-key="options-${esc(r.id)}" aria-label="Actions for ${esc(title)}" aria-haspopup="menu" aria-controls="run-menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>`}</div>
+      ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}${designTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span>${laptop}</div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span>${laptop}</div>` : laptop ? `<div class="run-project" data-part="run-project">${laptop}</div>` : ''}
+      <a class="run-link" href="${esc(href)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
+      <div class="name" data-part="run-title">${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, textQuery)}</span>` : highlightSearchMatch(title, textQuery)}</div>
       </a>
-      ${planMatch ? `<a class="run-where run-plan-link" data-part="run-where" data-key="plan-match-${esc(r.id)}" href="#${encodeURIComponent(r.id)}/${PLANNING_PAGE}" aria-label="${esc(`Open plan for ${title}`)}">${whereHtml(hit, q)}</a>`
-        : hit ? `<div class="run-where" data-part="run-where">${whereHtml(hit, q)}</div>` : ''}
+      ${planMatch ? `<a class="run-where run-plan-link" data-part="run-where" data-key="plan-match-${esc(r.id)}" href="${esc(href)}/${PLANNING_PAGE}" aria-label="${esc(`Open plan for ${title}`)}">${whereHtml(hit, textQuery)}</a>`
+        : hit ? `<div class="run-where" data-part="run-where">${whereHtml(hit, textQuery)}</div>` : ''}
       <div class="sub" data-part="run-meta"><span class="sub-tags">
         ${project ? '' : designTag}
-        ${['queued', 'paused'].includes(state.key) ? '' : sessionStatusHtml(reviewing ? latestReview.meta : meta)}
+        ${needsYou ? needsYouLampHtml(state) : sessionLamp}
         ${settledInList ? SETTLED_TAG : waitTag || runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state, mergeReadyLabel)}
         ${groupRoot && !settledInList ? `<span class="run-group-counts">${esc(groupCountsLabel(meta.runGroup))}</span>` : ''}
         ${groupStep ? `<span class="run-group-step">Step ${groupStep}</span>` : ''}
         ${badges.questions && !state.countsQuestions ? `<span class="waiting-tag question-tag">${badges.questions} ${badges.questions === 1 ? 'question' : 'questions'}</span>` : ''}
         ${openSteps && !state.countsSteps ? `<span class="steps-tag">${openSteps} ${openSteps === 1 ? 'step' : 'steps'} left</span>` : ''}
-        ${prBadgeHtml(meta, q)}
+        ${prBadgeHtml(meta, textQuery)}
         ${unread ? '<span class="unread-tag"><span class="dot" aria-hidden="true"></span>Unread</span>' : ''}
         ${forkTag}
         ${deliveryTagHtml(meta, { linkLive: false, withPushed: false, files: r.files || [], working: state.key === 'working' })}
@@ -2320,6 +2637,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   const queryChanged = q !== listedQuery;
   if (queryChanged) {
     listedQuery = q;
+    listedRawQuery = rawQuery;
     searchLimit = SEARCH_PAGE;
   }
   // Trees stay whole, so a page can end a few rows over.
@@ -2336,11 +2654,17 @@ export function renderList({ trustRunRefs = false } = {}) {
     searchDrawn += tree.length;
     return true;
   });
-  const insideMoreText = insideMore ? moreText(insideMore) : '';
+  const insideTitle = retryInside ? 'Could not search inside runs.' : insideResult && insideHeading(insideResult, inside.count);
+  const insideMoreText = retryInside ? 'Retry' : insideMore ? moreText(insideMore) : '';
   const revealInside = async () => {
+    if (retryInside) {
+      retryContentSearch(textQuery);
+      renderList();
+      return;
+    }
     try {
-      const fresh = await nextInsideHits(q, insideOptions, inside.hits);
-      if (q !== contentQuery($('search').value)) return;
+      const fresh = await nextInsideHits(textQuery, insideOptions, inside.hits);
+      if (textQuery !== contentQuery(parseSearchQuery($('search').value).text)) return;
       insideLimit = Math.max(insideLimit, inside.hits.length + fresh.length);
       renderList();
       const next = fresh[0] && $('list').querySelector(`.run-inside .run-link[data-id="${CSS.escape(fresh[0].id)}"]`);
@@ -2351,7 +2675,7 @@ export function renderList({ trustRunRefs = false } = {}) {
   };
   const insideClass = `run-inside${insideResult?.status === 'loading' ? ' is-pending' : ''}`;
   const insideHtml = () => (insideShown
-    ? `<section class="${insideClass}" data-part="run-inside" aria-labelledby="run-inside-head"><p id="run-inside-head" class="run-inside-head">${esc(insideHeading(insideResult, inside.count))}</p><div class="run-inside-body">${insideEntries.map(entry => renderRun(entry, true)).join('')}</div><button type="button" class="search-more run-inside-more"${insideMore ? '' : ' hidden'}>${esc(insideMoreText)}</button></section>`
+    ? `<section class="${insideClass}" data-part="run-inside" aria-labelledby="run-inside-head"><p id="run-inside-head" class="run-inside-head">${esc(insideTitle)}</p><div class="run-inside-body">${insideEntries.map(entry => renderRun(entry, true)).join('')}</div><button type="button" class="search-more run-inside-more"${insideMoreText ? '' : ' hidden'}>${esc(insideMoreText)}</button></section>`
     : '');
   const searchMoreHtml = () => (waiting
     ? `<button id="search-more" class="search-more" type="button" data-key="search-more">Show ${Math.min(waiting, SEARCH_PAGE)} more</button>` : '');
@@ -2361,8 +2685,8 @@ export function renderList({ trustRunRefs = false } = {}) {
       const root = tree[0][0];
       const key = groupKey(root);
       if (!groups.has(key)) {
-        const label = runProject(root).label;
-        groups.set(key, { key, label, path: runProjectPath(root), trees: [] });
+        const label = groupBy === 'laptop' ? ownerOf(root).name : runProject(root).label;
+        groups.set(key, { key, label, path: groupBy === 'laptop' ? '' : runProjectPath(root), trees: [] });
       }
       groups.get(key).trees.push(tree);
     });
@@ -2391,7 +2715,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     const shelf = settledShelfHtml(settled, shelfTrees, renderRun, settledCount + heldCount);
     const writeList = html => keepProjectIcons('#list', () => { listEl.innerHTML = html; });
     if (noRuns) {
-      writeList(`<div id="filter-empty">${NO_RUNS_HTML}</div>${shelf}`);
+      writeList(`<div id="filter-empty">${noRunsHtml}</div>${shelf}`);
     } else if (allSettled) {
       writeList(`<div id="filter-empty"><p>All settled</p></div>${shelf}`);
     } else if (emptyMatch) {
@@ -2415,7 +2739,7 @@ export function renderList({ trustRunRefs = false } = {}) {
       const groupsHtml = ordered.map(group => {
         const storageKey = `${groupBy}:${group.key}`;
         const containsActive = group.trees.some(tree => tree.some(([r]) => r.id === activeId));
-        if (searchChanged || (activeRunChanged && containsActive)) collapsedGroups[storageKey] = false;
+        if (!pendingScrollRestore?.preserveCollapsed && (searchChanged || (activeRunChanged && containsActive))) collapsedGroups[storageKey] = false;
         const collapsed = collapsedGroups[storageKey] === true;
         // A closed group draws no rows under a search, which leaves the page to
         // the groups below it.
@@ -2520,7 +2844,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     liveRowKeys.add(cacheKey);
     const cached = rowDomCache.get(cacheKey);
     if (r.waitingStep) {
-      const html = waitingStepRowHtml(r, last, withProject);
+      const html = waitingStepRowHtml(r, last, withProject, ownerOf?.(r));
       if (cached && cached.html === html && cached.el) {
         return { cacheKey, r, el: cached.el, active: false };
       }
@@ -2576,7 +2900,7 @@ export function renderList({ trustRunRefs = false } = {}) {
 
   if (noRuns) {
     lastClearFiltersOpts = null;
-    emptyStateHtml = NO_RUNS_HTML;
+    emptyStateHtml = noRunsHtml;
     delete listEl.dataset.groupBy;
   } else if (allSettled) {
     lastClearFiltersOpts = null;
@@ -2602,7 +2926,7 @@ export function renderList({ trustRunRefs = false } = {}) {
     for (const group of ordered) {
       const storageKey = `${groupBy}:${group.key}`;
       const containsActive = group.trees.some(tree => tree.some(([r]) => r.id === activeId));
-      if (searchChanged || (activeRunChanged && containsActive)) collapsedGroups[storageKey] = false;
+      if (!pendingScrollRestore?.preserveCollapsed && (searchChanged || (activeRunChanged && containsActive))) collapsedGroups[storageKey] = false;
       const collapsed = collapsedGroups[storageKey] === true;
       const groupTrees = collapsed ? [] : pageOf(group.trees);
       if (!groupTrees.length && !collapsed) continue;
@@ -2666,7 +2990,9 @@ export function renderList({ trustRunRefs = false } = {}) {
   const canAnchorList = !leavingRunId && !searchChanged && !queryChanged
     && lastListGroupBy === groupBy && lastListSortBy === sidebarSortBy;
   const listAnchor = canAnchorList ? captureScrollAnchor(listEl) : null;
-  const drawerAnchor = !leavingRunId && shelfActive && shelfDrawerBodyEl?.isConnected
+  const drawerAnimating = Boolean(shelfDrawerEl?.classList.contains('is-opening')
+    || shelfDrawerEl?.classList.contains('is-closing'));
+  const drawerAnchor = !leavingRunId && shelfActive && !drawerAnimating && shelfDrawerBodyEl?.isConnected
     ? captureScrollAnchor(shelfDrawerBodyEl) : null;
   lastListGroupBy = groupBy;
   lastListSortBy = sidebarSortBy;
@@ -2746,11 +3072,10 @@ export function renderList({ trustRunRefs = false } = {}) {
     }
     const [headEl, bodyEl, moreEl] = insideSectionEl.children;
     if (insideSectionEl.className !== insideClass) insideSectionEl.className = insideClass;
-    const heading = insideHeading(insideResult, inside.count);
-    if (headEl.textContent !== heading) headEl.textContent = heading;
+    if (headEl.textContent !== insideTitle) headEl.textContent = insideTitle;
     reconcileChildren(bodyEl, insideSlots.map(syncReusedActive).filter(Boolean));
     moreEl.onclick = revealInside;
-    if (moreEl.hidden !== !insideMore) moreEl.hidden = !insideMore;
+    if (moreEl.hidden !== !insideMoreText) moreEl.hidden = !insideMoreText;
     if (moreEl.textContent !== insideMoreText) moreEl.textContent = insideMoreText;
     desiredListChildren.push(insideSectionEl);
   }
@@ -2810,13 +3135,26 @@ export function renderList({ trustRunRefs = false } = {}) {
   }
 
   reconcileChildren(listEl, desiredListChildren);
-  if (shelfActive && drawerScroll && shelfDrawerBodyEl && shelfDrawerBodyEl.scrollTop !== drawerScroll) {
-    shelfDrawerBodyEl.scrollTop = drawerScroll;
+  let skipRevealThisPass = false;
+  if (pendingScrollRestore) {
+    if (pendingScrollRestore.until === null) pendingScrollRestore.until = Date.now() + LATE_ANCHOR_MS;
+    skipRevealThisPass = pendingScrollRestore.skipReveal;
+    if (shelfActive && shelfDrawerBodyEl) {
+      applyAnchoredPosition(shelfDrawerBodyEl, pendingScrollRestore.drawerAnchor, pendingScrollRestore.drawerScroll);
+    }
+    const anchored = applyAnchoredPosition(listEl, pendingScrollRestore.anchor, pendingScrollRestore.scrollTop);
+    if (anchored && pendingScrollRestore.anchor?.id) {
+      keptRow = { id: pendingScrollRestore.anchor.id, scroller: listEl };
+    }
+  } else {
+    if (shelfActive && drawerScroll && shelfDrawerBodyEl && shelfDrawerBodyEl.scrollTop !== drawerScroll) {
+      shelfDrawerBodyEl.scrollTop = drawerScroll;
+    }
+    restoreScrollAnchor(shelfDrawerBodyEl, drawerAnchor);
+    restoreScrollAnchor(listEl, listAnchor);
+    // New search words list new results, so they start from the top.
+    if (queryChanged && listEl.scrollTop > 0) listEl.scrollTop = 0;
   }
-  restoreScrollAnchor(shelfDrawerBodyEl, drawerAnchor);
-  restoreScrollAnchor(listEl, listAnchor);
-  // New search words list new results, so they start from the top.
-  if (queryChanged && listEl.scrollTop > 0) listEl.scrollTop = 0;
 
   for (const [key, entry] of rowDomCache) {
     if (!liveRowKeys.has(key)) {
@@ -2835,12 +3173,15 @@ export function renderList({ trustRunRefs = false } = {}) {
   if (!focusedBefore || !focusedBefore.isConnected || document.activeElement !== focusedBefore) {
     restoreFocus(focus);
   }
-  revealOpenRunRow();
+  if (typeof syncSearchFilterPicker === 'function' && searchFilterPickerOpen && searchFilterState?.kind === 'project') {
+    syncSearchFilterPicker({ announceChange: false, preserveActive: true });
+  }
+  revealOpenRunRow(revealPending, revealPendingInsets, { instant: skipRevealThisPass });
   return cleared;
 }
 let searchAnnounceTimer;
 // Content matches arrive after the title matches drawn from memory.
-onContentResults(term => { if (term === contentQuery($('search').value)) renderList(); });
+onContentResults(term => { if (term === contentQuery(parseSearchQuery($('search').value).text)) renderList(); });
 // ⌘Z takes back the last Settle. A text field keeps it for its own undo once
 // something has been typed since that Settle; until then it has nothing newer
 // to undo, and a Settle from a run's chat lands in the new-run composer.
@@ -2913,6 +3254,8 @@ export function fitRunTagsBatch(lines) {
     line.removeAttribute('title');
     items.push({ line, tags });
   }
+  // Phone rows wrap. Keep the PR link and fork controls on the next line.
+  if (typeof matchMedia === 'function' && matchMedia(PHONE_MEDIA).matches) return;
   const results = [];
   for (const { line, tags } of items) {
     // A hidden sidebar or drawer measures nothing; it fits again once shown.
@@ -3026,7 +3369,18 @@ function markSidebarRunRead(id, { redraw = true } = {}) {
   if (typeof markRunRead === 'function') markRunRead(opening, { redraw });
 }
 
+function openLinkedRow(row, event, settle) {
+  event.preventDefault();
+  const destination = event.target.closest('.run-plan-link, [data-task-wait]');
+  const hash = destination?.hash || '#' + encodeURIComponent(row.dataset.original);
+  openLaptop(row.dataset.owner, hash, {
+    settle, id: row.dataset.original,
+    list: captureSidebarSwitchState(),
+  });
+}
+
 function openSidebarRow(row, event) {
+  if (row.dataset.owner) return openLinkedRow(row, event);
   const planLink = event?.target?.closest?.('.run-plan-link, [data-task-wait]');
   if (planLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
   // A waiting step opens its plan until the step has a run of its own.
@@ -3058,9 +3412,17 @@ function openSidebarRow(row, event) {
   markSidebarRunRead(opens, { redraw: true });
 }
 
+for (const type of ['pointerenter', 'focusin']) {
+  $('list').addEventListener(type, event => {
+    const row = event.target instanceof Element ? event.target.closest('.run[data-owner]') : null;
+    if (row) warmLaptop(row.dataset.owner, row.dataset.original);
+  }, true);
+}
+
 $('list').addEventListener('click', async event => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+  if (target.closest('.run-options')) return;
   if (target.closest('.pr-tag, a.pushed-tag')) {
     event.stopPropagation();
     return;
@@ -3076,6 +3438,8 @@ $('list').addEventListener('click', async event => {
   const settleBtn = target.closest('.settle-run');
   if (settleBtn) {
     event.stopPropagation();
+    const linked = settleBtn.closest('.run[data-owner]');
+    if (linked) return openLinkedRow(linked, event, settleBtn.classList.contains('unsettle-run') ? 'undo' : 'settle');
     toggleSettle(settleBtn.dataset.runId, { unsettle: settleBtn.classList.contains('unsettle-run'), control: settleBtn });
     return;
   }
@@ -3177,31 +3541,274 @@ function listRunLinks(scope) {
     .filter(link => !link.closest('[hidden]') && !(inList && link.closest('#settled-body')));
 }
 
-// ---- search input (pure free text) ----
+// ---- search filter picker (`project:` and `age:`) ----
+function searchInnerInput() {
+  const host = $('search');
+  return host?.shadowRoot?.querySelector?.('input') || null;
+}
+function searchCaretPos() {
+  const input = searchInnerInput();
+  const value = $('search')?.value || '';
+  if (input && typeof input.selectionStart === 'number') return input.selectionStart;
+  return value.length;
+}
+function setSearchActiveDescendant(input, optionEl) {
+  if (!input) return;
+  if ('ariaActiveDescendantElement' in input) {
+    input.ariaActiveDescendantElement = optionEl || null;
+  }
+}
+function setSearchComboboxExpanded(open) {
+  const input = searchInnerInput();
+  if (!input) return;
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-haspopup', 'listbox');
+  input.setAttribute('aria-controls', 'search-filter-list');
+  input.setAttribute('aria-expanded', String(Boolean(open)));
+  if (!open) setSearchActiveDescendant(input, null);
+}
+function searchFilterDismissKey(token) {
+  return `${token.kind}:${token.start}:${token.raw}`;
+}
+function closeSearchFilterPicker({ restoreList = true } = {}) {
+  const picker = $('search-filter-picker');
+  const list = $('list');
+  clearTimeout(searchFilterAnnounceTimer);
+  const wasOpen = searchFilterPickerOpen;
+  searchFilterPickerOpen = false;
+  searchFilterState = null;
+  searchFilterActiveIndex = 0;
+  if (picker) picker.hidden = true;
+  if (list && restoreList) list.hidden = false;
+  setSearchComboboxExpanded(false);
+  return wasOpen;
+}
+function updateSearchFilterActive(nextIndex, { announceOption = false, scroll = true } = {}) {
+  const listEl = $('search-filter-list');
+  const options = searchFilterState?.options || [];
+  if (!listEl || !options.length) {
+    setSearchActiveDescendant(searchInnerInput(), null);
+    return;
+  }
+  const wrapped = ((nextIndex % options.length) + options.length) % options.length;
+  searchFilterActiveIndex = wrapped;
+  const nodes = [...listEl.querySelectorAll('.search-filter-option')];
+  let activeNode = null;
+  nodes.forEach((node, index) => {
+    const selected = index === wrapped;
+    node.setAttribute('aria-selected', String(selected));
+    if (selected) activeNode = node;
+  });
+  setSearchActiveDescendant(searchInnerInput(), activeNode);
+  if (scroll && activeNode?.scrollIntoView) activeNode.scrollIntoView({ block: 'nearest' });
+  if (announceOption) {
+    clearTimeout(searchFilterAnnounceTimer);
+    const opt = options[wrapped];
+    announce(`${opt.announceText}, ${wrapped + 1} of ${options.length}`);
+  }
+}
+function renderSearchFilterPicker({ kind, token, options, announceChange = false, preserveActive = false }) {
+  const picker = $('search-filter-picker');
+  const headEl = $('search-filter-head');
+  const listEl = $('search-filter-list');
+  const emptyEl = $('search-filter-empty');
+  const runList = $('list');
+  const scopeNote = $('search-scope');
+  if (!picker || !headEl || !listEl || !emptyEl) return;
+
+  const heading = kind === 'age' ? 'Age' : 'Projects';
+  const emptyText = kind === 'age' ? 'No matching age filters' : 'No matching projects';
+  const prevKey = preserveActive && searchFilterState?.options?.[searchFilterActiveIndex]?.key;
+
+  headEl.textContent = heading;
+  listEl.setAttribute('aria-label', heading);
+  if (options.length) {
+    const keptIdx = prevKey ? options.findIndex(opt => opt.key === prevKey) : -1;
+    searchFilterActiveIndex = keptIdx >= 0 ? keptIdx : 0;
+    const html = options.map((opt, index) => {
+      const icon = kind === 'project' ? projectIconHtml(opt.path, opt.label) : '';
+      const sub = opt.sub ? `<span class="search-filter-sub">${esc(opt.sub)}</span>` : '';
+      return `<div class="search-filter-option" role="option" id="search-filter-opt-${index}" data-kind="${esc(kind)}" data-index="${index}" aria-selected="${index === searchFilterActiveIndex}">${icon}<span class="search-filter-label">${esc(opt.label)}</span>${sub}</div>`;
+    }).join('');
+    keepProjectIcons('#search-filter-list', () => { listEl.innerHTML = html; });
+    listEl.hidden = false;
+    emptyEl.hidden = true;
+    emptyEl.textContent = '';
+  } else {
+    searchFilterActiveIndex = 0;
+    listEl.innerHTML = '';
+    listEl.hidden = true;
+    emptyEl.textContent = emptyText;
+    emptyEl.hidden = false;
+  }
+
+  searchFilterState = { kind, token, options, heading, emptyText };
+  searchFilterPickerOpen = true;
+  picker.hidden = false;
+  if (runList) runList.hidden = true;
+  if (scopeNote) scopeNote.hidden = true;
+  setSearchComboboxExpanded(true);
+  const activeNode = options.length ? listEl.querySelector(`#search-filter-opt-${searchFilterActiveIndex}`) : null;
+  setSearchActiveDescendant(searchInnerInput(), activeNode);
+
+  if (announceChange) {
+    clearTimeout(searchFilterAnnounceTimer);
+    searchFilterAnnounceTimer = setTimeout(() => {
+      if (!searchFilterPickerOpen || !searchFilterState) return;
+      if (!searchFilterState.options.length) {
+        announce(searchFilterState.emptyText);
+      } else {
+        const opt = searchFilterState.options[searchFilterActiveIndex];
+        announce(`${searchFilterState.heading}: ${searchFilterState.options.length} ${searchFilterState.options.length === 1 ? 'match' : 'matches'}. ${opt.announceText}`);
+      }
+    }, 150);
+  }
+}
+function syncSearchFilterPicker({ announceChange = false, preserveActive = false, requireFocus = false } = {}) {
+  const picker = $('search-filter-picker');
+  if (!picker) return false;
+  const searchEl = $('search');
+  const inner = searchInnerInput();
+  if (requireFocus && document.activeElement !== searchEl && document.activeElement !== inner) return false;
+  const raw = searchEl?.value || '';
+  const token = activeFilterToken(raw, searchCaretPos());
+  if (!token) {
+    searchFilterDismissed = null;
+    if (closeSearchFilterPicker({ restoreList: true })) renderList();
+    return false;
+  }
+  const dismissKey = searchFilterDismissKey(token);
+  if (searchFilterDismissed === dismissKey) {
+    if (closeSearchFilterPicker({ restoreList: true })) renderList();
+    return false;
+  }
+  if (searchFilterDismissed && searchFilterDismissed !== dismissKey) searchFilterDismissed = null;
+  const options = token.kind === 'project'
+    ? buildProjectOptions(runs, token.value, { runProjectPath, runProject })
+    : buildAgeOptions(token.value);
+  const changed = !searchFilterPickerOpen
+    || searchFilterState?.kind !== token.kind
+    || searchFilterState?.token?.value !== token.value
+    || searchFilterState?.options?.length !== options.length;
+  renderSearchFilterPicker({
+    kind: token.kind,
+    token,
+    options,
+    announceChange: announceChange && changed,
+    preserveActive,
+  });
+  return true;
+}
+function applySearchFilterOption(index) {
+  if (!searchFilterPickerOpen || !searchFilterState) return false;
+  const opt = searchFilterState.options[index];
+  if (!opt) return false;
+  const searchEl = $('search');
+  const { value, caret } = replaceFilterToken(searchEl.value || '', searchFilterState.token, opt.completion);
+  searchEl.value = value;
+  searchFilterDismissed = null;
+  syncSearchClear();
+  cancelSearchPause();
+  closeSearchFilterPicker({ restoreList: true });
+  renderList();
+  announce(`${opt.announceText} selected`);
+  const inner = searchInnerInput();
+  if (inner) {
+    inner.focus();
+    try { inner.setSelectionRange(caret, caret); } catch {}
+  } else {
+    searchEl.focus?.();
+  }
+  return true;
+}
+
+const searchFilterListEl = $('search-filter-list');
+if (searchFilterListEl) {
+  // Keep focus in #search while clicking or tapping a choice.
+  searchFilterListEl.addEventListener('pointerdown', e => {
+    if (e.target.closest?.('.search-filter-option')) e.preventDefault();
+  });
+  searchFilterListEl.addEventListener('mousedown', e => {
+    if (e.target.closest?.('.search-filter-option')) e.preventDefault();
+  });
+  searchFilterListEl.addEventListener('pointermove', e => {
+    const optEl = e.target.closest?.('.search-filter-option');
+    if (!optEl || !searchFilterPickerOpen) return;
+    const idx = Number(optEl.dataset.index);
+    if (Number.isInteger(idx) && idx !== searchFilterActiveIndex) {
+      updateSearchFilterActive(idx, { announceOption: false, scroll: false });
+    }
+  });
+  searchFilterListEl.addEventListener('click', e => {
+    const optEl = e.target.closest?.('.search-filter-option');
+    if (!optEl) return;
+    const idx = Number(optEl.dataset.index);
+    if (Number.isInteger(idx)) applySearchFilterOption(idx);
+  });
+}
+
+// ---- search input (pure free text + project:/age: filters) ----
 // The shell owns the clear ×: Chromium (Chrome, Edge) draws the native one only
 // while the field is focused or hovered, and Firefox never draws it.
 const searchChrome = document.createElement('style');
 searchChrome.textContent = `
   input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
-  input { padding-inline-end: 36px; }
+  input { padding-inline-end: var(--search-end, 36px); }
 `;
 $('search').shadowRoot.append(searchChrome);
+setSearchComboboxExpanded(false);
 function syncSearchClear() { $('search-clear').hidden = !$('search').value; }
 const clearSearch = () => clearFilters({ clearSearch: true, cleared: 'Search' });
 // The list waits for a pause in typing; clearing the field draws at once.
 $('search').oninput = () => {
+  cancelPendingScrollRestore();
   syncSearchClear();
   cancelSearchPause();
+  const pickerOpen = syncSearchFilterPicker({ announceChange: true });
   if ($('search').value.trim()) searchRenderTimer = setTimeout(flushSearchRender, SEARCH_DEBOUNCE_MS);
   else renderList();
   clearTimeout(searchAnnounceTimer);
-  searchAnnounceTimer = setTimeout(() => announce(searchShownText()), 500);
+  if (!pickerOpen) searchAnnounceTimer = setTimeout(() => announce(searchShownText()), 500);
 };
+$('search').addEventListener('click', () => { syncSearchFilterPicker({ announceChange: false, preserveActive: true }); });
+$('search').addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+    syncSearchFilterPicker({ announceChange: false, preserveActive: true });
+  }
+});
+$('search').addEventListener('blur', () => {
+  if (!searchFilterPickerOpen) return;
+  closeSearchFilterPicker({ restoreList: true });
+  renderList();
+});
 $('search-clear').addEventListener('click', clearSearch);
 // Escape clears the same way in every browser; on an empty field it falls
 // through so the phone sidebar can still close.
 $('search').addEventListener('keydown', e => {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (searchFilterPickerOpen) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      updateSearchFilterActive(searchFilterActiveIndex + (e.key === 'ArrowDown' ? 1 : -1), { announceOption: true });
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchFilterState?.options?.length) applySearchFilterOption(searchFilterActiveIndex);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchFilterState?.token) searchFilterDismissed = searchFilterDismissKey(searchFilterState.token);
+      closeSearchFilterPicker({ restoreList: true });
+      renderList();
+      return;
+    }
+  }
   // Down moves into the results, and Enter opens the top one.
   if (e.key === 'ArrowDown' || e.key === 'Enter') {
     flushSearchRender();
@@ -3253,6 +3860,7 @@ export function openAdjacentRun(down) {
 }
 $('search-box').addEventListener('click', e => { if (e.target === e.currentTarget) $('search').focus(); });
 function setSidebarGroupBy(value) {
+  cancelPendingScrollRestore();
   setSidebarGroupByState(Object.hasOwn(GROUP_LABELS, value) ? value : 'none');
   setLastSearchSignature(null);
   try { localStorage.setItem('orcSidebarGroupBy', sidebarGroupBy); } catch (e) {}
@@ -3261,6 +3869,7 @@ function setSidebarGroupBy(value) {
 }
 function setSidebarSortBy(value) {
   if (!Object.hasOwn(SORT_LABELS, value)) return;
+  cancelPendingScrollRestore();
   sidebarSortBy = value;
   try { localStorage.setItem(SIDEBAR_SORT_KEY, sidebarSortBy); } catch (e) {}
   renderList();
@@ -3282,6 +3891,8 @@ const FILTER_VALUES = {
   forks: () => ['true', 'false'],
   queue: () => ['true', 'false'],
   model: () => ['claude', 'codex', ...knownHarnesses().map(harness => harness.id)],
+  // The features runs belong to; the server names each run's feature.
+  feature: () => [...new Set(runs.map(r => (r.meta || {}).feature).filter(Boolean))].sort(),
 };
 const AGENT_LABELS = { claude: 'Claude Code', codex: 'Codex' };
 const filterValueLabel = (key, value) => key === 'model' ? AGENT_LABELS[value] || harnessMark(value)?.[0] || 'Unknown agent'
@@ -3291,7 +3902,7 @@ const CONDITION_FIELDS = [
   { key: 'attention', label: 'needs attention' },
   { key: 'outcome', label: 'outcome' },
   { key: 'status', label: 'status' }, { key: 'phase', label: 'phase' },
-  { key: 'repo', label: 'project' }, { key: 'forks', label: 'has forks' },
+  { key: 'repo', label: 'project' }, { key: 'feature', label: 'feature' }, { key: 'forks', label: 'has forks' },
   { key: 'queue', label: 'in merge queue' },
   { key: 'model', label: 'agent' },
 ];
@@ -3332,7 +3943,8 @@ const GROUP_ORDER_ACTIONS = {
   project: { attr: 'data-project-order', label: 'Project order' },
 };
 function groupByItemHtml(value) {
-  const item = orderItemHtml('group', value, sidebarGroupBy, GROUP_LABELS[value]);
+  const picked = sidebarGroupBy === 'laptop' && !laptops.length ? 'none' : sidebarGroupBy;
+  const item = orderItemHtml('group', value, picked, GROUP_LABELS[value]);
   const action = GROUP_ORDER_ACTIONS[value];
   if (!action) return item;
   return itemWithActionHtml(item,
@@ -3364,7 +3976,7 @@ function renderFilterMenu() {
     + '</div>'
     + '<div class="menu-sep"></div>'
     + '<div class="menu-label" id="filter-groupby-label">Group by</div>'
-    + '<div role="group" aria-labelledby="filter-groupby-label">' + Object.keys(GROUP_LABELS).map(groupByItemHtml).join('') + '</div>'
+    + '<div role="group" aria-labelledby="filter-groupby-label">' + Object.keys(GROUP_LABELS).filter(key => key !== 'laptop' || laptops.length).map(groupByItemHtml).join('') + '</div>'
     + '<div class="menu-sep"></div>'
     + '<div class="menu-label" id="filter-sortby-label">Sort by</div>'
     + '<div role="group" aria-labelledby="filter-sortby-label">'
@@ -3381,6 +3993,7 @@ function renderFilterMenu() {
 // Route changes close the overlay without pulling focus back to its trigger.
 orcRegisterOverlayCloser('filter-menu', () => filterMenu.close('programmatic', false));
 export function selectFilterView(id) {
+  cancelPendingScrollRestore();
   activeViewId = id || fallbackViewId();
   saveActiveViewId();
   updateFilterBtn();
@@ -3686,3 +4299,83 @@ $('view-save').onclick = () => {
   updateFilterBtn();
   announce(`Saved view ${name}`);
 };
+
+
+document.addEventListener('orc:linked-runs', () => renderList());
+if (typeof onLinkedLaptopsChecked === 'function') {
+  onLinkedLaptopsChecked(() => {
+    initialHoldOwnerReady = true;
+    maybeReleaseInitialHold();
+  });
+}
+function restoreTransferredList(list) {
+  if (Object.hasOwn(GROUP_LABELS, list.group)) setSidebarGroupByState(list.group);
+  if (Object.hasOwn(SORT_LABELS, list.sort)) sidebarSortBy = list.sort;
+  if (list.view !== CUSTOM_VIEW_ID && filterViews.some(view => view.id === list.view)) activeViewId = list.view;
+  else if (Array.isArray(list.filter)) {
+    customFilterGroups = list.filter;
+    activeViewId = CUSTOM_VIEW_ID;
+  } else activeViewId = null;
+  const nextQuery = typeof list.query === 'string' ? list.query : '';
+  $('search').value = nextQuery;
+  syncSearchClear();
+  listedRawQuery = nextQuery;
+  listedQuery = nextQuery.trim().toLowerCase();
+  if (typeof setLastSearchSignature === 'function') {
+    const sig = (activeViewId || '') + '|' + listedQuery;
+    setLastSearchSignature(sig || null);
+  }
+  if (typeof list.settledExpanded === 'boolean') settledExpanded = list.settledExpanded;
+  if (Number.isFinite(list.settledLimit) && list.settledLimit > SETTLED_FIRST_PAGE) {
+    settledLimit = Math.min(200, Math.floor(list.settledLimit));
+  }
+  const hasCollapsedGroups = Boolean(list.collapsedGroups && typeof list.collapsedGroups === 'object' && !Array.isArray(list.collapsedGroups));
+  if (hasCollapsedGroups) {
+    for (const k of Object.keys(collapsedGroups)) delete collapsedGroups[k];
+    for (const [k, v] of Object.entries(list.collapsedGroups)) {
+      if (typeof v === 'boolean') collapsedGroups[k] = v;
+    }
+  }
+  armPendingScrollRestore({
+    scrollTop: list.scrollTop,
+    anchor: list.anchor,
+    drawerScroll: list.drawerScroll,
+    drawerAnchor: list.drawerAnchor,
+    expandedForks: list.expandedForks,
+    skipReveal: list.skipReveal !== false,
+    preserveCollapsed: hasCollapsedGroups,
+  });
+  updateFilterBtn();
+}
+
+laptopArrival?.then(payload => {
+  const hashHead = location.hash.slice(1).split('/')[0] || '';
+  const hasList = Boolean(payload?.list);
+  const idMatches = !payload?.id || hashHead === encodeURIComponent(payload.id);
+  if (!hasList || !idMatches) {
+    initialHoldTransferDone = true;
+    initialHoldOwnerReady = true;
+    maybeReleaseInitialHold();
+    return;
+  }
+  if (!sidebarEditedDuringTransfer) restoreTransferredList(payload.list);
+  initialHoldTransferDone = true;
+  if (initialHoldActive) {
+    initialHoldNeedsRender = true;
+    maybeReleaseInitialHold();
+  } else {
+    renderList();
+  }
+  if (!payload.settle || !payload.id) return;
+  // Wait for the destination's own records before using its normal checks,
+  // confirmation and session cleanup. A hash alone never requests Settle.
+  const apply = () => {
+    if (location.hash !== '#' + encodeURIComponent(payload.id)) return;
+    if (!runs.some(run => run.id === payload.id)) {
+      document.addEventListener('orc:runs', apply, { once: true });
+      return;
+    }
+    toggleSettle(payload.id, { unsettle: payload.settle === 'undo' });
+  };
+  apply();
+});

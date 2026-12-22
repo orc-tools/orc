@@ -14,6 +14,8 @@ import {
   DATABASE_ICON, HASH, KINDS, address, cellText, count, highlightSql, isNumeric, kindLabel, resultSummary, routeOf,
   toCsv,
 } from './shared.js';
+import { secretStoreName } from '/js/platform.js';
+import { SUBMIT_KEY, SUBMIT_KEY_NAME } from '/js/shortcuts.js';
 
 const API = '/api/postgres';
 const SIBLING_VIEWS = [
@@ -133,7 +135,7 @@ function foundRowHtml(entry, index) {
 }
 
 function foundHtml() {
-  if (scanning && !found) return '<p class="pg-lead" role="status">Looking for databases on this Mac…</p>';
+  if (scanning && !found) return '<p class="pg-lead" role="status">Looking for databases on this computer…</p>';
   if (scanError) return `<p class="pg-error" role="alert">${esc(scanError)}</p>`;
   if (!found) return '';
   const groups = [];
@@ -152,7 +154,7 @@ function foundHtml() {
     }
   }
   if (!groups.length) {
-    return `<div class="pg-nothing">Orc found no Postgres here: no server answering on this Mac, no Docker container
+    return `<div class="pg-nothing">Orc found no Postgres here: no server answering on this computer, no Docker container
       running Postgres, and no <code>DATABASE_URL</code> in your projects' <code>.env</code> files. Paste a connection string below.</div>`;
   }
   return groups.join('');
@@ -161,8 +163,8 @@ function foundHtml() {
 function homeHtml() {
   const total = found ? found.length : 0;
   const lead = found
-    ? `Orc looked on this Mac and found ${total === 1 ? '1 database' : `${count(total)} databases`}. Nothing is saved until you open one.`
-    : 'Orc looks on this Mac for Postgres servers, Docker containers and the databases your projects name.';
+    ? `Orc looked on this computer and found ${total === 1 ? '1 database' : `${count(total)} databases`}. Nothing is saved until you open one.`
+    : 'Orc looks on this computer for Postgres servers, Docker containers and the databases your projects name.';
   return `<div class="pg-home"><div class="pg-qs">
       <div class="pg-qs-top">
         <div><h2>Pick a database to start</h2><p class="pg-lead">${esc(lead)}</p></div>
@@ -177,7 +179,7 @@ function homeHtml() {
         <orc-button size="compact" variant="ghost" data-pg="paste-save">Save</orc-button>
       </div>
       ${pasteNote ? `<p class="${pasteNote.ok ? 'pg-ok' : 'pg-error'}" role="status">${esc(pasteNote.text)}</p>` : ''}
-      <p class="pg-hint">Paste a connection string, or <button type="button" class="pg-link" data-pg="new">fill in the fields</button>. Orc keeps passwords in the Keychain.</p>
+      <p class="pg-hint">Paste a connection string, or <button type="button" class="pg-link" data-pg="new">fill in the fields</button>. Orc keeps passwords in the ${secretStoreName()}.</p>
     </div></div>`;
 }
 
@@ -376,7 +378,7 @@ function sqlHtml(connection, view) {
       ${view.running
         ? '<orc-button size="compact" variant="ghost" data-pg="stop">Stop</orc-button>'
         : '<orc-button size="compact" variant="primary" data-pg="run">Run</orc-button>'}
-      <span class="pg-kbd" aria-label="Command Return">⌘↩</span>
+      <span class="pg-kbd" aria-label="${SUBMIT_KEY_NAME}">${SUBMIT_KEY}</span>
       ${status}
       <span class="pg-right">${result?.columns.length && !view.running ? '<orc-button size="compact" variant="ghost" data-pg="csv">Copy as CSV</orc-button>' : ''}</span>
     </div>
@@ -525,7 +527,7 @@ function editorHtml(connection, { foundId = '', passwordOnly = false, note = nul
     .map(([id, label]) => `<option value="${id}"${(connection?.sslmode || 'prefer') === id ? ' selected' : ''}>${label}</option>`).join('');
   const saved = connection?.password === 'keychain';
   const from = { project: 'the project\'s .env', docker: 'the Docker container', plugin: 'the plugin that offered it' }[connection?.password];
-  const passwordPlaceholder = saved ? 'Saved in the Keychain. Leave blank to keep it' : from ? `Read from ${from}. Type one to use it instead` : '';
+  const passwordPlaceholder = saved ? `Saved in the ${secretStoreName()}. Leave blank to keep it` : from ? `Read from ${from}. Type one to use it instead` : '';
   const title = passwordOnly ? `Password for ${esc(connection.name)}` : connection?.id ? `Edit ${esc(connection.name)}` : 'New connection';
   const fields = passwordOnly ? '' : `
       <label class="pg-label">Connection string
@@ -543,7 +545,7 @@ function editorHtml(connection, { foundId = '', passwordOnly = false, note = nul
       </div>`;
   return `<form method="dialog" class="pg-dialog-form" data-found="${esc(foundId)}" data-id="${esc(connection?.id || '')}" data-password-only="${passwordOnly}">
       <h2 id="pg-editor-title">${title}</h2>
-      ${passwordOnly ? `<p class="pg-lead">${esc(address(connection))}/${esc(connection.database)} as ${esc(connection.user)}. Orc keeps it in the Keychain.</p>` : ''}
+      ${passwordOnly ? `<p class="pg-lead">${esc(address(connection))}/${esc(connection.database)} as ${esc(connection.user)}. Orc keeps it in the ${secretStoreName()}.</p>` : ''}
       ${fields}
       <label class="pg-label">Password<input type="password" class="pg-field" name="password" placeholder="${esc(passwordPlaceholder)}" autocomplete="off"></label>
       ${saved && !passwordOnly ? '<label class="pg-check"><input type="checkbox" name="forget"> Forget the saved password</label>' : ''}

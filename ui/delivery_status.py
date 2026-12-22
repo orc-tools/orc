@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 import integrations
 from linked_pr import can_link, github_repo, linked_pr_url, list_open_prs, query_open_pr, record_branch_pr
 import project_settings
+from review_context import HOOK_GIT_ENV
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 REFRESH_SECONDS = 60
@@ -59,12 +60,8 @@ RUNTIME_COMMIT = (RUNTIME_ROOT.name if RUNTIME_ROOT.parent.name == "releases"
 
 
 def run(args, cwd, timeout=8):
-    from github_provider import enabled
-    if args[0] == "gh" and not enabled():
-        return None
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
-    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    for key in HOOK_GIT_ENV:
         env.pop(key, None)
     try:
         return subprocess.run(args, cwd=cwd, env=env, capture_output=True,
@@ -549,10 +546,11 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 and now - entry.get("at", 0) >= 2 * REFRESH_SECONDS
             ]:
                 del CACHE[gone]
+    settings = project_settings.entries(groups, config_dir)
     for repo in sorted(groups, key=lambda item: latest[item], reverse=True):
         entries = groups[repo]
         runtime = RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None
-        proj = project_settings.entry(repo, config_dir)
+        proj = settings[repo]
         settings_key = (project_settings.live_url(proj), project_settings.deploy_environment(proj))
         key = (repo, runtime)
         sig_by_rid = {rid: sig_entry for rid, _, _, sig_entry in entries}
@@ -618,6 +616,9 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                     [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
                     signature, github, False, None, extra_deployments,
                 )
+            elif not exact:
+                # These rows wait for a refresh that is not reading them yet.
+                cached["outrun"] = True
         if submit_args is not None:
             POOL.submit(*submit_args)
         if exact:
@@ -683,6 +684,13 @@ def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None
             )
         else:
             next_by_rid = {item[0]: item for item in (signature or ())}
+            # A recheck that finds what the shelf's rows already show leaves
+            # them standing. An answer attach() had stopped showing, one for
+            # other settings, or one the rows have moved on from is not on them.
+            shown = (not entry.pop("outrun", False)
+                     and entry["signature"] == signature and before == result
+                     and entry.get("settings", ("", "")) == settings_key
+                     and time.monotonic() - entry["at"] < 2 * REFRESH_SECONDS)
             entry.update(
                 at=time.monotonic(),
                 signature=signature,
@@ -691,7 +699,8 @@ def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None
                 result=result,
                 pending=False,
             )
-            _CACHE_GEN += 1
+            if not shown:
+                _CACHE_GEN += 1
 
 
 def archived_description(run_dir, number):

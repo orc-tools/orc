@@ -416,7 +416,16 @@ button.cal-dayhead-btn:hover .cal-dom { background: color-mix(in srgb, var(--hea
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .cal-header { padding: 10px 16px; }
   .cal-legend { padding-inline: 16px; }
-  .cal-tools { justify-content: flex-start; }
+  .cal-tools { justify-content: flex-start; gap: 6px; }
+  .cal-nav { flex-wrap: wrap; }
+  #calendar-title { flex: 1 1 8ch; margin: 0; white-space: normal; overflow-wrap: anywhere; }
+  .cal-icon-btn, #calendar-menu::part(trigger) { min-width: 44px; min-height: 44px; }
+  .cal-btn, .cal-primary, #calendar-views::part(option), .cal-legend-item { min-height: 44px; }
+  .cal-legend { flex-shrink: 0; max-height: max(60px, 20dvh); overflow-y: auto; }
+  .cal-legend-name { white-space: normal; overflow-wrap: anywhere; }
+  #calendar-view { overflow-y: auto; }
+  .cal-wrap { flex: 1 0 auto; }
+  .cal-stage { flex: 1 0 240px; }
   .cal-meta { display: none; }
 }
 
@@ -440,5 +449,5 @@ button.cal-dayhead-btn:hover .cal-dom { background: color-mix(in srgb, var(--hea
   .cal-connect { padding: 16px; }
   .cal-connect-card { padding: 16px; }
   .cal-connect-row { flex-direction: column; }
-  .cal-providers { grid-template-columns: 1fr 1fr; }
+  .cal-providers { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
 }

@@ -84,6 +84,7 @@ function normalizeEntry(entry) {
     if (group) clean.group = group;
     if (sort) clean.sort = sort;
     if (Object.hasOwn(LIST_ICONS, entry.icon) && entry.icon !== 'funnel') clean.icon = entry.icon;
+    if (entry.drafts === true) clean.drafts = true;
   }
   return clean;
 }
@@ -159,9 +160,13 @@ export function filterList(lists, id, filters) {
   return replaceEntry(lists, id, entry => ({ ...entry, filters }));
 }
 
-// A list's grouping, order and mark. A default list keeps its own.
-export function arrangeList(lists, id, { group = '', sort = '', icon = '' } = {}) {
-  return replaceEntry(lists, id, entry => ({ ...entry, group, sort, icon }));
+// A list's grouping, order, mark and whether it shows drafts. Left out,
+// drafts keeps what the list had. A default list keeps its own.
+export function arrangeList(lists, id, { group = '', sort = '', icon = '', drafts } = {}) {
+  return replaceEntry(lists, id, entry => {
+    const { drafts: was, ...rest } = entry;
+    return (drafts ?? was) === true ? { ...rest, group, sort, icon, drafts: true } : { ...rest, group, sort, icon };
+  });
 }
 
 // Moves a list to `to`, counted in the array after it leaves its place.
@@ -210,9 +215,9 @@ export function addBackDefault(lists, id) {
 }
 
 // A new list of your own, added after `after` (else at the end).
-export function addList(lists, { name, description = '', filters, group, sort, icon }, { after, random } = {}) {
+export function addList(lists, { name, description = '', filters, group, sort, icon, drafts }, { after, random } = {}) {
   if (lists.length >= LISTS_MAX) return { lists, id: null };
-  const entry = normalizeEntry({ id: newListId(lists.map(item => item.id), random), name, description, filters, group, sort, icon });
+  const entry = normalizeEntry({ id: newListId(lists.map(item => item.id), random), name, description, filters, group, sort, icon, drafts });
   if (!entry) return { lists, id: null };
   const at = lists.findIndex(item => item.id === after);
   const next = [...lists];
@@ -221,13 +226,13 @@ export function addList(lists, { name, description = '', filters, group, sort, i
 }
 
 // A copy of any list as a list of your own, beside it. It keeps the filters,
-// grouping, order and mark but not a default's built-in rule, so it draws
+// grouping, order, mark and drafts choice but not a default's built-in rule, so it draws
 // from every pull request.
 export function duplicateList(lists, id, { random } = {}) {
   const entry = lists.find(item => item.id === id);
   if (!entry) return { lists, id: null };
   const name = tidy(`${listName(entry)} copy`, NAME_MAX);
-  return addList(lists, { name, description: entry.description || '', filters: entry.filters, group: entry.group, sort: entry.sort, icon: entry.icon }, { after: id, random });
+  return addList(lists, { name, description: entry.description || '', filters: entry.filters, group: entry.group, sort: entry.sort, icon: entry.icon, drafts: entry.drafts }, { after: id, random });
 }
 
 // Teams typed one a line, as `Payments: ada-lovelace, grace-hopper`.

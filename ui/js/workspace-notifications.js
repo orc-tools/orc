@@ -68,7 +68,7 @@ function alertRow(item) {
       open: () => { closeInbox(); item.unread = false; save(); revealDownload(item.path); } };
   }
   const label = item.url.startsWith('#vaults/') ? 'Vault · '
-    : item.url.startsWith('#campaigns/') ? 'Campaign · '
+    : item.url.startsWith('#campaigns/') ? 'Project · '
     : item.url.includes('/') ? '' : 'Run · ';
   return { ...tools, byline: label + item.title, title: item.message, detail: item.detail, open: () => openAlert(item) };
 }
@@ -136,9 +136,15 @@ function markAllRead() {
   save();
 }
 
+export let inboxUnread = false;
+
 function update() {
   const unread = alerts.filter(item => item.unread).length + (source?.items.filter(row => row.unread).length || 0);
-  bell.classList.toggle('st-new', !!unread);
+  if (inboxUnread !== !!unread) {
+    inboxUnread = !!unread;
+    document.dispatchEvent(new CustomEvent('orc:inbox-unread'));
+  }
+  bell.classList.toggle('st-new', inboxUnread);
   bell.setAttribute('aria-label', 'Notifications' + (unread ? ', ' + unread + ' unread' : ''));
   if (!inbox.hidden && inbox.querySelector('ol')) showInbox(false);
 }
@@ -165,7 +171,7 @@ export function receiveNotification(event) {
   save();
   if (seen) return;
   const label = url.startsWith('#vaults/') ? 'Open vault'
-    : url.startsWith('#campaigns/') ? 'Open campaign'
+    : url.startsWith('#campaigns/') ? 'Open project'
     : url.includes('/') ? 'Open' : 'Open run';
   toast(title, { kind: 'notification', description: message, detail, actions: [{ label, onClick: () => openAlert(item) }] });
 }

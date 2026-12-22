@@ -56,7 +56,7 @@
 
 .mcpc-home, .mcpc-list { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
 .mcpc-list > * { max-width: 1080px; }
-.mcpc-note, .mcpc-list-lead { font-size: 13px; color: var(--muted-strong); }
+.mcpc-note { font-size: 13px; color: var(--muted-strong); }
 
 /* The Projects page's first step: a URL to try, over the panels. */
 .mcpc-start {
@@ -153,22 +153,80 @@
   .mcpc-projects .mcpc-chevron { grid-column: 2; grid-row: 1 / span 3; }
 }
 
-.mcpc-servers { display: grid; margin: 12px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
-.mcpc-server {
-  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 2fr) auto; align-items: center; gap: 4px 14px;
-  padding: 9px 4px; border-bottom: 1px solid var(--border);
+/* A tab's servers: one grid for the headings and every row, so each agent's
+   column lines up down the table. --mcpc-agents is how many agent columns
+   there are; a throwaway environment's table has none, and no data-agents.
+   A narrow pane scrolls the table sideways before a name column would
+   squeeze under 140px. */
+.mcpc-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted-strong); }
+.mcpc-summary p { flex: 1 1 auto; }
+.mcpc-summary b { font-weight: 600; color: var(--heading); }
+.mcpc-summary-bad { font-weight: 600; color: var(--red-text, var(--red)); }
+.mcpc-servers { display: grid; margin-top: 12px; border-top: 1px solid var(--border); overflow-x: auto; }
+.mcpc-row {
+  display: grid; align-items: center; gap: 4px 14px; padding: 10px 4px; border-bottom: 1px solid var(--border);
+  grid-template-columns: minmax(140px, 1fr) minmax(200px, 286px) repeat(var(--mcpc-agents, 1), minmax(84px, 96px)) 104px;
 }
+.mcpc-servers:not([data-agents]) .mcpc-row { grid-template-columns: minmax(140px, 1fr) minmax(200px, 286px) 104px; }
+.mcpc-servers-head { align-items: start; padding-block: 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.mcpc-agent-head { display: grid; justify-items: center; gap: 3px; min-width: 0; width: 100%; text-align: center; }
+.mcpc-agent-who { display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; min-width: 0; color: var(--heading); }
+.mcpc-agent-who > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcpc-agent-head .mcpc-link { font-size: 11.5px; font-weight: 500; }
+
 .mcpc-server-main { display: grid; gap: 2px; min-width: 0; }
-.mcpc-server-name { justify-self: start; max-width: 100%; font-size: 13.5px; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.mcpc-server-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mcpc-server-name { max-width: 100%; font-size: 14px; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
 button.mcpc-server-name {
-  padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 13.5px; font-weight: 600;
+  padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 14px; font-weight: 600;
   color: var(--accent-text); text-align: left; cursor: var(--orc-cursor-pointer, pointer);
 }
 button.mcpc-server-name:hover { text-decoration: underline; }
-.mcpc-server-address { font-family: var(--orc-font-mono); font-size: 11.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
-.mcpc-server-agents { display: flex; flex-wrap: wrap; gap: 4px; }
-.mcpc-server-notes { display: grid; gap: 1px; font-size: 12px; color: var(--muted-strong); }
-.mcpc-server-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.mcpc-tag {
+  padding: 1px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--chip);
+  font-size: 11px; line-height: 1.5; color: var(--muted-strong); white-space: nowrap;
+}
+.mcpc-server-address { font-family: var(--orc-font-mono); font-size: 11.5px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The status: a dot and the state, one line under it, and Sign in beside
+   both when the server asks for one. Every state names itself in words. */
+.mcpc-server-status { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 10px; min-width: 0; }
+.mcpc-state { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--heading); }
+.mcpc-server-status[data-state="failed"] .mcpc-state { font-weight: 600; color: var(--red-text, var(--red)); }
+.mcpc-state .status-spinner { width: 8px; height: 8px; border-width: 1.5px; }
+.mcpc-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.mcpc-dot[data-dot="off"] { background: none; border: 1.5px solid var(--muted); }
+.mcpc-dot[data-dot="fail"] { background: var(--red); }
+.mcpc-dot[data-dot="none"] { height: 2px; border-radius: 1px; background: var(--muted); }
+.mcpc-state-detail {
+  grid-column: 1; padding-left: 15px; font-size: 12px; color: var(--muted-strong);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mcpc-state-detail code { font-family: var(--orc-font-mono); font-size: 11.5px; }
+/* A failure's reason is what to act on, so it wraps rather than being cut off. */
+.mcpc-server-status[data-state="failed"] .mcpc-state-detail { white-space: normal; overflow-wrap: anywhere; }
+.mcpc-server-status orc-button { grid-column: 2; grid-row: 1 / span 2; }
+
+/* An agent's cell: a tick when it has the server, a dashed hole that adds
+   it, or nothing when Sync cannot add it there. */
+.mcpc-agent-cell { display: grid; place-items: center; }
+.mcpc-cell-agent { display: none; }
+.mcpc-cell {
+  box-sizing: border-box; display: grid; place-items: center; width: 28px; height: 28px; padding: 6px; border-radius: 6px;
+  background: color-mix(in srgb, var(--heading) 11%, transparent); color: var(--heading);
+}
+.mcpc-cell svg { width: 100%; height: 100%; }
+.mcpc-cell[data-cell="lacks"] { border: 1px dashed color-mix(in srgb, var(--muted-strong) 70%, transparent); background: none; color: var(--muted-strong); }
+.mcpc-cell[data-cell="none"] { background: none; }
+button.mcpc-cell { font: inherit; cursor: var(--orc-cursor-pointer, pointer); }
+button.mcpc-cell:hover { border-color: var(--accent); color: var(--accent-text); }
+button.mcpc-cell:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+
+.mcpc-server-actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; align-items: center; gap: 8px; }
+.mcpc-inherited { padding-top: 16px; font-size: 13px; color: var(--muted-strong); }
+.mcpc-inherited code { font-family: var(--orc-font-mono); font-size: 12px; color: var(--text); }
+.mcpc-list-hint { padding-top: 4px; font-size: 12px; color: var(--muted-strong); }
+.mcpc-servers + .mcpc-list-hint { padding-top: 12px; }
 
 .mcpc-candidates { display: grid; gap: 2px; max-height: min(42dvh, 340px); margin: 0; padding: 0; overflow: auto; list-style: none; }
 .mcpc-candidates:empty { display: none; }
@@ -311,15 +369,31 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
   .mcpc-head { padding: 14px 16px 12px; }
   .mcpc-tabs { padding: 6px 16px; }
   .mcpc-tab-pick { min-height: 44px; }
-  .mcpc-tab-close { width: 32px; height: 32px; }
+  .mcpc-tab-close { width: 44px; height: 44px; margin: 0; }
+  .mcpc-head, .mcpc-head-actions, .mcpc-card-head, .mcpc-sync-foot { flex-wrap: wrap; }
+  .mcpc-header-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .mcpc-header-row input:first-child { grid-column: 1 / -1; }
+  #mcp-client-view input:is([type="url"], [type="text"], [type="password"]) { min-height: 44px; font-size: 16px; }
+  #mcp-client-view orc-button::part(button) { min-height: 44px; }
+  #mcp-client-view orc-icon-button::part(button) { min-width: 44px; min-height: 44px; }
   .mcpc-panel { flex: none; }
   .mcpc-inspector { display: block; flex: none; }
   .mcpc-home, .mcpc-list { flex: none; padding: 14px 16px 24px; overflow: visible; }
   .mcpc-project-open { min-height: 44px; }
-  .mcpc-server { grid-template-columns: minmax(0, 1fr); }
-  .mcpc-server-actions { justify-content: flex-start; }
+  /* A phone has no room for columns: each server stacks, its agent cells
+     sit in a strip under it with each agent's mark, and the headings go. */
+  .mcpc-servers .mcpc-row { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+  .mcpc-servers .mcpc-servers-head { display: none; }
+  .mcpc-agent-cell[data-none] { display: none; }
+  .mcpc-server-main, .mcpc-server-status { flex: 1 0 100%; }
+  .mcpc-agent-cell { display: flex; align-items: center; gap: 6px; }
+  .mcpc-cell-agent { display: inline-flex; width: 14px; height: 14px; }
+  .mcpc-cell-agent svg { width: 100%; height: 100%; }
+  .mcpc-cell { width: 44px; height: 44px; }
+  .mcpc-server-actions { margin-left: auto; }
   .mcpc-server-actions:empty { display: none; }
-  button.mcpc-server-name { min-height: 32px; }
+  .mcpc-server-address { white-space: normal; overflow-wrap: anywhere; }
+  button.mcpc-server-name { min-height: 44px; }
   .mcpc-candidates button { min-height: 44px; }
   .mcpc-quick-add { flex-direction: column; }
   .mcpc-env-bar { padding: 8px 16px; }
@@ -328,3 +402,22 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
   .mcpc-env-chat { min-height: 60dvh; border-left: 0; border-top: 1px solid var(--border); }
   .mcpc-chat-scroll { max-height: 60dvh; }
 }
+
+/* Dry-run sync preview modal for Global tab */
+.mcpc-sync-preview { display: grid; gap: 12px; }
+.mcpc-sync-head h2 { margin: 0; font-size: 16px; color: var(--heading); }
+.mcpc-sync-control { display: grid; gap: 4px; font-size: 12.5px; color: var(--heading); }
+.mcpc-sync-control orc-select { width: 100%; }
+.mcpc-sync-summary { margin: 0; font-size: 12px; font-weight: 600; color: var(--heading); }
+.mcpc-sync-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); max-height: 300px; overflow: auto; }
+.mcpc-sync-row { padding: 9px 12px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.mcpc-sync-row:first-child { border-top: 0; }
+.mcpc-sync-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--heading); }
+.mcpc-sync-sep { color: var(--muted-strong); }
+.mcpc-sync-path { margin: 2px 0 0; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.mcpc-sync-reason { margin: 2px 0 0; font-size: 12px; color: var(--muted-strong); }
+.mcpc-sync-badge { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--muted-strong); }
+.mcpc-sync-badge.is-ok { color: var(--green-text); border-color: color-mix(in srgb, var(--green-text) 40%, var(--border)); }
+.mcpc-sync-badge.is-warn { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 45%, var(--border)); }
+.mcpc-sync-badge.is-bad { color: var(--red-text); border-color: color-mix(in srgb, var(--red-text) 45%, var(--border)); }
+.mcpc-sync-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

@@ -2,10 +2,12 @@
 
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { $, esc, toast } from './core.js';
+import { cancelRevealAlign } from './filters.js';
 import { runAction, runActionCopy, runActionItems } from './run-actions.js';
 
 const runMenu = $('run-menu');
 let runMenuTarget = null;
+let menuOpenScrollTop = 0;
 
 function renderRunMenu() {
   const items = runActionItems(runMenuTarget);
@@ -16,6 +18,8 @@ function renderRunMenu() {
 }
 
 function openRunMenu(row, x, y) {
+  cancelRevealAlign();
+  menuOpenScrollTop = $('list').scrollTop;
   runMenuTarget = row.dataset.id;
   renderRunMenu();
   placeContextMenu(runMenu, row, x, y);
@@ -25,13 +29,23 @@ function closeRunMenu({ refocus = false } = {}) {
   if (runMenu.hidden) return;
   hideContextMenu(runMenu);
   const row = [...document.querySelectorAll('#list .run')].find(el => el.dataset.id === runMenuTarget);
-  if (refocus) row?.querySelector('.run-link')?.focus();
+  if (refocus && row) {
+    const options = row.querySelector('.run-options');
+    (options?.offsetWidth ? options : row.querySelector('.run-link'))?.focus({ preventScroll: true });
+  }
   runMenuTarget = null;
 }
 
+$('list').addEventListener('click', event => {
+  const button = event.target.closest('.run-options');
+  if (!button) return;
+  const box = button.getBoundingClientRect();
+  openRunMenu(button.closest('.run'), box.right, box.bottom);
+});
+
 $('list').addEventListener('contextmenu', event => {
   const row = event.target.closest('.run:not(.run-waiting-step)');
-  if (!row) return;
+  if (!row || row.dataset.owner) return;
   event.preventDefault();
   // WebKit selects the word under a right-click before this event fires
   const selection = getSelection();
@@ -53,4 +67,6 @@ runMenu.addEventListener('click', event => {
 });
 
 bindContextMenu(runMenu, closeRunMenu);
-$('list').addEventListener('scroll', () => closeRunMenu());
+$('list').addEventListener('scroll', () => {
+  if (Math.abs($('list').scrollTop - menuOpenScrollTop) >= 1) closeRunMenu();
+});

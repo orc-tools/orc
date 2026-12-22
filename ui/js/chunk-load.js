@@ -1,10 +1,11 @@
-import { $, showToast, toast } from './core.js';
+import { $, esc, showToast, toast } from './core.js';
 
 const MODULE_IMPORT_ERROR_RE =
   /importing a module script failed|failed to fetch dynamically imported module|error loading dynamically imported module/i;
 
 let uiBuildStale = false;
 let appStaleBannerTimer = 0;
+let reloadArmed = false;
 
 function readHeader(headers, name) {
   if (!headers) return '';
@@ -23,6 +24,25 @@ function revealStaleBanner() {
   }
   const banner = $('ui-stale');
   if (banner) banner.hidden = false;
+}
+
+// Orc updates itself only once nobody is using it, so a browser tab left on
+// the old version reloads by itself, onto the same screen, as soon as it is
+// out of use: now when unfocused, otherwise when it next loses focus. Drafts
+// live in browser storage and survive the reload. Orc.app reloads on its
+// event stream's reconnect instead.
+function reloadWhenUnused() {
+  if (reloadArmed || typeof document === 'undefined') return;
+  reloadArmed = true;
+  const unused = () => document.hidden || !document.hasFocus();
+  if (unused()) {
+    location.reload();
+    return;
+  }
+  // Focus moving into an embedded frame blurs the window but leaves it in use.
+  const later = () => setTimeout(() => { if (unused()) location.reload(); }, 100);
+  window.addEventListener('blur', later);
+  document.addEventListener('visibilitychange', later);
 }
 
 export function isModuleImportError(error) {
@@ -47,6 +67,7 @@ export function observeServerBuild(headers, { isApp = false, revealDelayMs = 500
   uiBuildStale = true;
   if (!isApp) {
     revealStaleBanner();
+    reloadWhenUnused();
   } else if (!appStaleBannerTimer) {
     // Orc.app reloads when its SSE stream reconnects; only show the banner if
     // that reload did not happen within a few seconds.
@@ -110,4 +131,25 @@ export function reportChunkLoadError(error, { label = 'this view', launched = ''
     });
     return state;
   });
+}
+
+// A run tab (QA, Factory) loads its code on first open. When Orc updated
+// under the page, that file is gone, and WebKit's only words for it are
+// "Importing a module script failed." Say what happened in the tab itself
+// and offer the reload that fixes it.
+export async function showTabLoadError(container, error, { label = 'this tab', canWrite = () => true } = {}) {
+  if (!isModuleImportError(error)) {
+    if (canWrite()) container.textContent = `Could not open ${label}: ${error?.message || 'unknown error'}`;
+    return 'other';
+  }
+  const state = await probeServerBuild();
+  if (!canWrite()) return state;
+  const text = state === 'stale'
+    ? `Orc updated while this window was open. Reload to open ${label}.`
+    : state === 'unreachable'
+      ? `Could not load ${label}. Orc is not answering. Reload once it is back.`
+      : `Could not load ${label}. Reload and try again.`;
+  container.innerHTML = `<div class="load-error tab-load-error"><span>${esc(text)}</span><orc-button variant="primary" size="compact">Reload</orc-button></div>`;
+  container.querySelector('.tab-load-error orc-button')?.addEventListener('click', () => location.reload());
+  return state;
 }

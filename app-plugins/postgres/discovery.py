@@ -33,7 +33,7 @@ ENV_KEY = re.compile(r'^\s*(?:export\s+)?((?:[A-Z][A-Z0-9_]*_)?DATABASE_URL)\s*=
 SCAN_TIMEOUT = 2.5
 DOCKER_TIMEOUT = 4
 LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1', '')
-GROUPS = {'local': 'Running on this Mac', 'project': 'Named in your projects'}
+GROUPS = {'local': 'Running on this computer', 'project': 'Named in your projects'}
 
 
 def address(host, port):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read and update Orc Campaigns (~/.orc/campaigns/<slug>/).
+"""Read and update Orc Projects (~/.orc/campaigns/<slug>/).
 
   orc-campaign list [--json]
   orc-campaign show <slug> [--json]
@@ -36,10 +36,10 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_list = sub.add_parser("list", help="list all campaigns")
+    p_list = sub.add_parser("list", help="list all projects")
     p_list.add_argument("--json", action="store_true")
 
-    p_show = sub.add_parser("show", help="show campaign context, decisions, diagrams, and runs")
+    p_show = sub.add_parser("show", help="show project context, decisions, diagrams, and runs")
     p_show.add_argument("slug")
     p_show.add_argument("--json", action="store_true")
 
@@ -67,7 +67,7 @@ def main(argv=None):
     p_diag.add_argument("--file")
     p_diag.add_argument("--json", action="store_true")
 
-    p_link = sub.add_parser("link-run", help="link an Orc run ID to this campaign")
+    p_link = sub.add_parser("link-run", help="link an Orc run ID to this project")
     p_link.add_argument("slug")
     p_link.add_argument("run_id")
     p_link.add_argument("--json", action="store_true")
@@ -80,7 +80,7 @@ def main(argv=None):
             if args.json:
                 print(json.dumps({"campaigns": rows}, indent=2, ensure_ascii=False))
             elif not rows:
-                print("No campaigns yet. Create one in Orc under Campaigns (#campaigns).")
+                print("No campaigns yet. Create one in Orc under Projects (#campaigns).")
             else:
                 for row in rows:
                     counts = row.get("runCounts") or {}

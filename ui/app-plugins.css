@@ -109,12 +109,24 @@
   background: color-mix(in srgb, var(--purple) 4%, color-mix(in srgb, var(--bg) 52%, var(--panel)));
 }
 .app-plugin-hub .app-plugin-row[hidden] { display: none; }
+/* Plugins an organization offers, above the list until they are installed. */
+.app-plugin-offers { display: grid; gap: 10px; }
+.app-plugin-offers:empty { display: none; }
+.app-plugin-offer { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.app-plugin-offer .settings-hint { margin: 0; }
 .app-plugin-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .app-plugin-icon { display: block; flex: none; width: 48px; height: 48px; border-radius: 11px; object-fit: cover; box-sizing: border-box; }
 .app-plugin-tile { display: grid; place-items: center; border: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); color: var(--accent-text); }
 .app-plugin-tile svg { width: 22px; height: 22px; }
-.app-plugin-detail-head { display: flex; align-items: flex-start; gap: 12px; }
-.app-plugin-detail-head > div { min-width: 0; }
+/* Scoped with .project-detail-head so alignment and spacing beat .project-detail-head in settings.css. */
+.project-detail-head.app-plugin-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 14px 16px;
+}
+.app-plugin-detail-head > div { min-width: 0; overflow-wrap: anywhere; }
 .app-plugin-detail-head .app-plugin-icon { flex: none; width: 44px; height: 44px; }
 .app-plugin-detail-head .app-plugin-tile svg { width: 20px; height: 20px; }
 .app-plugin-detail-head [data-plugin-detail-description]:empty { display: none; }

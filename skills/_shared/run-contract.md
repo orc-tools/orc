@@ -120,8 +120,10 @@ partial receipt or hand-write it). Optional evidence requires confined run-relat
 ## Ship and delivery
 
 For a v4 build, `orc-delivery-authority review` validates the evidence and opens
-`phase=ship-review,status=awaiting-gate` for a manual decision. With a recorded
-advance choice, `orc-delivery-authority ship` opens `phase=ship,status=awaiting-gate`.
+`phase=ship-review,status=awaiting-gate`. Review hands the build to Orc only for
+server-verified advance Ship choices (`ship-when-done` or composer Ship);
+otherwise it waits for a manual decision (`phase=ship` remains supported for
+legacy gates).
 Historical v3 Ship still validates its receipt. Actions bind `[authority sha256:<digest>]`.
 Ship feedback refines the branch on the existing worktree as supplemental
 authority — never edit `plan.mdx` or reopen Plan approval,

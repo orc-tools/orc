@@ -3,7 +3,7 @@
   "id": "calendar",
   "name": "Calendar",
   "version": "2.0.0",
-  "description": "Your meetings from up to ten iCal addresses, read-only, with the addresses kept in the macOS Keychain",
+  "description": "Your meetings from up to ten iCal addresses, read-only, with the addresses kept in your computer's credential store",
   "icon": "icon.png",
   "adoptOnUpgrade": true,
   "contributes": {

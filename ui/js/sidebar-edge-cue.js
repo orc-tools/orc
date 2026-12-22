@@ -196,6 +196,24 @@ function paint() {
     const covers = Boolean(chip && chip.top < row.bottom && chip.bottom > row.top);
     if (covers !== cue.hasAttribute('data-yield')) cue.toggleAttribute('data-yield', covers);
   }
+  paintFade(list, frame, drawerOpen, listBottom);
+}
+
+// Rows scrolled below the list's foot taper into the sidebar rather than
+// clipping mid-line: a fade sits on the list's own bottom edge, so it clears
+// the closed Settled shelf, and leaves the scrollbar alone. It goes once the
+// list reaches its end, while the drawer is open, and while the bottom cue,
+// with its own fade, is up.
+function paintFade(list, frame, drawerOpen, listBottom) {
+  const below = list.scrollHeight - list.scrollTop - list.clientHeight > 1;
+  const cueUp = !frame.querySelector(':scope > .edge-cue[data-edge="bottom"]').hidden;
+  const show = below && !drawerOpen && !cueUp && list.clientHeight > 0;
+  if (show !== frame.hasAttribute('data-fade-below')) frame.toggleAttribute('data-fade-below', show);
+  if (!show) return;
+  const bottom = `${Math.max(0, listBottom)}px`;
+  const right = `${Math.max(0, list.offsetWidth - list.clientWidth)}px`;
+  if (frame.style.getPropertyValue('--list-fade-bottom') !== bottom) frame.style.setProperty('--list-fade-bottom', bottom);
+  if (frame.style.getPropertyValue('--list-fade-right') !== right) frame.style.setProperty('--list-fade-right', right);
 }
 
 function goTo(id, color, edge) {

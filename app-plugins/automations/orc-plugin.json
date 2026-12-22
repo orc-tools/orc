@@ -2,13 +2,16 @@
   "apiVersion": 1,
   "id": "automations",
   "name": "Automations",
-  "version": "1.0.0",
-  "description": "Schedule reminders and vault updates, follow PR feedback and prepare verified fixes for failing checks.",
+  "version": "2.0.0",
+  "description": "Part of Orc. Schedule reminders, vault updates and your own scripts, watch a pull request or command until it happens, follow PR feedback and prepare verified fixes for failing checks.",
   "icon": "icon.png",
-  "adoptOnUpgrade": true,
-  "onByDefault": true,
+  "required": true,
   "contributes": {
     "frontend": "frontend.js",
-    "backend": "backend.py"
+    "backend": "backend.py",
+    "turnPolicy": "turn_policy.py",
+    "commands": {
+      "orc-watch": "orc-watch"
+    }
   }
 }

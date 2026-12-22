@@ -23,12 +23,12 @@ window.ORC_BUILTIN_HARNESSES = null;
 window.ORC_CLAUDE_SIGNED_IN = false;
 window.ORC_CODEX_SIGNED_IN = false;
 window.ORC_OFFER_FAST_MODE = true;
-window.ORC_CLAUDE_FAST_UNAVAILABLE = [];
 window.ORC_SHOW_USAGE = true;
+window.ORC_SHOW_FIVE_HOUR_LIMITS = true;
 window.ORC_COLLECT_USAGE = false;
 window.ORC_PR_PUSH_ACTION = "comments-and-commits";
 window.ORC_REVIEW_REQUEST = null; // the PR review bot a push can ask for a fresh review (serve.py)
-window.ORC_OFFER_SHIP_WHEN_DONE = true;
+window.ORC_PROACTIVE_PLANNING = null; // proactive review planning, when not the default off (serve.py, pr_proactive.py)
 window.ORC_HOST_ANIMATIONS_OFF = false;
 window.ORC_SHOW_ANIMATIONS_GALLERY = false;
 window.ORC_SHOW_OPEN_PAGE_IN_BROWSER = false;
@@ -59,14 +59,14 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     // Folded by choice, or by a narrow window when no choice is saved (core.js).
     const fold = localStorage.getItem('orcSidebarCollapsed');
     if (fold === '1' || (fold !== '0' && matchMedia('(max-width: 900px)').matches)) document.documentElement.setAttribute('data-sidebar-collapsed', '');
-    // Focus mode (focus-mode.js) folds it whatever the saved fold.
+    // Focus mode (focus-mode.js) and sidebar navigation rail preferences (sidebar-nav-prefs.js).
     if (localStorage.getItem('orcFocusMode') === '1') for (const name of ['data-focus-mode', 'data-sidebar-collapsed']) document.documentElement.setAttribute(name, '');
-  } catch (e) {}
-  try {
+    const r = document.documentElement; r.setAttribute('data-nav-position', localStorage.getItem('orcSidebarNavPosition') === 'bottom' ? 'bottom' : 'left'); r.setAttribute('data-nav-labels', localStorage.getItem('orcSidebarNavLabels') === '1' ? 'on' : 'off');
+  } catch (e) {} try {
     const themes = (window.ORC_APP_PLUGINS?.plugins || []).filter(plugin => plugin.enabled && !plugin.error && plugin.contributes?.theme);
     const fallback = themes.find(plugin => plugin.required)?.contributes.theme.id;
     const aliases = { hawkins: 'upside-down', leonida: 'grand-theft-orc' };
-    const legacyIds = [...themes.map(plugin => plugin.contributes.theme.id), ...Object.keys(aliases), 'forest', 'hive'];
+    const legacyIds = [...themes.map(plugin => plugin.contributes.theme.id), ...Object.keys(aliases), 'comic-strip', 'grand-theft-orc', 'ninetyseven', 'pocket', 'forest', 'hive'];
     const legacyKey = id => 'orc' + id[0].toUpperCase() + id.slice(1);
     const rawSaved = hostTheme ? hostTheme.funMode : stored('orcFunMode') || legacyIds.find(id => stored(legacyKey(id)) === 'on');
     const saved = aliases[rawSaved] || rawSaved, funMode = themes.some(plugin => plugin.contributes.theme.id === saved) ? saved : fallback;
@@ -92,8 +92,16 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/waterfall.css">
 <link rel="stylesheet" href="/factory.css">
 <link rel="stylesheet" href="/mcp-tab.css">
+<link rel="stylesheet" href="/qa-tab.css">
+<link rel="stylesheet" href="/qa-window.css">
+<link rel="stylesheet" href="/qa-director.css">
+<link rel="stylesheet" href="/qa-inspector.css">
+<link rel="stylesheet" href="/qa-page.css">
 <link rel="stylesheet" href="/plan-page.css">
-<link rel="stylesheet" href="/app-plugins.css">
+<link rel="stylesheet" href="/model-upgrades.css">
+<link rel="stylesheet" href="/connect-pairing.css">
+<link rel="stylesheet" href="/chat-pr-merge.css">
+<link rel="stylesheet" href="/run-banner.css">
 <link rel="stylesheet" href="/now-playing.css">
 <link rel="stylesheet" href="/shell-base.css">
 <link rel="stylesheet" href="/run-sidebar.css">
@@ -116,8 +124,10 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/control.css">
 <link rel="stylesheet" href="/orchestrate.css">
 <link rel="stylesheet" href="/skills.css">
+<link rel="stylesheet" href="/theme-creator.css">
 <!-- After settings.css: its compact buttons tie .settings-btn-inline and win by order. -->
 <link rel="stylesheet" href="/provider-usage.css">
+<link rel="stylesheet" href="/world.css">
 <!-- ui/serve.py lists every enabled theme's stylesheet here. The template
      keeps them unloaded: only the required theme (the base palette) and the
      painted one load before first paint, and ui/js/app-plugins.js loads any
@@ -139,6 +149,13 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 </script>
 </head>
 <body>
+<dialog id="computer-picker" aria-labelledby="computer-picker-title">
+  <section class="computer-picker-frame">
+    <h2 id="computer-picker-title">Switch computer</h2>
+    <div class="computer-picker-choices"></div>
+  </section>
+  <footer><span><kbd>← →</kbd> Choose</span><span><kbd>Enter</kbd> Switch</span><span><kbd>Esc</kbd> Cancel</span></footer>
+</dialog>
 <div id="laptop-switch" role="dialog" aria-modal="true" tabindex="-1" hidden>
   <div class="laptop-switch-laptop" aria-hidden="true"><div class="laptop-switch-screen"></div></div>
   <p id="laptop-switch-name" translate="no"></p>
@@ -150,7 +167,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
      to be covered before its first paint, and modules run after it. -->
 <script src="/laptop-cover.js"></script>
 <aside id="run-sidebar" data-part="sidebar" aria-label="Runs">
-  <div id="sidebar-head" data-part="sidebar-head"><h1><span id="logo-warning"><span id="logo"><img id="logo-icon" data-persona="gary" alt="" width="26" height="26" draggable="false"><span id="logo-snooze" class="orc-snooze" aria-hidden="true" hidden><i>z</i><i>z</i><i>z</i></span><span class="logo-word" translate="no"><span class="logo-slash">/</span>orc</span><svg id="dev-servers-badge" hidden width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 1 22h22L12 2Zm-1 7h2v6h-2V9Zm0 8h2v2h-2v-2Z"/></svg><button type="button" id="logo-meeting" hidden aria-label="Orc is muted for your meeting" aria-expanded="false" aria-controls="meeting-mute"></button></span><button type="button" id="orc-version-warning" hidden aria-label="Orc needs attention" aria-expanded="false" aria-controls="orc-versions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 1 22h22L12 2Zm-1 7h2v6h-2V9Zm0 8h2v2h-2v-2Z"/></svg></button><span id="dev-servers" role="tooltip" hidden></span><span id="meeting-mute" hidden><span class="meeting-mute-text"><strong>Sleeping through your meeting.</strong> <span id="meeting-mute-until"></span></span><button type="button" id="meeting-unmute" class="settings-btn-inline">Unmute until then</button></span></span><section id="orc-versions" hidden aria-labelledby="orc-versions-title"><h2 id="orc-versions-title">Orc on each laptop</h2><div id="orc-versions-body"></div></section> <small id="count"></small><a id="focus-indicator" href="#settings/general/run-mode" hidden title="Queue mode runs one run at a time in sidebar priority order. Change it in Settings or with ⌘K.">Queue mode</a><span id="preview-anchor"><orc-chip id="preview-badge" variant="orange" hidden></orc-chip><span id="preview-root" role="tooltip" translate="no" hidden></span></span></h1><button type="button" id="link-switch" class="link-switch" hidden></button><orc-menu id="link-menu" label="Laptops" hidden><span slot="trigger" id="link-menu-shown"></span><div id="link-menu-items"></div></orc-menu><button type="button" id="qa-browser-btn" data-part="qa-browser-button" aria-label="Open QA browser" title="Open QA browser"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M6 6.5h.01M8.5 6.5h.01"/></svg></button><button type="button" id="sidebar-collapse" aria-controls="run-sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button type="button" id="focus-mode-exit" data-part="focus-mode-exit" aria-label="Leave Focus mode" title="Leave Focus mode"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></button><button type="button" id="sidebar-close" aria-label="Close runs"><span aria-hidden="true">×</span></button><div id="sidebar-head-slot" hidden></div></div>
+  <div id="sidebar-head" data-part="sidebar-head"><h1><span id="sidebar-runs-heading" class="sidebar-runs-heading">Runs</span><span id="logo-warning"><span id="logo"><img id="logo-icon" data-persona="gary" alt="" width="26" height="26" draggable="false"><span id="logo-snooze" class="orc-snooze" aria-hidden="true" hidden><i>z</i><i>z</i><i>z</i></span><span class="logo-word" translate="no"><span class="logo-slash">/</span>orc</span><button type="button" id="logo-meeting" hidden aria-label="Orc is muted for your meeting" aria-expanded="false" aria-controls="meeting-mute"></button></span><button type="button" id="dev-servers-badge" hidden aria-label="Worktree dev servers warning" aria-expanded="false" aria-controls="dev-servers" aria-describedby="dev-servers"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 1 22h22L12 2Zm-1 7h2v6h-2V9Zm0 8h2v2h-2v-2Z"/></svg></button><button type="button" id="orc-version-warning" hidden aria-label="Orc needs attention" aria-expanded="false" aria-controls="orc-versions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 1 22h22L12 2Zm-1 7h2v6h-2V9Zm0 8h2v2h-2v-2Z"/></svg></button><span id="dev-servers" role="tooltip" hidden></span><span id="meeting-mute" hidden><span class="meeting-mute-text"><strong>Sleeping through your meeting.</strong> <span id="meeting-mute-until"></span></span><button type="button" id="meeting-unmute" class="settings-btn-inline">Unmute until then</button></span></span><section id="orc-versions" hidden aria-labelledby="orc-versions-title"><h2 id="orc-versions-title">Orc on each laptop</h2><div id="orc-versions-body"></div></section> <small id="count"></small><a id="focus-indicator" href="#settings/general/run-mode" hidden title="Queue mode runs one run at a time in sidebar priority order. Change it in Settings.">Queue mode</a><span id="preview-anchor"><orc-chip id="preview-badge" variant="orange" hidden></orc-chip><span id="preview-root" role="tooltip" translate="no" hidden></span></span></h1><button type="button" id="link-switch" class="link-switch" hidden></button><orc-menu id="link-menu" label="Laptops" hidden><span slot="trigger" class="link-menu-dot" hidden aria-hidden="true"></span><span slot="trigger" class="link-local-lock" hidden aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M12 14v3"/></svg></span><span slot="trigger" id="link-menu-shown"></span><div id="link-menu-items"></div></orc-menu><button type="button" id="sidebar-collapse" aria-controls="run-sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button type="button" id="focus-mode-exit" data-part="focus-mode-exit" aria-label="Leave Focus mode" title="Leave Focus mode"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></button><button type="button" id="sidebar-close" aria-label="Close runs"><span aria-hidden="true">×</span></button><div id="sidebar-head-slot" hidden></div></div>
   <div id="search-wrap" data-part="sidebar-search">
     <div id="search-box"><orc-input id="search" type="search" size="compact" aria-label="Search runs" placeholder="Search runs…"></orc-input><button type="button" id="search-clear" aria-label="Clear search" title="Clear search" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
     <orc-menu id="filter-menu" label="Filter views" trigger-label="Filter, group, and sort runs" size="compact" no-chevron><svg slot="trigger" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M228.77,50.34A13.8,13.8,0,0,0,216,42H40A14,14,0,0,0,29.67,65.42l.06.07L98,138.38V216a14,14,0,0,0,21.77,11.64l32-21.33A14,14,0,0,0,158,194.66V138.38l68.33-73A13.82,13.82,0,0,0,228.77,50.34Zm-11.26,6.94L147.62,131.9A6,6,0,0,0,146,136v58.66a2,2,0,0,1-.89,1.67l-32,21.33A2,2,0,0,1,110,216V136a6,6,0,0,0-1.62-4.1L38.53,57.32A2,2,0,0,1,40,54H216a1.9,1.9,0,0,1,1.83,1.19A1.86,1.86,0,0,1,217.51,57.28Z"/></svg><span slot="trigger" class="filter-dot" hidden></span><div id="filter-menu-items"></div></orc-menu>
@@ -158,13 +175,18 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   </div>
   <p id="search-scope" role="status" hidden></p>
   <p id="sidebar-status" hidden></p>
-  <div id="list-frame"><div id="list" data-part="run-list"></div></div>
+  <div id="list-frame"><div id="search-filter-picker" hidden><p id="search-filter-head" class="search-filter-head"></p><div id="search-filter-list" class="search-filter-list" role="listbox" aria-labelledby="search-filter-head"></div><p id="search-filter-empty" class="search-filter-empty" role="status" hidden></p></div><div id="list" data-part="run-list"></div></div>
   <section id="sidebar-usage" aria-label="Subscription usage" hidden><div data-usage-summary></div></section>
   <nav id="sidebar-footer" data-part="sidebar-footer" aria-label="Orc">
-    <orc-icon-button id="settings-btn" href="#settings" label="Settings" data-caption="Settings" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,82a46,46,0,1,0,46,46A46.06,46.06,0,0,0,128,82Zm0,80a34,34,0,1,1,34-34A34,34,0,0,1,128,162ZM214,130.84c.06-1.89.06-3.79,0-5.68L229.33,106a6,6,0,0,0,1.11-5.29A105.34,105.34,0,0,0,219.76,74.9a6,6,0,0,0-4.53-3l-24.45-2.71q-1.93-2.07-4-4l-2.72-24.46a6,6,0,0,0-3-4.53,105.65,105.65,0,0,0-25.77-10.66A6,6,0,0,0,150,26.68l-19.2,15.37c-1.89-.06-3.79-.06-5.68,0L106,26.67a6,6,0,0,0-5.29-1.11A105.34,105.34,0,0,0,74.9,36.24a6,6,0,0,0-3,4.53L69.23,65.22q-2.07,1.94-4,4L40.76,72a6,6,0,0,0-4.53,3,105.65,105.65,0,0,0-10.66,25.77A6,6,0,0,0,26.68,106l15.37,19.2c-.06,1.89-.06,3.79,0,5.68L26.67,150.05a6,6,0,0,0-1.11,5.29A105.34,105.34,0,0,0,36.24,181.1a6,6,0,0,0,4.53,3l24.45,2.71q1.94,2.07,4,4L72,215.24a6,6,0,0,0,3,4.53,105.65,105.65,0,0,0,25.77,10.66,6,6,0,0,0,5.29-1.11L125.16,214c1.89.06,3.79-.06,5.68,0l19.21,15.38a6,6,0,0,0,3.75,1.31,6.2,6.2,0,0,0,1.54-.2,105.34,105.34,0,0,0,25.76-10.68,6,6,0,0,0,3-4.53l2.71-24.45q2.07-1.93,4-4l24.46-2.72a6,6,0,0,0,4.53-3,105.49,105.49,0,0,0,10.66-25.77,6,6,0,0,0-1.11-5.29Zm-3.1,41.63-23.64,2.63a6,6,0,0,0-3.82,2,75.14,75.14,0,0,1-6.31,6.31,6,6,0,0,0-2,3.82l-2.63,23.63A94.28,94.28,0,0,1,155.14,218l-18.57-14.86a6,6,0,0,0-3.75-1.31h-.36a78.07,78.07,0,0,1-8.92,0,6,6,0,0,0-4.11,1.3L100.87,218a94.13,94.13,0,0,1-17.34-7.17L80.9,187.21a6,6,0,0,0-2-3.82,75.14,75.14,0,0,1-6.31-6.31,6,6,0,0,0-3.82-2l-23.63-2.63A94.28,94.28,0,0,1,38,155.14l14.86-18.57a6,6,0,0,0,1.3-4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0-1.3-4.11L38,100.87a94.13,94.13,0,0,1,7.17-17.34L68.79,80.9a6,6,0,0,0,3.82-2,75.14,75.14,0,0,1,6.31-6.31,6,6,0,0,0,2-3.82l2.63-23.63A94.28,94.28,0,0,1,100.86,38l18.57,14.86a6,6,0,0,0,4.11,1.3,78.07,78.07,0,0,1,8.92,0,6,6,0,0,0,4.11-1.3L155.13,38a94.13,94.13,0,0,1,17.34,7.17l2.63,23.64a6,6,0,0,0,2,3.82,75.14,75.14,0,0,1,6.31,6.31,6,6,0,0,0,3.82,2l23.63,2.63A94.28,94.28,0,0,1,218,100.86l-14.86,18.57a6,6,0,0,0-1.3,4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0,1.3,4.11L218,155.13A94.13,94.13,0,0,1,210.85,172.47Z"/></svg></orc-icon-button>
+    <a id="rail-brand" data-rail-chrome href="#new" aria-label="New conversation" title="/orc"><img id="rail-logo-icon" data-persona="gary" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" width="24" height="24" draggable="false"><span class="rail-brand-word" translate="no"><span class="logo-slash">/</span>orc</span></a>
+    <span id="rail-sep-top" class="rail-sep" data-rail-chrome aria-hidden="true"></span>
+    <orc-icon-button id="runs-btn" label="Runs" data-caption="Runs" data-pinned size="compact"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 9h4M13 13h4"/></svg><span id="runs-rail-count" class="rail-count" aria-hidden="true" hidden></span></orc-icon-button>
+    <orc-icon-button id="settings-btn" href="#settings" label="Settings" data-caption="Settings" data-pinned size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,82a46,46,0,1,0,46,46A46.06,46.06,0,0,0,128,82Zm0,80a34,34,0,1,1,34-34A34,34,0,0,1,128,162ZM214,130.84c.06-1.89.06-3.79,0-5.68L229.33,106a6,6,0,0,0,1.11-5.29A105.34,105.34,0,0,0,219.76,74.9a6,6,0,0,0-4.53-3l-24.45-2.71q-1.93-2.07-4-4l-2.72-24.46a6,6,0,0,0-3-4.53,105.65,105.65,0,0,0-25.77-10.66A6,6,0,0,0,150,26.68l-19.2,15.37c-1.89-.06-3.79-.06-5.68,0L106,26.67a6,6,0,0,0-5.29-1.11A105.34,105.34,0,0,0,74.9,36.24a6,6,0,0,0-3,4.53L69.23,65.22q-2.07,1.94-4,4L40.76,72a6,6,0,0,0-4.53,3,105.65,105.65,0,0,0-10.66,25.77A6,6,0,0,0,26.68,106l15.37,19.2c-.06,1.89-.06,3.79,0,5.68L26.67,150.05a6,6,0,0,0-1.11,5.29A105.34,105.34,0,0,0,36.24,181.1a6,6,0,0,0,4.53,3l24.45,2.71q1.94,2.07,4,4L72,215.24a6,6,0,0,0,3,4.53,105.65,105.65,0,0,0,25.77,10.66,6,6,0,0,0,5.29-1.11L125.16,214c1.89.06,3.79-.06,5.68,0l19.21,15.38a6,6,0,0,0,3.75,1.31,6.2,6.2,0,0,0,1.54-.2,105.34,105.34,0,0,0,25.76-10.68,6,6,0,0,0,3-4.53l2.71-24.45q2.07-1.93,4-4l24.46-2.72a6,6,0,0,0,4.53-3,105.49,105.49,0,0,0,10.66-25.77,6,6,0,0,0-1.11-5.29Zm-3.1,41.63-23.64,2.63a6,6,0,0,0-3.82,2,75.14,75.14,0,0,1-6.31,6.31,6,6,0,0,0-2,3.82l-2.63,23.63A94.28,94.28,0,0,1,155.14,218l-18.57-14.86a6,6,0,0,0-3.75-1.31h-.36a78.07,78.07,0,0,1-8.92,0,6,6,0,0,0-4.11,1.3L100.87,218a94.13,94.13,0,0,1-17.34-7.17L80.9,187.21a6,6,0,0,0-2-3.82,75.14,75.14,0,0,1-6.31-6.31,6,6,0,0,0-3.82-2l-23.63-2.63A94.28,94.28,0,0,1,38,155.14l14.86-18.57a6,6,0,0,0,1.3-4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0-1.3-4.11L38,100.87a94.13,94.13,0,0,1,7.17-17.34L68.79,80.9a6,6,0,0,0,3.82-2,75.14,75.14,0,0,1,6.31-6.31,6,6,0,0,0,2-3.82l2.63-23.63A94.28,94.28,0,0,1,100.86,38l18.57,14.86a6,6,0,0,0,4.11,1.3,78.07,78.07,0,0,1,8.92,0,6,6,0,0,0,4.11-1.3L155.13,38a94.13,94.13,0,0,1,17.34,7.17l2.63,23.64a6,6,0,0,0,2,3.82,75.14,75.14,0,0,1,6.31,6.31,6,6,0,0,0,3.82,2l23.63,2.63A94.28,94.28,0,0,1,218,100.86l-14.86,18.57a6,6,0,0,0-1.3,4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0,1.3,4.11L218,155.13A94.13,94.13,0,0,1,210.85,172.47Z"/></svg></orc-icon-button>
     <orc-icon-button id="stats-btn" href="#stats" label="Activity" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,202H214V40a6,6,0,0,0-6-6H152a6,6,0,0,0-6,6V82H96a6,6,0,0,0-6,6v42H48a6,6,0,0,0-6,6v66H32a6,6,0,0,0,0,12H224a6,6,0,0,0,0-12ZM158,46h44V202H158ZM102,94h44V202H102ZM54,142H90v60H54Z"/></svg></orc-icon-button>
     <orc-icon-button id="servers-btn" href="#servers" label="Servers" size="compact"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="7" rx="1.5"/><rect x="3.5" y="13" width="17" height="7" rx="1.5"/><path d="M7.5 7.5h.01M7.5 16.5h.01M11.5 7.5h5M11.5 16.5h5"/></svg></orc-icon-button>
     <orc-menu id="sidebar-more" label="More" trigger-label="More" title="More" size="compact" no-chevron hidden><svg slot="trigger" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span slot="trigger" class="footer-caption" aria-hidden="true">More</span></orc-menu>
+    <span id="rail-utility-sep" class="rail-sep rail-sep-bottom" data-rail-chrome aria-hidden="true"></span>
+    <button type="button" id="rail-expand-btn" data-rail-chrome aria-expanded="false" aria-label="Expand navigation" title="Expand navigation"><svg class="rail-expand-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 17 5-5-5-5M13 17l5-5-5-5"/></svg><span class="footer-caption" aria-hidden="true">Minimize</span></button>
   </nav>
 </aside>
 <orc-dialog id="run-rename-dialog" heading="Rename run">
@@ -178,6 +200,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   </div>
 </orc-dialog>
 <div id="run-menu" role="menu" aria-label="Run actions" popover="manual" hidden></div>
+<div id="nav-item-menu" class="orc-menu" role="menu" aria-label="Navigation actions" popover="manual" hidden></div>
 <div id="chat-link-menu" role="menu" aria-label="Link actions" popover="manual" hidden></div>
 <div id="assets-menu" class="orc-menu" role="menu" aria-label="Asset actions" popover="manual" hidden></div>
 <orc-dialog id="asset-rename-dialog" heading="Rename asset">
@@ -196,8 +219,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <orc-dialog id="asset-delete-dialog" heading="Delete asset?">
   <p class="settings-hint" slot="description"><strong id="asset-delete-name"></strong><span id="asset-delete-where"></span></p>
   <div id="asset-delete-actions" slot="footer">
-    <orc-button id="asset-delete-confirm" class="danger" variant="ghost" size="compact">Move to Trash</orc-button>
     <orc-button id="asset-delete-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="asset-delete-confirm" class="danger" variant="ghost" size="compact">Move to Trash</orc-button>
   </div>
 </orc-dialog>
 <div id="image-menu" role="menu" aria-label="Image actions" popover="manual" hidden></div>
@@ -214,7 +237,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <div id="release-update" role="status" aria-label="Orc update" hidden></div>
   <div id="restore-sessions" role="region" aria-label="Sessions open when Orc last closed" hidden></div>
   <div id="empty" data-part="empty-state" hidden>Select a run</div>
-  <div id="head" data-part="run-head" hidden><h2 id="title" tabindex="-1"></h2><div id="links"></div><orc-callout id="run-state-note" role="status" aria-live="polite" aria-atomic="true" hidden><div class="run-state-note-row"><span id="run-state-note-text"></span><orc-button id="run-state-settle" variant="ghost" size="compact" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history." hidden>Settle</orc-button></div></orc-callout></div>
+  <div id="head" data-part="run-head" hidden><h2 id="title" tabindex="-1"></h2><div id="links"></div><orc-callout id="run-state-note" role="status" aria-live="polite" aria-atomic="true" hidden><div class="run-state-note-row"><span id="run-state-note-text"></span><span class="run-state-actions"><orc-button id="run-state-restore" variant="ghost" size="compact" title="Puts this run back where it was before Cancel and off the Settled shelf. Your next message carries on its work." hidden><svg class="run-state-restore-icon" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,128a96,96,0,0,1-94.71,96H128A95.38,95.38,0,0,1,62.1,197.8a8,8,0,0,1,11-11.63A80,80,0,1,0,71.43,71.39a3.07,3.07,0,0,1-.26.25L44.59,96H72a8,8,0,0,1,0,16H24a8,8,0,0,1-8-8V56a8,8,0,0,1,16,0V85.8L60.25,60A96,96,0,0,1,224,128Z"/></svg>Restore</orc-button><orc-button id="run-state-settle" variant="ghost" size="compact" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history." hidden>Settle</orc-button></span></div></orc-callout></div>
   <div id="tabbar" data-part="tab-bar"><div id="tabs" data-part="tab-list" hidden></div><div id="run-times" hidden></div></div>
   <div id="version-banner" role="region" aria-label="Artifact version context" hidden></div>
   <div id="version-banner-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -242,7 +265,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <orc-icon-button id="run-terminal-paste" label="Paste" size="compact" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><rect x="9" y="2.5" width="6" height="3.5" rx="1"/></svg></orc-icon-button>
       <orc-icon-button id="run-terminal-reconnect" label="Reconnect" size="compact" hidden><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M238,56v48a6,6,0,0,1-6,6H184a6,6,0,0,1,0-12h32.55l-30.38-27.8c-.06-.06-.12-.13-.19-.19a82,82,0,1,0-1.7,117.65,6,6,0,0,1,8.24,8.73A93.46,93.46,0,0,1,128,222h-1.28A94,94,0,1,1,194.37,61.4L226,90.35V56a6,6,0,1,1,12,0Z"/></svg></orc-icon-button>
       <orc-icon-button id="run-terminal-maximise" label="Maximise terminal" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M214,48V96a6,6,0,0,1-12,0V62.48l-45.76,45.76a6,6,0,0,1-8.48-8.48L193.52,54H160a6,6,0,0,1,0-12h48A6,6,0,0,1,214,48ZM99.76,147.76,54,193.52V160a6,6,0,0,0-12,0v48a6,6,0,0,0,6,6H96a6,6,0,0,0,0-12H62.48l45.76-45.76a6,6,0,0,0-8.48-8.48Z"/></svg></orc-icon-button>
-      <orc-icon-button id="run-terminal-hide" label="Hide terminal (⌘J)" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M212.24,100.24l-80,80a6,6,0,0,1-8.48,0l-80-80a6,6,0,0,1,8.48-8.48L128,167.51l75.76-75.75a6,6,0,0,1,8.48,8.48Z"/></svg></orc-icon-button>
+      <orc-icon-button id="run-terminal-hide" label="Hide terminal" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M212.24,100.24l-80,80a6,6,0,0,1-8.48,0l-80-80a6,6,0,0,1,8.48-8.48L128,167.51l75.76-75.75a6,6,0,0,1,8.48,8.48Z"/></svg></orc-icon-button>
     </div>
     <div id="run-terminal-body">
       <nav id="run-terminal-tree" aria-label="Terminal workspaces" hidden></nav>
@@ -281,6 +304,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     </div>
   </div>
 </main>
+<section id="qa-shell-host" class="qa-shell-host" aria-label="QA browser" hidden inert></section>
+<section id="theme-creator-view" aria-labelledby="theme-creator-name" hidden></section>
 <section id="answer-mode" role="region" aria-labelledby="answer-mode-title" hidden></section>
 <section id="run-diff" data-part="side-panel" aria-label="Side panel" hidden>
   <div id="run-diff-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="run-diff" aria-label="Resize side panel" aria-valuemin="360" aria-valuemax="900" aria-valuenow="540"></div>
@@ -296,7 +321,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <button type="button" role="tab" id="run-panel-tab-review" data-view="review" aria-controls="run-panel-review" aria-selected="false" tabindex="-1" hidden>Review</button>
     </div>
     <orc-icon-button id="run-diff-maximize" label="Maximize side panel" size="compact"><svg data-icon="maximize" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><svg data-icon="restore" hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></orc-icon-button>
-    <orc-icon-button id="run-diff-close" label="Close side panel (⌘B)" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M204.24,195.76a6,6,0,1,1-8.48,8.48L128,136.49,60.24,204.24a6,6,0,0,1-8.48-8.48L119.51,128,51.76,60.24a6,6,0,0,1,8.48-8.48L128,119.51l67.76-67.75a6,6,0,0,1,8.48,8.48L136.49,128Z"/></svg></orc-icon-button>
+    <orc-icon-button id="run-diff-close" label="Close side panel" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M204.24,195.76a6,6,0,1,1-8.48,8.48L128,136.49,60.24,204.24a6,6,0,0,1-8.48-8.48L119.51,128,51.76,60.24a6,6,0,0,1,8.48-8.48L128,119.51l67.76-67.75a6,6,0,0,1,8.48,8.48L136.49,128Z"/></svg></orc-icon-button>
   </div>
   <div id="run-panel-diff" class="run-panel-view" role="tabpanel" aria-labelledby="run-panel-tab-diff">
     <div id="run-diff-bar">
@@ -310,6 +335,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <section class="diff-jump-panel" id="diff-jump-panel" role="dialog" aria-label="Jump to file" hidden>
         <div class="diff-jump-head">
           <input type="search" id="diff-jump-filter" class="diff-jump-filter" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="diff-jump-list" autocomplete="off" spellcheck="false" aria-label="Filter changed files" placeholder="Filter files…">
+          <button type="button" id="diff-jump-cancel" class="diff-tool">Cancel</button>
         </div>
         <div class="diff-jump-list" id="diff-jump-list" role="listbox" aria-label="Changed files"></div>
         <p class="diff-jump-empty" id="diff-jump-empty" role="status" hidden></p>
@@ -363,8 +389,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <p class="settings-hint" id="export-hint" slot="description">Downloads the selected projects' run data (<code>~/.orc/runs</code>) as a zip.</p>
   <div id="export-list"></div>
   <div id="export-actions" slot="footer">
-    <orc-button id="export-go" variant="ghost" size="compact">Export</orc-button>
     <orc-button id="export-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="export-go" variant="primary" size="compact">Export</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="queue-mode-dialog" heading="Turn on Queue mode">
@@ -418,8 +444,16 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     <li>The git branch / worktree with the actual code is <em>not</em> touched.</li>
   </ul>
   <div id="delete-actions" slot="footer">
-    <orc-button id="delete-confirm" class="danger" variant="ghost" size="compact">Delete run</orc-button>
     <orc-button id="delete-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="delete-confirm" class="danger" variant="ghost" size="compact">Delete run</orc-button>
+  </div>
+</orc-dialog>
+<orc-dialog id="ubuntu-storage" heading="Move projects to the new drive">
+  <div id="ubuntu-body"></div>
+  <p role="status" id="ubuntu-status"></p>
+  <div slot="footer">
+    <orc-button id="ubuntu-later" variant="ghost" size="compact">Later</orc-button>
+    <orc-button id="ubuntu-start" size="compact" variant="primary" disabled>Start migration</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="project-delete-dialog" heading="Delete project?">
@@ -433,8 +467,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <div id="project-delete-blockers"></div>
   <p id="project-delete-error" slot="description" class="settings-note" role="status" aria-live="polite" aria-atomic="true"></p>
   <div id="project-delete-actions" slot="footer">
-    <orc-button id="project-delete-confirm" class="danger" variant="ghost" size="compact">Delete project</orc-button>
     <orc-button id="project-delete-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="project-delete-confirm" class="danger" variant="ghost" size="compact">Delete project</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="link-code-dialog" heading="Link request">
@@ -462,31 +496,37 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <orc-dialog id="view-delete-dialog" heading="Delete view?">
   <p class="settings-hint" id="view-delete-desc" slot="description"><strong id="view-delete-name"></strong> will be permanently deleted.</p>
   <div id="view-delete-actions" slot="footer">
-    <orc-button id="view-delete-confirm" class="danger" variant="ghost" size="compact">Delete</orc-button>
     <orc-button id="view-delete-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="view-delete-confirm" class="danger" variant="ghost" size="compact">Delete</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="account-confirm-dialog" heading="Disconnect account?">
   <p class="settings-hint" id="account-confirm-desc" slot="description"></p>
   <div id="account-confirm-actions" slot="footer">
-    <orc-button id="account-confirm-ok" class="danger" variant="ghost" size="compact">Disconnect login</orc-button>
     <orc-button id="account-confirm-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="account-confirm-ok" class="danger" variant="ghost" size="compact">Disconnect login</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="terminal-close-dialog" heading="Close tab?">
   <p class="settings-hint" id="terminal-close-desc" slot="description"></p>
   <div id="terminal-close-actions" slot="footer">
-    <orc-button id="terminal-close-ok" class="danger" variant="ghost" size="compact">Close</orc-button>
     <orc-button id="terminal-close-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="terminal-close-ok" class="danger" variant="ghost" size="compact">Close</orc-button>
   </div>
 </orc-dialog>
-<orc-dialog id="settle-confirm-dialog" heading="Settle run?">
-  <p class="settings-hint" id="settle-confirm-desc" slot="description"><strong id="settle-confirm-name"></strong> <span id="settle-confirm-reason"></span></p>
-  <p class="settings-hint" id="settle-confirm-effect">Settling moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history.</p>
+<orc-dialog id="settle-confirm-dialog" heading="Settle runs?">
+  <span class="sr-only" slot="description" id="settle-confirm-desc" aria-live="polite" aria-atomic="true"></span>
+  <div id="settle-confirm-list" role="region" aria-label="Runs affected"></div>
+  <p id="settle-confirm-change" hidden>These runs changed. Review the list before settling.</p>
+  <p id="settle-confirm-risk" hidden></p>
+  <div id="settle-confirm-effect">
+    <p>Settling moves runs to the shelf and closes local sessions and terminals. Orc may stop dev servers and remove managed worktrees. You keep branches, PRs and history.</p>
+    <p><strong>Undo</strong> returns runs to the list. It won’t restart processes.</p>
+  </div>
   <div id="settle-confirm-actions" slot="footer">
+    <orc-checkbox id="settle-confirm-include"></orc-checkbox>
     <orc-button id="settle-confirm-cancel" autofocus variant="ghost" size="compact">Cancel</orc-button>
     <orc-button id="settle-confirm-ok" variant="ghost" size="compact">Settle</orc-button>
-    <orc-button id="settle-confirm-all" hidden variant="ghost" size="compact">Settle with child runs</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="feedback-dialog" heading="Give feedback">
@@ -513,20 +553,58 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <orc-input id="cancel-input" type="text" aria-label="Cancellation reason (optional)"
     placeholder="Why? (optional) — e.g. not needed anymore, superseded by another run…"></orc-input>
   <div id="cancel-actions" slot="footer">
-    <orc-button id="cancel-confirm" class="danger" variant="ghost" size="compact">Cancel run</orc-button>
     <orc-button id="cancel-dismiss" variant="ghost" size="compact">Keep running</orc-button>
+    <orc-button id="cancel-confirm" class="danger" variant="ghost" size="compact">Cancel run</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="evals-pick-dialog" heading="Cancel the other candidates?">
   <div id="evals-pick-body"></div>
   <div id="evals-pick-actions" slot="footer">
-    <orc-button id="evals-pick-confirm" class="danger" variant="ghost" size="compact"></orc-button>
     <orc-button id="evals-pick-dismiss" variant="ghost" size="compact"></orc-button>
+    <orc-button id="evals-pick-confirm" class="danger" variant="ghost" size="compact"></orc-button>
   </div>
 </orc-dialog>
-<orc-dialog id="add-project-dialog" heading="Add project">
-  <p id="add-project-hint" class="settings-hint" slot="description">Choose the project’s folder, type its name to find it on this machine, or paste the path. Orc starts new conversations there.</p>
-  <div id="add-project-field">
+<orc-dialog id="git-identity-dialog" heading="Who should Git credit?" no-light-dismiss>
+  <p slot="description">Git records your name and email on each commit. Anyone who can see the project history can see both.</p>
+  <label>Name<orc-input id="git-identity-name" aria-label="Name" placeholder="Alex Morgan"></orc-input></label>
+  <label>Email<orc-input id="git-identity-email" type="email" aria-label="Email" placeholder="alex@example.com"></orc-input></label>
+  <p id="git-identity-defaults"></p>
+  <p id="git-identity-error" role="alert" hidden></p>
+  <orc-button slot="footer" id="git-identity-cancel" variant="ghost">Cancel</orc-button>
+  <orc-button slot="footer" id="git-identity-save" variant="primary">Save and continue</orc-button>
+</orc-dialog>
+<orc-dialog id="project-location-dialog" no-light-dismiss heading="Default project location">
+  <p class="settings-hint" id="project-location-help"></p>
+  <div class="project-path-row">
+    <orc-input id="project-location-input" aria-label="Folder for new projects"></orc-input>
+    <orc-button id="project-location-browse" variant="ghost" size="compact" hidden>Browse…</orc-button>
+  </div>
+  <orc-button id="project-location-reset" variant="ghost" size="compact">Use recommended folder</orc-button>
+  <p id="project-location-error" class="settings-note error" role="alert" hidden></p>
+  <div class="project-dialog-actions" slot="footer">
+    <orc-button id="project-location-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="project-location-save" variant="primary" size="compact">Save location</orc-button>
+  </div>
+</orc-dialog>
+<orc-dialog id="add-project-dialog" no-light-dismiss heading="Add project">
+  <div class="settings-field settings-choice" id="add-project-choice">
+    <orc-segmented id="add-project-mode" label="Project type" value="existing">
+      <button type="button" value="existing">Existing project</button>
+      <button type="button" value="new">New project</button>
+    </orc-segmented>
+  </div>
+  <div id="new-project" hidden>
+    <label class="project-field-label" for="new-project-name">Project name</label>
+    <orc-input id="new-project-name" aria-label="Project name" placeholder="My first app"></orc-input>
+    <div class="project-path-row">
+      <p class="settings-hint" id="new-project-preview" role="status"></p>
+      <orc-icon-button id="new-project-edit" size="compact" label="Edit default project location" title="Edit default project location"></orc-icon-button>
+    </div>
+    <orc-button id="new-project-existing" variant="ghost" size="compact" hidden>Use existing folder</orc-button>
+  </div>
+  <div id="existing-project">
+  <label class="project-field-label" id="add-project-label" for="add-project-input">Find a folder</label>
+  <div id="add-project-field" class="project-path-row">
     <orc-input id="add-project-input" type="text" aria-label="Project name or folder path" placeholder="my-repo or ~/Projects/my-repo"></orc-input>
     <orc-button id="add-project-browse" variant="ghost" size="compact" hidden>Browse…</orc-button>
   </div>
@@ -535,10 +613,23 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
     <label id="add-project-dir-label" class="settings-note" for="add-project-dir"></label>
     <orc-input id="add-project-dir" type="text" aria-labelledby="add-project-dir-label" placeholder="A folder path, like ~/Projects"></orc-input>
   </div>
+  <p id="add-project-size" class="settings-note" hidden></p>
+  <orc-button id="add-project-new" variant="ghost" size="compact" hidden>Use this name for a new project</orc-button>
+  <p id="add-project-hint" class="settings-hint"></p>
+  </div>
+  <section id="clone-progress" hidden>
+    <p id="clone-location"></p>
+    <p id="clone-phase" role="status"><span id="clone-step"></span><span id="clone-count"></span></p>
+    <div id="clone-track" role="progressbar" aria-labelledby="clone-step" hidden></div>
+  </section>
+  <details id="clone-log" hidden>
+    <summary>Git log</summary>
+    <pre tabindex="0"></pre>
+  </details>
   <p id="add-project-error" class="settings-note error" role="alert" hidden></p>
-  <div id="add-project-actions" slot="footer">
-    <orc-button id="add-project-confirm" variant="ghost" size="compact">Add project</orc-button>
+  <div id="add-project-actions" class="project-dialog-actions" slot="footer">
     <orc-button id="add-project-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="add-project-confirm" variant="primary" size="compact">Add project</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="view-prompt-dialog" heading="Original prompt">
@@ -558,8 +649,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <orc-input id="link-pr-input" type="url" aria-label="PR URL" placeholder="https://github.com/org/repo/pull/123"></orc-input>
   <p id="link-pr-error" class="settings-note error" role="alert" hidden></p>
   <div id="link-pr-actions" slot="footer">
-    <orc-button id="link-pr-confirm" variant="ghost" size="compact">Link PR</orc-button>
     <orc-button id="link-pr-cancel" variant="ghost" size="compact">Cancel</orc-button>
+    <orc-button id="link-pr-confirm" variant="primary" size="compact">Link PR</orc-button>
   </div>
 </orc-dialog>
 <orc-dialog id="year-review-dialog" heading="Year in review">
@@ -639,8 +730,8 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <orc-dialog id="wt-cleanup-dialog" heading="Clean up worktree app">
   <p class="settings-hint">Deletes the worktree files at <code id="wt-cleanup-path"></code>. The branch <code id="wt-cleanup-branch"></code> is kept and moves back to the main worktree.</p>
   <div id="wt-cleanup-actions" slot="footer">
-    <orc-button id="wt-cleanup-confirm" class="danger" variant="ghost" size="compact">Delete worktree</orc-button>
     <orc-button id="wt-cleanup-dismiss" variant="ghost" size="compact">Keep worktree</orc-button>
+    <orc-button id="wt-cleanup-confirm" class="danger" variant="ghost" size="compact">Delete worktree</orc-button>
   </div>
 </orc-dialog>
 
@@ -652,6 +743,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
       <div class="settings-search-meta">
         <span id="settings-search-count" class="settings-search-count" role="status" aria-live="polite"></span>
         <button type="button" id="settings-search-clear" class="settings-search-clear" aria-label="Clear search" hidden>×</button>
+        <button type="button" id="settings-search-cancel">Cancel</button>
       </div>
     </div>
     <div class="settings-search-body">
@@ -672,6 +764,10 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
   <div id="cmdk-layout">
     <div id="cmdk-crumb" hidden></div>
     <orc-combobox id="cmdk-combobox" aria-label="Search runs or commands" placeholder="Type a command or search…"></orc-combobox>
+    <section id="cmdk-copies" aria-labelledby="cmdk-crumb" hidden>
+      <p id="cmdk-copies-project" translate="no"></p>
+      <div id="cmdk-copies-list" role="listbox" aria-label="Copies of this project"></div>
+    </section>
     <div id="cmdk-menu" role="menu" popover="manual" hidden></div>
     <section id="cmdk-pairing" aria-labelledby="cmdk-pairing-title" hidden>
       <div id="cmdk-pairing-header">

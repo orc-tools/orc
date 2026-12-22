@@ -29,6 +29,8 @@ REASON_MAX = 300
 # command reading it back would get the wrong value.
 PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]+")
 NOT_FOUND = 44
+# What a message calls the place secrets go on this computer.
+STORE = "Windows credential store" if windows_host.WSL else "Keychain"
 
 
 class SecretError(ValueError):

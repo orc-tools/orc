@@ -102,7 +102,8 @@ def sync(run_dir, agent, final=False, strict=False):
         with open(transcript, "a") as handle:
             handle.writelines(out)
             handle.flush()
-            os.fsync(handle.fileno())
+            if final:
+                os.fsync(handle.fileno())
         _write_index(run_dir, agent, index)
     return transcript
 

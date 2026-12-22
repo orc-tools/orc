@@ -1,80 +1,31 @@
-// Settings → Visuals. Every theme is a small model of Orc's window painted
-// with that theme's own files (ui/theme-preview.css is the model). Picking
-// one uses it, and installs it first when this Orc does not have it yet.
+// Settings → Visuals. Every theme is a small model of Orc's window
+// (ui/js/theme-preview.js). Picking one uses it, and installs it first when
+// this Orc does not have it yet.
 
-import { openThemeComposer } from './panel-navigation.js';
 import { $, esc, focusTemporarily, setThemeMode, themeMode } from './core.js';
 import { refreshAppPlugins } from './app-plugins.js';
 import {
-  basicsAccents, chooseFunMode, customAccentHex, isCustomAccent, paintBasicsAccent, paintedFunMode, savedBasicsAccent, savedCustomAccent,
+  basicsAccents, chooseFunMode, customAccentHex, isCustomAccent, paintedFunMode, savedBasicsAccent, savedCustomAccent,
   savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
-import { animationsOff, factoryVisualsEnabled, onFactoryVisualsChange, onReducedMotionChange, reducedMotion, setAnimationsOff, setFactoryVisualsEnabled } from './motion.js';
+import { animationsOff, onReducedMotionChange, reducedMotion, setAnimationsOff } from './motion.js';
 import { onSendOffsChange, playYeet, sendOffsEnabled, setSendOffsEnabled } from './send-offs.js';
-import { personaFace } from './persona.js';
 import {
   ACTION_ICONS, HUB_ICONS, countPluginGroups, iconButtonHtml, isPrivatePlugin, mutatePlugins, pluginGroupHtml, pluginIconHtml,
   canSwitchPlugin, pluginOn, pluginSwitchHtml, pluginTileHtml, switchAction, trustChipHtml,
 } from './plugin-settings.js';
 import { revealSettingsAnchor } from './settings.js';
+import { settingsRowHtml } from './settings-sections.js';
+import { baseTheme, isThemePlugin, mountThemePreviews, themeFrameHtml, themeName, themeReady, themeShowable } from './theme-preview.js';
 
 const galleryMounts = new WeakMap();
-// The model page's size; ui/theme-preview.css lays it out to these.
-const MINI_WIDTH = 720;
-const MINI_HEIGHT = 450;
-
-const MINI_RUNS = [
-  ['W', 'web', 'Add rate limiting to the login endpoint', 'working', 'Working', 'now'],
-  ['A', 'api', 'Fix the flaky checkout test', 'blocked', 'Needs input', '2m'],
-  ['D', 'docs', 'Dark mode for the settings page', 'ready', 'Ready', '6m'],
-  ['W', 'web', 'Upgrade the build to Node 24', 'done', 'Done', '1h'],
-];
 
 const IN_USE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const MAKE_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-const isThemePlugin = plugin => Boolean(plugin.contributes?.theme);
-// The theme's own name, as the Settings header and the command palette give it.
-const themeName = plugin => plugin.contributes.theme.label || plugin.name;
-// A theme the page can paint now. One the CLI turned off counts as not installed.
-const themeReady = plugin => plugin.enabled && plugin.state === 'enabled' && !plugin.error;
-// Orc serves its own themes' styles before they are installed; a theme from
-// outside Orc keeps its files closed until then.
-const themeShowable = plugin => !plugin.error && (themeReady(plugin) || plugin.bundled);
 const themePickable = (plugin, state) => themeReady(plugin)
   || Boolean(!plugin.error && canSwitchPlugin(plugin, state));
 const themeGroup = plugin => (isPrivatePlugin(plugin) ? 'private' : 'public');
-
-function miniDocHtml(plugin, basePlugin) {
-  const theme = plugin.contributes.theme;
-  const sheets = ['/orc-aliases.css', '/theme-preview.css'];
-  if (basePlugin && basePlugin.id !== plugin.id) sheets.push(basePlugin.base + basePlugin.contributes.theme.css);
-  sheets.push(plugin.base + theme.css);
-  const mode = document.documentElement.dataset.theme;
-  const face = personaFace('gary', theme.id, [{ ...theme, base: plugin.base }]);
-  const runs = MINI_RUNS.map(([initial, project, title, key, label, age], index) => `<div class="run${index ? '' : ' active'}" data-part="run-row">
-      <div class="run-project" data-part="run-project"><span class="run-project-icon">${initial}</span><span class="run-project-name">${project}</span></div>
-      <a class="run-link"><div class="name" data-part="run-title">${title}</div></a>
-      <div class="sub" data-part="run-meta"><span class="state-tag state-${key}" data-part="state-tag" data-state="${key}">${label}</span><span class="run-end">${age}</span></div>
-    </div>`).join('');
-  return `<!doctype html><html lang="en" data-${esc(theme.id)} data-fun-mode="${esc(theme.id)}"${mode ? ` data-theme="${esc(mode)}"` : ''}><head><meta charset="utf-8">
-${sheets.map(href => `<link rel="stylesheet" href="${esc(href)}">`).join('')}</head><body>
-<aside id="run-sidebar" data-part="sidebar">
-  <div id="sidebar-head" data-part="sidebar-head"><h1><span id="logo"><img id="logo-icon" src="${esc(face)}" alt="" width="26" height="26"><span class="logo-word"><span class="logo-slash">/</span>orc</span></span></h1></div>
-  <div id="search-box">Search runs…</div>
-  <div id="list" data-part="run-list">${runs}</div>
-</aside>
-<main>
-  <section id="new-view" class="newconv">
-    <h2 class="nc-title">What should we build in <span class="nc-project-switch">web</span>?</h2>
-    <div class="newconv-prompt">
-      <div class="tp-prompt">Add rate limiting to the login endpoint.</div>
-      <footer><span class="tp-pick">Claude Code · Opus</span><span class="tp-pick">Medium</span><button type="button" id="nc-send" tabindex="-1">Plan</button></footer>
-    </div>
-    <div class="nc-tray"><span class="nc-status"><strong>Enter to plan</strong> · Shift+Enter for a new line</span></div>
-  </section>
-</main></body></html>`;
-}
 
 // What a card is built from. Whether the theme is installed is left out, so
 // installing one of Orc's own themes keeps its card and the model in it.
@@ -88,7 +39,7 @@ function themeCardHtml(plugin, state) {
   const nameId = `theme-card-name-${id}`;
   const descId = `theme-card-desc-${id}`;
   const screen = themeShowable(plugin)
-    ? `<iframe class="theme-card-frame" data-theme-frame tabindex="-1" aria-hidden="true" sandbox="allow-same-origin" width="${MINI_WIDTH}" height="${MINI_HEIGHT}"></iframe>`
+    ? themeFrameHtml()
     : `<span class="theme-card-blank">${pluginIconHtml(plugin)}<span>${plugin.error ? 'This theme has a problem' : 'Shows once installed'}</span></span>`;
   const chips = trustChipHtml(plugin);
   // On puts the theme in the theme picker, installing it first; off keeps its files.
@@ -142,7 +93,6 @@ function basicsAccentOptionsHtml() {
 
 const COLOR_SCHEME_HINT = 'Follow your operating system or pick Light or Dark.';
 const MOTION_HINT = 'Reduces character animations and background effects such as moving emojis and fireflies. Settle animations still play, and send-offs stay off. Saved in this browser only; until you choose here, it follows the Animations answer from the installer.';
-const FACTORY_VISUALS_HINT = 'Shows each run’s Factory tab, where you can follow connected runs, subagents and Orchestrate workers. Basics uses a flowchart for the agent floor. Saved in this browser only.';
 // Send-offs are full-screen motion, so Reduce animations or the system's
 // reduced motion greys out their switch, shows it off and says why.
 const sendOffsHeldText = () => (animationsOff()
@@ -151,40 +101,27 @@ const sendOffsHeldText = () => (animationsOff()
 // Basics has no characters: its send-off is type and a line in the accent.
 const sendOffsHint = (theme = paintedFunMode()) => `Plays a full-screen scene ${theme === 'basics' ? 'in your accent colour' : "from your theme's characters"} when you choose a merge or Open PR on the Ship page. Turning it on previews a send-off. Saved in this browser only.`;
 
-export const motionVisualsCardHtml = () => `<div class="settings-card" id="theme-settings" data-settings-anchor="motion">
+export const motionVisualsCardHtml = () => `<div class="settings-card" id="theme-settings" data-settings-anchor="motion" data-section-icon="motion">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Motion &amp; visuals</legend>
-      <div class="theme-options-grid">
-        <div class="theme-option-stack">
-          <div class="theme-option-item" data-settings-anchor="appearance">
-            <div class="settings-field theme-scheme">
-              <span aria-hidden="true">Colour scheme</span>
-              <orc-segmented id="set-theme-mode" label="Colour scheme" aria-describedby="hint-theme-mode" value="${esc(themeMode || 'system')}"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></orc-segmented>
-            </div>
-            <p class="settings-hint" id="hint-theme-mode">${COLOR_SCHEME_HINT}</p>
-            ${basicsAccentOptionsHtml()}
-          </div>
-          <div class="theme-option-item">
-            <orc-switch class="settings-check" id="set-factory-visuals" name="set-factory-visuals" label="Enable factory visuals" description="${FACTORY_VISUALS_HINT}"${factoryVisualsEnabled() ? ' checked' : ''}></orc-switch>
-            <p class="settings-hint" id="hint-factory-visuals">${FACTORY_VISUALS_HINT}</p>
-          </div>
-        </div>
-        <div class="theme-option-stack">
-          <div class="theme-option-item">
-            <orc-switch class="settings-check" id="set-animations-off" name="set-animations-off" label="Reduce animations" description="${MOTION_HINT}"${animationsOff() ? ' checked' : ''}></orc-switch>
-            <p class="settings-hint" id="hint-animations-off">${MOTION_HINT}</p>
-          </div>
-          <div class="theme-option-item" id="send-offs-option"${reducedMotion() ? ' data-motion-held' : ''}>
-            <orc-switch class="settings-check" id="set-send-offs" name="set-send-offs" label="Send-offs" description="${sendOffsHint()}"${sendOffsEnabled() && !reducedMotion() ? ' checked' : ''}${reducedMotion() ? ' disabled' : ''}></orc-switch>
-            <p class="settings-hint" id="hint-send-offs">${sendOffsHint()}</p>
-            <p class="settings-note theme-option-held" id="send-offs-held"${reducedMotion() ? '' : ' hidden'}>${HUB_ICONS.lock}<span data-send-offs-held>${sendOffsHeldText()}</span></p>
-          </div>
-        </div>
+      <div class="settings-group" data-settings-anchor="appearance">
+        ${settingsRowHtml('Colour scheme', `<orc-segmented id="set-theme-mode" label="Colour scheme" aria-describedby="hint-theme-mode" value="${esc(themeMode || 'system')}"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></orc-segmented>`,
+          { hint: COLOR_SCHEME_HINT, hintId: 'hint-theme-mode', controlClass: 'theme-scheme' })}
+        ${basicsAccentOptionsHtml()}
+      </div>
+      <div class="theme-option-item">
+        <orc-switch class="settings-check" id="set-animations-off" name="set-animations-off" label="Reduce animations" description="${MOTION_HINT}"${animationsOff() ? ' checked' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-animations-off">${MOTION_HINT}</p>
+      </div>
+      <div class="theme-option-item" id="send-offs-option"${reducedMotion() ? ' data-motion-held' : ''}>
+        <orc-switch class="settings-check" id="set-send-offs" name="set-send-offs" label="Send-offs" description="${sendOffsHint()}"${sendOffsEnabled() && !reducedMotion() ? ' checked' : ''}${reducedMotion() ? ' disabled' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-send-offs">${sendOffsHint()}</p>
+        <p class="settings-note theme-option-held" id="send-offs-held"${reducedMotion() ? '' : ' hidden'}>${HUB_ICONS.lock}<span data-send-offs-held>${sendOffsHeldText()}</span></p>
       </div>
     </fieldset>
   </div>`;
 
-export const themeGalleryCardHtml = () => `<section class="settings-card app-plugin-hub theme-gallery" id="theme-gallery" data-settings-anchor="themes" aria-labelledby="theme-gallery-title">
+export const themeGalleryCardHtml = () => `<section class="settings-card app-plugin-hub theme-gallery" id="theme-gallery" data-settings-anchor="themes" data-section-icon="palette" aria-labelledby="theme-gallery-title">
     <h3 id="theme-gallery-title" class="settings-label">Themes</h3><p role="status">Loading themes…</p>
   </section>`;
 
@@ -198,7 +135,6 @@ export function mountThemeGallery() {
   let state;
   let query = '';
   let busy = false;
-  const docs = new Map();
   const themePlugins = () => state.plugins.filter(isThemePlugin);
   const pluginOf = node => state?.plugins.find(plugin => plugin.id === node?.closest('[data-theme-card]')?.dataset.themeCard);
   const say = (text, failed = false) => {
@@ -208,38 +144,7 @@ export function mountThemeGallery() {
     note.textContent = text;
   };
 
-  // A model loads when its card nears the screen, so a long page of themes
-  // opens without fetching every theme's files at once.
-  const nearScreen = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      nearScreen.unobserve(entry.target);
-      const html = docs.get(entry.target.closest('[data-theme-card]')?.dataset.themeCard);
-      if (html) entry.target.srcdoc = html;
-    }
-  }, { rootMargin: '300px' });
-  const fit = new ResizeObserver(() => {
-    const width = card.querySelector('[data-theme-screen]')?.clientWidth;
-    if (width) card.style.setProperty('--theme-mini-scale', String(width / MINI_WIDTH));
-  });
-  const mirror = () => {
-    const mode = document.documentElement.dataset.theme;
-    for (const frame of card.querySelectorAll('[data-theme-frame]')) {
-      const page = frame.contentDocument?.documentElement;
-      if (!page) continue;
-      if (mode) page.dataset.theme = mode; else delete page.dataset.theme;
-      if (page.hasAttribute('data-basics')) paintBasicsAccent(page, savedBasicsAccent());
-      if (animationsOff()) page.removeAttribute('data-live');
-    }
-  };
-  const pageWatch = new MutationObserver(mirror);
-  pageWatch.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-animations-off', 'data-basics-accent'] });
-  signal.addEventListener('abort', () => { nearScreen.disconnect(); fit.disconnect(); pageWatch.disconnect(); });
-
-  const setLive = (node, on) => {
-    const page = node.closest('[data-theme-card]')?.querySelector('[data-theme-frame]')?.contentDocument?.documentElement;
-    page?.toggleAttribute('data-live', on && !animationsOff());
-  };
+  const previews = mountThemePreviews(card, signal);
 
   const applyFilter = () => {
     const needle = query.trim().toLocaleLowerCase();
@@ -278,7 +183,7 @@ export function mountThemeGallery() {
     // The Settings header's theme link focuses a card; a card redrawn here keeps that focus.
     const focusedAnchor = document.activeElement?.matches?.('[data-theme-card]') && card.contains(document.activeElement)
       ? document.activeElement.dataset.settingsAnchor : null;
-    const basePlugin = themePlugins().find(plugin => plugin.required && themeReady(plugin));
+    const basePlugin = baseTheme(state.plugins);
     const wanted = new Set();
     const next = new Map([...card.querySelectorAll('[data-theme-grid]')].map(grid => [grid, grid.firstElementChild]));
     for (const plugin of themePlugins()) {
@@ -298,11 +203,7 @@ export function mountThemeGallery() {
         }
         grid.insertBefore(fresh, before);
         item = fresh;
-        const frame = item.querySelector('[data-theme-frame]');
-        if (frame) {
-          docs.set(plugin.id, miniDocHtml(plugin, basePlugin));
-          nearScreen.observe(frame);
-        }
+        previews.show(item, plugin, basePlugin);
       } else if (item !== before) {
         grid.insertBefore(item, before);
       }
@@ -311,9 +212,7 @@ export function mountThemeGallery() {
     for (const item of card.querySelectorAll('[data-theme-card]')) {
       if (!wanted.has(item.dataset.themeCard)) item.remove();
     }
-    const screen = card.querySelector('[data-theme-card] [data-theme-screen]');
-    fit.disconnect();
-    if (screen) fit.observe(screen);
+    previews.fit();
     markStates();
     applyFilter();
     if (focusedAnchor && !card.contains(document.activeElement)) {
@@ -359,6 +258,12 @@ export function mountThemeGallery() {
     if (veil) veil.hidden = !on;
   };
 
+  const mutateThemeState = () => (
+    state && typeof state.hostRevision === 'number'
+      ? { ...state, revision: state.hostRevision }
+      : state
+  );
+
   const pick = async item => {
     const plugin = pluginOf(item);
     if (busy || !plugin || !themePickable(plugin, state)) return;
@@ -367,7 +272,7 @@ export function mountThemeGallery() {
       if (!themeReady(plugin)) {
         setBusy(true, item);
         say(`Installing ${themeName(plugin)}…`);
-        state = await mutatePlugins(state, plugin.installed ? 'enable' : 'add', { id: plugin.id });
+        state = await mutatePlugins(mutateThemeState(), plugin.installed ? 'enable' : 'add', { id: plugin.id });
         if (signal.aborted) return;
         const installed = state.plugins.find(candidate => candidate.id === plugin.id);
         if (!installed || !themeReady(installed)) throw new Error(installed?.error || `${themeName(plugin)} did not install.`);
@@ -389,7 +294,7 @@ export function mountThemeGallery() {
     if (busy) return;
     setBusy(true);
     try {
-      state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(state, action, { id: plugin.id });
+      state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(mutateThemeState(), action, { id: plugin.id });
       if (signal.aborted) return;
       render();
       // A disabled switch cannot take focus, so the gallery frees its controls first.
@@ -440,19 +345,11 @@ export function mountThemeGallery() {
     query = event.target.value;
     applyFilter();
   }, { signal });
-  for (const [type, on] of [['pointerover', true], ['pointerout', false], ['focusin', true], ['focusout', false]]) {
-    card.addEventListener(type, event => {
-      const item = event.target.closest?.('[data-theme-card]');
-      if (item && !item.contains(event.relatedTarget)) setLive(item, on);
-    }, { signal });
-  }
   card.addEventListener('error', event => {
     if (!event.target.matches?.('img.app-plugin-icon')) return;
     const plugin = pluginOf(event.target);
     if (plugin) event.target.outerHTML = pluginTileHtml(plugin);
   }, { capture: true, signal });
-  // A model that finishes loading after a day or night switch catches up here.
-  card.addEventListener('load', event => { if (event.target.matches?.('[data-theme-frame]')) mirror(); }, { capture: true, signal });
 
   const follow = () => {
     if (!card.isConnected) { controller.abort(); return; }
@@ -533,7 +430,6 @@ function mountThemeOptions(signal) {
   const modeControl = $('set-theme-mode');
   mountSchemePicker(modeControl, signal);
   const motionSwitch = $('set-animations-off');
-  const factorySwitch = $('set-factory-visuals');
   const sendOffsSwitch = $('set-send-offs');
   // Another window's switch arrives here through ui/js/motion.js and ui/js/send-offs.js.
   const sendOffsItem = $('send-offs-option');
@@ -555,7 +451,6 @@ function mountThemeOptions(signal) {
     sendOffsHintText.textContent = hint;
     sendOffsSwitch.setAttribute('description', hint);
   }, { signal });
-  onFactoryVisualsChange(() => { factorySwitch.checked = factoryVisualsEnabled(); }, { signal });
   onSendOffsChange(paintSendOffs, { signal });
   window.addEventListener('orc:theme-mode', () => {
     if (modeControl && modeControl.value !== themeMode) modeControl.value = themeMode;
@@ -597,7 +492,6 @@ function mountThemeOptions(signal) {
       syncAccent();
     }
     else if (event.target === motionSwitch) setAnimationsOff(motionSwitch.checked);
-    else if (event.target === factorySwitch) setFactoryVisualsEnabled(factorySwitch.checked);
     else if (event.target === sendOffsSwitch) {
       setSendOffsEnabled(sendOffsSwitch.checked);
       if (sendOffsSwitch.checked) playYeet({ word: 'Send-offs on', title: 'Send-offs on' });
@@ -605,6 +499,6 @@ function mountThemeOptions(signal) {
   }, { signal });
 
   $('theme-gallery').addEventListener('click', event => {
-    if (event.target.closest('#theme-generate-open')) openThemeComposer();
+    if (event.target.closest('#theme-generate-open')) location.hash = 'new-theme';
   }, { signal });
 }

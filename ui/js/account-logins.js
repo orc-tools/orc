@@ -11,13 +11,13 @@ import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolde
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
 import { allowanceHtml, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
 import { settingsAnchorFromHash } from './settings.js';
+import { settingsSectionGroupHtml } from './settings-sections.js';
 import { settingsViewActive } from './settings-state.js';
 
 // Where each agent's three checks meet: `accounts` is its provider in
 // /api/agent-accounts, `usage` its provider in /api/provider-usage and `cli`
 // its name in /api/harness-compat. Gemini is built in but signs in through
-// Antigravity CLI (agy), whose name its usage row keeps. It has one login, so
-// its module shares a row with the cards packages add (app-plugins.js).
+// Antigravity CLI (agy), whose name its usage row keeps, and has one login.
 const AGENTS = [
   { id: 'claude', label: 'Claude Code', accounts: 'claude', usage: 'claude', cli: 'claude' },
   { id: 'codex', label: 'Codex', accounts: 'codex', usage: 'codex', cli: 'codex' },
@@ -53,11 +53,9 @@ function setHtml(element, html) {
   element.innerHTML = html;
 }
 
-// An agent with several logins (Claude, Codex) takes two masonry columns, so
-// its login rows keep their room; Gemini has one login and takes one.
 function moduleShellHtml(agent) {
   const first = agent.id === 'claude';
-  return `<div class="settings-card login-module" data-login-agent="${agent.id}"${agent.single ? '' : ' data-masonry-span="2"'}${first ? ' data-settings-anchor="cli-compat"' : ''}>
+  return `<div class="settings-card login-module" data-login-agent="${agent.id}" data-section-icon="agent:${agent.id}" data-settings-anchor="${first ? 'cli-compat' : agent.id}">
     <fieldset class="settings-fieldset"${first ? ' data-settings-anchor="agents"' : ''}>
       <legend class="settings-label">${esc(agent.label)}</legend>
       <p class="login-module-cli" data-login-cli data-cli-compat-cli="${agent.cli}"></p>
@@ -66,38 +64,41 @@ function moduleShellHtml(agent) {
   </div>`;
 }
 
-export function accountLoginsHtml(inSidebar) {
-  const [gemini] = AGENTS.filter(agent => agent.single);
-  return `<div class="account-logins" id="account-logins">
-    <div class="account-bar" data-logins-bar data-settings-anchor="usage">
-      <p class="account-bar-needs" data-logins-needs role="status"><orc-status-dot tone="muted" pulse></orc-status-dot><span>Checking your logins…</span></p>
-      <div class="account-bar-tools">
-        <orc-switch class="settings-check" id="set-show-usage" name="set-show-usage" label="Show usage in sidebar" data-track="Show usage in sidebar" title="${esc(SHOW_USAGE_HINT)}" ${inSidebar ? 'checked' : ''}></orc-switch>
-        <span class="account-bar-sep" aria-hidden="true"></span>
-        <span class="settings-note" data-logins-checked role="status"></span>
-        <button type="button" class="settings-btn-inline" data-accounts-refresh data-track="Check everything again">Check everything again</button>
-      </div>
-    </div>
+// The Agents group: what needs the user and the one check for everything lead
+// it, then a card per agent, then what the plans outside them have left.
+export function accountLoginsHtml(ui) {
+  return settingsSectionGroupHtml('account-agents', 'Agents', `
     <p class="settings-note" data-accounts-status role="status" aria-live="polite"></p>
     <p class="settings-note" data-cli-compat-status role="status"></p>
     <ul class="login-other-clis" data-login-other-clis aria-label="Other agent CLIs"></ul>
-    <div class="account-agents">
-      ${AGENTS.filter(agent => !agent.single).map(agent => moduleShellHtml(agent)).join('')}
-      <div class="login-pair">
-        ${moduleShellHtml(gemini)}
-        <div class="login-pair-side">
-          <div class="settings-plugin-accounts" data-plugin-accounts="agents"></div>
-          ${otherAllowancesHtml()}
-        </div>
-      </div>
-    </div>
+    ${AGENTS.map(moduleShellHtml).join('')}
+    <div class="settings-plugin-accounts" data-plugin-accounts="agents"></div>
+    ${otherAllowancesHtml()}
+    ${sidebarUsageHtml(ui)}`, {
+    attrs: ' id="account-logins"',
+    tools: `<div class="settings-group-tools">
+        <span class="settings-note" data-logins-checked role="status"></span>
+        <button type="button" class="settings-btn-inline" data-accounts-refresh data-track="Check everything again">Check everything again</button>
+      </div>`,
+    lead: `<div class="account-needs"><p data-logins-needs role="status"><orc-status-dot tone="muted" pulse></orc-status-dot><span>Checking your logins…</span></p></div>`,
+  });
+}
+
+// Whether the sidebar repeats what the cards above say.
+function sidebarUsageHtml(ui) {
+  const inSidebar = ui.showUsage !== false;
+  return `<div class="settings-card" id="sidebar-usage-card" data-settings-anchor="usage" data-section-icon="sidebar">
+    <fieldset class="settings-fieldset">
+      <legend class="settings-label">Sidebar usage</legend>
+      <orc-switch class="settings-check" id="set-show-usage" name="set-show-usage" label="Show usage in sidebar" data-track="Show usage in sidebar" aria-describedby="hint-show-usage" ${inSidebar ? 'checked' : ''}></orc-switch>
+      <p class="settings-hint" id="hint-show-usage">${esc(SHOW_USAGE_HINT)}</p>
+      <orc-switch class="settings-check" id="set-five-hour-limits" name="set-five-hour-limits" label="Show 5-hour limits" data-track="Show 5-hour limits" ${ui.showFiveHourLimits !== false ? 'checked' : ''} ${inSidebar ? '' : 'disabled'}></orc-switch>
+    </fieldset>
   </div>`;
 }
 
-// A plugin's allowance follows the agent a package adds, and the masonry
-// packs it into whichever column is shortest.
 function otherAllowancesHtml() {
-  return `<div class="settings-card" id="other-allowances-card" hidden>
+  return `<div class="settings-card" id="other-allowances-card" data-section-icon="gauge" hidden>
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Other allowances</legend>
       <div class="login-allowances" data-allowances></div>
@@ -336,7 +337,11 @@ function render() {
   for (const agent of AGENTS) {
     const module = root.querySelector(`[data-login-agent="${agent.id}"]`);
     const logins = agentLogins(agent, accounts?.accounts, usageState.providers);
-    needs.push(...logins.map(login => login.need).filter(Boolean));
+    const own = logins.map(login => login.need).filter(Boolean);
+    needs.push(...own);
+    // The section list marks this card while one of its logins needs the user.
+    if (own.length) module.dataset.sectionNeed = own.join(' ');
+    else delete module.dataset.sectionNeed;
     module.dataset.lamp = logins.some(loginReady) ? 'on' : 'idle';
     const line = lines.find(item => item.cli === agent.cli);
     paintHeading(module.querySelector('[data-login-cli]'), line, checked);
@@ -350,7 +355,6 @@ function render() {
   setHtml(root.querySelector('[data-login-other-clis]'), lines.filter(line => !headed.has(line.cli)).map(line =>
     `<li data-cli-compat-cli="${esc(line.cli)}"${line.detail ? ` title="${esc(line.detail)}"` : ''}><strong>${esc(line.label)}</strong>${cliCompatHeadingHtml(line)}</li>`).join(''));
 
-  root.querySelector('[data-logins-bar]').classList.toggle('account-bar-alert', needs.length > 0);
   setHtml(root.querySelector('[data-logins-needs]'), needsHtml(needs, !accounts && !usageState.providers));
   root.querySelector('[data-logins-checked]').textContent = checkedText(usageState, accounts);
   paintCompatStatus(status);
@@ -399,7 +403,13 @@ export function mountAccountLogins() {
   root = host;
   root.addEventListener('click', onClick);
   // The sidebar rows follow the switch at once; Settings' own save makes it stick.
-  root.querySelector('#set-show-usage').addEventListener('change', event => showSidebarUsage(event.currentTarget.checked));
+  const usage = root.querySelector('#set-show-usage');
+  const fiveHour = root.querySelector('#set-five-hour-limits');
+  usage.addEventListener('change', () => {
+    fiveHour.toggleAttribute('disabled', !usage.checked);
+    showSidebarUsage(usage.checked);
+  });
+  fiveHour.addEventListener('change', () => showSidebarUsage(usage.checked, fiveHour.checked));
   // A package's card says here when its own login needs the user.
   root.addEventListener('orc:login-need', render);
   mountUsageSettings(root);

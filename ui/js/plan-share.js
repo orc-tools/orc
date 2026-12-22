@@ -1,3 +1,5 @@
+import './connect-share.js';
+import { PHONE_MEDIA } from './layout-media.js';
 import { HARNESS_MARKS } from './agent-marks.js';
 import { esc, relativeStamp, toast } from './core.js';
 import { stripFrontMatter } from './markdown-render.js';
@@ -96,9 +98,44 @@ function savedLine(state) {
   return at ? 'updated ' + relativeStamp(new Date(at * 1000)).toLowerCase() : 'saved';
 }
 
+// Keep a single menu, including its export state, when the phone rotates.
+export function mountPlanShare(view) {
+  view.unmountShare?.();
+  const menu = view.root.querySelector('.plan-share-menu');
+  view.shareMenu = menu;
+  if (!menu) return;
+  menu.addEventListener('click', event => {
+    const action = event.target.closest?.('[data-plan-export]');
+    if (action) sharePlan(view, action);
+    else refreshShareArtifact(view);
+  });
+  const actions = menu.parentElement;
+  const tabs = document.getElementById('tabs');
+  if (!tabs) return;
+  const bar = tabs.parentElement;
+  const place = () => {
+    const style = getComputedStyle(bar);
+    const room = bar.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+    const tabStyle = getComputedStyle(tabs);
+    const tabWidth = tabs.scrollWidth + parseFloat(tabStyle.marginLeft) + parseFloat(tabStyle.marginRight);
+    const fits = matchMedia(PHONE_MEDIA).matches && style.position !== 'absolute'
+      && tabs.clientWidth && tabWidth + menu.offsetWidth + parseFloat(style.columnGap) <= room;
+    if (fits && menu.parentElement !== bar) bar.append(menu);
+    else if (!fits && menu.parentElement !== actions) actions.prepend(menu);
+  };
+  const observer = new ResizeObserver(place);
+  for (const node of [bar, tabs, menu]) observer.observe(node);
+  window.addEventListener('resize', place);
+  view.unmountShare = () => {
+    observer.disconnect();
+    window.removeEventListener('resize', place);
+    menu.remove();
+  };
+}
+
 // Called after every paint of the plan page: the menu is drawn fresh each time.
 export function paintShareArtifact(view) {
-  const menu = view.root?.querySelector('.plan-share-menu');
+  const menu = view.shareMenu;
   if (!menu) return;
   const state = states.get(view.planId);
   menu.querySelectorAll('[data-plan-artifact]').forEach(node => node.remove());
@@ -156,7 +193,7 @@ function openDialog(view) {
     clearInterval(tick);
     if (view.shareDialog === dialog) {
       view.shareDialog = null;
-      view.root.querySelector('.plan-share-menu')?.shadowRoot?.querySelector('button')?.focus();
+      view.shareMenu?.shadowRoot?.querySelector('button')?.focus();
     }
     dialog.remove();
   }, { once: true });
@@ -293,7 +330,7 @@ async function artifactSetting(view, data, done) {
   }
 }
 
-export function sharePlan(view, button) {
+function sharePlan(view, button) {
   const action = button.dataset.planExport;
   const markdown = stripFrontMatter(view.source);
   const title = view.model?.title || view.planRun.meta?.title || view.planId;
@@ -312,7 +349,7 @@ export function sharePlan(view, button) {
     if (window.ORC_LINK_VIEW) return toast('Open this plan in Orc to export it to Notion.', { tone: 'info' });
     openPlanComposer({ runId: view.planId, title, markdown }, NOTION_MCP_PREFILL);
   } else if (!host()) toast('Open this plan on the computer running Orc to export it.', { tone: 'info' });
-  else if (action === 'tailscale') {
+  else if (action === 'connect') {
     const event = new CustomEvent('orc:plan-share-link', { bubbles: true, cancelable: true, detail: { runId: view.planId } });
     button.dispatchEvent(event);
   }

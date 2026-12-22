@@ -6,12 +6,15 @@
 // core never imports a package.
 //
 // A source is:
-//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, planner?, design?, sleeping? }]
+//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, workers?, planner?, implementer?, design?, sleeping? }]
 //                    icon: { image: '<data URL>' } | { agent: '<agent id>' } | null
 //                    lead: { agent, model, effort?, fast? } | null
 //                    orchestrates: boolean (defaults to true when omitted)
+//                    workers: number of routed worker roles, the Implementer aside (0 when none)
 //                    planner: { agent, model, name }: the model a plan started
 //                    on the preset is written on, when its planner is on offer
+//                    implementer: { agent, model, name }: the model that
+//                    writes the code, when the lead does not and it is on offer
 //                    design: { agent, model, name, effort? }: the model a
 //                    Design run started on the preset uses first, when on offer
 //                    sleeping: boolean (true when hidden from the model picker
@@ -45,6 +48,7 @@ export function provideLaunchPresets(next) {
 
 export const launchPresets = () => source?.list() || [];
 export const currentLaunchPreset = () => source?.current() || null;
+export const launchPresetDetails = id => source?.details?.(id) || null;
 export const pickLaunchPreset = id => source?.pick?.(id);
 export const configureLaunchPreset = id => source?.configure(id);
 export const createLaunchPreset = from => source?.create?.(from);
@@ -53,7 +57,6 @@ export const reorderLaunchPresets = ids => source?.reorder?.(ids);
 export const canReorderLaunchPresets = () => typeof source?.reorder === 'function';
 export const launchPresetsMax = () => (typeof source?.max === 'number' ? source.max : Infinity);
 // A preset by id, else the first awake preset, which is the one a launch naming none gets.
-export function launchPreset(id) {
-  const list = launchPresets();
+export function launchPreset(id, list = launchPresets()) {
   return (id && list.find(preset => preset.id === id)) || list.find(preset => !preset.sleeping) || list[0] || null;
 }

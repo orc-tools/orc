@@ -17,11 +17,13 @@ from types import SimpleNamespace
 import harnesses
 import harness_accounts
 import mission_lanes
+import model_defaults
 import phase_routing
 import run_relationships
 import run_tasks
 import orchestrator_tools
 import project_trust
+import swarm_board
 import worktree_pool
 
 ROLES = frozenset(orchestrator_tools.ROLES)
@@ -36,17 +38,34 @@ IMAGES = 'images'
 # The agent a coordinator may name for an images task that no route sends
 # anywhere, when the user asks for its picture tool by name.
 PICTURE_AGENT = 'gemini'
-# The model it draws on, as the route board's Images list picks it: any of
-# Gemini's models draws the same pictures, so the quicker, cheaper one.
-PICTURE_MODEL = 'gemini-4-neon'
 TERMINAL = run_tasks.TERMINAL
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+
+
+def core_agent(instance):
+    """Claude or Codex, whichever a login such as ``codex-2`` signs in to."""
+    return 'codex' if phase_routing._normalize_provider(instance) == 'codex' else 'claude'
 
 
 def task_writes(role, files):
     """Whether a task may change its repository: its role says so, or for
     design its declared files do."""
     return role in WRITE_ROLES or (role in FILES_DECIDE_ROLES and bool(files))
+
+
+def file_blockers(files, owners):
+    paths = [mission_lanes.normalize_repo_path(item) for item in files]
+    waiting, handles = [], []
+    for owner in owners:
+        request = owner['request']
+        if not task_writes(request.get('kind'), request.get('files')):
+            continue
+        owned = [mission_lanes.normalize_repo_path(item) for item in request.get('files') or []]
+        overlap = [path for path in paths if any(mission_lanes.paths_overlap(path, item) for item in owned)]
+        if overlap:
+            waiting.extend(overlap)
+            handles.append(swarm_board.worker_handle(owner))
+    return list(dict.fromkeys(waiting)), list(dict.fromkeys(handles))
 
 
 def effort_within(span, requested, levels, default='medium'):
@@ -131,7 +150,9 @@ class Service:
             'thread_read': self.read, 'thread_send': self.send,
             'thread_wait': self.wait, 'thread_interrupt': self.interrupt,
             'launch_lanes': self.launch_lanes, 'merge_lanes': self.merge_lanes,
-            'lane_status': self.lane_status,
+            'lane_status': self.lane_status, 'add_design_variant': self.add_design_variant,
+            'swarm_board_read': self.swarm_board_read,
+            'swarm_board_post': self.swarm_board_post,
         }
         aliases = {'orchestrator_capabilities': 'capabilities', 'task_cancel': 'stop_task',
                    'orc_thread_list': 'thread_list', 'orc_thread_read': 'thread_read',
@@ -181,7 +202,10 @@ class Service:
         modes = (harnesses.manifest(PICTURE_AGENT) or {}).get('modes') or ()
         models = [mode.get('model') for mode in modes
                   if isinstance(mode, dict) and mode.get('agent') == PICTURE_AGENT and mode.get('model')]
-        model = PICTURE_MODEL if PICTURE_MODEL in models else next(iter(models), None)
+        # As the route board's Images list picks it: any of Gemini's models draws
+        # the same pictures, so the quicker, cheaper one.
+        picture = model_defaults.default('gemini', model_defaults.NEON)
+        model = picture if picture in models else next(iter(models), None)
         return {'provider': PICTURE_AGENT, 'model': model} if model else None
 
     def route_instance(self, meta, provider):
@@ -219,7 +243,7 @@ class Service:
         return instance, (None if reason else model), reason
 
     def routed_selection(self, run_id, role, instance, model, found, effort):
-        agent = instance if instance == 'codex' or harnesses.get(instance) is not None else 'claude'
+        agent = instance if harnesses.get(instance) is not None else core_agent(instance)
         levels = [level for level in EFFORTS if self.h.valid_launch_effort(agent, level, model)]
         try:
             return self.h.task_selection(run_id, instance, model,
@@ -238,6 +262,26 @@ class Service:
         variants = meta['designConfig'].get('variants')
         return [entry for entry in variants if isinstance(entry, dict)] if isinstance(variants, list) else []
 
+    def add_design_variant(self, run_id, args):
+        """The user asked a running design run for one more variant: check
+        that its agent can take a task here, then record it with Orc."""
+        meta = self.active(run_id)
+        if meta.get('route') == 'orchestration-worker':
+            raise ValueError("only the design run's lead can add a variant")
+        if meta.get('designMode') is not True:
+            raise ValueError('only a design run can add a variant')
+        agent = args.get('agent')
+        if not isinstance(agent, str) or not agent:
+            raise ValueError('agent is required')
+        _instance, reason = self.route_instance(meta, agent)
+        if reason:
+            raise ValueError(reason)
+        letter, row = self.h.add_design_variant(run_id, args)
+        return {'letter': letter, 'variant': row,
+                'delegate': {'role': 'design', 'target': {
+                    'providerInstanceId': row['agent'], 'model': row['model'],
+                    **({'options': {'effort': row['effort']}} if row.get('effort') else {})}}}
+
     def design_variant_target(self, meta, role, requested, model, effort=None):
         if role != 'design':
             return None
@@ -252,6 +296,21 @@ class Service:
                                 'model': entry.get('model'), 'fast': entry.get('fast', False),
                                 'effort': entry.get('effort')})
         return next((row for row in matches if row['effort'] == effort), matches[0] if matches else None)
+
+    @staticmethod
+    def shipped_models():
+        """{agent: (id, name) pairs} for the Claude and Codex models Orc ships with."""
+        source = (Path(__file__).parent / 'js' / 'launch-selection.js').read_text()
+        return {agent: re.findall(r"\['([^']+)', '([^']+)'", block)
+                for agent, block in re.findall(r'(claude|codex): \[(.*?)\n  \]', source, re.S)}
+
+    def offered_models(self, agents):
+        """{agent: (id, name) pairs} for each of Claude and Codex in agents:
+        what the model picker lists, or the models Orc ships with while the
+        CLI's own list is unknown."""
+        listed = getattr(self.h, 'task_models', lambda agent: [])
+        return {agent: [(row['id'], row.get('label') or row['id']) for row in listed(agent)] or shipped
+                for agent, shipped in self.shipped_models().items() if agent in agents}
 
     def capabilities(self, run_id, args):
         inherited = self.h.run_meta(run_id)
@@ -278,17 +337,13 @@ class Service:
             if instance and not reason and instance != home and instance not in routed:
                 routed.append(instance)
         available = [choice for choice in self.h.task_agent_choices() if choice['value'] in (home, *routed)]
-        source = (Path(__file__).parent / 'js' / 'launch-selection.js').read_text()
-        models = {
-            provider: re.findall(r"\['([^']+)', '([^']+)'", block)
-            for provider, block in re.findall(r'(claude|codex): \[(.*?)\n  \]', source, re.S)
-        }
+        home_agent = phase_routing._normalize_provider(home) or inherited.get('harness') or 'codex'
+        models = self.offered_models({core_agent(choice['value']) for choice in available} | {home_agent})
         # A harness package is not a Run Control task agent, so a harness is
         # offered only to its own coordinator or as a route's agent, and only
         # while enabled.
         own = [harness.orchestration_provider() for harness in map(harnesses.get, (home, *routed))
                if harness is not None and hasattr(harness, 'orchestration_provider')]
-        home_agent = phase_routing._normalize_provider(home) or inherited.get('harness') or 'codex'
         home_models = [key for key, _ in models.get(home_agent, [])]
         offers_fast = getattr(self.h, 'offers_fast_mode', lambda: False)()
         phase_routing_info = phase_routing.capabilities_summary(
@@ -303,11 +358,11 @@ class Service:
                     'effort': inherited.get('launchEffort'), 'fast': inherited.get('launchFast', False)},
                 'enabled': run_tasks.policy(self.h.CONFIG_DIR, run_id).get('enabled', False),
                 'providers': [{'providerInstanceId': choice['value'],
-                               'provider': 'codex' if choice['value'] == 'codex' else 'claude',
-                               'runtimeModes': ['inherit'] + ([] if inherited.get('launchPermissionMode') in ('readOnly', 'plan') else ['default']) + (['auto'] if choice['value'] != 'codex' and inherited.get('launchPermissionMode') in ('bypass', 'auto') else []) + (['bypassPermissions' if choice['value'] != 'codex' else 'danger-full-access'] if inherited.get('launchPermissionMode') == 'bypass' else []),
-                               'options': {'effort': list(getattr(self.h, 'NEW_CONV_EFFORT_LEVELS', {}).get('codex' if choice['value'] == 'codex' else 'claude', ('low', 'medium', 'high', 'xhigh', 'max'))), 'fast': True},
+                               'provider': core_agent(choice['value']),
+                               'runtimeModes': ['inherit'] + ([] if inherited.get('launchPermissionMode') in ('readOnly', 'plan') else ['default']) + (['auto'] if core_agent(choice['value']) != 'codex' and inherited.get('launchPermissionMode') in ('bypass', 'auto') else []) + (['bypassPermissions' if core_agent(choice['value']) != 'codex' else 'danger-full-access'] if inherited.get('launchPermissionMode') == 'bypass' else []),
+                               'options': {'effort': list(getattr(self.h, 'NEW_CONV_EFFORT_LEVELS', {}).get(core_agent(choice['value']), ('low', 'medium', 'high', 'xhigh', 'max'))), 'fast': True},
                                'models': [{'id': key, 'name': label} for key, label in
-                                          models.get('codex' if choice['value'] == 'codex' else 'claude', [])]}
+                                          models.get(core_agent(choice['value']), [])]}
                               for choice in available] + own,
                 'roles': {role: does for role, does in orchestrator_tools.ROLES.items()
                           if inherited.get('route') != 'local-review' or role in READ_ONLY_ROLES},
@@ -387,15 +442,25 @@ class Service:
         # A route or explicit Design variant outranks the coordinator's home plan.
         if (not design_target and requested not in ('auto', home, instance)
                 and not (found and requested == found['provider'])):
+            if role == 'design' and self.design_variants(meta):
+                raise ValueError("this design run has no variant on %s%s. When the user asks for one, "
+                                 "add it with add_design_variant, then delegate it"
+                                 % (requested, ' ' + model if model else ''))
             raise ValueError("workers stay on the coordinator's plan: " + home)
         requested = (instance or design_target['provider']) if design_target else (home if requested == 'auto' else requested)
         main = self.h.configured_repo_cwd(meta.get('mainRepoPath') or meta.get('repoPath'))
         if not main:
             raise ValueError('run has no configured repository')
         request_id = args.get('clientRequestId', args.get('requestId'))
+        handle = swarm_board.normalize_handle(args.get('handle') or '')
+        handoff_to = swarm_board.normalize_handle(args.get('handoffTo') or '')
+        handoff_label = args.get('handoffLabel')
         request = {'text': text.strip(), 'kind': role, 'project': main, 'agent': requested,
                    'model': model, 'files': files, 'isolation': isolation, 'options': options,
-                   'title': args.get('title'), **({'phase': phase} if phase is not None else {})}
+                   'title': args.get('title'), **({'phase': phase} if phase is not None else {}),
+                   **({'handle': handle} if handle else {}),
+                   **({'handoffTo': handoff_to} if handoff_to else {}),
+                   **({'handoffLabel': str(handoff_label).strip()[:80]} if isinstance(handoff_label, str) and handoff_label.strip() else {})}
         prior = next((row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)
                       if row.get('requestId') == request_id), None)
         offers_fast = getattr(self.h, 'offers_fast_mode', lambda: False)()
@@ -429,25 +494,25 @@ class Service:
             )
         if model and not prior and not found and not design_target:
             catalogue = self.capabilities(run_id, {})['providers']
-            known = next((item['models'] for item in catalogue if item['providerInstanceId'] == requested), [])
-            if model not in [item['id'] for item in known] and model != meta.get('model'):
+            provider = next((item for item in catalogue if item['providerInstanceId'] == requested), {})
+            # A CLI also runs models its list leaves out, so the ones Orc ships
+            # with and the coordinator's own stay usable.
+            known = {item['id'] for item in provider.get('models', [])}
+            known.update(key for key, _ in self.shipped_models().get(provider.get('provider'), []))
+            if model not in known and model != model_defaults.recorded(meta):
                 raise ValueError('model is unavailable for selected provider')
         if prior:
             if prior['request'] != request:
                 raise ValueError('request id already has different task authority')
             return self.wait_task(run_id, prior['taskId'], timeout) if mode == 'wait' else prior
-        parent_cwd = meta.get('repoPath') or main
         if writes:
-            branch = git(parent_cwd, 'branch', '--show-current')
-            if meta.get('phase') != 'build' or not meta.get('branch') or branch != meta['branch'] \
-                    or branch in ('main', 'master', meta.get('defaultBranch')):
-                raise ValueError('writing tasks require the frozen parent build branch')
+            self._check_build_branch(meta, main)
+            norm_files = [mission_lanes.normalize_repo_path(item) for item in files]
             run_dir = Path(self.h.RUNS) / run_id
             if not parent_worker and (run_dir / mission_lanes.STATE_FILE).is_file():
                 tasks_by_id = {row['taskId']: row for row in run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)}
                 active_mission_lanes = mission_lanes.active_lanes(
                     mission_lanes.read_state(run_dir), task_lookup=tasks_by_id.get)
-                norm_files = [mission_lanes.normalize_repo_path(item) for item in files]
                 for active_lane in active_mission_lanes:
                     if request_id and active_lane.get('clientRequestId') == request_id:
                         continue
@@ -467,16 +532,54 @@ class Service:
         if not created:
             return task
         task_id = task['taskId']
-        current = run_tasks.prepare_launch(self.h.CONFIG_DIR, run_id, task_id)
-        if current['state'] in TERMINAL:
-            return current
+        if writes and isolation == 'worktree':
+            task = run_tasks.prepare_file_turn(self.h.CONFIG_DIR, run_id, task_id, file_blockers,
+                                               route_fast=route_fast)
+            if task is None:
+                return run_tasks.get_task(self.h.CONFIG_DIR, run_id, task_id)
+        else:
+            task = run_tasks.prepare_launch(self.h.CONFIG_DIR, run_id, task_id)
+        if task['state'] == 'waiting':
+            waiting_on_files, blocked_by = task['waitingForFiles'], task['blockedBy']
+            try:
+                my_handle = swarm_board.unique_handles(run_tasks.list_tasks(self.h.CONFIG_DIR, run_id)).get(task_id) or handle or role
+                swarm_board.post_message(
+                    Path(self.h.RUNS) / run_id, 'coordinator',
+                    f"@{my_handle} is waiting to take turns with {', '.join('@' + b for b in blocked_by)} on {', '.join(waiting_on_files[:3])}.",
+                    kind='blocker', task_id=task_id, file=waiting_on_files[0])
+            except (OSError, ValueError):
+                pass
+            return run_tasks.get_task(self.h.CONFIG_DIR, run_id, task_id)
+        if task['state'] in TERMINAL:
+            return task
+        current = self._launch_worker(meta, task, permission_args)
+        if writes and current.get('state') in ('completed', 'failed'):
+            self._release_waiting_file_turns(run_id)
+        return self.wait_task(run_id, task_id, timeout) if mode == 'wait' else current
+
+    @staticmethod
+    def _check_build_branch(meta, main):
+        parent_cwd = meta.get('repoPath') or main
+        branch = git(parent_cwd, 'branch', '--show-current')
+        if meta.get('phase') != 'build' or not meta.get('branch') or branch != meta['branch'] \
+                or branch in ('main', 'master', meta.get('defaultBranch')):
+            raise ValueError('writing tasks require the frozen parent build branch')
+
+    def _launch_worker(self, meta, task, permission_args=None):
+        run_id, task_id = task['parentRunId'], task['taskId']
+        request, selection = task['request'], task['selection']
+        main, text = request['project'], request['text']
+        role, files = request['kind'], request['files']
         launch_attempted = False
         try:
+            if permission_args is None:
+                self._check_build_branch(meta, main)
+                permission_args = self.permissions(meta, selection, request['options'], route_fast=task.get('routeFast'))
             workspace = self.workspace(meta, task, main)
             current = run_tasks.update_task(self.h.CONFIG_DIR, run_id, task_id, workspace=workspace, if_active=True)
             if current['state'] in TERMINAL:
                 return current
-            title = args.get('title')
+            title = request.get('title')
             if not isinstance(title, str) or not title.strip():
                 title = text.strip().splitlines()[0]
             title = ' '.join(title.split())
@@ -519,9 +622,10 @@ class Service:
             run_tasks.finish_launch(self.h.CONFIG_DIR, run_id, task_id,
                                   state='launching' if launch_attempted else 'failed',
                                   error=('launch acceptance unknown: ' if launch_attempted else '') + str(exc))
-        if run_tasks.get_task(self.h.CONFIG_DIR, run_id, task_id)['state'] == 'cancelled':
+        current = run_tasks.get_task(self.h.CONFIG_DIR, run_id, task_id)
+        if current['state'] == 'cancelled':
             return self.stop(run_id, {'taskId': task_id})
-        return self.wait_task(run_id, task_id, timeout) if mode == 'wait' else run_tasks.get_task(self.h.CONFIG_DIR, run_id, task_id)
+        return current
 
     def permissions(self, meta, selection, options, route_fast=None):
         """The worker's launch arguments. route_fast is a routed role's own
@@ -557,7 +661,7 @@ class Service:
             fast = route_fast
         elif 'fast' in options:
             fast = options['fast']
-            if fast and self.h.offers_fast_mode() and agent not in self.h.NEW_CONV_FAST_ARGS:
+            if fast and self.h.offers_fast_mode() and not self.h.valid_launch_fast(agent, selection['model'], fast):
                 raise ValueError('fast mode is not available for this provider')
         else:
             parent_fast = meta.get('launchFast')
@@ -663,6 +767,7 @@ class Service:
                     meta.update(phase='done', status='complete' if row['state'] == 'completed' else 'failed')
                     if not self.h._write_run_meta(run_id, meta):
                         raise ValueError('could not persist completed worker metadata')
+                self._release_waiting_file_turns(parent)
                 return row
             raise ValueError('task is terminal; published result is immutable')
         if run_tasks.has_live_descendants(self.h.CONFIG_DIR, run_id):
@@ -730,6 +835,20 @@ class Service:
         meta.update(phase='done', status='complete' if outcome == 'completed' else 'failed')
         if not self.h._write_run_meta(run_id, meta):
             raise ValueError('could not persist completed worker metadata')
+        try:
+            handles = swarm_board.unique_handles(run_tasks.list_tasks(self.h.CONFIG_DIR, parent))
+            handle = handles.get(row['taskId']) or swarm_board.worker_handle(row)
+            brief = swarm_board.fit_text(summary)
+            swarm_board.post_message(
+                Path(self.h.RUNS) / parent, handle,
+                brief or ('Done.' if outcome == 'completed' else 'Failed.'),
+                kind='status' if outcome == 'completed' else 'blocker',
+                role=row['request'].get('kind'),
+                agent=meta.get('harness'), model=model_defaults.recorded(meta),
+                task_id=row['taskId'], worker_run_id=run_id)
+        except (OSError, ValueError):
+            pass
+        self._release_waiting_file_turns(parent)
         return updated
 
     def descendants(self, run_id):
@@ -821,6 +940,7 @@ class Service:
             return {'taskId': row['taskId'], 'cancelled': False, 'errors': errors}
         if pending:
             return {**row, 'cancelled': False, 'cancellationPending': True}
+        self._release_waiting_file_turns(run_id)
         return run_tasks.get_task(self.h.CONFIG_DIR, run_id, row['taskId'])
 
     def timeout(self, args):
@@ -1005,3 +1125,130 @@ class Service:
             mission_id=mission_id,
             check_mergeability=check_mergeability,
         )
+
+    def _board_parent_id(self, run_id):
+        meta = self.h.run_meta(run_id) or {}
+        if meta.get('route') == 'orchestration-worker':
+            worker = meta.get('orchestrationWorker') or {}
+            parent_id = worker.get('parentRunId')
+            if run_relationships.valid_run_id(parent_id):
+                return parent_id
+        return run_id
+
+    def swarm_board_read(self, run_id, args):
+        parent_id = self._board_parent_id(run_id)
+        meta = self.h.run_meta(parent_id) or {}
+        tasks = run_tasks.list_tasks(self.h.CONFIG_DIR, parent_id)
+        profile_name = self._profile_name(meta)
+        return swarm_board.build_snapshot(
+            Path(self.h.RUNS) / parent_id, tasks,
+            coordinator_meta=meta, profile_name=profile_name)
+
+    def _profile_name(self, meta):
+        try:
+            preset_id = self.h.orchestration_preset(meta) if hasattr(self.h, 'orchestration_preset') else meta.get('orchestrationPreset')
+            if preset_id and hasattr(self.h, 'orchestration_rules'):
+                rules = self.h.orchestration_rules(meta)
+                return (rules.get('preset') or {}).get('name') or 'Automatic'
+        except (ValueError, KeyError, TypeError):
+            pass
+        return 'Automatic'
+
+    def swarm_board_post(self, run_id, args, *, author_override=None):
+        parent_id = self._board_parent_id(run_id)
+        meta = self.h.run_meta(run_id) or {}
+        parent_meta = self.h.run_meta(parent_id) or {}
+        tasks = run_tasks.list_tasks(self.h.CONFIG_DIR, parent_id)
+        handles = swarm_board.unique_handles(tasks)
+        if author_override:
+            author = author_override
+            role = 'user' if author_override == 'user' else None
+            task_id = None
+            worker_run_id = None
+        elif meta.get('route') == 'orchestration-worker':
+            worker = meta.get('orchestrationWorker') or {}
+            task_id = worker.get('taskId')
+            author = handles.get(task_id) or swarm_board.normalize_handle(worker.get('role') or 'worker')
+            role = worker.get('role')
+            worker_run_id = run_id
+        else:
+            author = 'coordinator'
+            role = 'coordinator'
+            task_id = None
+            worker_run_id = None
+        kind = args.get('kind', 'user' if author == 'user' else 'message')
+        post = swarm_board.post_message(
+            Path(self.h.RUNS) / parent_id,
+            author,
+            args.get('text', ''),
+            kind=kind,
+            role=role,
+            agent=meta.get('harness'),
+            model=model_defaults.recorded(meta),
+            task_id=task_id,
+            worker_run_id=worker_run_id,
+            file=args.get('file'),
+            to=args.get('to'),
+            handoff_label=args.get('handoffLabel'),
+        )
+        deliveries = self._wake_board_mentions(parent_id, parent_meta, tasks, handles, post)
+        if deliveries:
+            post = swarm_board.update_deliveries(Path(self.h.RUNS) / parent_id, post['id'], deliveries) or post
+        return post
+
+    def _wake_board_mentions(self, parent_id, parent_meta, tasks, handles, post):
+        mentions = post.get('mentions') or []
+        if not mentions:
+            return []
+        by_handle = {handles[row['taskId']]: row for row in tasks if row.get('taskId') in handles}
+        deliveries = []
+        note = f"[Swarm board from {'you' if post['author'] == 'user' else '@' + post['author']}] {post['text']}"
+        sender = getattr(self.h, 'send_orchestration_message', None)
+        for handle in mentions:
+            if handle == post.get('author') or handle == 'user':
+                continue
+            if handle == 'coordinator':
+                target_id = parent_id
+            else:
+                row = by_handle.get(handle)
+                target_id = row.get('childRunId') if row and row.get('state') not in TERMINAL else None
+            if not target_id or not callable(sender):
+                deliveries.append({'handle': handle, 'state': 'recorded'})
+                continue
+            try:
+                receipt = sender(target_id, note)
+                state = 'delivered' if receipt and receipt.get('ok', True) else 'queued'
+            except Exception as exc:
+                state = 'failed'
+                deliveries.append({'handle': handle, 'runId': target_id, 'state': state, 'error': str(exc)[:120]})
+                continue
+            deliveries.append({'handle': handle, 'runId': target_id, 'state': state})
+        return deliveries
+
+    def _release_waiting_file_turns(self, parent_id):
+        """When a writer settles, launch any queued worktree workers waiting on its files."""
+        rows = run_tasks.list_tasks(self.h.CONFIG_DIR, parent_id)
+        handles = swarm_board.unique_handles(rows)
+        for row in rows:
+            if not run_tasks.waiting_for_files(row):
+                continue
+            try:
+                meta = self.active(parent_id)
+            except ValueError:
+                return
+            if meta.get('phase') != 'build' or meta.get('orchestrationQueueHeld'):
+                return
+            task = run_tasks.prepare_file_turn(self.h.CONFIG_DIR, parent_id, row['taskId'], file_blockers)
+            if task is None:
+                continue
+            started = self._launch_worker(meta, task)
+            if started.get('state') != 'running':
+                continue
+            try:
+                handle = handles[task['taskId']]
+                swarm_board.post_message(
+                    Path(self.h.RUNS) / parent_id, 'coordinator',
+                    f"@{handle} started now that the shared files are clear.",
+                    kind='status', task_id=task['taskId'])
+            except (OSError, ValueError):
+                pass

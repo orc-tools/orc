@@ -77,16 +77,92 @@ def failed_files(output):
     return set(paths) if all(TEST_PATH.fullmatch(path) for path in paths) else set()
 
 
-def _failure(output, root):
-    # Keep assertion values and subtest names. A red file alone cannot identify a regression.
-    if not failed_files(output) or "AssertionError" not in output:
+def _terminal_output(match):
+    captured = match["actual"]
+    lines = captured.split(r"\r\n")
+    welcome = [i for i, line in enumerate(lines)
+               if line.startswith("Welcome to Ubuntu ") and "microsoft-standard-WSL" in line]
+    end = [i for i, line in enumerate(lines)
+           if re.fullmatch(r"/tmp/tmp[\w-]+/\.hushlogin file\.", line)]
+    if len(welcome) != 1 or len(end) != 1 or welcome[0] >= end[0]:
+        return match[0]
+    for i in range(welcome[0] + 1, end[0]):
+        if re.fullmatch(r" System information as of [\w :+-]+|"
+                        r"  (?:System load|Processes|Users logged in|Memory usage|Swap usage|Usage of /): [ \d.%ofGB]+|"
+                        r"  IPv[46] address for \w+: [\da-fA-F:.]+", lines[i]):
+            lines[i] = lines[i].split(": ", 1)[0] if lines[i].startswith("  ") else " System information"
+    lines[end[0]] = "<hushlogin>"
+    return match["prefix"] + r"\r\n".join(lines)
+
+
+def _request_progress(progress):
+    # Gemini's sign-in check prints elapsed time even when no request failed.
+    progress = re.sub(
+        r"^([.FEsx]*gemini sign-in check: (?:signed in|signed out|inconclusive) in )\d+\.\d{3}s$",
+        r"\1<time>", progress, flags=re.M)
+    # Request threads can print their headers out of order among progress dots
+    # and tracebacks. Keep their count, every traceback and the test results.
+    progress, requests = re.subn(
+        r"^([.FEsx]*)-{40}\nException occurred during processing of request from "
+        r"\('127\.0\.0\.1', \d{1,5}\)\n", lambda m: m[1] + "\n" if m[1] else "", progress, flags=re.M)
+    if not requests:
+        return progress
+    marks = []
+    diagnostics = []
+    for line in progress.splitlines():
+        result = re.match(r"^[.FEsx]+(?=-{40}$|Traceback \(most recent call last\):$|gemini sign-in check: |$)", line)
+        if result:
+            marks.append(result[0])
+            line = line[result.end():]
+            if not line:
+                continue
+        diagnostics.append(line)
+    return f"{requests} requests\n{''.join(marks)}\n" + "\n".join(diagnostics) + "\n"
+
+
+def _python_failure(section):
+    first = re.search(r"^(?:FAIL|ERROR): .+", section, re.M)
+    if not first or not re.match(r"--- tests/[\w.]+(?:#\d+of\d+)? \(exit 1\) ---\n", section):
         return ""
-    start = re.search(r"^--- tests/|^==> javascript$", output, re.M)
+    progress, details = section[:first.start()], section[first.start():]
+    summary = re.search(r"^Ran \d+ tests? in \d+(?:\.\d+)?s\n\nFAILED \((\w+=\d+(?:, \w+=\d+)*)\)$", details, re.M)
+    if not summary or len(re.findall(r"^FAILED \(", details, re.M)) != 1:
+        return ""
+    counts = dict(field.split("=") for field in summary[1].split(", "))
+    if len(counts) != len(summary[1].split(", ")) or counts.keys() - {"failures", "errors", "skipped"}:
+        return ""
+    for label, key in (("FAIL", "failures"), ("ERROR", "errors")):
+        count = len(re.findall(rf"^{label}: .+", details, re.M))
+        if count != int(counts.get(key, 0)):
+            return ""
+    if re.search(r"^(?:FAIL|ERROR): ", details[summary.end():], re.M):
+        return ""
+    details = re.sub(r"^(AssertionError: .*? not found in ['\"]Orc: install failed \(exit \d+\)\. Read "
+                     r"/tmp/orc-install-)[\w-]+(?= or rerun with --verbose\.)", r"\1<log>", details, flags=re.M)
+    details = re.sub(r"""^(?P<prefix>AssertionError: timed out waiting for b(['"])(?:\\.|[^\\\n])*?\2 in )"""
+                     r"""(?P<actual>b['"].+)$""", _terminal_output, details, flags=re.M)
+    return _request_progress(progress) + re.sub(
+        r"^(Ran \d+ tests? in )[\d.]+s(?=\n\nFAILED \()", r"\1<time>", details, flags=re.M)
+
+
+def _failure(output, root):
+    if not failed_files(output) or "AssertionError" not in output or "\ufffd" in output:
+        return ""
+    footer = re.search(r"^FAIL (python|javascript) \(\d+(?:\.\d+)?s, exit 1\)\n?\Z", output, re.M)
+    if not footer:
+        return ""
+    report = output[:footer.start()].replace(str(root), "<checkout>")
+    if footer[1] == "python":
+        sections = re.split(r"(?=^--- tests/)", report, flags=re.M)[1:]
+        failures = [_python_failure(section) for section in sections]
+        if all(failures) and any(re.search(r"^AssertionError: .+", f, re.M) for f in failures):
+            return "".join(failures)
+        return ""
+    start = re.search(r"^==> javascript$", report, re.M)
     if not start:
         return ""
-    failure = output[start.start():].replace(str(root), "<checkout>")
-    return re.sub(r"(?<=\()\d+(?:\.\d+)?m?s(?=[,)])|(?<= in )\d+\.\d+s$|(?<=duration_ms )[\d.]+$",
-                  "<time>", failure, flags=re.M)
+    failure = re.sub(r"^([✖✔] .+ \()[\d.]+ms\)$", r"\1<time>)", report[start.start():], flags=re.M)
+    return re.sub(r"^ℹ duration_ms [\d.]+$", "ℹ duration_ms <time>", failure, flags=re.M)
 
 
 def check(repo, base, tree, run_dir=None):

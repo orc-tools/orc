@@ -11,14 +11,14 @@ import os
 
 import delegation_policy
 import model_defaults
+import model_upgrades
 import persistent_mode
 import project_settings
 
 MECHANICAL_PHASES = ("check", "postcard", "manifest", "verify", "ship")
 ALL_PHASES = ("implementation", "research", "review", "design", "images", *MECHANICAL_PHASES)
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
-CLAUDE_FAST_CANDIDATES = ("claude-haiku-5-5", "claude-sonnet-5-5")
-GEMINI_FAST_MODEL = "gemini-4-neon"
+CLAUDE_FAST_CANDIDATES = (model_defaults.HAIKU, model_defaults.SONNET)
 
 
 def _normalize_provider(provider: object) -> str | None:
@@ -34,23 +34,47 @@ def _normalize_provider(provider: object) -> str | None:
     return None
 
 
+def model_places(config: dict) -> list[dict]:
+    """The check models a project's settings in config.json name, for a model
+    upgrade to move. A repository's own .orc.json is its committers' to change."""
+    repos = config.get("repos")
+    found = []
+    for repo, project in (repos.items() if isinstance(repos, dict) else ()):
+        raw = project.get("phaseRouting") if isinstance(project, dict) else None
+        phases = raw.get("phases") if isinstance(raw, dict) else None
+        for name, value in (phases.items() if isinstance(phases, dict) else ()):
+            agent = model_defaults.agent_of(value.get("model")) if isinstance(value, dict) else None
+            if agent:
+                found.append(model_upgrades.place(
+                    "phase-models", "Swarm check models", agent, ("repos", repo, "phaseRouting", "phases", name), value,
+                    items=[os.path.basename(repo.rstrip("/")) or repo]))
+    return found
+
+
+def _fast_claude(offered: list[str], config_dir: str | None) -> str:
+    """The quickest Claude model on offer: Orc's pick, else its family's newest."""
+    for shipped in CLAUDE_FAST_CANDIDATES:
+        pick = model_defaults.default("claude", shipped, config_dir)
+        found = pick if pick in offered else model_defaults.newest(model_defaults.version(shipped)[0], offered)
+        if found:
+            return found
+    return offered[0] if offered else model_defaults.default("claude", model_defaults.SONNET, config_dir)
+
+
 def default_fast_profile(provider: object, *, offered_models: list[str] | tuple[str, ...] | None = None,
-                         fast_available: bool = True) -> dict | None:
+                         fast_available: bool = True, config_dir: str | None = None) -> dict | None:
     """Return the default low-latency profile for ``provider``, or None if unknown."""
     norm = _normalize_provider(provider)
     if norm == "codex":
-        model = model_defaults.current("codex", model_defaults.TASK["codex"])
+        model = model_defaults.default("codex", model_defaults.SOL, config_dir)
         if offered_models and model not in offered_models:
             model = offered_models[0]
         return {"provider": "codex", "model": model, "effort": "low", "fast": bool(fast_available)}
     if norm == "claude":
         offered = list(offered_models) if offered_models is not None else model_defaults.offered("claude")
-        model = next((cand for cand in CLAUDE_FAST_CANDIDATES if cand in offered), None)
-        if not model:
-            model = offered[0] if offered else model_defaults.current("claude", "claude-sonnet-5-5")
-        return {"provider": "claude", "model": model, "effort": "low", "fast": bool(fast_available)}
+        return {"provider": "claude", "model": _fast_claude(offered, config_dir), "effort": "low", "fast": False}
     if norm == "gemini":
-        return {"provider": "gemini", "model": GEMINI_FAST_MODEL, "effort": "low", "fast": False}
+        return {"provider": "gemini", "model": model_defaults.default("gemini", model_defaults.NEON, config_dir), "effort": "low", "fast": False}
     return None
 
 
@@ -115,7 +139,8 @@ def resolve(provider: object, phase: object = None, *, role: object = None,
         return None
     if phase_key not in MECHANICAL_PHASES and phase_key not in cfg["phases"]:
         return None
-    base = default_fast_profile(provider, offered_models=offered_models, fast_available=fast_available)
+    base = default_fast_profile(provider, offered_models=offered_models, fast_available=fast_available,
+                                config_dir=config_dir)
     if base is None:
         return None
     override = cfg["phases"].get(phase_key, {})
@@ -124,7 +149,8 @@ def resolve(provider: object, phase: object = None, *, role: object = None,
         "provider": base["provider"],
         "model": override.get("model", base["model"]),
         "effort": override.get("effort", base["effort"]),
-        "fast": override.get("fast", base["fast"]),
+        # Orc never offers Claude's Fast mode, whatever a repository asks.
+        "fast": False if base["provider"] == "claude" else override.get("fast", base["fast"]),
     }
 
 
@@ -209,8 +235,6 @@ def apply_turn_args(agent: str, extra_args: list[str] | tuple[str, ...] | None, 
         args.extend(["--model", route["model"]])
         if route.get("effort"):
             args.extend(["--effort", route["effort"]])
-        if route.get("fast") is True:
-            args.extend(["--settings", '{"fastMode": true}'])
         return args
     return args
 

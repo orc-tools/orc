@@ -9,10 +9,14 @@
    run. It takes the tokens, the header, the rail's keys and the module from
    here, and states only what differs, so it loads this sheet before it draws
    (js/artifact-content.js). */
+/* The plugin hub and each plugin's page are drawn only inside Settings, so
+   their sheet loads with this one instead of with every screen. */
+@import "./app-plugins.css";
 @property --cp-corner { syntax: "<length>"; inherits: true; initial-value: 12px; }
 @property --cp-bracket { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --cp-lit { syntax: "<number>"; inherits: true; initial-value: 1; }
 @property --cp-level { syntax: "<number>"; inherits: true; initial-value: 1; }
-#settings-view, #changelog-view, .control-center {
+#settings-view, #changelog-view, .control-center, #add-project-choice {
   --cp-plate: var(--card-bg, var(--panel));
   --cp-edge: var(--card-border-color, var(--border));
   --cp-well: color-mix(in srgb, var(--bg) 60%, var(--panel));
@@ -130,30 +134,10 @@
 /* A page with no status bar keeps the room the view's own padding gave it. */
 #settings-body:not(:has(> #settings-actions)) { padding-bottom: 40px; }
 #settings-body:has(> #settings-actions[hidden]) { padding-bottom: 24px; }
-/* Pack the cards into a multi-column masonry so short cards don't leave the
-   width empty. CSS columns keep DOM order (flow down each column);
-   break-inside guards against a card splitting across a column. */
-#settings-body.settings-masonry, .settings-masonry {
-  display: block; columns: 300px 3; column-gap: 16px; max-width: 1400px;
-}
-/* Card spacing lives on an atomic wrapper as padding, not margin: WebKit
-   (Orc.app) carries a block's bottom margin across the column break, so the
-   first card of column 2 started ~16px below column 1. A break-inside: avoid
-   wrapper fragments as one unit and its padding can't leak across columns. */
-.settings-masonry > .settings-card {
-  break-inside: avoid; padding: 0 0 16px;
-}
-/* WebKit places an absolute box with no positioned ancestor inside CSS
-   columns as if they were one column, far below the page, so a card's
-   visually hidden text lengthened the scroll. Each card holds its own. */
-.settings-masonry > .settings-card { position: relative; }
 /* Projects: the list takes the wider left column; global Git & delivery
    defaults sit beside it so the projects list is immediately visible. */
 .settings-projects { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 16px; max-width: 1400px; }
 .settings-projects[hidden] { display: none; }
-/* Appearance → Motion & visuals: 2x2 grid keeps the card compact so the
-   Themes gallery starts above the fold. */
-.theme-options-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px 24px; }
 :root:not([data-basics]) .basics-accent-options { display: none; }
 .basics-accent-options { border: 0; min-width: 0; margin: 8px 0 0; padding: 0; }
 .basics-accent-options legend { padding: 0; margin-bottom: 4px; font-size: 13px; }
@@ -191,10 +175,8 @@
 .basics-accent-hex-field:has(input:focus-visible) { border-color: var(--focus, var(--accent)); outline: var(--orc-focus-ring); }
 .basics-accent-hex-field:has(input[aria-invalid]) { border-color: var(--red); }
 @media (pointer: coarse) { .basics-accent-hex-field input { min-height: 44px; } }
-.theme-option-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-/* Send-offs sit straight under Reduce animations, which holds them off. */
-.theme-option-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-/* Reduced motion holds Send-offs off: the row greys out and the note says why. */
+.theme-option-item { display: flex; flex-direction: column; min-width: 0; }
+/* Reduced motion holds Send-offs off. */
 .theme-option-item[data-motion-held] > orc-switch,
 .theme-option-item[data-motion-held] > .settings-hint { opacity: .5; }
 .theme-option-item[data-motion-held] > orc-switch { cursor: not-allowed; }
@@ -202,34 +184,196 @@
 .theme-option-held[hidden] { display: none; }
 /* One line tall, so the lock centres on the note's first line however it wraps. */
 .theme-option-held svg { flex: none; height: 1lh; }
-@container settings (max-width: 680px) { .theme-options-grid { grid-template-columns: minmax(0, 1fr); } }
-/* Sounds: the short Sound effects card in the first third, and Event sounds
-   across the rest with two events to a line, so each hint fits on one. */
-.settings-sounds { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: start; gap: 16px; max-width: 1400px; }
+/* Appearance's own rows in a section: the ribbon runs across the card, and a
+   theme's picture gives up a little width to the list so three still fit. */
+.settings-sections .theme-option-item + .theme-option-item, .settings-sections .settings-group + .theme-option-item { border-top: var(--row-rule); }
+.settings-sections .theme-option-held { margin: -5px 0 13px; }
+.settings-sections .nav-ribbon-section { margin: 0; padding: 14px 0; border-top: var(--row-rule); }
+/* The gallery is not a list of rows, so its parts keep a gap between them. */
+.settings-sections .theme-gallery > .settings-fieldset { gap: 14px; padding-bottom: 18px; }
+.settings-sections .theme-gallery > .settings-fieldset > legend + .settings-hint { padding-bottom: 0; }
+.settings-sections .theme-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 232px), 1fr)); }
+
+/* Appearance -> Sidebar navigation ribbon editor */
+.nav-ribbon-section {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.nav-ribbon-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+}
+.nav-ribbon-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ribbon-title { font-size: 13px; font-weight: 600; color: var(--heading); }
+.nav-ribbon-track {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--cp-edge) 75%, transparent); border-radius: 8px;
+  background: var(--cp-well);
+}
+.ribbon-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 8px 5px 7px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--heading);
+  font-size: 12px; font-weight: 500; line-height: 1.2;
+  -webkit-user-select: none; user-select: none; touch-action: none;
+}
+.ribbon-item[data-movable] { cursor: grab; }
+.ribbon-item[data-movable]:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.ribbon-item[data-movable]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ribbon-item[data-dragging] { opacity: .65; cursor: grabbing; }
+.ribbon-grip { flex: none; color: var(--muted-strong); }
+.ribbon-icon { display: inline-flex; flex: none; color: var(--accent-text); }
+.ribbon-icon svg { width: 15px; height: 15px; display: block; }
+.ribbon-hide {
+  display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 2px; padding: 0;
+  border: 0; border-radius: 4px; background: none; color: var(--muted-strong);
+  font: 600 13px/1 var(--orc-font-sans); cursor: var(--orc-cursor-pointer, pointer);
+}
+.ribbon-hide:hover { background: var(--button-hover); color: var(--heading); }
+.ribbon-hide:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ribbon-divider { width: 1px; height: 20px; background: var(--border); margin: 0 2px; flex: none; }
+.nav-ribbon-hidden { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.nav-ribbon-tray {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px;
+  border: 1px dashed var(--border); border-radius: 8px;
+}
+.ribbon-available {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px 5px 8px; border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); border-radius: 6px;
+  background: color-mix(in srgb, var(--panel) 65%, transparent); color: var(--heading);
+  font: 500 12px/1.2 var(--orc-font-sans); cursor: var(--orc-cursor-pointer, pointer);
+}
+.ribbon-available:hover { border-color: var(--accent); background: var(--panel); }
+.ribbon-available:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ribbon-add-plus { color: var(--accent-text); font-size: 13px; font-weight: 600; line-height: 1; }
+@media (pointer: coarse) {
+  .ribbon-item, .ribbon-available { min-height: 36px; }
+  .ribbon-hide { width: 24px; height: 24px; }
+}
+/* Sounds: the Sound strip across the top, then one Alerts table with a row
+   per event, its pop-up switch and its sound side by side. */
+.settings-sounds { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; max-width: 1100px; }
 .settings-sounds[hidden] { display: none; }
-.settings-event-options { display: grid; gap: 18px; min-width: 0; }
-.settings-event-options fieldset, .settings-alerts > * { min-width: 0; }
-#event-sound-rows, .settings-alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); align-items: start; gap: 12px 24px; }
-#event-sound-rows .settings-event-sound, #event-sound-rows .settings-field { max-width: none; }
-#event-sound-rows .settings-event-sound { align-content: start; }
+.settings-event-options { min-width: 0; }
+.settings-sound-strip { display: grid; grid-template-columns: minmax(0, 250px) minmax(0, 1fr) minmax(0, 300px); align-items: start; gap: 12px 20px; }
+.settings-volume-field { display: grid; gap: 6px; min-width: 0; }
+.settings-volume-field .settings-hint { margin: 0; }
+.settings-sound-strip .settings-volume { min-height: 38px; max-width: none; }
+.settings-alert-table { display: grid; }
+.settings-alert-head, .settings-alert-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 96px minmax(0, 340px); align-items: center; gap: 0 16px;
+}
+.settings-alert-head { padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
+  font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.settings-alert-row { padding: 10px 0; border-bottom: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
+.settings-alert-table > :last-child > .settings-alert-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.settings-alert-when { display: grid; gap: 2px; min-width: 0; }
+.settings-alert-when .settings-hint, .settings-alert-sound > .settings-hint { margin: 0; }
+.settings-alert-name { color: var(--heading); font-weight: 600; }
+.settings-alert-group { padding: 16px 0 6px; border-bottom: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
+  font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.settings-alert-sound { min-width: 0; }
+.settings-alert-foot { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px 20px;
+  padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
+.settings-alert-foot .settings-custom-sounds { margin: 0; padding: 0; border: 0; }
 @container settings (max-width: 740px) {
   .settings-projects { grid-template-columns: minmax(0, 1fr); }
 }
 @container settings (max-width: 780px) {
-  .settings-sounds { grid-template-columns: minmax(0, 1fr); }
+  .settings-sound-strip, .settings-alert-foot { grid-template-columns: minmax(0, 1fr); }
+  /* On a phone each row stacks: its name, then its switch and sound. */
+  .settings-alert-head { display: none; }
+  .settings-alert-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+  .settings-alert-when { grid-column: 1 / -1; }
+  /* The column headings are gone, so the switch names itself. Its own
+     aria-label already says pop-up, so the word is not read twice. */
+  .settings-alert-popup { display: flex; align-items: center; gap: 8px; }
+  .settings-alert-popup::after { content: "Pop-up" / ""; color: var(--muted-strong); font-size: 13px; }
+  /* Selects need not line up across rows here, so Play keeps no empty slot. */
+  .settings-alert-sound .settings-event-sound { grid-template-columns: minmax(0, 1fr) auto; }
 }
-/* Account & devices: a masonry packed by ui/js/settings-masonry.js. Every
-   card drops into the shortest column (three when wide, two at laptop width,
-   one on a phone), Claude and Codex take two columns, and the bar runs across
-   them all. The wrappers only group the markup, so they draw no box; until
-   the packer runs the cards stack in one column. */
-.settings-account { position: relative; display: flex; flex-direction: column; gap: 16px; max-width: 1400px; }
-.settings-account[hidden] { display: none; }
-.settings-account :is(.account-logins, .account-agents, .login-pair, .login-pair-side, .settings-account-side, .settings-account-devices) { display: contents; }
-.settings-account[data-masonry-packed] { display: block; }
-.settings-account[data-masonry-packed] > *, .settings-account[data-masonry-packed] :is(.account-logins, .account-agents, .login-pair, .login-pair-side, .settings-account-side, .settings-account-devices, .settings-plugin-accounts) > * {
-  position: absolute; box-sizing: border-box; margin: 0;
+/* A page split into sections (ui/js/settings-sections.js): its cards down one
+   column and, beside them, a list that names each one, lights the one being
+   read and jumps to the rest. The list keeps its place while the page moves. */
+.settings-sections {
+  display: grid; grid-template-columns: minmax(0, 1fr) 226px; align-items: start; gap: 24px;
+  width: 100%; max-width: 1400px;
 }
+.settings-sections[hidden] { display: none; }
+/* A card lays out by the column's own width, with the list beside it or not.
+   The column is positioned because the hidden labels inside switches and menus
+   are: without it they hang off the window, which then scrolls on a jump. */
+.settings-sections-main { position: relative; container: sections / inline-size; grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.settings-sections-main:has(> .settings-section-group) { gap: 36px; }
+.settings-section-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; scroll-margin-top: 14px; }
+.settings-sections .settings-card { margin: 0; scroll-margin-top: 18px; }
+/* The view's 20px of padding counts towards `top`, so the list rests 14px
+   from the edge, level with the heading a jump brings there. */
+.settings-jump { grid-area: 1 / 2; position: sticky; top: -6px; box-sizing: border-box; max-height: calc(100dvh - 72px); overflow-y: auto; scrollbar-width: none; }
+.settings-jump::-webkit-scrollbar { display: none; }
+.settings-jump-title { margin: 0; padding: 0 10px 8px; font-size: 13px; font-weight: 600; line-height: 22px; color: var(--heading); }
+.settings-sections:has(> .settings-sections-main > .settings-section-group) > .settings-jump > .settings-jump-title { padding-top: 4px; }
+.settings-jump-links { display: grid; gap: 2px; }
+.settings-jump-group { margin: 0; padding: 12px 10px 4px; font-size: 12px; line-height: 16px; color: var(--muted-strong); }
+.settings-jump-group:first-child { padding-top: 2px; }
+.settings-jump-links .cp-key { display: flex; gap: 9px; min-width: 0; padding: 7px 10px; border-radius: var(--tab-radius, 6px); }
+.settings-jump-links .cp-key > span:not(.settings-jump-mark, .sr-only) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.settings-jump-mark { flex: none; display: grid; place-items: center; width: 15px; height: 15px; }
+.settings-jump-mark svg { width: 15px; height: 15px; }
+/* The mark an entry carries while something in its section needs the user;
+   the entry says so in words to a screen reader and in its tooltip. */
+.settings-jump-need { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--yellow); }
+.settings-jump-menu { display: none; }
+.settings-jump-menu > summary { list-style: none; cursor: var(--orc-cursor-pointer, pointer); }
+.settings-jump-menu > summary::-webkit-details-marker { display: none; }
+/* A group's heading, and what acts on the whole group across from it. */
+.settings-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; min-height: 30px; padding: 0 2px; }
+.settings-group-head h2 { margin: 0; font-size: 17px; font-weight: 650; line-height: 24px; color: var(--heading); }
+.settings-group-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.settings-group-tools .settings-note { margin: 0; }
+.settings-sections .settings-label[data-quiet-focus]:focus { outline: none; }
+
+/* In a section the card is the only box. Each setting is a row across it:
+   what it is on the left, its control on the right, a hairline between one
+   and the next. */
+.settings-sections {
+  --row-rule: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
+  --row-control: min(46%, 380px);
+}
+.settings-sections .settings-fieldset { gap: 0; padding: 0 20px 4px; }
+.settings-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--row-control); align-items: start; gap: 6px 28px; padding: 14px 0; }
+.settings-row-text, .settings-row-control { min-width: 0; }
+.settings-row-label { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--heading); }
+.settings-row-text .settings-hint { margin: 2px 0 0; max-width: 62ch; }
+/* A name with nothing under it lines up with the middle of its control. */
+.settings-row:not(:has(.settings-hint)) { align-items: center; }
+.settings-row-control orc-select { display: block; width: 100%; }
+.settings-row-control orc-select::part(label) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.settings-row-control orc-select::part(trigger) { min-height: 34px; }
+.settings-row-control > orc-button { justify-self: end; margin-left: auto; }
+.settings-sections .settings-row-control.settings-field { max-width: none; gap: 6px; }
+.settings-block { padding: 14px 0; }
+.settings-block:empty { display: none; }
+/* Its last row is a switch until there is something to set up under it. */
+.settings-block:has(> details[hidden]:last-child) { padding-bottom: 0; }
+/* What wraps some of the rows, for a deep link to land on, draws nothing. */
+.settings-sections :is(.settings-group, .settings-subblock, .settings-queue-builds, [data-recording-fields]) { gap: 0; margin: 0; padding: 0; border: 0; }
+.settings-sections :is(.settings-fieldset, .settings-group, .settings-subblock, .settings-queue-builds, .settings-block, [data-recording-fields], .connect-part, .connect-group) > :not(legend) + :is(.settings-row, .settings-block, .settings-subblock, .settings-queue-builds, orc-switch.settings-check) { border-top: var(--row-rule); }
+/* The sentence a card opens or closes with, across its width. */
+.settings-sections .settings-fieldset > legend + .settings-hint { padding: 14px 0; max-width: 78ch; }
+.settings-sections .settings-foot { padding: 12px 0; border-top: var(--row-rule); max-width: none; }
+/* A named run of rows inside a card, quieter than the rows it heads. */
+.settings-sections :is(.settings-block .integration-heading, .connect-group > .integration-heading),
+.settings-sections .shortcut-group > .settings-subblock-title { font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+/* A switch is its own row: the whole of it can be pressed, and its hint sits
+   under its name. */
+:where(#settings-view) .settings-sections orc-switch.settings-check {
+  min-height: 46px; padding: 8px 0; border: 0; border-radius: 0; background: none;
+}
+:where(#settings-view) .settings-sections orc-switch.settings-check::part(label) { font-weight: 600; color: var(--heading); }
+.settings-sections orc-switch.settings-check + .settings-hint { margin: -11px 64px 13px 0; max-width: 68ch; }
 /* A wrapper inside a fieldset keeps the fieldset's 10px rhythm between its
    own children. Grouped subsections also separate with a subtle divider. */
 .settings-group, .settings-subblock { display: flex; flex-direction: column; gap: 10px; }
@@ -237,31 +381,7 @@
   padding-top: 12px; margin-top: 2px;
   border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
 }
-/* Fast mode: one row per agent under the switch, its mark, what Fast costs
-   there, and whether the composer offers it. */
-.fast-agents {
-  display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none;
-  border: 1px solid color-mix(in srgb, var(--cp-edge) 75%, transparent); border-radius: var(--orc-radius-sm, 8px);
-}
-.fast-agent {
-  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px;
-  padding: 10px 12px;
-}
-.fast-agent + .fast-agent { border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
-.fast-agent-mark { display: grid; place-items: center; align-self: start; height: 20px; color: var(--heading); }
-.fast-agent-mark svg { width: 18px; height: 18px; }
-.fast-agent-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.fast-agent-name { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--heading); }
-.fast-agent-detail { font-size: 12px; line-height: 1.45; color: var(--muted-strong); text-wrap: pretty; }
-.fast-agent-state { font-size: 12px; color: var(--muted-strong); white-space: nowrap; }
-.fast-agent[data-state="offered"] .fast-agent-state { color: var(--green-text); }
-.fast-agent[data-state="off"] .fast-agent-mark { opacity: .55; }
-.fast-agent .settings-btn-inline { margin: 0; white-space: nowrap; }
-@container settings (max-width: 480px) {
-  .fast-agent { grid-template-columns: 20px minmax(0, 1fr); }
-  .fast-agent > :last-child { grid-column: 2; justify-self: start; }
-}
-/* Performance & storage: what uses the space in ~/.orc, largest first, each
+/* Storage: what uses the space in ~/.orc, largest first, each
    row's size and Show in Finder, and Clean up on old Orc versions. */
 .storage-usage { display: flex; flex-direction: column; gap: 8px; }
 .storage-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
@@ -285,9 +405,29 @@
 .storage-usage-list small { grid-column: 1 / -1; font-size: 12px; line-height: 1.45; color: var(--muted-strong); text-wrap: pretty; }
 .storage-usage-size { min-width: 56px; text-align: right; font: 500 12.5px var(--orc-font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
 .storage-usage-list .storage-usage-size { font-weight: 600; white-space: nowrap; }
+/* In a section each folder is a row of the card: its name and its bar on one
+   line, what it holds and what can be done about it on the next. */
+.settings-sections :is(.storage-usage-list, .t3code-import-list) { border: 0; border-radius: 0; }
+.settings-sections :is(.storage-usage-list, .t3code-import-list) li { padding-inline: 0; }
+.settings-sections .storage-usage-list li { padding-block: 10px; }
+.settings-sections .storage-usage { gap: 6px; }
+.settings-sections .storage-usage-head .settings-subblock-title { font-size: 13px; line-height: 1.5; }
+.settings-sections .storage-usage + .settings-hint { margin-top: 8px; max-width: 78ch; }
+@container sections (min-width: 600px) {
+  .settings-sections .storage-usage-list li:has(.storage-usage-share) {
+    grid-template-columns: minmax(150px, 210px) minmax(0, 1fr) 40px 64px; column-gap: 14px; align-items: center;
+  }
+  .settings-sections .storage-usage-list .storage-usage-name { grid-area: 1 / 1; }
+  .settings-sections .storage-usage-list .storage-usage-track { grid-area: 1 / 2; margin: 0; }
+  .settings-sections .storage-usage-list .storage-usage-share { grid-area: 1 / 3; text-align: right; }
+  .settings-sections .storage-usage-list .storage-usage-size { grid-area: 1 / 4; }
+  .settings-sections .storage-usage-list li:has(.storage-usage-share) > small { grid-area: 2 / 1 / auto / 3; }
+  .settings-sections .storage-usage-list li:has(.storage-usage-share) > .storage-usage-actions { grid-area: 2 / 2 / auto / -1; justify-self: end; }
+}
 /* General: Migrate from t3code, its conversations by project and Import. */
 .t3code-import { display: flex; flex-direction: column; gap: 10px; }
 .t3code-import > p { margin: 0; }
+.settings-sections .t3code-import { padding: 14px 0; }
 .t3code-import-heading { color: var(--heading); font-weight: 600; }
 .t3code-import-more { color: var(--muted-strong); }
 .storage-usage-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
@@ -350,26 +490,23 @@
 .proj-dev-server[hidden], .proj-dev-server-fields[hidden], .proj-suggest[hidden] { display: none; }
 .proj-dev-server-fields {
   display: flex; flex-direction: column; gap: 10px;
-  padding-left: 28px;
+  padding: 10px 2px 2px;
 }
 .proj-dev-server-status:empty { display: none; }
-.proj-dev-server-status, .proj-dev-server-hint { margin: 0; padding-left: 28px; }
+.proj-dev-server-status { margin: 8px 0 0; }
 .proj-dev-label { font-size: 13px; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
 .proj-dev-server-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
 @media (max-width: 480px) {
-  .proj-dev-server-fields, .proj-dev-server-status, .proj-dev-server-hint { padding-left: 0; }
   .proj-dev-server-row { grid-template-columns: minmax(0, 1fr); }
 }
 /* A command the project's files suggest, saved only on "Use this". */
 .proj-suggest {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-  padding: 8px 10px; border-radius: 8px;
+  margin-top: 8px; padding: 8px 10px; border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--green) 40%, transparent);
   background: color-mix(in srgb, var(--green) 8%, transparent);
   font-size: 12px; color: var(--green-text);
 }
-.proj-dev-server > .proj-suggest { margin-left: 28px; }
-@media (max-width: 480px) { .proj-dev-server > .proj-suggest { margin-left: 0; } }
 .proj-suggest-text { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .proj-suggest-text code { color: var(--heading); }
 .proj-suggest-actions { display: flex; gap: 6px; }
@@ -378,14 +515,178 @@
 }
 /* A package's Accounts card sits in the Account tab's grids as if it were the tab's own. */
 .settings-plugin-accounts { display: contents; }
-/* Project detail: two fixed columns keep Delivery balanced beside Runs &
-   workspace, Verification and Delete project, and stop cards jumping column
-   when async verification steps or dev-server suggestions arrive. */
-.project-detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; max-width: 1400px; }
-.project-detail > .project-detail-head { grid-column: 1 / -1; margin-bottom: 0; }
-.project-detail-col { display: grid; gap: 16px; min-width: 0; }
-@container settings (max-width: 720px) {
-  .project-detail { grid-template-columns: minmax(0, 1fr); }
+/* Project detail: the same sections, each a fieldset of folding rows. */
+.project-detail .settings-jump-links > :last-child { margin-top: 8px; }
+.settings-sections .proj-section { margin: 0; padding: 0 2px 4px; min-width: 0; scroll-margin-top: 18px; }
+.proj-section > legend.settings-label { margin: 0 0 0 11px; }
+.proj-section > legend.settings-label:focus { outline: none; }
+.proj-section > legend.settings-label:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; border-radius: 4px; }
+.proj-rows { background-color: var(--cp-plate); padding: 4px 14px; border-radius: calc(var(--cp-radius) - 1px); }
+.proj-item[hidden] { display: none; }
+.proj-item + .proj-item { border-top: 1px solid var(--rule, color-mix(in srgb, var(--cp-edge) 65%, transparent)); }
+.proj-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) min(48%, 420px); gap: 12px 24px; align-items: center;
+  min-width: 0; padding: 12px 0; min-height: 50px;
+}
+.proj-row-left { min-width: 0; }
+.proj-row-control { min-width: 0; }
+.proj-row-label { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--heading); }
+.proj-row-left .settings-hint { margin: 2px 0 0; }
+.proj-row orc-select { display: block; width: 100%; }
+.proj-row orc-select::part(label) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.proj-row orc-select::part(trigger) { min-height: 34px; background: var(--panel); }
+.proj-ship-row { align-items: start; }
+.proj-ship-row .proj-row-control { margin-top: 2px; }
+.proj-ship-help { display: flex; align-items: baseline; gap: 4px 16px; flex-wrap: wrap; margin-top: 4px; }
+.proj-default-link { font-size: 12px; font-weight: 500; color: var(--accent-text); text-decoration: none; }
+.proj-default-link:hover, .proj-inline-help > summary:hover { text-decoration: underline; }
+.proj-inline-help { font-size: 12px; color: var(--muted-strong); }
+.proj-inline-help > summary {
+  display: inline-flex; gap: 4px; align-items: center; color: var(--accent-text); font-weight: 500;
+  list-style: none; cursor: var(--orc-cursor-pointer, pointer);
+}
+.proj-inline-help > summary::-webkit-details-marker { display: none; }
+.proj-inline-help > summary svg { width: 12px; height: 12px; flex: none; transition: transform .15s ease; }
+.proj-inline-help[open] > summary svg { transform: rotate(90deg); }
+.proj-inline-help[open] p { margin: 6px 0 0; line-height: 1.5; }
+.proj-inline-help > summary:focus-visible, .proj-default-link:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; border-radius: 4px; }
+.proj-merge-branch .proj-row-left { align-self: start; padding-top: 4px; }
+.proj-branch-fields { display: grid; gap: 8px; min-width: 0; }
+.proj-merge-branch .proj-merge-more { margin-top: 0; gap: 8px; }
+.proj-merge-branch #proj-merge-branch {
+  box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px;
+  border-radius: 8px; border: 1px solid var(--control-border);
+  background: var(--bg); color: var(--text); caret-color: var(--heading);
+  font: 400 12.5px/1.5 var(--orc-font-mono);
+}
+.proj-merge-branch #proj-merge-branch:hover { border-color: var(--accent); }
+.proj-merge-branch #proj-merge-branch:focus-visible { outline: var(--orc-focus-ring); outline-offset: 1px; }
+.proj-folding > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 49px; padding: 10px 0; box-sizing: border-box;
+  list-style: none; cursor: var(--orc-cursor-pointer, pointer);
+}
+.proj-folding > summary::-webkit-details-marker { display: none; }
+.proj-folding > summary:focus-visible { outline: var(--orc-focus-ring); outline-offset: -2px; border-radius: 6px; }
+.proj-folding > summary:hover .proj-folding-value,
+.proj-folding > summary:hover .proj-chevron,
+.proj-folding[open] > summary .proj-folding-value { color: var(--accent-text); }
+.proj-folding-value {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 0;
+  font-size: 13px; color: var(--muted-strong); text-align: right;
+}
+.proj-folding-value > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-chevron { flex: none; width: 14px; height: 14px; color: var(--muted-strong); transition: transform .15s ease; }
+.proj-folding[open] > summary .proj-chevron { transform: rotate(90deg); }
+.proj-editor { display: grid; gap: 8px; padding: 0 0 14px; }
+.proj-editor .settings-hint { margin: 0; }
+.proj-editor-label { font-size: 12px; font-weight: 600; color: var(--heading); }
+.proj-editor textarea {
+  box-sizing: border-box; width: 100%; min-height: 120px; padding: 8px 10px;
+  border-radius: 8px; border: 1px solid var(--control-border);
+  background: var(--bg); color: var(--text); caret-color: var(--heading);
+  font: 400 12.5px/1.55 var(--orc-font-mono); resize: vertical;
+}
+.proj-editor textarea:hover { border-color: var(--accent); }
+.proj-editor textarea:focus-visible { outline: var(--orc-focus-ring); outline-offset: 1px; }
+.proj-deploy-command > .proj-suggest { margin: 0 0 12px; }
+.proj-switch-row { padding: 12px 0; }
+.proj-switch-row > orc-switch.settings-check { width: 100%; box-sizing: border-box; }
+.proj-switch-row > orc-switch.settings-check::part(label) { font-size: 13px; font-weight: 600; color: var(--heading); }
+/* The switch brings a row's height with it; what it reveals keeps the gap. */
+.settings-sections .proj-switch-row { padding-block: 2px; }
+.settings-sections .proj-switch-row > :is(.proj-suggest, .proj-dev-server-fields) { margin-bottom: 12px; }
+.proj-remove { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; }
+.proj-remove .settings-hint { margin: 0; }
+.proj-remove orc-button { flex: none; }
+#project-delete-preview:not(:empty) { padding: 0 0 12px; }
+.settings-head-project { flex-wrap: nowrap; gap: 20px; padding: 10px 12px 12px; }
+.settings-head-project .settings-breadcrumb { flex: none; }
+.settings-head-project .settings-head-actions { flex: none; margin-left: auto; }
+@container settings (max-width: 1020px) {
+  .settings-head-project { gap: 12px; }
+  .settings-head-project .settings-search-trigger { width: 34px; padding: 0; justify-content: center; background: none; border-color: transparent; }
+  .settings-head-project .settings-search-trigger-label,
+  .settings-head-project .settings-search-trigger-kbd { display: none; }
+  .settings-head-project .project-detail-head h3 { font-size: 16px; }
+  .settings-head-project .project-detail-head > .project-icon { width: 32px; height: 32px; }
+}
+@container sections (max-width: 580px) {
+  .settings-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .settings-row-control > orc-button { margin-left: 0; }
+  .settings-sections .settings-fieldset:not(.proj-section) { padding-inline: 14px; }
+}
+@container settings (max-width: 840px) {
+  .settings-sections { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+  .settings-jump { display: none; }
+  .settings-jump-menu { display: block; position: sticky; top: 0; z-index: 3; margin: -4px 0; padding: 4px 0; background: var(--bg); }
+  .settings-jump-menu > summary {
+    display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 12px; box-sizing: border-box;
+    font-size: 13px; font-weight: 600; color: var(--heading);
+    border: 1px solid var(--cp-edge); border-radius: var(--cp-radius); background: var(--cp-plate);
+  }
+  .settings-jump-menu > summary svg { flex: none; width: 16px; height: 16px; color: var(--accent); }
+  .settings-jump-menu > summary .settings-jump-chevron { margin-left: auto; color: var(--muted-strong); transition: transform .15s ease; }
+  .settings-jump-menu[open] > summary .settings-jump-chevron { transform: rotate(180deg); }
+  .settings-jump-menu > nav {
+    position: absolute; inset: calc(100% - 2px) 0 auto; box-sizing: border-box; max-height: calc(100dvh - 160px); overflow-y: auto; padding: 8px;
+    border: 1px solid var(--cp-edge); border-radius: var(--cp-radius); background: var(--cp-plate);
+  }
+  .settings-jump-menu .cp-key { min-height: 44px; box-sizing: border-box; }
+  /* The view's own padding is above the menu's resting place, so what
+     scrolls behind it would show there. */
+  .settings-jump-menu::before { content: ""; position: absolute; inset: -12px 0 100%; background: var(--bg); }
+  .settings-sections .settings-card, .settings-section-group { scroll-margin-top: 62px; }
+  .proj-row { grid-template-columns: minmax(0, 1fr) min(56%, 420px); }
+  .settings-sections .proj-section { scroll-margin-top: 62px; }
+}
+@container settings (max-width: 740px) {
+  .settings-head-project { flex-wrap: wrap; padding: 4px 8px 12px; gap: 6px 8px; }
+  .settings-head-project .settings-head-actions { gap: 2px; }
+  .settings-head-sub .settings-sub-label { display: none; }
+  .settings-head-sub:not(.settings-head-project) { flex-wrap: nowrap; justify-content: space-between; gap: 8px; }
+  .settings-head-project .settings-back { min-height: 44px; padding: 4px; border-color: transparent; background: transparent; }
+  .settings-head-project .project-detail-head { order: 3; flex-basis: 100%; padding: 0 4px; gap: 10px; }
+  .settings-head-project .project-detail-head > .project-icon { width: 32px; height: 32px; }
+  .settings-head-project .project-detail-head h3 { font-size: 16px; }
+  .settings-head-project .project-detail-head code { font-size: 11px; }
+  .settings-head-project .project-detail-count { font-size: 11px; padding-inline: 6px; }
+  .proj-merge-branch { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .proj-merge-branch .proj-row-left { padding-top: 0; }
+  .proj-row orc-select::part(trigger),
+  .proj-merge-branch #proj-merge-branch,
+  .proj-switch-row > orc-switch::part(control),
+  .settings-jump-menu > summary { min-height: 44px; }
+  .proj-switch-row > orc-switch::part(control) { min-height: 30px; }
+  .proj-merge-chip { min-height: 44px; display: inline-flex; align-items: center; }
+  .proj-suggest code { display: block; margin: 2px 0 0; }
+  .proj-remove { flex-wrap: wrap; }
+}
+@container settings (max-width: 550px) {
+  .project-detail .settings-sections-main { gap: 12px; }
+  .settings-sections .proj-section { padding: 0 2px 2px; }
+  .proj-rows { padding-inline: 10px; }
+  .proj-section > legend.settings-label { margin-left: 7px; }
+  .proj-row { grid-template-columns: minmax(0, 1fr) min(48%, 180px); gap: 6px 12px; padding: 10px 0; }
+  .proj-ship-row, .proj-merge-branch { grid-template-columns: minmax(0, 1fr); }
+  .proj-ship-row .proj-row-control { grid-row: 2; margin: 0; }
+  .proj-ship-row .proj-row-left { display: contents; }
+  .proj-ship-row .proj-ship-summary { grid-row: 3; margin: 0; }
+  .proj-ship-row .proj-ship-help { grid-row: 4; margin: 0; gap: 4px 14px; }
+  .proj-inline-help > summary, .proj-default-link { min-height: 36px; display: inline-flex; align-items: center; }
+  .proj-folding > summary { min-height: 52px; }
+  .proj-folding-value { font-size: 12.5px; gap: 6px; }
+  .proj-suggest-actions { gap: 8px; }
+  .proj-switch-row { padding: 10px 0; }
+}
+@container settings (max-width: 330px) {
+  .settings-head-project .project-detail-head { align-items: flex-start; }
+  .settings-head-project .project-detail-head h3 { font-size: 15px; }
+  .proj-row { grid-template-columns: minmax(0, 1fr); }
+  .proj-folding > summary { flex-wrap: wrap; gap: 4px 10px; }
 }
 /* The rail of sections scrolls sideways rather than wrapping, so a narrow
    window keeps one line of them. Settings' keys are tabs, lit while selected;
@@ -469,8 +770,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
    by background layers instead: the edge colour all round, the bracket
    colour in a square at each corner, and the card's fill over the middle. So
    the brackets follow whatever radius the theme gives a card, and no card is
-   positioned: a WebKit screenshot leaves a positioned card unpainted after
-   the first column of the masonry once the page scrolls. The page colour
+   positioned: a WebKit screenshot can leave a positioned card unpainted low
+   down a page that scrolls. The page colour
    under the fill keeps a see-through --card-bg from showing the edge colour
    through it. Hazard tape is placed from the border box, inset by the
    border's width: WebKit starts a fieldset's padding box below its legend,
@@ -511,20 +812,20 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--cp-lamp) 22%, transparent), 0 0 9px var(--cp-lamp-glow);
   transition: background-color .2s ease, box-shadow .2s ease;
 }
-:where(#settings-view) .settings-fieldset:has(> .cp-power[checked]) {
+/* The switch sits in the module itself, or in the one row that lays it out
+   beside its neighbours (Integrations' header row, the Sound strip). */
+:where(#settings-view) .settings-fieldset:has(> .cp-power[checked], > :is(.integration-switch, .settings-sound-strip) > .cp-power[checked]) {
   --cp-lamp: var(--cp-on); --cp-lamp-glow: color-mix(in srgb, var(--cp-on) 75%, transparent);
 }
-:where(#settings-view) .settings-fieldset:has(> .cp-power:not([checked])) { --cp-lamp: var(--cp-idle); }
+:where(#settings-view) .settings-fieldset:has(> .cp-power:not([checked]), > :is(.integration-switch, .settings-sound-strip) > .cp-power:not([checked])) { --cp-lamp: var(--cp-idle); }
 /* --cp-order staggers the lamps, so a section's modules come on in turn. */
 @media (prefers-reduced-motion: no-preference) {
   :where(#settings-view) .settings-panel:not([hidden]) legend.settings-label::before {
     animation: cp-lamp-on .55s ease-out both; animation-delay: calc(var(--cp-order, 0) * 50ms + 80ms);
   }
-  .settings-account-side > .settings-card:nth-child(1) { --cp-order: 1; }
-  .settings-account-side > .settings-card:nth-child(2) { --cp-order: 2; }
-  .account-agents > .login-module:nth-of-type(2) { --cp-order: 1; }
-  .settings-account-side > .settings-card:nth-child(n + 3), .login-pair .login-module, #other-allowances-card, .settings-account-devices > .settings-card:nth-child(1) { --cp-order: 3; }
-  .settings-account-devices > .settings-card:nth-child(2) { --cp-order: 4; }
+  .settings-section-group .settings-card { --cp-order: 1; }
+  .settings-section-group .settings-card ~ .settings-card { --cp-order: 2; }
+  .settings-section-group .settings-card ~ .settings-card ~ .settings-card { --cp-order: 3; }
   .project-detail-col + .project-detail-col > .settings-card:nth-child(1) { --cp-order: 1; }
   .project-detail-col > .settings-card:nth-child(2) { --cp-order: 2; }
   .project-detail-col + .project-detail-col > .settings-card:nth-child(n + 3) { --cp-order: 3; }
@@ -739,8 +1040,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 :where(#settings-view) orc-switch[checked]::part(track) {
   box-shadow: 0 0 10px color-mix(in srgb, var(--cp-on) 60%, transparent);
 }
-/* Automute during meetings sits under the volume, set apart by a hairline. */
-.settings-automute { display: grid; gap: 6px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--border); }
+/* Automute during meetings, and the iPhone switch under Alerts. */
+.settings-automute { display: grid; gap: 6px; }
 .settings-automute .settings-hint, .settings-automute .settings-note { margin: 0; }
 .settings-volume {
   display: grid; grid-template-columns: auto minmax(0, 1fr) 5ch; align-items: center; gap: 10px;
@@ -775,10 +1076,12 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   font-variant-numeric: tabular-nums; text-align: right;
 }
 /* An event's sound: its select and Play on one line, when it plays under both. */
+/* An event's sound: its select, and Play in a slot kept for it, so every
+   select in the table ends at the same edge. */
 .settings-event-sound {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 4px 8px; max-width: 420px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 56px; align-items: center; gap: 8px;
 }
-.settings-event-sound .settings-hint { grid-column: 1 / -1; }
+.settings-event-sound .settings-btn-inline { margin: 0; }
 @media (pointer: coarse) { .settings-event-sound .settings-btn-inline { min-height: 44px; } }
 /* Sound files added in Settings: a name with Play and Remove, then Add. */
 .settings-custom-sounds { display: grid; gap: 6px; justify-items: start; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -788,18 +1091,18 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .settings-custom-sound-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--heading); }
 @media (pointer: coarse) { .settings-custom-sounds .settings-btn-inline { min-height: 44px; } }
 /* <orc-segmented> takes its well and its chosen side from these two tokens. */
-:where(#settings-view) orc-segmented {
+:where(#settings-view, #add-project-choice) orc-segmented {
   --orc-button-hover-chip: var(--cp-well);
   --orc-bg: color-mix(in srgb, var(--cp-signal) 22%, var(--cp-plate));
 }
-:where(#settings-view) orc-segmented::part(group) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cp-edge) 75%, transparent); }
+:where(#settings-view, #add-project-choice) orc-segmented::part(group) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cp-edge) 75%, transparent); }
 /* Inside a field the choice is the setting itself, so it spans the field.
    The hubs' All, Installed and Available filter keeps its own width. */
-:where(#settings-view) .settings-field orc-segmented { display: block; }
-:where(#settings-view) .settings-field orc-segmented::part(group), .settings-choice-hints {
+:where(#settings-view, #add-project-dialog) .settings-field orc-segmented { display: block; }
+:where(#settings-view, #add-project-dialog) .settings-field orc-segmented::part(group), .settings-choice-hints {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; inline-size: auto;
 }
-:where(#settings-view) .settings-field orc-segmented::part(option) { padding: 9px 12px; font-size: 12.5px; }
+:where(#settings-view, #add-project-dialog) .settings-field orc-segmented::part(option) { padding: 9px 12px; font-size: 12.5px; }
 :where(#settings-view, #changelog-view) .settings-btn-inline { transition: transform .08s ease, background-color .15s ease, border-color .15s ease, color .15s ease; }
 :where(#settings-view, #changelog-view) .settings-btn-inline:not(:disabled):active { transform: translateY(1px); }
 .settings-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text); max-width: 420px; }
@@ -829,55 +1132,22 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .settings-field textarea { resize: vertical; }
 .settings-field input:disabled { opacity: .6; }
 .settings-hint { margin: 0; color: var(--muted-strong); font-size: 12px; }
-/* Project Settings' Verification card (activity.js wireProjectVerification):
-   where runs' steps live, the steps folded to a few lines, and a request box
-   for Update steps. */
-.proj-verify-state { margin: 0; color: var(--text); font-size: 14px; text-wrap: pretty; }
-.proj-verify-tick { margin-right: 6px; color: var(--green-text, var(--green)); font-weight: 700; }
-.proj-verify-state code { background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 11.5px; }
-.proj-verify-steps { border: 1px solid var(--border); border-radius: 6px; background: var(--code); padding: 10px 12px 8px; position: relative; }
-/* Maximise and Copy show in the top right while the steps are hovered or
-   hold focus, backed in the code's colour so they cover the line beneath. */
-.proj-verify-tools {
-  position: absolute; top: 5px; right: 5px; display: flex; gap: 2px;
-  border-radius: 6px; background: var(--code); box-shadow: -10px 0 8px var(--code);
-  opacity: 0; transition: opacity .12s ease;
-}
-.proj-verify-steps:hover .proj-verify-tools, .proj-verify-tools:focus-within { opacity: 1; }
-@media (hover: none) { .proj-verify-tools { opacity: 1; } }
-.proj-verify-text {
-  margin: 0; color: var(--text); font: 12px/1.6 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.proj-verify-text[data-folded="true"] { max-height: calc(6 * 1.6em); overflow: hidden; }
-.proj-verify-more {
-  display: block; margin-top: 6px; padding: 0; border: 0; background: none; cursor: var(--orc-cursor-pointer, pointer);
-  color: var(--accent-text); font: 500 12px var(--orc-font-sans);
-}
-.proj-verify-more:hover { text-decoration: underline; }
-.proj-verify-more:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
-.proj-verify-change { display: flex; flex-direction: column; gap: 10px; }
-.proj-verify .settings-field { max-width: none; }
-.proj-verify .settings-field textarea { font-family: var(--orc-font-sans); font-size: 13px; line-height: 1.5; min-height: 62px; }
-.proj-verify .settings-field textarea[aria-invalid="true"] { border-color: var(--red); }
-.proj-verify-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.proj-verify :is(.proj-verify-steps, .proj-verify-change, #proj-verify-offer, .settings-hint, .settings-note, .proj-verify-more)[hidden] { display: none; }
 .settings-queue-builds { display: flex; flex-direction: column; gap: 10px; }
 .settings-queue-builds[hidden] { display: none; }
+/* Add project's choice of folder is the same control outside a row. */
 .settings-choice { max-width: none; gap: 6px; }
-.settings-choice orc-segmented::part(option) {
+.settings-row-control orc-segmented::part(option), .settings-choice orc-segmented::part(option) {
   padding-inline: 6px; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
 }
-@media (pointer: coarse) { .settings-choice orc-segmented::part(option) { min-height: 44px; } }
-.settings-choice orc-segmented::part(group), .settings-choice-hints {
+@media (pointer: coarse) { .settings-row-control orc-segmented::part(option), .settings-choice orc-segmented::part(option) { min-height: 44px; } }
+.settings-row-control orc-segmented::part(group), .settings-choice orc-segmented::part(group), .settings-choice-hints {
   grid-auto-columns: minmax(0, 1fr); column-gap: var(--orc-space-1, 4px); padding-inline: 3px;
 }
 .settings-choice-hints {
   margin: 0; padding-block: 0; list-style: none; text-align: center; text-wrap: balance; overflow-wrap: anywhere;
 }
 .settings-choice-hints li { padding-inline: 4px; }
-.settings-choice-hints + p { margin-top: 8px; text-wrap: pretty; }
-.settings-choice kbd { display: inline-block; white-space: nowrap; }
+.settings-row-text kbd { display: inline-block; white-space: nowrap; }
 .settings-hint code {
   background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 11.5px;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -899,7 +1169,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 #proj-search:focus-visible, .app-plugin-search:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 #settings-projects-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.proj-row { min-width: 0; }
+#settings-projects-list > .proj-row { grid-template-columns: minmax(0, 1fr); padding: 0; }
 .proj-link {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px;
   min-width: 0; padding: 9px 10px 9px 12px; color: var(--text); text-decoration: none;
@@ -938,18 +1208,17 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   .proj-link:hover .proj-chevron, .proj-link:focus-visible .proj-chevron { transform: none; }
 }
 .project-detail-head {
-  display: flex; align-items: flex-start; gap: 14px;
-  min-width: 0; padding: 14px 16px; margin-bottom: 16px;
+  display: flex; align-items: center; gap: 12px;
+  min-width: 0; padding: 0; margin: 0;
 }
-.project-detail > .project-detail-head { align-items: center; }
 .project-detail-head > .project-icon {
-  flex: none; width: 40px; height: 40px; border-radius: 10px; font-size: 14px;
+  flex: none; width: 36px; height: 36px; border-radius: 10px; font-size: 13px;
 }
-.project-detail-heading { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.project-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.project-detail-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.project-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .project-detail-head h3 {
-  margin: 0; color: var(--heading); font-size: 20px; font-weight: 650;
-  line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere;
+  margin: 0; color: var(--heading); font-size: 18px; font-weight: 650;
+  line-height: 1.3; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere;
 }
 .project-detail-count {
   display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
@@ -958,7 +1227,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .project-detail-head code {
-  color: var(--muted-strong); font-size: 12px; line-height: 1.4;
+  color: var(--muted-strong); font-size: 12px; line-height: 1.45;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   overflow-wrap: anywhere;
 }
@@ -1007,6 +1276,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 .secret-row-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .secret-row code { overflow-wrap: anywhere; }
+.secret-row-actions { display: flex; flex-shrink: 0; gap: 12px; }
 .secret-row .settings-btn-inline { flex-shrink: 0; }
 .secret-add { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .secret-add[hidden] { display: none; }
@@ -1017,10 +1287,40 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   background: var(--bg); color: var(--text);
   font: 12.5px/1.4 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+.secret-add input[readonly] {
+  border-color: color-mix(in srgb, var(--border) 60%, transparent);
+  background: color-mix(in srgb, var(--bg) 75%, var(--panel));
+  cursor: default;
+}
 .secret-add input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 .secret-form-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 2px; }
 .secret-form-foot .settings-btn-inline { justify-self: start; }
+.settings-sections .secret-add { padding: 14px 0; border-top: var(--row-rule); }
+/* A new secret's name and value sit side by side while there is room. */
+@container sections (min-width: 560px) {
+  .settings-sections .secret-add { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; }
+  .settings-sections .secret-add .settings-field { max-width: none; }
+  .settings-sections .secret-add .settings-field:has(#secret-name) { grid-area: 1 / 1; }
+  .settings-sections .secret-add .settings-field:has(#secret-value) { grid-area: 1 / 2; }
+  .settings-sections .secret-add :is(#credit-setup-hint, .secret-form-foot) { grid-column: 1 / -1; }
+  .settings-sections .secret-form-foot { margin-top: 8px; }
+}
+.settings-sections .secrets-list { padding-bottom: 14px; }
+.settings-sections .secrets-list > .secret-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.settings-sections #secrets-status { margin: 0 0 14px; }
+.settings-sections #secrets-status:empty, .settings-sections .secrets-list:empty { display: none; }
 .shortcut-group { gap: 4px; }
+/* Two groups to a row while there is room, each under its own name. */
+.settings-sections .shortcut-group { align-self: start; padding: 14px 0 8px; }
+.settings-sections .shortcut-groups { display: grid; grid-template-columns: minmax(0, 1fr); border-top: var(--row-rule); }
+.settings-sections .shortcut-group + .shortcut-group { border-top: var(--row-rule); }
+@container sections (min-width: 700px) {
+  .settings-sections .shortcut-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 44px; }
+  .settings-sections .shortcut-group { align-self: stretch; }
+  .settings-sections .shortcut-group:nth-child(2) { border-top: 0; }
+}
+.settings-sections .shortcut-actions { padding: 14px 0; border-top: var(--row-rule); }
+.settings-sections .shortcut-tips-switch { margin-top: 0; }
 .shortcut-list { list-style: none; margin: 0; padding: 0; }
 .shortcut-row, .ss-shortcut-row {
   display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); align-items: center;
@@ -1038,7 +1338,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .shortcut-row .settings-note:not(:empty) { padding-top: 6px; }
 .shortcut-keys, .ss-shortcut-keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
 .shortcut-keys { gap: 5px; font-size: 12px; }
-.shortcut-keys kbd, .settings-choice kbd {
+.shortcut-keys kbd, .settings-row-text kbd {
   box-sizing: border-box; min-width: 28px; padding: 2px 7px 1px; text-align: center;
   border: 1px solid var(--control-border); border-bottom-width: 3px; border-radius: 6px;
   background: var(--card-bg, var(--panel)); color: var(--heading);
@@ -1073,14 +1373,77 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .path-suggestions li:hover { background: var(--button-hover); }
 .path-suggestions li[aria-selected="true"] { background: var(--accent-soft); color: var(--heading); outline: 1px solid var(--focus); outline-offset: -1px; }
 .path-suggestion-detail { display: block; color: var(--muted-strong); font: 12px/1.4 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-#add-project-dialog .path-suggestions { margin: -12px 0 16px; }
-#add-project-field { display: flex; align-items: center; gap: 8px; margin: 4px 0 16px; }
-#add-project-field #add-project-input { flex: 1 1 auto; width: auto; min-width: 0; margin: 0; }
-#add-project-field #add-project-browse { flex: none; }
-#add-project-field #add-project-browse[hidden] { display: none; }
-#add-project-clone { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: -8px 0 16px; overflow-wrap: anywhere; }
+#git-identity-dialog { --orc-dialog-max-width: 480px; --orc-dialog-max-height: calc(100vh - 32px); }
+#git-identity-dialog orc-button::part(button) { font: 400 14px/1.55 var(--orc-font-sans); padding: 7px 13px; }
+#git-identity-save { --orc-green: var(--accent); --orc-button-text: var(--bg); }
+#git-identity-cancel { --orc-button-text: var(--muted-strong); }
+#git-identity-cancel::part(button) { background: transparent; border-color: transparent; }
+#git-identity-cancel:hover::part(button) { color: var(--accent-text); }
+#git-identity-dialog::part(heading) { font-size: 18px; line-height: 1.3; }
+#git-identity-dialog::part(body) { display: grid; gap: 16px; }
+#git-identity-dialog p { margin: 0; }
+#git-identity-dialog [slot="description"] { padding: 12px 16px 8px; font-size: 14px; color: var(--text); }
+#git-identity-dialog label { font-size: 13px; font-weight: 600; color: var(--heading); }
+#git-identity-dialog orc-input { display: block; width: 100%; margin-top: 4px; font-size: 14px; font-weight: 400; }
+#git-identity-defaults { font-size: 13px; color: var(--muted-strong); }
+#git-identity-error { font-size: 13px; color: var(--red-text); }
+
+#add-project-choice { margin-bottom: 16px; }
+#add-project-mode { font-family: var(--orc-font-sans); }
+#add-project-mode::part(option) { padding-inline: 6px; line-height: 16px; }
+.project-field-label { display: block; margin-bottom: 6px; color: var(--heading); font-size: 13px; font-weight: 600; }
+.project-path-row { display: flex; align-items: center; gap: 8px; }
+.project-path-row > :is(orc-input, p) { flex: 1 1 auto; width: auto; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.project-path-row > :is(orc-button, orc-icon-button) { flex: none; }
+#new-project-name { display: block; width: 100%; }
+#new-project .project-path-row { margin-top: 4px; }
+#new-project-preview code, .project-default code { font: 12.5px/1.55 var(--orc-font-mono); color: var(--heading); }
+#new-project-edit { margin-right: -4px; }
+#add-project-hint { margin-top: 8px; }
+#add-project-dialog .path-suggestions { margin: 4px 0 8px; }
+#add-project-field #add-project-input { margin: 0; width: auto; }
+#add-project-new, #new-project-existing, #project-location-reset, #project-location-error { margin-top: 8px; }
+#add-project-field:has(+ .path-suggestions[hidden]) { margin-bottom: 16px; }
+#project-location-dialog { --orc-dialog-max-width: 480px; }
+#project-location-help { margin-bottom: 12px; }
+#project-location-dialog .path-suggestions { margin-top: 4px; }
+#add-project-clone { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0; overflow-wrap: anywhere; }
 #add-project-clone[hidden], #add-project-dir-row[hidden] { display: none; }
 #add-project-dir { --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#add-project-dialog[data-cloning] > :not(#clone-progress, #clone-log),
+#add-project-dialog[data-cloning]::part(footer) { display: none; }
+#add-project-dialog::part(heading) { overflow-wrap: anywhere; }
+#add-project-dialog[data-cloning]::part(header)::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) #add-project-dialog[data-cloning]::part(header)::before {
+    animation: pending-spin 900ms linear infinite;
+  }
+}
+#clone-location { margin: 0; color: var(--muted-strong); font-size: 12px; overflow-wrap: anywhere; }
+#clone-phase {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+  margin: 16px 0 0; color: var(--heading); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+#clone-track { height: 5px; border-radius: var(--orc-radius-pill); background: var(--accent-soft); margin-top: 7px; }
+#clone-track::before { content: ""; display: block; width: var(--progress); height: 100%; border-radius: inherit; background: var(--accent); }
+#clone-log { margin-top: 14px; }
+#clone-log summary { width: fit-content; cursor: var(--orc-cursor-pointer, pointer); color: var(--accent-text); font-size: 12px; font-weight: 500; line-height: 24px; }
+#clone-log summary:focus-visible { outline: var(--orc-focus-ring); }
+#clone-log pre {
+  background: var(--code); margin: 6px 0 0; padding: 10px 12px; border-radius: 8px;
+  max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12px/1.7 var(--orc-font-mono); user-select: text;
+}
 #proj-add .path-suggestions { flex: 1 0 100%; }
 #proj-add-path { flex: 1 1 220px; min-width: 0; --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 /* The status bar, docked at the foot of the view on every section. Its text
@@ -1113,12 +1476,12 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 #settings-status:empty::after { content: "All changes saved"; content: "All changes saved" / ""; }
 .lan-settings { position: relative; gap: 18px; padding: 18px 16px; }
-.tailscale-help::part(summary) { color: var(--accent-text); font-size: 12px; }
-.tailscale-help ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 4px; }
-.tailscale-channel .tailscale-help p { margin: 0 0 8px; }
 #proj-live-server-note { overflow-wrap: anywhere; }
 #proj-live-server-note ul { margin: 6px 0 0; padding-left: 18px; }
 .lan-settings .settings-hint { line-height: 1.6; }
+.settings-sections .lan-settings { gap: 14px; padding: 0 20px 18px; }
+.settings-sections .lan-settings > legend + .settings-hint { padding-bottom: 0; }
+.settings-sections .lan-settings > orc-switch.settings-check { padding-bottom: 0; }
 .lan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lan-settings .settings-btn-inline { min-height: 32px; }
 @media (pointer: coarse) {
@@ -1126,16 +1489,9 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 /* An empty live region still has to exist to be announced later, but it
    should not add a flex gap at the bottom of the card. */
-#link-action-status:empty, .tailscale-channel-status:empty {
+#link-action-status:empty {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
-.tailscale-channel .lan-actions:not(:has(> :not([hidden]))) { display: none; }
-.tailscale-channel { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 16px; }
-.tailscale-channel p { margin: 0; }
-.tailscale-url, .tailscale-channel-status { overflow-wrap: anywhere; }
-.tailscale-url { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; }
-.tailscale-url:empty { display: none; }
-.tailscale-live:not([hidden]) { display: grid; gap: 10px; }
 
 .lan-code { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .lan-code:empty { display: none; }
@@ -1223,25 +1579,17 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .agent-account-rename input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .agent-accounts [data-accounts-status]:empty,
 .agent-accounts [data-gh-status]:empty { display: none; }
-:is(.agent-accounts, .account-logins) .settings-btn-inline:focus-visible, .welcome-continue:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (pointer: coarse) { :is(.agent-accounts, .account-logins) .settings-btn-inline, .agent-account-rename input { min-height: 44px; } }
+:is(.agent-accounts, #account-logins) .settings-btn-inline:focus-visible, .welcome-continue:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (pointer: coarse) { :is(.agent-accounts, #account-logins) .settings-btn-inline, .agent-account-rename input { min-height: 44px; } }
 
-/* Settings → Account: one card per login (ui/js/account-logins.js). The bar
-   above them names any login that needs the user and holds the controls for
-   the whole list. */
-.account-bar {
-  box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 46px; padding: 8px 14px;
-  border: 1px solid var(--cp-edge, var(--border)); border-radius: var(--cp-radius, 10px); background: var(--cp-plate, var(--panel));
-}
-.account-bar-alert { border-color: color-mix(in srgb, var(--yellow) 45%, var(--border)); background: color-mix(in srgb, var(--yellow) 7%, var(--panel)); }
-.account-bar-needs { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; font-size: 13.5px; color: var(--text); }
-.account-bar-needs strong { color: var(--yellow-text); font-weight: 700; }
-.account-bar-tools { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-size: 12.5px; color: var(--muted-strong); }
-.account-bar-tools orc-switch.settings-check { min-height: 0; padding: 0; border: 0; background: none; font-size: 12.5px; }
-.account-bar-tools orc-switch.settings-check::part(control) { padding-inline: 0 44px; color: var(--muted-strong); font-size: 12.5px; font-weight: 400; }
-.account-bar-sep { width: 1px; height: 22px; background: var(--border); }
-.account-logins > .settings-note:empty { display: none; }
-.account-logins > .settings-note { margin: -8px 2px 0; }
+/* Settings → Account: a card per agent, a row per login
+   (ui/js/account-logins.js). The line under the group's heading names any
+   login that needs the user. */
+.account-needs { margin-top: -12px; padding: 0 2px; }
+.account-needs > p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.account-needs strong { color: var(--yellow-text); font-weight: 600; }
+#account-logins > .settings-note:empty { display: none; }
+#account-logins > .settings-note { margin: -8px 2px 0; }
 
 /* An agent's module: its name on the top edge as every Settings card has it,
    and across from it the CLI's version and whether it still works with Orc.
@@ -1250,7 +1598,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
    engines disagree on where a fieldset's own padding box starts. */
 .login-module { container: login / inline-size; position: relative; min-width: 0; }
 .login-module[hidden], #other-allowances-card[hidden] { display: none; }
-.login-module > .settings-fieldset { padding-top: 6px; }
 .login-module[data-lamp="on"] > .settings-fieldset { --cp-lamp: var(--cp-on); --cp-lamp-glow: color-mix(in srgb, var(--cp-on) 75%, transparent); }
 .login-module[data-lamp="idle"] > .settings-fieldset { --cp-lamp: var(--cp-idle); }
 .login-module-cli {
@@ -1259,26 +1606,27 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   font-size: 12px; line-height: 20px; color: var(--muted-strong); white-space: nowrap;
 }
 .login-module-cli:empty { display: none; }
-.login-module-body { display: grid; gap: 9px; min-width: 0; }
+.login-module-body { display: grid; min-width: 0; }
 .login-module-body > p, .login-module-warning { margin: 0; }
-.login-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.login-list { list-style: none; margin: 0; padding: 0; display: grid; }
 
-/* A login: who it is, what it has left, what it needs. One that needs the
-   user is outlined, never striped down one edge. */
-.login { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }
-.login:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
-.login-needs { border-color: color-mix(in srgb, var(--yellow) 50%, var(--border)); }
+/* A login: who it is, what it has left, what it needs. Logins are rows of
+   their agent's card, ruled off from each other; one that needs the user
+   says so in its state, with the way back beside it. */
+.login { min-width: 0; }
+.login + .login { border-top: var(--row-rule, 1px solid var(--border)); }
+.login:focus { outline: 2px solid var(--focus); outline-offset: 6px; border-radius: 4px; }
 /* Every column starts on one shared first line, as tall as the chevron, so
    the name, what is left and the state read across instead of sitting at
    three heights. The name column has one width on every card, so the bars
    of stacked cards line up. */
-.login-row { --login-first-line: 26px; display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr) auto; align-items: start; gap: 8px 22px; padding: 12px 14px; }
+.login-row { --login-first-line: 26px; display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr) minmax(128px, auto); align-items: start; gap: 8px 24px; padding: 14px 0; }
 .login-who, .login-middle { min-width: 0; }
 .login-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: var(--login-first-line); }
 .login-title h4 { margin: 0; font-size: 15px; font-weight: 700; color: var(--heading); overflow-wrap: anywhere; }
 .login-title .agent-account-mark svg { width: 17px; height: 17px; }
 .login-sub { margin: 1px 0 0; padding-left: 25px; font-size: 12.5px; color: var(--muted-strong); overflow-wrap: anywhere; }
-.login-note { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted-strong); }
+.login-note { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted-strong); text-wrap: pretty; }
 .login-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; min-height: var(--login-first-line); }
 .login-side .agent-account-state { gap: 7px; font-size: 12.5px; white-space: nowrap; }
 .login-side .agent-account-state:is([data-tone="yellow"], [data-tone="red"]) { font-weight: 600; }
@@ -1298,18 +1646,25 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 /* The opened part: the facts beside every usage window, then what to do. */
 /* An opened card stacks its facts, note, windows and actions across its full
    width, so the windows read on one line each. */
-.login-more { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--border); }
+.login-more { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 12px; padding: 2px 0 16px; }
 .login-more .agent-account-facts { font-size: 12.5px; }
 /* The welcome list runs its actions on from the facts; a card rules them off, and keeps Disconnect's edge. */
-.login-more .agent-account-actions { padding-top: 10px; border-top: 1px solid var(--border); }
+.login-more .agent-account-actions { padding-top: 12px; border-top: var(--row-rule, 1px solid var(--border)); }
 .login-more .agent-account-leave .settings-btn-inline { border-color: var(--border); }
-.login-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 2px; font-size: 12.5px; color: var(--muted-strong); }
+.login-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: var(--row-rule, 1px solid var(--border)); font-size: 12.5px; color: var(--muted-strong); }
 .login-quiet-end { margin-left: auto; }
 /* Agent CLIs Orc checks that have no module on this tab. */
 .login-other-clis { list-style: none; margin: 0; padding: 0 2px; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--muted-strong); }
 .login-other-clis:empty { display: none; }
 .login-other-clis li { display: flex; align-items: center; gap: 7px; }
 .login-other-clis strong { color: var(--text); font-weight: 600; }
+/* In between, a login that needs the user puts its buttons under its state,
+   so the sentence beside them keeps a readable width. */
+@container login (min-width: 621px) and (max-width: 760px) {
+  .login-row { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr) minmax(128px, auto); }
+  .login-row:has(.login-inline) { grid-template-columns: minmax(140px, 190px) minmax(0, 1fr) 190px; }
+  .login-side > .login-inline { order: 1; }
+}
 /* A narrow module (half a row, a small window, a phone) stacks the row in two
    tidy lines: the name and the chevron, then the email or folder and the
    state. What is left, then Sign in and Remove, each take a line under it. */
@@ -1340,8 +1695,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   }
   .login[data-provider="gemini"] .agent-account-state { justify-self: start; margin-left: 25px; }
 }
-@container login (max-width: 320px) {
-  .login-module-cli { position: static; height: auto; padding: 0; flex-wrap: wrap; background: none; white-space: normal; }
+@container login (max-width: 420px) {
+  .login-module-cli { position: static; height: auto; margin-top: 8px; padding: 0; flex-wrap: wrap; background: none; white-space: normal; }
 }
 /* A touch screen draws the chevron at its desktop size and widens only the
    area it answers to. */
@@ -1352,26 +1707,12 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .device-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .device-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .device-row:last-child { border-bottom: none; }
+.device-row-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .device-row-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .device-name { font-size: 13px; font-weight: 600; color: var(--heading); }
 .device-this { margin-left: 6px; padding: 1px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--chip); font-size: 11px; font-weight: 600; color: var(--text); }
 .device-row .settings-btn-inline { flex-shrink: 0; }
 .device-fact { white-space: nowrap; }
-#devices-card .settings-btn-inline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-#devices-status:empty { display: none; }
-.github-account { display: grid; gap: 10px; }
-.github-account .agent-account-state { font-size: 13px; }
-.github-url:not([hidden]) { display: grid; gap: 6px; }
-.github-url label { font-size: 12px; color: var(--muted-strong); }
-.github-url input {
-  min-height: 32px; padding: 6px 10px; border: 1px solid var(--control-border); border-radius: 8px;
-  background: var(--bg); color: var(--text); font: 12.5px/1.4 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.github-url input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.github-account .lan-actions:not(:has(> :not([hidden]))) { display: none; }
-.github-account [data-github-last-sync]:empty, .github-account [data-github-status]:empty { display: none; }
-.github-account .settings-btn-inline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (pointer: coarse) { .github-account .settings-btn-inline, .github-url input { min-height: 44px; } }
 /* Forced colours drop fills and glows, so the lamps go quiet and each state
    keeps the words or the control that already said it. The fader and the open
    tab are the two that would otherwise lose their meaning. */
@@ -1399,7 +1740,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   box-shadow: 0 0 0 2px var(--focus);
 }
 @media (forced-colors: active) {
-  .settings-card:focus-visible:has(> .settings-fieldset) { outline: 2px solid Highlight; outline-offset: 2px; }
+  .settings-card:focus-visible:not([data-settings-spotlight]):has(> .settings-fieldset) { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 
 /* ---------- Settings fuzzy search trigger & modal ---------- */
@@ -2354,56 +2695,50 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   }
 }
 
-/* Jump spotlight highlight — never adds position/transform/contain/filter/opacity to .settings-fieldset */
-[data-settings-spotlight] > .settings-fieldset,
-.settings-fieldset[data-settings-spotlight],
-.shortcut-row[data-settings-spotlight],
-.app-plugin-row[data-settings-spotlight],
-.theme-card[data-settings-spotlight],
-#theme-btn[data-settings-spotlight],
-:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
-  --cp-corner: 20px;
-  --cp-bracket: var(--cp-on, var(--green));
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--cp-on, var(--green)) 72%, transparent),
-    0 0 22px color-mix(in srgb, var(--cp-on, var(--green)) 30%, transparent);
+/* Jump highlight: a double outline flush with the target's own edge. The
+   border it already has lights up, and a second line runs 3px outside it.
+   --cp-lit takes both lines from lit (1) to gone (0). A module lights its
+   border through its corner brackets, not --cp-edge, which its row dividers
+   use too. Never add position, transform, contain, filter or opacity to a
+   .settings-fieldset: WebKit can leave it unpainted. */
+#settings-view [data-settings-spotlight] {
+  --cp-spot: color-mix(in srgb, var(--cp-on) calc(var(--cp-lit) * 100%), transparent);
+  --cp-spot-ring: 0 0 0 3px var(--bg), 0 0 0 5px var(--cp-spot);
 }
-/* The part of a project's Delivery or Runs & workspace card that a link opens
-   has no box of its own, so the ring is drawn just outside it. */
-:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight] { position: relative; scroll-margin-block: 24px; }
-:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
-  content: ""; position: absolute; inset: -6px; border-radius: 8px; pointer-events: none;
+#settings-view :is([data-settings-spotlight] > .settings-fieldset, .settings-fieldset[data-settings-spotlight]) {
+  --cp-corner: calc(100vmax * var(--cp-lit));
+  --cp-bracket: color-mix(in srgb, var(--cp-on) calc(var(--cp-lit) * 100%), var(--cp-edge));
+  box-shadow: var(--cp-spot-ring); transition: none;
+}
+#settings-view :is(.app-plugin-row, .theme-card)[data-settings-spotlight] {
+  border-color: color-mix(in srgb, var(--cp-on) calc(var(--cp-lit) * 100%), var(--border));
+  box-shadow: var(--cp-spot-ring); outline: none; transition: none;
+}
+/* A row in a list has no border to light, so it gets a tint and one line. */
+#settings-view .shortcut-row[data-settings-spotlight] {
+  border-radius: 8px; box-shadow: 0 0 0 2px var(--cp-spot);
+  background: color-mix(in srgb, var(--cp-spot) 10%, transparent);
+}
+/* Anything else has no box of its own, or one it cannot lend, so both lines
+   are drawn just outside it. */
+#settings-view [data-settings-spotlight]:not(.settings-fieldset, .app-plugin-row, .theme-card, .shortcut-row, :has(> .settings-fieldset)) {
+  position: relative; scroll-margin-block: 24px;
+}
+#settings-view [data-settings-spotlight]:not(.settings-fieldset, .app-plugin-row, .theme-card, .shortcut-row, :has(> .settings-fieldset))::after {
+  content: ""; position: absolute; inset: -8px -12px; box-sizing: border-box; pointer-events: none;
+  border: 6px double var(--cp-spot); border-radius: 12px;
 }
 /* Below the block's divider and its 12px of padding. */
-:is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment)[data-settings-spotlight]::after { top: 6px; }
-.shortcut-row[data-settings-spotlight] {
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--cp-on, var(--green)) 10%, transparent);
-}
-[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap) {
-  position: relative;
-}
-[data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap)::after {
-  content: ""; position: absolute; inset: -2px; border-radius: var(--cp-radius, 10px); pointer-events: none; opacity: 0;
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--cp-on, var(--green)) 85%, transparent),
-    0 0 28px color-mix(in srgb, var(--cp-on, var(--green)) 45%, transparent);
-}
+#settings-view :is(.proj-dev-server, .proj-live-deployment)[data-settings-spotlight]::after { top: 4px; }
+/* A timed highlight holds, then fades. One that stays fades in once. */
 @media (prefers-reduced-motion: no-preference) {
-  [data-settings-spotlight=""]:not(.settings-fieldset):not(.shortcut-row):not(.proj-dev-server):not(.proj-deploy-command):not(.proj-live-deployment):not(.proj-wt-wrap)::after {
-    animation: settings-spotlight-pulse 1.8s ease-out;
-  }
-  [data-settings-spotlight="stay"]::after { animation: settings-spotlight-arrive 1.2s ease-out; }
+  [data-settings-spotlight=""] { animation: settings-spotlight-leave 1.8s ease-out both; }
+  [data-settings-spotlight="stay"] { animation: settings-spotlight-arrive .3s ease-out; }
 }
-/* A ring that stays pulses once, then settles on its own steady glow. */
-@keyframes settings-spotlight-arrive {
-  0% { opacity: 0; transform: scale(.985); }
-  40% { opacity: 1; transform: scale(1.015); }
-}
-@keyframes settings-spotlight-pulse {
-  0% { opacity: 1; transform: scale(1.012); }
-  70% { opacity: .65; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1); }
+@keyframes settings-spotlight-arrive { from { --cp-lit: 0; } }
+@keyframes settings-spotlight-leave {
+  0%, 70% { --cp-lit: 1; }
+  100% { --cp-lit: 0; }
 }
 
 @media (forced-colors: active) {
@@ -2414,16 +2749,10 @@ orc-settings-rail.cp-rail { overflow: hidden; }
     background: Highlight;
     color: HighlightText;
   }
-  [data-settings-spotlight] > .settings-fieldset,
-  .settings-fieldset[data-settings-spotlight],
-  .shortcut-row[data-settings-spotlight],
-  .app-plugin-row[data-settings-spotlight],
-  .theme-card[data-settings-spotlight],
-  #theme-btn[data-settings-spotlight],
-  :is(.proj-dev-server, .proj-deploy-command, .proj-live-deployment, .proj-wt-wrap)[data-settings-spotlight]::after {
-    outline: 3px solid Highlight;
-    outline-offset: 2px;
+  #settings-view :is([data-settings-spotlight] > .settings-fieldset, [data-settings-spotlight]:is(.settings-fieldset, .app-plugin-row, .theme-card, .shortcut-row)) {
+    outline: 3px solid Highlight; outline-offset: 2px;
   }
+  #settings-view [data-settings-spotlight]::after { border-color: Highlight; }
 }
 
 /* Instructions: what the page is for, then the Main copy editor beside the
@@ -2469,7 +2798,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .ins-slot { display: inline-grid; justify-items: end; align-items: center; }
 .ins-slot > * { grid-area: 1 / 1; }
 .ins-ghost { visibility: hidden; }
-.ins-done { display: inline-flex; align-items: center; gap: 6px; color: var(--green-text); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ins-done { display: inline-flex; align-items: center; gap: 6px; color: var(--green-text); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .ins-done svg { flex: none; }
 .ins-ask-group { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .ins-ask { color: var(--heading); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -2559,10 +2888,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .integration-mark svg { width: 18px; height: 18px; }
 :where(#settings-view) .integration-switch > orc-switch.settings-check { padding-left: 40px; }
 :where(#settings-view) orc-switch.settings-check[id^="set-integration-"]::part(label) { font-weight: 600; color: var(--heading); }
-:where(#settings-view) .settings-fieldset:has(> .integration-switch > .cp-power[checked]) {
-  --cp-lamp: var(--cp-on); --cp-lamp-glow: color-mix(in srgb, var(--cp-on) 75%, transparent);
-}
-:where(#settings-view) .settings-fieldset:has(> .integration-switch > .cp-power:not([checked])) { --cp-lamp: var(--cp-idle); }
 /* A fieldset is as wide as its widest line unless told otherwise, which let
    a long table push Slack's card into GitHub's. */
 .integrations-grid .settings-fieldset { min-inline-size: 0; }
@@ -2646,6 +2971,12 @@ td.integration-num small { font: inherit; }
 .files-settings { max-width: 720px; display: grid; gap: 20px; }
 .files-settings fieldset { min-width: 0; }
 .files-action-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.settings-sections .files-settings { max-width: none; }
+.settings-sections .files-action-list { border: 0; border-radius: 0; border-block: var(--row-rule); }
+.settings-sections :is(.files-action, .files-action:has(.files-default :checked), .files-add) { padding-inline: 0; border-color: color-mix(in srgb, var(--cp-edge) 65%, transparent); background: none; }
+.settings-sections .files-settings-footer { margin: 0; padding: 12px 0; }
+.settings-sections .files-placeholders { padding: 14px 0 0; }
+.settings-sections .files-placeholders + .settings-hint { padding: 10px 0 14px; max-width: 78ch; }
 .files-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; }
 .files-action + .files-action, .files-add { border-top: 1px solid var(--border); }
 .files-action:has(.files-default :checked) { background: color-mix(in srgb, var(--accent) 7%, transparent); }
@@ -2692,4 +3023,226 @@ td.integration-num small { font: inherit; }
 @media (pointer: coarse) {
   .files-remove, .files-default, .files-add .settings-btn-inline, .files-settings-footer .settings-btn-inline { min-height: 44px; }
   .files-action-name { min-height: 44px; }
+}
+
+#ubuntu-storage { --orc-dialog-max-width: 480px; --orc-dialog-body-padding: 16px; }
+#ubuntu-start { --orc-green: var(--accent); }
+#ubuntu-body { font-size: 13px; overflow-wrap: anywhere; }
+#ubuntu-body orc-select { display: block; margin-bottom: 6px; }
+#ubuntu-body p, #ubuntu-status { color: var(--muted-strong); font-size: 12px; line-height: 1.55; margin: 0; }
+#ubuntu-status:not(:empty) { margin-top: 12px; color: var(--yellow-text); }
+#ubuntu-body table { border-collapse: collapse; width: 100%; text-align: left; margin: 16px 0 12px; }
+#ubuntu-body :is(th, td) { padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+#ubuntu-body th { color: var(--heading); font-weight: 600; }
+#ubuntu-body thead th, #ubuntu-body td:nth-child(2) { color: var(--muted-strong); font-size: 12px; }
+#ubuntu-body tr > :last-child:not([colspan]) { text-align: right; font-size: 12px; }
+#ubuntu-body .waiting { color: var(--yellow-text); }
+#ubuntu-body summary { cursor: var(--orc-cursor-pointer, pointer); color: var(--accent-text); }
+#ubuntu-storage [slot=footer] { display: flex; justify-content: flex-end; gap: 10px; }
+@media (max-width: 440px) {
+  #ubuntu-body tr > :nth-child(2) { display: none; }
+}
+
+#settings-sections { display: none; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #settings-view { padding: 8px 16px 0; overflow-wrap: anywhere; }
+  #settings-head:not(.settings-head-sub) { padding: 5px 3px 6px 13px; margin-bottom: 10px; gap: 0; }
+  #settings-head .cp-beacon { width: 9px; height: 9px; margin-right: 10px; }
+  #settings-head .settings-head-main h2 { font-size: 20px; }
+  #settings-head .cp-readout { padding: 0 5px; border: 0; justify-content: center; min-height: 44px; }
+  #settings-head :is(.cp-readout-name, .cp-readout:not(:first-child), .settings-search-trigger-label, .settings-search-trigger-kbd) { display: none; }
+  #settings-head .settings-version[href]::after { inset: -11px -4px; }
+  #settings-head .settings-head-actions { gap: 0; margin-left: 0; }
+  #settings-head :is(.settings-search-trigger, #theme-btn) { width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  #settings-head #theme-btn::part(button) { width: 44px; height: 44px; }
+  #settings-head .settings-search-trigger { border-color: transparent; color: var(--accent-text); }
+  orc-settings-rail.cp-rail { display: none; }
+  #settings-sections { display: block; flex: none; }
+  #settings-sections :is(summary, a) {
+    box-sizing: border-box; display: flex; align-items: center; min-height: 44px; gap: 8px; padding: 0 12px;
+    font-size: 14px; text-decoration: none; color: var(--text); cursor: var(--orc-cursor-pointer, pointer);
+  }
+  #settings-sections summary {
+    list-style: none; background: var(--cp-well); border: 1px solid var(--cp-edge);
+    border-radius: var(--cp-radius); color: var(--heading); font-weight: 600;
+  }
+  #settings-sections summary::-webkit-details-marker, #settings-sections a[hidden] { display: none; }
+  #settings-sections small { margin-inline-start: auto; font-size: 12px; font-weight: 400; color: var(--muted-strong); }
+  #settings-sections svg { flex: none; width: 16px; height: 16px; color: var(--muted-strong); }
+  #settings-sections summary svg:first-child { color: var(--cp-signal); }
+  #settings-sections summary svg:last-child { transform: rotate(90deg); }
+  #settings-sections[open] summary svg:last-child { transform: rotate(-90deg); }
+  #settings-sections nav {
+    margin-top: 4px; padding: 4px; border-radius: var(--cp-radius); border: 1px solid var(--cp-edge);
+    background: var(--cp-plate); max-height: max(132px, calc(100dvh - 230px)); overflow: auto;
+  }
+  #settings-sections a:is(:active, :focus-visible) { background: var(--button-hover); }
+  #settings-view:has(#settings-sections[open]) .settings-panel { display: none; }
+  #settings-view .settings-fieldset:not(.proj-section) { min-inline-size: 0; padding-inline: 12px; }
+  #settings-view .proj-section { min-inline-size: 0; padding-inline: 2px; }
+  #settings-view .settings-label { height: auto; white-space: normal; }
+  #settings-view :is(.settings-btn-inline, .settings-check, .ship-override, .ship-overrides-more, .proj-merge-chip, .settings-back),
+  #settings-view orc-segmented::part(option), #settings-view orc-button::part(button) { min-height: 44px; }
+  #settings-view .settings-btn-inline { white-space: normal; max-width: 100%; }
+  #settings-actions { padding-inline: 12px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  #settings-view orc-select::part(trigger), #settings-view orc-input::part(input) { min-height: 44px; }
+  #set-pr-push-action::part(group) { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); }
+  #set-pr-push-action::part(option), .ship-override span, .proj-name strong, .proj-path,
+  .ins-path, .ins-status, .skills-row-name, .skills-row-desc, .settings-custom-sound-list span {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .ins-actions { flex-wrap: wrap; max-width: 100%; }
+  .ship-override { align-items: center; flex-wrap: wrap; box-sizing: border-box; }
+  #settings-retry-save { flex: none; white-space: nowrap; }
+  #settings-status { max-height: 25vh; overflow-y: auto; }
+}
+
+
+#settings-search-cancel { display: none; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #settings-search {
+    --settings-search-max-h: calc(var(--phone-height, 100dvh) - 24px);
+    --orc-dialog-margin: 12px auto auto;
+  }
+  .settings-search-bar { padding: 4px 10px; gap: 6px; }
+  .settings-search-meta { gap: 0; }
+  #settings-search-clear { width: 44px; height: 44px; }
+  #settings-search-cancel {
+    display: block; min-height: 44px; padding: 0 4px; border: 0; background: none;
+    color: var(--accent-text); font: inherit; cursor: var(--orc-cursor-pointer, pointer);
+  }
+  .settings-search-suggestion, #settings-search-input { min-height: 44px; }
+  #settings-search .settings-search-body { min-height: 0; grid-template-columns: minmax(0, 1fr); }
+  #settings-search :is(.settings-search-footer, .settings-search-preview, .settings-search-hit-enter, .settings-search-icon) { display: none; }
+  .settings-search-hit { min-height: 44px; overflow-wrap: anywhere; }
+  .settings-search-hit-snippet { white-space: normal; }
+}
+
+#github-card [data-webhook] .settings-field {
+  max-width: none;
+}
+#github-card [data-webhook] .integration-body {
+  margin-block-start: 10px;
+}
+#github-card [data-webhook] .integration-body > orc-button {
+  align-self: flex-start;
+}
+#github-card [data-webhook] details .settings-field {
+  margin-block: 10px;
+}
+#github-card [role="alert"]:empty {
+  display: none;
+}
+
+#github-card .integration-body { overflow-wrap: anywhere; }
+/* The login's state sits at the right edge, under the switches' column. */
+#github-card .settings-row-control { display: grid; justify-items: end; gap: 6px; text-align: right; }
+#github-card .settings-row-control > :empty { display: none; }
+/* Until it is signed in the control is a sentence, a command and two buttons,
+   so it runs on under the name instead. */
+#github-card .settings-row:has(.integration-state-warn) { grid-template-columns: minmax(0, 1fr); }
+#github-card .settings-row:has(.integration-state-warn) .settings-row-control { justify-items: start; text-align: left; }
+#github-card .settings-block { gap: 0; }
+#github-card .settings-block > .integration-heading + .settings-note { margin: 2px 0 10px; }
+#github-card .settings-block > details[data-webhook] { padding-top: 12px; border-top: var(--row-rule); }
+/* Activity shares the narrow Account column even on wide screens. */
+[data-github-jobs] { container: settings / inline-size; }
+:is(#github-card, .connect-body) summary { width: fit-content; color: var(--accent-text); font-size: 13px; cursor: var(--orc-cursor-pointer, pointer); }
+:is(#github-card, .connect-body) details[open] > summary { margin-bottom: 10px; }
+#github-card .integration-rule { margin-block: 4px; }
+/* What Orc Connect's cards list: a state, a row's number and what can be done. */
+.connect-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.connect-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--muted-strong); }
+.connect-state::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--connect-tone, var(--muted)); }
+.connect-state[data-tone="on"] { --connect-tone: var(--green); }
+.connect-state[data-tone="wait"] { --connect-tone: var(--orange); }
+.connect-state[data-tone="bad"] { --connect-tone: var(--red); }
+.connect-number, .connect-count { color: var(--heading); font-variant-numeric: tabular-nums; }
+.connect-number { font: 600 24px/1.2 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; white-space: nowrap; flex: none; }
+.connect-count { font-size: 16px; font-weight: 600; }
+.connect-row-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+/* A link here stands taller on a touch screen, and unlike a button it does not centre its own text. */
+.connect-row-actions a.settings-btn-inline { display: inline-flex; align-items: center; }
+.connect-add-phone { display: flex; flex-wrap: wrap; gap: 14px; align-items: start; }
+.connect-add-phone > div { flex: 1 1 160px; }
+.connect-add-phone img { border-radius: 8px; }
+.connect-add-phone img:not([src]) { visibility: hidden; }
+/* Connect Admin reads down one column, so a name and what can be done about it stay close. */
+.connect-admin { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; max-width: 860px; }
+.connect-admin .cp-rail { flex-wrap: wrap; }
+.connect-admin-part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.connect-admin-part[hidden] { display: none; }
+.connect-scope { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.connect-scope svg { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--orange); }
+.connect-scope strong { color: var(--heading); }
+.connect-scope a { white-space: nowrap; }
+/* A card is as narrow as its column, so its rows wrap by the card's own width. */
+.settings-fieldset > .connect-body { container: connect / inline-size; }
+/* The account card: what Connect is for beside a picture of your devices. Its
+   height is kept while the account is read, so the cards below stay put. */
+.settings-sections .connect-part > .connect-loading { min-height: 220px; padding: 16px 0; }
+.connect-intro { display: grid; grid-template-columns: minmax(0, 1fr) min(57%, 460px); align-items: center; gap: 0 24px; padding: 16px 0 22px; overflow-wrap: break-word; }
+.connect-words { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+.connect-words h3 { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--heading); text-wrap: balance; }
+.connect-words > .settings-btn-inline { display: inline-flex; align-items: center; margin-top: 10px; }
+.connect-intro > details { align-self: start; margin-top: 8px; }
+.connect-intro > .connect-picture { grid-area: 1 / 2; }
+/* The invitation sits under the button. Opened, it takes the card's width. */
+.connect-intro:has(> details) > .connect-words { align-self: end; }
+.connect-intro:has(> details:not([open])) > .connect-picture { grid-row: 1 / 3; }
+.connect-intro > details[open] { grid-column: 1 / -1; max-width: 78ch; }
+.connect-picture { display: grid; grid-template-columns: minmax(0, 1fr) 116px minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
+/* A device and, on the side that faces this computer, its line. */
+.connect-device { display: grid; grid-template-rows: 92px auto; align-items: end; justify-items: center; gap: 8px 0; min-width: 0; }
+.connect-device[data-kind="phone"] { grid-template-columns: minmax(0, 92px) minmax(8px, 1fr); }
+.connect-device[data-kind="other"] { grid-template-columns: minmax(8px, 1fr) minmax(0, 104px); }
+.connect-device:not([data-kind="here"])::before {
+  content: ""; grid-area: 1 / 2; align-self: center; justify-self: stretch; margin: 14px 4px 0;
+  border-top: 1.5px dashed var(--device-line);
+}
+.connect-device[data-kind="other"]::before { grid-column: 1; }
+.connect-device[data-linked]::before { border-top: 2px solid var(--green); }
+.connect-device[data-kind="other"] > * { grid-column: 2; }
+.connect-device { --device-line: color-mix(in srgb, var(--muted-strong) 60%, var(--panel)); --device-stroke: 1.5px dashed var(--device-line); }
+.connect-device[data-joined] { --device-stroke: 1.5px solid var(--muted-strong); }
+.connect-shape { grid-row: 1; display: grid; justify-items: center; }
+.connect-screen { box-sizing: border-box; display: grid; place-items: center; border: var(--device-stroke); }
+.connect-device[data-joined] .connect-screen { background: var(--bg); }
+.connect-device[data-kind="phone"] .connect-screen { width: 38px; height: 68px; border-radius: 8px; }
+.connect-device[data-kind="here"] .connect-screen { width: 98px; height: 68px; border-bottom: 0; border-radius: 8px 8px 0 0; }
+.connect-device[data-kind="other"] .connect-screen { width: 68px; height: 46px; border-bottom: 0; border-radius: 6px 6px 0 0; }
+/* A laptop's base. */
+.connect-device:not([data-kind="phone"]) .connect-shape::after { content: ""; box-sizing: border-box; width: 116px; height: 8px; border: var(--device-stroke); border-radius: 0 0 8px 8px; }
+.connect-device[data-kind="other"] .connect-shape::after { width: 84px; height: 6px; }
+.connect-device[data-dim] .connect-shape { opacity: .45; }
+.connect-device-text { grid-row: 2; align-self: start; display: grid; justify-items: center; width: 100%; font-size: 12px; line-height: 1.35; text-align: center; color: var(--muted-strong); }
+.connect-device-text > strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--heading); }
+/* Any narrower and the lines between the devices have no room. */
+@container connect (max-width: 640px) {
+  .connect-intro { grid-template-columns: minmax(0, 1fr); }
+  .connect-intro > .connect-picture, .connect-intro:has(> details:not([open])) > .connect-picture { grid-area: auto; width: 100%; max-width: 384px; margin: 18px auto 0; }
+  .connect-picture { grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr); }
+  .connect-device[data-kind="other"] { grid-template-columns: minmax(8px, 1fr) minmax(0, 92px); }
+  .connect-device[data-kind="here"] .connect-screen { width: 80px; height: 58px; }
+  .connect-device[data-kind="here"] .connect-shape::after { width: 96px; }
+}
+/* On Account they are the card's own rows: no gaps between them, and no
+   indent for a switch's box that is not drawn there. */
+.settings-sections :is(.connect-body, .connect-part, .connect-group:not([hidden]), .connect-setting) { gap: 0; }
+.settings-sections .connect-setting .settings-hint { padding-inline: 0; }
+.settings-sections .connect-setting .connect-note { margin: -6px 0 12px; }
+.settings-sections .connect-setting + .connect-setting { border-top: var(--row-rule); }
+.settings-sections .connect-part > .settings-hint { padding: 12px 0; max-width: 78ch; }
+.settings-sections .connect-part > .settings-btn-inline { margin: 2px 0 12px; }
+.settings-sections .connect-part > .connect-foot { border-top: var(--row-rule); max-width: none; }
+.settings-sections .connect-line { padding: 12px 0; border-top: var(--row-rule); }
+.settings-sections .connect-group { padding: 14px 0 0; border-top: var(--row-rule); }
+.settings-sections .connect-part > .device-list { border-block: var(--row-rule); }
+.settings-sections .connect-intro ~ .device-list { border-bottom: 0; }
+.settings-sections .connect-group > details { padding: 12px 0 14px; }
+.settings-sections .device-row { gap: 16px; padding: 12px 0; border-color: color-mix(in srgb, var(--cp-edge) 65%, transparent); }
+@container connect (max-width: 480px) {
+  .device-row { flex-wrap: wrap; }
+  .device-row-text { flex-basis: 60%; }
+  .connect-row-actions { justify-content: flex-start; }
 }

@@ -6,8 +6,11 @@ import re
 import subprocess
 
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
-# A server started from a git hook inherits GIT_INDEX_FILE=.git/index, which
-# breaks `git -C <worktree>` because a worktree's .git is a file.
+# Git exports where the repository is to everything a hook or `git bisect run`
+# starts. A server started that way inherits GIT_INDEX_FILE=.git/index, which
+# breaks `git -C <worktree>` because a worktree's .git is a file, and a
+# `git -C <temp> init` re-initialises the caller's repository instead of making
+# one. Every Orc helper and test fixture that runs git drops these.
 HOOK_GIT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 

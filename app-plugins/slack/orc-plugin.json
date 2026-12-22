@@ -3,7 +3,7 @@
   "id": "slack",
   "name": "Slack",
   "version": "1.0.0",
-  "description": "Orc's own Slack sign-in, so Pull requests can read your team's review channels, add 👀, and add ✅ when you ask. Off until you turn it on.",
+  "description": "Orc's own Slack sign-in, so Pull requests can read your team's review channels, add 👀, add ✅ when you ask, and post a review ask from a run's PR card when you press Post. Off until you turn it on.",
   "icon": "icon.png",
   "adoptOnUpgradeIf": ".orc/pr-manager/slack-sign-in.json",
   "contributes": {

@@ -64,14 +64,16 @@ concise evidence-backed reply.
   [design.md](../orc-plan/design.md) for visual rounds and the gate command
   in place of the ordinary plan rewrite and gate below.
 - **Planning:** the notes are on a finished plan (`planning/planning.mdx`), from
-  its plan page. Revise the plan in place and redo any mockup a note changes
+  its plan page. Revise the plan in place, and its build brief
+  (`planning/build-brief.md`) where a note changes what it says, and redo any
+  mockup a note changes
   (re-running the five-point self-check in `ui-craft.md` on the new PNG),
   keeping the plan's own shape and length. A note with `anchor.spot` names a
   picture and the spot clicked on it, as fractions of its width and height.
-  A note with `images` carries pictures the reader attached, and may have no
-  words: `inspect` lists their paths under `imageFiles` by item id. Open and
-  look at each one before revising, and say in the answer which picture it
-  is about when a note has several. Answer every note directly in one or two
+  A note with `images` carries media the reader attached (images, videos, or
+  audio), and may have no words: `inspect` lists their paths under `imageFiles`
+  by item id. Open and inspect each one before revising, and say in the answer
+  which attachment it is about when a note has several. Answer every note directly in one or two
   short sentences by default. Say what changed or why nothing did. The reader
   already sees the question and status label, so skip both. Use a compact
   Markdown table for comparisons when it saves words. Give more detail when

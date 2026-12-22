@@ -50,6 +50,7 @@ REPO_CONFIG_FILE = ".orc.json"
 REPO_CHECKS_CONFIG_FILE = ".orc-checks.json"
 MAX_REPO_CONFIG_BYTES = 256 * 1024
 SKIPPABLE_CHECKS = frozenset({"deployment", "database-review"})
+OPT_IN_CHECKS = frozenset({"database-review"})
 _SKIP_CHECK_ALIASES = {
     "deployment": "deployment",
     "deployment-simulation": "deployment",
@@ -215,22 +216,39 @@ def read_config(config_dir=None):
     return config if isinstance(config, dict) else {}
 
 
+def entries(main_repos, config_dir=None):
+    """Each named project's settings, from one read of the config, merged
+    across the keys that name it: Settings saves the ~ form, and older entries
+    hold absolute paths. A missing or unreadable config, or an unregistered
+    project, is an empty entry.
+
+    A caller with many projects asks once: resolving every saved key again for
+    each project made that lookup half of a run-list scan."""
+    found = {repo: {} for repo in main_repos if isinstance(repo, str) and repo}
+    repos = read_config(config_dir).get("repos") if found else None
+    if not isinstance(repos, dict):
+        return found
+    by_target = {}
+    for repo in found:
+        try:
+            by_target.setdefault(os.path.realpath(os.path.expanduser(repo)), []).append(repo)
+        except (OSError, ValueError):
+            continue
+    try:
+        for key, value in repos.items():
+            if isinstance(value, dict):
+                for repo in by_target.get(os.path.realpath(os.path.expanduser(key)), ()):
+                    found[repo].update(value)
+    except (OSError, ValueError):
+        return {repo: {} for repo in found}
+    return found
+
+
 def entry(main_repo, config_dir=None):
-    """The project's settings, merged across the keys that name it: Settings
-    saves the ~ form, and older entries hold absolute paths. A missing or
-    unreadable config, or an unregistered project, is an empty entry."""
+    """One project's settings; see entries()."""
     if not isinstance(main_repo, str) or not main_repo:
         return {}
-    try:
-        repos = read_config(config_dir).get("repos")
-        target = os.path.realpath(os.path.expanduser(main_repo))
-        merged = {}
-        for key, value in repos.items():
-            if isinstance(value, dict) and os.path.realpath(os.path.expanduser(key)) == target:
-                merged.update(value)
-        return merged
-    except (OSError, ValueError, AttributeError):
-        return {}
+    return entries((main_repo,), config_dir)[main_repo]
 
 
 def runs_at_once(project):
@@ -240,6 +258,83 @@ def runs_at_once(project):
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_RUNS_AT_ONCE:
         return None
     return value
+
+
+MAX_MACHINE_ID = 128
+MAX_MACHINE_NAME = 120
+
+
+def _clean_machine_token(value, limit):
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
+        return ""
+    return text
+
+
+def default_machine(project):
+    """The project's saved default machine destination, or None to ask each time.
+
+    Synced across linked computers. Two shapes are supported:
+    - {"kind": "computer", "id": "<peer-id>", "name": "<display-name>"}
+    - {"kind": "cloud", "harness": "<harness-id>", "label": "<display-label>",
+       "hostId": "<peer-id>", "hostName": "<host-display-name>"}
+    """
+    raw = project.get("defaultMachine") if isinstance(project, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind")
+    if kind == "computer":
+        machine_id = _clean_machine_token(raw.get("id"), MAX_MACHINE_ID)
+        if not machine_id:
+            return None
+        name = _clean_machine_token(raw.get("name"), MAX_MACHINE_NAME) or machine_id
+        return {"kind": "computer", "id": machine_id, "name": name}
+    if kind == "cloud":
+        harness_id = _clean_machine_token(raw.get("harness"), MAX_MACHINE_ID)
+        if not harness_id:
+            return None
+        label = _clean_machine_token(raw.get("label"), MAX_MACHINE_NAME) or harness_id
+        host_id = _clean_machine_token(raw.get("hostId"), MAX_MACHINE_ID)
+        host_name = _clean_machine_token(raw.get("hostName"), MAX_MACHINE_NAME)
+        out = {"kind": "cloud", "harness": harness_id, "label": label}
+        if host_id:
+            out["hostId"] = host_id
+        if host_name:
+            out["hostName"] = host_name
+        return out
+    return None
+
+
+def default_machine_label(choice):
+    """Short label for Switch project and notices."""
+    if not isinstance(choice, dict):
+        return ""
+    if choice.get("kind") == "cloud":
+        return choice.get("label") or choice.get("harness") or ""
+    if choice.get("kind") == "computer":
+        return choice.get("name") or choice.get("id") or ""
+    return ""
+
+
+def default_machine_target_id(choice):
+    """Peer ID of the computer that executes `choice`, or '' when local/unset."""
+    if not isinstance(choice, dict):
+        return ""
+    if choice.get("kind") == "cloud":
+        return choice.get("hostId") or ""
+    if choice.get("kind") == "computer":
+        return choice.get("id") or ""
+    return ""
+
+
+def default_machine_is_local(choice, self_id=None):
+    """True when `choice` executes on this computer."""
+    target = default_machine_target_id(choice)
+    if not target or target == "self":
+        return True
+    return bool(self_id and target == self_id)
 
 
 def known_ship_action(value):
@@ -314,14 +409,36 @@ def has_open_pr(meta):
     return any(isinstance(url, str) and "/pull/" in url for url in urls)
 
 
+def deploy_advice(meta, config_dir=None):
+    """Return safe Cloudflare guidance or the ordinary project's merge command."""
+    repo = meta.get("mainRepoPath") or meta.get("repoPath")
+    if not isinstance(repo, str) or not repo.strip():
+        return "", ""
+    import deploys  # deploys itself imports project_settings
+    if not meta.get("mainRepoPath"):
+        meta = dict(meta, mainRepoPath=repo)
+    try:
+        guidance = deploys.cloudflare_guidance(meta, config_dir=config_dir)
+    except (OSError, ValueError):
+        return "Orc could not verify deploy coverage. Check the deploy owner before proceeding.", ""
+    if guidance:
+        return guidance, ""
+    command = deploy_command(entry(repo, config_dir))
+    if "wrangler" in command.lower() or "cloudflare" in command.lower():
+        return "Check the Cloudflare plugin to confirm which steps the saved deploy command covers.", ""
+    return "", command
+
+
 def deploy_command_hook_context(meta, config_dir=None):
-    """The turn context that tells a run its project runs Deploy after merge
-    automatically, so the agent does not record a duplicate manual step."""
+    """Tell the agent which deploy steps to leave out of the manual checklist."""
     if (not isinstance(meta, dict) or meta.get("noProject") is True
             or meta.get("route") == "orchestration-worker"):
         return ""
-    repo = meta.get("mainRepoPath") or meta.get("repoPath")
-    command = deploy_command(entry(repo, config_dir))
+    guidance, command = deploy_advice(meta, config_dir)
+    if guidance:
+        return (guidance + " Do not add a second deploy command or an `orc-manual-step` for work "
+                "already covered on this branch. Keep uncovered operator steps. A site match or "
+                "an on-request deploy alone does not mean a merge deploys it.")
     if not command:
         return ""
     return (
@@ -346,12 +463,6 @@ def pr_push_hook_context(meta, config_dir=None):
     if reviewer:
         hint = hint.format(reviewer=reviewer, comment=zerohands_review.request_comment())
     return hint + PR_ROUND_HINT
-
-
-def offer_ship_when_done(config):
-    """Whether the composer and Chat offer Ship when done. The config's
-    top-level `offerShipWhenDone`; on unless it is `false`."""
-    return not (isinstance(config, dict) and config.get("offerShipWhenDone") is False)
 
 
 def project_override(project):
@@ -471,11 +582,7 @@ def repo_config(repo):
 
 def effective_repo_config(repo, *, main_repo=None, config_dir=None):
     """Committed repo config overlaid with per-repo `~/.orc/config.json` overrides."""
-    committed = repo_config(repo)
-    if not committed and main_repo and main_repo != repo:
-        committed = repo_config(main_repo)
-    target = main_repo if main_repo is not None else repo
-    user_entry = entry(os.fspath(target) if target is not None else "", config_dir=config_dir)
+    committed, user_entry = _repo_check_layers(repo, main_repo=main_repo, config_dir=config_dir)
     if not user_entry:
         return committed
     return _merge_config_dicts(committed, user_entry)
@@ -505,13 +612,26 @@ def _extract_skip_list(cfg):
     return items if found else None
 
 
-def skipped_checks(repo, *, main_repo=None, config_dir=None):
-    """Frozenset of canonical check names skipped for `repo`."""
+def _extract_include_list(cfg):
+    if not isinstance(cfg, dict):
+        return None
+    checks = cfg.get("checks")
+    if isinstance(checks, dict) and isinstance(checks.get("include"), list):
+        return list(checks["include"])
+    return None
+
+
+def _repo_check_layers(repo, *, main_repo=None, config_dir=None):
     committed = repo_config(repo)
     if not committed and main_repo and main_repo != repo:
         committed = repo_config(main_repo)
     target = main_repo if main_repo is not None else repo
-    user_entry = entry(os.fspath(target) if target is not None else "", config_dir=config_dir)
+    cfg_dir = config_dir or os.environ.get("ORC_CONFIG_DIR") or None
+    user_entry = entry(os.fspath(target) if target is not None else "", config_dir=cfg_dir)
+    return committed, user_entry
+
+
+def _explicit_skip_checks(committed, user_entry):
     user_skip = _extract_skip_list(user_entry)
     raw_skip = user_skip if user_skip is not None else (_extract_skip_list(committed) or [])
     skipped = set()
@@ -519,13 +639,32 @@ def skipped_checks(repo, *, main_repo=None, config_dir=None):
         canonical = normalize_skip_check(item)
         if canonical:
             skipped.add(canonical)
-    effective = _merge_config_dicts(committed, user_entry) if user_entry else committed
-    checks = effective.get("checks")
-    if isinstance(checks, dict) and isinstance(checks.get("include"), list):
-        for item in checks["include"]:
+    return skipped, user_skip
+
+
+def skipped_checks(repo, *, main_repo=None, config_dir=None):
+    """Frozenset of canonical check names skipped for `repo`.
+
+    Opt-in checks (`OPT_IN_CHECKS`, such as `database-review`) are skipped by
+    default until enabled via `checks.include` in `.orc.json`, `.orc-checks.json`,
+    or `~/.orc/config.json`.
+    """
+    committed, user_entry = _repo_check_layers(repo, main_repo=main_repo, config_dir=config_dir)
+    explicit_skipped, user_skip = _explicit_skip_checks(committed, user_entry)
+    skipped = set(OPT_IN_CHECKS) | explicit_skipped
+    for item in _extract_include_list(committed) or []:
+        canonical = normalize_skip_check(item)
+        if canonical:
+            skipped.discard(canonical)
+    if user_skip is not None:
+        for item in user_skip:
             canonical = normalize_skip_check(item)
             if canonical:
-                skipped.discard(canonical)
+                skipped.add(canonical)
+    for item in _extract_include_list(user_entry) or []:
+        canonical = normalize_skip_check(item)
+        if canonical:
+            skipped.discard(canonical)
     return frozenset(skipped)
 
 
@@ -536,8 +675,16 @@ def is_check_skipped(repo, check_name, *, main_repo=None, config_dir=None):
     return canonical in skipped_checks(repo, main_repo=main_repo, config_dir=config_dir)
 
 
+def is_check_enabled(repo, check_name, *, main_repo=None, config_dir=None):
+    """True when `check_name` is enabled for `repo` (opted in if opt-in, and not skipped)."""
+    canonical = normalize_skip_check(check_name)
+    if not canonical:
+        return False
+    return canonical not in skipped_checks(repo, main_repo=main_repo, config_dir=config_dir)
+
+
 def repo_check_skip_hook_context(meta, config_dir=None):
-    """Tell active Build runs which inapplicable checks are skipped by repo config."""
+    """Tell active Build runs which checks repo config explicitly skips or enables."""
     if (not isinstance(meta, dict)
             or meta.get("noProject") is True
             or meta.get("route") == "orchestration-worker"
@@ -547,15 +694,25 @@ def repo_check_skip_hook_context(meta, config_dir=None):
         return ""
     repo = meta.get("repoPath") or meta.get("mainRepoPath")
     main_repo = meta.get("mainRepoPath")
-    skipped = sorted(skipped_checks(repo, main_repo=main_repo, config_dir=config_dir))
-    if not skipped:
-        return ""
-    cmds = []
-    if "deployment" in skipped:
-        cmds.append("`orc-check deployment`")
-    if "database-review" in skipped:
-        cmds.append("`orc-check database` / `database-review.md`")
-    return (
-        f"Repository check config skips {', '.join(skipped)} for this project: "
-        f"do not run {' or '.join(cmds)} on this run."
-    )
+    committed, user_entry = _repo_check_layers(repo, main_repo=main_repo, config_dir=config_dir)
+    skipped = skipped_checks(repo, main_repo=main_repo, config_dir=config_dir)
+    explicit_skipped, _ = _explicit_skip_checks(committed, user_entry)
+    shown_skipped = sorted(explicit_skipped & skipped)
+    enabled_opt_ins = sorted(OPT_IN_CHECKS - skipped)
+    parts = []
+    if shown_skipped:
+        cmds = []
+        if "deployment" in shown_skipped:
+            cmds.append("`orc-check deployment`")
+        if "database-review" in shown_skipped:
+            cmds.append("`orc-check database` / `database-review.md`")
+        parts.append(
+            f"Repository check config skips {', '.join(shown_skipped)} for this project: "
+            f"do not run {' or '.join(cmds)} on this run."
+        )
+    if "database-review" in enabled_opt_ins:
+        parts.append(
+            "Repository check config enables database-review for this project: "
+            "follow `database-review.md` and record it with `orc-check database`."
+        )
+    return " ".join(parts)

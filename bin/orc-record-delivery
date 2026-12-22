@@ -168,7 +168,7 @@ def cleanup_untouched_branches(run_dir, meta):
     return meta
 
 
-def settle_no_diff(run_dir, meta, summary, config_dir, title=None):
+def settle_no_diff(run_dir, meta, summary, config_dir):
     if meta.get("outcome") == "question":
         raise DeliveryError("answered question runs have nothing to deliver")
     if meta.get("outcome"):
@@ -177,11 +177,6 @@ def settle_no_diff(run_dir, meta, summary, config_dir, title=None):
         raise DeliveryError("route %s uses its own completion workflow" % meta.get("route"))
     if run_relationships.retired_lifecycle(meta):
         raise DeliveryError("retired runs are read-only; start a fresh run")
-    if title is not None:
-        meta["title"] = title
-        meta.pop("titlePending", None)
-    if meta.get("titlePending") is True:
-        raise DeliveryError("pass --title <title> or refine meta.json title and remove titlePending before settling")
     status = meta.get("status")
     if status in REFUSED_STATUSES or status == "merged":
         raise DeliveryError("run is %s; --no-diff completion cannot be recorded" % status)
@@ -276,13 +271,12 @@ def main(argv=None):
         with meta_lock(run_dir.parent, read_meta(meta_path)):
             current = read_meta(meta_path)
             if args.no_diff:
-                meta = settle_no_diff(run_dir, current, clean_summary, config_dir, title=clean_title)
+                if current.get("titlePending") is True and not clean_title:
+                    raise DeliveryError("pass --title <title> before settling")
+                meta = settle_no_diff(run_dir, current, clean_summary, config_dir)
             else:
-                if clean_title is not None:
-                    current["title"] = clean_title
-                    current.pop("titlePending", None)
                 meta = settle(current, pr_urls, args.merged)
-            write_meta(meta_path, meta, caller="orc-record-delivery")
+            write_meta(meta_path, meta, caller="orc-record-delivery", agent_title=clean_title)
     except (DeliveryError, OSError, ValueError) as exc:
         print("orc-record-delivery: %s" % exc, file=sys.stderr)
         return 1

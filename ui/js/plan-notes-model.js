@@ -1,4 +1,5 @@
 import { CHAT_KEY, esc } from './core.js';
+import { isAudioAttachment, isVideoAttachment } from './chat-timeline.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 import { runRefsHtml } from './run-refs.js';
 
@@ -43,6 +44,7 @@ export function planNoteImagePath(src, runId) {
 }
 
 const onPlan = entry => entry?.artifact?.key === NOTES_ARTIFACT;
+export const planSavedNotes = state => (state?.drafts || []).filter(onPlan);
 const isDoneBatch = batch => (batch.state?.status || 'created') === 'complete' || Boolean(batch.manifest);
 export const planBatchStamp = value => {
   const parsed = Date.parse(String(value || '').replace(/(\.\d{3})\d+/, '$1'));
@@ -108,7 +110,7 @@ function revisionModel(group, replies) {
 }
 
 export function planNotesModel(state, { historyOnly = false } = {}) {
-  const drafts = historyOnly ? [] : (state?.drafts || []).filter(onPlan);
+  const drafts = historyOnly ? [] : planSavedNotes(state);
   const batches = (state?.batches || []).filter(batch => (batch.items || []).some(onPlan));
   if (!batches.length) return { drafts, sent: null, earlier: [] };
   const replies = batchReplies(state);
@@ -175,8 +177,7 @@ export function feedbackBatchPreview(batch) {
 }
 
 export const planNotesCount = count => `${count} note${count === 1 ? '' : 's'}`;
-export const planQueuedSummary = count => `${planNotesCount(count)} queued`;
-export const planReviseLabel = count => `Revise plan (${count})`;
+export const planSavedSummary = count => `${count} saved note${count === 1 ? '' : 's'}`;
 
 function answerLabel(item) {
   if (item.status === 'stale-anchor' && item.wholePlan) {
@@ -213,6 +214,23 @@ export function planNotesTurn(batchId, ...parts) {
 }
 export const planNoteImagesCount = count => `${count} image${count === 1 ? '' : 's'}`;
 
+function attachmentKindOf(path) {
+  if (isVideoAttachment(path)) return 'video';
+  if (isAudioAttachment(path)) return 'audio';
+  return 'image';
+}
+
+export function planNoteAttachmentsLabel(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return '';
+  const kinds = new Set(list.map(attachmentKindOf));
+  if (kinds.size > 1) return `${list.length} attachments`;
+  const [kind] = kinds;
+  if (kind === 'video') return `${list.length} video${list.length === 1 ? '' : 's'}`;
+  if (kind === 'audio') return `${list.length} audio clip${list.length === 1 ? '' : 's'}`;
+  return planNoteImagesCount(list.length);
+}
+
 // A note's images, as the server keeps them: `attachments/<name>` in the run.
 export const noteImages = note => (Array.isArray(note?.images) ? note.images : [])
   .filter(image => typeof image === 'string' && /^attachments\/[^/]+$/.test(image));
@@ -244,14 +262,22 @@ export function planRevisionTime(at, now = Date.now()) {
 
 export const planNoteLabel = (anchor, whole = 'The whole plan') => (anchor?.spot ? `Picture: ${anchor.exact || anchor.spot.image}` : anchor?.exact || whole);
 
-// A small picture of a note's first image and how many it has; a click
-// opens them all in the picture viewer.
+// A small thumbnail for a note's first attachment and how many it has; a click
+// opens them in the picture viewer (or the media player dialog for video/audio).
 function imagesHtml(runId, id, images) {
   if (!images.length) return '';
-  return `<button type="button" class="plan-notes-images" data-plan-note-images="${esc(id)}"
-      aria-label="Open ${planNoteImagesCount(images.length)}">
-    <img src="${esc(planNoteImageUrl(runId, images[0]))}" alt="" loading="lazy" width="32" height="20">
-    <span>${planNoteImagesCount(images.length)}</span></button>`;
+  const firstKind = attachmentKindOf(images[0]);
+  const hasMedia = images.some(item => attachmentKindOf(item) !== 'image');
+  const label = planNoteAttachmentsLabel(images);
+  const thumb = firstKind === 'video'
+    ? '<span class="plan-notes-thumb-video" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M9 6.5v11l9-5.5z"/></svg></span>'
+    : firstKind === 'audio'
+      ? '<span class="plan-notes-thumb-audio" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 6.5v3M6 3.5v9M9.5 5v6M13 7v2"/></svg></span>'
+      : `<img src="${esc(planNoteImageUrl(runId, images[0]))}" alt="" loading="lazy" width="32" height="20">`;
+  return `<button type="button" class="plan-notes-images"${hasMedia ? ' data-has-media="1"' : ''} data-plan-note-images="${esc(id)}"
+      aria-label="Open ${esc(label)}">
+    ${thumb}
+    <span>${esc(label)}</span></button>`;
 }
 
 // What a note says: its words, when it has any, and its pictures. A run id
@@ -284,9 +310,19 @@ export function sentNotesHtml(runId, items, { pages = false } = {}) {
   }).join('')}</ol>`;
 }
 
-// A note's pictures in the picture viewer (ui/js/palette.js).
+// A note's attachments in the picture viewer (ui/js/palette.js), or the
+// shared media dialog when any attachment is video or audio.
 export function openNoteImages(runId, note) {
-  const items = noteImages(note).map((image, index, all) => ({
-    src: planNoteImageUrl(runId, image), alt: `Note image ${index + 1} of ${all.length}: ${image.split('/').pop()}` }));
-  if (items.length) window.postMessage({ type: 'orc-lightbox', items, i: 0 }, location.origin);
+  const items = noteImages(note).map((image, index, all) => {
+    const kind = attachmentKindOf(image);
+    const name = image.split('/').pop();
+    const label = kind === 'image' ? `Note image ${index + 1} of ${all.length}: ${name}` : name;
+    return { src: planNoteImageUrl(runId, image), alt: label, label, kind };
+  });
+  if (!items.length) return;
+  if (items.some(item => item.kind !== 'image') && window.orcOpenMediaLightbox) {
+    window.orcOpenMediaLightbox(items, 0);
+    return;
+  }
+  window.postMessage({ type: 'orc-lightbox', items, i: 0 }, location.origin);
 }

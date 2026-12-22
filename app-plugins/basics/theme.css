@@ -133,5 +133,5 @@
 }
 
 /* Fields are plain boxes too: no beam round the rim, the accent when focused. */
-:root[data-basics] :is(orc-input, orc-textarea, orc-select) { --orc-green: var(--accent); }
+:root[data-basics] :is(orc-input, orc-textarea, orc-select, orc-model-select) { --orc-green: var(--accent); }
 :root[data-basics] :is(orc-input, orc-textarea, orc-select)::part(field)::before { display: none; }

@@ -89,6 +89,48 @@ before its last change, up to 20 changes back.
 Each build is told the last 6 things you asked and what it answered, so "make
 that bigger" means what you expect.
 
+## The Vaults page
+
+The Vaults page puts small widgets from your vaults above a shelf of every
+vault's page. A vault's build may give its page widgets, such as a box that
+adds a win or a button that rebuilds the prep card, and Orc adds two of its
+own: proposals waiting, with **Approve** and **Decline**, and a build in
+flight. A widget's box or button asks that vault's build, as its chat would.
+
+Some widgets need no vault, and wait in **Arrange** under **Not on the
+board** until you add one:
+
+- **Pull requests**, from the Pull requests plugin: a tick for each open pull
+  request, coloured by whose move it is, then what needs you, each with its
+  action, and what waits on others. It shows what the Pull requests screen
+  last fetched and never fetches on its own.
+- **Today's meetings**, from the Calendar plugin: the day as a strip with now
+  marked, then the meetings left. **Prep** starts Calendar's flashcard run
+  and becomes **Open card** when the card is ready.
+- **Log a win**, for the vault you pick when you add it: what you type is
+  saved at once to its `wins.md` (or `good-things.md`) as `- YYYY-MM-DD text`,
+  and the widget shows this week's wins as dots and the last three.
+- **1:1 prep**, for the vault you pick: your next 1:1 from Calendar (a
+  meeting of two, or one titled 1:1), what the vault gained since the last
+  one, and the talking points in its `one-to-ones.md`, with a box to add one.
+
+A plugin offers widgets with a `vault_widgets()` method on its service, in the
+shape `OFFERED` documents in `vault_board.py`; a widget that breaks it is left
+out. Only Orc's own plugins do this today.
+
+- **Layout** switches between widgets over the shelf, the shelf grouped by
+  what it holds, and widgets alone.
+- **Arrange** shows the grid and **Not on the board**. **Add** brings a
+  widget on, first in line the first time; the cross on a widget sends it
+  back, and **Put back** returns one to where it was. Drag a widget by its grip to move it, or by its
+  corner to stretch it: it snaps to 1 × 1, 2 × 1, 2 × 2 or full width. With a
+  widget focused, Alt+arrow keys move it and Alt+Shift+arrow keys resize it.
+  Drag a vault on the shelf to reorder the shelf. **Done** ends it.
+- **Manager** opens a chat with this page. Ask it to move, resize, hide or
+  show widgets, or to switch the layout. Each reply says what it changed
+  and offers **Undo**. It keeps the last 6 exchanges, and it changes this page
+  only, never a vault's page or notes.
+
 ## A page with its own box
 
 Orc's chat is enough for most pages. Should you want the box and the
@@ -137,13 +179,9 @@ Enter rather than a form.
 
 ## On your phone
 
-A vault can live on your phone's home screen as an app of its own. Turn on
-**Phone access** in Settings › Devices › Tailscale (see
-[Use Orc on your phone](../../docs/tailscale.md)), then open the cog's
-**Other devices**. It shows the vault's address,
-`https://<machine>.<tailnet>.ts.net:8443/vault/<vault>`, with a QR code and
-**Copy**. Open it on the phone with Tailscale on and add it to the home
-screen: it opens that vault alone, named after it.
+After [connecting a phone](../../docs/orc-connect.md), open the vault cog's
+**Other devices**. Scan or copy `https://mac-<id>.orc.tools/vault/<vault>`
+and add it to the phone's home screen to open that vault alone.
 
 The app shows the vault's page with the box under it. Type "add a win:
 shipped the new editor" and press **Add**, and this Mac builds it into the
@@ -153,14 +191,13 @@ they open, as they do in Orc. **Orc** at the top opens the vault in the full
 app. What you type waits in the box until it is sent, so a phone that lost
 its connection does not lose it.
 
-The phone talks to this Mac, so the Mac has to be awake, online and on
-Tailscale. A phone signed in to Orc opens the app at once; one that is not is
-sent to Orc's sign-in page first and comes back to the vault after it.
+Keep the Mac awake and online. Each phone needs this Mac's approval,
+including when it opens a vault link.
 
 ## On your other Macs
 
 A vault can also stay the same on every Mac you use, through your own
-Orc Cloudflare Worker.
+personal Cloudflare Worker. This stays separate from Connect.
 Sync is off until you turn it on for a vault: open the cog's **Other
 devices** and turn on **Keep this vault the same on my other Macs**. A Mac
 signed in to the same Worker then gets the vault by itself within a minute,
@@ -346,6 +383,7 @@ Agents never edit a vault's files or its page.
     PAGE-BRIEF.md             how you want the page built, kept by the page's model
     *.md, *.txt         the notes, 256 KB each, in up to 2 levels of folders
     page/index.html     the page
+    page/widgets.json   the widgets the page offers the Vaults page, if any
     automations.json    the automations as the page's model reads and edits them
     .proposals/         entries waiting for you, and the last 20 you decided
     .trash/             notes you deleted and pages Undo replaced
@@ -357,6 +395,8 @@ Agents never edit a vault's files or its page.
     sync.json             what this Mac last synced of the vault
     sync-base/            the notes as both Macs last saw them, to merge against
   .state/sync.json      where sync has got to, and its last error
+  .state/board.json     the Vaults page: its layout, widget order, sizes and
+                        what is off it, and the manager's last 6 exchanges
   .trash/               vaults you deleted
 ```
 

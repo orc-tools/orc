@@ -383,13 +383,22 @@ def _agent_view(row, bill, price, offset_of, now, live):
                         start, end, bill, price, offset_of)
 
 
+def worker_stopped(row):
+    """When a worker that is no longer at work stopped, in seconds, or None:
+    its conversation's last record, or when its result reached the run if
+    someone has chatted in the worker's run since."""
+    # The watch tick restamps an unsettled task, and delivery a settled one,
+    # so updatedAt alone does not say when the worker stopped.
+    stamps = [_seconds((row.get("usage") or {}).get("updatedAt")),
+              None if row.get("state") in WORKER_ACTIVE else _seconds(row.get("updatedAt"))]
+    return min((stamp for stamp in stamps if stamp is not None), default=None)
+
+
 def _worker_view(row, bill, price, offset_of, now):
     """An Orchestrate task's row. It starts when the run delegated it and
     runs up to ``now`` while its agent is working (``live``) or has not
-    started. Otherwise it ends at its conversation's last record: a task can
-    stay unsettled long after its worker stopped. A settled one ends when
-    its result reached the run instead, if someone has chatted in the
-    worker's run since."""
+    started. Otherwise it ends when the worker stopped: a task can stay
+    unsettled long after that."""
     start = _seconds(row.get("createdAt"))
     if start is None:
         return None
@@ -399,11 +408,8 @@ def _worker_view(row, bill, price, offset_of, now):
     if active and now is not None and (row.get("live") or not usage):
         end = now
     else:
-        # The watch tick restamps an unsettled task, so its updatedAt says
-        # nothing about when the worker stopped.
-        stamps = [stamp for stamp in (_seconds(usage.get("updatedAt")), None if active else _seconds(row.get("updatedAt")))
-                  if stamp is not None]
-        end = min(stamps) if stamps else start
+        stopped = worker_stopped(row)
+        end = start if stopped is None else stopped
     # The model the worker's conversation ran on outranks the one asked for.
     chosen = dict(row, id=row.get("taskId"), model=usage.get("model") or row.get("model"),
                   effort=usage.get("effort") or row.get("effort"))

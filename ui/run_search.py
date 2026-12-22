@@ -60,6 +60,9 @@ TEXT_SOURCES = (
 DIFF_SOURCE = "diff.patch"
 SOURCES = (DIFF_SOURCE,) + tuple(relative for _, relative in TEXT_SOURCES)
 RECENCY_SOURCES = ("meta.json",) + SOURCES
+_SOURCE_PARENTS = tuple(os.path.dirname(relative) for relative in SOURCES)
+_SOURCE_DIRS = tuple(sorted({parent for parent in _SOURCE_PARENTS if parent}))
+_RACY_DIR_NS = 2_000_000_000  # guard against coarse filesystem mtime ticks
 
 _TOKEN = re.compile(r"[^\W_]+")
 _HUNK = re.compile(rb"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -223,6 +226,13 @@ def _stat_sig(path):
     return [st.st_mtime_ns, st.st_size]
 
 
+def _dir_mtime_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
 def empty_result(query, indexing, available=True):
     return {"query": query, "hits": [], "total": 0, "indexing": indexing,
             "available": available}
@@ -254,6 +264,9 @@ class RunSearchIndex:
         self._ready = None  # None: not tried; True/False: schema usable
         self._progress = None
         self._thread = None
+        self._dir_cache = {}       # run_dir -> (root_mtime, sub_mtimes, sigs)
+        self._known_sigs = {}      # name -> (sig_str, parsed_sigs)
+        self._chat_row_cache = {}  # num -> (meta_key, parsed_meta, files_str, parsed_files)
 
     # -- opening -----------------------------------------------------------
 
@@ -389,14 +402,105 @@ class RunSearchIndex:
         except OSError:
             return []
 
+    def _scan_run_sigs(self, run_dir, now_ns):
+        """Return ``(sigs, meta_sig)`` for ``run_dir``, skipping stat calls for
+        absent source files when their containing directory has been untouched."""
+        root_mtime = _dir_mtime_ns(run_dir)
+        cached = self._dir_cache.get(run_dir)
+        use_dir_shortcut = (
+            cached is not None
+            and root_mtime is not None
+            and cached[0] == root_mtime
+            and now_ns - root_mtime > _RACY_DIR_NS
+        )
+        if use_dir_shortcut:
+            _, prev_subs, prev_sigs = cached
+            sub_mtimes = {}
+            for subdir in _SOURCE_DIRS:
+                if prev_subs.get(subdir) is None:
+                    sub_mtimes[subdir] = None
+                else:
+                    sub_mtimes[subdir] = _dir_mtime_ns(os.path.join(run_dir, subdir))
+            sigs = []
+            for idx, relative in enumerate(SOURCES):
+                if prev_sigs[idx] is not None:
+                    sigs.append(_stat_sig(os.path.join(run_dir, relative)))
+                    continue
+                parent = _SOURCE_PARENTS[idx]
+                if not parent:
+                    sigs.append(None)
+                else:
+                    cur_sub = sub_mtimes[parent]
+                    prev_sub = prev_subs.get(parent)
+                    if cur_sub is None or (cur_sub == prev_sub and now_ns - cur_sub > _RACY_DIR_NS):
+                        sigs.append(None)
+                    else:
+                        sigs.append(_stat_sig(os.path.join(run_dir, relative)))
+        else:
+            sub_mtimes = {
+                subdir: _dir_mtime_ns(os.path.join(run_dir, subdir))
+                for subdir in _SOURCE_DIRS
+            }
+            sigs = [_stat_sig(os.path.join(run_dir, relative)) for relative in SOURCES]
+        self._dir_cache[run_dir] = (root_mtime, sub_mtimes, sigs)
+        meta_sig = _stat_sig(os.path.join(run_dir, "meta.json"))
+        return sigs, meta_sig
+
+    def _parsed_known_sig(self, name, sig_str):
+        cached = self._known_sigs.get(name)
+        if cached is not None and cached[0] == sig_str:
+            return cached[1]
+        try:
+            parsed = json.loads(sig_str) if sig_str is not None else None
+        except ValueError:
+            parsed = None
+        self._known_sigs[name] = (sig_str, parsed)
+        return parsed
+
+    def _chat_needs_update(self, num, meta_sig, recency, row, now):
+        """Return whether ``_index_chat`` has any discovery or transcript growth
+        to write, using cached parsed signatures to skip unchanged runs."""
+        if row is None:
+            return True
+        _, meta_key, files_str, _, _ = row
+        cached = self._chat_row_cache.get(num)
+        if cached is not None and cached[0] == meta_key and cached[2] == files_str:
+            _, parsed_meta, _, parsed_files = cached
+        else:
+            try:
+                parsed_meta = json.loads(meta_key) if meta_key is not None else None
+            except ValueError:
+                parsed_meta = None
+            try:
+                raw_files = json.loads(files_str)
+            except ValueError:
+                return True
+            parsed_files = []
+            for _key, entry in raw_files.items():
+                if not isinstance(entry, list) or len(entry) < 3:
+                    return True
+                path, sig_str = entry[1], entry[2]
+                try:
+                    sig_parsed = json.loads(sig_str) if sig_str is not None else None
+                except ValueError:
+                    sig_parsed = None
+                parsed_files.append((path, sig_parsed))
+            self._chat_row_cache[num] = (meta_key, parsed_meta, files_str, parsed_files)
+        if meta_sig != parsed_meta:
+            return True
+        if not parsed_files and now - recency < CHAT_LOOK_SECONDS:
+            return True
+        for path, sig_parsed in parsed_files:
+            current = _stat_sig(path)
+            if current is not None and current != sig_parsed:
+                return True
+        return False
+
     def _refresh(self, on_run):
         root = self.runs_dir()
         names = self._run_names(root)
         conn = self._connect()
         try:
-            # Taken before reading what is known, so a second builder on the
-            # same store waits instead of inserting the same runs twice.
-            conn.execute("BEGIN IMMEDIATE")
             built = conn.execute("SELECT value FROM meta WHERE key = 'built'").fetchone()
             first = built is None
             if first:
@@ -406,16 +510,28 @@ class RunSearchIndex:
             chats = {row[0]: row for row in conn.execute("SELECT * FROM chats")}
             indexed = 0
             pending = 0
+            in_tx = False
+
+            def ensure_tx():
+                nonlocal in_tx
+                if not in_tx:
+                    conn.execute("BEGIN IMMEDIATE")
+                    in_tx = True
+
+            if first:
+                ensure_tx()
+            now_ns = time.time_ns()
             talks = []  # (recency, num, run_dir, meta_sig) for the chat pass
             for done, name in enumerate(names, 1):
                 run_dir = os.path.join(root, name)
-                sigs = [_stat_sig(os.path.join(run_dir, relative)) for relative in SOURCES]
-                meta_sig = _stat_sig(os.path.join(run_dir, "meta.json"))
+                sigs, meta_sig = self._scan_run_sigs(run_dir, now_ns)
                 recency = max([s[0] for s in sigs + [meta_sig] if s] or [0]) / 1e9
-                sig = json.dumps(sigs)
                 row = known.get(name)
                 num = row[0] if row else None
-                if row is None or row[1] != sig:
+                changed = row is None or self._parsed_known_sig(name, row[1]) != sigs
+                if changed:
+                    ensure_tx()
+                    sig = json.dumps(sigs)
                     # One unreadable run is skipped, and tried again next
                     # pass, rather than costing every run after it.
                     conn.execute("SAVEPOINT run")
@@ -425,48 +541,65 @@ class RunSearchIndex:
                         conn.execute("ROLLBACK TO run")
                         num = row[0] if row else None
                     else:
+                        self._known_sigs[name] = (sig, sigs)
                         indexed += 1
                         pending += 1
                     conn.execute("RELEASE run")
                 elif row[2] != recency:
+                    ensure_tx()
                     conn.execute("UPDATE runs SET recency = ? WHERE num = ?", (recency, row[0]))
                     pending += 1
                 if num is not None and self.chat is not None:
                     talks.append((recency, num, run_dir, meta_sig))
                 if pending >= BATCH:
                     conn.execute("COMMIT")
-                    conn.execute("BEGIN IMMEDIATE")
+                    in_tx = False
                     pending = 0
                 if first:
                     self._progress = {"done": done, "total": len(names)}
                 if on_run:
                     on_run(name)
             present = set(names)
-            for name, (num, _, _) in known.items():
-                if name not in present:
+            removed_names = [name for name in known if name not in present]
+            if removed_names:
+                ensure_tx()
+                for name in removed_names:
+                    num = known[name][0]
                     self._drop_run(conn, num)
+                    self._known_sigs.pop(name, None)
+                    self._chat_row_cache.pop(num, None)
+                    self._dir_cache.pop(os.path.join(root, name), None)
             if first:
+                ensure_tx()
                 conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (str(time.time()),))
-            conn.execute("COMMIT")
+            if in_tx:
+                conn.execute("COMMIT")
+                in_tx = False
             # Conversations last, newest first: the files are searchable while
             # a first build still reads every transcript.
             self._progress = None
-            conn.execute("BEGIN IMMEDIATE")
             pending = 0
+            now = time.time()
             for recency, num, run_dir, meta_sig in sorted(talks, key=lambda talk: -talk[0]):
+                chat_row = chats.get(num)
+                if not self._chat_needs_update(num, meta_sig, recency, chat_row, now):
+                    continue
+                ensure_tx()
                 conn.execute("SAVEPOINT chat")
                 try:
-                    if self._index_chat(conn, num, run_dir, meta_sig, recency, chats.get(num)):
+                    if self._index_chat(conn, num, run_dir, meta_sig, recency, chat_row):
                         pending += 1
+                        self._chat_row_cache.pop(num, None)
                 except Exception:  # noqa: BLE001 - a conversation the reader trips on
                     # stays as it was and is tried again next pass.
                     conn.execute("ROLLBACK TO chat")
                 conn.execute("RELEASE chat")
                 if pending >= BATCH:
                     conn.execute("COMMIT")
-                    conn.execute("BEGIN IMMEDIATE")
+                    in_tx = False
                     pending = 0
-            conn.execute("COMMIT")
+            if in_tx:
+                conn.execute("COMMIT")
             return indexed
         except BaseException:
             if conn.in_transaction:

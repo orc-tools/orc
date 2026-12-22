@@ -92,7 +92,7 @@ The folder
 - page/index.html is the page. Orc shows it in a frame and reloads it each time the file changes, so the user \
 watches it take shape. Keep the whole page in that one file, with its CSS and JavaScript inline. The frame \
 blocks the network: no modules, no fetch, and no scripts, styles, fonts or images from other sites. Draw with \
-HTML, CSS, inline SVG and emoji, and show the pictures and videos in page/attachments/ by their relative address, \
+HTML, CSS, inline SVG and emoji, and show the pictures, videos and audio in page/attachments/ by their relative address, \
 such as attachments/photo.png. Those are files the user attached in the chat that Orc kept beside the page. Links to other sites are fine as plain <a href> links: Orc asks the user \
 before it opens one.
 - SOUL.md is the user's own word on what this vault is for. Read it first and keep to it. You cannot change it.
@@ -132,7 +132,8 @@ including one created from a template, preserve them on later builds unless the 
 When the user asks for chat inside the page, put <meta name="orc-vault-box" content="page"> in its head \
 and Orc puts its own chat away.
 - The page talks to Orc through window.orcVault, which Orc adds to every page: orcVault.ask(text) sends what \
-the user typed, exactly as Orc's box would; orcVault.stop() stops a build; orcVault.onState(fn) calls fn at \
+the user typed, exactly as Orc's box would, and returns a promise of {ok, error}: clear the box only once it \
+resolves with ok, and otherwise keep the text and show error; orcVault.stop() stops a build; orcVault.onState(fn) calls fn at \
 once and after each change with {building, activity, turns, error}. turns is the conversation so far, oldest \
 first: each {asked, from, reply, failed, pending, queued, at, attachments}, where attachments lists the files that ask \
 carried that Orc kept beside the page, by their place in page/ (such as attachments/photo.png), pending is the ask being built now, queued is an ask \
@@ -141,6 +142,21 @@ waiting to build once that one ends, and from names an automation or approved en
 The frame blocks forms, so a <form> never submits: send from the button's click and the textarea's Enter \
 keydown instead. Keep the box always visible and easy to find, with a send button, and keep it enabled while \
 building: what the user sends then waits and builds next, so show Stop beside send rather than in its place. Style it to suit the page. Never send anything on the user's behalf.
+
+Widgets on the Vaults board
+- Orc's Vaults page is a board of small widgets from every vault. This page may offer up to 8 of its own in \
+page/widgets.json, when the user asks for them or when one small thing from the page is worth having at a glance, \
+such as the next goal or a box to add a win:
+  {"widgets": [{"id": "add-win", "kind": "input", "title": "Add a win", "placeholder": "Add a win…", \
+"button": "Add", "ask": "Add a win: {text}"}, {"id": "next-goal", "kind": "card", "title": "7 of 12 ticked off", \
+"body": "Next: Run a tabletop drill", "progress": {"done": 7, "total": 12}, "button": "Open goals", "open": true}]}
+- "id" is lowercase letters, digits and hyphens, at most 40, and stays the same when you change a widget. "kind" \
+is "card" or "input". All text is plain text, never HTML: "title" (required) at most 80 characters, "body" 200, \
+"hint" 160, "placeholder" 60, "button" 30. "progress" is optional, {"done", "total"} whole numbers up to 100.
+- A widget does at most one thing: "ask" (500 characters at most) sends that request to you, as the user's chat \
+does, or "open": true opens this page. An input's ask must hold {text}, which becomes what the user typed. Orc \
+leaves out any widget that breaks these rules.
+- Keep widgets.json in step with the page and its notes when they change. The user arranges the board; you do not.
 
 Automations
 - The user can ask the page to rebuild itself, such as "fetch the relevant Notion docs every morning" or \
@@ -436,9 +452,7 @@ class Builder:
     @staticmethod
     def _attachment_lines(paths):
         """The lines that hand each attached file to the build, as a run's chat does."""
-        return "".join("\n[%s attachment: %s]" % (
-            "Video" if vault_store.PAGE_TYPES.get(os.path.splitext(path)[1].lower(), "").startswith("video/")
-            else "Image", path) for path in paths)
+        return "".join("\n%s" % staged_images.attachment_line(path) for path in paths)
 
     def _placed(self, slug, paths):
         """Copy beside the page each attached file it now shows, and return

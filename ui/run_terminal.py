@@ -53,11 +53,15 @@ def shell_index(value: Any) -> int | None:
         return None
 
 
-def shell_indexes(run_id):
+def shell_indexes(run_id, *, strict=False):
     if _HOST_DIR:
         reply = _rpc({"op": "list", "owner": run_id}, start=False)
-        if reply and reply.get("ok"):
-            return list(reply.get("indexes") or [])
+        if reply and reply.get("ok") and isinstance(reply.get("indexes"), list):
+            return reply["indexes"]
+        # No host is normal until the first terminal opens. A failed reply
+        # from an existing host cannot tell us whether its shells are idle.
+        if strict and (reply is not None or os.path.exists(host_socket_path())):
+            return None
         return []
     with _SHELL_LOCK:
         return sorted(index for (owner, index), shell in _SHELLS.items()
@@ -591,16 +595,16 @@ def shell_busy(run_id, index):
     return bool(shell and shell.proc.poll() is None and shell.busy())
 
 
-def any_shell_busy(run_id):
+def any_shell_busy(run_id, *, unknown=True):
     """Whether any built-in shell for `run_id` has a foreground command running."""
-    indexes = shell_indexes(run_id)
-    if not indexes:
-        return False
+    indexes = shell_indexes(run_id, strict=True)
+    if indexes is None:
+        return unknown
     for index in indexes:
         if _use_host(index):
             reply = _rpc({"op": "busy", "owner": run_id, "index": index}, start=False)
-            if not reply or not reply.get("ok"):
-                return True
+            if not reply or not reply.get("ok") or not isinstance(reply.get("busy"), bool):
+                return unknown
             if reply.get("busy"):
                 return True
         else:

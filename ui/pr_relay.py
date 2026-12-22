@@ -180,7 +180,8 @@ class Listener:
 
     def __init__(self, url: str, token: Callable[[], str | None],
                  on_nudge: Callable[[str, int], Any], log: Callable[[str], Any] = lambda _m: None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, parse=parse_nudge):
+        self._parse = parse
         self.url = url
         self._token = token
         self._on_nudge = on_nudge
@@ -274,7 +275,7 @@ class Listener:
             if opcode == 9:
                 sock.send(10, payload)
             elif opcode == 1:
-                nudge = parse_nudge(payload.decode("utf-8", "replace"))
+                nudge = self._parse(payload.decode("utf-8", "replace"))
                 if nudge:
                     self.nudges += 1
                     try:

@@ -526,6 +526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let pickFolderMessageName = "orcPickFolder"
     // Main or QA window -> app: Show in Finder for a file a download saved.
     static let downloadsMessageName = "orcDownloads"
+    static let floatingPanelMessageName = "orcFloatingPanel"
+    static let floatingPanelEventName = "orc-floating-panel"
+    // Main or QA window -> app: the zoom badge's buttons (ui/js/zoom-badge.js).
+    static let zoomMessageName = "orcZoom"
+    static let zoomEventName = "orc-zoom"
+    static let zoomDefaultsKey = "OrcPageZoom"
     // The main window's frame in UserDefaults, kept across launches.
     static let mainWindowAutosaveName = "OrcMainWindow"
 
@@ -533,11 +539,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var duplicateExitWorkItem: DispatchWorkItem?
     var window: NSWindow!
     var webView: WKWebView!
+    // How big Orc's pages are drawn, the same in every window.
+    private(set) var zoomLevel = storedZoomLevel(UserDefaults.standard.object(forKey: AppDelegate.zoomDefaultsKey))
     private var themeColorObservation: NSKeyValueObservation?
     private var dictation: DesktopMicrophoneHandling?
-#if ORC_FEEDBACK_RECORDING
     private var feedbackRecorder: FeedbackRecorder?
-#endif
     // Add project's folder picker, while it is showing; one at a time.
     private var folderPanel: NSOpenPanel?
     // Menu items whose keys follow Settings → Keyboard shortcuts, by the ids
@@ -569,6 +575,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updateAccessory: NSTitlebarAccessoryViewController?
     // One QA window per run id; see the QA window section.
     var qaWindows: [String: QAWindowController] = [:]
+    var embeddedQASession: QAWindowController?
+    // Generic floating panels owned by enabled plugins (keyed by panel id).
+    var floatingPanels: [String: PluginFloatingPanel] = [:]
     // Downloads in flight, by WKDownload, and the files they saved this
     // session: Show in Finder reveals only those.
     private var pendingDownloads: [ObjectIdentifier: PendingDownload] = [:]
@@ -592,7 +601,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startDockIconWatch()
         ensureDaemonRunning()
         buildMainMenu()
-#if ORC_FEEDBACK_RECORDING
         // Only the instance that owns the window may call a recording cut short.
         FeedbackStorage.markInterruptedSessions()
         feedbackRecorder = FeedbackRecorder { [weak self] payload in
@@ -601,7 +609,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showWindow()
             }
         }
-#endif
         buildWindow()
 
         sseClient = SSEClient(baseURL: baseURL, appDelegate: self)
@@ -663,9 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         dictation?.shutdown()
-#if ORC_FEEDBACK_RECORDING
         feedbackRecorder?.shutdown()
-#endif
         closeQAWindowsForTermination()
     }
 
@@ -719,10 +724,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func sendPageEvent(_ name: String, _ payload: [String: Any]) {
-        guard let url = webView?.url, url.scheme == baseURL.scheme,
+    /// Fires a window event on Orc's page, or on `qaWindow`'s when one is given.
+    private func sendPageEvent(_ name: String, _ payload: [String: Any], to qaWindow: QAWindowController? = nil) {
+        guard let webView = qaWindow?.webView ?? webView, let url = webView.url, url.scheme == baseURL.scheme,
               url.host == baseURL.host, url.port == port,
-              ["/", "/index.html"].contains(url.path),
+              qaWindow.map({ url.path == $0.pageURL.path }) ?? ["/", "/index.html"].contains(url.path),
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('\(name)', {detail: \(json)}))", completionHandler: nil)
@@ -931,13 +937,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // index.html reads this UA marker to skip the browser→app link handoff
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(self, name: "orcDictation")
-#if ORC_FEEDBACK_RECORDING
         config.userContentController.add(self, name: FeedbackRecorder.messageName)
-#endif
         config.userContentController.add(self, name: AppDelegate.shortcutsMessageName)
         config.userContentController.add(self, name: AppDelegate.dockBadgeMessageName)
         config.userContentController.add(self, name: AppDelegate.pickFolderMessageName)
         config.userContentController.add(self, name: AppDelegate.downloadsMessageName)
+        config.userContentController.add(self, name: AppDelegate.floatingPanelMessageName)
+        config.userContentController.add(self, name: AppDelegate.zoomMessageName)
         config.userContentController.add(self, name: qaMessageName)
         // Run transitions play tones without a click in the Orc home view.
         config.mediaTypesRequiringUserActionForPlayback = .video
@@ -956,6 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forMainFrameOnly: true
         ))
         webView = PathDropWebView(frame: contentRect, configuration: config)
+        webView.pageZoom = zoomLevel
         webView.allowWebInspector()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -1087,6 +1094,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         webView.evaluateJavaScript("window.orcCloseTerminalTab ? window.orcCloseTerminalTab() : false") { result, _ in
             if result as? Bool != true { targetWindow.performClose(sender) }
         }
+    }
+
+    @objc func zoomIn(_ sender: Any?) { changeZoom("in") }
+
+    @objc func zoomOut(_ sender: Any?) { changeZoom("out") }
+
+    // ⌘0 used to bring a closed window back, so it still does.
+    @objc func actualSize(_ sender: Any?) {
+        if !window.isVisible { showWindow() }
+        changeZoom("reset")
+    }
+
+    /// Every window takes the new size; the badge shows in the one in front.
+    func changeZoom(_ action: String) {
+        guard let level = zoomLevelAfter(action, from: zoomLevel) else { return }
+        zoomLevel = level
+        UserDefaults.standard.set(Double(level), forKey: Self.zoomDefaultsKey)
+        webView.pageZoom = level
+        embeddedQASession?.setZoom(level)
+        for qaWindow in qaWindows.values { qaWindow.setZoom(level) }
+        sendPageEvent(Self.zoomEventName, [
+            "level": Double(level),
+            "canZoomIn": zoomLevelAfter("in", from: level) != level,
+            "canZoomOut": zoomLevelAfter("out", from: level) != level,
+        ], to: qaWindows.values.first { $0.window === NSApp.keyWindow })
     }
 
     @objc func findInArtifact(_ sender: Any?) {
@@ -1397,6 +1429,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenu = NSMenu(title: "View")
         viewMenuItem.submenu = viewMenu
         viewMenu.addItem(withTitle: "Reload", action: #selector(AppDelegate.reloadKeyWindow(_:)), keyEquivalent: "r")
+        viewMenu.addItem(withTitle: "Actual Size", action: #selector(AppDelegate.actualSize(_:)), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(AppDelegate.zoomIn(_:)), keyEquivalent: "+")
+        // ⌘= is ⌘+ without Shift. A menu item has one key, so a hidden twin holds it.
+        let zoomInUnshifted = viewMenu.addItem(withTitle: "Zoom In", action: #selector(AppDelegate.zoomIn(_:)), keyEquivalent: "=")
+        zoomInUnshifted.isHidden = true
+        zoomInUnshifted.allowsKeyEquivalentWhenHidden = true
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(AppDelegate.zoomOut(_:)), keyEquivalent: "-")
         let inspectElement = viewMenu.addItem(withTitle: "Inspect Element", action: #selector(AppDelegate.inspectElementInKeyWindow(_:)), keyEquivalent: "c")
         inspectElement.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Toggle Terminal", action: #selector(AppDelegate.toggleTerminal(_:)), keyEquivalent: "j")
@@ -1412,7 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: "Close", action: #selector(AppDelegate.closeCurrentTab(_:)), keyEquivalent: "w")
-        windowMenu.addItem(withTitle: "Show Orc", action: #selector(AppDelegate.showOrc(_:)), keyEquivalent: "0")
+        windowMenu.addItem(withTitle: "Show Orc", action: #selector(AppDelegate.showOrc(_:)), keyEquivalent: "")
         NSApp.windowsMenu = windowMenu
 
         NSApp.mainMenu = mainMenu
@@ -1498,7 +1537,6 @@ extension AppDelegate: WKScriptMessageHandler {
             }
             return
         }
-#if ORC_FEEDBACK_RECORDING
         if message.name == FeedbackRecorder.messageName {
             let origin = message.frameInfo.securityOrigin
             guard message.frameInfo.isMainFrame, message.webView === webView,
@@ -1507,7 +1545,6 @@ extension AppDelegate: WKScriptMessageHandler {
             feedbackRecorder?.receive(body, fromBadge: false)
             return
         }
-#endif
         if message.name == AppDelegate.shortcutsMessageName {
             let origin = message.frameInfo.securityOrigin
             guard message.frameInfo.isMainFrame, message.webView === webView,
@@ -1530,12 +1567,31 @@ extension AppDelegate: WKScriptMessageHandler {
             pickProjectFolder()
             return
         }
+        if message.name == AppDelegate.zoomMessageName {
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame,
+                  message.webView === webView || qaWindows.values.contains(where: { $0.webView === message.webView }),
+                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+                  let action = body["action"] as? String else { return }
+            changeZoom(action)
+            return
+        }
         if message.name == qaMessageName {
             receiveQAMessage(message, body: body)
             return
         }
         if message.name == AppDelegate.downloadsMessageName {
             receiveDownloadMessage(message, body: body)
+            return
+        }
+        if message.name == AppDelegate.floatingPanelMessageName {
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, message.webView === webView,
+                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            MainActor.assumeIsolated {
+                handleFloatingPanelMessage(body)
+            }
             return
         }
         guard message.name == AppDelegate.imageContextMessageName,
@@ -1719,7 +1775,7 @@ func downloadEventScript(_ payload: [String: Any]) -> String? {
 
 // Orc.app saves every download straight into the Downloads folder of the Mac
 // it runs on, which is the Mac in front of you even when its Orc is another
-// Mac's over Tailscale. The page that asked shows a notice, and the main
+// Mac's over Orc Connect. The page that asked shows a notice, and the main
 // window keeps it in the bell's list with Show in Finder.
 extension AppDelegate: WKDownloadDelegate {
     func download(
@@ -2047,18 +2103,38 @@ func qaPaneURL(_ value: String) -> URL? {
     return url
 }
 
+/// The sizes ⌘+ and ⌘− step through, as in a browser.
+let zoomLevels: [CGFloat] = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
+
+/// The saved size, or the nearest one Orc offers. Nothing usable saved is 100%.
+func storedZoomLevel(_ value: Any?) -> CGFloat {
+    guard let saved = value as? Double, saved.isFinite, saved > 0 else { return 1 }
+    return zoomLevels.min { abs($0 - CGFloat(saved)) < abs($1 - CGFloat(saved)) } ?? 1
+}
+
+/// The size after `in`, `out` or `reset`, which stays put at either end. Nil
+/// for any other action.
+func zoomLevelAfter(_ action: String, from level: CGFloat) -> CGFloat? {
+    switch action {
+    case "in": return zoomLevels.first { $0 > level } ?? level
+    case "out": return zoomLevels.last { $0 < level } ?? level
+    case "reset": return 1
+    default: return nil
+    }
+}
+
 /// Where the pane goes, from the rectangle the page reported in CSS px with
-/// its origin top left. AppKit's origin is bottom left, so y flips. Nil hides
+/// its origin top left, on a page drawn at `zoom`. AppKit's origin is bottom left, so y flips. Nil hides
 /// the pane: not visible, bad numbers, or less than 40 px either way once
 /// clipped to the content view.
-func qaPaneFrame(_ body: [String: Any], contentSize: CGSize) -> CGRect? {
+func qaPaneFrame(_ body: [String: Any], contentSize: CGSize, zoom: Double = 1) -> CGRect? {
     guard body["visible"] as? Bool == true,
           let x = body["x"] as? Double, let y = body["y"] as? Double,
           let width = body["width"] as? Double, let height = body["height"] as? Double,
           [x, y, width, height].allSatisfy({ $0.isFinite }) else { return nil }
     let minimum = 40.0
     let bounds = CGRect(origin: .zero, size: contentSize)
-    let frame = CGRect(x: x, y: Double(contentSize.height) - y - height, width: width, height: height)
+    let frame = CGRect(x: x * zoom, y: Double(contentSize.height) - (y + height) * zoom, width: width * zoom, height: height * zoom)
         .intersection(bounds)
     guard !frame.isNull, frame.width >= minimum, frame.height >= minimum else { return nil }
     return frame
@@ -2076,6 +2152,11 @@ struct QACutout: Equatable {
     /// tip or a measuring pill: the pointer stays on the page beneath it, so
     /// the page never loses the hover that put the label there.
     var hit: Bool = true
+
+    /// In points, from CSS px on a page drawn at `zoom`.
+    func scaled(by zoom: CGFloat) -> QACutout {
+        QACutout(rect: rect.applying(CGAffineTransform(scaleX: zoom, y: zoom)), radius: radius * zoom, paint: paint, hit: hit)
+    }
 }
 
 // Pins and labels the element inspector places over the pane are cutouts too.
@@ -2440,6 +2521,14 @@ func qaInspectorReply(_ outcome: Result<Any, Error>) -> [String: Any] {
     }
 }
 
+func qaShouldRouteEmbedded(body: [String: Any], activeRunId: String?) -> Bool {
+    guard body["embedded"] as? Bool == true,
+          let runId = body["runId"] as? String,
+          isValidQARunID(runId),
+          let activeRunId else { return false }
+    return activeRunId == runId
+}
+
 extension AppDelegate {
     /// Every orcQa message: main frame on Orc's own origin, from the main web
     /// view or a QA window's page. The pane never registers the handler.
@@ -2464,10 +2553,49 @@ extension AppDelegate {
             // Only a QA window swaps itself for another run's.
             guard let current = qaWindow, let runId = body["runId"] as? String else { return }
             swapQAWindow(current, to: runId)
+        case "embed-close":
+            guard message.webView === webView,
+                  qaShouldRouteEmbedded(body: body, activeRunId: embeddedQASession?.runId) else { return }
+            closeEmbeddedQASession()
         default:
+            // Embedded QA pane commands come only from the main webView with the active runId.
+            if message.webView === webView, body["embedded"] as? Bool == true {
+                guard let runId = body["runId"] as? String, isValidQARunID(runId) else { return }
+                if embeddedQASession?.runId != runId {
+                    // Only an explicit visible viewport or navigate starts a new embedded session;
+                    // delayed hide/state callbacks for an old run never replace the active one.
+                    guard action == "viewport" || action == "navigate",
+                          (action != "viewport" || body["visible"] as? Bool == true) else { return }
+                    openEmbeddedQASession(runId: runId)
+                }
+                embeddedQASession?.receive(action: action, body: body)
+                return
+            }
             // The pane's actions come only from that QA window's own page.
             qaWindow?.receive(action: action, body: body)
         }
+    }
+
+    func openEmbeddedQASession(runId: String) {
+        guard let pageURL = qaPageURL(runId: runId, serverPort: port) else { return }
+        if embeddedQASession?.runId == runId { return }
+        closeEmbeddedQASession()
+        let controller = QAWindowController(
+            embeddedRunId: runId,
+            pageURL: pageURL,
+            hostWindow: window,
+            hostWebView: webView,
+            app: self
+        ) { [weak self] closed in
+            if self?.embeddedQASession === closed { self?.embeddedQASession = nil }
+        }
+        embeddedQASession = controller
+    }
+
+    func closeEmbeddedQASession(group: DispatchGroup? = nil) {
+        guard let session = embeddedQASession else { return }
+        embeddedQASession = nil
+        session.tearDown(group: group)
     }
 
     func openQAWindow(runId: String) {
@@ -2525,17 +2653,27 @@ extension AppDelegate {
     }
 
     // ⌘R reloads the key QA window's pane, or its page when no pane shows;
-    // anywhere else it is the main window's reload, unchanged.
+    // in the main window with a visible embedded QA pane, it reloads that pane.
     @objc func reloadKeyWindow(_ sender: Any?) {
         if let key = NSApp.keyWindow, let qaWindow = qaWindows.values.first(where: { $0.window === key }) {
             qaWindow.reloadFromMenu()
+            return
+        }
+        if NSApp.keyWindow === window, let embedded = embeddedQASession, embedded.hasVisiblePane {
+            embedded.reloadFromMenu()
             return
         }
         reloadUI(sender)
     }
 
     var keyQAWindow: QAWindowController? {
-        NSApp.keyWindow.flatMap { key in qaWindows.values.first { $0.window === key } }
+        if let key = NSApp.keyWindow, let qaWindow = qaWindows.values.first(where: { $0.window === key }) {
+            return qaWindow
+        }
+        if NSApp.keyWindow === window, let embedded = embeddedQASession, embedded.hasVisiblePane {
+            return embedded
+        }
+        return nil
     }
 
     // ⌘⇧C picks an element in the key QA window's browser. It is enabled
@@ -2548,6 +2686,7 @@ extension AppDelegate {
         // The app exits right after this, so give the chat closes a moment
         // to leave; the server is local and answers fast.
         let closing = DispatchGroup()
+        closeEmbeddedQASession(group: closing)
         for qaWindow in qaWindows.values { qaWindow.tearDown(group: closing) }
         _ = closing.wait(timeout: .now() + 0.5)
         qaWindows.removeAll()
@@ -2559,6 +2698,8 @@ extension AppDelegate: NSMenuItemValidation {
     // Every other item stays enabled, as it was before this existed.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(inspectElementInKeyWindow(_:)) { return keyQAWindow != nil }
+        if menuItem.action == #selector(zoomIn(_:)) { return zoomLevelAfter("in", from: zoomLevel) != zoomLevel }
+        if menuItem.action == #selector(zoomOut(_:)) { return zoomLevelAfter("out", from: zoomLevel) != zoomLevel }
         return true
     }
 }
@@ -2698,6 +2839,10 @@ final class QAInspectorOverlay: NSView {
     private var shapes: [QAInspectorShape] = []
     private var palette = qaInspectorPalette(nil)
     private var shapeLayers: [CAShapeLayer] = []
+    /// Points per CSS px, the unit the shapes come in.
+    var scale: CGFloat = 1 {
+        didSet { if scale != oldValue, !shapes.isEmpty { redraw() } }
+    }
     // Overlay-local, in this view's bottom-left coordinates.
     var cutouts: [QACutout] = [] {
         didSet { if cutouts != oldValue { qaApplyCutoutMask(self, cutouts) } }
@@ -2745,7 +2890,7 @@ final class QAInspectorOverlay: NSView {
         shapeLayers.forEach { $0.removeFromSuperlayer() }
         shapeLayers.removeAll()
         guard let layer else { return }
-        var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
+        var flip = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: 0, ty: bounds.height)
         for shape in shapes {
             let mark = CAShapeLayer()
             mark.frame = layer.bounds
@@ -2788,6 +2933,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     let runId: String
     let pageURL: URL
+    let embedded: Bool
     let window: NSWindow
     let webView: WKWebView
     private var browserTabs: [String: QAPaneWebView] = [:]
@@ -2797,10 +2943,13 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         guard let pane, !pane.host.isHidden else { return nil }
         return pane
     }
+    var hasVisiblePane: Bool { !closed && visiblePane != nil }
     private unowned let app: AppDelegate
     private let onClose: (QAWindowController) -> Void
-    // The last rectangle the page reserved, kept until the pane exists.
-    private var paneFrame: CGRect?
+    // The last `viewport` message, kept until the pane exists. Like the
+    // cutouts it is in CSS px, so a new zoom can place the pane again.
+    private var viewport: [String: Any] = [:]
+    private var zoom: CGFloat { webView.pageZoom }
     // The page's last cutouts, in its own coordinates, kept for a pane that
     // does not exist yet or moves later.
     private var cutouts: [QACutout] = []
@@ -2832,6 +2981,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     ) {
         self.runId = runId
         self.pageURL = pageURL
+        self.embedded = false
         self.app = app
         self.onClose = onClose
         let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
@@ -2853,8 +3003,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(app, name: qaMessageName)
         config.userContentController.add(app, name: AppDelegate.downloadsMessageName)
+        config.userContentController.add(app, name: AppDelegate.zoomMessageName)
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         webView = WKWebView(frame: container.bounds, configuration: config)
+        webView.pageZoom = app.zoomLevel
         webView.allowWebInspector()
         webView.autoresizingMask = [.width, .height]
         container.addSubview(webView)
@@ -2878,11 +3030,30 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         webView.load(URLRequest(url: pageURL))
     }
 
+    init(
+        embeddedRunId runId: String,
+        pageURL: URL,
+        hostWindow: NSWindow,
+        hostWebView: WKWebView,
+        app: AppDelegate,
+        onClose: @escaping (QAWindowController) -> Void
+    ) {
+        self.runId = runId
+        self.pageURL = pageURL
+        self.embedded = true
+        self.window = hostWindow
+        self.webView = hostWebView
+        self.app = app
+        self.onClose = onClose
+        super.init()
+        inspectorHandler.controller = self
+    }
+
     func receive(action: String, body: [String: Any]) {
         guard !closed else { return }
         switch action {
         case "viewport":
-            paneFrame = qaPaneFrame(body, contentSize: window.contentView?.bounds.size ?? .zero)
+            viewport = body
             placePane()
         case "cutouts":
             cutouts = qaPaneCutouts(body)
@@ -3012,6 +3183,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     func reloadFromMenu() {
         if let pane = visiblePane {
             pane.reload()
+        } else if embedded {
+            return
         } else if webView.url?.path == pageURL.path {
             webView.reload()
         } else {
@@ -3046,6 +3219,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         installPageScripts(config.userContentController)
         attachInspector(config.userContentController)
         let pane = QAPaneWebView(frame: .zero, configuration: config)
+        pane.pageZoom = zoom
         pane.allowWebInspector()
         pane.allowsBackForwardNavigationGestures = true
         pane.navigationDelegate = self
@@ -3111,9 +3285,20 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
     }
 
+    /// The tested page zooms with the page around it, so a CSS px is the same
+    /// size in both and the page's pins stay on their elements.
+    func setZoom(_ level: CGFloat) {
+        guard !closed else { return }
+        webView.pageZoom = level
+        for pane in browserTabs.values { pane.pageZoom = level }
+        placePane()
+    }
+
     private func placePane() {
         guard let pane else { return }
-        guard let paneFrame else {
+        guard let paneFrame = qaPaneFrame(
+            viewport, contentSize: window.contentView?.bounds.size ?? .zero, zoom: Double(zoom)
+        ) else {
             hidePane(pane)
             return
         }
@@ -3129,6 +3314,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             window.contentView?.addSubview(inspectorOverlay, positioned: .below, relativeTo: gregOverlay)
         }
         inspectorOverlay.frame = paneFrame
+        inspectorOverlay.scale = zoom
         inspectorOverlay.isHidden = false
         applyCutouts()
     }
@@ -3153,14 +3339,14 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         let contentHeight = window.contentView?.bounds.height ?? 0
         let spot = greg.flatMap { greg in
             qaPaneLocalCutouts(
-                [QACutout(rect: greg.rect, radius: 0)],
+                [QACutout(rect: greg.rect, radius: 0).scaled(by: zoom)],
                 paneFrame: gregOverlay.frame,
                 contentHeight: contentHeight,
                 flipped: gregOverlay.isFlipped
             ).first?.rect
         }
         let shownFace = greg?.face == faceURL ? face : nil
-        let drawn = qaPaneCutoutsDrawn(cutouts, faceShown: spot != nil && shownFace != nil)
+        let drawn = qaPaneCutoutsDrawn(cutouts, faceShown: spot != nil && shownFace != nil).map { $0.scaled(by: zoom) }
         pane.host.cutouts = qaPaneLocalCutouts(
             drawn,
             paneFrame: pane.host.frame,
@@ -3229,10 +3415,17 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     // The detail is JSON from JSONSerialization, and only the QA page itself
-    // hears it.
+    // (or the main shell host for an embedded session) hears it.
     private func send(_ detail: [String: Any]) {
-        guard !closed, webView.url?.path == pageURL.path, webView.url?.port == pageURL.port,
-              let script = qaBrowserEventScript(detail) else { return }
+        guard !closed else { return }
+        var payload = detail
+        if embedded {
+            guard webView.url?.host == pageURL.host, webView.url?.port == pageURL.port else { return }
+            payload["runId"] = runId
+        } else {
+            guard webView.url?.path == pageURL.path, webView.url?.port == pageURL.port else { return }
+        }
+        guard let script = qaBrowserEventScript(payload) else { return }
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
@@ -3271,8 +3464,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
     }
 
-    // `rect` is in CSS px from the pane's top left, which is the web view's
-    // own (flipped) coordinates; the part outside the pane is left out.
+    // `rect` is in CSS px from the pane's top left, which the zoom turns into the
+    // web view's own (flipped) coordinates; the part outside the pane is left out.
     private func capturePane(rect: CGRect? = nil, _ completion: @escaping (NSImage?, String?) -> Void) {
         guard let pane = visiblePane, pane.url != nil else {
             completion(nil, "No page is showing in the browser.")
@@ -3280,7 +3473,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         }
         var configuration: WKSnapshotConfiguration?
         if let rect {
-            let shown = rect.intersection(pane.bounds)
+            let shown = rect.applying(CGAffineTransform(scaleX: zoom, y: zoom)).intersection(pane.bounds)
             guard !shown.isNull, shown.width >= 1, shown.height >= 1 else {
                 completion(nil, "The element is outside the browser's view.")
                 return
@@ -3336,6 +3529,12 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         gregOverlay.removeFromSuperview()
         inspectorOverlay.clear()
         inspectorOverlay.removeFromSuperview()
+        if embedded {
+            if let responder = window.firstResponder as? NSView, responder.isDescendant(of: window.contentView ?? webView), responder !== webView {
+                window.makeFirstResponder(webView)
+            }
+            return
+        }
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: qaMessageName)
         webView.navigationDelegate = nil
@@ -3466,7 +3665,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         greg = nil
         faceURL = nil
         face = nil
-        paneFrame = nil
+        viewport = [:]
         for id in Array(browserTabs.keys) where id != Self.qaTabID { closeBrowserTab(id) }
         selectBrowserTab(Self.qaTabID)
         placePane()
@@ -3674,8 +3873,8 @@ final class PathDropWebView: WKWebView {
 
 // MARK: - Image clipboard
 
-/// Puts a copied image on the pasteboard as its downloaded bytes. An NSImage
-/// is written as a TIFF, which keeps only the first frame of an animated GIF.
+/// Puts a copied image on the pasteboard as its downloaded bytes, which keep an
+/// animation, plus a TIFF of the still or first frame for apps that take only that.
 enum ImageClipboard {
     static let fileDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("orc-copied-image", isDirectory: true)
@@ -3688,7 +3887,7 @@ enum ImageClipboard {
     ) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let sourceType = CGImageSourceGetType(source) as String?,
-              let tiff = NSImage(data: data)?.tiffRepresentation else { return false }
+              let tiff = stillTIFF(of: source, data: data) else { return false }
 
         let item = NSPasteboardItem()
         item.setData(data, forType: NSPasteboard.PasteboardType(sourceType))
@@ -3704,6 +3903,15 @@ enum ImageClipboard {
 
         pasteboard.clearContents()
         return pasteboard.writeObjects([item])
+    }
+
+    // NSImage encodes every frame of an animated WebP, which blocked the main
+    // thread for 20 seconds or more on a screen recording. A single image stays
+    // with NSImage, which applies the EXIF orientation that ImageIO leaves out.
+    private static func stillTIFF(of source: CGImageSource, data: Data) -> Data? {
+        guard CGImageSourceGetCount(source) > 1 else { return NSImage(data: data)?.tiffRepresentation }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+            .flatMap { NSBitmapImageRep(cgImage: $0).tiffRepresentation }
     }
 
     private static func writeFile(_ data: Data, filename: String, type: String, in directory: URL) -> URL? {
@@ -3726,7 +3934,360 @@ enum ImageClipboard {
     }
 }
 
+// MARK: - Plugin floating panels
+
+private final class FloatingPanelWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+private final class FloatingPanelMessageProxy: NSObject, WKScriptMessageHandler {
+    private weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+final class FloatingPanelWebView: WKWebView {
+    private var dragStart: NSPoint?
+    private var panelStart: NSPoint?
+    private var moving = false
+    private var dragAllowed = false
+    var onDragFinished: ((NSPoint) -> Void)?
+    var dragRect: NSRect = .zero
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStart = NSEvent.mouseLocation
+        panelStart = window?.frame.origin
+        moving = false
+        let point = convert(event.locationInWindow, from: nil)
+        let domPoint = NSPoint(x: point.x, y: isFlipped ? point.y : (bounds.height - point.y))
+        dragAllowed = !dragRect.isEmpty && dragRect.contains(domPoint)
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragAllowed, let dragStart, let panelStart, let window else {
+            return super.mouseDragged(with: event)
+        }
+        let now = NSEvent.mouseLocation
+        let dx = now.x - dragStart.x
+        let dy = now.y - dragStart.y
+        if !moving, hypot(dx, dy) < 4 { return super.mouseDragged(with: event) }
+        if !moving {
+            evaluateJavaScript("window.__orcFloatingPanelDragged && window.__orcFloatingPanelDragged()", completionHandler: nil)
+        }
+        moving = true
+        window.setFrameOrigin(NSPoint(x: panelStart.x + dx, y: panelStart.y + dy))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let dragged = moving
+        let finalOrigin = window?.frame.origin
+        dragStart = nil
+        panelStart = nil
+        moving = false
+        dragAllowed = false
+        super.mouseUp(with: event)
+        if dragged {
+            evaluateJavaScript("window.__orcFloatingPanelDragEnded && window.__orcFloatingPanelDragEnded()", completionHandler: nil)
+            if let finalOrigin {
+                onDragFinished?(finalOrigin)
+            }
+        }
+    }
+}
+
+@MainActor
+final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    let id: String
+    let path: String
+    private let panel: FloatingPanelWindow
+    private let webView: FloatingPanelWebView
+    private let onMessage: ([String: Any]) -> Void
+    private var loaded = false
+    private var anchorRight = true
+    private var anchorBottom = true
+    private var screenObserver: NSObjectProtocol?
+
+    private var originDefaultsKey: String { "orc.floatingPanel.\(id).origin" }
+    private var anchorDefaultsKey: String { "orc.floatingPanel.\(id).anchor" }
+
+    private var panelURL: URL? {
+        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
+        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+
+    init(id: String, path: String, width: CGFloat, height: CGFloat, onMessage: @escaping ([String: Any]) -> Void) {
+        self.id = id
+        self.path = path
+        self.onMessage = onMessage
+        let clampedW = min(max(width.rounded(), 60), 560)
+        let clampedH = min(max(height.rounded(), 32), 760)
+        let frame = NSRect(x: 0, y: 0, width: clampedW, height: clampedH)
+        panel = FloatingPanelWindow(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        panel.level = .floating
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isMovableByWindowBackground = false
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+
+        let config = WKWebViewConfiguration()
+        config.applicationNameForUserAgent = "OrcApp"
+        webView = FloatingPanelWebView(frame: frame, configuration: config)
+        super.init()
+        webView.allowWebInspector()
+        config.userContentController.add(FloatingPanelMessageProxy(self), name: AppDelegate.floatingPanelMessageName)
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.navigationDelegate = self
+        webView.autoresizingMask = [.width, .height]
+        webView.onDragFinished = { [weak self] origin in
+            self?.handleDragFinished(origin)
+        }
+        panel.contentView = webView
+        loadAnchor()
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.clampAndPersist(save: false)
+            }
+        }
+    }
+
+    deinit {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+    }
+
+    private func loadAnchor() {
+        if let saved = UserDefaults.standard.dictionary(forKey: anchorDefaultsKey) {
+            anchorRight = (saved["right"] as? Bool) ?? true
+            anchorBottom = (saved["bottom"] as? Bool) ?? true
+        }
+    }
+
+    private func saveOriginAndAnchor(_ frame: NSRect) {
+        let area = visibleFrame(for: frame)
+        anchorRight = frame.midX >= area.midX
+        anchorBottom = frame.midY <= area.midY
+        UserDefaults.standard.set(
+            ["x": Double(frame.origin.x), "y": Double(frame.origin.y)],
+            forKey: originDefaultsKey
+        )
+        UserDefaults.standard.set(
+            ["right": anchorRight, "bottom": anchorBottom],
+            forKey: anchorDefaultsKey
+        )
+    }
+
+    private func visibleFrame(for frame: NSRect) -> NSRect {
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if let match = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return match.visibleFrame
+        }
+        return (panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func clampedFrame(_ frame: NSRect) -> NSRect {
+        let area = visibleFrame(for: frame)
+        let pad: CGFloat = 12
+        var next = frame
+        next.origin.x = min(max(next.origin.x, area.minX + pad), max(area.minX + pad, area.maxX - next.width - pad))
+        next.origin.y = min(max(next.origin.y, area.minY + pad), max(area.minY + pad, area.maxY - next.height - pad))
+        return next
+    }
+
+    private func handleDragFinished(_ origin: NSPoint) {
+        var frame = panel.frame
+        frame.origin = origin
+        let clamped = clampedFrame(frame)
+        panel.setFrame(clamped, display: true)
+        saveOriginAndAnchor(clamped)
+        send(["type": "anchor", "right": anchorRight, "bottom": anchorBottom])
+    }
+
+    private func clampAndPersist(save: Bool) {
+        let clamped = clampedFrame(panel.frame)
+        panel.setFrame(clamped, display: true)
+        if save { saveOriginAndAnchor(clamped) }
+    }
+
+    func show() {
+        guard let url = panelURL else { return }
+        if !loaded || webView.url == nil {
+            loaded = true
+            webView.load(URLRequest(url: url))
+        }
+        if !panel.isVisible {
+            var frame = panel.frame
+            if let saved = UserDefaults.standard.dictionary(forKey: originDefaultsKey),
+               let x = saved["x"] as? Double,
+               let y = saved["y"] as? Double {
+                frame.origin = NSPoint(x: x, y: y)
+            } else {
+                let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                frame.origin = NSPoint(x: area.maxX - frame.width - 24, y: area.minY + 24)
+            }
+            panel.setFrame(clampedFrame(frame), display: true)
+        }
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+    }
+
+    func close() {
+        panel.orderOut(nil)
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+
+    func resize(width: CGFloat, height: CGFloat) {
+        let old = panel.frame
+        let area = visibleFrame(for: old)
+        let maxHeight = max(48, area.height - 24)
+        let maxWidth = max(120, min(560, area.width - 24))
+        let w = min(max(width.rounded(), 60), maxWidth)
+        let h = min(max(height.rounded(), 36), maxHeight)
+        let x = anchorRight ? (old.maxX - w) : old.minX
+        let y = anchorBottom ? old.minY : (old.maxY - h)
+        let next = clampedFrame(NSRect(x: x, y: y, width: w, height: h))
+        panel.setFrame(next, display: true)
+    }
+
+    func setDragRect(_ rect: NSRect) {
+        webView.dragRect = rect
+    }
+
+    func send(_ payload: [String: Any]) {
+        guard let url = webView.url, isPanelURL(url),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('\(AppDelegate.floatingPanelEventName)', {detail: \(json)}))",
+            completionHandler: nil
+        )
+    }
+
+    private func isPanelURL(_ url: URL) -> Bool {
+        url.scheme == baseURL.scheme && url.host == baseURL.host && url.port == port && url.path == path
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, message.webView === webView,
+              origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
+              message.frameInfo.request.url?.path == path,
+              let body = message.body as? [String: Any] else { return }
+        var enriched = body
+        enriched["id"] = id
+        onMessage(enriched)
+    }
+
+    func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = action.request.url else { return decisionHandler(.cancel) }
+        if isPanelURL(url) || action.targetFrame?.isMainFrame == false { return decisionHandler(.allow) }
+        if url.scheme == "http" || url.scheme == "https" { openExternalURL(url, serverPort: port) }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        send(["type": "anchor", "right": anchorRight, "bottom": anchorBottom])
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loaded = false }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loaded = false
+    }
+}
+
+extension AppDelegate {
+    @MainActor
+    fileprivate func handleFloatingPanelMessage(_ body: [String: Any]) {
+        guard let action = body["action"] as? String else { return }
+        switch action {
+        case "show":
+            guard let id = body["id"] as? String, !id.isEmpty,
+                  let path = body["path"] as? String, path.hasPrefix("/"), !path.hasPrefix("//") else { return }
+            let width = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? 120)
+            let height = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 48)
+            if let existing = floatingPanels[id], existing.path == path {
+                existing.resize(width: width, height: height)
+                existing.show()
+                return
+            }
+            floatingPanels[id]?.close()
+            let panel = PluginFloatingPanel(id: id, path: path, width: width, height: height) { [weak self] message in
+                self?.handleFloatingPanelMessage(message)
+            }
+            floatingPanels[id] = panel
+            panel.show()
+        case "hide":
+            guard let id = body["id"] as? String else { return }
+            floatingPanels[id]?.hide()
+        case "close":
+            guard let id = body["id"] as? String else { return }
+            floatingPanels.removeValue(forKey: id)?.close()
+        case "resize":
+            guard let id = body["id"] as? String, let panel = floatingPanels[id] else { return }
+            let width = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? 120)
+            let height = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 48)
+            panel.resize(width: width, height: height)
+        case "setDragRect":
+            guard let id = body["id"] as? String, let panel = floatingPanels[id] else { return }
+            let x = CGFloat((body["x"] as? NSNumber)?.doubleValue ?? 0)
+            let y = CGFloat((body["y"] as? NSNumber)?.doubleValue ?? 0)
+            let w = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? 0)
+            let h = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 0)
+            panel.setDragRect(NSRect(x: x, y: y, width: max(0, w), height: max(0, h)))
+        case "send":
+            guard let id = body["id"] as? String, let payload = body["payload"] as? [String: Any] else { return }
+            floatingPanels[id]?.send(payload)
+        case "focusMain":
+            let fragment = (body["fragment"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            navigate(toFragment: fragment, foreground: true)
+        case "openExternal":
+            guard let raw = body["url"] as? String,
+                  let url = URL(string: raw),
+                  url.scheme == "http" || url.scheme == "https" else { return }
+            openExternalURL(url, serverPort: port)
+        case "event":
+            sendPageEvent(AppDelegate.floatingPanelEventName, body)
+        default:
+            break
+        }
+    }
+}
+
 // MARK: - Entry point
+
+if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--transcribe-audio" {
+    exit(FeedbackFileTranscriber.runCLI(args: Array(CommandLine.arguments.dropFirst(2))))
+}
 
 let existingInstance = NSRunningApplication.runningApplications(withBundleIdentifier: "com.orc.app")
     .first {

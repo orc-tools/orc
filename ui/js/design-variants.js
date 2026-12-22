@@ -39,7 +39,7 @@ function paintVariantRow(row, variant, index, total, state) {
   const roundDefault = validDesignVariation(state.designVariation);
   const effective = validDesignVariation(variant.variation || roundDefault);
   const overridden = Boolean(variant.variation && variant.variation !== roundDefault);
-  const painted = JSON.stringify([index, total, variant, roundDefault, state.hidden, state.unavailable]);
+  const painted = JSON.stringify([index, total, variant, roundDefault, state.hidden, state.unavailable, state.catalogue]);
   if (row.dataset.painted === painted) return;
   row.dataset.painted = painted;
   const letter = DESIGN_LETTERS[index] || String(index + 1);
@@ -48,7 +48,7 @@ function paintVariantRow(row, variant, index, total, state) {
   row.querySelector('.nc-design-letter').textContent = letter;
   row.querySelector('orc-model-picker').selection = {
     agent: variant.agent, model: variant.model, effort: variant.effort, fast: variant.fast,
-    hidden: state.hidden, unavailable: state.unavailable,
+    catalogue: state.catalogue, hidden: state.hidden, unavailable: state.unavailable,
   };
   const slider = row.querySelector('orc-effort-slider');
   const showEffort = variant.takesEffort || Boolean(variant.fixedEffort);

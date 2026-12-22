@@ -1,0 +1,23 @@
+{
+  "apiVersion": 3,
+  "id": "sporelight",
+  "name": "Sporelight",
+  "icon": "icon.png",
+  "version": "1.0.0",
+  "description": "A crystal lake, luminous mushrooms and a curious axolotl.",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "sporelight",
+      "label": "Sporelight",
+      "description": "Work by the glow of an underground lake. Best after dark.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "favicon": "icon.png",
+      "scene": "scene.bundle.js"
+    }
+  },
+  "build": { "scene": "scene.js" }
+}

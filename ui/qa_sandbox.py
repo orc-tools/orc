@@ -2,7 +2,8 @@
 
 Uses Anthropic's ``@anthropic-ai/sandbox-runtime`` bundled into
 ``lib/qa-sandbox.cjs`` so QA commands and interactive shells run with:
-- localhost-only networking (``127.0.0.1``, ``localhost``, ``::1``)
+- localhost-only networking (``127.0.0.1``, ``localhost``, ``::1``), or only the
+  sites a caller names: Automations scripts run here too
 - a read-only checkout directory
 - ephemeral per-step scratch writes (``$HOME`` / ``$TMPDIR``)
 - read denies on host credential directories/files
@@ -30,6 +31,7 @@ from urllib.parse import quote
 import run_terminal
 
 MIN_NODE_VERSION = (22, 12)
+PROXY_NODE_VERSIONS = "22.21 or 24.5"
 ENGINE_NAME = "sandbox-runtime"
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL")
@@ -69,7 +71,7 @@ _NODE_FALLBACKS = (
 
 _check_lock = threading.Lock()
 _check_cache: dict[tuple[str, str, float], dict[str, Any]] = {}
-_node_cache: str | None = None
+_node_cache: dict[bool, str] = {}
 
 _shells_lock = threading.RLock()
 _qa_shells: dict[tuple[str, str], tuple[run_terminal.Shell, list[str]]] = {}
@@ -140,6 +142,7 @@ def _node_candidates() -> list[str]:
         for pattern in (
             ".local/share/mise/installs/node/*/bin/node",
             ".nvm/versions/node/*/bin/node",
+            ".asdf/installs/nodejs/*/bin/node",
         ):
             for match in sorted(glob.glob(os.path.join(home, pattern)), reverse=True):
                 add(match)
@@ -148,20 +151,27 @@ def _node_candidates() -> list[str]:
     return direct + shims
 
 
-def find_node() -> str | None:
-    """Return a Node.js >= 22.12 executable path (resolving shims), or None."""
-    global _node_cache
+def _fetches_through_proxy(version: tuple[int, ...]) -> bool:
+    """Whether this Node's ``fetch`` can use ``NODE_USE_ENV_PROXY``, which the
+    sandbox needs: its filtered proxy is the only way out."""
+    return version >= (24, 5) or (22, 21) <= version < (23,)
+
+
+def find_node(proxy: bool = False) -> str | None:
+    """Return a Node.js >= 22.12 executable path (resolving shims), or None.
+    ``proxy`` asks for one whose ``fetch`` can reach allowed sites."""
     with _check_lock:
-        cached = _node_cache
+        cached = _node_cache.get(proxy)
     if cached and os.path.isfile(cached) and os.access(cached, os.X_OK):
         return cached
     for candidate in _node_candidates():
         if not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
             continue
         probed = _probe_node(candidate)
-        if probed is not None and probed[0] >= MIN_NODE_VERSION:
+        if (probed is not None and probed[0] >= MIN_NODE_VERSION
+                and (not proxy or _fetches_through_proxy(probed[0]))):
             with _check_lock:
-                _node_cache = probed[1]
+                _node_cache[proxy] = probed[1]
             return probed[1]
     return None
 
@@ -177,10 +187,9 @@ def _base_status(available: bool, reason: str | None = None) -> dict[str, Any]:
 
 
 def clear_cache() -> None:
-    global _node_cache
     with _check_lock:
         _check_cache.clear()
-        _node_cache = None
+        _node_cache.clear()
 
 
 def availability() -> dict[str, Any]:
@@ -320,8 +329,11 @@ def _deny_read_paths() -> list[str]:
     return paths
 
 
-def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[str, Any]:
-    """Build the SandboxRuntimeConfig dictionary for @anthropic-ai/sandbox-runtime."""
+def sandbox_config(scratch_dir: str, checkout_dir: str | None = None,
+                   domains: list[str] | None = None) -> dict[str, Any]:
+    """Build the SandboxRuntimeConfig dictionary for @anthropic-ai/sandbox-runtime.
+    ``domains`` replaces localhost: the command reaches those sites and nothing
+    on this computer."""
     real_scratch = os.path.realpath(scratch_dir)
     deny_write: list[str] = []
     if checkout_dir:
@@ -331,10 +343,10 @@ def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[st
     return {
         "allowPty": True,
         "network": {
-            "allowedDomains": ["localhost", "127.0.0.1", "[::1]"],
+            "allowedDomains": ["localhost", "127.0.0.1", "[::1]"] if domains is None else list(domains),
             "deniedDomains": [],
             "strictAllowlist": True,
-            "allowLocalBinding": True,
+            "allowLocalBinding": domains is None,
             # Only sockets the step makes in its own scratch; host sockets
             # (ssh-agent, Docker) stay out of reach. macOS only.
             "allowUnixSockets": [real_scratch],
@@ -349,7 +361,8 @@ def sandbox_config(scratch_dir: str, checkout_dir: str | None = None) -> dict[st
 
 def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bool,
                           extra: dict[str, str] | None = None, *,
-                          writable_scratch: str | None = None) -> tuple[str, str, dict[str, str], list[str]]:
+                          writable_scratch: str | None = None,
+                          domains: list[str] | None = None) -> tuple[str, str, dict[str, str], list[str]]:
     status = availability()
     if not status["available"]:
         raise SandboxError(status["reason"] or "QA sandbox is unavailable.")
@@ -361,7 +374,7 @@ def _create_session_files(cwd: str, urls: dict[str, str] | None, interactive: bo
         fd, cfg_path = tempfile.mkstemp(prefix="orc-qa-cfg-", suffix=".json")
         paths.append(cfg_path)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            config = sandbox_config(scratch_dir, cwd)
+            config = sandbox_config(scratch_dir, cwd, domains)
             if writable_scratch:
                 # Stack tests run in a disposable checkout, never the QA checkout.
                 root = os.path.realpath(writable_scratch)
@@ -385,12 +398,14 @@ def prepare_run(
     urls: dict[str, str] | None = None,
     extra: dict[str, str] | None = None,
     *, writable_scratch: str | None = None,
+    domains: list[str] | None = None,
 ) -> tuple[list[str], dict[str, str], list[str]]:
-    """Prepare ``(argv, env, cleanup_paths)`` to run a one-shot sandboxed command."""
+    """Prepare ``(argv, env, cleanup_paths)`` to run a one-shot sandboxed command.
+    ``env["HOME"]`` is its scratch folder, the only place it can write."""
     node = find_node()
     bundle = bundle_path()
     _, cfg_path, env, paths = _create_session_files(cwd, urls, interactive=False, extra=extra,
-                                                    writable_scratch=writable_scratch)
+                                                    writable_scratch=writable_scratch, domains=domains)
     if not node or not os.path.isfile(bundle):
         cleanup_paths(paths)
         raise SandboxError("QA sandbox runtime is unavailable.")

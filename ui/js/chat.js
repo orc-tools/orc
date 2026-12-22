@@ -10,27 +10,33 @@ import './account-toggle.js';
 import './fast-toggle.js';
 import { undoSettingChange } from './chat-settings.js';
 import { syncStack } from './stack-health.js';
-import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup, requestLiveDeploymentEdit } from './settings-state.js';
+import { PROACTIVE_PLANNING_SETTINGS_HASH, SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup, requestLiveDeploymentEdit } from './settings-state.js';
 import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
-import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, linkHtml, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, mergeWrappingUp, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
+import { $, CHAT_KEY, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, linkHtml, mediaRoute, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, pushedMerge, mergeWrappingUp, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText } from './core.js';
 import { bindReproduce, stageReportFiles } from './reproduce.js';
-import { ATTACH_ACCEPT, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { ATTACH_ACCEPT, ATTACH_LABEL, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills-state.js';
 import { knownRun, runRefHtml, runRefsHtml, runRefsKey } from './run-refs.js';
+import { linearBadgeHtml, linearIssue } from './linear-issues.js';
 import { selectReview } from './review-panel.js';
 import { openQueueDialog, postOpenTerminal, resumeId } from './dialogs.js';
+import { openBranchFile } from './diff-panel-state.js';
 import { openRunFile, fileReferencePath, fileReferenceLines } from './files-panel.js';
 import { bindChatLinkMenu } from './chat-link-menu.js';
-import { buildProgressHtml, deployFixRequest, deployRowHtml, openDeployLog } from './deploy-card.js';
-import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, isVideoAttachment, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
-import { EFFORT_NAMES, JOBS, LEAD, PICTURE_TOOLS } from './orchestrate-routes.js';
-import { agentAccountNamesMap, agentAccountsMap, launchFastControlState, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, sessionModelBadgeHtml, switchDividerLabel } from './launch-options.js';
+import { buildProgressHtml, deployAttemptKey, deployFixRequest, deployRowHtml, isDeployFixTurn, openDeployLog } from './deploy-card.js';
+import { toggleWatch, watchRowHtml } from './watch-card.js';
+import { selectingTextIn } from './chat-card.js';
+import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentUrl, chatRows, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, isAudioAttachment, isVideoAttachment, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, windowStart, workLabel, workLogState } from './chat-timeline.js';
+import { EFFORT_NAMES, JOBS, JOB_VERBS, PICTURE_TOOLS, jobRole } from './orchestrate-routes.js';
+import { harnessMark, modelAgent } from './agent-marks.js';
+import { agentAccountNamesMap, agentAccountsMap, ncAgents, ncDefaultAgent, runModelLabel, sessionModelBadge, proactivePlanning, sessionModelPillHtml, switchDividerLabel } from './launch-options.js';
 import { knownHarness } from './harnesses.js';
 import { createLaunchSelection, launchModelFor, projectCloudAvailability } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
-import { isDesignRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressChoice, prAddressRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, stalledRun, tasksRunning, tasksWaitingText, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { isDesignRun, isLocalReviewRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isMerged, isPlanReady, isPlanRevealPending, isPlanningComplete, isSidebarDone, limitResumeText, manualStepsDue, openManualSteps, pairedPlanOf, hasOpenPullRequest, prBodyPending, prHasUnpushedCommits, prAddressBlocker, prAddressChoice, prAddressRequest, prSuggestionsRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleText, showsWaitingOnYou, stalledRun, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { backgroundPart, createRunBanner } from './run-banner.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
 import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes-model.js';
 import { clearRunWarning, isSettledByHand, settleWithScene, stepsWarningShown } from './filters.js';
@@ -42,10 +48,11 @@ import { CLOSE_ICON } from './toast.js';
 import { applyManualStepsCount, effectiveOpenSteps, manualStepsCard, releaseManualStepsHold } from './manual-steps-state.js';
 import { renderSecretRequests } from './secrets.js';
 import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
-import { notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
-import { prFooterEligible } from './pr-panel-state.js';
-import { SHEET_MEDIA } from './layout-media.js';
-import { followPullRequests, prCardHtml, prStatuses, setAddressChoice } from './chat-pr-card.js';
+import { REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
+import { prFooterEligible, prPanelSheet } from './pr-panel-state.js';
+import { mergeButtonShown, mergeOffer, mergePullRequest, pickMergeMethod } from './chat-pr-merge.js';
+import { followPullRequests, markSuggestionsSent, pickSuggestion, prCardHtml, prStatuses, rereadPullRequest, setAddressChoice } from './chat-pr-card.js';
+import { SLACK_CHANNEL_RE, applyFormat, channelOf, closeSlackAsk, forgetSlackOffer, insertMention, linkSelection, mentionBefore, mentionPlace, mentionQuery, openSlackAsk, rememberSlackPost, restoreSelection, saveSelection, slackDraft, slackEditorKeydown, slackEditorPaste, slackMarkdown, slackOffer, slackPeople, slackPostFor } from './chat-slack-ask.js';
 import { groupPullRequests, openPrWork } from './pr-status.js';
 import { ASSET_ICONS, onRunDiffFiles, resolveRunAsset, runAssets, runDiffFiles } from './assets-state.js';
 import { openAssetClips, openRunAsset, bindDictation, cancelDictation, canFinishDictation, finishDictation, ensureLaunchControls } from './secondary-screens.js';
@@ -55,6 +62,7 @@ import { chatDetailsExtension } from './chat-details.js';
 import { USER_MARKDOWN_TOKENIZER, replaceOutsideCode } from './user-markdown.js';
 import { reducedMotion } from './motion.js';
 import { liveEventsWatchRun, onLiveEvent, setLiveChatRun } from './live-events.js';
+import { fileManagerName } from './platform.js';
 
 let manualStepsMod = null;
 let manualStepsLoading = null;
@@ -88,6 +96,7 @@ const POLL_IDLE_MS = 3000;
 const POLL_WORKING_SSE_MS = 10000;
 const POLL_IDLE_SSE_MS = 30000;
 const POLL_HIDDEN_MS = 5000;
+const LIVE_EVENT_COALESCE_MS = 40;
 // A sent message stays on screen as "sent" until the transcript records it.
 const OUTBOX_TTL_MS = 30000;
 // A message handed to a busy turn reaches the transcript only at the agent's
@@ -107,7 +116,9 @@ const glideDurationMs = distance =>
 const SESSIONS_MAX = 32;
 const MAX_CACHED_LISTS = 8;
 const LIVE_SSE_STATUSES = new Set(['running', 'awaiting-gate', 'merging', 'merging-to-parent', 'escalated']);
-const isLiveSseRun = run => Boolean(run?.pending || LIVE_SSE_STATUSES.has(run?.meta?.status));
+// A merged run still pushing keeps its stream, so Settle shows when the push ends.
+const isLiveSseRun = run => Boolean(run?.pending || LIVE_SSE_STATUSES.has(run?.meta?.status)
+  || (run?.meta && mergeWrappingUp(run.meta)));
 const ICON = (body, extra = '') => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra}>${body}</svg>`;
 // Auto merge's ship, for its badges here and its package's buttons.
 export const SHIP_PATHS = [
@@ -205,6 +216,7 @@ export function prefetchChat(runId) {
 
 let mounted = null;   // { runId, root, session, run, view: {working, starting, mode} }
 let pollTimer = 0;
+let pollDueAt = 0;
 let polling = false;
 let pollAgain = false;
 let pollController = null;
@@ -249,11 +261,15 @@ function unmountChat() {
       cachedChatLists.delete(cachedChatLists.keys().next().value);
     }
   }
+  mounted.turnsNav?.remove();
   mounted = null;
   setLiveChatRun(null);
   previous.dispose();
+  previous.banner.dispose();
   pollController?.abort();
   clearTimeout(pollTimer);
+  pollTimer = 0;
+  pollDueAt = 0;
   syncTicker(false);
 }
 
@@ -281,23 +297,6 @@ export function mountChat(run, container) {
     <details class="stack-chat" hidden><summary data-stack-summary>Stack health</summary>
       <section class="stack-health" aria-label="Stack health" hidden></section></details>
     <div class="chat-body">
-      <div class="chat-turns-nav" hidden>
-        <div class="chat-turns-pill" role="group" aria-label="Conversation turns">
-          <button type="button" class="chat-turns-step" data-turn-step="-1" aria-label="Previous turn" title="Previous turn">${ICONS.up}</button>
-          <button type="button" class="chat-turns-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-turns-popover">
-            <span class="chat-turns-label">Turns · <span class="chat-turns-pos"></span></span>
-            ${ICONS.chevronDown}
-          </button>
-          <button type="button" class="chat-turns-step" data-turn-step="1" aria-label="Next turn" title="Next turn">${ICONS.down}</button>
-        </div>
-        <div id="chat-turns-popover" class="chat-turns-popover" role="dialog" aria-label="Conversation turns" hidden>
-          <div class="chat-turns-pop-head">
-            <span class="chat-turns-pop-title">Conversation turns</span>
-            <span class="chat-turns-pop-count"></span>
-          </div>
-          <ol class="chat-turns-list"></ol>
-        </div>
-      </div>
       <div class="chat-scroll">
         <div class="chat-lane chat-rows" role="log" aria-live="off" aria-label="Conversation with ${esc(agent)}"></div>
       </div>
@@ -323,12 +322,14 @@ export function mountChat(run, container) {
         <div class="chat-flashcard" role="region" aria-label="Flashcard" hidden><orc-button variant="primary" size="compact" data-chat-action="show-calendar">Show in Calendar</orc-button></div>
       </div>
       <div class="chat-done" role="region" aria-label="Run done" hidden><div class="chat-done-copy"><div class="chat-done-head"><p class="chat-done-say">This run is done.</p><span class="chat-done-sep" aria-hidden="true">·</span><span class="chat-done-stages" aria-label="Finish stages"><span class="chat-stage-done">Built</span><span aria-hidden="true">→</span><span class="chat-stage-current" aria-current="step">Delivered</span><span aria-hidden="true">→</span><span>Settled</span></span></div><p class="chat-done-note">Closes its session, terminals and worktree; keeps the branch and PR.</p></div><span class="chat-done-actions"><orc-icon-button class="chat-done-dismiss" size="compact" label="Dismiss" data-chat-action="dismiss-done">${CLOSE_ICON}</orc-icon-button><orc-button class="chat-done-settle" variant="ghost" size="compact" data-chat-action="settle" hidden>Settle</orc-button><orc-button class="chat-done-main" variant="primary" size="compact" data-chat-action="settle">Settle</orc-button><span class="chat-done-push" hidden></span></span></div>
+      <div class="chat-next-stack chat-follow-row" role="region" aria-label="Next in this stack" hidden><p class="chat-follow-row-copy"><span class="chat-follow-row-say">Next in this stack</span><span class="chat-next-stack-pr"></span><span class="chat-next-stack-meta chat-follow-row-meta"></span></p><orc-button class="chat-next-stack-open" variant="ghost" size="compact" data-chat-action="review-next">Review next</orc-button></div>
       <p class="chat-ship-hold" role="status" hidden></p>
       <p class="chat-ship-missing" role="status" hidden>${ICONS.error}<span>${esc(agent)} stopped before opening Ship, so there is no Yeet or Merge button yet. Ask it to finish Ship.</span></p>
       <p class="chat-tasks-waiting" role="status" hidden></p>
       <ul id="chat-subagents-list" class="chat-subagents-list" aria-label="Subagent details" hidden></ul>
-      <div class="chat-review-round" hidden><button type="button" class="chat-review-round-chip" data-chat-action="review-round">Re-check the PR<span class="chat-review-round-news"></span></button></div>
+      <div class="chat-review-round chat-follow-row" role="region" aria-label="New on this PR" hidden><p class="chat-follow-row-copy"><span class="chat-follow-row-say">New on this PR</span><span class="chat-review-round-news chat-follow-row-meta"></span></p><orc-button class="chat-review-round-open" variant="ghost" size="compact" data-chat-action="review-round">Re-review</orc-button></div>
       <div id="chat-switcher" class="chat-switcher" role="dialog" aria-label="Switch model or account" hidden></div>
+      <div class="run-banner" hidden></div>
       ${promptComposerHtml({ id: 'chat-prompt', label: `Message ${agent}`, rows: 2,
                              placeholder: `Reply to ${agent}…`, footer: `
         <span class="chat-composer-info">
@@ -338,11 +339,15 @@ export function mountChat(run, container) {
         </span>
         <span class="chat-actions">
           <span class="chat-plugin-actions"></span>
-          <orc-icon-button id="chat-attach" label="Attach images or videos" size="compact">${ICONS.attach}</orc-icon-button>
+          <orc-icon-button id="chat-attach" label="${ATTACH_LABEL}" size="compact">${ICONS.attach}</orc-icon-button>
           <input id="chat-attach-input" type="file" accept="${ATTACH_ACCEPT}" multiple hidden>
           <span class="chat-submit">
-            <orc-button id="chat-stop" variant="ghost" size="compact" hidden>Stop</orc-button>
+            <orc-button id="chat-stop" variant="ghost" size="compact" hidden><span class="chat-stop-mark" aria-hidden="true"></span>Stop</orc-button>
             <orc-button id="chat-send" variant="primary" size="compact" disabled>Send</orc-button>
+            <orc-split-button id="chat-send-options" size="compact" label="Send options" menu-label="More send options" hidden>
+              <button type="button" slot="menu" role="menuitem" class="push-choice" id="chat-send-now"><span class="push-choice-text"><span class="push-choice-name">Send now</span><span class="push-choice-line" id="chat-send-now-line"></span></span></button>
+              <button type="button" slot="menu" role="menuitem" class="push-choice" id="chat-queue-reply"><span class="push-choice-text"><span class="push-choice-name">Queue reply</span><span class="push-choice-line">Waits until this turn ends.</span></span></button>
+            </orc-split-button>
           </span>
         </span>` })}
     </div></div>
@@ -359,14 +364,44 @@ export function mountChat(run, container) {
   const reviews = root.querySelector('.chat-reviews');
   const composer = root.querySelector('.chat-composer');
   const stepsRow = root.querySelector('.chat-steps-row');
-  const turnsNav = root.querySelector('.chat-turns-nav');
-  const turnsToggle = root.querySelector('.chat-turns-toggle');
-  const turnsPos = root.querySelector('.chat-turns-pos');
-  const turnsPrev = root.querySelector('[data-turn-step="-1"]');
-  const turnsNext = root.querySelector('[data-turn-step="1"]');
-  const turnsPopover = root.querySelector('#chat-turns-popover');
-  const turnsCount = root.querySelector('.chat-turns-pop-count');
-  const turnsList = root.querySelector('.chat-turns-list');
+  const turnsNav = document.createElement('div');
+  turnsNav.className = 'chat-turns-nav';
+  turnsNav.hidden = true;
+  const turnStep = (step, label, icon) => `<button type="button" class="chat-turns-step" data-turn-step="${step}" aria-label="${label}" title="${label}">${icon}</button>`;
+  const previousTurn = turnStep(-1, 'Previous turn', ICONS.up);
+  const nextTurn = turnStep(1, 'Next turn', ICONS.down);
+  // A phone's tab row has no room for the arrows, so there they sit in the list's head.
+  turnsNav.innerHTML = `<div class="chat-turns-pill" role="group" aria-label="Conversation turns">
+      ${previousTurn}
+      <button type="button" class="chat-turns-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-turns-popover">
+        <span class="chat-turns-label">Turns · <span class="chat-turns-pos"></span></span>
+        ${ICONS.chevronDown}
+      </button>
+      ${nextTurn}
+    </div>
+    <div id="chat-turns-popover" class="chat-turns-popover" role="dialog" aria-label="Conversation turns" hidden>
+      <div class="chat-turns-pop-head">
+        <span class="chat-turns-pop-heading">
+          <span class="chat-turns-pop-title">Conversation turns</span>
+          <span class="chat-turns-pop-count"></span>
+        </span>
+        <span class="chat-turns-pop-steps">${previousTurn}${nextTurn}</span>
+      </div>
+      <ol class="chat-turns-list"></ol>
+    </div>`;
+  const tabbar = $('tabbar');
+  if (tabbar) {
+    tabbar.querySelectorAll(':scope > .chat-turns-nav').forEach(node => node.remove());
+    tabbar.append(turnsNav);
+  } else {
+    body.prepend(turnsNav);
+  }
+  const turnsToggle = turnsNav.querySelector('.chat-turns-toggle');
+  const turnsPos = turnsNav.querySelector('.chat-turns-pos');
+  const turnsSteps = [...turnsNav.querySelectorAll('[data-turn-step]')];
+  const turnsPopover = turnsNav.querySelector('#chat-turns-popover');
+  const turnsCount = turnsNav.querySelector('.chat-turns-pop-count');
+  const turnsList = turnsNav.querySelector('.chat-turns-list');
   scroller.append(questions, $('answer-card'));
   // Attachments belong to this run's draft, not to whichever Chat the
   // shared textarea id happens to be in next.
@@ -374,18 +409,25 @@ export function mountChat(run, container) {
   mounted = {
     runId: run.id, root, session, run,
     scroller, list, jump, body, reviews, composer, stepsRow,
-    turnsNav, turnsToggle, turnsPos, turnsPrev, turnsNext, turnsPopover, turnsCount, turnsList,
-    turns: [], turnsHtml: '', turnsOpen: false, activeTurn: 0, firstShownIndex: 0, turnSyncRaf: 0,
+    turnsNav, turnsToggle, turnsPos, turnsSteps, turnsPopover, turnsCount, turnsList,
+    turns: [], turnsHtml: '', turnsOpen: false, activeTurn: 0, turnJump: null, firstShownIndex: 0, turnSyncRaf: 0,
     lastGutter: null, lastFloat: null, lastMaxScroll: 0,
     firstRow: canReuseList ? cachedList.firstRow : undefined,
     mergeRowIds: canReuseList ? new Set(cachedList.mergeRowIds) : new Set(),
     cardClips: new Map(), view: { working: false, starting: false, mode: 'idle' },
   };
+  mounted.banner = createRunBanner(root.querySelector('.run-banner'), session, { onDraw: syncChatTicker });
   mounted.dispose = wireChat(root, session);
   if (canReuseList) mounted.observeMedia(list);
   ensureChatConfig({ maxAgeMs: CHAT_CONFIG_MAX_AGE_MS });
   renderChat({ syncScroll: false });
   if (session.follow) scrollToEnd(true);
+  // Consume the plan's shortcut once so a refresh doesn't reopen the picker.
+  const chatHash = `#${encodeURIComponent(run.id)}/${CHAT_KEY}`;
+  if (isPlanningComplete(run.meta) && location.hash === `${chatHash}?settings=model`) {
+    history.replaceState(history.state, '', chatHash);
+    openChatSwitcher({ focusPicker: true });
+  }
   pollChat();
 }
 
@@ -433,7 +475,14 @@ function chatOnScreen() {
 // ---------- polling ----------
 function schedulePoll(delay) {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(() => { pollTimer = 0; pollChat(); }, delay);
+  pollDueAt = performance.now() + delay;
+  pollTimer = setTimeout(() => { pollTimer = 0; pollDueAt = 0; pollChat(); }, delay);
+}
+
+function scheduleLivePoll() {
+  if (polling) { pollAgain = true; return; }
+  if (pollTimer && pollDueAt <= performance.now() + LIVE_EVENT_COALESCE_MS) return;
+  schedulePoll(LIVE_EVENT_COALESCE_MS);
 }
 
 async function pollChat() {
@@ -443,6 +492,7 @@ async function pollChat() {
   if (polling) { pollAgain = true; return; }
   polling = true;
   pollAgain = false;
+  const pollStart = performance.now();
   const { runId, session } = mounted;
   if (activePrefetch?.runId === runId) {
     const prefetched = await activePrefetch.promise;
@@ -457,7 +507,8 @@ async function pollChat() {
       loadPublishedAnswer(session, mounted.run);
       const working = renderChat(session.follow ? { syncScroll: false } : undefined);
       const sseBacked = liveEventsWatchRun(runId) && session.livePush;
-      schedulePoll(pollAgain ? 0 : session.more ? 50 : working ? (sseBacked ? POLL_WORKING_SSE_MS : POLL_WORKING_MS)
+      const coalesceWait = Math.max(0, Math.round(LIVE_EVENT_COALESCE_MS - (performance.now() - pollStart)));
+      schedulePoll(pollAgain ? coalesceWait : session.more ? 50 : working ? (sseBacked ? POLL_WORKING_SSE_MS : POLL_WORKING_MS)
         : (sseBacked ? POLL_IDLE_SSE_MS : POLL_IDLE_MS));
       return;
     }
@@ -466,19 +517,35 @@ async function pollChat() {
   const hadSteps = wasLoaded ? effectiveOpenSteps(runId, session.data.manualSteps) : null;
   const controller = pollController = new AbortController();
   let lastData = null;
+  let payloadChanged = false;
+  let staleResponse = false;
   try {
     let pages = 0;
     const deadline = performance.now() + 400;
     while (true) {
       const prevCursor = session.cursor;
       const query = prevCursor ? `?since=${encodeURIComponent(prevCursor)}` : '';
-      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/chat${query}`,
-                                   { cache: 'no-store', signal: controller.signal });
+      const headers = {};
+      if (globalThis.ORC_LINK_VIEW && (!prevCursor || session.staleRefresh)) {
+        if (session.staleRefresh) {
+          headers['X-Orc-Link-Refresh'] = '1';
+          session.staleRefresh = false;
+        } else if (!wasLoaded) {
+          headers['X-Orc-Link-SWR'] = '1';
+        }
+      }
+      const path = `/api/runs/${encodeURIComponent(runId)}/chat${query}`;
+      const early = !wasLoaded && !prevCursor && globalThis.orcTakeLaptopRead?.(path, controller.signal);
+      const response = (early && await early) || await fetch(path, {
+        cache: 'no-store', signal: controller.signal, ...(Object.keys(headers).length ? { headers } : {}),
+      });
       if (!response.ok) break;
       session.livePush = response.headers?.get?.('X-Orc-Live-Events') === '1';
+      if (response.headers?.get?.('X-Orc-Link-Stale') === '1'
+          || (early && response.headers?.get?.('X-Orc-Link-Cache'))) staleResponse = true;
       const page = await response.json();
       if (!chatMounted(runId)) break;
-      applyPayload(session, page);
+      if (applyPayload(session, page)) payloadChanged = true;
       lastData = page;
       pages += 1;
       // The end of a long chat is drawn at once; the whole of it comes later.
@@ -495,6 +562,7 @@ async function pollChat() {
   if (lastData && hadSteps !== null) {
     const nowSteps = effectiveOpenSteps(runId, session.data.manualSteps);
     if (nowSteps !== hadSteps) {
+      payloadChanged = true;
       if (!nowSteps) clearRunWarning(runId, { kind: 'steps' });
       const token = applyManualStepsCount(runId, nowSteps);
       reflectRunChange(runId);
@@ -502,21 +570,26 @@ async function pollChat() {
     }
   }
   if (lastData) loadPublishedAnswer(session, mounted.run);
-  const working = renderChat(!wasLoaded && session.follow ? { syncScroll: false } : undefined);
+  const needsIdleCheck = Boolean(mounted.view.working && mounted.run?.meta?.sessionAlive === false);
+  const working = (!wasLoaded || payloadChanged || needsIdleCheck)
+    ? renderChat(!wasLoaded && session.follow ? { syncScroll: false } : undefined)
+    : Boolean(mounted.lastRenderActive);
   const sseBacked = liveEventsWatchRun(runId) && session.livePush;
-  const delay = pollAgain ? 0 : lastData && lastData.more ? 50
+  const coalesceWait = Math.max(0, Math.round(LIVE_EVENT_COALESCE_MS - (performance.now() - pollStart)));
+  if (staleResponse) session.staleRefresh = true;
+  const delay = staleResponse ? 0 : pollAgain ? coalesceWait : lastData && lastData.more ? 50
     : working ? (sseBacked ? POLL_WORKING_SSE_MS : POLL_WORKING_MS)
     : (sseBacked ? POLL_IDLE_SSE_MS : POLL_IDLE_MS);
   schedulePoll(delay);
 }
 
 onLiveEvent('chat', ev => {
-  if (ev?.runId && chatMounted(ev.runId) && chatOnScreen()) schedulePoll(0);
+  if (ev?.runId && chatMounted(ev.runId) && chatOnScreen()) scheduleLivePoll();
 });
-onLiveEvent('state', ({ connected }) => {
-  if (!connected && mounted && chatOnScreen()) {
-    schedulePoll(mounted.view.working ? POLL_WORKING_MS : POLL_IDLE_MS);
-  }
+onLiveEvent('state', ({ connected, reopened }) => {
+  if (!mounted || !chatOnScreen()) return;
+  if (!connected) schedulePoll(mounted.view.working ? POLL_WORKING_MS : POLL_IDLE_MS);
+  else if (reopened) schedulePoll(0);
 });
 
 // A conversation Orc cannot read (another machine's session, a deleted
@@ -554,8 +627,14 @@ function handOffSentQueue(session, data) {
 }
 
 function applyPayload(session, data) {
+  const prevOutboxLen = session.outbox.length;
+  const prevTail = session.tail === true;
+  const prevMore = session.more === true;
+  const prevLoaded = session.loaded === true;
+  const prevPressed = session.pressedAutoMerge?.size || 0;
   handOffSentQueue(session, data);
-  if (data.reset || data.items?.length) session.orderedItems = null;
+  const itemsChanged = Boolean(data.reset || data.items?.length);
+  if (itemsChanged) session.orderedItems = null;
   // While Orc reads a long chat again from the start, it sends the chat's end
   // first. Messages already shown stay until the whole chat replaces them.
   const tail = data.tail === true;
@@ -573,7 +652,8 @@ function applyPayload(session, data) {
   session.cursor = data.cursor || null;
   session.loaded = true;
   session.more = data.more === true;
-  session.data = {
+  const nextData = {
+    replyRoute: data.replyRoute, queueUncertain: data.queueUncertain === true,
     supported: data.supported !== false, harness: data.harness || null,
     effort: data.effort || null, model: data.model || null,
     agentAccount: data.agentAccount || data.claudeAccount || null,
@@ -583,6 +663,7 @@ function applyPayload(session, data) {
     focusPaused: data.focusPaused === true, pauses: Array.isArray(data.pauses) ? data.pauses : [],
     turnFailure: data.turnFailure || null, permissionFallback: data.permissionFallback || null,
     subagents: Array.isArray(data.subagents) ? data.subagents : [],
+    swarmWorkers: Number(data.swarmWorkers) || 0,
     secretRequests: Array.isArray(data.secretRequests) ? data.secretRequests : [],
     manualSteps: Array.isArray(data.manualSteps) ? data.manualSteps : [],
     checks: Array.isArray(data.checks) ? data.checks : [],
@@ -590,10 +671,16 @@ function applyPayload(session, data) {
     prUpdates: Array.isArray(data.prUpdates) ? data.prUpdates : [],
     pluginIntro: data.pluginIntro || {},
     settingChanges: Array.isArray(data.settingChanges) ? data.settingChanges : [],
+    runActions: Array.isArray(data.runActions) ? data.runActions : [],
+    watches: Array.isArray(data.watches) ? data.watches : [],
     autoMergeChanges: Array.isArray(data.autoMergeChanges) ? data.autoMergeChanges : [],
     buildProgress: data.buildProgress || [],
     deploy: data.deploy || null,
   };
+  const nextDataJson = JSON.stringify(nextData);
+  const dataChanged = nextDataJson !== session.dataJson;
+  session.data = nextData;
+  session.dataJson = nextDataJson;
   for (const change of session.data.autoMergeChanges) session.pressedAutoMerge?.delete(change.id);
   const now = Date.now();
   const recorded = new Set((data.items || []).map(item => item.chatSubmission).filter(Boolean));
@@ -604,6 +691,8 @@ function applyPayload(session, data) {
     : promptCount(session, entry.text, entry.resumed) <= entry.seen && (entry.state === 'sending'
       || (entry.state === 'steered' ? !requeued.has(entry.text) && now - entry.at < STEERED_OUTBOX_TTL_MS
         : now - entry.at < OUTBOX_TTL_MS))));
+  return !prevLoaded || itemsChanged || dataChanged || prevTail !== session.tail || prevMore !== session.more
+    || prevOutboxLen !== session.outbox.length || prevPressed !== (session.pressedAutoMerge?.size || 0);
 }
 
 // 32 hex characters. crypto.randomUUID is missing over plain http, such as a phone on LAN.
@@ -665,6 +754,7 @@ function orderedItems(session) {
 // A run from before headless sessions takes one as well: the message resumes
 // its conversation headlessly.
 export function sessionTakesChat(meta) {
+  if (meta.route === 'external') return meta.status === 'running' && meta.externalRun?.status === 'needs-you';
   return hasOwnedLivePane(meta) || isHeadlessRun(meta) || !!resumeId(meta)
     || (meta.harness === 'codex' && meta.sessionAlive === true);
 }
@@ -687,6 +777,7 @@ function composerMode(run, session, working, starting) {
   const meta = run.meta || {};
   if (launchAttempts.forRun(run.id)?.state === 'failed') return 'failed';
   const live = sessionTakesChat(meta);
+  if (meta.route === 'external') return live && !meta.remote ? 'idle' : 'readonly';
   const answered = takesFollowUp(run);
   if (isReadOnlyRun(meta) && !answered && !evalsChatOpen(meta) && !takesReviewRound(meta)) return 'readonly';
   if (starting) return 'starting';
@@ -792,7 +883,7 @@ const FINDER_TEXT = new RegExp([
   String.raw`(\b(?:(?:[Tt]o|[Ii]nto|[Ii]n|[Ff]rom|[Uu]nder|[Ii]nside)\s+(?:(?:the|your|my)\s+)?|(?:[Oo]n\s+(?:the|your|my)|[Yy]our|[Mm]y)\s+))?\b(Downloads|Desktop|Documents|Pictures|Movies|Music)\b(?![\w/-]|\.\w)(\s+folder\b)?`,
 ].join('|'), 'g');
 function finderLinkHtml(path, text) {
-  return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" data-chat-finder="${esc(path)}" title="Open in Finder">${text}</a>`;
+  return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" data-chat-finder="${esc(path)}" title="Open in ${fileManagerName()}">${text}</a>`;
 }
 function finderTextHtml(html) {
   return html.replace(FINDER_TEXT, (match, lead, path, place, folder, suffix) => {
@@ -821,8 +912,8 @@ function revealInFinder(path) {
   }).then(async response => {
     const result = await response.json().catch(() => ({}));
     if (result.download) return downloadChatFile(path);
-    if (!response.ok) throw new Error(result.error || 'Could not open Finder');
-    announce('Opened in Finder');
+    if (!response.ok) throw new Error(result.error || `Could not open ${fileManagerName()}`);
+    announce(`Opened in ${fileManagerName()}`);
   }).catch(error => showToast(error.message));
 }
 // A one-line shell command block gets a Terminal button, which types it into a
@@ -890,12 +981,19 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         try { text = this.parser.parseInline(token.tokens); }
         finally { linkDepth -= 1; }
         const href = safeHref(token.href);
+        // A bare Linear issue link reads as its badge; a link given words keeps them.
+        const issue = href && !token.raw.startsWith('[') && linearIssue(href);
+        if (issue) return linearBadgeHtml(issue);
         // A question answer's mockup sits in the run's own media/ folder
         // (ui/question_media.py), not the checkout, so it opens from there.
         const media = !href && mounted && ANSWER_MOCKUP.test(token.href || '')
           && token.href.replace(/^\.\//, '');
         if (media && (mounted.run?.files || []).some(file => file.path === media)) {
           return linkHtml(fileUrl(mounted.runId, media), text);
+        }
+        const orcMedia = !href && mounted && mediaRoute(token.href);
+        if (orcMedia && mediaKind(orcMedia.path)) {
+          return `<a href="${esc(token.href)}">${text}</a>`;
         }
         const asset = !href && mounted && chatMediaPath(token.href);
         if (asset) return chatAssetLink(asset, token.text.trim() === token.href.trim() ? null : text);
@@ -1182,8 +1280,12 @@ function publishedMediaHtml(paths, existingHtml) {
 
 document.addEventListener('error', event => {
   const media = event.target;
-  if (!media.matches?.('.chat-image img, .chat-attachment-video video')) return;
+  if (!media.matches?.('.chat-image img, .chat-attachment-video video, .chat-attachment-audio audio')) return;
   media.hidden = true;
+  if (media.matches('.chat-attachment-audio audio')) {
+    const label = media.previousElementSibling;
+    if (label) label.hidden = true;
+  }
   media.nextElementSibling.hidden = false;
 }, true);
 
@@ -1200,6 +1302,9 @@ function attachmentsHtml(item) {
     if (url && isVideoAttachment(name)) {
       // The fragment makes the player paint a frame instead of staying blank.
       return `<span class="chat-attachment chat-attachment-video"><video src="${esc(url)}#t=0.1" controls muted playsinline preload="metadata" aria-label="${esc(name)}"></video><span class="chat-attachment-name" hidden>${ICONS.file}<span>${esc(name)}</span></span></span>`;
+    }
+    if (url && isAudioAttachment(name)) {
+      return `<span class="chat-attachment chat-attachment-audio"><span class="chat-attachment-audio-name">${esc(name)}</span><audio src="${esc(url)}" controls preload="metadata" aria-label="${esc(name)}"></audio><span class="chat-attachment-name" hidden>${ICONS.file}<span>${esc(name)}</span></span></span>`;
     }
     return url
       ? `<a class="chat-attachment" href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${esc(name)}" loading="lazy"></a>`
@@ -1230,18 +1335,64 @@ function pendingMessageHtml(entry, expanded) {
   return `${text ? `<div class="chat-md">${markdownHtml(text, { breaks: true, user: true })}</div>` : ''}${attachmentsHtml(item)}`;
 }
 
+const UNCONFIRMED = 'Delivery unconfirmed. Check Chat before resending or resuming the queue.';
+
+// What Send does for this run now. The button's label and tooltip say it,
+// and `text` is only for something unusual: a paused run or a held queue.
+// While the agent works, Send reads Send now wherever the reply goes in at
+// once, and a run whose turn can be waited out (`canQueue`) offers Queue
+// reply in the arrow's menu.
+function replyCue(run, { mode }, data, agent) {
+  if (!['idle', 'working'].includes(mode)) return {};
+  if (!takesFollowUp(run)) {
+    if (data.runPause || data.focusPaused || data.replyRoute === 'queue') {
+      const text = data.runPause === 'until-idle' ? 'Your reply waits until other runs are idle.'
+        : data.runPause ? 'Your reply waits until you resume the run.'
+        : 'Your reply waits for this run’s turn in the queue.';
+      return { label: 'Queue reply', text };
+    }
+  }
+  const held = data.queueHeld ? 'Queued replies wait until you resume the queue.' : '';
+  if (mode === 'idle') return data.queueHeld ? { text: 'This can start a new turn. Queued messages stay held.' } : {};
+  switch (data.replyRoute) {
+    case 'steer':
+      return { label: 'Send now', canQueue: true, text: held, tip: `${agent} reads this at its next step, without stopping.` };
+    case 'thread':
+      return { label: 'Send now', text: held, tip: 'Codex can take this while working or start a new turn.' };
+    case 'interrupt':
+      return { label: 'Send now', canQueue: true, text: held, tip: `Stops ${agent}’s current turn and sends this, even if delivery fails.` };
+    default:
+      // A terminal session may hold this for the turn's end, so Send
+      // promises nothing about when.
+      return { text: held, tip: 'Your reply may wait for this turn or interrupt it.' };
+  }
+}
+
 function queuedMessageStatus(row, context) {
   if (row.stranded) return 'Not sent · this run no longer sends queued messages';
-  if (context.runPause) return 'Queued · sends when the run resumes';
-  // The Paused in the queue card already says that anything sent waits.
-  if (context.focusPaused) return 'Queued';
-  if (context.queueHeld) {
-    if (context.queueError) return 'Held · check delivery before retrying';
-    return 'Held after Stop · send individually or resume queue';
+  if (context.runPause) return 'Queued · waiting for the run to resume';
+  if (context.focusPaused) return 'Queued · waiting for this run’s turn';
+  if (context.queueHeld) return context.queueError ? 'Held · check delivery before retrying'
+    : 'Held after Stop · send individually or resume queue';
+  return row.entry.steer && context.working
+    ? `Queued · ${context.agent} may see this while working`
+    : 'Queued · waiting for an available turn';
+}
+
+function queueActions({ entry, stranded }, context) {
+  const id = esc(entry.id);
+  if (context.confirming === entry.id) {
+    return `<div class="chat-interrupt" role="group" aria-labelledby="chat-consequence">
+      <p id="chat-consequence">Sending this ${entry.note ? 'note' : 'reply'} first may <strong>stop ${esc(context.agent)}’s current turn.</strong></p>
+      <div><button type="button" class="chat-action" data-keep-queued data-focus-key="send-now:${id}">Keep queued</button>
+      <button type="button" class="chat-action" data-confirm-send="${id}" data-focus-key="confirm:${id}" aria-describedby="chat-consequence">Interrupt &amp; send</button></div></div>`;
   }
-  return row.entry.steer
-    ? `Queued · ${context.agent} reads it after its current step`
-    : `Queued · sends when ${context.agent} finishes this turn`;
+  const label = context.runPause ? 'Send this one' : context.working ? 'Interrupt &amp; send…'
+    : context.focusPaused ? 'Start &amp; send this one' : context.queueHeld ? 'Send this one' : 'Send now';
+  return `<div class="chat-meta">
+    <button type="button" class="chat-unqueue" ${context.runPause ? 'disabled' : ''} data-send-now="${id}" data-focus-key="send-now:${id}">${label}</button>
+    ${stranded && entry.text && !entry.note ? `<button type="button" class="chat-unqueue" data-unqueue="${id}" data-to-composer="1" data-focus-key="recompose:${id}">Move to the composer</button>` : ''}
+    <button type="button" class="chat-unqueue" data-unqueue="${id}" data-focus-key="unqueue:${id}">Remove from queue</button></div>`;
 }
 
 // A badge that records what happened: it names the event, and hovering it
@@ -1478,6 +1629,7 @@ function userRowHtml(row, context) {
     ? `<span class="chat-bubble-label">Sent by ${esc(item.source === 'plugin' ? 'a plugin' : item.source)}</span>`
     : /^About question \d+(?: \([^)]*\))?: /.test(text) ? '<span class="chat-bubble-label">Asked from Answer mode</span>'
     : /^About the plan: /.test(text) ? '<span class="chat-bubble-label">Asked from the PR comments plan</span>'
+    : REVIEW_ASK.test(text) ? '<span class="chat-bubble-label">Asked from Your review</span>'
     : item.steer ? `<span class="chat-bubble-label">Sent while ${esc(context.agent)} worked</span>`
     : shell ? '<span class="chat-bubble-label">Shell command</span>' : '';
   const commandName = (item.command || '').replace(/^\$/, '/');
@@ -1543,11 +1695,6 @@ function assistantRowHtml(row) {
 // Work a coordinator handed to another model, as a badge in its job's colour
 // from the Orchestrate route board: "Reviewing with Astra 6 · Max". The
 // badge moves on to "Reviewed" once a later status check sees the task done.
-const HANDOFF_VERBS = {
-  research: ['Researching', 'Researched'], review: ['Reviewing', 'Reviewed'],
-  design: ['Designing', 'Designed'], images: ['Making pictures', 'Made pictures'],
-  test: ['Testing', 'Tested'], implementation: ['Building', 'Built'], general: ['Working', 'Worked'],
-};
 const HANDOFF_ENDED = { failed: 'failed', cancelled: 'cancelled', interrupted: 'stopped' };
 
 // "Astra 6" and "Sonnet 5.5", as the route board names them.
@@ -1559,9 +1706,9 @@ function handoffModelName(model) {
 
 export function handoffBadge(item) {
   const handoff = item.handoff || {};
-  const role = HANDOFF_VERBS[handoff.role] ? handoff.role : 'general';
-  const job = JOBS.find(entry => entry.id === role) || JOBS.find(entry => entry.id === LEAD);
-  const [doing, done] = HANDOFF_VERBS[role];
+  const role = jobRole(handoff.role);
+  const job = JOBS.find(entry => entry.id === role);
+  const [doing, done] = JOB_VERBS[role];
   const model = handoffModelName(handoff.model);
   const tool = role === 'images' ? PICTURE_TOOLS[handoff.agent] : '';
   const who = tool || [model, EFFORT_NAMES[handoff.effort]].filter(Boolean).join(' · ');
@@ -1649,8 +1796,10 @@ function workToggleHtml(key, open, body, tone = '') {
 }
 
 // more: the other unfinished steps the live slot stands for.
-function workLineParts(item, { live = false, more = [], rowId, expanded }) {
-  const { verb, subject, mono } = workLabel(item, live && item.kind === 'thinking');
+function workLineParts(item, { live = false, more = [], rowId, expanded, thinkingLabel = '' }) {
+  const base = workLabel(item, live && item.kind === 'thinking');
+  const verb = live && item.kind === 'thinking' && thinkingLabel ? thinkingLabel : base.verb;
+  const { subject, mono } = base;
   const status = statusText(item) || (item.category === 'read' && item.detail) || '';
   const others = more.map(other => {
     const label = workLabel(other);
@@ -1741,7 +1890,7 @@ function rowSpec(row, context) {
     return {
       id: row.id,
       className: 'chat-row chat-row-work chat-row-thinking',
-      parts: workLineParts(row.item, { live: true, more: row.more, rowId: row.groupId, expanded: context.expanded }),
+      parts: workLineParts(row.item, { live: true, more: row.more, rowId: row.groupId, expanded: context.expanded, thinkingLabel: row.label }),
     };
   }
   const key = rowSpecKey(row, context);
@@ -1798,8 +1947,12 @@ function clipsHtml(row) {
   return `<button type="button" class="chat-files-play" data-chat-action="clips" data-clips-row="${esc(row.id)}" data-focus-key="clips" aria-controls="run-panel-assets" title="${esc(clips.join('\n'))}">${ICONS.play}<span>${label}</span></button>`;
 }
 
-const filesWord = count => `${count} changed file${count === 1 ? '' : 's'}`;
-const statHtml = row => `<span class="chat-stat"><span class="chat-plus">+${row.additions}</span> <span class="chat-minus">−${row.deletions}</span></span>`;
+const statHtml = (row, showZero = false) => {
+  const parts = [];
+  if (showZero || row.additions) parts.push(`<span class="chat-plus">+${row.additions}</span>`);
+  if (showZero || row.deletions) parts.push(`<span class="chat-minus">−${row.deletions}</span>`);
+  return parts.length ? `<span class="chat-stat">${parts.join(' ')}</span>` : '';
+};
 
 const filesStripHtml = (clips, details) => `<div class="chat-files chat-files-run"><div class="chat-files-bar">${clips}${details}</div></div>`;
 
@@ -1816,13 +1969,14 @@ function shipFilesHtml(row, { panelOpen }) {
   };
 }
 
-function changedFileHtml(file, { fromDiff, sharedFolder }) {
+function changedFileHtml(file, { sharedFolder }) {
   const path = esc(file.path);
-  const target = fromDiff ? `data-chat-diff-file="${path}"` : `data-chat-file="${esc(file.fullPath || file.path)}"`;
+  const label = `Open branch diff for ${path}, ${file.additions} added, ${file.deletions} removed this turn`;
   const { dir, base } = filePathParts(file.path);
   const prefix = dir && !sharedFolder ? `<span class="chat-files-dir"><bdi dir="ltr">${esc(dir)}</bdi></span>` : '';
   const name = `<span class="chat-files-name"><bdi dir="ltr">${esc(base)}</bdi></span>`;
-  return `<li><button type="button" class="chat-mono chat-files-path" ${target} title="${path}" aria-label="${path}" aria-controls="run-diff">${prefix}${name}</button>${statHtml(file)}</li>`;
+  return `<li><button type="button" class="chat-files-row" data-chat-diff-file="${path}" data-chat-file="${esc(file.fullPath || file.path)}"
+    title="${path}" aria-label="${label}" aria-controls="run-diff"><span class="chat-mono chat-files-path">${prefix}${name}</span>${statHtml(file, true)}</button></li>`;
 }
 
 function filesRowHtml(row) {
@@ -1836,9 +1990,8 @@ function filesRowHtml(row) {
   const folder = esc(row.sharedFolder);
   return `<div class="chat-row chat-row-files"><div class="chat-files">
     <div class="chat-files-head">
-      ${clips}<span class="chat-files-title">${filesWord(row.count)}</span>
-      ${statHtml(row)}
-      ${row.hasDiff ? '<button type="button" class="chat-files-diff" data-chat-action="diff" aria-controls="run-diff">Open diff</button>' : ''}
+      ${clips}<span class="chat-files-title">Edits recorded this turn</span>
+      <span class="chat-files-total">${row.count} file${row.count === 1 ? '' : 's'} ${statHtml(row, true)}</span>
     </div>
     ${folder ? `<div class="chat-mono chat-files-folder" title="${folder}"><bdi dir="ltr">${folder}</bdi></div>` : ''}
     <ul class="chat-files-list">${row.files.map(file => changedFileHtml(file, row)).join('')}</ul>
@@ -1875,8 +2028,8 @@ function rowHtml(row, context) {
     case 'live': return row.quiet
       ? '<div class="chat-row chat-row-thinking is-quiet" aria-hidden="true"><div class="chat-work-line"></div></div>'
       : `<div class="chat-row chat-row-work chat-row-thinking">${row.item
-        ? workLineHtml(row.item, { live: true, more: row.more, rowId: row.groupId, expanded: context.expanded })
-        : `<div class="chat-work-line">${workIconHtml('thinking')}<span class="chat-work-label">${workVerbHtml('Thinking', true)}</span></div>`}</div>`;
+        ? workLineHtml(row.item, { live: true, more: row.more, rowId: row.groupId, expanded: context.expanded, thinkingLabel: row.label })
+        : `<div class="chat-work-line">${workIconHtml('thinking')}<span class="chat-work-label">${workVerbHtml(row.label || 'Thinking', true)}</span></div>`}</div>`;
     case 'files': return filesRowHtml(row);
     case 'notice': {
       const error = row.item.tone === 'error' || row.item.tone === 'warning';
@@ -1892,13 +2045,19 @@ function rowHtml(row, context) {
     }
     case 'merge-confirmation': {
       const { branch, target, commit, parked, at } = row.item;
+      const pushed = context.pushedMerge;
+      const code = `<code>${esc(commit)}</code>`;
+      const linked = pushed?.commit?.startsWith(commit)
+        ? `<a href="${esc(pushed.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open pushed commit ${esc(commit)} on GitHub">${code}</a>` : code;
       const notes = (parked || []).map(note => `<p>${esc(note)}</p>`).join('');
       return `<div class="chat-row chat-row-assistant chat-merge-confirmation">
-        <div class="chat-md"><p>Orc merged <code>${esc(branch)}</code> into <code>${esc(target)}</code> at <code>${esc(commit)}</code>.</p>${notes}</div>
+        <div class="chat-md"><p>Orc merged <code>${esc(branch)}</code> into <code>${esc(target)}</code> ${pushed ? 'and pushed' : 'at'} ${linked}.</p>${notes}</div>
         ${gutterTimeHtml(at)}</div>`;
     }
-    case 'pr-card': return prCardHtml(row.status, { expanded: context.expanded, canAddress: context.canSwitch, blocker: context.addressBlocker });
+    case 'pr-card': return prCardHtml(row.status, { expanded: context.expanded, canAddress: context.canSwitch, blocker: context.addressBlocker, slack: slackCard(row.status, context) });
     case 'setting-change': return settingChangeRowHtml(row);
+    case 'run-action': return runActionRowHtml(row);
+    case 'watch': return watchRowHtml(row.item);
     case 'auto-merge': {
       const { enabled, at } = row.item;
       const state = enabled ? 'on' : 'off';
@@ -1919,14 +2078,13 @@ function rowHtml(row, context) {
     case 'interrupt': {
       // A paused turn with steps says this on its fold line instead.
       const label = row.pausedBy ? pausedLabel(row.pausedBy) : `You stopped ${esc(context.agent)}`;
-      return `<div class="chat-row chat-row-notice"><div class="chat-work-line"><span class="chat-work-icon" aria-hidden="true">${ICONS[row.pausedBy ? 'pause' : 'stop']}</span><span class="chat-work-label">${label}</span></div></div>`;
+      return `<div class="chat-row chat-row-notice"><div class="chat-work-line"><span class="chat-work-icon" aria-hidden="true">${ICONS[row.pausedBy && row.pausedBy !== 'message' ? 'pause' : 'stop']}</span><span class="chat-work-label">${label}</span></div></div>`;
     }
     case 'launch': return `<div class="chat-row chat-row-launch is-${esc(row.state)}"><orc-callout variant="${row.state === 'failed' ? 'red' : 'orange'}"><p>${esc(row.text)}</p>${row.state === 'failed'
       ? `<div class="chat-callout-actions"><button type="button" class="chat-action" data-chat-action="back">Back to the composer</button>${context.canSwitch ? '<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-launch">Switch model or account</button>' : ''}</div>`
       : '<button type="button" class="chat-action" data-chat-action="open-session">Open terminal</button>'}</orc-callout></div>`;
-    case 'background': return backgroundRowHtml(row);
     case 'build-progress': return buildProgressHtml(row.build);
-    case 'deploy': return deployRowHtml(row.deploy, { canFix: context.canMessage, liveUrl: context.liveUrl });
+    case 'deploy': return deployRowHtml(row.deploy, { canFix: context.canMessage, liveUrl: context.liveUrl, expanded: context.expanded });
     case 'turn-failed': return turnFailedHtml(row, context);
     case 'run-stalled': return runStalledHtml(row, context);
     case 'queue-held': return queueHeldHtml(row);
@@ -1939,7 +2097,7 @@ function rowHtml(row, context) {
     case 'queued': return `<div class="chat-row chat-row-user is-queued${row.stranded ? ' is-stranded' : ''}${row.entry.note ? ' is-note' : ''}" data-part="transcript-message">
       <div class="chat-bubble-head"><span class="chat-bubble-label">${esc(queuedMessageStatus(row, context))}</span></div>
       ${pendingBodyHtml(row.entry, context, forwardedBadge(row.entry), { queued: true })}
-      <div class="chat-meta"><button type="button" class="chat-unqueue" ${context.runPause ? 'disabled' : ''} data-send-now="${esc(row.entry.id)}" data-focus-key="send-now:${esc(row.entry.id)}" title="Stops ${esc(context.agent)}'s turn and sends this now">Send now</button>${row.stranded && row.entry.text && !row.entry.note ? `<button type="button" class="chat-unqueue" data-unqueue="${esc(row.entry.id)}" data-to-composer="1" data-focus-key="recompose:${esc(row.entry.id)}">Move to the composer</button>` : ''}<button type="button" class="chat-unqueue" data-unqueue="${esc(row.entry.id)}" data-focus-key="unqueue:${esc(row.entry.id)}">Remove from queue</button></div>
+      ${queueActions(row, context)}
     </div>`;
     case 'outbox': return `<div class="chat-row chat-row-user is-outbox${row.entry.note ? ' is-note' : ''}" data-part="transcript-message">
       <div class="chat-bubble-head"><span class="chat-bubble-label">${row.entry.state === 'sending' ? 'Sending…' : 'Sent'}</span></div>
@@ -1969,9 +2127,9 @@ function queueHeld(row) {
     const queue = row.focus?.scope === 'project' ? 'this project’s queue' : 'the queue';
     const lead = row.focus?.position ? `#${row.focus.position} in ${queue}.` : `Waiting in ${queue}.`;
     return { lead, action: 'Start now', title: 'Start this run now, beside the runs ahead of it',
-      text: `It picks up here when its turn comes; ${waits}` };
+      text: `New replies wait for this run’s turn.` };
   }
-  return { lead: 'Stopped.', icon: 'stop', action: 'Resume queue', text: 'Messages you queue wait until you resume the queue.' };
+  return { lead: 'Stopped.', icon: 'stop', action: 'Resume queue', text: 'New replies can go through. Queued replies wait.' };
 }
 
 function heldLineHtml({ icon, html, action, label, title, second }) {
@@ -1993,6 +2151,27 @@ function queueHeldHtml(row) {
     html: `<strong>${esc(held.lead)}</strong> ${esc(held.text)}` });
 }
 
+// A turn stopped by a usage limit that Orc will continue on its own.
+function limitWaitHtml(row, limit, switchBtn) {
+  const agent = row.agentName || 'The agent';
+  const turn = esc(String(row.turn));
+  const which = limit.source === 'error' && limit.window ? `the ${limit.window} limit` : 'the limit';
+  const lead = limit.state === 'scheduled' && limitResumeText(limit.resumeAt)
+    ? `<strong class="chat-limit-when">Orc continues this run at ${esc(limitResumeText(limit.resumeAt))}</strong>, when ${esc(which)} resets.`
+    : '<strong class="chat-limit-when">Orc continues this run once your usage frees up.</strong>';
+  const sooner = limit.checksUsage
+    ? (limit.state === 'scheduled' ? 'If your limit frees up sooner, Orc continues then. ' : 'Orc checks your usage every minute. ')
+    : '';
+  const said = row.error ? `${agent} said: ${row.error}` : '';
+  return `<div class="chat-row chat-row-launch is-limit-wait"><orc-callout variant="yellow">`
+    + `<p>${esc(agent)} hit its usage limit. ${lead}</p>`
+    + (sooner || said ? `<p class="chat-stalled-note">${esc(sooner + said)}</p>` : '')
+    + `<div class="chat-callout-actions">`
+    + `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="continue" data-focus-key="unstick:${turn}">Continue now</button>`
+    + `<button type="button" class="chat-action" data-chat-action="limit-auto" data-limit-auto="off" data-turn="${turn}" data-focus-key="limit-auto:${turn}">Don’t continue automatically</button>`
+    + `${switchBtn}</div></orc-callout></div>`;
+}
+
 function turnFailedHtml(row, context) {
   const stalled = row.stalled;
   const switchBtn = context.canSwitch
@@ -2002,10 +2181,17 @@ function turnFailedHtml(row, context) {
   if (!stalled) {
     return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red"><p>${esc(row.text)}</p><div class="chat-callout-actions">${retryBtn}${switchBtn}</div></orc-callout></div>`;
   }
+  const limit = stalled.kind === 'limit_reached' ? stalled.limit || {} : null;
+  if (limit && stalled.autoSafe && !stalled.autoAttempted) return limitWaitHtml(row, limit, switchBtn);
   const fresh = stalled.action === 'fresh_session';
-  const note = stalled.autoAttempted
-    ? `<p class="chat-stalled-note">${esc(stalled.autoError || (fresh ? 'Orc tried starting a fresh session once and it stopped again.' : 'Orc nudged once automatically and it stopped again.'))}</p>`
-    : '';
+  const limitNote = limit?.state === 'off' ? 'Orc won’t continue this run on its own.'
+    : limit?.state === 'stopped' ? 'Orc continued it after the limit a few times and it stopped each time, so it’s over to you.'
+    : limit?.state === 'unknown' ? 'It didn’t say when the limit lifts, so Orc won’t continue on its own.'
+      : '';
+  const note = limitNote ? `<p class="chat-stalled-note">${esc(limitNote)}</p>`
+    : stalled.autoAttempted
+      ? `<p class="chat-stalled-note">${esc(stalled.autoError || (limit ? 'Orc continued once after the limit and it stopped again.' : fresh ? 'Orc tried starting a fresh session once and it stopped again.' : 'Orc nudged once automatically and it stopped again.'))}</p>`
+      : '';
   const primary = fresh
     ? `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="fresh_session" data-focus-key="unstick:${esc(String(row.turn))}">Unstick session</button>`
     : `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="continue" data-focus-key="unstick:${esc(String(row.turn))}">Continue</button>${retryBtn}`;
@@ -2024,6 +2210,10 @@ function runStalledHtml(row, context) {
   const switchBtn = context.canSwitch
     ? '<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-stalled">Switch model or account</button>'
     : '';
+  // Before Chat has the failed turn's own error, the limit wait reads from the watchdog's copy.
+  if (stalled.kind === 'limit_reached' && stalled.autoSafe && !stalled.autoAttempted) {
+    return limitWaitHtml({ turn: stalled.turn, agentName: row.agentName, error: stalled.detail }, stalled.limit || {}, switchBtn);
+  }
   return `<div class="chat-row chat-row-launch is-stalled"><orc-callout variant="orange"><p class="chat-stalled-summary">${esc(stalled.summary || '')}</p>${note}<div class="chat-callout-actions"><button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="${esc(mode)}" data-focus-key="unstick:${esc(String(stalled.turn ?? ''))}">${esc(stalled.actionLabel || 'Continue')}</button>${freshBtn}${switchBtn}</div></orc-callout></div>`;
 }
 
@@ -2059,6 +2249,40 @@ function reconcileParts(container, parts) {
     if (at !== child) { container.insertBefore(child, at || null); changed = true; }
   });
   return changed;
+}
+
+// A row's redraw keeps its [data-keep-live] nodes, such as the Slack ask's
+// message box: each moves into the matching spot in the fresh row, with what
+// was typed in it, its caret, focus and scroll (moving a node resets its
+// scroll to the top). Returns what to run once the fresh row is in place.
+function keepLiveNodes(old, fresh) {
+  const restores = [];
+  for (const node of old.querySelectorAll('[data-keep-live]')) {
+    const spot = fresh.querySelector(`[data-keep-live="${CSS.escape(node.dataset.keepLive)}"]`);
+    if (!spot) continue;
+    const focused = node === document.activeElement || node.contains(document.activeElement);
+    const selection = document.getSelection();
+    const range = selection?.rangeCount && node.contains(selection.anchorNode) ? selection.getRangeAt(0) : null;
+    const caret = range && [range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+    const field = 'selectionStart' in node && focused ? [node.selectionStart, node.selectionEnd] : null;
+    const { scrollTop, scrollLeft } = node;
+    spot.replaceWith(node);
+    restores.push(() => {
+      node.scrollTop = scrollTop;
+      node.scrollLeft = scrollLeft;
+      if (!focused) return;
+      node.focus({ preventScroll: true });
+      if (field) node.setSelectionRange(...field);
+      if (caret && node.contains(caret[0]) && node.contains(caret[2])) {
+        const again = document.createRange();
+        again.setStart(caret[0], caret[1]);
+        again.setEnd(caret[2], caret[3]);
+        selection.removeAllRanges();
+        selection.addRange(again);
+      }
+    });
+  }
+  return () => restores.forEach(restore => restore());
 }
 
 // Keyed by row id. An unchanged row keeps its node, and with it focus, a
@@ -2114,7 +2338,9 @@ function reconcileRows(list, rows) {
             if (focused === old.firstElementChild) replacementSummary = section.firstElementChild;
           });
         }
+        const restore = keepLiveNodes(element, fresh);
         element.replaceWith(fresh);
+        restore();
       }
       element = fresh;
       changed = true;
@@ -2159,7 +2385,7 @@ function turnMetaHtml(turn) {
   for (const badge of turn.badges || []) {
     parts.push(`<span class="chat-turns-badge" data-tone="${esc(badge.tone)}">${esc(badge.text)}</span>`);
   }
-  return parts.join(' <span aria-hidden="true">·</span> ');
+  return parts.map(part => `<span>${part}</span>`).join(' <span aria-hidden="true">·</span> ');
 }
 
 // A step Orc took for the person reads in Orc's colour, as its badge does in Chat.
@@ -2173,12 +2399,14 @@ function renderTurnsList() {
   const { turns, turnsList } = mounted;
   const html = turns.map((turn, idx) => `<li class="chat-turns-item">
     <button type="button" data-turn-index="${idx}">
-      <span class="chat-turns-item-title">${turn.index} · ${turnTitleHtml(turn)}</span>
+      <span class="chat-turns-item-index">${turn.index}</span>
+      <span class="chat-turns-item-title">${turnTitleHtml(turn)}</span>
       <span class="chat-turns-item-meta">${turnMetaHtml(turn)}</span>
     </button>
   </li>`).join('');
   if (mounted.turnsHtml !== html) {
     mounted.turnsHtml = html;
+    turnsList.style.setProperty('--turn-index-width', `${String(turns.length).length}ch`);
     turnsList.innerHTML = html;
   }
   for (const button of turnsList.querySelectorAll('[data-turn-index]')) {
@@ -2197,7 +2425,7 @@ function setTurnsPopoverOpen(open, { restoreFocus = false } = {}) {
   mounted.turnsToggle.setAttribute('aria-expanded', String(next));
   if (next) {
     renderTurnsList();
-    const available = mounted.body.clientHeight - 58;
+    const available = mounted.body.clientHeight - 16;
     if (available > 120) mounted.turnsPopover.style.maxHeight = `${Math.min(360, available)}px`;
     else mounted.turnsPopover.style.removeProperty('max-height');
     const active = mounted.turnsList.querySelector(`[data-turn-index="${mounted.activeTurn}"]`)
@@ -2226,30 +2454,40 @@ function syncActiveTurn(forcedIndex = null) {
     cancelAnimationFrame(mounted.turnSyncRaf);
     mounted.turnSyncRaf = 0;
   }
-  const { scroller, list, turns, turnsPos, turnsPrev, turnsNext, turnsList } = mounted;
+  const { scroller, list, turns, turnsPos, turnsSteps, turnsList } = mounted;
   let index = forcedIndex;
+  // A jump near the end can leave the chat still counting as at the bottom, so
+  // the turn jumped to stands until the reader scrolls away from where it landed.
+  if (index === null && mounted.turnJump) {
+    if (mounted.turnJump.top === scroller.scrollTop) index = mounted.turnJump.index;
+    else mounted.turnJump = null;
+  }
   if (index === null) {
-    const scrollerTop = scroller.getBoundingClientRect().top;
-    const byId = new Map();
-    for (const child of list.children) {
-      if (child.dataset.rowId) byId.set(child.dataset.rowId, child);
+    const atTop = scroller.scrollTop <= 2;
+    const atBottom = atEnd(scroller);
+    if (atTop && !atBottom) {
+      index = 0;
+    } else if (atBottom) {
+      index = turns.length - 1;
+    } else {
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const byId = new Map();
+      for (const child of list.children) {
+        if (child.dataset.rowId) byId.set(child.dataset.rowId, child);
+      }
+      const offsets = turns.map(turn => {
+        const el = byId.get(turn.rowId);
+        if (el) return el.getBoundingClientRect().top - scrollerTop;
+        return turn.rowIndex < mounted.firstShownIndex ? -Infinity : Infinity;
+      });
+      index = activeTurnIndex(offsets, scroller.clientHeight, { atTop, atBottom });
     }
-    const offsets = turns.map(turn => {
-      const el = byId.get(turn.rowId);
-      if (el) return el.getBoundingClientRect().top - scrollerTop;
-      return turn.rowIndex < mounted.firstShownIndex ? -Infinity : Infinity;
-    });
-    index = activeTurnIndex(offsets, scroller.clientHeight, {
-      atTop: scroller.scrollTop <= 2,
-      atBottom: atEnd(scroller),
-    });
   }
   index = Math.max(0, Math.min(turns.length - 1, index));
   mounted.activeTurn = index;
   const posText = `${index + 1} / ${turns.length}`;
   if (turnsPos.textContent !== posText) turnsPos.textContent = posText;
-  turnsPrev.disabled = index <= 0;
-  turnsNext.disabled = index >= turns.length - 1;
+  for (const button of turnsSteps) button.disabled = button.dataset.turnStep === '-1' ? index <= 0 : index >= turns.length - 1;
   if (mounted.turnsOpen) {
     for (const button of turnsList.querySelectorAll('[data-turn-index]')) {
       const current = Number(button.dataset.turnIndex) === index;
@@ -2259,14 +2497,11 @@ function syncActiveTurn(forcedIndex = null) {
   }
 }
 
-function syncTurnNav() {
+function syncTurnNav({ atBottom = false } = {}) {
   if (!mounted) return;
-  const { body, turnsNav, turnsCount, turns } = mounted;
+  const { turnsNav, turnsCount, turns } = mounted;
   const show = turns.length >= TURN_OUTLINE_MIN;
-  turnsNav.hidden = !show;
-  // A long chat still loading keeps the pill's room, so its history arriving
-  // does not push the reader's place down.
-  body.toggleAttribute('data-turns-nav', show || Boolean(mounted.session.tail));
+  if (turnsNav.hidden !== !show) turnsNav.hidden = !show;
   if (!show) {
     setTurnsPopoverOpen(false);
     return;
@@ -2274,7 +2509,7 @@ function syncTurnNav() {
   const countText = `${turns.length} turns`;
   if (turnsCount.textContent !== countText) turnsCount.textContent = countText;
   if (mounted.turnsOpen) renderTurnsList();
-  syncActiveTurn();
+  syncActiveTurn(atBottom ? turns.length - 1 : null);
 }
 
 function jumpToTurn(index) {
@@ -2295,6 +2530,7 @@ function jumpToTurn(index) {
   scroller.scrollTop = Math.max(0, Math.min(maxScrollOf(scroller), offset));
   syncLastTop(scroller);
   jump.hidden = atEnd(scroller);
+  mounted.turnJump = { index: targetIndex, top: scroller.scrollTop };
   syncActiveTurn(targetIndex);
   announce(`Turn ${targetIndex + 1} of ${mounted.turns.length}`);
 }
@@ -2310,6 +2546,8 @@ function syncChatLayout({ gutter = true } = {}) {
   let overflowChanged = false;
   let overflow = false;
   const wasOverflow = root.hasAttribute('data-composer-overflow');
+  const rowFloating = Boolean(row && !row.hidden && getComputedStyle(row).position === 'absolute');
+  const rowHeight = rowFloating ? row.offsetHeight : 0;
   if (available > 0) {
     const outerY = (element, includeHeight = true) => {
       if (!element || element.hidden) return 0;
@@ -2325,16 +2563,15 @@ function syncChatLayout({ gutter = true } = {}) {
       for (const card of composer.querySelectorAll('.chat-card:not([data-folded]):not(.chat-card-ghost)')) {
         if (card.offsetHeight > cap) total -= (card.offsetHeight - cap);
       }
-    } else if (row && getComputedStyle(row).position === 'absolute') {
-      total += row.offsetHeight;
+    } else if (rowFloating) {
+      total += rowHeight;
     }
     overflow = total > available + 1;
     overflowChanged = overflow !== wasOverflow;
   }
   const nextGutter = gutter ? Math.max(0, scroller.offsetWidth - scroller.clientWidth) : mounted.lastGutter;
   const gutterChanged = gutter && nextGutter !== mounted.lastGutter;
-  const rowFloating = Boolean(row && getComputedStyle(row).position === 'absolute');
-  let nextFloat = rowFloating ? row.offsetHeight : 0;
+  let nextFloat = rowHeight;
   let floatChanged = nextFloat !== mounted.lastFloat;
 
   // Phase 2: style and attribute writes.
@@ -2375,6 +2612,7 @@ function maxScrollOf(scroller) {
 function syncLastTop(scroller) {
   const maxScroll = maxScrollOf(scroller);
   scroller._chatLastTop = Math.min(scroller.scrollTop, maxScroll);
+  scroller._chatLastMax = maxScroll;
   if (mounted?.scroller === scroller) mounted.lastMaxScroll = maxScroll;
   return maxScroll;
 }
@@ -2388,15 +2626,22 @@ function recordChatScroll(scroller, session) {
   const top = Math.min(scroller.scrollTop, maxScroll);
   const gap = maxScroll - top;
   const last = scroller._chatLastTop ?? top;
+  // WebKit clamps the scroll when the timeline is taller for an instant, as
+  // when the composer lays out in steps, and the event arrives once the
+  // bottom has moved again. A drop from the old bottom while the bottom
+  // itself moved is that clamp, not the reader scrolling up.
+  const lastMax = scroller._chatLastMax ?? maxScroll;
+  const clamped = maxScroll !== lastMax && last >= lastMax - 2;
   // Rubber-band overscroll past bottom clamps to maxScroll so rebound never
   // looks like scrolling up. Any intentional upward scroll >2px stops follow;
   // scrolling back down into the slack (or reaching the bottom) re-engages it.
-  if (top < last - 2 && gap > 2) {
+  if (top < last - 2 && gap > 2 && !clamped) {
     session.follow = false;
   } else if (gap <= 2 || (gap <= FOLLOW_SLACK_PX && top > last + 2)) {
     session.follow = true;
   }
   scroller._chatLastTop = top;
+  scroller._chatLastMax = maxScroll;
 }
 
 function captureScrollAnchor(scroller, list) {
@@ -2577,14 +2822,13 @@ function scrollToEnd(force = false, { layoutChanged = false } = {}) {
       scroller.scrollTop = maxScroll;
     }
     scroller._chatLastTop = Math.min(scroller.scrollTop, maxScroll);
+    scroller._chatLastMax = maxScroll;
     mounted.lastMaxScroll = maxScroll;
   }
   jump.hidden = session.follow || atEnd(scroller);
 }
 
-// When the Pull request tab covers Chat as a sheet (or on a run with no Chat
-// tab), #run-pr-footer owns delivery; on desktop with Chat, Chat keeps the
-// Ship button and the footer stays hidden.
+// Keep Ship in desktop Chat even when Pull request is open beside it.
 const prPanelOwnsDelivery = run => !$('run-diff')?.hidden && !$('run-panel-pr')?.hidden && prFooterEligible(run);
 
 // Whether the open Chat shows this run's agent at work, or null when Chat is
@@ -2955,22 +3199,73 @@ function settingChangeRowHtml(row) {
     + `</div>${gutterTimeHtml(item.at)}</div>`;
 }
 
+// Inline receipt for cross-run control actions (`orc-run`, ui/run_control.py).
+// Caller rows link to each target run with Undo where reversible; target rows
+// attribute which run acted on this run.
+function runActionTextHtml(item) {
+  let text = esc(item.line || '');
+  if (item.role === 'target' && item.callerRunId) {
+    const label = esc(item.callerTitle || item.callerRunId);
+    const link = `<a href="#${esc(encodeURIComponent(item.callerRunId))}">${label}</a>`;
+    if (text.startsWith(label)) return link + text.slice(label.length);
+    return `${link}: ${text}`;
+  }
+  const targets = Array.isArray(item.targets) ? item.targets.filter(t => t?.runId) : [];
+  if (!targets.length) return text;
+  const links = new Map();
+  for (const target of targets) {
+    const label = esc(target.title || target.runId);
+    if (label && !links.has(label)) {
+      links.set(label, `<a href="#${esc(encodeURIComponent(target.runId))}">${label}</a>`);
+    }
+  }
+  if (!links.size) return text;
+  const labels = [...links.keys()].sort((a, b) => b.length - a.length)
+    .map(label => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return text.replace(new RegExp(labels.join('|'), 'g'), match => links.get(match) || match);
+}
+
+function runActionRowHtml(row) {
+  const item = row.item;
+  const undo = item.reversible
+    ? (item.undoneAt
+      ? '<span class="chat-setting-undone">Undone</span>'
+      : `<button type="button" class="chat-action chat-setting-undo" data-chat-action="undo-run-action" data-run-action="${esc(item.id)}" data-focus-key="${esc(row.id)}">Undo</button>`)
+    : (item.undoneAt ? '<span class="chat-setting-undone">Undone</span>' : '');
+  const detail = item.detail ? `<span class="chat-setting-detail"><span>${esc(item.detail)}</span></span>` : '';
+  return `<div class="chat-row chat-row-setting-change"><div class="chat-setting-change">`
+    + `<span class="chat-setting-change-mark" aria-hidden="true">${ICONS.check}</span>`
+    + `<span class="chat-setting-change-text">${runActionTextHtml(item)}</span>`
+    + (undo ? `<span class="chat-setting-actions">${undo}</span>` : '')
+    + detail
+    + `</div>${gutterTimeHtml(item.at)}</div>`;
+}
+
 // Returns whether the agent is working, which also paces the poll.
 // A setting this run changed goes back to what it was; the line says Undone.
 // A review's card starts the run's review round for that reviewer, as asking
 // in Chat would. Once sent, the card drops its button.
+// Starts a review round from a PR card's button by sending `text` as the
+// user would, unless a round or a turn is already under way. Says whether
+// the message went.
+async function startReviewRound(run, session, text, usage) {
+  const blocker = prAddressBlocker(run.meta || {}, session.sending);
+  if (blocker) { showToast(blocker); return false; }
+  trackUsage(...usage);
+  session.sending = true;
+  syncComposer();
+  return Boolean(await postChat(run.id, session, text));
+}
+
 async function addressFeedback(run, session, button) {
   const item = session.data.prUpdates?.find(entry => entry.id === button.dataset.card);
   if (!item?.address) return;
-  const blocker = prAddressBlocker(run.meta || {}, session.sending);
-  if (blocker) { showToast(blocker); return; }
   const choice = prAddressChoice(button.dataset.addressChoice);
-  trackUsage('chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value });
+  if (item.plan?.state === 'ready' && await useProactivePlan(run, session, item, choice)) return;
+  if (!await startReviewRound(run, session, prAddressRequest(item, choice.value),
+    ['chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value }])) return;
   // The way used last is the one the button offers next time.
   setAddressChoice(choice.value);
-  session.sending = true;
-  syncComposer();
-  if (!await postChat(run.id, session, prAddressRequest(item, choice.value))) return;
   item.address = false;
   if (chatMounted(run.id)) renderChat();
   // The host forgets the button too; if that fails, the next round's card
@@ -2980,8 +3275,309 @@ async function addressFeedback(run, session, button) {
   }).catch(() => {});
 }
 
+// A review whose proactive plan is ready (ui/pr_proactive.py) needs no
+// research turn: Orc makes the plan the round's questions and opens the PR
+// comments tab on it, and Fix everything also sends every recommendation.
+// Says whether it went; false means no plan was ready after all, and the
+// button carries on as before.
+async function useProactivePlan(run, session, item, choice) {
+  const blocker = prAddressBlocker(run.meta || {}, session.sending);
+  if (blocker) { showToast(blocker); return true; }
+  session.sending = true;
+  syncComposer();
+  let body = null;
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-proactive-use`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: item.id, choice: choice.value }),
+    });
+    body = await response.json().catch(() => null);
+    if (!response.ok && (choice.value !== 'fix-everything' || body?.code === 'not-opened')) {
+      showToast(body?.error || 'Orc could not open the plan.');
+      return true;
+    }
+    // Fix everything opened the round but could not send the answers: the
+    // plan waits in the PR comments tab.
+    if (!response.ok) body = { ...body, page: 'pr-comments.html' };
+    if (body?.error) showToast(body.error);
+  } catch {
+    showToast('Orc could not open the plan.');
+    return true;
+  } finally {
+    session.sending = false;
+    syncComposer();
+  }
+  if (body?.fallback) return false;
+  trackUsage('chat.address-feedback', `Chat › ${choice.label}`, { kind: item.kind, choice: choice.value, proactive: true });
+  setAddressChoice(choice.value);
+  item.address = false;
+  if (body?.page) location.hash = `#${encodeURIComponent(run.id)}/${body.page}`;
+  else if (chatMounted(run.id)) renderChat();
+  return true;
+}
+
+// The Address feedback menu's Proactive planning switch: on or off for all
+// of Orc, saved as Settings saves it.
+async function toggleProactivePlanning() {
+  const on = !proactivePlanning().on;
+  try {
+    const response = await fetch('/api/proactive-planning', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.proactivePlanning) throw new Error(body?.error);
+    globalThis.ORC_PROACTIVE_PLANNING = body.proactivePlanning;
+  } catch (error) {
+    showToast(error?.message || 'Orc could not save Proactive planning.');
+    return;
+  }
+  trackUsage('chat.proactive-planning', `Chat › Proactive planning ${on ? 'on' : 'off'}`);
+  renderChat();
+  announce(on ? 'Proactive planning on. Orc plans each review as it arrives.' : 'Proactive planning off.');
+}
+
+// Address suggestions starts a review round on the ticked optional
+// suggestions of a passing review, under the same rules as Address feedback.
+// Once sent, those are marked Sent, so they are not asked twice; the button
+// stays while any are left.
+async function addressSuggestions(run, session, button) {
+  const { who, number, prUrl, links, suggestions, picked } = button.dataset;
+  const indexes = (picked || '').split(' ').filter(Boolean).map(Number);
+  if (!indexes.length) { showToast(button.title); return; }
+  const text = prSuggestionsRequest({ who, number, prUrl, links: (links || '').split(' ').filter(Boolean) });
+  if (!await startReviewRound(run, session, text, ['chat.address-suggestions', 'Chat › Address suggestions'])) return;
+  markSuggestionsSent(suggestions, indexes);
+  if (chatMounted(run.id)) renderChat();
+}
+
 // A failed push's Dismiss hides its card now and tells the host, which keeps
 // it hidden after a reload. If that fails the card comes back and says why.
+// The Slack row of a PR card (chat-slack-ask.js): its post, what Ask for
+// review offers, and the open form's draft.
+function slackCard(status, context) {
+  const post = slackPostFor(status.url, context.slackPosts);
+  const done = status.state === 'merged' || status.state === 'closed';
+  return { post, offer: post || done ? null : slackOffer(status.url, context.slackRepaint),
+    draft: slackDraft(status.url), canAsk: context.canSwitch };
+}
+
+const slackAskSection = node => node?.closest?.('[data-slack-ask]') || null;
+
+function slackAskAction(action, button) {
+  const url = button.dataset.prUrl;
+  const card = button.closest('.chat-row-pr-card')?.dataset.pr || '';
+  if (action === 'slack-ask') {
+    openSlackAsk(url, slackOffer(url));
+    trackUsage('chat.slack-ask', 'Chat › Ask for review in Slack');
+    renderChat();
+    focusSlackEditor(url);
+    return;
+  }
+  const section = slackAskSection(button);
+  const draft = slackDraft(url);
+  if (!section || !draft) return;
+  if (action === 'slack-ask-cancel') {
+    closeSlackAsk(url);
+    renderChat();
+    chatList()?.querySelector(`[data-pr="${CSS.escape(card)}"] [data-chat-action="slack-ask"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  if (action === 'slack-ask-pick') {
+    draft.channel = button.dataset.channel;
+    section.querySelector('[data-slack-channel]').value = `#${draft.channel}`;
+    renderChat();
+    return;
+  }
+  if (action === 'slack-ask-mention') { pickSlackMention(section.querySelector('[data-slack-editor]'), Number(button.dataset.index)); return; }
+  if (action === 'slack-ask-link') { finishSlackLink(section, draft); return; }
+  if (action === 'slack-ask-post') postSlackAsk(url, section, draft);
+}
+
+const chatList = () => mounted?.list || null;
+
+function focusSlackEditor(url) {
+  const editor = chatList()?.querySelector(`[data-slack-editor="${CSS.escape(url)}"]`);
+  if (!editor) return;
+  editor.focus({ preventScroll: true });
+  const range = document.createRange();
+  range.selectNodeContents(editor);
+  range.collapse(false);
+  document.getSelection().removeAllRanges();
+  document.getSelection().addRange(range);
+}
+
+// ⌘⇧U or the link button with text selected: a field for the address, which
+// links the selection kept from before it took focus.
+function startSlackLink(editor) {
+  const url = editor.dataset.slackEditor;
+  const draft = slackDraft(url);
+  if (!draft) return;
+  draft.linking = { range: saveSelection(editor), url: '' };
+  renderChat();
+  chatList()?.querySelector(`[data-slack-link-url="${CSS.escape(url)}"]`)?.focus({ preventScroll: true });
+}
+
+function finishSlackLink(section, draft) {
+  const field = section.querySelector('[data-slack-link-url]');
+  const editor = section.querySelector('[data-slack-editor]');
+  const address = field?.value.trim() || '';
+  const range = draft.linking?.range;
+  draft.linking = null;
+  restoreSelection(editor, range);
+  if (address) linkSelection(editor, /^[a-z]+:/i.test(address) ? address : `https://${address}`);
+  renderChat();
+  editor.focus({ preventScroll: true });
+}
+
+// The @ list (chat-slack-ask.js): typing @ and the start of a name searches
+// Slack's people, and picking one puts a mention in the box. Its state lives
+// on the draft so a redraw keeps it open.
+let mentionTimer = 0;
+
+// The box is kept live across redraws, so its own attributes follow the list.
+function syncMentionAria(editor) {
+  const option = editor.closest('.chat-pr-ask-box')?.querySelector('[data-slack-people] [role="option"][aria-selected="true"]');
+  if (option) editor.setAttribute('aria-activedescendant', option.id);
+  else editor.removeAttribute('aria-activedescendant');
+}
+
+function closeSlackMention(editor, draft) {
+  clearTimeout(mentionTimer);
+  if (!draft?.mention) return;
+  draft.mention = null;
+  renderChat();
+  syncMentionAria(editor);
+}
+
+function updateSlackMention(editor) {
+  const url = editor.dataset.slackEditor;
+  const draft = slackDraft(url);
+  if (!draft) return;
+  const query = mentionQuery(editor);
+  const dismissed = draft.mentionDismissed;
+  if (!query || (dismissed?.node === query.node && dismissed.start === query.start)) {
+    closeSlackMention(editor, draft);
+    return;
+  }
+  if (draft.mention?.term === query.term) { placeSlackMention(editor); return; }
+  // While Slack is asked, only the people already found who still match stay
+  // on the list, so Enter never picks someone the new letters ruled out.
+  const term = query.term.toLowerCase();
+  const kept = (draft.mention?.people || []).filter(person => person.name.toLowerCase().split(/\s+/).some(word => word.startsWith(term)));
+  draft.mention = { ...mentionPlace(editor, query), term: query.term, people: kept, active: 0, loading: true, error: '' };
+  renderChat();
+  syncMentionAria(editor);
+  clearTimeout(mentionTimer);
+  mentionTimer = setTimeout(async () => {
+    const found = await slackPeople(url, query.term);
+    if (slackDraft(url) !== draft || draft.mention?.term !== query.term) return;
+    draft.mention = { ...draft.mention, ...found, active: 0, loading: false };
+    renderChat();
+    syncMentionAria(editor);
+  }, 200);
+}
+
+// The list follows its @ when the box scrolls or the text before it moves.
+// It is moved in place, not redrawn, so a scroll never rebuilds the chat.
+function placeSlackMention(editor) {
+  const draft = slackDraft(editor.dataset.slackEditor);
+  const query = draft?.mention && mentionQuery(editor);
+  if (!query) return;
+  const place = mentionPlace(editor, query);
+  Object.assign(draft.mention, place);
+  const list = editor.closest('.chat-pr-ask-box')?.querySelector('[data-slack-people]');
+  if (!list) return;
+  list.style.left = `${place.left}px`;
+  list.style.top = `${place.top}px`;
+}
+
+function pickSlackMention(editor, index) {
+  const draft = editor && slackDraft(editor.dataset.slackEditor);
+  const person = draft?.mention?.people?.[index];
+  if (!person) return;
+  editor.focus({ preventScroll: true });
+  if (!insertMention(editor, person)) { closeSlackMention(editor, draft); return; }
+  trackUsage('chat.slack-ask-mention', 'Chat › Mention someone in a review ask');
+  closeSlackMention(editor, draft);
+}
+
+// The box's keys while the @ list is open, and Backspace over a mention.
+// True when the key was the list's.
+function slackMentionKeydown(event, editor) {
+  // keyCode 229: WebKit's Enter that ends an input method's composition.
+  if (event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return false;
+  const draft = slackDraft(editor.dataset.slackEditor);
+  if (event.key === 'Backspace' && !event.shiftKey) {
+    const mention = mentionBefore(editor);
+    if (!mention) return false;
+    event.preventDefault();
+    mention.remove();
+    updateSlackMention(editor);
+    return true;
+  }
+  const open = draft?.mention;
+  if (!open) return false;
+  const count = open.people?.length || 0;
+  if (event.key === 'Escape') {
+    const query = mentionQuery(editor);
+    draft.mentionDismissed = query && { node: query.node, start: query.start };
+  } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && count) {
+    open.active = (open.active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && count && !event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    pickSlackMention(editor, open.active);
+    return true;
+  } else {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') closeSlackMention(editor, draft);
+  else { renderChat(); syncMentionAria(editor); }
+  return true;
+}
+
+async function postSlackAsk(url, section, draft) {
+  if (draft.sending) return;
+  const card = section.closest('[data-pr]')?.dataset.pr || '';
+  const channel = channelOf(section.querySelector('[data-slack-channel]').value);
+  const editor = section.querySelector('[data-slack-editor]');
+  const text = slackMarkdown(editor);
+  draft.channel = channel;
+  // Kept so a box drawn again, if the form ever is, starts from what was typed.
+  draft.html = editor.innerHTML;
+  draft.error = !SLACK_CHANNEL_RE.test(channel) ? 'Pick a Slack channel, such as review-requests.'
+    : !text ? 'Write a message to post.' : '';
+  if (draft.error) { renderChat(); return; }
+  draft.sending = true;
+  renderChat();
+  trackUsage('chat.slack-ask-post', 'Chat › Post review ask to Slack');
+  const response = await fetch('/api/prs/ask-review', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, channel, text }),
+  }).catch(() => null);
+  const body = response ? await response.json().catch(() => ({})) : {};
+  draft.sending = false;
+  // Cancelled, or cancelled and opened again, while it was sending.
+  const current = slackDraft(url) === draft;
+  if (!response?.ok) {
+    draft.error = body.error || 'Orc could not reach Slack. Try again.';
+    // A sign-in that turned out unable to post brings the row's sign-in link.
+    if (response?.status === 409) forgetSlackOffer(url);
+    renderChat();
+    if (current) slackAskSection(chatList()?.querySelector(`[data-slack-editor="${CSS.escape(url)}"]`))
+      ?.querySelector('[data-chat-action="slack-ask-post"]')?.focus({ preventScroll: true });
+    return;
+  }
+  if (current) closeSlackAsk(url);
+  forgetSlackOffer(url);
+  rememberSlackPost(url, body.post);
+  renderChat();
+  announce(`Posted to #${channel}`);
+  if (current) chatList()?.querySelector(`[data-pr="${CSS.escape(card)}"] .chat-pr-facet[data-facet="slack"] a.chat-pr-link`)
+    ?.focus({ preventScroll: true });
+}
+
 async function dismissPushCard(runId, session, button) {
   const cards = session.data.prUpdates || [];
   const index = cards.findIndex(entry => entry.id === button.dataset.card);
@@ -3010,6 +3606,32 @@ async function undoChatSetting(runId, button) {
   } catch (error) {
     if (error.status === 409 && entry) entry.undoneAt = entry.undoneAt || new Date().toISOString();
     else showToast(error.message);
+    button.disabled = false;
+  }
+  if (chatMounted(runId)) renderChat();
+}
+
+async function undoRunControlAction(runId, button) {
+  button.disabled = true;
+  const id = button.dataset.runAction;
+  const session = sessions.get(runId);
+  const entry = session?.data.runActions?.find(item => item.id === id);
+  try {
+    const res = await fetch('/api/run-control/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(body.error || 'Could not undo that action.'), { status: res.status });
+    if (entry) entry.undoneAt = body.action?.undoneAt || new Date().toISOString();
+    announce(`Undone: ${entry?.line || 'action'}`);
+  } catch (error) {
+    if (error.status === 409 && error.message?.includes('already undone') && entry) {
+      entry.undoneAt = entry.undoneAt || new Date().toISOString();
+    } else {
+      showToast(error.message);
+    }
     button.disabled = false;
   }
   if (chatMounted(runId)) renderChat();
@@ -3080,6 +3702,59 @@ function renderReviewRound(root, run, session, busy) {
   row.hidden = !text || busy;
   const label = row.querySelector('.chat-review-round-news');
   if (label.textContent !== text) label.textContent = text;
+}
+
+// How long a PR has waited, as the board says it: minutes, hours, then days.
+const shortWait = ms => {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  return minutes < 60 ? `${Math.max(1, minutes)}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+};
+
+// Next in this stack, over a posted PR review's composer: the PR in the
+// same stack to review next, from the Pull requests board's saved read.
+export function nextInStackText(next, now = Date.now()) {
+  if (!next?.url) return null;
+  const slack = next.slack;
+  const by = slack?.byYou ? 'you' : (slack?.by || []).join(', ');
+  const waited = Date.parse(next.waitingSince || '');
+  const who = slack && slack.state !== 'waiting' && by
+    ? `${slack.state === 'approved' ? 'approved' : 'picked up'} by ${by}`
+    : Number.isFinite(waited) ? `waiting ${shortWait(now - waited)}` : '';
+  return { pr: `#${next.number} ${next.title}`.trim(),
+    meta: [next.size > 1 && `${next.position} of ${next.size}`, who].filter(Boolean).join(' · ') };
+}
+
+// The review page Review in Orc opens from the Pull requests board.
+export const nextInStackHash = next => `#prs/${String(next.repo).split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(next.number)}/review`;
+
+function renderNextInStack(root, run, session, busy) {
+  const row = root.querySelector('.chat-next-stack');
+  if (!row) return;
+  const meta = run.meta || {};
+  const open = takesReviewRound(meta) && Boolean(meta.review?.posted);
+  const key = open ? JSON.stringify([meta.review.prUrl, meta.review.posted?.at || '']) : '';
+  const known = session.nextInStack;
+  if (open && (known?.key !== key || Date.now() - known.at > REVIEW_ROUND_NEWS_MS)) {
+    const asked = session.nextInStack = { key, at: Date.now(), next: known?.key === key ? known.next : null };
+    fetch(`/api/runs/${encodeURIComponent(run.id)}/next-in-stack`)
+      .then(response => response.ok ? response.json() : null)
+      .catch(() => null)
+      .then(body => {
+        if (session.nextInStack !== asked) return;
+        // A failed ask keeps what the last one said for another minute.
+        if (body) asked.next = body.next || null;
+        if (chatMounted(run.id)) renderChat();
+      });
+  }
+  const next = open ? session.nextInStack?.next : null;
+  const text = nextInStackText(next);
+  row.hidden = !text || busy;
+  if (!text) return;
+  row.dataset.href = nextInStackHash(next);
+  const pr = row.querySelector('.chat-next-stack-pr');
+  if (pr.textContent !== text.pr) { pr.textContent = text.pr; pr.title = text.pr; }
+  const label = row.querySelector('.chat-next-stack-meta');
+  if (label.textContent !== text.meta) label.textContent = text.meta;
 }
 
 function renderChat(options) {
@@ -3185,7 +3860,7 @@ function renderChat(options) {
   const wasStepsOpen = !stepsHost.hidden && !stepsHost.hasAttribute('data-folded');
   renderSecretRequests(secretsHost, {
     runId, agent: chatAgentName(meta), requests: session.data.secretRequests || [],
-    onSettled: () => { schedulePoll(0); refresh({ force: true }); },
+    onSettled: settleChatCard,
   });
   const bannerWaiting = syncBannerExtensions();
   // A finished flashcard's delivery is the card in Calendar, where Open PR would be.
@@ -3195,9 +3870,11 @@ function renderChat(options) {
     launch: session.data.launch, startPrompt: session.data.startPrompt });
   const starting = launch.starting;
   const waitingOnBackground = waitingOnBackgroundTasks(meta);
-  const liveTurn = chatWorking({ items, starting,
-    sessionRunning: !waitingOnBackground && sessionStatus(meta) === 'running',
-    sessionIdle: waitingOnBackground || (isHeadlessRun(meta) && meta.sessionActivity === 'idle') });
+  const liveTurn = meta.route === 'external'
+    ? meta.status === 'running' && meta.externalRun?.status === 'working'
+    : chatWorking({ items, starting,
+      sessionRunning: !waitingOnBackground && sessionStatus(meta) === 'running',
+      sessionIdle: waitingOnBackground || (isHeadlessRun(meta) && meta.sessionActivity === 'idle') });
   const working = liveTurn || waitingOnBackground;
   mounted.view = { working, starting, mode: composerMode(run, session, working, starting) };
   const waitingOnYou = !!meta.pendingQuestion || (session.data.secretRequests || []).length > 0 || bannerWaiting;
@@ -3312,11 +3989,15 @@ function renderChat(options) {
     active: !isMerged(meta) && meta.status !== 'cancelled' && !['closed', 'merged'].includes(meta.prState),
     repaint: () => { if (mounted?.runId === runId) renderChat(); },
   });
-  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName());
-  // A failed check or a review still running: the run is delivered, not done.
-  const prOpen = isMerged(meta) ? '' : openPrWork(prCardStatuses);
   // Settling would strand commits the PR is still missing, so push them first.
   const push = prHasUnpushedCommits(meta);
+  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName(), { unpushed: push });
+  const repaintMerge = () => { if (mounted?.runId === runId) renderChat(); };
+  for (const status of prCardStatuses) {
+    if (status.merge) status.mergeOffer = mergeOffer(status.url, status.merge.head, repaintMerge);
+  }
+  // A failed check or a review still running: the run is delivered, not done.
+  const prOpen = isMerged(meta) ? '' : openPrWork(prCardStatuses);
   // A turn that rewrote pr-body.md or retook its screenshots: one click puts
   // them on the PR, and Push to PR does it too when commits are waiting.
   const body = prBodyPending(meta);
@@ -3331,7 +4012,9 @@ function renderChat(options) {
   // waiting bring it back, as that is something new to act on.
   const doneKind = push ? 'push' : body ? 'body' : 'done';
   // A review round's own card in the conversation carries its push.
-  const doneHidden = ready || isQuestionRun(run) || !isDone(meta, run.files || []) || mergeWrappingUp(meta)
+  // A PR review built and delivered nothing, so it never says it is done:
+  // its New on this PR and Next in this stack rows carry what is left.
+  const doneHidden = ready || isQuestionRun(run) || isLocalReviewRun(meta) || !isDone(meta, run.files || []) || mergeWrappingUp(meta)
     || isSettledByHand(runId) || busy || prRoundCardPending(run)
     // A deploy still going or failed is not done: its card carries Retry deploy.
     || deployHoldsRun(meta.deploy)
@@ -3339,6 +4022,7 @@ function renderChat(options) {
   done.dataset.kind = doneKind;
   done.hidden = doneHidden;
   renderReviewRound(root, run, session, busy);
+  renderNextInStack(root, run, session, busy);
   if (!doneHidden) {
     const stepsLeft = session.loaded ? effectiveOpenSteps(runId, session.data.manualSteps) : openManualSteps(meta);
     const doneButton = done.querySelector('.chat-done-main');
@@ -3369,8 +4053,9 @@ function renderChat(options) {
     const noteText = open ? 'Settle closes its session, terminals and worktree; keeps the branch and PR.'
       : 'Closes its session, terminals and worktree; keeps the branch and PR.';
     if (note.textContent !== noteText) note.textContent = noteText;
-    // Settle steps back while something on the PR is still open.
-    const settleVariant = open ? 'ghost' : 'primary';
+    // Settle steps back while something on the PR is still open, or its card
+    // offers the merge.
+    const settleVariant = open || (!body && prCardStatuses.some(mergeButtonShown)) ? 'ghost' : 'primary';
     if (doneButton.getAttribute('variant') !== settleVariant) doneButton.setAttribute('variant', settleVariant);
     // Unpushed commits get Push to PR's split button: the default push, and
     // the arrow's menu with both push choices.
@@ -3396,6 +4081,17 @@ function renderChat(options) {
   const queuedAnswers = new Set(queued.map(entry => entry.chatSubmission).filter(Boolean));
   const recordedAnswers = queuedAnswers.size ? new Set(items.map(item => item.chatSubmission)) : null;
   const diffFiles = runDiffFiles(run);
+  const currentDeploy = session.data.deploy || null;
+  const deployKey = deployAttemptKey(currentDeploy);
+  const deployFailed = currentDeploy?.state === 'failed' && !currentDeploy.dismissedAt;
+  const hasFixOutbox = !!session.fixingDeploy && session.outbox.some(entry => entry.id === session.fixingDeploy.entryId);
+  if (session.fixingDeploy && (!deployFailed || session.fixingDeploy.key !== deployKey || (!working && !hasFixOutbox))) {
+    session.fixingDeploy = null;
+  }
+  const fixingDeploy = deployFailed && (
+    Boolean(session.fixingDeploy && (working || hasFixOutbox))
+    || (working && isDeployFixTurn(items, currentDeploy))
+  );
   let rows = chatRows(items, {
     cache: session.timelineCache ??= { completed: new WeakMap() },
     working: liveTurn, expanded: session.expanded, agentName: agent,
@@ -3421,17 +4117,13 @@ function renderChat(options) {
     prCards: prCardStatuses,
     pluginIntro: session.tail ? {} : session.data.pluginIntro,
     settingChanges: session.data.settingChanges || [],
+    runActions: session.data.runActions || [],
+    watches: session.data.watches || [],
     autoMergeChanges: [...session.data.autoMergeChanges || [], ...session.pressedAutoMerge?.values() || []],
     buildProgress: looseBuilds,
-    deploy: session.data.deploy || null,
+    deploy: currentDeploy,
+    fixingDeploy,
     pauses: session.data.pauses || [],
-    background: meta.headlessTurn?.state === 'running' && meta.headlessTurn.backgroundTasks?.length
-      ? {
-          tasks: meta.headlessTurn.backgroundTasks,
-          settleAt: meta.headlessTurn.replied ? (meta.headlessTurn.settleAt || null) : null,
-          leftover: Boolean(meta.headlessTurn.replied),
-        }
-      : null,
   });
   const paired = pairedPlanPart(session, run);
   if (paired) {
@@ -3467,10 +4159,20 @@ function renderChat(options) {
       session.expanded.delete(earlierToggleKey(row.id));
     }
   }
-  const context = { expanded: session.expanded, agent, runId, planning, planningWord: isDesignRun(meta) ? 'Designing' : 'Planning', queueHeld: session.data.queueHeld, runPause: session.data.runPause, focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly',
+  const confirm = mounted.queueChoice;
+  const risk = working && !session.data.runPause;
+  if (confirm && (!risk || !queued.some(item => item.id === confirm.id)
+      || confirm.focusPaused !== session.data.focusPaused || confirm.held !== session.data.queueHeld || confirm.agent !== agent
+      || confirm.turn !== meta.headlessTurn?.turn || confirm.error !== session.data.queueError)) {
+    mounted.queueChoice = null;
+  }
+  const context = { working: risk, confirming: mounted.queueChoice?.id, expanded: session.expanded, agent, runId, planning, planningWord: isDesignRun(meta) ? 'Designing' : 'Planning', queueHeld: session.data.queueHeld, runPause: session.data.runPause, focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly',
     canMessage: !session.sending && composerTakesMessage(mounted.view.mode),
+    pushedMerge: pushedMerge(meta),
     liveUrl: meta.deliveryStatus?.live?.url || '',
-    addressBlocker: prAddressBlocker(meta, session.sending) };
+    addressBlocker: prAddressBlocker(meta, session.sending),
+    slackPosts: meta.slackReviewPosts || [],
+    slackRepaint: () => { if (mounted?.runId === runId) renderChat(); } };
   const rawChecks = session.data.checks || [];
   const checksPassed = rawChecks.length > 0
     && !rawChecks.some(c => c && (c.status === 'fail' || c.status === 'main' || c.status === 'running' || c.status === 'unfinished'))
@@ -3557,16 +4259,18 @@ function renderChat(options) {
   // A held queue (a Stop included) means the person stopped it, not the agent.
   root.querySelector('.chat-ship-missing').hidden = !!session.data.queueHeld || !!stalledRun(meta) || !shipGateMissing(meta, working || agentsRunning);
   const tasksWaiting = root.querySelector('.chat-tasks-waiting');
-  const waitingOnTasks = !working && tasksRunning(meta) > 0 && meta.status === 'running' && !meta.pendingQuestion;
-  const waitingHtml = waitingOnTasks ? esc(tasksWaitingText(meta))
-    // A queued run's Ship bar says what Orc is doing with the conflict, so
-    // the line under it would only repeat it.
-    : !working && waitingToResolveConflict && !meta.mergeQueued ? conflictWaitingHtml(meta) : '';
+  // A queued run's Ship bar says what Orc is doing with the conflict, so
+  // the line under it would only repeat it.
+  const waitingHtml = !working && waitingToResolveConflict && !meta.mergeQueued ? conflictWaitingHtml(meta) : '';
   if (tasksWaiting._waitingHtml !== waitingHtml) {
     tasksWaiting.innerHTML = waitingHtml;
     tasksWaiting._waitingHtml = waitingHtml;
   }
   tasksWaiting.hidden = !waitingHtml;
+  mounted.banner.update({
+    meta, swarmWorkers: session.data.swarmWorkers, idle: !working,
+    background: liveTurn ? null : backgroundPart({ meta, agent, checks: session.data.checks || [], waitingOnYou }),
+  });
   const agentChip = root.querySelector('.chat-subagents-chip');
   const agentList = root.querySelector('#chat-subagents-list');
   if (!subagents.length && (agentChip === document.activeElement || agentList.contains(document.activeElement))) {
@@ -3597,22 +4301,29 @@ function renderChat(options) {
   syncComposer();
   const layoutChanged = syncChatLayout();
   revealLinkedMessage(session, root);
-  if (newMergeNotice) scrollToEnd(true);
-  else if (follow && session.follow) {
+  let atBottom = false;
+  if (newMergeNotice) {
+    scrollToEnd(true);
+    atBottom = true;
+  } else if (follow && session.follow) {
     scrollToEnd(false, { layoutChanged: rowsChanged || layoutChanged });
+    atBottom = true;
   } else if (!mounted.glide) {
-    jump.hidden = session.follow || atEnd(scroller);
+    atBottom = atEnd(scroller);
+    jump.hidden = session.follow || atBottom;
   }
-  syncTurnNav();
+  syncTurnNav({ atBottom });
   const openedCard = (!wasChecksOpen && !checksHost.hidden && !checksHost.hasAttribute('data-folded') && checksHost)
     || (!wasStepsOpen && !stepsHost.hidden && !stepsHost.hasAttribute('data-folded') && stepsHost)
     || (secretsHost.children.length > prevSecrets && secretsHost.lastElementChild)
     || null;
   if (openedCard) revealOpenedCard(root, openedCard);
   const deploying = session.data?.deploy?.state === 'running' || !!root.querySelector('.chat-build-live');
-  syncTicker(working || agentsRunning || deploying);
+  const active = working || agentsRunning || deploying;
+  mounted.lastRenderActive = active;
+  syncChatTicker();
   syncStampTicker(!!root.querySelector('[data-stamp]'));
-  return working || agentsRunning || deploying;
+  return active;
 }
 
 // "Just now" moves on to "5 minutes ago" while Chat stays open: a time with
@@ -3630,6 +4341,11 @@ function syncStampTicker(stamped) {
       element.textContent = relativeStamp(new Date(element.dateTime));
     });
   }, 30000);
+}
+
+// Workers' times in the banner run on while the main agent is idle.
+function syncChatTicker() {
+  syncTicker(!!mounted && (!!mounted.lastRenderActive || mounted.banner.ticking()));
 }
 
 function syncTicker(working) {
@@ -3882,10 +4598,8 @@ function renderChatSwitcher() {
   const showEffort = state.takesEffort || Boolean(state.fixedEffort);
   slider.hidden = !showEffort;
   if (showEffort) slider.selection = state;
-  const fastControl = launchFastControlState(state);
   fastToggle.selection = state;
-  fastToggle.unavailable = fastControl.unavailable;
-  fastToggle.hidden = !fastControl.visible;
+  fastToggle.hidden = !state.takesFast;
   const accounts = state.accounts || [];
   const showAccount = accounts.length > 1;
   accountField.hidden = !showAccount;
@@ -4150,7 +4864,9 @@ function syncComposer() {
   if (!prompt || !send || !status) return;
   const effortBadge = $('chat-effort');
   const badge = sessionModelBadge(run.meta, session.data);
-  const badgeHtml = sessionModelBadgeHtml(badge);
+  const badgeHtml = sessionModelPillHtml(run.meta, session.data, {
+    markFor: (model, agent) => harnessMark(modelAgent(model, agent))?.[1] || '',
+  });
   if (effortBadge.dataset.html !== badgeHtml) {
     effortBadge.innerHTML = badgeHtml;
     effortBadge.dataset.html = badgeHtml;
@@ -4158,20 +4874,33 @@ function syncComposer() {
   effortBadge.title = badge.title;
   const { mode } = mounted.view;
   if (mode === 'readonly' && session.switcherOpen) session.switcherOpen = false;
-  effortBadge.disabled = mode === 'readonly' || Boolean(session.switching);
+  const external = run.meta.route === 'external';
+  effortBadge.disabled = external || mode === 'readonly' || Boolean(session.switching);
   effortBadge.setAttribute('aria-expanded', String(Boolean(session.switcherOpen && mode !== 'readonly')));
   root.dataset.mode = mode;
   const agent = chatAgentName(run.meta);
   prompt.disabled = mode === 'readonly';
   send.hidden = mode === 'readonly';
   const attach = $('chat-attach');
-  if (attach) attach.hidden = mode === 'readonly';
-  const answering = mode === 'question';
+  if (attach) attach.hidden = external || mode === 'readonly';
+  const answering = mode === 'question' || (external && mode === 'idle');
   const reviewRound = takesReviewRound(run.meta || {});
   prompt.placeholder = answering ? `Answer ${agent}'s question…`
     : reviewRound ? `Ask ${agent} to re-check, or reply about the review…` : `Reply to ${agent}…`;
   prompt.setAttribute('aria-label', answering ? `Answer ${agent}'s question` : `Message ${agent}`);
-  if (send.textContent !== 'Send') send.textContent = 'Send';
+  const cue = replyCue(run, mounted.view, session.data, agent);
+  const label = cue.label || 'Send';
+  if (send.textContent !== label) send.textContent = label;
+  const tip = cue.tip || '';
+  if (send.title !== tip) send.title = tip;
+  const sendNowLine = $('chat-send-now-line');
+  if (sendNowLine.textContent !== tip) sendNowLine.textContent = tip;
+  const hint = $('chat-reply-cue');
+  const warning = session.unconfirmed || session.data.queueUncertain;
+  $('chat-checked').hidden = !session.unconfirmed || !!session.data.queueUncertain;
+  const description = [warning && UNCONFIRMED, cue.text].filter(Boolean).join(' ');
+  hint.classList.toggle('is-risk', !!warning);
+  if (hint.textContent !== description) hint.textContent = description;
   const typed = Boolean(prompt.value.trim() || window.orcTextareaHasAttachments?.(prompt));
   const delivery = root.querySelector('.chat-delivery');
   const ready = chatDeliveryReady(run.meta);
@@ -4190,6 +4919,16 @@ function syncComposer() {
   send.disabled = session.sending || mounted.finishingDictation || window.orcTextareaUploading?.(prompt)
     || !(typed || canFinishDictation(prompt))
     || !['idle', 'working', 'answered', 'question'].includes(mode);
+  const options = $('chat-send-options');
+  if (cue.canQueue && options.hidden) {
+    options.prepend(send);
+    options.hidden = false;
+  } else if (!cue.canQueue && !options.hidden) {
+    options.close();
+    options.before(send);
+    options.hidden = true;
+  }
+  options.disabled = send.disabled;
   if (stop) {
     stop.hidden = !showStop;
     const key = shortcutHint('stop-agent');
@@ -4197,7 +4936,7 @@ function syncComposer() {
   }
   const message = {
     failed: `${agent} didn't start. Your prompt is saved.`,
-    readonly: 'This run takes no messages.',
+    readonly: external && run.meta.status === 'running' ? `You can reply when ${agent} asks a question.` : 'This run takes no messages.',
     starting: '',
     offline: `${agent} can't take messages here.`,
     detached: `Type into ${agent}'s own terminal.`,
@@ -4264,7 +5003,14 @@ function composerContext(render) {
 function syncComposerExtensions(force = false) {
   if (!mounted) return;
   const { run, view } = mounted;
-  const key = [view.mode, run.meta?.phase, run.meta?.status, Boolean(run.meta?.mergeQueued)].join('|');
+  const meta = run.meta || {};
+  const prUrls = Array.isArray(meta.prUrls) ? meta.prUrls.join(',') : '';
+  const key = [
+    view.mode, meta.phase, meta.status, Boolean(meta.mergeQueued),
+    meta.mainRepoPath || '', meta.mergeBranch || '', meta.baseBranch || '',
+    meta.defaultBranch || '', meta.prUrl || '', prUrls,
+    meta.source === 'pr' ? meta.sourceUrl || '' : '',
+  ].join('|');
   if (!force && mounted.extensionKey === key) return;
   mounted.extensionKey = key;
   for (const render of composerExtensions) render(composerContext(render));
@@ -4283,6 +5029,14 @@ export function extendChatComposer(render) {
   };
 }
 
+// A card's action settled. Draw Chat again from what the card now holds, since
+// a refresh that finds nothing new on the server draws nothing, then poll.
+function settleChatCard() {
+  if (mounted?.root.isConnected) renderChat();
+  schedulePoll(0);
+  refresh({ force: true });
+}
+
 // Plugins add cards above the composer through extendChatBanners(render).
 // `render` gets {runId, agent, meta, data, slot, onSettled} whenever Chat
 // draws and owns its elements inside `slot`; returning `{waitingOnYou: true}`
@@ -4297,7 +5051,7 @@ function syncBannerExtensions() {
   let waiting = false;
   const context = {
     runId, agent: chatAgentName(run.meta), meta: run.meta || {}, data: session.data || {},
-    slot, onSettled: () => { schedulePoll(0); refresh({ force: true }); },
+    slot, onSettled: settleChatCard,
   };
   for (const render of bannerExtensions) {
     if (render(context)?.waitingOnYou) waiting = true;
@@ -4315,10 +5069,11 @@ export function extendChatBanners(render) {
   };
 }
 
-async function sendChat() {
+async function sendChat({ queueOnly = false } = {}) {
   const composer = mounted;
   if (!composer || $('chat-send').disabled) return;
   const { runId, session, skillInvocation } = composer;
+  const external = composer.run.meta.externalRun;
   const prompt = $('chat-prompt');
   const answering = composer.view.mode === 'question';
   if (canFinishDictation(prompt)) {
@@ -4332,13 +5087,15 @@ async function sendChat() {
       if (mounted === composer) syncComposer();
     }
     if (!completed || mounted !== composer || $('chat-send').disabled
-        || answering !== (composer.view.mode === 'question') || question !== pendingQuestionKey(composer.run)) return;
+        || answering !== (composer.view.mode === 'question') || question !== pendingQuestionKey(composer.run)
+        || external?.generation !== composer.run.meta.externalRun?.generation) return;
   }
   if (prompt.hasAttribute('data-private-report')) {
     if (window.orcTextareaUploading?.(prompt)) return;
     await stageReportFiles(prompt);
     if (mounted !== composer) return;
   }
+  if (queueOnly && $('chat-send-options').hidden) return;
   const typed = composerText(prompt.value).trim();
   const attachments = window.orcTextareaAttachments?.(prompt) || [];
   const draft = (window.orcAppendAttachmentReferences?.(typed, prompt) ?? typed).trim();
@@ -4353,10 +5110,11 @@ async function sendChat() {
   const sentQuestions = markSentQuestions(runId);
   syncComposer();
   const failed = () => restoreFailedDraft(runId, typed, attachments);
+  if (external) return postChat(runId, session, draft, draft, { sentQuestions, failed, generation: external.generation });
   if (answering) return postAnswer(runId, session, draft, sentQuestions, failed);
   const displayText = displayCommand(skillInvocation.mentions(draft));
   const text = await skillInvocation(draft);
-  await postChat(runId, session, text, displayText, { sentQuestions, failed });
+  await postChat(runId, session, text, displayText, { sentQuestions, failed, queueOnly });
 }
 
 // A reply's Terminal button types its command into a new terminal tab of the
@@ -4368,7 +5126,32 @@ function typeInTerminal(command) {
   postOpenTerminal(mounted.runId, command);
 }
 
-async function postChat(runId, session, text, displayText, { failed, sentQuestions = markSentQuestions(runId) } = {}) {
+function uncertainReply(response, body) {
+  if (!response || !body || body.code === 'uncertain') return true;
+  if (body.code === 'definitely_unsent') return false;
+  if (response.ok) return !body.sent && !body.queued && body.state !== 'launched' && !body.ok;
+  return response.status >= 500 && body.retryable !== true;
+}
+
+function markUnconfirmed(runId, session, entry, sentQuestions, body) {
+  session.unconfirmed = true;
+  session.outbox = session.outbox.filter(other => other !== entry);
+  settleSentQuestions(runId, sentQuestions);
+  if (body?.error) setStatus(session, body.error, 'error', 12000);
+}
+
+function updateReplyQueue(session, body) {
+  if (Array.isArray(body.items)) session.data.queued = body.items;
+  if (body.held || body.sent && session.data.focusPaused) {
+    session.data.queueHeld = !!body.held;
+    session.data.runPause = body.runPause || null;
+    session.data.focusPaused = !!body.focusPaused;
+    session.data.queueError = body.lastError || null;
+    session.data.queueUncertain = !!body.uncertain;
+  }
+}
+
+async function postChat(runId, session, text, displayText, { failed, onSent, queueOnly, generation, sentQuestions = markSentQuestions(runId) } = {}) {
   const entry = { id: ++outboxSeq, text, displayText,
     state: 'sending', at: Date.now(), seen: promptCount(session, text) };
   session.outbox.push(entry);
@@ -4376,23 +5159,20 @@ async function postChat(runId, session, text, displayText, { failed, sentQuestio
   let response = null, body = {};
   try {
     response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-send`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(queueOnly ? { text, queueOnly } : { text, generation }),
     });
     body = await response.json().catch(() => ({}));
   } catch (error) { response = null; }
   session.sending = false;
   const here = chatMounted(runId);
-  if (!response || !response.ok) {
+  if (uncertainReply(response, body)) {
+    if (body?.code !== 'uncertain' && body?.retryable !== false) failed?.();
+    markUnconfirmed(runId, session, entry, sentQuestions, body);
+  } else if (!response.ok) {
     session.outbox = session.outbox.filter(other => other !== entry);
-    if (body.retryable === false && response && response.status === 503) {
-      // Codex may have it already; sending it again could steer twice.
-      settleSentQuestions(runId, sentQuestions);
-      setStatus(session, `${body.error}. Check the conversation before sending it again.`, 'error', 12000);
-    } else {
-      releaseSentQuestions(runId, sentQuestions);
-      failed?.();
-      setStatus(session, body.error || 'Message not sent. Try again.', 'error');
-    }
+    releaseSentQuestions(runId, sentQuestions);
+    failed?.();
+    setStatus(session, body.error || 'Message not sent. Try again.', 'error');
     if (here) announce(`Message not sent: ${body.error || 'try again'}`);
   } else {
     settleSentQuestions(runId, sentQuestions);
@@ -4404,10 +5184,12 @@ async function postChat(runId, session, text, displayText, { failed, sentQuestio
       if (here && body.childRunId) location.hash = encodeURIComponent(body.childRunId);
     } else if (body.queued) {
       session.outbox = session.outbox.filter(other => other !== entry);
-      session.data.queued = Array.isArray(body.items) ? body.items : session.data.queued;
+      updateReplyQueue(session, body);
       if (here) announce('Message queued');
     } else {
       entry.state = body.steered ? 'steered' : 'sent';
+      onSent?.(entry);
+      if (here) announce('Message sent');
     }
   }
   if (here) {
@@ -4451,12 +5233,12 @@ async function postAnswer(runId, session, text, sentQuestions, failed) {
 
 // Fix it on the checks and deploy cards: what failed, sent to this run's
 // agent as a message the user could have typed.
-function sendFixRequest(runId, session, text, [usageId, usageLabel]) {
+function sendFixRequest(runId, session, text, [usageId, usageLabel], { onSent } = {}) {
   if (session.sending || !text) return;
   trackUsage(usageId, usageLabel);
   session.sending = true;
   syncComposer();
-  postChat(runId, session, text, text);
+  postChat(runId, session, text, text, { onSent });
 }
 
 // The deploy card's Retry deploy and Dismiss: one POST each, then a poll so
@@ -4487,26 +5269,26 @@ async function deployAction(runId, action, button) {
   }
 }
 
-function backgroundRowHtml(row) {
-  const [first, ...rest] = row.tasks;
-  const more = rest.length ? ` and ${rest.length} more` : '';
-  const noun = rest.length ? 'tasks' : 'task';
-  const leftover = Boolean(row.leftover || row.settleAt);
-  if (!leftover) {
-    return `<div class="chat-row chat-row-background" role="status"><span class="chat-background-dot" aria-hidden="true"></span>`
-      + `<p>Waiting on background ${noun}: <code>${esc(first)}</code>${esc(more)}</p></div>`;
+// A watch card's Pause or Turn on, then a poll so the card follows.
+async function watchToggle(runId, button) {
+  const enabled = button.dataset.enabled === 'true';
+  button.disabled = true;
+  try {
+    await toggleWatch(button.dataset.watch, enabled);
+    announce(enabled ? 'Watch turned on' : 'Watch paused');
+  } catch (error) {
+    if (mounted?.runId === runId) setStatus(mounted.session, error.message, 'error');
+  } finally {
+    button.disabled = false;
+    schedulePoll(0);
   }
-  const at = row.settleAt ? new Date(row.settleAt) : null;
-  const when = at && !Number.isNaN(at.getTime())
-    ? ` Orc stops ${rest.length ? 'them' : 'it'} at ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
-  return `<div class="chat-row chat-row-background is-leftover" role="status"><span class="chat-background-dot" aria-hidden="true"></span>`
-    + `<p>Background ${noun} still running: <code>${esc(first)}</code>${esc(more)}.${esc(when)}</p>`
-    + `<button type="button" class="chat-action" data-chat-action="stop-background" data-focus-key="stop-background">Stop it now</button></div>`;
 }
 
 async function stopChat(event, stop = $('chat-stop'), { backgroundOnly = false } = {}) {
   if (!mounted) return;
   const { runId, session } = mounted;
+  // Disabling the button drops keyboard focus, and success removes it.
+  const byKeyboard = backgroundOnly && stop.matches(':focus-visible');
   stop.disabled = true;
   setStatus(session, 'Stopping…');
   try {
@@ -4519,6 +5301,7 @@ async function stopChat(event, stop = $('chat-stop'), { backgroundOnly = false }
     else if (backgroundOnly) {
       setStatus(session, 'Background task stopped');
       announce('Background task stopped');
+      if (byKeyboard && chatMounted(runId)) $('chat-prompt')?.focus({ preventScroll: true });
       refresh({ force: true });
     } else {
       setStatus(session, 'Stop sent');
@@ -4584,9 +5367,16 @@ export function pasteCommand(command) {
   return true;
 }
 
+function closeQueueChoice() {
+  const id = mounted.queueChoice?.id;
+  mounted.queueChoice = null;
+  renderChat();
+  mounted.list.querySelector(`[data-send-now="${CSS.escape(id)}"]`)?.focus();
+}
+
 // The bubble moves to the outbox at once, so it never vanishes between the
 // queue and the transcript.
-async function sendNow(itemId) {
+async function sendNow(itemId, interruptTurn) {
   if (!mounted || mounted.session.sendingNow) return;
   const { runId, session } = mounted;
   const item = (session.data.queued || []).find(entry => entry.id === itemId);
@@ -4600,26 +5390,25 @@ async function sendNow(itemId) {
   session.sendingNow = itemId;
   const sentQuestions = markSentQuestions(runId);
   followSentMessage(runId, session, renderChat);
+  let response, body = {};
   try {
-    const response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-send-now`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: itemId }),
+    response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-send-now`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: itemId, interruptTurn }),
     });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      releaseSentQuestions(runId, sentQuestions);
-      session.outbox = session.outbox.filter(other => other !== entry);
-      setStatus(session, body.error || 'Could not send that message', 'error');
-    } else {
-      settleSentQuestions(runId, sentQuestions);
-      entry.state = 'sent';
-      session.data.queued = Array.isArray(body.items) ? body.items : [];
-      announce('Message sent');
-      refresh({ force: true });
-    }
-  } catch (error) {
+    body = await response.json();
+  } catch { response = null; }
+  if (uncertainReply(response, body)) {
+    markUnconfirmed(runId, session, entry, sentQuestions, body);
+  } else if (!response.ok) {
     releaseSentQuestions(runId, sentQuestions);
     session.outbox = session.outbox.filter(other => other !== entry);
-    setStatus(session, 'Could not send that message', 'error');
+    setStatus(session, body.error || 'Could not send that message', 'error');
+  } else {
+    settleSentQuestions(runId, sentQuestions);
+    entry.state = 'sent';
+    updateReplyQueue(session, body);
+    if (chatMounted(runId)) announce('Message sent');
+    refresh({ force: true });
   }
   session.sendingNow = null;
   if (chatMounted(runId)) {
@@ -4628,20 +5417,37 @@ async function sendNow(itemId) {
   }
 }
 
-// Whole-run chat cards list files from every turn, so switch to the branch
-// diff once the turn diff finishes loading without the requested path.
-function showDiffFile(path, deadline = Date.now() + 3000, triedBranch = false) {
-  const file = $('run-diff-body')?.querySelector(`.diff-file[data-path="${CSS.escape(path)}"]`);
-  if (file) {
-    file.scrollIntoView({ block: 'start' });
-    return;
+async function showDiffFile(runId, row) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = () => controller.abort();
+  for (const type of ['pointerdown', 'keydown', 'click', 'hashchange', 'wheel']) {
+    window.addEventListener(type, cancel, { capture: true, signal });
   }
-  if (!triedBranch && !$('run-diff')?.hasAttribute('aria-busy') && $('run-diff-scope')?.value === 'turn') {
-    revealDiffPanel('diff', { scope: 'branch' });
-    requestAnimationFrame(() => showDiffFile(path, deadline, true));
-    return;
+  cancelChatGlide();
+  recordChatScroll(mounted.scroller, mounted.session);
+  row.parentElement.querySelector('.chat-files-note')?.remove();
+  row.setAttribute('aria-busy', 'true');
+  try {
+    const result = await openBranchFile(runId, row, signal).catch(() => ({ failed: true }));
+    if (!result || signal.aborted || !row.isConnected || mounted?.runId !== runId) return;
+    const { failed, download, source } = result;
+    const message = failed ? 'Couldn’t load the branch diff.' : download ? 'This preview is incomplete.'
+      : source ? 'No branch diff for this file.' : 'No branch diff or source for this file.';
+    const note = document.createElement('div');
+    note.className = 'chat-files-note';
+    note.innerHTML = `<span role="status" tabindex="-1">${message}</span>
+      ${failed ? '<button type="button" data-retry-file>Try again</button>' : ''}
+      ${download ? `<a href="${esc(download)}" download="diff.patch">Download full diff</a>` : ''}
+      ${source ? `<button type="button" data-chat-file="${esc(row.dataset.chatFile)}">View source</button>` : ''}
+      <button type="button" data-branch-files>View all branch changes</button>`;
+    row.after(note);
+    note.querySelector('[role="status"]').focus({ preventScroll: true });
+    note.scrollIntoView({ block: 'nearest' });
+  } finally {
+    row.removeAttribute('aria-busy');
+    cancel();
   }
-  if (Date.now() < deadline) requestAnimationFrame(() => showDiffFile(path, deadline, triedBranch));
 }
 
 async function retryTurn(runId, turn, button) {
@@ -4656,6 +5462,25 @@ async function retryTurn(runId, turn, button) {
     schedulePoll(0);
   } catch (error) {
     if (mounted) setStatus(mounted.session, 'Could not retry', 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function setLimitAuto(runId, turn, on, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-unstick`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: on ? 'limit-auto-on' : 'limit-auto-off', turn }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!mounted || mounted.runId !== runId) return;
+    if (!response.ok) setStatus(mounted.session, body.error || 'Could not change that', 'error');
+    else announce(on ? 'Orc will continue this run on its own' : 'Orc won’t continue this run on its own');
+    await refresh({ force: true });
+  } catch (error) {
+    if (mounted) setStatus(mounted.session, 'Could not change that', 'error');
   } finally {
     button.disabled = false;
   }
@@ -4691,10 +5516,11 @@ async function unstickTurn(runId, mode, button) {
 
 onRunDiffFiles(runId => { if (mounted?.runId === runId) renderChat(); });
 // The Ship line links the run's files only while the side panel is shut.
-document.addEventListener('orc:side-panel', () => { if (mounted?.root.isConnected) renderChat(); });
-if (typeof matchMedia === 'function') {
-  matchMedia(SHEET_MEDIA).addEventListener('change', () => { if (mounted?.root.isConnected) renderChat(); });
+function refreshChatLayout() {
+  if (mounted?.root.isConnected) renderChat();
 }
+document.addEventListener('orc:side-panel', refreshChatLayout);
+prPanelSheet?.addEventListener('change', refreshChatLayout);
 
 async function chatAction(action, button) {
   if (!mounted) return;
@@ -4705,7 +5531,6 @@ async function chatAction(action, button) {
     return;
   }
   // The diff docks beside the Chat (⌘B), so the conversation stays in view.
-  if (action === 'diff') { revealDiffPanel(); return; }
   // The Ship line's link counts every file the run changed, so it opens the
   // diff that lists them: the last turn alone may have changed none.
   if (action === 'run-diff') {
@@ -4715,22 +5540,32 @@ async function chatAction(action, button) {
     return;
   }
   if (action === 'clips') {
-    openAssetClips(run, mounted.cardClips.get(button.dataset.clipsRow));
+    openAssetClips(run, mounted.cardClips.get(button.dataset.clipsRow), { opener: button });
     return;
   }
   if (action === 'retry') { retryTurn(runId, Number(button.dataset.turn), button); return; }
   if (action === 'unstick') { unstickTurn(runId, button.dataset.unstickMode || 'auto', button); return; }
+  if (action === 'limit-auto') { setLimitAuto(runId, Number(button.dataset.turn), button.dataset.limitAuto === 'on', button); return; }
   if (action === 'stop-background') { stopChat(null, button, { backgroundOnly: true }); return; }
   if (action === 'deploy-log') { openDeployLog(runId, mounted.session.data.deploy); return; }
   if (action === 'deploy-fix') {
-    const { deploy } = mounted.session.data;
-    if (deploy) sendFixRequest(runId, mounted.session, deployFixRequest(deploy), ['chat.fix-deploy', 'Chat › Fix failed deploy']);
+    const session = mounted.session;
+    const { deploy } = session.data;
+    if (deploy) {
+      const key = deployAttemptKey(deploy);
+      sendFixRequest(runId, session, deployFixRequest(deploy), ['chat.fix-deploy', 'Chat › Fix failed deploy'], {
+        onSent: entry => { session.fixingDeploy = { key, entryId: entry.id }; },
+      });
+    }
     return;
   }
   if (action in DEPLOY_ACTIONS) { deployAction(runId, action, button); return; }
   if (action === 'switch-model') { openChatSwitcher({ focusPicker: true }); return; }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
+  if (action === 'undo-run-action') { undoRunControlAction(runId, button); return; }
+  if (action === 'watch-toggle') { watchToggle(runId, button); return; }
   if (action === 'address-feedback') { addressFeedback(run, session, button); return; }
+  if (action === 'address-suggestions') { addressSuggestions(run, session, button); return; }
   if (action === 'address-pick') {
     // A menu pick only selects, as Push to PR's does: the main half takes its
     // name, and the pick is remembered for every review card on this device.
@@ -4741,7 +5576,25 @@ async function chatAction(action, button) {
     announce(`${label} picked. Press ${label} to start it.`);
     return;
   }
+  if (action === 'proactive-toggle') { toggleProactivePlanning(); return; }
+  if (action === 'proactive-settings') {
+    trackUsage('chat.proactive-settings', 'Chat › Proactive planning model');
+    location.hash = PROACTIVE_PLANNING_SETTINGS_HASH;
+    return;
+  }
+  if (action === 'merge-pick') {
+    const label = pickMergeMethod(button);
+    if (!label) return;
+    renderChat();
+    announce(`${label} picked. Press ${label} to merge.`);
+    return;
+  }
+  if (action === 'merge-pr') {
+    mergePullRequest(button, () => { if (mounted?.runId === runId) renderChat(); }, rereadPullRequest);
+    return;
+  }
   if (action === 'dismiss-push') { dismissPushCard(runId, session, button); return; }
+  if (action.startsWith('slack-ask')) { slackAskAction(action, button); return; }
   // The link itself opens the project's page; this rings its setting block.
   if (action === 'edit-dev-server') { requestDevServerSetup(button.dataset.project); return; }
   if (action === 'edit-deploy-command') { requestDeployCommandEdit(button.dataset.project); return; }
@@ -4835,6 +5688,13 @@ async function chatAction(action, button) {
     await postChat(runId, session, REVIEW_ROUND_PROMPT, 'Re-check the PR');
     return;
   }
+  if (action === 'review-next') {
+    const href = button.closest('.chat-next-stack')?.dataset.href;
+    if (!href) return;
+    trackUsage('chat.review-next', 'Chat › Review next in stack');
+    location.hash = href;
+    return;
+  }
   if (action === 'dismiss-done') {
     dismissDoneBar(runId, button.closest('.chat-done')?.dataset.kind || 'done');
     renderChat();
@@ -4913,9 +5773,100 @@ function wireChat(root, session) {
     session.follow = false;
     details.scrollIntoView({ block: 'center' });
   }, true);
+  prompt.addEventListener('orc:before-attach', event => {
+    const meta = mounted?.run?.meta;
+    if (meta?.route !== 'external') return;
+    event.preventDefault();
+    setStatus(session, `${chatAgentName(meta)} can’t take ${event.detail[0].name}. Send a text answer.`, 'error');
+  });
   prompt.value = readDraft(runId);
   window.orcRestoreAttachments?.(prompt, readDraftAttachments(runId));
-  prompt.setAttribute('aria-describedby', 'chat-status');
+  prompt.closest('.newconv-prompt').querySelector('footer').insertAdjacentHTML('beforebegin',
+    '<p id="chat-reply-cue" role="status" aria-atomic="true"></p><button type="button" id="chat-checked" class="chat-action" hidden>I’ve checked Chat</button>');
+  $('chat-checked').addEventListener('click', () => {
+    session.unconfirmed = false;
+    syncComposer();
+    prompt.focus();
+  });
+  prompt.setAttribute('aria-describedby', 'chat-reply-cue chat-status');
+  $('chat-send').setAttribute('aria-describedby', 'chat-reply-cue');
+  // The Slack ask's message box (chat-slack-ask.js): Slack's formatting keys,
+  // paste, and the link field's Enter and Escape.
+  root.addEventListener('keydown', event => {
+    const editor = event.target.closest?.('[data-slack-editor]');
+    if (editor && slackMentionKeydown(event, editor)) return;
+    if (editor && slackEditorKeydown(event, editor) === 'link') startSlackLink(editor);
+    const linkField = event.target.closest?.('[data-slack-link-url]');
+    if (linkField && (event.key === 'Enter' || event.key === 'Escape') && !event.isComposing) {
+      event.preventDefault();
+      const section = slackAskSection(linkField);
+      const draft = slackDraft(linkField.dataset.slackLinkUrl);
+      if (event.key === 'Escape') linkField.value = '';
+      if (section && draft) finishSlackLink(section, draft);
+      return;
+    }
+    // Escape anywhere else in the form cancels it, as the Cancel button does.
+    const askSection = event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && slackAskSection(event.target);
+    if (askSection) {
+      event.preventDefault();
+      askSection.querySelector('[data-chat-action="slack-ask-cancel"]')?.click();
+    }
+  });
+  root.addEventListener('paste', event => {
+    const editor = event.target.closest?.('[data-slack-editor]');
+    if (editor) slackEditorPaste(event, editor);
+  });
+  root.addEventListener('input', event => {
+    const box = event.target.closest?.('[data-slack-editor]');
+    // A redraw mid-composition would end it: wait for compositionend.
+    if (box) { if (!event.isComposing) updateSlackMention(box); return; }
+    const field = event.target.closest?.('[data-slack-channel]');
+    const draft = field && slackDraft(field.dataset.slackChannel);
+    if (!draft) return;
+    draft.channel = channelOf(field.value);
+    renderChat();
+  });
+  // The toolbar keeps the box's selection: a press never takes focus.
+  root.addEventListener('mousedown', event => {
+    if (event.target.closest?.('[data-slack-format], [data-slack-people]')) event.preventDefault();
+  });
+  // Scroll never bubbles: listen in the capture phase for the box's own.
+  root.addEventListener('scroll', event => {
+    if (event.target.matches?.('[data-slack-editor]')) placeSlackMention(event.target);
+  }, { capture: true, passive: true });
+  root.addEventListener('compositionend', event => {
+    const box = event.target.closest?.('[data-slack-editor]');
+    if (box) updateSlackMention(box);
+  });
+  // Moving the caret off an @term, by keys or a click, closes the list.
+  root.addEventListener('keyup', event => {
+    const box = /^(Arrow(Left|Right)|Home|End)$/.test(event.key) && event.target.closest?.('[data-slack-editor]');
+    if (box) updateSlackMention(box);
+  });
+  root.addEventListener('click', event => {
+    const box = event.target.closest?.('[data-slack-editor]');
+    if (box) updateSlackMention(box);
+  });
+  root.addEventListener('focusout', event => {
+    const box = event.target.closest?.('[data-slack-editor]');
+    if (!box) return;
+    // A redraw moves the box and may blur it for a moment: close only once
+    // focus has really gone elsewhere.
+    setTimeout(() => {
+      if (box.isConnected && document.activeElement !== box) closeSlackMention(box, slackDraft(box.dataset.slackEditor));
+    }, 0);
+  });
+  root.addEventListener('click', event => {
+    const tool = event.target.closest?.('[data-slack-format]');
+    const editor = tool && slackAskSection(tool)?.querySelector('[data-slack-editor]');
+    if (editor && applyFormat(editor, tool.dataset.slackFormat) === 'link') startSlackLink(editor);
+  });
+  root.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && mounted?.queueChoice && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault();
+      closeQueueChoice();
+    }
+  });
   const skillInvocation = mounted.skillInvocation = bindChatSkills(prompt, runId, { onCatalog: () => {
     skillsVersion += 1;
     if (chatMounted(runId)) renderChat();
@@ -4940,7 +5891,9 @@ function wireChat(root, session) {
     event.preventDefault();
     sendChat();
   });
-  $('chat-send').addEventListener('click', sendChat);
+  $('chat-send').addEventListener('click', () => sendChat());
+  $('chat-queue-reply').addEventListener('click', () => sendChat({ queueOnly: true }));
+  $('chat-send-now').addEventListener('click', () => sendChat());
   const attachInput = $('chat-attach-input');
   $('chat-attach').addEventListener('click', () => attachInput.click());
   iconButtonTooltip($('chat-attach'));
@@ -4991,14 +5944,13 @@ function wireChat(root, session) {
   mounted.turnsToggle.addEventListener('click', () => {
     setTurnsPopoverOpen(!mounted.turnsOpen);
   });
-  mounted.turnsPrev.addEventListener('click', () => {
-    setTurnsPopoverOpen(false);
-    jumpToTurn(mounted.activeTurn - 1);
-  });
-  mounted.turnsNext.addEventListener('click', () => {
-    setTurnsPopoverOpen(false);
-    jumpToTurn(mounted.activeTurn + 1);
-  });
+  for (const button of mounted.turnsSteps) {
+    button.addEventListener('click', () => {
+      const target = mounted.activeTurn + Number(button.dataset.turnStep);
+      setTurnsPopoverOpen(false, { restoreFocus: mounted.turnsPopover.contains(button) });
+      jumpToTurn(target);
+    });
+  }
   mounted.turnsList.addEventListener('click', event => {
     const button = event.target.closest('[data-turn-index]');
     if (!button) return;
@@ -5082,6 +6034,13 @@ function wireChat(root, session) {
       mediaResizeObserver.observe(el);
     }
   };
+  // A tick box beside an optional suggestion picks it for Address suggestions.
+  root.addEventListener('change', event => {
+    const box = event.target.closest?.('orc-checkbox[data-suggest-pick]');
+    if (!box) return;
+    pickSuggestion(box.dataset.suggestPick, Number(box.dataset.index), box.checked);
+    renderChat({ syncScroll: false });
+  });
   root.addEventListener('click', event => {
     if (event.target.closest('.chat-merge-prompt')) {
       openQueueDialog(session.runId);
@@ -5110,7 +6069,7 @@ function wireChat(root, session) {
     const assetLink = event.target.closest('[data-chat-asset]');
     if (assetLink) {
       event.preventDefault();
-      openRunAsset(mounted.run, assetLink.dataset.chatAsset);
+      openRunAsset(mounted.run, assetLink.dataset.chatAsset, { opener: assetLink });
       return;
     }
     const finder = event.target.closest('[data-chat-finder]');
@@ -5134,6 +6093,7 @@ function wireChat(root, session) {
     }
     const toggle = event.target.closest('[data-toggle]');
     if (toggle) {
+      if (toggle.tagName !== 'BUTTON' && selectingTextIn(toggle)) return;
       const key = toggle.dataset.toggle;
       const closing = session.expanded.has(key);
       if (closing) session.expanded.delete(key); else session.expanded.add(key);
@@ -5186,15 +6146,30 @@ function wireChat(root, session) {
       return;
     }
     const now = event.target.closest('[data-send-now]');
-    if (now) { sendNow(now.dataset.sendNow); return; }
-    const remove = event.target.closest('[data-unqueue]');
-    if (remove) { unqueue(remove.dataset.unqueue, !!remove.dataset.toComposer); return; }
-    const diffFile = event.target.closest('[data-chat-diff-file]');
-    if (diffFile) {
-      revealDiffPanel();
-      showDiffFile(diffFile.dataset.chatDiffFile);
+    if (now) {
+      const id = now.dataset.sendNow;
+      if (session.data.runPause) return;
+      if (!mounted.view.working) return sendNow(id, false);
+      const { meta } = mounted.run;
+      mounted.queueChoice = { id, focusPaused: session.data.focusPaused, held: session.data.queueHeld, agent: chatAgentName(meta),
+        turn: meta.headlessTurn?.turn, error: session.data.queueError };
+      renderChat();
+      mounted.list.querySelector('[data-keep-queued]')?.focus();
       return;
     }
+    if (event.target.closest('[data-keep-queued]')) return closeQueueChoice();
+    const confirm = event.target.closest('[data-confirm-send]');
+    if (confirm && mounted.queueChoice?.id === confirm.dataset.confirmSend) {
+      const turn = mounted.queueChoice.turn;
+      mounted.queueChoice = null;
+      return sendNow(confirm.dataset.confirmSend, turn);
+    }
+    const remove = event.target.closest('[data-unqueue]');
+    if (remove) { unqueue(remove.dataset.unqueue, !!remove.dataset.toComposer); return; }
+    if (event.target.closest('[data-branch-files]')) return revealDiffPanel('diff', { scope: 'branch', focus: true });
+    const diffFile = event.target.closest('[data-chat-diff-file]')
+      || event.target.closest('[data-retry-file]')?.closest('li').querySelector('[data-chat-diff-file]');
+    if (diffFile) return showDiffFile(runId, diffFile);
     const file = event.target.closest('[data-chat-file]');
     if (file) {
       event.preventDefault();

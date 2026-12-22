@@ -150,7 +150,7 @@ class Service:
         if path != ROOT and not path.startswith(ROOT + '/'):
             return False
         if not handler._secret_entry_local():
-            handler.json_error(403, 'Only Orc on this Mac can open Postgres.', False)
+            handler.json_error(403, 'Only Orc on this computer can open Postgres.', False)
             return True
         try:
             payload = self.route(handler, method, path)

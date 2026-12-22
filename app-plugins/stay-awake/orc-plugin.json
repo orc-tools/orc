@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "description": "A coffee cup in the sidebar that keeps this Mac from idle-sleeping while Orc runs, and turns red when it is on but not holding the Mac awake",
   "icon": "icon.png",
+  "platforms": ["darwin"],
   "adoptOnUpgrade": true,
   "contributes": {
     "frontend": "frontend.js",

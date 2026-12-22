@@ -7,7 +7,8 @@ newest head, keeps the last round under `review/rounds/<n>/` (its
 `result.json`, `recap.mdx` and `pr-review-draft.json`), and captures fresh
 inputs and `review/requirements.md`, which now carry the author's replies. If it
 refuses, say why in one line and stop. Any other message, such as a question
-about the review, gets a plain answer and no new round.
+about the review, gets a plain answer and no new round (see
+`talking-over.md`).
 
 Then repeat sections 2 and 3 against the new inputs, with these changes:
 

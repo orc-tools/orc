@@ -122,6 +122,8 @@ LOCAL_HELPERS = {
     "orc-publish-question": (),
     "orc-qa-steps": ("publish",),
     "orc-record-model": (),
+    # Read-only inspection of other local runs; mutating subcommands stay judged.
+    "orc-run": ("list", "show"),
     # Changes only chat_settings.SETTINGS, on this machine, with Undo.
     "orc-setting": ("list", "set"),
     "orc-ship-hold": (),
@@ -133,7 +135,6 @@ LOCAL_HELPERS = {
     "orc-test-select": (),
     "orc-ticket-evidence": ("validate",),
     "orc-validate-shots": (),
-    "orc-verification-guides": (),
     # Not start-server: it runs the project's own server command.
     "orc-worktree": ("start-minimal", "link-pr", "add-repo", "resolve", "setup-generic", "setup-devd", "pool"),
 }
@@ -193,7 +194,8 @@ def helper_rules(root, config_dir=None, path=None):
               if _orc_on_path(call.split(" ", 1)[0], path)]
     release = Path(root).resolve()
     policy = catalog_policy(release)
-    helpers = getattr(policy, "local_helpers", lambda _root: {})(release)
+    helpers = {"orc-remember": release / "app-plugins" / "campaigns" / "orc-remember"}
+    helpers.update(getattr(policy, "local_helpers", lambda _root: {})(release))
     rules += ["Bash(%s *)" % name for name, target in helpers.items()
               if _helper_on_absolute_path(name, path) == target]
     return rules
@@ -219,9 +221,10 @@ def auto_mode_settings(args, root, runs_dir=None, config_dir=None):
                 "Orc Run Helpers: Running exactly these Orc helper commands, from %s or by "
                 "name, on this session's Orc run is a Local Operation: %s. Other subcommands "
                 "of the same helpers are not covered. They write the run's folder, its git worktree and "
-                "local Orc gates. `orc-delivery-authority review` publishes a manual Ship decision. "
-                "Ship gate commands that can activate advance delivery, and publication that looks up a "
-                "remote PR, keep their usual review. "
+                "local Orc gates. `orc-delivery-authority review` validates local build evidence and opens "
+                "the Ship gate without contacting GitHub; it records a hand-off that Orc's own watchers "
+                "deliver only when Orc holds the user's server-recorded Ship choice, which is the user's "
+                "approval of that delivery. "
                 "Does NOT cover %s, `orc-check run`, git push, gh pr or any other delivery, "
                 "which keep their usual review." % (bin_dir, names, ", ".join(DELIVERY_HELPERS)))],
         },

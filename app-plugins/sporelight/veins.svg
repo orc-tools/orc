@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 90" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="light"><stop stop-color="#6b6bde" stop-opacity="0"/><stop offset=".49" stop-color="#7cd9ff"/><stop offset=".7" stop-color="#75fff4"/><stop offset="1" stop-color="#a68afa" stop-opacity=".3"/></linearGradient>
+    <filter id="mist" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="2.6"/></filter>
+    <g id="roots" fill="none" stroke="url(#light)" stroke-linecap="round">
+      <path stroke-width="1.6" d="M284-4C271 28 248 14 214 39S165 45 138 61 116 70 94 70L0 88M271 13C300 40 309 26 326 44S378 55 389 73 431 78 453 100M212 40Q256 34 277 64T308 96"/>
+      <path d="M211 40C182 40 184 23 157 22S132 29 103 3M178 30Q134 27 125 44T72 60M165 51Q158 78 124 93M232 26C205 24 177 9 171-4M192 48Q225 44 238 72T273 91M239 72Q207 65 190 93M299 33Q315 34 331 6T404-2M322 41Q350 36 369 45T425 46 468 53M355 59Q374 70 363 93M266 51Q301 63 321 84T343 91"/>
+    </g>
+  </defs>
+  <use href="#roots" filter="url(#mist)"/><use href="#roots"/>
+  <g fill="#afffff"><circle cx="166" cy="51" r="2"/><circle cx="327" cy="45" r="2"/><circle cx="253" cy="44" r="1.5"/><circle cx="125" cy="44" r="1.4"/><circle cx="300" cy="72" r="1.6"/></g>
+</svg>

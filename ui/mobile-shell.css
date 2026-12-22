@@ -34,7 +34,7 @@
   #tabs:has(> button.active:only-of-type) { display: none; }
   #links .run-tools { position: fixed; top: calc(var(--orc-shell-row-top, 7px) + var(--orc-safe-top)); right: max(14px, env(safe-area-inset-right)); z-index: var(--z-sticky); }
   #head #links .side-panel-chip.labelled { position: relative; width: var(--run-tool); padding: 0; }
-  #head #links .side-panel-chip :is(span.side-panel-chip-label, span.side-panel-chip-stat) { display: none; }
+  #head #links .side-panel-chip :is(span.side-panel-chip-prefix, span.side-panel-chip-label, span.side-panel-chip-stat) { display: none; }
   #head #links .side-panel-chip span.side-panel-chip-count {
     position: absolute; top: 5px; right: 3px; display: block; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
     border-radius: 999px; background: var(--chip); color: var(--heading);
@@ -65,10 +65,16 @@
   .text-stage-md.md h1 { font-size: 20px; line-height: 1.35; }
   /* A phone's terminal keeps its full width; each page still opens its own workspace. */
   #run-terminal-tree { display: none; }
+  :root[data-nav-position="left"] aside#run-sidebar {
+    display: flex; flex-direction: column; width: 100%;
+  }
   #run-sidebar {
     position: fixed; inset: 0; z-index: var(--z-sidebar); width: 100%;
     visibility: hidden; transform: translateX(-100%); border-right: 0;
   }
+  #sidebar-runs-heading,
+  #sidebar-footer > [data-rail-chrome],
+  #sidebar-footer > #runs-btn { display: none; }
   body.sidebar-open #run-sidebar { visibility: visible; transform: translateX(0); }
   /* The sheet hides the page in every theme, even one whose sidebar is glass
      or only pictures. ::before is a solid floor, and ::after repaints the
@@ -83,7 +89,6 @@
   #sidebar-close { display: grid; place-items: center; flex: none; margin-left: auto; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--heading); font: inherit; font-size: 20px; cursor: var(--orc-cursor-pointer, pointer); }
   #sidebar-close:hover { background: var(--button-hover); }
   #search-wrap { gap: 4px; padding-inline: 16px; }
-  #search-clear { right: 2px; width: 32px; height: 32px; }
   #new-btn { width: 44px; height: 44px; }
   :is(#filter-menu, #sidebar-more)::part(trigger) { min-width: 44px; min-height: 44px; }
   :is(#filter-menu, #sidebar-more) :is(button, a) { min-height: 44px; }
@@ -101,6 +106,25 @@
   }
   #run-sidebar { transition: transform .2s cubic-bezier(.22, 1, .36, 1), visibility .2s; }
   body.sidebar-open #run-sidebar { transition-property: transform; }
+}
+/* While you write a reply on an upright phone, the keyboard leaves the
+   header and Chat about half the screen. The header folds to the title on
+   one line, under the row of run tools, and gives the rest to the
+   conversation. The empty tab bar keeps its border as the header's edge.
+   It unfolds when focus leaves the reply box. Focus on the box's own
+   buttons keeps it folded, so Send or the model button never moves the
+   page under a tap. The query is the phone layout less the short touch
+   screen, whose header below is already one row. */
+@media (max-width: 700px) and (min-height: 501px), (max-width: 700px) and (pointer: fine), (max-width: 700px) and (pointer: none) {
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #head { padding-top: 4px; }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #head h2 { display: flex; min-width: 0; margin-bottom: 8px; }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #head h2 > * { flex: none; }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #head h2 > .run-title-text {
+    flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #links { margin-bottom: 0; }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #links > :not(.run-tools),
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt)) #tabs { display: none; }
 }
 /* A phone on its side has the height for one header row, not three. The
    run's title, its links and its tabs join the row of buttons at the top,
@@ -128,4 +152,70 @@
   }
   main:has(#head:not([hidden])) #content-shell { border-top: 1px solid var(--tab-bar-border-color, var(--border)); }
   #content { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+}
+
+.run-options { display: none; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root {
+    --phone-space: calc(var(--phone-height, 100vh) - var(--orc-safe-top, 0px) - var(--orc-safe-bottom, 0px) - 16px);
+  }
+  :root[data-phone-keyboard] body {
+    height: var(--phone-height); margin-top: var(--phone-top);
+  }
+  #run-sidebar {
+    padding-right: env(safe-area-inset-right);
+    top: var(--phone-top, 0px); height: var(--phone-height, auto);
+  }
+  :root[data-phone-keyboard] #links .run-tools, :root[data-phone-keyboard] :is(#head, #new-view) #notification-inbox .st-menu {
+    top: calc(var(--phone-top) + var(--orc-safe-top) + var(--orc-shell-row-top));
+  }
+  #search { --search-end: 46px; }
+  #search::part(input), #search::part(field) { min-height: 44px; box-sizing: border-box; }
+  #search-clear { right: 0; width: 44px; height: 44px; }
+  #search-filter-picker { padding-inline: 16px; }
+  .search-filter-option { min-height: 44px; }
+  #list :is(.run-group-head, .search-more, .settled-more, #clear-filters, #settled-head) { min-height: 44px; }
+  #list .run:has(.run-options) { padding-right: 52px; min-height: 52px; box-sizing: border-box; }
+  #list .run:has(.run-options) :is(.run-project, .name) { padding-right: 0; }
+  #list .run .name { white-space: normal; overflow-wrap: anywhere; }
+  #list .sub-tags { flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+  #list .sub-tags > * { max-width: 100%; white-space: normal; }
+  #list .sub-tags :is(a, button), #list .run-plan-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; }
+  #list .run-project-name { white-space: normal; overflow-wrap: anywhere; }
+  #list .run-project { height: auto; min-height: 18px; }
+  .run:not([data-owner]) .settle-run { display: none; }
+  .run[data-owner] .settle-run { opacity: 1; min-height: 44px; min-width: 44px; }
+  .run-options {
+    display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+    border: 0; border-radius: 8px; color: var(--muted-strong); background: transparent;
+  }
+  .run-options:active { background: var(--button-hover); }
+  :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) {
+    box-sizing: border-box; max-height: var(--phone-space); overflow-y: auto; overscroll-behavior: contain;
+  }
+  :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]),
+  orc-menu [role^="menuitem"], orc-select::part(option) {
+    min-height: 44px; white-space: normal; overflow-wrap: anywhere;
+  }
+  orc-dialog::part(dialog) {
+    inset: calc(var(--phone-top, 0px) + var(--orc-safe-top, 0px) + 8px) max(8px, env(safe-area-inset-right))
+      calc(100vh - var(--phone-height, 100vh) - var(--phone-top, 0px) + var(--orc-safe-bottom, 0px) + 8px) max(8px, env(safe-area-inset-left));
+    min-height: 0; max-height: var(--phone-space); max-width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    margin: auto; overflow-y: auto; overscroll-behavior: contain;
+  }
+  orc-dialog::part(header), orc-dialog::part(footer) { padding-block: 4px; }
+  orc-dialog::part(heading) { overflow-wrap: anywhere; }
+  orc-dialog::part(close) { min-width: 44px; min-height: 44px; }
+  orc-dialog [slot="footer"], orc-dialog::part(footer) { flex-wrap: wrap; }
+  orc-dialog orc-button::part(button), orc-dialog [slot="footer"] button, orc-dialog orc-select::part(trigger) {
+    min-height: 44px; white-space: normal; overflow-wrap: anywhere;
+  }
+  #cmdk[open] { --cmdk-min-height: min(260px, var(--phone-space)); --cmdk-max-height: min(520px, var(--phone-space)); }
+  #notification-inbox #st-inbox { max-height: calc(var(--phone-space) - 56px); overscroll-behavior: contain; }
+  #notification-inbox header { flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  #notification-inbox header button, #notification-inbox .st-bell { min-height: 44px; min-width: 44px; }
+  #notification-inbox li .st-tools { position: static; justify-content: flex-end; opacity: 1; pointer-events: auto; }
+  #notification-inbox .st-tools button { width: 44px; height: 44px; }
+  #notification-inbox li.st-has-tools .st-byline { padding-right: 0; }
+  #notification-inbox li.st-has-tools:is(:hover, :focus-within) time { visibility: visible; }
 }

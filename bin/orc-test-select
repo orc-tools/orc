@@ -2,6 +2,7 @@
 """Select the test files that exercise a diff, or say the full suite is needed.
 
 Usage: bin/orc-test-select [--base REF] [--json] [--browser] [--] [path ...]
+       bin/orc-test-select --shortlist --budget S [--workers N] [--startup S] [--scale X] < "<seconds> <spec>" lines
 
 Exit 0 prints the selection (possibly empty), exit 3 means run the full suite,
 exit 2 is a usage or git error. Rules live in tests/selection.json; see
@@ -235,6 +236,8 @@ class Selection:
         self.inventory = inventory
         self.browser = browser
         self.reasons = {}
+        self.by_path = {}
+        self.current = None
 
     def add(self, path, reason):
         """Record `path` for `reason`; return its layer, or None if it is no test.
@@ -244,6 +247,8 @@ class Selection:
         """
         layer = self.inventory.get(path)
         if layer and (layer != 'browser' or self.browser):
+            if self.current:
+                self.by_path[self.current]['tests'].add(path)
             bucket = self.reasons.setdefault(path, [])
             if reason not in bucket:
                 bucket.append(reason)
@@ -258,7 +263,7 @@ def before_merge(root, changed, added):
     """Require a mapping for each new core path, even alongside a suite fallback."""
     config = load_config(root)
     core = [path for path in added if path.startswith(CORE_PREFIXES)]
-    fallbacks, _ = select(root, config, core, False, stop_on_first_hit=True)
+    fallbacks, _, _ = select(root, config, core, False, stop_on_first_hit=True)
     missing = [reason for reason in fallbacks if reason.startswith('unmapped: ')]
     if missing:
         raise UsageError('Add coverage in tests/selection.json for ' + ', '.join(missing))
@@ -329,8 +334,11 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
         if matches_any(path, config.get('ignore', [])):
             continue
         needs_smoke = True
+        selection.current = path
+        entry = selection.by_path[path] = {'tests': set(), 'fallback': False}
         if matches_any(path, config.get('fallback', [])):
             fallback_reasons.append(f'shared infrastructure: {path}')
+            entry['fallback'] = True
             continue
         hit_layers = []
         stem = stem_of(path.rsplit('/', 1)[-1])
@@ -378,14 +386,96 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
         mapped = CORE_LAYERS.intersection(hit_layers) or (browser_only and has_spec)
         if not mapped:
             fallback_reasons.append(f'unmapped: {path}')
+            entry['fallback'] = True
 
+    selection.current = None
     if needs_smoke:
         for test in config.get('smoke', []):
             selection.add(test, 'smoke')
 
     tests = [{'path': path, 'layer': inventory[path], 'reasons': selection.reasons[path]}
              for path in sorted(selection.reasons)]
-    return fallback_reasons, tests
+    return fallback_reasons, tests, selection.by_path
+
+
+def reuse_facts(config, by_path):
+    """What bin/test --reuse needs beyond the selection: which tests each
+    changed path selects, and the rules in the config's `reuse` block. Paths
+    under `ignore` are left out, since they affect no test."""
+    rules = config.get('reuse') or {}
+    return {
+        'byPath': {path: {
+            'tests': sorted(entry['tests']),
+            'fallback': entry['fallback'] or matches_any(path, rules.get('invalidates', [])),
+            'browser': not matches_any(path, rules.get('browserUnaffected', [])),
+        } for path, entry in by_path.items()},
+        'always': config.get('smoke', []),
+        'fileList': rules.get('fileListTests', []),
+    }
+
+
+SHORTLIST_PARTS = 2
+
+
+def rank_specs(specs, tests, by_path):
+    """Order {spec: seconds} closest to the change first: the changed specs,
+    then the ones the changed files point at most narrowly (a file that selects
+    three specs says more about each than one that selects a hundred), then the
+    rest, quickest first."""
+    changed = {test['path'] for test in tests if 'changed' in test['reasons']}
+    closeness = dict.fromkeys(specs, 0.0)
+    for entry in by_path.values():
+        selected = [test for test in entry['tests'] if test.endswith('.spec.js')]
+        for spec in selected:
+            if spec in closeness:
+                closeness[spec] += 1 / len(selected)
+    return sorted(specs, key=lambda spec: (spec not in changed, -closeness[spec], specs[spec], spec))
+
+
+def shortlist(ranked, specs, estimate, budget):
+    """Fill the parts in rank order and return (parts, left out), or None when
+    every spec fits. The closest spec runs even when it is over budget alone,
+    since no split can shorten one file."""
+    def fill(order):
+        parts, out = [[] for _ in range(SHORTLIST_PARTS)], []
+        for spec in order:
+            fits = [part for part in parts if estimate([*part, spec]) <= budget]
+            if fits:
+                min(fits, key=estimate).append(spec)
+            elif not any(parts):
+                parts[0].append(spec)
+            else:
+                out.append(spec)
+        return parts, out
+
+    if not fill(sorted(specs, key=lambda spec: (-specs[spec], spec)))[1]:
+        return None
+    parts, out = fill(ranked)
+    return ([part for part in parts if part], out) if out else None
+
+
+def print_shortlist(args, tests, by_path):
+    specs = {}
+    for line in sys.stdin:
+        seconds, _, path = line.strip().partition(' ')
+        if path:
+            specs[path] = float(seconds)
+
+    # The same estimate as bin/test-parts.awk gives a part's browser specs.
+    def estimate(part):
+        times = [specs[spec] for spec in part]
+        longest = max(times, default=0)
+        return (args.startup + longest + (sum(times) - longest) / args.workers) * args.scale if times else 0
+
+    chosen = shortlist(rank_specs(specs, tests, by_path), specs, estimate, args.budget)
+    if chosen is None:
+        return
+    parts, out = chosen
+    for number, part in enumerate(parts, 1):
+        for spec in part:
+            print(f'{number} {estimate(part):.0f} {spec}')
+    for spec in out:
+        print(f'0 0 {spec}')
 
 
 def parse_args(argv):
@@ -399,6 +489,14 @@ def parse_args(argv):
                         help='also select Playwright specs (tests/e2e/*.spec.js)')
     parser.add_argument('--before-merge', action='store_true',
                         help='check added core paths and list required tests for the index against --base')
+    parser.add_argument('--shortlist', action='store_true',
+                        help='read "<seconds> <spec>" lines and, when they need more than '
+                        f'{SHORTLIST_PARTS} parts of --budget seconds, print "<part> <seconds> <spec>" for the '
+                        'ones closest to the change, then part 0 for the ones left out')
+    parser.add_argument('--budget', type=float, default=0, help='with --shortlist, seconds one part may take')
+    parser.add_argument('--workers', type=int, default=1, help='with --shortlist, Playwright workers')
+    parser.add_argument('--startup', type=float, default=0, help='with --shortlist, seconds added to each part')
+    parser.add_argument('--scale', type=float, default=1, help='with --shortlist, stretch for a loaded machine')
     parser.add_argument('paths', nargs='*', help='changed paths; skips git when given')
     return parser.parse_args(argv)
 
@@ -430,12 +528,16 @@ def main(argv):
         return EXIT_USAGE
 
     changed = sorted(p for p in changed if p)
-    fallback_reasons, tests = select(root, config, changed, args.browser)
+    fallback_reasons, tests, by_path = select(root, config, changed, args.browser or args.shortlist)
+    if args.shortlist:
+        print_shortlist(args, tests, by_path)
+        return EXIT_SELECTED
     fallback = bool(fallback_reasons)
 
     if args.json:
         print(json.dumps({'schema': 1, 'base': base, 'changed': changed, 'fallback': fallback,
-                          'fallbackReasons': fallback_reasons, 'tests': tests}, indent=2))
+                          'fallbackReasons': fallback_reasons, 'tests': tests,
+                          'reuse': reuse_facts(config, by_path)}, indent=2))
     if fallback:
         for reason in fallback_reasons:
             print(f'fallback: {reason}', file=sys.stderr)

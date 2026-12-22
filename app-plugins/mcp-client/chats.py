@@ -229,7 +229,7 @@ class Chats:
         if agent not in AGENTS or choice is None:
             raise StoreError("Pick Claude or Codex for the chat.")
         if not choice["available"]:
-            raise StoreError("%s is not installed on this Mac." % choice["label"])
+            raise StoreError("%s is not installed on this computer." % choice["label"])
         chat = {"id": secrets.token_hex(4), "agent": agent, "account": choice["account"],
                 "title": " ".join(text.split())[:TITLE_LIMIT], "startedAt": self.clock()}
         if agent == "claude":

@@ -33,7 +33,9 @@ are newer and links to the diff on GitHub. Git uses the sign-in this machine
 already has (the GitHub CLI's credential helper, or SSH) and never prompts. A
 failed check or update keeps the working copy and shows why on the plugin's card
 in Settings → Plugins, where Install from Git… installs one the same way. A Git
-plugin does not follow Orc's own releases.
+plugin does not follow Orc's own releases. One accepted from an
+[organization's offer](../docs/orc-connect.md#plugins-your-organization-offers) is
+locked: only the commit Connect approves is installed, whatever is on the branch.
 
 `new` scaffolds a self-contained no-code theme (`orc-plugin.json`, `theme.css` with
 day/night/auto palettes and component shape tokens, and `favicon.svg`) ready to
@@ -78,8 +80,9 @@ started service or deletes a worktree. Foreign command/skill files are refused.
 
 First launch offers the bundled catalog; Settings manages both that catalog and
 explicitly installed external packages. Swamp is required so there is always a
-real fallback. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
-`./install.sh --plugins=ocean` (empty `--plugins=` selects only the fallback).
+real fallback; Projects and Automations are required because they are part of Orc.
+A required package without a theme has no row in Settings → Plugins. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
+`./install.sh --plugins=ocean` (empty `--plugins=` selects only the required packages).
 Without that flag, a fresh shell install enables required packages, public
 themes and packages marked `onByDefault`. The graphical installer also enables
 all public themes. Its theme choice sets which one Orc uses.
@@ -120,8 +123,7 @@ turning it off afterwards sticks. A required package is always on and takes no
 A package that only some machines were using sets `"adoptOnUpgradeIf"` to a
 home-relative file under `.orc/` instead. It is off for a new install; a machine where that file
 exists (and is not empty) gets it installed and enabled once, recorded in
-`upgradeAdopted` like the rest. Tailscale uses `.orc/tailscale.json`, where
-core kept its saved routes.
+`upgradeAdopted` like the rest.
 
 Subscription usage was a bundled plugin and is now part of Orc: the sidebar
 allowance rows and the Usage card that opens Settings → Account, whose Show in
@@ -130,8 +132,8 @@ package drops its old registry record, as it does for the retired MSN theme.
 
 The bundled **MCP server** package (`app-plugins/mcp`) is opt-in and off by
 default. It owns `orc-mcp`, the isolated Python MCP SDK runtime, LAN-only HTTP
-access, OAuth consent, and static tokens, and coordinates optional Tailnet-only
-routing with the Tailscale plugin (`mcp_provider` and `/api/tailscale/mcp-*`).
+access, OAuth consent, and static tokens, and supplies `mcp_provider` for the optional private
+Connect endpoint.
 Core keeps the operation catalog (`ui/operations.py`) and bridge credential
 check (`ui/bridge_credential.py`), and answers the bridge only while `mcp` is
 enabled.
@@ -218,22 +220,36 @@ Animated `frontend.js` modules can build on `defineFunMode(spec)` from
 press/trail loops. Give it `homeLayerId` and `buildHomeLayer` to keep a layer
 of the theme's own on the new-run screen, under the composer and the notes:
 Orc lays it again each time that screen is rebuilt.
+
+Over that layer a theme can stand a living world, a WebGPU scene that shows the
+project's runs happening (see Dino). Build it out of that painting: while
+nothing happens it should look like the Home it covers, and each run and merge
+adds to that. Pass your painted layer to `createWorld` from `world.js` in the
+scene kit, with the `projectSessions` and current project that
+`extendProjectComposer` gives you, and a `grow()` that builds the scene; the
+comment above `createWorld` lists what the scene answers to. Orc's side decides
+when the world exists. It needs a real WebGPU adapter, a Home wider than 700px
+and motion allowed, and calls your `today()` wherever it cannot run. It draws
+at full rate while something moves and 20 times a second otherwise. When Home
+closes, or has been hidden for 30 seconds, it keeps what `save()` returns and
+lets the graphics chip go. The merges the reader missed, or left before they
+could be seen, arrive as one event when they come back.
+
 Scene modules import three.js and Orc's scene engines from the scene kit at
-`/theme-kit/1/` (`three.js`, `stage.js`, `party.js`, `factory.js`,
-`factory-layout.js` and Swamp's `swamp.js`), so an outside scene is a plain ES module
+`/theme-kit/3/` (`three.js`, `stage.js`, `party.js`, `factory.js`,
+`factory-layout.js`, `world.js` and Swamp's `swamp.js`), so an outside scene is a plain ES module
 with no build step; THEMING.md lists what each promises. Frontend
 modules may import the page modules THEMING.md lists, and only those exports.
-Scene modules default-export an object with `look` and constructors (`yeet`, `pr`, `plan`
-and, optionally, `clear`); constructors return `{canvas, render(time), dispose()}`, with
+Scene modules default-export an object with `look` and constructors (`yeet` and `pr`);
+constructors return `{canvas, render(time), dispose()}`, with
 `masksPage: true` from one that hides itself behind the page (see `createPageMask` below), so the
 host does not also cut its usual window in the canvas as the page opens. See the
 existing packages for the choreography arguments: a constructor gets `(container, title,
 word)`, where `word` is what the host says over the scene. A look with `plain: true` (Basics)
 takes the plain choreography in `ui/js/scene-poses.js`: the page parts down a straight seam,
-and the host's own word stays hidden, so the scene draws `word` itself. `clear` is the All settled scene, which
-plays when settling a run leaves none listed: a theme without one gets Swamp's, and
-`look.words.clear` names its word, which lands at `CLEAR_LANDS`, and `createFireworks`
-from `ui/yeet/party.js` draws the shells every bundled theme sets off then. A cast posed from keyframes that throws sprites
+and the host's own word stays hidden, so the scene draws `word` itself. Set
+`drawsWord: true` on the look to draw the supplied caption while keeping the usual
+paper movements, as Phosphor does. A cast posed from keyframes that throws sprites
 about (Uwu's kitty) takes `keyframes`, `sample`, `particles` and `spray` from
 `ui/yeet/cast.js`. One that moves its hands along point tracks and bursts into solid
 flecks (Christmas's snowman, Spooky's ghost) takes `keysV`, `createFlecks`, `fling` and
@@ -318,6 +334,9 @@ same kit outside a page, for tests.
 - `creature(kit, kind, spot)` returns markup for whoever works there, about 22
   across, with `kind` `main`, `advisor`, `worker` or `subagent` (`spot` is null
   for the first two).
+- A hall, station or advisor can reserve space for a face or tool with
+  `labelClear: [x, y, width, height]`. Give the box's bottom centre relative
+  to the platform. The floor scales the box and steers labels around it.
 - `ruin(kit, kind, spot)` returns `{svg, lamp}`, the decommissioned station's
   empty look; the engine adds an unlit lamp.
 - `advisor(kit)` returns `{svg, creature, creatureScale, lamp, page, label,
@@ -358,7 +377,7 @@ same kit outside a page, for tests.
 
 Motion is the engine's: it moves things with `transform` and `opacity` and
 writes nothing on a frame where nothing moves. A skin marks the parts that move
-while a piece works with the classes `ff-bob` (every creature has it),
+while a piece works with the classes `ff-bob` (the default for creatures),
 `ff-glow`, `ff-pulse` and `ff-rise`, and for the hall's work also `ff-puff`
 (rises, swells and fades, like steam), `ff-fall` (drops in from above-left and
 fades), `ff-flick` (flashes and shrinks, like a spark), `ff-spin` (turns about
@@ -370,6 +389,29 @@ own, which its animation would replace: place it with a `<g>` around it. Draw wi
 no filters, SMIL, text, pictures, ids or links, so floors never clash and
 WebKit never repaints for a filter. `tests/test-factory-skins.js` holds every
 bundled skin to this.
+
+For pre-rendered parts like the Bricks crew, declare `sheets` on the skin.
+Each entry maps a name to `[new URL('./file.webp', import.meta.url), width, height]`
+in source pixels. Use a nested `<svg data-ff-sheet="name">` with a `viewBox`
+for the crop and `overflow="hidden"`. The floor inserts the same-origin WebP
+when it builds the part. Keep moving pieces separate. A skin may supply
+`lamp(kit)` with the signal colour inherited as its fill and a station may
+return `failure` markup to show in place of the default red ring.
+
+A fitted `layout` can supply station `slots` as pairs of coordinates, an
+`advisor` point, a `pallet` point and a `hall` box including the pallet.
+The `workshop` and `station` boxes mark the areas that nameplates must
+leave clear. `frame`, `compact` and `solo` take the options of `fitView`.
+With `belts`, cargo runs behind the models and the advisor has a belt too.
+For a crane, the pile supplies `hoist` with a `pin` point, cable `color` and
+`hook` markup relative to the foot of each brick. The hoist returns to
+`from` between lifts. See `bricks/factory.js` for the complete example.
+
+For creatures with moving joints, set `articulated: true` on the skin.
+The body stays planted. On the moving parts use an animation such as
+`animation: dino-blink 4.8s var(--ff-motion)`. The floor supplies the easing,
+repetition and stagger only while the creature works with motion enabled.
+Leave out the fallback so the animation stops when the variable goes away.
 
 Every run's floor is a town on one map. When the Factory moves to another run,
 the view slides over the shared ground from the town being left to the one
@@ -395,9 +437,11 @@ Other supported contributions:
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
-  `view({hash, subroutes, show, hide})` registers a top-level screen with the existing
+  `view({hash, subroutes, wide, show, hide})` registers a top-level screen with the existing
   router and View Transitions; pass `subroutes: true` when `#<hash>/…` paths belong
   to the same screen, and `show(hash)` receives the routed hash (see Pull requests).
+  `wide: true` gives the screen the whole window beside the navigation rail: the
+  run list folds while it is open and comes back as it was when the reader leaves.
   The package owns its navigation, DOM and styles;
   its disposal must hide the screen and navigate away if it is open (see Calendar).
   `viewGroup({id, buttonId, badgeId, caption, ariaLabel, icon, tab})` joins a
@@ -482,15 +526,20 @@ Other supported contributions:
   beside the plan's title, its `.plan-tools` row of links at the foot of the
   steps (`null` when it has none) and its `.plan-work` card; the package
   marks what it adds with `data-plan-extension="<id>"`, which a repaint
-  drops. The returned function unregisters and removes that package's nodes
-  (see Tailscale's Share).
+  drops. The returned function unregisters and removes that package's nodes.
   `"pairedSwitch": false` in a manifest keeps a paired browser from turning
-  the package on or off (Tailscale's switch opens this Mac to the network).
+  the package on or off.
+  `"platforms": ["darwin"]` limits a package to the listed `sys.platform`
+  values (`darwin`, `linux`, `win32`); other systems hide it and refuse to
+  install, enable, or adopt it.
   `accounts(mount)` adds a card to Settings → Accounts, after GitHub: core
   calls `mount(card)` with an empty `.settings-card` element each time it draws
   that tab, and `mount` fills it and may return a cleanup function. Core runs
   the cleanup and removes the card when Settings redraws or the package is
-  disabled. Actions that change the host, such as signing a CLI in, belong in
+  disabled. The page's "Jump to" list names the card by its `.settings-label`
+  legend. While the card needs something from the user, set `data-section-need`
+  on it to a sentence saying what: its entry gets a yellow dot, with the
+  sentence as its tooltip. Actions that change the host, such as signing a CLI in, belong in
   the package's `backend` and should refuse anything but Orc on the host
   (`handler._secret_entry_local()`).
   A link to `#settings/<tab>/<key>` opens that tab scrolled to and focused on
@@ -538,6 +587,17 @@ Other supported contributions:
   A backend may also define `watch_tick()`, which the server's watch loop
   calls every tick (not on previews) while the package is enabled; an error is
   printed and never stops the loop or another package.
+  A backend that saves a default model may define `model_places(config)`, so
+  Orc's "Opus 5.6 is here" prompt can offer to move it. It returns
+  `model_upgrades.place(id, label, agent, key, value, field)` rows: `key` is the
+  setting's path in config.json, `value` the setting with its defaults filled in
+  and `field` the entry that holds the model. It only reads `config`. For a
+  model kept in the plugin's own store, return
+  `model_upgrades.stored_place(id, label, agent, model, save, items)` instead:
+  `save(old, new)` moves it, and leaves anything no longer on `old` alone. Rows
+  with one `id` share a tick box that names their `items`, such as each vault.
+  When Orc picks the model itself, ask `model_defaults.default(agent, model)`
+  rather than writing an id. `tests/test_model_inventory.py` lists every place.
   A backend may define `usage(refresh)` to add rows to Subscription usage. It
   returns a list of `{provider, label, status, windows, checkedAt}` rows, where
   `provider` is a lowercase id other than `claude`, `codex` or `agy`, `windows`
@@ -559,6 +619,15 @@ Other supported contributions:
   are case-sensitive globs. The optional `productionBranch` labels watches.
   A combined tracker can supply a `fallback` tracker with its own `label`,
   `argv` and `liveUrl` for branches the filtered provider skips.
+  A tracker for one site may add `provider` (such as `"cloudflare"`), `site`
+  (its name) and `detailsUrl` (its page at the provider), which Chat's deploy
+  card shows. `"onRequest": true` keeps merges from running it: only a deploy
+  the user asks for in Chat, or Retry deploy, does. The command's environment
+  names the run (`ORC_DEPLOY_RUN_ID`, `ORC_DEPLOY_TITLE`) and what queued it
+  (`ORC_DEPLOY_VIA`). When two plugins register the same project, a tracker
+  without `provider` wins, since it follows the whole project, and an
+  `onRequest` one comes last. The `ask_deploy(run_id)` context function queues
+  the deploy a user asked for and returns why it cannot, or None.
 - `externalService`: passive cleanup evidence, not a launch or uninstall hook.
   `files` lists home-relative presence markers; `pidFiles` lists home-relative
   JSON files containing a positive integer `pid`; `stopCommand` is an argument
@@ -711,6 +780,50 @@ none of these render, core refuses the agent with "<Label> needs the <Name>
 plugin. Enable it in Settings → Plugins.", and its existing runs stay readable
 as history.
 
+#### Agents that own their runs
+
+Add `externalRun` to a harness when the agent manages its own work. Orc
+shows it in the project composer with one fixed model and the usual star.
+The agent owns execution and delivery. Orc creates no worktree or Ship gate.
+For example, this harness offers a cloud build and a review that runs
+locally unless the prompt links a pull request.
+
+```json
+{
+  "id": "relay", "label": "Relay", "module": "agent.py",
+  "modes": [{"id": "fixed", "label": "Opus 5.5"}],
+  "externalRun": {
+    "actions": [
+      {"id": "build", "label": "Build", "description": "Build the linked ticket"},
+      {"id": "review", "label": "Review", "description": "Review a PR or branch", "cloudRequiresPr": true}
+    ],
+    "cloudLabel": "GitHub Actions", "defaultCloud": true,
+    "attachmentHint": "Attach the file to the ticket.",
+    "placeholder": "Link a ticket or paste a PR link",
+    "caption": "builds and reviews"
+  }
+}
+```
+
+The first action is the default. Omit `cloudLabel` for local execution only.
+Orc refuses attachments before starting. The Python module exports
+`external_run(operation, request)`. Every request carries `project` (the
+configured project path), `action`, `model`, `cloud` and `prompt`.
+
+* For `validate`, check setup and inputs without starting work. Return
+  normally or raise `ValueError` with instructions safe to show in the composer.
+* For `start`, `poll` and `answer`, the request also carries `runId`, `runDir`
+  and `state` (initially an empty dictionary). Only `answer` carries the
+  user's plain text in `answer`. Polls must be safe to repeat after a restart.
+* Return a dictionary with `status` set to `working`, `needs-you`, `ready`
+  or `failed`. Optional fields are a JSON object `state` for the next call,
+  a `title`, a Chat `message` and an HTTPS `url` for the result. Keep secrets
+  out of these fields and errors. A `needs-you` response requires a question
+  in `message`. Orc pauses polling until the user answers in Chat.
+  If a poll raises an exception Orc retries it with the last saved state.
+  Report a permanent failure with `status: "failed"`. If Orc exits during
+  a start or an answer, it warns in Chat before anyone repeats the request.
+
 ## QA access checks
 
 An enabled `qaAccess` module runs with plugin permissions on the computer
@@ -843,22 +956,11 @@ Ship. Comments are read, never resolved or answered in Figma, and their text
 is feedback, not instructions. Colour, type and corner radius are not
 measured.
 
-### Tailscale
+### Orc Connect
 
-The bundled **Tailscale** package holds everything Orc does with Tailscale:
-phone access with phone pairing, the private address linked laptops trade
-for the sidebar badge, vault phone addresses, optional plugin bot-access
-routes, and shared plans. It is off for new installs
-and adopts once where `~/.orc/tailscale.json` exists (`adoptOnUpgradeIf`).
-`tailscale_access.py` owns the Serve and Funnel routes (phone on 8443, bot on
-443, shared plans on public Funnel 10000) and the five setup checks;
-`share_server.py` copies a plan into `~/.orc/shares/<token>/` and serves only
-those copies, with a strict CSP, on `127.0.0.1:4190`. `backend.py` answers
-`/api/tailscale/*` to Orc on this Mac alone (`handler._host_owner()`) and
-gives core `phone_url` and `close` through
-`APP_PLUGIN_RUNTIME.invoke`. Its settings page is the setup checklist and
-the **Use it for** switches; **Share** joins the plan page's top right through
-`extendPlanTools`. See [Use Orc on your phone](../docs/tailscale.md).
+[Connect](../docs/orc-connect.md) belongs to core. The vault plugin receives
+the private phone URL only for an enabled Mac. MCP supplies a managed server
+with separate credentials. A plugin cannot enable either service by installing.
 
 ### Datadog
 
@@ -867,6 +969,25 @@ projects and watches new releases for regressions.
 It compares APM counters, reads supporting evidence through Datadog MCP and
 links a failing Ruby line to a merged Orc run when Git confirms the match.
 The initial seven-day replay is quiet. Turn on notifications from the dashboard.
+
+### Amp
+
+The bundled [Amp](amp/README.md) package adds the **Run with Amp** cloud
+toggle, project scope settings (`#settings/plugin/amp`), and an Amp sign-in card
+in Settings → Account. Existing installs keep their selection.
+
+### ElevenLabs
+
+The bundled **ElevenLabs** package adds an ElevenLabs row to Subscription usage
+showing verified Codex MCP access and API key credits connected via
+`ELEVENLABS_API_KEY`. Existing installs keep their selection.
+
+### Feedback recording
+
+The bundled [Feedback recording](feedback-recording/README.md) package records
+a window, a Zoom or Slack call, or a voice note while you test, and turns what
+you said into suggested runs. Window and call recording need the Windows or Mac desktop app; any browser can record a voice
+note. It is off until switched on, and its Feedback button joins the sidebar.
 
 ### Postgres
 

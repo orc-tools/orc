@@ -1,4 +1,4 @@
-const CACHE = 'orc-offline-v5';
+const CACHE = 'orc-offline-v6';
 const PUBLIC_ASSETS = ['/offline.html', '/pwa/icon-180.png', '/ticket-outbox.js', '/offline-ticket-page.js', '/vendor/orc-ds.tokens.css', '/vendor/orc-ds.min.js'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(PUBLIC_ASSETS)));

@@ -93,11 +93,17 @@ def ask(task, data, model="", *, structured=False):
               "Never request credentials or external actions.\n" + json.dumps(data, ensure_ascii=False))
     answer = quick_claude.ask(prompt, noun="automation draft", consequence="this step needs Claude Code",
                               timeout=180, model=model or "sonnet")
-    if structured:
-        value = json.loads(re.sub(r"^```(json)?\s*|\s*```$", "", answer))
-        require(isinstance(value, dict), "The response was not a verification plan.")
-        return value
-    return answer
+    return json_reply(answer, "The response was not a verification plan.") if structured else answer
+
+
+def json_reply(answer, problem="Orc could not read that answer. Try again."):
+    """The JSON object in Claude's answer, with or without a code fence."""
+    try:
+        value = json.loads(re.sub(r"^```(json)?\s*|\s*```$", "", answer.strip()))
+    except ValueError:
+        raise ValueError(problem) from None
+    require(isinstance(value, dict), problem)
+    return value
 
 
 def evidence(runs, since):

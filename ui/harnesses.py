@@ -122,7 +122,7 @@ def _refresh():
     with _lock:
         if _cache["key"] == key:
             return _cache
-        enabled, known, manifests = {}, {}, {}
+        enabled, known, manifests, external = {}, {}, {}, {}
         for agent, ready in zip(BUILTIN_AGENTS, signed):
             module = builtin(agent)
             known[agent] = (module.MANIFEST["label"], None)
@@ -144,11 +144,17 @@ def _refresh():
             manifests[harness["id"]] = harness
             if row["enabled"]:
                 try:
-                    enabled[harness["id"]] = load(row["root"], harness["module"])
+                    target = external if "externalRun" in harness else enabled
+                    target[harness["id"]] = load(row["root"], harness["module"])
                 except Exception as error:  # a broken package must not take core down
                     print("application plugin %s: %s" % (row["id"], error), file=sys.stderr)
-        _cache.update(key=key, enabled=enabled, known=known, manifests=manifests)
+        _cache.update(key=key, enabled=enabled, known=known, manifests=manifests, external=external)
         return _cache
+
+
+def external_runner(agent):
+    """External agents are composer choices, never local CLI or Swarm providers."""
+    return getattr(_refresh()["external"].get(agent), "external_run", None)
 
 
 def enabled():
@@ -176,7 +182,11 @@ def agents():
 
 def known(agent):
     """Whether ``agent`` is core's, built in, or a harness some package offers, offered now or not."""
-    return agent in CORE_AGENTS or agent in _refresh()["known"]
+    if not isinstance(agent, str) or not agent:
+        return False
+    if agent in CORE_AGENTS or agent in BUILTIN_AGENTS:
+        return True
+    return agent in _refresh()["known"]
 
 
 def canonical_model(entry):
@@ -226,6 +236,8 @@ def refusal(agent):
     if agent in BUILTIN_AGENTS:
         return builtin(agent).SIGN_IN
     entry = _refresh()["known"].get(agent) if isinstance(agent, str) else None
+    if entry and external_runner(agent):
+        return "Start %s from the project composer." % entry[0]
     if entry:
         return "%s needs the %s plugin. Enable it in Settings → Plugins." % entry
     return "unknown agent"

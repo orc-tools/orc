@@ -37,6 +37,13 @@ button:disabled { opacity: .6; cursor: default; }
 .ticket-state { font-weight: 600; }
 .note { font-size: 14px; }
 [hidden] { display: none !important; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  main { margin: 0 auto; overflow-wrap: anywhere; }
+  header { flex-wrap: wrap; }
+  .actions button { max-width: 100%; overflow-wrap: anywhere; }
+  #queue a { display: inline-flex; align-items: center; min-height: 44px; }
+  textarea { min-height: clamp(96px, 30dvh, 180px); }
+}
 </style>
 <script>
 try { const mode = localStorage.getItem('orcTheme'); if (mode === 'dark' || mode === 'light') document.documentElement.dataset.theme = mode; } catch {}

@@ -1,6 +1,11 @@
 import { $, announce, toast } from '/js/core.js';
+import { extendProjectComposer, ncSwitchProject } from '/js/activity.js';
+import { activateMemory, readMemory } from './memory.js';
+import { chooseView, wholeDate } from './features.js';
+import { projectHomeFeatures } from './home.js';
 import { renderMermaidInto } from './diagram.js';
-import { ICONS, renderCampaignsScreen } from './views.js';
+import { icon, repoLabel } from './library.js';
+import { memories, renderCampaignsScreen } from './views.js';
 
 const SIBLING_VIEWS = [
   'empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view',
@@ -11,7 +16,8 @@ const VALID_TABS = new Set(['overview', 'context', 'diagram', 'automations', 'ru
 const IDLE_POLL_MS = 12000;
 const BUSY_POLL_MS = 1600;
 
-export async function activate({ signal, base, commands, view: registerView }) {
+export async function activate({ signal, base, commands, settings, view: registerView }) {
+  const memory = await activateMemory({ base, settings }, () => refreshMemory());
   const style = document.createElement('link');
   style.rel = 'stylesheet';
   style.href = base + 'campaigns.css';
@@ -19,7 +25,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
 
   const section = document.createElement('section');
   section.id = 'campaigns-view';
-  section.setAttribute('aria-label', 'Campaigns');
+  section.setAttribute('aria-label', 'Projects');
   section.hidden = true;
   if ($('servers-view')) $('servers-view').after(section);
   else $('settings-view')?.before(section);
@@ -27,15 +33,34 @@ export async function activate({ signal, base, commands, view: registerView }) {
   const button = document.createElement('orc-icon-button');
   button.id = 'campaigns-btn';
   button.setAttribute('href', '#campaigns');
-  button.setAttribute('label', 'Campaigns');
-  button.setAttribute('data-caption', 'Campaigns');
+  button.setAttribute('label', 'Projects');
+  button.setAttribute('data-caption', 'Projects');
   button.setAttribute('size', 'compact');
-  button.innerHTML = ICONS.flag;
+  button.innerHTML = icon('folder');
   const footer = $('sidebar-footer');
-  if ($('vaults-btn')) $('vaults-btn').after(button);
-  else if ($('servers-btn')) $('servers-btn').after(button);
-  else if ($('sidebar-more')) $('sidebar-more').before(button);
+  // Regroup after plugins load or the rail grows. Reacting to button moves
+  // can loop on short windows: grouping Projects adds a divider that pushes
+  // it into More, then losing the divider lets it back out.
+  const TOOLS = ['vaults-btn', 'servers-btn', 'prs-btn', 'postgres-btn', 'calendar-btn'];
+  const ordered = () => { try { return Boolean(localStorage.getItem('orcSidebarFooterOrder')); } catch { return true; } };
+  const joinTools = () => {
+    if (ordered() || 'overflowed' in button.dataset || document.documentElement.hasAttribute('data-footer-dragging')) return;
+    let before = button.previousElementSibling;
+    while (before?.classList.contains('rail-group-sep')) before = before.previousElementSibling;
+    if (TOOLS.includes(before?.id)) return;
+    $(TOOLS.find(id => $(id)))?.after(button);
+  };
+  if ($('sidebar-more')) $('sidebar-more').before(button);
   else footer?.append(button);
+  joinTools();
+  window.addEventListener('orc-plugins-changed', joinTools, { signal });
+  window.addEventListener('orc-model-places-updated', () => {
+    state.chatModel = '';
+    if (state.selectedSlug) loadDetail(state.selectedSlug);
+  }, { signal });
+  const railSize = new ResizeObserver(joinTools);
+  if (footer) railSize.observe(footer);
+  signal.addEventListener('abort', () => railSize.disconnect(), { once: true });
 
   let active = false;
   let listData = null;
@@ -44,7 +69,14 @@ export async function activate({ signal, base, commands, view: registerView }) {
   let listReq = 0;
   let detailReq = 0;
 
+  let memoryRequest = 0;
+  let libraryScroll = 0;
+  let preferences = {};
+  try { preferences = JSON.parse(localStorage.getItem('orc.projects.library')) || {}; } catch {}
   const state = {
+    sort: ['name', 'deadline'].includes(preferences.sort) ? preferences.sort : 'recent',
+    showHidden: true,
+    memoryRepo: '', memory: null, history: false,
     selectedSlug: '',
     tab: 'overview',
     error: '',
@@ -66,17 +98,66 @@ export async function activate({ signal, base, commands, view: registerView }) {
     importSearch: '',
     blankName: '',
     blankBrief: '',
+    blankDue: '',
     importRepo: null,
     seedContext: true,
     enablePresets: true,
     linearProjects: [],
     linearLoading: false,
     linearError: '',
-    selectedLinearId: '',
+    selectedLinearIds: new Set(),
     openDraftId: '',
     draftBody: null,
     draftFeedback: '',
   };
+
+  function saveLibrary() {
+    try { localStorage.setItem('orc.projects.library', JSON.stringify({ sort: state.sort })); } catch {}
+  }
+
+  async function refreshMemory() {
+    const seq = ++memoryRequest;
+    const repos = detail?.campaign.repos || [];
+    const repo = repos.includes(state.memoryRepo) ? state.memoryRepo : repos[0] || '';
+    if (state.memoryRepo !== repo) state.memory = null;
+    state.memoryRepo = repo;
+    if (!repo || state.tab !== 'overview') return;
+    const data = await readMemory(repo, signal, 'summary');
+    if (!active || seq !== memoryRequest || !detail) return;
+    state.memory = data;
+    const block = section.querySelector('.pj-memory');
+    if (block) {
+      const focused = block.contains(document.activeElement);
+      block.innerHTML = memories(detail.campaign, repo, data);
+      if (focused) block.querySelector('button')?.focus({ preventScroll: true });
+    }
+  }
+
+  async function showRunMemory() {
+    const select = section.querySelector('#cmp-run-repo, #cmp-import-repo');
+    const note = section.querySelector('.pj-recall');
+    if (!note || !select) return;
+    const repo = select.value;
+    if (!repo) {
+      note.textContent = 'Choose a project to use its memory.';
+      return;
+    }
+    note.textContent = '';
+    const info = await readMemory(repo, signal, 'summary');
+    if (!note.isConnected || select.value !== repo) return;
+    const pinned = Number(info.pinned) || 0;
+    const pinnedText = pinned === 1
+      ? '1 pinned memory always goes to the agent'
+      : `${pinned} pinned memories always go to the agent`;
+    note.textContent = info.error ? 'Memory status unavailable.' :
+      info.off ? 'Memory is off for every project.' :
+      !info.enabled ? 'Memory is off for this project.' :
+      !info.recall ? 'Memory is paused for new runs in this project.' :
+      pinned && info.total > pinned ? `${pinnedText}, plus up to three relevant ones.` :
+      pinned ? `${pinnedText}.` :
+      info.total ? 'Up to three relevant memories from this project go to the agent.' :
+      'No memories saved for this project yet.';
+  }
 
   async function api(path = '', body = null) {
     const opts = {
@@ -111,8 +192,26 @@ export async function activate({ signal, base, commands, view: registerView }) {
       ? (chatStream.scrollHeight - chatStream.scrollTop - chatStream.clientHeight) < 36
       : true;
 
+    const scroll = section.querySelector('.pj-scroll')?.scrollTop || 0;
+    const drawerScroll = section.querySelector('.cmp-drawer-body')?.scrollTop || 0;
+    const focus = document.activeElement;
+    const key = section.contains(focus) && (focus.id ? '#' + CSS.escape(focus.id) :
+      ['action', 'openProject', 'showProject', 'selectLinear'].map(k => {
+        if (focus.dataset[k] == null) return '';
+        const attr = k.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+        return `[data-${attr}="${CSS.escape(focus.dataset[k])}"]`;
+      }).find(Boolean));
     section.innerHTML = renderCampaignsScreen(listData, detail, state);
+    section.querySelector('.pj-scroll').scrollTop = preserveScroll ? scroll : (state.selectedSlug ? 0 : libraryScroll);
+    const drawer = section.querySelector('.cmp-drawer-body');
+    if (drawer) drawer.scrollTop = drawerScroll;
+    if (key && section.querySelector(key) && !section.querySelector(key).closest('[inert]')) {
+      section.querySelector(key).focus({ preventScroll: true });
+    } else if (drawer) {
+      drawer.querySelector('input, textarea, button')?.focus({ preventScroll: true });
+    }
     renderDiagrams();
+    showRunMemory();
 
     const nextStream = section.querySelector('#cmp-chat-stream');
     if (nextStream) {
@@ -135,9 +234,6 @@ export async function activate({ signal, base, commands, view: registerView }) {
     try {
       const res = await api('/linear/projects');
       state.linearProjects = res.projects || [];
-      if (!state.selectedLinearId && state.linearProjects.length) {
-        state.selectedLinearId = state.linearProjects[0].projectId;
-      }
     } catch (err) {
       state.linearError = err.message;
     } finally {
@@ -156,15 +252,17 @@ export async function activate({ signal, base, commands, view: registerView }) {
     try {
       const next = await api('/' + encodeURIComponent(slug));
       if (!active || id !== detailReq) return;
-      if (quiet && section.contains(document.activeElement) && document.activeElement.matches('input, textarea, orc-select')) {
-        // Defer full re-render while user is actively typing/picking; only update if chat finished
-        if (JSON.stringify(next.chat) === JSON.stringify(detail?.chat) && next.chatState?.running === detail?.chatState?.running) {
-          detail = next;
-          schedulePoll();
-          return;
-        }
+      const chatChanged = next.chatState?.running !== detail?.chatState?.running ||
+        JSON.stringify(next.chat) !== JSON.stringify(detail?.chat);
+      if (quiet && !chatChanged && (JSON.stringify(next) === JSON.stringify(detail) ||
+          section.querySelector('.cmp-drawer, .cmp-auto-form, #cmp-dec-title') ||
+          section.contains(document.activeElement))) {
+        refreshMemory();
+        schedulePoll();
+        return;
       }
       detail = next;
+      refreshMemory();
       state.error = '';
       if (!state.chatModel) state.chatModel = next.campaign.defaultModel || '';
       if (!state.chatEffort) state.chatEffort = next.campaign.defaultEffort || '';
@@ -175,6 +273,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
       if (!quiet) {
         state.error = err.message;
         detail = null;
+        memoryRequest++;
         render();
       }
     }
@@ -185,15 +284,11 @@ export async function activate({ signal, base, commands, view: registerView }) {
     try {
       const next = await api('');
       if (!active || id !== listReq) return;
+      const changed = JSON.stringify([next.campaigns, next.overview]) !== JSON.stringify([listData?.campaigns, listData?.overview]);
       listData = next;
-      if (!state.selectedSlug && next.campaigns?.length) {
-        state.selectedSlug = next.campaigns[0].slug;
-        await loadDetail(state.selectedSlug, { quiet });
-        return;
-      }
-      if (!quiet || !section.contains(document.activeElement)) {
-        render();
-      }
+      state.error = '';
+      if (!state.selectedSlug && (!quiet || (changed && !state.importOpen && !section.querySelector('orc-menu[open]')))) render();
+      schedulePoll();
     } catch (err) {
       if (!active || id !== listReq) return;
       if (!quiet) {
@@ -204,12 +299,15 @@ export async function activate({ signal, base, commands, view: registerView }) {
   }
 
   async function refresh(quiet = true) {
-    await loadList({ quiet });
     if (state.selectedSlug) await loadDetail(state.selectedSlug, { quiet });
+    else await loadList({ quiet });
   }
 
   function applyDetail(next) {
+    if (!active || next.campaign.slug !== state.selectedSlug) return;
+    detailReq++;
     detail = next;
+    refreshMemory();
     state.error = '';
     if (listData?.campaigns) {
       const idx = listData.campaigns.findIndex(c => c.slug === next.campaign.slug);
@@ -249,7 +347,15 @@ export async function activate({ signal, base, commands, view: registerView }) {
     section.hidden = false;
     active = true;
     const { slug, tab } = parseHash(hash);
-    if (slug && slug !== state.selectedSlug) {
+    clearTimeout(pollTimer);
+    listReq++;
+    detailReq++;
+    memoryRequest++;
+    if (slug !== state.selectedSlug) {
+      if (!state.selectedSlug) libraryScroll = section.querySelector('.pj-scroll')?.scrollTop || 0;
+      Object.assign(state, { memory: null, memoryRepo: '', history: false, launchingRun: false,
+        chatDraft: '', newRunPrompt: '', chatModel: '', chatEffort: '', addingAutomation: false, error: '' });
+      if (slug) state.importOpen = false;
       state.selectedSlug = slug;
       detail = null;
       state.editingContext = false;
@@ -261,16 +367,36 @@ export async function activate({ signal, base, commands, view: registerView }) {
       state.draftBody = null;
     }
     state.tab = tab;
-    render();
-    loadList();
-    if (state.selectedSlug) loadDetail(state.selectedSlug);
-    if (state.importOpen && state.importMode === 'linear' && !state.linearProjects.length && !state.linearLoading) {
+    render({ preserveScroll: false });
+    refresh(false);
+    if (state.importOpen && state.importMode !== 'blank' && !state.linearProjects.length && !state.linearLoading) {
       loadLinearProjects();
     }
   }
 
+  // Open the drawer that makes a feature, from the Projects screen or project home.
+  function newFeature(mode, project = null) {
+    Object.assign(state, { importOpen: true, importMode: mode, importSearch: '', selectedLinearIds: new Set() });
+    if (project !== null) state.importRepo = Object.keys(listData?.projects || {}).find(real =>
+      (listData.overview || []).some(row => row.path === project && row.real === real)) ?? project;
+    if (location.hash !== '#campaigns') location.hash = 'campaigns';
+    else if (active) render();
+    if (mode !== 'blank' && !state.linearProjects.length && !state.linearLoading) loadLinearProjects();
+  }
+
+  async function setHidden(project, hidden) {
+    listData = { ...listData, ...await api('/projects/hide', { project, hidden }) };
+    if (hidden) state.showHidden = true;
+    render();
+    announce(hidden ? 'Project hidden. It stays in the Hidden list below.' : 'Project shown again.');
+    // The switcher on project home reads the same list.
+    window.dispatchEvent(new CustomEvent('orc:projects-hidden'));
+  }
+
   function hide() {
     active = false;
+    memoryRequest++;
+    memory.close();
     clearTimeout(pollTimer);
     section.hidden = true;
     section.replaceChildren();
@@ -283,6 +409,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
     const model = section.querySelector('#cmp-chat-model')?.value || state.chatModel;
     const effort = section.querySelector('#cmp-chat-effort')?.value || state.chatEffort;
     state.chatDraft = '';
+    state.history = true;
     try {
       const next = await api(`/${encodeURIComponent(state.selectedSlug)}/chat`, { prompt, model, effort });
       applyDetail(next);
@@ -295,14 +422,23 @@ export async function activate({ signal, base, commands, view: registerView }) {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
-    const selectCamp = target.closest('[data-select-campaign]');
-    if (selectCamp) {
-      const slug = selectCamp.dataset.selectCampaign;
-      state.selectedSlug = slug;
-      state.tab = 'overview';
-      state.openDraftId = '';
-      setHash(slug, 'overview');
-      loadDetail(slug);
+    const view = target.closest('.pf-view [data-view]');
+    if (view) {
+      chooseView(view.dataset.view);
+      render();
+      section.querySelector(`.pf-view [data-view="${view.dataset.view}"]`)?.focus();
+      return;
+    }
+    const row = target.closest('[data-open-project], [data-hide-project], [data-show-project], [data-project-memory]');
+    if (row) {
+      const { openProject, hideProject, showProject, projectMemory, projectName } = row.dataset;
+      try {
+        if (openProject) ncSwitchProject(openProject, null, { explicit: true });
+        else if (projectMemory) memory.open(projectMemory, projectName);
+        else await setHidden(hideProject || showProject, Boolean(hideProject));
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
       return;
     }
 
@@ -319,17 +455,14 @@ export async function activate({ signal, base, commands, view: registerView }) {
 
     const modeBtn = target.closest('[data-import-mode]');
     if (modeBtn) {
-      state.importMode = modeBtn.dataset.importMode;
-      render();
-      if (state.importMode === 'linear' && !state.linearProjects.length && !state.linearLoading) {
-        loadLinearProjects();
-      }
+      newFeature(modeBtn.dataset.importMode);
       return;
     }
 
     const linearBtn = target.closest('[data-select-linear]');
     if (linearBtn) {
-      state.selectedLinearId = linearBtn.dataset.selectLinear;
+      const id = linearBtn.dataset.selectLinear;
+      if (!state.selectedLinearIds.delete(id)) state.selectedLinearIds.add(id);
       render();
       return;
     }
@@ -340,52 +473,80 @@ export async function activate({ signal, base, commands, view: registerView }) {
     const slug = state.selectedSlug;
 
     try {
-      if (action === 'open-import') {
-        actionEl.closest('orc-split-button')?.close?.();
-        state.importOpen = true;
-        state.importMode = 'linear';
+      if (action === 'retry') return refresh(false);
+      if (action === 'history') {
+        state.history = !state.history;
+        render();
+      } else if (action === 'add-project') {
+        window.orcOpenAddProject?.();
+      } else if (action === 'set-done') {
+        applyDetail(await api(`/${encodeURIComponent(slug)}/done`, { done: actionEl.dataset.done === 'true' }));
+        announce(detail.campaign.done ? 'Feature marked done.' : 'Feature brought back.');
+      } else if (action === 'rename-feature') {
+        const name = window.prompt('Feature name', detail.campaign.name)?.trim();
+        if (name && name !== detail.campaign.name) applyDetail(await api(`/${encodeURIComponent(slug)}/rename`, { name }));
+      } else if (action === 'unlink-linear') {
+        applyDetail(await api(`/${encodeURIComponent(slug)}/linear`, { op: 'remove', projectId: actionEl.dataset.projectId }));
+      } else if (action === 'open-link-linear') {
+        Object.assign(state, { importOpen: true, importMode: 'link', importSearch: '', selectedLinearIds: new Set() });
         render();
         if (!state.linearProjects.length) loadLinearProjects();
-      } else if (action === 'open-blank') {
-        actionEl.closest('orc-split-button')?.close?.();
-        state.importOpen = true;
-        state.importMode = 'blank';
-        render();
+      } else if (action === 'link-linear') {
+        const chosen = state.linearProjects.filter(p => state.selectedLinearIds.has(p.projectId));
+        let next;
+        for (const linear of chosen) next = await api(`/${encodeURIComponent(slug)}/linear`, { op: 'add', linear });
+        state.importOpen = false;
+        if (next) applyDetail(next);
+        else render();
+      } else if (action === 'memories') {
+        memory.open(state.memoryRepo, repoLabel(detail.campaign, state.memoryRepo));
+      } else if (action === 'link-repository') {
+        const repo = section.querySelector('#pj-link-repo').value;
+        const next = await api(`/${encodeURIComponent(slug)}/repository`, { repo });
+        if (slug !== state.selectedSlug) return;
+        state.memoryRepo = repo;
+        state.memory = null;
+        applyDetail(next);
+        setHash(slug);
       } else if (action === 'close-import') {
         state.importOpen = false;
         render();
       } else if (action === 'create-campaign') {
+        if (state.creating) return;
         const repoEl = section.querySelector('#cmp-import-repo');
         const repo = repoEl ? repoEl.value : (state.importRepo || '');
         const seedContext = Boolean(section.querySelector('#cmp-seed-context')?.checked ?? state.seedContext);
         const enablePresets = Boolean(section.querySelector('#cmp-enable-presets')?.checked ?? state.enablePresets);
         const payload = { repos: repo ? [repo] : [], seedContext, enablePresets };
         if (state.importMode === 'linear') {
-          const proj = state.linearProjects.find(p => p.projectId === state.selectedLinearId) || state.linearProjects[0];
-          if (!proj) throw new Error('Select a Linear project or switch to New.');
-          payload.name = proj.projectName;
-          payload.linear = proj;
+          const chosen = state.linearProjects.filter(p => state.selectedLinearIds.has(p.projectId));
+          if (!chosen.length) throw new Error('Select a Linear project or switch to New.');
+          payload.name = chosen[0].projectName;
+          payload.linearProjects = chosen;
         } else {
           const name = (section.querySelector('#cmp-blank-name')?.value ?? state.blankName ?? '').trim();
-          if (!name) throw new Error('Enter a campaign name.');
+          if (!name) throw new Error('Enter a feature name.');
           const brief = (section.querySelector('#cmp-blank-brief')?.value ?? state.blankBrief ?? '').trim();
           payload.name = name;
           if (brief) payload.brief = brief;
+          if (state.blankDue) payload.dueDate = state.blankDue;
         }
-        const created = await api('', payload);
+        state.creating = true;
+        actionEl.disabled = true;
+        const created = await api('', payload).finally(() => {
+          state.creating = false;
+          actionEl.disabled = false;
+        });
+        if (!active || !state.importOpen) return;
         state.importOpen = false;
-        state.blankName = '';
-        state.blankBrief = '';
-        state.selectedSlug = created.campaign.slug;
-        state.tab = 'overview';
+        Object.assign(state, { blankName: '', blankBrief: '', blankDue: '', selectedLinearIds: new Set() });
         setHash(created.campaign.slug, 'overview');
-        await loadList({ quiet: true });
-        applyDetail(created);
-        announce(`Created campaign ${created.campaign.name}`);
+        listData = null;
+        announce(`Created feature ${created.campaign.name}`);
       } else if (action === 'sync-linear') {
         const next = await api(`/${encodeURIComponent(slug)}/sync-linear`, {});
         applyDetail(next);
-        toast('Synced Linear project issues');
+        toast('Synced with Linear');
       } else if (action === 'send-chat') {
         await submitChat();
       } else if (action === 'stop-chat') {
@@ -469,7 +630,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
         const title = section.querySelector('#cmp-auto-title')?.value?.trim() || '';
         const trigType = section.querySelector('#cmp-auto-trigger')?.value || 'days';
         const actionType = section.querySelector('#cmp-auto-action')?.value || 'remind';
-        const model = section.querySelector('#cmp-auto-model')?.value || 'claude-sonnet-5-5';
+        const model = section.querySelector('#cmp-auto-model')?.value || '';
         const prompt = section.querySelector('#cmp-auto-prompt')?.value?.trim() || title;
         let trigger;
         if (trigType === 'days') trigger = { type: 'days', days: ['mon'], times: ['10:00'], everyWeeks: 1 };
@@ -580,6 +741,29 @@ export async function activate({ signal, base, commands, view: registerView }) {
   section.addEventListener('change', async event => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    if (target.id === 'pj-sort') {
+      state.sort = target.value;
+      saveLibrary();
+      render();
+      return;
+    }
+    if (target.id === 'pf-due') {
+      if (target.value && !wholeDate(target.value)) return;
+      try {
+        applyDetail(await api(`/${encodeURIComponent(state.selectedSlug)}/deadline`, { date: target.value || null }));
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
+      return;
+    }
+    if (target.id === 'cmp-blank-due') state.blankDue = target.value;
+    if (target.id === 'pj-repository') {
+      state.memoryRepo = target.value;
+      state.memory = null;
+      refreshMemory();
+      render();
+      return;
+    }
     if (target.id === 'cmp-chat-model') state.chatModel = target.value;
     if (target.id === 'cmp-chat-effort') state.chatEffort = target.value;
     if (target.id === 'cmp-diagram-select') {
@@ -588,6 +772,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
       render();
       return;
     }
+    if (target.id === 'cmp-run-repo' || target.id === 'cmp-import-repo') showRunMemory();
     if (target.id === 'cmp-import-repo') state.importRepo = target.value;
     if (target.id === 'cmp-seed-context') state.seedContext = target.checked;
     if (target.id === 'cmp-enable-presets') state.enablePresets = target.checked;
@@ -631,6 +816,10 @@ export async function activate({ signal, base, commands, view: registerView }) {
     }
   });
 
+  section.addEventListener('toggle', event => {
+    if (event.target.matches?.('.pf-hidden')) state.showHidden = event.target.open;
+  }, true);
+
   section.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       if (state.openDraftId) {
@@ -649,31 +838,11 @@ export async function activate({ signal, base, commands, view: registerView }) {
   });
 
   commands(() => [
-    { label: 'Open Campaigns', sub: 'Context.md, decisions, diagrams, automations & Linear projects', action: () => { location.hash = 'campaigns'; } },
-    {
-      label: 'New Campaign',
-      sub: 'Create a standalone campaign or import from Linear',
-      action: () => {
-        state.importOpen = true;
-        state.importMode = 'blank';
-        location.hash = 'campaigns';
-        if (active) render();
-      },
-    },
-    {
-      label: 'New Campaign from Linear',
-      sub: 'Import a Linear project into a campaign',
-      action: () => {
-        state.importOpen = true;
-        state.importMode = 'linear';
-        location.hash = 'campaigns';
-        if (active) {
-          render();
-          if (!state.linearProjects.length) loadLinearProjects();
-        }
-      },
-    },
+    { label: 'Open Projects', sub: 'Every repository with its features, deadlines and runs', action: () => { location.hash = 'campaigns'; } },
+    { label: 'New feature', sub: 'A named piece of work inside a project', action: () => newFeature('blank') },
+    { label: 'Import feature from Linear', sub: 'Make a feature from one or more Linear projects', action: () => newFeature('linear') },
   ]);
+  const disposeHome = extendProjectComposer(projectHomeFeatures({ api, newFeature }));
 
   registerView({ hash: 'campaigns', subroutes: true, show, hide });
 
@@ -697,6 +866,8 @@ export async function activate({ signal, base, commands, view: registerView }) {
     modeObserver.disconnect();
     section.remove();
     button.remove();
+    memory.dispose();
+    disposeHome();
     style.remove();
     if (location.hash === '#campaigns' || location.hash.startsWith('#campaigns/')) {
       location.hash = 'new';

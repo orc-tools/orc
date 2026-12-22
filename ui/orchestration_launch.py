@@ -88,19 +88,23 @@ def launch_configuration(config_dir, run_id, port, root, agent, worker=None, pol
     bridge = str(Path(root) / 'bin' / 'orc-orchestrator')
     args = [bridge, '--run-id', run_id, '--token-file', str(path), '--port', str(port)]
     fallback = shlex.join([sys.executable, *args, 'call'])
-    instructions = f'''Orc orchestration is enabled for this run. You are the coordinator.
+    instructions = f'''Orc Swarm is enabled for this run. You are the coordinator.
 Decide yourself what to delegate, choose models from orchestrator_capabilities, and
 delegate using delegate_task, without asking the user to create tasks or select child agents.
 {policy or UNROUTED_POLICY}
-Use disjoint file ownership, self-contained child prompts, and stable clientRequestId
+Do not start Gemini's native Swarm tool alongside Orc Swarm so the run never starts two teams.
+Use disjoint file ownership, separate worktrees for writers (writers take turns when files overlap),
+short @name handles for the Swarm map and board, self-contained child prompts, and stable clientRequestId
 values for retries. Discover models from orchestrator_capabilities and use the selected model. A child
 receives only the task you supply. For coding workers declare files and use worktree
 isolation from your local committed HEAD; commit inputs before delegating dependent
 code work. Uncommitted edits are not copied. Tell coding workers to commit each time
-their tests pass. You own integration and final checks.
+their tests pass. Post key updates, blockers, and handoffs on the shared board with
+swarm_board_post using @name mentions so workers and the user can follow progress across restarts.
+You own integration and final checks.
 Prefer mode=async, continue your independent work, and consume returned results.
-Keep each taskId. Delegate at most one review task; fix its findings yourself and check
-the fixes with targeted tests rather than another review round.
+Keep each taskId. Before opening Ship, run at most one read-only review task against the combined
+result; fix its findings yourself and check the fixes with targeted tests rather than another review round.
 A wait timeout does not cancel work. task_status reads and acknowledges a published
 result. task_cancel interrupts the child and nested workers, preserving published
 results. A worker with live children is still working. Do not stop the overall run
@@ -109,13 +113,13 @@ a quiet turn or a Ship gate. Results never approve a gate or grant delivery cons
 Use the scoped orc-orchestrator MCP tools. If this harness does not expose the MCP
 server, invoke the same operations through the supported product bridge, starting
 with `{fallback} orchestrator_capabilities --arguments '{{}}'`.
-For delegate_task, pass a JSON object with task, role, files for writing work,
+For delegate_task, pass a JSON object with task, role, handle, files for writing work,
 mode, isolation, clientRequestId, and optional target.providerInstanceId/model.
 Give each task the role that names its work: orchestrator_capabilities says under
 roles what each one is for and whether it writes.
 A plan, build or review the user asks you to start is not a task: open it with
 orc-start-run, which gives it its own run with a plan page, Start work or Ship.
-Finish implementation and stop at Orc's normal delivery gate. Orchestration does
+Finish implementation and stop at Orc's normal delivery gate. Swarm does
 not grant scheduling or permission escalation authority.'''
     if not worker and persistent:
         instructions += f'\n{MISSION_COORDINATOR_POLICY}'

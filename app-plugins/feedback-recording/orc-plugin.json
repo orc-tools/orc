@@ -1,0 +1,23 @@
+{
+  "apiVersion": 3,
+  "id": "feedback-recording",
+  "name": "Feedback recording",
+  "version": "1.0.0",
+  "description": "Talk through changes while you test a game or website. Review the recording with its transcript, clips and screenshots.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  },
+  "catalogShortcuts": [
+    {
+      "id": "feedback-recording",
+      "label": "Start or stop feedback recording",
+      "note": "Records the window in front, from any app, while the Feedback recording plugin is on in Orc.app.",
+      "keys": [
+        "Ctrl+Shift+R"
+      ],
+      "scope": "global"
+    }
+  ]
+}

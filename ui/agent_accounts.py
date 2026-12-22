@@ -706,6 +706,8 @@ class Accounts:
         except BaseException:
             with self.lock:
                 self.signing_in.pop(key, None)
+                # Pending logins use folder names in older builds and provider/folder pairs in multi-account builds.
+                self.pending.difference_update((account, key))
             raise
         threading.Thread(target=self._wait, args=(provider, account, ended, reconnect), daemon=True).start()
         return started
@@ -955,11 +957,20 @@ def launch_terminal_script(config_dir, slug, command, env, *, platform=sys.platf
     script.write_text("\n".join(lines) + "\n")
     script.chmod(0o700)
     if windows_host.WSL:
-        arguments = subprocess.list2cmdline(["-d", os.environ["WSL_DISTRO_NAME"], "--exec", "/bin/sh", str(script)])
-        result = windows_host.powershell("Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/wsl.exe') "
-                                         "-ArgumentList ([Text.Encoding]::UTF8.GetString($data))", arguments.encode())
+        distro = os.environ.get("WSL_DISTRO_NAME")
+        if not distro:
+            raise AccountError("Orc could not identify the Ubuntu distribution for sign-in.")
+        arguments = subprocess.list2cmdline(["-d", distro, "--exec", "/bin/sh", str(script)])
+        try:
+            result = windows_host.powershell(
+                "Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/wsl.exe') "
+                "-ArgumentList ([Text.Encoding]::UTF8.GetString($data))", arguments.encode())
+        except FileNotFoundError as exc:
+            raise AccountError("Orc could not find Windows PowerShell to open sign-in.") from exc
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AccountError("Orc could not start Windows PowerShell for sign-in.") from exc
         if result.returncode:
-            raise OSError("Windows could not open the Ubuntu login terminal.")
+            raise AccountError("Windows could not open the Ubuntu sign-in window. Try again.")
     elif platform == "darwin":
         subprocess.Popen(["open", "-a", "Terminal", str(script)], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

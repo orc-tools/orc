@@ -4,7 +4,7 @@ import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { fetchConfigData } from './config-data.js';
 import { markSilentSoundCatchUp, noteWindowVisible, refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, silenceSoundsUntilVisible, closeSettingsToOrigin } from './activity.js';
 import { closeImageMenu, isImageMenuOpen, wasImageMenuDismissedOverLightbox } from './image-menu.js';
-import { $, announce, artifactRoute, esc, isOrcApp, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
+import { $, announce, artifactRoute, esc, holdInert, isOrcApp, mediaRoute, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
 import { openRunAsset } from './secondary-screens.js';
 import { mediaKind } from './chat-timeline.js';
 import { diffHiddenFindCounts } from './diff-panel-state.js';
@@ -419,7 +419,7 @@ if (window.ORC_INSTANCE?.browserOnly && !window.ORC_INSTANCE.remote) {
   if (window.ORC_INSTANCE?.browserOnly) return;
   const frag = location.hash.slice(1);
   // Settings tabs stay in the browser; a project's settings page still hands off.
-  if (!frag || frag === 'settings' || /^settings\/(?!project\/)/.test(frag) || frag === 'gallery') return;
+  if (!frag || frag === 'settings' || /^settings\/(?!project\/)/.test(frag) || frag === 'gallery' || frag === 'new-theme') return;
   if (navigator.userAgent.includes('OrcApp')) return;
   if (sessionStorage.getItem('orc-stay')) return;
   // Only a fresh navigation is a click. A reload, a back/forward, or the
@@ -498,6 +498,10 @@ onLiveEvent('runs', () => {
     sseRunsTimer = 0;
     refresh();
   }, 80);
+});
+// A run list change pushed while the stream was closed never arrives.
+onLiveEvent('state', ({ connected, reopened }) => {
+  if (connected && reopened) refresh();
 });
 onLiveEvent('sidebar-settled', ev => {
   syncSettledRuns(ev?.etag || null).then(changed => {
@@ -891,7 +895,7 @@ document.addEventListener('visibilitychange', () => {
     $('lightbox-title').textContent = $('title').textContent || document.title;
     lb.classList.add('open');
     document.documentElement.style.overflow = 'hidden';
-    document.querySelectorAll('body > :not(#lightbox):not(#image-menu)').forEach(el => { el.inert = true; });
+    holdInert('lightbox', document.querySelectorAll('body > :not(#lightbox):not(#image-menu)'));
     lastFocus = document.activeElement;
     closeBtn.focus();
   }
@@ -899,7 +903,7 @@ document.addEventListener('visibilitychange', () => {
     closeImageMenu();
     lb.classList.remove('open');
     document.documentElement.style.overflow = '';
-    document.querySelectorAll('body > :not(#lightbox):not(#image-menu)').forEach(el => { el.inert = false; });
+    holdInert('lightbox');
     lbImg.removeAttribute('src');
     resetZoom();
     items = [];
@@ -915,19 +919,32 @@ document.addEventListener('visibilitychange', () => {
   // The lightbox inerts the whole shell, so a route behind it would land on a
   // view the user cannot touch.
   orcRegisterOverlayCloser('lightbox', closeLightbox);
+  const openMediaLink = (href, opener = null) => {
+    const route = mediaRoute(href);
+    if (!route || !mediaKind(route.path)) return false;
+    let hashRunId = '';
+    try { hashRunId = decodeURIComponent(location.hash.replace(/^#/, '').split('/')[0]); } catch {}
+    const activeRun = (hashRunId && runById(hashRunId)) || runById(route.id);
+    if (!activeRun) return false;
+    const options = route.source === 'media' || route.source === 'checkout'
+      ? { opener, checkout: true, sourceMediaRun: route.id !== activeRun.id ? route.id : null, blob: route.blob || null }
+      : route.source === 'hash' && route.id === activeRun.id
+        ? { opener }
+        : { sourceRun: route.id, opener };
+    return openRunAsset(activeRun, route.path, options);
+  };
   const handleDocumentMediaClick = e => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
     const link = e.target.closest('a[href]');
     if (!link || link.querySelector('img') || link.matches('.chat-asset-link, .assets-now-open') || link.closest('#run-panel-assets')) return false;
-    const artifact = artifactRoute(link.href);
-    if (!artifact || !mediaKind(artifact.path)) return false;
-    let hashRunId = '';
-    try { hashRunId = decodeURIComponent(location.hash.replace(/^#/, '').split('/')[0]); } catch {}
-    const activeRun = (hashRunId && runById(hashRunId)) || runById(artifact.id);
-    if (!activeRun || !openRunAsset(activeRun, artifact.path, { sourceRun: artifact.id })) return false;
+    if (!openMediaLink(link.href, link)) return false;
     e.preventDefault();
     return true;
   };
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || !e.data || e.data.type !== 'orc-media-link') return;
+    if (typeof e.data.href === 'string') openMediaLink(e.data.href);
+  });
   $('run-diff').addEventListener('click', handleDocumentMediaClick);
   $('content').addEventListener('click', e => {
     if (handleDocumentMediaClick(e)) return;
@@ -1117,7 +1134,8 @@ document.addEventListener('visibilitychange', () => {
     if (!lb.classList.contains('open') || isImageMenuOpen()) return;
     if (e.key === 'Escape') {
       if (e.isComposing || e.defaultPrevented) return;   // Esc here cancels the word being composed.
-      if (spot) { e.preventDefault(); closeBox({ refocus: true }); } else closeLightbox();
+      e.preventDefault();   // The view under the picture stays open.
+      if (spot) closeBox({ refocus: true }); else closeLightbox();
       return;
     }
     if (e.key === 'Tab') {

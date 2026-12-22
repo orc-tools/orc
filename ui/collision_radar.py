@@ -15,12 +15,14 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import threading
 import time
 
 import merge_target
 import project_settings
+from review_context import HOOK_GIT_ENV
 import run_lifecycle
 import run_relationships
 import stat_cache
@@ -42,8 +44,7 @@ def now_iso() -> str:
 
 def git_env(*, readonly: bool = False) -> dict[str, str]:
     env = dict(os.environ, ORC_DEFER_RUNTIME_CHECK="1")
-    for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    for name in HOOK_GIT_ENV:
         env.pop(name, None)
     if readonly:
         env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -65,6 +66,76 @@ def run_git(repo: str | Path, *args: str, timeout: float = 30, readonly: bool = 
         return None
 
 
+def _terminate_process_group(proc: subprocess.Popen, grace_seconds: float = 2.0) -> None:
+    if os.name == "posix":
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                break
+            if sig == signal.SIGTERM:
+                try:
+                    proc.wait(timeout=grace_seconds)
+                    return
+                except subprocess.TimeoutExpired:
+                    continue
+    else:
+        proc.kill()
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def run_command_with_timeout(
+    command: list[str] | tuple[str, ...],
+    *,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    stdin=None,
+    timeout: float | None = None,
+    errors: str = "replace",
+) -> subprocess.CompletedProcess:
+    """Run `command`, terminating its whole process group on timeout.
+
+    Falls back to `subprocess.run` when tests monkeypatch it.
+    """
+    if subprocess.run is not _DEFAULT_SUBPROCESS_RUN:
+        return subprocess.run(
+            command,
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            errors=errors,
+            timeout=timeout,
+            check=False,
+        )
+    proc = subprocess.Popen(
+        command,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdin=stdin,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors=errors,
+        start_new_session=(os.name == "posix"),
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_group(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=1)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            stdout, stderr = "", ""
+        raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
+_DEFAULT_SUBPROCESS_RUN = subprocess.run
 _DEFAULT_RUN_GIT = run_git
 
 
@@ -363,6 +434,40 @@ def _cached_dirty(checkout: str | Path) -> list[str]:
     return []
 
 
+def group_generated_rules(
+    rules: list[dict],
+    default_timeout: float = REGENERATE_TIMEOUT_SECONDS,
+) -> list[tuple[str, list[dict], float]]:
+    """Group generated-file rules by command, pairing each group with its timeout."""
+    grouped: list[tuple[str, list[dict]]] = []
+    by_command: dict[str, list[dict]] = {}
+    for rule in rules:
+        cmd = rule["command"]
+        bucket = by_command.get(cmd)
+        if bucket is None:
+            bucket = []
+            by_command[cmd] = bucket
+            grouped.append((cmd, bucket))
+        bucket.append(rule)
+    result: list[tuple[str, list[dict], float]] = []
+    for cmd, group_rules in grouped:
+        timeouts = [
+            rule["timeout"] for rule in group_rules
+            if isinstance(rule.get("timeout"), (int, float)) and not isinstance(rule.get("timeout"), bool)
+        ]
+        group_timeout = max(timeouts) if timeouts else default_timeout
+        result.append((cmd, group_rules, group_timeout))
+    return result
+
+
+def generated_rules_timeout(
+    rules: list[dict],
+    default_timeout: float = REGENERATE_TIMEOUT_SECONDS,
+) -> float:
+    """Total configured timeout budget across distinct generated-file commands."""
+    return sum(group_timeout for _cmd, _rules, group_timeout in group_generated_rules(rules, default_timeout))
+
+
 def regenerate_in_checkout(
     checkout: str | Path,
     rules_to_run: list[dict],
@@ -380,27 +485,11 @@ def regenerate_in_checkout(
     run_env = dict(env or git_env())
     shell = run_env.get("SHELL") or "/bin/sh"
 
-    grouped_commands: list[tuple[str, list[dict]]] = []
-    by_command: dict[str, list[dict]] = {}
-    for rule in rules_to_run:
-        cmd = rule["command"]
-        bucket = by_command.get(cmd)
-        if bucket is None:
-            bucket = []
-            by_command[cmd] = bucket
-            grouped_commands.append((cmd, bucket))
-        bucket.append(rule)
-
     candidate_files = set(matched_paths or ()) | set(unmerged_generated)
     unmerged_set = set(unmerged_generated)
 
-    for cmd, group_rules in grouped_commands:
+    for cmd, group_rules, group_timeout in group_generated_rules(rules_to_run, timeout):
         group_patterns = [glob_regex(rule["pattern"]) for rule in group_rules]
-        timeouts = [
-            rule["timeout"] for rule in group_rules
-            if isinstance(rule.get("timeout"), (int, float)) and not isinstance(rule.get("timeout"), bool)
-        ]
-        group_timeout = max(timeouts) if timeouts else timeout
         matched_for_group = sorted(
             path for path in candidate_files if any(rx.match(path) for rx in group_patterns)
         )
@@ -412,16 +501,12 @@ def regenerate_in_checkout(
         cmd_env["ORC_REGEN_UNMERGED"] = "\n".join(unmerged_for_group)
         pattern_label = ", ".join(rule["pattern"] for rule in group_rules)
         try:
-            proc = subprocess.run(
+            proc = run_command_with_timeout(
                 [shell, "-c", cmd],
-                cwd=str(checkout),
+                cwd=checkout,
                 env=cmd_env,
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",
                 timeout=group_timeout,
-                check=False,
             )
         except subprocess.TimeoutExpired:
             return False, [], f"generated file command timed out for {pattern_label}: {cmd}"

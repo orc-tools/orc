@@ -33,6 +33,7 @@ from __future__ import annotations
 import collections
 import copy
 import json
+import math
 import os
 import posixpath
 import re
@@ -66,6 +67,15 @@ PROOF_KEYS = ("command", "exitCode", "participantId", "head")
 # A test command that stopped over budget before anything ran, and the parts
 # it asked for: Chat folds it into those parts' row once one is reported.
 SPLIT_KEYS = ("splitParts", "splitCommand")
+# How long a finished check took: when it started, and its length in seconds.
+TIMING_KEYS = ("startedAt", "seconds")
+TIMED_STATUSES = ("pass", "fail")
+# A start left running longer than this was abandoned, not timed.
+STALE_START_SECONDS = 6 * 3600
+# A report whose command's time says nothing about the check, such as a
+# pass bin/test reused, records none.
+UNTIMED = "untimed"
+_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 SPLIT_PARTS_MAX = 99
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 PICTURES_MAX = 50
@@ -148,6 +158,33 @@ def _now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def stamp_seconds(stamp):
+    """Seconds since the epoch for an ISO UTC stamp such as updatedAt, or None."""
+    if not isinstance(stamp, str) or not _STAMP_RE.fullmatch(stamp):
+        return None
+    try:
+        return datetime.fromisoformat(stamp[:-1] + "+00:00").timestamp()
+    except ValueError:
+        return None
+
+
+def _timing(timing):
+    """A check's start and length as `orc-check run` measured them."""
+    if timing is None:
+        return {}
+    if timing == UNTIMED:
+        return UNTIMED
+    if not isinstance(timing, dict):
+        raise CheckError("A check's timing is its startedAt and seconds.")
+    started, seconds = timing.get("startedAt"), timing.get("seconds")
+    if stamp_seconds(started) is None:
+        raise CheckError("startedAt must be an ISO UTC time such as 2026-12-18T14:21:00Z.")
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds) or seconds < 0):
+        raise CheckError("seconds must be a non-negative number.")
+    return {"startedAt": started, "seconds": round(float(seconds), 1)}
+
+
 def _line(value, label, limit):
     if not isinstance(value, str):
         raise CheckError("%s must be text." % label)
@@ -155,6 +192,15 @@ def _line(value, label, limit):
     if len(value) > limit:
         raise CheckError("Keep the %s under %d characters." % (label.lower(), limit))
     return value
+
+
+def clip_detail(value, limit=DETAIL_MAX):
+    if not isinstance(value, str):
+        raise CheckError("Detail must be text.")
+    value = " ".join(value.split())
+    if len(value) <= limit:
+        return value
+    return value[:limit - 1].rstrip() + "…"
 
 
 def _safe_artifact(path):
@@ -333,7 +379,8 @@ def resolved_on_main(run_dir, reports, head):
     return resolved
 
 
-def _entry(check_id, status, label="", detail="", artifact="", on_main=False, proof=None, split=None):
+def _entry(check_id, status, label="", detail="", artifact="", on_main=False, proof=None, split=None,
+           timing=None):
     """One report, checked before anything is written."""
     if not isinstance(check_id, str) or not ID_RE.fullmatch(check_id):
         raise CheckError("Name the check with a short id of lowercase letters, digits and hyphens, "
@@ -346,9 +393,12 @@ def _entry(check_id, status, label="", detail="", artifact="", on_main=False, pr
         raise CheckError("Name the file by its path inside the run folder, such as shots/after/sign-in.jpg.")
     if split is not None and status != "skip":
         raise CheckError("Only a skipped check can stand for the parts it split into.")
+    if timing is not None and status not in TIMED_STATUSES:
+        raise CheckError("Only a passed or failed check has a time.")
     return {"id": check_id, "status": status, "label": _line(label, "Label", LABEL_MAX),
-            "detail": _line(detail, "Detail", DETAIL_MAX), "artifact": artifact,
-            "onMain": bool(on_main), "proof": _proof(proof), "split": _split(split)}
+            "detail": clip_detail(detail), "artifact": artifact,
+            "onMain": bool(on_main), "proof": _proof(proof), "split": _split(split),
+            "timing": _timing(timing)}
 
 
 _SPLIT_LINE_RE = re.compile(r"^\s+(\S.*\s--part\s+1/(\d+))\s*$")
@@ -365,6 +415,16 @@ def over_budget(lines):
         match = _SPLIT_LINE_RE.match(line)
         if match:
             return {"parts": int(match.group(2)), "command": match.group(1).strip()}
+    return None
+
+
+def too_many_specs(lines):
+    """What to say when `bin/test` refused a list of browser specs and printed
+    the ones closest to the change instead, or None."""
+    lines = list(lines)
+    if (any(line.startswith("TOO MANY BROWSER SPECS:") for line in lines)
+            and any(line.startswith("Nothing ran.") for line in lines)):
+        return "Too many browser specs, nothing ran. Run the shorter lists it printed"
     return None
 
 
@@ -389,7 +449,7 @@ def settle_over_budget(run_dir):
                 continue
             if split:
                 detail = over_budget_detail(split)
-                _apply(data["items"], _entry(item["id"], "skip", detail=detail[:DETAIL_MAX], split=split), run_dir)
+                _apply(data["items"], _entry(item["id"], "skip", detail=detail, split=split), run_dir)
                 changed.append(item["id"])
         if changed:
             _save(run_dir, data)
@@ -454,7 +514,9 @@ def _apply(items, entry, run_dir=None):
         existing = item.get("artifact")
         if existing == check_log_path(entry["id"]) and run_dir and os.path.isfile(os.path.join(run_dir, existing)):
             artifact = existing
-    item.update(status=entry["status"], detail=entry["detail"], updatedAt=_now())
+    now = _now()
+    timing = _finished_timing(item, entry, now)
+    item.update(status=entry["status"], detail=entry["detail"], updatedAt=now)
     item.pop("resolvedOnMain", None)
     item.pop("fixRuns", None)
     for key, value in (("artifact", artifact), ("onMain", entry["onMain"])):
@@ -462,7 +524,7 @@ def _apply(items, entry, run_dir=None):
             item[key] = value
         else:
             item.pop(key, None)
-    for keys, given in ((PROOF_KEYS, entry["proof"]), (SPLIT_KEYS, entry["split"])):
+    for keys, given in ((PROOF_KEYS, entry["proof"]), (SPLIT_KEYS, entry["split"]), (TIMING_KEYS, timing)):
         for key in keys:
             if key in given:
                 item[key] = given[key]
@@ -471,15 +533,41 @@ def _apply(items, entry, run_dir=None):
     return item
 
 
+def _finished_timing(item, entry, now):
+    """The time this report records: the one given, else the gap since the
+    check was listed as running (up to six hours), else the earlier time when the same result
+    is reported again (a failure marked --on-main). A skip has none."""
+    if entry["status"] not in TIMED_STATUSES:
+        return {}
+    if entry["timing"] == UNTIMED:
+        return {}
+    if entry["timing"]:
+        return entry["timing"]
+    if item.get("status") == "running":
+        started, finished = stamp_seconds(item.get("updatedAt")), stamp_seconds(now)
+        if started is not None and finished is not None and 0 <= finished - started <= STALE_START_SECONDS:
+            return {"startedAt": item["updatedAt"], "seconds": round(finished - started, 1)}
+        return {}
+    if item.get("status") == entry["status"]:
+        try:
+            return _timing({key: item.get(key) for key in TIMING_KEYS})
+        except CheckError:
+            return {}
+    return {}
+
+
 def report(run_dir, check_id, status, label="", detail="", artifact="", on_main=False, proof=None,
-           verification_head=None, split=None):
+           verification_head=None, split=None, timing=None):
     """Record one check, or the new state of one already reported. The label
     is kept when a later report leaves it out. The detail, the file, whether
     a failure happens on main too and the command proof are what this report
     says, so a stale "running" line never outlives it and a hand-reported
     pass never inherits an earlier run's command. The runs started to fix the
-    last report go with it, since a new report is not the failure they fix."""
-    entry = _entry(check_id, status, label, detail, artifact, on_main, proof, split)
+    last report go with it, since a new report is not the failure they fix.
+    ``timing`` ({startedAt, seconds}) is how long a pass or failure took; left
+    out, a report that follows "running" times itself from that report, and
+    UNTIMED records no time."""
+    entry = _entry(check_id, status, label, detail, artifact, on_main, proof, split, timing)
     with _locked(run_dir, LOCK_FILE):
         data = _load(run_dir)
         items = data["items"]
@@ -959,7 +1047,7 @@ def remove(run_dir, check_id):
 def _row(run_dir, item, *, panel=False):
     row = {"id": item["id"], "label": " ".join(item["label"].split())[:LABEL_MAX],
            "status": item["status"],
-           "detail": " ".join(item["detail"].split())[:DETAIL_MAX]
+           "detail": clip_detail(item["detail"])
            if isinstance(item.get("detail"), str) else ""}
     if row["status"] == "fail" and item.get("onMain") is True:
         row["onMain"] = True
@@ -1045,7 +1133,9 @@ def _merged(key, members, total=0):
     else:
         detail = " · ".join(row["label"] + (" (skipped)" if row["status"] == "skip" else "") for row in members)
     row = {"id": first["id"], "label": label[:LABEL_MAX], "status": status,
-           "detail": detail if len(detail) <= DETAIL_MAX else detail[:DETAIL_MAX - 1] + "…"}
+           "detail": clip_detail(detail)}
+    if noun == "parts":
+        row["parts"] = {"passed": statuses.count("pass"), "total": count}
     if incomplete:
         row["incomplete"] = True
     if failing and all(member.get("onMain") for member in failing):
@@ -1309,10 +1399,31 @@ def ship_proof(run_dir):
     shown = []
     for index, row in enumerate(rows[:CHECKS_MAX * 2]):
         label = " ".join(row["label"].split())[:COMMAND_MAX]
-        detail = " ".join(row["detail"].split())[:DETAIL_MAX] if isinstance(row["detail"], str) else ""
+        detail = clip_detail(row["detail"]) if isinstance(row["detail"], str) else ""
         if label:
             shown.append({"id": "ship-%d" % index, **row, "label": label, "detail": detail})
     return shown
+
+
+def qa_checks(run_dir):
+    """Keep the panel's grouping, with the commands and log links for each part."""
+    rows = panel(run_dir)["checks"]
+    items = checks(run_dir)
+    groups, by_id = {}, {}
+    for item in items:
+        parts = groups.setdefault(_group(item), [])
+        by_id[item["id"]] = parts
+        part = {"id": item["id"]}
+        if isinstance(item.get("command"), str):
+            part["command"] = item["command"]
+        log = check_log_path(item["id"])
+        if item.get("artifact") == log and os.path.isfile(os.path.join(run_dir, log)):
+            part["log"] = log
+        parts.append(part)
+    for row in rows:
+        if row["id"] in by_id:
+            row["parts"] = by_id[row["id"]]
+    return rows
 
 
 def panel(run_dir):

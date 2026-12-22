@@ -84,6 +84,8 @@ EOF
 
 sign_with_local_identity() {
     local password identity
+    # Disposable build verification must leave the login keychain untouched.
+    [[ "${ORC_ADHOC_SIGN:-0}" != 1 ]] || return 1
     command -v security >/dev/null 2>&1 && [[ -x /usr/bin/openssl ]] || return 1
     mkdir -p "$SIGNING_DIR" && chmod 700 "$SIGNING_DIR" || return 1
     # Physical path, because the search list reports keychains by resolved path
@@ -146,13 +148,7 @@ else
 fi
 
 echo "==> Compiling Swift sources"
-sources=("$APP_DIR/main.swift")
-if [[ -f "$REPO/private/native-sources.txt" ]]; then
-    while read -r flag source; do
-        sources+=(-D "$flag" "$REPO/$source")
-    done < "$REPO/private/native-sources.txt"
-fi
-swiftc -O "${sources[@]}" -o "$MACOS_DIR/Orc"
+swiftc -O "$APP_DIR/main.swift" "$APP_DIR/feedback-recorder.swift" -o "$MACOS_DIR/Orc"
 
 echo "==> Code signing"
 if ! sign_with_local_identity; then

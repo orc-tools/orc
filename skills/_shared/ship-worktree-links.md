@@ -61,6 +61,10 @@ such as headless, recording, time limits or bot drivers. Use only launchers
 and flags the repository documents, never a secret, and only a save file that
 stays in the worktree or run directory.
 
+For a scene with a live bot, add `streamTarget` to that launch. Copy the exact
+ID of its `liveBot: true` entry from the checkout's stream catalog. Older
+launches match only a unique bot target with the same scene title.
+
 Copy every destination ID exactly from the launcher's own listing, such as its
 `--list` output, or from a command you ran that reached the change. Never build
 one from the pattern of another ID or of the example above: a launcher can

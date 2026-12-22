@@ -28,7 +28,7 @@ class Service:
             return True
         if method == 'POST':
             if not handler._secret_entry_local():
-                handler.json_error(403, 'Change Linear settings in Orc on this Mac.', False)
+                handler.json_error(403, 'Change Linear settings in Orc on this computer.', False)
                 return True
             data = handler.read_json_object(4 * 1024)
             workspace = data.get('workspace') if isinstance(data, dict) else None

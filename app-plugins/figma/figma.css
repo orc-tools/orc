@@ -59,7 +59,7 @@
 .figma-answers span { display: block; color: var(--text); }
 
 @media (max-width: 560px) {
-  .figma-body { grid-template-columns: minmax(0, 1fr); }
+  .figma-body, .figma-pair { grid-template-columns: minmax(0, 1fr); }
   .figma-frame { max-width: 280px; }
 }
 @media (forced-colors: active) {

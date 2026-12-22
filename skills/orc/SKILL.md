@@ -34,6 +34,7 @@ names the files it needs:
    `orc-publish-question --run-dir <run-dir> --answer-file <file> --title "<title>"`
    and stops; setup and build files do not apply. A mixed request uses the
    lifecycle; invalid combinations fail closed.
+   A reminder-only ask follows the turn's Reminders guidance and stops.
 4. **No project** (`meta.noProject`): never branch; settle via `orc-record-delivery --no-diff`.
 5. **Fresh `/orc` change run.** Do not hand-edit `meta.json` boilerplate:
    a decision-free request enters Build in one call via
@@ -48,7 +49,7 @@ names the files it needs:
 6. **Resume & chat actions.** Pre-v3 runs are read-only (`../_shared/legacy.md`).
    Resume the first unproven phase in the file that owns the run's route
    (**Route ownership** below). For wrong-folder, browser, quiz, or
-   `[Video attachment: ...]` turns, read `../_shared/chat-actions.md`; for Ship
+   `[Video attachment: ...]` or `[Audio attachment: ...]` turns, read `../_shared/chat-actions.md`; for Ship
    comment batches, read `../_shared/artifact-feedback.md`; before delegating a
    subagent, read `../_shared/handoff.md`.
 
@@ -86,4 +87,5 @@ with no repository diff, branch, PR, child runs, or open question with
 `orc-record-delivery --run-dir <run-dir> --no-diff --summary "..." [--title "<title>"]`).
 Escalate only real blockers, through `orc-escalate --run-dir <run-dir> --reason
 '<what the user must do>'` (`--clear` resumes; the next gate open also
-clears it; `--until-merged <run>` waits for its merge), never by editing `status` in `meta.json`; cancellation is terminal.
+clears it; `--until-merged <run>` waits for its merge), never by editing `status` in `meta.json`; uncancel only when asked, via
+`orc-restore-run --run-dir <run-dir>`.

@@ -1,20 +1,20 @@
 import { esc } from '/js/core.js';
 
-const HELP = `<orc-accordion class="settings-hint tailscale-help" label="How to connect on your network">
+const HELP = `<orc-accordion class="settings-hint connect-help" label="How to connect on your network">
     <ol>
       <li>Add the address above to your MCP client or bot.</li>
       <li>When the consent page asks for an owner code, click <strong>Show owner code</strong> and paste the code there.</li>
       <li>Grant <code>orc:read</code> and <code>orc:write</code> to view and start runs. Delivery and admin are separate permissions.</li>
     </ol>
-    <p><strong>LAN only</strong> listens on your local network so devices on the same Wi-Fi or subnet can connect. <strong>Tailnet only</strong> exposes the server privately over Tailscale (<a href="#settings/plugin/tailscale">plugin settings</a>). Public internet access is disabled.</p>
+    <p><strong>LAN only</strong> listens on your local network so devices on the same Wi-Fi or subnet can connect. <strong>Connect only</strong> exposes the server privately over Orc Connect (<a href="#settings/account/connect">account settings</a>). Use an approved OAuth client or a private token.</p>
     <p>If MCP dependencies are missing, run <code>orc-mcp setup --clients none</code>. Turning network access off keeps existing grants; run <code data-mcp-revoke>orc-mcp auth revoke</code> to revoke them.</p>
   </orc-accordion>`;
 
 function channelNote(mode, channel) {
-  if (mode === 'tailnet') {
+  if (mode === 'connect') {
     if (channel.error) return channel.error;
     if (channel.enabled && !channel.running) return 'On, but not running yet.';
-    if (!channel.enabled && channel.owned) return 'Off. Tailscale still has the saved route.';
+    if (!channel.enabled && channel.owned) return 'Off. Orc Connect still has the saved route.';
     return '';
   }
   if (channel.error) return channel.error;
@@ -24,11 +24,11 @@ function channelNote(mode, channel) {
 
 function statusLine(status, mode) {
   if (status?.eligible === false) return status.error || 'Manage MCP server in Orc on the host machine.';
-  if (mode === 'tailnet') {
-    const tailnet = status?.tailnet || {};
-    if (!tailnet.available) return tailnet.error || 'Tailnet access needs the Tailscale plugin. Turn it on in Settings → Plugins.';
-    if (!tailnet.connected) return tailnet.error || 'Tailscale is not connected yet. Check Tailscale plugin settings.';
-    return `Tailscale connected as ${tailnet.host}.`;
+  if (mode === 'connect') {
+    const connect = status?.connect || {};
+    if (!connect.available) return connect.error || 'Connect access needs the Orc Connect. Enable remote access in Account & devices.';
+    if (!connect.connected) return connect.error || 'Orc Connect is not connected yet. Check Orc Connect account settings.';
+    return `Orc Connect connected as ${connect.host}.`;
   }
   const lan = status?.lan || {};
   return lan.host
@@ -42,22 +42,22 @@ function mountSettings(slot, pluginSignal) {
   pluginSignal.addEventListener('abort', () => controller.abort(), { once: true, signal });
   slot.innerHTML = `<fieldset class="settings-fieldset mcp-settings">
       <legend class="settings-label">Network access</legend>
-      <p class="settings-hint">Let MCP clients and bots on your local network or tailnet view and start runs. Public internet exposure is disabled.</p>
+      <p class="settings-hint">Let MCP clients and bots on your local network or Orc Connect view and start runs. Connect uses a private client token or an approved OAuth client.</p>
       <p class="settings-note" data-mcp-network-note role="status" aria-live="polite">Checking network status…</p>
-      <section class="tailscale-channel" aria-label="Network access">
-        <orc-switch data-mcp-switch label="Network access" description="Let clients on your LAN or tailnet connect through MCP." disabled></orc-switch>
-        <p class="settings-hint mcp-switch-hint" aria-hidden="true">Let clients on your LAN or tailnet connect through MCP.</p>
-        <p class="settings-note tailscale-channel-status" data-mcp-status role="status"></p>
+      <section class="connect-channel" aria-label="Network access">
+        <orc-switch data-mcp-switch label="Network access" description="Let clients on your LAN or Orc Connect connect through MCP." disabled></orc-switch>
+        <p class="settings-hint mcp-switch-hint" aria-hidden="true">Let clients on your LAN or Orc Connect connect through MCP.</p>
+        <p class="settings-note connect-channel-status" data-mcp-status role="status"></p>
         <div class="lan-actions">
           <button type="button" class="settings-btn-inline" data-mcp-retry hidden>Retry connection</button>
           <button type="button" class="settings-btn-inline" data-mcp-remove hidden>Remove saved route</button>
         </div>
         <div class="mcp-reach" data-mcp-reach-row>
           <span class="settings-note" aria-hidden="true">Who can connect</span>
-          <orc-segmented data-mcp-reach label="Who can connect" value="lan"><button type="button" value="lan">LAN only</button><button type="button" value="tailnet">Tailnet only</button></orc-segmented>
+          <orc-segmented data-mcp-reach label="Who can connect" value="lan"><button type="button" value="lan">LAN only</button><button type="button" value="connect">Connect only</button></orc-segmented>
         </div>
-        <div class="tailscale-live" data-mcp-owner hidden>
-          <p class="tailscale-url" data-mcp-url></p>
+        <div class="connect-live" data-mcp-owner hidden>
+          <p class="connect-url" data-mcp-url></p>
           <p class="lan-code" data-mcp-code aria-live="polite"></p>
           <div class="lan-actions"><button type="button" class="settings-btn-inline" data-mcp-owner-show>Show owner code</button></div>
         </div>
@@ -77,10 +77,10 @@ function mountSettings(slot, pluginSignal) {
   const render = status => {
     last = status;
     const eligible = status?.eligible === true;
-    const mode = selectedMode || (status?.mode === 'tailnet' ? 'tailnet' : 'lan');
+    const mode = selectedMode || (status?.mode === 'connect' ? 'connect' : 'lan');
     selectedMode = mode;
-    const channel = mode === 'tailnet' ? (status?.tailnet || {}) : (status?.lan || {});
-    const canEnable = mode === 'tailnet' ? !!channel.connected : !!channel.host;
+    const channel = mode === 'connect' ? (status?.connect || {}) : (status?.lan || {});
+    const canEnable = mode === 'connect' ? !!channel.connected : !!channel.host;
     const enabled = !!channel.enabled;
     const running = !!channel.running;
 
@@ -92,15 +92,15 @@ function mountSettings(slot, pluginSignal) {
     part('reach').toggleAttribute('disabled', !eligible);
     part('retry').hidden = !eligible || !enabled || running;
     part('retry').disabled = !canEnable;
-    part('remove').hidden = !eligible || mode !== 'tailnet' || enabled || !channel.owned;
+    part('remove').hidden = !eligible || mode !== 'connect' || enabled || !channel.owned;
     part('status').textContent = eligible ? channelNote(mode, channel) : '';
     part('owner').hidden = !eligible || !running;
     part('url').innerHTML = running && channel.url
       ? `<a href="${esc(channel.url)}" target="_blank" rel="noopener" translate="no">${esc(channel.url)}</a><orc-copy-button variant="ghost" size="compact" value="${esc(channel.url)}">Copy</orc-copy-button>`
       : '';
     if (part('owner').hidden) part('code').textContent = '';
-    if (mode === 'tailnet' && channel.host) {
-      part('revoke').textContent = `orc-mcp auth revoke --state-dir ~/.orc/mcp/tailscale/${channel.host}`;
+    if (mode === 'connect' && channel.host) {
+      part('revoke').textContent = `orc-mcp auth revoke --state-dir ~/.orc/mcp/connect/${channel.host}`;
     } else {
       part('revoke').textContent = 'orc-mcp auth revoke --state-dir ~/.orc/mcp/lan';
     }
@@ -112,7 +112,7 @@ function mountSettings(slot, pluginSignal) {
       return render({ eligible: false, error: 'Turn on the MCP server plugin in Settings → Plugins.' });
     }
     const status = await response.json();
-    if (!selectedMode) selectedMode = status?.mode === 'tailnet' ? 'tailnet' : 'lan';
+    if (!selectedMode) selectedMode = status?.mode === 'connect' ? 'connect' : 'lan';
     render(status);
   };
 
@@ -136,7 +136,7 @@ function mountSettings(slot, pluginSignal) {
         if (action === 'owner-code') {
           part('code').innerHTML = `<span class="lan-code-value mcp-owner-value" translate="no">${esc(data.code)}</span><orc-copy-button variant="ghost" size="compact" value="${esc(data.code)}">Copy code</orc-copy-button><span class="settings-note">Use once within five minutes.</span>`;
         } else {
-          selectedMode = data?.mode === 'tailnet' ? 'tailnet' : 'lan';
+          selectedMode = data?.mode === 'connect' ? 'connect' : 'lan';
           render(data);
         }
       }
@@ -158,9 +158,9 @@ function mountSettings(slot, pluginSignal) {
     perform(event.detail?.checked ? 'enable' : 'disable', event.detail?.checked ? { mode } : undefined);
   }, { signal });
   part('reach').addEventListener('change', event => {
-    const nextMode = event.detail?.value === 'tailnet' ? 'tailnet' : 'lan';
+    const nextMode = event.detail?.value === 'connect' ? 'connect' : 'lan';
     selectedMode = nextMode;
-    const wasEnabled = !!(last?.lan?.enabled || last?.tailnet?.enabled);
+    const wasEnabled = !!(last?.lan?.enabled || last?.connect?.enabled);
     if (wasEnabled) {
       perform('enable', { mode: nextMode });
     } else {

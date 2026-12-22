@@ -122,10 +122,8 @@
    chunky here: tighten the title band and the tab pills on the desktop
    layout. The phone shell's header (mobile-shell.css) keeps its own sizes. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  :root[data-aero] #head { padding-top: 9px; }
+  :root[data-aero] #head { padding-block: 9px 4px; --run-tools-top: 7px; }
   :root[data-aero] #head h2 { margin-bottom: 4px; }
-  :root[data-aero] #links { margin-bottom: 7px; }
-  :root[data-aero] #links .run-tools { top: 7px; }
   :root[data-aero] #tabs button { padding-block: 6px; }
 }
 :root[data-aero] :is(.tab-indicator, .tab-hover-indicator) { box-shadow: var(--aero-rim); }
@@ -150,8 +148,12 @@
   content: ""; position: absolute; inset: 1px; pointer-events: none;
   border: 1px solid #ffffff5c; border-radius: calc(var(--orc-split-button-radius) - 1px);
 }
+/* On a phone Send now is drawn shorter than its 44px host (ui/chat.css). */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-aero] orc-split-button:has(> #chat-send)::after { inset-block: 7px; }
+}
 :root[data-aero] orc-split-button:is([disabled], :has(> orc-button[disabled]:not([slot])))::after { opacity: .5; }
-:root[data-aero] :is(#nc-start, #nc-send, #chat-send) {
+:root[data-aero] :is(#nc-start, #nc-send, #chat-send, orc-split-button:has(> #chat-send)) {
   --orc-green: var(--accent);
 }
 :root[data-aero] #cmdk-layout::before {

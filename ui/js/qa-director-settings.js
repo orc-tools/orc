@@ -1,4 +1,6 @@
 // Auto-QA uses the existing local recording preferences. They save independently of project config.
+import { settingsRowHtml } from './settings-sections.js';
+
 const switches = [
   ['autoRunReviews', 'Record pull request reviews in the background'],
   ['autoRunShip', 'Record my runs at Ship in the background'],
@@ -22,10 +24,9 @@ export async function mountRecordingSettings(root) {
   try {
     const { settings: saved, tools } = await settings();
     if (!root.isConnected) return;
-    const group = (key, label, options) => `<div class="settings-field"><span>${label}</span>
-      <orc-segmented data-recording="${key}" label="${label}" value="${saved[key]}">
+    const group = (key, label, options) => settingsRowHtml(label, `<orc-segmented data-recording="${key}" label="${label}" value="${saved[key]}">
       ${Object.entries(options).map(([value, name]) => `<button type="button" value="${value}">${name}</button>`).join('')}
-      </orc-segmented></div>`;
+      </orc-segmented>`);
     fields.innerHTML = switches.map(([key, label]) =>
       `<orc-switch class="settings-check" data-recording="${key}" label="${label}" ${saved[key] ? 'checked' : ''}></orc-switch>`).join('')
       + group('viewport', 'Recording size', { desktop: 'Desktop', phone: 'Phone' })

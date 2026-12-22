@@ -245,10 +245,11 @@ export async function removeFromAgents(project, server, agents = holders(server)
   return response?.ok ? { reply } : { error: errorOf(response, reply, 'Orc could not remove the server.') };
 }
 
-// Adds one server, or every server of the project, to the agents that lack it.
-export async function syncServers(project, serverId = '') {
+// Adds one server, or every server of the project, to the agents that lack
+// it, or only to those of them `agents` names.
+export async function syncServers(project, serverId = '', agents = []) {
   const path = serverId ? `${API}/agent-servers/${serverId}/sync` : `${API}/sync`;
-  const { response, data: reply } = await mcpFetchJson(path + query(project.key), json());
+  const { response, data: reply } = await mcpFetchJson(path + query(project.key), json(agents.length ? { agents } : {}));
   return response?.ok ? { reply } : { error: errorOf(response, reply, 'Orc could not sync the servers.') };
 }
 

@@ -1,5 +1,5 @@
 import { e, back, checked, days, icon, fold, triggers, actions, templates, status, github, special,
-  input, select, runEvents, when, dateText, options } from './rules.js';
+  input, select, runEvents, when, dateText, options, watchActions, watchChecks, languages, access } from './rules.js';
 
 const check = (name, key, value) => `<label class="check"><input type="checkbox" data-field="${key}" ${checked(value)}>${e(name)}</label>`;
 const button = (label, action, extra = '') => `<button class="link" data-act="${action}" ${extra}>${e(label)}</button>`;
@@ -12,6 +12,17 @@ const timing = t => {
       value="${e(t.repos.join(', '))}" aria-describedby="repo-hint"></label>
     <small id="repo-hint">Separate names or paths with commas.</small>`;
   if (t.type === 'once') return input('Run at', 'trigger.at', t.at, 'datetime-local');
+  if (t.type === 'watch') {
+    const c = t.check;
+    return input('Check every (minutes)', 'trigger.minutes', t.minutes, 'number')
+      + select('Until', 'trigger.check.type', watchChecks, c.type)
+      + (c.type === 'command'
+        ? input('Command', 'trigger.check.command', c.command)
+          + '<small>Exit 0 when it has happened and 1 when not yet. Orc runs it on its own, so saving it here approves it.</small>'
+        : input('Pull request link', 'trigger.check.url', c.url, 'url')
+          + '<small>If it closes without merging, Orc leaves a note and starts nothing.</small>')
+      + `<small>${t.until ? `Stops watching ${e(dateText(t.until))}. ` : ''}Then it turns itself off. A watch starts a plan run, leaves a note or reminds you. It never ships, pushes or merges.</small>`;
+  }
   if (['every', 'meeting'].includes(t.type)) return input(t.type === 'every' ? 'Every (minutes)' : 'Minutes before start', 'trigger.minutes', t.minutes, 'number');
   if (t.type !== 'days') return '';
   return `<div class="days">${days.map(d => `<label class="check"><input type="checkbox" data-day="${d}" ${checked(t.days.includes(d))}>${d[0].toUpperCase() + d.slice(1)}</label>`).join('')}</div>
@@ -69,14 +80,26 @@ function fixedStep(key, symbol, selector, fields) {
     <div class="fields">${fields}</div></section>`;
 }
 
+function scriptFields(a, path, project) {
+  const full = a.access === 'full';
+  return `<div class="pair">${select('Language', path + '.language', languages, a.language)}${select('Access', path + '.access', access, a.access)}</div>
+    <label>Script<textarea rows="6" class="script" spellcheck="false" data-field="${path}.text">${e(a.text)}</textarea></label>
+    ${full ? '' : input('Sites it can reach (optional)', path + '.sites', a.sites.join(', '))}
+    <small>${full ? 'Runs as you and can change your files.' : `Can read ${project ? 'this project' : 'your home folder'} but not change it.`} Saving here approves the script.</small>`;
+}
+
+// The first line that does something, for the step's one-line summary.
+const codeLine = text => text.split('\n').find(line => line.trim() && !line.trim().startsWith('#')) || '';
+
 function workflow(r, data, open, compose) {
-  const t = r.trigger, gh = t.type in github, meeting = t.type === 'meeting';
+  const t = r.trigger, gh = t.type in github, meeting = t.type === 'meeting', watch = t.type === 'watch';
   const vault = r.id?.startsWith('vault:');
   const lifecycle = t.type === 'lifecycle', savedHook = r.id?.startsWith('webhook:');
-  const project = select('Project', 'project', {'': 'Choose a project', ...Object.fromEntries(Object.keys(data.projects)
-    .filter(path => !gh || data.projects[path]).map(path => [path, data.projects[path] || path]))}, r.project);
+  const projects = Object.fromEntries(Object.keys(data.projects)
+    .filter(path => !gh || data.projects[path]).map(path => [path, data.projects[path] || path]));
+  const project = select('Project', 'project', {'': 'Choose a project', ...projects}, r.project);
   const whenField = select('When', 'trigger.type', triggers, t.type, savedHook);
-  const result = [compose ? fixedStep('trigger', 'review', whenField, timing(t)) : step('trigger', 'Trigger', meeting ? 'meeting' : lifecycle ? 'review' : gh ? t.type : 'clock',
+  const result = [compose ? fixedStep('trigger', 'review', whenField, timing(t)) : step('trigger', 'Trigger', meeting ? 'meeting' : lifecycle ? 'review' : gh || watch ? t.type : 'clock',
     triggers[t.type], meeting ? `${t.minutes} minutes before the start` : gh ? data.projects[r.project] : when(r),
     whenField + timing(t)
       + (gh ? project + '<small>Only this project. Orc reads GitHub through Pull requests. Pushes and replies need your permission.</small>' : ''), open)];
@@ -90,36 +113,42 @@ function workflow(r, data, open, compose) {
   });
   r.actions.forEach((a, i) => {
     const path = 'actions.' + i, kind = a.type, locked = !i && (gh || vault || savedHook);
-    const choices = {...actions};
+    const choices = watch ? Object.fromEntries(watchActions.map(key => [key, actions[key]])) : {...actions};
     if (lifecycle) {
       delete choices.run;
       if (!i && (!r.id || savedHook)) choices.webhook = 'Send a webhook';
     }
     const choose = select('Action', path + '.type', kind in special ? special : choices, kind, locked);
     const target = a.vault !== undefined || ['page', 'proposal'].includes(kind)
-      ? select('Vault', path + '.vault', {'': 'Choose a vault', ...data.vaults}, a.vault, vault && !i) : '';
+      ? select('Vault', path + '.vault', {'': 'Choose a vault', ...data.vaults}, a.vault, vault && !i)
+      : kind === 'script' ? select('Run in', 'project', {'': 'Home folder', ...projects}, r.project, gh) : '';
     const text = !['webhook','linear','release','models'].includes(kind);
     const linear = kind === 'linear' ? `<div class="pair">${select('Filter by', path + '.scope', {team:'Team', project:'Project'}, a.scope)}
       ${input(a.scope === 'project' ? 'Project name' : 'Team key', path + '.value', a.value)}</div>
       <small>Reads changes since the last successful update, starting with seven days. Save LINEAR_API_KEY in Orc’s Secrets. Updates stay local.</small>` : '';
     const prompt = text ? `<label>${kind in special ? 'Additional instructions' : 'What should Orc do?'}<textarea rows="4" data-field="${path}.text">${e(a.text)}</textarea></label>` : '';
     const more = i ? '' : `<details class="more"><summary>${fold}More options</summary>
-      ${!vault && kind !== 'webhook' ? `<div class="pair">${input('Draft model (Claude)', 'model', r.model)}
+      ${!vault && kind !== 'webhook' ? `<div class="pair"><label><span id="automation-model-label">Draft model</span><orc-model-picker data-model floating aria-labelledby="automation-model-label"></orc-model-picker></label>
         ${select('Tool access', 'tools', {default: 'Use existing permissions', none: 'No tools'}, r.tools)}</div>` : ''}
       ${check('Notify me on success', 'notify', r.notify)}
       ${vault ? input('Alert condition', 'alert.condition', r.alert?.condition) + input('Alert message', 'alert.message', r.alert?.message) : ''}
-      ${target ? '<small>Page updates use the vault’s model and permissions. Saved notes need your approval.</small>' : ''}</details>`;
-    const details = (kind === 'webhook' ? webhookFields(a, path, compose) : linear + prompt) + more +
+      ${target && kind !== 'script' ? '<small>Page updates use the vault’s model and permissions. Saved notes need your approval.</small>' : ''}</details>`;
+    const details = (kind === 'webhook' ? webhookFields(a, path, compose) : kind === 'script' ? scriptFields(a, path, r.project) : linear + prompt) + more +
       (r.actions.length > 1 && !locked ? button('Remove action', 'remove', `data-path="${path}"`) : '');
     if (compose && !i) {
       result.push(fixedStep(path, kind, choose, details));
       return;
     }
     result.push(step(path, 'Action', kind === 'proposal' ? 'page' : kind, special[kind] || choices[kind],
-      a.url || data.vaults[a.vault] || a.value || a.text?.slice(0, 60) || '',
+      a.url || data.vaults[a.vault] || a.value || (kind === 'script' ? codeLine(a.text) : a.text)?.slice(0, 60) || '',
       (target ? `<div class="pair">${choose}${target}</div>` : choose) + (kind === 'run' && !gh ? project : '') +
       details, open));
   });
+  if (watch && r.otherwise?.length) {
+    result.push(step('otherwise', 'If it ends', 'note', 'Leave a note', r.otherwise[0].text.slice(0, 60),
+      `<p>If ${t.check.type === 'pr' ? 'the pull request closes without merging, ' : ''}or the watch runs out, Orc leaves this note:</p>
+      <div class="output-text">${e(r.otherwise.map(s => s.text).join('\n\n'))}</div>`, open));
+  }
   result.push(`<div class="add-actions"><button data-act="add">${icon('plus')} Add step</button>
     ${meeting || gh || lifecycle ? button('Add filter', 'filter') : ''}${!r.id && lifecycle ? '' : button('Preview', 'preview')}</div>`);
   return result.join('<div class="connector"></div>');
@@ -157,7 +186,8 @@ export function editor(r, data, templateId, open = ['actions.0']) {
   const toggle = `<label class="on"><input type="checkbox" role="switch" data-field="enabled" aria-label="Enabled" ${checked(r.enabled)}><span class="active">On</span><span class="paused">Paused</span></label>`;
   const controls = `<div class="buttons">${toggle}${isNew || r.builtin || r.trigger.type === 'lifecycle' ? '' : '<button data-act="run">Run now</button>'}
       <button class="primary" data-act="save">${isNew ? 'Create automation' : 'Save changes'}</button></div>`;
-  const start = `<label>Start with <orc-select aria-label="Start with" data-template>${options(templates, templateId)}</orc-select></label>`;
+  const choices = templateId === 'described' ? {described: 'Your description', ...templates} : templates;
+  const start = `<label>Start with <orc-select aria-label="Start with" data-template>${options(choices, templateId)}</orc-select></label>`;
   if (isNew && r.actions[0].type === 'webhook') {
     return `<div class="stage editor compose">${back}
       <header class="top"><h1>New automation</h1>${controls}</header>
@@ -168,7 +198,7 @@ export function editor(r, data, templateId, open = ['actions.0']) {
       </div></div>`;
   }
   const next = r.nextEvent;
-  const timing = next ? `Next run <strong>${e(dateText(next.at))}</strong>${next.start ? ` for <strong>${e(next.title)}</strong>` : ''}` : e(when(r));
+  const timing = next ? `${r.trigger.type === 'watch' ? 'Next check' : 'Next run'} <strong>${e(dateText(next.at))}</strong>${next.start ? ` for <strong>${e(next.title)}</strong>` : ''}` : e(when(r));
   return `<div class="stage editor">${back}<header><div class="top"><h1>${isNew ? 'New automation' : e(r.title)}</h1>
     ${isNew ? start : controls}</div>
     <p class="next">${icon('clock')}<span class="scheduled">${timing}</span><span class="pause-text">Paused</span></p></header>

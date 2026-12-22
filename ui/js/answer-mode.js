@@ -2,11 +2,11 @@ import { reflectRunChange, refresh, showSendingAnswers } from './panel-navigatio
 import { $, announce, esc, holdInert, runs, showToast } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
-import { attachmentUrl } from './chat-timeline.js';
+import { attachmentUrl, isAudioAttachment, isVideoAttachment } from './chat-timeline.js';
 import { ensureLaunchControls } from './secondary-screens.js';
 import { ncAgents } from './launch-options.js';
 import { knownHarness } from './harnesses.js';
-import { ATTACH_ICON, IMAGE_ACCEPT, limitTrayImages, trayImages } from './prompt-composer.js';
+import { ATTACH_ACCEPT, ATTACH_ICON, ATTACH_LABEL, autoGrow, limitTrayImages, trayImages } from './prompt-composer.js';
 import { prRoundCardPending, syncPrRoundCard } from './pr-round-card.js';
 import { loadPrReview, prDraftFile, prReviewCardPending, prReviewState, reloadPrReview, syncPrReviewCard } from './pr-review-card.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
@@ -176,13 +176,19 @@ function amCardHtml(run, set) {
   </div>`;
 }
 
+// The run whose Chat shows the card. Another tab, such as Your review, asks
+// for no card (syncAnswerCard(null)), so work that finishes after the tab
+// changed leaves the card hidden instead of painting it over that tab.
+let answerCardWantedFor = null;
+
 export function syncAnswerCard(run) {
   const host = $('answer-card');
   if (!host) return;
+  answerCardWantedFor = run?.id ?? null;
   if (run && prDraftFile(run)) {
     loadPrReview(run, () => {
       const current = runs.find(item => item.id === run.id);
-      if (current && decodeURIComponent(location.hash.slice(1).split('/')[0] || '') === run.id) syncAnswerCard(current);
+      if (current && answerCardWantedFor === run.id) syncAnswerCard(current);
     });
     if (prReviewCardPending(run)) {
       if (host.dataset.card !== 'pr-review') delete host.dataset.signature;
@@ -480,7 +486,7 @@ function amNotesHtml() {
 // change, so its images live here and go back in after every paint. They
 // reach the agent as the chat box's [Image attachment: …] lines. A PR review
 // round's answers post to GitHub, which cannot take a local file.
-const amTakesImages = () => !am.set.readOnly && !amReviewSet(am.set);
+const amTakesImages = () => !am.set.readOnly && !amReviewSet(am.set) && am.set.kind !== 'external';
 
 // A box's images by its slot: notes, ask:<id>, or other:<id> and text:<id>,
 // which keep theirs with the answer.
@@ -514,7 +520,7 @@ function amImageAttrs(slot, { inline = false } = {}) {
 const amDropZone = () => (amTakesImages() ? ' data-orc-attach-drop' : '');
 
 function amAttachHtml(slot) {
-  return amTakesImages() ? `<button type="button" class="am-attach" data-am-attach="${esc(slot)}" aria-label="Attach images" title="Attach images">${ATTACH_ICON}</button>` : '';
+  return amTakesImages() ? `<button type="button" class="am-attach" data-am-attach="${esc(slot)}" aria-label="${ATTACH_LABEL}" title="${ATTACH_LABEL}">${ATTACH_ICON}</button>` : '';
 }
 
 // A one-line box. Where it takes images it is a one-row textarea, the only
@@ -941,24 +947,47 @@ function amThreadHtml(question) {
   </aside>`;
 }
 
-// The pictures an ask carried, small, each opening at full size.
+// The attachments an ask carried, shown inline in the thread.
 function amMessageImagesHtml(images) {
   const shown = (images || []).map(path => [path, attachmentUrl(path)]).filter(([, url]) => url);
   if (!shown.length) return '';
-  return `<div class="am-msg-images">${shown.map(([path, url], index) => `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(path.split('/').pop())}"><img src="${esc(url)}" alt="Image ${index + 1}" loading="lazy" width="40" height="40"></a>`).join('')}</div>`;
+  return `<div class="am-msg-images">${shown.map(([path, url], index) => {
+    const name = path.split('/').pop();
+    if (isVideoAttachment(name)) {
+      return `<span class="am-msg-video"><video src="${esc(url)}#t=0.1" controls muted playsinline preload="metadata" aria-label="${esc(name)}"></video></span>`;
+    }
+    if (isAudioAttachment(name)) {
+      return `<span class="am-msg-audio"><span class="am-msg-audio-name">${esc(name)}</span><audio src="${esc(url)}" controls preload="metadata" aria-label="${esc(name)}"></audio></span>`;
+    }
+    return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(name)}"><img src="${esc(url)}" alt="Image ${index + 1}" loading="lazy" width="40" height="40"></a>`;
+  }).join('')}</div>`;
 }
 
 function amAskHtml(question) {
   if (!am.set.askable) return '';
   const slot = `ask:${question.id}`;
-  return `<form class="am-ask${amTakesImages() ? ' has-attach' : ''}" data-am-ask="${esc(question.id)}"${amDropZone()}><span class="am-ask-mark" aria-hidden="true">?</span><label class="sr-only" for="am-ask-input">Ask ${esc(am.agent)} about question ${question.number}</label>${amLineHtml(`id="am-ask-input" autocomplete="off" maxlength="2000" placeholder="Ask ${esc(am.agent)} about this ${amNoun().toLowerCase()}. You stay on it."`, '', slot)}<button type="submit" class="am-btn ghost">Ask</button></form>`;
+  return `<form class="am-ask${amTakesImages() ? ' has-attach' : ''}" data-am-ask="${esc(question.id)}"${amDropZone()}><span class="am-ask-mark" aria-hidden="true">?</span><label class="sr-only" for="am-ask-input">Ask ${esc(am.agent)} about question ${question.number}</label><textarea rows="1" id="am-ask-input" autocomplete="off" maxlength="2000" placeholder="Ask ${esc(am.agent)} about this ${amNoun().toLowerCase()}. You stay on it."${amTakesImages() ? amImageAttrs(slot, { inline: true }) : ''}></textarea>${amAttachHtml(slot)}<button type="submit" class="am-btn ghost">Ask</button></form>`;
+}
+
+// The ask box grows with what is typed up to its CSS max-height (six lines),
+// then scrolls inside itself; once it holds more than one line the pill opens
+// into a card, its ? mark stays on the first line and its buttons sit on the last. The image tray's own
+// sizing honours the same max-height.
+function amFitAsk(input) {
+  if (!input) return;
+  const style = getComputedStyle(input);
+  const oneLine = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  autoGrow(input, { maxHeight: parseFloat(style.maxHeight) });
+  input.closest('.am-ask')?.classList.toggle('is-multiline', input.offsetHeight > oneLine * 1.5);
 }
 
 function amKeysHtml(questions, batch) {
   if (am.set.readOnly) return '<p class="am-keys" aria-hidden="true"><span><kbd>Esc</kbd> back to chat</span></p>';
   const single = amSingle();
   const hasChoices = questions.some(question => question.type !== 'text');
-  return `<p class="am-keys" aria-hidden="true">${hasChoices ? `<span><kbd>1</kbd>${batch ? ' and <kbd>A</kbd>' : ''} pick</span>` : ''}<span><kbd>↵</kbd> ${single ? 'send' : 'next'}</span>${am.set.askable && !batch ? '<span><kbd>?</kbd> ask about it</span>' : ''}<span><kbd>Esc</kbd> back to chat</span></p>`;
+  // While the ask box has focus, Enter asks and Shift+Enter starts a line.
+  const askKeys = am.set.askable && !batch ? '<span class="am-keys-ask"><kbd>↵</kbd> ask</span><span class="am-keys-ask"><kbd>Shift</kbd>+<kbd>↵</kbd> new line</span>' : '';
+  return `<p class="am-keys" aria-hidden="true">${hasChoices ? `<span><kbd>1</kbd>${batch ? ' and <kbd>A</kbd>' : ''} pick</span>` : ''}<span><kbd>↵</kbd> ${single ? 'send' : 'next'}</span>${am.set.askable && !batch ? '<span><kbd>?</kbd> ask about it</span>' : ''}${askKeys}<span><kbd>Esc</kbd> back to chat</span></p>`;
 }
 
 function amReviewHtml() {
@@ -1011,12 +1040,13 @@ function amRender({ focus = false } = {}) {
     </div>
     ${!review && questions.length === 1 ? amAskHtml(questions[0]) : ''}
     ${review ? '' : amKeysHtml(questions, batch)}
-    ${amTakesImages() ? '<p class="am-images-hint">Paste or drop an image into any box, or use its paperclip</p>' : ''}
-  </div>${amTakesImages() ? `<input type="file" accept="${IMAGE_ACCEPT}" multiple hidden data-am-file>` : ''}`;
+    ${amTakesImages() ? '<p class="am-images-hint">Paste or drop an image, video, or audio file into any box, or use its paperclip</p>' : ''}
+  </div>${amTakesImages() ? `<input type="file" accept="${ATTACH_ACCEPT}" multiple hidden data-am-file>` : ''}`;
   if (am.set.design) bindDesignPicker(host);
   const askInput = host.querySelector('#am-ask-input');
   if (askInput) askInput.value = askValue;
   amRestoreImages(host);
+  amFitAsk(askInput);
   const log = host.querySelector('.am-messages');
   if (log) log.scrollTop = log.scrollHeight;
   if (kept) {
@@ -1225,8 +1255,10 @@ async function amSaveReview() {
   amClearDraft(runId, set);
   closeAnswerMode();
   announce('Your review is ready to post');
+  // Only a Chat that still shows this run takes the card; by now the view may
+  // have moved on to the Your review tab.
   const run = runs.find(item => item.id === runId);
-  if (run) syncAnswerCard(run);
+  if (run && answerCardWantedFor === runId) syncAnswerCard(run);
   refresh({ force: true });
 }
 
@@ -1388,7 +1420,10 @@ async function amAsk(questionId, text, images = []) {
   const trimmed = text.trim() || (images.length ? AM_IMAGES_ONLY : '');
   if (am.set.readOnly || !question || !trimmed) return;
   const runId = am.runId;
-  const lines = images.map(path => `\n[Image attachment: ${path}]`).join('');
+  const lines = images.map(path => {
+    const label = isVideoAttachment(path) ? 'Video' : isAudioAttachment(path) ? 'Audio' : 'Image';
+    return `\n[${label} attachment: ${path}]`;
+  }).join('');
   const message = `About question ${question.number}${question.header ? ` (${question.header})` : ''}: ${trimmed}${lines}`;
   const seen = (am.threads.get(question.id) || []).filter(entry => entry.who === 'you' && entry.text === trimmed).length
     + (am.pendingAsks.get(question.id) || []).filter(ask => ask.text === trimmed).length;
@@ -1530,11 +1565,12 @@ document.addEventListener('input', event => {
   if (!am) return;
   const target = event.target;
   // A one-line box stays one line: pasted line breaks become spaces.
-  if (target.matches?.('#answer-mode .am-other-input, #answer-mode #am-ask-input') && /[\r\n]/.test(target.value)) {
+  if (target.matches?.('#answer-mode .am-other-input') && /[\r\n]/.test(target.value)) {
     const caret = target.selectionStart;
     target.value = target.value.replace(/\r?\n|\r/g, ' ');
     target.setSelectionRange(caret, caret);
   }
+  if (target.id === 'am-ask-input') amFitAsk(target);
   if (target.matches?.('#answer-mode textarea[data-am-images]')) {
     amSyncImages(target);
     // The tray also says a box changed when it gives a redrawn box its images
@@ -1583,6 +1619,7 @@ document.addEventListener('submit', event => {
   const images = am.askImages.get(form.dataset.amAsk) || [];
   if (!text.trim() && !images.length) return;
   input.value = '';
+  amFitAsk(input);
   am.askImages.delete(form.dataset.amAsk);
   window.orcClearAttachments?.(input);
   amAsk(form.dataset.amAsk, text, images);
@@ -1604,7 +1641,16 @@ document.addEventListener('keydown', event => {
     const chord = event.metaKey || event.ctrlKey;
     const target = event.target;
     // A one-line box takes no line break.
-    if (!chord && (event.shiftKey || event.altKey) && target.matches('[data-am-other], #am-ask-input')) { event.preventDefault(); return; }
+    if (!chord && (event.shiftKey || event.altKey) && target.matches('[data-am-other]')) { event.preventDefault(); return; }
+    // Option+Enter starts a line in the ask box too; Chromium types nothing for it.
+    if (!chord && event.altKey && !event.shiftKey && target.id === 'am-ask-input') {
+      event.preventDefault();
+      if (!document.execCommand('insertText', false, '\n')) {
+        target.setRangeText('\n', target.selectionStart, target.selectionEnd, 'end');
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
     if (!chord && (event.shiftKey || event.altKey || target.closest('button'))) return;
     if (!chord && amTyping(target) && !target.matches('[data-am-other], [data-am-text], [data-am-notes], #am-ask-input')) return;
     event.preventDefault();

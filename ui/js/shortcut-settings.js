@@ -4,14 +4,14 @@
 import { esc } from './core.js';
 import {
   SHORTCUT_COMMANDS, SHORTCUT_GROUPS, resetShortcuts, setShortcutOverride, setShortcutRecording, shortcutCommand,
-  shortcutFromEvent, shortcutIsCustom, shortcutKeys, shortcutKeyLabel, shortcutProblem,
+  shortcutFromEvent, shortcutIsCustom, shortcutKeyLabel, shortcutProblem, platformKeys, shownShortcutKeys,
 } from './shortcuts.js';
 
 let shortcutRecorder = null; // { id, button } while a row waits for keys
 let shortcutSettingsChanged = () => {};
 
 function shortcutKeysHtml(id) {
-  const keys = shortcutKeys(id);
+  const keys = shownShortcutKeys(id);
   if (!keys.length) return '<span class="shortcut-none">None</span>';
   return keys.map(text => `<kbd>${esc(shortcutKeyLabel(text))}</kbd>`).join('<span class="shortcut-or">or</span>');
 }
@@ -38,11 +38,11 @@ function shortcutGroupHtml([name, commands], index) {
 }
 
 export function shortcutSettingsHtml({ tipsOn = true } = {}) {
-  return `<div class="settings-card" id="shortcuts-card" data-settings-anchor="shortcuts">
+  return `<div class="settings-card" id="shortcuts-card" data-settings-anchor="shortcuts" data-section-icon="keyboard">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Keyboard shortcuts</legend>
       <p class="settings-hint">Select a shortcut, then press the new keys. Changes apply here and in Orc.app straight away.</p>
-      ${Object.entries(SHORTCUT_GROUPS).map(shortcutGroupHtml).join('')}
+      <div class="shortcut-groups">${Object.entries(SHORTCUT_GROUPS).map(shortcutGroupHtml).join('')}</div>
       <div class="shortcut-actions">
         <button type="button" id="shortcuts-reset-all" class="settings-btn-inline">Reset all shortcuts</button>
         <p id="shortcuts-status" class="settings-note" role="status" aria-live="polite"></p>
@@ -69,8 +69,8 @@ function renderShortcutRow(id) {
 function shortcutStatus(text, { button, error = false } = {}) {
   const status = document.getElementById('shortcuts-status');
   if (!status) return;
-  // A taller message can rebalance General's columns. Keep the command at
-  // the same height on screen unless the message needs more room below it.
+  // The message can sit above the command, in the row that shared it. Keep the
+  // command at the same height on screen unless it needs more room below it.
   const row = button?.parentElement || status.parentElement;
   const top = row.getBoundingClientRect().top;
   if (button) row.append(status);
@@ -96,7 +96,7 @@ function startShortcutRecording(id, button) {
   renderShortcutRow(id);
   // WebKit does not focus a clicked button, and recording ends when focus leaves.
   button.focus();
-  const restore = shortcutIsCustom(id) ? ` Press ${shortcutKeysText(shortcutCommand(id).keys)} to restore the default.` : '';
+  const restore = shortcutIsCustom(id) ? ` Press ${shortcutKeysText(platformKeys(shortcutCommand(id).keys))} to restore the default.` : '';
   shortcutStatus(`Press the new keys. Backspace removes the shortcut and Esc cancels.${restore}`, { button });
 }
 
@@ -120,7 +120,7 @@ globalThis.window?.addEventListener?.('keydown', event => {
   if (event.repeat) return;
   if (plain && event.key === 'Escape') {
     stopShortcutRecording();
-    shortcutStatus(`${label} keeps ${shortcutKeysText(shortcutKeys(id))}.`);
+    shortcutStatus(`${label} keeps ${shortcutKeysText(shownShortcutKeys(id))}.`);
     return;
   }
   if (plain && (event.key === 'Backspace' || event.key === 'Delete')) {
@@ -136,7 +136,7 @@ globalThis.window?.addEventListener?.('keydown', event => {
     return;
   }
   setShortcutOverride(id, text);
-  const keys = shortcutKeysText(shortcutKeys(id));
+  const keys = shortcutKeysText(shownShortcutKeys(id));
   finishShortcutChange(id, shortcutIsCustom(id) ? `${label} is now ${keys}.` : `${label} is back to ${keys}.`);
 }, true);
 

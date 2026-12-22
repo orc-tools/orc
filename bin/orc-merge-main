@@ -30,6 +30,7 @@ import merge_target  # noqa: E402
 import origin_sync  # noqa: E402
 import release_version  # noqa: E402
 import runtime_updates  # noqa: E402
+from review_context import HOOK_GIT_ENV  # noqa: E402
 
 from run_lifecycle import SHIP_GATE_PHASES, Snapshot, write_meta  # noqa: E402
 from state_transitions import RefusedTransition  # noqa: E402
@@ -84,8 +85,7 @@ class MainMoved(MergeError):
 # start_desktop_update runs it once the merge is pushed.
 def git_env():
     env = dict(os.environ, ORC_DEFER_RUNTIME_CHECK="1")
-    for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    for name in HOOK_GIT_ENV:
         env.pop(name, None)
     return env
 
@@ -304,11 +304,17 @@ def set_aside(checkout, run_id):
     if not dirty:
         return True
     record = set_aside_record(checkout)
+    duplicate = None
     if record.exists():
-        # An earlier stash never went back and new edits arrived since. Keep
-        # that stash rather than stack a second restore on top of it.
-        print("orc-merge-main: parked: %s" % parked_note(read_json(record)),
-              file=sys.stderr)
+        previous = read_json(record)
+        if stash_holds_checkout(checkout, previous.get("stash")):
+            # The same files are back. Stashing them again beside the old copy
+            # stacked one stash per retry, so the old copy goes once this one is made.
+            duplicate = previous["stash"]
+        else:
+            # An earlier stash never went back and new edits arrived since. Keep
+            # that stash rather than stack a second restore on top of it.
+            print("orc-merge-main: parked: %s" % parked_note(previous), file=sys.stderr)
         record.unlink()
     message = "orc-merge: set aside for %s" % run_id
     before = run_git(checkout, "rev-parse", "--verify", "--quiet", "refs/stash",
@@ -319,6 +325,8 @@ def set_aside(checkout, run_id):
                     check=False).stdout.strip()
     if not stash or stash == before:
         return False  # require_clean reports what Git could not stash
+    if duplicate:
+        drop_stash(checkout, duplicate)
     write_json(record, {"stash": stash, "runId": run_id, "checkout": str(checkout),
                         "message": message, "paths": dirty[:50], "setAsideAt": now()})
     print("orc-merge-main: set aside uncommitted files in %s for this merge: %s"
@@ -338,6 +346,38 @@ def stash_position(checkout, stash):
     return listed.index(stash) if stash in listed else None
 
 
+def drop_stash(checkout, stash):
+    position = stash_position(checkout, stash)
+    if position is not None:
+        run_git(checkout, "stash", "drop", "--quiet", "stash@{%d}" % position, check=False)
+
+
+def stash_holds_checkout(checkout, stash):
+    """True when `stash` is still listed and holds exactly the checkout's
+    uncommitted files, byte for byte: nothing would be lost by dropping it."""
+    if not stash or stash_position(checkout, stash) is None:
+        return False
+    untracked = {name for name in run_git(
+        checkout, "ls-tree", "-r", "-z", "--name-only", stash + "^3",
+        check=False).stdout.split("\0") if name}
+    tracked = {name for name in run_git(
+        checkout, "diff", "-z", "--name-only", stash + "^1", stash,
+        check=False).stdout.split("\0") if name}
+    dirty = set(dirty_paths(checkout, content_only=True))
+    if not dirty or dirty != untracked | tracked:
+        return False
+    for name in dirty:
+        source = stash + "^3" if name in untracked else stash
+        expected = run_git(checkout, "rev-parse", "--verify", "--quiet",
+                           "%s:%s" % (source, name), check=False).stdout.strip()
+        path = Path(checkout) / name
+        actual = (run_git(checkout, "hash-object", "--", name, check=False).stdout.strip()
+                  if path.is_file() and not path.is_symlink() else "")
+        if expected != actual:
+            return False
+    return True
+
+
 def restore_set_aside(repo):
     """Put set-aside work back on top of the merged default branch.
 
@@ -352,10 +392,19 @@ def restore_set_aside(repo):
         if stash_position(checkout, stash) is None:
             record_path.unlink()
             return
+        if stash_holds_checkout(checkout, stash):
+            record_path.unlink()
+            drop_stash(checkout, stash)
+            print("orc-merge-main: the set-aside files are already back in %s" % checkout,
+                  file=sys.stderr)
+            return
         try:
             require_clean(checkout, "default")
-        except MergeError:
-            return  # a resolution is still using the checkout; the next run restores
+        except MergeError as exc:
+            # A resolution is still using the checkout; the next run restores.
+            print("orc-merge-main: set-aside files not put back yet: %s" % exc,
+                  file=sys.stderr)
+            return
         untracked = [name for name in run_git(
             checkout, "ls-tree", "-r", "-z", "--name-only", stash + "^3",
             check=False).stdout.split("\0") if name]
@@ -375,8 +424,7 @@ def restore_set_aside(repo):
         if not applied:
             print("orc-merge-main: parked: %s" % parked_note(record), file=sys.stderr)
             return
-        run_git(checkout, "stash", "drop", "--quiet",
-                "stash@{%d}" % stash_position(checkout, stash), check=False)
+        drop_stash(checkout, stash)
         print("orc-merge-main: put the set-aside files back in %s" % checkout,
               file=sys.stderr)
     except (MergeError, OSError, KeyError, ValueError) as exc:
@@ -1077,6 +1125,76 @@ def release_conflict_resolution(runs_dir, run_id, reason="", superseded=False):
     return result
 
 
+def repair_generated_and_merge(runs_dir, run_id, post_merge=False):
+    """Repair a paused merge whose only failure is unlisted generated files, then merge."""
+    run_dir = runs_dir / run_id
+    meta_path = run_dir / "meta.json"
+    meta = read_json(meta_path)
+    conflict = meta.get("mergeConflict")
+    if (meta.get("status") != "escalated"
+            or not isinstance(conflict, dict)
+            or conflict.get("target") != "main"):
+        raise MergeError("run is not paused on a main merge conflict")
+    primary, source, target_branch, source_branch, in_place = validate_checkout_identity(meta)
+    queue = MergeQueue(runs_dir, str(primary))
+    _index, entry = entry_for(queue.read(), run_id)
+    if entry is None:
+        raise MergeError("run is no longer in the merge queue; approval no longer applies")
+    source_head = git_value(source, "rev-parse", "refs/heads/%s" % source_branch)
+    if source_head != entry.get("head"):
+        raise MergeError("approval no longer applies: the run branch moved past its approved commit")
+    gen_paths, _rules, _matched = _repair_generated_files(primary, conflict.get("detail"))
+    attempt = claim_conflict_resolution(runs_dir, run_id)
+    if attempt is None:
+        raise MergeError("run branch moved past this conflict; re-review before merging")
+    target = default_checkout(primary, target_branch)
+    on_default = target_branch == default_branch(primary)
+    versioned = on_default and is_orc_repository(primary)
+    release_info = None
+    warning = None
+    contained = False
+    try:
+        latest = Snapshot(read_json(meta_path))
+        target_head = git_value(target, "rev-parse", "HEAD")
+        contained = is_ancestor(target, source_head, target_head)
+        attempt.begin(latest, source_branch, source_head, target_branch, target_head,
+                      contained, attempt.claim_token)
+        if not contained:
+            preserve_dirty = prepare_checkout_for_clean_merge(
+                target, primary, target_head, source_head,
+                run_id=run_id, in_place=in_place,
+                extra_paths=release_files() if versioned else (),
+                allow_skip=False,
+            )
+            conflict_detail, warning, release_info = _merge_branch_with_rules(
+                target, primary, attempt.target_head, source_head,
+                versioned=versioned, run_id=run_id, preserve_dirty=preserve_dirty,
+                repair_generated_paths=gen_paths)
+            if conflict_detail is not None:
+                attempt.conflicted(conflict_detail)
+                raise MergeError("repair stopped: %s" % conflict_detail)
+            if warning:
+                print(warning, file=sys.stderr)
+        target_head = git_value(target, "rev-parse", "HEAD")
+        attempt.git_merged(warning)
+        attempt.finish(target_head, background=bool(attempt.claim_token), post_merge=post_merge,
+                       desktop_update=desktop_update_after_merge(target) if on_default else None,
+                       release_version=release_info[0] if release_info else None)
+        early_resolution.discard(primary, run_dir)
+        return target_head, contained, release_info, target_branch
+    except distribution_policy.PolicyError as exc:
+        attempt.conflicted(str(exc))
+        raise MergeError(f"{exc}\nDefault branch restored and run escalated.") from exc
+    except MergeError as exc:
+        if attempt.resolving:
+            with contextlib.suppress(Exception):
+                release_conflict_resolution(runs_dir, run_id, str(exc), False)
+        raise
+    finally:
+        restore_set_aside(primary)
+        cleanup_default_checkout(primary)
+
+
 def merge_main(runs_dir, run_id, claim_token, post_merge=False):
     """Run the merge, restoring the run checkout if it aborts before claiming.
 
@@ -1128,6 +1246,9 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
     attempt = MergeTransaction(protocol, run_id)
     if claim_token and attempt.resolving:
         abort_abandoned_resolution(target, attempt)
+    elif (claim_token and attempt.stage == "claimed"
+          and claim_token == attempt.claim_token):
+        abort_interrupted_merge(target, primary, run_dir, attempt)
     if post_merge and not attempt.open and not attempt.terminal(meta):
         pending = origin_sync.read(runs_dir, primary)
         if pending and not origin_sync.resolved(pending):
@@ -1280,6 +1401,14 @@ def give_way(attempt, meta_path, branch, current_head):
                      % (branch, (moved.get("to") or "a new commit")[:7], branch))
 
 
+def _abort_merge_head(checkout, git_dir, attempt, label):
+    run_git(checkout, "merge", "--abort", check=False)
+    if (git_dir / "MERGE_HEAD").exists() \
+            or git_value(checkout, "rev-parse", "HEAD") != attempt.target_head:
+        raise MergeError("could not clear the %s; inspect %s" % (label, checkout))
+    print("orc-merge-main: cleared the %s in %s" % (label, checkout), file=sys.stderr)
+
+
 def abort_abandoned_resolution(checkout, attempt):
     """Clear the half-finished merge a resolution session left when it stopped.
 
@@ -1290,13 +1419,45 @@ def abort_abandoned_resolution(checkout, attempt):
     git_dir = Path(git_value(checkout, "rev-parse", "--absolute-git-dir"))
     if not (git_dir / "MERGE_HEAD").exists():
         return
-    run_git(checkout, "merge", "--abort", check=False)
-    if (git_dir / "MERGE_HEAD").exists() \
-            or git_value(checkout, "rev-parse", "HEAD") != attempt.target_head:
-        raise MergeError("could not clear the interrupted conflict resolution; "
-                         "inspect %s" % checkout)
-    print("orc-merge-main: cleared the interrupted conflict resolution in %s"
-          % checkout, file=sys.stderr)
+    _abort_merge_head(checkout, git_dir, attempt, "interrupted conflict resolution")
+
+
+def _merge_head_matches_attempt(primary, run_dir, attempt, merge_head):
+    if merge_head == attempt.source_head:
+        return True
+    try:
+        prepared = early_resolution.prepared_fix(
+            primary, run_dir, attempt.source_head, attempt.target_head)
+    except Exception:  # noqa: BLE001 - never abort an unrelated merge
+        return False
+    return bool(prepared) and merge_head == prepared
+
+
+def abort_interrupted_merge(checkout, primary, run_dir, attempt):
+    """Clear a half-finished Git merge left by this exact interrupted claim.
+
+    Only aborts when HEAD is still at the journal's targetHead, no other Git
+    operation is active, and MERGE_HEAD matches the attempt's sourceHead or its
+    prepared conflict fix commit. Any unrelated operation is left alone for
+    `require_no_git_operation` to refuse."""
+    git_dir = Path(git_value(checkout, "rev-parse", "--absolute-git-dir"))
+    merge_head_path = git_dir / "MERGE_HEAD"
+    if not merge_head_path.exists():
+        return
+    if any((git_dir / name).exists() for name in (
+            "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")):
+        return
+    try:
+        merge_heads = [ln.strip() for ln in merge_head_path.read_text().splitlines() if ln.strip()]
+    except OSError:
+        return
+    if len(merge_heads) != 1:
+        return
+    if git_value(checkout, "rev-parse", "HEAD") != attempt.target_head:
+        return
+    if not _merge_head_matches_attempt(primary, run_dir, attempt, merge_heads[0]):
+        return
+    _abort_merge_head(checkout, git_dir, attempt, "interrupted merge")
 
 
 def commit_release(repo, base, source_head, run_id, check_policy, *, preserve_dirty=()):
@@ -1451,14 +1612,79 @@ def require_head(checkout, base_head, extra_paths=(), preserve_dirty=()):
         _abort_merge_cleanly(checkout, base_head, extra_paths, preserve_dirty=preserve_dirty)
 
 
-def _merge_branch_with_rules(target, primary, base_head, source_head, *, versioned=False, run_id=None, preserve_dirty=()):
+def _changed_paths_snapshot(repo):
+    entries = {}
+    for kind, args in (
+        ("wt", ("diff", "--name-only")),
+        ("idx", ("diff", "--cached", "--raw")),
+        ("untracked", ("ls-files", "--others", "--exclude-standard")),
+    ):
+        res = run_git(repo, *args, check=False)
+        if res.returncode != 0 or not res.stdout:
+            continue
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if kind == "idx" and "\t" in line:
+                meta, path = line.split("\t", 1)
+                entries[(kind, path)] = meta
+            else:
+                entries[(kind, line)] = True
+    return entries
+
+
+def _paths_changed_since(before, after):
+    changed = set()
+    for key in set(before) | set(after):
+        if before.get(key) != after.get(key):
+            changed.add(key[1])
+    return sorted(changed)
+
+
+def _repair_generated_files(primary, conflict_detail):
+    """Validate that a policy-rejected pause only involves configured generated files."""
+    unclassified = distribution_policy.parse_unclassified_files(conflict_detail)
+    if not unclassified:
+        raise MergeError("merge is not paused on unlisted generated files")
+    rules = collision_radar.repo_generated_rules(
+        primary, config_dir=os.environ.get("ORC_CONFIG_DIR"))
+    gen_paths, code_paths, matched_rules = collision_radar.partition_generated_paths(
+        unclassified, rules)
+    if code_paths or not matched_rules:
+        bad = ", ".join((code_paths or unclassified)[:5])
+        raise MergeError(
+            "cannot auto-repair non-generated files: %s" % bad)
+    return gen_paths, rules, matched_rules
+
+
+def _expand_rules_by_command(triggered, all_rules):
+    """Include sibling pattern rules sharing the same regeneration command."""
+    commands = {rule.get("command") for rule in triggered if rule.get("command")}
+    expanded = list(triggered)
+    for rule in all_rules:
+        if rule.get("command") in commands and rule not in expanded:
+            expanded.append(rule)
+    return expanded
+
+
+def _merge_branch_with_rules(target, primary, base_head, source_head, *, versioned=False, run_id=None, preserve_dirty=(), repair_generated_paths=()):
     """Run `git merge --no-ff` into `target`, regenerating per-project generated
     files instead of merging them by hand when they conflict or both sides edit them."""
     rules = collision_radar.repo_generated_rules(primary, config_dir=os.environ.get("ORC_CONFIG_DIR"))
     both_changed = collision_radar.both_sides_changed_files(target, base_head, source_head) if rules else []
     both_gen, _both_code, both_rules = collision_radar.partition_generated_paths(both_changed, rules)
+    repair_gen, repair_code, repair_rules = (
+        collision_radar.partition_generated_paths(list(repair_generated_paths), rules)
+        if repair_generated_paths else ([], [], [])
+    )
+    if repair_generated_paths and (repair_code or not repair_rules):
+        bad = ", ".join((repair_code or list(repair_generated_paths))[:5])
+        raise MergeError("cannot auto-repair non-generated files: %s" % bad)
+    if repair_rules:
+        repair_rules = _expand_rules_by_command(repair_rules, rules)
     check_policy = distribution_policy.has_policy(target, base_head, source_head)
-    hold_commit = versioned or bool(both_rules) or check_policy
+    hold_commit = versioned or bool(both_rules) or bool(repair_rules) or check_policy
     require_head(target, base_head, preserve_dirty=preserve_dirty)
     result = run_git(target, "merge", "--no-ff",
                      "--no-commit" if hold_commit else "--no-edit",
@@ -1471,15 +1697,22 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
         unmerged_gen, unmerged_code, unmerged_rules = collision_radar.partition_generated_paths(conflicts, rules)
         if conflicts and not unmerged_code and unmerged_rules:
             triggered = list(unmerged_rules)
-            for rule in both_rules:
+            for rule in (*both_rules, *repair_rules):
                 if rule not in triggered:
                     triggered.append(rule)
+            before_regen = _changed_paths_snapshot(target) if repair_rules else {}
             ok, regenerated, regen_err = collision_radar.regenerate_in_checkout(
                 target, triggered, unmerged_gen, env=git_env(),
-                matched_paths=both_gen + unmerged_gen)
+                matched_paths=both_gen + unmerged_gen + repair_gen)
             if not ok:
                 _abort_merge_cleanly(target, base_head, unmerged_gen, preserve_dirty=preserve_dirty)
                 return regen_err, None, None
+            if repair_rules:
+                touched_by_regen = _paths_changed_since(before_regen, _changed_paths_snapshot(target))
+                _regen_gen, regen_code, _ = collision_radar.partition_generated_paths(touched_by_regen, rules)
+                if regen_code:
+                    _abort_merge_cleanly(target, base_head, unmerged_gen + regenerated, preserve_dirty=preserve_dirty)
+                    raise MergeError("repair would change source code: %s" % ", ".join(regen_code[:5]))
             if regenerated:
                 warning_parts.append("orc-merge-main: regenerated %s" % describe_paths(regenerated))
             hold_commit = True
@@ -1491,13 +1724,24 @@ def _merge_branch_with_rules(target, primary, base_head, source_head, *, version
     else:
         if result.stderr.strip():
             warning_parts.append(result.stderr.strip())
-        if both_rules:
+        triggered = list(both_rules)
+        for rule in repair_rules:
+            if rule not in triggered:
+                triggered.append(rule)
+        if triggered:
+            before_regen = _changed_paths_snapshot(target) if repair_rules else {}
             ok, regenerated, regen_err = collision_radar.regenerate_in_checkout(
-                target, both_rules, [], env=git_env(),
-                matched_paths=both_gen)
+                target, triggered, [], env=git_env(),
+                matched_paths=both_gen + repair_gen)
             if not ok:
-                _abort_merge_cleanly(target, base_head, both_gen, preserve_dirty=preserve_dirty)
+                _abort_merge_cleanly(target, base_head, both_gen + repair_gen, preserve_dirty=preserve_dirty)
                 return regen_err, None, None
+            if repair_rules:
+                touched_by_regen = _paths_changed_since(before_regen, _changed_paths_snapshot(target))
+                _regen_gen, regen_code, _ = collision_radar.partition_generated_paths(touched_by_regen, rules)
+                if regen_code:
+                    _abort_merge_cleanly(target, base_head, both_gen + repair_gen + regenerated, preserve_dirty=preserve_dirty)
+                    raise MergeError("repair would change source code: %s" % ", ".join(regen_code[:5]))
             if regenerated:
                 warning_parts.append("orc-merge-main: regenerated %s" % describe_paths(regenerated))
     try:
@@ -2128,6 +2372,9 @@ def main(argv=None):
                              "the default branch holds it")
     action.add_argument("--regenerate-generated", action="store_true",
                         help="run per-project generated-file rules in an active conflict resolution")
+    action.add_argument("--repair-generated", action="store_true",
+                        help="repair a paused merge whose only issue is unlisted generated files, "
+                             "rerun the release check, and merge")
     action.add_argument("--participant", metavar="ID",
                         help="land one non-primary participant repository only")
     action.add_argument("--flush-push", action="store_true",
@@ -2165,7 +2412,7 @@ def main(argv=None):
     early = (args.prepare_early_resolution or args.save_early_resolution
              or args.release_early_resolution)
     if args.claim_token and (args.claim_resolution or args.release_resolution or args.clear_conflict
-                             or args.regenerate_generated or args.participant or args.flush_push or early):
+                             or args.regenerate_generated or args.repair_generated or args.participant or args.flush_push or early):
         parser.error("--claim-token cannot be combined with resolution or "
                      "participant operations")
     runs_dir = Path(os.environ.get("ORC_RUNS_DIR", "~/.orc/runs")).expanduser().resolve()
@@ -2252,8 +2499,11 @@ def main(argv=None):
                 print("merged participant %s at %s%s" % (
                     landing["id"], landing["mergeCommit"],
                     " (already merged)" if landing["contained"] else ""))
-            merge_head, was_contained, release_info, target_branch = merge_main(
-                runs_dir, args.run_id, args.claim_token, post_merge=push_after)
+            merge_head, was_contained, release_info, target_branch = (
+                repair_generated_and_merge(runs_dir, args.run_id, post_merge=push_after)
+                if args.repair_generated
+                else merge_main(runs_dir, args.run_id, args.claim_token, post_merge=push_after)
+            )
             if push_after:
                 try:
                     on_default = target_branch == default_branch(target)

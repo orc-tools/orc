@@ -1,4 +1,4 @@
-// The hotel cast for Yeet, PR opened, Plan reveal and All settled: the default
+// The hotel cast for Yeet and PR opened: the default
 // orc and his props in the lobby. He stands on a square of checked floor laid
 // corner-on, the hotel rises behind him with its windows lit and its sign on
 // the roof with two guests hopping at its door, a luggage trolley waits on
@@ -221,9 +221,9 @@ const skinned = name => (container, title) => wearSkin(hotelSkin, () => swamp[na
 
 export default {
   factory: (container, options) => createFactory(container, factorySkin, options),
-  yeet: skinned('yeet'), pr: skinned('pr'), plan: skinned('plan'), clear: skinned('clear'),
+  yeet: skinned('yeet'), pr: skinned('pr'),
   look: {
-    words: { yeet: 'CHECKED OUT.', pr: 'PR CHECKED IN.', plan: 'ROOM BOOKED.', clear: 'DO NOT DISTURB.' },
+    words: { yeet: 'CHECKED OUT.', pr: 'PR CHECKED IN.' },
     background: 'radial-gradient(ellipse at 50% 60%,light-dark(#ffffff,#1d5f86) 0%,light-dark(#d3e6f1,#12344d) 50%,light-dark(#aed2e6,#0c1a26) 100%)',
     ink: 'light-dark(#0d1a22,#ffffff)',
     glow: '4px 4px 0 light-dark(#f5b800,#0e6088)',

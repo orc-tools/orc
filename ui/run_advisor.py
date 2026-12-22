@@ -11,8 +11,8 @@ Claude Code sometimes drops an ask and makes it again a second or two later.
 An ask repeated before the agent has said or done anything else counts once.
 An ask nobody answered closes when the agent moves on without it.
 """
+from iso_time import iso_epoch
 
-from datetime import datetime
 
 # How long after an unanswered ask a new one still counts as the same ask.
 RESEND_SECONDS = 60
@@ -28,13 +28,6 @@ ERRORS = {
     "max_uses_exceeded": "no asks left this turn",
     "prompt_too_long": "too much for the advisor to read",
 }
-
-
-def _seconds(value):
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, TypeError, ValueError):
-        return None
 
 
 def _quote(text):
@@ -109,7 +102,7 @@ class AdvisorLog:
             return
         open_ask = self.asks.get(self.open) if self.open else None
         if open_ask is not None and not self.said_since_ask:
-            started, now = _seconds(open_ask["startedAt"]), _seconds(at)
+            started, now = iso_epoch(open_ask["startedAt"]), iso_epoch(at)
             if started is not None and now is not None and now - started <= RESEND_SECONDS:
                 # Claude Code dropped the first ask and made it again.
                 self.alias[tool_id] = open_ask["id"]
@@ -219,7 +212,7 @@ class AdvisorLog:
             entry["errorText"] = error_text(ask.get("error"))
         if ask.get("resent"):
             entry["resent"] = ask["resent"]
-        started, ended = _seconds(ask["startedAt"]), _seconds(ask["endedAt"])
+        started, ended = iso_epoch(ask["startedAt"]), iso_epoch(ask["endedAt"])
         entry["durationMs"] = (max(0, int((ended - started) * 1000))
                                if started is not None and ended is not None else None)
         return entry

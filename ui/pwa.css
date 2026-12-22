@@ -13,5 +13,3 @@
      that paints the footer paints down to the screen's edge. */
   #run-sidebar > #sidebar-footer { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
 }
-
-.ticket-offline-link { color: var(--accent); min-height: 44px; display: inline-flex; align-items: center; font-size: 14px; margin-left: auto; }

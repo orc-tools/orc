@@ -82,8 +82,44 @@ export function prBadgeHtml(meta, q = '') {
   const status = reviewStatus && `${reviewStatus}${byPeople(review.by)}`;
   const target = pr ? `pull request ${label} in ${pr.repo}` : 'PR';
   const multiple = urls.length > 1 ? `${urls.length} PRs — opens ${url === urls[0] ? 'first' : target}` : '';
-  const title = [multiple, status ? `PR ${status}` : ''].filter(Boolean).join(' · ');
+  // A reviewed chip shows its hover card (prReviewCardHtml) instead of a title.
+  const title = mark ? '' : multiple;
   const content = mark ? `<span class="pr-tag-icon pr-tag-mark" aria-hidden="true">${mark}</span>${label}` : prChipContent(url, label);
   const name = `Open ${target} in a new tab${status ? `, ${status}` : ''}`;
   return `<a class="pr-tag" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name)}"${pr ? ` data-pr-number="${label}"` : ''}${title ? ` title="${esc(title)}"` : ''}${mark ? ` data-review="${esc(review.state)}"` : ''}>${content}</a>`;
 }
+
+// The hover card on a reviewed PR chip: who picked it up or approved it, each
+// with their picture (initials when there is none), then which PR it opens.
+const REVIEW_CARD_HEADS = { 'picked-up': ['Picked up by', 'Picked up for review'], approved: ['Approved by', 'Approved'] };
+const CARD_PEOPLE_SHOWN = 3;
+const initials = name => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('');
+
+function reviewerHtml(person) {
+  const picture = /^https:\/\//i.test(person.avatarUrl || '')
+    ? `<img class="pr-review-picture" src="${esc(person.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+  return `<li class="pr-review-person"><span class="pr-review-face" aria-hidden="true">${esc(initials(person.name))}${picture}</span>${esc(person.name)}</li>`;
+}
+
+export function prReviewCardHtml(meta, url) {
+  const review = meta?.prReview;
+  const heads = REVIEW_CARD_HEADS[review?.state];
+  if (!heads) return '';
+  const people = (review.people || review.by?.map(name => ({ name })) || [])
+    .filter(person => typeof person?.name === 'string' && person.name);
+  const more = people.length - CARD_PEOPLE_SHOWN;
+  const { urls } = resolvePrUrls(meta);
+  const pr = githubPr(url);
+  const foot = [pr ? `${pr.repo} #${pr.number}` : 'Pull request', 'opens on GitHub',
+    urls.length > 1 ? `${urls.length} PRs` : ''].filter(Boolean).join(' · ');
+  const list = people.length
+    ? `<p class="pr-review-head">${heads[0]}</p><ul class="pr-review-people">${people.slice(0, CARD_PEOPLE_SHOWN).map(reviewerHtml).join('')}`
+      + `${more > 0 ? `<li class="pr-review-more">and ${more} more</li>` : ''}</ul>`
+    : `<p class="pr-review-head">${heads[1]}</p>`;
+  return `<div class="pr-review-card">${list}<div class="chat-hover-card-foot">${esc(foot)}</div></div>`;
+}
+
+// A picture that fails to load leaves the initials under it.
+globalThis.document?.addEventListener?.('error', event => {
+  if (event.target?.classList?.contains('pr-review-picture')) event.target.remove();
+}, true);

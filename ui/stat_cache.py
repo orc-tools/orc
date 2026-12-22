@@ -49,14 +49,14 @@ class TextCache:
         key = file_key(path)
         with self._lock:
             hit = self._entries.get(path)
-        if hit is not None and hit[0] == key:
-            return hit[1]
+            if hit is not None and hit[0] == key:
+                self._entries.pop(path)
+                self._entries[path] = hit
+                return hit[1]
         with open(path) as handle:
             text = handle.read()
         with self._lock:
-            if len(self._entries) >= self._limit:
-                self._entries.clear()  # unbounded input, bounded memory
-            self._entries[path] = (key, text)
+            keep_recent(self._entries, path, (key, text), self._limit)
         return text
 
 

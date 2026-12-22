@@ -32,12 +32,10 @@ Every run keeps its plan, proof and decisions as files you can read later.
   <img src="app-plugins/lantern/icon.png" alt="Lantern Festival" title="Lantern Festival" width="54" height="54">
   <img src="app-plugins/orbit/icon.png" alt="Orbit" title="Orbit" width="54" height="54">
   <img src="app-plugins/phosphor/icon.png" alt="Phosphor" title="Phosphor" width="54" height="54">
-  <img src="app-plugins/pocket/icon.png" alt="Pocket" title="Pocket" width="54" height="54">
-  <img src="app-plugins/ninetyseven/icon.png" alt="Orcsoft 97" title="Orcsoft 97" width="54" height="54">
   <img src="app-plugins/aero/icon.png" alt="Vista Aero" title="Vista Aero" width="54" height="54">
   <img src="app-plugins/dino/icon.png" alt="Dino" title="Dino" width="54" height="54">
   <img src="app-plugins/upside-down/icon.png" alt="Upside Down" title="Upside Down" width="54" height="54">
-  <img src="app-plugins/comic-strip/icon.png" alt="Comic Strip" title="Comic Strip" width="54" height="54">
+  <img src="app-plugins/sporelight/icon.png" alt="Sporelight" title="Sporelight" width="54" height="54">
   <img src="app-plugins/silent-night/icon.png" alt="Silent Night" title="Silent Night" width="54" height="54">
 </p>
 
@@ -67,7 +65,7 @@ mark it pass or fail, and attach a screenshot. Stuck? Ask the orc in the corner.
   <tr><td><img src="app-plugins/vaults/icon.png" alt="" width="32" height="32"></td><td><b>Vaults</b></td><td>Pages for goals, wins or anything else, that can rebuild themselves.</td></tr>
   <tr><td><img src="app-plugins/calendar/icon.png" alt="" width="32" height="32"></td><td><b>Calendar</b></td><td>Your meetings from iCal addresses, beside your runs.</td></tr>
   <tr><td><img src="app-plugins/mcp-client/icon.png" alt="" width="32" height="32"></td><td><b>MCP client</b></td><td>Connect to any MCP server and try its tools.</td></tr>
-  <tr><td><img src="app-plugins/tailscale/icon.png" alt="" width="32" height="32"></td><td><b>Tailscale</b></td><td>Reach Orc from your phone and share plans by link.</td></tr>
+
 </table>
 
 There are more in Settings → Plugins. Turn each one on or off when you like.
@@ -92,9 +90,10 @@ Ubuntu, finish the wizard, and open **Orc** from Start. Closing the
 window leaves Orc in the system tray.
 
 To run prompts on another computer, choose **Set up linked computers** in the
-Windows wizard. Then turn on **Linked laptops** in Settings on each computer,
-pair them, and pick the computer from the machine switcher. Each computer
-keeps its own files, sign-ins and agents.
+Windows wizard. Computers signed in to the same Orc Connect account then link
+by themselves on the same network. Without an account, turn on **Link with my
+other computers** in Settings on each one and pair them. Pick the computer from
+the machine switcher. Each one keeps its own files, sign-ins and agents.
 
 </details>
 

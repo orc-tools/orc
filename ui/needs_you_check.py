@@ -20,6 +20,8 @@ from __future__ import annotations
 import shlex
 from datetime import datetime, timezone
 
+from iso_time import iso_epoch
+
 KEY = "needsYouCheck"
 SOURCE = "needs-you-check"
 # An ask this old may have gone stale since the user last read it.
@@ -28,15 +30,6 @@ STALE_SECONDS = 6 * 3600
 
 def _now_iso():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _epoch(value):
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
 
 
 def escalated_at(meta):
@@ -70,7 +63,7 @@ def due(meta, now):
     check = meta.get(KEY)
     if isinstance(check, dict) and check.get("escalatedAt") == escalated_at(meta):
         return False
-    since = _epoch(escalated_at(meta))
+    since = iso_epoch(escalated_at(meta))
     # Older runs escalated without a date; treat them as stale.
     return since is None or now - since >= STALE_SECONDS
 

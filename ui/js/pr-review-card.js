@@ -7,7 +7,8 @@ export { REVIEW_KEY, roundCards, rememberReviewCard, holdPostedReviews, prDraftF
 
 // Your review of a colleague's PR, in Chat (ui/pr_review_draft.py). Once Answer
 // mode has walked the drafted comments, this card holds one line for the note
-// (its pencil writes the note in place) and one for each comment, the review's one GitHub write (its three post
+// (its pencil writes the note in place) and one for each comment (its pencil
+// opens that comment's box in the tab), the review's one GitHub write (its three post
 // buttons) and Open review, which goes to the run's Your review tab
 // (pr-review-tab.js), where each comment sits under its code to edit. The card
 // is three parts: the heading with Open review, the rows, and a foot that says
@@ -48,19 +49,26 @@ async function fetchModel(runId) {
 // change of state tells the run view to draw its tabs again.
 function load(entry, runId) {
   const before = entry.model?.state || 'none';
+  const version = ++entry.version;
   return fetchModel(runId).then(model => {
+    if (version !== entry.version) return;
     if (entry.model?.state === 'posted' && model.state !== 'posted') return;
     entry.model = model;
     entry.error = '';
-  }, error => { if (!entry.model) entry.error = error.message; })
-    .then(() => { if ((entry.model?.state || 'none') !== before) reflectRunChange(runId); });
+  }, error => {
+    if (version !== entry.version) return;
+    if (!entry.model) entry.error = error.message;
+  }).then(() => {
+    if (version !== entry.version) return;
+    if ((entry.model?.state || 'none') !== before) reflectRunChange(runId);
+  });
 }
 
 export function entryFor(runId) {
   let entry = cards.get(runId);
   if (!entry) {
     // `editing` is the tab's open box; `cardEditing` is the card's note box.
-    entry = { runId, key: null, loading: null, model: null, error: '', editing: null, editImages: [], saving: false, saveError: '', cardEditing: false, cardSaveError: '', posting: null, postError: '' };
+    entry = { runId, key: null, version: 0, loading: null, model: null, error: '', editing: null, editImages: [], saving: false, saveError: '', cardEditing: false, cardSaveError: '', posting: null, postError: '' };
   }
   rememberReviewCard(cards, runId, entry);
   return entry;
@@ -182,11 +190,15 @@ function noteRowHtml(model, entry) {
 function rowsHtml(model, entry) {
   const rows = [noteRowHtml(model, entry)];
   const sep = '<span class="prr-sep" aria-hidden="true"> · </span>';
+  const locked = model.state === 'posted' || !!entry.posting;
   for (const comment of model.comments || []) {
     const images = comment.images?.length || 0;
     const words = comment.body ? `${sep}${emojifyHtml(comment.body)}` : images ? `${sep}${imagesWord(images)}` : '';
+    // A kept comment's pencil, at the row's right end, opens its box in the tab.
+    const pencil = locked ? ''
+      : `<orc-icon-button class="prr-row-edit prr-row-jump" label="Edit comment: ${esc(comment.header)}" size="compact" data-prr-edit-comment="${esc(comment.id)}">${EDIT_ICON}</orc-icon-button>`;
     rows.push(comment.kept
-      ? `<li class="prr-row" data-comment="${esc(comment.id)}"><span class="prr-row-what">Comment</span><span class="prr-row-text"><strong>${esc(comment.header)}</strong>${words}</span>${shortWhere(comment)}</li>`
+      ? `<li class="prr-row" data-comment="${esc(comment.id)}"><span class="prr-row-what">Comment</span><span class="prr-row-text"><strong>${esc(comment.header)}</strong>${words}</span>${shortWhere(comment)}${pencil}</li>`
       : `<li class="prr-row is-dropped" data-comment="${esc(comment.id)}"><span class="prr-row-what">Dropped</span><span class="prr-row-text">${esc(comment.header)}</span>${shortWhere(comment)}</li>`);
   }
   return `<ul class="prr-rows" aria-label="What the review holds">${rows.join('')}</ul>`;
@@ -228,8 +240,9 @@ export function footHtml(model, entry, { card = false } = {}) {
 
 // Once you approve, the PR's Slack post that has your picked-up reaction
 // (model.slack, from pr_manager.done_offer): a button that adds your done
-// reaction, or a line saying it is there. Orc adds nothing to Slack until you
-// click, unless you turned on "Add Done for me" in Slack settings.
+// reaction in place of the picked-up one, or a line saying it is there. Orc adds
+// nothing to Slack until you click, unless you turned on "Add Done for me" in
+// Slack settings.
 export function slackDoneHtml(model, entry) {
   const slack = model.slack;
   if (!slack || model.posted?.event !== 'APPROVE') return '';
@@ -319,6 +332,13 @@ function paint(host, run, entry) {
   if (pencilFocused) focusControl(host.querySelector('[data-prr-card-edit]'));
   const open = host.querySelector('[data-prr-open]');
   if (open) open.onclick = () => { location.hash = open.dataset.prrOpen.slice(1); };
+  // The tab opens this comment's box when it next draws (pr-review-tab.js).
+  host.querySelectorAll('[data-prr-edit-comment]').forEach(pencil => {
+    pencil.onclick = () => {
+      entry.openEdit = pencil.dataset.prrEditComment;
+      location.hash = reviewTabHref(run.id).slice(1);
+    };
+  });
 }
 
 // The note row's pencil opens a box for the note in the card; Save writes it
@@ -396,12 +416,14 @@ export function wirePostButtons(host, run, entry, repaint) {
 }
 
 export async function sendReviewChange(run, entry, payload) {
+  entry.version++;
   const response = await fetch(`/runs/${encodeURIComponent(run.id)}/pr-review`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...payload, digest: entry.model.digest }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Could not save that change.');
+  entry.version++;
   if (result.digest) entry.model.digest = result.digest;
   return result;
 }
@@ -419,6 +441,7 @@ async function postReview(run, entry, event, repaint) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || 'Could not post the review.');
+    entry.version++;
     entry.model.state = 'posted';
     entry.model.posted = { event: result.event || event, url: result.url || null };
     entry.model.slack = result.slack || null;

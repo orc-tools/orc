@@ -8,6 +8,8 @@
 // which rectangles to cut out of that browser so they show through, and
 // where to draw Greg's face over it, so the tested page shows around him.
 
+import { ZOOM_BADGE_EVENT, zoomBadgeCutout } from './zoom-badge.js';
+
 const CORNERS = ['br', 'bl', 'tr', 'tl'];
 const CORNER_KEY = 'orcQaGregCorner';
 // Where he was dropped, as fractions of the room he can move in.
@@ -181,7 +183,9 @@ export function knownThings({ pr, review, steps, page, diff }) {
 
 // `where()` is the QA window's own state: {ready, review, pr, steps, step,
 // page}. `post(message)` reaches Orc.app; `native()` says whether it is there.
-export function mountGreg({ runId, root, pane, where, native, post, announce, escapeHtml, inlineMarkdown, perform = () => null, stepsChanged = () => {} }) {
+export function mountGreg({ runId, root, pane, where, native, post, announce, escapeHtml, inlineMarkdown, perform = () => null, stepsChanged = () => {}, isActive = () => true, embedded = false }) {
+  const ac = new AbortController();
+  const { signal } = ac;
   const sessionKey = 'orc-qa-chat-session:' + runId;
   const openKey = 'orc-qa-chat-open:' + runId;
   let session = stored(sessionStorage, sessionKey);
@@ -238,7 +242,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
   card.hidden = true;
   card.innerHTML = `<header class="qa-chat-head">
       <img src="${escapeHtml(face)}" alt="">
-      <div><h2>Greg</h2><p>A fresh chat. Closing the QA window deletes it.</p></div>
+      <div><h2>Greg</h2><p>A fresh chat. Closing ${embedded ? 'this QA session' : 'the QA window'} deletes it.</p></div>
       <button type="button" class="qa-chat-close" data-chat="close" aria-label="Close the chat">×</button>
     </header>
     <div class="qa-chat-knows"></div>
@@ -582,7 +586,7 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
   // app draws his face (`greg`) over its browser, so the tested page shows
   // around him. An older app ignores both and cuts him a hole.
   function syncCutouts() {
-    if (!native()) return;
+    if (!native() || !isActive()) return;
     const rects = [];
     let greg = null;
     for (const [node, radius] of [[button, null], [card, 12], ...Array.from(pane.querySelectorAll('[data-qa-cutout]:not([hidden])'), node => [node, Number(node.dataset.qaCutoutRadius) || 5])]) {
@@ -602,6 +606,9 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
       } else if (node.dataset?.qaCutout === 'show') rects.push({ ...rect, radius, hit: false });
       else rects.push({ ...rect, radius });
     }
+    // The zoom badge floats over the whole page, the browser included.
+    const badge = zoomBadgeCutout();
+    if (badge) rects.push(badge);
     const message = greg ? { action: 'cutouts', rects, greg } : { action: 'cutouts', rects };
     const key = JSON.stringify(message);
     if (key === lastCutouts) return;
@@ -696,28 +703,52 @@ export function mountGreg({ runId, root, pane, where, native, post, announce, es
   // A reload looks like closing from here, so the server waits a moment for
   // this window to ask again before it deletes the chat. Orc.app tells the
   // server itself when its window closes.
-  window.addEventListener('pagehide', () => {
+  const sendLeave = () => {
     try {
       navigator.sendBeacon(chatUrl, JSON.stringify({ action: 'leave', session }));
     } catch { /* the server forgets a chat nobody reads */ }
-  });
+  };
+  let disposed = false;
+  let keepaliveTimer = null;
+  window.addEventListener('pagehide', sendLeave, { signal });
   // An idle window still reads its chat now and then, so the server knows it
-  // is open, and a page restored from the back-forward cache says it is back.
-  const back = () => { if (document.visibilityState === 'visible' && !working()) load(); };
-  document.addEventListener('visibilitychange', back);
-  window.addEventListener('focus', back);
-  window.addEventListener('pageshow', event => { if (event.persisted) back(); });
+  // is open (including while hidden inside Orc's shell), and a page restored
+  // from the back-forward cache says it is back.
+  const back = () => { if (!disposed && isActive() && document.visibilityState === 'visible' && !working()) load(); };
+  document.addEventListener('visibilitychange', back, { signal });
+  window.addEventListener('focus', back, { signal });
+  window.addEventListener('pageshow', event => { if (event.persisted) back(); }, { signal });
+  if (embedded) {
+    keepaliveTimer = setInterval(() => {
+      if (!disposed && !isActive() && !working()) load();
+    }, 30000);
+  }
   // A press anywhere else puts the model list away.
   document.addEventListener('pointerdown', event => {
-    if (chat.menu && !menu.contains(event.target) && !modelButton.contains(event.target)) { chat.menu = false; paint(); }
-  });
+    if (isActive() && chat.menu && !menu.contains(event.target) && !modelButton.contains(event.target)) { chat.menu = false; paint(); }
+  }, { signal });
   // A resized window keeps him at the same share of the room, inside it.
-  const resized = () => { if (!drag?.moved) place(); syncCutouts(); };
-  if (window.ResizeObserver) new ResizeObserver(resized).observe(pane);
-  window.addEventListener('resize', resized);
+  const resized = () => { if (!disposed && isActive()) { if (!drag?.moved) place(); syncCutouts(); } };
+  const resizeObserver = window.ResizeObserver ? new ResizeObserver(resized) : null;
+  resizeObserver?.observe(pane);
+  window.addEventListener('resize', resized, { signal });
+  window.addEventListener(ZOOM_BADGE_EVENT, syncCutouts, { signal });
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(pollTimer);
+    if (keepaliveTimer) clearInterval(keepaliveTimer);
+    resizeObserver?.disconnect();
+    ac.abort();
+    sendLeave();
+    button.remove();
+    hint.remove();
+    card.remove();
+  }
 
   root.classList.toggle('qa-native', Boolean(native()));
   paint();
   load();
-  return { sync: paint, syncCutouts };
+  return { sync: paint, syncCutouts, dispose };
 }

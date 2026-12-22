@@ -5,12 +5,13 @@ import { fastLabel, knownAgentLabel, launchFastChoice } from './launch-options.j
 
 // rules.py's JOBS, in the order a run meets them. `tone` is the palette token
 // each job's workers already have in the sidebar's branch lines.
-// `single` jobs run a run themselves at one effort; the rest are helpers the
-// Implementer may hand tasks to, each over an effort range. The Implementer is
-// saved as `lead`: it writes the code itself, so implementation is no job here.
+// `single` jobs work at one effort, the rest over an effort range. `runs` jobs
+// run a run themselves; the Coordinator, saved as `lead`, hands tasks to the
+// others. With no Implementer it writes the code itself.
 export const JOBS = [
-  { id: 'planner', name: 'Planner', does: 'Writes the plan when you press Start.', verb: 'plans', tone: 'heading', single: true },
-  { id: 'lead', name: 'Implementer', does: 'Writes the code from the plan.', verb: 'builds', tone: 'green', single: true },
+  { id: 'planner', name: 'Planner', does: 'Writes the plan for you to review.', verb: 'plans', tone: 'heading', single: true, runs: true },
+  { id: 'lead', name: 'Coordinator', does: 'Leads the build, assigns work and checks the result.', verb: 'coordinates', tone: 'green', single: true, runs: true },
+  { id: 'implementation', name: 'Implementer', does: 'Writes the code.', verb: 'writes code', tone: 'green', single: true },
   { id: 'research', name: 'Research', does: 'Reads code and docs and reports back.', verb: 'researches', tone: 'cyan' },
   { id: 'review', name: 'Review', does: 'Checks a change without editing it.', verb: 'reviews', tone: 'purple' },
   { id: 'design', name: 'Design', does: 'Works out how something should look or fit together.', verb: 'designs', tone: 'orange' },
@@ -18,18 +19,29 @@ export const JOBS = [
   { id: 'test', name: 'Test', does: 'Writes and runs the checks.', verb: 'tests', tone: 'yellow' },
   { id: 'general', name: 'General', does: 'Any task the other jobs do not cover.', verb: 'takes the rest', tone: 'muted' },
 ];
+// What a helper task is doing and has done, by its job: the chat's handoff
+// badge and the sidebar row of a run waiting on one say the same words.
+export const JOB_VERBS = {
+  research: ['Researching', 'Researched'], review: ['Reviewing', 'Reviewed'],
+  design: ['Designing', 'Designed'], images: ['Making pictures', 'Made pictures'],
+  test: ['Testing', 'Tested'], implementation: ['Building', 'Built'], general: ['Working', 'Worked'],
+};
+export const jobRole = role => (Object.hasOwn(JOB_VERBS, role) ? role : 'general');
 export const PLANNER = 'planner';
 export const LEAD = 'lead';
+export const IMPLEMENTER = 'implementation';
 export const DESIGN = 'design';
-// The helpers: what the Implementer may delegate, and what turns Orchestrate on.
-export const TASK_JOBS = JOBS.filter(job => !job.single);
+// What the Coordinator hands out, and so what turns Swarm on; the workers are
+// those besides the Implementer.
+const TASK_JOBS = JOBS.filter(job => !job.runs);
+export const WORKER_JOBS = TASK_JOBS.filter(job => job.id !== IMPLEMENTER);
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 // The picture tool each agent draws with. An Images job routed to an agent
 // with none here has no way to make a picture.
 export const PICTURE_TOOLS = { gemini: 'Nano Banana', codex: 'GPT Image' };
 // The model a picture tool starts on when it is picked. Any of the agent's
 // models draws the same pictures, so it is the quicker, cheaper one.
-export const PICTURE_MODELS = { gemini: 'gemini-4-neon' };
+export const PICTURE_MODELS = { gemini: /^gemini-[\d.]+-neon$/ };
 export const EFFORT_NAMES = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
 
 const rank = level => EFFORTS.indexOf(level);
@@ -82,13 +94,13 @@ export function leadRoute(rack, model, { effort = null, fast = false } = {}) {
   return { ...route, ...effort && model.levels.includes(effort) && { effort: [effort, effort] }, ...speedOf(rack, model, fast) };
 }
 
-function implementerRoute(routes) {
+function leadRouteOf(routes) {
   return routes?.[LEAD] ?? routes?.[PLANNER];
 }
 
 // What the composer launches on when the model picker chooses this preset.
 export function leadPick(routes) {
-  const route = implementerRoute(routes);
+  const route = leadRouteOf(routes);
   return route ? { agent: route.provider, model: route.model, ...route.effort && { effort: route.effort[1] },
     ...route.fast && { fast: route.fast } } : null;
 }
@@ -148,11 +160,11 @@ function presetRoute(racks, route, { effort = false } = {}) {
     ...speedOf(found.rack, found.model, route.fast) };
 }
 
-// The planner a preset's plans are written on, as { agent, model, name },
+// The planner a preset's plans are written on, as { agent, model, name, effort? },
 // or null when it has none or its model is not on offer here: the plan then
 // runs on the lead (serve.py's planner_launch).
 export function presetPlanner(racks, routes = {}) {
-  return presetRoute(racks, routes[PLANNER]);
+  return presetRoute(racks, routes[PLANNER], { effort: true });
 }
 
 // The design model a preset's Design runs start on, as
@@ -161,19 +173,31 @@ export function presetDesign(racks, routes = {}) {
   return presetRoute(racks, routes[DESIGN], { effort: true });
 }
 
-// A preset in a few words for a list of them: who plans and who builds when
-// it has a planner, else who builds and how many helpers are routed.
+// The model that writes a preset's code, as { agent, model, name, effort? }, or
+// null when the Coordinator does: none is set, or it is not on offer here.
+export function presetImplementer(racks, routes = {}) {
+  return presetRoute(racks, routes[IMPLEMENTER], { effort: true });
+}
+
+// A preset in a few words for a list of them: who plans, coordinates and
+// writes the code, and without a planner how many workers are routed.
 export function presetWords(racks, routes = {}) {
-  const routed = TASK_JOBS.filter(job => routes[job.id]).length;
-  const lead = implementerRoute(routes);
+  const routed = WORKER_JOBS.filter(job => routes[job.id]).length;
+  const implementer = presetImplementer(racks, routes);
+  const code = implementer ? ` · ${implementer.name} writes code` : '';
+  const lead = leadRouteOf(routes);
   if (lead) {
     const model = routeParts(racks, lead).model;
     const planner = presetPlanner(racks, routes);
-    if (planner) return `${planner.name} plans · ${model} builds`;
-    return routed ? `${model} builds · ${routed} ${routed === 1 ? 'helper' : 'helpers'} routed` : model;
+    if (planner) {
+      return planner.agent === lead.provider && planner.model === lead.model
+        ? `${planner.name} plans and coordinates${code}`
+        : `${planner.name} plans · ${model} coordinates${code}`;
+    }
+    return `${model} coordinates${code}${routed ? ` · ${routed} ${routed === 1 ? 'worker' : 'workers'}` : ''}`;
   }
-  const jobs = routed ? `${routed} ${routed === 1 ? 'helper' : 'helpers'} routed` : 'no helpers routed';
-  return `No Implementer yet · ${jobs}`;
+  const jobs = routed ? `${routed} ${routed === 1 ? 'worker' : 'workers'} assigned` : 'no workers assigned';
+  return `No Coordinator yet${code} · ${jobs}`;
 }
 
 // rules.py's icon(): an agent's id, or a PNG, JPEG or WebP data URL of at most
@@ -190,14 +214,14 @@ export function savedIcon(icon) {
 }
 
 // The agent a preset's automatic icon follows: its Planner's agent, falling
-// back to its Implementer's agent when Planner is unplugged (since an
-// unplugged Planner plans on the Implementer), else null.
+// back to its Coordinator's agent when Planner is unplugged (since an
+// unplugged Planner plans on the Coordinator), else null.
 export function presetDefaultAgent(preset) {
   return preset?.routes?.[PLANNER]?.provider || preset?.routes?.[LEAD]?.provider || null;
 }
 
 // The icon a preset wears: the one saved with it, else the logo of its
-// Planner's agent (falling back to its Implementer's when Planner is
+// Planner's agent (falling back to its Coordinator's when Planner is
 // unplugged), else null while neither is routed.
 export function presetIcon(preset) {
   const saved = savedIcon(preset?.icon);
@@ -221,7 +245,7 @@ export function presetAvailability(racks, routes = {}) {
   const routed = JOBS.filter(job => Boolean(routes?.[job.id]));
   if (!routed.length) return { sleeping: false, missingAgents: [], reason: '' };
   const missing = routed.filter(job => !landing(racks, routes[job.id]));
-  const lead = implementerRoute(routes);
+  const lead = leadRouteOf(routes);
   const leadMissing = Boolean(lead && !landing(racks, lead));
   const allMissing = missing.length === routed.length;
   if (!leadMissing && !allMissing) return { sleeping: false, missingAgents: [], reason: '' };
@@ -240,12 +264,17 @@ export function launchPresetList(presets, racks) {
   return presets.map(preset => {
     const lead = leadPick(preset.routes);
     const planner = presetPlanner(racks, preset.routes);
+    const implementer = presetImplementer(racks, preset.routes);
     const design = lead ? presetDesign(racks, preset.routes) : null;
     const status = presetAvailability(racks, preset.routes);
+    const workers = WORKER_JOBS.filter(job => Boolean(preset.routes?.[job.id])).length;
     return {
       id: preset.id, name: preset.name, caption: presetWords(racks, preset.routes),
       icon: presetIcon(preset), lead,
-      orchestrates: hasTaskRoutes(preset.routes), ...planner && { planner },
+      orchestrates: hasTaskRoutes(preset.routes),
+      workers,
+      ...planner && { planner },
+      ...implementer && { implementer },
       ...design && { design },
       ...status.sleeping && { sleeping: true },
     };

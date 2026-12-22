@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 import json
 import os
@@ -12,6 +13,7 @@ import code_ownership
 import compaction_handoff
 import delegation_policy
 import harnesses
+import headless_session
 import linear_review
 import local_review
 import orc_context
@@ -21,6 +23,7 @@ import phase_routing
 import power_mode
 import project_settings
 import run_chat
+import run_control
 import run_relationships
 import ship_when_done
 import skill_commands
@@ -96,19 +99,18 @@ def ship_when_done_context(meta, run_dir, config_dir=None):
             or Path(run_dir).name != meta.get("runId")):
         return ""
     run_id = meta["runId"]
+    if ship_when_done.choice_enabled(run_dir, config_dir=config_dir):
+        return (f"Ship when done is on for run {run_id}. At the end of Build, "
+                "run `orc-delivery-authority review` to validate the evidence and open the Ship gate. "
+                "Review hands the build to Orc, which delivers it if the choice is still on. "
+                "If project instructions forbid that delivery, add `--no-handoff` to review.")
+    if run_relationships.has_launch_delivery(run_dir, meta, config_dir=config_dir):
+        return (f"The composer recorded Ship for run {run_id}. Use `orc-delivery-authority review` "
+                "at the end of Build: it hands the build to Orc, which rechecks the saved choice. "
+                "If project instructions forbid that delivery, add `--no-handoff` to review.")
     if meta.get("phase") == "ship-review":
         return (f"Run {run_id} is at local Ship review. A delivery requires a fresh manual Ship "
                 "action. Use `orc-delivery-authority review` again after any requested edits.")
-    if (ship_when_done.choice_enabled(run_dir)
-            and project_settings.offer_ship_when_done(project_settings.read_config(config_dir))):
-        return (f"Ship when done is on for run {run_id}. Orc recorded the user's advance Ship "
-                f"choice in {Path(run_dir) / ship_when_done.CHOICE_FILE}. At the end of Build, "
-                "run `orc-delivery-authority ship` to validate the evidence and open the advance-choice "
-                "Ship gate. Orc checks the current choice at the gate and handles the project's "
-                "configured Ship action if it is still enabled. The agent stops at the gate.")
-    if run_relationships.has_launch_delivery(run_dir, meta):
-        return (f"The composer recorded Ship for run {run_id}. Use `orc-delivery-authority ship` "
-                "at the end of Build. Orc rechecks the saved choice before delivery.")
     return (f"Ship when done is off for run {run_id}. Use `orc-delivery-authority review` "
             "to publish the checked build for a manual Ship decision.")
 
@@ -188,6 +190,18 @@ def _plugin_turn_guidance(config_dir, meta):
     return "\n\n".join(lines)
 
 
+# Keep this outside plugin contributions so a disabled plugin is discoverable.
+CLOUDFLARE_GUIDANCE = (
+    "Start every Cloudflare task with Orc's bundled Cloudflare plugin. If disabled or disconnected, "
+    "point the user to Settings → Plugins → Cloudflare. Never enable it yourself or ask for credentials. "
+    "Check `orc-cloudflare sites`, then `orc-cloudflare status` for the run. Read `orc-cloudflare log` "
+    "for Workers Builds or the run's deploy.log for local failures. Redact secrets. "
+    "Deploy and Retry can publish. Require explicit authorization for writes and verify the account, "
+    "Worker, branch and deploy owner first. For gaps (Pages, DNS, Access, secrets, rollbacks, new sites "
+    "or unsupported migrations), explain the limit and the least-privileged approved procedure."
+)
+
+
 def turn_policy(meta, *, run_dir=None, config_dir=None):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
     unplaced = no_project(meta)
@@ -199,6 +213,8 @@ def turn_policy(meta, *, run_dir=None, config_dir=None):
              "" if unplaced else code_ownership.hook_context(meta, cfg),
              power_mode.hook_context(meta.get("runId") if isinstance(meta, dict) else None, meta),
              chat_settings.hook_context(meta),
+             run_control.hook_context(meta),
+             CLOUDFLARE_GUIDANCE,
              (f"After an authorized push that triggers a cloud build, record it from the pushed checkout with "
               f"orc-watch-deployment --run-id {meta['runId']} --branch <pushed-branch> --commit <full-sha> "
               "--provider <cloudflare|vercel|actions>. For a manual workflow dispatch also pass "
@@ -307,6 +323,10 @@ HEADLESS = ("This run is headless: every turn is a non-interactive process with 
             "aborts hung subprocesses with process-tree diagnostics, and returns structured JSON. "
             "For single hang-prone checks, pass `--stall-timeout <seconds>` to `orc-batch` or "
             "`orc-check run`.\n\n"
+            "Wrap heavy render jobs only (Blender, large GPU captures or frame batches) in "
+            "`orc-render -- <command> ...` so concurrent runs share one slot. Respect its "
+            "ORC_RENDER_THREADS budget. Bricks already takes the slot. Leave ordinary commands "
+            "and tests outside it.\n\n"
             "On macOS, never run broad `find` scans over `$HOME`, `~/Library/Containers`, or "
             "`~/Library/Group Containers`: macOS attributes them to Orc and pops up repeated "
             "\"access data from other apps\" permission dialogs. Search specific project directories "
@@ -394,6 +414,48 @@ def launch_prompt(meta, run_dir, entry, arguments, policy=None, *, config_dir=No
     return wrap(context, "%s %s" % (entry, arguments))
 
 
+def opus_check_guidance(meta, model):
+    if (model not in ("claude-opus-5-6", "claude-opus-5-6[1m]")
+            or not headless_session.is_headless(meta) or meta.get("harness") != "claude"
+            or not delegation_policy.active(meta) or delegation_policy.is_persistent_run(meta)
+            or no_project(meta) or meta.get("designMode")):
+        return ""
+    route, phase = meta.get("route"), meta.get("phase")
+    if route == "planning-session" and phase == "planning":
+        scope = ("Keep prototype checks to the decisions still open. Leave wider regression "
+                 "testing for Build. Finish at the plan gate.")
+    elif route in (None, "minimal-shell") and phase in ("launching", "clarification", "build"):
+        scope = ("If building, group related fixes, address in-scope review findings and measure "
+                 "required targets before final verification. Follow the project's test selection "
+                 "and reuse valid passes where allowed. Once the requested work and required proof "
+                 "pass at the final commit, go to Ship review without extra polish or unrelated fixes.")
+    else:
+        return ""
+    return (
+        f"{scope} After a context summary, use recorded results and read only missing details. "
+        "Describe repeated tests as test cases or stress iterations. Name tests that passed on retry. "
+        "Move on if unrelated. If unsure, try one focused diagnostic using the trace or code, "
+        "without looping the test. If still unclear, report the uncertainty and return to the request. "
+        "Investigate evidence of regressions, including in shared code. Always complete required "
+        "checks and explicit stress tests or investigations."
+    )
+
+
+def start_project_turn(meta, run_dir, *, agent, argv, prompt, env, extra_context="", **options):
+    """Use the final command after phase routing for both Claude and its test processes."""
+    if agent == "claude":
+        guidance = opus_check_guidance(meta, run_chat.launch_model(argv))
+        if guidance:
+            extra_context = "\n\n".join(filter(None, (extra_context, guidance)))
+            env = {**env, "ORC_TEST_RETRY_GUIDANCE": "1"}
+    if extra_context:
+        if prompt.startswith("<orc-context>\n"):
+            prompt = prompt.replace("\n</orc-context>", "\n\n" + extra_context + "\n</orc-context>", 1)
+        else:
+            prompt = wrap(extra_context, prompt)
+    return headless_session.start_turn(run_dir, agent=agent, argv=argv, prompt=prompt, env=env, **options)
+
+
 def imported_conversation(meta, run_dir):
     """The context for the first turn of a fresh session on a run imported
     from another app, or None. Its earlier conversation is a file in the run."""
@@ -465,7 +527,10 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
     curl = "curl -sS -X POST http://127.0.0.1:4173/runs/%s/follow-up -H 'Content-Type: application/json' --data %s"
     work = {"text": message, **({"takeOver": True} if (question or reopenable) else {})}
     work_curl = curl % (rid, shlex.quote(json.dumps(work)))
-    child_curl = curl % (rid, shlex.quote(json.dumps({"text": message, "newRun": True})))
+    child_request = {"text": message, "newRun": True}
+    if run_chat.needs_follow_up_task(message):
+        child_request.update(task="<agreed task>", project="<configured project>")
+    child_curl = curl % (rid, shlex.quote(json.dumps(child_request)))
     quiz_curl = curl % (rid, shlex.quote(json.dumps({"text": message, "mode": "orc-plan-session"})))
     diagram = "" if not question else (
         "\n- DIAGRAM: the message asks only to draw or update this run's own "
@@ -525,8 +590,8 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             "to keep it in this run — do NOT reopen or start a child yet. Briefly suggest "
             "in Chat starting a separate run (carrying this run's context) and ask whether "
             "they want a separate run or want to keep it in this run for context. If they "
-            "choose a separate run, start one with this command, then print "
-            "[Open run](http://127.0.0.1:4173/#<childRunId>) and stop:\n"
+            "choose a separate run, fill in the child task and project as described below. "
+            "Use this template and link the child only on success:\n"
             "  {child_curl}\n"
             "  If they choose to keep it in this run, run the reopen command above (`takeOver: true`).\n"
             "  Its `\"newRun\": true` starts a run of its own even while another run "
@@ -575,6 +640,14 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         "Classification rule in {question_runs}{in_chat_rule}:\n"
         "{in_chat}"
         "{work_section}"
+        "  For separate work, keep the original text and attachments. Set newRun to true, "
+        "add task (the complete request this conversation agreed on) and project (the intended "
+        "configured folder name or path, omitted only for No project). Replace any placeholders. "
+        "Expand replies like 'yeah' using the proposal the user accepted. The child cannot see "
+        "this chat. Never infer work from old artifacts. If the task or destination remains "
+        "ambiguous, ask first. On follow_up_task_required supply the resolved fields. "
+        "On duplicate-run link the matching run and stop unless the user explicitly requests "
+        "a duplicate (allowDuplicate: true). Only report a launch after checking the response.\n"
         "- QUIZ: the message asks you to quiz, grill, or question the user, "
         "such as \"quiz me on what we'd build\". Orc's planning session does "
         "that: its questions open in Answer mode, so never write the questions "
@@ -653,14 +726,16 @@ def _build_continued_answer(rid, run_dir, *, reopened=False, no_project=False):
                 "say which project to start it in, rather than picking one."
                 % (rid, run_relationships.run_workspace(run_dir), os.path.join(
                     run_dir, run_relationships.FOLLOW_UP_BRIEF), run_dir))
-    branch_note = (
-        " using a fresh branch name off the default branch (distinct from any previously merged branch)"
-        if reopened else ""
+    setup = (
+        "the existing run title for --title (use a short summary of the original request if "
+        "the title is blank or over 80 characters) and a fresh branch name off the default branch "
+        "(distinct from any previously merged branch)"
+        if reopened else "a real title and branch"
     )
     return ("follow %s as `/orc:run --launch-run %s`: take the change route for this "
-            "existing run with `orc-worktree start-minimal --run-dir %s` and a real title "
-            "and branch%s, which freezes %s. Its request is that brief and this conversation."
-            % (skill_commands.SKILLS / "orc/SKILL.md", rid, run_dir, branch_note,
+            "existing run with `orc-worktree start-minimal --run-dir %s` and %s, which freezes "
+            "%s. Its request is that brief and this conversation."
+            % (skill_commands.SKILLS / "orc/SKILL.md", rid, run_dir, setup,
                os.path.join(run_dir, run_relationships.FOLLOW_UP_BRIEF)))
 
 
@@ -692,8 +767,49 @@ def continued_answer_context(meta, run_dir):
         no_project=no_project(meta))
 
 
+def restored_context(meta, run_dir=None):
+    """A run the user restored after Cancel: its session may still hold the
+    stop-work notice, which no longer applies. Only the first turn after the
+    restore carries it, so it cannot outweigh a later stop in chat."""
+    if not meta.get("restoredAt") or meta.get("status") == "cancelled":
+        return None
+    started = _instant(headless_session.last_turn_started(run_dir)) if run_dir else None
+    restored = _instant(meta["restoredAt"])
+    if started and restored and started >= restored:
+        return None
+    return ("The user cancelled this run and then restored it (%s), so it is live again at "
+            "phase `%s`, status `%s`. Ignore any earlier notice to stop work on it and carry on "
+            "from its files." % (meta["restoredAt"], meta.get("phase") or "unknown",
+                                  meta.get("status") or "unknown"))
+
+
+def _instant(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+INTERRUPTED_MESSAGE_LIMIT = 8000
+
+
+def interrupted_context(messages):
+    """The messages a newer one interrupted, so the agent answers them too."""
+    blocks = "\n\n".join(
+        "<interrupted-message>\n%s\n</interrupted-message>"
+        # The message must not close the context block it sits in.
+        % run_chat.clip(message, INTERRUPTED_MESSAGE_LIMIT).replace("</orc-context>", "<\\/orc-context>")
+        for message in messages)
+    return ("[orc hook] The user's new message interrupted your work on what they sent before it, "
+            "and you had not replied yet. They did not press Stop, so the earlier request still "
+            "stands. Handle it together with the new message, including in any work you start or "
+            "hand to another run, and cover both in your reply. Leave it out only when the new "
+            "message replaces, answers or cancels it. Check what you already did before repeating "
+            "a step. Sent before, oldest first:\n\n" + blocks)
+
+
 def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, handoff_checkpoint=None,
-                run_dir=None, config_dir=None, embed_skill=False, fresh_session=False):
+                run_dir=None, config_dir=None, embed_skill=False, fresh_session=False, interrupted=()):
     cfg = _config_dir(run_dir=run_dir, config_dir=config_dir)
     follow_up = answer_follow_up_context(meta, text, run_dir=run_dir, config_dir=cfg)
     skill = skill_commands.orc_skill_path(text) if follow_up is None else None
@@ -710,7 +826,12 @@ def turn_prompt(meta, text, policy=None, *, rescue_checkpoint=None, handoff_chec
         parts.append(continued_answer_context(meta, run_dir))
     if follow_up is not None:
         parts.append(follow_up)
+    if interrupted:
+        parts.append(interrupted_context(interrupted))
     parts.append(HEADLESS)
+    restored = restored_context(meta, run_dir)
+    if restored:
+        parts.append(restored)
     if skill:
         if embed_skill:
             parts.append("This message invokes an Orc skill. Use the rest of the message as its "

@@ -9,6 +9,7 @@ step, Start run returns.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 
@@ -47,13 +48,30 @@ def is_standing_meta(meta, *, allow_question=False):
     return True
 
 
+@functools.lru_cache(maxsize=2048)
+def _realpath(raw):
+    return os.path.realpath(os.path.expanduser(raw))
+
+
 def _canonical_project(meta):
     if not isinstance(meta, dict) or meta.get("noProject"):
         return None
     raw = meta.get("mainRepoPath") or meta.get("repoPath")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    return os.path.realpath(os.path.expanduser(raw))
+    return _realpath(raw)
+
+
+def build_project_index(metas):
+    """Group standing non-question runs by canonical project path once per scan."""
+    by_repo = {}
+    for cid, cmeta in (metas or {}).items():
+        if not is_standing_meta(cmeta, allow_question=False):
+            continue
+        repo = _canonical_project(cmeta)
+        if repo:
+            by_repo.setdefault(repo, []).append((cid, cmeta))
+    return by_repo
 
 
 def referenced_step_numbers(text):
@@ -149,8 +167,11 @@ def _match_plan_siblings(run_id, task, rel_children, metas, read_prompt):
             if (isinstance(row, dict)
                     and row.get("sourceRunId") == plan_id
                     and type(row.get("planStep")) is int
-                    and row.get("planStep") != own_step):
-                by_step.setdefault(row["planStep"], []).append(row)
+                    and row.get("childRunId") != run_id):
+                # A run that builds one repository's steps answers to each.
+                for step in run_relationships.plan_row_steps(row):
+                    if step != own_step:
+                        by_step.setdefault(step, []).append(row)
         if not by_step:
             continue
 
@@ -275,7 +296,8 @@ def _match_plan_siblings(run_id, task, rel_children, metas, read_prompt):
     return [], [], plan_root_ids
 
 
-def _match_existing_runs(run_id, meta, task, rel_children, metas, excluded_ids, read_prompt):
+def _match_existing_runs(run_id, meta, task, rel_children, metas, excluded_ids, read_prompt,
+                         same_project_candidates=None):
     """Match a follow-up outside a plan group: explicit ID, child/sibling, or strong same-project."""
     # 2a. Explicit run ID mentioned in the follow-up text.
     explicit = []
@@ -331,19 +353,25 @@ def _match_existing_runs(run_id, meta, task, rel_children, metas, excluded_ids, 
     run_repo = _canonical_project(meta)
     if not run_repo:
         return []
+    if same_project_candidates is None:
+        candidates = [
+            (cid, cmeta) for cid, cmeta in (metas or {}).items()
+            if cid != run_id and cid not in excluded_ids
+            and is_standing_meta(cmeta, allow_question=False)
+            and _canonical_project(cmeta) == run_repo
+        ]
+    else:
+        candidates = [
+            (cid, cmeta) for cid, cmeta in same_project_candidates
+            if cid != run_id and cid not in excluded_ids
+        ]
     best = None
-    for cid, cmeta in (metas or {}).items():
-        if cid == run_id or cid in excluded_ids:
-            continue
-        if not is_standing_meta(cmeta, allow_question=False):
-            continue
-        if _canonical_project(cmeta) != run_repo:
-            continue
+    for cid, cmeta in candidates:
         hit = opened_runs.match_candidate(task, {
             "title": cmeta.get("title") or "",
             "prompt": read_prompt(cid),
             "prUrl": cmeta.get("prUrl"),
-        })
+        }, repo_name=run_repo)
         if hit and hit["score"] >= SAME_PROJECT_MIN_SCORE:
             rank = (hit["score"], cid)
             if best is None or rank > best[0]:
@@ -351,7 +379,8 @@ def _match_existing_runs(run_id, meta, task, rel_children, metas, excluded_ids, 
     return [best[1]] if best is not None else []
 
 
-def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=None, metas=None, read_prompt=None):
+def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=None, metas=None,
+                  read_prompt=None, project_index=None):
     """Build the UI step payloads, auto-linking open follow-ups whose runs exist."""
     metas = metas if isinstance(metas, dict) else {}
     prompt_of = read_prompt or (lambda _rid: "")
@@ -359,6 +388,8 @@ def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=Non
         row.get("sourceRunId") for row in (rel_children or ())
         if isinstance(row, dict) and row.get("childRunId") == run_id and row.get("sourceRunId")
     }
+    same_project_candidates = None
+    same_project_loaded = False
     resolved = []
     for step in raw_steps or ():
         entry = {
@@ -382,9 +413,24 @@ def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=Non
                 matched_runs, matched_waiting, plan_roots = _match_plan_siblings(
                     run_id, task, rel_children, metas, prompt_of)
                 if not matched_runs and not matched_waiting:
+                    if not same_project_loaded:
+                        same_project_loaded = True
+                        run_repo = _canonical_project(meta)
+                        if run_repo:
+                            if project_index is not None:
+                                same_project_candidates = project_index.get(run_repo, ())
+                            else:
+                                same_project_candidates = [
+                                    (cid, cmeta) for cid, cmeta in metas.items()
+                                    if cid != run_id and is_standing_meta(cmeta, allow_question=False)
+                                    and _canonical_project(cmeta) == run_repo
+                                ]
+                        else:
+                            same_project_candidates = ()
                     matched_runs = _match_existing_runs(
                         run_id, meta, task, rel_children, metas,
-                        parent_ids | plan_roots, prompt_of)
+                        parent_ids | plan_roots, prompt_of,
+                        same_project_candidates=same_project_candidates)
                 if matched_runs or matched_waiting:
                     entry["state"] = "done"
                     entry["doneBy"] = DONE_BY_EXISTING

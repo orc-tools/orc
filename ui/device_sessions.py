@@ -76,29 +76,29 @@ def _write(path, devices):
 
 def public(device):
     found = {key: device.get(key) for key in (
-        "id", "name", "method", "createdAt", "lastSeenAt", "lastIp", "login", "tailscaleLogin")}
+        "id", "name", "method", "createdAt", "lastSeenAt", "lastIp", "login", "legacyLogin")}
     found["push"] = bool(device.get("push"))
     return found
 
 
-def _create(path, method, user_agent, ip, login, tailscale_login, now):
+def _create(path, method, user_agent, ip, login, legacy_login, now):
     if method not in METHODS:
         raise ValueError("unknown sign-in method")
     now = time.time() if now is None else now
     token = secrets.token_urlsafe(32)
     device = {"id": secrets.token_hex(8), "tokenHash": token_hash(token), "name": device_name(user_agent),
               "method": method, "createdAt": now, "lastSeenAt": now, "lastIp": ip,
-              "login": login, "tailscaleLogin": tailscale_login}
+              "login": login, "legacyLogin": legacy_login}
     devices = _read(path)
     devices.append(device)
     _write(path, devices)
     return token, device
 
 
-def create(path, method, user_agent, ip, login=None, tailscale_login=None, now=None):
+def create(path, method, user_agent, ip, login=None, legacy_login=None, now=None):
     """A new session; returns (cookie token, its public record)."""
     with _lock:
-        token, device = _create(path, method, user_agent, ip, login, tailscale_login, now)
+        token, device = _create(path, method, user_agent, ip, login, legacy_login, now)
     return token, public(device)
 
 
@@ -121,20 +121,20 @@ def find_by_id(path, device_id):
     return None
 
 
-def seen(path, device, ip, tailscale_login=None, now=None):
+def seen(path, device, ip, legacy_login=None, now=None):
     """Records a request, writing at most once a minute per device unless its
     address changed."""
     now = time.time() if now is None else now
     if (now - (device.get("lastSeenAt") or 0) < SEEN_EVERY and device.get("lastIp") == ip
-            and (not tailscale_login or device.get("tailscaleLogin") == tailscale_login)):
+            and (not legacy_login or device.get("legacyLogin") == legacy_login)):
         return
     with _lock:
         devices = _read(path)
         for item in devices:
             if item.get("id") == device.get("id"):
                 item.update(lastSeenAt=now, lastIp=ip)
-                if tailscale_login:
-                    item["tailscaleLogin"] = tailscale_login
+                if legacy_login:
+                    item["legacyLogin"] = legacy_login
                 _write(path, devices)
                 return
 
@@ -199,7 +199,7 @@ def _legacy_secret(secret_path):
         return ""
 
 
-def upgrade_legacy(path, secret_path, cookie, user_agent, ip, tailscale_login=None, now=None):
+def upgrade_legacy(path, secret_path, cookie, user_agent, ip, legacy_login=None, now=None):
     """The session that replaces a phone's old shared-secret cookie, or
     (None, None) once the cookie no longer matches the secret. Checked under
     the lock revoke_all takes, so a sign-out that rotates the secret first
@@ -216,7 +216,7 @@ def upgrade_legacy(path, secret_path, cookie, user_agent, ip, tailscale_login=No
         device = find(path, cached[0]) if cached else None
         if device:
             return cached[0], device
-        token, device = _create(path, "legacy", user_agent, ip, None, tailscale_login, now)
+        token, device = _create(path, "legacy", user_agent, ip, None, legacy_login, now)
         _legacy[key] = (token, now + LEGACY_REUSE)
     return token, device
 
@@ -278,3 +278,19 @@ def revoke_all(path):
         callbacks = set().union(*_sockets.values())
         _sockets.clear()
     _close(callbacks)
+
+
+def connect(path, device, sid, host, account):
+    """Rotate the cookie on each key proof. Keep push registration for this device only."""
+    token = secrets.token_urlsafe(32)
+    with _lock:
+        devices = _read(path)
+        old = next((item for item in devices if item["id"] == device["id"]), {})
+        record = dict(device, method="connect", host=host, account=account, sid=sid,
+                      createdAt=time.time(), lastSeenAt=time.time(), tokenHash=token_hash(token))
+        if old.get("push") and old.get("fingerprint") == device["fingerprint"]:
+            record["push"] = old["push"]
+        _write(path, [item for item in devices if item["id"] != device["id"]] + [record])
+        callbacks = _sockets.pop(device["id"], set())
+    _close(callbacks)
+    return token

@@ -259,7 +259,8 @@ class Service:
         # Sync is for a project's own servers: an environment gives none to an agent.
         lacking = self.changes.lacking(project, [target['row'] for target in targets]) if environment is None else {}
         servers = [{**self.public(target, tab),
-                    **({'lacks': [agent['label'] for agent in lacking[target['id']]]} if target['id'] in lacking else {})}
+                    **({'lacks': [agent['label'] for agent in lacking[target['id']]],
+                        'lacking': [agent['id'] for agent in lacking[target['id']]]} if target['id'] in lacking else {})}
                    for target in targets]
         reply = {'servers': servers, 'setups': [], 'more': False,
                  'project': self.describe(project), 'agents': self.agents(),
@@ -267,6 +268,9 @@ class Service:
         if environment is not None:
             reply.update(environment=self.public_environment(self.environments.require(environment)),
                          chatAgents=self.chats.agents())
+        elif project != agents_module.GLOBAL:
+            # A folder's agents load Global's servers too, so its list names them.
+            reply['inherited'] = [row['name'] for row in self.reader.rows(agents_module.GLOBAL)]
         return reply
 
     def setup_options(self, handler):
@@ -318,7 +322,8 @@ class Service:
 
     def change_agents(self, handler, server_id, verb):
         """Adds a server to the ticked agents, edits or removes it on them,
-        or syncs one server or the whole project to the agents that lack it."""
+        or syncs one server or the whole project to the agents that lack it,
+        or only to the ticked ones when it names any."""
         project = self.query(handler)[1]
         if self.environment_of(project) is not None:
             raise store_module.StoreError('A throwaway environment gives no agent a server. Change one from its project.')
@@ -331,7 +336,10 @@ class Service:
         was = self.target(project, server_id) if server_id and verb != 'sync' else None
         try:
             if verb == 'sync':
-                result = self.changes.sync(project, server_id)
+                # No list syncs to every agent that lacks it; a list, even an
+                # empty one, names the only agents to change.
+                listed = isinstance(data.get('agents'), list)
+                result = self.changes.sync(project, server_id, ticked if listed else None)
             elif verb == 'remove':
                 result = self.changes.remove(project, server_id, ticked)
             elif server_id:
@@ -565,7 +573,7 @@ class Service:
         except mcp_oauth.OAuthError as error:
             handler.json_error(502, str(error), True)
         except (keychain_secrets.SecretError, OSError):
-            handler.json_error(503, 'The Keychain or config.json is unavailable. Try again.', True)
+            handler.json_error(503, f'The {keychain_secrets.STORE} or config.json is unavailable. Try again.', True)
         return True
 
     def respond(self, handler, payload, status=200):
@@ -680,7 +688,7 @@ class Service:
 
     def callback(self, handler, query):
         if not handler._secret_entry_local():
-            handler.json_error(403, 'Sign in to MCP servers from Orc on this Mac.', False)
+            handler.json_error(403, 'Sign in to MCP servers from Orc on this computer.', False)
             return True
         state = (query.get('state') or [''])[0]
         with self.lock:

@@ -482,7 +482,16 @@
   function postOverlay() {
     let shapes = [];
     let labels = [];
-    if (state.mode !== 'off') {
+    const message = { event: 'overlay' };
+    if (state.mode === 'annotate') {
+      const target = state.marked?.isConnected ? state.marked : state.hovered;
+      if (target?.isConnected) {
+        const rect = rectOf(target.getBoundingClientRect());
+        if (target === state.marked) message.anchor = { node: idOf(target), rect };
+        const radius = px(getComputedStyle(target).borderTopLeftRadius);
+        shapes.push({ kind: 'outline', x: rect.x - 3, y: rect.y - 3, width: rect.width + 6, height: rect.height + 6, radius: radius + 3 });
+      }
+    } else if (state.mode !== 'off') {
       const selected = state.selected?.isConnected ? state.selected : null;
       const measuring = state.measuring?.isConnected ? state.measuring : null;
       if (selected && measuring && measuring !== selected) {
@@ -495,12 +504,12 @@
         ];
       } else {
         const focus = state.marked?.isConnected ? state.marked : state.hovered?.isConnected ? state.hovered : null;
-        if (focus && state.mode === 'annotate') shapes = [outline(focus)];
-        else if (focus) shapes = boxShapes(focus);
+        if (focus) shapes = boxShapes(focus);
         if (selected && selected !== focus) shapes.push(outline(selected));
       }
     }
-    const message = { event: 'overlay', shapes, labels };
+    message.shapes = shapes;
+    message.labels = labels;
     const key = JSON.stringify(message);
     if (key === lastOverlay) return;
     lastOverlay = key;

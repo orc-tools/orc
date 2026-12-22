@@ -1,5 +1,7 @@
 """The Vaults page's routes, and the thread that runs each vault's
 automations, both only while the plugin is enabled."""
+import contextlib
+import functools
 import html
 import json
 import re
@@ -8,15 +10,23 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import claude_accounts
+import model_defaults
+import model_upgrades
 
-from . import vault_build, vault_store, vault_sync
+from . import vault_board, vault_build, vault_store, vault_sync, vault_widgets
 
 PREFIX = "/api/vaults"
+# The board's own routes start with a dot, which no vault's slug can, so a vault
+# called "board" or "manager" keeps all of its routes.
+BOARD = PREFIX + "/.board"
+MANAGER = PREFIX + "/.manager"
+MANAGER_UNDO = MANAGER + "/undo"
 # A note is at most 256 KB, and JSON escaping can double it.
 BODY_LIMIT = 2 * vault_store.NOTE_MAX_BYTES + 16 * 1024
 NOTE = re.compile(r"/api/vaults/([a-z0-9-]+)/notes/(.+?)(/delete)?")
 PAGE = re.compile(r"/api/vaults/([a-z0-9-]+)/page/(.*)")
 FRAME = re.compile(r"/api/vaults/([a-z0-9-]+)/frame")
+PAGE_STATE = re.compile(r"/api/vaults/([a-z0-9-]+)/page-state")
 PROPOSAL = re.compile(r"/api/vaults/([a-z0-9-]+)/proposals/([a-f0-9]{32})/(approve|dismiss)")
 AUTOMATION = re.compile(r"/api/vaults/([a-z0-9-]+)/automations/([a-z0-9-]+)")
 # A vault's own app, for a phone's home screen: its page and the box, at an
@@ -25,7 +35,7 @@ STANDALONE = re.compile(r"/vault/([a-z0-9-]+)(/manifest\.webmanifest)?")
 APP_FILES = {"vault-app.js": "text/javascript", "vault-app.css": "text/css", "vault-helpers.js": "text/javascript"}
 APP_FILE = re.compile(r"/vault-app/([a-z-]+\.(?:js|css))")
 HERE = Path(__file__).resolve().parent
-VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync)?")
+VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync|/wins|/talking-points)?")
 HISTORY_SHOWN = 20
 HOST = re.compile(r"[A-Za-z0-9.\-\[\]:]{1,255}\Z")
 HEAD = re.compile(r"<head(?:\s[^>]*)?>", re.I)
@@ -148,10 +158,18 @@ def with_mode(text, mode):
     return text[:at] + "<html%s>" % attribute + text[at:]
 
 
-def framed(body, slug, mode=None):
+def state_tag(state):
+    """What the page saved about itself, for page-script.js to take up as the
+    page's localStorage. ``<`` is escaped so nothing in it can close the tag."""
+    text = json.dumps(state or {}, ensure_ascii=False).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return '<script type="application/json" id="orc-vault-state">%s</script>' % text
+
+
+def framed(body, slug, mode=None, state=None):
     """A page's HTML as the frame holds it: Orc's mode, files beside it found
-    by their names, its links handed to Orc to open, and the orcVault bridge."""
-    lead = '<base href="/api/vaults/%s/page/">%s' % (slug, LEAD)
+    by their names, its links handed to Orc to open, the orcVault bridge, and
+    what the page saved about itself."""
+    lead = '<base href="/api/vaults/%s/page/">%s%s' % (slug, state_tag(state), LEAD)
     text = with_mode(body.decode("utf-8", "replace"), mode)
     for pattern in (HEAD, HTML_OPEN, DOCTYPE):
         match = pattern.search(text)
@@ -170,6 +188,10 @@ class Service:
         config_dir = context.get("config_dir")
         self.sync = vault_sync.Sync(self.store, config_dir() if callable(config_dir) else context["home"] / ".orc",
                                     building=self.builder.building)
+        # Other plugins' widgets, and the next 1:1, come through core; both
+        # are empty while the plugins behind them are off.
+        self.board = vault_board.Board(self.store, offered=context.get("plugin_vault_widgets"),
+                                       one_to_one=context.get("calendar_one_to_one"))
         self._stop = threading.Event()
         self._threads = []
         self.builder.managed = lambda: bool(context.get("automation_provider", lambda _: None)("automations"))
@@ -249,7 +271,7 @@ class Service:
         # behind a dark page and a page that asks prefers-color-scheme hears it.
         scheme = ":root{color-scheme:%s}" % mode if mode in MODES else ""
         wrapper = WRAPPER % {"title": html.escape("%s page" % name, quote=True), "sandbox": SANDBOX,
-                             "scheme": scheme, "page": html.escape(framed(body, slug, mode), quote=True)}
+                             "scheme": scheme, "page": html.escape(framed(body, slug, mode, self.store.page_state(slug)), quote=True)}
         return self._send(handler, slug, wrapper.encode("utf-8"), "text/html")
 
     def serve_app(self, handler, match):
@@ -290,7 +312,7 @@ class Service:
         return True
 
     def phone_url(self):
-        """Orc's private Tailscale address while phone access is on, else None."""
+        """Orc's private Orc Connect address while phone access is on, else None."""
         found = self.context.get("phone_url")
         try:
             return found() if callable(found) else None
@@ -308,12 +330,35 @@ class Service:
         return {**self.store.detail(slug), "build": build, "history": self.store.history(slug, HISTORY_SHOWN),
                 "accounts": claude_accounts.available(), "phoneUrl": self.phone_url(), "sync": self.sync.status(slug)}
 
+    @staticmethod
+    def default_model():
+        """What a new vault builds with when the dialog names no model."""
+        return model_defaults.default("claude", vault_store.DEFAULT_MODEL)
+
+    def model_places(self, _config):
+        """Each vault's own model, for a model upgrade to move."""
+        found = []
+        for slug in self.store.slugs():
+            with contextlib.suppress(vault_store.VaultError):
+                model = self.store.saved_model(slug)
+                if model:
+                    found.append(model_upgrades.stored_place(
+                        "vaults", "Vaults", "claude", model,
+                        functools.partial(self.store.move_model, slug), items=[self.store.name(slug)]))
+        return found
+
+    def listing(self):
+        """The Vaults page: the vaults, their widget board, and what the New
+        vault dialog starts on (the defaults) and offers (the logins)."""
+        vaults = self.listed()
+        return {"vaults": vaults, "board": self.board.view(vaults), "templates": vault_store.templates(),
+                "root": str(self.store.root),
+                "defaults": {"model": self.default_model(), "effort": vault_store.DEFAULT_EFFORT},
+                "accounts": claude_accounts.available()}
+
     def get(self, path):
         if path == PREFIX:
-            # The New vault dialog starts on the defaults and offers the logins.
-            return 200, {"vaults": self.listed(), "templates": vault_store.templates(), "root": str(self.store.root),
-                         "defaults": {"model": vault_store.DEFAULT_MODEL, "effort": vault_store.DEFAULT_EFFORT},
-                         "accounts": claude_accounts.available()}
+            return 200, self.listing()
         match = NOTE.fullmatch(path)
         if match and not match[3]:
             return 200, {"note": self.store.read_note(match[1], match[2])}
@@ -328,12 +373,30 @@ class Service:
             only(data, "order")
             store.reorder(data["order"])
             return 200, {"vaults": self.listed()}
+        if path == BOARD:
+            only(data, *vault_board.CHANGE_FIELDS)
+            self.board.change(data, self.listed())
+            return 200, self.listing()
+        if path == MANAGER:
+            only(data, "prompt")
+            self.board.manage(data.get("prompt"), self.listed())
+            return 200, self.listing()
+        if path == MANAGER_UNDO:
+            only(data)
+            self.board.undo()
+            return 200, self.listing()
         if path == PREFIX:
             only(data, "name", "template", "purpose", "model", "effort", "account")
             check_account(data)
-            settings = {key: data[key] for key in ("model", "effort", "account") if key in data}
+            settings = {"model": self.default_model(),
+                        **{key: data[key] for key in ("model", "effort", "account") if key in data}}
             created = store.create(data.get("name"), data.get("template") or "blank", data.get("purpose"), settings)
             return 200, self.detail(created["vault"]["slug"])
+        match = PAGE_STATE.fullmatch(path)
+        if match:
+            only(data, "changes")
+            store.save_page_state(match[1], data.get("changes"))
+            return 200, {"ok": True}
         match = PROPOSAL.fullmatch(path)
         if match:
             only(data)
@@ -401,6 +464,20 @@ class Service:
         elif action == "/soul":
             only(data, "text", "baseMtime")
             store.save_soul(slug, data.get("text"), data.get("baseMtime"))
+        elif action in ("/wins", "/talking-points"):
+            # Typed into a widget on the Vaults page, which redraws from the list.
+            only(data, "text")
+            if action == "/wins":
+                vault_widgets.log_win(store, slug, data.get("text"), self.board.clock)
+                # The page takes the win up as it does an approved entry; one
+                # that cannot build now leaves it for the next build.
+                try:
+                    self.builder.absorb(slug)
+                except vault_store.VaultError:
+                    pass
+            else:
+                vault_widgets.add_talking_point(store, slug, data.get("text"), self.board.clock)
+            return 200, self.listing()
         elif action == "/notes":
             only(data, "path", "text")
             return 200, {"note": store.create_note(slug, data.get("path"), data.get("text") or "")}
@@ -418,6 +495,7 @@ class Service:
             self.builder.stop(slug)
             self.sync.forget(slug)
             store.delete(slug)
+            self.board.forget()
             return 200, {"vaults": self.listed()}
         else:
             only(data, "name")
@@ -436,7 +514,7 @@ class Service:
 
 def check_account(data):
     if data.get("account") not in (None, "", *claude_accounts.available()):
-        raise vault_store.invalid("That Claude login is not on this Mac.")
+        raise vault_store.invalid("That Claude login is not on this computer.")
 
 
 def only(data, *allowed):

@@ -42,7 +42,8 @@ TASK_TRANSITIONS = {
                 "observe_failure": "failed", "publish_success": "completed",
                 "publish_failure": "failed", "legacy_complete": "completed",
                 "legacy_interrupt": "interrupted", "cancel": "cancelled"},
-    "waiting": {"bind": "waiting", "observe_running": "running", "observe_waiting": "waiting",
+    "waiting": {"release_files": "launching", "bind": "waiting",
+                "observe_running": "running", "observe_waiting": "waiting",
                 "observe_failure": "failed", "publish_success": "completed",
                 "publish_failure": "failed", "legacy_complete": "completed",
                 "legacy_interrupt": "interrupted", "cancel": "cancelled"},
@@ -488,9 +489,48 @@ def prepare_launch(config_dir, parent_id, task_id):
         return copy.deepcopy(row)
 
 
+def waiting_for_files(row):
+    return row["state"] == "waiting" and bool(row.get("waitingForFiles")) and not row.get("childRunId")
+
+
+def prepare_file_turn(config_dir, parent_id, task_id, blockers, *, route_fast=None):
+    """Check earlier reservations and current owners under the same lock as the claim.
+
+    Only the caller that moves this task to launching may prepare its workspace.
+    A waiting child at a gate already owns its files and must never be relaunched.
+    """
+    with _locked_task(config_dir, parent_id, task_id) as (store, row):
+        waiting = waiting_for_files(row)
+        if row.get("childRunId") or row.get("launch") or not (waiting or row["state"] == "queued"):
+            return None
+        owners = []
+        earlier = True
+        for other in store["tasks"]:
+            if other is row:
+                earlier = False
+                continue
+            if other["parentRunId"] != parent_id or not has_live_work(other):
+                continue
+            if not earlier and (other["state"] == "queued" or waiting_for_files(other)):
+                continue
+            owners.append(other)
+        files, handles = blockers(row["request"]["files"], owners)
+        if files:
+            if waiting:
+                return None
+            row.update(state=_task_event(row, "observe_waiting", "prepare_file_turn"),
+                       waitingForFiles=files, blockedBy=handles, routeFast=route_fast, updatedAt=_now())
+        else:
+            event = "release_files" if waiting else "prepare"
+            row.update(state=_task_event(row, event, "prepare_file_turn"), updatedAt=_now())
+            row.pop("waitingForFiles", None)
+            row.pop("blockedBy", None)
+        return copy.deepcopy(row)
+
+
 def update_task(config_dir, parent_id, task_id, *, if_active=False, **changes):
     """Compatibility entry point for legacy question launches and their watch tick."""
-    allowed = {"state", "childRunId", "result", "delivery", "error", "workspace", "cancellationPending"}
+    allowed = {"state", "childRunId", "result", "delivery", "error", "workspace", "cancellationPending", "waitingForFiles", "blockedBy"}
     if set(changes) - allowed:
         raise ValueError("task identity cannot be changed")
     with _locked_task(config_dir, parent_id, task_id) as (store, row):
@@ -707,6 +747,7 @@ def waiting_on(config_dir, caller, row):
     with _wait_lock:
         _waits.setdefault(key, {})[token] = {
             "runId": row.get("childRunId"), "title": row["request"].get("title") or "worker",
+            "role": row["request"].get("kind") or "general",
             "since": _now(),
         }
     try:

@@ -12,7 +12,7 @@ import { waitForPaneClosed } from './session-close.js';
 import { bindControlTasks } from './control-tasks.js';
 import { reducedMotion } from './motion.js';
 import { MENTION_PAD, runMentionsIn } from './run-refs.js';
-import { modelLabel, runPauseActions, tasksRunning } from './run-presentation.js';
+import { canCancelRun, modelLabel, runPauseActions, tasksRunning } from './run-presentation.js';
 import { canRescueRun } from './run-rescue-state.js';
 import { loadStyles } from './lazy-css.js';
 let controlRenderGen = 0;
@@ -369,7 +369,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
       <legend class="settings-label"><h5 id="control-danger-title">Cancel or Delete</h5></legend>
       <p class="control-help">Destructive actions always ask for confirmation.</p>
       <div class="control-danger">
-        <orc-button data-control-cancel ${readOnly || isDone(meta) || meta.status === 'cancelled' ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Cancel Run…</orc-button>
+        <orc-button data-control-cancel ${!canCancelRun(meta) ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Cancel Run…</orc-button>
         <orc-button data-control-delete ${readOnly ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Delete Run…</orc-button>
       </div>
     </fieldset>
@@ -382,7 +382,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
     <fieldset class="settings-fieldset control-section">
       <legend class="settings-label"><h5 id="control-identity-title">Identity</h5></legend>
       <p class="control-help">Exact values, ready to copy.</p>
-      <dl class="control-copy-list">
+      <dl class="control-copy-list control-copy-list-flat">
         ${controlCopyRow('Main repository', meta.mainRepoPath || meta.repoPath)}
         ${controlCopyRow('Working path', meta.repoPath)}
         ${controlCopyRow('Branch', meta.branch)}
@@ -424,7 +424,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
     <fieldset class="settings-fieldset control-section">
       <legend class="settings-label"><h5 id="control-fork-title">Fork</h5></legend>
       <p class="control-help" id="control-fork-help">Opens a new run’s prompt with this run mentioned, so its agent can read this run’s context. Say what to do next, then send.</p>
-      <div class="control-actions"><orc-button data-control-fork variant="primary" size="compact" aria-describedby="control-fork-help">Fork into New Run</orc-button></div>
+      <div class="control-actions"><orc-button data-control-fork variant="ghost" size="compact" aria-describedby="control-fork-help">Fork into New Run</orc-button></div>
     </fieldset>
       </div>
     </section>

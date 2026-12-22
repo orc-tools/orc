@@ -62,6 +62,12 @@ STATUS = moves({
 })
 
 
+# Restore undoes Cancel, and only Restore may: the run takes back the status
+# it had, in the phase it was cancelled in.
+RESTORE_CALLER = "restore_run_now"
+RESTORED = ("running", "awaiting-gate", "escalated", "paused", "complete", "failed")
+
+
 def state(meta):
     return (meta.get("phase") or "unset", meta.get("status") or "unset")
 
@@ -83,6 +89,9 @@ def validate(before, after, *, owner, caller):
     context = dict(machine="run", owner=owner, caller=caller)
     # Historical delivery helpers could leave a merged run at its final gate.
     if status == next_status == "merged" and next_phase == "done" and phase in ("ship", "recap", "present"):
+        return
+    if (status == "cancelled" and caller == RESTORE_CALLER and next_phase == phase
+            and next_status in RESTORED and (next_phase == "done") == (next_status in SETTLED)):
         return
     if status in ("cancelled", "merged-to-parent"):
         refuse("run", owner, caller, before, after)
@@ -111,13 +120,14 @@ class Snapshot(dict):
         self.original = copy.deepcopy(dict(value))
 
 
-def write_meta(path, meta, *, caller, expected=None, receipt_field=None):
+def write_meta(path, meta, *, caller, expected=None, receipt_field=None, agent_title=None):
     """Commit changes under the per-run lock. expected is the original document
     when a helper replaces the entire metadata shape (e.g. question publication).
     """
     path = Path(path)
     with locked_run(path.parent):
-        write_locked(path, meta, caller=caller, expected=expected, receipt_field=receipt_field)
+        write_locked(path, meta, caller=caller, expected=expected, receipt_field=receipt_field,
+                     agent_title=agent_title)
 
 
 @contextlib.contextmanager
@@ -131,7 +141,8 @@ def locked_run(directory):
         os.close(fd)
 
 
-def write_locked(path, meta, *, caller, expected=None, original_bytes=None, receipt_field=None):
+def write_locked(path, meta, *, caller, expected=None, original_bytes=None, receipt_field=None,
+                 agent_title=None):
     owner = path.parent.name
     try:
         current = json.loads(path.read_bytes())
@@ -149,7 +160,7 @@ def write_locked(path, meta, *, caller, expected=None, original_bytes=None, rece
         if receipt_field is not None:
             # A remote action already succeeded. Record its receipt even when the
             # lifecycle moved, but only against the same ledger that authorized it.
-            if (receipt_field in ("phase", "status") or changed - {receipt_field}
+            if (agent_title or receipt_field in ("phase", "status") or changed - {receipt_field}
                     or original.get(receipt_field) != current.get(receipt_field)):
                 refuse("run", owner, caller, state(current), f"stale {receipt_field} receipt")
         elif state(current) != state(original):
@@ -160,6 +171,13 @@ def write_locked(path, meta, *, caller, expected=None, original_bytes=None, rece
                 value[key] = meta[key]
             else:
                 value.pop(key, None)
+    if agent_title:
+        # Check after merging concurrent edits so a rename wins even on an untitled reopen.
+        reopened = value.get("reopenedAt") or value.get("deliveryHistory")
+        title = value.get("title")
+        if not (reopened and isinstance(title, str) and title.strip()):
+            value["title"] = agent_title
+        value.pop("titlePending", None)
     before, after = state(current), state(value)
     validate(before, after, owner=owner, caller=caller)
     if before[0] != after[0] and after[0] == "verify" and value.get("lifecycleVersion") == 4:
@@ -191,6 +209,16 @@ def write_locked(path, meta, *, caller, expected=None, original_bytes=None, rece
 
 
 MODEL_SOURCES = {"self-report", "requested", "inherited"}
+GENERIC_LAUNCH_MODELS = {"unknown", "<synthetic>", "claude-code", "inherited"}
+
+
+def _inherited_launch_model(meta):
+    model = meta.get("launchModel")
+    if isinstance(model, str):
+        model = model.strip()
+        if model and model not in GENERIC_LAUNCH_MODELS:
+            return model
+    return None
 
 
 def record_models(run_dir, entries):
@@ -208,9 +236,16 @@ def record_models(run_dir, entries):
     if not isinstance(value, dict):
         raise ValueError("expected a JSON object")
     meta = Snapshot(value)
+    launch_model = _inherited_launch_model(meta)
     subagent_models = meta.setdefault("subagentModels", {})
+    recorded = []
     for phase, role, model, source in normalized:
+        # An inherited orchestrator row names the run's launch model, so an
+        # agent guessing a bare family like "gpt-6" cannot record the wrong id.
+        resolved = launch_model if (launch_model and role == "orchestrator" and source == "inherited") else model
         subagent_models.setdefault(phase, []).append(
-            {"role": role, "model": model, "source": source}
+            {"role": role, "model": resolved, "source": source}
         )
+        recorded.append((phase, role, resolved, source))
     write_meta(meta_path, meta, caller="orc-record-model")
+    return recorded

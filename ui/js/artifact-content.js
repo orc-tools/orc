@@ -3,13 +3,16 @@ import { artifactHtml, markdownHtml } from './markdown-render.js';
 import { planPageShows } from './plan-page-state.js';
 import { EVALS_REPORT } from './evals-state.js';
 import { onEvalsAction } from './dialogs.js';
+import { QA_KEY } from './qa-launch.js';
 import { MCP_KEY } from './mcp-state.js';
 import { REVIEW_KEY } from './pr-review-state.js';
 import { FACTORY_KEY, loadFactory, mountEvalsPage, mountMcp, mountPlanPage, mountReviewTab, unmountFactory, unmountMcp, unmountPlanPage, unmountReviewTab } from './secondary-screens.js';
 import { CHAT_KEY, mountChat } from './chat.js';
 import { renderControlCenter } from './control.js';
 import { loadStyles } from './lazy-css.js';
-import { $, IMG, TAB_LABELS, VID, adrLabel, announce, artifactPageUnloading, esc, externalizeLinks, fileUrl, highlightSeverity, pendingArtifactFocus, renderedArtifactKey, resolveRelativeUrls, setPendingArtifactFocus, styleTldrs, syncArtifactTheme, versionedFileUrl, CONTROL_KEY } from './core.js';
+import { showTabLoadError } from './chunk-load.js';
+import { $, IMG, TAB_LABELS, VID, adrLabel, announce, artifactPageUnloading, esc, externalizeLinks, fileUrl, highlightSeverity, mediaRoute, pendingArtifactFocus, renderedArtifactKey, resolveRelativeUrls, setPendingArtifactFocus, styleTldrs, syncArtifactTheme, versionedFileUrl, CONTROL_KEY } from './core.js';
+import { mediaKind } from './chat-timeline.js';
 
 // TESTABLE: artifact textarea drafts
 function artifactTextareaDraftKey(textarea, index) {
@@ -58,7 +61,7 @@ export async function loadFile(run, key, load) {
       const factory = await loadFactory();
       if (commitArtifactRender(load)) factory.mountFactory(run, c);
     } catch (error) {
-      if (artifactLoadCanWrite(load)) c.textContent = 'Could not open Factory: ' + error.message;
+      await showTabLoadError(c, error, { label: 'Factory', canWrite: () => artifactLoadCanWrite(load) });
     }
     return;
   }
@@ -67,6 +70,15 @@ export async function loadFile(run, key, load) {
     const scrollTop = load.scrollTop;
     await mountEvalsPage(run, c, onEvalsAction);
     if (scrollTop && artifactLoadCanWrite(load) && !c.scrollTop) c.scrollTop = scrollTop;
+    return;
+  }
+  if (key === QA_KEY) {
+    try {
+      const [qa] = await Promise.all([import('./qa-tab.js'), loadStyles(['/qa-tab.css'])]);
+      if (commitArtifactRender(load)) qa.mountQa(run, c);
+    } catch (error) {
+      await showTabLoadError(c, error, { label: 'QA', canWrite: () => artifactLoadCanWrite(load) });
+    }
     return;
   }
   if (key === MCP_KEY) {
@@ -283,6 +295,17 @@ export async function loadFile(run, key, load) {
             altKey: event.altKey, shiftKey: event.shiftKey,
           });
           if (!document.dispatchEvent(replay)) event.preventDefault();
+        }, { signal: iframeSignal });
+        // Intercept Orc-hosted media links inside artifact iframes so clicking
+        // a video opens the in-window viewer instead of navigating away.
+        w.document.addEventListener('click', event => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          const link = event.target?.closest?.('a[href]');
+          if (!link || link.querySelector?.('img')) return;
+          const route = mediaRoute(link.href);
+          if (!route || !mediaKind(route.path)) return;
+          event.preventDefault();
+          window.postMessage({ type: 'orc-media-link', href: link.href }, location.origin);
         }, { signal: iframeSignal });
       } catch {} finally {
         if (artifactLoadCanWrite(load, ifr)) {

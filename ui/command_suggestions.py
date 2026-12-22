@@ -34,7 +34,7 @@ README_DEV = re.compile(
     r"|python3? manage\.py runserver\b|flask run\b|uvicorn |hugo server\b"
     r"|(bundle exec )?jekyll serve\b|mix phx\.server\b|php artisan serve\b)")
 README_DEPLOY = re.compile(
-    r"((npm|pnpm|yarn|bun) (run )?deploy\b|make deploy\b|(npx )?wrangler deploy\b"
+    r"((npm|pnpm|yarn|bun) (run )?deploy\b|make deploy\b"
     r"|fly(ctl)? deploy\b|(npx )?vercel (deploy|--prod)\b|(npx )?netlify deploy\b"
     r"|firebase deploy\b|kamal deploy\b|cap [a-z]+ deploy\b|bin/deploy\b"
     r"|(sh |bash )?(\./)?[A-Za-z0-9_./-]*deploy\.sh\b)")
@@ -123,9 +123,13 @@ def dev_command(repo: Path) -> dict | None:
     return make_command(repo, "dev") or readme_dev(repo)
 
 
-def deploy_command(repo: Path) -> dict | None:
-    """{command, source} for the project's deploy, or None when its files
-    name none. Checked from the most to the least explicit place."""
+def deploy_command(repo: Path, *, cloudflare_covered: bool = False) -> dict | None:
+    """Suggest a merge command only if it would not duplicate a Cloudflare deploy.
+
+    The caller resolves ownership. A script or README cannot establish it.
+    """
+    if cloudflare_covered:
+        return None
     scripts = package_scripts(repo)
     for script in ("deploy", "deploy:prod", "deploy:production"):
         if isinstance(scripts.get(script), str):

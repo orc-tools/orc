@@ -53,7 +53,7 @@ export async function activate({ signal, base, commands, view }) {
 
   commands(() => [
     { label: 'Open Postgres', sub: 'Browse a database and run SQL', action: () => { location.hash = HASH; } },
-    { label: 'Find Postgres databases', sub: 'Quick start: the databases Orc finds on this Mac', action: () => { location.hash = `${HASH}/connections`; } },
+    { label: 'Find Postgres databases', sub: 'Quick start: the databases Orc finds on this computer', action: () => { location.hash = `${HASH}/connections`; } },
   ]);
   view({ hash: HASH, subroutes: true, show, hide });
 

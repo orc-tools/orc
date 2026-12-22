@@ -80,6 +80,7 @@ MAX_IMAGES = 10
 # A comment the QA window added from a step you failed (`add_comments`), not
 # one Orc drafted from the code.
 QA_SOURCE = "qa"
+COMMENT_ID = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
 # What GitHub's upload endpoint takes, out of the types Orc's image tray accepts.
 GITHUB_IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 UPLOAD_URL = "https://uploads.github.com/user-attachments/assets"
@@ -150,7 +151,7 @@ def _comment(raw, index):
     if not isinstance(raw, dict):
         raise DraftError("comment %d is not an object" % (index + 1))
     cid = raw.get("id")
-    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", cid):
+    if not isinstance(cid, str) or not re.fullmatch(COMMENT_ID, cid):
         raise DraftError("comment %d needs an id of letters, digits, '.', '_' or '-'" % (index + 1))
     line = raw.get("line")
     line = line if isinstance(line, int) and not isinstance(line, bool) and line > 0 else None
@@ -414,34 +415,28 @@ def qa_status(run_dir, meta):
     return "posted" if draft["posted"] else "open"
 
 
-def add_comments(run_dir, meta, comments):
-    """Adds the comments the QA window wrote from failed steps, each kept and
-    posted in the review's body, since a failure has no line in the code.
-
-    A comment with the id of one already in the draft replaces it: a repeated
-    id would make the draft unreadable. The draft keeps the state it had, so a
-    ready review stays ready, with the new comments in the card to edit or
-    drop, and one still being walked in Answer mode walks them too. Returns
-    the draft."""
+def _put_comments(run_dir, meta, items, fresh=False):
+    """Puts comments into the draft, each kept. One with the id of a comment
+    already there replaces it: a repeated id would make the draft unreadable.
+    The draft keeps the state it had, so a ready review stays ready, with the
+    new comments on Your review to edit or drop, and one still being walked in
+    Answer mode walks them too. With `fresh`, a taken id takes the next free
+    number instead of replacing. Returns the draft."""
     with _locked(run_dir):
         draft = _editable(run_dir, meta)
         raw = draft["raw"]
         existing = raw["comments"] = raw.get("comments") if isinstance(raw.get("comments"), list) else []
         # A clean draft reads "ready" only because it has no comments.
         raw["state"] = draft["state"]
-        for comment in comments:
-            cid = comment.get("id")
-            if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", cid):
-                raise DraftError("a QA comment needs an id of letters, digits, '.', '_' or '-'", 400)
-            body = _body(comment.get("body"))
-            if not body:
-                raise DraftError("a QA comment cannot be empty", 400)
-            item = {"id": cid, "source": QA_SOURCE, "header": _text(comment.get("header")) or "QA step failed",
-                    "finding": _text(comment.get("finding")), "path": "", "line": None, "body": body,
-                    "images": _checked_images(run_dir, comment.get("images") or []),
-                    "recommended": "keep", "kept": True}
+        for item in items:
+            taken = {old.get("id") for old in existing if isinstance(old, dict)}
+            if fresh and item["id"] in taken:
+                base, number = item["id"][:72].rstrip("-"), 2
+                while "%s-%d" % (base, number) in taken:
+                    number += 1
+                item = dict(item, id="%s-%d" % (base, number))
             index = next((index for index, old in enumerate(existing)
-                          if isinstance(old, dict) and old.get("id") == cid), None)
+                          if isinstance(old, dict) and old.get("id") == item["id"]), None)
             if index is None:
                 existing.append(item)
             else:
@@ -449,6 +444,51 @@ def add_comments(run_dir, meta, comments):
         raw.pop("lastError", None)
         _save(run_dir, raw)
         return load(run_dir)
+
+
+def add_comments(run_dir, meta, comments):
+    """Adds the comments the QA window wrote from failed steps, posted in the
+    review's body, since a failure has no line in the code."""
+    items = []
+    for comment in comments:
+        cid = comment.get("id")
+        if not isinstance(cid, str) or not re.fullmatch(COMMENT_ID, cid):
+            raise DraftError("a QA comment needs an id of letters, digits, '.', '_' or '-'", 400)
+        body = _body(comment.get("body"))
+        if not body:
+            raise DraftError("a QA comment cannot be empty", 400)
+        items.append({"id": cid, "source": QA_SOURCE, "header": _text(comment.get("header")) or "QA step failed",
+                      "finding": _text(comment.get("finding")), "path": "", "line": None, "body": body,
+                      "images": _checked_images(run_dir, comment.get("images") or []),
+                      "recommended": "keep", "kept": True})
+    return _put_comments(run_dir, meta, items)
+
+
+def add_comment(run_dir, meta, *, header, body, path="", line=None, finding="", diff_hunk="", cid=None):
+    """Adds one comment Orc drafted when asked from Your review's chat box
+    (`orc-pr-review add`). With a path and a line on the PR's diff it posts on
+    that line; otherwise it posts in the review's body. Its id comes from the
+    header unless given; only a given id replaces the comment that has it.
+    Returns the draft."""
+    header = _text(header)
+    if not header:
+        raise DraftError("a comment needs a header", 400)
+    body = _body(body)
+    if not body:
+        raise DraftError("a comment cannot be empty", 400)
+    if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
+        raise DraftError("line must be a positive number", 400)
+    if line is not None and not _text(path):
+        raise DraftError("a line needs the path it is in", 400)
+    derived = cid is None
+    if derived:
+        cid = (re.sub(r"[^a-z0-9]+", "-", header.lower()).strip("-") or "comment")[:72].rstrip("-")
+    if not re.fullmatch(COMMENT_ID, cid):
+        raise DraftError("a comment needs an id of letters, digits, '.', '_' or '-'", 400)
+    item = _comment({"id": cid, "header": header, "finding": finding, "path": path, "line": line,
+                     "diffHunk": diff_hunk, "body": body, "recommended": "keep", "kept": True}, 0)
+    # Only an id given on purpose replaces a comment.
+    return _put_comments(run_dir, meta, [item], fresh=derived)
 
 
 def card_model(run_dir, meta):
@@ -475,9 +515,6 @@ def card_model(run_dir, meta):
 # ---------- posting ----------
 
 def gh(args, stdin=""):
-    from github_provider import enabled
-    if not enabled():
-        raise DraftError("Enable the GitHub plugin to post a review.")
     executable = shutil.which("gh")
     if not executable:
         raise DraftError("gh is not installed")

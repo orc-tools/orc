@@ -15,14 +15,14 @@ export function matchingRunDescription(runId) {
   return { description: runId, details };
 }
 
-export function showRepeatPrompt({ box, runId, description, details, confirm, close }) {
+export function showRepeatPrompt({ box, runId, description, details, confirm, close, editLabel = 'Edit prompt' }) {
   const panel = document.createElement('section');
   panel.className = 'nc-repeat';
   panel.setAttribute('aria-label', 'Repeated prompt');
   panel.innerHTML = `<strong tabindex="-1">A run already exists for this prompt.</strong>
     <p class="nc-repeat-description"></p>
     <div class="nc-repeat-actions"><a>Open existing run</a>
-      <button class="nc-repeat-edit" type="button">Edit prompt</button>
+      <button class="nc-repeat-edit" type="button">${editLabel}</button>
       <orc-button variant="primary" size="compact">Start a new run</orc-button></div>`;
   const notice = panel.querySelector('strong');
   const link = panel.querySelector('a');
@@ -60,7 +60,7 @@ export function showRepeatPrompt({ box, runId, description, details, confirm, cl
     }
   });
   box.append(panel);
-  hint.textContent = 'Esc to edit prompt';
+  hint.textContent = `Esc to ${editLabel.toLowerCase()}`;
   document.addEventListener('keydown', escape, true);
   notice.focus({ preventScroll: true });
   return () => {

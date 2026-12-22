@@ -1,0 +1,51 @@
+/* Show the picker's artwork with the provider mark. While the picture loads
+   (or if it fails), the mark itself takes centre stage. */
+.release-art {
+  position: relative; display: grid; place-items: center; flex: none;
+  width: 76px; height: 76px; color: var(--heading);
+}
+.release-art .model-icon, .release-art > .mark { width: 62%; height: 62%; }
+.release-art .mark, .release-art .mark svg { display: block; }
+.release-art .mark svg, .release-art .model-icon > .mark { width: 100%; height: 100%; }
+.release-art .model-icon img, .release-art .model-icon.loaded > .mark,
+.release-art .model-icon + .mark { display: none; }
+.release-art .model-icon.loaded { width: 80%; height: 80%; }
+.release-art .model-icon.loaded img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.release-art .model-icon.loaded + .mark {
+  position: absolute; right: 2%; bottom: 3%; display: block; width: 33%; height: 33%;
+  padding: 4%; border-radius: 50%; box-sizing: border-box; background: var(--panel);
+}
+.release-art .release-sparks { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--yellow); }
+.toast[data-kind="model"] .toast-icon { width: auto; height: auto; }
+.toast[data-kind="model"] .release-art { width: 52px; height: 52px; }
+.toast[data-kind="model"] .toast-title { font-size: 14px; }
+.toast[data-kind="model"] .toast-description { font-family: inherit; }
+.toast[data-kind="model"] a.toast-action {
+  background: none; color: var(--link); border-color: transparent; padding-inline: 4px; text-underline-offset: 3px;
+}
+
+#model-upgrade-dialog { overflow-wrap: anywhere; }
+#model-upgrade-dialog::part(header) {
+  position: absolute; top: 6px; right: 6px; padding: 0; border: 0;
+}
+#model-upgrade-dialog .release-header {
+  display: flex; align-items: center; gap: 12px; padding: 14px 50px 14px 12px;
+  background: radial-gradient(ellipse 200px 120px at 48px 55%, color-mix(in srgb, var(--yellow) 15%, transparent), transparent);
+  border-bottom: 1px solid var(--border);
+}
+.release-header h2 { color: var(--heading); font-size: 22px; font-weight: 600; line-height: 1.2; margin: 0; }
+.release-source { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; color: var(--muted-strong); font-size: 12px; }
+.release-source a { color: var(--link); text-underline-offset: 3px; }
+.model-upgrade-prompt, .model-upgrade-note { margin: 0; font-size: 13px; line-height: 1.5; }
+.model-upgrade-note { color: var(--muted-strong); }
+.model-upgrade-choices { display: grid; gap: 8px; margin-block: 10px 12px; }
+.model-upgrade-choices orc-checkbox::part(label) { white-space: normal; line-height: 1.5; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .model-upgrade-choices { gap: 0; margin-block: 6px; }
+  .model-upgrade-choices orc-checkbox::part(label) { display: flex; align-items: center; min-height: 32px; }
+  #model-upgrade-dialog::part(footer) { padding-block: 10px; }
+  /* Keep a 44px tap target around each compact button, even when the actions wrap. */
+  #model-upgrade-actions { row-gap: 14px; }
+  #model-upgrade-actions orc-button::part(button) { position: relative; min-height: 30px; }
+  #model-upgrade-actions orc-button::part(button)::after { content: ""; position: absolute; inset: -8px -1px; }
+}

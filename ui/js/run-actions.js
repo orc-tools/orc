@@ -5,8 +5,8 @@
 import { refresh } from './panel-navigation.js';
 import { announce, isReadOnlyRun, queueRunsAtOnce, runs, toast } from './core.js';
 import { openRunRename } from './run-rename.js';
-import { isOrchestrationWorker, runPauseActions, stalledRun } from './run-presentation.js';
-import { changeRunPause, deleteRun } from './dialogs.js';
+import { canCancelRun, isOrchestrationWorker, runPauseActions, stalledRun } from './run-presentation.js';
+import { changeRunPause, deleteRun, openCancel } from './dialogs.js';
 import {
   clearPriorityRoot, clearRunWarning, isSettledByHand, movePriorityRoot, priorityPosition, renderList, setRunWarning, toggleSettle,
 } from './filters.js';
@@ -135,6 +135,7 @@ export function runActionItems(id) {
     { key: 'copy-id', label: 'Copy run id' },
     { key: 'copy-branch', label: 'Copy branch', sub: branch ? '' : 'no branch yet', disabled: !branch },
     { separator: true },
+    { key: 'cancel', label: 'Cancel run…', disabled: !canCancelRun(meta), danger: true },
     { key: 'delete', label: 'Delete run…', sub: readOnly ? 'read-only run' : '', disabled: readOnly, danger: true });
   return items;
 }
@@ -154,6 +155,7 @@ export function runAction(id, key) {
   else if (key === 'rename') openRunRename(id);
   else if (key === 'settle' || key === 'unsettle') toggleSettle(id, { unsettle: key === 'unsettle' });
   else if (key === 'detach-parent') detachFromParent(id);
+  else if (key === 'cancel') openCancel(id);
   else if (key === 'delete') deleteRun(id);
   else if (['pause', 'pause-until-idle', 'resume'].includes(key)) changeRunPause(id, key);
   else if (key === 'prioritise' || key === 'start') focusRun(id, key);

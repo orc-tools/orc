@@ -51,21 +51,34 @@ def _keys(value):
     return set(value) if isinstance(value, dict) else set()
 
 
-def wipes(before, after):
-    """Whether going from `before` to `after` throws settings away wholesale.
+def _named(keys):
+    names = sorted(str(key) for key in keys)
+    return ", ".join(names[:5]) + (" and %d more" % (len(names) - 5) if len(names) > 5 else "")
+
+
+def wipe_reason(before, after):
+    """What going from `before` to `after` throws away wholesale, or None.
     The user's own edits drop a project or a setting at a time."""
     if not isinstance(before, dict) or not before:
-        return False
+        return None
     if not isinstance(after, dict) or not after:
-        return True
+        return "it is empty"
     had, kept = _keys(before.get("repos")), _keys(after.get("repos"))
-    lost = len(had - kept)
-    if lost >= 3 and lost * 2 > len(had):
-        return True
-    if len(_keys(before) - _keys(after)) >= 3:
-        return True
-    ui, ui_after = _keys(before.get("ui")), _keys(after.get("ui"))
-    return len(ui) >= 4 and len(ui - ui_after) * 2 > len(ui)
+    lost = had - kept
+    if len(lost) >= 3 and len(lost) * 2 > len(had):
+        return "it drops %d of %d projects (%s)" % (len(lost), len(had), _named(lost))
+    lost = _keys(before) - _keys(after)
+    if len(lost) >= 3:
+        return "it drops the top-level settings %s" % _named(lost)
+    ui = _keys(before.get("ui"))
+    lost = ui - _keys(after.get("ui"))
+    if len(ui) >= 4 and len(lost) * 2 > len(ui):
+        return "it drops %d of %d ui settings (%s)" % (len(lost), len(ui), _named(lost))
+    return None
+
+
+def wipes(before, after):
+    return wipe_reason(before, after) is not None
 
 
 def _write(path, data):

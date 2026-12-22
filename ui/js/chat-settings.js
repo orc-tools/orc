@@ -11,14 +11,13 @@ import { afterFirstPaint } from './core.js';
 import { fetchConfigData } from './config-data.js';
 import { isStyleLoaded } from './lazy-css.js';
 import { pullHostTheme } from './host-theme.js';
-import { animationsOff, factoryVisualsEnabled, onFactoryVisualsChange, onReducedMotionChange, setAnimationsOff, setFactoryVisualsEnabled } from './motion.js';
+import { animationsOff, onReducedMotionChange, setAnimationsOff } from './motion.js';
 import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs-state.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
 const POLL_MS = 4000;
 const POLL_SSE_MS = 30000;
 const BROWSER = {
-  factoryVisuals: { read: factoryVisualsEnabled, write: setFactoryVisualsEnabled, fallback: () => true },
   animations: { read: () => !animationsOff(), write: on => setAnimationsOff(!on), fallback: () => window.ORC_HOST_ANIMATIONS_OFF !== true },
   sendOffs: { read: sendOffsEnabled, write: setSendOffsEnabled, fallback: () => false },
 };
@@ -129,7 +128,6 @@ export async function undoSettingChange(id) {
 export function startChatSettings() {
   if (!['default', 'demo'].includes(window.ORC_INSTANCE?.kind)) return;
   for (const key of Object.keys(BROWSER)) sent[key] = BROWSER[key].read();
-  onFactoryVisualsChange(() => pushLocal('factoryVisuals'));
   onReducedMotionChange(() => pushLocal('animations'));
   onSendOffsChange(() => pushLocal('sendOffs'));
   onLiveEvent('chat-settings', () => poll({ force: true }));

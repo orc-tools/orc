@@ -88,11 +88,11 @@ def _fast_model_for(agent: str) -> tuple[str, str]:
     if override:
         return override, "low"
     if agent == "claude":
-        return model_defaults.current("claude", "claude-sonnet-5-5"), "low"
+        return model_defaults.default("claude", model_defaults.SONNET), "low"
     if agent == "codex":
-        return model_defaults.current("codex", model_defaults.TASK["codex"]), "low"
+        return model_defaults.default("codex", model_defaults.SOL), "low"
     if agent == "gemini":
-        return "gemini-4-hydrogen", "low"
+        return model_defaults.default("gemini", model_defaults.HYDROGEN), "low"
     return "", "low"
 
 

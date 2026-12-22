@@ -5,7 +5,9 @@ import { icon, stepPlayer } from './qa-director-step.js';
 const idle = { state: 'idle', clips: {} };
 const executable = step => ['page', 'api'].includes(step?.kind);
 
-export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload, redraw, announce }) {
+export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload, redraw, announce, isActive = () => true }) {
+  const ac = new AbortController();
+  const { signal } = ac;
   const base = '/api/qa-director/runs/' + encodeURIComponent(runId);
   const selection = {};
   let directorData, stageHandle, tabElement, player, panel, watching, timer;
@@ -210,15 +212,16 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
   });
 
   function collapse(event) {
-    for (const menu of document.querySelectorAll('.qag-menu[open]')) {
+    if (!isActive()) return;
+    for (const menu of rail.querySelectorAll('.qag-menu[open]')) {
       if (event.type === 'keydown' && event.key === 'Escape') {
         menu.open = false;
         menu.querySelector('summary').focus();
       } else if (event.type === 'pointerdown' && !menu.contains(event.target)) menu.open = false;
     }
   }
-  document.addEventListener('pointerdown', collapse);
-  document.addEventListener('keydown', collapse);
+  document.addEventListener('pointerdown', collapse, { signal });
+  document.addEventListener('keydown', collapse, { signal });
 
   function ensureTab({ selectTab = true } = {}) {
     if (!tabElement) {
@@ -333,15 +336,19 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
       renderBreakItRail();
     }
   }
+  function dispose() {
+    if (gone) return;
+    gone = true;
+    clearTimeout(timer);
+    ac.abort();
+    player?.pause();
+  }
   refresh();
   window.addEventListener('pagehide', event => {
-    if (!event.persisted) {
-      gone = true;
-      clearTimeout(timer);
-    }
-  });
+    if (!event.persisted) dispose();
+  }, { signal });
   return {
-    progress, marker, warning, active, current, renderIntegration,
+    progress, marker, warning, active, current, renderIntegration, dispose,
     get error() { return error || guide.error; },
     get busy() { return pending; },
     get waiting() { return ['review','manual'].includes(guide.state); },

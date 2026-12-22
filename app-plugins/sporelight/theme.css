@@ -1,0 +1,260 @@
+/* Keep Orc's day colours. The cave opens at night. */
+:root[data-sporelight] {
+  --bg: #e3e5e4; --panel: #eceeec; --border: #a8b0aa;
+  --text: #38423c; --heading: #202722; --muted: #6e7971; --accent: #2d6983;
+  --accent-soft: #cbd1cc; --chip: #cbd1cc; --code: #d4d8d5;
+  --green: #53743a; --yellow: #8a6a2f; --red: #b83f50;
+  --purple: #76518f; --cyan: #256f72; --orange: #9a5a25;
+  --sporelight-art: none;
+  --run-row-active-border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+  --run-row-active-bg: var(--accent-soft);
+  --tab-indicator-color: var(--accent-soft);
+  --composer-radius: 12px;
+  --composer-border-color: color-mix(in srgb, var(--cyan) 54%, var(--border));
+  --chat-bubble-user-bg: color-mix(in srgb, var(--cyan) 10%, var(--panel));
+  --chat-bubble-border-color: color-mix(in srgb, var(--cyan) 50%, var(--border));
+  --nc-firefly-alpha: 0;
+  --nc-firefly-gold: transparent;
+  --nc-firefly-lime: transparent;
+  --nc-mist-alpha-high: 0;
+  --nc-mist-alpha-low: 0;
+}
+:root[data-sporelight][data-theme="dark"] {
+  --bg: #0c111b; --panel: #101723; --border: #253549;
+  --text: #d2e0ea; --heading: #edf6fb; --muted: #7c96ad; --accent: #5eead4;
+  --accent-soft: #132c37; --chip: #162232; --code: #0e1624;
+  --green: #b4ea6b; --yellow: #ebd078; --red: #f28492;
+  --purple: #bd93ff; --cyan: #74f0e8; --orange: #f5a664;
+  --sporelight-art: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-sporelight]:not([data-theme="light"]) {
+    --bg: #0c111b; --panel: #101723; --border: #253549;
+    --text: #d2e0ea; --heading: #edf6fb; --muted: #7c96ad; --accent: #5eead4;
+    --accent-soft: #132c37; --chip: #162232; --code: #0e1624;
+    --green: #b4ea6b; --yellow: #ebd078; --red: #f28492;
+    --purple: #bd93ff; --cyan: #74f0e8; --orange: #f5a664;
+    --sporelight-art: block;
+  }
+}
+
+:root[data-sporelight] .nc-note {
+  --note-paper: linear-gradient(145deg, color-mix(in srgb, var(--note-tint) 19%, var(--panel)), var(--panel));
+  --note-ink: var(--heading);
+  --note-edge: color-mix(in srgb, var(--note-tint) 50%, var(--border));
+  --note-rule: transparent;
+  --note-lean: .4;
+  --note-radius: 10px;
+}
+:root[data-sporelight] #head { isolation: isolate; }
+:root[data-sporelight] #head::before {
+  content: ""; display: var(--sporelight-art);
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: url("./veins.svg") right center / min(58%, 460px) 100% no-repeat;
+  opacity: .48;
+}
+:root[data-sporelight] .newconv-prompt {
+  --nc-beam-underlay: color-mix(in srgb, var(--accent) 52%, var(--border));
+}
+:root[data-sporelight] .newconv-prompt:has(textarea:focus) { --nc-beam-underlay: var(--accent); }
+:root[data-sporelight] .newconv-prompt .nc-beam::before {
+  background: conic-gradient(
+    color-mix(in srgb, var(--cyan) 92%, transparent) 0%,
+    color-mix(in srgb, var(--cyan) 34%, transparent) 12%,
+    transparent 21% 27%,
+    color-mix(in srgb, var(--purple) 38%, transparent) 34%,
+    color-mix(in srgb, var(--purple) 95%, transparent) 42%,
+    color-mix(in srgb, var(--purple) 32%, transparent) 51%,
+    transparent 60% 68%,
+    color-mix(in srgb, var(--cyan) 34%, transparent) 84%,
+    color-mix(in srgb, var(--cyan) 92%, transparent) 100%
+  );
+  animation-duration: 12s;
+}
+:root[data-sporelight] .chat-live { border-color: var(--composer-border-color); }
+:root[data-sporelight] .chat { isolation: isolate; }
+
+/* Fade the painting before the centred 832px lane and its time gutter.
+   Feed no scenery width back into the transcript or composer. */
+:root[data-sporelight] .sporelight-chat {
+  position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  display: none;
+  --sporelight-edge: calc(50% - 424px);
+  --sporelight-softness: clamp(32px, 25% - 230px, 88px);
+  --sporelight-banks: linear-gradient(to right, black, black calc(var(--sporelight-edge) - var(--sporelight-softness)),
+    transparent var(--sporelight-edge), transparent calc(100% - var(--sporelight-edge)),
+    black calc(100% - var(--sporelight-edge) + var(--sporelight-softness)), black);
+  -webkit-mask-image: var(--sporelight-banks);
+  mask-image: var(--sporelight-banks);
+}
+@container (min-width: 1000px) {
+  :root[data-sporelight] .sporelight-chat { display: var(--sporelight-art); }
+  :root[data-sporelight] .chat .chat-time { background: var(--bg); }
+}
+:root[data-sporelight] .sporelight-shore {
+  position: absolute; inset: auto 0 0; aspect-ratio: 1942 / 809; max-height: 70%;
+  isolation: isolate;
+}
+:root[data-sporelight] .sporelight-shore::before,
+:root[data-sporelight] .sporelight-crystals {
+  content: ""; position: absolute; inset: 0;
+  background: url("./lake.webp") center / 100% 100% no-repeat;
+  -webkit-mask-image: var(--sporelight-fade);
+  mask-image: var(--sporelight-fade);
+}
+:root[data-sporelight] .sporelight-shore::before {
+  --sporelight-fade: linear-gradient(transparent, black 32%, black 55.6%, transparent 55.7%);
+}
+:root[data-sporelight] .sporelight-water {
+  position: absolute; inset: auto 0 0; height: 44.4%;
+  background: url("./lake.webp") center bottom / 100% calc(100% / .444) no-repeat;
+  --sporelight-fade: linear-gradient(rgb(0 0 0 / .76), rgb(0 0 0 / .54) 18%, rgb(0 0 0 / .12));
+  -webkit-mask-image: var(--sporelight-fade);
+  mask-image: var(--sporelight-fade);
+}
+:root[data-sporelight] .sporelight-water canvas { display: block; width: 100%; height: 100%; }
+:root[data-sporelight] .sporelight-crystals {
+  mix-blend-mode: plus-lighter; opacity: 0;
+  filter: contrast(1.18) saturate(1.25) blur(1px);
+  --sporelight-fade: radial-gradient(ellipse 8.7% 22.5% at 9% 35%, black 42%, transparent 94%);
+}
+:root[data-sporelight] .sporelight-crystals + .sporelight-crystals {
+  --sporelight-fade: radial-gradient(ellipse 7.6% 15.5% at 93% 42%, black 48%, transparent 90%);
+  --sporelight-pulse-delay: -1.8s;
+}
+:root[data-sporelight] .sporelight-mushrooms {
+  position: absolute; bottom: 57.4%; left: 0; width: 6.75%; aspect-ratio: 130 / 326;
+  background: url("./cavern-left.png") left 48.51% / 100% auto no-repeat;
+  --sporelight-fade: linear-gradient(transparent 4%, black 16%, black 83%, transparent 94%),
+    linear-gradient(to right, black 80%, transparent);
+  -webkit-mask-image: var(--sporelight-fade);
+  mask-image: var(--sporelight-fade);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+:root[data-sporelight] .sporelight-chat .sporelight-bubbles {
+  inset: 28% auto 24%; width: 16%;
+}
+
+/* The board stays interactive over the lake. The still art also covers
+   a browser without WebGL, the first frame and the gallery miniature. */
+:root[data-sporelight] #sporelight-home {
+  position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+  display: var(--sporelight-art);
+  background: radial-gradient(ellipse at 50% 32%, var(--accent-soft), transparent 42%);
+}
+:root[data-sporelight] .sporelight-lake, :root[data-sporelight] #new-view.newconv::before {
+  position: absolute; inset: auto 0 0; height: 54%; max-height: var(--sporelight-room, 54%);
+  background: url("./lake.webp") center / 100% 100% no-repeat;
+  -webkit-mask-image: linear-gradient(transparent, black 28%);
+  mask-image: linear-gradient(transparent, black 28%);
+}
+:root[data-sporelight] #new-view.newconv::before {
+  content: ""; display: var(--sporelight-art); z-index: -1; pointer-events: none;
+}
+:root[data-sporelight] .sporelight-lake:empty::after {
+  content: ""; position: absolute; bottom: 19%; right: 15%; width: 19%; height: 27%;
+  background: url("./gary.png") center 38% / 100% auto no-repeat;
+  border-radius: 45%;
+}
+:root[data-sporelight] .sporelight-lake canvas { display: block; width: 100%; height: 100%; }
+:root[data-sporelight] #new-view .nc-notes { z-index: 1; pointer-events: none; }
+:root[data-sporelight] #new-view .nc-notes > :not([aria-hidden="true"]) { pointer-events: auto; }
+:root[data-sporelight] .sporelight-boop {
+  display: var(--sporelight-art);
+  position: absolute; z-index: 0;
+  left: var(--boop-x, 73%); top: var(--boop-y, 76%);
+  width: var(--boop-w, 18%); height: var(--boop-h, 24%);
+  padding: 0; border: 0; border-radius: 50%;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: var(--orc-cursor-pointer, pointer);
+  -webkit-tap-highlight-color: transparent;
+}
+:root[data-sporelight] .sporelight-boop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-sporelight] .sporelight-boop-pop {
+  position: absolute;
+  left: var(--boop-x, 73%); top: var(--boop-y, 76%);
+  width: 0; height: 0; pointer-events: none;
+}
+:root[data-sporelight] .sporelight-boop-word {
+  position: absolute; left: 0; top: 0;
+  font: 600 13px/1 var(--orc-font-sans);
+  letter-spacing: .01em; color: var(--heading);
+  text-shadow: 0 0 10px var(--cyan), 0 0 20px var(--purple);
+  white-space: nowrap;
+  opacity: 0; transform: translate(-50%, -28px);
+}
+:root[data-sporelight] .sporelight-boop-drop {
+  position: absolute; left: 0; top: 0;
+  width: var(--drop-size, 6px); aspect-ratio: 1; border-radius: 50%;
+  background: var(--cyan); box-shadow: 0 0 8px var(--cyan);
+  opacity: 0;
+}
+:root[data-sporelight] .sporelight-boop-drop:nth-child(odd) { background: var(--purple); box-shadow: 0 0 8px var(--purple); }
+:root[data-sporelight] .sporelight-thread {
+  position: absolute; top: 0; width: 1px; transform-origin: top;
+  background: linear-gradient(transparent, currentColor); color: var(--cyan);
+}
+:root[data-sporelight] .sporelight-thread:nth-child(odd) { color: var(--purple); }
+:root[data-sporelight] .sporelight-thread::after {
+  content: ""; position: absolute; bottom: -4px; left: -2px;
+  width: 5px; height: 7px; border-radius: 75% 35% 60% 45%;
+  background: var(--heading); box-shadow: 0 0 5px currentColor, 0 0 15px 3px currentColor;
+}
+:root[data-sporelight] .sporelight-bubbles {
+  position: absolute; pointer-events: none; overflow: hidden; inset: var(--sporelight-start, 54%) 0 19%;
+}
+:root[data-sporelight] .sporelight-bubble {
+  position: absolute; width: var(--sporelight-size); aspect-ratio: 1; border-radius: 50%;
+  opacity: .6; color: var(--cyan);
+  background: radial-gradient(circle at 30% 20%, white, transparent 14%),
+    radial-gradient(circle at 60% 78%, var(--purple), transparent 20%),
+    radial-gradient(transparent 50%, currentColor 71%);
+}
+:root[data-sporelight] .sporelight-bubble:nth-child(odd) { color: var(--purple); }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-sporelight]:not([data-animations-off]) #head::before { animation: sporelight-glow 5s ease-in-out infinite alternate; }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-crystals {
+    animation: sporelight-pulse 2.4s ease-in-out var(--sporelight-pulse-delay, 0s) infinite alternate;
+  }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-thread { animation: sporelight-sway 5s ease-in-out infinite alternate; }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-chat .sporelight-thread {
+    animation-name: sporelight-chat-sway; animation-duration: 4.8s;
+  }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-bubble { animation: sporelight-rise 8s ease-in-out infinite; }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-boop-word { animation: sporelight-boop-word .85s cubic-bezier(.22, 1, .36, 1) forwards; }
+  :root[data-sporelight]:not([data-animations-off]) .sporelight-boop-drop { animation: sporelight-boop-drop .72s cubic-bezier(.22, 1, .36, 1) forwards; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-sporelight] .nc-beam::before { animation: none; }
+}
+@keyframes sporelight-glow { from { opacity: .24; } to { opacity: .66; } }
+@keyframes sporelight-pulse { to { opacity: .42; } }
+@keyframes sporelight-chat-sway { from { transform: rotate(-1.35deg); opacity: .66; } to { transform: rotate(1.35deg); opacity: .91; } }
+@keyframes sporelight-sway { from { transform: rotate(-3deg); opacity: .5; } to { transform: rotate(3deg); opacity: .9; } }
+@keyframes sporelight-rise {
+  0% { opacity: 0; transform: translate(0, 40px); }
+  35% { opacity: .72; transform: translate(-9px, 0); }
+  75% { opacity: .45; transform: translate(8px, -52px); }
+  100% { opacity: 0; transform: translate(0, -90px); }
+}
+@keyframes sporelight-boop-word {
+  0% { opacity: 0; transform: translate(-50%, -44px) scale(.85); }
+  20% { opacity: 1; transform: translate(-50%, -70px) scale(1.06); }
+  100% { opacity: 0; transform: translate(-50%, -98px) scale(.96); }
+}
+@keyframes sporelight-boop-drop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.5); }
+  18% { opacity: .95; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(.2); }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-sporelight] .sporelight-thread:nth-child(odd) { display: none; }
+  :root[data-sporelight] .sporelight-thread { max-height: 44px; }
+}
+@media (forced-colors: active) {
+  :root[data-sporelight] { --sporelight-art: none; }
+}

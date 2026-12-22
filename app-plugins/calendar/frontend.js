@@ -6,6 +6,7 @@ import {
   addDays, dayDiff, dayKey, fmt, longDayFmt, minutesOf, parseLocalDate, sameDay, startOfDay, timeFmt, timeRange,
 } from './dates.js';
 import { meetingsChanged, watchMeetings } from './meeting-quiet.js';
+import { secretStoreName } from '/js/platform.js';
 
 const HOUR_PX = 48;
 const MIN_EVENT_PX = 20;
@@ -369,7 +370,7 @@ function connectPanel(canConnect) {
   if (!canConnect) {
     return `<div class="cal-connect"><div class="cal-connect-card">
       <h3 id="calendar-connect-title" tabindex="-1">Connect your calendar</h3>
-      <orc-callout variant="yellow" heading="Connect from the Mac">This device is viewing Orc over the network. Add a calendar address in Orc on the Mac that runs it, then this page shows your meetings too.</orc-callout>
+      <orc-callout variant="yellow" heading="Connect from the computer">This device is viewing Orc over the network. Add a calendar address in Orc on the computer that runs it, then this page shows your meetings too.</orc-callout>
       ${connectSteps()}</div></div>`;
   }
   return `<div class="cal-connect"><div class="cal-connect-card">
@@ -1095,7 +1096,7 @@ async function disconnect(id) {
   const calendar = calendars.find(item => item.id === id);
   if (!calendar) return;
   const which = calendars.length === 1 ? 'this calendar' : calendar.name;
-  if (!window.confirm(`Disconnect ${which}? Orc removes its address from the Keychain. You can connect it again at any time.`)) return;
+  if (!window.confirm(`Disconnect ${which}? Orc removes its address from the ${secretStoreName()}. You can connect it again at any time.`)) return;
   try {
     await postJson('/api/calendar/disconnect', { id });
   } catch (failure) {

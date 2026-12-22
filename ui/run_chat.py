@@ -97,7 +97,7 @@ AGENT_FROM = re.compile(r"<agent-message\s+from=\"([^\"]+)\"")
 CHAT_STEER = re.compile(r"<orc-chat-message>\n(.*?)\n</orc-chat-message>", re.S)
 RESCUE_HANDOFF = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,120}\s+)?\[Orc rescue\](?:\s|$).*", re.S)
 RESCUE_USER_PROMPT = re.compile(r"<orc-user-prompt>\n(.*?)\n</orc-user-prompt>", re.S)
-ATTACHMENT_REFERENCE = re.compile(r"^\[(?:Image|Video) attachment: (/[^\]\r\n]+)\]\s*$", re.M)
+ATTACHMENT_REFERENCE = re.compile(r"^\[(?:Image|Video|Audio) attachment: (/[^\]\r\n]+)\]\s*$", re.M)
 LAUNCH = re.compile(
     r"--(?:launch-run|answer-follow-up)\s+[A-Za-z0-9][A-Za-z0-9._-]{0,120}\s+(.+)", re.S)
 BARE_LAUNCH = re.compile(r"--launch-run\s+([A-Za-z0-9][A-Za-z0-9._-]{0,120})")
@@ -241,6 +241,31 @@ def unwrap_launch(arg):
     return rest
 
 
+def unwrap_answer_follow_up(text):
+    """The message inside an ``/orc --answer-follow-up`` command, or ``text``
+    itself when it is not one."""
+    match = isinstance(text, str) and re.fullmatch(
+        r"\s*[/$]orc(?::run)?\s+(--answer-follow-up\s.+)", text, re.S)
+    return unwrap_launch(match.group(1)) if match else text
+
+
+def prompt_message(prompt):
+    """What the person asked for in a turn's saved prompt, without Orc's
+    context and wrappers. Empty when the turn carried no message of theirs."""
+    text = orc_context.strip(prompt or "").strip()
+    match = LEADING_COMMAND.match(text)
+    if match and match.group(1) in ORC_COMMANDS and match.group(2):
+        message = unwrap_launch(match.group(2))
+        if message != match.group(2):
+            text = message
+    text, _ = split_resume_note(text)
+    if RESCUE_HANDOFF.match(text):
+        draft = RESCUE_USER_PROMPT.search(text)
+        text = draft.group(1) if draft else ""
+    # A `!` command ran before its turn started, so there is nothing to redo.
+    return "" if text.startswith("<bash-input>") else text.strip()
+
+
 def reserved_brief(run_id):
     """The prompt orc-ui reserved for ``run_id``, or None."""
     runs = os.environ.get("ORC_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".orc", "runs")
@@ -363,16 +388,24 @@ def queued_view(items):
         if note:
             view.append(dict(item, **note))
             continue
-        text = item.get("text")
-        match = isinstance(text, str) and re.fullmatch(
-            r"\s*[/$]orc(?::run)?\s+(--answer-follow-up\s.+)", text, re.S)
-        text = unwrap_launch(match.group(1)) if match else text
+        text = unwrap_answer_follow_up(item.get("text"))
         text, resumed = split_resume_note(text or "")
         text, source = unwrap_forwarded(text)
         text, submission = chat_submission(text)
         view.append(dict(item, text=text, **submission, **resumed,
                          **({"forwardedFrom": source} if source else {})))
     return view
+
+
+def needs_follow_up_task(text):
+    """A fresh session cannot recover the proposal behind a bare confirmation."""
+    message, _ = split_attachments(text)
+    words = " ".join(re.findall(r"\w+", message.casefold()))
+    return not words or message.strip() == "<agreed task>" or bool(re.fullmatch(
+        r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|great|sounds good|that works|"
+        r"go ahead|go for it|do (?:it|that|this)|let s do (?:it|that)|proceed|"
+        r"(?:start |open )?(?:a )?(?:separate|new|another) run|separate)(?: |$))+",
+        words))
 
 
 def split_attachments(text):
@@ -713,6 +746,8 @@ class Reader:
         self.mcp_calls = {}
         self.handoffs = {}
         self.unreadable = 0
+        self._gemini_line_sigs = []
+        self._gemini_tail_text = None
 
     @property
     def cursor(self):
@@ -773,107 +808,198 @@ class Reader:
                 # A gzipped copy's size on disk is not the offset's scale.
                 size = None if packed else stat.st_size
                 if identity != self.identity or (size is not None and size < self.offset):
-                    if (self.harness == "gemini" and self.items and not self.summary_only
-                            and not self.waterfall_only and not self.text_only and self.start == 0
-                            and self._poll_gemini_incremental()):
+                    if (self._track_gemini_lines() and self.items
+                            and self._poll_gemini_incremental(raw=None if packed else raw,
+                                                              identity=identity, budget=budget)):
                         return True
                     self._reset(identity)
                 stream.seek(self.offset)
-                remaining = budget if budget is not None else 0
-                last_skipped = None
-                while budget is None or remaining > 0:
-                    self.record_offset = stream.tell()
-                    line = stream.readline(LINE_LIMIT)
-                    if not line:
-                        break
-                    if budget is not None:
-                        remaining -= len(line)
-                    if not line.endswith(b"\n"):
-                        if len(line) >= LINE_LIMIT or self.discard_line:
-                            self.discard_line = True
-                            self.offset = stream.tell()
-                            continue
-                        break  # the agent is still writing this record
-                    self.offset = stream.tell()
-                    if self.discard_line:
-                        self.discard_line = False
-                        continue
-                    # A tool's result or progress holds no message: skipped
-                    # unparsed. Quotes inside a string are escaped, so text
-                    # that only mentions one cannot match; an agent's record is
-                    # always parsed, since a tool's input there could.
-                    if (self.text_only and self.harness != "codex" and NO_MESSAGE.search(line)
-                            and b'"role":"assistant"' not in line):
-                        continue
-                    if self.harness != "codex":
-                        skip_match = CLAUDE_SKIP_RECORD.match(line)
-                        if skip_match and (skip_match.group(1) != b"progress" or b'"agent_progress"' not in line):
-                            if b'"timestamp"' in line:
-                                last_skipped = line
-                            continue
-                    if self.summary_only:
-                        if self.harness == "codex":
-                            if CODEX_RESPONSE_ITEM.match(line) or not CODEX_SUMMARY_KEEP.search(line):
-                                if b'"timestamp"' in line:
-                                    last_skipped = line
-                                continue
-                        elif (self.harness == "claude" and not self.summary.calls and not self.summary.sends
-                              and CLAUDE_TOOL_RESULT_BYTES.search(line)
-                              and not CLAUDE_ASSISTANT_ROLE_BYTES.search(line)
-                              and b"<task-notification>" not in line and b"Set effort level" not in line):
-                            if b'"timestamp"' in line:
-                                last_skipped = line
-                            continue
-                    elif self.waterfall_only and self.harness == "codex":
-                        if not self.codex_legacy and (
-                                CODEX_RESPONSE_ITEM.match(line) or not CODEX_WATERFALL_KEEP.search(line)):
-                            if b'"timestamp"' in line:
-                                last_skipped = line
-                            continue
-                    try:
-                        record = json.loads(line)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if isinstance(record, dict):
-                        try:
-                            last_skipped = None
-                            if not self.text_only:
-                                self.summary.feed(self.harness, record)
-                            if self.summary_only:
-                                continue
-                            if self.harness == "codex":
-                                self._codex_record(record)
-                            else:
-                                self._claude_record(record)
-                                self._claude_advisor()
-                        except Exception:  # noqa: BLE001 - a record shaped in a way the reader does not know
-                            self._unreadable(record)
-                if last_skipped is not None:
-                    match = TIMESTAMP_BYTES.search(last_skipped)
-                    if match:
-                        try:
-                            self.summary.updated = match.group(1).decode("utf-8")
-                        except UnicodeDecodeError:
-                            pass
-                # Only a spent budget means more is waiting. A half-written last
-                # record is the agent mid-append, or a crash that left it so.
-                self.behind = budget is not None and remaining <= 0 and (
-                    self.offset < size if size is not None else bool(stream.peek(1)))
-                self.packed_read = packed and not self.behind
+                self._consume_stream_lines(stream, size, packed, budget)
                 if self.summary_only or self.waterfall_only:
                     self.summary_stamp = self._file_stamp(stat)
         except (OSError, EOFError):
             return False
         return True
 
+    def _track_gemini_lines(self):
+        return (self.harness == "gemini" and not self.summary_only
+                and not self.waterfall_only and not self.text_only and self.start == 0)
+
+    @staticmethod
+    def _gemini_line_sig(line):
+        return len(line), hashlib.blake2b(line, digest_size=16).digest()
+
+    @staticmethod
+    def _gemini_simple_text_id(record):
+        if not isinstance(record, dict) or record.get("type") != "assistant":
+            return None
+        if record.get("isApiErrorMessage"):
+            return None
+        message = record.get("message")
+        if not isinstance(message, dict) or message.get("usage"):
+            return None
+        blocks = message.get("content")
+        if not isinstance(blocks, list) or len(blocks) != 1:
+            return None
+        block = blocks[0]
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return None
+        text = (block.get("text") or "").strip()
+        if not text or text == "(no content)":
+            return None
+        uid = record.get("uuid")
+        return ("%s:0" % uid) if isinstance(uid, str) and uid else None
+
+    def _feed_parsed_record(self, record, line):
+        if isinstance(record, dict):
+            try:
+                if not self.text_only:
+                    self.summary.feed(self.harness, record)
+                if not self.summary_only:
+                    if self.harness == "codex":
+                        self._codex_record(record)
+                    else:
+                        self._claude_record(record)
+                        self._claude_advisor()
+            except Exception:  # noqa: BLE001 - a record shaped in a way the reader does not know
+                self._unreadable(record)
+        if self._track_gemini_lines():
+            self._gemini_line_sigs.append(self._gemini_line_sig(line))
+            text_id = self._gemini_simple_text_id(record)
+            self._gemini_tail_text = (len(self._gemini_line_sigs) - 1, text_id) if text_id else None
+
+    def _consume_stream_lines(self, stream, size, packed, budget):
+        remaining = budget if budget is not None else 0
+        last_skipped = None
+        track_gemini = self._track_gemini_lines()
+        while budget is None or remaining > 0:
+            self.record_offset = stream.tell()
+            line = stream.readline(LINE_LIMIT)
+            if not line:
+                break
+            if budget is not None:
+                remaining -= len(line)
+            if not line.endswith(b"\n"):
+                if len(line) >= LINE_LIMIT or self.discard_line:
+                    self.discard_line = True
+                    self.offset = stream.tell()
+                    continue
+                break  # the agent is still writing this record
+            self.offset = stream.tell()
+            if self.discard_line:
+                self.discard_line = False
+                continue
+            # A tool's result or progress holds no message: skipped
+            # unparsed. Quotes inside a string are escaped, so text
+            # that only mentions one cannot match; an agent's record is
+            # always parsed, since a tool's input there could.
+            if (self.text_only and self.harness != "codex" and NO_MESSAGE.search(line)
+                    and b'"role":"assistant"' not in line):
+                continue
+            if self.harness != "codex":
+                skip_match = CLAUDE_SKIP_RECORD.match(line)
+                if skip_match and (skip_match.group(1) != b"progress" or b'"agent_progress"' not in line):
+                    if b'"timestamp"' in line:
+                        last_skipped = line
+                    if track_gemini:
+                        self._gemini_line_sigs.append(self._gemini_line_sig(line))
+                        self._gemini_tail_text = None
+                    continue
+            if self.summary_only:
+                if self.harness == "codex":
+                    if CODEX_RESPONSE_ITEM.match(line) or not CODEX_SUMMARY_KEEP.search(line):
+                        if b'"timestamp"' in line:
+                            last_skipped = line
+                        continue
+                elif (self.harness == "claude" and not self.summary.calls and not self.summary.sends
+                      and CLAUDE_TOOL_RESULT_BYTES.search(line)
+                      and not CLAUDE_ASSISTANT_ROLE_BYTES.search(line)
+                      and b"<task-notification>" not in line and b"Set effort level" not in line):
+                    if b'"timestamp"' in line:
+                        last_skipped = line
+                    continue
+            elif self.waterfall_only and self.harness == "codex":
+                if not self.codex_legacy and (
+                        CODEX_RESPONSE_ITEM.match(line) or not CODEX_WATERFALL_KEEP.search(line)):
+                    if b'"timestamp"' in line:
+                        last_skipped = line
+                    continue
+            try:
+                record = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                if track_gemini:
+                    self._gemini_line_sigs.append(self._gemini_line_sig(line))
+                    self._gemini_tail_text = None
+                continue
+            if isinstance(record, dict):
+                last_skipped = None
+            self._feed_parsed_record(record, line)
+        if last_skipped is not None:
+            match = TIMESTAMP_BYTES.search(last_skipped)
+            if match:
+                try:
+                    self.summary.updated = match.group(1).decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+        # Only a spent budget means more is waiting. A half-written last
+        # record is the agent mid-append, or a crash that left it so.
+        self.behind = budget is not None and remaining <= 0 and (
+            self.offset < size if size is not None else bool(stream.peek(1)))
+        self.packed_read = packed and not self.behind
+
     @staticmethod
     def _file_stamp(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    def _poll_gemini_incremental(self):
+    def _poll_gemini_tail_fast(self, raw, identity, budget):
+        old_sigs = self._gemini_line_sigs
+        if not old_sigs:
+            return False
+        raw.seek(0)
+        matched = 0
+        first_diff = None
+        first_diff_start = 0
+        while matched < len(old_sigs):
+            pos = raw.tell()
+            line = raw.readline(LINE_LIMIT)
+            if not line or not line.endswith(b"\n"):
+                return False
+            if self._gemini_line_sig(line) != old_sigs[matched]:
+                first_diff = line
+                first_diff_start = pos
+                break
+            matched += 1
+        size = os.fstat(raw.fileno()).st_size
+        if matched == len(old_sigs):
+            self.identity = identity
+            self.offset = raw.tell()
+            self._consume_stream_lines(raw, size, False, budget)
+            return True
+        if (matched == len(old_sigs) - 1 and first_diff is not None
+                and self._gemini_tail_text is not None
+                and self._gemini_tail_text[0] == matched):
+            try:
+                record = json.loads(first_diff)
+            except (ValueError, UnicodeDecodeError):
+                return False
+            if self._gemini_simple_text_id(record) != self._gemini_tail_text[1]:
+                return False
+            self.identity = identity
+            self.record_offset = first_diff_start
+            self.offset = raw.tell()
+            self._gemini_line_sigs.pop()
+            self._gemini_tail_text = None
+            self._feed_parsed_record(record, first_diff)
+            self._consume_stream_lines(raw, size, False, budget)
+            return True
+        return False
+
+    def _poll_gemini_incremental(self, raw=None, identity=None, budget=None):
         """Re-parse a replaced Gemini transcript without dropping ``epoch``
         when the existing item ids still match at the prefix, so active chats
         stream only changed or appended items."""
+        if raw is not None and identity is not None and self._poll_gemini_tail_fast(raw, identity, budget):
+            return True
         fresh = Reader(self.harness, self.path)
         if not fresh.poll(budget=None):
             return False
@@ -910,6 +1036,8 @@ class Reader:
         self.discard_line = fresh.discard_line
         self.items = fresh.items
         self.index = fresh.index
+        self._gemini_line_sigs = fresh._gemini_line_sigs
+        self._gemini_tail_text = fresh._gemini_tail_text
         return True
 
     def _unreadable(self, record):

@@ -13,14 +13,15 @@ gets when it picks none. Settings adds, names and removes presets.
 
 Jobs: planner (the model a plan started on that preset is written on; with
 none the lead writes it), lead (the run's own agent, which Settings calls the
-Implementer: it writes the code from the plan), and the helpers research,
-review, design, test and general. A provider is claude, codex,
+Coordinator), implementation (which Settings calls the Implementer: it writes
+the code, or the lead does when it has no route), and the workers research,
+review, design, images, test and general. A provider is claude, codex,
 gemini or an installed harness plugin's id, and the model is that agent's own
 id for it. --effort takes one level or a lowest:highest range from low,
 medium, high, xhigh, max, ultra. --fast runs the job in its agent's Fast
 mode, where that agent has one. --ultrafast selects Ultrafast for Codex
-Sol 6.2. The lead route is the model a launch on that preset runs on. A job
-with no route is left to the coordinator. Writes go through orc-ui when it is running; otherwise
+Sol 6.2. The lead route is the model a launch on that preset runs on. Any
+other job with no route is left to the coordinator. Writes go through orc-ui when it is running; otherwise
 config.json is written directly under its lock.
 """
 import argparse

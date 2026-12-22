@@ -1039,7 +1039,7 @@ def _previous_view(run_id, stored):
 
 
 def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_server=None, mcp_hash=None,
-            meta=None, delivery=None):
+            meta=None, delivery=None, saved_only=False):
     """Everything the QA window draws. `run`, `app`, `main` and `review` are
     built by the server, which knows the run's project and its servers. A
     page step with no page of its own opens the page in the run's `meta`
@@ -1062,6 +1062,9 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
         stored = qa_steps.result_for(results, step)
         view = {"id": step["id"], "number": number, "kind": step["kind"], "title": step["title"],
                 "do": step.get("do"), "expect": step.get("expect"), "hash": qa_steps.step_hash(step)}
+        for field in ("setup", "observed", "checks", "shots"):
+            if field in step:
+                view[field] = step[field]
         if step.get("group") == qa_steps.EDGE:
             view.update(group=qa_steps.EDGE, why=step.get("why"))
         if step["kind"] == "page":
@@ -1070,7 +1073,8 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
             view["url"] = root.rstrip("/") + (path or "/") if root else None
         elif step["kind"] == "command":
             view["command"] = step["command"]
-            view["sandbox"] = qa_sandbox.step_info(run_id, step["id"])
+            if not saved_only:
+                view["sandbox"] = qa_sandbox.step_info(run_id, step["id"])
         elif step["kind"] == "api":
             view["api"] = step["api"]
         else:

@@ -4,13 +4,13 @@
   "icon": "icon.png",
   "name": "Phosphor",
   "version": "1.0.0",
-  "description": "Green screens, code rain and glitchy CRT glow.",
+  "description": "Green screens, code rain and two orc hackers.",
   "contributes": {
     "frontend": "frontend.js",
     "theme": {
       "id": "phosphor",
       "label": "Phosphor",
-      "description": "Green screens and code rain, h4ck~",
+      "description": "Green screens, code rain and two orc hackers.",
       "css": "theme.css",
       "icon": "dock-icon.png",
       "gary": "gary.png",

@@ -20,6 +20,7 @@ JSON_ACTIONS = {
     "fork": "fork",
     "follow-up": "follow_up",
     "cancel": "cancel_run",
+    "restore": "restore_run",
     "planning-start": "planning_start",
     "sibling": "open_sibling",
     "child-runs": "open_child_runs",
@@ -52,7 +53,7 @@ SPECIAL_ACTIONS = {
     "worktree-launch", "open-in", "needs-you-run", "needs-you-open",
     "rescue", "attachments", "pr-body", "pr-body-update",
     "pr-replies", "pr-review", "reviewer-request", "pr-review-post",
-    "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-participant", "merge-branch",
+    "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-queue-repair", "merge-participant", "merge-branch",
     "evals-judge", "evals-pick",
 }
 ALLOWED_ACTIONS = JSON_ACTIONS.keys() | RUN_ACTIONS.keys() | SPECIAL_ACTIONS | {"delivery-groups"}
@@ -134,7 +135,9 @@ class Service:
                 409, "answered question runs are read-only", False)
         # Cancelling settles unfinished history, and stopping its agent ends a
         # turn, without resuming or upgrading it.
-        if (action not in ("link", "fork", "follow-up", "cancel", "session", "detach-parent")
+        # Restore checks itself whether the run it brings back is history: a
+        # launch stub reads as history only while it is cancelled.
+        if (action not in ("link", "fork", "follow-up", "cancel", "session", "detach-parent", "restore")
                 and run_relationships.retired_lifecycle(meta)):
             return handler.json_error(409, self.runtime["LEGACY_READ_ONLY_ERROR"], False)
         if action in CHAT_ACTIONS:
@@ -360,6 +363,21 @@ class Service:
                 return handler.json_error(code, error, False)
             self.runtime["invalidate_runs_body"](queue_changed=True)
             return handler.send_body(b'{"ok": true}', "application/json")
+        if action == "merge-queue-repair":
+            try:
+                length = int(handler.headers.get("Content-Length") or 0)
+            except ValueError:
+                return handler.send_error(400)
+            if length < 0 or length > 64 * 1024:
+                return handler.send_error(400)
+            if length:
+                handler.rfile.read(length)
+            state, error = self.runtime["repair_and_retry_merge"](run_id)
+            if error:
+                code = 404 if error == "run not found" else 409
+                return handler.json_error(code, error, False)
+            self.runtime["invalidate_runs_body"](queue_changed=True)
+            return handler.send_body(json.dumps(state).encode(), "application/json")
         if action == "merge-queue-retry":
             try:
                 length = int(handler.headers.get("Content-Length") or 0)

@@ -3,12 +3,67 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 
 POLICY = "distribution/policy.json"
 INVENTORY = "distribution/public-files.txt"
+REJECTED_PREFIX = "distribution policy rejected the merge:"
+UNCLASSIFIED_PREFIX = "unclassified tracked file: "
+_ADD_HINT_PREFIX = "Add each path to "
+_STILL_LISTS_RE = re.compile(r"\bstill lists\s+(.+?)\s+instead of\b", re.IGNORECASE | re.DOTALL)
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+
+
+def parse_unclassified_files(detail):
+    """Extract unclassified tracked file paths from a policy rejection message.
+
+    Returns an empty list for any other failure (including mixed policy errors
+    such as symlinks/submodules) so callers only offer automated repair when
+    every problem is an unlisted tracked file.
+    """
+    if not isinstance(detail, str):
+        return []
+    text = detail.strip()
+    if not text.startswith(REJECTED_PREFIX):
+        return []
+    body = text[len(REJECTED_PREFIX):].strip()
+    paths = []
+    seen = set()
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(UNCLASSIFIED_PREFIX):
+            path = line[len(UNCLASSIFIED_PREFIX):].strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            paths.append(path)
+        elif line.startswith(_ADD_HINT_PREFIX):
+            continue
+        else:
+            return []
+    return paths
+
+
+def parse_old_inventory_entries(reason):
+    """Extract old inventory file paths mentioned in a release reason string."""
+    if not isinstance(reason, str):
+        return []
+    match = _STILL_LISTS_RE.search(reason)
+    if not match:
+        return []
+    seen = set()
+    entries = []
+    for token in _PATH_TOKEN_RE.findall(match.group(1)):
+        path = token.rstrip(".,;:")
+        if path and path not in seen:
+            seen.add(path)
+            entries.append(path)
+    return entries
 
 
 class PolicyError(ValueError):
@@ -68,8 +123,12 @@ def check_tree(repo, revision):
 def check_main_merge_index(repo):
     branch = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--quiet", "HEAD"],
                             text=True, capture_output=True)
-    if branch.stdout.strip() != "refs/heads/main":
-        return
+    if branch.stdout.strip() == "refs/heads/main":
+        check_merge_index(repo)
+
+
+def check_merge_index(repo):
+    """Raise PolicyError when main must refuse the merge staged in `repo`."""
     tree = subprocess.check_output(["git", "-C", str(repo), "write-tree"], text=True).strip()
     merge_head = git(repo, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
     merge_head = repo / merge_head

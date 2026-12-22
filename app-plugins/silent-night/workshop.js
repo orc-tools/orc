@@ -280,22 +280,13 @@ export function workshop() {
     return group;
   }
 
-  function letter(plan) {
+  function letter() {
     const group = new Group();
     box(group, paper, 0, 0, 0, 1.98, 1.36, .1);
-    if (plan) {
-      for (const y of [-.69, .69]) oval(group, snow, 0, y, 0, 1.15, .113, .119);
-      for (const y of [.32, .076, -.168]) {
-        box(group, blue, -.17, y, .061, 1.06, .054, .033);
-        oval(group, pine, -.812, y, .062, .051);
-      }
-    } else {
-      for (const side of [-1, 1]) box(group, blue, side * .48, .277, .061, 1.22, .05, .026).rotation.z = side * .67;
-    }
-    const x = plan ? .631 : 0, y = plan ? -.25 : -.19;
-    put(group, new TorusGeometry(.208, .047, 8, 32), gold, x, y, .114);
-    oval(group, pine, x, y, .091, .198, .198, .062);
-    star(group, x, y, .166, .154);
+    for (const side of [-1, 1]) box(group, blue, side * .48, .277, .061, 1.22, .05, .026).rotation.z = side * .67;
+    put(group, new TorusGeometry(.208, .047, 8, 32), gold, 0, -.19, .114);
+    oval(group, pine, 0, -.19, .091, .198, .198, .062);
+    star(group, 0, -.19, .166, .154);
     return group;
   }
   // What a burst of snow is made of, for createFlecks in ui/yeet/cast.js.

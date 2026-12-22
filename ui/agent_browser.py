@@ -265,19 +265,9 @@ def schedule_cleanup(run_directory_path):
             return
         with _cleanup_lock:
             cached = _cleanup_clean.get(path_str)
-        if cached == ('no-browser', run_st.st_mtime_ns):
-            return
         browser_path = os.path.join(path_str, 'browser')
         session_path = os.path.join(browser_path, 'session.json')
-        if cached is not None and cached[0] == 'no-session':
-            try:
-                browser_st = os.lstat(browser_path)
-            except OSError:
-                browser_st = None
-            if (browser_st is not None and not stat.S_ISLNK(browser_st.st_mode)
-                    and browser_st.st_mtime_ns == cached[1]):
-                return
-        elif cached is not None and cached[0] == 'closed':
+        if cached is not None and cached[0] == 'closed':
             try:
                 browser_st = os.lstat(browser_path)
             except OSError:
@@ -285,20 +275,29 @@ def schedule_cleanup(run_directory_path):
             if (browser_st is not None and not stat.S_ISLNK(browser_st.st_mode)
                     and stat_cache.optional_file_key(session_path) == cached[1]):
                 return
+        # Same-tick creates keep parent directory mtime unchanged, so validate
+        # browser/ and browser/session.json directly instead of returning early
+        # on a cached parent mtime.
         try:
             browser_st = os.lstat(browser_path)
         except (FileNotFoundError, NotADirectoryError):
-            _remember_cleanup_clean(path_str, ('no-browser', run_st.st_mtime_ns))
+            entry = ('no-browser', run_st.st_mtime_ns)
+            if cached != entry:
+                _remember_cleanup_clean(path_str, entry)
             return
         if stat.S_ISLNK(browser_st.st_mode):
             return
         try:
             session_st = os.lstat(session_path)
         except (FileNotFoundError, NotADirectoryError):
-            _remember_cleanup_clean(path_str, ('no-session', browser_st.st_mtime_ns))
+            entry = ('no-session', browser_st.st_mtime_ns)
+            if cached != entry:
+                _remember_cleanup_clean(path_str, entry)
             return
         if not stat.S_ISREG(session_st.st_mode):
-            _remember_cleanup_clean(path_str, ('no-session', browser_st.st_mtime_ns))
+            entry = ('no-session', browser_st.st_mtime_ns)
+            if cached != entry:
+                _remember_cleanup_clean(path_str, entry)
             return
         run = Path(path_str)
         if run.is_symlink():

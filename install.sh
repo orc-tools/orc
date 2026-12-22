@@ -181,6 +181,10 @@ INSTALL_ARGS=("$@")
 # this install restarts, and every Orc terminal it opens, never inherit it.
 AUTOMATIC_INSTALL="${ORC_INSTALL_AUTOMATIC:-}"
 unset ORC_INSTALL_AUTOMATIC
+# ui/runtime_updates.py names the runtime commit it installs. The release is
+# built from that commit, so the checkout's own edits and branch don't matter.
+INSTALL_COMMIT="${ORC_INSTALL_COMMIT:-}"
+unset ORC_INSTALL_COMMIT
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --uninstall) MODE=uninstall ;;
@@ -197,7 +201,7 @@ if [ "$VERBOSE" = false ]; then
   # Public preflight must see the untouched home, including on a failed install.
   INSTALL_LOG="$(mktemp "${TMPDIR:-/tmp}/orc-install-XXXXXXXX")"
   printf 'Orc: %s in progress. Details: %s\n' "$MODE" "$INSTALL_LOG"
-  if ORC_INSTALL_AUTOMATIC="$AUTOMATIC_INSTALL" bash "$REPO_DIR/install.sh" --verbose ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >"$INSTALL_LOG" 2>&1; then
+  if ORC_INSTALL_AUTOMATIC="$AUTOMATIC_INSTALL" ORC_INSTALL_COMMIT="$INSTALL_COMMIT" bash "$REPO_DIR/install.sh" --verbose ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >"$INSTALL_LOG" 2>&1; then
     if [ "$MODE" = "install" ]; then
       printf 'Orc: %s complete. Plugin choices are available in Settings.\n' "$MODE"
     else
@@ -731,14 +735,14 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-batch orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-verification-guides orc-cloud orc-scratch orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes orc-lanes orc-handoff)
+BINS=(orc-app-plugin orc-batch orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-mcps orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-cloud orc-scratch orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-render orc-restore-run orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes orc-lanes orc-handoff)
 available_bins=()
 for b in "${BINS[@]}"; do
   [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
 done
 BINS=("${available_bins[@]}")
 # Prune old command links on install and uninstall to avoid dangling entries in ~/.local/bin.
-REMOVED_BINS=(orc-bug-replay orc-snapshot orc-retro orc-feedback orc-migrate-v3 orc-migrate-relationships orc-usage-import orc-merge-parent orc-stats orc-sync-runs orc-sync-r2 orc-config-sync orc-project-context orc-runlog-bridge orc-discord orc-code-graph orc-task-models orc-browser orc-plugin-install orc-project-setup orc-review-evidence orc-memory-sync)
+REMOVED_BINS=(orc-bug-replay orc-snapshot orc-retro orc-feedback orc-migrate-v3 orc-migrate-relationships orc-usage-import orc-merge-parent orc-stats orc-sync-runs orc-sync-r2 orc-config-sync orc-project-context orc-runlog-bridge orc-discord orc-code-graph orc-task-models orc-browser orc-plugin-install orc-project-setup orc-review-evidence orc-memory-sync orc-verification-guides)
 
 # Keep the installer's version claim bounded to the immutable release it is
 # promoting: its VERSION file, or for older commits the strict release tag
@@ -784,17 +788,26 @@ if [ "$MODE" = install ] && git -C "$REPO_DIR" rev-parse --is-inside-work-tree >
     echo "ERROR: configured Orc runtime ref does not exist: $canonical_ref" >&2
     exit 1
   fi
-  head_commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
-  if [ "$head_commit" != "$canonical_commit" ]; then
-    echo "ERROR: refusing desktop promotion: HEAD is not $canonical_ref ($canonical_commit)" >&2
-    exit 1
-  fi
-  # Python's __pycache__ and Finder's .DS_Store are not edits. A public clone
-  # has no .gitignore, so without this they block every update.
-  python3 -B "$REPO_DIR/ui/local_clutter.py" "$REPO_DIR"
-  if [ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=normal)" ]; then
-    echo "ERROR: refusing desktop promotion from a dirty primary checkout" >&2
-    exit 1
+  if [ -n "$INSTALL_COMMIT" ]; then
+    # Staged with git archive, the release holds exactly this commit.
+    if [ "$INSTALL_COMMIT" != "$canonical_commit" ]; then
+      echo "ERROR: refusing desktop promotion: $canonical_ref moved to $canonical_commit, not $INSTALL_COMMIT" >&2
+      exit 1
+    fi
+    head_commit="$canonical_commit"
+  else
+    head_commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
+    if [ "$head_commit" != "$canonical_commit" ]; then
+      echo "ERROR: refusing desktop promotion: HEAD is not $canonical_ref ($canonical_commit)" >&2
+      exit 1
+    fi
+    # Python's __pycache__ and Finder's .DS_Store are not edits. A public clone
+    # has no .gitignore, so without this they block every update.
+    python3 -B "$REPO_DIR/ui/local_clutter.py" "$REPO_DIR"
+    if [ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=normal)" ]; then
+      echo "ERROR: refusing desktop promotion from a dirty primary checkout" >&2
+      exit 1
+    fi
   fi
   release_id="$head_commit"
   release_version="$(release_version_for_ref "$REPO_DIR" "$release_id")"
@@ -1486,17 +1499,13 @@ fi
 # sources instead. The cache lives in the mutable $RUNTIME_HOME, never inside a
 # release, which is sealed read-only.
 APP_CACHE_DIR="$RUNTIME_HOME/appcache"
-APP_SOURCE_FILES=(app/main.swift private/native-sources.txt app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
+APP_SOURCE_FILES=(app/main.swift app/feedback-recorder.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
 app_key=""
 
 app_cache_key() {
   local root="$1" rel manifest key
   manifest="$(mktemp)"
-  local inputs=("${APP_SOURCE_FILES[@]}") flag
-  if [ -f "$root/private/native-sources.txt" ]; then
-    while read -r flag rel; do inputs+=("$rel"); done < "$root/private/native-sources.txt"
-  fi
-  for rel in "${inputs[@]}"; do
+  for rel in "${APP_SOURCE_FILES[@]}"; do
     if [ -f "$root/$rel" ]; then
       printf '%s %s\n' "$rel" "$(file_sha256 "$root/$rel")" >>"$manifest"
     else
@@ -1949,7 +1958,7 @@ sys.path.insert(0, str(Path(sys.argv[1]) / 'ui'))
 from app_plugins import Registry
 registry = Registry()
 registry.setup([item for item, (_, data) in registry.catalog().items()
-                if data.get('adoptOnUpgrade')], include_themes=True)
+                if data.get('adoptOnUpgrade') and registry.platform_supported(data)], include_themes=True)
 print('Preserved previously available application plugins; manage them in Settings.')
 PY
 elif [ -z "$AUTOMATIC_INSTALL" ] && [ ! -f "$ORC_HOME/app-plugins.json" ]; then

@@ -10,7 +10,12 @@ const GLOBAL = 'global';
 const ARCHIVE_ICON = `<svg ${ICON_ATTRS}><path d="M4 5h16v4H4z"/><path d="M6 9v10h12V9"/><path d="M10 13h4"/></svg>`;
 const CHEVRON_ICON = `<svg class="mcpc-chevron" ${ICON_ATTRS}><path d="M9 6l6 6-6 6"/></svg>`;
 const TRASH_ICON = `<svg ${ICON_ATTRS}><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>`;
-const NOT_CALLED = { command: 'Local command', sse: 'SSE server' };
+const GEMINI_MARK = ['Gemini', '<svg viewBox="0 0 24 24" fill="#6b9eff"><path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"/></svg>'];
+
+function markFor(id) {
+  const base = String(id || '').split(':')[0];
+  return harnessMark(base) || (base === 'gemini' ? GEMINI_MARK : null);
+}
 
 export const serverCount = count => (count === 1 ? '1 server' : `${count} servers`);
 
@@ -26,7 +31,7 @@ function projectWhere(project) {
 // still read out, and a login called something of its own ("Claude - Work")
 // keeps that part beside the mark. An agent with no mark keeps its name.
 function agentHtml(id, label) {
-  const mark = harnessMark(String(id || '').split(':')[0]);
+  const mark = markFor(id);
   if (!mark) return esc(label);
   const [name, svg] = mark;
   const named = label.toLowerCase().startsWith(name.toLowerCase());
@@ -107,12 +112,117 @@ export function candidatesHtml(candidates, filter) {
   </button></li>`).join('');
 }
 
-// Each agent that has the server, with its own name for it when that differs.
-function memberChip(server, member) {
-  const label = member.name === server.name ? member.label : `${member.label}: ${member.name}`;
-  const where = { shared: "From the repo's .mcp.json", project: "From the repo's .codex/config.toml" }[member.scope];
-  const named = member.name === server.name ? '' : `<span class="sr-only">: </span><span class="mcpc-agent-own">${esc(member.name)}</span>`;
-  return `<orc-chip title="${esc(where ? `${label}. ${where}` : label)}">${agentHtml(member.agent, member.label)}${named}</orc-chip>`;
+const CHECK_ICON = `<svg ${ICON_ATTRS} stroke-width="2.2"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+const PLUS_ICON = `<svg ${ICON_ATTRS}><path d="M12 6v12M6 12h12"/></svg>`;
+// The tools a status names before it says how many more there are.
+const TOOLS_NAMED = 3;
+// Global's servers a project's list names before it says how many more.
+const INHERITED_NAMED = 6;
+const FROM = { shared: "From the repo's .mcp.json", project: "From the repo's .codex/config.toml" };
+
+// What Orc's own connection to a server answered its status check, from the
+// reply to listing its tools: Connected with the tools' names, Not signed in
+// when it wants a sign-in, or what went wrong.
+export function checkStatus(response, reply = {}) {
+  if (!response) return { state: 'failed', error: 'Orc did not answer. Check that it is still running.' };
+  if (response.ok && reply.ok) {
+    const items = Array.isArray(reply.items) ? reply.items : [];
+    return { state: 'connected', tools: items.map(tool => tool?.name).filter(name => typeof name === 'string') };
+  }
+  if (reply.signIn || reply.auth) return { state: 'sign-in' };
+  if (response.ok) return { state: 'failed', label: 'Could not list tools', error: String(reply.error?.message || '') };
+  return { state: 'failed', error: typeof reply.error === 'string' ? reply.error : '' };
+}
+
+// Only a Streamable HTTP server can be checked: Orc connects to no other kind.
+export const checkable = server => server.transport === 'http';
+
+// A status is kept for the server as it was checked, so a changed address,
+// header or sign-in checks it again.
+export const statusKey = server => [server.id, server.url, server.changed, server.signIn?.signedIn === true].join('\n');
+
+// An agent's brand mark and concise name for a column heading: "Claude - Work"
+// shows the Claude mark + "Work" (with the full label for screen readers and
+// tooltip) so narrow columns stay crisp and aligned.
+function agentHeadHtml(id, label) {
+  const mark = markFor(id);
+  if (!mark) return `<span>${esc(label)}</span>`;
+  const [name, svg] = mark;
+  const named = label.toLowerCase().startsWith(name.toLowerCase());
+  const own = named ? label.slice(name.length).replace(/^\s*[-:·]\s*/, '').trim() : '';
+  const shown = own || label;
+  const prefix = own ? `<span class="sr-only">${esc(label.slice(0, label.length - own.length))}</span>` : '';
+  return `<span class="mcpc-agent-mark" aria-hidden="true">${svg}</span>${prefix}<span>${esc(shown)}</span>`;
+}
+
+const agentMark = id => markFor(id)?.[1] || '';
+
+// The agents a server lacks that Sync can add it to, by id.
+const lackingIds = server => server.lacking || [];
+
+// What a status cell says: the state with its dot, one line under it, and
+// Sign in where the server asks for one. A server Orc cannot connect to says
+// so instead of a state.
+function statusHtml(server, status, canManage) {
+  const named = `<span class="sr-only"> ${esc(server.name)}</span>`;
+  let state;
+  let detail;
+  let tip = '';
+  let action = '';
+  if (server.transport === 'command') [state, detail] = ['<i class="mcpc-dot" data-dot="none"></i>Local command', 'Not checked: Orc connects to URLs only'];
+  else if (!checkable(server)) [state, detail] = ['<i class="mcpc-dot" data-dot="none"></i>SSE server', 'Not checked: Orc connects to Streamable HTTP only'];
+  else if (!status || status.state === 'checking') [state, detail] = ['<span class="status-spinner" aria-hidden="true"></span>Checking…', ''];
+  else if (status.state === 'connected') {
+    const count = status.tools.length;
+    const shown = status.tools.slice(0, TOOLS_NAMED).join(', ') + (count > TOOLS_NAMED ? `, and ${count - TOOLS_NAMED} more` : '');
+    state = '<i class="mcpc-dot" data-dot="ok"></i>Connected';
+    const said = count === 1 ? '1 tool' : `${count} tools`;
+    detail = count ? `${said}: <code>${esc(shown)}</code>` : 'No tools';
+    tip = count ? `${said}: ${shown}` : '';
+  } else if (status.state === 'sign-in') {
+    state = '<i class="mcpc-dot" data-dot="off"></i>Not signed in';
+    detail = canManage ? 'Sign in to see its tools' : 'Sign in from Orc on this computer';
+    if (canManage) action = `<orc-button variant="ghost" size="compact" data-mcpc="sign-in" data-server="${esc(server.id)}">Sign in${named}</orc-button>`;
+  } else {
+    state = `<i class="mcpc-dot" data-dot="fail"></i>${esc(status.label || 'Not answering')}`;
+    tip = status.error || 'The server did not say why.';
+    detail = esc(tip);
+  }
+  return `<div class="mcpc-server-status" role="cell" data-state="${esc(status?.state || (checkable(server) ? 'checking' : 'none'))}">
+    <span class="mcpc-state">${state}</span>${detail ? `<span class="mcpc-state-detail" title="${esc(tip || detail)}">${detail}</span>` : ''}${action}
+  </div>`;
+}
+
+// Where a column's agent stands with a server: a tick when it has it, a
+// dashed hole that adds it when Sync can, and an empty cell when it cannot.
+// The agent's mark sits in the cell too, for a phone, which has no headings.
+function agentCellHtml(server, agent, canManage) {
+  const member = (server.agents || []).find(item => item.agent === agent.id);
+  const mark = `<span class="mcpc-cell-agent" aria-hidden="true">${agentMark(agent.id)}</span>`;
+  if (member) {
+    const as = member.name === server.name ? '' : ` as ${member.name}`;
+    const said = `${agent.label} has it${as}`;
+    return `<div class="mcpc-agent-cell" role="cell">${mark}<span class="mcpc-cell" data-cell="has" title="${esc(FROM[member.scope] ? `${said}. ${FROM[member.scope]}` : said)}">${CHECK_ICON}<span class="sr-only">${esc(said)}</span></span></div>`;
+  }
+  if (lackingIds(server).includes(agent.id)) {
+    const said = `Add ${server.name} to ${agent.label}`;
+    return `<div class="mcpc-agent-cell" role="cell">${mark}${canManage
+      ? `<button type="button" class="mcpc-cell" data-cell="lacks" data-mcpc="sync-to" data-server="${esc(server.id)}" data-agent="${esc(agent.id)}" aria-label="${esc(said)}" title="${esc(said)}">${PLUS_ICON}</button>`
+      : `<span class="mcpc-cell" data-cell="lacks" title="${esc(`${agent.label} does not have it`)}">${PLUS_ICON}<span class="sr-only">${esc(agent.label)} does not have it</span></span>`}</div>`;
+  }
+  return `<div class="mcpc-agent-cell" role="cell" data-none>${mark}<span class="mcpc-cell" data-cell="none" title="${esc(`${agent.label} does not have it`)}"><span class="sr-only">${esc(agent.label)} does not have it</span></span></div>`;
+}
+
+// Small tags beside a server's name: another name an agent uses for it, and
+// where it comes from when that is not the agents' own config.
+function tagsHtml(server) {
+  const tags = [
+    ...(server.agents || []).filter(member => member.name !== server.name).map(member => `${member.name} on ${member.label}`),
+    server.readOnly ? 'Shared in .mcp.json' : '',
+    server.source === 'saved' ? 'Only in this environment' : '',
+    server.picked ? 'Picked from a project' : '',
+  ].filter(Boolean);
+  return tags.map(tag => `<span class="mcpc-tag">${esc(tag)}</span>`).join('');
 }
 
 // Where the trash button takes a server off: every agent that holds it
@@ -125,54 +235,95 @@ function trashedFrom(server) {
   return server.readOnly || !labels.length ? '' : andList(labels);
 }
 
-// Sync for a server some agent lacks, Edit for one an agent holds itself (a
-// server an environment picked is changed from its project), and a trash
-// button that removes it without asking. A screen reader hears which server
-// each button is for.
+// Edit for a server an agent holds itself (a server an environment picked is
+// changed from its project), and a trash button that removes it without
+// asking. A screen reader hears which server each button is for.
 function serverActions(server) {
-  const lacks = server.lacks || [];
   const named = `<span class="sr-only"> ${esc(server.name)}</span>`;
   const id = esc(server.id);
   const from = trashedFrom(server);
   return [
-    lacks.length ? `<orc-button variant="ghost" size="compact" data-mcpc="sync" data-server="${id}" title="Add it to ${esc(andList(lacks))}">Sync${named} to ${esc(lacks.length === 1 ? lacks[0] : `${lacks.length} agents`)}</orc-button>` : '',
     server.source === 'agents' && !server.readOnly && !server.picked ? `<orc-button variant="ghost" size="compact" data-mcpc="edit-agent-server" data-server="${id}">Edit${named}</orc-button>` : '',
     from ? `<orc-icon-button size="compact" class="mcpc-trash" label="Remove ${esc(server.name)} from ${esc(from)}" data-mcpc="trash" data-server="${id}">${TRASH_ICON}</orc-icon-button>` : '',
   ].join('');
 }
 
-function serverHtml(server, canManage) {
-  const notCalled = NOT_CALLED[server.transport];
-  const notes = [
-    notCalled,
-    server.readOnly ? 'Read-only, shared in .mcp.json' : '',
-    server.source === 'saved' ? 'Only in this environment' : '',
-    server.picked ? 'Picked from a project' : '',
-    server.signIn?.signedIn ? 'Signed in' : '',
-  ].filter(Boolean);
-  const name = notCalled ? `<span class="mcpc-server-name">${esc(server.name)}</span>`
-    : `<button type="button" class="mcpc-server-name" data-mcpc-server="${esc(server.id)}">${esc(server.name)}</button>`;
-  return `<li class="mcpc-server" data-transport="${esc(server.transport)}">
-    <div class="mcpc-server-main">${name}<code class="mcpc-server-address">${esc(notCalled && server.command ? server.command : server.url)}</code></div>
-    <div class="mcpc-server-agents">${(server.agents || []).map(member => memberChip(server, member)).join('')}</div>
-    <div class="mcpc-server-notes">${notes.map(note => `<span>${esc(note)}</span>`).join('')}</div>
-    <div class="mcpc-server-actions">${canManage ? serverActions(server) : ''}</div>
-  </li>`;
+function serverHtml(server, { agents, canManage, statusOf }) {
+  const name = checkable(server)
+    ? `<button type="button" class="mcpc-server-name" data-mcpc-server="${esc(server.id)}">${esc(server.name)}</button>`
+    : `<span class="mcpc-server-name">${esc(server.name)}</span>`;
+  return `<div class="mcpc-row mcpc-server" role="row" data-transport="${esc(server.transport)}">
+    <div class="mcpc-server-main" role="cell">
+      <div class="mcpc-server-line">${name}${tagsHtml(server)}</div>
+      <code class="mcpc-server-address">${esc(server.transport === 'command' && server.command ? server.command : server.url)}</code>
+    </div>
+    ${statusHtml(server, statusOf(server), canManage)}
+    ${agents.map(agent => agentCellHtml(server, agent, canManage)).join('')}
+    <div class="mcpc-server-actions" role="cell">${canManage ? serverActions(server) : ''}</div>
+  </div>`;
 }
 
-// `environment` is true for a throwaway environment's tab, whose servers were
-// pasted or picked for it.
-export function serversHtml(view, environment = false) {
+// One heading per agent, with Add N when Sync can add N servers to it.
+function agentHeadingHtml(agent, servers, canManage) {
+  const lacking = servers.filter(server => lackingIds(server).includes(agent.id)).length;
+  const add = canManage && lacking ? `<button type="button" class="mcpc-link" data-mcpc="sync-agent" data-agent="${esc(agent.id)}" title="Add the ${esc(serverCount(lacking))} ${esc(agent.label)} does not have">Add ${lacking}<span class="sr-only"> ${lacking === 1 ? 'server' : 'servers'} to ${esc(agent.label)}</span></button>` : '';
+  return `<div class="mcpc-agent-head" role="columnheader" title="${esc(agent.label)}"><span class="mcpc-agent-who">${agentHeadHtml(agent.id, agent.label)}</span>${add}</div>`;
+}
+
+// The line over the table: how many servers there are and how many need
+// something, then when Orc last checked them and Check again.
+function summaryHtml(servers, check) {
+  const checked = servers.filter(checkable);
+  const states = checked.map(server => check.statusOf(server)?.state || 'checking');
+  const count = state => states.filter(item => item === state).length;
+  const parts = [
+    count('connected') ? `${count('connected')} connected` : '',
+    count('sign-in') ? `${count('sign-in')} not signed in` : '',
+    count('failed') ? `<span class="mcpc-summary-bad">${count('failed')} not answering</span>` : '',
+  ].filter(Boolean);
+  const running = states.includes('checking');
+  const when = running ? 'Checking…' : (check.at ? `Checked at ${new Date(check.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
+  return `<div class="mcpc-summary">
+    <p><b>${serverCount(servers.length)}.</b>${parts.length && !running ? ` ${parts.join(', ')}.` : ''}</p>
+    ${checked.length ? `<span class="mcpc-summary-when" aria-live="polite">${esc(when)}</span><orc-button variant="ghost" size="compact" data-mcpc="check-again"${running ? ' aria-disabled="true"' : ''}>Check again</orc-button>` : ''}
+  </div>`;
+}
+
+// Under a folder's table: the Global servers its agents load as well.
+function inheritedHtml(view) {
+  const names = Array.isArray(view.inherited) ? view.inherited : [];
+  if (!names.length || !view.project) return '';
+  const shown = names.slice(0, INHERITED_NAMED).map(name => `<code>${esc(name)}</code>`).join(', ');
+  const more = names.length > INHERITED_NAMED ? `, and ${names.length - INHERITED_NAMED} more` : '';
+  return `<p class="mcpc-inherited">Agents in ${esc(view.project.name)} also load Global's ${serverCount(names.length)}: ${shown}${more}. <button type="button" class="mcpc-link" data-mcpc="open-global">Show Global</button></p>`;
+}
+
+// A tab's servers as a table: each one's status from `check` (its
+// statusOf(server) and when it last ran), and, for a project, a column per
+// agent. `environment` is true for a throwaway environment's tab, whose
+// servers were pasted or picked for it and go to no agent.
+export function serversHtml(view, environment = false, check = { at: 0, statusOf: () => null }) {
   if (view.error) return `<orc-callout variant="red">${esc(view.error)}</orc-callout>`;
   if (!view.loaded) return '<p class="mcpc-note">Looking for MCP servers…</p>';
   if (!view.servers.length) {
     return `<p class="mcpc-note">${environment ? 'No MCP servers yet.'
       : `Claude and Codex have no MCP servers here.${view.canManage ? ' Add one, or paste its URL anywhere on this page.' : ''}`}</p>`;
   }
-  const lead = environment ? 'A chat\'s agent loads only these. Pick one to sign in and try its tools yourself.'
-    : `Read from Claude and Codex. Pick a server with a URL to sign in and try its tools.${view.canManage ? ' Paste a URL anywhere on this page to add it.' : ''}`;
-  return `<p class="mcpc-list-lead">${serverCount(view.servers.length)}. ${lead}</p>
-    <ul class="mcpc-servers" aria-label="MCP servers">${view.servers.map(server => serverHtml(server, view.canManage)).join('')}</ul>`;
+  const agents = environment ? [] : view.agents || [];
+  const options = { agents, canManage: view.canManage, statusOf: check.statusOf };
+  const hint = environment ? 'A chat\'s agent loads only these. Pick one to sign in and try its tools yourself.'
+    : (view.canManage ? 'Paste a server\'s URL anywhere on this page to add it.' : '');
+  return `${summaryHtml(view.servers, check)}
+    <div class="mcpc-servers" role="table" aria-label="MCP servers"${agents.length ? ` data-agents style="--mcpc-agents: ${agents.length}"` : ''}>
+      <div class="mcpc-row mcpc-servers-head" role="row">
+        <div role="columnheader">Server</div><div role="columnheader">Status</div>
+        ${agents.map(agent => agentHeadingHtml(agent, view.servers, view.canManage)).join('')}
+        <div role="columnheader"><span class="sr-only">Actions</span></div>
+      </div>
+      ${view.servers.map(server => serverHtml(server, options)).join('')}
+    </div>
+    ${environment ? '' : inheritedHtml(view)}
+    ${hint ? `<p class="mcpc-list-hint">${hint}</p>` : ''}`;
 }
 
 // A project's tab before it has a server: a URL to add, a local command, and

@@ -1,14 +1,11 @@
 """Hold an idle-sleep assertion for the lifetime of Orc's desktop server.
 
-The macOS child watches the server PID. The Windows child watches its input
-pipe, so the power request also ends when the server is killed.
+The macOS child watches the server PID.
 """
 
 import os
 import subprocess
 import threading
-
-import windows_host
 
 
 def enabled(config):
@@ -17,16 +14,6 @@ def enabled(config):
 
 
 def _spawn(argv):
-    if windows_host.WSL:
-        # EOF releases the Windows thread's power request even if orc-ui is killed.
-        script = """$ErrorActionPreference='Stop';
-Add-Type -Namespace Orc -Name Power -MemberDefinition '
-[System.Runtime.InteropServices.DllImport("kernel32.dll")]
-public static extern uint SetThreadExecutionState(uint flags);';
-if ([Orc.Power]::SetThreadExecutionState(2147483649) -eq 0) { exit 1 };
-[void][Console]::In.ReadToEnd()"""
-        return subprocess.Popen([*windows_host.POWERSHELL, script], stdin=subprocess.PIPE,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -64,10 +51,7 @@ class Keeper:
             self.error = None
             process, self._process = self._process, None
             if process is not None and process.poll() is None:
-                if getattr(process, "stdin", None):
-                    process.stdin.close()
-                else:
-                    process.terminate()
+                process.terminate()
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:

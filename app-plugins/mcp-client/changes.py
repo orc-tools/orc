@@ -79,8 +79,10 @@ def clean_spec(data) -> dict:
 class _List:
     """One agent's list of servers for a project, inside its config file."""
 
-    def __init__(self, agent, path, *, folder=None, codex=False, beside=True):
-        self.agent, self.path, self.folder, self.codex, self.beside = agent, Path(path), folder, codex, beside
+    def __init__(self, agent, path, *, folder=None, codex=False, gemini=False, beside=True):
+        self.agent, self.path, self.folder, self.codex, self.gemini, self.beside = (
+            agent, Path(path), folder, codex, gemini, beside
+        )
 
     def _key(self, text):
         """The folder as this login's config spells it."""
@@ -90,20 +92,33 @@ class _List:
                      if os.path.isabs(key) and agents_module.normal_path(key) == self.folder), self.folder)
 
     def servers(self, text) -> dict:
+        if self.gemini:
+            return config_edit.gemini_servers(text)
         return config_edit.codex_servers(text) if self.codex else config_edit.claude_servers(text, self._key(text))
 
     def change(self, text, name, entry) -> str:
+        if self.gemini:
+            return config_edit.gemini_change(text, name, entry)
         return config_edit.codex_change(text, name, entry) if self.codex \
             else config_edit.claude_change(text, self._key(text), name, entry)
 
     def rename(self, text, name, new_name) -> str:
+        if self.gemini:
+            entry = config_edit.gemini_servers(text).get(name)
+            if entry is None:
+                return text
+            return config_edit.gemini_change(config_edit.gemini_change(text, name, None), new_name, entry)
         return config_edit.codex_rename(text, name, new_name) if self.codex \
             else config_edit.claude_rename(text, self._key(text), name, new_name)
 
     def spec(self, entry):
+        if self.gemini:
+            return config_edit.spec_from_gemini(entry)
         return config_edit.spec_from_codex(entry) if self.codex else config_edit.spec_from_claude(entry)
 
     def entry(self, spec, current=None) -> dict:
+        if self.gemini:
+            return config_edit.gemini_entry(spec, current)
         return config_edit.codex_entry(spec, current) if self.codex else config_edit.claude_entry(spec, current)
 
     def read(self) -> str:
@@ -142,6 +157,10 @@ class Changes:
         folder = None if project == agents_module.GLOBAL else project
         found = {}
         for agent in self.reader.agents():
+            if agent["id"] == agents_module.GEMINI:
+                if folder is None:
+                    found[agent["id"]] = _List(agent, self.reader.gemini_path(), gemini=True, beside=True)
+                continue
             if agent["id"] == agents_module.CODEX or agent["id"].startswith("codex:"):
                 login = agent.get("login")
                 codex_dir = (self.reader.codex_dir if not login or login == codex_accounts.DEFAULT
@@ -275,18 +294,20 @@ class Changes:
                 and not (row["transport"] == agents_module.SSE and agent["id"] == agents_module.CODEX)]
         return found
 
-    def sync(self, project, row_id=None) -> dict:
-        """Adds each server (or one) to the agents that lack it. Nothing is
-        replaced or removed. ``skipped`` names what a change since the page
-        was read, or two servers under one name, kept off an agent."""
+    def sync(self, project, row_id=None, agents=None) -> dict:
+        """Adds each server (or one) to the agents that lack it, or to those
+        of them ``agents`` names. Nothing is replaced or removed. ``skipped``
+        names what a change since the page was read, or two servers under one
+        name, kept off an agent."""
         rows = self.reader.rows(project)
         lacking = self.lacking(project, rows)
         lists = self.lists(project)
         steps, skipped = [], []
         for row in rows if row_id is None else [self._row(project, row_id)]:
-            source = self._source(project, row) if lacking[row["id"]] else None
+            wanted = [agent for agent in lacking[row["id"]] if agents is None or agent["id"] in agents]
+            source = self._source(project, row) if wanted else None
             if source is not None:
-                steps += [self._copy(lists[agent["id"]], row["name"], source, skipped) for agent in lacking[row["id"]]]
+                steps += [self._copy(lists[agent["id"]], row["name"], source, skipped) for agent in wanted]
         result = self._apply(project, steps) if steps else {"agents": [], "backups": 0, "warnings": []}
         return {**result, "skipped": skipped}
 

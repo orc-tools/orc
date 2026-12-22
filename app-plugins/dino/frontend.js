@@ -1,90 +1,9 @@
-// Dino mode. data-dino on <html> is the whole switch: theme.css repaints the
-// shell and the artifact pages from it, and this module adds the parts CSS
-// cannot: the valley under the page, the track a click stamps over it, the
-// trail of tracks a held press walks and what typing shakes loose.
-// The valley (#dino-jungle) lies below the page's content and the tracks
-// (#dino-tracks) land on top of it, so they are two layers.
-
+// Project Home owns the backdrop. Pointer feedback lives above the page.
+import { extendProjectComposer } from '/js/activity.js';
 import { defineFunMode } from '/js/fun-modes.js';
+import { createWorld } from '/theme-kit/3/world.js';
 
-const DINO_JUNGLE_ID = 'dino-jungle';
-// The stars are the motes' two drawings at other sizes, so no star sits where
-// an ember starts.
-const DINO_STARS = [
-  { kind: 'specks dino-night', '--tile': '560px', '--dur': '5.2s', '--delay': '-1.4s' },
-  { kind: 'dust dino-night', '--tile': '410px', '--dur': '7.4s', '--delay': '-4.2s' },
-];
-// Where each meteor starts its fall, --y below the run's header, and how long
-// it stays away between falls. The waits share no factor, so two rarely fall
-// together.
-const DINO_METEORS = [
-  { '--x': '74%', '--y': '4vh', '--size': '120px', '--dur': '17s', '--delay': '-4.6s' },
-  { '--x': '96%', '--y': '11vh', '--size': '86px', '--dur': '23s', '--delay': '-15.2s' },
-  { '--x': '58%', '--y': '7vh', '--size': '104px', '--dur': '29s', '--delay': '-21.9s' },
-];
-// --y is how far a line of hills stands above the window's foot, and --shift
-// slides the nearer line so its crests do not stand under the far line's.
-const DINO_HILLS = [
-  { '--y': '104px', '--h': '112px', '--alpha': '.7' },
-  { '--y': '62px', '--h': '94px', '--shift': '-310px' },
-];
-// Each bank of mist lies on the window's foot, so neither shows an edge.
-const DINO_MISTS = [{ '--h': '260px' }, { '--h': '118px' }];
-// A long-neck takes --dur to walk the valley and --pace to swing a leg once,
-// so the young one steps faster on its shorter legs. Their delays put both in
-// the open when the page loads, walking towards each other.
-const DINO_LONGNECKS = [
-  { '--x': '21vw', '--w': '236px', '--dur': '137s', '--pace': '1.1s', '--delay': '-31s' },
-  { '--x': '47vw', '--w': '124px', '--dir': '-1', '--dur': '119s', '--pace': '0.55s', '--delay': '-25s' },
-];
-const DINO_LEGS = ['fore dino-far', 'hind dino-far', 'fore', 'hind'];
-// --lane runs from just under the run's header (0) to just over the trees
-// (1). --x is where a flier or a long-neck rests when motion is off.
-const DINO_FLIERS = [
-  { kind: 'day', '--w': '104px', '--lane': '.08', '--dir': '1', '--dur': '58s', '--delay': '-27.5s', '--x': '72vw' },
-  { kind: 'day', '--w': '64px', '--lane': '.36', '--dir': '-1', '--dur': '83s', '--delay': '-47.2s', '--x': '26vw', '--alpha': '.55' },
-  { kind: 'day', '--w': '46px', '--lane': '.2', '--dir': '1', '--dur': '97s', '--delay': '-70.3s', '--x': '88vw', '--alpha': '.4' },
-  { kind: 'night', '--w': '86px', '--lane': '.72', '--dir': '-1', '--dur': '71s', '--delay': '-33.8s', '--x': '80vw' },
-];
-// Each tile drifts by its own height, so the nearer specks pass the far dust.
-const DINO_MOTES = [
-  { kind: 'specks', '--tile': '480px', '--dur': '95s' },
-  { kind: 'dust', '--tile': '340px', '--dur': '140s' },
-];
-// --roam is how far a dragonfly darts from where it was put.
-const DINO_DRAGONFLIES = [
-  { '--x': '92px', '--y': '57vh', '--w': '30px', '--roam': '34px', '--dur': '13s', '--delay': '-4.2s' },
-  { '--x': 'calc(100% - 122px)', '--y': '50vh', '--w': '26px', '--roam': '-30px', '--dir': '-1', '--dur': '17s', '--delay': '-11.7s' },
-  { '--x': '60%', '--y': '77vh', '--w': '24px', '--roam': '28px', '--dur': '11s', '--delay': '-8.3s' },
-];
-// Most embers keep to the two sides of the page, where a transcript leaves the
-// valley open. The last three are for project home, which is open all the way
-// across. --y is where each rests when motion is off.
-const DINO_EMBER_SPOTS = [
-  ['40px', '62vh'], ['calc(100% - 52px)', '48vh'], ['118px', '80vh'],
-  ['calc(100% - 128px)', '72vh'], ['76px', '44vh'], ['calc(100% - 88px)', '86vh'],
-  ['44%', '74vh'], ['63%', '88vh'], ['78%', '66vh'],
-];
-// The valley's layer starts at the sidebar's edge, so a plain --x is measured
-// from there. The tree ferns: one at that edge, where a transcript leaves the
-// valley open, and a smaller one across project home.
-const DINO_TREEFERNS = [
-  { '--x': '-4px', '--w': '250px', '--h': '452px', '--dur': '7.4s', '--delay': '-2.6s' },
-  { '--x': 'calc(100% - 452px)', '--w': '168px', '--h': '292px', '--dur': '6.2s', '--delay': '-4.9s' },
-];
-const DINO_CYCADS = [
-  { '--x': 'calc(100% - 218px)', '--w': '176px' },
-];
-const DINO_HORSETAILS = [
-  { '--x': '178px', '--w': '56px', '--dur': '5.6s', '--delay': '-1.8s' },
-  { '--x': 'calc(100% - 66px)', '--w': '66px', '--dur': '6.4s', '--delay': '-3.9s' },
-];
-const DINO_FERNS = [
-  { '--x': '14px', '--w': '150px', '--dur': '6.4s', '--delay': '-1.2s' },
-  { '--x': '122px', '--w': '104px', '--dur': '7.6s', '--delay': '-3.4s' },
-  { '--x': 'calc(100% - 336px)', '--w': '122px', '--dur': '7s', '--delay': '-4.6s' },
-  { '--x': 'calc(100% - 118px)', '--w': '138px', '--dur': '6.1s', '--delay': '-0.7s' },
-];
+const DINO_HOME_ID = 'dino-jungle';
 const DINO_PEBBLE_COUNT = 5;
 const DINO_TINTS = ['var(--muted)', 'var(--dino-lava)', 'var(--border)', 'var(--dino-ember)', 'var(--accent)'];
 const DINO_WORDS = ['RAWR!', 'stomp', 'rawr~', 'CHOMP', 'thud', 'RAWR~'];
@@ -99,14 +18,14 @@ const DINO_ROARS = ['RAWR!', 'so fast!', 'RAWR~', 'stomp stomp!'];
 const DINO_FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
   "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
   + "<path d='M17 14 21 3l6 9zM29 11l4-9 5 9zM41 13l6-9 2 11z' fill='#f0803c' stroke='#23160f' stroke-width='2.4' stroke-linejoin='round'/>"
-  + "<path d='M32 9C15 9 4 21 4 37c0 14 12 24 28 24s28-10 28-24C60 21 49 9 32 9z' fill='#6cbf43' stroke='#23160f' stroke-width='3' stroke-linejoin='round'/>"
+  + "<path d='M32 9C15 9 4 21 4 37c0 14 12 24 28 24s28-10 28-24C60 21 49 9 32 9z' fill='#534c5c' stroke='#23160f' stroke-width='3' stroke-linejoin='round'/>"
   + "<circle cx='17' cy='21' r='3.4' fill='#fffbea' stroke='#23160f' stroke-width='1.8'/><circle cx='47' cy='21' r='3.4' fill='#fffbea' stroke='#23160f' stroke-width='1.8'/>"
   + "<circle cx='17.6' cy='21.4' r='1.4' fill='#23160f'/><circle cx='46.4' cy='21.4' r='1.4' fill='#23160f'/>"
   + "<circle cx='32' cy='41' r='17' fill='#23160f'/>"
   + "<path d='M17.5 33l3.5 6 3.2-7.6 3.6 6.4 4.2-7 4.2 7 3.6-6.4 3.2 7.6 3.5-6' fill='#fffbea' stroke='#23160f' stroke-width='1.4' stroke-linejoin='round'/>"
-  + "<circle cx='32' cy='44' r='11.5' fill='#83c851' stroke='#182f10' stroke-width='2'/>"
-  + "<circle cx='27.6' cy='42' r='1.8' fill='#182f10'/><circle cx='36.4' cy='42' r='1.8' fill='#182f10'/>"
-  + "<path d='M27.6 50l1.4-4 1.4 4zM33.6 50l1.4-4 1.4 4z' fill='#fff8ec' stroke='#182f10' stroke-width='1'/>"
+  + "<circle cx='32' cy='44' r='11.5' fill='#f7a855' stroke='#271c25' stroke-width='2'/>"
+  + "<circle cx='27.6' cy='42' r='1.8' fill='#271c25'/><circle cx='36.4' cy='42' r='1.8' fill='#271c25'/>"
+  + "<path d='M27.6 50l1.4-4 1.4 4zM33.6 50l1.4-4 1.4 4z' fill='#fff8ec' stroke='#271c25' stroke-width='1'/>"
   + '</svg>',
 );
 let dinoWordTurn = 0;
@@ -114,53 +33,231 @@ let dinoStepTurn = 0;
 // Where the last track of a held press went, and which way it pointed.
 let dinoLastStep = null;
 
-// Fixed places rather than Math.random, so every toggle and every screenshot
-// draws the same valley. Later pieces paint over earlier ones: the sky and
-// the volcano first, then the hills, the trees and the mist between them,
-// what moves in the valley, and last what stands along its near edge.
-function dinoJungleLayer({ piece }) {
-  const jungle = document.createElement('div');
-  jungle.id = DINO_JUNGLE_ID;
-  jungle.setAttribute('aria-hidden', 'true');
-  const add = (kind, place) => {
-    const { kind: more = '', ...props } = place;
-    const node = piece(('dino-piece dino-' + kind + ' ' + (more && 'dino-' + more)).trim(), props);
-    jungle.append(node);
-    return node;
+// A press that strokes the rex or pours lava leaves no footprints.
+let dinoHandBusy = false;
+// The living Home, and the composer that says which project it shows.
+let dinoWorld = null, dinoComposer = null, leaveDinoComposer = null;
+
+function followDinoComposer(composer) {
+  dinoComposer = composer;
+  return {
+    update() { dinoWorld?.update(); },
+    dispose() { dinoComposer = null; },
   };
-  DINO_STARS.forEach(place => add('stars', place));
-  DINO_METEORS.forEach(place => add('meteor', { ...place, kind: 'night' }));
-  add('volcano', {});
-  add('plume', {});
-  add('hills', DINO_HILLS[0]);
-  add('mist', DINO_MISTS[0]);
-  add('hills', DINO_HILLS[1]);
-  add('treeline', {});
-  add('mist', DINO_MISTS[1]);
-  DINO_LONGNECKS.forEach(place => {
-    const beast = add('longneck', place);
-    DINO_LEGS.forEach(leg => beast.append(piece('dino-leg dino-' + leg)));
+}
+
+function stopDinoWorld() {
+  dinoWorld?.stop();
+  dinoWorld = null;
+}
+
+// Rebuilding the composer replaces its entire subtree. Retire the previous
+// observer and renderer even if its module or painting is still in flight.
+function dinoHomeLayer({ piece, zap }) {
+  stopDinoWorld();
+  const home = document.createElement('div');
+  home.id = DINO_HOME_ID;
+  home.setAttribute('aria-hidden', 'true');
+  const mount = piece('dino-stage');
+  home.append(mount);
+  if (typeof IntersectionObserver !== 'undefined') {
+    dinoWorld = createWorld({
+      home,
+      projectSessions: path => dinoComposer?.projectSessions(path),
+      currentProject: () => dinoComposer?.currentProject() ?? '',
+      grow: async gpu => (await import('./scene.bundle.js')).growCaldera(gpu, (canvas, world) => petRex(canvas, world, zap)),
+      today: () => watchLedge(mount, zap),
+    });
+  }
+  return home;
+}
+
+// The scenery and the sticky-note board share the view, and the board lies over
+// the rex. Listening on the view leaves notes and buttons their own presses.
+const DINO_OPEN_GROUND = '#new-view, .nc-scroll, .nc-notes';
+const DINO_HEART_MS = 360;
+
+// Petting, for as long as one live scene stands on the ledge. On the living Home
+// a press beside the rex pours lava, and the rex watches the pointer.
+function petRex(mount, scene, zap) {
+  const view = mount.closest('#new-view');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const hearts = document.createElement('div');
+  hearts.className = 'dino-hearts';
+  mount.after(hearts);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dino-pet';
+  button.setAttribute('aria-label', 'Pet the dinosaur');
+  view.append(button);
+  let pointer = null, use = null, lastHeart = -Infinity, turn = 0;
+
+  function place() {
+    const [head] = scene.hit();
+    const box = mount.getBoundingClientRect(), frame = view.getBoundingClientRect();
+    button.style.left = box.left - frame.left + (head.x - head.w) * box.width + 'px';
+    button.style.top = box.top - frame.top + (head.y - head.h) * box.height + 'px';
+    button.style.width = head.w * 2 * box.width + 'px';
+    button.style.height = head.h * 2 * box.height + 'px';
+  }
+  function handAt(event) {
+    const box = mount.getBoundingClientRect();
+    return { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
+  }
+  const onGround = event => event.target.matches(DINO_OPEN_GROUND);
+  function overRex(event) {
+    if (!onGround(event)) return false;
+    const { x, y } = handAt(event);
+    return scene.hit().some(oval => Math.hypot((x - oval.x) / oval.w, (y - oval.y) / oval.h) <= 1);
+  }
+  // What a press here would do, if anything.
+  function useAt(event) {
+    if (overRex(event)) return scene.pet;
+    return onGround(event) && scene.pours?.(handAt(event)) ? scene.pour : null;
+  }
+  function letGo() {
+    if (pointer === null) return;
+    pointer = null;
+    dinoHandBusy = false;
+    scene.release();
+    scene.pour?.(null);
+  }
+  view.addEventListener('pointerdown', event => {
+    if (event.button > 0 || pointer !== null) return;
+    use = useAt(event);
+    if (!use) return;
+    pointer = event.pointerId;
+    dinoHandBusy = true;
+    use(handAt(event));
+  }, { signal });
+  // Rubbing must not select the page's text or take the prompt's focus.
+  view.addEventListener('mousedown', event => {
+    if (event.button === 0 && useAt(event)) event.preventDefault();
+  }, { signal });
+  view.addEventListener('pointermove', event => {
+    if (pointer === null) view.classList.toggle('dino-over-rex', overRex(event));
+    scene.point?.(onGround(event) ? handAt(event) : null);
+  }, { passive: true, signal });
+  view.addEventListener('pointerleave', () => {
+    view.classList.remove('dino-over-rex');
+    scene.point?.(null);
+  }, { signal });
+  document.addEventListener('pointermove', event => {
+    if (event.pointerId === pointer) use(handAt(event));
+  }, { passive: true, signal });
+  for (const end of ['pointerup', 'pointercancel']) {
+    document.addEventListener(end, event => { if (event.pointerId === pointer) letGo(); }, { signal });
+  }
+  window.addEventListener('blur', letGo, { signal });
+  button.addEventListener('focus', place, { signal });
+  button.addEventListener('click', () => {
+    scene.pet();
+    if (pointer === null) scene.release();
+  }, { signal });
+  place();
+
+  return {
+    // Hearts rise off the head while it is petted, a purr among them.
+    tick(now) {
+      if (document.activeElement === button) place();
+      if (!scene.petted() || now - lastHeart < DINO_HEART_MS) return;
+      if (now - lastHeart > DINO_HEART_MS * 4) turn = 0;
+      lastHeart = now;
+      const [head] = scene.hit();
+      const at = (across, up) => ({
+        '--x': (head.x + head.w * across) * mount.clientWidth + 'px',
+        '--y': mount.offsetTop + (head.y - head.h * up) * mount.clientHeight + 'px',
+      });
+      if (turn % 5 === 0) hearts.append(zap('dino-purr', 'prrr~', at(-.5, 1)));
+      hearts.append(zap('dino-heart', {
+        ...at([.55, 0, .8, .2][turn % 4], 1),
+        '--dx': [12, -3, 18, 4][turn % 4] + 'px',
+        '--size': [16, 13, 12][turn % 3] + 'px',
+        '--tint': turn % 2 ? 'var(--dino-lava)' : 'var(--dino-ember)',
+      }));
+      turn++;
+    },
+    stop() {
+      letGo();
+      controller.abort();
+      view.classList.remove('dino-over-rex');
+      hearts.remove();
+      button.remove();
+    },
+  };
+}
+
+function watchLedge(mount, zap) {
+  const root = document.documentElement;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let visible = false, stopped = false, loading = false, failed = false;
+  let scene, petting, frame, last = 0, elapsed = 0;
+  const active = () => visible && !document.hidden && !stopped && !failed && mount.isConnected
+    && !reduced.matches && !root.hasAttribute('data-animations-off');
+  function clear() {
+    cancelAnimationFrame(frame);
+    mount.querySelector('canvas')?.removeEventListener('webglcontextlost', fallback);
+    petting?.stop();
+    petting = null;
+    scene?.dispose();
+    scene = null;
+    mount.classList.remove('dino-live');
+    last = 0;
+  }
+  function fallback() {
+    failed = true;
+    clear();
+  }
+  function draw(now) {
+    if (!active()) return clear();
+    // A quiet 24 fps idle, without catching up after a tab was hidden. Under a
+    // hand every frame is drawn, so the head keeps up with it.
+    if (!last || now - last >= 40 || scene.petted()) {
+      if (last) elapsed += Math.min((now - last) / 1000, .1);
+      last = now;
+      scene.render(elapsed);
+      if (!mount.classList.contains('dino-live')) mount.classList.add('dino-live');
+      petting ||= petRex(mount, scene, zap);
+      petting.tick(now);
+    }
+    frame = requestAnimationFrame(draw);
+  }
+  async function update() {
+    if (!active()) return clear();
+    if (loading || scene) return;
+    loading = true;
+    try {
+      const { createCaldera } = await import('./scene.bundle.js');
+      if (!active()) return;
+      scene = await createCaldera(mount);
+      if (!active() || !scene) return clear();
+      mount.querySelector('canvas').addEventListener('webglcontextlost', fallback, { once: true });
+      draw(performance.now());
+    } catch {
+      // No WebGL, or a lost context: the prerendered rex stays on its ledge.
+      fallback();
+    } finally {
+      loading = false;
+    }
+  }
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    update();
   });
-  DINO_FLIERS.forEach(place => add('flier', place));
-  DINO_MOTES.forEach(place => add('motes', place));
-  DINO_EMBER_SPOTS.forEach(([x, y], i) => add('ember', {
-    kind: 'night',
-    '--x': x,
-    '--y': y,
-    '--size': 3 + (i * 3) % 4 + 'px',
-    '--dur': 9 + (i * 7) % 10 + 's',
-    '--delay': '-' + ((0.6 + i * 2.3) % 17).toFixed(1) + 's',
-    '--drift': ((i % 5) - 2) * 22 + 'px',
-  }));
-  DINO_DRAGONFLIES.forEach(place => add('dragonfly', { ...place, kind: 'day' }));
-  DINO_TREEFERNS.forEach(place => add('treefern', place));
-  DINO_CYCADS.forEach(place => add('cycad', place));
-  DINO_HORSETAILS.forEach(place => add('horsetail', place));
-  DINO_FERNS.forEach(place => add('fern', place));
-  add('nest', { '--x': '262px' });
-  add('floor', {});
-  add('runner', {});
-  return jungle;
+  observer.observe(mount);
+  const motion = new MutationObserver(update);
+  motion.observe(root, { attributes: true, attributeFilter: ['data-animations-off'] });
+  reduced.addEventListener('change', update);
+  document.addEventListener('visibilitychange', update);
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    motion.disconnect();
+    reduced.removeEventListener('change', update);
+    document.removeEventListener('visibilitychange', update);
+    clear();
+  };
 }
 
 function dinoTracksLayer() {
@@ -170,15 +267,10 @@ function dinoTracksLayer() {
   return tracks;
 }
 
-function dinoScenery(on, _announce, helpers) {
-  const jungle = document.getElementById(DINO_JUNGLE_ID);
-  if (on && !jungle) document.body.append(dinoJungleLayer(helpers));
-  if (!on && jungle) jungle.remove();
-}
-
 // A click stamps one track where the pointer landed, in a ring of dust, and
 // kicks pebbles out of it.
 function dinoBurst(x, y, { zap, layerWithRoom }) {
+  if (dinoHandBusy) return;
   dinoLastStep = { x, y, turn: 0 };
   const tracks = layerWithRoom(DINO_BURST_SIZE);
   if (!tracks) return;
@@ -207,6 +299,7 @@ function dinoBurst(x, y, { zap, layerWithRoom }) {
 // leaves a walked trail. A press held still treads on the spot, facing the
 // way it last went.
 function dinoTrailStep(x, y, { zap, layerWithRoom }) {
+  if (dinoHandBusy) return;
   const last = dinoLastStep || { x, y, turn: 0 };
   const moved = Math.hypot(x - last.x, y - last.y) >= 1;
   const turn = moved ? Math.round(Math.atan2(x - last.x, last.y - y) * 180 / Math.PI) : last.turn;
@@ -223,8 +316,7 @@ function dinoTrailStep(x, y, { zap, layerWithRoom }) {
   }));
 }
 
-// Strides of the streak rather than Math.random, as with the valley, so a
-// capture of the same typing comes out the same.
+// Use the streak to keep typing effects repeatable.
 function dinoTyping({ kind, streak, fieldRect, spawn }) {
   const side = streak % 2 ? 1 : -1;
   if (kind === 'char') {
@@ -234,7 +326,7 @@ function dinoTyping({ kind, streak, fieldRect, spawn }) {
     });
     if (streak % 2 === 0) spawn('dino-typed dino-typed-print', '', { '--tilt': side * 16 + 'deg' });
   } else if (kind === 'space') {
-    spawn('dino-typed dino-typed-leaf', '', { '--dx': side * 10 + 'px' });
+    spawn('dino-typed dino-typed-ember', '', { '--dx': side * 10 + 'px', '--dy': '-28px' });
   } else if (kind === 'delete') {
     spawn('dino-typed dino-typed-bone', '', { '--dx': side * 8 + 'px', '--spin': side * 60 + 'deg' });
   } else if (kind === 'paste') {
@@ -266,7 +358,17 @@ const dinoMode = defineFunMode({
   zapSelector: '.dino-burst',
   zapCap: DINO_BURST_CAP,
   buildLayer: dinoTracksLayer,
-  onPaint: dinoScenery,
+  homeLayerId: DINO_HOME_ID,
+  buildHomeLayer: dinoHomeLayer,
+  onPaint(on) {
+    if (on) {
+      leaveDinoComposer ??= extendProjectComposer(followDinoComposer);
+      return;
+    }
+    stopDinoWorld();
+    leaveDinoComposer?.();
+    leaveDinoComposer = null;
+  },
   burst: dinoBurst,
   trail: dinoTrailStep,
   typing: dinoTyping,

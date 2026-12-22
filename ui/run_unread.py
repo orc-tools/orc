@@ -105,8 +105,12 @@ def actions(meta, status):
     idle = meta.get("sessionActivity") != "running"
     if status == "awaiting-gate" and not meta.get("mergeQueued"):
         planning = meta.get("planning") or {}
-        yield _key("gate", meta.get("phase"), planning.get("round"), planning.get("state"),
-                   meta.get("feedbackRevision")), idle
+        progress = meta.get("planProgress") or {}
+        identity = (meta.get("phase"), planning.get("round"), planning.get("state"), meta.get("feedbackRevision"))
+        if "addedWork" in progress:
+            identity += (progress["steps"],)
+            idle = idle and progress["addedWork"] and not meta.get("planRevising")
+        yield _key("gate", *identity), idle
     elif status == "escalated" and not (meta.get("mergeConflict") or {}).get("resolutionPending"):
         yield _key("escalation", meta.get("escalation"), meta.get("shipHold"),
                    (meta.get("mergeConflict") or {}).get("detail")), idle
@@ -115,10 +119,14 @@ def actions(meta, status):
         # A turn the user stopped by pausing the run is no surprise.
         stopped = turn.get("outcome") == "interrupted" and (
             meta.get("runPause") or (meta.get("focusQueue") or {}).get("paused"))
-        if turn.get("outcome") in ("failed", "interrupted", "unknown") and idle and not stopped:
-            yield _key("turn", turn.get("turn"), turn["outcome"]), True
         stalled = meta.get("stalledRun")
-        if isinstance(stalled, dict) and idle and not stalled.get("recovering"):
+        # A turn that stopped on a usage limit Orc will continue asks nothing
+        # of the user yet; it counts once Orc has continued it or turned that off.
+        waiting = (isinstance(stalled, dict) and stalled.get("kind") == "limit_reached"
+                   and stalled.get("autoSafe") and not stalled.get("autoAttempted"))
+        if turn.get("outcome") in ("failed", "interrupted", "unknown") and idle and not stopped and not waiting:
+            yield _key("turn", turn.get("turn"), turn["outcome"]), True
+        if isinstance(stalled, dict) and idle and not stalled.get("recovering") and not waiting:
             yield _key("stalled", stalled.get("turn"), stalled.get("kind")), True
     if (meta.get("prReview") or {}).get("attention"):
         yield "pr-update", idle

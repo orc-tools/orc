@@ -102,7 +102,7 @@ function vaultBuildEndedLine(build) {
   if (build?.outcome === 'completed') return build.reply || 'The page is built.';
   return build?.error ? `The build stopped: ${build.error}` : 'The build stopped.';
 }
-// The vault's own address on a phone: Orc's private Tailscale address with
+// The vault's own address on a phone: Orc's private Orc Connect address with
 // the vault's path, or '' while phone access is off.
 function vaultPermalink(phoneUrl, slug) {
   if (!phoneUrl || !slug) return '';
@@ -148,12 +148,27 @@ function vaultPageState(detail, error = '', { inOrc = false } = {}) {
   };
 }
 // What a page's message asks of Orc: {ask: text}, {stop: true} or {ready:
-// true}, or null for anything else. An ask is trimmed and must say something.
+// true}, or null for anything else. An ask is trimmed and must say something;
+// one too long to build is {tooLong: true}, so the page hears why. An ask
+// carries the id its answer goes back with, when the page gave one.
+// What a page saved about itself: its changes, text under names (null
+// clears one), or null when the message holds none.
+function vaultPageStore(data) {
+  const changes = data && typeof data === 'object' ? data.orcVaultStore : null;
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return null;
+  const clean = {};
+  for (const [key, value] of Object.entries(changes)) {
+    if (typeof value === 'string' || value === null) clean[key] = value;
+  }
+  return Object.keys(clean).length ? clean : null;
+}
 function vaultPageRequest(data) {
   if (!data || typeof data !== 'object') return null;
   if (typeof data.orcVaultAsk === 'string') {
     const text = data.orcVaultAsk.trim();
-    return text && text.length <= VAULT_PAGE_ASK_MAX ? { ask: text } : null;
+    const id = Number.isInteger(data.orcVaultAskId) ? { id: data.orcVaultAskId } : {};
+    if (!text) return null;
+    return text.length <= VAULT_PAGE_ASK_MAX ? { ask: text, ...id } : { tooLong: true, ...id };
   }
   if (data.orcVaultStop === true) return { stop: true };
   if (data.orcVaultReady === true) return { ready: true };
@@ -166,6 +181,15 @@ function vaultPageRequest(data) {
 // the vault), and a page that just loaded cannot borrow the click that
 // rebuilt it, which would build again and again.
 const VAULT_GESTURE_MS = 5000;
+const VAULT_PAGE_TOO_LONG = `That message is over ${VAULT_PAGE_ASK_MAX.toLocaleString('en-GB')} characters, so Orc can't build it. Shorten it and send it again.`;
+// How long a page's ask waits for Orc to finish taking the last one before
+// it is turned down.
+const VAULT_PAGE_WAIT_MS = 30000;
+// Orc's answer to a page's ask, sent back with the id the ask came with: an
+// error turns it down.
+function vaultPageAnswer(id, error = '') {
+  return { orcVaultAnswer: { id, ok: !error, error: error || '' } };
+}
 function vaultPageGesture({ active, sinceOrcInput, sinceShown }) {
   return !!active && Number(sinceOrcInput) > VAULT_GESTURE_MS && Number(sinceShown) > VAULT_GESTURE_MS;
 }
@@ -232,6 +256,6 @@ function vaultPlaceNudge(at, key, home) {
 
 export {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultMoveSlug, vaultToolLabel,
-  VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPermalink, vaultTrustsLink,
-  vaultKeepDraft, vaultQueue, vaultReadDraft,
+  VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPermalink, vaultTrustsLink,
+  VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer, vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

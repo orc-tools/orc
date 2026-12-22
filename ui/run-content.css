@@ -66,7 +66,7 @@
 #content-shell:has(> #pending-q:not([hidden])) > #content:not(:has(> iframe)) {
   height: auto; min-height: 100%; overflow: visible;
 }
-#content:has(> .md), #content:has(> .log-view), #content:has(> .diff-view), #content:has(> .diff-files-view), #content:has(> #empty) { padding-bottom: 20px; }
+#content:has(> .md), #content:has(> .log-view), #content:has(> #empty) { padding-bottom: 20px; }
 /* No shell gutter around an embedded artifact: the page inside supplies its
    own padding, and a pending page paints a viewport-fixed atmosphere that
    otherwise stops short of the panel and reads as a flat frame around it. */
@@ -170,7 +170,12 @@
 #lightbox .lb-note-hint { margin-left: auto; color: var(--muted-strong); font-size: 12px; }
 #lightbox .lb-note-error { margin: 8px 0 0; color: var(--red-text, var(--red)); font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
-  #lightbox .lb-bar { gap: 8px; }
+  #lightbox .lb-bar { gap: 8px; flex-wrap: wrap; }
+  #lightbox .lb-note-box textarea { font-size: 16px; }
+  #lightbox .lb-note-actions { flex-wrap: wrap; }
+  #lightbox .lb-note-actions button { min-height: 44px; }
+  #lightbox .lb-bar h2 { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; max-height: 3.9em; overflow-y: auto; }
+  #lightbox .lb-bar button, #lightbox .lb-seg > * { min-height: 44px; min-width: 44px; }
   #lightbox .lb-zoom { display: none; }
   #lightbox .lb-seg > * { padding: 7px 14px; font-size: 15px; }
 }
@@ -414,8 +419,7 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
 .pr-verification-pill:is([data-status="pass"], [data-status="fixed"]) { color: var(--green-text); background: color-mix(in srgb, var(--green) 16%, transparent); }
 .pr-verification-pill[data-status="fail"] { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
 .pr-verification-pill[data-status="fixing"] { color: var(--blue-text); background: color-mix(in srgb, var(--blue-text) 14%, transparent); }
-.pr-verification-pill[data-status="main"] { color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
-.pr-verification-pill:is([data-status="running"], [data-status="unfinished"]) { color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+.pr-verification-pill:is([data-status="main"], [data-status="running"], [data-status="unfinished"]) { color: var(--yellow-text); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
 .pr-verification-head svg { position: absolute; top: 12px; right: 12px; color: var(--muted-strong); transition: transform .2s; }
 .pr-verification-head[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .pr-verification [data-section-body] { padding: 0 16px 6px; border-top: 1px solid var(--border); }
@@ -510,19 +514,6 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
   margin: 0; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
 }
-.diff-view {
-  background: transparent; border: 1px solid var(--border); border-radius: 8px;
-  padding: 16px 0 40px; box-sizing: border-box; overflow-x: auto;
-}
-.diff-view pre {
-  margin: 0; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px; line-height: 1.55; white-space: pre; min-width: max-content;
-}
-.diff-view span { display: block; padding: 0 24px; }
-.diff-view .da { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green-text); }
-.diff-view .dd { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red-text); }
-.diff-view .dh { color: var(--muted-strong); }
-.diff-view .dr { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
 /* The side panel's box beside the run. It lives here, not in the lazily
    loaded diff-panel.css, because a run whose panel was left open holds the

@@ -12,8 +12,15 @@ import webhooks
 
 DAYS = "mon tue wed thu fri sat sun".split()
 GITHUB = {"ci", "main", "review", "feedback"}
-ACTIONS = {"page", "proposal", "release", "remind", "run", "prompt", "models", "linear"}
+ACTIONS = {"page", "proposal", "release", "remind", "run", "prompt", "models", "linear", "note", "script"}
+# A watch only opens plan runs, leaves notes and alerts: never ships, pushes or merges.
+WATCH_ACTIONS = {"run", "note", "remind"}
+LANGUAGES = ("bash", "python", "typescript")
+SITE = re.compile(r"(?:\*\.)?(?:[a-z0-9-]+\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
+WATCH_DAYS, WATCH_MAX_DAYS = 30, 180
 CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+PULL_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)/?", re.ASCII)
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 
 
 def stamp():
@@ -34,11 +41,69 @@ def clean(value, limit=160):
     return value.strip()
 
 
+def watch_check(data):
+    """What a watch looks at: a GitHub pull request, or a shell command whose
+    exit code says met (0) or not yet (1)."""
+    require(isinstance(data, dict), "Choose what to watch.")
+    if data.get("type") == "pr":
+        url = clean(data.get("url"), 300).rstrip("/")
+        found = PULL_URL.fullmatch(url)
+        require(found, "Paste a GitHub pull request link.")
+        return {"type": "pr", "url": url, "repo": found[1], "number": int(found[2])}
+    require(data.get("type") == "command", "Watch a pull request or a command.")
+    command = clean(data.get("command"), 2000)
+    require(command, "Enter the command to run.")
+    # Only the Automations page approves a command: Service.approve sets this.
+    return {"type": "command", "command": command, "approved": False}
+
+
+def script(row, project, projects):
+    """A step that runs the person's own script, sandboxed unless they chose full access."""
+    text = row.get("text", "")
+    require(clean(text, 8000), "Write the script to run.")
+    require(row.get("language") in LANGUAGES, "Choose Bash, Python or TypeScript.")
+    access, sites = row.get("access", "sandbox"), row.get("sites") or []
+    require(access in ("sandbox", "full"), "Choose what the script can access.")
+    require(not project or project in projects, "Choose a configured project.")
+    require(isinstance(sites, list) and len(sites) <= 20, "List up to 20 sites.")
+    sites = [clean(site).lower() for site in sites] if access == "sandbox" else []
+    for site in sites:
+        # The sandbox's proxy would take a .localhost name to this computer.
+        require(SITE.fullmatch(site) and not site.endswith(".localhost"), f"“{site}” is not a site name. Use one like api.example.com.")
+    # Leading spaces are part of a script. Only the Automations page approves one: Service.approve.
+    return {"type": "script", "text": text.replace("\r\n", "\n").strip("\n"), "language": row["language"],
+            "access": access, "sites": sites, "approved": False}
+
+
+def watch_until(value, now=None):
+    now = now or datetime.now().astimezone()
+    if not value:
+        return (now + timedelta(days=WATCH_DAYS)).isoformat(timespec="minutes")
+    try:
+        until = parse(clean(value))
+    except ValueError:
+        raise ValueError("Choose when to stop watching.") from None
+    if until <= now:
+        # A watch that ran out and is turned on again gets a fresh window.
+        return watch_until("", now)
+    require(until <= now + timedelta(days=WATCH_MAX_DAYS), f"Watch for at most {WATCH_MAX_DAYS} days.")
+    return until.isoformat(timespec="minutes")
+
+
+def watch_target(check):
+    return f'{check["repo"]}#{check["number"]}' if check["type"] == "pr" else "the command"
+
+
 def schedule(data):
     require(isinstance(data, dict), "Choose a trigger.")
     kind = data.get("type")
     if kind in GITHUB:
         return {"type": kind}
+    if kind == "watch":
+        minutes = data.get("minutes")
+        require(type(minutes) is int and 5 <= minutes <= 1440, "Check every 5 to 1440 minutes.")
+        return {"type": kind, "minutes": minutes, "check": watch_check(data.get("check")),
+                "until": watch_until(data.get("until"))}
     if kind == "lifecycle":
         events, repos = data.get("events", list(webhooks.EVENTS)), data.get("repos", [])
         webhooks.validate_filters(events, repos)
@@ -75,8 +140,13 @@ def definition(data, projects, vaults):
     fields = {"title", "guest", "calendar"} if kind == "meeting" else {"title", "author", "branch"} if kind in GITHUB else set()
     if kind == "lifecycle":
         fields = {"title", "repo", "phase"}
+    watch = kind == "watch"
     rule = {"title": title, "trigger": trigger, "project": project, "enabled": data.get("enabled", True) is True,
-            "notify": data.get("notify") is True, "filters": [], "actions": []}
+            "notify": watch or data.get("notify") is True, "filters": [], "actions": []}
+    origin = data.get("origin")
+    if origin:
+        require(isinstance(origin, str) and RUN_ID.fullmatch(origin), "Check the run that set this watch.")
+        rule["origin"] = origin
     for row in filters:
         require(isinstance(row, dict) and row.get("field") in fields, "Choose a filter for this trigger.")
         value = clean(row.get("value"))
@@ -90,12 +160,16 @@ def definition(data, projects, vaults):
             rule["actions"].append({"type": "webhook"})
             continue
         require(kind != "lifecycle" or action != "run", "A run trigger cannot start another run.")
+        require(not watch or action in WATCH_ACTIONS, "A watch can only start a plan run, leave a note or remind you.")
         if not i and kind in GITHUB:
             require(action == kind, "Keep the GitHub action paired with its trigger.")
         else:
             require(action in ACTIONS, "Choose an action for this trigger.")
+        if action == "script":
+            rule["actions"].append(script(row, project, projects))
+            continue
         text = clean(row.get("text", ""), 8000)
-        if action in {"prompt", "remind", "proposal", "page", "run"}:
+        if action in {"prompt", "remind", "proposal", "page", "run", "note"}:
             require(text, "Tell Orc what this step should do.")
         step = {"type": action, "text": text}
         if action == "linear":
@@ -110,6 +184,8 @@ def definition(data, projects, vaults):
             if kind in GITHUB:
                 require(projects[project], "Choose a project with a GitHub origin.")
         rule["actions"].append(step)
+    if watch:
+        rule["otherwise"] = otherwise(data.get("otherwise", []))
     model = clean(data.get("model", ""), 100)
     require(not model or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", model), "Check the model name.")
     rule["model"] = model
@@ -117,6 +193,25 @@ def definition(data, projects, vaults):
     require(rule["tools"] != "none" or all(a["type"] not in ("page", "run") for a in rule["actions"]),
             "Page updates and Orc runs need their usual tools.")
     return rule
+
+
+def otherwise(rows):
+    """What a watch does when it ends without its condition: the pull request
+    closed, the watch ran out, or its check kept failing. Notes and alerts only."""
+    require(isinstance(rows, list) and len(rows) <= 4, "Choose up to four steps for when the watch ends.")
+    steps = []
+    for row in rows:
+        require(isinstance(row, dict) and row.get("type") in ("note", "remind"),
+                "When a watch ends it can only leave a note or remind you.")
+        text = clean(row.get("text", ""), 8000)
+        require(text, "Tell Orc what the note should say.")
+        steps.append({"type": row["type"], "text": text})
+    return steps
+
+
+def uses_model(rule):
+    """Whether a step drafts with the automation's own model (usesModel in describe.js)."""
+    return any(step["type"] in {"prompt", "proposal", *GITHUB} for step in rule["actions"])
 
 
 def match(rule, event):
@@ -145,6 +240,14 @@ def occurrences(rule, now, meetings, *, preview=False):
         return
     anchor = parse(rule.get("since") or now.isoformat())
     last = parse(rule["last"]) if rule.get("last") else anchor
+    if kind == "watch":
+        # The first check runs as soon as the watch is set or turned back on;
+        # after that one check per interval. A check missed while the Mac slept
+        # or Orc was closed runs once when it is back, not once per missed slot.
+        at = anchor if not rule.get("last") or last < anchor else last + timedelta(minutes=trigger["minutes"])
+        if preview or at <= now:
+            yield at.isoformat(), {"at": at.isoformat(), "title": rule["title"]}
+        return
     if kind == "once":
         times = [parse(trigger["at"])]
     elif kind == "every":
@@ -234,6 +337,23 @@ class Store:
         with self.db() as db:
             db.execute("INSERT INTO rules VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                        (rule["id"], json.dumps(rule)))
+
+    def change(self, key, edit):
+        """Save ``edit(body)`` over what is stored now, unless it returns None,
+        so two changes at once both land. A run webhook keeps its model and
+        steps beside its other options, not in a rule."""
+        table = "state" if key.startswith("webhook:") else "rules"
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(f"SELECT body FROM {table} WHERE id=?", (key,)).fetchone()
+            body = edit(json.loads(row[0])) if row else None
+            if body is not None:
+                db.execute(f"UPDATE {table} SET body=? WHERE id=?", (json.dumps(body), key))
+            return body is not None
+
+    def move_model(self, key, old, new):
+        """Put ``new`` where the automation still drafts with ``old``."""
+        self.change(key, lambda body: {**body, "model": new} if body.get("model") == old else None)
 
     def delete(self, key):
         with self.db() as db:

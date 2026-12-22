@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Save a lasting, verbatim correction from the current run's Chat."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+package = Path(__file__).resolve().parent
+config = Path.home() / ".orc"
+core = config / "runtime" / "current"
+if not (core / "ui" / "app_plugins.py").is_file():
+    core = package.parents[1]
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(package), str(core / "ui")]
+
+import project_memory  # noqa: E402
+import run_relationships  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pin", action="store_true",
+                        help="Always apply this non-command preference on every run for this repository")
+    parser.add_argument("topic")
+    parser.add_argument("sentence")
+    args = parser.parse_args()
+    run = os.environ.get("ORC_RUN_ID", "")
+    if not run_relationships.valid_run_id(run):
+        parser.error("requires an Orc session")
+    runs = Path(os.environ.get("ORC_RUNS_DIR") or config / "runs")
+    try:
+        meta = json.loads((runs / run / "meta.json").read_text())
+        if meta.get("runId") != run:
+            parser.error("wrong session")
+        saved = project_memory.remember(project_memory.for_run(config, meta), run,
+                                        args.topic, args.sentence, pinned=args.pin)
+    except project_memory.PinLimitError as exc:
+        raise SystemExit(str(exc))
+    except project_memory.ERRORS:
+        raise SystemExit("Project memory unavailable")
+    if saved:
+        print("Saved pinned project memory" if args.pin else "Saved project memory")
+    else:
+        print("Skipped. No new eligible correction.")
+
+
+if __name__ == "__main__":
+    main()

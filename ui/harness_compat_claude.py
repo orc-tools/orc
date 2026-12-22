@@ -192,7 +192,7 @@ def claude_usage_failures(binary, env, cwd):
     except Exception as error:  # noqa: BLE001 - any failure is the finding
         return ["Claude Code no longer answers the get_usage request Orc's usage panel sends: %s" % error]
     missing = [key for key in ("rate_limits_available", "rate_limits") if key not in data]
-    return ["Claude Code's get_usage reply no longer has %s" % ", ".join(missing)] if missing else []
+    return ["Claude Code's get_usage reply has no %s" % ", ".join(missing)] if missing else []
 
 
 def _strings(value):
@@ -592,7 +592,7 @@ def catalog_failures(claude):
     except Exception as error:  # noqa: BLE001 - any failure is the finding
         return ["Claude Code's model discovery did not run: %s" % (error or type(error).__name__)]
     if not any(isinstance(row["id"], str) and model_catalog.MODEL_ID.fullmatch(row["id"]) for row in models):
-        return ["Claude Code no longer lists its models in the initialize control response Orc's model picker reads"]
+        return ["Claude Code does not list its models in the initialize control response Orc's model picker reads"]
     return []
 
 

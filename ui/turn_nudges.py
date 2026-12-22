@@ -89,10 +89,9 @@ def evaluate_turn_exit_nudge(run_dir, meta, *, config_dir=None):
         return (
             f"orc run `{run_id}` stopped with branch `{meta['branch']}` before opening the Ship gate, "
             "so Orc shows no Merge or PR button. Finish `minimal-shell.md` Ship now: write `pr-body.md` "
-            "and run `orc-delivery-authority review` for local review. Use `orc-delivery-authority ship` "
-            "only with a recorded advance Ship choice "
-            "(or for a multi-repo run, publish and validate authority, run `orc-split-children`, and ship "
-            "each child). To stop for the user's input instead, set `status=escalated` and ask one question."
+            "and run `orc-delivery-authority review` to open the Ship gate "
+            "(or for a multi-repo run, publish and validate authority, run `orc-split-children`, and open "
+            "Ship for each child). To stop for the user's input instead, set `status=escalated` and ask one question."
             + dirty_note
         )
 

@@ -22,13 +22,21 @@ A failed deploy the user dismissed (a newer run will ship it anyway) stays
 failed, so its card keeps its log and Retry deploy, but it stops holding the
 run open: `blocking` is False and the run can settle.
 
+A plugin may mark its tracker `onRequest`: merges leave that project alone, and
+only a deploy the user asked for (Chat, or Retry deploy) runs it.
+
+The command's environment names the run it deploys for: ORC_DEPLOY_RUN_ID,
+ORC_DEPLOY_TITLE and ORC_DEPLOY_VIA (`via`, below).
+
 The record (`meta["deploy"]`):
   state        queued | running | deployed | failed
-  via          what queued it: merge-and-push, yeet, pr, push or retry
+  via          what queued it: merge-and-push, yeet, pr, push, chat or retry
   requestedAt  when it was queued
   command, branch, commit, startedAt, finishedAt, exitCode, error
   pid          the leading deploy's process, while it runs
   attemptId    identifies the running deploy's exit file
+  liveUrl, provider, site, detailsUrl
+               what a plugin's deploy tracker says of the site it deploys
   coveredBy    the run whose deploy stands for this one
   dismissedAt  when the user dismissed a failed deploy; retrying clears it
 
@@ -60,6 +68,10 @@ import project_settings
 
 STATES = ("queued", "running", "deployed", "failed")
 PENDING_STATES = ("queued", "running")
+# What queued a deploy the user asked for themselves, rather than a merge.
+ASKED_VIAS = ("chat", "retry")
+# What a plugin's tracker says of the site it deploys, kept on the run's record.
+SITE_FIELDS = ("liveUrl", "provider", "site", "detailsUrl")
 LOG_NAME = "deploy.log"
 EXIT_NAME = ".deploy-exit"
 PROVIDERS_FILE = "deploy-providers.json"
@@ -70,6 +82,7 @@ GIT_TIMEOUT = 30
 TAIL_LINES = 6
 LOG_VIEW_BYTES = 48_000
 MAX_PROVIDER_LABEL = 200
+MAX_SITE_NAME = 100
 MAX_PROVIDER_ARGS = 32
 
 
@@ -166,12 +179,21 @@ def _normalize_tracker(entry):
     live = project_settings.live_url({"liveUrl": entry.get("liveUrl")})
     if live:
         out["liveUrl"] = live
-    plugin_id = entry.get("pluginId")
-    if isinstance(plugin_id, str):
-        plugin_id = plugin_id.strip()
-        if plugin_id and len(plugin_id) <= 100 and not any(ord(c) < 32 for c in plugin_id):
-            out["pluginId"] = plugin_id
+    for key in ("pluginId", "provider", "site", "releaseId", "workerId"):
+        name = _short_name(entry.get(key))
+        if name:
+            out[key] = name
+    details = project_settings.live_url({"liveUrl": entry.get("detailsUrl")})
+    if details:
+        out["detailsUrl"] = details
+    if entry.get("onRequest") is True:
+        out["onRequest"] = True
     return out
+
+
+def _short_name(value):
+    value = value.strip() if isinstance(value, str) else ""
+    return value if value and len(value) <= MAX_SITE_NAME and not any(ord(c) < 32 for c in value) else None
 
 
 def read_providers(config_dir=None):
@@ -194,6 +216,26 @@ def read_providers(config_dir=None):
         key = os.path.realpath(os.path.expanduser(repo))
         providers[key] = normalized
     return providers
+
+
+def merge_providers(collected):
+    """One tracker per project from ``(plugin id, {repo: tracker})`` pairs. A
+    tracker that names one provider follows part of what another plugin's covers
+    whole, so it gives way; one that waits to be asked comes last. Otherwise
+    the first plugin wins."""
+    def rank(entry):
+        return entry.get("onRequest") is True, bool(entry.get("provider"))
+    merged = {}
+    for identifier, result in collected:
+        if not isinstance(result, dict):
+            continue
+        for repo, entry in result.items():
+            if not isinstance(repo, str) or not repo.strip() or not isinstance(entry, dict):
+                continue
+            key = os.path.realpath(os.path.expanduser(repo))
+            if key not in merged or rank(entry) < rank(merged[key]):
+                merged[key] = {**entry, "pluginId": identifier}
+    return merged
 
 
 def write_providers(providers, config_dir=None):
@@ -230,21 +272,158 @@ def write_providers(providers, config_dir=None):
     return True
 
 
-def target_for(meta, config_dir=None, *, branch=None):
-    """Resolved deploy target for a run's project, or None.
+def _config_entry_for_deploy(repo, config_dir=None):
+    """Return ``(entry, ok)`` for `repo` from config.json, distinguishing a
+    missing config file from an unreadable or malformed one."""
+    if not isinstance(repo, str) or not repo.strip():
+        return {}, False
+    path = os.path.join(config_dir or os.path.join(os.path.expanduser("~"), ".orc"), "config.json")
+    try:
+        with open(path) as handle:
+            config = json.load(handle)
+    except FileNotFoundError:
+        return {}, True
+    except (OSError, ValueError):
+        return {}, False
+    if not isinstance(config, dict):
+        return {}, False
+    repos = config.get("repos")
+    if repos is None:
+        return {}, True
+    if not isinstance(repos, dict):
+        return {}, False
+    target = os.path.realpath(os.path.expanduser(repo))
+    merged = {}
+    for key, value in repos.items():
+        if isinstance(key, str) and key.strip() and isinstance(value, dict):
+            if os.path.realpath(os.path.expanduser(key)) == target:
+                merged.update(value)
+    return merged, True
+
+
+def release_settings_changed(current, posted):
+    """A generic Settings save cannot grant or replace local plugin approval."""
+    def selected(config):
+        repos = config.get("repos")
+        if not isinstance(repos, dict):
+            return {}
+        return {key: (value["cloudflareRelease"], value.get("deployCommand"))
+                for key, value in repos.items() if isinstance(value, dict) and "cloudflareRelease" in value}
+    return selected(current) != selected(posted)
+
+
+def cloudflare_guidance(meta, config_dir=None):
+    """Describe delivery without embedding shell text in prompts or status."""
+    repo = project_key(meta) or meta.get("repoPath")
+    if not repo:
+        return ""
+    repo = os.path.realpath(os.path.expanduser(repo))
+    settings = project_settings.entry(repo, config_dir)
+    provider = read_providers(config_dir).get(repo) or {}
+    release = settings.get("cloudflareRelease")
+    command = project_settings.deploy_command(settings)
+    if "cloudflareRelease" in settings or provider.get("releaseId"):
+        if command or not _matches_release(release, provider):
+            return "Cloudflare delivery is blocked. Check the connection and reviewed procedure before retrying."
+        return ("The Cloudflare plugin runs the reviewed %s procedure after merges to main. "
+                "Check orc-cloudflare status for covered steps. Do not duplicate them." % provider["site"])
+    if provider.get("provider") != "cloudflare" and (provider.get("branchFilter") or {}).get("provider") != "cloudflare":
+        if not command or not re.search(r"wrangler|cloudflare|cloud/connect/deploy", command, re.I):
+            return ""
+    if command:
+        return ("The project's Deploy after merge command takes precedence over the Cloudflare plugin. "
+                "Check its steps. Never duplicate a covered deploy or migration.")
+    if provider.get("branchFilter"):
+        branch = target_branch(meta)
+        if branch and not deploy_branches.matches(provider["branchFilter"]["rules"], branch):
+            return "Cloudflare Git builds exclude this branch. Check the project's other delivery rules."
+        return "Cloudflare builds matching Git pushes. Orc follows them. Do not schedule another deploy."
+    if provider.get("onRequest"):
+        return "Cloudflare deploys only when asked. No automatic deploy or migration is covered."
+    return "The Cloudflare plugin publishes after merge. Do not duplicate it. Check migrations separately."
+
+
+def _matches_release(release, provider):
+    return (isinstance(release, dict) and bool(release.get("id")) and release.get("branch") == "main"
+            and provider.get("pluginId") == "cloudflare" and provider.get("provider") == "cloudflare"
+            and provider.get("site") == release.get("worker") and provider.get("releaseId") == release["id"])
+
+
+def deploy_preview(meta, config_dir=None, *, branch=None):
+    """Return ``"configured"``, ``"none"``, or ``"unknown"`` for whether Orc
+    will queue a Deploy after merge (explicit command or matching plugin) for
+    `meta`'s project and `branch`."""
+    repo = meta.get("mainRepoPath") if isinstance(meta, dict) else None
+    entry_cfg, cfg_ok = _config_entry_for_deploy(repo, config_dir)
+    if not cfg_ok:
+        return "unknown"
+    raw_cmd = entry_cfg.get("deployCommand")
+    if raw_cmd is not None and not isinstance(raw_cmd, str):
+        return "unknown"
+    if "cloudflareRelease" in entry_cfg:
+        return "configured" if target_for(meta, config_dir, branch=branch) else "unknown"
+    if project_settings.deploy_command(entry_cfg):
+        return "configured"
+    key = project_key(meta)
+    if not key:
+        return "unknown"
+    try:
+        with open(providers_path(config_dir)) as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return "none"
+    except (OSError, ValueError):
+        return "unknown"
+    raw = data.get("repos") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return "unknown"
+    provider = None
+    for provider_repo, value in raw.items():
+        if not isinstance(provider_repo, str) or not provider_repo.strip():
+            continue
+        if os.path.realpath(os.path.expanduser(provider_repo)) == key:
+            provider = _normalize_provider_entry(value)
+            if not provider:
+                return "unknown"
+            break
+    if provider and provider.get("releaseId"):
+        return "unknown"
+    if not provider or provider.get("onRequest"):
+        return "none"
+    policy = provider.get("branchFilter")
+    if not policy:
+        return "configured"
+    clean_branch = branch.strip() if isinstance(branch, str) and branch.strip() else None
+    if not clean_branch:
+        return "configured" if provider.get("fallback") else "unknown"
+    if deploy_branches.matches(policy["rules"], clean_branch):
+        return "configured"
+    return "configured" if provider.get("fallback") else "none"
+
+
+def target_for(meta, config_dir=None, *, branch=None, asked=False):
+    """Resolved deploy target for a run's project, or None. ``asked`` is True
+    for a deploy the user asked for, which an `onRequest` tracker needs.
 
     An explicit per-project `deployCommand` always takes precedence over a
     plugin-registered deploy provider.
     """
     repo = meta.get("mainRepoPath") if isinstance(meta, dict) else None
-    explicit = project_settings.deploy_command(project_settings.entry(repo, config_dir))
-    if explicit:
+    settings = project_settings.entry(repo, config_dir)
+    explicit = project_settings.deploy_command(settings)
+    if explicit and "cloudflareRelease" not in settings:
         return {"command": explicit, "argv": None, "liveUrl": None}
     key = project_key(meta)
     if not key:
         return None
     entry = read_providers(config_dir).get(key)
-    if not entry:
+    if "cloudflareRelease" in settings or (entry and entry.get("releaseId")):
+        release = settings.get("cloudflareRelease")
+        if explicit or not _matches_release(release, entry or {}):
+            return None
+        if (branch or target_branch(meta) or release["branch"]) != release["branch"]:
+            return None
+    if not entry or (entry.get("onRequest") and not asked):
         return None
     policy = entry.get("branchFilter")
     if policy:
@@ -253,7 +432,13 @@ def target_for(meta, config_dir=None, *, branch=None):
             entry = entry.get("fallback")
             if not entry:
                 return None
-    target = {"command": entry["label"], "argv": list(entry["argv"]), "liveUrl": entry.get("liveUrl") or None}
+    target = {"command": entry["label"], "argv": list(entry["argv"]), "liveUrl": None,
+              **{key: entry[key] for key in SITE_FIELDS if entry.get(key)}}
+    if entry.get("pluginId") == "cloudflare" and entry.get("workerId"):
+        target["workerId"] = entry["workerId"]
+    if entry.get("releaseId"):
+        target["releaseId"] = entry["releaseId"]
+        target["branch"] = settings["cloudflareRelease"]["branch"]
     if policy and branch:
         target["branch"] = branch
     return target
@@ -268,21 +453,58 @@ def command_for(meta, config_dir=None):
 def request(meta, via, config_dir=None, clock=time.time, *, branch=None):
     """Queue a deploy on `meta` in place when its project has a deploy
     command, and say whether it did. The caller writes meta.json."""
-    target = target_for(meta, config_dir, branch=branch)
+    target = target_for(meta, config_dir, branch=branch, asked=via in ASKED_VIAS)
     if not target:
         return False
     meta["deploy"] = {"state": "queued", "via": via, "requestedAt": iso_now(clock)}
+    for key in ("workerId", "releaseId"):
+        if target.get(key):
+            meta["deploy"][key] = target[key]
     if "branch" in target:
         meta["deploy"]["branch"] = target["branch"]
     return True
+
+
+def _retry_problem(meta, config_dir, reconciled=False):
+    previous = record(meta) or {}
+    if not failed(meta) or not previous.get("workerId"):
+        return None
+    target = target_for(meta, config_dir, asked=True) or {}
+    if any(target.get(key) != previous.get(key) for key in ("workerId", "releaseId")):
+        return "the Cloudflare release owner changed. Check the live version before scheduling another release"
+    if previous.get("releaseId") and not reconciled:
+        return "check the live version and migration state first, then use orc-cloudflare deploy --reconciled"
+    return None
 
 
 def retry(meta, config_dir=None, clock=time.time):
     """Queue a failed deploy again. Returns why it cannot, or None."""
     if not failed(meta):
         return "this run has no failed deploy"
+    if problem := _retry_problem(meta, config_dir):
+        return problem
     if not request(meta, "retry", config_dir, clock):
         return "this project has no deploy command; add one in its Delivery settings"
+    return None
+
+
+def ask(meta, config_dir=None, clock=time.time, *, expected=None, reconciled=False):
+    """Queue the deploy the user asked for in Chat. Returns why it cannot, or
+    None. Only what has merged ships, so a run with unmerged work is refused."""
+    if pending(meta):
+        return "this run is already deploying"
+    if meta.get("branch") and not meta.get("mergeCommit") and meta.get("status") != "merged" \
+            and meta.get("prState") != "merged":
+        return "this run's changes have not merged yet; merge them first, then deploy"
+    if problem := _retry_problem(meta, config_dir, reconciled):
+        return problem
+    before = dict(meta)
+    if not request(meta, "chat", config_dir, clock):
+        return "Orc has no way to deploy this project"
+    if expected and any(meta["deploy"].get(k) != v for k, v in expected.items()):
+        meta.clear()
+        meta.update(before)
+        return "the Worker or deploy owner changed. Check Cloudflare status"
     return None
 
 
@@ -507,6 +729,11 @@ def log_tail(text, lines=TAIL_LINES):
     return "\n".join(kept[-lines:])
 
 
+def _title(meta):
+    title = meta.get("title")
+    return " ".join(title.split())[:200] if isinstance(title, str) else ""
+
+
 def _file_update(runs_dir):
     """read/write callbacks that work straight on run folders."""
     def read(run_id):
@@ -593,7 +820,15 @@ class Runner:
         leader_id, leader_meta, queued = waiting[-1]
         branch_hint = target_branch(leader_meta)
         waiting = [item for item in waiting if target_branch(item[1]) == branch_hint]
-        target = target_for(leader_meta, self.config_dir)
+        target = target_for(leader_meta, self.config_dir,
+                            asked=any(item[2].get("via") in ASKED_VIAS for item in waiting))
+        if any(item[2].get(key) != (target or {}).get(key)
+               for item in waiting for key in ("releaseId", "workerId")):
+            for run_id, _meta, current in waiting:
+                self._finish_record(run_id, {"state": "failed", "finishedAt": iso_now(self.clock),
+                                             "error": "The Cloudflare procedure changed. Check ownership before retrying."},
+                                    expected=current)
+            return
         if not target:
             # The command was cleared since: the user deploys by hand again.
             for run_id, _meta, _current in waiting:
@@ -601,7 +836,6 @@ class Runner:
             return
         command = target["command"]
         argv = target.get("argv")
-        live_url = target.get("liveUrl")
         started = iso_now(self.clock)
         repo = project_key(leader_meta)
         marker = marker_path(self.runs_dir, repo)
@@ -614,7 +848,7 @@ class Runner:
                 if run_id == leader:
                     fields = {key: current.get(key) for key in
                               ("state", "command", "branch", "commit", "startedAt",
-                               "pid", "attemptId", "liveUrl")}
+                               "pid", "attemptId", *SITE_FIELDS)}
                     self._finish_record(leader, fields, expected=waiting_record)
                     break
             return
@@ -622,16 +856,22 @@ class Runner:
         try:
             with self._merge_lock(repo):
                 branch, commit = self.prepare(repo, branch_hint, leader_meta.get("mergeCommit"))
+                if target.get("workerId") and target != target_for(
+                        leader_meta, self.config_dir, branch=branch,
+                        asked=any(item[2].get("via") in ASKED_VIAS for item in waiting)):
+                    raise DeployError("Cloudflare delivery changed during checkout. Check the current owner.")
                 base = {"state": "running", "command": command, "branch": branch, "commit": commit,
                         "startedAt": started, "attemptId": attempt}
-                if live_url:
-                    base["liveUrl"] = live_url
-                child = self._spawn(leader_id, repo, base, argv=argv)
+                base.update({key: target[key] for key in SITE_FIELDS if target.get(key)})
+                child = self._spawn(leader_id, repo, base, argv=argv, run_env={
+                    "ORC_DEPLOY_RUN_ID": leader_id, "ORC_DEPLOY_TITLE": _title(leader_meta),
+                    "ORC_DEPLOY_VIA": str(queued.get("via") or "")})
         except DeployError as exc:
             for run_id, _meta, waiting_record in waiting:
                 self._finish_record(run_id, {"state": "failed", "command": command, "branch": branch_hint,
-                                             "startedAt": started,
-                                             "finishedAt": started, "error": str(exc)}, expected=waiting_record)
+                                             "startedAt": started, "finishedAt": started, "error": str(exc),
+                                             **{key: target.get(key) for key in SITE_FIELDS}},
+                                    expected=waiting_record)
             return
         self._finish_record(leader_id, dict(base, pid=child.pid), expected=queued)
         for run_id, _meta, waiting_record in waiting[:-1]:
@@ -657,20 +897,21 @@ class Runner:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def _spawn(self, leader_id, repo, fields, *, argv=None):
+    def _spawn(self, leader_id, repo, fields, *, argv=None, run_env=None):
         """Start the leader's deploy and mark the project as deploying."""
         run_dir = os.path.join(self.runs_dir, leader_id)
         log_path = os.path.join(run_dir, LOG_NAME)
         exit_path = _exit_path(run_dir, fields["attemptId"])
         command = fields["command"]
+        env = {**deploy_env(), **(run_env or {})}
         try:
             with open(log_path, "w") as log:
                 log.write("$ %s\n# on %s at %s, %s\n\n" %
                           (command, fields["branch"], fields["commit"], fields["startedAt"]))
             if argv and self.spawn is spawn_command:
-                child = spawn_argv(argv, repo, log_path, exit_path, deploy_env())
+                child = spawn_argv(argv, repo, log_path, exit_path, env)
             else:
-                child = self.spawn(command, repo, log_path, exit_path, deploy_env())
+                child = self.spawn(command, repo, log_path, exit_path, env)
         except OSError as exc:
             raise DeployError("Could not start the deploy: %s" % exc) from None
         self.children[child.pid] = child
@@ -687,7 +928,7 @@ class Runner:
             current = record(meta)
             if current != expected:
                 return False
-            kept = {key: current[key] for key in ("via", "requestedAt") if key in current}
+            kept = {key: current[key] for key in ("via", "requestedAt", "releaseId", "workerId") if key in current}
             meta["deploy"] = {**kept, **{key: value for key, value in fields.items() if value is not None}}
             return True
         return self._update(run_id, change)
@@ -743,7 +984,7 @@ class Runner:
         fields = {"state": "deployed" if ok else "failed", "command": current.get("command"),
                   "branch": current.get("branch"), "commit": current.get("commit"),
                   "startedAt": current.get("startedAt"), "finishedAt": finished,
-                  "exitCode": code, "error": error, "liveUrl": current.get("liveUrl")}
+                  "exitCode": code, "error": error, **{key: current.get(key) for key in SITE_FIELDS}}
         saved_result = self._finish_record(leader_id, fields, expected=current)
         for run_id, _meta, other in runs:
             if run_id != leader_id and other.get("coveredBy") == leader_id and other["state"] == "running":
@@ -866,12 +1107,14 @@ def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, li
     source = covered if isinstance(covered, str) and covered and "/" not in covered else run_id
     log = read_log(os.path.join(runs_dir, source, LOG_NAME)) if current["state"] != "queued" else ""
     out = {key: current.get(key) for key in ("state", "via", "requestedAt", "command", "branch", "commit",
-                                             "startedAt", "finishedAt", "exitCode", "error", "dismissedAt")
+                                             "startedAt", "finishedAt", "exitCode", "error", "dismissedAt",
+                                             "provider", "site", "detailsUrl")
            if current.get(key) is not None}
     if current["state"] == "queued" and config_dir is not None:
-        target = target_for(meta, config_dir, branch=out.get("branch"))
-        if target and "command" not in out:
-            out["command"] = target["command"]
+        target = target_for(meta, config_dir, branch=out.get("branch"), asked=current.get("via") in ASKED_VIAS)
+        for key in ("command", "provider", "site", "detailsUrl"):
+            if target and key not in out and target.get(key):
+                out[key] = target[key]
         if "branch" not in out:
             branch = (target.get("branch") if target else None) or target_branch(meta)
             if branch:

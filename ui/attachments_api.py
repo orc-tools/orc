@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from urllib.parse import quote
@@ -114,13 +115,74 @@ class Service:
             names.append(name)
         return names, None
 
+    def _staged_attachment_sources(self, references, maximum):
+        """`[(name, source_path)]` for composer uploads still in the staged jail
+        (images, videos, or audio), or `(None, error)` naming the first bad one."""
+        if not isinstance(references, list) or len(references) > maximum \
+                or not all(isinstance(item, str) for item in references):
+            return None, "attachments must be a list of at most %d attached files" % maximum
+        staged = self.staged_attachment_path()
+        sources = []
+        for reference in dict.fromkeys(references):
+            source = os.path.realpath(reference)
+            name = os.path.basename(reference)
+            if os.path.dirname(source) != staged \
+                    or self.staged_attachment_path(os.path.basename(source)) != source \
+                    or not os.path.isfile(source):
+                return None, "file is not an attached file: " + name
+            _kind, reason = staged_images.attachable(self.config_dir(), source)
+            if reason:
+                return None, "%s is %s" % (name, reason)
+            sources.append((os.path.basename(source), source))
+        return sources, None
+
+    def staged_attachment_paths(self, references, maximum):
+        """The paths of staged image, video, or audio uploads referenced in place."""
+        sources, error = self._staged_attachment_sources(references, maximum)
+        if error:
+            return None, error
+        return [source for _name, source in sources], None
+
+    def store_staged_attachments(self, references, target, maximum):
+        """Stream-copy composer uploads (image, video, or audio) from the staged
+        jail into the folder `target()` makes. Returns `(names, error)`."""
+        sources, error = self._staged_attachment_sources(references, maximum)
+        if error:
+            return None, error
+        names = []
+        for name, source in sources:
+            temporary = None
+            try:
+                target_dir = target()
+                if target_dir is None:
+                    return None, "attachment could not be saved"
+                if os.path.exists(os.path.join(target_dir, name)):
+                    stem, extension = os.path.splitext(name)
+                    name = "%s-%x%s" % (stem, time.time_ns(), extension)
+                fd, temporary = tempfile.mkstemp(prefix=".attachment-", dir=target_dir)
+                with os.fdopen(fd, "wb") as dst, open(source, "rb") as src:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, os.path.join(target_dir, name))
+            except OSError:
+                if temporary:
+                    with contextlib.suppress(OSError):
+                        os.unlink(temporary)
+                return None, "attachment could not be saved"
+            names.append(name)
+        return names, None
+
     def save_attachment(self, handler, resolve_dir, url_prefix):
         declared = handler.headers.get("Content-Type", "").split(";", 1)[0].lower().strip()
         declared = {"image/jpg": "image/jpeg", "image/x-png": "image/png",
-                    "video/x-m4v": "video/mp4"}.get(declared, declared)
+                    "video/x-m4v": "video/mp4",
+                    **staged_images.AUDIO_MIME_ALIASES}.get(declared, declared)
         video = declared in staged_images.VIDEO_TYPES
-        noun = "video" if video else "image"
-        limit = staged_images.MAX_VIDEO_BYTES if video else staged_images.MAX_BYTES
+        audio = declared in staged_images.AUDIO_TYPES
+        noun = "video" if video else "audio" if audio else "image"
+        limit = (staged_images.MAX_VIDEO_BYTES if video
+                 else staged_images.MAX_AUDIO_BYTES if audio
+                 else staged_images.MAX_BYTES)
         try:
             length = int(handler.headers.get("Content-Length") or 0)
         except ValueError:
@@ -129,7 +191,7 @@ class Service:
             return handler.json_error(400, "empty %s" % noun)
         if length > limit:
             return handler.json_error(413, "%s exceeds %d MB limit" % (noun, limit // (1024 * 1024)))
-        if not video and declared not in staged_images.TYPES:
+        if not video and not audio and declared not in staged_images.TYPES:
             return handler.json_error(415, "unsupported attachment type")
         head = handler.rfile.read(min(length, 64))
         if video:
@@ -138,6 +200,10 @@ class Service:
             detected = staged_images.video_type(head)
             if detected is None:
                 return handler.json_error(415, "content is not a supported video")
+        elif audio:
+            detected = staged_images.audio_type(head, allow_generic_mp4=(declared == "audio/mp4"))
+            if detected is None:
+                return handler.json_error(415, "content is not a supported audio file")
         else:
             detected = staged_images.image_type(head)
             if detected != declared:
@@ -148,7 +214,10 @@ class Service:
         original = handler.headers.get("X-Orc-Filename", noun)
         stem = os.path.splitext(original)[0]
         stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-_")[:48] or noun
-        extension = (staged_images.VIDEO_TYPES if video else staged_images.TYPES)[detected]
+        types_map = (staged_images.VIDEO_TYPES if video
+                     else staged_images.AUDIO_TYPES if audio
+                     else staged_images.TYPES)
+        extension = types_map[detected]
         temporary = None
         try:
             fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=target_dir)

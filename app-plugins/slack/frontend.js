@@ -4,6 +4,7 @@
 
 import { announce, esc, openSignIn } from '/js/core.js';
 import { slackDoesHtml, slackStateHtml, stateHtml } from '/js/integrations.js';
+import { secretStoreName } from '/js/platform.js';
 
 // The screen reads its status again while open, so a sign-in in the browser
 // or a Check now shows up without a reload. Nothing it reads calls Slack.
@@ -24,10 +25,10 @@ function checkButton(slack) {
 
 function appStep(signIn) {
   if (signIn.appSaved) {
-    return `<li data-done><strong>Give Orc the app’s client ID and secret</strong><p>Saved for app <code translate="no">${esc(signIn.clientId || '')}</code>. The secret is in your Keychain.</p>
+    return `<li data-done><strong>Give Orc the app’s client ID and secret</strong><p>Saved for app <code translate="no">${esc(signIn.clientId || '')}</code>. The secret is in your ${secretStoreName()}.</p>
       <orc-button size="compact" variant="ghost" data-slack-action="forget-app">Change</orc-button></li>`;
   }
-  return `<li><strong>Give Orc the app’s client ID and secret</strong><p>From the app’s Basic Information. Orc keeps the secret in your Keychain.</p>
+  return `<li><strong>Give Orc the app’s client ID and secret</strong><p>From the app’s Basic Information. Orc keeps the secret in your ${secretStoreName()}.</p>
       <div class="integration-app-fields" data-slack-app>
         <label class="settings-field"><span>Client ID</span><input type="text" name="slack-client-id" autocomplete="off" spellcheck="false" inputmode="decimal" placeholder="1234567890.1234567890" value="${esc(signIn.clientId || '')}"></label>
         <label class="settings-field"><span>Client secret</span><input type="password" name="slack-client-secret" autocomplete="off" spellcheck="false"></label>
@@ -50,12 +51,19 @@ export function reactionsHtml(slack) {
     <p class="settings-hint" id="slack-auto-hint">Off: after you approve, your review card asks first with Add ${esc((reactions.choices.doneReaction || []).find(choice => choice.name === reactions.doneReaction)?.emoji || '')} in Slack.</p>`;
 }
 
+// A sign-in from before Ask for review could post lacks chat:write. The
+// Slack app needs the scope too, or Slack leaves it out of the new sign-in.
+function postingHtml(scopes) {
+  return `<div class="settings-note slack-posting" role="note"><p><strong>Ask for review needs one more permission.</strong> Add the user token scope <code translate="no">chat:write</code> to your Slack app under OAuth &amp; Permissions (all of them: ${scopes}), then sign in again.</p>
+      <orc-button size="compact" variant="ghost" data-slack-action="sign-in">Sign in again</orc-button></div>`;
+}
+
 export function slackScreenHtml(slack) {
   const signIn = slack.signIn || {};
   const notice = signIn.notice && !signIn.notice.ok ? `<p class="settings-note error" role="alert">${esc(signIn.notice.text)}</p>` : '';
   const scopes = (slack.scopes || []).map(scope => `<code translate="no">${esc(scope)}</code>`).join(' ');
   const account = signIn.signedIn ? `<div class="integration-total"><span>Signed in with app <code translate="no">${esc(signIn.clientId || '')}</code></span>
-      <span class="integration-actions">${slack.prsOn ? checkButton(slack) : ''}<orc-button size="compact" variant="ghost" data-slack-action="sign-out">Sign out</orc-button></span></div>` : '';
+      <span class="integration-actions">${slack.prsOn ? checkButton(slack) : ''}<orc-button size="compact" variant="ghost" data-slack-action="sign-out">Sign out</orc-button></span></div>${signIn.canPost === false ? postingHtml(scopes) : ''}` : '';
   const steps = signIn.signedIn ? '' : `<hr class="integration-rule">
     <h3 class="integration-heading">Set up Slack</h3>
     <ol class="integration-steps">

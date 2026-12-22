@@ -1,8 +1,8 @@
 // The Servers floor: every project is a stack of server blocks on an
 // isometric floor, drawn as one SVG with a button over each stack that picks
 // it. Pinned projects stand in the front row as big towers on a plinth, in
-// their own colour; the rest sit small and grey behind them, and a project
-// with no dev server is an empty dashed plot.
+// their own colour; the rest sit small and grey behind them. A project with
+// no dev server is not on the floor.
 //
 // Layout and markup are pure, so they can be tested without a page. The
 // caller measures the floor's width and passes what it drew last time, so a
@@ -182,9 +182,6 @@ function stackMarkup(item, motion) {
   if (stack.hidden) classes.push('is-hidden');
   const hue = stack.pinned ? ` style="--servers-hue:${projectHue(stack.key)}"` : '';
   const pad = `<polygon class="servers-pad" points="${diamond(cx, cy, size.a + size.plinth + 4)}"/>`;
-  if (stack.plot) {
-    return `<g class="${classes.join(' ')} is-plot" data-pick="${esc(stack.key)}"${hue}><polygon class="servers-plot" points="${diamond(cx, cy, size.a)}"/></g>`;
-  }
   const plinth = size.plinthHeight
     ? `<g class="servers-plinth${motion.get(stack.key) === 'pin' ? ' is-dropping' : ''}">${box(cx, cy, size.a + size.plinth, 0, size.plinthHeight)}</g>` : '';
   const blocks = item.blocks.map(block => {
@@ -198,7 +195,6 @@ function tagMarkup(item) {
   const { stack, cx, top } = item;
   const classes = ['servers-tag'];
   if (!stack.pinned) classes.push('is-back');
-  if (stack.plot) classes.push('is-plot');
   return `<button type="button" class="${classes.join(' ')}" style="left:${round(cx)}px;top:${round(Math.max(4, top))}px" title="${esc(stack.path || stack.name)}" data-pick="${esc(stack.key)}" data-focus-key="pick:${esc(stack.key)}"${stack.picked ? ' aria-current="true"' : ''} aria-controls="servers-detail">
     <span class="servers-tag-name">${stack.pinned ? `${starIcon()}<span class="sr-only">Pinned: </span>` : ''}<span class="servers-tag-text">${esc(stack.name)}</span></span>
     <span class="servers-tag-sub">${esc(stack.sub)}</span>${stack.path ? `<span class="servers-tag-path">${esc(stack.path)}</span>` : ''}</button>`;

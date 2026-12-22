@@ -5,7 +5,10 @@ import { availableThemes, paintedFunMode, wireFunModeHost } from './fun-modes.js
 import { renderThemeHtmlSlot } from './theme-components.js';
 import { esc, announce } from './dom-text.js';
 import { PANE_MOTION, paneGlide, reducedMotion } from './motion.js';
+import { applyNavAttrs, navPosition } from './sidebar-nav-prefs.js';
+export { PANE_MOTION };
 import { PHONE_MEDIA } from './layout-media.js';
+import { shortcutHint } from './shortcuts.js';
 import { resolvePrUrls } from './pr-badge.js';
 
 export function $(id) { return document.getElementById(id); }
@@ -335,6 +338,10 @@ export function queueRunsAtOnceOf(ui) {
   return Number.isInteger(value) && value >= 1 && value <= MAX_QUEUE_RUNS_AT_ONCE ? value : 1;
 }
 export let queueRunsAtOnce = 1;
+const changeQueueWith = () => {
+  const key = shortcutHint('command-palette');
+  return `Change it in Settings${key ? ` or with ${key}` : ''}.`;
+};
 function syncFocusIndicator() {
   const indicator = $('focus-indicator');
   if (!indicator) return;
@@ -342,10 +349,10 @@ function syncFocusIndicator() {
   if (powerMode !== 'low') return;
   if (queueRunsAtOnce > 1) {
     indicator.textContent = `Queue · ${queueRunsAtOnce}`;
-    indicator.title = `Queue mode runs up to ${queueRunsAtOnce} runs at a time in sidebar priority order. Change it in Settings or with ⌘K.`;
+    indicator.title = `Queue mode runs up to ${queueRunsAtOnce} runs at a time in sidebar priority order. ${changeQueueWith()}`;
   } else {
     indicator.textContent = 'Queue mode';
-    indicator.title = 'Queue mode runs one run at a time in sidebar priority order. Change it in Settings or with ⌘K.';
+    indicator.title = 'Queue mode runs one run at a time in sidebar priority order. ' + changeQueueWith();
   }
 }
 export function setPowerMode(value) {
@@ -407,7 +414,7 @@ export const setFocusRunDestination = value => { focusRunDestination = value; };
 export let collapsedGroups = {};
 try {
   const saved = localStorage.getItem('orcSidebarGroupBy');
-  if (['none', 'project'].includes(saved)) sidebarGroupBy = saved;
+  if (['none', 'project', 'laptop'].includes(saved)) sidebarGroupBy = saved;
   const collapsed = JSON.parse(localStorage.getItem('orcSidebarCollapsedGroups') || '{}');
   if (collapsed && typeof collapsed === 'object' && !Array.isArray(collapsed)) collapsedGroups = collapsed;
 } catch (e) {}
@@ -415,6 +422,52 @@ try {
 export { esc, announce } from './dom-text.js';
 
 const SUBDOMAIN_LOCALHOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.localhost$/;
+
+const HTML_ENTITIES = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&#x27;': "'",
+};
+
+function unescapeHtmlEntities(text) {
+  return String(text ?? '').replace(/&[a-z0-9#]+;/gi, match => HTML_ENTITIES[match.toLowerCase()] ?? match);
+}
+
+function sameRawUrl(rawText, href) {
+  const a = String(rawText || '').replace(/[ \t]*\r?\n[ \t]*/g, '').trim();
+  const b = String(href || '').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
+}
+
+function isLinkedView() {
+  return Boolean(globalThis.ORC_LINK_VIEW || globalThis.ORC_INSTANCE?.linkView);
+}
+
+function remoteOrcOrigin() {
+  const remote = Boolean(globalThis.ORC_INSTANCE?.remote);
+  const linked = isLinkedView();
+  if (!remote && !linked) return null;
+  let tsOrigin = null;
+  const httpsUrl = globalThis.ORC_INSTANCE?.httpsUrl;
+  if (typeof httpsUrl === 'string' && /^https:\/\//i.test(httpsUrl)) {
+    try { tsOrigin = new URL(httpsUrl).origin; } catch {}
+  }
+  const pageOrigin = typeof location !== 'undefined' ? (location.origin || null) : null;
+  if (remote) {
+    if (pageOrigin && /^https:\/\//i.test(pageOrigin)) return pageOrigin;
+    return tsOrigin || pageOrigin;
+  }
+  return tsOrigin || pageOrigin;
+}
 
 export function isLoopbackHostname(hostname) {
   const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
@@ -430,17 +483,58 @@ export function isLocalOrcUrl(url) {
   return Number(url.port || 80) === orcPort;
 }
 
+export function remoteLocalDisplayUrl(href) {
+  const origin = remoteOrcOrigin();
+  if (!origin || typeof href !== 'string' || !/^https?:\/\//i.test(href)) return null;
+  try {
+    const url = new URL(href);
+    if (url.origin === origin || !isLocalOrcUrl(url)) return null;
+    return new URL(url.pathname + url.search + url.hash, origin).href;
+  } catch {
+    return null;
+  }
+}
+
+function rewriteLocalLinkLabel(href, text) {
+  const displayUrl = remoteLocalDisplayUrl(href);
+  if (!displayUrl) return text;
+  const codeMatch = /^<code>([\s\S]*)<\/code>$/.exec(text);
+  if (codeMatch) {
+    if (!codeMatch[1].includes('<') && sameRawUrl(unescapeHtmlEntities(codeMatch[1]), href)) {
+      return `<code>${esc(displayUrl)}</code>`;
+    }
+    return text;
+  }
+  if (!String(text).includes('<') && sameRawUrl(unescapeHtmlEntities(text), href)) {
+    return esc(displayUrl);
+  }
+  return text;
+}
+
+function rewriteAnchorDisplayUrl(a, rawHref, displayUrl) {
+  if (!displayUrl || !a || typeof a.textContent !== 'string') return;
+  if (a.childNodes && a.childNodes.length === 1 && a.childNodes[0].nodeType === 1 && a.childNodes[0].tagName === 'CODE') {
+    if (sameRawUrl(a.childNodes[0].textContent, rawHref)) a.childNodes[0].textContent = displayUrl;
+    return;
+  }
+  if (!a.childNodes || [...a.childNodes].every(node => node.nodeType === 3)) {
+    if (sameRawUrl(a.textContent, rawHref)) a.textContent = displayUrl;
+  }
+}
+
 export function remoteLocalHref(href) {
-  if (!globalThis.ORC_INSTANCE?.remote || globalThis.ORC_LINK_VIEW) return href;
+  const orcOrigin = remoteOrcOrigin();
+  if (!orcOrigin) return href;
   if (typeof href !== 'string' || !/^https?:\/\//i.test(href)) return href;
   try {
     const url = new URL(href);
     if (url.origin === location.origin || !isLoopbackHostname(url.hostname)) return href;
     if (isLocalOrcUrl(url)) {
-      return url.pathname === '/' && url.hash ? url.hash : new URL(url.pathname + url.search + url.hash, location.origin).href;
+      return url.pathname === '/' && url.hash ? url.hash : new URL(url.pathname + url.search + url.hash, orcOrigin).href;
     }
+    if (!globalThis.ORC_INSTANCE?.remote || isLinkedView()) return href;
     const base = `${url.origin}${url.pathname}${url.search}`;
-    return `/tailscale/open?url=${encodeURIComponent(base)}${url.hash}`;
+    return `/connect/open?url=${encodeURIComponent(base)}${url.hash}`;
   } catch {
     return href;
   }
@@ -452,7 +546,7 @@ export function inAppHash(href) {
   try {
     const url = new URL(href);
     const sameOrc = url.origin === location.origin
-      || (Boolean(globalThis.ORC_INSTANCE?.remote && !globalThis.ORC_LINK_VIEW) && isLocalOrcUrl(url));
+      || (Boolean(remoteOrcOrigin()) && isLocalOrcUrl(url));
     return sameOrc && url.pathname === '/' && url.hash ? url.hash : null;
   } catch (error) { return null; }
 }
@@ -466,10 +560,11 @@ export function inAppLinkLabel(hash, text) {
 // `text` is HTML the caller has already escaped.
 export function linkHtml(href, text) {
   const hash = inAppHash(href);
-  if (hash) return `<a href="${esc(hash)}">${inAppLinkLabel(hash, text)}</a>`;
+  const label = rewriteLocalLinkLabel(href, text);
+  if (hash) return `<a href="${esc(hash)}">${inAppLinkLabel(hash, label)}</a>`;
   const resolved = remoteLocalHref(href);
   if (resolved !== href) {
-    return `<a href="${esc(resolved)}" target="_blank" rel="noopener">${text}</a>`;
+    return `<a href="${esc(resolved)}" target="_blank" rel="noopener">${label}</a>`;
   }
   return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
 }
@@ -604,26 +699,36 @@ export function setSidebarOpen(open, { restoreFocus = false } = {}) {
 // person picks wins and is kept ('1' folded, '0' shown); with neither saved,
 // the window decides.
 const SIDEBAR_FOLD_KEY = 'orcSidebarCollapsed';
+// A page that takes the full width (`view` in app-plugins.js) folds it over any
+// saved choice. Hide and Show sidebar save nothing there: what they do lasts
+// until the page is left. Null on every other page.
+let pageFold = null;
 const narrowWindow = window.matchMedia('(max-width: 900px)');
 const panelSqueezesRun = window.matchMedia('(max-width: 1279px)');
 let sidePanelOpen = false;
 const sidebarFoldChoice = () => { try { return localStorage.getItem(SIDEBAR_FOLD_KEY); } catch { return null; } };
 const windowFoldsSidebar = () => narrowWindow.matches || (sidePanelOpen && panelSqueezesRun.matches);
+const railStaysOnCollapse = () => navPosition() === 'left'
+  && !document.documentElement.hasAttribute('data-focus-mode');
 
 // The run list's box goes when the sidebar folds, and its scroll position
 // with it, so a fold keeps the position for the next show.
 let foldedListScroll = 0;
 function setSidebarCollapsed(collapsed) {
   const button = $('sidebar-collapse');
+  const runsBtn = $('runs-btn');
   const list = $('list');
   const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
   const changed = document.documentElement.hasAttribute('data-sidebar-collapsed') !== collapsed;
+  const moveFocusToRuns = changed && collapsed && railStaysOnCollapse() && document.activeElement === button;
   button.setAttribute('aria-expanded', String(!collapsed));
   button.setAttribute('aria-label', label);
   button.title = label;
+  runsBtn?.setAttribute('aria-expanded', String(!collapsed));
   const qa = $('qa-browser-btn');
+  const head = $('sidebar-head');
   const anchor = collapsed ? $('sidebar-close') : button;
-  if (qa && anchor && qa.nextElementSibling !== anchor) {
+  if (qa && head && qa.parentElement === head && anchor && qa.nextElementSibling !== anchor) {
     const focused = document.activeElement === qa;
     anchor.before(qa);
     if (focused) qa.focus({ preventScroll: true });
@@ -631,25 +736,35 @@ function setSidebarCollapsed(collapsed) {
   if (changed && collapsed) foldedListScroll = list.scrollTop;
   document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
   if (changed && !collapsed) list.scrollTop = foldedListScroll;
+  if (moveFocusToRuns) runsBtn?.focus({ preventScroll: true });
   if (changed) document.dispatchEvent(new CustomEvent('orc:sidebar-fold', { detail: { collapsed } }));
 }
 
 // Hide and Show sidebar move the divider in one quick motion. While it moves
 // the sidebar keeps its open layout (run-sidebar.css), each row held at its
 // open width and clipped by the moving edge, so the names fade in place
-// instead of squeezing, and the strip's three buttons glide between their
-// two places. A second press starts from wherever the first one got to.
-// Only the button moves it: startup, the window and Focus mode fold at once.
+// instead of squeezing, and the strip's buttons glide between their places.
+// A second press starts from wherever the first one got to.
+// Only the button and a change of screen move it: startup, the window and
+// Focus mode fold at once.
 const SIDEBAR_FADES = '#run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer), #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit), #search-wrap > :not(#new-btn), #sidebar-footer > :not(#settings-btn)';
 const SIDEBAR_RAIL = ['qa-browser-btn', 'sidebar-collapse', 'new-btn', 'settings-btn'];
 let sidebarMotion = null;
 let sidebarOpenWidth = 0;
+let sidebarRunColWidth = 0;
 function stopSidebarMotion() {
   sidebarMotion?.forEach(animation => animation.cancel());
   sidebarMotion = null;
   document.documentElement.removeAttribute('data-sidebar-motion');
 }
-function foldSidebar(collapse) {
+export function foldSidebar(collapse, { save = false } = {}) {
+  if (pageFold !== null) pageFold = collapse;
+  if (save) {
+    try {
+      if (collapse === windowFoldsSidebar()) localStorage.removeItem(SIDEBAR_FOLD_KEY);
+      else localStorage.setItem(SIDEBAR_FOLD_KEY, collapse ? '1' : '0');
+    } catch (e) {}
+  }
   const root = document.documentElement;
   const sidebar = $('run-sidebar');
   const drawer = getComputedStyle($('sidebar-toggle')).display !== 'none';
@@ -658,12 +773,19 @@ function foldSidebar(collapse) {
     setSidebarCollapsed(collapse);
     return;
   }
+  const keepRail = railStaysOnCollapse();
   const wasFolded = root.hasAttribute('data-sidebar-collapsed');
   const moving = !!sidebarMotion;
-  const fades = [...sidebar.querySelectorAll(SIDEBAR_FADES)];
-  const rail = SIDEBAR_RAIL.map(id => $(id));
+  const fades = [...sidebar.querySelectorAll(keepRail ? '#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions)' : SIDEBAR_FADES)];
+  const rail = keepRail ? [] : SIDEBAR_RAIL.map(id => $(id)).filter(Boolean);
   const fromWidth = sidebar.getBoundingClientRect().width;
-  if (!moving && !wasFolded) sidebarOpenWidth = fromWidth;
+  if (!moving && !wasFolded) {
+    sidebarOpenWidth = fromWidth;
+    if (keepRail) {
+      const footerWidth = $('sidebar-footer')?.getBoundingClientRect().width || 0;
+      sidebarRunColWidth = Math.max(0, fromWidth - footerWidth);
+    }
+  }
   const fromOpacity = fades.map(el => (moving ? Number(getComputedStyle(el).opacity) : wasFolded ? 0 : 1));
   const fromRail = rail.map(el => el.getBoundingClientRect());
   const list = $('list');
@@ -671,14 +793,22 @@ function foldSidebar(collapse) {
   stopSidebarMotion();
   setSidebarCollapsed(collapse);
   const toWidth = sidebar.getBoundingClientRect().width;
-  if (!collapse) sidebarOpenWidth = toWidth;
+  if (!collapse) {
+    sidebarOpenWidth = toWidth;
+    if (keepRail) {
+      const footerWidth = $('sidebar-footer')?.getBoundingClientRect().width || 0;
+      sidebarRunColWidth = Math.max(0, toWidth - footerWidth);
+    }
+  }
   const toRail = rail.map(el => el.getBoundingClientRect());
   root.setAttribute('data-sidebar-motion', '');
   if (scroll !== null) list.scrollTop = scroll;
   const style = getComputedStyle(sidebar);
-  const inner = (sidebarOpenWidth || toWidth) - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
-    - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  const rows = [...sidebar.children];
+  const inner = keepRail
+    ? ((sidebarRunColWidth || 300) - parseFloat(style.borderRightWidth))
+    : ((sidebarOpenWidth || toWidth) - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
+      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+  const rows = [...sidebar.children].filter(row => !keepRail || !['sidebar-footer', 'logo-warning', 'orc-versions'].includes(row.id));
   const rowWidths = rows.map(row => {
     const margins = getComputedStyle(row);
     return `${inner - parseFloat(margins.marginLeft) - parseFloat(margins.marginRight)}px`;
@@ -701,26 +831,38 @@ function foldSidebar(collapse) {
   }, () => {});
 }
 // Focus mode folds it too, over any saved choice, and saves nothing.
-function syncSidebarFold() {
+function sidebarFolds() {
+  if (document.documentElement.hasAttribute('data-focus-mode')) return true;
   const choice = sidebarFoldChoice();
-  const focus = document.documentElement.hasAttribute('data-focus-mode');
-  const collapse = focus || choice === '1' || (choice !== '0' && windowFoldsSidebar());
+  return pageFold ?? (choice === '1' || (choice !== '0' && windowFoldsSidebar()));
+}
+function syncSidebarFold() {
+  const collapse = sidebarFolds();
   if (collapse !== document.documentElement.hasAttribute('data-sidebar-collapsed')) stopSidebarMotion();
   setSidebarCollapsed(collapse);
 }
+/** Every route says whether its page takes the full width. The list slides with a change of screen. */
+export function foldSidebarForPage(wide) {
+  if (wide === (pageFold !== null)) return;
+  pageFold = wide || null;
+  const root = document.documentElement;
+  const collapse = sidebarFolds();
+  if (root.dataset.viewTransition && collapse !== root.hasAttribute('data-sidebar-collapsed')) foldSidebar(collapse);
+  else syncSidebarFold();
+}
 $('sidebar-collapse').onclick = () => {
   const collapse = !document.documentElement.hasAttribute('data-sidebar-collapsed');
-  // Picking what the window would pick anyway hands the choice back to it.
-  try {
-    if (collapse === windowFoldsSidebar()) localStorage.removeItem(SIDEBAR_FOLD_KEY);
-    else localStorage.setItem(SIDEBAR_FOLD_KEY, collapse ? '1' : '0');
-  } catch (e) {}
-  foldSidebar(collapse);
+  foldSidebar(collapse, { save: pageFold === null });
 };
+applyNavAttrs();
 narrowWindow.addEventListener('change', syncSidebarFold);
 panelSqueezesRun.addEventListener('change', syncSidebarFold);
 document.addEventListener('orc:side-panel', event => { sidePanelOpen = !!event.detail?.open; syncSidebarFold(); });
 document.addEventListener('orc:focus-mode', syncSidebarFold);
+window.addEventListener('orc:nav-prefs-change', () => {
+  stopSidebarMotion();
+  setSidebarCollapsed(document.documentElement.hasAttribute('data-sidebar-collapsed'));
+});
 syncSidebarFold();
 
 let sidebarSwipe = null;
@@ -731,7 +873,7 @@ document.addEventListener('touchstart', event => {
   const path = event.composedPath();
   for (const element of path) {
     if (!(element instanceof Element)) continue;
-    if (element.matches('input, textarea, select, button, a, [contenteditable="true"], [role="slider"], dialog, [role="dialog"], .xterm')) return;
+    if (element.matches('input, textarea, select, button, a, [contenteditable="true"], [role="slider"], pre, table, img, video, canvas, [role="menu"], #st-inbox, dialog, [role="dialog"], .xterm')) return;
     const style = getComputedStyle(element);
     if (element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(style.overflowX)) return;
   }
@@ -924,6 +1066,47 @@ export function artifactRoute(href) {
   } catch { return null; }
 }
 
+// Recognises any Orc-hosted media link: run-folder file (/runs/<id>/<path>),
+// checkout file (/runs/<id>/checkout/<path>), API media (/api/runs/<id>/media?path=...),
+// or hash link (/#<id>/<path>).
+export function mediaRoute(href) {
+  try {
+    const url = new URL(href, document.baseURI);
+    const sameOrc = url.origin === location.origin || isLocalOrcUrl(url);
+    if (!sameOrc) return null;
+    const invalidPath = value => !value || value.split('/').some(part => part === '..' || part === '.git');
+    if (url.pathname === '/' && url.hash.length > 1) {
+      const [rawId, ...rest] = url.hash.slice(1).split('?')[0].split('/');
+      if (!rawId || !rest.length) return null;
+      const path = rest.map(decodeURIComponent).join('/');
+      if (invalidPath(path)) return null;
+      return { id: decodeURIComponent(rawId), path, source: 'hash' };
+    }
+    const mediaMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/media$/);
+    if (mediaMatch) {
+      const rawPath = url.searchParams.get('path');
+      if (!rawPath) return null;
+      const path = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (invalidPath(path)) return null;
+      const blob = url.searchParams.get('blob') || null;
+      return { id: decodeURIComponent(mediaMatch[1]), path, source: 'media', blob };
+    }
+    const checkoutMatch = url.pathname.match(/^\/runs\/([^/]+)\/checkout\/(.+)$/);
+    if (checkoutMatch) {
+      const path = checkoutMatch[2].split('/').map(decodeURIComponent).join('/');
+      if (invalidPath(path)) return null;
+      return { id: decodeURIComponent(checkoutMatch[1]), path, source: 'checkout' };
+    }
+    const runMatch = url.pathname.match(/^\/runs\/([^/]+)\/(.+)$/);
+    if (runMatch) {
+      const path = runMatch[2].split('/').map(decodeURIComponent).join('/');
+      if (invalidPath(path)) return null;
+      return { id: decodeURIComponent(runMatch[1]), path, source: 'run' };
+    }
+    return null;
+  } catch { return null; }
+}
+
 export function selectArtifact(artifact) {
   const run = runById(artifact.id);
   if (!run || (!tabsFor(run).some(tab => tab.key === artifact.path)
@@ -1026,7 +1209,7 @@ export function isOrcApp() {
 }
 
 // True when this window shows another computer's Orc (a linked laptop or a
-// remote browser over Tailscale/LAN).
+// remote browser over Orc Connect/LAN).
 export function isOtherComputerWindow() {
   return Boolean(globalThis.ORC_LINK_VIEW || globalThis.ORC_INSTANCE?.remote);
 }
@@ -1098,7 +1281,7 @@ export function externalAppHref(url, runId) {
 // A link to another site, or to a run's own HTML output, opens outside the
 // shell page instead of navigating it.
 export function leavesOrcShell(url) {
-  return url.origin !== location.origin || isStandaloneHtmlPath(url.pathname) || url.pathname === '/tailscale/open';
+  return url.origin !== location.origin || isStandaloneHtmlPath(url.pathname) || url.pathname === '/connect/open';
 }
 
 // _blank leaves Orc.app through its WKUIDelegate. The Orc-owned HTML names
@@ -1107,14 +1290,19 @@ export function externalizeLinks(container) {
   container.querySelectorAll('a[href]').forEach(a => {
     try {
       const rawHref = a.getAttribute('href');
+      const displayUrl = typeof remoteLocalDisplayUrl === 'function' ? remoteLocalDisplayUrl(rawHref) : null;
       if (typeof a.setAttribute === 'function') {
         const hash = typeof inAppHash === 'function' ? inAppHash(rawHref) : null;
         if (hash) {
           a.setAttribute('href', hash);
+          if (typeof rewriteAnchorDisplayUrl === 'function') rewriteAnchorDisplayUrl(a, rawHref, displayUrl);
           return;
         }
         const rewritten = typeof remoteLocalHref === 'function' ? remoteLocalHref(rawHref) : rawHref;
-        if (rewritten && rewritten !== rawHref) a.setAttribute('href', rewritten);
+        if (rewritten && rewritten !== rawHref) {
+          a.setAttribute('href', rewritten);
+          if (typeof rewriteAnchorDisplayUrl === 'function') rewriteAnchorDisplayUrl(a, rawHref, displayUrl);
+        }
       }
       const url = new URL(a.getAttribute('href'), document.baseURI);
       if (!a.querySelector?.('img') && url.origin === location.origin
@@ -1323,9 +1511,29 @@ export function pullRequestKey(url) {
 
 const githubCommit = url => String(url || '').match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/([0-9a-f]{40,64})$/)?.[1];
 
+export function pushedMerge(meta) {
+  const status = meta.deliveryStatus;
+  if (!isMerged(meta) || status?.pushed !== true) return null;
+  const commit = githubCommit(status.commitUrl);
+  if (commit && meta.mergeCommit && !commit.startsWith(meta.mergeCommit)) return null;
+  return { commit, url: commit ? status.commitUrl : '' };
+}
+
+function pushedTagHtml({ commit, url }, merged = false) {
+  const label = merged ? 'Merged and pushed' : 'pushed';
+  const cls = merged ? 'merged-tag' : 'pushed-tag';
+  const title = 'This run’s changes are upstream';
+  const name = merged ? 'Merged and pushed. Open merge' : 'Open pushed';
+  return commit
+    ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${title}" aria-label="${name} commit ${commit.slice(0, 7)} on GitHub">${label} ↗</a>`
+    : `<span class="${cls}" title="${title}">${label}</span>`;
+}
+
 export function deliveryTagHtml(meta, { linkLive = true, withPushed = true, files = [], working = runState(meta, files).key === 'working' } = {}) {
   const status = meta.deliveryStatus && typeof meta.deliveryStatus === 'object' ? meta.deliveryStatus : {};
-  const merged = withPushed && isMerged(meta) ? '<span class="merged-tag" title="This run’s changes are merged">Merged</span>' : '';
+  const upstream = withPushed && pushedMerge(meta);
+  const merged = upstream ? pushedTagHtml(upstream, true)
+    : withPushed && isMerged(meta) ? '<span class="merged-tag" title="This run’s changes are merged">Merged</span>' : '';
   const pushed = withPushed && !merged && !resolvePrUrls(meta).urls.length;
   return merged + liveOrPushedTagHtml(status, { linkLive, withPushed: pushed, working });
 }
@@ -1351,11 +1559,7 @@ function liveOrPushedTagHtml(status, { linkLive, withPushed, working }) {
       : `<span class="live-tag" title="${title}">live</span>`;
   }
   if (!withPushed || status.pushed !== true) return '';
-  const title = 'This run’s changes are upstream';
-  const commit = githubCommit(status.commitUrl);
-  return commit
-    ? `<a class="pushed-tag" href="${esc(status.commitUrl)}" target="_blank" rel="noopener noreferrer" title="${title}" aria-label="Open pushed commit ${commit.slice(0, 7)} on GitHub">pushed ↗</a>`
-    : `<span class="pushed-tag" title="${title}">pushed</span>`;
+  return pushedTagHtml({ commit: githubCommit(status.commitUrl), url: status.commitUrl });
 }
 // Manual status set is locked only while the run's live session is actually
 // working. Idle sessions are safe to override; unknown activity stays locked —
@@ -1412,6 +1616,14 @@ export const sessionStatusHtml = meta => {
   const stock = `<span class="session-status running" title="${label}" data-part="status-lamp" data-state="working"><span class="dot pulse" aria-hidden="true"></span><span class="sr-only">${label}</span></span>`;
   return typeof renderThemeHtmlSlot === 'function'
     ? renderThemeHtmlSlot('statusLamp', { state: 'working', running: true, pulse: true, color: 'var(--green)', label }, stock, { part: 'status-lamp', state: 'working', srLabel: label })
+    : stock;
+};
+// The lamp before a run's Needs you: Gate Orange, pulsing as Working's does,
+// so a run waiting on the reader stands out in the list.
+export const needsYouLampHtml = state => {
+  const stock = '<span class="dot pulse needs-you-lamp" data-part="status-lamp" data-state="blocked" aria-hidden="true"></span>';
+  return typeof renderThemeHtmlSlot === 'function'
+    ? renderThemeHtmlSlot('statusLamp', { state: 'blocked', running: false, pulse: true, color: 'var(--orange)', label: state.label }, stock, { part: 'status-lamp', state: 'blocked' })
     : stock;
 };
 

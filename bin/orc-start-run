@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start other runs for the user, nested under this run, or list them.
+"""Start other runs for the user, linked to this run, or list them.
 
     orc-start-run [--run-dir <run-dir>] "<what to do>" ["<another>" ...]
                   [--build | --review] [--project <name-or-path>]
@@ -16,8 +16,8 @@ A run calls this only when the user plainly asks it to start other work
 ("start a plan for X", "spin up a run to fix Y", "get this PR reviewed",
 "look into Z in its own run"), never on its own and never as an Orchestrate
 worker task: a worker task ends as Done with no page of its own. Each item
-opens as its own run, as the composer would, nested under this run, in this
-run's project unless `--project` names another:
+opens as its own top-level run, as the composer would, linked back to this
+run as `related`, in this run's project unless `--project` names another:
 
 - by default a plan run, as the composer's Start: it stops at its plan for
   the user to press Start work, or answers an item that is only a question;
@@ -25,17 +25,17 @@ run's project unless `--project` names another:
   user said to skip the plan;
 - `--review` a review of each item, a pull request link.
 
+On the same agent and model, each run keeps the opener's supported effort
+unless you specify another. Persistent always needs an explicit request.
 `--agent`, `--model`, `--persistent`, `--ship-when-done`, `--image`, ... choose
 what runs each one; the `--build-*` choices are what a plan's Start work builds
 with. Before launching, Orc checks active and queued runs in the same project
-for likely duplicates or overlapping work (`--allow-duplicate` overrides).
+for exact duplicate prompts or matching PR URLs (`--allow-duplicate` overrides)
+and warns on fuzzy keyword overlaps.
 The user starts each build and ships each run (unless `--ship-when-done` was
-asked for): this run never does. Orc notes in this run's Chat when a plan is
-ready, when a build starts, reaches Ship or ships, when a review is done and
-when a question is answered; `--list` shows where each one is. A finished run,
-such as a merged one, can still open runs from its Chat but takes no notes
-about them, so `--list` is how it checks on them. Only a cancelled run opens
-none.
+asked for): this run never does. `--list` shows where each opened run is. A
+finished run, such as a merged one, can still open runs from its Chat; only a
+cancelled run opens none.
 """
 
 import argparse
@@ -231,7 +231,8 @@ def main(argv=None):
         flag = "--" + prefix.replace("_", "-")
         parser.add_argument(flag + "agent", help="the agent that " + side)
         parser.add_argument(flag + "model")
-        parser.add_argument(flag + "effort")
+        parser.add_argument(flag + "effort", help="effort for Start work" if prefix else
+                            "defaults to the opener's effort on the same agent and model, except Persistent")
         parser.add_argument(flag + "fast", choices=("on", "off", "ultrafast"))
         parser.add_argument(flag + "permission-mode")
         parser.add_argument(flag + "account", help="the agent account, such as .claude-work or .codex-work")
@@ -297,7 +298,12 @@ def main(argv=None):
             delete_uploaded_image(name)
         raise SystemExit("%s: %s" % (TOOL, exc))
     if reply.get("overlaps"):
-        print_overlaps(reply["overlaps"], header="Note: opened despite overlap with active/queued runs:")
+        header = (
+            "Note: opened despite overlap with active/queued runs:"
+            if args.allow_duplicate
+            else "Warning: similar active/queued runs found (opened anyway):"
+        )
+        print_overlaps(reply["overlaps"], header=header)
     for child in reply.get("runIds") or []:
         print("Opened run %s: http://127.0.0.1:%d/#%s" % (child, port(), child))
     for error in reply.get("errors") or []:
@@ -309,8 +315,7 @@ def main(argv=None):
         stop = {"build": "stops at Ship for the user; do not ship it",
                 "review": "reviews its pull request"}.get(
             args.kind, "stops at its plan for the user to press Start work; do not start it")
-    print("Each one %s. Orc notes in this Chat as each one moves on; `%s --list` shows "
-          "where each one is." % (stop, TOOL))
+    print("Each one %s. Use `%s --list` to check where each one is." % (stop, TOOL))
 
 
 if __name__ == "__main__":

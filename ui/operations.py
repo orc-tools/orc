@@ -133,26 +133,36 @@ def _plugin_operations():
 
 def build_catalog(runtime):
     specs = []
+    seen_names = set()
+    plugin_ops = tuple(_plugin_operations().items())
 
     def add(name, method, route, props=None, required=(), scope='orc:read',
             description=None, native=False, binary=False, fixed=None):
-        if any(spec.name == name for spec in specs):
+        if name in seen_names:
             raise ValueError('duplicate operation name: ' + name)
+        seen_names.add(name)
         properties = dict(props or {})
         path_keys = re.findall(r'{(\w+)}', route)
         for key in path_keys:
-            properties[key] = IDENTITY
+            properties.setdefault(key, IDENTITY)
         specs.append(OperationSpec(name, description or name.replace('.', ' ').replace('_', ' ').capitalize() +
                                    '. Uses the same validation and run-state guards as the Orc app.',
                                    method, route, schema(properties, (*path_keys, *required)),
                                    scope, native, binary, fixed or {},
-                                   next((plugin for prefix, plugin in _plugin_operations().items()
+                                   next((plugin for prefix, plugin in plugin_ops
                                          if name.startswith(prefix)), None)))
 
     launch = dict(agent=enum(*runtime['NEW_CONV_AGENTS']), mode=enum(*runtime['NEW_CONV_MODES']),
                   prompt=STRING, repo=STRING, launchAction=enum('start', 'ship'), transport=NULLABLE_STRING,
-                  permissionMode=NULLABLE_STRING, model=NULLABLE_STRING, effort=NULLABLE_STRING, fast=BOOLEAN,
+                  permissionMode=NULLABLE_STRING, model=NULLABLE_STRING, effort=NULLABLE_STRING,
+                  fast={'type': ['boolean', 'string']}, now=BOOLEAN,
+                  design={'type': ['boolean', 'object', 'null']},
+                  evals={'type': ['array', 'object', 'null']},
+                  meetingPrep={'type': ['object', 'null']},
+                  prReview={'type': ['boolean', 'null']},
+                  requestId=NULLABLE_STRING,
                   orchestration=BOOLEAN, orchestrationPreset=NULLABLE_STRING,
+                  plannerLaunch={'type': ['object', 'null']},
                   tickets=array(IDENTITY, 20), account=NULLABLE_STRING, claudeAccount=NULLABLE_STRING,
                   startAfter=NULLABLE_STRING, buildOn=NULLABLE_STRING)
     add('runs.list', 'GET', '/api/runs', description='List Orc runs and their current app state.')
@@ -179,10 +189,18 @@ def build_catalog(runtime):
         'cost': {}, 'waterfall': {}, 'merge-blocker': {}, 'files': {'path': STRING, 'q': STRING},
         'file': {'path': STRING}, 'pull-request': {'url': STRING}, 'terminal/tabs': {},
         'chat-image': {'path': STRING, 'image': STRING},
+        'checks': {}, 'branch-changes': {}, 'earlier-deliveries': {},
+        'pr-review': {}, 'pr-round': {}, 'factory': {}, 'mcp': {},
     }.items():
-        name = 'merge_queue_status' if suffix == 'merge-queue' else suffix.replace('-', '_').replace('/', '_')
+        name = {
+            'merge-queue': 'merge_queue_status',
+            'pr-review': 'pr_review_card',
+            'mcp': 'mcp_servers',
+        }.get(suffix, suffix.replace('-', '_').replace('/', '_'))
         add('runs.' + name, 'GET', '/api/runs/{runId}/' + suffix,
             props, binary=suffix == 'chat-image')
+    add('runs.earlier_delivery_pr', 'GET', '/api/runs/{runId}/earlier-deliveries/{number}/pr',
+        {'number': {'type': 'string', 'pattern': r'^[1-9][0-9]{0,8}$'}})
     add('runs.artifact_read', 'GET', '/api/runs/{runId}/artifact', {'path': STRING}, ('path',),
         description='Read at most 256 KiB of a text artifact inside the run directory; rejects traversal and symlink escapes.')
     add('runs.artifact_feedback', 'GET', '/runs/{runId}/artifact-feedback')
@@ -195,28 +213,27 @@ def build_catalog(runtime):
                   delivery=enum('send', 'copy'), intent=enum('approve', 'revise', 'confirm-decisions', 'answer'))
     actions = {
         'chat-send': (dict(text=STRING), ('text',)),
-        'chat-stop': ({}, ()), 'chat-resume-queue': ({}, ()),
+        'chat-stop': (dict(backgroundOnly=BOOLEAN), ()), 'chat-resume-queue': ({}, ()),
         'chat-send-now': (dict(id=STRING), ('id',)),
         'chat-retry': (dict(turn=STRING), ('turn',)),
         'chat-unstick': (dict(mode=enum('auto', 'continue', 'fresh_session')), ()),
         'answer-question': (dict(text=STRING, action=enum('dismiss'), questionId=STRING,
                                  requestId=STRING, turnId=STRING, threadId=STRING, version=STRING, answers=OBJECT), ()),
-        'btw': (dict(text=STRING, mode=enum('now', 'queue')), ('text',)),
         'send-answers': (dict(text=STRING, action=enum('pr', 'pr-push', 'pr-replies', 'feedback', 'bring-to-main',
                              'resolve-conflicts', 'final-review', 'continue-to-qa'),
                              authorityDigest=STRING, receiptDigest=STRING, gateGeneration=STRING, gatePage=STRING), ('text',)),
         'send-failed': (dict(deliveryIdentity=OBJECT), ('deliveryIdentity',)),
         'plan-review-submit': (review, ('schemaVersion', 'idempotencyKey', 'sourceDigest', 'generation', 'answers', 'text', 'intent')),
-        'grilling-review-submit': (review, ('schemaVersion', 'idempotencyKey', 'sourceDigest', 'generation', 'answers', 'text', 'intent')),
         'clarification-review-submit': (review, ('schemaVersion', 'idempotencyKey', 'sourceDigest', 'generation', 'answers', 'text', 'intent')),
         'question-set-submit': (dict(kind=STRING, generation=STRING, answers=OBJECT, notes=STRING, chatSubmission=STRING,
                                      delivery=enum('send', 'copy')), ('kind', 'generation', 'answers')),
         'send-review': (dict(body=STRING, comments=array(OBJECT, 100)), ()),
-        'open-session': ({}, ()), 'reopen-session': (dict(focus=BOOLEAN), ()), 'open-terminal': ({}, ()),
+        'open-session': ({}, ()), 'reopen-session': (dict(focus=BOOLEAN), ()),
+        'open-terminal': (dict(type=STRING), ()),
         'terminal-tab': (dict(action=enum('focus', 'create', 'rename', 'close'), tabId=STRING, label=STRING), ('action',)),
         'run-script': (dict(id=STRING), ('id',)),
         'worktree-launch': (dict(command=STRING), ('command',)),
-        'open-in': (dict(editor=STRING, path=STRING), ()),
+        'open-in': (dict(editor=STRING, action=STRING, path=STRING), ()),
         'needs-you-run': (dict(artifact=STRING, command=STRING), ('command',)),
         'needs-you-open': (dict(command=STRING), ('command',)),
         'session': (dict(action=enum('close', 'kill')), ('action',)),
@@ -226,20 +243,21 @@ def build_catalog(runtime):
                         recoveryNotes=schema({key: {'type': 'string', 'maxLength': 4000}
                             for key in ('outcome', 'decisions', 'checks', 'failedHypotheses', 'nextStep')})),
                    ('agent', 'expectedOwner')),
-        'fork': (dict(project=STRING, text=STRING, agent=STRING, model=STRING, effort=STRING,
+        'fork': (dict(project=STRING, text=STRING, agent=STRING, model=STRING, effort=STRING, allowDuplicate=BOOLEAN,
                       account=STRING, claudeAccount=STRING, orchestration=BOOLEAN, token=STRING, launchToken=STRING,
                       mode=enum(*runtime['CONTEXT_CHILD_MODES'])), ()),
         'follow-up': (dict(text=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), account=STRING, claudeAccount=STRING,
                            model=STRING, effort=STRING, orchestration=BOOLEAN, childRunId=IDENTITY,
-                           takeOver=BOOLEAN, mode=enum(*runtime['CONTEXT_CHILD_MODES'])), ()),
-        'cancel': (dict(reason=STRING), ()), 'push-main': ({}, ()), 'deploy-retry': ({}, ()),
+                           takeOver=BOOLEAN, newRun=BOOLEAN, task=STRING, project=STRING, allowDuplicate=BOOLEAN,
+                           mode=enum(*runtime['CONTEXT_CHILD_MODES'])), ()),
+        'cancel': (dict(reason=STRING), ()), 'restore': ({}, ()), 'push-main': ({}, ()), 'deploy-retry': ({}, ()),
         'deploy-dismiss': ({}, ()),
-        'planning-start': (dict(step={'type': 'integer', 'minimum': 1}, each=BOOLEAN, now=BOOLEAN,
+        'planning-start': (dict(step={'type': 'integer', 'minimum': 1}, each=BOOLEAN, now=BOOLEAN, evals={'type': 'object'},
                                 agent=enum(*runtime['NEW_CONV_AGENTS']), model=STRING, effort=STRING,
                                 fast={'type': ['boolean', 'string']}, permissionMode=STRING,
                                 account=STRING, claudeAccount=STRING, orchestration=BOOLEAN, orchestrationPreset=STRING,
                                 timeLimitHours={'type': ['number', 'null']}), ()),
-        'planning-done': ({}, ()), 'plan-reveal': ({}, ()),
+        'plan-reveal': ({}, ()),
         'sibling': (dict(repo=STRING, task=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), model=STRING,
                          effort=STRING, fast={'type': ['boolean', 'string']}, permissionMode=STRING,
                          account=STRING, claudeAccount=STRING, orchestration=BOOLEAN, orchestrationPreset=STRING),
@@ -253,18 +271,18 @@ def build_catalog(runtime):
         'pr-review-post': (dict(event=enum('REQUEST_CHANGES', 'COMMENT', 'APPROVE'),
                                 digest={'type': 'string', 'pattern': '^[0-9a-f]{64}$'}), ('event', 'digest')),
         'reviewer-request': ({}, ()),
-        'focus': (dict(action=enum('prioritise', 'start')), ('action',)),
+        'focus': (dict(action=enum('prioritise', 'start', 'pause', 'pause-until-idle', 'resume')), ('action',)),
         'start-now': ({}, ()),
         'merge-queue': (dict(receiptDigest=STRING, authorityDigest=STRING, action=enum('enqueue-merge'), pushAfterMerge=BOOLEAN, closePaneAfterMerge=BOOLEAN, shipAction=enum('merge', 'merge-and-push', 'yeet')), ()),
         'merge-queue-retry': ({}, ()),
         'merge-queue-resolve': ({}, ()),
+        'merge-queue-repair': ({}, ()),
         'merge-participant': (dict(participantId=STRING, receiptDigest=STRING, authorityDigest=STRING), ('participantId',)),
         'evals-judge': ({}, ()),
         'evals-pick': (dict(childRunId=STRING), ('childRunId',)),
         'delivery-groups': (dict(sourceDigest=STRING, tickets=array(schema(dict(ticketId=STRING, groupId=STRING, branch=STRING, baseBranch=STRING), ('ticketId', 'groupId', 'branch', 'baseBranch')))), ('sourceDigest', 'tickets')),
         'artifact-feedback-draft': (dict(action=enum('create', 'delete'), draft=OBJECT, draftId=STRING, id=STRING), ()),
         'artifact-feedback-submit': (dict(batchId=STRING, draftIds=array(STRING), overallNote=STRING), ()),
-        'artifact-feedback-thread': (dict(action=enum('resolve', 'reopen'), threadId=STRING), ()),
         'worktree-app': (dict(action=enum('start', 'stop', 'restart', 'cleanup')), ('action',)),
         'child-runs': (dict(list=BOOLEAN, items=array(STRING, 50), kind=enum('plan', 'build', 'review', 'question'),
                             project=STRING, plan=OBJECT, build=OBJECT,
@@ -275,15 +293,28 @@ def build_catalog(runtime):
         'run-wait': (dict(action=enum('continue', 'stop')), ('action',)),
         'ship-reverify': ({}, ()),
         'ship-reverify-fix': ({}, ()),
+        'manual-step': (dict(id=STRING, state=enum('open', 'done', 'skipped'), done=BOOLEAN), ('id',)),
+        'check-fix': (dict(links=array(schema(dict(checkId=STRING, fixRunId=IDENTITY), ('checkId', 'fixRunId')), 100)), ('links',)),
+        'pr-updates-seen': ({}, ()),
+        'pr-update-addressed': (dict(id=STRING), ('id',)),
+        'pr-update-dismissed': (dict(id=STRING), ('id',)),
+        'read': ({}, ()),
     }
-    delivery = {'send-answers', 'push-main', 'deploy-retry', 'merge-queue', 'merge-queue-retry', 'merge-queue-resolve', 'merge-participant', 'evals-pick',
+    action_descriptions = {
+        'restore': 'Undo Cancel: put a cancelled run back at the status it had, off the Settled shelf. '
+                   'Its agent starts again on the next message.',
+        'focus': 'Schedule or pause a run: prioritise or start in the priority queue, or pause, pause-until-idle, or resume.',
+    }
+    action_names = {'read': 'mark_read'}
+    delivery = {'send-answers', 'push-main', 'deploy-retry', 'merge-queue', 'merge-queue-retry', 'merge-queue-resolve', 'merge-queue-repair', 'merge-participant', 'evals-pick',
                 'delivery-groups', 'send-review', 'pr-review-post', 'pr-body-update', 'reviewer-request'}
     admin = {'run-script', 'needs-you-run', 'worktree-app', 'worktree-launch'}
     native = {'open-session', 'open-terminal', 'open-in', 'needs-you-open'}
     for action, (props, required) in actions.items():
         scope = 'orc:deliver' if action in delivery else 'orc:admin' if action in admin else 'orc:write'
-        add('runs.' + action.replace('-', '_'), 'POST', '/runs/{runId}/' + action,
-            props, required, scope, native=action in native)
+        op_name = 'runs.' + action_names.get(action, action.replace('-', '_'))
+        add(op_name, 'POST', '/runs/{runId}/' + action,
+            props, required, scope, description=action_descriptions.get(action), native=action in native)
     for action, props, required in (
         ('cancel', dict(taskId=IDENTITY), ('taskId',)),
         ('configure', dict(enabled=BOOLEAN), ('enabled',)),
@@ -297,6 +328,8 @@ def build_catalog(runtime):
     add('runs.follow_up_delete', 'DELETE', '/runs/{runId}/follow-ups/{itemId}', scope='orc:write')
     add('runs.terminal_close', 'DELETE', '/runs/{runId}/terminal', {'tab': {'type': 'integer'}}, scope='orc:write')
     add('runs.merge_queue_remove', 'DELETE', '/runs/{runId}/merge-queue', scope='orc:deliver')
+    add('runs.merge_queue_clear', 'POST', '/api/runs/{runId}/merge-queue/clear', scope='orc:deliver',
+        description='Remove every removable run from the merge queue for this run\'s project.')
 
     note = schema({key: {'type': 'number'} for key in ('x', 'y', 'w', 'h', 'z')}, ('x', 'y', 'w', 'h', 'z'))
     note['type'] = ['object', 'null']
@@ -322,56 +355,179 @@ def build_catalog(runtime):
                                 ('agent', 'mode', 'transport', 'permissionMode', 'effort', 'account', 'claudeAccount')}),
         ('project', 'agent', 'mode'), scope='orc:write',
         description='Start a run from a ticket in project, a configured project path. Tickets name no project.')
-    for name, route, props, scope in (
-        ('projects.status', '/api/repo-status', dict(project=array(STRING), commits=BOOLEAN), 'orc:read'),
-        ('projects.delete_preview', '/api/project-delete', dict(project=STRING), 'orc:admin'),
-        ('projects.worktree_server', '/api/worktree-server', dict(project=STRING), 'orc:read'),
-        ('projects.check_path', '/api/check-path', dict(path=STRING), 'orc:admin'),
-        ('projects.path_complete', '/api/path-complete', dict(prefix=STRING), 'orc:admin'),
-        ('projects.github_repos', '/api/github-repos', dict(q=STRING), 'orc:admin'),
-        ('config.get', '/api/config', {}, 'orc:read'),
-        ('servers.list', '/api/servers', {}, 'orc:read'),
-        ('servers.dev_list', '/api/dev-servers', {}, 'orc:read'),
-        ('sessions.restore_candidates', '/api/restore-candidates', dict(ids=STRING), 'orc:read'),
-        ('skills.list', '/api/skills', dict(repo=STRING, agent=STRING), 'orc:read'),
-        ('app.status', '/api/app', {}, 'orc:read'),
-        ('runs.needs_you', '/api/needs-you/{runId}', {}, 'orc:read'),
-        ('usage.get', '/api/usage', dict(range=STRING), 'orc:read'),
-        ('providers.usage', '/api/provider-usage', dict(refresh=BOOLEAN), 'orc:read'),
-        ('prs.list', '/api/prs', dict(refresh=BOOLEAN), 'orc:read'),
-        ('prs.get', '/api/prs/pr', dict(url=STRING), 'orc:read'),
-        ('prs.repos', '/api/prs/repos', dict(q=STRING, refresh=BOOLEAN), 'orc:read'),
-        ('desktop.update_status', '/api/desktop-update', {}, 'orc:read'),
-        ('sidebar.get', '/api/sidebar-settled', {}, 'orc:read'),
-        ('lan.status', '/api/lan', {}, 'orc:admin'),
-        ('merge.candidates', '/api/merge-candidates', dict(run=array(IDENTITY)), 'orc:read'),
+    for name, route, props, scope, required in (
+        ('projects.status', '/api/repo-status', dict(project=array(STRING), commits=BOOLEAN), 'orc:read', ()),
+        ('projects.delete_preview', '/api/project-delete', dict(project=STRING), 'orc:admin', ()),
+        ('projects.worktree_server', '/api/worktree-server', dict(project=STRING), 'orc:read', ()),
+        ('projects.check_path', '/api/check-path', dict(path=STRING), 'orc:admin', ()),
+        ('projects.path_complete', '/api/path-complete', dict(prefix=STRING), 'orc:admin', ()),
+        ('projects.github_repos', '/api/github-repos', dict(q=STRING), 'orc:admin', ()),
+        ('config.get', '/api/config', {}, 'orc:read', ()),
+        ('priority_runs.get', '/api/priority-runs', {}, 'orc:read', ()),
+        ('settings.list', '/api/chat-settings', {}, 'orc:read', ()),
+        ('settings.state', '/api/chat-settings/state', {}, 'orc:read', ()),
+        ('theme.get', '/api/theme', {}, 'orc:read', ()),
+        ('models.list', '/api/model-catalog', {}, 'orc:read', ()),
+        ('runs.search', '/api/run-search',
+         dict(q=STRING, limit={'type': 'integer', 'minimum': 1, 'maximum': 200},
+              offset={'type': 'integer', 'minimum': 0}), 'orc:read', ()),
+        ('servers.list', '/api/servers', {}, 'orc:read', ()),
+        ('servers.dev_list', '/api/dev-servers', {}, 'orc:read', ()),
+        ('servers.log', '/api/servers/log', dict(source=STRING, offset={'type': 'integer', 'minimum': 0}),
+         'orc:read', ('source',)),
+        ('sessions.restore_candidates', '/api/restore-candidates', dict(ids=STRING), 'orc:read', ()),
+        ('skills.list', '/api/skills', dict(repo=STRING, agent=STRING), 'orc:read', ()),
+        ('app.status', '/api/app', {}, 'orc:read', ()),
+        ('app.changelog', '/api/changelog', {}, 'orc:read', ()),
+        ('runs.needs_you', '/api/needs-you/{runId}', {}, 'orc:read', ()),
+        ('usage.get', '/api/usage', dict(range=STRING), 'orc:read', ()),
+        ('activity.costs', '/api/costs', {}, 'orc:read', ()),
+        ('activity.timings', '/api/timings', {}, 'orc:read', ()),
+        ('activity.checks', '/api/check-timings', {}, 'orc:read', ()),
+        ('activity.year_in_review', '/api/year-in-review/usage',
+         dict(year={'type': 'string', 'pattern': r'^\d{4}$'}), 'orc:read', ('year',)),
+        ('providers.usage', '/api/provider-usage', dict(refresh=BOOLEAN), 'orc:read', ()),
+        ('prs.list', '/api/prs', dict(refresh=BOOLEAN), 'orc:read', ()),
+        ('prs.get', '/api/prs/pr', dict(url=STRING), 'orc:read', ()),
+        ('prs.repos', '/api/prs/repos', dict(q=STRING, refresh=BOOLEAN), 'orc:read', ()),
+        ('prs.run_repos', '/api/prs/run-repos', {}, 'orc:read', ()),
+        ('desktop.update_status', '/api/desktop-update', {}, 'orc:read', ()),
+        ('sidebar.get', '/api/sidebar-settled', {}, 'orc:read', ()),
+        ('lan.status', '/api/lan', {}, 'orc:admin', ()),
+        ('storage.get', '/api/storage', {}, 'orc:read', ()),
+        ('merge.candidates', '/api/merge-candidates', dict(run=array(IDENTITY)), 'orc:read', ()),
+        ('orchestrate.rules_get', '/api/orchestrate/rules', {}, 'orc:read', ()),
+        ('instructions.get', '/api/instructions', {}, 'orc:read', ()),
+        ('instructions.target', '/api/instructions/target', dict(id=STRING), 'orc:read', ('id',)),
+        ('skills_manager.list', '/api/skills-manager', {}, 'orc:read', ()),
+        ('skills_manager.get', '/api/skills-manager/skills/{slug}', {}, 'orc:read', ()),
+        ('skills_manager.file', '/api/skills-manager/skills/{slug}/files/{path}', dict(path=STRING), 'orc:read', ()),
+        ('plugins.list', '/api/app-plugins', {}, 'orc:read', ()),
     ):
-        add(name, 'GET', route, props, scope=scope)
-    for name, route, props, scope in (
-        ('projects.add', '/api/project-add', dict(path=STRING), 'orc:admin'),
-        ('projects.clone', '/api/project-clone', dict(repo=STRING, dir=STRING), 'orc:admin'),
-        ('projects.delete', '/api/project-delete', dict(project=STRING, confirmationToken=STRING), 'orc:admin'),
-        ('config.update', '/api/config', dict(config=OBJECT, baseMtime={'type': ['number', 'null']}), 'orc:admin'),
-        ('servers.main', '/api/servers/main', dict(project=STRING, action=enum('start', 'stop', 'restart')), 'orc:admin'),
-        ('servers.visibility', '/api/servers/visibility', dict(project=STRING, hidden=BOOLEAN), 'orc:write'),
-        ('servers.pin', '/api/servers/pin', dict(project=STRING, pinned=BOOLEAN), 'orc:write'),
-        ('servers.agent', '/api/servers/agent', dict(kind=enum('setup', 'fix'), project=STRING, path=STRING, agent=STRING, account=STRING, claudeAccount=STRING), 'orc:admin'),
-        ('app.navigate', '/api/navigate', dict(fragment=STRING, auto=BOOLEAN, force=BOOLEAN, foreground=BOOLEAN), 'orc:write'),
-        ('sidebar.update', '/api/sidebar-settled', {'runId': IDENTITY, 'settled': BOOLEAN, 'import': OBJECT}, 'orc:write'),
-        ('usage.record', '/api/usage/events', dict(events=array(OBJECT)), 'orc:write'),
+        add(name, 'GET', route, props, required, scope=scope)
+    for name, route, props, scope, required, description in (
+        ('projects.add', '/api/project-add', dict(path=STRING), 'orc:admin', (), None),
+        ('projects.clone', '/api/project-clone', dict(repo=STRING, dir=STRING), 'orc:admin', (), None),
+        ('projects.delete', '/api/project-delete', dict(project=STRING, confirmationToken=STRING), 'orc:admin', (), None),
+        ('config.update', '/api/config', dict(config=OBJECT, baseMtime={'type': ['number', 'null']}), 'orc:admin', (),
+         'Save config.json. Send the whole config from config.get with only your change, keep each webhook\'s '
+         'hasSecret to keep its saved secret, and pass config.get\'s configMtime as baseMtime. '
+         '409 means it changed on disk: get it again. 422 names what the save would drop.'),
+        ('power_mode.set', '/api/power-mode',
+         dict(mode=enum('standard', 'low'), scope=enum('all', 'new-only'),
+              runsAtOnce={'type': ['integer', 'null'], 'minimum': 1, 'maximum': 9}),
+         'orc:write', ('mode',),
+         'Turn Queue mode on (mode="low", with optional scope="new-only" or "all" and runsAtOnce 1..9) or off (mode="standard").'),
+        ('priority_runs.set', '/api/priority-runs', dict(runs=array(IDENTITY, 500)), 'orc:write', ('runs',), None),
+        ('settings.set', '/api/chat-settings/change',
+         dict(setting=STRING, value={'type': ['string', 'boolean', 'integer']}, source=OBJECT),
+         'orc:write', ('setting', 'value'),
+         'Change an everyday Orc setting (listed by settings.list) and log an Undo entry.'),
+        ('settings.undo', '/api/chat-settings/undo', dict(id=STRING), 'orc:write', ('id',), None),
+        ('settings.prefs', '/api/chat-settings/prefs',
+         dict(factoryVisuals=BOOLEAN, animations=BOOLEAN, sendOffs=BOOLEAN), 'orc:write', (), None),
+        ('theme.set', '/api/theme',
+         dict(mode=enum('system', 'light', 'dark'), funMode=NULLABLE_STRING, basicsAccent=STRING),
+         'orc:write', ('mode', 'funMode'), None),
+        ('models.visibility', '/api/model-visibility',
+         dict(agent=STRING, model=STRING, hidden=BOOLEAN), 'orc:write', ('agent', 'model', 'hidden'), None),
+        ('models.pin', '/api/model-pin',
+         dict(agent=STRING, model=STRING, pinned=BOOLEAN), 'orc:write', ('agent', 'model', 'pinned'), None),
+        ('agents.compatibility_check', '/api/harness-compat/check', {}, 'orc:admin', (), None),
+        ('storage.measure', '/api/storage/measure', {}, 'orc:admin', (), None),
+        ('storage.ack', '/api/storage/ack', dict(id=STRING), 'orc:write', ('id',), None),
+        ('storage.clean', '/api/storage/clean', {}, 'orc:admin', (), None),
+        ('servers.main', '/api/servers/main', dict(project=STRING, action=enum('start', 'stop', 'restart')), 'orc:admin', (), None),
+        ('servers.visibility', '/api/servers/visibility', dict(project=STRING, hidden=BOOLEAN), 'orc:write', (), None),
+        ('servers.pin', '/api/servers/pin', dict(project=STRING, pinned=BOOLEAN), 'orc:write', (), None),
+        ('servers.agent', '/api/servers/agent', dict(kind=enum('setup', 'fix'), project=STRING, path=STRING, agent=STRING, account=STRING, claudeAccount=STRING), 'orc:admin', (), None),
+        ('app.navigate', '/api/navigate', dict(fragment=STRING, auto=BOOLEAN, force=BOOLEAN, foreground=BOOLEAN), 'orc:write', (), None),
+        ('sidebar.update', '/api/sidebar-settled', {'runId': IDENTITY, 'settled': BOOLEAN, 'import': OBJECT}, 'orc:write', (), None),
+        ('usage.record', '/api/usage/events', dict(events=array(OBJECT)), 'orc:write', (), None),
         ('providers.renewal_day', '/api/provider-usage/renewal-day',
-         dict(account=STRING, day={'type': ['integer', 'null'], 'minimum': 1, 'maximum': 31}), 'orc:write'),
+         dict(account=STRING, day={'type': ['integer', 'null'], 'minimum': 1, 'maximum': 31}), 'orc:write', (), None),
         ('providers.excluded_window', '/api/provider-usage/excluded-window',
-         dict(account=STRING, label=STRING, excluded=BOOLEAN), 'orc:write'),
-        ('prs.refresh', '/api/prs/refresh', {}, 'orc:write'),
+         dict(account=STRING, label=STRING, excluded=BOOLEAN), 'orc:write', (), None),
+        ('prs.refresh', '/api/prs/refresh', {}, 'orc:write', (), None),
         ('prs.onboarding', '/api/prs/onboarding',
-         dict(mode=enum('all', 'selected'), orgs=array(STRING, 200), repos=array(STRING, 1000)), 'orc:write'),
-        ('prs.review', '/api/prs/review', dict(url=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), orchestration=BOOLEAN), 'orc:write'),
-        ('prs.merge', '/api/prs/merge', dict(url=STRING, headOid=STRING), 'orc:deliver'),
-        ('merge.batch', '/api/merge-batch', dict(runs=array(OBJECT)), 'orc:deliver'),
-        ('gallery.create', '/api/gallery-gif', dict(frames=array({'type': 'string', 'maxLength': runtime['GALLERY_GIF_MAX_FRAME_BYTES'] * 2}, runtime['GALLERY_MP4_MAX_FRAMES']), title=STRING, delayCs={'type': 'integer'}, format=enum('gif', 'mp4'), deliver=enum('link', 'download', 'copy'), fps={'type': 'number'}), 'orc:write'),
+         dict(mode=enum('all', 'selected'), orgs=array(STRING, 200), repos=array(STRING, 1000)), 'orc:write', (), None),
+        ('prs.lists', '/api/prs/lists', dict(boardLists=array(OBJECT, 50)), 'orc:write', ('boardLists',), None),
+        ('prs.archive', '/api/prs/archive',
+         dict(url=STRING, archived=BOOLEAN, seen=STRING, **{'from': STRING}), 'orc:write', ('url', 'archived'), None),
+        ('prs.request_reviewer', '/api/prs/reviewer', dict(url=STRING), 'orc:deliver', ('url',), None),
+        ('prs.slack_eyes', '/api/prs/eyes', dict(url=STRING), 'orc:deliver', ('url',), None),
+        ('prs.slack_done', '/api/prs/done', dict(url=STRING), 'orc:deliver', ('url',), None),
+        ('prs.resolve_conflict', '/api/prs/resolve-conflict',
+         dict(url=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), model=STRING, effort=STRING),
+         'orc:write', ('url',), None),
+        ('prs.review', '/api/prs/review',
+         dict(url=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), orchestration=BOOLEAN,
+              model=NULLABLE_STRING, effort=NULLABLE_STRING, orchestrationPreset=NULLABLE_STRING,
+              linked=array(STRING, 20)),
+         'orc:write', (), None),
+        ('prs.merge', '/api/prs/merge', dict(url=STRING, headOid=STRING, method=STRING, base=STRING), 'orc:deliver', (), None),
+        ('merge.batch', '/api/merge-batch', dict(runs=array(OBJECT)), 'orc:deliver', (), None),
+        ('gallery.create', '/api/gallery-gif', dict(frames=array({'type': 'string', 'maxLength': runtime['GALLERY_GIF_MAX_FRAME_BYTES'] * 2}, runtime['GALLERY_MP4_MAX_FRAMES']), title=STRING, delayCs={'type': 'integer'}, format=enum('gif', 'mp4'), deliver=enum('link', 'download', 'copy'), fps={'type': 'number'}), 'orc:write', (), None),
+        ('orchestrate.rules_update', '/api/orchestrate/rules',
+         dict(presets=array(OBJECT, 50), routes=OBJECT, preset=STRING), 'orc:admin', (), None),
+        ('instructions.save_main', '/api/instructions/main',
+         dict(text=STRING, baseDigest=NULLABLE_STRING, revision={'type': ['integer', 'null']}),
+         'orc:admin', ('text', 'baseDigest'), None),
+        ('instructions.adopt', '/api/instructions/adopt',
+         dict(target=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', ('target',), None),
+        ('instructions.sync', '/api/instructions/sync',
+         dict(targets=array(STRING, 100), overwrite=BOOLEAN, revision={'type': ['integer', 'null']}, expect=OBJECT),
+         'orc:admin', (), None),
+        ('instructions.exclude', '/api/instructions/exclude',
+         dict(target=STRING, excluded=BOOLEAN, revision={'type': ['integer', 'null']}),
+         'orc:admin', ('target', 'excluded'), None),
+        ('skills_manager.install', '/api/skills-manager/install',
+         dict(source=STRING, selectedSubdirs=array(STRING, 100), slug=STRING, scope=STRING,
+              targets=array(STRING, 100), projects=array(STRING, 100), overwrite=BOOLEAN,
+              revision={'type': ['integer', 'null']}), 'orc:admin', ('source',), None),
+        ('skills_manager.create', '/api/skills-manager/create',
+         dict(name=STRING, description=STRING, body=STRING, scope=STRING,
+              targets=array(STRING, 100), projects=array(STRING, 100),
+              revision={'type': ['integer', 'null']}), 'orc:admin', ('name',), None),
+        ('skills_manager.sync_all', '/api/skills-manager/sync-all',
+         dict(strategy=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.undo', '/api/skills-manager/undo',
+         dict(token=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', ('token',), None),
+        ('skills_manager.check_updates', '/api/skills-manager/check-updates',
+         dict(slug=NULLABLE_STRING), 'orc:admin', (), None),
+        ('skills_manager.update_all', '/api/skills-manager/update-all', {}, 'orc:admin', (), None),
+        ('skills_manager.settings', '/api/skills-manager/settings',
+         dict(defaultTargets=array(STRING, 100), caredTargets=array(STRING, 100),
+              autoSyncNewAccounts=BOOLEAN, updateCheckInterval=STRING, applyToGlobalSkills=BOOLEAN,
+              revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.sync', '/api/skills-manager/skills/{slug}/sync',
+         dict(preferredSource=NULLABLE_STRING, revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.update', '/api/skills-manager/skills/{slug}/update',
+         dict(revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.configure', '/api/skills-manager/skills/{slug}/configure',
+         dict(enabled=BOOLEAN, scope=STRING, targetMode=STRING, targets=array(STRING, 100),
+              excludedTargets=array(STRING, 100), projects=array(STRING, 100), sourceUrl=NULLABLE_STRING,
+              revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.markdown', '/api/skills-manager/skills/{slug}/markdown',
+         dict(text=STRING, baseDigest=NULLABLE_STRING, revision={'type': ['integer', 'null']}),
+         'orc:admin', ('text',), None),
+        ('skills_manager.delete', '/api/skills-manager/skills/{slug}/delete',
+         dict(confirm=BOOLEAN, revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.ignore', '/api/skills-manager/skills/{slug}/ignore',
+         dict(ignored=BOOLEAN, revision={'type': ['integer', 'null']}), 'orc:admin', ('ignored',), None),
+        ('skills_manager.tidy', '/api/skills-manager/skills/{slug}/tidy',
+         dict(kind=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', (), None),
+        ('skills_manager.keep', '/api/skills-manager/skills/{slug}/keep',
+         dict(digest=STRING, everywhere=BOOLEAN, revision={'type': ['integer', 'null']}),
+         'orc:admin', ('digest',), None),
+        ('skills_manager.restore', '/api/skills-manager/skills/{slug}/restore',
+         dict(token=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', ('token',), None),
+        ('plugins.toggle', '/api/app-plugins',
+         dict(action=enum('add', 'enable', 'disable'), id=IDENTITY, revision={'type': 'integer'}),
+         'orc:admin', ('action', 'id', 'revision'),
+         'Add, enable, or disable a bundled Orc app plugin.'),
     ):
-        add(name, 'POST', route, props, scope=scope, native=name == 'app.navigate')
+        add(name, 'POST', route, props, required, scope=scope, description=description, native=name == 'app.navigate')
     upload = dict(base64={'type': 'string', 'maxLength': 4 * ((MAX_BINARY_BYTES + 2) // 3)},
                   mimeType=enum(*runtime['ATTACHMENT_TYPES']), filename={'type': 'string', 'maxLength': 255})
     for prefix, route in (('attachments', '/api/attachments'), ('runs.attachments', '/runs/{runId}/attachments')):
@@ -384,10 +540,11 @@ def build_catalog(runtime):
 
 
 class ApplicationRequest:
-    def __init__(self, method, path, body=b'', headers=None):
+    def __init__(self, method, path, body=b'', headers=None, scopes=()):
         self.command, self.path = method, path
         self.headers = {'Content-Length': str(len(body)), 'Content-Type': 'application/json', **(headers or {})}
         self.rfile = io.BytesIO(body)
+        self.scopes = frozenset(scopes)
         self.result = None
 
     def _lan_gate(self):
@@ -420,10 +577,10 @@ class ApplicationRequest:
         return self._respond(200, body, mimetypes.guess_type(str(full))[0] or 'application/octet-stream')
 
 
-def application_request(runtime, method, path, body=b'', headers=None):
+def application_request(runtime, method, path, body=b'', headers=None, scopes=()):
     # Both transports inherit these methods so lifecycle checks keep their original lock boundaries.
     cls = type('LocalApplicationRequest', (ApplicationRequest, runtime['ApplicationHandler']), {})
-    return cls(method, path, body, headers)
+    return cls(method, path, body, headers, scopes=scopes)
 
 
 def runs_list(runtime):
@@ -489,8 +646,10 @@ class OperationService:
                 result = runs_start(self.runtime, arguments)
             elif name == 'runs.artifact_read':
                 result = self.read_artifact(arguments)
+            elif name == 'runs.merge_queue_clear':
+                result = self.clear_merge_queue(arguments, scopes=scopes)
             else:
-                result = self.dispatch(spec, arguments)
+                result = self.dispatch(spec, arguments, scopes=scopes)
             if result is None:
                 raise OperationError(500, 'operation returned no result')
             if len(json.dumps(result.envelope()).encode()) > MAX_RESULT_BYTES:
@@ -501,7 +660,7 @@ class OperationService:
         except (ValueError, TypeError, OSError) as error:
             return OperationResult({'error': 'operation failed: ' + str(error), 'retryable': False}, 400)
 
-    def dispatch(self, spec, arguments):
+    def dispatch(self, spec, arguments, scopes=()):
         route = spec.route
         args = dict(arguments)
         for key in re.findall(r'{(\w+)}', route):
@@ -529,9 +688,40 @@ class OperationService:
             body = b''
         else:
             body = json.dumps(args, allow_nan=False).encode()
-        request = application_request(self.runtime, spec.method, route, body, headers)
+        request = application_request(self.runtime, spec.method, route, body, headers, scopes=scopes)
         getattr(request, 'do_' + spec.method)()
         return request.result
+
+    def clear_merge_queue(self, arguments, scopes=()):
+        run_id = arguments['runId']
+        run_directory(self.runtime, run_id)
+        list_req = application_request(
+            self.runtime, 'GET', '/api/runs/%s/merge-queue' % quote(run_id, safe=''), scopes=scopes)
+        list_req.do_GET()
+        list_result = list_req.result
+        if list_result is None:
+            raise OperationError(500, 'operation returned no result')
+        if list_result.status != 200:
+            return list_result
+        data = list_result.data if isinstance(list_result.data, dict) else {}
+        if data.get('state') == 'unavailable':
+            return OperationResult({'error': 'Could not load the merge queue', 'retryable': False}, 409)
+        removable = [entry for entry in (data.get('entries') or [])
+                     if isinstance(entry, dict) and entry.get('removable') and isinstance(entry.get('runId'), str)]
+        removed, failed = [], []
+        for entry in removable:
+            target_id = entry['runId']
+            del_req = application_request(
+                self.runtime, 'DELETE', '/runs/%s/merge-queue' % quote(target_id, safe=''), scopes=scopes)
+            del_req.do_DELETE()
+            del_res = del_req.result
+            if del_res is not None and 200 <= del_res.status < 300:
+                removed.append(target_id)
+            else:
+                detail = del_res.data.get('error') if del_res and isinstance(del_res.data, dict) else None
+                failed.append({'runId': target_id, 'status': del_res.status if del_res else 500,
+                               'error': detail or 'failed to remove run from merge queue'})
+        return OperationResult({'ok': not failed, 'removed': removed, 'failed': failed, 'total': len(removable)})
 
     def read_artifact(self, arguments):
         root = run_directory(self.runtime, arguments['runId'])

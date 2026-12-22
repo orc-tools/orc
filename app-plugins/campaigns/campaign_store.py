@@ -1,4 +1,4 @@
-"""Standalone file-backed store for Orc Campaigns (~/.orc/campaigns/<slug>/).
+"""Standalone file-backed store for Orc Projects (~/.orc/campaigns/<slug>/).
 
 Uses only the Python standard library so turn_policy.py and orc-campaign can
 import it without server dependencies.
@@ -6,15 +6,22 @@ import it without server dependencies.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+
+try:
+    from . import features
+except ImportError:  # orc-campaign imports this file on its own
+    import features
 
 SCHEMA_VERSION = 1
 CAMPAIGN_JSON = "campaign.json"
@@ -33,6 +40,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_AUTOMATION_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "high"
 CHAT_LIMIT = 200
 DRAFTS_LIMIT = 40
@@ -47,7 +55,7 @@ PRESETS = [
         "trigger": {"type": "days", "days": ["mon"], "times": ["10:00"], "everyWeeks": 1},
         "action": "linear_update",
         "prompt": "Draft a concise Linear project update summarizing progress, merged PRs, active runs, blockers, and next steps.",
-        "model": "claude-sonnet-5-5",
+        "model": DEFAULT_AUTOMATION_MODEL,
         "effort": "medium",
         "notify": True,
         "recommended": True,
@@ -60,7 +68,7 @@ PRESETS = [
         "action": "refresh_diagram",
         "target": "flow.mmd",
         "prompt": "Update the living Mermaid architecture diagram to reflect newly merged changes.",
-        "model": "claude-opus-5-5",
+        "model": DEFAULT_MODEL,
         "effort": "medium",
         "notify": False,
         "recommended": True,
@@ -72,7 +80,7 @@ PRESETS = [
         "trigger": {"type": "run_merged"},
         "action": "log_decisions",
         "prompt": "Extract scope decisions and PR references from newly merged runs into decisions.md.",
-        "model": "claude-sonnet-5-5",
+        "model": DEFAULT_AUTOMATION_MODEL,
         "effort": "medium",
         "notify": False,
         "recommended": True,
@@ -84,7 +92,7 @@ PRESETS = [
         "trigger": {"type": "milestone_complete"},
         "action": "notion_doc",
         "prompt": "Draft a Notion release doc covering architecture, scope decisions, diagrams, and linked PRs.",
-        "model": "claude-sonnet-5-5",
+        "model": DEFAULT_AUTOMATION_MODEL,
         "effort": "medium",
         "notify": True,
         "recommended": False,
@@ -96,7 +104,7 @@ PRESETS = [
         "trigger": {"type": "days", "days": ["mon", "tue", "wed", "thu", "fri"], "times": ["09:30"], "everyWeeks": 1},
         "action": "linear_gap_alert",
         "prompt": "Check for unstarted Linear issues missing a linked Orc run.",
-        "model": "claude-sonnet-5-5",
+        "model": DEFAULT_AUTOMATION_MODEL,
         "effort": "low",
         "notify": True,
         "recommended": False,
@@ -120,7 +128,7 @@ def invalid(message, code="invalid"):
     return CampaignError(400, message, code)
 
 
-def not_found(message="Campaign not found.", code="not_found"):
+def not_found(message="Feature not found.", code="not_found"):
     return CampaignError(404, message, code)
 
 
@@ -140,6 +148,15 @@ def parse_iso(value):
 def slugify(name):
     raw = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
     return raw[:60].strip("-") or "campaign"
+
+
+def _clean_name(name) -> str:
+    clean = " ".join(str(name or "").split()).strip()
+    if not clean:
+        raise invalid("Feature name is required.")
+    if len(clean) > 80:
+        raise invalid("Feature name must be 80 characters or fewer.")
+    return clean
 
 
 def _write_atomic(path: Path, data: bytes, mode=0o600):
@@ -193,12 +210,12 @@ def _repo_label(repo_path: str) -> str:
 
 
 def _starter_mermaid(name: str, repos: list[str], linear: dict | None) -> str:
-    title_node = re.sub(r'["`\n\r\[\]]', "", name or "Campaign").strip() or "Campaign"
+    title_node = re.sub(r'["`\n\r\[\]]', "", name or "Project").strip() or "Project"
     repo_node = re.sub(r'["`\n\r\[\]]', "", _repo_label(repos[0]) if repos else "Target Repo").strip() or "Target Repo"
     linear_node = re.sub(r'["`\n\r\[\]]', "", (linear or {}).get("projectName") or title_node).strip() or title_node
     return (
         "flowchart TD\n"
-        f'    L["Linear: {linear_node}"] --> C["Campaign Context & Decisions"]\n'
+        f'    L["Linear: {linear_node}"] --> C["Project Context & Decisions"]\n'
         f'    C --> R["Orc Child Runs ({repo_node})"]\n'
         '    R --> P["Merged PRs"]\n'
         '    P --> D["Updated context.md & flow.mmd"]\n'
@@ -243,7 +260,7 @@ def _seed_context(
             lines.extend(["## Brief", clean_brief, ""])
         lines.extend([
             "## Architecture & Research",
-            "Cached research, key files, PRs, and Linear/Notion links for this campaign.",
+            "Cached research, key files, PRs, and Linear/Notion links for this project.",
             "",
             "## Key Files",
             "- Add key paths as child runs discover or modify them.",
@@ -341,9 +358,11 @@ def format_decision_block(kind: str, title: str, rationale: str = "", ref: str =
 def _classify_run(meta: dict) -> tuple[str, str]:
     status = str(meta.get("status") or "").lower()
     phase = str(meta.get("phase") or "").lower()
-    if status in ("merged", "complete", "done"):
+    if status == "merged":
         return "merged", "Merged"
-    if phase in ("ship", "ship-review") or status == "awaiting-gate":
+    if status in ("complete", "done"):
+        return "other", "Done"
+    if phase in ("ship", "ship-review") and status == "awaiting-gate":
         return "ship", "At Ship"
     if status in ("failed", "cancelled", "escalated"):
         return "failed", status.capitalize()
@@ -399,6 +418,8 @@ def _normalize_linear_payload(linear: dict | None) -> dict | None:
         "url": str(linear.get("url") or ""),
         "description": str(linear.get("description") or ""),
         "state": str(linear.get("state") or "started"),
+        "targetDate": features.day(linear.get("targetDate")),
+        "completedAt": str(linear.get("completedAt") or ""),
         "issuesTotal": total_count,
         "issuesDone": done_count,
         "issues": issues,
@@ -504,8 +525,21 @@ def next_fire_time(item: dict, now: datetime | None = None) -> datetime | None:
     return None
 
 
+def _one_at_a_time(change):
+    """Hold the store's lock while ``change`` reads a file and writes it back:
+    the scheduler, the page and a model upgrade all do so on their own threads."""
+    @functools.wraps(change)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return change(self, *args, **kwargs)
+    return locked
+
+
 class Store:
-    def __init__(self, orc_dir: Path | str):
+    def __init__(self, orc_dir: Path | str, own_model=lambda model: model):
+        """``own_model`` gives the release Orc now uses for a model it ships."""
+        self.own_model = own_model
+        self.lock = threading.RLock()
         self.orc_dir = Path(orc_dir).expanduser()
         self.root = self.orc_dir / "campaigns"
 
@@ -514,16 +548,16 @@ class Store:
 
     def _dir(self, slug: str) -> Path:
         if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
-            raise invalid("Invalid campaign slug.")
+            raise invalid("Invalid project slug.")
         folder = self.root / slug
         if folder.is_symlink():
-            raise invalid("Invalid campaign path.")
+            raise invalid("Invalid project path.")
         return folder
 
     def _require_dir(self, slug: str) -> Path:
         folder = self._dir(slug)
         if not folder.is_dir() or not (folder / CAMPAIGN_JSON).is_file():
-            raise not_found(f"Campaign '{slug}' not found.")
+            raise not_found(f"Project '{slug}' not found.")
         return folder
 
     def slugs(self) -> list[str]:
@@ -541,14 +575,95 @@ class Store:
         folder = self._require_dir(slug)
         data = _read_json(folder / CAMPAIGN_JSON)
         if not isinstance(data, dict):
-            raise not_found(f"Campaign '{slug}' metadata is unreadable.")
-        return data
+            raise not_found(f"Feature '{slug}' metadata is unreadable.")
+        return features.public(data)
 
+    @_one_at_a_time
     def save_meta(self, slug: str, meta: dict) -> dict:
         folder = self._require_dir(slug)
         meta["updatedAt"] = now_iso()
-        _write_json(folder / CAMPAIGN_JSON, meta)
+        _write_json(folder / CAMPAIGN_JSON, features.stored(meta, meta["updatedAt"]))
+        return self.load_meta(slug)
+
+    def saved_models(self, slug: str) -> set[str]:
+        """Every model the feature runs on: its chat's and its automations'."""
+        used = {item.get("model") for item in self.read_automations(slug)["items"] if item.get("action") != "remind"}
+        return {model for model in (self.load_meta(slug).get("defaultModel") or DEFAULT_MODEL, *used) if model}
+
+    @_one_at_a_time
+    def move_model(self, slug: str, old: str, new: str):
+        """Put ``new`` where the feature still runs on ``old``. The feature
+        itself has not changed, so its place in the list stays."""
+        meta = self.load_meta(slug)
+        if (meta.get("defaultModel") or DEFAULT_MODEL) == old:
+            _write_json(self._require_dir(slug) / CAMPAIGN_JSON,
+                        features.stored({**meta, "defaultModel": new}, meta.get("updatedAt") or now_iso()))
+        state = self.read_automations(slug)
+        moved = [item for item in state["items"] if item.get("model") == old]
+        for item in moved:
+            item["model"] = new
+        if moved:
+            self.save_automations(slug, state)
+
+    @_one_at_a_time
+    def set_linear_projects(self, slug: str, projects: list[dict]) -> dict:
+        """Replace the Linear projects a feature links, one entry per project."""
+        meta = self.load_meta(slug)
+        unique = {}
+        for project in projects:
+            payload = _normalize_linear_payload(project)
+            if payload and payload["projectId"]:
+                unique[payload["projectId"]] = payload
+        meta["linearProjects"] = list(unique.values())
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
+    def set_done(self, slug: str, done: bool) -> dict:
+        meta = self.load_meta(slug)
+        features.mark(meta, done, now_iso())
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
+    def set_due(self, slug: str, due) -> dict:
+        """Set or clear the deadline kept by hand. Linear owns a linked feature's deadline."""
+        meta = self.load_meta(slug)
+        if meta["linearProjects"]:
+            raise invalid("Linear sets this feature's deadline. Change the target date there.")
+        if due in (None, ""):
+            meta.pop("dueDate", None)
+        elif not isinstance(due, str) or features.day(due) != due:
+            raise invalid("Give the deadline as a date, such as 2027-01-15.")
+        else:
+            meta["dueDate"] = due
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
+    def set_notion_url(self, slug: str, url: str) -> dict:
+        meta = self.load_meta(slug)
+        meta["notionUrl"] = url
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
+    def rename(self, slug: str, name) -> dict:
+        meta = self.load_meta(slug)
+        meta["name"] = _clean_name(name)
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
+    def add_repo(self, slug: str, repo: str) -> dict:
+        """Show the feature under one more project."""
+        meta = self.load_meta(slug)
+        if features.real(repo) not in {features.real(known) for known in meta["repos"]}:
+            meta["repos"].append(repo)
+            meta.setdefault("repoLabels", {})[repo] = _repo_label(repo)
+            meta = self.save_meta(slug, meta)
         return meta
+
+    def find_by_linear(self, project_id: str) -> dict | None:
+        """The feature that links Linear project `project_id`, open ones first."""
+        found = [meta for meta in map(self.load_meta, self.slugs())
+                 if any(project["projectId"] == project_id for project in meta["linearProjects"])]
+        return min(found, key=lambda meta: meta["done"], default=None)
 
     def create(
         self,
@@ -557,17 +672,17 @@ class Store:
         slug: str | None = None,
         repos: list[str] | None = None,
         linear: dict | None = None,
+        linear_projects: list[dict] | None = None,
+        due_date: str = "",
         seed_context: bool = True,
         brief: str = "",
         enable_presets: bool = False,
-        default_model: str = DEFAULT_MODEL,
+        default_model: str = "",
         default_effort: str = DEFAULT_EFFORT,
     ) -> dict:
-        clean_name = " ".join(str(name or "").split()).strip()
-        if not clean_name:
-            raise invalid("Campaign name is required.")
-        if len(clean_name) > 80:
-            raise invalid("Campaign name must be 80 characters or fewer.")
+        clean_name = _clean_name(name)
+        if due_date and features.day(due_date) != due_date:
+            raise invalid("Give the deadline as a date, such as 2027-01-15.")
         self._ensure_root()
         base_slug = slugify(slug or clean_name)
         candidate = base_slug
@@ -586,7 +701,11 @@ class Store:
                 if p not in clean_repos:
                     clean_repos.append(p)
         repo_labels = {r: _repo_label(r) for r in clean_repos}
-        norm_linear = _normalize_linear_payload(linear)
+        linked = {}
+        for payload in map(_normalize_linear_payload, [linear, *(linear_projects or [])]):
+            if payload and payload["projectId"]:
+                linked[payload["projectId"]] = payload
+        norm_linear = features.summary(list(linked.values()))
         stamp = now_iso()
         meta = {
             "schemaVersion": SCHEMA_VERSION,
@@ -597,15 +716,17 @@ class Store:
             "repos": clean_repos,
             "repoLabels": repo_labels,
             "linear": norm_linear,
+            "linearProjects": list(linked.values()),
+            **({"dueDate": due_date} if due_date and not linked else {}),
             "linkedRuns": [],
-            "defaultModel": default_model if MODEL_RE.fullmatch(str(default_model or "")) else DEFAULT_MODEL,
+            "defaultModel": default_model if MODEL_RE.fullmatch(str(default_model or "")) else self.own_model(DEFAULT_MODEL),
             "defaultEffort": default_effort if default_effort in EFFORTS else DEFAULT_EFFORT,
             "notionUrl": "",
             "contextUpdatedAt": stamp,
             "diagramSyncedAt": stamp,
         }
         clean_brief = str(brief or "").strip()[:4000]
-        _write_json(folder / CAMPAIGN_JSON, meta)
+        _write_json(folder / CAMPAIGN_JSON, features.stored(meta, stamp))
         _write_atomic(folder / CONTEXT_MD, _seed_context(clean_name, clean_repos, norm_linear, seed_context, brief=clean_brief).encode("utf-8"))
         _write_atomic(folder / DECISIONS_MD, _seed_decisions(clean_name).encode("utf-8"))
         _write_atomic(folder / DIAGRAMS_DIR / "flow.mmd", _starter_mermaid(clean_name, clean_repos, norm_linear).encode("utf-8"))
@@ -631,7 +752,7 @@ class Store:
             "action": preset["action"],
             "target": preset.get("target", ""),
             "prompt": preset["prompt"],
-            "model": preset["model"],
+            "model": self.own_model(preset["model"]),
             "effort": preset["effort"],
             "notify": bool(preset.get("notify")),
             "enabled": True,
@@ -648,6 +769,7 @@ class Store:
         folder = self._require_dir(slug)
         return _read_text(folder / CONTEXT_MD)
 
+    @_one_at_a_time
     def save_context(self, slug: str, text: str) -> str:
         folder = self._require_dir(slug)
         if not isinstance(text, str):
@@ -661,6 +783,7 @@ class Store:
         self.save_meta(slug, meta)
         return text
 
+    @_one_at_a_time
     def append_context(self, slug: str, addition: str, section: str | None = None) -> str:
         current = self.read_context(slug).rstrip()
         add_clean = str(addition or "").strip()
@@ -676,6 +799,7 @@ class Store:
         folder = self._require_dir(slug)
         return _read_text(folder / DECISIONS_MD)
 
+    @_one_at_a_time
     def save_decisions_text(self, slug: str, text: str) -> list[dict]:
         folder = self._require_dir(slug)
         if not isinstance(text, str):
@@ -684,6 +808,7 @@ class Store:
         self.save_meta(slug, self.load_meta(slug))
         return parse_decisions(text)
 
+    @_one_at_a_time
     def append_decision(self, slug: str, kind: str, title: str, rationale: str = "", ref: str = "", date: str = "") -> dict:
         block = format_decision_block(kind, title, rationale=rationale, ref=ref, date=date)
         current = self.read_decisions_text(slug).rstrip()
@@ -694,6 +819,7 @@ class Store:
         entries = self.save_decisions_text(slug, updated)
         return entries[-1] if entries else {}
 
+    @_one_at_a_time
     def delete_decision(self, slug: str, decision_id: str) -> list[dict]:
         text = self.read_decisions_text(slug)
         entries = parse_decisions(text)
@@ -734,6 +860,7 @@ class Store:
             "content": path.read_text(encoding="utf-8", errors="replace"),
         }
 
+    @_one_at_a_time
     def save_diagram(self, slug: str, name: str, content: str) -> dict:
         if not isinstance(name, str) or not DIAGRAM_RE.fullmatch(name):
             raise invalid("Diagram filename must end in .mmd or .html.")
@@ -762,6 +889,7 @@ class Store:
             "firedEvents": dict(data.get("firedEvents") or {}),
         }
 
+    @_one_at_a_time
     def save_automations(self, slug: str, data: dict) -> dict:
         folder = self._require_dir(slug)
         payload = {
@@ -772,6 +900,7 @@ class Store:
         _write_json(folder / AUTOMATIONS_JSON, payload)
         return payload
 
+    @_one_at_a_time
     def enable_preset(self, slug: str, preset_id: str) -> dict:
         preset = PRESETS_BY_ID.get(preset_id)
         if not preset:
@@ -787,6 +916,7 @@ class Store:
         self.save_automations(slug, state)
         return item
 
+    @_one_at_a_time
     def add_automation(
         self,
         slug: str,
@@ -795,7 +925,7 @@ class Store:
         trigger: dict,
         action: str,
         prompt: str = "",
-        model: str = "claude-sonnet-5-5",
+        model: str = "",
         effort: str = "medium",
         notify: bool = True,
         target: str = "",
@@ -807,10 +937,10 @@ class Store:
         norm_trigger = normalize_trigger(trigger)
         valid_actions = {"linear_update", "notion_doc", "refresh_diagram", "refresh_context", "log_decisions", "remind", "linear_gap_alert"}
         if action not in valid_actions:
-            raise invalid("Unsupported campaign automation action.")
-        clean_model = str(model or "claude-sonnet-5-5").strip()
+            raise invalid("Unsupported project automation action.")
+        clean_model = str(model or "").strip()
         if not MODEL_RE.fullmatch(clean_model):
-            clean_model = "claude-sonnet-5-5"
+            clean_model = self.own_model(DEFAULT_AUTOMATION_MODEL)
         clean_effort = effort if effort in EFFORTS else "medium"
         item = {
             "id": uuid.uuid4().hex[:12],
@@ -832,6 +962,7 @@ class Store:
         self.save_automations(slug, state)
         return item
 
+    @_one_at_a_time
     def update_automation(self, slug: str, item_id: str, **changes) -> dict:
         state = self.read_automations(slug)
         item = next((i for i in state["items"] if i.get("id") == item_id), None)
@@ -845,6 +976,7 @@ class Store:
         self.save_automations(slug, state)
         return item
 
+    @_one_at_a_time
     def delete_automation(self, slug: str, item_id: str):
         state = self.read_automations(slug)
         before = len(state["items"])
@@ -853,6 +985,7 @@ class Store:
             raise not_found("Automation not found.")
         self.save_automations(slug, state)
 
+    @_one_at_a_time
     def add_draft(self, slug: str, kind: str, title: str, body: str, *, automation_id: str = "", summary: str = "") -> dict:
         if kind not in ("linear_update", "notion_doc"):
             raise invalid("Draft kind must be linear_update or notion_doc.")
@@ -874,6 +1007,7 @@ class Store:
         self.save_automations(slug, state)
         return draft
 
+    @_one_at_a_time
     def update_draft(self, slug: str, draft_id: str, **changes) -> dict:
         state = self.read_automations(slug)
         draft = next((d for d in state["drafts"] if d.get("id") == draft_id), None)
@@ -885,6 +1019,7 @@ class Store:
         self.save_automations(slug, state)
         return draft
 
+    @_one_at_a_time
     def delete_draft(self, slug: str, draft_id: str):
         state = self.read_automations(slug)
         before = len(state["drafts"])
@@ -900,6 +1035,7 @@ class Store:
             return list(data["turns"])
         return []
 
+    @_one_at_a_time
     def append_chat(self, slug: str, role: str, text: str, *, model: str = "", effort: str = "", cards: list | None = None, pending: bool = False, error: str = "") -> dict:
         turn = {
             "id": uuid.uuid4().hex[:12],
@@ -918,6 +1054,7 @@ class Store:
         _write_json(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
         return turn
 
+    @_one_at_a_time
     def update_chat_turn(self, slug: str, turn_id: str, **changes) -> dict | None:
         turns = self.read_chat(slug)
         target = next((t for t in turns if t.get("id") == turn_id), None)
@@ -929,6 +1066,7 @@ class Store:
         _write_json(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
         return target
 
+    @_one_at_a_time
     def link_run(self, slug: str, run_id: str, *, link: bool = True) -> dict:
         if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
             raise invalid("Invalid run ID.")
@@ -942,13 +1080,8 @@ class Store:
         meta["linkedRuns"] = linked
         return self.save_meta(slug, meta)
 
-    def resolve_linked_runs(self, slug: str, runs_dir: Path | str | None = None) -> tuple[list[dict], dict, list[dict]]:
-        meta = self.load_meta(slug)
+    def _run_metadata(self, runs_dir):
         runs_root = Path(runs_dir).expanduser() if runs_dir else (self.orc_dir / "runs")
-        explicit = list(meta.get("linkedRuns") or [])
-        repos = set(meta.get("repos") or [])
-        by_id = {}
-        available = []
         if runs_root.is_dir():
             for entry in runs_root.iterdir():
                 if entry.is_symlink() or not entry.is_dir():
@@ -958,29 +1091,45 @@ class Store:
                 if not isinstance(rmeta, dict):
                     continue
                 rid = rmeta.get("runId") or entry.name
-                is_linked = rid in explicit or rmeta.get("campaign") == slug
-                bucket, label = _classify_run(rmeta)
-                try:
-                    mtime = mpath.stat().st_mtime
-                except OSError:
-                    mtime = 0
-                row = {
-                    "id": rid,
-                    "title": str(rmeta.get("title") or rid),
-                    "status": str(rmeta.get("status") or ""),
-                    "phase": str(rmeta.get("phase") or ""),
-                    "bucket": bucket,
-                    "stateLabel": label,
-                    "prUrl": str(rmeta.get("prUrl") or ""),
-                    "repoPath": str(rmeta.get("mainRepoPath") or rmeta.get("repoPath") or ""),
-                    "linearRef": _extract_linear_ref(rmeta),
-                    "updatedAt": datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds") if mtime else "",
-                    "_mtime": mtime,
-                }
-                if is_linked:
-                    by_id[rid] = row
-                elif (not repos or row["repoPath"] in repos) and rmeta.get("route") != "orchestration-worker":
-                    available.append(row)
+                yield rid, rmeta, mpath
+
+    @staticmethod
+    def _counts(buckets):
+        counts = dict.fromkeys(("merged", "running", "ship", "failed", "other"), 0)
+        for bucket in buckets:
+            counts[bucket] += 1
+        return {"total": sum(counts.values()), **counts}
+
+    def resolve_linked_runs(self, slug: str, runs_dir: Path | str | None = None) -> tuple[list[dict], dict, list[dict]]:
+        meta = self.load_meta(slug)
+        explicit = list(meta.get("linkedRuns") or [])
+        repos = set(meta.get("repos") or [])
+        by_id = {}
+        available = []
+        for rid, rmeta, mpath in self._run_metadata(runs_dir):
+            is_linked = rid in explicit or rmeta.get("campaign") == slug
+            bucket, label = _classify_run(rmeta)
+            try:
+                mtime = mpath.stat().st_mtime
+            except OSError:
+                mtime = 0
+            row = {
+                "id": rid,
+                "title": str(rmeta.get("title") or rid),
+                "status": str(rmeta.get("status") or ""),
+                "phase": str(rmeta.get("phase") or ""),
+                "bucket": bucket,
+                "stateLabel": label,
+                "prUrl": str(rmeta.get("prUrl") or ""),
+                "repoPath": str(rmeta.get("mainRepoPath") or rmeta.get("repoPath") or ""),
+                "linearRef": _extract_linear_ref(rmeta),
+                "updatedAt": datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds") if mtime else "",
+                "_mtime": mtime,
+            }
+            if is_linked:
+                by_id[rid] = row
+            elif (not repos or row["repoPath"] in repos) and rmeta.get("route") != "orchestration-worker":
+                available.append(row)
         # Include explicit run IDs whose directory may not exist yet or was archived
         for rid in explicit:
             if rid not in by_id:
@@ -1003,14 +1152,7 @@ class Store:
         available = sorted(available, key=lambda r: r["_mtime"], reverse=True)[:40]
         for row in available:
             row.pop("_mtime", None)
-        counts = {
-            "total": len(linked_rows),
-            "merged": sum(1 for r in linked_rows if r["bucket"] == "merged"),
-            "running": sum(1 for r in linked_rows if r["bucket"] == "running"),
-            "ship": sum(1 for r in linked_rows if r["bucket"] == "ship"),
-            "failed": sum(1 for r in linked_rows if r["bucket"] == "failed"),
-            "other": sum(1 for r in linked_rows if r["bucket"] == "other"),
-        }
+        counts = self._counts(r["bucket"] for r in linked_rows)
         return linked_rows, counts, available
 
     def upcoming_items(self, slug: str, now: datetime | None = None) -> list[dict]:
@@ -1031,10 +1173,37 @@ class Store:
         return upcoming[:8]
 
     def list(self, runs_dir: Path | str | None = None) -> list[dict]:
+        slugs = self.slugs()
+        if not slugs:
+            return []
+        # Only the open project needs individual rows and link candidates.
+        states = {}
+        assigned = {}
+        waiting = set()
+        homes = {}
+        for rid, run, _ in self._run_metadata(runs_dir):
+            states[rid] = _classify_run(run)[0]
+            if run.get("status") == "awaiting-gate":
+                waiting.add(rid)
+            homes[rid] = str(run.get("mainRepoPath") or run.get("repoPath") or "")
+            slug = run.get("campaign")
+            if isinstance(slug, str):
+                assigned.setdefault(slug, set()).add(rid)
         rows = []
-        for slug in self.slugs():
+        for slug in slugs:
             meta = self.load_meta(slug)
-            runs, counts, _ = self.resolve_linked_runs(slug, runs_dir)
+            linked = assigned.get(slug, set()).union(meta.get("linkedRuns") or [])
+            if not meta.get("repos"):
+                # A record made before features sat under a project goes under
+                # the projects its runs belong to.
+                found = list(dict.fromkeys(homes[rid] for rid in sorted(linked) if homes.get(rid)))
+                if found:
+                    with self.lock:
+                        meta = self.load_meta(slug)
+                        meta["repos"] = found
+                        meta["repoLabels"] = {repo: _repo_label(repo) for repo in found}
+                        _write_json(self._require_dir(slug) / CAMPAIGN_JSON, features.stored(meta, now_iso()))
+            counts = self._counts(states.get(rid, "other") for rid in linked)
             auto_state = self.read_automations(slug)
             ready_drafts = sum(1 for d in auto_state["drafts"] if d.get("status") == "ready")
             linear = meta.get("linear") or {}
@@ -1049,12 +1218,30 @@ class Store:
             rows.append({
                 **meta,
                 "runCounts": counts,
+                "needsYou": len(linked & waiting),
                 "readyDrafts": ready_drafts,
                 "automationsCount": sum(1 for i in auto_state["items"] if i.get("enabled", True)),
                 "progressPercent": pct,
             })
         rows.sort(key=lambda r: r.get("updatedAt") or "", reverse=True)
+        rows.sort(key=features.by_deadline)
         return rows
+
+    def run_facts(self, runs_dir: Path | str | None = None) -> list[dict]:
+        """Where each run belongs and whether it is working or waiting on the user."""
+        facts = []
+        for _, run, path in self._run_metadata(runs_dir):
+            repo = run.get("mainRepoPath") or run.get("repoPath")
+            if not repo or run.get("noProject") or run.get("route") == "orchestration-worker":
+                continue
+            try:
+                changed = datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+            except OSError:
+                changed = ""
+            waiting = run.get("status") == "awaiting-gate"
+            facts.append({"repo": features.real(repo), "needsYou": waiting, "at": changed,
+                          "working": not waiting and _classify_run(run)[0] == "running"})
+        return facts
 
     def detail(self, slug: str, runs_dir: Path | str | None = None, *, chat_state: dict | None = None) -> dict:
         meta = self.load_meta(slug)

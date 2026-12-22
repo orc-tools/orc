@@ -80,10 +80,17 @@ function orcCopyContent(selection) {
 
 document.addEventListener('copy', function (event) {
   var selection = document.getSelection();
-  if (!event.clipboardData || !selection || selection.isCollapsed) return;
+  if (event.defaultPrevented || !event.clipboardData || !selection || selection.isCollapsed) return;
   var content = orcCopyContent(selection);
-  if (!content) return;
-  event.clipboardData.setData('text/plain', content.text);
-  event.clipboardData.setData('text/html', content.html);
+  if (content) {
+    event.clipboardData.setData('text/plain', content.text);
+    event.clipboardData.setData('text/html', content.html);
+  } else {
+    var root = orcRangeRoot(selection.getRangeAt(0));
+    if (!root.closest('.chat-rows') || root.closest('input, textarea, [contenteditable]')) return;
+    var selected = selection.toString();
+    if (!selected) return;
+    event.clipboardData.setData('text/plain', selected);
+  }
   event.preventDefault();
 });

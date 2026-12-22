@@ -26,8 +26,10 @@ import quick_claude
 
 TARGETS = ("pr", "main")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-# The models Draft offers, fastest first; the first is the default.
-DRAFT_MODELS = (("claude-haiku-5-5", "Haiku 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"))
+# The models Draft offers, fastest first; the first is the default. Claude Code
+# runs a family name on that family's newest model, so these never go stale:
+# the pick is Haiku or Sonnet, never one release, so there is nothing to ask.
+DRAFT_MODELS = (("haiku", "Haiku"), ("sonnet", "Sonnet"))
 FOLDER_KEY = "apiCollections"
 TIMEOUT = 30
 DRAFT_TIMEOUT = 90
@@ -309,6 +311,8 @@ def draft(data, found, ask=quick_claude.ask):
     if len(text) > MAX_TEXT:
         raise ApiError(400, "Say it in fewer than %d characters." % MAX_TEXT)
     model = data.get("model") or DRAFT_MODELS[0][0]
+    if isinstance(model, str):  # A page open since before families sends a release.
+        model = re.sub(r"^claude-([a-z]+)-.*$", r"\1", model)
     if not isinstance(model, str) or model not in dict(DRAFT_MODELS):
         raise ApiError(400, "Draft runs on %s." % " or ".join(label for _, label in DRAFT_MODELS))
     known = requests_by_id(found)

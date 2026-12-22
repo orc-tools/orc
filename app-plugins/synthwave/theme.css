@@ -1,35 +1,13 @@
-/* Synthwave mode: frontend.js sets data-synthwave on <html> and this file
-   drives Orc into a sunset. By night it is a neon drive: a striped sun going
-   down between faceted hills and palms, over a grid that runs to the horizon.
-   By day the same scene is a printed poster: flat inks, halftone and hard
-   shadows. It re-points the shell's own tokens, so every surface that reads
-   var(--bg), var(--accent) and friends follows without its own rule, then
-   redraws the chrome: runs as cards with a level meter, lettered tabs, the
-   transcript and its reply box on one solid sheet, and the Settled shelf as
-   a horizon.
-
-   The scenery is drawn, not typed: hills, palms, grid and stars are the
-   --synthwave-art-* pictures below, and frontend.js only stands them in a
-   layer behind the page. Nothing of it lies over what you read.
-
-   The gate pages load this file too, inlined through string.Template, so keep
-   it free of the dollar sign.
-
-   Every block below out-specifies the swamp block it replaces:
-   :root[data-synthwave] beats :root, and the night blocks carry one more
-   attribute than the swamp's dark ones. The day block matches at night too,
-   so both night blocks declare again everything it sets per mode, and the
-   rules below read those values instead of repeating themselves per mode.
-   The palettes keep the swamp's contrast floors
-   (tests/test_synthwave_mode.py checks them).
-
-   Hot pink sits too close to the danger red to be the accent, so the accent
-   is neon cyan and the pink is decoration only, through --synthwave-pink. */
+/* Neon Causeway. The new conversation screen has a moving sunset. Chat
+   keeps the skyline low and still, in the space outside the reading pane.
+   Gate pages inline this file with string.Template, so avoid dollar signs.
+   The day rule also matches at night. Both dark selectors reset its paints
+   and share the more detailed gradients below. */
 :root[data-synthwave] {
   color-scheme: light;
-  --bg: #f4dcf6; --panel: #fcf0fd; --border: #b25fd0;
+  --bg: #fffaff; --panel: #fdf4fc; --border: #c8addb;
   --text: #3a1260; --heading: #240840; --muted: #7b3f9e; --accent: #00636e;
-  --accent-soft: #e7c4f2; --chip: #e7c4f2; --code: #eed2f5;
+  --accent-soft: #e7c4f2; --chip: #ffebe5; --code: #f1e8ff;
   --green: #08795a; --yellow: #8a6100; --red: #c41f4d;
   --purple: #7a2cc0; --cyan: #005f6b; --orange: #c2410c;
   --focus: #c0129a;
@@ -37,50 +15,36 @@
   --blue-text: #3a2fb8;
   --synthwave-on-accent: #fff;
   --synthwave-pink: #e0218a; --synthwave-neon: #00a3b0; --synthwave-violet: #8a3ffc;
-  --synthwave-font: "Avenir Next", "Futura", "Century Gothic", "Trebuchet MS", system-ui, sans-serif;
-  --orc-font-sans: var(--synthwave-font);
-  /* Avenir Next draws its capitals about 1px above a control's middle. A whole
-     pixel, so Chromium's snapping to whole pixels cannot round it away. */
-  --orc-font-sans-nudge: 1px;
+  --synthwave-font: var(--orc-font-sans, "Inter", sans-serif);
   --orc-radius-sm: 6px; --orc-radius-md: 12px;
   --synthwave-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M0 .5h56M.5 0v56' fill='none' stroke='%238a3ffc' stroke-opacity='.11'/%3E%3Ccircle cx='28' cy='22' r='1.1' fill='%23e0218a' fill-opacity='.32'/%3E%3Ccircle cx='44' cy='42' r='.8' fill='%2300a3b0' fill-opacity='.35'/%3E%3C/svg%3E");
-  /* The chrome, as a poster prints it: square corners, ink outlines and a
-     hard pink shadow where the night has a glow. */
   --synthwave-caption: "Golden hour";
   --synthwave-working: var(--blue-text);
-  --synthwave-card-edge: #b25fd0; --synthwave-card-radius: 4px;
-  --synthwave-card-lift: 2px 2px 0 rgb(224 33 138 / .24);
-  --synthwave-active-bg: #fffaff; --synthwave-active-lift: 3px 3px 0 var(--synthwave-pink);
-  --synthwave-meter-glow: none;
-  --synthwave-word-shadow: 1.5px 1.5px 0 rgb(224 33 138 / .32);
+  --synthwave-rail: #fbe9f3;
+  --synthwave-rim: #9a7eb4;
+  --synthwave-selected: linear-gradient(108deg, #f3eaff, #e2f5f6);
+  --synthwave-reply: linear-gradient(110deg, #ffdce0, #ece1ff);
+  --synthwave-chat-sky:
+    radial-gradient(ellipse 55% 20% at 55% 11%, rgb(255 208 184 / .50), transparent 86%),
+    radial-gradient(ellipse 47% 22% at 3% 6%, rgb(232 220 255 / .76), transparent),
+    linear-gradient(var(--bg), #e8dcff 23%, #ffd0b8 43%, #ff9150 72%, #130837 75%);
+  --synthwave-beam: .72;
+  --synthwave-city-opacity: .76;
+  --synthwave-asphalt: #240840;
+  --synthwave-word-shadow: none;
   --synthwave-tube-glow: none;
-  --synthwave-title-shadow: 2px 2px 0 rgb(224 33 138 / .3);
-  --synthwave-heading-shadow: none;
-  --synthwave-rule: #b25fd0;
-  --synthwave-sheet-edge: #b25fd0; --synthwave-sheet-radius: 4px;
-  --synthwave-sheet-lift: 4px 4px 0 rgb(224 33 138 / .2);
-  --synthwave-sheet-lift-side: 4px 0 0 rgb(224 33 138 / .2);
   /* The scene's paints. Each picture is declared once, further down, and the
      two looks choose between them here. */
-  --synthwave-sky: var(--bg);
+  --synthwave-sky: linear-gradient(var(--bg), #e8dcff 35%, #ffd0b8 72%, #ff9150);
   --synthwave-stars: none;
   --synthwave-star-ink: #e0218a; --synthwave-star-rest: .5; --synthwave-twinkle: none;
   --synthwave-haze: linear-gradient(0deg, rgb(255 168 140 / .9) 0, rgb(255 190 165 / .72) 12%, rgb(255 205 195 / .46) 34%, rgb(252 214 224 / .22) 60%, transparent 100%);
-  --synthwave-dots-fine:
-    radial-gradient(circle, rgb(224 33 138 / .34) 1.1px, transparent 1.5px) 0 0 / 10px 10px,
-    radial-gradient(circle, rgb(224 33 138 / .34) 1.1px, transparent 1.5px) 5px 5px / 10px 10px;
-  --synthwave-dots-bold:
-    radial-gradient(circle, rgb(224 33 138 / .4) 2px, transparent 2.5px) 0 0 / 10px 10px,
-    radial-gradient(circle, rgb(224 33 138 / .4) 2px, transparent 2.5px) 5px 5px / 10px 10px;
   --synthwave-glow: radial-gradient(closest-side, #ffd0b8 0, #ffd0b8 50%, rgb(255 208 184 / 0) 80%);
-  --synthwave-sun: linear-gradient(#ffd53d 0 26%, #ffb640 26% 39%, #ff9150 39% 50%, #ff6f74 50% 59%, #f24a98 59% 68%, #c53dcd 68% 100%);
-  --synthwave-sun-shadow: 5px 5px 0 rgb(224 33 138 / .22);
+  --synthwave-sun: linear-gradient(#fff9be, #ffe66d 16%, #ff9150 34%, #ff6f74 54%, #c53dcd 80%);
+  --synthwave-sun-shadow: none;
   --synthwave-sun-still: var(--synthwave-art-sun-day);
   --synthwave-cloud: none;
   --synthwave-ridge: var(--synthwave-art-ridge-day);
-  --synthwave-range-left: var(--synthwave-art-range-left-day);
-  --synthwave-range-right: var(--synthwave-art-range-right-day);
-  --synthwave-range-shadow: drop-shadow(3px 0 0 rgb(224 33 138 / .18));
   --synthwave-horizon-line: #3a1260; --synthwave-horizon-ink: #3a1260; --synthwave-horizon-glow: none;
   --synthwave-floor-paint: linear-gradient(#f6cfe2 0, #f2cdec 26%, #ecc6f2 100%);
   --synthwave-shine: radial-gradient(ellipse 24% 90% at 50% 0, rgb(255 190 120 / .6), transparent 75%);
@@ -95,18 +59,14 @@
     var(--synthwave-art-rays-day) center top / 1166px 36px no-repeat,
     linear-gradient(#f6cfe2 0, #ecc6f2 44px);
   --synthwave-shelf-glow: none;
-  /* The drawings: stars, the far ridge, the two ranges of hills, the floor's
-     running lines and three palms. A range, the ridge and the rays are
-     pictures in a look's own inks, so there is one of each for day and for
-     night. A palm and a star are a shape alone, cut out of whatever ink the
-     look names. */
+  /* The city silhouettes are translucent so the same drawing picks up the
+     sky behind it in both palettes, including the static theme preview. */
   --synthwave-art-stars-near: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='520' height='520' viewBox='0 0 520 520'%3E%3Ccircle cx='123.7' cy='283' r='0.6' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='314.9' cy='472.6' r='0.7' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='99.7' cy='372.9' r='0.7' fill='%23e8dcff' fill-opacity='0.55'/%3E%3Ccircle cx='120.6' cy='78.8' r='0.7' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='82.9' cy='497.9' r='0.4' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='428.3' cy='140.1' r='0.7' fill='%23bfefff' fill-opacity='0.55'/%3E%3Ccircle cx='378.6' cy='300' r='0.5' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='18.7' cy='257.3' r='0.6' fill='%23ffd6f2' fill-opacity='0.55'/%3E%3Ccircle cx='219' cy='433.4' r='0.6' fill='%23e8dcff' fill-opacity='0.55'/%3E%3Ccircle cx='470.2' cy='354.6' r='0.4' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='363.3' cy='169.7' r='0.4' fill='%23ffd6f2' fill-opacity='0.28'/%3E%3Ccircle cx='148.2' cy='33' r='0.7' fill='%23ffd6f2' fill-opacity='0.18'/%3E%3Ccircle cx='416.3' cy='213.4' r='0.5' fill='%23ffd6f2' fill-opacity='0.18'/%3E%3Ccircle cx='222.1' cy='215.9' r='0.4' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='196.5' cy='304.9' r='0.6' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='161' cy='40' r='0.4' fill='%23bfefff' fill-opacity='0.28'/%3E%3Ccircle cx='151.6' cy='137' r='0.4' fill='%23ffd6f2' fill-opacity='0.4'/%3E%3Ccircle cx='187.3' cy='71.9' r='0.7' fill='%23bfefff' fill-opacity='0.55'/%3E%3Ccircle cx='452.3' cy='200.8' r='0.4' fill='%23bfefff' fill-opacity='0.4'/%3E%3Ccircle cx='329.8' cy='372.1' r='0.6' fill='%23ffd6f2' fill-opacity='0.55'/%3E%3Ccircle cx='271' cy='285.2' r='0.4' fill='%23ffd6f2' fill-opacity='0.55'/%3E%3Ccircle cx='10.4' cy='320.2' r='0.5' fill='%23ffd6f2' fill-opacity='0.18'/%3E%3Ccircle cx='242.5' cy='353.2' r='0.6' fill='%23bfefff' fill-opacity='0.4'/%3E%3Ccircle cx='11.5' cy='31.5' r='0.4' fill='%23ffd6f2' fill-opacity='0.4'/%3E%3Ccircle cx='326.5' cy='155.3' r='0.6' fill='%23ffd6f2' fill-opacity='0.28'/%3E%3Ccircle cx='96.3' cy='394.2' r='0.6' fill='%23bfefff' fill-opacity='0.4'/%3E%3Ccircle cx='54.5' cy='422.8' r='0.5' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='339.9' cy='140.1' r='0.6' fill='%23bfefff' fill-opacity='0.28'/%3E%3Ccircle cx='337.8' cy='50.5' r='0.6' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='228' cy='444.9' r='0.5' fill='%23ffd6f2' fill-opacity='0.18'/%3E%3Ccircle cx='385.9' cy='113.4' r='0.7' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='409.2' cy='17.6' r='0.5' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='449.1' cy='176.9' r='0.4' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='219.1' cy='269.6' r='0.6' fill='%23ffd6f2' fill-opacity='0.55'/%3E%3Ccircle cx='329.8' cy='151' r='0.7' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='81.1' cy='2.4' r='0.7' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='387.7' cy='435.1' r='0.6' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='448' cy='446.2' r='0.6' fill='%23e8dcff' fill-opacity='0.18'/%3E%3Ccircle cx='23.4' cy='469.9' r='0.5' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='6.8' cy='387.6' r='0.5' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='344.7' cy='273' r='0.7' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='177.5' cy='131.3' r='0.7' fill='%23ffd6f2' fill-opacity='0.18'/%3E%3Ccircle cx='114.8' cy='63.6' r='0.4' fill='%23e8dcff' fill-opacity='0.28'/%3E%3Ccircle cx='411.7' cy='479.3' r='0.5' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='326.9' cy='448.5' r='0.4' fill='%23e8dcff' fill-opacity='0.4'/%3E%3Ccircle cx='139.7' cy='274.2' r='0.7' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='168' cy='426.2' r='0.4' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='64.8' cy='35.6' r='0.4' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='164.3' cy='163.6' r='0.6' fill='%23bfefff' fill-opacity='0.55'/%3E%3Ccircle cx='305' cy='187.6' r='0.5' fill='%23bfefff' fill-opacity='0.4'/%3E%3Ccircle cx='64.4' cy='288.9' r='0.7' fill='%23e8dcff' fill-opacity='0.18'/%3E%3Ccircle cx='22.3' cy='239.6' r='0.7' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='27.6' cy='326.3' r='0.6' fill='%23bfefff' fill-opacity='0.55'/%3E%3Ccircle cx='239.6' cy='127.4' r='0.6' fill='%23bfefff' fill-opacity='0.18'/%3E%3Ccircle cx='121.1' cy='73.7' r='1.1' fill='%23ffd6f2' fill-opacity='.95'/%3E%3Ccircle cx='196.6' cy='460.5' r='1.3' fill='%23ffffff' fill-opacity='.95'/%3E%3Ccircle cx='241.9' cy='70.1' r='1.3' fill='%23ffffff' fill-opacity='.95'/%3E%3Ccircle cx='377.8' cy='292.2' r='1.1' fill='%23ffffff' fill-opacity='.95'/%3E%3C/svg%3E");
   --synthwave-art-stars-far: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='340' height='340' viewBox='0 0 340 340'%3E%3Ccircle cx='157.4' cy='126.9' r='0.5' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='115' cy='157.7' r='0.4' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='247.6' cy='57.6' r='0.7' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='57.3' cy='17.5' r='0.5' fill='%23d9c8ff' fill-opacity='0.18'/%3E%3Ccircle cx='268.5' cy='301.7' r='0.6' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='246.7' cy='143.4' r='0.4' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='134.8' cy='116.2' r='0.4' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='299' cy='18.6' r='0.7' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='8' cy='144.4' r='0.4' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='259.9' cy='67.2' r='0.5' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='303.4' cy='45.3' r='0.4' fill='%23d9c8ff' fill-opacity='0.18'/%3E%3Ccircle cx='182.8' cy='67.4' r='0.4' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='217.2' cy='31.8' r='0.5' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='18.4' cy='188.7' r='0.5' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='41.3' cy='239.9' r='0.5' fill='%23ffffff' fill-opacity='0.28'/%3E%3Ccircle cx='250.2' cy='287.5' r='0.4' fill='%23ffffff' fill-opacity='0.4'/%3E%3Ccircle cx='293.8' cy='198.6' r='0.7' fill='%23d9c8ff' fill-opacity='0.28'/%3E%3Ccircle cx='67.6' cy='321.9' r='0.4' fill='%23d9c8ff' fill-opacity='0.55'/%3E%3Ccircle cx='0.2' cy='38' r='0.5' fill='%23d9c8ff' fill-opacity='0.55'/%3E%3Ccircle cx='110.4' cy='30.2' r='0.6' fill='%23ffffff' fill-opacity='0.18'/%3E%3Ccircle cx='8.6' cy='265.4' r='0.7' fill='%23d9c8ff' fill-opacity='0.55'/%3E%3Ccircle cx='241.2' cy='84.4' r='0.4' fill='%23ffffff' fill-opacity='0.55'/%3E%3Ccircle cx='39' cy='254.5' r='1.3' fill='%23d9c8ff' fill-opacity='.95'/%3E%3C/svg%3E");
   --synthwave-art-spark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M7 0 8.1 5.9 14 7 8.1 8.1 7 14 5.9 8.1 0 7 5.9 5.9Z'/%3E%3C/svg%3E");
-  --synthwave-art-range-left-night: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='620' height='190' viewBox='0 0 620 190' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%236b1f8f'/%3E%3Cstop offset='1' stop-color='%232a0e58'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 190l0-25.7 62.6-68.2 22.2 93.9zm143 0l-27.4-43.7 80.5-105.8 20.5 149.5zm127.1 0l-25.2-43 74.2-78.4 27.2 121.4zm130.2 0l-16.3-46.8 47.9-60.5 30.5 107.3zm120.2 0l-15.9-24.6 46.8-11.6 28.8 36.2z' fill='%23120630'/%3E%3Cpath d='M84.8 190l-22.2-93.9 53 50.2 27.4 43.7zm131.8 0l-20.5-149.5 48.8 106.5 25.2 43zm129.7 0l-27.2-121.4 64.9 74.6 16.3 46.8zm116.1 0l-30.5-107.3 72.7 82.7 15.9 24.6zm117.8 0l-28.8-36.2 68.6 36.2 0 0z' fill='url(%23l)'/%3E%3Cpath d='M62.6 96.1l22.2 93.9m111.3-149.5l20.5 149.5m102.5-121.4l27.2 121.4m85.6-107.3l30.5 107.3m89-36.2l28.8 36.2' fill='none' stroke='%232de2e6' stroke-width='0.7'/%3E%3Cpath d='M0 164.3l62.6-68.2 53 50.2 80.5-105.8 48.8 106.5 74.2-78.4 64.9 74.6 47.9-60.5 72.7 82.7 46.8-11.6 68.6 36.2' fill='none' stroke='%23ff3fa4' stroke-width='1.1' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --synthwave-art-range-right-night: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='190' viewBox='0 0 640 190' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%236b1f8f'/%3E%3Cstop offset='1' stop-color='%232a0e58'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M640 190l0-29-73.5-63.7-33.1 92.7zm-174.6 0l22.3-32.6-65.8-85.3-27.4 117.9zm-129 0l20.2-44-59.5-76.4-37.5 120.4zm-147.1 0l18.5-27.7-54.4-32.1-19.9 59.8zm-101.3 0l18-15.3-53-10.9-22.3 26.2z' fill='%23120630'/%3E%3Cpath d='M533.4 190l33.1-92.7-78.8 60.1-22.3 32.6zm-138.9 0l27.4-117.9-65.3 73.9-20.2 44zm-134.9 0l37.5-120.4-89.3 92.7-18.5 27.7zm-126.1 0l19.9-59.8-47.4 44.5-18 15.3zm-102.8 0l22.3-26.2-53 26.2 0 0z' fill='url(%23l)'/%3E%3Cpath d='M566.5 97.3l-33.1 92.7m-111.5-117.9l-27.4 117.9m-97.4-120.4l-37.5 120.4m-106.2-59.8l-19.9 59.8m-80.5-26.2l-22.3 26.2' fill='none' stroke='%232de2e6' stroke-width='0.7'/%3E%3Cpath d='M640 161l-73.5-63.7-78.8 60.1-65.8-85.3-65.3 73.9-59.5-76.4-89.3 92.7-54.4-32.1-47.4 44.5-53-10.9-53 26.2' fill='none' stroke='%23ff3fa4' stroke-width='1.1' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --synthwave-art-range-left-day: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='620' height='190' viewBox='0 0 620 190' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23d2a0ec'/%3E%3Cstop offset='1' stop-color='%23b072d6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 190l0-25.7 62.6-68.2 22.2 93.9zm143 0l-27.4-43.7 80.5-105.8 20.5 149.5zm127.1 0l-25.2-43 74.2-78.4 27.2 121.4zm130.2 0l-16.3-46.8 47.9-60.5 30.5 107.3zm120.2 0l-15.9-24.6 46.8-11.6 28.8 36.2z' fill='%237a3aab'/%3E%3Cpath d='M84.8 190l-22.2-93.9 53 50.2 27.4 43.7zm131.8 0l-20.5-149.5 48.8 106.5 25.2 43zm129.7 0l-27.2-121.4 64.9 74.6 16.3 46.8zm116.1 0l-30.5-107.3 72.7 82.7 15.9 24.6zm117.8 0l-28.8-36.2 68.6 36.2 0 0z' fill='url(%23l)'/%3E%3Cpath d='M62.6 96.1l22.2 93.9m111.3-149.5l20.5 149.5m102.5-121.4l27.2 121.4m85.6-107.3l30.5 107.3m89-36.2l28.8 36.2' fill='none' stroke='%233a1260' stroke-width='0.8'/%3E%3Cpath d='M0 164.3l62.6-68.2 53 50.2 80.5-105.8 48.8 106.5 74.2-78.4 64.9 74.6 47.9-60.5 72.7 82.7 46.8-11.6 68.6 36.2' fill='none' stroke='%233a1260' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --synthwave-art-range-right-day: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='190' viewBox='0 0 640 190' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23d2a0ec'/%3E%3Cstop offset='1' stop-color='%23b072d6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M640 190l0-29-73.5-63.7-33.1 92.7zm-174.6 0l22.3-32.6-65.8-85.3-27.4 117.9zm-129 0l20.2-44-59.5-76.4-37.5 120.4zm-147.1 0l18.5-27.7-54.4-32.1-19.9 59.8zm-101.3 0l18-15.3-53-10.9-22.3 26.2z' fill='%237a3aab'/%3E%3Cpath d='M533.4 190l33.1-92.7-78.8 60.1-22.3 32.6zm-138.9 0l27.4-117.9-65.3 73.9-20.2 44zm-134.9 0l37.5-120.4-89.3 92.7-18.5 27.7zm-126.1 0l19.9-59.8-47.4 44.5-18 15.3zm-102.8 0l22.3-26.2-53 26.2 0 0z' fill='url(%23l)'/%3E%3Cpath d='M566.5 97.3l-33.1 92.7m-111.5-117.9l-27.4 117.9m-97.4-120.4l-37.5 120.4m-106.2-59.8l-19.9 59.8m-80.5-26.2l-22.3 26.2' fill='none' stroke='%233a1260' stroke-width='0.8'/%3E%3Cpath d='M640 161l-73.5-63.7-78.8 60.1-65.8-85.3-65.3 73.9-59.5-76.4-89.3 92.7-54.4-32.1-47.4 44.5-53-10.9-53 26.2' fill='none' stroke='%233a1260' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --synthwave-art-stripes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 272' preserveAspectRatio='none'%3E%3Cpath opacity='.22' d='M200 0L0 115V166Z'/%3E%3Cpath opacity='.83' d='M200 0L0 128V134Z'/%3E%3Cpath opacity='.42' d='M200 0L0 151V153Z'/%3E%3Cpath opacity='.61' d='M0 19L200 0L0 21Z'/%3E%3C/svg%3E");
+  --synthwave-art-city-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 220' preserveAspectRatio='none'%3E%3Cg transform='translate(0 0)'%3E%3Cpath fill='%23763474' opacity='.5' d='M0 162l22 -17 14 5 15 8 28 -12 34 21 12 -1 18 9 23 -6 34 -22V220H0Z'/%3E%3Cpath fill='%23763474' opacity='.67' d='M0 145h18v-26h18v42h20v15h14v-48h8v8h5v-4h8v25h7v16h8v-12h17v16h13v-8h6v22h13v-50h6v6h5v20h10v9h12v-46h12v90H0Z'/%3E%3Cpath fill='%2334156a' opacity='.79' d='M0 164h34v-32h13v42h12v-11h10v-9h9v28h17v-7h5v-32h12v51h14v-8h15v-31h5v-7h3v7h3v31h8v-15h10v3h8v-18h22v64H0Z'/%3E%3Cpath fill='%23171047' d='M0 129h14v6h6v44h8v-31h10v-37h6v-10h4v-2h5v2h3v10h3v42h8v-9h9v-20h3V85h5v-9h4v-4h6v4h4v9h4v86h6v-20h7v-6h3v6h4v39h13v-14h9v-4h6v4h5v27h7v-15h6v-5h6v5h5v11h12v-28h9v49H0Z'/%3E%3Cpath stroke='%231d1056' opacity='.87' d='M90 73V53m-41 50V91'/%3E%3Cpath stroke='%238af3ff' stroke-width='1.5' d='M97 84h4v64m-50 -37h7v24m42 13v12' fill='none' opacity='.48'/%3E%3Cpath stroke='%23ff9150' stroke-width='1.5' fill='none' opacity='.62' d='M40 116h5m3 0h3M84 92h3m3 0h6m-12 6h4M84 117h4m2 0h4M111 155h6m16 47h4M139 181h7'/%3E%3Cpath stroke='%23ff3fa4' stroke-width='1.2' d='M78 121h5m5 0h8M121.5 151v30m33 -5v14' opacity='.5'/%3E%3Cpath fill='%23130837' d='M0 178h14v13h8v-3h12v6h11v-9h12v13h5v-6h11v20h25v-8h12v-6h7v8h8v-4h14v9h32v-7h15v5h14v11H0Z'/%3E%3C/g%3E%3C/svg%3E");
+  --synthwave-art-city-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 220' preserveAspectRatio='none'%3E%3Cg transform='translate(200 0) scale(-1 1)'%3E%3Cpath fill='%23763474' opacity='.5' d='M0 162l22 -17 14 5 15 8 28 -12 34 21 12 -1 18 9 23 -6 34 -22V220H0Z'/%3E%3Cpath fill='%23763474' opacity='.67' d='M0 145h18v-26h18v42h20v15h14v-48h8v8h5v-4h8v25h7v16h8v-12h17v16h13v-8h6v22h13v-50h6v6h5v20h10v9h12v-46h12v90H0Z'/%3E%3Cpath fill='%2334156a' opacity='.79' d='M0 164h34v-32h13v42h12v-11h10v-9h9v28h17v-7h5v-32h12v51h14v-8h15v-31h5v-7h3v7h3v31h8v-15h10v3h8v-18h22v64H0Z'/%3E%3Cpath fill='%23171047' d='M0 92h9v-5h4v-3h1v3h4v5h5v54h5v-17h12v41h15v-15h9v-4h3v4h3v34h12v-10h8v7h8v7h19v-17h6v-5h5v5h6v21h11v-10h14v-22h11v-3h3v3h3v22h9v-36h15v69H0Z'/%3E%3Cpath fill='none' stroke='%23ff9150' stroke-width='1.3' opacity='.54' d='M5 98h9m3 0h3M31 134h5M58 161h4m2 0h3M125 182h4M188 156h5'/%3E%3Cpath stroke='%23ff3fa4' stroke-width='1' d='M22 91.5v48m17 -10.5v23m136 13v13' opacity='.44'/%3E%3Cpath fill='%23130837' d='M0 178h14v13h8v-3h12v6h11v-9h12v13h5v-6h11v20h25v-8h12v-6h7v8h8v-4h14v9h32v-7h15v5h14v11H0Z'/%3E%3C/g%3E%3C/svg%3E");
   --synthwave-art-ridge-night: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2800' height='100' viewBox='0 0 2800 100' preserveAspectRatio='none'%3E%3Cpath d='M0 100l0-76.1 66.6-9.1 75.5 2.9 74.6 37.6 54.5-48.3 62.5 2.2 39 22.8 44.9-3.9 59.2 28 43.6-14.1 74.3-25.6 41-1.7 40.1 9.5 39.6 32.5 72.3-11 43.5-39.3 72.4 41.2 76.3-.7 63.8 21.3 75.4-.6 76.5 9.7 47.2 11.2 41.3 3.8 36.9-.9 60.5 2.3 63.8-2.6 47.7-3.7 55.1 2.1 55.2-9.6 36.5-10 35-2.4 71.2 7.6 68.6-20.7 59.5 8.2 36-11 76.1-4.9 67.2-39 75.5 30.9 49.6-9.5 68.1 22 66.9-36.4 71.9 40.2 75.6-2.9 49-27.5 74.4 14.4 74.6-10.9 47.8 12.1 41.8 12.6 40.5-32.3 10.9 15.9 0 63.7z' fill='%232a0f58'/%3E%3Cpath d='M0 23.9l66.6-9.1 75.5 2.9 74.6 37.6 54.5-48.3 62.5 2.2 39 22.8 44.9-3.9 59.2 28 43.6-14.1 74.3-25.6 41-1.7 40.1 9.5 39.6 32.5 72.3-11 43.5-39.3 72.4 41.2 76.3-.7 63.8 21.3 75.4-.6 76.5 9.7 47.2 11.2 41.3 3.8 36.9-.9 60.5 2.3 63.8-2.6 47.7-3.7 55.1 2.1 55.2-9.6 36.5-10 35-2.4 71.2 7.6 68.6-20.7 59.5 8.2 36-11 76.1-4.9 67.2-39 75.5 30.9 49.6-9.5 68.1 22 66.9-36.4 71.9 40.2 75.6-2.9 49-27.5 74.4 14.4 74.6-10.9 47.8 12.1 41.8 12.6 40.5-32.3 10.9 15.9' fill='none' stroke='rgb(255 110 190 / .35)'/%3E%3C/svg%3E");
   --synthwave-art-ridge-day: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2800' height='100' viewBox='0 0 2800 100' preserveAspectRatio='none'%3E%3Cpath d='M0 100l0-76.1 66.6-9.1 75.5 2.9 74.6 37.6 54.5-48.3 62.5 2.2 39 22.8 44.9-3.9 59.2 28 43.6-14.1 74.3-25.6 41-1.7 40.1 9.5 39.6 32.5 72.3-11 43.5-39.3 72.4 41.2 76.3-.7 63.8 21.3 75.4-.6 76.5 9.7 47.2 11.2 41.3 3.8 36.9-.9 60.5 2.3 63.8-2.6 47.7-3.7 55.1 2.1 55.2-9.6 36.5-10 35-2.4 71.2 7.6 68.6-20.7 59.5 8.2 36-11 76.1-4.9 67.2-39 75.5 30.9 49.6-9.5 68.1 22 66.9-36.4 71.9 40.2 75.6-2.9 49-27.5 74.4 14.4 74.6-10.9 47.8 12.1 41.8 12.6 40.5-32.3 10.9 15.9 0 63.7z' fill='%23dfb6ee'/%3E%3C/svg%3E");
   --synthwave-art-rays-night: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6800' height='210' viewBox='0 0 6800 210' preserveAspectRatio='none'%3E%3Cpath d='M3400 0l-6805.7 210 11.4 0zm0 0l-6605.7 210 11.4 0zm0 0l-6405.7 210 11.4 0zm0 0l-6205.7 210 11.4 0zm0 0l-6005.7 210 11.4 0zm0 0l-5805.7 210 11.4 0zm0 0l-5605.7 210 11.4 0zm0 0l-5405.7 210 11.4 0zm0 0l-5205.7 210 11.4 0zm0 0l-5005.7 210 11.4 0zm0 0l-4805.7 210 11.4 0zm0 0l-4605.7 210 11.4 0zm0 0l-4405.7 210 11.4 0zm0 0l-4205.7 210 11.4 0zm0 0l-4005.7 210 11.4 0zm0 0l-3805.7 210 11.4 0zm0 0l-3605.7 210 11.4 0zm0 0l-3405.7 210 11.4 0zm0 0l-3205.7 210 11.4 0zm0 0l-3005.7 210 11.4 0zm0 0l-2805.7 210 11.4 0zm0 0l-2605.7 210 11.4 0zm0 0l-2405.7 210 11.4 0zm0 0l-2205.7 210 11.4 0zm0 0l-2005.7 210 11.4 0zm0 0l-1805.7 210 11.4 0zm0 0l-1605.7 210 11.4 0zm0 0l-1405.7 210 11.4 0zm0 0l-1205.7 210 11.4 0zm0 0l-1005.7 210 11.4 0zm0 0l-805.7 210 11.4 0zm0 0l-605.7 210 11.4 0zm0 0l-405.7 210 11.4 0zm0 0l-205.7 210 11.4 0zm0 0l-5.7 210 11.4 0zm0 0l194.3 210 11.4 0zm0 0l394.3 210 11.4 0zm0 0l594.3 210 11.4 0zm0 0l794.3 210 11.4 0zm0 0l994.3 210 11.4 0zm0 0l1194.3 210 11.4 0zm0 0l1394.3 210 11.4 0zm0 0l1594.3 210 11.4 0zm0 0l1794.3 210 11.4 0zm0 0l1994.3 210 11.4 0zm0 0l2194.3 210 11.4 0zm0 0l2394.3 210 11.4 0zm0 0l2594.3 210 11.4 0zm0 0l2794.3 210 11.4 0zm0 0l2994.3 210 11.4 0zm0 0l3194.3 210 11.4 0zm0 0l3394.3 210 11.4 0zm0 0l3594.3 210 11.4 0zm0 0l3794.3 210 11.4 0zm0 0l3994.3 210 11.4 0zm0 0l4194.3 210 11.4 0zm0 0l4394.3 210 11.4 0zm0 0l4594.3 210 11.4 0zm0 0l4794.3 210 11.4 0zm0 0l4994.3 210 11.4 0zm0 0l5194.3 210 11.4 0zm0 0l5394.3 210 11.4 0zm0 0l5594.3 210 11.4 0zm0 0l5794.3 210 11.4 0zm0 0l5994.3 210 11.4 0zm0 0l6194.3 210 11.4 0zm0 0l6394.3 210 11.4 0zm0 0l6594.3 210 11.4 0zm0 0l6794.3 210 11.4 0z' fill='%232de2e6' fill-opacity='0.1'/%3E%3Cpath d='M3400 0l-6801.3 210 2.6 0zm0 0l-6601.3 210 2.6 0zm0 0l-6401.3 210 2.6 0zm0 0l-6201.3 210 2.6 0zm0 0l-6001.3 210 2.6 0zm0 0l-5801.3 210 2.6 0zm0 0l-5601.3 210 2.6 0zm0 0l-5401.3 210 2.6 0zm0 0l-5201.3 210 2.6 0zm0 0l-5001.3 210 2.6 0zm0 0l-4801.3 210 2.6 0zm0 0l-4601.3 210 2.6 0zm0 0l-4401.3 210 2.6 0zm0 0l-4201.3 210 2.6 0zm0 0l-4001.3 210 2.6 0zm0 0l-3801.3 210 2.6 0zm0 0l-3601.3 210 2.6 0zm0 0l-3401.3 210 2.6 0zm0 0l-3201.3 210 2.6 0zm0 0l-3001.3 210 2.6 0zm0 0l-2801.3 210 2.6 0zm0 0l-2601.3 210 2.6 0zm0 0l-2401.3 210 2.6 0zm0 0l-2201.3 210 2.6 0zm0 0l-2001.3 210 2.6 0zm0 0l-1801.3 210 2.6 0zm0 0l-1601.3 210 2.6 0zm0 0l-1401.3 210 2.6 0zm0 0l-1201.3 210 2.6 0zm0 0l-1001.3 210 2.6 0zm0 0l-801.3 210 2.6 0zm0 0l-601.3 210 2.6 0zm0 0l-401.3 210 2.6 0zm0 0l-201.3 210 2.6 0zm0 0l-1.3 210 2.6 0zm0 0l198.7 210 2.6 0zm0 0l398.7 210 2.6 0zm0 0l598.7 210 2.6 0zm0 0l798.7 210 2.6 0zm0 0l998.7 210 2.6 0zm0 0l1198.7 210 2.6 0zm0 0l1398.7 210 2.6 0zm0 0l1598.7 210 2.6 0zm0 0l1798.7 210 2.6 0zm0 0l1998.7 210 2.6 0zm0 0l2198.7 210 2.6 0zm0 0l2398.7 210 2.6 0zm0 0l2598.7 210 2.6 0zm0 0l2798.7 210 2.6 0zm0 0l2998.7 210 2.6 0zm0 0l3198.7 210 2.6 0zm0 0l3398.7 210 2.6 0zm0 0l3598.7 210 2.6 0zm0 0l3798.7 210 2.6 0zm0 0l3998.7 210 2.6 0zm0 0l4198.7 210 2.6 0zm0 0l4398.7 210 2.6 0zm0 0l4598.7 210 2.6 0zm0 0l4798.7 210 2.6 0zm0 0l4998.7 210 2.6 0zm0 0l5198.7 210 2.6 0zm0 0l5398.7 210 2.6 0zm0 0l5598.7 210 2.6 0zm0 0l5798.7 210 2.6 0zm0 0l5998.7 210 2.6 0zm0 0l6198.7 210 2.6 0zm0 0l6398.7 210 2.6 0zm0 0l6598.7 210 2.6 0zm0 0l6798.7 210 2.6 0z' fill='%232de2e6' fill-opacity='0.7'/%3E%3C/svg%3E");
@@ -121,9 +81,9 @@
 @media (prefers-color-scheme: dark) {
   :root[data-synthwave]:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #1a0b3d; --panel: #110628; --border: #8a46d8;
+    --bg: #100629; --panel: #0e0423; --border: #412d5a;
     --text: #e8dcff; --heading: #fdf4ff; --muted: #a78bd8; --accent: #2de2e6;
-    --accent-soft: #34156a; --chip: #34156a; --code: #230d4f;
+    --accent-soft: #34156a; --chip: #2b0e48; --code: #291740;
     --green: #6dfacb; --yellow: #ffe66d; --red: #ff5c7a;
     --purple: #d9a8ff; --cyan: #8af3ff; --orange: #ffa36b;
     --focus: #ff4fd8;
@@ -134,33 +94,26 @@
     --synthwave-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M0 .5h56M.5 0v56' fill='none' stroke='%232de2e6' stroke-opacity='.08'/%3E%3Ccircle cx='28' cy='22' r='1.1' fill='%23ff3fa4' fill-opacity='.5'/%3E%3Ccircle cx='44' cy='42' r='.8' fill='%23fff' fill-opacity='.4'/%3E%3C/svg%3E");
     --synthwave-caption: "Night drive";
     --synthwave-working: var(--accent);
-    --synthwave-card-edge: rgb(138 70 216 / .5); --synthwave-card-radius: 8px;
-    --synthwave-card-lift: 0 0 0 0 transparent;
-    --synthwave-active-bg: #1d0b47; --synthwave-active-lift: 0 0 14px -4px rgb(255 63 164 / .55), 0 0 22px -8px rgb(45 226 230 / .5);
-    --synthwave-meter-glow: drop-shadow(0 0 3px currentColor);
+    --synthwave-rail: #08021a;
+    --synthwave-rim: #654a81;
+    --synthwave-selected: linear-gradient(108deg, #2e0c4d, #12233e);
+    --synthwave-reply: linear-gradient(105deg, #5b194f, #401249 51%, #591877);
+    --synthwave-chat-sky: var(--synthwave-dusk);
+    --synthwave-beam: 1;
+    --synthwave-city-opacity: 1;
+    --synthwave-asphalt: #110628;
     --synthwave-word-shadow: 0 0 10px rgb(255 63 164 / .45);
     --synthwave-tube-glow: 0 0 6px rgb(255 63 164 / .7);
-    --synthwave-title-shadow: -1px 0 rgb(45 226 230 / .5), 1px 0 rgb(255 63 164 / .55), 0 0 16px rgb(255 63 164 / .26);
-    --synthwave-heading-shadow: 0 0 8px rgb(255 63 164 / .34);
-    --synthwave-rule: rgb(138 70 216 / .55);
-    --synthwave-sheet-edge: rgb(138 70 216 / .7); --synthwave-sheet-radius: 12px;
-    --synthwave-sheet-lift: 0 0 0 1px rgb(17 6 40 / .6), 0 0 40px -12px rgb(180 45 255 / .5);
-    --synthwave-sheet-lift-side: -20px 0 40px -28px rgb(180 45 255 / .5), 20px 0 40px -28px rgb(180 45 255 / .5);
-    --synthwave-sky: linear-gradient(180deg, #0c0424 0, #130837 34%, #1a0b3d 60%, #1b0b3f 100%);
+    --synthwave-sky: linear-gradient(#08021a, #130837 26%, #1a0b3d 48%, #34156a 66%, #8a3ffc 82%, #ff3fa4);
     --synthwave-stars: var(--synthwave-art-stars-near) 0 0 / 520px 520px, var(--synthwave-art-stars-far) 60px 30px / 340px 340px;
     --synthwave-star-ink: #fff; --synthwave-star-rest: .8; --synthwave-twinkle: synthwave-twinkle;
     --synthwave-haze: linear-gradient(0deg, rgb(214 62 150 / .62) 0, rgb(150 40 150 / .5) 9%, rgb(96 26 128 / .4) 26%, rgb(52 16 100 / .26) 52%, transparent 100%);
-    --synthwave-dots-fine: none;
-    --synthwave-dots-bold: none;
     --synthwave-glow: radial-gradient(closest-side, rgb(255 110 150 / .34), rgb(255 63 164 / .15) 46%, transparent 72%);
     --synthwave-sun: linear-gradient(#fff08a 0, #ffd65a 16%, #ff9d4f 34%, #ff5a8c 50%, #f03ab4 62%, #b42dff 80%);
     --synthwave-sun-shadow: 0 0 0 0 transparent;
     --synthwave-sun-still: var(--synthwave-art-sun-night);
     --synthwave-cloud: radial-gradient(closest-side, rgb(255 176 188 / .72), rgb(255 110 170 / .32) 62%, transparent);
     --synthwave-ridge: var(--synthwave-art-ridge-night);
-    --synthwave-range-left: var(--synthwave-art-range-left-night);
-    --synthwave-range-right: var(--synthwave-art-range-right-night);
-    --synthwave-range-shadow: none;
     --synthwave-horizon-line: linear-gradient(90deg, rgb(255 63 164 / .2), var(--synthwave-pink) 22%, #ffe3f4 50%, var(--synthwave-pink) 78%, rgb(255 63 164 / .2));
     --synthwave-horizon-ink: var(--synthwave-pink);
     --synthwave-horizon-glow: 0 0 10px 1px rgb(255 63 164 / .75), 0 0 26px 2px rgb(255 63 164 / .35);
@@ -180,9 +133,9 @@
 }
 :root[data-synthwave][data-theme="dark"] {
   color-scheme: dark;
-  --bg: #1a0b3d; --panel: #110628; --border: #8a46d8;
+  --bg: #100629; --panel: #0e0423; --border: #412d5a;
   --text: #e8dcff; --heading: #fdf4ff; --muted: #a78bd8; --accent: #2de2e6;
-  --accent-soft: #34156a; --chip: #34156a; --code: #230d4f;
+  --accent-soft: #34156a; --chip: #2b0e48; --code: #291740;
   --green: #6dfacb; --yellow: #ffe66d; --red: #ff5c7a;
   --purple: #d9a8ff; --cyan: #8af3ff; --orange: #ffa36b;
   --focus: #ff4fd8;
@@ -193,33 +146,26 @@
   --synthwave-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cpath d='M0 .5h56M.5 0v56' fill='none' stroke='%232de2e6' stroke-opacity='.08'/%3E%3Ccircle cx='28' cy='22' r='1.1' fill='%23ff3fa4' fill-opacity='.5'/%3E%3Ccircle cx='44' cy='42' r='.8' fill='%23fff' fill-opacity='.4'/%3E%3C/svg%3E");
   --synthwave-caption: "Night drive";
   --synthwave-working: var(--accent);
-  --synthwave-card-edge: rgb(138 70 216 / .5); --synthwave-card-radius: 8px;
-  --synthwave-card-lift: 0 0 0 0 transparent;
-  --synthwave-active-bg: #1d0b47; --synthwave-active-lift: 0 0 14px -4px rgb(255 63 164 / .55), 0 0 22px -8px rgb(45 226 230 / .5);
-  --synthwave-meter-glow: drop-shadow(0 0 3px currentColor);
+  --synthwave-rail: #08021a;
+  --synthwave-rim: #654a81;
+  --synthwave-selected: linear-gradient(108deg, #2e0c4d, #12233e);
+  --synthwave-reply: linear-gradient(105deg, #5b194f, #401249 51%, #591877);
+  --synthwave-chat-sky: var(--synthwave-dusk);
+  --synthwave-beam: 1;
+  --synthwave-city-opacity: 1;
+  --synthwave-asphalt: #110628;
   --synthwave-word-shadow: 0 0 10px rgb(255 63 164 / .45);
   --synthwave-tube-glow: 0 0 6px rgb(255 63 164 / .7);
-  --synthwave-title-shadow: -1px 0 rgb(45 226 230 / .5), 1px 0 rgb(255 63 164 / .55), 0 0 16px rgb(255 63 164 / .26);
-  --synthwave-heading-shadow: 0 0 8px rgb(255 63 164 / .34);
-  --synthwave-rule: rgb(138 70 216 / .55);
-  --synthwave-sheet-edge: rgb(138 70 216 / .7); --synthwave-sheet-radius: 12px;
-  --synthwave-sheet-lift: 0 0 0 1px rgb(17 6 40 / .6), 0 0 40px -12px rgb(180 45 255 / .5);
-  --synthwave-sheet-lift-side: -20px 0 40px -28px rgb(180 45 255 / .5), 20px 0 40px -28px rgb(180 45 255 / .5);
-  --synthwave-sky: linear-gradient(180deg, #0c0424 0, #130837 34%, #1a0b3d 60%, #1b0b3f 100%);
+  --synthwave-sky: linear-gradient(#08021a, #130837 26%, #1a0b3d 48%, #34156a 66%, #8a3ffc 82%, #ff3fa4);
   --synthwave-stars: var(--synthwave-art-stars-near) 0 0 / 520px 520px, var(--synthwave-art-stars-far) 60px 30px / 340px 340px;
   --synthwave-star-ink: #fff; --synthwave-star-rest: .8; --synthwave-twinkle: synthwave-twinkle;
   --synthwave-haze: linear-gradient(0deg, rgb(214 62 150 / .62) 0, rgb(150 40 150 / .5) 9%, rgb(96 26 128 / .4) 26%, rgb(52 16 100 / .26) 52%, transparent 100%);
-  --synthwave-dots-fine: none;
-  --synthwave-dots-bold: none;
   --synthwave-glow: radial-gradient(closest-side, rgb(255 110 150 / .34), rgb(255 63 164 / .15) 46%, transparent 72%);
   --synthwave-sun: linear-gradient(#fff08a 0, #ffd65a 16%, #ff9d4f 34%, #ff5a8c 50%, #f03ab4 62%, #b42dff 80%);
   --synthwave-sun-shadow: 0 0 0 0 transparent;
   --synthwave-sun-still: var(--synthwave-art-sun-night);
   --synthwave-cloud: radial-gradient(closest-side, rgb(255 176 188 / .72), rgb(255 110 170 / .32) 62%, transparent);
   --synthwave-ridge: var(--synthwave-art-ridge-night);
-  --synthwave-range-left: var(--synthwave-art-range-left-night);
-  --synthwave-range-right: var(--synthwave-art-range-right-night);
-  --synthwave-range-shadow: none;
   --synthwave-horizon-line: linear-gradient(90deg, rgb(255 63 164 / .2), var(--synthwave-pink) 22%, #ffe3f4 50%, var(--synthwave-pink) 78%, rgb(255 63 164 / .2));
   --synthwave-horizon-ink: var(--synthwave-pink);
   --synthwave-horizon-glow: 0 0 10px 1px rgb(255 63 164 / .75), 0 0 26px 2px rgb(255 63 164 / .35);
@@ -242,13 +188,22 @@
   background-color: var(--bg);
   background-image: var(--synthwave-pattern);
 }
-/* The window itself is the sky: one fall of colour from its top to its foot,
-   which the sidebar, a run's header and the transcript's margins all show.
-   The artifact pages load this file too and have no sidebar, so they keep
-   the pattern above. */
-:root[data-synthwave] body:has(> #run-sidebar) { background: var(--synthwave-sky); background-color: var(--bg); }
-/* The stars thin out toward the horizon. Two tiles of different sizes, so
-   the two never line up the same way twice across a window. */
+/* The sky belongs to the workspace. Keep status colours on the solid
+   sidebar, and let modes without scenery paint their own reading surface. */
+:root[data-synthwave] {
+  --synthwave-span: 100%;
+  --synthwave-dusk:
+    radial-gradient(ellipse 24% 21% at 96% 65%, rgb(255 145 80 / .54), transparent 82%),
+    radial-gradient(ellipse 56% 30% at 0 67%, rgb(255 63 164 / .23), transparent 86%),
+    radial-gradient(ellipse 70% 24% at 50% 9%, rgb(180 45 255 / .21), transparent 84%),
+    radial-gradient(ellipse 41% 38% at 0 26%, rgb(58 47 184 / .18), transparent 90%),
+    radial-gradient(ellipse 30% 32% at 100% 34%, rgb(255 63 164 / .18), transparent 90%),
+    linear-gradient(#08021a, #130837 14%, #1a0b3d 28%, #34156a 47%, #5827a7 58%, #9e2b88 68%, #ff9150 74%, #130837 75%);
+  --synthwave-trace: linear-gradient(90deg, var(--synthwave-pink), var(--synthwave-neon));
+  --synthwave-outline: linear-gradient(120deg, var(--synthwave-pink), var(--synthwave-violet) 50%, var(--synthwave-neon));
+}
+:root[data-synthwave] body:has(> #run-sidebar) { background: var(--bg); }
+:root[data-synthwave]:has(#new-view:not([hidden])) body:has(> #run-sidebar) { background-image: var(--synthwave-sky); }
 :root[data-synthwave] body:has(> #run-sidebar)::before {
   content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
   background: var(--synthwave-stars);
@@ -266,14 +221,9 @@
 :where(:root[data-synthwave]) :where(button, input, textarea, select) {
   font-family: var(--synthwave-font);
 }
-/* The chrome's own headings are lettered like a title card. Headings inside
-   what you read keep a quieter glow, and none by day. */
-:root[data-synthwave] :is(h1, h2, h3) { text-shadow: var(--synthwave-heading-shadow); }
-:root[data-synthwave] :is(#head h2, .nc-title) {
-  font-style: italic; font-weight: 600;
-  text-shadow: var(--synthwave-title-shadow);
+:root[data-synthwave] :is(#head > h2, .nc-title) {
+  font-style: italic; font-weight: 700; letter-spacing: -.015em;
 }
-:root[data-synthwave] .chat-md :is(h1, h2, h3) { text-shadow: none; }
 :root[data-synthwave] ::selection {
   background: color-mix(in srgb, var(--synthwave-pink) 30%, var(--panel));
   color: var(--heading);
@@ -281,16 +231,7 @@
 :root[data-synthwave] :is(:hover, :focus-within) { scrollbar-color: var(--border) transparent; }
 :root[data-synthwave] :is(:hover, :focus-within)::-webkit-scrollbar-thumb { background-color: var(--border); }
 
-/* The sidebar is open sky with a neon tube down its edge, and each run is a
-   card on it. On a phone it is a drawer over the run, so it brings its own
-   page. */
-:root[data-synthwave] #run-sidebar {
-  border-right-color: transparent;
-  background: linear-gradient(var(--synthwave-pink), var(--synthwave-violet) 55%, var(--synthwave-neon)) right top / 1px 100% no-repeat border-box;
-}
-@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  :root[data-synthwave] #run-sidebar { background: var(--bg); }
-}
+:root[data-synthwave] #sidebar-footer { background: var(--synthwave-rail); }
 /* The lockup: the wordmark leaning into the wind over a tube of light, and
    the hour lettered under it. */
 :root[data-synthwave] #logo { gap: 9px; }
@@ -303,7 +244,7 @@
 :root[data-synthwave] .logo-word::before {
   content: ""; position: absolute; left: -2px; top: 17px; width: 39px; height: 2px;
   border-radius: 2px; transform: skewX(-24deg); pointer-events: none;
-  background: linear-gradient(90deg, var(--synthwave-pink), var(--synthwave-neon));
+  background: var(--synthwave-trace);
   box-shadow: var(--synthwave-tube-glow);
 }
 :root[data-synthwave] .logo-word::after {
@@ -315,52 +256,38 @@
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-synthwave] .link-switch { max-width: 5.5rem; }
 }
-:root[data-synthwave] { --run-row-inset: 10px; --run-row-gap: 6px; }
-:root[data-synthwave] #list .run {
-  padding: 7px 10px 8px;
-  border: 1px solid var(--synthwave-card-edge); border-radius: var(--synthwave-card-radius);
-  background: var(--panel);
-  box-shadow: var(--synthwave-card-lift);
+:root[data-synthwave] {
+  --run-row-gap: 4px;
+  --run-row-border-width: 1px;
+  --run-row-padding: 7px 10px;
+  --run-row-active-bg: var(--synthwave-selected) padding-box, var(--synthwave-outline) border-box;
 }
-:root[data-synthwave] #list .run:hover {
-  background: color-mix(in srgb, var(--chip) 55%, var(--panel));
-  border-color: color-mix(in srgb, var(--synthwave-pink) 55%, var(--synthwave-card-edge));
-}
-/* The open run is ringed in the tube's three colours. */
-:root[data-synthwave] #list .run.active {
-  border-color: transparent;
-  background:
-    linear-gradient(var(--synthwave-active-bg) 0 0) padding-box,
-    linear-gradient(120deg, var(--synthwave-pink), var(--synthwave-violet) 50%, var(--synthwave-neon)) border-box;
-  box-shadow: var(--synthwave-active-lift);
-}
-/* The branch lines of nested runs cross the gap the cards now leave. */
-:root[data-synthwave] #list .run.fork-child { margin-left: 30px; }
-:root[data-synthwave] #list .run.fork-child::before { top: -7px; left: -14px; }
-:root[data-synthwave] #list .run.fork-child:not(.fork-last)::after { top: -7px; bottom: -7px; left: -14px; }
 :root[data-synthwave] .run-project {
-  font: 600 10px/1 var(--synthwave-font); letter-spacing: .11em; text-transform: uppercase;
+  font: 600 11px/1.4 var(--synthwave-font); letter-spacing: .07em; text-transform: uppercase;
 }
+:root[data-synthwave] .run.active .run-project { color: var(--accent); }
+:root[data-synthwave] .run.fork-child::before { top: -5px; }
+:root[data-synthwave] .run.fork-child:not(.fork-last)::after { top: -5px; bottom: -5px; }
 /* A level meter stands at the head of every title: three bars in the run's
    colour, and on a run whose agent is working they move, the middle bar to
    its own beat. The title's two pseudo-elements draw it, because a nested
    run's card already spends its own on the branch line. */
 :root[data-synthwave] .run .name {
-  position: relative; padding-left: 22px;
+  position: relative; padding-left: 18px;
   font-weight: 600; font-size: 13px;
 }
 :root[data-synthwave] .run .name::before, :root[data-synthwave] .run .name::after {
   content: ""; position: absolute; top: 50%; height: 10px; margin-top: -5px;
   transform-origin: 50% 100%; pointer-events: none;
-  color: var(--muted); filter: var(--synthwave-meter-glow);
+  color: var(--muted);
 }
 :root[data-synthwave] .run .name::before {
-  left: 3px; width: 11px;
+  left: 0; width: 11px;
   background:
     linear-gradient(currentColor 0 0) left bottom / 2.7px 50% no-repeat,
     linear-gradient(currentColor 0 0) right bottom / 2.7px 70% no-repeat;
 }
-:root[data-synthwave] .run .name::after { left: 7.15px; width: 2.7px; border-radius: 1px; background: currentColor; }
+:root[data-synthwave] .run .name::after { left: 4.15px; width: 2.7px; border-radius: 1px; background: currentColor; }
 :root[data-synthwave] .run:has(.state-working) .name { --synthwave-meter: var(--synthwave-working); }
 :root[data-synthwave] .run:has(.state-reviewing, .state-done) .name { --synthwave-meter: var(--purple); }
 :root[data-synthwave] .run:has(.state-ready) .name { --synthwave-meter: var(--green); }
@@ -377,9 +304,10 @@
 :root[data-synthwave] .run .session-status.running { display: none; }
 :root[data-synthwave] .run:has(.session-status.running) .name::before { animation: synthwave-level 1.1s ease-in-out -.5s infinite alternate; }
 :root[data-synthwave] .run:has(.session-status.running) .name::after { animation: synthwave-level .8s ease-in-out -1.4s infinite alternate; }
-:root[data-synthwave] .run :is(.state-tag, .unread-tag, .stale-tag, .focus-tag, .pushed-tag, .live-tag, .run-age) {
-  font: 600 10px/1.5 var(--synthwave-font); letter-spacing: .1em; text-transform: uppercase;
+:root[data-synthwave] .run :is(.state-tag, .unread-tag, .stale-tag, .focus-tag, .pushed-tag, .live-tag) {
+  font: 700 11px/1.5 var(--synthwave-font); letter-spacing: .07em; text-transform: uppercase;
 }
+:root[data-synthwave] .run .state-want { font-weight: 400; letter-spacing: normal; text-transform: none; }
 /* The Settled shelf is a horizon: finished runs go down behind it, and the
    usage meters, the radio and the footer stand on the ground this side of
    it. The shell's --settled-shelf-* tokens give it the line, the floor and,
@@ -397,64 +325,121 @@
 :root[data-synthwave] #settled-head {
   font: 600 10px/1.2 var(--synthwave-font); letter-spacing: .2em; text-transform: uppercase;
 }
-:root[data-synthwave] :is(#sidebar-status, #sidebar-usage, #radio-now, #sidebar-footer) {
+:root[data-synthwave] :is(#sidebar-status, #sidebar-usage, #radio-now) {
   background: var(--panel);
 }
 
-/* The run's header and tab bar are open sky too, lettered like a tape's
-   inlay card. */
-:root[data-synthwave] #tabbar { border-bottom-color: var(--synthwave-rule); }
-:root[data-synthwave] #tabs button {
-  padding: 10px 12px 9px;
-  font: 600 11px/1.6 var(--synthwave-font); letter-spacing: .14em; text-transform: uppercase;
+/* Measure the header and scenery against main, and both Chat lanes
+   against the Chat container. The side panel can shrink the workspace
+   independently of the viewport, so give the margins up first. */
+:root[data-synthwave] :where(#head, #tabbar, .chat, .synthwave-land) {
+  --synthwave-pane: var(--synthwave-span);
 }
+:root[data-synthwave] .chat { --synthwave-span: 100cqw; }
+@media (min-width: 1110px) {
+  :root[data-synthwave] :where(#head, #tabbar, .chat, .synthwave-land) {
+    --synthwave-margins: max(96px, var(--synthwave-span) * .37 - 175px);
+    --synthwave-pane: min(940px, var(--synthwave-span), max(666px, var(--synthwave-span) - var(--synthwave-margins)));
+  }
+}
+:root[data-synthwave] #head > h2 { color: var(--heading); line-height: 1.3; }
+:root[data-synthwave] #head #links > :is(a, span) {
+  padding-inline: 0; background: none; border-color: transparent;
+  color: var(--text); gap: 5px;
+}
+:root[data-synthwave] #head #links > a:hover { color: var(--accent-text); text-decoration: underline; }
+:root[data-synthwave] #tabbar { border-bottom: 0; }
+:root[data-synthwave] #tabs button { padding: 6px 12px; line-height: 20px; font-weight: 500; color: var(--text); }
 :root[data-synthwave] #tabs button.active { color: var(--heading); font-weight: 600; }
-/* The active tab is underlined by the tube, not filled. */
 :root[data-synthwave] #tabs .tab-indicator {
   top: auto; bottom: 0; height: 2px;
-  border: 0; border-radius: 0;
-  background: linear-gradient(90deg, var(--synthwave-pink), var(--synthwave-neon));
-  box-shadow: var(--synthwave-tube-glow);
+  border: 0; border-radius: 0; background: var(--synthwave-trace);
 }
-:root[data-synthwave] #run-times {
-  font: 600 10px/1.6 var(--synthwave-font); letter-spacing: .12em; text-transform: uppercase;
+:root[data-synthwave] #run-times { font-size: 11px; color: var(--text); }
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  /* Keep the shell's 22px insets. Its measured toolbar and the notification
+     bell use the same right edge, even as a file count changes width. */
+  :root[data-synthwave] #head, :root[data-synthwave] #tabbar {
+    width: min(100%, var(--synthwave-pane) + 44px); align-self: center; box-sizing: border-box;
+  }
+  :root[data-synthwave] #head:not([hidden]) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+    padding: 12px calc(22px + var(--run-tools-room)) 10px 22px;
+  }
+  :root[data-synthwave] #head > h2 {
+    margin: 0; padding-right: 0; min-width: 0; min-height: var(--run-tool);
+    line-height: var(--run-tool);
+  }
+  :root[data-synthwave] #head > h2::before { content: none; }
+  :root[data-synthwave] #head #links { margin: 0; min-width: 0; }
+  :root[data-synthwave] #head > orc-callout { flex-basis: 100%; }
+  :root[data-synthwave] #tabbar { padding-bottom: 12px; }
 }
-:root[data-synthwave] #run-panel-tabs button {
-  font: 600 11px/1.6 var(--synthwave-font); letter-spacing: .14em; text-transform: uppercase;
+@media (max-width: 1249px) {
+  :root[data-synthwave] #head > h2 { font-size: 16px; }
 }
 
-/* The transcript and its reply box share one solid sheet, with the hills
-   and the grid in the margins either side. 982px is the 832px lane plus the
-   room the shell keeps for message times, so the lane stays centred in the
-   sheet. The sheet is drawn on the transcript and the composer themselves,
-   each one end of it, and it runs off the window's foot. The shell paints
-   #content and .chat, which would hide the margins. */
+/* Pin the light to the foot of the tabs so it follows a wrapped title.
+   The lettering and buttons stay above it. */
+:root[data-synthwave] #tabbar {
+  position: relative; isolation: isolate;
+}
+:root[data-synthwave] #tabbar::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none; inset: auto 0 0; height: 94px;
+  opacity: var(--synthwave-beam);
+  background:
+    radial-gradient(ellipse 12% 10% at 50% 102%, #ffe66d, transparent),
+    radial-gradient(ellipse 18% 24% at 50% 108%, #ff9150, transparent),
+    radial-gradient(ellipse 27% 54% at 50% 111%, #ff3fa4, rgb(255 63 164 / .49) 48%, transparent),
+    radial-gradient(ellipse 48% 94% at 50% 118%, rgb(180 45 255 / .63), transparent);
+}
+@media (max-width: 1249px) {
+  :root[data-synthwave] #tabbar::before { opacity: calc(var(--synthwave-beam) * .75); }
+}
+@media (max-width: 1109px) {
+  :root[data-synthwave] #tabbar::before { opacity: calc(var(--synthwave-beam) * .42); }
+}
+
 :root[data-synthwave] #content:has(> .chat) { background: none; }
 :root[data-synthwave] .chat { background: none; }
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  :root[data-synthwave] .chat { --chat-pane: min(100cqw - 30px, 982px); }
+  :root[data-synthwave] .chat { --chat-pane: var(--synthwave-pane); }
   :root[data-synthwave] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
-    border-inline: 1px solid var(--synthwave-sheet-edge);
     background: var(--bg);
-    box-shadow: var(--synthwave-sheet-lift-side);
+  }
+}
+/* Match the transcript's time gutter on both edges, including the wider
+   phone layout. Chat drops that gutter at 640px. */
+@media (min-width: 641px) {
+  :root[data-synthwave] .chat-scroll { padding-right: var(--chat-left); }
+  :root[data-synthwave] :is(.chat-reviews, .chat-composer) {
+    padding-right: calc(var(--chat-left) + var(--chat-scrollbar, 0px));
+  }
+}
+@media (min-width: 1110px) {
+  :root[data-synthwave] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
+    border-inline: 1px solid var(--synthwave-rim);
   }
   :root[data-synthwave] .chat > .chat-body {
-    margin-top: 12px;
-    border-top: 1px solid var(--synthwave-sheet-edge);
-    border-radius: var(--synthwave-sheet-radius) var(--synthwave-sheet-radius) 0 0;
-    box-shadow: var(--synthwave-sheet-lift);
+    border: 1px solid transparent; border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    background:
+      linear-gradient(var(--bg) 0 0) padding-box,
+      radial-gradient(ellipse 49% 24% at 50% 0, #ff9150, color-mix(in srgb, #ff3fa4 60%, var(--synthwave-rim)) 39%, var(--synthwave-rim)) border-box var(--bg);
   }
-  /* The transcript is positioned, so its shadow would fall across the reply
-     box below it. Positioned as well, the lower pieces paint after it. */
-  :root[data-synthwave] .chat > :is(.chat-reviews, .chat-composer) { position: relative; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-synthwave] #content:has(> .chat), :root[data-synthwave] .chat { background: var(--bg); }
 }
+:root[data-synthwave] .chat-md table { background: var(--bg); }
 :root[data-synthwave] .chat-md th { background: var(--chip); }
-:root[data-synthwave] :is(.chat-fold, .chat-working, .chat-steps-toggle, .chat-files-title) { letter-spacing: .01em; }
-:root[data-synthwave] .chat-composer-info {
-  font: 600 10px/1.6 var(--synthwave-font); letter-spacing: .12em; text-transform: uppercase;
+:root[data-synthwave] .chat-md :not(pre) > code { color: var(--purple); border: 0; }
+:root[data-synthwave] .chat-row-user:not(.is-queued) .chat-bubble:not(.is-shell) {
+  max-width: 83%; text-wrap: pretty;
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-synthwave] #head > h2 { text-wrap: balance; }
+  :root[data-synthwave] .chat-row-user:not(.is-queued) .chat-bubble:not(.is-shell) { max-width: 94%; }
 }
 
 /* Controls whose own cursor already says drag, busy or unavailable keep it,
@@ -501,7 +486,6 @@
 :root[data-synthwave] #empty {
   text-align: center;
   font-style: italic; letter-spacing: .06em;
-  text-shadow: var(--synthwave-title-shadow);
 }
 /* Decorative text below uses the `content: "…" / ""` alternative so screen
    readers skip it; the first declaration is the fallback for engines that
@@ -541,25 +525,16 @@
   -webkit-mask: var(--synthwave-art-spark) center / 100% 100% no-repeat;
   mask: var(--synthwave-art-spark) center / 100% 100% no-repeat;
 }
-/* The land shows on two screens only. On the new-run screen it is the
-   whole sunset, moving. Beside a transcript it is the hills and the floor,
-   holding still. Anywhere else there is reading to do and it stays away:
-   answer mode stands in for the transcript and letters its hints straight
-   onto the page, so its card (.am-card) sends the land away too. */
+/* One drawing fits both screens. A new conversation uses the full width,
+   while Chat clips each bank to the space left by the reading pane.
+   Answer mode prints its hints directly on the page, so keep it clear. */
 .synthwave-land { display: none; position: absolute; inset: 0; }
 :root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-land,
-:root[data-synthwave]:has(#content > .chat):not(:has(#head[hidden], .am-card)) .synthwave-land { display: block; }
+:root[data-synthwave]:has(#content > .chat):not(:has(#head[hidden], .am-card)) .synthwave-land { display: grid; }
 :root[data-synthwave]:not(:has(#new-view:not([hidden]))) .synthwave-show { display: none; }
-.synthwave-haze { left: 0; right: 0; bottom: var(--synthwave-floor); height: min(560px, 100% - var(--synthwave-floor)); background: var(--synthwave-haze); }
-/* By day the haze is printed: two screens of dots, coarser toward the ground. */
-.synthwave-haze::before, .synthwave-haze::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; }
-.synthwave-haze::before {
-  height: 230px; background: var(--synthwave-dots-fine);
-  -webkit-mask-image: linear-gradient(transparent, #000 60%); mask-image: linear-gradient(transparent, #000 60%);
-}
-.synthwave-haze::after {
-  height: 110px; background: var(--synthwave-dots-bold);
-  -webkit-mask-image: linear-gradient(transparent, #000 70%); mask-image: linear-gradient(transparent, #000 70%);
+.synthwave-haze {
+  inset: auto 0 var(--synthwave-floor); height: min(560px, 100% - var(--synthwave-floor));
+  background: var(--synthwave-haze);
 }
 .synthwave-glow {
   left: 50%; bottom: calc(var(--synthwave-floor) - 334px * var(--synthwave-k));
@@ -595,12 +570,20 @@
   width: calc(2800px * var(--synthwave-k)); height: calc(100px * var(--synthwave-k)); margin-left: calc(-1400px * var(--synthwave-k));
   background: var(--synthwave-ridge) center / 100% 100% no-repeat;
 }
-.synthwave-range {
-  bottom: var(--synthwave-floor); height: calc(190px * var(--synthwave-k));
-  background: center / 100% 100% no-repeat; filter: var(--synthwave-range-shadow);
+.synthwave-left { --synthwave-city: var(--synthwave-art-city-left); --synthwave-palm: var(--synthwave-art-palm-2); --synthwave-sapling: var(--synthwave-art-palm-1); }
+.synthwave-right { --synthwave-city: var(--synthwave-art-city-right); --synthwave-palm: var(--synthwave-art-palm-1); --synthwave-sapling: var(--synthwave-art-palm-2); }
+.synthwave-range::after {
+  content: ""; position: absolute; inset: 0;
+  background: var(--synthwave-city) center bottom / 100% 100% no-repeat;
+  opacity: var(--synthwave-city-opacity);
 }
-.synthwave-range.synthwave-left { left: calc(-70px * var(--synthwave-k)); width: calc(620px * var(--synthwave-k)); background-image: var(--synthwave-range-left); }
-.synthwave-range.synthwave-right { right: calc(-70px * var(--synthwave-k)); width: calc(640px * var(--synthwave-k)); background-image: var(--synthwave-range-right); }
+:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-range {
+  width: 42%; height: min(34%, 295px * var(--synthwave-k)); bottom: var(--synthwave-floor);
+  -webkit-mask-image: linear-gradient(to var(--synthwave-fade), #000 79%, transparent);
+  mask-image: linear-gradient(to var(--synthwave-fade), #000 79%, transparent);
+}
+.synthwave-left { left: 0; --synthwave-fade: right; }
+.synthwave-right { right: 0; --synthwave-fade: left; }
 .synthwave-horizon {
   left: 0; right: 0; bottom: calc(var(--synthwave-floor) - 1px); height: 2px;
   background: var(--synthwave-horizon-line); box-shadow: var(--synthwave-horizon-glow);
@@ -670,12 +653,86 @@
   left: 18%; top: 9%; width: 110px; height: 1.5px; border-radius: 2px; rotate: 24deg; opacity: 0;
   background: linear-gradient(90deg, transparent, #fff);
 }
-/* Settings' Themes card paints this stylesheet in a small model of the shell:
-   a sidebar and the new-run screen but no tab bar, and no scenery layer
-   because nothing runs in it. There the sunset is two still drawings on the
-   main column: the sun between the hills, and the floor in front of them.
-   Both keep below the line under the composer, which is printed straight
-   onto the sky. */
+/* The quiet side of the causeway. The bands in the small sun are fixed.
+   Put the scenery in the outer columns, avoiding a second calculation of
+   the pane width when WebKit zooms a wide window. */
+:root[data-synthwave]:has(#head:not([hidden])) #synthwave-set {
+  background: var(--synthwave-chat-sky);
+}
+:root[data-synthwave]:has(#head:not([hidden])) #synthwave-set::before {
+  content: ""; position: absolute; inset: 0;
+  background: var(--synthwave-stars); opacity: .48;
+  -webkit-mask-image: linear-gradient(transparent, #000 20%, transparent 70%);
+  mask-image: linear-gradient(transparent, #000 20%, transparent 70%);
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-land {
+  grid-template: 100% / minmax(0, 1fr) var(--synthwave-pane) minmax(0, 1fr);
+  --synthwave-floor: 27.2%;
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-floor {
+  height: var(--synthwave-floor); transform: none;
+  background: linear-gradient(#4b164f, var(--synthwave-asphalt) 16%, #08021a);
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-shine {
+  background: linear-gradient(rgb(255 63 164 / .19), transparent 12%, rgb(138 63 252 / .09) 57%, transparent);
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-range {
+  position: relative; grid-area: 1 / 1; min-width: 0; overflow: hidden; z-index: 1;
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-right { grid-column: 3; }
+:root[data-synthwave]:has(#content > .chat) .synthwave-range::after {
+  inset: auto 0 var(--synthwave-floor); width: 100%; aspect-ratio: 200 / 220; max-height: 25%;
+  background-image: linear-gradient(transparent 85%, rgb(255 63 164 / .19)), var(--synthwave-city);
+}
+:root[data-synthwave]:has(#content > .chat) .synthwave-right::before {
+  content: ""; position: absolute; left: 48%; bottom: 31%; transform: translateX(-50%);
+  width: min(76%, 136px, 18vh); aspect-ratio: 1; border-radius: 50%;
+  background:
+    linear-gradient(transparent 40%, var(--synthwave-gap) 40% 41%, transparent 41% 49%, var(--synthwave-gap) 49% 50%,
+      transparent 50% 58%, var(--synthwave-gap) 58% 60%, transparent 60% 67%, var(--synthwave-gap) 67% 70%,
+      transparent 70% 76%, var(--synthwave-gap) 76% 79%, transparent 79% 84%, var(--synthwave-gap) 84% 88%,
+      transparent 88% 92%, var(--synthwave-gap) 92% 96%, transparent 96%),
+    linear-gradient(#fff9be, #ffe66d 26%, #ff9150 57%, #ff3fa4 78%, #b42dff);
+  --synthwave-gap: rgb(52 21 106 / .58);
+  box-shadow: 0 0 48px rgb(255 145 80 / .58), 0 0 92px rgb(255 63 164 / .52);
+}
+.synthwave-road { display: none; }
+:root[data-synthwave]:has(#content > .chat) .synthwave-road {
+  display: block; position: absolute; z-index: 1; inset: auto 0 0; height: var(--synthwave-floor);
+  background:
+    radial-gradient(ellipse 85% 10% at 107% 0, rgb(255 145 80 / .72), transparent 94%),
+    linear-gradient(to bottom right, rgb(19 8 55 / .65) 49%, transparent 50%) top / 100% 46% no-repeat,
+    linear-gradient(rgb(255 63 164 / .17), transparent 94%);
+}
+.synthwave-left .synthwave-road { --synthwave-stripe: #ec50b7; }
+.synthwave-right .synthwave-road { --synthwave-stripe: #739fed; transform: scaleX(-1); }
+.synthwave-stripes {
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--synthwave-stripe) 32%, transparent) 40%, var(--synthwave-stripe));
+  -webkit-mask: var(--synthwave-art-stripes) center / 100% 100% no-repeat;
+  mask: var(--synthwave-art-stripes) center / 100% 100% no-repeat;
+}
+.synthwave-right .synthwave-road::before { left: 7%; transform: translateX(-50%) scaleX(-1); }
+.synthwave-right .synthwave-road::after { left: 47%; transform: translateX(-50%); }
+.synthwave-road::before, .synthwave-road::after {
+  content: ""; position: absolute; bottom: 87%; left: 10%; width: min(109%, 204px); aspect-ratio: 1.1;
+  transform: translateX(-50%); background: var(--synthwave-asphalt);
+  -webkit-mask: var(--synthwave-palm) center / contain no-repeat;
+  mask: var(--synthwave-palm) center / contain no-repeat;
+}
+.synthwave-road::after {
+  bottom: 98%; left: 54%; width: min(39%, 78px); transform: translateX(-50%) scaleX(-1);
+  -webkit-mask-image: var(--synthwave-sapling); mask-image: var(--synthwave-sapling);
+}
+@media (max-height: 660px) {
+  .synthwave-road::before { width: min(85%, 128px); }
+}
+@media (max-width: 1300px), (max-height: 660px) {
+  .synthwave-road::after { display: none; }
+}
+
+/* The theme picker uses a script-free model of the shell without tabs.
+   Reuse the full sunset's buildings, sun and floor at preview scale. */
 :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::before,
 :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::after {
   content: ""; position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none;
@@ -683,8 +740,8 @@
 :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::before {
   bottom: 50px; height: 150px;
   background:
-    var(--synthwave-range-left) left -40px bottom / 248px 76px no-repeat,
-    var(--synthwave-range-right) right -40px bottom / 256px 76px no-repeat,
+    var(--synthwave-art-city-left) left bottom / 39% 106px no-repeat,
+    var(--synthwave-art-city-right) right bottom / 39% 106px no-repeat,
     var(--synthwave-ridge) center bottom / 1120px 40px no-repeat,
     var(--synthwave-sun-still) center bottom / 104px 70px no-repeat,
     var(--synthwave-haze);
@@ -696,8 +753,7 @@
 /* The scene moves on the new-run screen only, where nobody is reading.
    A band of the sun and a line of the floor rest where their turn starts,
    and a star, a cloud and a palm rest in the middle of theirs, so with
-   animations off, and beside a transcript, the same picture is there and
-   holds still. */
+   animations off the same picture holds still. */
 :root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-star {
   animation: var(--synthwave-twinkle) var(--dur) ease-in-out var(--delay) infinite alternate;
 }
@@ -832,7 +888,19 @@
   15% { opacity: 1; }
   100% { translate: calc(-50% + var(--dx, 0px)) calc(-50% + var(--dy, -60px)); scale: 1.15 1; opacity: 0; }
 }
-/* A phone has no margins for scenery: the page is plain there. */
+/* The phone keeps its native navigation row and touch targets. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-synthwave] main:has(#head:not([hidden]))::before {
+    background: var(--synthwave-chat-sky) center top / 100% 100vh no-repeat;
+    height: calc(100% + var(--orc-safe-top, 0px));
+  }
+}
+@media (max-height: 500px) and (pointer: coarse) {
+  /* The title can truncate, but a partial ticket number is misleading. */
+  :root[data-synthwave] #head #links { flex-shrink: 0; }
+  :root[data-synthwave] #tabbar { position: absolute; }
+}
+
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #synthwave-set { display: none; }
   :root[data-synthwave] body:has(> #run-sidebar) { background: var(--bg); }
@@ -840,6 +908,9 @@
 }
 @media (forced-colors: active), print {
   #synthwave-scene, #synthwave-set { display: none; }
+  :root[data-synthwave] #tabbar::before { display: none; }
+  :root[data-synthwave] #tabs button.active { text-decoration: underline; text-underline-offset: 4px; }
+  :root[data-synthwave] .run.active { border-color: Highlight; }
   :root[data-synthwave] body:has(> #run-sidebar)::before,
   :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::before,
   :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::after { display: none; }
@@ -953,10 +1024,11 @@
   --answer-mode-trim-height: 4px;
   --answer-mode-on-accent: var(--synthwave-on-accent);
   --answer-mode-glow: color-mix(in srgb, var(--synthwave-pink) 18%, transparent);
-  --run-row-radius: var(--synthwave-card-radius);
+  --run-row-radius: 8px;
   --tab-radius: 6px;
   --composer-radius: 12px;
-  --chat-bubble-radius: 10px;
+  --chat-bubble-radius: 12px 12px 4px 12px;
+  --chat-bubble-user-bg: var(--synthwave-reply);
   --card-radius: 10px;
   --dialog-radius: 12px;
   /* The swamp's fireflies and mist have no place in this sky. */

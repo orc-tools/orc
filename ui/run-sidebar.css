@@ -6,37 +6,123 @@ aside {
 }
 #shell-nav, #sidebar-toggle, #sidebar-backdrop, #sidebar-close { display: none; }
 /* Focus mode (ui/js/focus-mode.js) swaps Hide sidebar for Leave Focus mode. */
-:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit) {
+#sidebar-head #qa-browser-btn, #sidebar-collapse, #focus-mode-exit {
   display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
   background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
-:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit):hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
-:is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-:root:not([data-focus-mode]) #focus-mode-exit, [data-focus-mode] #sidebar-collapse, #qa-browser-btn[hidden] { display: none; }
-/* The phone drawer has its own toggle, so a saved collapse only narrows the
-   desktop sidebar. Two ids out-rank each theme's own box for the head, the
-   search row and the footer. The strip keeps Show sidebar and New
-   conversation at the top and Settings at the bottom, all one size.
-   While Hide or Show sidebar moves the divider (data-sidebar-motion, from
-   core.js), the sidebar keeps its open layout, its rows held at their open
-   width by the script and clipped by its moving edge, so the run names fade
-   in place instead of squeezing; the strip's layout lands when the motion
-   ends. */
+#sidebar-head #qa-browser-btn:hover, #sidebar-collapse:hover, #focus-mode-exit:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+#sidebar-head #qa-browser-btn:focus-visible, #sidebar-collapse:focus-visible, #focus-mode-exit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root:not([data-focus-mode]) #focus-mode-exit, [data-focus-mode] #sidebar-collapse, #sidebar-head #qa-browser-btn[hidden], #sidebar-head #qa-browser-btn .footer-caption { display: none; }
+#sidebar-runs-heading { display: none; font-size: 15px; font-weight: 600; line-height: 1.2; color: var(--heading); }
+/* Desktop sidebar layouts:
+   - Left navigation rail (default): a 2-column grid with the slim rail in
+     column 1 and the run list / header in column 2. Collapsing hides column 2
+     while keeping the rail visible (unless Keep rail is turned off or Focus
+     mode is active).
+   - Bottom bar / Focus mode / Keep rail off: collapses to the 44px strip
+     holding Show sidebar, New conversation and Settings. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  /* Set on the root, so a theme's scenery can start where the sidebar ends. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) { --nav-rail-width: 48px; }
+  :root[data-nav-position="left"][data-nav-labels="on"]:not([data-focus-mode]) { --nav-rail-width: 184px; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar {
+    --nav-rail-bg: color-mix(in srgb, var(--bg) 42%, var(--panel));
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto;
+    width: calc(var(--nav-rail-width) + 300px);
+    box-sizing: border-box;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > :not(#sidebar-footer) {
+    grid-column: 2;
+    min-width: 0;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #sidebar-head { grid-row: 1; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #search-wrap { grid-row: 2; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #search-scope { grid-row: 3; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #sidebar-status { grid-row: 4; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #list-frame { grid-row: 5; min-height: 0; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #sidebar-usage { grid-row: 6; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #radio-now { grid-row: 7; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    grid-column: 1;
+    grid-row: 1 / 9;
+    width: var(--nav-rail-width);
+    height: 100%;
+    min-height: 0;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar #sidebar-runs-heading { display: inline; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar :is(#logo-icon, #logo .logo-word) { display: none; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar #logo:not(:has(> :not([hidden], #logo-icon, .logo-word))) { display: none; }
+  /* The rail holds Gary, so his warnings and meeting snooze sit on the rail's
+     orc as they did on the header logo: js/sidebar-footer.js moves
+     #logo-warning and #orc-versions here, over the rail brand's icon. They
+     pass the pointer through, so the brand stays a link under them. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar { position: relative; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning {
+    --rail-logo-left: calc((var(--nav-rail-width) - 24px) / 2);
+    grid-column: 1; grid-row: 1; align-self: start; justify-self: start;
+    position: relative; z-index: 5; width: 24px; height: 24px;
+    margin: 15px 0 0 var(--rail-logo-left); pointer-events: none;
+  }
+  :root[data-nav-position="left"][data-nav-labels="on"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning { --rail-logo-left: 14px; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning #logo { width: 100%; height: 100%; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#orc-version-warning, #dev-servers-badge, #logo-meeting, #dev-servers, #meeting-mute) { pointer-events: auto; }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#orc-version-warning, #dev-servers-badge)::before {
+    inset: -3px -3px -18px -20px;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#orc-version-warning, #dev-servers-badge):not(:hover, [aria-expanded="true"]) {
+    background: var(--nav-rail-bg);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#orc-version-warning, #dev-servers-badge):is(:hover, [aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--yellow) 18%, var(--nav-rail-bg));
+  }
+  :root[data-nav-position="left"]:not([data-nav-labels="on"]):not([data-focus-mode]) aside#run-sidebar:has(> #logo-warning :is(#orc-version-warning, #dev-servers-badge):is(:hover, [aria-expanded="true"])) #rail-brand {
+    background: var(--button-hover);
+  }
+  /* The cards open beside the rail rather than over it. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#dev-servers, #meeting-mute) {
+    top: -5px; left: calc(var(--nav-rail-width) - var(--rail-logo-left) + 8px); margin-top: 0;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #logo-warning :is(#dev-servers, #meeting-mute)::before {
+    inset: 0 100% 0 -24px;
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > #orc-versions {
+    grid-column: 1 / -1; grid-row: 1 / -1;
+    position: absolute; top: 10px; left: calc(var(--nav-rail-width) + 8px);
+  }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar:has(> #logo-warning[data-meeting]) #rail-logo-icon { filter: grayscale(.85) brightness(.82); }
+
+  :root[data-nav-position="left"][data-sidebar-collapsed]:not([data-focus-mode]) aside#run-sidebar {
+    width: var(--nav-rail-width);
+  }
+  :root[data-nav-position="left"][data-sidebar-collapsed]:not([data-sidebar-motion]):not([data-focus-mode]) aside#run-sidebar {
+    grid-template-columns: auto;
+  }
+  :root[data-nav-position="left"][data-sidebar-collapsed]:not([data-sidebar-motion]):not([data-focus-mode]) aside#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions) {
+    display: none;
+  }
+
   [data-sidebar-collapsed] #run-sidebar { width: 44px; }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit),
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #search-wrap > :not(#new-btn),
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer > :not(#settings-btn) { display: none; }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#sidebar-head, #search-wrap, #sidebar-footer) {
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed] aside#run-sidebar {
+    width: 44px;
+  }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) aside#run-sidebar {
+    display: flex; flex-direction: column;
+  }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer),
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit),
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #search-wrap > :not(#new-btn),
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer > :not(#settings-btn) { display: none; }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#sidebar-head, #search-wrap, #sidebar-footer) {
     flex-direction: column; justify-content: center; margin: 0; padding: 0;
     border: 0; border-radius: 0; background: none; box-shadow: none;
   }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head { padding: 12px 0 4px; gap: 8px; }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer { margin-top: auto; padding: 6px 0; }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
-  [data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit) { color: var(--heading); }
-  [data-sidebar-motion] #run-sidebar { overflow: hidden; }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head { padding: 12px 0 4px; gap: 8px; }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-footer { margin-top: auto; padding: 6px 0; }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit, #new-btn) { width: 32px; height: 32px; border-radius: 8px; }
+  :root:is([data-nav-position="bottom"], [data-focus-mode])[data-sidebar-collapsed]:not([data-sidebar-motion]) #run-sidebar #sidebar-head :is(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit) { color: var(--heading); }
+  [data-sidebar-motion] #run-sidebar, [data-nav-motion] aside#run-sidebar { overflow: hidden; }
 }
 /* <orc-navbar> stacks below 20rem, taking three rows from this narrow
    drawer. Keep the header on one row and let the preview badge shrink. */
@@ -44,7 +130,7 @@ aside {
 #sidebar-head-slot { flex: 1 0 100%; min-width: 0; }
 #sidebar-head-slot[hidden] { display: none; }
 #sidebar-head > h1 {
-  margin: 0; font-size: 15px; flex: 1; min-width: 0;
+  margin: 0; font-size: 15px; flex: 1; min-width: min-content;
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
 }
 #sidebar-head > h1 svg { flex-shrink: 0; }
@@ -91,7 +177,7 @@ orc-chip[hidden] { display: none; }
 .link-switch[hidden] { display: none; }
 /* The same badge once there are three or more laptops: <orc-menu> owns the
    trigger button, restyled here into the .link-switch pill. */
-#link-menu { flex-shrink: 0; position: relative; --orc-menu-min-width: 200px; }
+#link-menu { flex-shrink: 0; position: relative; --orc-menu-min-width: 240px; }
 #link-menu[hidden] { display: none; }
 #link-menu::part(trigger) {
   max-width: 10rem; min-block-size: 0; block-size: auto; padding: 2px 8px; gap: 4px;
@@ -104,19 +190,80 @@ orc-chip[hidden] { display: none; }
 #link-menu.is-switching::part(trigger) { cursor: progress; border-color: var(--accent); }
 /* Its own padding, so the ellipsis clip clears the descenders. */
 #link-menu-shown { padding-block: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#link-menu button {
+:is(#link-menu, #nc-laptop) button {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; position: relative;
   font: inherit; font-size: 13px; padding: 7px 10px 7px 26px; border: none; border-radius: 6px;
   background: none; color: var(--heading); cursor: var(--orc-cursor-pointer, pointer);
 }
-#link-menu button:hover, #link-menu button:focus-visible { background: var(--chip); }
-#link-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-#link-menu button[aria-checked="true"]::before { content: '✓'; position: absolute; left: 9px; color: var(--accent-text); }
+#nc-laptop button:hover, #nc-laptop button:focus-visible { background: var(--chip); }
+#nc-laptop button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+#link-menu .link-local-lock:not([hidden]) { display: flex; flex: none; }
+#link-menu button[data-link-local-only] {
+  display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 4px 8px;
+  padding: 8px 10px; font-weight: 600; overflow-wrap: anywhere;
+}
+#link-local-hint {
+  grid-column: 1 / -1; color: var(--muted-strong); font: 400 12px/1.45 var(--orc-font-sans);
+}
+/* The switch drawn inside a menu item: the Link menu's This computer only and
+   the Address feedback menu's Proactive planning (chat-pr-card.js). */
+.menu-switch-track {
+  flex: none; width: 36px; box-sizing: border-box;
+  display: flex; padding: 2px; height: 20px; border-radius: var(--orc-radius-pill); background: var(--control-border);
+}
+.menu-switch-track::after { content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--panel); }
+[aria-checked="true"] .menu-switch-track { background: var(--orc-green); justify-content: flex-end; }
+#link-menu button[data-link-local-only]:focus-visible,
+#link-menu button[role="menuitemradio"]:focus { background: var(--chip); outline: 2px solid var(--focus); outline-offset: -2px; }
+:is(#link-menu, #nc-laptop) button[role="menuitemradio"][aria-checked="true"]::before { content: '✓'; position: absolute; left: 9px; color: var(--accent-text); }
 .link-menu-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.link-menu-indicator { display: contents; }
+.link-menu-unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.link-menu-name:has(+ .link-menu-indicator .link-menu-unread) { flex: 0 1 auto; }
+.link-menu-indicator:has(.link-menu-unread) + .link-menu-note { margin-left: auto; }
+.link-menu-input {
+  display: grid; place-items: center; flex: none; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--gate); color: var(--panel); font-size: 11px; line-height: 1; font-weight: 700;
+}
 .link-menu-note { flex-shrink: 0; font-size: 12px; color: var(--muted-strong); }
+#link-menu .link-menu-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
+#link-menu .link-menu-dot[hidden] { display: none; }
+#link-menu .link-menu-row { display: flex; align-items: center; border-radius: 6px; }
+#link-menu .link-menu-row:has(> .link-menu-vis) { gap: 2px; padding-right: 4px; }
+#link-menu .link-menu-row:focus-within { background: var(--chip); }
+#link-menu .link-menu-row > button[role="menuitemradio"] { flex: 1; min-width: 0; }
+#link-menu .link-menu-row:has(> .link-menu-vis) > button[role="menuitemradio"] { padding-right: 6px; }
+#link-menu .link-menu-row > button[role="menuitemradio"]:focus { background: none; }
+#link-menu .link-menu-row.is-hidden .link-menu-name { color: var(--muted-strong); }
+#link-menu button.link-menu-vis {
+  flex: none; width: 28px; height: 28px; padding: 0; display: grid; place-items: center;
+  border-radius: 4px; color: var(--muted-strong);
+}
+#link-menu .link-menu-row.is-hidden button.link-menu-vis { color: var(--text); }
+#link-menu button.link-menu-vis:hover, #link-menu button.link-menu-vis:focus-visible {
+  background: var(--panel); color: var(--heading);
+}
+#link-menu button.link-menu-vis:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+#link-menu button.link-menu-vis:disabled { opacity: .4; cursor: default; background: none; color: var(--muted-strong); }
+#link-menu .link-menu-sep { height: 1px; margin: 5px 6px; background: var(--border); }
+#link-menu .link-menu-label {
+  padding: 6px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted-strong);
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .link-switch, #link-menu::part(trigger), #link-menu button { min-width: 44px; min-height: 44px; }
+  #link-menu button.link-menu-vis { width: 44px; height: 44px; }
+  #link-menu .link-menu-note { flex-shrink: 1; overflow-wrap: anywhere; }
+}
 /* Settings' Linked laptops: one card per laptop, then a separate section
    for linking another one. */
 #link-card .settings-hint, #link-card .settings-note { margin: 0; }
+#link-run-list[hidden] { display: none; }
+.link-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.link-name > div { min-width: 0; flex: 1 1 150px; display: grid; gap: 4px; }
+.link-alias { margin-top: 6px; }
+.link-laptop [data-alias-cancel] { background: none; border-color: transparent; }
 .link-laptops:empty { display: none; }
 .link-laptop { font-size: 13px; }
 .link-laptop .orc-machine-name { color: var(--heading); }
@@ -143,9 +290,9 @@ orc-chip[hidden] { display: none; }
 .link-queue-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
 .link-found { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .link-found:empty { display: none; }
-.link-found li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+.link-found li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .link-found li.settings-note { display: block; }
-.link-found-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.link-found-name { flex: 1 1 160px; display: grid; min-width: 0; overflow-wrap: anywhere; }
 .link-code-value { font: 600 28px/1.2 "JetBrains Mono", monospace; letter-spacing: .2em; color: var(--heading); }
 /* the header is a flex row and the chip wraps its own text ("Isolate/d"),
    so the badge has to keep its width */
@@ -209,6 +356,47 @@ orc-chip[hidden] { display: none; }
 #filter-menu .filter-dot[hidden] { display: none; }
 #search { flex: 1; min-width: 60px; }
 #search-scope { margin: 0; padding: 0 18px 8px; color: var(--muted-strong); font-size: 12px; line-height: 1.4; }
+#search-filter-picker {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  padding: 0 8px 6px;
+}
+#search-filter-picker[hidden], #list[hidden] { display: none; }
+.search-filter-head {
+  margin: 0; padding: 4px 10px;
+  color: var(--muted-strong); font-size: 12px; font-weight: 500; line-height: 17px;
+}
+.search-filter-list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column;
+}
+.search-filter-option {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 8px 10px; border-radius: 6px;
+  color: var(--heading); font-size: 13px; font-weight: 500; line-height: 18px;
+  cursor: var(--orc-cursor-pointer, pointer);
+  user-select: none; -webkit-user-select: none;
+}
+.search-filter-option .project-icon { width: 16px; height: 16px; flex: none; }
+.search-filter-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--heading) 11%, transparent);
+}
+.search-filter-label {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.search-filter-sub {
+  flex: 0 1 auto; max-width: 45%; margin-left: auto;
+  color: var(--muted-strong); font-size: 12px; font-weight: 400; line-height: 16px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.search-filter-option[data-kind="age"] .search-filter-sub {
+  font-family: var(--orc-font-mono);
+}
+.search-filter-empty {
+  margin: 0; padding: 8px 10px;
+  color: var(--muted-strong); font-size: 13px; line-height: 18px;
+}
+.search-filter-empty[hidden] { display: none; }
 #sidebar-status { margin: 0; padding: 7px 12px; color: var(--red-text); font-size: 12px; border-bottom: 1px solid var(--border); }
 /* holds the Settled shelf, closed and open, over the list and outside the
    list's scroll, so the list's scrollbar never insets it. It clips, not
@@ -298,15 +486,13 @@ orc-chip[hidden] { display: none; }
 .settled-drawer #settled-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 0 10px; }
 @keyframes settled-drawer-in { from { transform: translateY(calc(100% - 36px)); } }
 @keyframes settled-drawer-out { to { transform: translateY(calc(100% - 36px)); } }
-@keyframes settled-scrim-in { from { opacity: 0; } }
-@keyframes settled-scrim-out { to { opacity: 0; } }
 @keyframes settled-row-in { from { opacity: 0; transform: translateY(12px); } }
 @keyframes settled-chevron-in { from { transform: rotate(180deg); } }
 @keyframes settled-chevron-out { from { transform: none; } }
 .settled-drawer.is-opening { animation: settled-drawer-in 340ms cubic-bezier(.22, 1, .36, 1) var(--drawer-t) both; }
 .settled-drawer.is-closing { animation: settled-drawer-out 240ms cubic-bezier(.55, 0, .8, .4) var(--drawer-t) both; }
-.settled-scrim.is-opening { animation: settled-scrim-in 340ms ease-out var(--drawer-t) both; }
-.settled-scrim.is-closing { animation: settled-scrim-out 240ms ease-in var(--drawer-t) both; }
+.settled-scrim.is-opening { animation: orc-fade-in 340ms ease-out var(--drawer-t) both; }
+.settled-scrim.is-closing { animation: orc-fade-out 240ms ease-in var(--drawer-t) both; }
 .settled-drawer.is-opening #settled-head .chevron svg { animation: settled-chevron-in 340ms cubic-bezier(.22, 1, .36, 1) var(--drawer-t) both; }
 .settled-drawer.is-closing #settled-head .chevron svg { animation: settled-chevron-out 240ms ease-in var(--drawer-t) both; }
 .settled-drawer.is-opening #settled-body > * {
@@ -321,6 +507,13 @@ orc-chip[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .settled-drawer, .settled-scrim, .settled-drawer * { animation: none !important; }
 }
+/* Rows below the fold taper into the sidebar above the Settled shelf and the
+   usage meters (sidebar-edge-cue.js sets the edge and the scrollbar's room). */
+#list-frame[data-fade-below]::after {
+  content: ""; position: absolute; left: 0; right: var(--list-fade-right, 0px); bottom: var(--list-fade-bottom, 0px);
+  height: 40px; z-index: 1; pointer-events: none;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--sidebar-surface, var(--panel)) 78%, transparent) 62%, var(--sidebar-surface, var(--panel)));
+}
 /* A run that needs you out of sight above or below: the list's edge fades
    into its state colour, and a chip on the edge scrolls to it
    (sidebar-edge-cue.js). Its containing block is #list-frame, and the script
@@ -330,7 +523,7 @@ orc-chip[hidden] { display: none; }
   --edge-cue-color: var(--orange);
   position: absolute; left: 0; right: 0; height: 72px; z-index: var(--z-sticky);
   display: flex; justify-content: center; pointer-events: none;
-  animation: edge-cue-in 220ms ease-out both;
+  animation: orc-fade-in 220ms ease-out both;
 }
 .edge-cue[data-edge="bottom"] {
   align-items: flex-end; padding-bottom: 10px;
@@ -357,14 +550,12 @@ orc-chip[hidden] { display: none; }
 .edge-cue-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted-strong); font-weight: 400; }
 .edge-cue-more { flex: none; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
 .edge-cue-more:empty { display: none; }
-@keyframes edge-cue-in { from { opacity: 0; } }
 /* The row a cue scrolled to lights up in its state colour and fades back. */
 .run.edge-cue-arrived::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: color-mix(in srgb, var(--edge-cue-color, var(--orange)) 18%, transparent);
-  animation: edge-cue-arrived 1400ms ease-out both;
+  animation: orc-fade-out 1400ms ease-out both;
 }
-@keyframes edge-cue-arrived { to { opacity: 0; } }
 /* empty list: filters or a search match nothing, or every run is settled */
 #filter-empty {
   flex: 1 0 auto; display: flex; flex-direction: column; align-items: center;
@@ -374,13 +565,6 @@ orc-chip[hidden] { display: none; }
 #filter-empty p { margin: 0; }
 #filter-empty p + p { margin-top: -8px; }
 #filter-empty strong { color: var(--text); font-weight: 500; }
-/* few-results hint: filters active, a handful of matches, more behind them */
-#filter-hint {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 16px 12px; text-align: center;
-  color: var(--muted-strong); font-size: 12px;
-}
-#filter-hint p { margin: 0; }
 .clear-filters {
   padding: 5px 12px; font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
   border: 1px solid var(--border); border-radius: 8px;
@@ -425,9 +609,36 @@ orc-chip[hidden] { display: none; }
   -webkit-user-select: none; user-select: none;
 }
 .run:hover { background: var(--run-row-hover-bg, color-mix(in srgb, var(--heading) 6%, transparent)); }
+/* Selection is a firmer fill with a hairline; a theme's own row shadow,
+   when it has one, stays in place of the hairline. */
 .run.active {
-  background: var(--run-row-active-bg, color-mix(in srgb, var(--heading) 11%, transparent));
+  background: var(--run-row-active-bg, color-mix(in srgb, var(--heading) 13%, transparent));
   border-color: var(--run-row-active-border-color, var(--run-row-border-color, transparent));
+  box-shadow: var(--run-row-shadow, inset 0 0 0 1px color-mix(in srgb, var(--heading) 18%, transparent));
+}
+/* A top-level run that needs you: a warm Gate Orange tint over the row's own
+   fill and a soft orange hairline, both deepening on hover and selection.
+   The hairline is an outline, so a theme's row shadow stays; a warning's red
+   and the focus ring take precedence. */
+.run.needs-you {
+  --needs-you-tint: color-mix(in srgb, var(--orange) 8%, transparent);
+  --needs-you-line: color-mix(in srgb, var(--orange) 30%, transparent);
+  background: linear-gradient(var(--needs-you-tint), var(--needs-you-tint)), var(--run-row-bg, transparent);
+  outline: 1px solid var(--needs-you-line); outline-offset: -1px;
+}
+.run.needs-you:hover {
+  --needs-you-tint: color-mix(in srgb, var(--orange) 12%, transparent);
+  background: linear-gradient(var(--needs-you-tint), var(--needs-you-tint)), var(--run-row-hover-bg, transparent);
+  --needs-you-line: color-mix(in srgb, var(--orange) 40%, transparent);
+}
+.run.needs-you.active {
+  --needs-you-tint: color-mix(in srgb, var(--orange) 14%, transparent);
+  --needs-you-line: color-mix(in srgb, var(--orange) 45%, transparent);
+  background: linear-gradient(var(--needs-you-tint), var(--needs-you-tint)), var(--run-row-active-bg, color-mix(in srgb, var(--heading) 13%, transparent));
+}
+.run:has(.run-link:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 /* Per-run warning state: red tint and hairline border with no drop shadow or
    side stripe, taking precedence over hover/active fills across themes. */
@@ -440,13 +651,37 @@ orc-chip[hidden] { display: none; }
   outline-offset: -1px !important;
   box-shadow: none !important;
 }
+#list .run.has-warning:has(.run-link:focus-visible) {
+  outline: 2px solid var(--focus) !important;
+  outline-offset: -2px !important;
+}
 .run-warning {
   margin: 5px 0 0; color: var(--red-text); font-size: 11.5px; font-weight: 500;
   line-height: 1.35; overflow-wrap: anywhere;
 }
+/* The project steps back so the run's title leads; the mix keeps it at AA. */
 .run-project {
   display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; padding-right: 62px;
-  color: var(--muted-strong); font-size: 12px; font-weight: 500;
+  color: color-mix(in srgb, var(--muted) 65%, var(--heading)); font-size: 12px; font-weight: 400;
+}
+.run-project:has(.run-laptop) { padding-right: 0; }
+.run-laptop {
+  display: inline-flex; gap: 4px; margin-left: auto; align-items: center; min-width: 0; max-width: 51%; font-weight: 400;
+}
+.run-laptop svg { flex: none; }
+.run-laptop span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Match Settle's hover and keyboard-focus selectors so the machine name hides
+   in place instead of shifting left; reserve Settle's width for short aliases. */
+.run:has(.settle-run) .run-laptop { justify-content: flex-end; min-width: 62px; }
+@media (hover: hover) {
+  .run:has(.settle-run):hover .run-laptop,
+  .run:has(.settle-run):has(:focus-visible) .run-laptop {
+    opacity: 0; pointer-events: none;
+  }
+}
+@media (hover: none) {
+  .run:has(.settle-run) .run-project:has(.run-laptop) { padding-right: 62px; }
+  .run:has(.settle-run) .run-laptop { min-width: 0; }
 }
 .run-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-icon {
@@ -480,8 +715,14 @@ orc-chip[hidden] { display: none; }
   color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* a project group already names the project, so its rows start with the
-   title — the row actions move onto that line */
-.run:not(:has(> .run-project)) .name { margin-top: 0; padding-right: 84px; }
+   title — the row actions move onto that line. They show on hover or keyboard
+   focus, which is when the title makes room for them; a touch screen shows
+   them always. */
+.run:not(:has(> .run-project)) .name { margin-top: 0; }
+.run:not(:has(> .run-project)):has(.settle-run):is(:hover, :has(:focus-visible)) .name { padding-right: 84px; }
+@media (hover: none) {
+  .run:not(:has(> .run-project)):has(.settle-run) .name { padding-right: 84px; }
+}
 .search-match {
   background: var(--accent-strong); border-radius: 4px;
   color: var(--bg); padding: 0 1px;
@@ -495,6 +736,7 @@ orc-chip[hidden] { display: none; }
   display: block; width: fit-content; max-width: 100%;
   color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px;
 }
+.run .run-plan-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
 /* A changed path is its own box, so "changed" stays and the path ends in an
    ellipsis; inline, WebKit scrolled a long one sideways instead. */
 .run .run-where:has(> code) { display: flex; gap: .3em; }
@@ -527,9 +769,11 @@ orc-chip[hidden] { display: none; }
 .harness-mark { display: inline-flex; flex: none; }
 .harness-mark svg { width: 14px; height: 14px; }
 .run-link { display: block; color: inherit; text-decoration: none; }
+.run .run-link:focus-visible { outline: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .dot.pulse { animation: dot-pulse 1.6s ease-in-out infinite; }
 @keyframes dot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+.needs-you-lamp { background: var(--orange); }
 .waiting-tag, .steps-tag { color: var(--gate); font-size: 11px; font-weight: 600; }
 .steps-tag { white-space: nowrap; }
 /* A run that stopped and has not been opened since. It is the loudest thing
@@ -717,8 +961,10 @@ orc-chip[hidden] { display: none; }
 .merged-tag { color: var(--purple-text); }
 .pushed-tag { color: var(--blue-text); }
 .live-tag { color: var(--green-text); }
-a.pushed-tag, a.live-tag { text-decoration: none; }
-a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
+a.merged-tag, a.pushed-tag, a.live-tag, a.state-tag { text-decoration: none; }
+a.merged-tag:hover { text-decoration: underline; }
+a.merged-tag:focus-visible, a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
+a.state-tag[data-task-wait]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
 #title .pushed-tag, #title .live-tag, #title .merged-tag { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 8px; border-radius: 999px; }
 #title .pushed-tag { color: color-mix(in srgb, var(--blue-text) 80%, var(--heading)); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 #title .live-tag { background: color-mix(in srgb, var(--green) 15%, transparent); }
@@ -896,6 +1142,20 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
   .evals-waiting { grid-template-columns: minmax(0, 1fr); }
   .evals-judge { justify-self: start; margin: 10px 0 0 26px; }
 }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .evals-page, .evals-pick-what { overflow-wrap: anywhere; }
+  .evals-scroll, .evals-compare-body .evals-file pre { overscroll-behavior-x: contain; }
+  .md .evals-board tbody th { min-width: 9em; }
+  .evals-board .evals-bar { width: 32px; }
+  .evals-file-path { white-space: normal; overflow-wrap: anywhere; }
+  .evals-page .evals-score, .evals-page .evals-action, .evals-page orc-button::part(button),
+  .evals-page .evals-verdict-actions .evals-action.is-quiet { min-height: 44px; white-space: normal; }
+  .evals-page .evals-lead > h1 { font-size: 20px; }
+}
+@media (max-width: 480px) {
+  .evals-pick-row { grid-template-columns: 16px minmax(0, 1fr); }
+  .evals-pick-score { grid-column: 2; }
+}
 /* A candidate's row actions, under its status. */
 .evals-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .evals-row-actions .evals-action {
@@ -934,9 +1194,8 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
 .evals-shot figcaption { margin-top: 4px; color: var(--muted-strong); font-size: 12px; }
 .evals-spinner {
   flex: none; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
-  animation: evals-spin .8s linear infinite;
+  animation: pending-spin .8s linear infinite;
 }
-@keyframes evals-spin { to { transform: rotate(360deg); } }
 .evals-skeleton { display: grid; gap: 10px; margin-top: 16px; }
 /* The shimmer is a band that slides across each bar: a transform, so the
    bars are not repainted on every frame. */
@@ -944,11 +1203,10 @@ a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid curren
 .evals-skeleton span::after {
   content: ""; position: absolute; inset: 0;
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 22%, var(--chip)), transparent);
-  transform: translateX(-100%); animation: evals-shimmer 1.6s linear infinite;
+  transform: translateX(-100%); animation: orc-sweep 1.6s linear infinite;
 }
 .evals-skeleton span:nth-child(2) { width: 82%; }
 .evals-skeleton span:nth-child(3) { width: 58%; }
-@keyframes evals-shimmer { to { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) {
   .evals-spinner { animation-duration: 2.4s; }
   .evals-skeleton span::after { animation: none; opacity: 0; }
@@ -980,8 +1238,20 @@ button.fork-tag:focus-visible { outline: 2px solid var(--focus); outline-offset:
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .pr-tag:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.pr-tag:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* the mark now leads the label (prChipContent), on either side of the
    chip's contents — a gap on the flex container spaces it whichever side
    it lands on, instead of a one-sided margin that assumed trailing. */
 .pr-tag-icon { flex: none; }
 .pr-tag-mark { font-size: 11px; line-height: 1; }
+/* The hover card on a reviewed PR chip (prReviewCardHtml): who has it, each
+   with their picture over their initials, so a picture that fails leaves them. */
+.chat-hover-card .pr-review-head { margin: 0 0 7px; color: var(--muted-strong); font-size: 11px; font-weight: 600; }
+.pr-review-people { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pr-review-person { display: flex; align-items: center; gap: 8px; color: var(--heading); font-size: 13px; font-weight: 600; }
+.pr-review-face {
+  position: relative; display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px;
+  overflow: hidden; border-radius: 50%; background: var(--chip); color: var(--muted-strong); font-size: 10px; font-weight: 700;
+}
+.pr-review-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.pr-review-more { color: var(--muted-strong); font-size: 12px; }

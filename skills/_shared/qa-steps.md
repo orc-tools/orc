@@ -27,7 +27,10 @@ orc-qa-steps publish --run-dir "$RUN_DIR" --input <steps.json>
 {
   "source": "pr-body",
   "steps": [
-    {"kind": "page", "title": "Report a message as phishing", "path": "/portal/inbox",
+    {"id": "report", "kind": "page", "title": "Report a message as phishing", "path": "/portal/inbox",
+     "setup": "Sign in as a client with an unread message.",
+     "checks": ["inbox"], "shots": ["Report phishing"],
+     "observed": "The banner appeared and the button was disabled.",
      "do": "Open the message from E Corp Billing and press **Report phishing**.",
      "expect": "A \"Reported to the SOC\" banner, and the button greyed out."},
     {"kind": "api", "title": "List e corp's newest phishing reports",
@@ -51,6 +54,12 @@ exception: a typed step given a seeded step's `id` keeps its result, so copy
 the `id` only onto the typed step that checks the same thing.
 
 ## Writing them
+
+- Use stable step ids so the QA tab and browser can share results and recordings.
+  Give prerequisites in `setup` and what you actually saw in `observed`.
+  Link only evidence that covers this step, using the exact `orc-check` ids
+  in `checks` and exact screenshot manifest labels in `shots`. Omit unknown
+  fields. An automated check never sets a person's verdict.
 
 - One action per step, in the order a person would do them, at most 20
   counting edge cases. Two to six is usual.

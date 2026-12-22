@@ -9,7 +9,7 @@
 .welcome-step { counter-increment: welcome; display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .welcome-step :is(.welcome-step-body, .welcome-done) > h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--heading); }
 .welcome-step :is(.welcome-step-body, .welcome-done) > h3::before { content: counter(welcome) ". "; color: var(--muted-strong); }
-.welcome-step :is(.welcome-step-body, .welcome-done, .welcome-restore-panel) > p { margin: 0; }
+.welcome-step :is(.welcome-step-body, .welcome-done) > p { margin: 0; }
 .welcome-step-body .settings-hint a { color: var(--accent-text); text-decoration: none; }
 .welcome-step-body .settings-hint a:hover { text-decoration: underline; text-underline-offset: .2em; }
 .welcome-step-body { display: grid; gap: 10px; }
@@ -17,24 +17,63 @@
 .welcome-done { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .welcome-done > p { flex: 1 1 auto; }
 .welcome-done > button { align-self: center; margin: -4px 0; }
-.welcome-project { display: flex; align-items: center; gap: 10px; }
+.project-default { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.project-default .settings-hint { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.welcome-project { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 /* Doubled class: .settings-btn-inline comes later in this file. */
-.settings-btn-inline.welcome-primary { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
-.settings-btn-inline.welcome-primary:not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: var(--bg); filter: brightness(1.08); }
-.welcome-restore {
-  justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none;
-  font: inherit; font-size: 12px; color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer);
+.settings-btn-inline:is(.welcome-primary, .connect-primary) { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
+.settings-btn-inline:is(.welcome-primary, .connect-primary):not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: var(--bg); filter: brightness(1.08); }
+.welcome-primary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.welcome-step-body[hidden], .welcome-done[hidden] { display: none; }
+/* Orc Connect, as Welcome and Settings share it. settings.css has its rows and
+   connect-pairing.css the prompt that approves a phone. */
+.connect-body, .connect-part, .connect-group:not([hidden]), .connect-setting { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.connect-setting { gap: 5px; }
+.connect-setting .settings-hint { padding-inline: 12px; }
+.connect-setting orc-checkbox + .settings-hint { padding-inline-start: 24px; }
+.connect-group { border-top: 1px solid var(--border); padding-top: 12px; }
+:is(.connect-body, .connect-admin) :is(h3, h4, p) { margin: 0; }
+.connect-body label { display: grid; gap: 4px; font-size: 13px; }
+.connect-body input {
+  box-sizing: border-box; min-width: 0; width: 100%; padding: 8px 10px;
+  border: 1px solid var(--control-border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font: inherit;
 }
-.welcome-restore svg { flex: none; transition: transform .15s ease; }
-.welcome-restore[aria-expanded="true"] svg { transform: rotate(90deg); }
-.welcome-restore:hover { text-decoration: underline; text-underline-offset: .2em; }
-.welcome-restore:focus-visible, .welcome-primary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.welcome-restore-panel { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
-.welcome-step-body[hidden], .welcome-done[hidden], .welcome-restore-panel[hidden] { display: none; }
+.connect-body input:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .connect-body input { min-height: 44px; font-size: 16px; }
+}
+.connect-body .settings-btn-inline { justify-self: start; }
+:is(.connect-body, .connect-admin) a:not(.settings-btn-inline, .cp-key) { color: var(--link); }
+:is(.connect-body, .connect-admin) a.settings-btn-inline { text-decoration: none; }
+.connect-body .settings-check { width: 100%; min-width: 0; }
+.connect-body [tabindex="-1"]:focus { outline: none; }
+.connect-body [tabindex="-1"]:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }
+/* Whose account a confirmation is about. */
+#account-confirm-desc:has(.confirm-face) { display: flex; align-items: center; gap: 12px; }
+.confirm-face { flex: none; border-radius: 50%; background: var(--chip); }
+/* What a change is doing, then how it went. The words change; the mark only repeats them. */
+.connect-note { display: flex; align-items: baseline; gap: 7px; }
+.connect-note[data-tone="ok"] { color: var(--green-text, var(--green)); }
+.connect-note[data-tone="error"] { color: var(--red-text, var(--red)); }
+.connect-note[data-tone="busy"]::before {
+  content: ""; flex: none; align-self: center; box-sizing: border-box; width: 11px; height: 11px;
+  border: 1.6px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent); border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .connect-note[data-tone="busy"]::before { animation: pending-spin .8s linear infinite; }
+}
+.welcome-foot .connect-body { flex: 1 1 16rem; }
+.welcome-foot:has([data-join]:not([hidden])) { align-items: start; }
+.welcome-foot:has([data-join]:not([hidden])) .connect-body { flex-basis: 100%; }
 .welcome-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.welcome-continue {
-  min-height: 40px; padding: 10px 18px; border: 0; border-radius: 8px; background: var(--accent); color: var(--bg);
-  font: inherit; cursor: var(--orc-cursor-pointer, pointer);
+.welcome-foot :is(.welcome-continue, [data-action="join"]) {
+  box-sizing: border-box; width: min(100%, 14em); min-height: 40px; padding: 9px 18px;
+  border-radius: 8px; font: inherit; cursor: var(--orc-cursor-pointer, pointer);
+}
+.welcome-continue { border: 1px solid transparent; background: var(--accent); color: var(--bg); }
+@media (pointer: coarse) {
+  .welcome-foot :is(.welcome-continue, [data-action="join"]) { min-height: 44px; }
 }
 /* Still used by the few buttons that stay native because they carry an
    accessible name or description on the element itself, which cannot reach
@@ -81,16 +120,16 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
    is per-dialog sizing, which the component exposes through
    --orc-dialog-max-width. */
 #queue-dialog, #queue-mode-dialog, #export-dialog, #delete-dialog, #project-delete-dialog, #view-delete-dialog, #account-confirm-dialog,
-#settle-confirm-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #add-project-dialog, #run-rename-dialog,
-#asset-rename-dialog, #asset-delete-dialog {
+#settle-confirm-dialog, #model-upgrade-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #add-project-dialog, #run-rename-dialog,
+#asset-rename-dialog, #asset-delete-dialog, #feedback-dialog {
   --orc-dialog-max-width: 480px;
 }
-#queue-mode-dialog { --orc-dialog-body-padding: 12px 16px 16px; }
+#queue-mode-dialog, #model-upgrade-dialog { --orc-dialog-body-padding: 12px 16px 16px; }
 #queue-mode-dialog > [slot="description"] { margin: 0; padding: 12px 16px 0; font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
-.queue-mode-body { display: flex; flex-direction: column; gap: 10px; }
+.queue-mode-body, #feedback-form { display: flex; flex-direction: column; gap: 10px; }
 .queue-mode-limit { max-width: 220px; }
 .queue-mode-label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
-.queue-mode-choices { display: flex; flex-direction: column; gap: 8px; }
+.queue-mode-choices, #export-list { display: flex; flex-direction: column; gap: 8px; }
 .queue-mode-choice {
   display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 12px;
   border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
@@ -121,7 +160,7 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 .queue-mode-hint { color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
 #queue-mode-error { margin: 0; }
 #queue-mode-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-#project-delete-dialog { --orc-dialog-max-width: 480px; max-height: min(82vh, 720px); }
+#project-delete-dialog { max-height: min(82vh, 720px); }
 #view-dialog { --orc-dialog-max-width: 520px; }
 /* Year in review: the card sits beside its data controls when there is room
    and stacks above them on narrow windows. The card SVG carries its own
@@ -141,7 +180,6 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #year-review-step { font-size: 13px; color: var(--muted-strong); font-variant-numeric: tabular-nums; text-align: center; }
 .year-review-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #year-review-paste { --orc-textarea-font-size: 12px; }
-#year-review-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 @media (min-width: 760px) {
   #year-review-body { grid-template-columns: 360px minmax(0, 1fr); }
   #year-review-period { grid-column: 1 / -1; }
@@ -164,15 +202,68 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #view-add-group { margin-bottom: 14px; }
 #view-actions { display: flex; width: 100%; gap: 10px; align-items: center; justify-content: flex-end; }
 #view-actions #view-delete { display: block; margin-right: auto; }
-#export-list {
-  display: flex; flex-direction: column; gap: 8px;
-  margin: 14px 0; max-height: 40vh; overflow-y: auto;
-}
+#export-list { margin: 14px 0; max-height: 40vh; overflow-y: auto; }
 /* the project path is the checkbox's own label now, so the monospace comes
    through the font token the element reads rather than a <code> beside it */
 #export-list orc-checkbox { --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 #export-list .export-count { color: var(--muted-strong); font-size: 12px; }
-#export-actions, #delete-actions, #project-delete-actions, #cancel-actions, #view-delete-actions, #account-confirm-actions, #asset-delete-actions, #settle-confirm-actions, #terminal-close-actions, #wt-cleanup-actions, #link-pr-actions, #add-project-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+#model-upgrade-actions, #year-review-actions, #export-actions, #delete-actions, #project-delete-actions,
+#cancel-actions, #view-delete-actions, #account-confirm-actions, #asset-delete-actions, #settle-confirm-actions,
+#terminal-close-actions, #wt-cleanup-actions, #link-pr-actions, .project-dialog-actions {
+  display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end;
+}
+#settle-confirm-dialog {
+  --orc-dialog-max-height: min(720px, calc(100vh - 32px));
+  --orc-dialog-max-height: min(720px, calc(100dvh - 32px));
+}
+#settle-confirm-dialog::part(body) {
+  display: flex; flex-direction: column; padding: 0; min-height: 0;
+}
+#settle-confirm-desc { padding: 0; }
+#settle-confirm-list {
+  padding: 16px; overflow-y: auto; overscroll-behavior: contain;
+  font-size: 14px; line-height: 1.4; overflow-wrap: anywhere;
+}
+#settle-confirm-list:focus-visible { outline-offset: -3px; }
+#settle-confirm-list h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--heading); }
+#settle-confirm-list h3 span { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+#settle-confirm-list section + section { margin-top: 16px; }
+#settle-confirm-list ul { list-style: none; margin: 0; padding: 0; }
+#settle-confirm-list li + li { margin-top: 12px; }
+#settle-confirm-list summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); font-size: 13px; padding-block: 8px; }
+.settle-title { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; color: var(--heading); }
+.settle-state {
+  flex: none; max-width: 42%; padding: 2px 8px; border-radius: 12px;
+  font-size: 11px; font-weight: 600; color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent);
+}
+.settle-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted-strong); font-size: 12px; line-height: 1.5; margin-top: 2px; }
+#settle-confirm-effect { flex: none; padding: 0 16px 16px; color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
+#settle-confirm-list[tabindex] { border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+#settle-confirm-effect p { margin: 0; }
+#settle-confirm-effect p:not([hidden]) ~ p { margin-top: 8px; }
+#settle-confirm-effect p:last-child { color: var(--text); }
+#settle-confirm-effect strong { color: var(--heading); font-weight: 600; }
+#settle-confirm-risk, #settle-confirm-change { margin: 0 16px 8px; flex: none; font-size: 13px; line-height: 1.5; font-weight: 600; }
+#settle-confirm-risk, .settle-terminal { color: var(--red-text); }
+#settle-confirm-risk.unknown, #settle-confirm-change { color: var(--yellow-text); }
+#settle-confirm-actions { width: 100%; align-items: center; }
+#settle-confirm-include { margin-right: auto; }
+@media (max-width: 445px), (pointer: coarse) {
+  #settle-confirm-dialog::part(header), #settle-confirm-dialog::part(footer) { padding-block: 8px; }
+  #settle-confirm-dialog::part(close) { width: 44px; height: 44px; }
+  #settle-confirm-actions { row-gap: 4px; }
+  #settle-confirm-include::part(label) { display: flex; align-items: center; min-height: 44px; }
+  #settle-confirm-actions orc-button::part(button) { min-height: 44px; padding-inline: 12px; }
+  .settle-title { gap: 8px; }
+}
+@media (max-height: 480px) {
+  #settle-confirm-dialog::part(header), #settle-confirm-dialog::part(footer) { padding-block: 4px; }
+  #settle-confirm-list { min-height: 56px; padding-block: 8px; }
+  #settle-confirm-effect { flex: 0 1 auto; max-height: 24vh; overflow: auto; padding-bottom: 8px; }
+  #settle-confirm-list[tabindex] { margin-bottom: 6px; }
+}
 /* the other modals get breathing room from an input/list between hint and
    actions; this dialog is hint-then-buttons, so space the row itself */
 #wt-cleanup-actions { margin-top: 16px; }
@@ -191,12 +282,10 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 /* Give feedback (Cmd+K): a slimmer header and footer than the other dialogs,
    since the message box is the whole point of it. */
 #feedback-dialog {
-  --orc-dialog-max-width: 480px;
   --orc-space-4: 8px;
   --orc-space-3: 8px;
   --orc-dialog-body-padding: 12px 16px 14px;
 }
-#feedback-form { display: flex; flex-direction: column; gap: 10px; }
 #feedback-hint, #feedback-sent, #feedback-status { margin: 0; }
 #feedback-hint { color: var(--text); font-size: 13px; line-height: 1.45; }
 #feedback-sent { color: var(--muted-strong); font-size: 12px; line-height: 1.45; }

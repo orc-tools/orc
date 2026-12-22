@@ -11,7 +11,7 @@ const LISTED_PROJECTS = 3;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 export const t3codeImportCardHtml = () => `
-    <div class="settings-card" data-settings-anchor="t3code-import" id="t3code-import-card" hidden>
+    <div class="settings-card" data-settings-anchor="t3code-import" data-section-icon="import" id="t3code-import-card" hidden>
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Migrate from t3code</legend>
       <div id="t3code-import" class="t3code-import" aria-live="polite"></div>

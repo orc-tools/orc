@@ -15,7 +15,9 @@ function mcpFrame(runId) {
   return { element: frame };
 }
 
-export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCutouts }) {
+export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCutouts, isActive = () => true }) {
+  const ac = new AbortController();
+  const { signal } = ac;
   const qa = { id: 'qa', label: 'QA step' };
   const items = new Map([[qa.id, qa]]);
   const counts = new Map();
@@ -149,6 +151,15 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     }
     return tab;
   }
+  // The tab of this kind already open, else a new one.
+  function reveal(kind) {
+    const existing = [...items.values()].find(item => item.kind === kind);
+    if (!existing) return open(kind);
+    select(existing);
+    existing.button.focus();
+    existing.focus?.();
+    return existing;
+  }
   function openCustom({ id, label, element, dispose, focus, selectTab = true } = {}) {
     if (!id || !element) return null;
     const existing = items.get(id);
@@ -192,10 +203,15 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     }
     event.stopPropagation();
   };
-  document.addEventListener('pointerdown', e => { if (!choices.hidden && !picker.contains(e.target)) toggle(false); });
+  document.addEventListener('pointerdown', e => { if (isActive() && !choices.hidden && !picker.contains(e.target)) toggle(false); }, { signal });
   picker.addEventListener('focusout', e => { if (!choices.hidden && !picker.contains(e.relatedTarget)) toggle(false); });
+  const dispose = () => {
+    ac.abort();
+    for (const item of items.values()) item.dispose?.();
+    items.clear();
+  };
   window.addEventListener('pagehide', event => {
-    if (!event.persisted) for (const item of items.values()) item.dispose?.();
-  });
-  return { place, open, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, hideQa, selectQa: () => select(qa) };
+    if (!event.persisted) dispose();
+  }, { signal });
+  return { place, open, reveal, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, hideQa, selectQa: () => select(qa), dispose };
 }

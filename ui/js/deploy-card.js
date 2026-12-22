@@ -2,14 +2,37 @@
 // and the window its log opens in.
 
 import { $, dateStamp, esc, relativeStamp } from './core.js';
+import { SITE_MARKS } from './agent-marks.js';
+import { MIN_CHEVRON } from './chat-pr-card.js';
 import { formatElapsed } from './chat-timeline.js';
-import { BUILD_LIVE, buildTitle, buildTone } from './pr-status.js';
+import { BUILD_LIVE, buildLink, buildTitle, buildTone, safeWebUrl } from './pr-status.js';
 
 const DEPLOY_TITLES = { queued: 'Waiting to deploy', running: 'Deploying', deployed: 'Deployed', failed: 'Deploy failed' };
 const DISMISSED_TITLE = 'Deploy failed · dismissed';
 const GITHUB_DEPLOY_URL_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:tree|commit|blob)\/[^\s"'<>]+$/;
 
+// Where a deploy plugin's tracker (ui/deploys.py) sends the site.
+const siteProvider = provider => {
+  const key = String(provider || '').toLowerCase();
+  return Object.hasOwn(SITE_MARKS, key) ? { name: SITE_MARKS[key][0], mark: SITE_MARKS[key][1] } : null;
+};
+const siteMarkHtml = provider => {
+  const found = siteProvider(provider);
+  return found ? `<span class="chat-deploy-mark" data-provider="${esc(String(provider).toLowerCase())}">${found.mark}</span>` : '';
+};
+const deployTitle = deploy => {
+  const to = deploy.state === 'running' && siteProvider(deploy.provider)?.name;
+  return to ? `Deploying to ${to}` : DEPLOY_TITLES[deploy.state] || 'Deploy';
+};
+
 const isDismissed = deploy => deploy.state === 'failed' && !!deploy.dismissedAt;
+export const deployAttemptKey = deploy => deploy
+  ? String(deploy.attemptId || deploy.finishedAt || deploy.startedAt || deploy.requestedAt
+    || [deploy.command, deploy.branch, deploy.commit, deploy.exitCode]
+      .filter(part => part !== undefined && part !== null && part !== '').join('|')
+    || 'current')
+  : '';
+const deployMinKey = deploy => `deploy-min:${deployAttemptKey(deploy)}`;
 
 function deployTook(deploy) {
   const took = Date.parse(deploy.finishedAt) - Date.parse(deploy.startedAt);
@@ -70,8 +93,16 @@ function deployWhereHtml(deploy) {
 
 // What ran and where: "sh tools/web/deploy.sh · on main at 5f0abf2", with
 // GitHub links for tracked script paths, the branch and the commit when known.
+// A plugin's site shows its name and its page at the provider instead.
 function deployCommandHtml(deploy) {
   if (!deploy.command) return '';
+  const provider = siteProvider(deploy.provider);
+  if (provider && deploy.site) {
+    const details = safeWebUrl(deploy.detailsUrl);
+    return siteMarkHtml(deploy.provider) + [esc(deploy.site), deployWhereHtml(deploy),
+      details && `<a class="chat-deploy-link is-whole" href="${esc(details)}" target="_blank" rel="noopener noreferrer">Open in ${provider.name} ↗</a>`]
+      .filter(Boolean).join(' · ');
+  }
   return [deployCommandTextHtml(deploy), deployWhereHtml(deploy)].filter(Boolean).join(' · ');
 }
 
@@ -90,7 +121,9 @@ function deployEnded(deploy) {
 // how it ended, so it can fix the cause in the project's checkout. Orc runs
 // the deploy itself, so the agent hands the rerun back to Retry deploy.
 export function deployFixRequest(deploy) {
-  const ran = deploy.command && [`It ran \`${deploy.command}\` in the project's own checkout`, deployWhere(deploy),
+  const provider = siteProvider(deploy.provider)?.name;
+  const ran = deploy.command && [provider && deploy.site ? `It deployed \`${deploy.site}\` to ${provider}`
+    : `It ran \`${deploy.command}\` in the project's own checkout`, deployWhere(deploy),
     Number.isInteger(deploy.exitCode) && `and ended with exit ${deploy.exitCode}`].filter(Boolean).join(' ');
   return [
     'The Deploy after merge failed. Find out why and fix it.',
@@ -102,15 +135,34 @@ export function deployFixRequest(deploy) {
   ].filter(Boolean).join('\n\n');
 }
 
-function safeWebUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return '';
-  try {
-    const parsed = new URL(value.trim());
-    if (['https:', 'http:'].includes(parsed.protocol) && parsed.hostname && !parsed.username && !parsed.password) {
-      return parsed.href;
+// Whether a prompt matches this failed deploy's Fix it request.
+export function isDeployFixPrompt(text, deploy) {
+  if (!deploy || deploy.state !== 'failed' || deploy.dismissedAt) return false;
+  if (typeof text !== 'string') return false;
+  return text.trim() === deployFixRequest(deploy).trim();
+}
+
+// Whether the active (unsettled) turn in `items` was started to fix this failed
+// deploy, and the deploy has not failed again since that prompt was sent.
+export function isDeployFixTurn(items, deploy) {
+  if (!Array.isArray(items) || !items.length) return false;
+  if (!deploy || deploy.state !== 'failed' || deploy.dismissedAt) return false;
+  const deployAt = Date.parse(deploy.finishedAt || deploy.startedAt || deploy.requestedAt || '');
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item) continue;
+    if (item.kind === 'turn-end' || item.kind === 'interrupt') return false;
+    if (item.kind === 'user') {
+      if (isDeployFixPrompt(item.text, deploy)) {
+        const promptAt = Date.parse(item.at || '');
+        if (Number.isFinite(deployAt) && Number.isFinite(promptAt) && deployAt > promptAt) return false;
+        return true;
+      }
+      if (!item.steer) return false;
     }
-  } catch (_) { /* ignore invalid URLs */ }
-  return '';
+    if ((item.kind === 'notice' && item.turn === true) || item.kind === 'handoff') return false;
+  }
+  return false;
 }
 
 function deployLiveLinkHtml(url) {
@@ -120,14 +172,19 @@ function deployLiveLinkHtml(url) {
 }
 
 // Deploying with its clock, then Deployed or Deploy failed with when it
-// ended and how long it took. A failure shows
-// the end of the log, Retry deploy, Fix it (when the run's agent takes a
-// message) and Dismiss; a dismissed one shrinks to a grey line that keeps
-// Show log and Retry deploy.
-export function deployRowHtml(deploy, { canFix = false, liveUrl = '' } = {}) {
+// ended and how long it took. A failure shows the end of the log, Retry
+// deploy, Fix it (when the run's agent takes a message) and Dismiss, and its
+// head collapses it to one line without dismissing it; a dismissed one shrinks
+// to a grey line that keeps Show log and Retry deploy.
+export function deployRowHtml(deploy, { canFix = false, liveUrl = '', expanded = new Set() } = {}) {
   const button = (className, action, label) => `<button type="button" class="${className}" data-chat-action="${action}" data-focus-key="${action}">${label}</button>`;
   const logButton = (className, label) => deploy.log && button(className, 'deploy-log', label);
-  const head = (title, meta) => `<div class="chat-deploy-head"><span class="chat-deploy-dot" aria-hidden="true"></span><span class="chat-deploy-title">${title}</span>${meta.length ? `<span class="chat-deploy-meta">${meta.join(' · ')}</span>` : ''}</div>`;
+  const head = (title, meta, toggleKey = '', minimized = false) => {
+    const toggle = toggleKey
+      ? `<button type="button" class="chat-pr-min" data-toggle="${esc(toggleKey)}" data-focus-key="toggle:${esc(toggleKey)}" aria-expanded="${!minimized}" aria-label="${minimized ? 'Show' : 'Minimize'} deploy details">${MIN_CHEVRON}</button>`
+      : '';
+    return `<div class="chat-deploy-head"${toggleKey ? ` data-toggle="${esc(toggleKey)}"` : ''}><span class="chat-deploy-dot" aria-hidden="true"></span><span class="chat-deploy-title">${title}</span>${meta.length ? `<span class="chat-deploy-meta">${meta.join(' · ')}</span>` : ''}${toggle}</div>`;
+  };
   if (isDismissed(deploy)) {
     const links = [logButton('chat-deploy-link', 'Show log'), button('chat-deploy-link', 'deploy-retry', 'Retry deploy')].filter(Boolean);
     return `<div class="chat-row chat-row-deploy is-failed is-dismissed">
@@ -136,6 +193,8 @@ export function deployRowHtml(deploy, { canFix = false, liveUrl = '' } = {}) {
   }
   const live = deploy.state === 'queued' || deploy.state === 'running';
   const failed = deploy.state === 'failed';
+  const minKey = failed ? deployMinKey(deploy) : '';
+  const minimized = failed && expanded.has(minKey);
   const finished = deployFinished(deploy);
   const meta = live ? [] : [finished && deployWhenHtml(finished), ...deployOutcome(deploy).map(esc)].filter(Boolean);
   if (deploy.state === 'running' && deploy.startedAt) {
@@ -149,11 +208,11 @@ export function deployRowHtml(deploy, { canFix = false, liveUrl = '' } = {}) {
   const command = deployCommandHtml(deploy);
   const covered = deploy.coveredBy
     ? `<p class="chat-deploy-note">One deploy covered this run and <a href="#${encodeURIComponent(deploy.coveredBy)}">${esc(deploy.coveredByTitle || deploy.coveredBy)}</a>, merged close together.</p>` : '';
-  return `<div class="chat-row chat-row-deploy is-${esc(deploy.state)}"${failed ? ' role="alert"' : live ? ' role="status"' : ''}>
-    ${head(DEPLOY_TITLES[deploy.state] || 'Deploy', meta)}
-    ${command ? `<div class="chat-deploy-cmd chat-mono" translate="no">${command}</div>` : ''}${covered}
+  return `<div class="chat-row chat-row-deploy is-${esc(deploy.state)}${minimized ? ' is-minimized' : ''}"${failed ? ' role="alert"' : live ? ' role="status"' : ''}>
+    ${head(deployTitle(deploy), meta, minKey, minimized)}
+    ${minimized ? '' : `${command ? `<div class="chat-deploy-cmd chat-mono" translate="no">${command}</div>` : ''}${covered}
     ${failed && deploy.tail ? `<pre class="chat-deploy-log chat-mono">${esc(deploy.tail)}</pre>` : ''}
-    ${failed ? `<div class="chat-deploy-actions">${button('chat-action is-primary', 'deploy-retry', 'Retry deploy')}${canFix ? button('chat-action', 'deploy-fix', 'Fix it') : ''}${logButton('chat-action', 'Show full log') || ''}${button('chat-deploy-dismiss', 'deploy-dismiss', 'Dismiss')}</div>` : ''}
+    ${failed ? `<div class="chat-deploy-actions">${button('chat-action is-primary', 'deploy-retry', 'Retry deploy')}${canFix ? button('chat-action', 'deploy-fix', 'Fix it') : ''}${logButton('chat-action', 'Show full log') || ''}${button('chat-deploy-dismiss', 'deploy-dismiss', 'Dismiss')}</div>` : ''}`}
   </div>`;
 }
 
@@ -166,7 +225,7 @@ export function buildProgressHtml(build, now = Date.now()) {
   const remaining = build.estimate - elapsed;
   const time = [formatElapsed(elapsed * 1000) + ' elapsed'];
   if (live && remaining > 0) time.push('about ' + Math.max(1, Math.round(remaining / 60)) + 'm left');
-  const url = safeWebUrl(build.details);
+  const link = buildLink(build);
   const slug = build.slug || '';
   const sha = build.sha || '';
   const commit = /^[\w.-]+\/[\w.-]+$/.test(slug) && /^[0-9a-f]{40,64}$/.test(sha)
@@ -177,7 +236,7 @@ export function buildProgressHtml(build, now = Date.now()) {
   return `<div class="chat-row chat-row-deploy chat-build-progress is-${tone}${live ? ' chat-build-live' : ''}">
     <div class="chat-deploy-head"><span class="chat-deploy-dot" aria-hidden="true"></span><span class="chat-deploy-title" role="status">${esc(buildTitle(build))}</span>
     <span class="chat-deploy-meta">${esc(time.join(' · '))}</span></div>
-    <div class="chat-deploy-cmd chat-mono">${[...source, commit].join(' · ')}${url ? ` · <a class="chat-deploy-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">View deployment</a>` : ''}</div>
+    <div class="chat-deploy-cmd chat-mono">${siteMarkHtml(provider)}${[...source, commit].join(' · ')}${link ? ` · <a class="chat-deploy-link" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${esc(link.label)}</a>` : ''}</div>
     ${build.lines?.length ? `<pre class="chat-deploy-log chat-mono">${esc(build.lines.join('\n'))}</pre>` : ''}
   </div>`;
 }
@@ -200,7 +259,7 @@ export function openDeployLog(runId, deploy) {
   const log = $('deploy-log-text');
   openedFor = runId;
   meta.className = `is-${deploy.state}${isDismissed(deploy) ? ' is-dismissed' : ''}`;
-  meta.querySelector('[data-deploy-state]').textContent = `${isDismissed(deploy) ? DISMISSED_TITLE : DEPLOY_TITLES[deploy.state] || 'Deploy'}. `;
+  meta.querySelector('[data-deploy-state]').textContent = `${isDismissed(deploy) ? DISMISSED_TITLE : deployTitle(deploy)}. `;
   meta.querySelector('[data-deploy-facts]').innerHTML = [deployCommandHtml(deploy), ...deployEnded(deploy).map(esc)].filter(Boolean).join(' · ');
   log.textContent = deploy.log;
   $('deploy-log-status').textContent = '';

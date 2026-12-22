@@ -39,9 +39,15 @@ Leaving Orchestrate on is safe only while fan-out stays small:
   applying a settled edit) the cheapest listed model at low effort. Keep the
   stronger model and higher effort for implementation and judgment. A routed
   role already has its model: choose only its effort, inside the route's range.
-- Keep implementation inline unless the plan has truly separate pieces that
-  share no files. Shared files, an order between steps, or work that fits in
-  one context all mean inline.
+- When `routes` lists `implementation`, the user chose an Implementer: hand it
+  the code instead of writing it yourself, however tightly coupled it is. Use
+  one task when the work shares files or must go in order. Check the commits
+  that come back, send real problems back to it, and make only trivial
+  corrections yourself. If that route is `unavailable`, write the code inline
+  and say so.
+- With no `implementation` route: Keep implementation inline unless the plan
+  has truly separate pieces that share no files. Shared files, an order between
+  steps, or work that fits in one context all mean inline.
 - Tell every coding worker to commit each time its targeted tests pass, so a
   usage-limit failure loses only the work since the last green commit.
 

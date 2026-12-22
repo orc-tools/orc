@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 import question_media
 import run_lifecycle
+import ship_when_done
 
 
 SCHEMA_VERSION = 1
@@ -40,6 +41,9 @@ QUESTION_META_KEYS = frozenset({
     # A No project run's answer stays No project, so a follow-up that asks
     # for work continues it with no project rather than looking for one.
     "noProject", "workspace",
+    # Runs opened via `orc-start-run` keep provenance across question answers
+    # so `orc-start-run --list` still finds them after publication.
+    "openedByRun",
 })
 # A question run's route survives publication only when the run's output is
 # the answer itself: a finished flashcard still needs its route for its
@@ -734,12 +738,14 @@ def launch_delivery_matches(consent, run_id, meta, prompt_digest):
             and consent.get("mainRepoPath") == os.path.realpath(meta.get("mainRepoPath") or ""))
 
 
-def has_launch_delivery(run_dir, meta):
+def has_launch_delivery(run_dir, meta, config_dir=None):
     root = Path(run_dir)
+    consent = ship_when_done.launch_delivery_record(run_dir, config_dir=config_dir)
+    if not isinstance(consent, dict):
+        return False
     try:
-        consent = json.loads((root / LAUNCH_DELIVERY).read_bytes())
         digest = hashlib.sha256((root / "inputs/start-prompt.txt").read_bytes()).hexdigest()
-    except (OSError, ValueError):
+    except OSError:
         return False
     return launch_delivery_matches(consent, root.name, meta, digest)
 
@@ -1109,6 +1115,9 @@ def _continue_question_locked(config_dir, resolved, canonical, message):
     set_aside = os.path.join(run_dir, ANSWERED_LAUNCH_DELIVERY)
     if os.path.lexists(consent):
         os.replace(consent, set_aside)
+    prior_launch_consent = ship_when_done.launch_delivery_record(run_dir, config_dir=config_dir)
+    if prior_launch_consent is not None:
+        ship_when_done.clear_launch_delivery(run_dir, config_dir=config_dir)
     meta.pop("outcome", None)
     if canonical is None:
         workspace = run_workspace(run_dir)
@@ -1135,6 +1144,8 @@ def _continue_question_locked(config_dir, resolved, canonical, message):
         if continued:
             run_lifecycle.write_locked(Path(meta_path), original, expected=meta, caller="restore question",
                                        original_bytes=original_bytes)
+        if prior_launch_consent is not None:
+            ship_when_done.record_launch_delivery(run_dir, prior_launch_consent, config_dir=config_dir)
         if os.path.lexists(set_aside) and not os.path.lexists(consent):
             os.replace(set_aside, consent)
         raise
@@ -1180,6 +1191,16 @@ def plan_group_spans_repos(row):
         and row["planRepos"] > 1
 
 
+def plan_row_steps(row):
+    """The plan steps a launch row builds: the steps of one repository that a
+    run builds together (`planCovers`), or else its one `planStep`."""
+    covers = row.get("planCovers")
+    if isinstance(covers, list) and covers and all(type(number) is int for number in covers):
+        return list(covers)
+    step = row.get("planStep")
+    return [step] if type(step) is int else []
+
+
 def plans_nesting_steps(runs, rows):
     """The plans whose step runs list beneath them: one whose steps span
     repositories, or one with two or more steps standing (a run launched and
@@ -1202,7 +1223,7 @@ def plans_nesting_steps(runs, rows):
                 continue
         elif state not in ("launching", "waiting"):
             continue
-        steps.setdefault(source, set()).add(row["planStep"])
+        steps.setdefault(source, set()).update(plan_row_steps(row))
     return nesting | {plan for plan, numbers in steps.items() if len(numbers) > 1}
 
 
@@ -1307,7 +1328,7 @@ def group_view(root_id, rows, metas):
         return None
     root = metas.get(root_id) or {}
     plan = root.get("route") == PLANNING_ROUTE
-    by_step = {row.get("planStep"): row for row in rows if type(row.get("planStep")) is int}
+    by_step = {step: row for row in rows for step in plan_row_steps(row)}
     spans = (len({row.get("planRepo") for row in rows if row.get("planRepo")}) > 1
              or any(plan_group_spans_repos(row) for row in rows))
     members = []
@@ -1336,6 +1357,7 @@ def group_view(root_id, rows, metas):
                  for step in row.get("waitsOn") or ()]
         members.append({
             "runId": child, "step": row.get("planStep"),
+            **({"steps": plan_row_steps(row)} if len(plan_row_steps(row)) > 1 else {}),
             "title": meta.get("title") or row.get("planStepTitle") or child or "",
             "repo": row.get("planRepo") or _repo_name(row.get("targetProject")),
             "state": state, "status": meta.get("status"), "phase": meta.get("phase"),

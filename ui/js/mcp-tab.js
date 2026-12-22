@@ -8,6 +8,7 @@ import { formatElapsed } from './chat-timeline.js';
 import { mcpErrorText, mcpEsc, mcpOutputHtml, mcpSame } from './mcp-output.js';
 
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
+import { SUBMIT_KEY } from './shortcuts.js';
 export { MCP_KEY, mcpTabAvailable };
 
 const MCP_SECTIONS = [
@@ -1075,7 +1076,7 @@ export function mcpSuggestHtml(prefix, hint, { suggesting = false, error = '', s
   const note = error ? `<p class="mcp-field-error mcp-suggest-note" id="${prefix}-suggest-note">${mcpEsc(error)}</p>`
     : suggested ? `<p class="mcp-suggest-note" id="${prefix}-suggest-note">Suggested by Claude Haiku. Check them before you call.</p>` : '';
   return `<div class="mcp-suggest">
-    <input type="text" id="${prefix}-hint" class="mcp-suggest-hint" data-mcp-hint value="${mcpEsc(hint || '')}" placeholder="What should they be for? (optional)" aria-label="What the suggested arguments should be for" autocomplete="off"${note ? ` aria-describedby="${prefix}-suggest-note"` : ''}>
+    <textarea rows="1" id="${prefix}-hint" class="mcp-suggest-hint" data-mcp-hint placeholder="What should they be for? (optional)" aria-label="What the suggested arguments should be for" autocomplete="off"${note ? ` aria-describedby="${prefix}-suggest-note"` : ''}>${mcpEsc(hint || '')}</textarea>
     <orc-button variant="ghost" size="compact" class="mcp-suggest-button" data-mcp-suggest${suggesting ? ' disabled' : ''}>${MCP_SPARKLE_ICON}${suggesting ? 'Suggesting…' : 'Suggest arguments'}</orc-button>
   </div>${note}`;
 }
@@ -1151,10 +1152,10 @@ function mcpPaintWork() {
     <div class="mcp-fields">${form}</div>
     <div class="mcp-run">
       <orc-button size="compact" class="mcp-submit" data-mcp-submit${busy ? ' disabled' : ''}>${busy ? MCP_BUSY_LABELS[section.key] : MCP_ACTION_LABELS[section.key]}</orc-button>
-      <span class="mcp-shortcut" aria-hidden="true">⌘↩</span>
+      <span class="mcp-shortcut" aria-hidden="true">${SUBMIT_KEY}</span>
     </div>
   </form>`);
-  for (const area of mcpView.work.querySelectorAll('textarea')) mcpGrow(area);
+  for (const area of mcpView.work.querySelectorAll('textarea:not([data-mcp-hint])')) mcpGrow(area);
 }
 
 function mcpPaintOutput() {

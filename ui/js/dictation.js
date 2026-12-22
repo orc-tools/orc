@@ -256,7 +256,7 @@ window.addEventListener('keydown', event => {
   if (!event.repeat) binding.toggle();
 }, true);
 
-// Browsers block the microphone on plain-HTTP pages such as http://<tailscale-ip>/, and Safari also hides speech recognition there.
+// Browsers block the microphone on plain-HTTP pages such as http://<local-ip>/, and Safari also hides speech recognition there.
 function needsHttps() {
   return !dictationBridge() && !window.isSecureContext;
 }
@@ -343,7 +343,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
       const httpsUrl = window.ORC_INSTANCE?.httpsUrl;
       binding.paint('idle', `Dictation needs HTTPS, and this page is open at ${location.origin}. ${httpsUrl
         ? `Open ${httpsUrl} instead`
-        : 'Open Orc at its https:// Tailscale address, shown on the host in Tailscale settings'}, then try again.`);
+        : 'Open Orc at its https:// Orc Connect address, shown on the host in Account & devices settings'}, then try again.`);
       return;
     }
     cancelDictation(null, 'Dictation cancelled.');
@@ -352,7 +352,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
       owner: owner(), draftText: area.value,
       start: area.selectionStart, end: area.selectionEnd, inserted: null, phase: 'preparing',
       bridge: dictationBridge() || browserDictationBridge(),
-      transcribingMessage: dictationBridge() ? 'Transcribing on your Mac…' : 'Transcribing in your browser…',
+      transcribingMessage: dictationBridge() ? (window.orcWindowsDictation ? 'Transcribing on this PC…' : 'Transcribing on your Mac…') : 'Transcribing in your browser…',
       observer: new MutationObserver(() => {
         if (activeDictation === session && !ownsDictationDraft(session)) cancelDictation(area, 'Dictation cancelled.');
       }),

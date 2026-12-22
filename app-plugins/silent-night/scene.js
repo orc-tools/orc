@@ -7,7 +7,7 @@ import { workshop } from './workshop.js';
 import skin from './factory.js';
 
 const look = {
-  words: { yeet: 'Merged', pr: 'PR opened', plan: 'Plan ready', clear: 'All settled' },
+  words: { yeet: 'Merged', pr: 'PR opened' },
   background: 'radial-gradient(ellipse at 50% 65%, light-dark(#f1f7fe,#304865), light-dark(#aec8de,#0c101a) 74%)',
   ink: 'light-dark(#122b40,#edf6fe)',
   glow: '0 2px 8px light-dark(#ffffffda,#0c101acc)',
@@ -24,7 +24,7 @@ const hand = (t, T) => ({ x: keys(t, T.x), y: keys(t, T.y), z: keys(t, T.z), rol
 // A lob from `a` to `b` that rises `height` above the straight line.
 const lob = (target, a, b, u, height) => target.set(mix(a.x, b.x, u), mix(a.y, b.y, u) + 4 * height * u * (1 - u), mix(a.z, b.z, u));
 
-// Shared spring-in entrance used by All settled, PR opened and Plan ready.
+// Spring-in entrance used by PR opened.
 const ENTRANCE = {
   y: [[.08, -4.2], [.5, .7, out], [.72, 0, fall], [.84, .16, out], [.96, 0, fall]],
   squash: [[.3, 1.2], [.5, 1.02], [.68, 1.1], [.75, .76], [.86, 1.1], [.98, .9], [1.1, 1]],
@@ -100,87 +100,8 @@ function garyAt(t, eye) {
   };
 }
 
-// All settled, lands at 1.45. Both spring up (0.08-1.0) and jump as the tree
-// lights (1.45-1.9). Gary gazes at it; Sheila scoops a snowball (2.1-2.65),
-// winds up and lobs it across the front of the tree (2.95-3.45). It bursts on
-// his hat; he turns on her, she giggles behind a mitten, he laughs (4.3) and
-// both wave (4.5 on). `in` points at the tree.
-const THROW = 2.95, SPLAT = 3.45;
-const BOTH = {
-  y: [[1.45, 0], [1.5, -.08], [1.66, .3, out], [1.9, 0, fall]],
-  squash: [[1.45, 1], [1.5, .85], [1.62, 1.15], [1.86, 1.05], [1.92, .82], [2.04, 1.06], [2.14, 1]],
-  cheer: [[1.48, 0], [1.62, 1, out], [1.86, 1], [2.05, 0]],
-  wave: [[4.45, 0], [4.7, 1, out], [5.4, 1], [5.6, .6]],
-};
-const HIM = {
-  y: [[3.45, 0], [3.5, -.1], [3.66, .06, out], [3.8, 0]],
-  squash: [[3.44, 1], [3.5, .8], [3.64, 1.08], [3.78, .96], [3.9, 1]],
-  in: [[1, .15], [1.45, .2], [2.1, .5], [3.45, .5], [3.62, .3], [3.85, .7, whip], [4.3, .65], [4.6, .1]],
-  nod: [[1.45, 0], [1.62, -.3], [2.1, -.26], [3.44, -.26], [3.5, .25, out], [3.7, 0]],
-  lean: [[3.44, 0], [3.5, -.16, out], [3.7, 0]],
-  lookIn: [[1.4, 0], [1.55, .7], [3.44, .7], [3.6, 0], [3.85, 1], [4.3, 1], [4.55, 0]],
-  lookY: [[1.4, 0], [1.55, .9], [3.44, .9], [3.6, 0]],
-  brow: [[1.4, 0], [1.6, .9, out], [2.2, .5], [3.44, .5], [3.5, -.6], [3.66, 1, out], [3.9, .9], [4, -.5], [4.3, -.5], [4.36, .6]],
-  scowl: [[1.4, .35], [1.6, -.5], [3.44, -.4], [3.5, .5], [3.66, -.8], [3.9, -.6], [4, 1.4], [4.3, 1.4], [4.36, -.5]],
-  smile: [[1.4, 1], [1.6, 1.5], [2.2, 1.2], [3.44, 1.2], [3.5, .3], [3.9, .3], [4, .2], [4.3, .2], [4.36, 1.7]],
-  open: [[1.45, 0], [1.6, 1, out], [2, .8], [2.3, 0], [3.44, 0], [3.66, .5], [3.95, .4], [4, 0], [4.3, 0], [4.36, 1, out]],
-  wide: [[3.6, 1], [3.68, 1.2, out], [3.95, 1.1], [4.05, 1]],
-  shut: [[3.44, 0], [3.48, 1], [3.6, 1], [3.66, 0]],
-  joy: [[4.34, 0], [4.38, 1]],
-  ears: [[1.5, 0], [1.62, .4, out], [2.1, .15], [3.44, .15], [3.5, -.6], [3.66, .5, out], [4, .1], [4.36, .3]],
-  hat: [[3.44, 0], [3.5, -.12], [3.7, .04], [3.85, 0]],
-};
-const HER = {
-  y: [[2.7, 0], [2.86, -.08], [2.96, .12, out], [3.1, 0, fall]],
-  squash: [[2.2, 1], [2.42, .86], [2.62, 1], [2.72, 1], [2.88, .88], [2.97, 1.12, out], [3.12, 1]],
-  in: [[1, .15], [1.45, .2], [2.1, .55], [2.36, .2], [2.62, .6], [2.86, .3], [2.97, .7, whip], [4.4, .6], [4.6, .1]],
-  nod: [[1.45, 0], [1.62, -.3], [2.1, -.1], [2.4, .3], [2.62, 0], [3.5, 0], [3.6, .12], [4.3, .1], [4.5, 0]],
-  lean: [[2.7, 0], [2.88, -.15], [2.97, .16, whip], [3.3, .06], [4.4, .08], [4.6, 0]],
-  lookIn: [[1.4, 0], [1.55, .7], [2.05, .7], [2.15, 1], [2.34, .2], [2.6, 1], [4.4, 1], [4.6, 0]],
-  lookY: [[1.4, 0], [1.55, .9], [2.05, .8], [2.15, .2], [2.38, -.9], [2.6, .1], [2.97, .1], [3.2, .5], [3.45, .2], [4.6, 0]],
-  brow: [[1.4, 0], [1.6, .9, out], [2.1, .3], [2.2, -.3], [2.86, -.5], [2.97, .6], [3.45, 1, out], [4.6, .5]],
-  scowl: [[1.4, .35], [1.6, -.5], [2.1, 0], [2.2, 1.6], [2.9, 1.8], [3, .5], [3.45, -.8]],
-  smile: [[1.4, 1], [1.6, 1.5], [2.1, 1.3], [2.2, 1.5], [2.86, .9], [3, 1.3], [3.45, 1.7]],
-  open: [[1.45, 0], [1.6, 1, out], [2, .8], [2.2, 0], [2.97, 0], [3.2, .4], [3.45, .9, out], [4.4, .8], [4.6, .6]],
-  wink: [[2.6, 0], [2.66, 1], [2.84, 1], [2.9, 0]],
-  joy: [[3.52, 0], [3.56, 1], [4.4, 1], [4.44, 0]],
-  ears: [[1.5, 0], [1.62, .4, out], [2.1, .15], [2.88, -.3], [2.97, .4, whip], [3.3, .1], [3.5, .3]],
-  // Her outer mitten: down to the snow, back up with a ball, out behind her, then through.
-  scoop: {
-    x: [[2.1, .92], [2.4, 1.2], [2.62, 1.1], [2.88, .82], [2.97, .95, whip], [3.2, .7, out], [3.6, .92]],
-    y: [[2.1, -1.05], [2.4, -1.95], [2.62, -.9], [2.88, -.55], [2.97, .3, whip], [3.2, .1, out], [3.6, -1.05]],
-    out: [[2.1, -.38], [2.4, -.2], [2.62, 0], [2.88, .75], [2.97, -.9, whip], [3.2, -.6], [3.6, -.38]],
-  },
-  // Her inner mitten comes up to hide the giggle.
-  hide: [[3.48, 0], [3.66, 1, out], [4.3, 1], [4.5, 0]],
-};
-
-function pairAt(t, side, T) {
-  const cheer = keys(t, BOTH.cheer), wave = keys(t, BOTH.wave), hide = T.hide ? keys(t, T.hide) : 0;
-  const giggle = (T.hide ? hide : range(t, 4.36, 4.5)) * Math.abs(Math.sin(15 * (t - 3.5)));
-  const swing = .6 * Math.sin(12 * (t - 4.5)) * wave;
-  let outer = { x: side * mix(.92, 1.38, wave), y: mix(-1.05, -.05, wave), z: .78, roll: -side * (mix(-.38, .25, wave) + swing) };
-  if (T.scoop && t < 3.6) outer = { x: side * keys(t, T.scoop.x), y: keys(t, T.scoop.y), z: .82, roll: -side * keys(t, T.scoop.out) };
-  let inner = { x: -side * .92, y: -1.05, z: .74, roll: side * .38 };
-  // Both mittens fly up for the cheer; her inner one later covers her mouth.
-  outer = { ...outer, x: mix(outer.x, side * 1.3, cheer), y: mix(outer.y, .2, cheer), roll: mix(outer.roll, -side * .5, cheer) };
-  inner = { x: -side * mix(mix(.92, 1.3, cheer), -.1, hide), y: mix(mix(-1.05, .2, cheer), -.72, hide) + .05 * giggle * hide, z: mix(.74, 1.02, hide), roll: side * mix(mix(.38, .5, cheer), .5, hide) };
-  const trail = side * (drift(T.lean, t) + drift(T.in, t, .16));
-  return {
-    turn: -side * keys(t, T.in), tilt: side * keys(t, T.lean) + .04 * giggle, nod: keys(t, T.nod),
-    squash: keys(t, ENTRANCE.squash) * keys(t, BOTH.squash) * keys(t, T.squash) - .05 * giggle,
-    lookX: -side * keys(t, T.lookIn), lookY: keys(t, T.lookY),
-    blink: Math.max(spike(t, 1), T.shut ? keys(t, T.shut) : 0), wink: T.wink ? keys(t, T.wink) : 0, joy: keys(t, T.joy),
-    wide: T.wide ? keys(t, T.wide) : 1, brow: keys(t, T.brow), scowl: keys(t, T.scowl),
-    smile: keys(t, T.smile), open: keys(t, T.open), ears: keys(t, ENTRANCE.ears) + keys(t, T.ears), hat: T.hat ? keys(t, T.hat) : 0,
-    pomZ: -2 * trail + .12 * swing + .4 * wobble(t, SPLAT, 16, 4), pomX: .5 * wobble(t, .75, 15, 4),
-    sway: -1.8 * trail + .25 * wobble(t, .8, 9, 3) + .12 * swing + .1 * giggle,
-    hands: side < 0 ? [outer, inner] : [inner, outer],
-  };
-}
-
-// PR opened and Plan ready: Sheila reacts around the arriving letter (keyed on
-// s = t - lands so both share one beat sheet), cheers as it lands, and waves.
+// PR opened: Sheila reacts around the arriving letter (keyed on
+// s = t - lands), cheers as it lands, and waves.
 const LETTER = {
   y: [[-1.2, 0], [-.95, -.08], [-.7, .12, out], [-.5, 0, fall], [-.22, -.1], [.04, .34, out], [.26, 0, fall]],
   squash: [[-1.2, 1], [-.95, .88], [-.75, 1.1, out], [-.5, .92], [-.38, 1], [-.22, .84], [-.02, 1.18, out], [.1, 1.04], [.28, .8], [.42, 1.08], [.55, 1]],
@@ -203,13 +124,13 @@ const LETTER = {
   },
 };
 
-function letterAt(t, lands, isPr, seen) {
+function letterAt(t, lands, seen) {
   const s = t - lands, cheer = keys(s, LETTER.cheer), wave = keys(s, LETTER.wave);
-  const joyAt = isPr ? .85 : .6;
+  const joyAt = .85;
   const joy = range(s, joyAt - .04, joyAt);
   const giggle = range(s, joyAt, joyAt + .15) * Math.abs(Math.sin(15 * (s - joyAt)));
   const swing = .6 * Math.sin(12 * (s - .65)) * wave;
-  const follow = seen ? range(s, -1.24, -1.1) * (1 - range(s, isPr ? .5 : .4, isPr ? .72 : .6)) : 0;
+  const follow = seen ? range(s, -1.24, -1.1) * (1 - range(s, .5, .72)) : 0;
   const lookX = mix(0, unit(seen ? seen.x / 1.4 : 0), follow);
   const lookY = mix(0, unit(seen ? seen.y / 1.2 : 0), follow);
   const inner = hand(s, LETTER.inner);
@@ -252,37 +173,26 @@ function play(container, name) {
   const cast = workshop();
   const { lands } = SCENES[name];
   const width = Math.min(1, camera.aspect * 1.28);
-  const merge = name === 'yeet', together = name === 'clear';
+  const merge = name === 'yeet';
   const { tree, tip, candles, tiers } = cast.fir();
-  const actors = together ? [cast.orc(false), cast.orc(true)] : [cast.orc(!merge)];
-  const letter = merge || together ? null : cast.letter(name === 'plan');
-  tree.position.set(together ? 0 : (merge ? 1.22 : -1.76) * width, .22, -1);
-  scene.add(tree, ...actors.map(actor => actor.root));
+  const gary = cast.orc(!merge);
+  const letter = merge ? null : cast.letter();
+  tree.position.set((merge ? 1.22 : -1.76) * width, .22, -1);
+  scene.add(tree, gary.root);
   if (letter) scene.add(letter);
-  const size = (together ? .83 : 1.06) * (.63 + .37 * width);
-  const gary = actors[0], sheila = actors[1];
+  const size = 1.06 * (.63 + .37 * width);
   const lumps = merge ? LUMPS.map(spec => ({ ...spec, mesh: cast.clump(spec.size), from: new Vector3(...spec.from), sit: new Vector3(...spec.sit) })) : [];
-  const ball = together ? cast.clump(.17) : null;
-  const flecks = merge || together ? createFlecks(scene, 18, cast.flake) : null;
-  for (const mesh of [...lumps.map(lump => lump.mesh), ball].filter(Boolean)) {
+  const flecks = merge ? createFlecks(scene, 18, cast.flake) : null;
+  for (const mesh of lumps.map(lump => lump.mesh)) {
     mesh.visible = false;
     scene.add(mesh);
   }
   const at = new Vector3(), crown = new Vector3(), eye = new Vector3();
 
   function place(t, seen) {
-    if (merge) {
-      gary.root.position.set((-1.85 + keys(t, GARY.x)) * width, 1.95 + keys(t, GARY.y), .28);
-      gary.root.scale.setScalar(size);
-      gary.pose(garyAt(t, seen));
-    } else if (together) {
-      actors.forEach(({ root, pose }, i) => {
-        const side = i ? 1 : -1, own = t - .12 * i, T = i ? HER : HIM;
-        root.position.set(side * 2.14 * width, 1.95 + keys(own, ENTRANCE.y) + keys(own, BOTH.y) + keys(t, T.y), .28);
-        root.scale.setScalar(size);
-        pose(pairAt(t, side, T));
-      });
-    }
+    gary.root.position.set((-1.85 + keys(t, GARY.x)) * width, 1.95 + keys(t, GARY.y), .28);
+    gary.root.scale.setScalar(size);
+    gary.pose(garyAt(t, seen));
   }
   // Where a point on an actor is, in the tree's own space.
   function where(point, target) {
@@ -301,10 +211,6 @@ function play(container, name) {
     spot.header = where(gary.crown, new Vector3());
     spot.header.y += .3;
   }
-  if (together) {
-    place(THROW);
-    spot.thrown = where(sheila.hands[1].grip, new Vector3()).add(tree.position);
-  }
   const top = new Vector3(0, 4.52, 0);
 
   function star(t) {
@@ -322,7 +228,7 @@ function play(container, name) {
     const settle = wobble(t, lands, 12, 5);
     if (letter) {
       const reach = smooth(range(t, lands - 1.24, lands));
-      const fly = name === 'pr' ? smooth(range(t, lands, lands + .91)) : 0;
+      const fly = smooth(range(t, lands, lands + .91));
       letter.position.set((.66 - reach * 1.15 - fly * 4) * width, 1.34 + reach * 1.46 + fly * 4.2, 1.25 + reach - fly * 4);
       letter.rotation.set(.28 * (1 - reach), -.39 * (1 - reach) + fly, .22 * (1 - reach) + .08 * settle - fly * .4);
       letter.scale.setScalar((.61 + .68 * reach - fly) * (.66 + .34 * width));
@@ -335,13 +241,12 @@ function play(container, name) {
       star(t);
       gary.root.updateMatrixWorld(true);
       place(t, gary.root.worldToLocal(eye.copy(tip.position).add(tree.position)));
-    } else if (together) place(t);
-    else {
+    } else {
       const s = t - lands;
-      actors[0].root.position.set(1.69 * width, 1.95 + keys(t, ENTRANCE.y) + keys(s, LETTER.y), .28);
-      actors[0].root.scale.setScalar(size);
-      actors[0].root.updateMatrixWorld(true);
-      actors[0].pose(letterAt(t, lands, name === 'pr', actors[0].root.worldToLocal(eye.copy(letter.position))));
+      gary.root.position.set(1.69 * width, 1.95 + keys(t, ENTRANCE.y) + keys(s, LETTER.y), .28);
+      gary.root.scale.setScalar(size);
+      gary.root.updateMatrixWorld(true);
+      gary.pose(letterAt(t, lands, gary.root.worldToLocal(eye.copy(letter.position))));
     }
 
     let size_ = .37 * (1 + .42 * settle);
@@ -376,18 +281,6 @@ function play(container, name) {
       }
       fling(flecks, t - SHAKE, crown, 3.4, .3, 3.4, .9, .6);
     }
-    if (together) {
-      scene.updateMatrixWorld(true);
-      gary.crown.getWorldPosition(crown);
-      crown.z += .25;
-      ball.visible = t > 2.45 && t < SPLAT;
-      if (t < THROW) sheila.hands[1].grip.getWorldPosition(ball.position);
-      else lob(ball.position, spot.thrown, crown, range(t, THROW, SPLAT), .62);
-      ball.position.z = Math.max(ball.position.z, .9);
-      ball.rotation.z = -9 * t;
-      ball.scale.setScalar(back(range(t, 2.45, 2.62), 2));
-      fling(flecks, t - SPLAT, crown, 2.8, .9, 3.4, .8);
-    }
     glow.position.copy(tip.position).add(tree.position);
     glow.position.z += .9;
     glow.intensity = 2 + lit * 5 + 5 * pulse(t, lands, lands + .55) + (merge ? 5 * pulse(t, HEADER - .03, HEADER + .2) : 0);
@@ -401,6 +294,4 @@ export default {
   factory: (container, options) => createFactory(container, skin, options),
   yeet: container => play(container, 'yeet'),
   pr: container => play(container, 'pr'),
-  plan: container => play(container, 'plan'),
-  clear: container => play(container, 'clear'),
 };

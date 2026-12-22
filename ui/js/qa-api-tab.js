@@ -5,6 +5,8 @@
 // Secret values never reach this page: a sign-in header names a secret in
 // Orc's Secrets and the server fills it in when it sends.
 
+import { secretStoreName } from './platform.js';
+
 const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const SHORT = { DELETE: 'DEL', OPTIONS: 'OPT', PATCH: 'PATCH' };
@@ -14,7 +16,8 @@ const CHEVRON_RIGHT = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4
 const SEARCH = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>';
 
 function readModel() {
-  try { return localStorage.getItem(MODEL_KEY) || ''; } catch { return ''; }
+  // Before Draft offered families it saved a release, such as claude-haiku-5-5.
+  try { return (localStorage.getItem(MODEL_KEY) || '').replace(/^claude-([a-z]+)-.*$/, '$1'); } catch { return ''; }
 }
 function saveModel(model) {
   try { localStorage.setItem(MODEL_KEY, model); } catch {}
@@ -544,7 +547,7 @@ export function createApiClient({ runId, chip = false }) {
         ${state.adding === index ? `<form class="api-addsecret" data-form="secret" data-row="${index}">
           <label>${escapeHtml(row.secret)}<input type="password" class="api-input mono" name="value" data-keep="secret" autocomplete="off" aria-label="Value of ${escapeHtml(row.secret)}"></label>
           <button type="submit" class="qa-btn">Save to Secrets</button><button type="button" class="qa-btn quiet" data-act="cancel-secret">Cancel</button>
-          <small>Kept in this Mac's Keychain. Every project and run can use it.</small></form>` : ''}`).join('');
+          <small>Kept in the ${secretStoreName()}. Every project and run can use it.</small></form>` : ''}`).join('');
     return `<div class="api-hrows">${rows}<div class="api-hrow">${tick(false, 'New header', 'disabled')}${inputHtml('data-new-header aria-label="New header name" placeholder="Header"', '', false)}<div class="api-input api-blank">Value</div><small></small></div></div>`;
   }
 

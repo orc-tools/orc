@@ -1,37 +1,46 @@
-// Phosphor's Factory floor (ui/yeet/factory.js): inside the mainframe, drawn
-// in vector strokes. The floor is a circuit board, the main agent's hacker
-// types before a CPU monolith on its socket, and every station is a part's
-// footprint with the part soldered on it (a chip, a coil or a memory board for
-// a worker; a capacitor, a resistor or a transistor for a subagent) and a
-// hacker, a bug or a little terminal beside it. Each station is wired to the
-// monolith by its own trace, and finished jobs come home on floppy disks. By
-// night it glows green on black; by day the same board is a pen plot on
-// greenbar paper. While the main agent works, a fan spins up on the board
-// for commands, scan lines sweep the monolith's face for reading, a
-// soldering iron works a joint for editing and three lights tick across the
-// lid for thinking; finished work piles up as chips in a parts tray.
-// app-plugins/README.md documents the parts.
+// The mainframe. Each station is a component wired to the CPU, and
+// finished jobs return along the traces on floppy disks.
 
 const pen = (p, width = 1.3, key = 'ink') => `stroke="${p[key]}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"`;
 
-// The hacker: a hood, a face and shades.
-const HACKER = p => `<path d="M-9.5 9.5C-9.5 2 -6 -1 0 -1C6 -1 9.5 2 9.5 9.5Z" fill="${p.body}" ${pen(p)}/>`
-  + `<path d="M-8 -3.5C-8 -10.5 -4.5 -13.5 0 -13.5C4.5 -13.5 8 -10.5 8 -3.5C8 0 4.5 2 0 2C-4.5 2 -8 0 -8 -3.5Z" fill="${p.body}" ${pen(p)}/>`
-  + `<ellipse cy="-4.5" rx="5" ry="4.6" fill="${p.face}"/>`
-  + `<rect class="ff-pulse" x="-5.4" y="-7" width="10.8" height="3.4" rx="1.2" fill="${p.shades}"/>`
-  + `<path d="M-2.5 5v4M2.5 5v4" stroke="${p.dim}" stroke-width="1"/>`;
+// The floor supplies the working and still states. Moving the hands out
+// of phase makes a keystroke legible even in a small station.
+function hacker(p, braided) {
+  const hands = [-1, 1].map(side =>
+    `<g class="ff-bob" style="animation-duration:.65s;animation-delay:${side * .16}s">`
+    + `<path d="M${side * 6} 5v5" ${pen(p, 4.5, 'lid')}/>`
+    + `<ellipse cx="${side * 6}" cy="10" rx="3" ry="2" fill="${p.face}" ${pen(p, 1, 'ink')}/></g>`).join('');
+  return `<path d="M-9 11Q-9 0 0 0T9 11Z" fill="${p.lid}" ${pen(p)}/>`
+    + `<path d="M-2 3.5v4M2 3.5v4" ${pen(p, 1, 'hot')}/>`
+    + `<g class="ff-sway" style="animation-duration:4.8s">`
+    + `<path d="M-7 -5L-13 -9Q-12 -3 -7 -2M7 -5L13 -9Q12 -3 7 -2" fill="${p.face}" ${pen(p, 1)}/>`
+    + `<circle cy="-6" r="8.7" fill="${p.lid}" ${pen(p)}/>`
+    + `<ellipse cy="-5" rx="7.3" ry="6.9" fill="${p.face}"/>`
+    + (braided ? `<path d="M6 -9Q0 -18 -7 -8L2 -12ZM-7 -6L-9 0L-8 5" ${pen(p, 3, 'body')}/><circle cx="-8" cy="5" r="1.5" fill="${p.amber}"/>` : '')
+    + `<rect x="-7" y="-8.5" width="14" height="5" rx="2" fill="${p.screen}"/>`
+    + `<path class="ff-pulse" d="M-3 -6.7v1.5M3 -6.7v1.5" ${pen(p, 1.7, 'shades')}/>`
+    + `<path d="M-4 -1l1 -2 1 2M2 -1l1 -2 1 2" fill="${p.hot}"/></g>${hands}`;
+}
 
-// A bug: a beetle on six legs.
-const BUG = p => `<path d="M-6.5 -1l-5.5 -3M-7.5 3h-5.5M-6.5 6.5l-4.5 3M6.5 -1l5.5 -3M7.5 3h5.5M6.5 6.5l4.5 3M-2.5 -9c-1 -3 -3 -4.5 -5.5 -4.5M2.5 -9c1 -3 3 -4.5 5.5 -4.5" fill="none" ${pen(p, 1.2)}/>`
-  + `<ellipse cy="2.5" rx="7.6" ry="7" fill="${p.body}" ${pen(p)}/><path d="M0 -2v11.5" ${pen(p, 1, 'dim')}/>`
-  + `<circle cy="-6" r="4.2" fill="${p.body}" ${pen(p)}/>`
-  + `<circle class="ff-pulse" cx="-1.8" cy="-6.4" r="1.2" fill="${p.shades}"/><circle class="ff-pulse" cx="1.8" cy="-6.4" r="1.2" fill="${p.shades}"/>`;
+function bug(p) {
+  const legs = [-1, 1].map(side =>
+    `<path class="ff-sway" style="animation-duration:.74s;animation-delay:${side * .185}s" `
+    + `d="M${side * 6} -1l${side * 5} -3M${side * 7} 3h${side * 5}M${side * 6} 6l${side * 5} 3" ${pen(p, 1.4)}/>`).join('');
+  return legs + `<ellipse cy="2" rx="7.6" ry="7.4" fill="${p.lid}" ${pen(p)}/><path d="M0 -2v11" ${pen(p, 1, 'dim')}/>`
+    + `<g class="ff-sway"><path d="M-2 -8q-1 -5 -6 -5M2 -8q1 -5 6 -5" fill="none" ${pen(p)}/>`
+    + `<circle cy="-6" r="4.5" fill="${p.screen}" ${pen(p)}/><path d="M-2 -6v1M2 -6v1" ${pen(p, 1.8, 'shades')}/></g>`;
+}
 
-// A terminal on two feet, a prompt for a face.
-const TERMINAL = p => `<path d="M-4 5v4.5M4 5v4.5M-6.5 9.5h5M1.5 9.5h5" fill="none" ${pen(p, 1.2)}/>`
-  + `<rect x="-10" y="-12" width="20" height="17" rx="3" fill="${p.body}" ${pen(p)}/>`
-  + `<rect x="-7" y="-9" width="14" height="10" rx="1.5" fill="${p.screen}"/>`
-  + `<path d="M-4.5 -6.5l2.6 2.4l-2.6 2.4" fill="none" ${pen(p, 1.3, 'shades')}/><path class="ff-pulse" d="M0.5 -1.6h4.2" ${pen(p, 1.4, 'shades')}/>`;
+function terminal(p) {
+  const boots = [-1, 1].map(side =>
+    `<path class="ff-bob" style="animation-duration:.92s;animation-delay:${side * .23}s" `
+    + `d="M${side * 4} 3v6h${side * 3}" fill="none" ${pen(p, 2)}/>`).join('');
+  return boots + `<g class="ff-sway" style="animation-duration:3.4s">`
+    + `<rect x="-10" y="-12" width="20" height="17" rx="3" fill="${p.lid}" ${pen(p)}/>`
+    + `<rect x="-7" y="-9" width="14" height="10" rx="1.5" fill="${p.screen}"/>`
+    + `<path d="M-4.5 -6.5l2.6 2.4l-2.6 2.4" fill="none" ${pen(p, 1.3, 'shades')}/>`
+    + `<path class="ff-pulse" d="M0.5 -1.6h4.2" ${pen(p, 1.4, 'shades')}/><circle cx="6" cy="3" r="1" fill="${p.amber}"/></g>`;
+}
 
 // The parts, each drawn about the middle of its foot.
 const PARTS = {
@@ -88,18 +97,18 @@ const openBook = p => `<polygon points="-11,8 2,3 2,15 -11,20" fill="${p.sheet}"
 export default {
   palette: {
     dark: {
-      ground: '#020904', band: '#03100a', groundTrace: '#0b2a14', shadow: 'rgba(57, 255, 106, 0.05)',
-      ink: '#39ff6a', dim: '#1b6e32', trace: '#145226', traceEdge: '#061a0c', hot: '#d2ffdc', amber: '#ffb03a',
-      board: '#04140a', boardWall: '#030c06', body: '#030c06', lid: '#0b2613', face: '#0e3018', shades: '#d2ffdc', screen: '#0b2613',
-      bookA: '#39ff6a', bookB: '#4fd8ff', bookC: '#d59bff', sheet: '#061a0c',
-      page: '#061a0c', pageEdge: '#39ff6a', post: '#39ff6a', crate: '#030c06', blip: '#ffb03a',
+      ground: '#060d08', band: '#071309', groundTrace: '#0b2a14', shadow: 'rgba(57, 255, 106, 0.05)',
+      ink: '#54f37b', dim: '#35834c', trace: '#145226', traceEdge: '#061a0c', hot: '#d2ffdc', amber: '#ffb03a',
+      board: '#04140a', boardWall: '#030c06', body: '#030c06', lid: '#0b2613', face: '#73c38b', shades: '#d2ffdc', screen: '#03100a',
+      bookA: '#54f37b', bookB: '#4fd8ff', bookC: '#d59bff', sheet: '#061a0c',
+      page: '#061a0c', pageEdge: '#54f37b', post: '#54f37b', crate: '#030c06', blip: '#ffb03a',
       ruin: '#020904', ruinEdge: '#1d4a2a', off: '#061a0c',
       mark: '#ff6b5e', markFill: '#3a0d0a',
     },
     light: {
-      ground: '#f1efdc', band: '#e3ecd3', groundTrace: '#c5d8bc', shadow: 'rgba(15, 91, 46, 0.1)',
+      ground: '#f4f2e4', band: '#edf0dc', groundTrace: '#c5d8bc', shadow: 'rgba(15, 91, 46, 0.1)',
       ink: '#0f5b2e', dim: '#7aa682', trace: '#9cc3a0', traceEdge: '#dfe9d0', hot: '#063a1b', amber: '#a35c00',
-      board: '#f8f6e8', boardWall: '#dbe6cc', body: '#fbfaf0', lid: '#dbe6cc', face: '#dbe6cc', shades: '#063a1b', screen: '#dbe6cc',
+      board: '#f8f6e8', boardWall: '#dbe6cc', body: '#fbfaf0', lid: '#dbe6cc', face: '#76be91', shades: '#caffde', screen: '#102a18',
       bookA: '#0f5b2e', bookB: '#00659e', bookC: '#7a3fb0', sheet: '#fbfaf0',
       page: '#fbfaf0', pageEdge: '#0f5b2e', post: '#0f5b2e', crate: '#fbfaf0', blip: '#a35c00',
       ruin: '#eeecd9', ruinEdge: '#9cb89f', off: '#e3ecd3',
@@ -141,7 +150,7 @@ export default {
         + `<rect x="-11" y="-41" width="22" height="20" fill="${p.lid}" ${pen(p)}/>`
         + `<rect class="ff-glow" x="-5.5" y="-36" width="11" height="10" fill="${p.hot}"/>${readout}</g>`,
       front: `<polygon points="-72,33 -40,33 -37,40 -75,40" fill="${p.body}" ${pen(p, 1.2)}/><path d="M-70 35.4h28M-71.5 37.8h31" stroke="${p.ink}" stroke-width="1.2" stroke-dasharray="2 2"/>`,
-      creature: [-56, 14], creatureScale: 1.5, lamps: [[-84, -8], [84, -8]], label: 72, rim: { rx: 92, ry: 44 },
+      creature: [-56, 15], creatureScale: 1.72, lamps: [[-84, -8], [84, -8]], label: 72, rim: { rx: 92, ry: 44 },
     };
   },
 
@@ -162,10 +171,10 @@ export default {
   // part is kept by a bug or a terminal.
   creature(kit, kind, spot) {
     const p = kit.palette;
-    if (kind === 'advisor') return TERMINAL(p);
-    if (!spot) return HACKER(p);
-    if (kind === 'subagent') return spot.index % 2 ? TERMINAL(p) : BUG(p);
-    return spot.index % 3 === 2 ? TERMINAL(p) : HACKER(p);
+    if (kind === 'advisor') return terminal(p);
+    if (!spot) return hacker(p, false);
+    if (kind === 'subagent') return spot.index % 2 ? terminal(p) : bug(p);
+    return spot.index % 3 === 2 ? terminal(p) : hacker(p, spot.index % 3 === 1);
   },
 
   // A footprint with nothing soldered on it, its outline broken.
@@ -208,7 +217,7 @@ export default {
         + `<circle r="8.4" fill="none" ${pen(p, 1, 'dim')}/>`
         + [[-7.6, -7.6], [7.6, -7.6], [-7.6, 7.6], [7.6, 7.6]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r=".9" fill="${p.dim}"/>`).join('')
         + `<g class="ff-spin" ${time(0.6, 0)}><path d="${blades}" fill="${p.lid}" ${pen(p, 1.1)}/><circle r="2.6" fill="${p.body}" ${pen(p, 1.1)}/></g>`;
-      return at(54, 24, fan) + `<rect class="ff-blink" ${time(0.3, 0)} x="-5.5" y="-30" width="11" height="10" fill="${p.hot}"/>`;
+      return at(54, 24, fan) + `<rect class="ff-pulse" ${time(1.2, 0)} x="-5.5" y="-30" width="11" height="10" fill="${p.hot}"/>`;
     }
     if (kind === 'read') {
       // Scan lines sweeping up the monolith's face.

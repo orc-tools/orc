@@ -54,8 +54,6 @@ OFF = {"off", "false", "no", "0", "disable", "disabled", "hide", "hidden"}
 SWITCH = {True: "On", False: "Off"}
 
 SETTINGS = {
-    "factoryVisuals": {"label": "Factory visuals", "store": "browser", "type": "bool", "default": True,
-                       "about": "the drawn Factory floor on runs", "aliases": ("factory", "factories", "3d")},
     "animations": {"label": "Animations", "store": "browser", "type": "bool", "default": True,
                    "about": "Orc's animations and transitions (off is Reduce animations)"},
     "sendOffs": {"label": "Send-offs", "store": "browser", "type": "bool", "default": False,
@@ -76,10 +74,13 @@ SETTINGS = {
     "fixRedMain": {"label": "Fix red main by itself", "store": "config", "type": "bool", "default": True,
                    "about": "one run Orc starts by itself to fix tests that fail on Orc's own main; it stops at Ship",
                    "aliases": ("fix red main", "fix main", "auto fix main", "main fix")},
-    "offerFastMode": {"label": "Offer Fast mode", "store": "config", "type": "bool", "default": True,
-                      "about": "the Fast mode switch in the composer"},
+    "proactivePlanning": {"label": "Proactive planning", "store": "config", "type": "bool", "default": False,
+                          "about": "Orc plans a review's comments in the background as soon as they land, so Address feedback opens a ready plan",
+                          "aliases": ("proactive review planning", "plan ahead")},
+    "offerFastMode": {"label": "Offer Codex Fast mode", "store": "config", "type": "bool", "default": True,
+                      "about": "Codex's Fast mode switch in the composer, on this computer only; Claude never offers Fast mode"},
     "startedRun": {"label": "When a run starts", "store": "config", "type": "choice", "default": "open",
-                   "choices": {"open": "Open it", "background": "Open in background"},
+                   "choices": {"open": "Open it", "background": "Send to background"},
                    "about": "whether starting a run opens its Chat"},
     "powerMode": {"label": "Run mode", "store": "config", "type": "choice", "default": "standard",
                   "choices": {"standard": "Standard", "low": "Queue mode"},
@@ -358,6 +359,8 @@ def _to_raw(stores, key, value):
 def _source(value):
     if not isinstance(value, dict):
         raise SettingError("Name the run that requested this change.")
+    if value.get("kind") == "mcp":
+        return {"kind": "mcp"}
     if value.get("kind") == "run" and isinstance(value.get("runId"), str) and RUN_ID.fullmatch(value["runId"]):
         return {"kind": "run", "runId": value["runId"]}
     raise SettingError("Name the run that requested this change.")
@@ -635,6 +638,8 @@ def save_deploy_command(stores, project, command, source, *, replace=False):
         entry = config["repos"][key]
         if not isinstance(entry, dict):
             raise SettingError("Orc has no project at %r. Name it as Settings lists it." % project, 404)
+        if "cloudflareRelease" in entry:
+            raise SettingError("Undo the Cloudflare plugin handover before setting a merge command.", 409)
         before = _current_deploy_command(entry)
         label = "Deploy after merge for %s" % _project_name(key)
         if before == after:

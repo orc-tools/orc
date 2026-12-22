@@ -18,6 +18,7 @@ macOS reuses pids.
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import gzip
 import json
@@ -33,7 +34,6 @@ import threading
 import time
 from datetime import datetime, timezone
 
-import claude_accounts
 import claude_permissions
 import claude_warm_worker
 import codex_rpc
@@ -322,7 +322,8 @@ def turn_argv(agent, *, session_id=None, resume=False, cwd=None, extra_args=(),
 _SESSION_ENV = re.compile(
     r"HERDR_\w*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CONFIG_DIR|AI_AGENT"
     r"|CLAUDE_CODE_(?:ENTRYPOINT|EXECPATH|CHILD_SESSION|MESSAGING_\w+|SESSION_\w+)"
-    r"|CODEX_THREAD_ID|CODEX_SANDBOX\w*|ORC_RESCUE_TOKEN|ORC_HIGH_POWER|ORC_LOW_POWER|ORC_POWER_RUN")
+    r"|CODEX_THREAD_ID|CODEX_SANDBOX\w*|ORC_RESCUE_TOKEN|ORC_HIGH_POWER|ORC_LOW_POWER|ORC_POWER_RUN"
+    r"|ORC_TEST_RETRY_GUIDANCE")
 
 # Print mode labels its requests sdk-cli, which Claude's five-hour window
 # charges at roughly 1.8x a custom label for the same work
@@ -424,6 +425,12 @@ def _read_state(run_dir):
             or not isinstance(state.get("turn"), int)):
         return None
     return state
+
+
+def last_turn_started(run_dir):
+    """When the run's latest headless turn started, as written in its state."""
+    state = _read_state(run_dir)
+    return state.get("startedAt") if state else None
 
 
 def _write_state(run_dir, state):
@@ -748,10 +755,6 @@ def _record_exit(run_dir, turn, pid, code):
         now = _now_iso()
         state.update(status="exited", exitCode=code, endedAt=now, idleAt=now)
         _write_state(run_dir, state)
-    if state.get("harness") == "claude":
-        with contextlib.suppress(Exception):
-            claude_accounts.record_fast_turn((read_launch(run_dir) or {}).get("claudeAccount"),
-                                             _path(run_dir, _turn_name(turn, "jsonl")), now)
     with contextlib.suppress(Exception):
         import run_diff
         run_diff.record_turn_diff(run_dir)
@@ -798,6 +801,57 @@ def _turn_origin(previous, turn, spawned, user_turn):
         # One window spanning the two oldest keeps every Orc turn covered.
         windows[:2] = [[windows[0][0], windows[1][1]]]
     return {"userTurn": last_user, "userTurnAt": last_user_at, "orcTurns": windows}
+
+
+def _carried_turns(previous):
+    """The ``carriedTurns`` field for the turn that follows ``previous``."""
+    turns = _unanswered(previous)
+    return {"carriedTurns": turns} if turns else {}
+
+
+def _unanswered(state):
+    """The turns whose messages ``state``'s turn left without a reply: the ones
+    ``interrupt_for_message`` recorded, or the ones it was itself handed when
+    it failed. Stop records none, so it drops them. An interrupted turn can
+    still read as running until its exit is recorded."""
+    if not state:
+        return []
+    turns = state.get("unansweredTurns")
+    if turns is None and not state.get("interruptedAt") and state.get("exitCode") not in (0, None):
+        turns = state.get("carriedTurns")
+    return [turn for turn in turns or [] if isinstance(turn, int)]
+
+
+def unanswered_turns(run_dir):
+    """The earlier turns whose messages the run's next turn has to be handed."""
+    return _unanswered(_read_state(run_dir))
+
+
+def interrupt_for_message(run_dir):
+    """Interrupt the running turn because a new message is taking its place.
+    Until the agent replies, the message that turn was working on, and any it
+    was itself handed this way, stay in ``unansweredTurns`` for the next turn."""
+    state = _read_state(run_dir) or {}
+    turn = state.get("turn")
+    log = _path(run_dir, _turn_name(turn or 0, "jsonl"))
+    if state.get("warmLog"):
+        claude_warm_worker.sync_warm_log(run_dir, state)
+    # A resumed Claude session can replay its last result, so only the check
+    # that allows for that says whether Claude has replied.
+    replied = (bool(replied_background_tasks(log)) if state.get("harness") == "claude"
+               else _log_outcome(log, state.get("harness"))[0] is False)
+    outcome = interrupt(run_dir)
+    if outcome != "stopped" or replied:
+        return outcome
+    with _locked(run_dir):
+        current = _read_state(run_dir)
+        if current and all(current.get(key) == state.get(key) for key in ("turn", "pid")):
+            # A turn Orc started on its own carries no message of the user's.
+            own = [turn] if current.get("userTurn", turn) == turn else []
+            current["unansweredTurns"] = [*(current.get("carriedTurns") or []), *own]
+            with contextlib.suppress(OSError):
+                _write_state(run_dir, current)
+    return outcome
 
 
 def _ended_epoch(state, fallback):
@@ -908,7 +962,31 @@ def settles_background_tasks(run_dir, meta=None, *, pending_question=None):
     return _has_pending_question_file(run_dir, meta)
 
 
+# What a background task is, by the type Claude records for it.
+_BACKGROUND_KINDS = {"local_bash": "command", "local_agent": "helper"}
+
+
+def _background_task(task):
+    """One of Claude's background tasks as Chat's banner shows it.
+    ``startedAt`` is None when the event carries no start time."""
+    started = task.get("start_time")
+    try:
+        started = datetime.fromtimestamp(started / 1000, timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        started = None
+    return {"id": str(task.get("task_id") or ""),
+            "kind": _BACKGROUND_KINDS.get(task.get("task_type"), "task"),
+            "description": str(task.get("description") or task.get("task_id") or "background task"),
+            "startedAt": started}
+
+
 def replied_background_tasks(path):
+    """The descriptions of ``replied_background_details``, or None."""
+    details = replied_background_details(path)
+    return [task["description"] for task in details] if details else None
+
+
+def replied_background_details(path):
     """The background tasks still running after a Claude turn's reply, or
     None when the turn has not replied or nothing is left running.
 
@@ -922,31 +1000,29 @@ def replied_background_tasks(path):
     with _REPLIED_LOCK:
         cached = _REPLIED.get(path)
     if cached is not None and cached[0] == key:
-        return list(cached[1]) if cached[1] else None
+        return copy.deepcopy(cached[1])
     data = _tail(path, 256 * 1024)
     replied, assisted, tasks = False, False, []
-    for line in (data or b"").decode("utf-8", "replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        kind = event.get("type")
-        if kind in ("assistant", "user"):
-            replied = False
-            assisted = assisted or kind == "assistant"
-        elif kind == "result":
-            replied = assisted or bool(event.get("num_turns"))
-        elif kind == "system" and event.get("subtype") == "background_tasks_changed":
-            tasks = [str(task.get("description") or task.get("task_id") or "background task")
-                     for task in event.get("tasks") or [] if isinstance(task, dict)]
+    if data and b"background_tasks_changed" in data:
+        for line in data.decode("utf-8", "replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind in ("assistant", "user"):
+                replied = False
+                assisted = assisted or kind == "assistant"
+            elif kind == "result":
+                replied = assisted or bool(event.get("num_turns"))
+            elif kind == "system" and event.get("subtype") == "background_tasks_changed":
+                tasks = [_background_task(task) for task in event.get("tasks") or [] if isinstance(task, dict)]
     found = tasks if replied and tasks else None
     with _REPLIED_LOCK:
-        if len(_REPLIED) >= _REPLIED_MAX:
-            _REPLIED.clear()
-        _REPLIED[path] = (key, found)
-    return list(found) if found else None
+        stat_cache.keep_recent(_REPLIED, path, (key, found), _REPLIED_MAX)
+    return copy.deepcopy(found)
 
 
 def settle_replied_turn(run_dir, state, now, *, meta=None, pending_question=None,
@@ -1064,7 +1140,7 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
             idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
             if isinstance(idle_at, str) and idle_at:
                 state["idleAt"] = idle_at
-            state.update(_turn_origin(previous, turn, turn_started, user_turn))
+            state.update(_turn_origin(previous, turn, turn_started, user_turn), **_carried_turns(previous))
             try:
                 _write_state(run_dir, state)
             except OSError as error:
@@ -1090,8 +1166,9 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
                 process = popen(argv, stdin=stdin, stdout=stdout, stderr=stderr,
                                 cwd=cwd, env=env, start_new_session=True,
                                 close_fds=True)
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             # Left behind, they would read as a newer turn than state.json names.
+            # A harness's account switch fails with a RuntimeError.
             for path in (prompt_path, log_path, err_path):
                 with contextlib.suppress(OSError):
                     os.unlink(path)
@@ -1103,7 +1180,7 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
         idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
         if isinstance(idle_at, str) and idle_at:
             state["idleAt"] = idle_at
-        state.update(_turn_origin(previous, turn, spawned, user_turn))
+        state.update(_turn_origin(previous, turn, spawned, user_turn), **_carried_turns(previous))
         try:
             _write_state(run_dir, state)
         except OSError as error:
@@ -1230,10 +1307,11 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
                        "cause": None, "continuation": None, **_user_turn_fields(state)}
             if isinstance(state.get("idleAt"), str) and state.get("idleAt"):
                 running["idleAt"] = state["idleAt"]
-            tasks = (replied_background_tasks(_path(run_dir, _turn_name(turn, "jsonl")))
+            tasks = (replied_background_details(_path(run_dir, _turn_name(turn, "jsonl")))
                      if state.get("harness") == "claude" and "cleanupMembers" not in state else None)
             if tasks:
-                running["backgroundTasks"] = tasks
+                running["backgroundTasks"] = [task["description"] for task in tasks]
+                running["backgroundTaskDetails"] = tasks
                 if settles_background_tasks(run_dir, meta=meta, pending_question=pending_question):
                     running["replied"] = True
                     replied = _stat_key(_path(run_dir, _turn_name(turn, "jsonl")))
@@ -1246,11 +1324,6 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
             state.update(status="exited", endedAt=now, idleAt=now)
             _write_state(run_dir, state)
             if state.get("warmWorker"):
-                if state.get("harness") == "claude":
-                    with contextlib.suppress(Exception):
-                        claude_accounts.record_fast_turn(
-                            (read_launch(run_dir) or {}).get("claudeAccount"),
-                            _path(run_dir, _turn_name(turn, "jsonl")), now)
                 with contextlib.suppress(Exception):
                     import run_diff
                     run_diff.record_turn_diff(run_dir)

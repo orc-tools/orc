@@ -24,10 +24,11 @@ import headless_session
 from keyed_locks import KeyedLocks
 import model_catalog
 import model_defaults
+import model_upgrades
 import qa_greg_actions as actions_mod
 
 AGENT = "claude"
-DEFAULT = {"model": "claude-sonnet-5-5", "effort": "medium"}
+DEFAULT = {"model": model_defaults.SONNET, "effort": "medium"}
 EFFORTS = ("low", "medium", "high")
 TOOLS = ("Read", "Glob", "Grep")
 TEXT_MAX = 8000
@@ -134,6 +135,11 @@ def settings(config):
     saved = saved if isinstance(saved, dict) else {}
     return {"model": saved["model"] if _model(saved.get("model")) else DEFAULT["model"],
             "effort": saved["effort"] if saved.get("effort") in EFFORTS else DEFAULT["effort"]}
+
+
+def model_places(config):
+    """The setting a model upgrade can move."""
+    return [model_upgrades.place("qa-chat", "QA browser chat", AGENT, ("ui", "qaChat"), settings(config))]
 
 
 # ---------- The record ----------
@@ -548,7 +554,7 @@ def choose(store, run_id, session, model, effort, defaults, *, rows=None, host=N
     """This window's own model and effort, from the badge under the chat box."""
     session = _session(session)
     if not _model(model):
-        raise ChatError(400, "Greg answers on a Claude Code model, such as claude-sonnet-5-5.")
+        raise ChatError(400, "Greg answers on a Claude Code model, such as %s." % DEFAULT["model"])
     if effort not in EFFORTS:
         raise ChatError(400, "The effort is low, medium or high.")
     with _lock(run_id):

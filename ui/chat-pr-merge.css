@@ -1,0 +1,19 @@
+/* The merge line (chat-pr-merge.js): ready with its button, or why not. */
+.chat-pr-merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 8px 10px 14px; border-top: 1px solid var(--border); }
+.chat-pr-merge-say { flex: 1 1 14em; min-width: 0; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.chat-pr-merge-say .chat-pr-detail { font-weight: 400; }
+.chat-pr-merge .chat-pr-error { flex-basis: 100%; }
+.merge-split {
+  flex: none;
+  --orc-split-button-fill: var(--accent); --orc-split-button-fill-hover: color-mix(in srgb, var(--accent) 86%, var(--heading));
+  --orc-split-button-ink: var(--bg);
+}
+.merge-split > .chat-pr-merge-go {
+  padding: 3px 10px; border: 1px solid transparent; border-radius: 8px 0 0 8px;
+  background: var(--accent); color: var(--bg); font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
+}
+.merge-split:hover > .chat-pr-merge-go, .merge-split[open] > .chat-pr-merge-go { background: var(--orc-split-button-fill-hover); }
+.merge-split > .chat-pr-merge-go[aria-disabled="true"] { opacity: .6; cursor: default; }
+.merge-split::part(trigger) { border: 1px solid transparent; border-inline-start-color: color-mix(in srgb, var(--bg) 35%, var(--accent)); }
+.merge-split .push-choice[aria-disabled="true"] { cursor: default; }
+.merge-split .push-choice[aria-disabled="true"] .push-choice-name { color: var(--muted-strong); }

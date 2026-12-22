@@ -15,6 +15,7 @@ import re
 import subprocess
 import tempfile
 
+from review_context import HOOK_GIT_ENV
 import run_tasks
 
 SCHEMA_VERSION = 1
@@ -34,14 +35,6 @@ WRITING_ROLES = frozenset({"implementation", "test", "general", "design", "image
 LANE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
 MISSION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _CONFLICT_PATH_RE = re.compile(r"^CONFLICT \([^)]+\): .*? in (.+?)\s*$")
-_GIT_ENV_STRIP = (
-    "GIT_DIR",
-    "GIT_COMMON_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-)
 
 
 def _now_iso() -> str:
@@ -402,7 +395,7 @@ def update_lane(state: dict, lane_id: str, *, mission_id: str | None = None, **c
 
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
-    for key in _GIT_ENV_STRIP:
+    for key in HOOK_GIT_ENV:
         env.pop(key, None)
     return env
 

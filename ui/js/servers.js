@@ -29,6 +29,10 @@ let query = '';
 let queryText = '';
 const rowErrors = new Map();
 const openIdle = new Set();
+// The folded projects with no start command: null until the user opens or
+// closes the fold, which then stays as they left it.
+let unsetOpen = null;
+let foldRendered = null;
 // Needs you buttons waiting on Orc: `use:<key>`, `setup:<key>`, `fix:<path>`.
 const busy = new Set();
 // Agent runs started from here, until the snapshot lists them.
@@ -113,8 +117,11 @@ function errorLine(message) {
   return message ? `<p class="servers-row-error">${esc(message)}</p>` : '';
 }
 
-function actionButton(attrs, label, enabled, text, primary = false) {
-  return `<button type="button" class="settings-btn-inline${primary ? ' servers-primary' : ''}" ${attrs} aria-label="${label}"${enabled ? '' : ' aria-disabled="true"'}>${text}</button>`;
+// `variant` is true for the row's one filled button, or 'quiet' for a text
+// button in a long list.
+function actionButton(attrs, label, enabled, text, variant = false) {
+  const kind = variant === 'quiet' ? 'servers-quiet' : `settings-btn-inline${variant ? ' servers-primary' : ''}`;
+  return `<button type="button" class="${kind}" ${attrs} aria-label="${label}"${enabled ? '' : ' aria-disabled="true"'}>${text}</button>`;
 }
 
 // Retry is Start under the name a failed server's row gives it.
@@ -183,32 +190,82 @@ function failedEntry(project, row) {
     <div class="servers-actions" role="group" aria-label="Failed dev server for ${esc(row ? row.branch : name)}">${agent ? '' : fix}${retry}${logsLink(row ? row.logs : project.main.logs, row ? row.branch : `${name} main checkout`, { icon: false })}</div></li>`;
 }
 
-function setupLink({ key, name }, label) {
-  return `<a class="settings-btn-inline" href="#settings/project/${esc(encodeURIComponent(key))}" aria-label="${label} for ${esc(name)}'s dev server" data-setup-project="${esc(key)}" data-focus-key="edit:${esc(key)}">${label}</a>`;
+// Opens the project's settings at its dev server, or at its worktree switch
+// while managed worktrees are off.
+function setupLink({ key, name }, label, { quiet = false, primary = false, aria = `${label} for ${esc(name)}'s dev server` } = {}) {
+  return `<a class="${quiet ? 'servers-quiet' : 'settings-btn-inline'}" href="#settings/project/${esc(encodeURIComponent(key))}" aria-label="${aria}" data-setup-project="${esc(key)}" data-focus-key="edit:${esc(key)}"${primary ? ' data-row-primary' : ''}>${label}</a>`;
 }
 
-// A project with no dev server: the command its files suggest, with Use this,
-// or Set up with my agent when they suggest none.
-function setupEntry(project, { empty = false, shared = false } = {}) {
+const useButton = ({ key, name, setup }, variant) => actionButton(
+  `data-use-suggestion data-project="${esc(key)}" data-focus-key="use:${esc(key)}" data-row-primary`,
+  `Use ${esc(setup.suggestion.command)} as ${esc(name)}'s dev server`, !busy.has(`use:${key}`), 'Use this', variant);
+
+const askButton = ({ key, name }, variant, rowPrimary) => actionButton(
+  `data-agent="setup" data-project="${esc(key)}" data-focus-key="setup:${esc(key)}"${rowPrimary ? ' data-row-primary' : ''}`,
+  `Set up ${esc(name)}'s dev server with my agent`, !busy.has(`setup:${key}`), 'Set up with my agent', variant);
+
+const setupAgent = ({ key, setup }) => setup.agent || agentFor(key, 'setup');
+
+// Nothing set up anywhere: a project that could have a dev server, with the
+// command its files suggest and Use this, or Set up with my agent.
+function emptyEntry(project, shared) {
   const { key, name, setup } = project;
-  const suggestion = setup.suggestion;
-  const agent = setup.agent || agentFor(key, 'setup');
+  const { suggestion } = setup;
+  const agent = setupAgent(project);
   const canUse = suggestion && !setup.worktreesOff;
-  const use = canUse ? actionButton(`data-use-suggestion data-project="${esc(key)}" data-focus-key="use:${esc(key)}" data-row-primary`,
-    `Use ${esc(suggestion.command)} as ${esc(name)}'s dev server`, !busy.has(`use:${key}`), 'Use this', !empty) : '';
-  const ask = actionButton(`data-agent="setup" data-project="${esc(key)}" data-focus-key="setup:${esc(key)}"${canUse ? '' : ' data-row-primary'}`,
-    `Set up ${esc(name)}'s dev server with my agent`, !busy.has(`setup:${key}`), 'Set up with my agent', !canUse && !empty);
   const found = suggestion
     ? `<span class="servers-found">Found in ${esc(suggestion.source)} <code>${esc(suggestion.command)}</code></span>`
     : '<span class="servers-found">Nothing in its files names a start command.</span>';
   const off = setup.worktreesOff ? '<span class="servers-row-meta">Managed worktrees are off for this project. Turn them on in its settings first.</span>' : '';
   return `<li class="servers-need" data-row-key="setup:${esc(key)}">
-    ${empty ? statusDot('muted') : '<span class="servers-need-dot" aria-hidden="true"></span>'}
-    <div class="servers-row-body"><span class="servers-row-title">${empty ? esc(name) : `${esc(name)} has no dev server`}${hiddenChip(project)}</span>
+    ${statusDot('muted')}
+    <div class="servers-row-body"><span class="servers-row-title">${esc(name)}${hiddenChip(project)}</span>
       ${shared ? `<span class="servers-path">${esc(key)}</span>` : ''}${found}${off}${errorLine(rowErrors.get(`setup:${key}`))}
       ${agent ? agentLink(agent) : ''}</div>
-    <div class="servers-actions" role="group" aria-label="Dev server setup for ${esc(name)}">${use}${agent ? '' : ask}${setupLink(project, suggestion ? 'Edit' : 'Enter a command')}</div>
-    ${empty ? '' : visibilityToggle(project)}</li>`;
+    <div class="servers-actions" role="group" aria-label="Dev server setup for ${esc(name)}">${canUse ? useButton(project, false) : ''}${agent ? '' : askButton(project, false, !canUse)}${setupLink(project, suggestion ? 'Edit' : 'Enter a command')}</div></li>`;
+}
+
+// A project with no dev server, in the list under the floor. One whose files
+// name a start command offers Use this, or Turn on worktrees while managed
+// worktrees are off; one with none is a quiet line with two text actions.
+function unsetEntry(project, shared) {
+  const { key, name, setup } = project;
+  const { suggestion, worktreesOff } = setup;
+  const agent = setupAgent(project);
+  const actions = !suggestion
+    ? `${agent ? '' : askButton(project, 'quiet', true)}${setupLink(project, 'Enter a command', { quiet: true })}`
+    : worktreesOff
+      ? setupLink(project, 'Turn on worktrees', { aria: `Turn on managed worktrees for ${esc(name)}`, primary: true })
+      : `${useButton(project, true)}${setupLink(project, 'Edit')}`;
+  return `<li class="servers-need${suggestion ? '' : ' is-quiet'}" data-row-key="setup:${esc(key)}">
+    <div class="servers-row-body"><span class="servers-row-title">${esc(name)}${hiddenChip(project)}</span>
+      ${shared ? `<span class="servers-path">${esc(key)}</span>` : ''}${suggestion ? `<span class="servers-found"><code>${esc(suggestion.command)}</code> <span>from ${esc(suggestion.source)}</span></span>` : ''}${worktreesOff ? '<span class="servers-chip">Worktrees off</span>' : ''}${errorLine(rowErrors.get(`setup:${key}`))}
+      ${agent ? agentLink(agent) : ''}</div>
+    <div class="servers-actions" role="group" aria-label="Dev server setup for ${esc(name)}">${actions}</div>
+    ${visibilityToggle(project)}</li>`;
+}
+
+// Every project with no dev server, under the floor. Those with a start
+// command come first, the ones Use this can save before the ones waiting on
+// managed worktrees; the rest fold into one line, open when there are three
+// or fewer, with Hide all beside it.
+function unsetSection(projects, sharedNames) {
+  const found = projects.filter(project => project.setup.suggestion)
+    .sort((p, q) => Number(!!p.setup.worktreesOff) - Number(!!q.setup.worktreesOff));
+  const bare = projects.filter(project => !project.setup.suggestion);
+  const entry = project => unsetEntry(project, sharedNames.has(project.name));
+  const hideable = bare.filter(project => !project.hidden).map(project => project.key);
+  const open = !!query || (unsetOpen ?? bare.length <= 3);
+  foldRendered = open;
+  // Hide all comes first in the markup so Tab reaches it before the folded
+  // rows; the stylesheet draws it on the summary line.
+  const more = bare.length ? `<div class="servers-more">
+      ${hideable.length > 1 ? `<button type="button" class="servers-quiet servers-hide-all" data-hide-all="${esc(JSON.stringify(hideable))}" data-focus-key="hide-all" aria-label="Hide all ${hideable.length} projects with no start command">Hide all ${hideable.length}</button>` : ''}
+      <orc-accordion class="servers-more-fold" data-focus-key="more-unset"${open ? ' open' : ''}><span slot="summary">${bare.length} ${found.length ? 'more ' : ''}with no start command</span>
+        <ul class="servers-rows">${bare.map(entry).join('')}</ul></orc-accordion></div>` : '';
+  return `<section class="servers-section servers-unset" aria-labelledby="servers-unset-title">
+      <div class="servers-section-head"><h3 id="servers-unset-title">No dev server <span class="servers-count">${projects.length}</span>${found.length ? ` <small class="servers-total">${found.length} ${found.length === 1 ? 'has a start command in its files' : 'have a start command in their files'}</small>` : ''}</h3></div>
+      ${found.length ? `<ul class="servers-rows">${found.map(entry).join('')}</ul>` : ''}${more}</section>`;
 }
 
 function failedRows(project) {
@@ -322,15 +379,13 @@ function projectDetail(project, { failed, sharedNames, matches }) {
     } else if (show(row)) others.push(otherWorktreeRow(row));
   }
   const empty = !live.length && !stopped.length && !others.length;
-  const plot = !canControl(project);
-  const summary = plot ? 'No dev server' : running ? `${running} running${memory ? ` · ${formatMemory(memory)}` : ''}` : 'Nothing running';
+  const summary = running ? `${running} running${memory ? ` · ${formatMemory(memory)}` : ''}` : 'Nothing running';
   const noRun = project.worktrees.filter(row => !row.run).length;
   const moreLabel = others.length === noRun ? `${plural(others.length, 'worktree')} with no run` : `${plural(others.length, 'other worktree')}`;
   const html = `<section id="servers-detail" class="servers-section servers-project${project.hidden ? ' is-hidden' : ''}" aria-labelledby="servers-detail-title">
     <div class="servers-section-head"><h3 id="servers-detail-title" title="${esc(key)}"><span class="servers-project-line"><span class="servers-project-name">${esc(name)}</span>${hiddenChip(project)}</span> <small class="servers-total">${summary}</small></h3>
       ${sharedNames.has(name) ? `<span class="servers-path">${esc(key)}</span>` : ''}
       <div class="servers-detail-actions">${pinButton(project)}${visibilityToggle(project)}</div></div>
-    ${plot ? '<p class="servers-detail-note">No dev server yet. Needs you, above, has what to do.</p>' : ''}
     ${live.length || stopped.length ? `<ul class="servers-rows">${live.join('')}${stopped.join('')}</ul>` : ''}
     ${others.length ? `<orc-accordion class="servers-idle" data-idle="${esc(key)}" data-focus-key="idle:${esc(key)}"${openIdle.has(key) || query ? ' open' : ''}>
       <span slot="summary">${moreLabel}</span>
@@ -360,15 +415,14 @@ function stackOf(project, failed, sharedNames) {
     place(`worktree:${row.path}`, row.server, row.controls?.pending, failed.includes(row),
       row.run && row.exists && (row.controls?.canStart || row.controls?.pending));
   }
-  const plot = !canControl(project);
   const parts = [];
   if (running) parts.push(`${running} running`);
   if (groups.fail.length) parts.push(`${groups.fail.length} failed`);
   else if (running && memory) parts.push(formatMemory(memory));
-  if (!parts.length) parts.push(plot ? 'No dev server' : 'Stopped');
+  if (!parts.length) parts.push('Stopped');
   if (project.hidden) parts.push('Hidden');
   return {
-    key, name, pinned: !!project.pinned, hidden: !!project.hidden, plot, picked: key === picked,
+    key, name, pinned: !!project.pinned, hidden: !!project.hidden, picked: key === picked,
     path: sharedNames.has(name) ? key : null,
     sub: parts.join(' · '), blocks: [...groups.off, ...groups.on, ...groups.fail],
   };
@@ -377,12 +431,10 @@ function stackOf(project, failed, sharedNames) {
 const pinRank = project => (project.pinned ? (Number.isInteger(project.pinOrder) ? project.pinOrder : 1e6) : Infinity);
 
 // The stack shown beside the floor: the one the user picked while it is on
-// the floor, else the first pinned one that runs anything, else the first
-// that can.
+// the floor, else the first pinned one, else the first listed.
 function pickedOn(projects) {
   if (projects.some(project => project.key === userPick)) return userPick;
-  const ranked = [...projects].sort((p, q) => pinRank(p) - pinRank(q));
-  return (ranked.find(canControl) || ranked[0])?.key ?? null;
+  return [...projects].sort((p, q) => pinRank(p) - pinRank(q))[0]?.key ?? null;
 }
 
 // Draw the stacks into the floor at its current width. A redraw for a new
@@ -468,7 +520,7 @@ function emptyBody(candidates) {
       <div class="servers-empty-lead"><div><h3 id="servers-empty-title">No dev servers yet</h3>
         <p>A dev server runs each run's branch on localhost, so you can try a change before it ships. Set one up per project, or let your agent read the projects and do ${candidates.length === 2 ? 'both' : candidates.length > 2 ? `all ${candidates.length}` : 'it'}.</p></div>
         ${all}</div>
-      <ul class="servers-rows">${candidates.map(project => setupEntry(project, { empty: true, shared: shared.has(project.name) })).join('')}</ul>
+      <ul class="servers-rows">${candidates.map(project => emptyEntry(project, shared.has(project.name))).join('')}</ul>
     </section>
     <p class="servers-note servers-foot">Servers you start appear here with their address, memory and Stop.</p>`;
 }
@@ -476,24 +528,24 @@ function emptyBody(candidates) {
 function serversBody(projects) {
   const sharedNames = sharedNamesOf(projects);
   const shown = projects.filter(projectMatches);
-  const failures = [], setups = [];
+  const failures = [], unset = [];
   const floor = [];
   shown.forEach(project => {
     const nameHit = !query || has(project.name) || has(project.key);
     const matches = row => nameHit || rowMatches(project, row);
     const failed = failedRows(project);
     for (const row of failed) if (matches(row)) failures.push(failedEntry(project, row));
-    if (project.setup && nameHit) setups.push(setupEntry(project, { shared: sharedNames.has(project.name) }));
-    if (!canControl(project) && !project.setup) return;
+    if (project.setup && nameHit) unset.push(project);
+    // Only a project with something to start stands on the floor.
+    if (!canControl(project)) return;
     const detail = () => projectDetail(project, { failed, sharedNames, matches });
     // A search that leaves a project nothing to show beside the floor (its
     // match is in Needs you) leaves its stack off the floor too.
-    if (query && canControl(project) && detail().empty) return;
+    if (query && detail().empty) return;
     floor.push({ project, failed, detail });
   });
-  const needs = [...failures, ...setups];
-  if (!query && !needs.length && !floor.length) return '<p class="servers-empty">None of these projects can run a dev server. A project needs to be a Git checkout first.</p>';
-  if (query && !needs.length && !floor.length) return `<p class="servers-empty">No servers match “${esc(queryText)}”.</p>`;
+  if (!query && !failures.length && !unset.length && !floor.length) return '<p class="servers-empty">None of these projects can run a dev server. A project needs to be a Git checkout first.</p>';
+  if (query && !failures.length && !unset.length && !floor.length) return `<p class="servers-empty">No servers match “${esc(queryText)}”.</p>`;
   picked = pickedOn(floor.map(entry => entry.project));
   // Pinned towers in the order they were pinned, then the rest as listed.
   const ordered = [...floor].sort((p, q) => {
@@ -502,28 +554,29 @@ function serversBody(projects) {
   });
   floorStacks = ordered.map(({ project, failed }) => stackOf(project, failed, sharedNames));
   const current = floor.find(entry => entry.project.key === picked);
-  return `${needs.length ? `<section class="servers-section servers-needs" aria-labelledby="servers-needs-title">
-      <div class="servers-section-head"><h3 id="servers-needs-title">Needs you <span class="servers-count">${needs.length}</span></h3></div>
-      <ul class="servers-rows">${needs.join('')}</ul></section>` : ''}
+  return `${failures.length ? `<section class="servers-section servers-needs" aria-labelledby="servers-needs-title">
+      <div class="servers-section-head"><h3 id="servers-needs-title">Needs you <span class="servers-count">${failures.length}</span></h3></div>
+      <ul class="servers-rows">${failures.join('')}</ul></section>` : ''}
     ${floor.length ? `<div class="servers-split">
       <section class="servers-floor" aria-label="Server floor"><div id="servers-floor-scene" class="servers-floor-scene"></div>
         <p class="servers-key">A block is a server. Lit means running, and a taller block uses more memory.</p></section>
-      ${current ? current.detail().html : ''}</div>` : ''}`;
+      ${current ? current.detail().html : ''}</div>` : ''}
+    ${unset.length ? unsetSection(unset, sharedNames) : ''}`;
 }
 
-function summaryLine(projects, { empty = false } = {}) {
+function summaryLine(projects) {
   let running = 0, memory = 0, needs = 0;
   for (const project of projects) {
     if (inRunning(project.main.server, project.main.pending)) { running++; memory += serverMemory(project.main.server); }
     for (const row of project.worktrees) {
       if (inRunning(row.server, row.controls?.pending)) { running++; memory += serverMemory(row.server); }
     }
-    needs += failedRows(project).length + (project.setup ? 1 : 0);
+    needs += failedRows(project).length;
   }
   const parts = [running ? `${running} running` : 'Nothing running'];
   if (memory) parts.push(`${formatMemory(memory)} in use`);
   parts.push(`Updated ${new Date(serversSnapshot.sampledAt).toLocaleTimeString()}`);
-  return `${needs && !empty ? `<b>${needs} need${needs === 1 ? 's' : ''} you</b> · ` : ''}${esc(parts.join(' · '))}`;
+  return `${needs ? `<b>${needs} need${needs === 1 ? 's' : ''} you</b> · ` : ''}${esc(parts.join(' · '))}`;
 }
 
 // A settled action moves its row (out of Needs you, or between running and
@@ -540,6 +593,7 @@ function restoreServersFocus(data, focusKey, rowKey) {
     if (list.open) continue;
     list.open = true;
     if (list.dataset.idle !== undefined) openIdle.add(list.dataset.idle);
+    if (list.classList.contains('servers-more-fold') && !query) unsetOpen = true;
   }
   focusControl(target);
 }
@@ -562,8 +616,7 @@ function renderServers() {
   toggle.checked = showHidden;
   const candidates = visible.filter(project => project.setup);
   const nothingSetUp = visible.length && candidates.length && !visible.some(canControl);
-  // The empty state lists every project itself, so the line skips the count.
-  $('servers-summary').innerHTML = summaryLine(visible, { empty: nothingSetUp });
+  $('servers-summary').innerHTML = summaryLine(visible);
   $('servers-search-wrap').hidden = !projects.length || (nothingSetUp && !query);
   // The new floor is drawn into an empty scene once the page is in place.
   // Hold the old floor's height and the scroll until then: measuring a
@@ -751,6 +804,42 @@ async function setHidden(key, hidden) {
   await saving;
 }
 
+// Hide all: every project folded away with no start command, at once. The
+// page changes in one render; the saves go together and report once, and
+// any Orc refused come back.
+async function hideProjects(keys) {
+  const projects = keys.map(findProject).filter(Boolean);
+  if (!projects.length) return;
+  dropPoll();
+  for (const project of projects) project.hidden = true;
+  // With Show hidden on the rows stay and Hide all goes: focus the fold.
+  if (showHidden) nextFocus = { focusKey: 'more-unset' };
+  renderServers();
+  if (!showHidden) focusControl($('servers-show-hidden'));
+  const status = $('servers-status');
+  status.textContent = showHidden
+    ? `Hid ${plural(projects.length, 'project')}.`
+    : `Hid ${plural(projects.length, 'project')}. Turn on Show hidden to bring them back.`;
+  delete status.dataset.error;
+  const results = await Promise.allSettled(projects.map(project =>
+    postJson('/api/servers/visibility', { project: project.key, hidden: true })));
+  const refused = projects.filter((project, index) => results[index].status === 'rejected');
+  if (refused.length) {
+    for (const project of refused) {
+      const current = findProject(project.key);
+      if (current) current.hidden = false;
+    }
+    renderServers();
+    // Show hidden goes when nothing is left hidden: land on the fold.
+    const fold = $('servers-data').querySelector('.servers-more-fold');
+    if (fold && (showHidden || $('servers-show-hidden').hidden)) focusControl(fold);
+    const reason = results.find(result => result.status === 'rejected').reason;
+    status.textContent = `Could not hide ${refused.length} of ${projects.length} projects: ${reason?.message || reason}`;
+    status.dataset.error = 'true';
+  }
+  schedule();
+}
+
 // A pinned project stands in the front row as a tower in its own colour,
 // saved like Hidden is; the newest pin stands last.
 async function setPinned(key, pinned) {
@@ -898,6 +987,8 @@ function onServersClick(event) {
   if (pin) return setPinned(pin.dataset.pinProject, pin.getAttribute('aria-pressed') !== 'true');
   const stack = target.closest('[data-pick]');
   if (stack) return pick(stack.dataset.pick);
+  const hideAll = target.closest('[data-hide-all]');
+  if (hideAll) return hideProjects(JSON.parse(hideAll.dataset.hideAll));
   const hide = target.closest('[data-hide-project]');
   if (hide) return setHidden(hide.dataset.hideProject, true);
   const show = target.closest('[data-show-project]');
@@ -977,6 +1068,13 @@ export function showServers(hash = 'servers') {
       new ResizeObserver(redrawFloorOnResize).observe($('servers-data'));
     }
     $('servers-data').addEventListener('toggle', event => {
+      if (event.target.classList?.contains('servers-more-fold')) {
+        // A fold that arrives open may announce it; only a change from how
+        // it was drawn is the user's choice.
+        if (!query && event.target.open !== foldRendered) unsetOpen = event.target.open;
+        foldRendered = event.target.open;
+        return;
+      }
       const key = event.target.dataset?.idle;
       if (key === undefined || query) return;
       if (event.target.open) openIdle.add(key); else openIdle.delete(key);

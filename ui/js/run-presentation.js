@@ -206,6 +206,32 @@ export const isPlanningRun = meta => !!meta && meta.route === 'planning-session'
 export const isDesignRun = meta => isPlanningRun(meta) && meta.designMode === true;
 export const isLocalReviewRun = meta => !!meta && meta.route === 'local-review';
 export const isOrchestrationWorker = meta => !!meta && meta.route === 'orchestration-worker';
+// A follow-up or context fork started from another run carries the original
+// conversation as reference context, not as work that belongs to that run.
+// Plan steps, siblings, workers, reviews, eval candidates, delegated tasks,
+// and split children stay tied to the run they help complete.
+export function isSeparateFollowUp(parent, child) {
+  const pMeta = parent?.meta || {};
+  const cMeta = child?.meta || {};
+  if (!parent?.id || !child?.id || child.id === parent.id) return false;
+  if (isOrchestrationWorker(cMeta) || cMeta.orchestrationWorker || isLocalReviewRun(cMeta)) return false;
+  if (pMeta.route === 'evals') return false;
+  if (cMeta.splitFrom?.runId === parent.id) return false;
+  if (groupStepOf(pMeta, child.id) !== null || cMeta.planRunId === parent.id) return false;
+  const rows = Array.isArray(pMeta.relationshipChildren) ? pMeta.relationshipChildren : [];
+  const row = rows.find(item => item && item.childRunId === child.id);
+  if (!row || row.legacy === true) return false;
+  if (row.route === 'orchestration-worker' || row.route === 'local-review' || row.taskId) return false;
+  if (row.planStart === true || row.planWhole === true || row.planGroup === true
+      || row.planNested === true || row.planHandoff === true || Number.isInteger(row.planStep)
+      || row.sibling === true || row.taskSelection || row.openedBy) return false;
+  if (row.mode === 'orc-plan-session') return true;
+  if (isPlanningRun(pMeta) && typeof row.text === 'string'
+      && row.text.startsWith(`Build what the planning session settled in planning/planning.mdx (run ${parent.id}).`)) {
+    return false;
+  }
+  return Boolean(row.contextPackage && (row.mode === 'orc' || !row.mode));
+}
 // A QA run walks one pull request (QA_ROUTE in ui/serve.py): its app starts,
 // a child run reviews the code and its own agent writes the QA steps.
 export const isQaRun = meta => !!meta && meta.route === 'qa';
@@ -307,7 +333,8 @@ export const isPlanBuiltInRun = meta => !!meta?.planBuildAt && !isPlanningRun(me
 const planLaunchedWork = meta => Array.isArray(meta.relationshipChildren)
   && meta.relationshipChildren.some(child => child?.state === 'launched'
     && child.mode !== 'orc-plan-session' && !!child.childRunId);
-const planningWorkStarted = meta => isPlanningComplete(meta)
+const addedPlanWork = meta => isPlanningComplete(meta) && meta.planProgress?.addedWork === true && !isPlanRevising(meta);
+const planningWorkStarted = meta => isPlanningComplete(meta) && !addedPlanWork(meta)
   && meta.status === 'awaiting-gate' && !meta.pendingQuestion && !meta.questionCount && !meta.waitingOnYou
   && planLaunchedWork(meta);
 // When Start work on a plan went out and its build run is not listed yet: a
@@ -522,6 +549,7 @@ export const isOpenConversation = (meta, files = []) => isQuestionRun(meta, file
   || (meta.status === 'complete' && meta.parentCompletion?.schemaVersion === 1
     && meta.parentCompletion.manuallyClosed !== true)
   || (isPlanningRun(meta) && !isPlanningClosed(meta) && meta.status !== 'cancelled');
+export const canCancelRun = meta => !isReadOnlyRun(meta) && !isDone(meta) && meta.status !== 'cancelled';
 export const isSidebarDone = (meta, files = []) => !isOpenConversation(meta, files) && isDone(meta, files);
 export const isRunning = meta => ['running', 'merging', 'merging-to-parent'].includes(meta.status) && !isDone(meta);
 // session activity when the heartbeat gives no signal — derive from run status
@@ -543,13 +571,17 @@ export const agentWorking = meta => (meta.sessionAlive === true && sessionActivi
   || (isHeadlessRun(meta) && meta.headlessTurn?.state === 'running' && !meta.headlessTurn.replied);
 // Pushing can outlast the merge.
 export const MERGE_WRAP_UP_MS = 900000;
-const idledSinceMerge = meta => !!meta.sessionIdleAt
-  && Date.parse(meta.sessionIdleAt) >= Date.parse(meta.mergedAt);
-// The turn that merged the run, or the first after it, still writes its report.
-const reportingSinceMerge = meta => Number.isFinite(Date.parse(meta.mergedAt)) && !idledSinceMerge(meta);
+// A server merge can land while Chat is idle. Only a new user message ends
+// the report early, since Orc can start its own reporting turn after merging.
+const reportingSinceMerge = meta => {
+  const mergedAt = Date.parse(meta.mergedAt);
+  const started = meta.headlessTurn?.userTurnAt;
+  if (!Number.isFinite(mergedAt) || Date.parse(meta.sessionIdleAt) >= mergedAt) return false;
+  return !Number.isFinite(started) || started * 1000 <= mergedAt;
+};
 export const mergeWrappingUpUntil = meta => (meta.status === 'merged' && !!meta.mergedAt
   && (meta.postMergePending === true || (meta.sessionAlive === true
-    && sessionActivity(meta) === 'running' && !idledSinceMerge(meta))))
+    && sessionActivity(meta) === 'running' && reportingSinceMerge(meta))))
   ? Date.parse(meta.mergedAt) + MERGE_WRAP_UP_MS : null;
 export const mergeWrappingUp = (meta, now = Date.now()) => {
   const until = mergeWrappingUpUntil(meta);
@@ -578,11 +610,27 @@ export const openManualSteps = meta => Number.isInteger(meta?.manualSteps) && me
 export const shownManualSteps = (meta, files = []) => manualStepsDue(meta, files) ? openManualSteps(meta) : 0;
 const manualStepsText = count => `${count} step${count === 1 ? '' : 's'} left for you. `
   + `Tick ${count === 1 ? 'it' : 'them'} off in Chat.`;
-export const showsWaitingOnYou = meta => meta.waitingOnYou === true
-  && meta.status !== 'awaiting-gate';
+export const showsWaitingOnYou = meta => meta.route === 'external'
+  ? meta.status === 'running' && meta.externalRun?.status === 'needs-you'
+  : meta.waitingOnYou === true && meta.status !== 'awaiting-gate';
 const shipHoldWorking = meta => !!meta?.shipHold && sessionStatus(meta) === 'running';
 // `underWay` says whether a plan's work has started, so a gate can be asked
 // about with or without a Start work still on its way.
+// When Orc will continue a run that waits out a usage limit: the time alone
+// today, with the weekday on another day.
+export function limitResumeText(iso, now = new Date()) {
+  const when = new Date(iso || '');
+  if (Number.isNaN(when.getTime())) return '';
+  const time = when.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true })
+    .replace(/\s/g, '').toLowerCase();
+  return when.toDateString() === now.toDateString() ? time
+    : `${when.toLocaleDateString('en-GB', { weekday: 'short' })} ${time}`;
+}
+// The same, short enough for a run row.
+export function limitWaitWant(limit, now = new Date()) {
+  const time = limit?.state === 'scheduled' ? limitResumeText(limit.resumeAt, now) : '';
+  return time ? `continues ${time}` : 'when usage frees up';
+}
 export const stalledRun = meta => (meta?.stalledRun && typeof meta.stalledRun === 'object' && !meta.stalledRun.recovering ? meta.stalledRun : null);
 const attentionWhile = (meta, underWay) => (meta.status === 'escalated'
     && !shipHoldWorking(meta)
@@ -616,7 +664,7 @@ export const isPlanReady = (meta, now = Date.now()) => planGateOpen(meta) && pla
 // was pressed. Once a run builds from it, Chat is where that work shows.
 export const opensOnPlan = meta => (isPlanningComplete(meta) || meta?.planning?.designStage === 'preview')
   && meta.status !== 'cancelled'
-  && !planLaunchedWork(meta);
+  && (!planLaunchedWork(meta) || addedPlanWork(meta));
 // Persist settled states so an early gate publication cannot consume the sound edge.
 export const soundStateOf = (value, now = Date.now(), files = []) => {
   const meta = metaFor(value) || {};
@@ -626,6 +674,7 @@ export const soundStateOf = (value, now = Date.now(), files = []) => {
     && (alive !== true || meta.sessionActivity === 'idle')))
     && !agentWorking(meta)
     && meta.postMergePending !== true && !isMergeQueued(meta) && !isForking(meta, now);
+  const plan = settled && isPlanReady(meta, now);
   const activity = alive === false ? 'offline'
     : ['running', 'idle'].includes(meta.sessionActivity) ? meta.sessionActivity : null;
   const turn = meta.headlessTurn?.userTurn ?? meta.headlessTurn?.turn ?? null;
@@ -641,7 +690,8 @@ export const soundStateOf = (value, now = Date.now(), files = []) => {
     turn,
     settled,
     attention: settled && (attentionActive(meta, now) || isQuestionRun(meta, artifacts)),
-    plan: settled && isPlanReady(meta, now),
+    plan,
+    ...(plan && addedPlanWork(meta) ? { notifiedSteps: meta.planProgress.steps } : {}),
     merged: settled && (meta.status === 'merged' || isMergedToParent(meta)),
     activity,
     observed: typeof meta.status === 'string',
@@ -660,6 +710,7 @@ export const carrySoundState = (prev, next) => {
   if (prev?.activity && (!next.observed || next.activity === null)) return prev;
   const held = GATE_SOUNDS.filter(kind => prev?.[kind] && next.open?.[kind] && !next[kind]);
   next = held.length ? { ...next, ...Object.fromEntries(held.map(kind => [kind, true])) } : next;
+  if (prev?.notifiedSteps && !next.notifiedSteps) next = { ...next, notifiedSteps: prev.notifiedSteps };
   if (!next.finishedRun) return next;
   // The user's turn the run finished on. A settled later one answered a
   // follow-up: it asks for the reply sound, not Merged or Finished again.
@@ -676,6 +727,7 @@ export const soundKindForStates = (prev, next) => {
   if (next.merged && !prev.merged) return 'merged';
   if (next.finished && !prev.finished) return 'finished';
   if (next.ship && !prev.ship) return 'ship';
+  if (next.plan && next.notifiedSteps) return next.notifiedSteps !== prev.notifiedSteps ? 'plan' : null;
   if (next.plan && !prev.plan) return 'plan';
   if (next.attention && !prev.attention) return 'attention';
   return null;
@@ -744,6 +796,16 @@ export const PR_ADDRESS_CHOICES = [
   { value: 'ask', label: 'Address feedback', line: 'Plan each comment with you, then fix what you pick' },
   { value: PR_ADDRESS_FIX_ALL, label: 'Fix everything', line: 'Fix every comment Orc’s way, no questions. Nothing pushes until you press Push' },
 ];
+// What a review card adds once its proactive plan is under way or ready:
+// "planning…", or "plan ready: fix 4, leave 1".
+export function proactivePlanText(plan) {
+  if (plan?.state === 'planning') return 'planning…';
+  if (plan?.state !== 'ready') return '';
+  const parts = [['fix', 'fix'], ['leave', 'leave'], ['follow-up', 'follow up'], ['other', 'other']]
+    .filter(([key]) => Number.isInteger(plan[key]) && plan[key] > 0)
+    .map(([key, word]) => `${word} ${plan[key]}`);
+  return parts.length ? `plan ready: ${parts.join(', ')}` : 'plan ready';
+}
 // The choice `value` names, or the default for anything else.
 export const prAddressChoice = value => PR_ADDRESS_CHOICES.find(choice => choice.value === value) || PR_ADDRESS_CHOICES[0];
 // The message Address feedback sends: the same review round as asking in
@@ -753,6 +815,12 @@ export const prAddressChoice = value => PR_ADDRESS_CHOICES.find(choice => choice
 export const prAddressRequest = (item, choice) => `Address the review feedback from ${item.who} on PR #${item.number}`
   + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`
   + (choice === PR_ADDRESS_FIX_ALL ? ' Fix everything: take your recommendation for every comment without asking me, make the fixes, and stop at the push card.' : '');
+// The message Address suggestions sends: the same review round, taking
+// only the comments a passing review marked optional, which the round may
+// still leave alone. `links` are those comments' GitHub links.
+export const prSuggestionsRequest = ({ who, number, prUrl, links = [] }) => `Address the optional suggestions ${who || 'the reviewer'} left on ${number ? `PR #${number}` : 'the pull request'}`
+  + `${/^https:\/\//.test(prUrl || '') ? ` (${prUrl})` : ''}, which do not block the merge. Take only these comments`
+  + `${links.length ? `: ${links.join(' ')}` : ''}. Plan each one with me, then fix what I pick.`;
 // Settings > Projects > Ship action > Push to a PR (serve.py pr_push_action):
 // one click pushes the commits, answers the review comments and asks the PR's
 // review bot for a fresh review; pushes and answers; or pushes the commits
@@ -876,6 +944,14 @@ export const prNeedsAttention = meta => prReview(meta)?.attention === true;
 // News on the PR outranks a run that is only waiting for you; anything the
 // run itself is doing or blocked on still reads first.
 export function runState(meta, files = [], now = Date.now(), options = {}) {
+  if (meta?.route === 'external' && meta.status !== 'cancelled') {
+    switch (meta.externalRun?.status) {
+      case 'needs-you': return state('blocked', 'Answer in Chat.', 'Needs you', 'answer questions');
+      case 'ready': return state('ready', 'Open Chat for the result.');
+      case 'failed': return state('blocked', 'Open Chat for details.', 'Failed');
+      case 'working': return state('working');
+    }
+  }
   const own = ownRunState(meta, files, now, options);
   // A queued merge keeps its own label (Merging outranks Working), and a
   // review's gate stays put so its parent row is not handed the review's state.
@@ -886,8 +962,21 @@ export function runState(meta, files = [], now = Date.now(), options = {}) {
   const review = prReview(meta);
   if (!review || !['done', 'idle', 'ready'].includes(own.key)) return own;
   if (review.attention) return state('blocked', 'Something happened on the pull request. Open Chat to read it.', 'Needs you', 'PR update');
+  // While the review bot has the PR there is nothing for you to do yet, so it
+  // stands in for Done and PR approved.
+  if (now < Date.parse(review.reviewingUntil) && !own.merged && !meta.broughtToMainAt
+      && (own.key === 'done' || review.state === 'approved')) {
+    return state('paused', `${review.reviewing} is reviewing the pull request. Nothing for you to do yet.`, `${review.reviewing} reviewing`);
+  }
   if (review.state === 'approved') return state('ready', 'The pull request is approved and not merged yet.', 'Ready', 'PR approved');
   return own;
+}
+// What a theme draws a run as. A merged run with steps left reads as needing
+// you, so Merged is asked first; a run you settled asks for nothing.
+export function themeRunState(meta, files = [], settled = false) {
+  if (isMerged(meta)) return 'merged';
+  if (settled) return 'other';
+  return { working: 'working', blocked: 'waiting', ready: 'waiting' }[runState(meta, files).key] || 'other';
 }
 function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {}) {
   meta = meta || {};
@@ -1007,13 +1096,15 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     const summary = typeof meta.noDiffCompletion?.summary === 'string' ? meta.noDiffCompletion.summary.trim() : '';
     return finished(summary || 'Complete');
   }
-  // A later turn on a merged run (after the report went idle) is ordinary work again.
   if (meta.status === 'merged') {
+    // orc-merge-main still pushes after the merge commit, and Chat keeps its
+    // Merging… button and holds Settle until it ends, so the row waits too.
+    if (meta.postMergePending === true && mergeWrappingUp(meta, now)) return merging('Merging');
     // The project's Deploy after merge (ui/deploys.py) runs once the merge reaches origin.
     const deploy = meta.deploy?.state;
     if (deployFailed(meta)) return state('blocked', 'The deploy after this merge failed. Open Chat to retry it.', 'Needs you', 'retry deploy');
     if (deploy === 'queued' || deploy === 'running') return state('working', 'Deploying', 'Deploying');
-    return finished('Merged', reportingSinceMerge(meta) ? merging('Finishing up') : undefined);
+    return finished('Merged', reportingSinceMerge(meta) ? merging('Finishing up') : state('working'));
   }
   if (isMergeQueued(meta) && (isFinalReady(meta) || meta.status === 'running')) {
     // The default branch and origin conflict: no merge here lands until a
@@ -1071,6 +1162,10 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     if (tasksRunning(meta)) return busy(meta, tasksWaitingText(meta));
     if (meta.messageHeld === true) return state('idle', 'Your message is held. Open Chat to send or edit it.', 'Message held');
     const stalled = stalledRun(meta);
+    const limit = stalled?.kind === 'limit_reached' && stalled.autoSafe && !stalled.autoAttempted ? stalled.limit : null;
+    if (limit) {
+      return state('paused', stalled.summary, 'Waiting for limit', limitWaitWant(limit));
+    }
     if (stalled) {
       const want = stalled.action === 'fresh_session' ? 'unstick session'
         : stalled.dirty ? 'stalled · dirty branch' : 'stalled';

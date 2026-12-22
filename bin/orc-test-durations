@@ -12,8 +12,8 @@ With --estimate it reads test paths from stdin and prints
 busy pool on this Mac. That is the same median for a recorded Python file,
 else twice its table entry (the table's seconds come from files run alone, and
 a busy pool ran them 1.5 to 1.9 times slower), else 2. A browser spec gets the
-median of its last five runs' share of the browser layer (its seconds over the
-Playwright workers of that run), else the median of the recorded specs, else 0.
+median of its own seconds in its last five runs, else the median of the recorded
+specs, else 14. bin/test shares those seconds out over the workers it can count on.
 With --shards a sharded Python file prints one line per shard
 (<path>#<n>of<count>) with its own median from complete passing runs.
 With no history for that shard count it gets an equal share of the file.
@@ -42,6 +42,9 @@ JOB = re.compile(r"^tests/(test_[^/#]+\.py)(?:#(\d+)of(\d+))?$")
 # The table's seconds come from files run alone; a busy pool ran them 1.5 to
 # 1.9 times slower (26 Nov: 518 s for 275 s on 6 workers, 105 s for 70 s on 12).
 TABLE_FACTOR = 2
+# The median spec file across a Mac's and a PC's records on 22 Dec. Counting an
+# unknown spec as free let a machine with no records start all of them at once.
+SPEC_SECONDS = 14.0
 
 
 def git_lines(*args):
@@ -116,19 +119,18 @@ def samples_by_file(records, *, include_shards=False):
 
 
 def browser_samples(records):
-    """Return {spec: [share, ...]}, oldest first: each browser run's seconds
-    for that spec divided by the Playwright workers that run used."""
+    """Return {spec: [seconds, ...]}, oldest first: that spec's own seconds in
+    each browser run."""
     samples = {}
     for record in records:
         if record.get("layer") != "browser" or record.get("status") == "reused":
             continue
         seconds = record.get("specSeconds")
-        workers = record.get("playwrightWorkers")
-        if not isinstance(seconds, dict) or not isinstance(workers, int) or workers < 1:
+        if not isinstance(seconds, dict):
             continue
         for spec, value in seconds.items():
             if isinstance(value, (int, float)) and value >= 0:
-                samples.setdefault(spec, []).append(value / workers)
+                samples.setdefault(spec, []).append(value)
     return samples
 
 
@@ -155,7 +157,7 @@ def stable_weights(records, table_text, *, custom_store):
     _, git_dir, head = checkout
     directory = (records.with_name(records.name + ".parts") if custom_store
                  else Path(git_dir) / "orc/test-parts")
-    snapshot = directory / f"v1-{head}-{digest}.json"
+    snapshot = directory / f"v2-{head}-{digest}.json"
     try:
         try:
             return json.loads(snapshot.read_text())
@@ -178,7 +180,7 @@ def stable_weights(records, table_text, *, custom_store):
 
 def estimate(paths, table, python, browser, shards=False):
     """Yield "<seconds> <path>" lines for each test path (see --estimate)."""
-    spec_default = statistics.median(browser.values()) if browser else 0.0
+    spec_default = statistics.median(browser.values()) if browser else SPEC_SECONDS
     for path in paths:
         if path.startswith("tests/e2e/") or path.endswith(".spec.js"):
             yield f"{browser.get(path, spec_default):.1f} {path}"

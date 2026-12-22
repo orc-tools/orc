@@ -19,18 +19,23 @@
 // window shows the same tabs, each with its own one open.
 import { $, SIGN_IN_WAIT_MS, announce, esc, openSignIn, watchSignIn } from '/js/core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from '/js/context-menu.js';
+import { loadStyle } from '/js/lazy-css.js';
 import { toast } from '/js/toast.js';
 import {
   copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mountMcpInspector, pickMcpServer, reloadMcp, selectMcpServer,
   unmountMcp,
 } from '/js/mcp-tab.js';
 import { ICON_ATTRS, MCP_CLIENT_ICON, andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
+import { openSyncPreview } from './sync-preview.js';
 import { forgetEnvChat, mountEnvChat, unmountEnvChat } from './env-chat.js';
 import {
   closeDialogHtml, closingLoses, environmentBarHtml, environmentId, environmentLabel, environmentsHtml, isEnvironment,
   pickerHtml,
 } from './environment.js';
-import { HOME, candidatesHtml, homeHtml, membersText, projectEmptyHtml, projectName, serversHtml } from './projects.js';
+import {
+  HOME, candidatesHtml, checkStatus, checkable, homeHtml, membersText, projectEmptyHtml, projectName, serversHtml, statusKey,
+} from './projects.js';
+import { secretStoreName } from '/js/platform.js';
 
 const HASH = 'mcp-client';
 const SCOPE = ':mcp-client';
@@ -52,7 +57,7 @@ const CLOSED_KEPT = 50;
 const LONG_PRESS_MS = 500;
 
 const NO_VIEW = { servers: [], agents: [], project: null, canManage: false, redirectUri: '', loaded: false, error: '',
-  environment: null, chatAgents: [] };
+  environment: null, chatAgents: [], inherited: [] };
 
 let section = null;
 let active = false;
@@ -67,6 +72,10 @@ let tabs = [];
 let activeId = HOME;
 // What each tab's project last answered: its servers and what may be done.
 const views = new Map();
+// Each tab's status check of its servers: when it last finished, a count
+// that tells a newer check from an older one, and what each server answered,
+// by statusKey.
+const checks = new Map();
 // The Projects page as Orc last answered it, and each project's name.
 let listing = null;
 let listingError = '';
@@ -198,13 +207,75 @@ function adopt(tab, reply) {
   const view = { servers: Array.isArray(reply.servers) ? reply.servers : [], canManage: reply.canManage === true,
     agents: Array.isArray(reply.agents) ? reply.agents : [], project: reply.project || null,
     redirectUri: typeof reply.redirectUri === 'string' ? reply.redirectUri : '', loaded: true, error: '',
-    environment: reply.environment || null, chatAgents: Array.isArray(reply.chatAgents) ? reply.chatAgents : [] };
+    environment: reply.environment || null, chatAgents: Array.isArray(reply.chatAgents) ? reply.chatAgents : [],
+    inherited: Array.isArray(reply.inherited) ? reply.inherited.filter(name => typeof name === 'string') : [] };
   views.set(tab.id, view);
   if (typeof reply.project?.name === 'string') names.set(tab.project, reply.project.name);
   for (const server of view.servers) {
     if (server.notice?.text) setNotice(`${server.name}: ${server.notice.text}`, !server.notice.ok);
   }
   if (active && activeId === tab.id) paintPanels();
+  if (active && activeId === tab.id && !tab.server) checkServers(tab);
+}
+
+// ---------- status checks ----------
+
+// How many servers one list checks at once.
+const CHECKS_AT_ONCE = 3;
+
+// What a tab's list shows of its check: each server's status and when the
+// check last finished.
+function checkOf(tabId) {
+  const check = checks.get(tabId);
+  return { at: check?.at || 0, statusOf: server => check?.byKey.get(statusKey(server)) || null };
+}
+
+// Checks each server of the tab's list that has no status yet, through the
+// tab's own connection, so opening a server afterwards finds it connected.
+// `again` (Check again) forgets every status and reconnects first.
+async function checkServers(tab, { again = false } = {}) {
+  const view = viewOf(tab.id);
+  if (!view.loaded || view.error) return;
+  const check = checks.get(tab.id) || { at: 0, run: 0, byKey: new Map() };
+  checks.set(tab.id, check);
+  if (again) {
+    check.run += 1;
+    check.byKey = new Map();
+  }
+  const run = check.run;
+  const due = view.servers.filter(server => checkable(server) && !check.byKey.has(statusKey(server)));
+  if (!due.length) return;
+  for (const server of due) check.byKey.set(statusKey(server), { state: 'checking' });
+  let frame = 0;
+  const repaint = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (active && activeId === tab.id) paintPanels();
+    });
+  };
+  repaint();
+  const current = () => checks.get(tab.id) === check && check.run === run;
+  // A few at a time: the browser opens only six connections to Orc, and a
+  // server that does not answer holds one for up to a minute.
+  const queue = [...due];
+  const worker = async () => {
+    for (let server = queue.shift(); server && current(); server = queue.shift()) {
+      // `check` marks the post as a status check for the browser spec; the
+      // backend reads it as an ordinary list.
+      const send = body => sourceFor(tab).post({ ...body, server: server.id, check: true });
+      let result = again ? await send({ action: 'connect', fresh: true }) : null;
+      if (!current()) return;
+      if (!result || result.response?.ok) result = await send({ action: 'list', what: 'tools' });
+      if (!current()) return;
+      check.byKey.set(statusKey(server), checkStatus(result.response, result.data || {}));
+      repaint();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CHECKS_AT_ONCE, due.length) }, worker));
+  if (!current()) return;
+  check.at = Date.now();
+  repaint();
 }
 
 function adoptListing(reply) {
@@ -275,7 +346,7 @@ function shellHtml() {
         <div class="mcpc-empty-card">
           <span class="mcpc-empty-icon">${MCP_CLIENT_ICON}</span>
           <h2>Add a server to try</h2>
-          <p>Paste the server's Streamable HTTP address. Orc connects from this Mac, and offers Sign in when the server asks for one. A pasted server lives only in this environment.</p>
+          <p>Paste the server's Streamable HTTP address. Orc connects from this computer, and offers Sign in when the server asks for one. A pasted server lives only in this environment.</p>
           <div class="mcpc-quick-add">
             <input type="url" id="mcpc-quick-url" placeholder="https://example.com/mcp" aria-label="MCP server URL" autocomplete="off" spellcheck="false">
             <orc-button data-mcpc="quick-add">Add server</orc-button>
@@ -293,20 +364,26 @@ function shellHtml() {
     <dialog class="mcpc-dialog" id="mcpc-agent-editor" aria-labelledby="mcpc-agent-editor-title"></dialog>
     <dialog class="mcpc-dialog" id="mcpc-add-project" aria-labelledby="mcpc-add-project-title"></dialog>
     <dialog class="mcpc-dialog" id="mcpc-picker" aria-labelledby="mcpc-picker-title"></dialog>
-    <dialog class="mcpc-dialog" id="mcpc-close" aria-labelledby="mcpc-close-title"></dialog>`;
+    <dialog class="mcpc-dialog" id="mcpc-close" aria-labelledby="mcpc-close-title"></dialog>
+    <dialog class="mcpc-dialog" id="mcpc-sync-preview" aria-labelledby="mcpc-sync-preview-title"></dialog>`;
 }
 
 // Each pane's markup as it was last written, so a repaint that changes
 // nothing keeps the focus and scroll the pane has.
 const written = new WeakMap();
 
+// The attributes that tell one control of a pane from the others, so focus
+// finds the same one after a repaint: a list's cell names its server and agent.
+const FOCUS_KEYS = ['data-mcpc-project', 'data-mcpc-server', 'data-key', 'data-mcpc', 'data-server', 'data-agent'];
+
 function setHtml(node, html) {
   if (written.get(node) === html) return;
   const focused = node.contains(document.activeElement) ? document.activeElement : null;
-  const again = focused && ['data-mcpc-project', 'data-mcpc-server', 'data-key', 'data-mcpc'].find(name => focused.hasAttribute(name));
+  const again = focused ? FOCUS_KEYS.filter(name => focused.hasAttribute(name))
+    .map(name => `[${name}="${CSS.escape(focused.getAttribute(name))}"]`).join('') : '';
   written.set(node, html);
   node.innerHTML = html;
-  if (again) focusOn(node.querySelector(`[${again}="${CSS.escape(focused.getAttribute(again))}"]`));
+  if (again) focusOn(node.querySelector(again));
 }
 
 // Focuses a control. An Orc button's own button is inside it.
@@ -339,7 +416,7 @@ function paintPanels() {
   pane('env-bar').hidden = pane('env-chat').hidden = !environment || !view.environment;
   if (!tab) setHtml(pane('home-panels'), `${homeHtml(listing, listingError)}${environmentsHtml(listing?.environments)}`);
   else if (projectPrompt) setHtml(pane('project-empty'), projectEmptyHtml(view, globalServers()));
-  else if (listed && !prompt) setHtml(pane('list'), serversHtml(view, environment));
+  else if (listed && !prompt) setHtml(pane('list'), serversHtml(view, environment, checkOf(tab.id)));
   if (environment && view.environment) {
     setHtml(pane('env-bar'), environmentBarHtml(view.environment, { canManage: view.canManage }));
     mountEnvChat(pane('env-chat'), { api: API, environment: view.environment, agents: view.chatAgents,
@@ -347,8 +424,13 @@ function paintPanels() {
   } else unmountEnvChat();
   const actions = section.querySelector('.mcpc-head-actions');
   // The Projects page's panels and an environment's own bar hold their buttons,
-  // and an empty project's prompt has its own Add server.
-  const html = !environment && listed && view.project && view.canManage && !projectPrompt ? `${view.servers.some(server => server.lacks?.length) ? '<orc-button variant="ghost" size="compact" data-mcpc="sync-all">Sync all</orc-button>' : ''}<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>` : '';
+  // and an empty project's prompt has its own Add server. Sync lives in the
+  // list's agent columns.
+  const html = !environment && listed && view.project && view.canManage && !projectPrompt
+    ? (view.project.kind === 'global'
+      ? '<orc-button variant="ghost" size="compact" data-mcpc="preview-orc-sync">Preview sync</orc-button><orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>'
+      : '<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>')
+    : '';
   if (actions.innerHTML !== html) actions.innerHTML = html;
   paintTabs();
 }
@@ -528,8 +610,8 @@ function openEditor(serverId = null, url = '') {
       <input type="text" name="name" value="${esc(server?.name || '')}" placeholder="Its host name" autocomplete="off"></label>`}
     <fieldset class="mcpc-headers">
       <legend>Headers <em>optional</em></legend>
-      <p class="mcpc-hint">${linked ? 'Orc sends these with the headers the agents have for this server, when it calls the server itself. Values are kept in your Keychain, and nothing changes for the agents.'
-    : 'For a server that takes an API key. Values are kept in your Keychain. Servers that use OAuth need none: save, then Sign in.'}</p>
+      <p class="mcpc-hint">${linked ? 'Orc sends these with the headers the agents have for this server, when it calls the server itself. Values are kept in your ' + secretStoreName() + ', and nothing changes for the agents.'
+    : 'For a server that takes an API key. Values are kept in your ' + secretStoreName() + '. Servers that use OAuth need none: save, then Sign in.'}</p>
       <div class="mcpc-header-rows">${(server?.headers || []).map((name, index) => headerRowHtml({ name, saved: true }, index)).join('')}</div>
       <orc-button variant="ghost" size="compact" data-mcpc="add-header">Add header</orc-button>
     </fieldset>
@@ -723,14 +805,29 @@ async function trash(tab, serverId) {
   afterChange(tab, reply, '', server.picked ? 'Removed from the environment. It is still in its project.' : `Removed ${server.name}.`);
 }
 
-// One server, or every server of the tab's project, to the agents that lack it.
-async function sync(tab, serverId = '') {
+// One server, or every server of the tab's project, to the agents that lack
+// it, or only to `agents` when it names any: an agent column's empty cell
+// and its Add N.
+async function sync(tab, serverId = '', agents = []) {
   const view = viewOf(tab.id);
   if (!view.project) return;
   setNotice('Syncing…', false, { waiting: true });
-  const { reply, error } = await syncServers(view.project, serverId);
+  const from = document.activeElement?.closest?.('[data-mcpc="sync-to"], [data-mcpc="sync-agent"]');
+  const { reply, error } = await syncServers(view.project, serverId, agents);
   if (error) return setNotice(error, true);
   agentsChanged(tab, reply, 'Synced to', '', 'Every agent already has these.');
+  if (from && !from.isConnected) keepFocusAfterSync(serverId, agents[0]);
+}
+
+// The control that was pressed is gone once its agent has the server, so
+// the focus moves on: to the next server that agent lacks, else the row.
+function keepFocusAfterSync(serverId, agentId) {
+  const list = document.querySelector('#mcp-client-view .mcpc-servers');
+  if (!list || list.contains(document.activeElement)) return;
+  const agent = agentId ? `[data-agent="${CSS.escape(agentId)}"]` : '';
+  focusOn(list.querySelector(`[data-mcpc="sync-to"]${agent}`)
+    || (serverId && list.querySelector(`[data-mcpc-server="${CSS.escape(serverId)}"]`))
+    || list.querySelector('button, orc-button'));
 }
 
 // ---------- throwaway environments ----------
@@ -1052,6 +1149,7 @@ function endSession(tabId, close) {
   forgetMcpScope(scopeOf(tabId));
   sources.delete(tabId);
   views.delete(tabId);
+  checks.delete(tabId);
   if (close || pending.length) Promise.allSettled(pending).then(() => mcpFetchJson(`${API}/tabs/${tabId}/close`, json()));
 }
 
@@ -1305,13 +1403,26 @@ function onClick(event) {
   else if (action === 'back') closeServer(currentTab());
   else if (action === 'add-project') openAddProject();
   else if (action === 'add-agent-server') addToAgents();
+  else if (action === 'preview-orc-sync') {
+    openSyncPreview(section.querySelector('#mcpc-sync-preview'), {
+      onApplied: () => {
+        const cur = currentTab();
+        if (cur) loadView(cur);
+        loadListing();
+      },
+    });
+  }
   else if (action === 'prompt-add') addFromPrompt();
   else if (action === 'prompt-add-command') addToAgents('', 'command');
   else if (action === 'open-global') openProject('global');
   else if (action === 'edit-agent-server') editOnAgents(currentTab(), target.dataset.server);
-  else if (action === 'sync') sync(currentTab(), target.dataset.server);
+  else if (action === 'sync-to') sync(currentTab(), target.dataset.server, [target.dataset.agent]);
+  else if (action === 'sync-agent') sync(currentTab(), '', [target.dataset.agent]);
+  else if (action === 'sign-in') signIn(target.dataset.server);
+  else if (action === 'check-again') {
+    if (target.getAttribute('aria-disabled') !== 'true') checkServers(currentTab(), { again: true });
+  }
   else if (action === 'trash') trash(currentTab(), target.dataset.server);
-  else if (action === 'sync-all') sync(currentTab());
   else if (action === 'new-environment') openEnvironment();
   else if (action === 'pick-servers') openPicker();
   else if (action === 'copy-folder') copyFolder();
@@ -1365,6 +1476,7 @@ function onInput(event) {
 }
 
 export async function mountMcpClientView({ signal, base }) {
+  await loadStyle('/mcp-tab.css');
   lifetime = signal;
   const style = document.createElement('link');
   style.rel = 'stylesheet';

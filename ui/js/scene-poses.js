@@ -52,41 +52,6 @@ export const SCENES = {
       };
     },
   },
-  plan: {
-    name: 'plan', label: 'Plan reveal animation', seam: STRAIGHT, length: 5,
-    lands: 2.55,
-    pose(time) {
-      const doors = sceneEase(sceneRange(time, .1, .9));
-      const pop = sceneEase(sceneRange(time, 2.55, 2.85));
-      return {
-        papers: doorPapers(doors),
-        reveal: doors < 1 ? [0, 50 * (1 - doors)] : null,
-        // The scroll ends its flight centred in view. Pushing in on it while the
-        // scene dissolves lands on the plan, which is already loaded behind it.
-        zoom: 1 + 1.6 * sceneRange(time, 3.8, 5) ** 2,
-        word: { opacity: sceneRange(time, 2.55, 2.68) * (1 - sceneRange(time, 3.55, 3.85)), rotate: -4, y: (1 - pop) * 30, scale: .8 + .2 * pop },
-        flash: 0,
-        layer: 1 - sceneEase(sceneRange(time, 3.9, 4.75)),
-      };
-    },
-  },
-  // The doors stay open: the scene fades over the page the settle left behind.
-  clear: {
-    name: 'clear', label: 'All settled animation', seam: STRAIGHT, length: 5.6,
-    lands: 1.45,
-    pose(time) {
-      const doors = sceneEase(sceneRange(time, .1, .9));
-      const pop = sceneEase(sceneRange(time, 1.45, 1.75));
-      return {
-        papers: doorPapers(doors),
-        reveal: doors < 1 ? [0, 50 * (1 - doors)] : null,
-        zoom: 1,
-        word: { opacity: sceneRange(time, 1.45, 1.6) * (1 - sceneRange(time, 4.3, 4.7)), rotate: -4, y: (1 - pop) * 30, scale: .8 + .2 * pop },
-        flash: 0,
-        layer: 1 - sceneEase(sceneRange(time, 4.9, 5.6)),
-      };
-    },
-  },
 };
 
 // A plain send-off for a theme with no cast (Basics): the page parts down a
@@ -110,12 +75,28 @@ const PLAIN_SCENES = { yeet: plainScene(SCENES.yeet), pr: plainScene(SCENES.pr) 
 
 // The choreography a theme's look asks for: `plain: true` takes the plain one.
 export function sceneSpec(name, look) {
-  return (look?.plain && PLAIN_SCENES[name]) || SCENES[name];
+  if (look?.plain) return PLAIN_SCENES[name];
+  const spec = SCENES[name];
+  if (!look?.drawsWord || !spec) return spec;
+  // A cast can letter its own caption while keeping the paper choreography.
+  // Live playback and export must both leave the host's copy out.
+  return {
+    ...spec,
+    pose(time) {
+      const pose = spec.pose(time);
+      pose.word.opacity = 0;
+      return pose;
+    },
+  };
 }
 
 // Some themes tell the story entirely in the picture, without an overlay.
-export function sendOffWord(spec, look, caption = spec.title) {
-  return look.words[spec.name] === '' ? '' : caption;
+export function sendOffWord(spec, look, caption) {
+  const word = look.words[spec.name];
+  if (word === '') return '';
+  // A preview can celebrate the ending. Live actions supply their current
+  // status, since a request can still be in flight when the animation ends.
+  return caption ?? (look.previewWords?.[spec.name] ? word : spec.title);
 }
 
 function doorPapers(doors) {

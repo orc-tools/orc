@@ -21,6 +21,8 @@ let pausedForFlapping = false;
 let watchedRunId = null;
 let connectedRunId = null;
 let hadError = false;
+// Set once a stream has opened: each later open is a reconnection.
+let everConnected = false;
 
 function notify(type, payload) {
   const handlers = listeners.get(type);
@@ -30,10 +32,15 @@ function notify(type, payload) {
   }
 }
 
+// `reopened` marks an open after an earlier one, as after a run switch or a
+// restart: events sent while no stream was open are gone, so listeners read
+// their state once instead of waiting for the next event.
 function setConnected(next) {
   if (connected === next) return;
   connected = next;
-  notify('state', { connected });
+  const reopened = next && everConnected;
+  if (next) everConnected = true;
+  notify('state', { connected, reopened });
 }
 
 function canConnect() {

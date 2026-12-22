@@ -1,6 +1,8 @@
 import { $, esc, GEAR_ICON, revealRailKey } from './core.js';
 import { downloadPrivatePlugin, formatBytes } from './finder.js';
 import { applyAppPlugins, canOpenPluginSettings, hubPlugin, mutatePlugins, pluginOn, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
+import { offeredBy, pluginOffers, reviewPluginOffer } from './connect-offers.js';
+import { cloudAccountStatus, loadCloud } from './connect-status.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
 
 const mounts = new WeakMap();
@@ -130,7 +132,7 @@ function pluginZipPreviewHtml(preview) {
     ${preview.description ? `<p class="plugin-zip-desc">${esc(preview.description)}</p>` : ''}
     ${ready && adds ? `<h4 class="plugin-zip-heading">What it adds</h4><ul class="plugin-zip-list">${adds}</ul>` : ''}
     ${ready && needs ? `<h4 class="plugin-zip-heading">Needs</h4><ul class="plugin-zip-list">${needs}</ul>` : ''}
-    ${ready && preview.trust === 'runs-code' ? '<p class="plugin-zip-warn">This plugin runs its own code with your permissions on this Mac. Install it only if you trust where the zip came from.</p>' : ''}
+    ${ready && preview.trust === 'runs-code' ? '<p class="plugin-zip-warn">This plugin runs its own code with your permissions on this computer. Install it only if you trust where the zip came from.</p>' : ''}
     <p class="plugin-zip-error" role="alert" data-plugin-zip-error${preview.error ? '' : ' hidden'}>${esc(preview.error || '')}</p>`;
 }
 
@@ -197,7 +199,9 @@ function gitSourceHtml(plugin, canManage) {
   const behind = Number.isFinite(git.behind) ? git.behind : null;
   const pinnedBehind = !git.follow && behind > 0;
   const checked = checkedAgo(git.checkedAt);
-  const [state, lead] = git.follow ? ['ok', 'Following']
+  // Locked by an organization's offer: only versions it approves arrive.
+  const [followLead, followLabel] = git.approved ? ['Approved version', 'Follow approved versions'] : ['Following', 'Follow the branch'];
+  const [state, lead] = git.follow ? ['ok', followLead]
     : behind > 0 ? ['behind', `${behind} newer commit${behind === 1 ? '' : 's'}`]
     : behind === 0 ? ['ok', 'Up to date'] : ['', ''];
   // A failed check turns the dot red; the note under the status says why.
@@ -206,10 +210,10 @@ function gitSourceHtml(plugin, canManage) {
   const button = (action, label, title = '', cls = '') => `<button type="button" class="settings-btn-inline${cls}" data-plugin-git="${action}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</button>`;
   // The same words as the Install from Git form; the tooltip names the commit.
   const statusButton = !canManage || pinnedBehind ? ''
-    : git.follow ? button('git-pin', 'Stay on this commit', `Stay on ${shortSha(git.commit)} and stop following the branch`)
-    : button('git-follow', 'Follow the branch');
+    : git.follow ? button('git-pin', 'Stay on this commit', `Stay on ${shortSha(git.commit)} and stop ${git.approved ? 'updating' : 'following the branch'}`)
+    : button('git-follow', followLabel);
   const behindButtons = canManage && pinnedBehind
-    ? `<div class="app-plugin-git-actions">${git.latest ? button('git-update', `Update to ${shortSha(git.latest)}`, '', ' app-plugin-git-primary') : ''}${button('git-follow', 'Follow the branch')}</div>` : '';
+    ? `<div class="app-plugin-git-actions">${git.latest ? button('git-update', `Update to ${shortSha(git.latest)}`, '', ' app-plugin-git-primary') : ''}${button('git-follow', followLabel)}</div>` : '';
   const check = canManage ? `<button type="button" class="settings-btn-inline app-plugin-git-check" data-plugin-git="git-check" aria-label="Check now" title="Check the branch for new commits">${ACTION_ICONS.apply}</button>` : '';
   const pending = pinnedBehind ? `<div class="app-plugin-git-update"><p class="app-plugin-git-log-head"><strong>Not installed yet</strong>${git.compareUrl
     ? ` <a href="${esc(git.compareUrl)}" target="_blank" rel="noopener">See what changed</a>` : ''}</p>
@@ -311,7 +315,7 @@ const pluginGitFormHtml = () => `<form class="plugin-git" data-plugin-git-form n
     <div class="plugin-git-follow"><span class="settings-label" id="plugin-git-follow-label">After installing</span>
       <orc-segmented label="After installing" data-git-follow value="follow"><button type="button" value="follow">Follow the branch</button><button type="button" value="pin">Stay on this commit</button></orc-segmented>
       <p class="settings-hint" data-git-follow-hint>${GIT_FOLLOW_HINTS.follow}</p></div>
-    <p class="plugin-zip-warn">A plugin from Git can run its own code with your permissions on this Mac. Install only from a repository you trust. Orc uses the Git sign-in this Mac already has.</p>
+    <p class="plugin-zip-warn">A plugin from Git can run its own code with your permissions on this computer. Install only from a repository you trust. Orc uses the Git sign-in this computer already has.</p>
     <div class="plugin-zip-error plugin-git-error" role="alert" data-plugin-git-error hidden><p data-plugin-git-error-text></p><orc-button variant="secondary" size="compact" data-plugin-git-retry hidden></orc-button></div>
   </form>`;
 
@@ -336,7 +340,7 @@ function setupHtml(plugin, state) {
   return `<p class="settings-note">${name} is on. Manage sign-in on the host computer.</p>`;
 }
 
-function pluginRowHtml(plugin, state, zippable) {
+function pluginRowHtml(plugin, state, zippable, refused) {
   const nameId = `app-plugin-name-${esc(plugin.id)}`;
   const isPrivate = isPrivatePlugin(plugin);
   const tier = isPrivate ? 'private' : 'public';
@@ -367,6 +371,7 @@ function pluginRowHtml(plugin, state, zippable) {
       ${buttons ? `<div class="app-plugin-side">${buttons}</div>` : ''}
     </div>
     <div class="app-plugin-main">
+      ${refused?.id === plugin.id ? `<p class="settings-note error" role="alert" data-plugin-refused>${esc(refused.text)}</p>` : ''}
       <p class="settings-hint app-plugin-desc">${esc(plugin.description)}</p>
       ${setupHtml(plugin, state)}
       ${plugin.gitSource ? gitSourceHtml(plugin, state.canManage) : ''}
@@ -376,6 +381,15 @@ function pluginRowHtml(plugin, state, zippable) {
     </div>
   </article>`;
 }
+
+// What this person's organization offers and isn't installed here, whether or
+// not they put the prompt off (ui/js/connect-offers.js).
+const pluginOffersHtml = () => pluginOffers().map(offer => `<article class="app-plugin-offer" data-plugin-offer="${esc(offer.id)}" aria-labelledby="plugin-offer-${esc(offer.id)}">
+    <div class="app-plugin-head">${pluginTileHtml()}
+      <div class="app-plugin-title"><h3 id="plugin-offer-${esc(offer.id)}">${esc(offer.name)}</h3><p class="app-plugin-meta">${esc(offeredBy(offer))}</p></div>
+      <div class="app-plugin-side"><button type="button" class="settings-btn-inline" data-plugin-offer-open="${esc(offer.id)}" aria-label="Install ${esc(offer.name)}">Install…</button></div></div>
+    ${offer.description ? `<p class="settings-hint">${esc(offer.description)}</p>` : ''}
+  </article>`).join('');
 
 export async function mountPluginSettings(focusPlugin = null) {
   const card = $('app-plugin-settings');
@@ -395,6 +409,10 @@ export async function mountPluginSettings(focusPlugin = null) {
   // The source checkout's private plugins, each of which one click zips into
   // Downloads. Only Orc on this Mac lists any.
   let zippable = [];
+  // The last switch Orc refused, and why. Its row says so, because the message
+  // under the list can be a screen away from the switch that flipped back.
+  let refused = null;
+  let shownOffers = '';
   let wasPluginsTab = settingsTabFromHash() === 'plugins';
   const shownPlugins = () => state.plugins.filter(hubPlugin);
   const pluginIdFromAnchor = anchor => (anchor?.startsWith('plugin-') ? anchor.slice('plugin-'.length) : anchor);
@@ -495,7 +513,7 @@ export async function mountPluginSettings(focusPlugin = null) {
   </div>`;
 
   const panelHtml = (tab, list) => `<div class="app-plugin-panel" id="${id(`panel-${tab}`)}" role="tabpanel" data-plugin-panel="${tab}" aria-labelledby="${id(`tab-${tab}`)}"${tab === activeTab ? '' : ' hidden'}>
-    <div class="app-plugin-list">${list.map(plugin => pluginRowHtml(plugin, state, zippable)).join('')}</div>
+    <div class="app-plugin-list">${list.map(plugin => pluginRowHtml(plugin, state, zippable, refused)).join('')}</div>
     <div class="app-plugin-empty" data-app-plugin-empty hidden></div>
   </div>`;
 
@@ -517,13 +535,14 @@ export async function mountPluginSettings(focusPlugin = null) {
           ${dropHtml()}
         </div>`
       : `<p class="settings-note app-plugin-count" id="${id('count')}" data-plugin-count role="status" aria-live="polite"></p>
-        <div class="app-plugin-list" id="${id('list')}">${publicPlugins.map(plugin => pluginRowHtml(plugin, state, zippable)).join('')}${dropHtml()}</div>
+        <div class="app-plugin-list" id="${id('list')}">${publicPlugins.map(plugin => pluginRowHtml(plugin, state, zippable, refused)).join('')}${dropHtml()}</div>
         <div class="app-plugin-empty" data-app-plugin-empty hidden></div>`;
     card.innerHTML = `<fieldset class="settings-fieldset"><legend id="${id('title')}" class="settings-label">Plugin hub</legend>
       <p class="settings-hint">${state.canManage
         ? 'Tools for this Orc. Themes live in <a href="#settings/appearance">Appearance</a>. Turn a plugin off to hide it; its data is kept. Trusted plugin code has your permissions.'
         : state.canSwitch ? 'Plugins on the host computer. Turn a plugin off to hide it; its data is kept.'
         : 'Plugins on the host computer. To turn plugins on or off, open Orc on that computer.'}</p>
+      <div class="app-plugin-offers" data-plugin-offers>${shownOffers = pluginOffersHtml()}</div>
       <div class="app-plugin-tools">
         <div class="app-plugin-search-box">${HUB_ICONS.search}<input type="search" id="${id('search')}" class="app-plugin-search" data-plugin-search placeholder="Search plugins…" aria-label="Search plugins" aria-controls="${id('list')}" aria-describedby="${id('count')}" autocomplete="off" spellcheck="false"></div>
         <orc-segmented id="${id('filter')}" data-plugin-filter label="Show plugins" value="${filter}"><button type="button" value="all">All</button><button type="button" value="on">On</button><button type="button" value="off">Off</button></orc-segmented>
@@ -587,7 +606,12 @@ export async function mountPluginSettings(focusPlugin = null) {
     event.preventDefault();
     selectTab(tabs[(next + tabs.length) % tabs.length].dataset.pluginTab, { focus: true });
   }, { signal });
+  const shownRow = pluginId => {
+    const row = pluginId ? card.querySelector(`[data-app-plugin="${CSS.escape(pluginId)}"]:not([hidden])`) : null;
+    return row?.closest('[hidden]') ? null : row;
+  };
   const perform = async (action, pluginId, openSetup = false) => {
+    refused = null;
     for (const control of card.querySelectorAll('button')) control.disabled = true;
     for (const control of card.querySelectorAll('orc-switch')) control.toggleAttribute('disabled', true);
     try {
@@ -601,14 +625,18 @@ export async function mountPluginSettings(focusPlugin = null) {
       card.querySelector('[data-plugin-message]').textContent = 'Plugin state applied.';
       // A filtered view can hide the row just changed, so focus stays in the hub.
       // The row is the one just clicked, so focusing it must not scroll the page.
-      const row = pluginId ? card.querySelector(`[data-app-plugin="${CSS.escape(pluginId)}"]:not([hidden])`) : null;
-      const rowControl = row && !row.closest('[hidden]') ? row.querySelector('orc-switch, button') : null;
+      const rowControl = shownRow(pluginId)?.querySelector('orc-switch, button');
       if (rowControl) rowControl.focus({ preventScroll: true });
       else card.querySelector(action === 'refresh' ? '[data-action="refresh"]' : '[data-plugin-search]')?.focus();
     } catch (error) {
       if (signal.aborted) return;
-      if (state) render(); else renderLoadError(error.message);
-      card.querySelector('[data-plugin-message]').textContent = `${error.message} Refresh plugins before retrying.`;
+      if (!state) { renderLoadError(error.message); return; }
+      const text = error.status === 409 ? 'Plugins changed elsewhere. Press Refresh plugins, then try again.' : error.message;
+      if (pluginId) refused = { id: pluginId, text };
+      render();
+      const row = shownRow(pluginId);
+      if (row) row.querySelector('orc-switch, button')?.focus({ preventScroll: true });
+      else hubMessage(text);
     }
   };
 
@@ -848,6 +876,12 @@ export async function mountPluginSettings(focusPlugin = null) {
     takeFiles([...event.dataTransfer.files]);
   }, { signal });
   card.addEventListener('click', event => {
+    const offer = event.target.closest('button[data-plugin-offer-open]');
+    if (offer) {
+      event.stopPropagation();
+      reviewPluginOffer(offer.dataset.pluginOfferOpen);
+      return;
+    }
     const git = event.target.closest('button[data-plugin-git]');
     if (git && !git.disabled) {
       event.stopPropagation();
@@ -898,10 +932,18 @@ export async function mountPluginSettings(focusPlugin = null) {
     event.stopPropagation();
     perform(button.dataset.action, button.closest('[data-app-plugin]')?.dataset.appPlugin);
   }, { signal });
+  const showOffers = () => {
+    const list = card.querySelector('[data-plugin-offers]');
+    const html = pluginOffersHtml();
+    if (list && html !== shownOffers) list.innerHTML = shownOffers = html;
+  };
+  document.addEventListener('orc:cloud-account', showOffers, { signal });
   window.addEventListener('orc-plugins-changed', () => {
     if (!card.isConnected) { controller.abort(); return; }
     state = window.ORC_APP_PLUGINS;
     render();
+    // Removing an offered plugin puts its offer back here.
+    if (cloudAccountStatus()?.signedIn) loadCloud();
   }, { signal });
   window.addEventListener('hashchange', () => {
     if (!card.isConnected) { controller.abort(); return; }
@@ -1004,5 +1046,5 @@ export async function renderPluginSettingsDetail(id) {
   } catch (error) {
     if (!signal.aborted) card.querySelector('[data-plugin-detail-body]').innerHTML = `<p class="settings-note error" role="status">${esc(error.message)}</p>`;
   }
-  if (!signal.aborted) card.querySelector('h3').focus();
+  if (!signal.aborted) card.querySelector('h3').focus({ preventScroll: true });
 }

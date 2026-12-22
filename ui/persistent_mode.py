@@ -135,7 +135,7 @@ def hook_context(meta: dict | None, *, run_dir: str | os.PathLike[str] | None = 
         )
     return (
         f"Outcome-gated persistent mode: {ceiling} Finish early and open Ship "
-        "(`orc-delivery-authority ship` or `review`) as soon as: (1) all requested acceptance "
+        "(`orc-delivery-authority review`) as soon as: (1) all requested acceptance "
         "criteria are implemented and committed, (2) numeric visual/audio/performance targets "
         "(when applicable) pass or converge with no meaningful gain across two passes, and "
         "(3) required targeted checks pass at HEAD. Do not invent speculative visual tweaks or "

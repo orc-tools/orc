@@ -3,7 +3,7 @@
   "id": "postgres",
   "name": "Postgres",
   "version": "1.0.0",
-  "description": "Find the Postgres databases on this Mac, browse their tables and run SQL. Passwords stay in the Keychain.",
+  "description": "Find the Postgres databases on this computer, browse their tables and run SQL. Passwords stay in its credential store.",
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",

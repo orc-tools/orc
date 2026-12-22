@@ -1,0 +1,785 @@
+"""Mac-local Connect consent. The personal Worker never supplies credentials here."""
+import contextlib
+import hashlib
+import json
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlencode, parse_qs, urlsplit
+
+import cloud_account
+import cloud_worker
+import keychain_secrets
+import pr_relay
+
+ORIGIN = "https://connect.orc.tools"
+FEATURES = ("previews", "mcp", "notifications", "sharing")
+USAGE_FIELDS = ("sync", "remote", "notifications")
+USAGE_VERSION = re.compile(r"v?[0-9]{1,5}\.[0-9]{1,6}\.[0-9]{1,5}")
+# Public ids only, even when a private package looks like a bundled one.
+PUBLIC_PLUGINS = frozenset((
+    "aero amp automations basics bricks calendar campaigns cloudflare datadog dino elevenlabs feedback-recording figma "
+    "hotel lantern linear-conflict-checks mcp mcp-client ocean orbit phosphor postgres pull-requests qa-browser "
+    "reminders rex silent-night slack sporelight stay-awake swamp synthwave upside-down vaults"
+).split())
+SESSION = "orc.connect.session"
+HOST_KEY = "orc.connect.host."
+ENDED = "orc.connect.ended."
+LOCKED = "Unlock the OS credential store and restart Orc to use Connect."
+ACTIONS = {"rules", "approve", "decline", "retry", "withdraw", "revoke", "suspend", "resume", "read",
+           "lookup", "allow", "remove"}
+
+
+class Error(ValueError):
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+        self.code = None
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def request(token, method, path, data=None):
+    headers = {"Content-Type": "application/json", "User-Agent": "Orc-Connect/1"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(ORIGIN + path, body, headers, method=method)
+    try:
+        # Presence and links are asked for over and over, with something waiting behind each.
+        timeout = {"/v1/presence": 4, "/v1/links": 6}.get(path, 15)
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as res:
+            return json.load(res)
+    except urllib.error.HTTPError as exc:
+        try:
+            message = json.load(exc).get("error")
+        except (ValueError, AttributeError):
+            message = None
+        raise Error(message or "Connect returned HTTP %d." % exc.code, exc.code) from exc
+    except (OSError, ValueError) as exc:
+        raise Error("Connect is offline. Check your connection and retry.", 503) from exc
+
+
+class Sync(cloud_account.Cloud):
+    """Share the three-way merger, with a separate base for each account."""
+    seed_missing_swarm = True
+
+    def __init__(self, owner, update, applied):
+        super().__init__(owner.root, update, applied=applied)
+        self.owner = owner
+
+    @property
+    def status_file(self):
+        return "connect/settings-" + hashlib.sha256(self.owner.state.get("userId", "").encode()).hexdigest() + ".json"
+
+    def account(self):
+        state = self.owner.state
+        return state if state.get("sync") and state.get("userId") else None
+
+    def url(self):
+        return ORIGIN
+
+    def _bearer(self, method, path, payload=None):
+        if not self.account():
+            raise cloud_account.CloudError("Settings sync is off.")
+        try:
+            return self.owner.api(path, payload, method)
+        except Error as exc:
+            raise cloud_account.CloudError("HTTP %d. %s" % (exc.status, exc)) from exc
+
+
+class Account:
+    def __init__(self, root, update, applied, host, *, call=request, keys=keychain_secrets, clock=time.time,
+                 version=None, plugins=None, offers=None, changed=lambda: None, pairings_changed=lambda: None):
+        self.version, self.plugins = version, plugins
+        # Plugins an organization offers (connect_offers.Offers), where this Orc can install them.
+        self.offers = offers
+        if offers:
+            offers.account = self
+        # Called when the account signs in or out, or Connect says something about it changed.
+        self.changed = changed
+        self.pairings_changed = pairings_changed
+        self.root = Path(root)
+        self.file = self.root / "connect/local.json"
+        self.call, self.keys, self.clock = call, keys, clock
+        self.host = host
+        self.host.account = self
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.stopped = False
+        self.epoch = 0
+        self.pending = self.listener = self.error = None
+        self.alerts = []
+        self.pairings, self.answered = [], set()
+        self.state = {}
+        self.token = None
+        self.sync = Sync(self, update, applied)
+        self.locked = False
+        if self.file.is_file():
+            try:
+                saved = json.loads(self.file.read_text())
+                self._migrate_keys(saved)
+                if saved.get("machine") == self.machine() and saved.get("userId"):
+                    token = keys.read(SESSION)
+                    if token and saved.get("binding") == hashlib.sha256(token.encode()).hexdigest():
+                        self.state, self.token = saved, token
+                        if not saved.get("confirmed"):
+                            saved["remote"] = False
+                if not self.token:
+                    self.state = self._unfinished(saved)
+            except (keychain_secrets.SecretError, Error, OSError):
+                # A failed migration must not overwrite a recoverable registration.
+                self.locked = True
+                self.error = LOCKED
+            except (ValueError, AttributeError, TypeError):
+                self.error = "Sign in again to use Connect."
+
+    def _store_key(self, key):
+        if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
+            raise Error("Invalid registration. Reconnect this computer in Account & devices.")
+        ref = hashlib.sha256(("orc-host/" + key).encode()).hexdigest()
+        try:
+            self.keys.save(HOST_KEY + ref, key)
+            if self.keys.read(HOST_KEY + ref) != key:
+                raise ValueError()
+        except (ValueError, OSError):
+            raise Error(LOCKED) from None
+        return {"keyRef": ref}
+
+    def _migrate_keys(self, saved):
+        changed = False
+        if isinstance(saved.get("registering"), str):
+            saved["registering"] = self._store_key(saved["registering"])
+            changed = True
+        for entry in [saved.get("registration"), *saved.get("cleanup", [])]:
+            if entry and "key" in entry:
+                entry.update(self._store_key(entry.pop("key")))
+                changed = True
+        if changed:
+            cloud_worker.write_json(self.file, saved)
+
+    def _host_key(self, entry):
+        ref = entry.get("keyRef")
+        if isinstance(ref, str) and re.fullmatch("[a-f0-9]{64}", ref):
+            try:
+                key = self.keys.read(HOST_KEY + ref)
+            except (ValueError, OSError):
+                raise Error(LOCKED, 503) from None
+            if isinstance(key, str) and hashlib.sha256(("orc-host/" + key).encode()).hexdigest() == ref:
+                return key
+        raise Error("This machine’s registration key is missing. Reconnect this computer in Account & devices.", 503)
+
+    def _forget_key(self, entry):
+        with contextlib.suppress(ValueError, OSError):
+            self.keys.delete(HOST_KEY + entry["keyRef"])
+
+    def machine(self):
+        path = self.root / "connect/local-id"
+        if not path.is_file():
+            cloud_worker.write_json(path, secrets.token_hex(32))
+        salt = json.loads(path.read_text())
+        if sys.platform != "darwin":
+            return salt
+        # A whole-home restore can copy both local.json and the login keychain.
+        # Bind the local choice to this Mac without publishing its hardware ID.
+        try:
+            output = subprocess.check_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                                             timeout=4, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Error("Could not identify this machine. Retry sign-in.") from exc
+        identity = re.search(rb'"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"', output)
+        if not identity:
+            raise Error("Could not identify this machine. Retry sign-in.")
+        return hashlib.sha256(salt.encode() + identity[1]).hexdigest()
+
+    def save(self):
+        if self.locked:
+            raise Error(LOCKED)
+        cloud_worker.write_json(self.file, self.state)
+
+    def api(self, path, data=None, method=None):
+        if not self.token:
+            raise Error("Sign in again to use Connect.", 401)
+        return self.call(self.token, method or ("POST" if data is not None else "GET"), path, data)
+
+    def bound(self, path, **fields):
+        registration = self.state.get("registration")
+        if not self.state.get("remote") or not registration:
+            raise Error("Confirm this computer in Account & devices first.")
+        return self.api("/v1/" + path, {**fields, "host": registration["host"], "key": self._host_key(registration)})
+
+    # ---------- linked computers (serve.link_account_refresh) ----------
+
+    def account(self):
+        """The verified account this computer's links belong to, or None.
+        `session` changes with every sign-in, which needs its own certificate row."""
+        if self.locked:
+            # The sign-in may be intact behind a locked store, so don't answer "signed out".
+            raise cloud_account.CloudError(LOCKED)
+        token, state = self.token, self.state
+        if not token or not state.get("userId") or not state.get("confirmed"):
+            return None
+        return {"id": state["userId"], "login": state.get("login"), "session": state.get("binding")}
+
+    def _links(self, method, data=None):
+        token = self.token
+        if not token:
+            raise cloud_account.CloudError("Sign in again to use Connect.")
+        try:
+            return self.call(token, method, "/v1/links", data)
+        except Error as exc:
+            if exc.status == 409:
+                raise cloud_account.LinksRefused(str(exc)) from exc
+            if exc.status not in (401, 403, 404):
+                raise cloud_account.CloudError(str(exc)) from exc
+        # A Connect from before links refuses the path as it refuses an ended session.
+        try:
+            self.call(token, "GET", "/v1/session", None)
+        except Error as exc:
+            self.wake.set()
+            raise cloud_account.CloudError(str(exc)) from exc
+        raise cloud_account.LinksUnsupported(
+            "Orc Connect can’t link computers for this account yet. Pair them with a code for now.")
+
+    def publish_link(self, cert, name):
+        """Show this computer's link certificate to the account's other computers."""
+        self._links("PUT", {"cert": cert, "name": name})
+
+    def link_machines(self):
+        """The account's other signed-in computers: [{name, cert}]."""
+        answer = self._links("GET")
+        rows = answer.get("links") if isinstance(answer, dict) else None
+        if not isinstance(rows, list):
+            raise cloud_account.CloudError("Connect sent an unreadable answer.")
+        return [{"name": str(row.get("name") or ""), "cert": row["cert"]}
+                for row in rows if isinstance(row, dict) and isinstance(row.get("cert"), str)]
+
+    def heard(self, *_):
+        self.wake.set()
+        self.changed()
+
+    def status(self):
+        s = self.state
+        return {
+            "signedIn": bool(self.token), "login": s.get("login"), "owner": bool(s.get("owner")),
+            "userId": s.get("userId"), "hostName": cloud_account.machine_name(),
+            "sync": bool(s.get("sync")), "remote": bool(s.get("remote")),
+            "features": {k: bool(s.get(k)) for k in FEATURES},
+            "online": self.host.online(), "phoneUrl": self.host.phone_url(),
+            "pairings": [{k: p[k] for k in ("id", "name", "code", "expiresAt")} for p in self.pairings],
+            "devices": [{"id": i, "name": p["name"], "at": p["at"]} for i, p in s.get("approved", {}).items()],
+            "peers": [{k: p[k] for k in ("id", "name", "online")} for p in self.host.peers] if self.host.online() else [],
+            "pluginOffers": self.offers.status() if self.offers else [],
+            "error": self.error, **{k: v for k, v in self.sync.status().items() if k in ("lastSync", "swarmProfiles")},
+        }
+
+    def begin(self):
+        if self.locked:
+            raise Error(LOCKED)
+        state, verifier = secrets.token_hex(32), secrets.token_hex(32)
+        self.pending = state, verifier, self.clock() + 600
+        self.error = None
+        return {"authorizeUrl": ORIGIN + "/sign-in?" + urlencode({
+            "state": state, "challenge": hashlib.sha256(verifier.encode()).hexdigest()})}
+
+    def finish(self, query):
+        with self.lock:
+            state = query.get("state", [""])[0]
+            if (not self.pending or not re.fullmatch("[a-f0-9]{64}", state)
+                    or not secrets.compare_digest(state, self.pending[0]) or self.clock() >= self.pending[2]):
+                raise Error("Sign-in expired. Return to Orc and try again.")
+            _, verifier, _ = self.pending
+            self.pending = None
+            result = self.call("", "POST", "/v1/exchange", {"ticket": query.get("ticket", [""])[0], "verifier": verifier})
+            self.sign_out()
+            token = result["token"]
+            try:
+                self.keys.save(SESSION, token)
+            except (ValueError, OSError):
+                raise Error(LOCKED) from None
+            self.state.update(userId=result["userId"], login=result["login"], owner=result["owner"],
+                              machine=self.machine(), binding=hashlib.sha256(token.encode()).hexdigest())
+            self.token = token
+            self.save()
+            self.wake.set()
+            self.changed()
+
+    def sign_out(self):
+        token = self.token
+        with self.sync.account_lock:
+            self.disable()
+            if self.listener:
+                self.listener.stop()
+                self.listener = None
+            self.token = self.pending = self.error = None
+            self.alerts = []
+            if self.offers:
+                self.offers.clear()
+            self.state = self._unfinished(self.state)
+            self.save()
+            self.changed()
+            if token:
+                told = self._log_out(token)
+                try:
+                    if not told:
+                        # Other computers trust this one until Connect hears, so tick() keeps telling it.
+                        ref = hashlib.sha256(token.encode()).hexdigest()
+                        self.keys.save(ENDED + ref, token)
+                        self.state.setdefault("signOuts", []).append(ref)
+                        self.save()
+                    self.keys.delete(SESSION)
+                except (ValueError, OSError):
+                    raise Error(LOCKED) from None
+
+    @staticmethod
+    def _unfinished(saved):
+        """What outlives a sign-in: what Connect still has to hear, and previews turned off."""
+        return {"cleanup": saved.get("cleanup", []), "signOuts": saved.get("signOuts", []),
+                **({"previews": False} if saved.get("previews") is False else {})}
+
+    def _log_out(self, token):
+        """Whether Connect no longer holds this sign-in."""
+        try:
+            self.call(token, "POST", "/v1/logout", {})
+        except Error as exc:
+            return exc.status == 401
+        return True
+
+    def _finish_sign_outs(self):
+        for ref in list(self.state.get("signOuts", [])):
+            try:
+                token = self.keys.read(ENDED + ref)
+                if token and not self._log_out(token):
+                    continue
+                self.keys.delete(ENDED + ref)
+            except (ValueError, OSError):
+                continue
+            with self.lock:
+                self.state["signOuts"].remove(ref)
+                self.save()
+
+    def disable(self):
+        # This path never waits on a network operation in tick or enable.
+        with self.host.lock:
+            self.epoch += 1
+            self._disable()
+
+    def _disable(self):
+        self.state["remote"] = False
+        self.state.pop("confirmed", None)
+        self.host.stop()
+        pending = self.state.pop("registering", None)
+        if registration := self.state.pop("registration", None):
+            self.host.clear_devices()
+            self.state.setdefault("cleanup", []).append(registration)
+        no_previews = self.state.get("previews") is False
+        for key in (*FEATURES, "approved", "revoking"):
+            self.state.pop(key, None)
+        if no_previews:
+            self.state["previews"] = False
+        self.show_pairings([])
+        self.save()
+        if pending:
+            self._forget_key(pending)
+        self.wake.set()
+
+    def prepare_host(self, epoch, *, code=None):
+        # A first download or repair must not block switching remote access off.
+        self.host.connector.prepare()
+        with self.host.lock:
+            if self.epoch != epoch or self.stopped:
+                raise Error("Remote access is off.")
+            register = code is not None
+            if register:
+                if not self.state.get("registration") and not self.state.get("registering"):
+                    self.state["registering"] = self._store_key(secrets.token_hex(32))
+                    self.save()
+                pending = self.state.get("registration") or self.state["registering"]
+                key = self._host_key(pending)
+        if not register:
+            return self.bound("resume")
+        registration = self.api("/v1/hosts", {"consent": True, "key": key, "code": code,
+                                               "name": cloud_account.machine_name()})
+        self.api("/v1/join", {"host": registration["id"], "key": key, "code": code})
+        with self.host.lock:
+            bound = {**pending, "host": registration["id"]}
+            self.state.pop("registering", None)
+            if self.epoch != epoch or self.stopped:
+                # A cancellation can delete the pending key while the request is in flight.
+                self._store_key(key)
+                self.state.setdefault("cleanup", []).append(bound)
+                self.save()
+                self.wake.set()
+                raise Error("Remote access is off.")
+            self.state.update(remote=True, confirmed=True, registration=bound)
+            # Opening a run's local app is what remote access is for. A Mac
+            # that turned previews off keeps them off.
+            self.state.setdefault("previews", True)
+            self.save()
+        return registration
+
+    def renew(self, registration=None):
+        epoch = self.epoch
+        bound = self.state.get("registration")
+        if not bound:
+            return
+        for item in list(self.state.get("revoking", [])):
+            try:
+                self.bound("revoke", id=item)
+            except Error as exc:
+                if exc.status != 404:
+                    raise
+            with self.host.lock:
+                if self.epoch != epoch:
+                    return
+                if item in self.state.get("revoking", []):
+                    self.state["revoking"].remove(item)
+                    self.save()
+        lease = self.bound("lease")
+        if self.epoch != epoch:
+            return
+        if lease["host"] != bound["host"] or lease["account"] != self.state.get("userId"):
+            raise Error("This authorization is for a different machine.")
+        names = None
+        if self.state.get("previews") and (registration or not self.host.endpoints.get("previews")):
+            # Previews cannot hold up remote access. The next renewal asks again.
+            with contextlib.suppress(Error):
+                names = self.bound("previews")["names"]
+        with self.host.lock:
+            if self.epoch != epoch or self.stopped:
+                return
+            if "phones" in lease:
+                self.sync_phones(lease["phones"])
+            self.host.renew(lease, registration)
+            if names and self.state.get("previews"):
+                self.host.endpoints["previews"] = names
+            self.show_pairings(lease["pairings"])
+            self.error = None
+
+    def sync_phones(self, phones):
+        old = self.state.get("approved", {})
+        current = {p["id"]: {k: p[k] for k in ("fingerprint", "name", "at")} for p in phones
+                   if p["id"] not in self.state.get("revoking", [])}
+        if current != old:
+            for identifier in old.keys() - current.keys():
+                self.host.revoke(identifier)
+            self.state["approved"] = current
+            self.save()
+
+    def show_pairings(self, pairings):
+        """Keep the requests a person can still answer, and tell open windows when they change."""
+        # A lease read before an answer can arrive after it.
+        with self.host.lock:
+            pairings = [p for p in pairings if p["id"] not in self.answered]
+            changed = [p["id"] for p in pairings] != [p["id"] for p in self.pairings]
+            self.pairings = pairings
+        if changed:
+            self.pairings_changed()
+
+    def settle_pairing(self, identifier):
+        with self.host.lock:
+            self.answered.add(identifier)
+            self.show_pairings(self.pairings)
+
+    def decide(self, action, identifier):
+        if not isinstance(identifier, str):
+            raise Error("Choose a device.")
+        approved = self.state.setdefault("approved", {})
+        if action == "revoke":
+            if identifier not in approved:
+                raise Error("Unknown device.")
+            approved.pop(identifier)
+            self.host.revoke(identifier)
+            self.state.setdefault("revoking", []).append(identifier)
+            self.save()
+            self.renew()
+            return
+        found = next((p for p in self.pairings if p["id"] == identifier), None)
+        if not found or found["expiresAt"] <= self.clock():
+            raise Error("This request expired or was already answered.")
+        try:
+            self.bound(action, id=identifier, fingerprint=found["fingerprint"])
+        except Error as exc:
+            # Only Connect answers 409 here. A locked keychain leaves the request to try again.
+            if exc.status == 409:
+                self.settle_pairing(identifier)
+            raise
+        if action == "approve":
+            approved[identifier] = {k: found[k] for k in ("fingerprint", "name", "at")}
+            self.save()
+        self.settle_pairing(identifier)
+        # The answer is already saved, so a dropped renewal is not a failure.
+        try:
+            self.renew()
+        except Error:
+            self.wake.set()
+
+    def action(self, action, data):
+        if self.token and (action == "sign-out" or (action == "remote" and data.get("enabled") is False)):
+            self.disable()
+            if action == "remote":
+                self.changed()
+                return self.status()
+        with self.lock:
+            if action == "sign-in":
+                return self.begin()
+            if action == "github":
+                return {"authorizeUrl": ORIGIN + "/v1/github/start"}
+            if action == "request":
+                if data:
+                    raise Error("Request access in your browser at " + ORIGIN + "/request-access.", 400)
+                return {"authorizeUrl": ORIGIN + "/request-access"}
+            if action == "sign-out":
+                self.sign_out()
+            elif not self.token:
+                raise Error("Sign in to Orc Connect first.", 401)
+            elif action.startswith("access/") and action[7:] in ACTIONS and self.state.get("owner"):
+                result = self.api("/v1/" + action, data)
+                self.alerts = []
+                self.wake.set()
+                return result
+            elif action == "computer-code":
+                registration = self.state.get("registration")
+                key = self._host_key(registration) if registration else None
+                return self.api("/v1/computer-code", {"key": key, "cancel": data.get("cancel") is True})
+            elif action == "remove-computer":
+                self.bound("remove-computer", id=data.get("id"))
+                self.renew()
+                self.changed()
+            elif action in ("approve", "deny", "revoke"):
+                self.decide(action, data.get("id"))
+            elif action == "sync-now":
+                if not self.sync.account():
+                    raise Error("Enable sync on this machine first.")
+                self.sync.sync()
+            elif action in ("sync", "remote", *FEATURES) and type(data.get("enabled")) is bool:
+                enabled = data["enabled"]
+                if action == "sync":
+                    with self.sync.account_lock:
+                        self.state["sync"] = enabled
+                        self.save()
+                    if enabled:
+                        self.sync.sync()
+                elif action == "remote":
+                    if enabled:
+                        code = None if self.state.get("confirmed") else data.get("code")
+                        if not self.state.get("confirmed") and data.get("first") is True:
+                            # Offline computers still require an invitation. The Worker checks
+                            # again when issuing and consuming the first computer's code.
+                            if self.api("/v1/hosts")["hosts"]:
+                                return {"codeRequired": True}
+                            invitation = self.api("/v1/computer-code", {})
+                            if invitation.get("first") is not True:
+                                raise Error("Get a code from a connected computer.", 409)
+                            code = invitation.get("code")
+                        if not self.state.get("confirmed") and not re.fullmatch("[0-9a-fA-F]{12}", str(code)):
+                            raise Error("Enter the 12-character computer code.", 400)
+                        self.renew(self.prepare_host(self.epoch, code=code))
+                        self.changed()
+                    else:
+                        self.disable()
+                elif self.state.get("remote"):
+                    epoch = self.epoch
+                    names = self.bound("previews")["names"] if action == "previews" and enabled else None
+                    with self.host.lock:
+                        if self.epoch != epoch or not self.state.get("remote"):
+                            raise Error("Remote access is off.")
+                        if names:
+                            self.host.endpoints["previews"] = names
+                        self.host.feature(action, enabled)
+                        self.state[action] = enabled
+                        self.save()
+                else:
+                    raise Error("Confirm this computer first.")
+            else:
+                raise Error("Unknown Connect action.", 400)
+            return self.status()
+
+    def report_presence(self, token):
+        # Keep this independent of synced settings, remote access and their credentials.
+        if not self.version or token != self.token:
+            return
+        version = self.version()
+        body = {"version": version if isinstance(version, str) and USAGE_VERSION.fullmatch(version) else None}
+        if self.plugins:
+            ids = {p["id"] for p in self.plugins()
+                   if p.get("id") in PUBLIC_PLUGINS and p.get("bundled") is True and p.get("enabled") is True
+                   and not any(p.get(k) for k in ("private", "hidden", "linked", "gitSource", "error"))}
+            body.update(plugins=sorted(ids), settings={k: self.state.get(k) is True for k in USAGE_FIELDS})
+        if token == self.token and not self.stopped:
+            return self.call(token, "POST", "/v1/presence", body).get("ok") is True
+
+    def connected_users(self):
+        """Only the owner's Mac asks for this. Never cache the response."""
+        token = self.token
+        if not token or self.state.get("owner") is not True:
+            raise Error("Sign in as the Connect owner.", 403)
+        result = self.call(token, "GET", "/v1/presence", None)
+        if token != self.token or self.state.get("owner") is not True:
+            raise Error("Sign in as the Connect owner.", 403)
+        users = []
+        for row in result["users"]:
+            email, version, plugins = row["email"], row["version"], row["plugins"]
+            if not isinstance(email, str) or len(email) > 254 or "@" not in email:
+                raise ValueError()
+            if version is not None and not USAGE_VERSION.fullmatch(version):
+                raise ValueError()
+            users.append({"email": email, "version": version,
+                          "plugins": None if plugins is None else sorted(PUBLIC_PLUGINS.intersection(plugins))})
+        summary = result.get("summary")
+        if summary is not None:
+            total = summary["total"]
+            counts = {k: summary["counts"][k] for k in USAGE_FIELDS}
+            if type(total) is not int or total < 3 or any(
+                    n is not None and (type(n) is not int or not 0 < n < total) for n in counts.values()):
+                raise ValueError()
+            summary = {"total": total, "counts": counts}
+        return {"users": users, "summary": summary}
+
+    def tick(self):
+        self._finish_sign_outs()
+        for entry in list(self.state.get("cleanup", [])):
+            try:
+                self.call("", "POST", "/v1/close", {"host": entry["host"], "key": self._host_key(entry)})
+            except Error:
+                continue
+            with self.lock:
+                if entry in self.state.get("cleanup", []):
+                    self.state["cleanup"].remove(entry)
+                    self.save()
+                    self._forget_key(entry)
+        with self.lock:
+            if self.stopped or not self.token:
+                return
+            token, epoch = self.token, self.epoch
+            if not self.listener:
+                self.listener = pr_relay.Listener(ORIGIN.replace("https:", "wss:") + "/v1/signals",
+                    lambda: self.token, self.heard,
+                    parse=lambda msg: ("connect", 1) if msg == "refresh" else None).start()
+        try:
+            if self.state.get("remote"):
+                try:
+                    registration = None if self.host.running() else self.prepare_host(epoch)
+                    if self.epoch == epoch:
+                        self.renew(registration)
+                except Error as exc:
+                    if exc.status == 404 and self.epoch == epoch:
+                        self.disable()
+                        self.changed()
+                        raise Error("This computer was removed. Enter a new code to reconnect.") from exc
+                    raise
+            if token != self.token:
+                return
+            if self.state.get("owner"):
+                alerts = self.call(token, "GET", "/v1/access", None).get("alerts", [])
+                if token == self.token:
+                    self.alerts = alerts
+            # A successful check-in already verified the session. Older Workers
+            # and an unavailable plugin catalog must not interrupt a lease.
+            checked = False
+            with contextlib.suppress(Exception):
+                checked = self.report_presence(token)
+            if not checked and not self.state.get("owner") and not self.state.get("remote") and token == self.token:
+                self.call(token, "GET", "/v1/session", None)
+            if self.offers:
+                self.offers.check()
+        except (Error, OSError) as exc:
+            with self.lock:
+                if token != self.token or self.epoch != epoch:
+                    return
+                self.host.stop()
+                self.show_pairings([])
+                self.alerts = []
+                self.error = str(exc)
+                if isinstance(exc, Error) and exc.status in (401, 403):
+                    self.sign_out()
+                    self.error = "Your session ended. Sign in again."
+
+    def start(self):
+        def watch():
+            while not self.stopped:
+                self.wake.clear()
+                try:
+                    self.tick()
+                except (OSError, ValueError, KeyError) as exc:
+                    self.host.stop()
+                    self.show_pairings([])
+                    self.error = str(exc)
+                self.wake.wait(42 if self.state.get("remote") else 120)
+        threading.Thread(target=watch, daemon=True, name="connect-watch").start()
+
+    def close(self):
+        self.epoch += 1
+        self.stopped = True
+        self.wake.set()
+        if self.listener:
+            self.listener.stop()
+        self.host.stop()
+
+    def handle(self, handler, method, path, linked):
+        action = path.removeprefix("/api/connect").lstrip("/")
+        callback = method == "GET" and action == "return"
+        if linked or handler._on_lan() or handler._foreign_loopback_host() or (not callback and not handler._host_owner()):
+            return handler.json_error(403, "Manage Connect on the host machine.", False)
+        try:
+            if callback:
+                self.finish(parse_qs(urlsplit(handler.path).query))
+                return handler._respond(200, b"Signed in. Return to Orc on this machine.", "text/plain",
+                                        {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+            if method == "POST":
+                data = handler.read_json_object(4096)
+                if data is None:
+                    raise Error("Invalid request.", 400)
+                if action == "test-push":
+                    if not self.host.feature_on("notifications"):
+                        raise Error("Enable phone notifications on this machine first.")
+                    import apns
+                    answer = apns.notify(self.root, self.host.devices, "Orc", "Notifications from this machine are working.",
+                                         allowed=self.host.may_notify)
+                elif action in ("plugin-install", "plugin-dismiss") and self.offers:
+                    # Outside action(), whose lock a slow clone would hold against signing out.
+                    message = None
+                    if action == "plugin-install":
+                        message = self.offers.install(data.get("id"), data.get("key"))
+                    else:
+                        self.offers.dismiss(data.get("id"))
+                    answer = {**self.status(), "message": message}
+                elif action in ("share", "share-stop"):
+                    answer = self.host.share(data.get("runId"), stop=action == "share-stop")
+                else:
+                    answer = self.action(action, data)
+            elif not action:
+                answer = self.status()
+            elif action == "share":
+                answer = self.host.share_state(parse_qs(urlsplit(handler.path).query).get("run", [""])[0])
+            elif action == "options":
+                answer = self.call("", "GET", "/v1/options")
+            elif action == "connected":
+                try:
+                    answer = self.connected_users()
+                except Error:
+                    raise
+                except (KeyError, TypeError, AttributeError, ValueError) as exc:
+                    raise Error("Could not read who is connected.", 502) from exc
+            elif action == "alerts":
+                answer = {"alerts": self.alerts if self.state.get("owner") else []}
+            elif action == "access" and self.state.get("owner"):
+                answer = self.api("/v1/access")
+                self.alerts = answer.get("alerts", [])
+            else:
+                raise Error("Unknown Connect action.", 404)
+            return handler._respond(200, json.dumps(answer).encode(),
+                                    "application/json", {"Cache-Control": "no-store"})
+        except (ValueError, OSError) as exc:
+            if callback:
+                self.error = str(exc)
+            return handler.json_error(getattr(exc, "status", 409), str(exc), False, code=getattr(exc, "code", None))

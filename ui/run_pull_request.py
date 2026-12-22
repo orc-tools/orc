@@ -37,7 +37,7 @@ FIELDS = ",".join([
     "number", "title", "state", "isDraft", "url", "author", "baseRefName",
     "headRefName", "additions", "deletions", "changedFiles", "updatedAt",
     "body", "labels", "reviewRequests", "reviews", "comments", "commits",
-    "statusCheckRollup",
+    "statusCheckRollup", "reviewDecision", "mergeable", "mergeStateStatus", "headRefOid",
 ])
 PULL_URL_RE = re.compile(r"https://[^/\s]+/([^/\s]+/[^/\s]+)/pull/(\d+)/?")
 # A private repository's image only loads for a signed-in github.com session,
@@ -223,8 +223,11 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
     reviewed = {}
     for review in raw.get("reviews") or []:
         login = _login(review.get("author"))
-        if login and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED"):
-            reviewed[login] = review["state"].lower()
+        verdict = review.get("state")
+        # As on GitHub, a later comment does not replace someone's verdict.
+        if login and (verdict in ("APPROVED", "CHANGES_REQUESTED")
+                      or verdict == "COMMENTED" and login not in reviewed):
+            reviewed[login] = verdict.lower()
     reviewers = [{"login": login, "outcome": outcome} for login, outcome in reviewed.items()]
     reviewers += [{"login": login, "outcome": None}
                   for login in requested if login and login not in reviewed]
@@ -241,6 +244,11 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
         "deletions": raw.get("deletions") or 0,
         "changedFiles": raw.get("changedFiles") or 0,
         "updatedAt": raw.get("updatedAt"),
+        # Whether GitHub counts it approved and could merge it, for the PR card.
+        "reviewDecision": raw.get("reviewDecision") or "",
+        "mergeable": raw.get("mergeable") or "UNKNOWN",
+        "mergeState": raw.get("mergeStateStatus") or "UNKNOWN",
+        "headOid": raw.get("headRefOid") or "",
         "body": raw.get("body") or "",
         "labels": [label.get("name") for label in raw.get("labels") or []
                    if isinstance(label, dict) and label.get("name")],
@@ -278,15 +286,15 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None,
             return hit[1]
     row = (light_rows() if light_rows else {}).get(key_for_url(url))
     read_at, matched = hit[2:4] if hit and len(hit) == 4 else (None, None)
-    if row and row == matched and row.get("checkStatus") != "pending" and now - read_at < FULL_READ_SECONDS:
+    # GitHub works mergeability out after a push or a base move, neither of
+    # which the list's row shows, so an UNKNOWN read is never kept that long.
+    if row and row == matched and row.get("checkStatus") != "pending" and now - read_at < FULL_READ_SECONDS \
+            and "UNKNOWN" not in (hit[1].get("mergeable"), hit[1].get("mergeState")):
         with _lock:
             keep_recent(_cache, url, (now, hit[1], read_at, matched), CACHE_LIMIT)
         return hit[1]
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("run-pr-panel")
-    from github_provider import enabled
-    if not enabled():
-        raise PullRequestError(409, "Enable the GitHub plugin to read pull requests.")
     gh = settings_backup.gh_path() or "gh"
     try:
         result = subprocess.run(
@@ -311,7 +319,7 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None,
         raise PullRequestError(502, "gh returned an unreadable pull request") from None
     try:
         detail["zerohands"] = zerohands_review.status(detail["repository"], detail["number"],
-                                                      raw.get("reviews"), now)
+                                                      raw.get("reviews"), now, labels=detail["labels"])
     except Exception:  # the Zerohands row is extra: never let it cost the panel its PR
         detail["zerohands"] = None
     with _lock:
@@ -327,9 +335,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _gh_token() -> str:
     env = dict(os.environ, GH_PROMPT_DISABLED="1")
     integrations.note("run-pr-panel")
-    from github_provider import enabled
-    if not enabled():
-        raise PullRequestError(409, "Enable the GitHub plugin to read pull requests.")
     gh = settings_backup.gh_path() or "gh"
     try:
         result = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
@@ -489,6 +494,8 @@ def run_review_posts(urls: list[str], posts: dict[str, Any]) -> list[dict[str, A
         if post and post.get("permalink"):
             item = {"prUrl": url, "channel": post["channel"],
                     "permalink": post["permalink"], "state": post["state"]}
+            if post.get("postedAt"):
+                item["postedAt"] = post["postedAt"]
             if post.get("by"):
                 item["by"] = post["by"]
             result.append(item)

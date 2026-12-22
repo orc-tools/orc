@@ -26,8 +26,8 @@ export function setPushPick(runId, choice) {
 // One ticked choice in a split button's menu, with its name and a line on
 // what it does: a Chat action that carries the choice in `dataKey`. Push to
 // PR's menu and Address feedback's (chat-pr-card.js) both draw them.
-export function choiceItemHtml({ action, dataKey, value, label, line, checked }) {
-  return `<button type="button" slot="menu" role="menuitemradio" aria-checked="${!!checked}" class="push-choice" data-chat-action="${esc(action)}" data-${esc(dataKey)}="${esc(value)}">${TICK}<span class="push-choice-text"><span class="push-choice-name">${esc(label)}</span><span class="push-choice-line">${esc(line)}</span></span></button>`;
+export function choiceItemHtml({ action, dataKey, value, label, line, checked, disabled }) {
+  return `<button type="button" slot="menu" role="menuitemradio" aria-checked="${!!checked}"${disabled ? ' aria-disabled="true"' : ''} class="push-choice" data-chat-action="${esc(action)}" data-${esc(dataKey)}="${esc(value)}">${TICK}<span class="push-choice-text"><span class="push-choice-name">${esc(label)}</span><span class="push-choice-line">${esc(line)}</span></span></button>`;
 }
 
 // The menu's items, each a Chat action: `push-pick` with the choice it names,

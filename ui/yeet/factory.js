@@ -380,6 +380,7 @@ const CLOUD_LIFT = 10;
 // motion. A skin marks the parts that move with these classes.
 const STYLE = `
 .ff-floor * { pointer-events: none; }
+.ff-floor:not(.ff-still) .is-working .ff-articulated { --ff-motion: ease-in-out infinite var(--ff-delay, 0s); }
 .ff-floor:not(.ff-still) .is-working .ff-bob { animation: ff-bob 2.2s ease-in-out infinite var(--ff-delay, 0s); }
 .ff-floor:not(.ff-still) .is-working .ff-glow { animation: ff-glow 1.7s ease-in-out infinite var(--ff-delay, 0s); }
 .ff-floor:not(.ff-still) .is-working .ff-pulse { animation: ff-pulse 1.7s ease-in-out infinite var(--ff-delay, 0s); }
@@ -406,7 +407,7 @@ const STYLE = `
 @keyframes ff-drift { 50% { transform: translateX(4px); } }
 `;
 
-const svgNode = (name, attributes = {}, markup = '') => {
+const makeNode = (name, attributes = {}, markup = '') => {
   const node = document.createElementNS(SVG_NS, name);
   for (const [key, value] of Object.entries(attributes)) {
     if (value !== null && value !== undefined) node.setAttribute(key, typeof value === 'number' ? String(n(value)) : value);
@@ -446,6 +447,26 @@ export function createFactory(container, skin = {}, options = {}) {
   const mode = options.mode === 'light' || options.mode === 'dark' ? options.mode
     : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   const reducedMotion = !!options.reducedMotion;
+  const layout = skin?.layout;
+  const advisorSpot = layout?.advisor || ADVISOR;
+  // Resolve local sprite sheets once per floor. Parts only name a sheet
+  // and crop it with a nested SVG viewport, never supplying a link.
+  const sheets = new Map();
+  for (const [key, [url, w, h]] of Object.entries(skin?.sheets || {})) {
+    if (url instanceof URL && url.origin === location.origin && url.pathname.endsWith('.webp')) {
+      sheets.set(key, makeNode('image', { href: url.href, width: w, height: h }));
+    }
+  }
+  function svgNode(name, attributes, markup) {
+    const node = makeNode(name, attributes, markup);
+    if (sheets.size && markup?.includes('data-ff-sheet')) {
+      for (const frame of node.querySelectorAll('svg[data-ff-sheet]')) {
+        const sheet = sheets.get(frame.dataset.ffSheet);
+        if (sheet) frame.append(sheet.cloneNode());
+      }
+    }
+    return node;
+  }
   // Each part from the skin, or the stock one where the skin has none or
   // what it draws is not SVG, as from a skin made for the old 3D floor.
   const drawn = {
@@ -489,6 +510,7 @@ export function createFactory(container, skin = {}, options = {}) {
 
   const hallPart = part('hall')(kit);
   const hallRim = hallPart.rim || HALL_RIM;
+  const pallet = layout?.pallet || pileSpot(hallRim);
   const pathLayers = part('path')(kit);
   const mirror = skin?.mirror === true;
 
@@ -499,7 +521,8 @@ export function createFactory(container, skin = {}, options = {}) {
     const paths = svgNode('g', { class: 'ff-paths' });
     const pieces = svgNode('g', { class: 'ff-pieces' });
     const moving = svgNode('g', { class: 'ff-moving' });
-    root.append(paths, pieces, moving);
+    if (layout?.belts) root.append(paths, moving, pieces);
+    else root.append(paths, pieces, moving);
     viewLayer.append(root);
     return { root, paths, pieces, moving };
   }
@@ -518,6 +541,13 @@ export function createFactory(container, skin = {}, options = {}) {
     const halos = [];
     const bulbs = [];
     for (const [x, y] of spots) {
+      if (typeof skin?.lamp === 'function') {
+        const bulb = svgNode('g', {}, skin.lamp(kit));
+        place(bulb, x, y);
+        group.append(bulb);
+        bulbs.push(bulb);
+        continue;
+      }
       group.append(svgNode('path', { d: `M${n(x)} ${n(y)}v-19`, stroke: post, 'stroke-width': 2, 'stroke-linecap': 'round' }));
       const halo = svgNode('circle', { class: 'ff-glow', cx: x, cy: y - 22, r: 8, opacity: '0.22' });
       const bulb = svgNode('circle', { cx: x, cy: y - 22, r: 4.2 });
@@ -539,7 +569,7 @@ export function createFactory(container, skin = {}, options = {}) {
   function makeCreature(kind, spot, [x, y], scale = 1) {
     const holder = svgNode('g', { class: 'ff-creature' });
     place(holder, x, y, scale);
-    holder.append(svgNode('g', { class: 'ff-bob' }, part('creature')(kit, kind, spot)));
+    holder.append(svgNode('g', { class: skin?.articulated ? 'ff-articulated' : 'ff-bob' }, part('creature')(kit, kind, spot)));
     return holder;
   }
 
@@ -592,7 +622,7 @@ export function createFactory(container, skin = {}, options = {}) {
   const pilePart = part('pile')(kit, hallPart);
   const pieceMarkup = [false, true].map(failed => part('piece')(kit, failed));
   const pile = (() => {
-    const { x, y } = pileSpot(hallRim);
+    const { x, y } = pallet;
     const root = svgNode('g', { class: 'ff-pile', display: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
     place(root, x, y);
     const pieces = svgNode('g');
@@ -602,6 +632,16 @@ export function createFactory(container, skin = {}, options = {}) {
     const [fx, fy] = pilePart.from || [0, -30];
     return { root, pieces, flying, from: { x: fx - x, y: fy - y }, placed: [], arrivals: [], batches: null, places: pilePlaces(pilePart) };
   })();
+  // The hook stays on the hall even when a run has no batch history.
+  const hoist = pilePart.hoist;
+  const hook = hoist && svgNode('g', { class: 'ff-hook' }, hoist.hook);
+  const cable = hoist && svgNode('path', { stroke: hoist.color || p.post, 'stroke-width': 1.4, fill: 'none' });
+  if (hoist) hall.root.append(cable, hook);
+  function moveHook(x, y) {
+    const [px, py] = hoist.pin;
+    place(hook, x, y);
+    setAttr(cable, 'd', `M${px - 1.6} ${py}L${n(x - 1.6)} ${n(y - 27)}m3.2 0L${px + 1.6} ${py}`);
+  }
   stand(town, hall.root, 0);
 
   const stations = new Map();
@@ -658,7 +698,9 @@ export function createFactory(container, skin = {}, options = {}) {
     `<path d="${pathData(route)}" stroke="${layer.color}" stroke-width="${layer.width}" stroke-linecap="${layer.cap || 'round'}"${layer.dash ? ` stroke-dasharray="${layer.dash}"` : ''}${layer.opacity !== undefined ? ` stroke-opacity="${layer.opacity}"` : ''}/>`).join(''));
 
   function makeStation(agentId, agent, slot, initial) {
-    const { x, y, ring: ringIndex, side } = slotPosition(slot);
+    const { x: sx, y: sy, ring: ringIndex } = slotPosition(slot);
+    const [x, y] = layout?.slots?.[slot] || [sx, sy];
+    const side = x < 0 ? -1 : 1;
     const kind = agent.kind === 'worker' ? 'worker' : 'subagent';
     const spot = { slot, side, ring: ringIndex, index: built[kind]++ };
     const made = part('station')(kit, kind, spot);
@@ -674,7 +716,9 @@ export function createFactory(container, skin = {}, options = {}) {
     const creature = makeCreature(kind, spot, made.creature || [0, -4]);
     // What stands in front of whoever works there goes with the station's own drawing.
     const front = made.front ? svgNode('g', { class: 'ff-front' }, made.front) : null;
+    const failure = made.failure ? svgNode('g', { class: 'ff-station-failure' }, made.failure) : null;
     body.append(live, ring, lamps.group, creature);
+    if (failure) body.append(failure);
     if (front) body.append(front);
     root.append(cloud, body);
     stand(town, root, y);
@@ -682,7 +726,7 @@ export function createFactory(container, skin = {}, options = {}) {
     const path = trail(route);
     town.paths.append(path);
     const record = {
-      id: agentId, slot, kind: agent.kind, spot, x, y, made, rim, root, body, live, front, ring, lamps, creature, cloud, path, route,
+      id: agentId, slot, kind: agent.kind, spot, x, y, made, rim, root, body, live, front, failure, ring, lamps, creature, cloud, path, route,
       length: pathLength(route), ruin: null, parcel: null, cloudy: false,
       state: agent.state, born: !initial && !reducedMotion ? now : -Infinity, sinkAt: null, failedAt: null, doneAt: null,
       // `closedAt` starts the wait before the station is decommissioned and
@@ -892,7 +936,7 @@ export function createFactory(container, skin = {}, options = {}) {
     }
     const made = part('advisor')(kit);
     const root = svgNode('g', { class: 'ff-advisor is-working', 'data-station': 'advisor', style: '--ff-delay: -0.4s' });
-    place(root, ADVISOR.x, ADVISOR.y);
+    place(root, advisorSpot.x, advisorSpot.y);
     const body = svgNode('g');
     const ring = makeRing(made.rim || { rx: 42, ry: 22 });
     body.append(svgNode('g', {}, made.svg), ring);
@@ -906,12 +950,13 @@ export function createFactory(container, skin = {}, options = {}) {
     root.append(body);
     // Pages drift to it from the hall along this way.
     const [px, py] = made.page || [2, 2];
-    const to = { x: ADVISOR.x + px, y: ADVISOR.y + py - 6 };
+    const to = { x: advisorSpot.x + px, y: advisorSpot.y + py - 6 };
     const from = { x: -hallRim.rx * 1.05, y: -6 };
-    const route = { start: from, control: { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - 22 }, end: to };
-    const link = svgNode('path', { d: pathData(route), fill: 'none', stroke: p.link, 'stroke-width': 2, 'stroke-dasharray': '2 6', 'stroke-linecap': 'round', opacity: '0' });
+    const route = layout?.belts ? floorPath(advisorSpot, { hall: hallRim, station: made.rim })
+      : { start: from, control: { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - 22 }, end: to };
+    const link = layout?.belts ? trail(route) : svgNode('path', { d: pathData(route), fill: 'none', stroke: p.link, 'stroke-width': 2, 'stroke-dasharray': '2 6', 'stroke-linecap': 'round', opacity: '0' });
     town.paths.append(link);
-    stand(town, root, ADVISOR.y);
+    stand(town, root, advisorSpot.y);
     advisor = {
       root, body, ring, made, route, link, reading: true, arrivedAt: initial || reducedMotion ? -Infinity : now,
       leaveAt: null, light: null, nextPage: now + 0.35, size: 1,
@@ -1191,7 +1236,7 @@ export function createFactory(container, skin = {}, options = {}) {
       const node = makePiece(failed);
       showNode(node, false);
       pile.flying.append(node);
-      pile.arrivals.push({ node, place: slot, to: slot !== null ? pile.places[slot] : [top[0], top[1] - 6], start: now + index * ARRIVE_GAP });
+      pile.arrivals.push({ node, place: slot, to: slot !== null ? pile.places[slot] : [top[0], top[1] - 6], start: now + index * (hoist ? ARRIVE : ARRIVE_GAP) });
     }
   }
 
@@ -1202,9 +1247,22 @@ export function createFactory(container, skin = {}, options = {}) {
     showNode(arrival.node, t >= 0);
     if (t < 0) return false;
     const u = range(t, 0, ARRIVE);
-    const eased = smooth(u);
     const [tx, ty] = arrival.to;
-    place(arrival.node, mix(pile.from.x, tx, eased), mix(pile.from.y, ty, eased) - Math.sin(u * Math.PI) * 30, mix(0.6, 1, eased));
+    if (hoist) {
+      // Clear the stack, traverse above it, then lower straight onto its studs.
+      const lift = smooth(range(u, 0, 0.18));
+      const across = smooth(range(u, 0.12, 0.52));
+      const drop = range(u, 0.5, 0.7);
+      const high = Math.min(pile.from.y, ty) - 10;
+      const x = mix(pile.from.x, tx, across);
+      const y = mix(mix(pile.from.y, high, lift), ty, drop * drop);
+      place(arrival.node, x, y);
+      const back = smooth(range(u, 0.7, 1));
+      moveHook(pallet.x + mix(x, pile.from.x, back), pallet.y + mix(y, pile.from.y, back) - Math.sin(back * Math.PI) * 12);
+    } else {
+      const eased = smooth(u);
+      place(arrival.node, mix(pile.from.x, tx, eased), mix(pile.from.y, ty, eased) - Math.sin(u * Math.PI) * 30, mix(0.6, 1, eased));
+    }
     if (arrival.place === null) fade(arrival.node, 1 - range(u, 0.75, 1));
     if (u < 1) return false;
     landArrival(arrival);
@@ -1299,25 +1357,27 @@ export function createFactory(container, skin = {}, options = {}) {
   // ---------- the view ----------
 
   // What the view frames: the hall, every station and the advisor, and at
-  // least the first ring's two sides, so an empty floor is not blown up.
+  // least the first ring on skins without close-up framing.
   function floorBox() {
-    const box = { ...HALL_BOX };
+    const box = { ...(layout?.hall || HALL_BOX) };
     const grow = (x, y, extent) => {
       box.left = Math.min(box.left, x + extent.left);
       box.right = Math.max(box.right, x + extent.right);
       box.top = Math.min(box.top, y + extent.top);
       box.bottom = Math.max(box.bottom, y + extent.bottom);
     };
-    for (const slot of [0, 1]) grow(slotPosition(slot).x, slotPosition(slot).y, STATION_BOX);
-    for (const record of stations.values()) grow(record.x, record.y, STATION_BOX);
-    if (advisor) grow(ADVISOR.x, ADVISOR.y, ADVISOR_BOX);
+    if (!layout) {
+      for (const slot of [0, 1]) grow(slotPosition(slot).x, slotPosition(slot).y, STATION_BOX);
+    }
+    for (const record of stations.values()) grow(record.x, record.y, layout?.station || STATION_BOX);
+    if (advisor) grow(advisorSpot.x, advisorSpot.y, layout?.station || ADVISOR_BOX);
     for (const record of islands.values()) grow(record.x, record.y, ISLAND_BOX);
     return box;
   }
 
   function pieceAt(pieceId) {
     if (pieceId === 'main') return { x: 0, y: -24 };
-    if (pieceId === 'advisor') return advisor ? { x: ADVISOR.x, y: ADVISOR.y - 16 } : null;
+    if (pieceId === 'advisor') return advisor ? { x: advisorSpot.x, y: advisorSpot.y - 16 } : null;
     const island = islands.get(pieceId);
     if (island) return { x: island.x, y: island.y - 10 };
     const record = stations.get(pieceId);
@@ -1327,9 +1387,14 @@ export function createFactory(container, skin = {}, options = {}) {
   // Where the view rests before a pan or a zoom: the whole floor, or the
   // picked piece close up.
   function framing(box = floorBox()) {
-    const whole = fitView(box, width, height, { pad: PAD, least: 0.3, most: 1.25 });
+    const solo = !stations.size && !advisor && !islands.size;
+    const frame = (solo ? layout?.solo : width < 600 && layout?.compact) || layout?.frame;
+    const whole = fitView(box, width, height, frame || { pad: PAD, least: 0.3, most: 1.25 });
+    if (focused === 'main' && layout?.workshop) {
+      return fitView(layout.workshop, width, height, layout.solo);
+    }
     const piece = focused && pieceAt(focused);
-    return piece ? { x: piece.x, y: piece.y, scale: Math.min(whole.scale * FOCUS_ZOOM, 1.8) } : whole;
+    return piece ? { x: piece.x, y: piece.y, scale: Math.min(whole.scale * FOCUS_ZOOM, frame?.most ? frame.most * FOCUS_ZOOM : 1.8) } : whole;
   }
 
   const goal = base => ({ x: base.x + pan.x, y: base.y + pan.y, scale: base.scale * zoom.goal });
@@ -1435,7 +1500,9 @@ export function createFactory(container, skin = {}, options = {}) {
     }
     record.root.classList.toggle('is-working', state === 'running' && !record.derelict);
     const lit = highlighted === record.id || focused === record.id;
-    showNode(record.ring, lit || (state === 'failed' && !record.derelict));
+    const failed = state === 'failed' && !record.derelict;
+    if (record.failure) showNode(record.failure, failed);
+    showNode(record.ring, lit || (failed && !record.failure));
     setAttr(record.ring, 'stroke', lit ? p.ring : p.fail);
     // The path to a station still at work is the bright one; a decommissioned
     // station's path is taken up.
@@ -1482,7 +1549,9 @@ export function createFactory(container, skin = {}, options = {}) {
     const active = trip && trip.remaining > 0.5 ? trip.leftMain : main;
     const working = active.state === 'working';
     hall.root.classList.toggle('is-working', working);
-    const effect = working ? WORK_EFFECT[active.work?.now] || null : null;
+    const carrying = hoist && pile.arrivals.length;
+    if (hoist && !carrying) moveHook(...pilePart.from);
+    const effect = working && !carrying ? WORK_EFFECT[active.work?.now] || null : null;
     for (const [kind, layer] of hall.work) showNode(layer, kind === effect);
     lightLamps(hall.lamps, lampColor(HALL_LAMP[active.state] || 'idle'), working || active.state === 'waiting');
     const pulse = reducedMotion ? 0 : Math.sin(range(now, hallPulse, hallPulse + 0.4) * Math.PI) * 0.04;
@@ -1552,8 +1621,8 @@ export function createFactory(container, skin = {}, options = {}) {
     const dt = last === null ? 0 : Math.min(0.1, Math.max(0, time - last));
     last = time;
     now = time;
-    const layout = movingView || now >= nextPieces;
-    if (layout) movingView = placeView(dt);
+    const relayout = movingView || now >= nextPieces;
+    if (relayout) movingView = placeView(dt);
     if (now >= nextPieces) {
       nextPieces = Infinity;
       if (!main.judge && main.persistent?.limited && !main.persistent.waiting && main.persistent.pausedAt == null && main.state !== 'done' && main.state !== 'stopped') {
@@ -1615,7 +1684,7 @@ export function createFactory(container, skin = {}, options = {}) {
     if (advisor && !reducedMotion) {
       next = advisor.leaveAt !== null || now < advisor.arrivedAt + ADVISOR_ARRIVE ? 0 : Math.min(next, advisor.nextPage);
     }
-    return { layout, next };
+    return { layout: relayout, next };
   }
 
   // Where each label belongs on screen, in CSS pixels from the container's
@@ -1626,9 +1695,19 @@ export function createFactory(container, skin = {}, options = {}) {
     const at = (anchorId, x, y) => ({
       id: anchorId, x: (x - view.x) * view.scale + width / 2, y: (y - view.y) * view.scale + height / 2, hidden: arriving,
     });
-    const result = [at('main', 0, -(hallPart.label ?? 72))];
+    // A fitted nameplate can sit on either side of a station. Give the
+    // host the bounds in screen pixels so text stays the same size at any zoom.
+    const plate = (key, x, y, offset, box) => {
+      if (!box) return at(key, x, y - offset);
+      const anchor = at(key, x, y + box.top);
+      anchor.below = y > 0;
+      anchor.bounds = { x: anchor.x, y: anchor.y + (box.bottom - box.top) * view.scale,
+        w: (box.right - box.left) * view.scale, h: (box.bottom - box.top) * view.scale };
+      return anchor;
+    };
+    const result = [plate('main', 0, 0, hallPart.label ?? 72, layout?.workshop)];
     if (advisor) {
-      const anchor = at('advisor', ADVISOR.x, ADVISOR.y - (advisor.made.label ?? 58));
+      const anchor = plate('advisor', advisorSpot.x, advisorSpot.y, advisor.made.label ?? 58, layout?.station);
       // Its label goes as it leaves.
       anchor.hidden ||= !advisor.reading;
       result.push(anchor);
@@ -1640,31 +1719,45 @@ export function createFactory(container, skin = {}, options = {}) {
     }
     for (const [agentId, record] of stations) {
       const label = record.state === 'queued' ? record.made.queuedLabel ?? 28 : record.made.label ?? 46;
-      const anchor = at(agentId, record.x, record.y - label - (record.cloudy ? CLOUD_LIFT : 0));
+      const anchor = plate(agentId, record.x, record.y - (record.cloudy ? CLOUD_LIFT : 0), label, layout?.station);
       anchor.hidden ||= record.born !== -Infinity && now < record.born + RISE * 0.4;
       result.push(anchor);
     }
     return result;
   }
 
-  // What the labels keep off, in the same pixels as anchors(), each a box by
-  // its bottom centre: each row of the main agent's pile as it stands, a piece
-  // wide past its ends and a piece high, so no pill hides a piece; the ground
-  // and the empty air beside a narrow row may go under one.
+  // Keep labels off the pile and any space the skin reserves for a face
+  // or tool. Each box uses its bottom centre, in the same pixels as anchors().
   function keepClear() {
-    if (!pile.placed.length || pile.root.getAttribute('display') === 'none' || (!!trip && trip.remaining > 0.3)) return [];
-    const spot = pileSpot(hallRim);
+    if (trip && trip.remaining > 0.3) return [];
+    const boxes = [];
+    const add = (x, y, w, h) => boxes.push({
+      x: (x - view.x) * view.scale + width / 2,
+      y: (y - view.y) * view.scale + height / 2,
+      w: w * view.scale, h: h * view.scale,
+    });
+    function reserve({ labelClear }, x, y, scale = 1) {
+      if (!labelClear) return;
+      const [dx, dy, w, h] = labelClear;
+      add(x + dx * scale, y + dy * scale, w * scale, h * scale);
+    }
+    reserve(hallPart, 0, 0);
+    if (advisor?.reading) reserve(advisor.made, advisorSpot.x, advisorSpot.y);
+    for (const island of islands.values()) reserve(hallPart, island.x, island.y, ISLAND_SCALE);
+    for (const record of stations.values()) {
+      if (record.state === 'queued' || record.derelict) continue;
+      reserve(record.made, record.x, record.y - (record.cloudy ? CLOUD_LIFT : 0));
+    }
+    if (!pile.placed.length || pile.root.getAttribute('display') === 'none') return boxes;
     const rows = new Map();
     for (const [x, y] of pile.places.slice(0, pile.placed.length)) {
       const row = rows.get(y);
       rows.set(y, row ? [Math.min(row[0], x), Math.max(row[1], x)] : [x, x]);
     }
-    return [...rows].map(([y, [from, to]]) => ({
-      x: (spot.x + (from + to) / 2 - view.x) * view.scale + width / 2,
-      y: (spot.y + y - view.y) * view.scale + height / 2,
-      w: (to - from + PIECE_BOX.w) * view.scale,
-      h: PIECE_BOX.h * view.scale,
-    }));
+    for (const [y, [from, to]] of rows) {
+      add(pallet.x + (from + to) / 2, pallet.y + y, to - from + PIECE_BOX.w, PIECE_BOX.h);
+    }
+    return boxes;
   }
 
   // Whether floor point `point` falls on a piece standing at `x`, `y` with
@@ -1682,13 +1775,13 @@ export function createFactory(container, skin = {}, options = {}) {
     const hits = [...stations.values()].filter(record =>
       over(point, record.x, record.y - (record.cloudy ? CLOUD_LIFT : 0), record.rim, (record.made.label ?? 46) - 4))
       .map(record => ({ id: record.id, y: record.y }));
-    if (advisor?.reading && over(point, ADVISOR.x, ADVISOR.y, advisor.made.rim || { rx: 42, ry: 22 }, (advisor.made.label ?? 58) - 4)) {
-      hits.push({ id: 'advisor', y: ADVISOR.y });
+    if (advisor?.reading && over(point, advisorSpot.x, advisorSpot.y, advisor.made.rim || { rx: 42, ry: 22 }, (advisor.made.label ?? 58) - 4)) {
+      hits.push({ id: 'advisor', y: advisorSpot.y });
     }
     for (const record of islands.values()) {
       if (over(point, record.x, record.y, ISLAND_PICK, (hallPart.label ?? 72) * ISLAND_SCALE)) hits.push({ id: record.id, y: record.y });
     }
-    if (over(point, 0, 0, hallRim, (hallPart.label ?? 72) - 6)) hits.push({ id: 'main', y: 0 });
+    if (over(point, 0, 0, hallRim, layout?.workshop ? -layout.workshop.top : (hallPart.label ?? 72) - 6)) hits.push({ id: 'main', y: 0 });
     // The piece nearest the front wins where two overlap.
     return hits.sort((a, b) => b.y - a.y)[0]?.id || null;
   }
@@ -1723,6 +1816,7 @@ export function createFactory(container, skin = {}, options = {}) {
       requestView();
     },
     anchors,
+    nameplates: !!layout?.workshop,
     keepClear,
     pick,
     highlight(pieceId) {

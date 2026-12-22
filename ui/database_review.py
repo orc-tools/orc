@@ -123,7 +123,7 @@ def record(folder, pid=None, report=None):
         raise run_checks.CheckError("Select one registered checkout with --participant.")
     entry = matching[0]
     main_repo = _participant_main_repo(folder, entry[0], entry[1])
-    if project_settings.is_check_skipped(entry[1], "database-review", main_repo=main_repo):
+    if not project_settings.is_check_enabled(entry[1], "database-review", main_repo=main_repo):
         existing = next((r for r in run_checks.checks(str(folder)) if r["id"] == _key(entry[0])), None)
         if existing:
             run_checks.remove(str(folder), _key(entry[0]))
@@ -131,7 +131,7 @@ def record(folder, pid=None, report=None):
             "skipped": True,
             "check": "database-review",
             "participant": entry[0],
-            "reason": "Skipped by repository configuration.",
+            "reason": "Database performance review is opt-in. Enable it via .orc.json checks.include database-review.",
         }
     identity = _identity(entry)
     if report is None:

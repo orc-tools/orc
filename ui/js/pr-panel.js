@@ -5,24 +5,23 @@
 // (ui/run_pull_request.py) and is read-only, because pr_body_edit_blocker
 // refuses the save.
 
-import { chatTabAvailable, mediaReferencePath } from './chat-timeline.js';
-import { SHEET_MEDIA } from './layout-media.js';
+import { chatTabAvailable, formatElapsed, mediaReferencePath } from './chat-timeline.js';
 import { revealDiffPanel, chatWorkingOn } from './panel-navigation.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { detailsTag } from './details-tag.js';
 import { formatDuration } from './activity-model.js';
 import { LINEAR_MARK_SVG } from './agent-marks.js';
-import { $, EXTERNAL_ICON, announce, artifactUrl, esc, externalizeLinks, fileUrl, isReadOnlyRun, mediaSignature, prPushPending, resolveRelativeUrls, runById, prBodySlug } from './core.js';
+import { $, EXTERNAL_ICON, artifactUrl, esc, externalizeLinks, fileUrl, mediaSignature, prPushPending, resolveRelativeUrls, runById, runsDirUrl, prBodySlug } from './core.js';
 import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
-import { checksSectionHtml, readinessChecksSummary } from './run-checks.js';
+import { checksSectionHtml } from './run-checks.js';
 import { agentWorking, isLocalReviewRun, shipMergingButtonHtml, shipMergingLabel } from './run-presentation.js';
-import { loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
+import { askAboutFinding, loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
 import { loadPrReview, prDraftFile } from './pr-review-card.js';
 import { openRunAsset } from './secondary-screens.js';
 import { loadRunDiffFiles } from './assets-state.js';
-import { isPrDeliveryReady, prBodyPaths, prFooterEligible, prPanelAvailable } from './pr-panel-state.js';
-import { saveRunTitle, syncPrTitleElement } from './run-rename.js';
+import { PR_BODY_LOCKED_STATUSES, PR_DRAFT_OVER_STATUSES, isPrDeliveryReady, prBodyPaths, prFooterEligible, prPanelAvailable, prPanelSheet, currentRound, selectedRound, roundInProgress } from './pr-panel-state.js';
 import { onLiveEvent } from './live-events.js';
+import { reviewRisk, suggestionsOf } from './pr-status.js';
 export { prBodyPaths, prPanelAvailable };
 
 let prPanelShow = () => {};
@@ -39,9 +38,6 @@ const APPROVED_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="non
 // The same tick inside a chip whose text already says it passed.
 const APPROVED_MARK = APPROVED_ICON.replace('aria-label="Approved" role="img"', 'aria-hidden="true"');
 const ARROW_LEFT_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="receives changes from" role="img"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>';
-const PENCIL_ICON = '<svg class="pr-title-pencil" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
-
-const PR_BODY_LOCKED_STATUSES = ['merged', 'merged-to-parent', 'cancelled'];
 
 // Mirrors the server's authoritative pr_body_edit_blocker only to decide what
 // to draw; the save itself is what the server refuses.
@@ -262,7 +258,7 @@ function bindFileReferences(root, runId, { editable = false, signal } = {}) {
       if (!asset) return;
       event.preventDefault();
       event.stopPropagation();
-      openRunAsset(runById(runId), asset);
+      openRunAsset(runById(runId), asset, { opener: code });
       return;
     }
     const path = fileReferencePath(code.textContent);
@@ -501,23 +497,27 @@ function bindTableActionKeyboard(editable, signal) {
   }, options);
 }
 
-function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
+function mountPrBodyEditor(host, runId, key, save, updateDelivery, { getStatus = null, onStatusChange = null } = {}) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let crepeEditor = null;
   let saveTimer = null;
 
-  host.innerHTML = bodyBarHtml(host.dataset.title, save.savedText, true) + '<div class="pr-body-editor md-editor" aria-busy="true"></div>';
+  host.innerHTML = bodyBarHtml(host.dataset.title, save.savedText, !getStatus) + '<div class="pr-body-editor md-editor" aria-busy="true"></div>';
   const mountPoint = host.querySelector('.pr-body-editor');
-  const status = host.querySelector('.pr-body-save');
+  const localStatus = host.querySelector('.pr-body-save');
   const copy = host.querySelector('.pr-copy');
-  const saveMessage = () => saveTimer !== null && !save.locked ? 'Unsaved changes' : save.message;
+  const saveMessage = () => (saveTimer !== null && !save.locked ? 'Unsaved changes' : save.message || 'Autosaved');
   const pending = () => saveTimer !== null || !!save.request || save.message.startsWith('Save failed');
   const updateEditor = () => {
     const message = saveMessage();
-    status.textContent = message;
-    status.toggleAttribute('data-failed', message.startsWith('Save failed'));
+    const status = getStatus ? getStatus() : localStatus;
+    if (status) {
+      status.textContent = message;
+      status.toggleAttribute('data-failed', message.startsWith('Save failed'));
+    }
     copy.setAttribute('value', save.savedText);
+    onStatusChange?.();
   };
   const flushSave = () => {
     clearTimeout(saveTimer);
@@ -606,6 +606,7 @@ function mountPrBodyEditor(host, runId, key, save, updateDelivery) {
   mountRendered();
   return {
     pending,
+    status: saveMessage,
     dispose() {
       lifetime.abort();
       save.updateEditor = null;
@@ -627,6 +628,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
 (() => {
   const body = $('run-pr-body');
   const footer = $('run-pr-footer');
+  // Switching rounds leaves the live editor attached, including its selection and undo stack.
+  const live = document.createElement('div');
+  const archive = document.createElement('div');
+  archive.className = 'pr-archive';
   let shownRun = null;
   let shownState = null;
   let paintedSignature = null;
@@ -663,7 +668,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     paintedSignature = null;
     state.loads.abort();
     retireEditors(state);
+    stopRoundTimer();
     body.replaceChildren();
+    live.replaceChildren();
+    archive.replaceChildren();
     if (footer) {
       footer.hidden = true;
       delete footer.dataset.footerKey;
@@ -726,7 +734,34 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       `<span class="pr-add">+${stat.additions.toLocaleString()}</span> <span class="pr-del">−${stat.deletions.toLocaleString()}</span></button>`;
   }
 
-  function headHtml(run, state, editable) {
+  function saveSummary(state, editable) {
+    if (!editable) return { text: 'Read-only', failed: false };
+    let failed = null;
+    let saving = false;
+    let unsaved = false;
+    let saved = false;
+    for (const entry of state.editors.values()) {
+      const msg = entry.handle?.status?.() || '';
+      if (msg.startsWith('Save failed')) failed = msg;
+      else if (msg === 'Saving…') saving = true;
+      else if (msg === 'Unsaved changes') unsaved = true;
+      else if (msg === 'Saved') saved = true;
+    }
+    if (failed) return { text: failed, failed: true };
+    if (saving) return { text: 'Saving…', failed: false };
+    if (unsaved) return { text: 'Unsaved changes', failed: false };
+    return { text: saved ? 'Saved' : 'Autosaved', failed: false };
+  }
+
+  function syncHeadSaveStatus(state, editable) {
+    const el = live.querySelector('.pr-head .pr-autosave');
+    if (!el) return;
+    const summary = saveSummary(state, editable);
+    if (el.textContent !== summary.text) el.textContent = summary.text;
+    el.toggleAttribute('data-failed', summary.failed);
+  }
+
+  function headHtml(run, state, editable, { multiBody = false } = {}) {
     const meta = run.meta || {};
     const pr = state.detail;
     const prHref = pr ? safeWebUrl(pr.url) : '';
@@ -744,114 +779,32 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const badge = stateLabel
       ? `<span class="pr-state pr-tone-${esc(pr.state)}">${PR_ICON}<span class="pr-state-label">${esc(stateLabel)}</span></span>` : '';
     const crumb = prNumber + ticketCrumb + badge;
-    const metaLine = pr || isLocalReviewRun(meta) ? ''
-      : `<div class="pr-meta"><span>${editable ? 'The PR opens with this body. Edits save to the run as you type.' : 'This body is read-only now.'}</span></div>`;
     const stat = pr ? { files: pr.changedFiles, additions: pr.additions, deletions: pr.deletions } : state.stat;
     const head = pr ? pr.headBranch : meta.branch || '';
     const branches = pr
       ? `<code>${esc(pr.baseBranch)}</code>${ARROW_LEFT_ICON}<code>${esc(head)}</code>`
       : head ? `<code>${esc(head)}</code>` : '';
     const statHtml = diffStatButtonHtml(stat);
-    const title = pr?.title || meta.review?.prTitle || meta.title || run.id;
-    const canEditTitle = prTitleEditable(run, pr, editable);
-    return `<header class="pr-head">
+    if (pr || isLocalReviewRun(meta)) {
+      const title = pr?.title || meta.review?.prTitle || meta.title || run.id;
+      return `<header class="pr-head">
         ${crumb ? `<div class="pr-crumb">${crumb}</div>` : ''}
-        <h2 class="pr-title${canEditTitle ? ' is-editable' : ''}">${canEditTitle ? prTitleTriggerHtml(title) : esc(title)}</h2>
-        ${metaLine}
+        <h2 class="pr-title">${esc(title)}</h2>
         ${branches || statHtml ? `<div class="pr-branches"><span class="pr-branch-names">${branches}</span>${statHtml}</div>` : ''}
       </header>`;
-  }
-
-  function prTitleEditable(run, pr, editable) {
-    const meta = run.meta || {};
-    return !pr && !isLocalReviewRun(meta) && editable && !isReadOnlyRun(meta) && !meta.review?.prTitle;
-  }
-
-  function prTitleTriggerHtml(title) {
-    return `<button type="button" class="pr-title-trigger" aria-label="${esc(`Edit title: ${title}`)}"><span class="pr-title-text">${esc(title)}</span><span class="pr-title-pencil-anchor" aria-hidden="true">${PENCIL_ICON}</span></button>`;
-  }
-
-  function startInlineTitleEdit(titleEl, run) {
-    if (!titleEl || titleEl.classList.contains('is-editing') || !run) return;
-    const original = titleEl.querySelector('.pr-title-text')?.textContent ?? titleEl.textContent;
-    titleEl.classList.add('is-editing');
-    titleEl.innerHTML = '<span class="pr-title-mirror" aria-hidden="true"></span>' +
-      '<textarea class="pr-title-input" rows="1" maxlength="60" aria-label="Pull request title" spellcheck="true"></textarea>';
-    const mirror = titleEl.querySelector('.pr-title-mirror');
-    const input = titleEl.querySelector('.pr-title-input');
-    input.value = original;
-    const syncMirror = () => { mirror.textContent = input.value || '\u00a0'; };
-    syncMirror();
-    input.focus({ preventScroll: true });
-    input.select();
-
-    let settled = false;
-    let saving = false;
-    function finish(nextTitle, { restoreFocus }) {
-      if (!titleEl.isConnected) return;
-      titleEl.classList.remove('is-editing');
-      titleEl.innerHTML = prTitleTriggerHtml(nextTitle);
-      if (restoreFocus) titleEl.querySelector('.pr-title-trigger')?.focus({ preventScroll: true });
     }
-    async function commit({ restoreFocus, revertOnEmpty }) {
-      if (settled || saving) return;
-      const trimmed = input.value.trim();
-      if (!trimmed && revertOnEmpty) {
-        settled = true;
-        finish(original, { restoreFocus });
-        return;
-      }
-      if (trimmed === original) {
-        settled = true;
-        finish(original, { restoreFocus });
-        return;
-      }
-      if (!trimmed || trimmed.length > 60) {
-        input.setAttribute('aria-invalid', 'true');
-        announce('Enter a title between 1 and 60 characters.');
-        input.focus({ preventScroll: true });
-        return;
-      }
-      saving = true;
-      input.disabled = true;
-      const result = await saveRunTitle(run.id, trimmed);
-      if (!titleEl.isConnected) return;
-      if (result.ok) {
-        settled = true;
-        finish(result.title, { restoreFocus });
-      } else {
-        saving = false;
-        input.disabled = false;
-        input.setAttribute('aria-invalid', 'true');
-        announce(result.error);
-        input.focus({ preventScroll: true });
-      }
+    const summary = saveSummary(state, editable);
+    const autosaveClass = editable && !multiBody ? 'pr-autosave pr-body-save' : 'pr-autosave';
+    const autosaveHtml = `<span class="${autosaveClass}" role="status" aria-live="polite"${summary.failed ? ' data-failed' : ''}>${esc(summary.text)}</span>`;
+    if (crumb) {
+      return `<header class="pr-head">
+        <div class="pr-head-row"><div class="pr-crumb">${crumb}</div>${statHtml}</div>
+        <div class="pr-head-row">${branches ? `<span class="pr-branch-names">${branches}</span>` : '<span></span>'}${autosaveHtml}</div>
+      </header>`;
     }
-
-    input.addEventListener('input', () => {
-      if (/[\r\n]/.test(input.value)) {
-        const pos = input.selectionStart ?? input.value.length;
-        const clean = input.value.replace(/[\r\n]+/g, ' ');
-        input.value = clean;
-        const nextPos = Math.min(pos, clean.length);
-        input.setSelectionRange(nextPos, nextPos);
-      }
-      input.removeAttribute('aria-invalid');
-      syncMirror();
-    });
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        commit({ restoreFocus: true, revertOnEmpty: false });
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        settled = true;
-        finish(original, { restoreFocus: true });
-      }
-    });
-    input.addEventListener('blur', () => {
-      if (!settled && !saving) commit({ restoreFocus: false, revertOnEmpty: true });
-    });
+    return `<header class="pr-head">
+        <div class="pr-head-row">${branches ? `<span class="pr-branch-names">${branches}</span>` : '<span></span>'}<span class="pr-head-meta">${statHtml}${autosaveHtml}</span></div>
+      </header>`;
   }
 
   // One person on the PR: a mark before the name once they have it, else the
@@ -901,9 +854,12 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       ? `<a class="pr-chip pr-zerohands" data-outcome="${outcome}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(label)}: open the Zerohands run on GitHub">${mark}${esc(label)}${EXTERNAL_ICON}</a>`
       : `<span class="pr-chip pr-zerohands" data-outcome="${outcome}">${mark}${esc(label)}</span>`;
     const running = review.state === 'reviewing' && Array.isArray(review.running) ? review.running.filter(Boolean) : [];
+    // A pass names how many suggestions it left optional; Chat's PR card lists them.
+    const optional = suggestionsOf(review).length;
+    const details = [reviewRisk(review), optional ? plural(optional, 'optional suggestion') : ''].filter(Boolean);
     const sub = running.length
       ? `<span class="pr-zerohands-running">${running.map(name => `<b>${esc(name)}</b> running`).join(' · ')}</span>`
-      : '';
+      : details.length ? `<span class="pr-zerohands-running">${esc(details.join(' · '))}</span>` : '';
     return chip + sub;
   }
 
@@ -927,7 +883,6 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     state.verificationLoading = false;
     if (!data || shownState !== state) return;
     state.verification = data;
-    updateReadiness(shownRun, state);
     clearTimeout(state.rolloutPoll);
     if (data.checks?.some(check => check.deployment && check.status === 'running')) {
       // An adapter can finish without changing the run list or the draft.
@@ -983,8 +938,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     if (shownState !== state || state.history !== history) return;
     history.rows = rows || {};
     history.failed = !rows;
-    const list = body.querySelector('.pr-history-list');
-    if (list) list.innerHTML = historyItems(history);
+    showRound(shownRun, state);
   }
 
   function historyLink(url) {
@@ -1002,7 +956,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       const item = body.querySelector(`[data-history-round="${round}"]`);
       if (!item) return;
       const focused = item.querySelector('[data-find-pr]') === document.activeElement;
-      item.innerHTML = historyItem(history, history.entries.find(entry => entry.round === round));
+      item.innerHTML = archiveHeader(history, history.entries.find(entry => entry.round === round));
       if (focused) item.querySelector('a, button')?.focus({ preventScroll: true });
     };
     refresh();
@@ -1014,33 +968,108 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     refresh();
   }
 
-  function historyItems(history) {
-    return history.entries.map(entry =>
-      `<li class="pr-history-item" data-history-round="${entry.round}">${historyItem(history, entry)}</li>`).join('');
-  }
-
-  function historyItem(history, { round, mergeCommit, branch, prUrl }) {
+  function archiveHeader(history, { round, mergeCommit, branch, prUrl }) {
     const row = history.rows?.[round];
     const href = safeWebUrl(prUrl) || row?.url;
-    const parts = [`<span class="pr-history-round">Round ${round}</span>`];
+    const parts = [];
+    if (branch) parts.push(`<code title="${esc(branch)}">${esc(branch)}</code>`);
+    if (mergeCommit) parts.push(`<code title="${esc(mergeCommit)}">${esc(mergeCommit.slice(0, 7))}</code>`);
     if (href) parts.push(historyLink(href));
     else if (row?.canFind) {
       parts.push(`<button type="button" data-find-pr="${round}" aria-label="Find PR for round ${round}"${row.busy ? ' aria-disabled="true"' : ''}>${row.busy ? 'Finding PR…' : 'Find PR'}</button>`);
     }
-    if (mergeCommit) parts.push(`<code title="${esc(mergeCommit)}">${esc(mergeCommit.slice(0, 7))}</code>`);
-    if (branch) parts.push(`<code>${esc(branch)}</code>`);
-    let extra = '';
-    if (!href && row?.canFind) extra = `<span role="status">${esc(row.error || '')}</span>`;
-    if (row?.description) {
-      extra += `<details data-round="${round}"${row.open ? ' open' : ''}><summary>Saved description</summary><div>${esc(row.description)}</div></details>`;
-    } else if (history.failed) extra += '<span>Couldn’t load saved descriptions.</span>';
-    else if (history.rows && !href && !row?.canFind) extra += '<span>No PR link or saved description.</span>';
-    return parts.join(' · ') + extra;
+    return `<div class="pr-head-row"><span class="pr-branch-names">${parts.join(' · ')}</span><span class="pr-autosave">Read-only</span></div>
+      ${row?.error ? `<span class="pr-error" role="status">${esc(row.error)}</span>` : ''}`;
   }
 
-  function deliveryHistoryHtml(run, state) {
-    if (!state.history.entries.length) return '';
-    return sectionHtml(state, 'delivery-history', 'Earlier deliveries', `<ul class="pr-history-list">${historyItems(state.history)}</ul>`);
+  function archiveHtml(history, entry) {
+    const { round } = entry;
+    const text = history.rows?.[round]?.description;
+    const message = history.failed ? 'Couldn’t load saved descriptions.'
+      : history.rows ? 'No saved description for this round.' : 'Loading saved description…';
+    return `<header class="pr-head" data-history-round="${round}">${archiveHeader(history, entry)}</header>
+      <div class="pr-content">${text
+        ? descriptionHtml(text, archivedDescriptionHtml(history.runId, round, text))
+        : `<p class="run-diff-note" role="status">${message}</p>`}</div>`;
+  }
+
+  function mountRounds(run, state, entries, key) {
+    const current = currentRound(entries);
+    const history = { entries, key, current, runId: run.id, scroll: new Map() };
+    state.history = history;
+    body.replaceChildren(live);
+    live.hidden = false;
+    if (!entries.length) return;
+    const options = [current, ...entries.map(entry => entry.round).sort((a, b) => b - a)];
+    body.insertAdjacentHTML('afterbegin', `<div class="pr-round-picker">
+      <orc-select size="compact" aria-label="Pull request round">${options.map(round =>
+        `<option value="${round}">Round ${round}${round === current ? ' · Current' : ''}</option>`).join('')}</orc-select></div>`);
+    history.picker = body.querySelector('.pr-round-picker orc-select');
+    history.picker.addEventListener('change', () => {
+      history.picked = Number(history.picker.value);
+      showRound(shownRun, state);
+    });
+    archive.hidden = true;
+    body.append(archive);
+    loadHistory(run, state, history);
+  }
+
+  function showRound(run, state) {
+    const { history, working } = state;
+    const round = selectedRound(history, working);
+    const entry = history.entries.find(item => item.round === round);
+    const changed = history.visible !== round;
+    if (changed && history.visible) history.scroll.set(history.visible, body.scrollTop);
+    history.visible = round;
+    if (history.picker && history.picker.value !== String(round)) history.picker.value = String(round);
+    const warning = entry && history.rows?.[round]?.description
+      ? `<strong>Round ${round}’s description is out of date.</strong>` : '';
+    if (working) {
+      body.querySelector('.pr-round p').innerHTML = warning
+        ? `${warning} A new draft replaces it at Ship.`
+        : `The pull request draft for Round ${working.round} will appear here at Ship.`;
+    }
+    live.hidden = !!entry;
+    archive.hidden = !entry;
+    // A progress update must not replace the description someone is reading.
+    if (entry && (changed || history.renderedRows !== history.rows)) {
+      archive.innerHTML = `<p class="pr-previous-note">${warning}</p>` + archiveHtml(history, entry);
+      history.renderedRows = history.rows;
+    }
+    if (entry) archive.querySelector('.pr-previous-note').hidden = !!working || !warning;
+    else if (changed) archive.replaceChildren();
+    syncFooter(run, state);
+    if (changed) body.scrollTop = history.scroll.get(round) || 0;
+  }
+
+  // A round's saved description, drawn like the live one. Starting the next
+  // round moved that round's files into its archive, so a path into this run
+  // resolves there and never to a newer file at the same path.
+  function archivedDescriptionHtml(runId, round, text) {
+    const template = document.createElement('template');
+    template.innerHTML = renderPrMarkdown(text, { allowRelative: true });
+    const root = template.content;
+    sanitizePrDom(root, { allowRelative: true });
+    const archive = `.deliveries/round-${round}/`;
+    const own = fileUrl(runId, '');
+    root.querySelectorAll('img[src], a[href]').forEach(el => {
+      const attr = el.hasAttribute('src') ? 'src' : 'href';
+      const raw = el.getAttribute(attr);
+      const served = runsDirUrl(raw);
+      if (!served.startsWith(own)) {
+        el.setAttribute(attr, artifactUrl(raw, runId, archive + 'pr-body.md'));
+        return;
+      }
+      const path = decodeURIComponent(served.slice(own.length));
+      el.setAttribute(attr, fileUrl(runId, path.startsWith('.deliveries/') ? path : archive + path));
+    });
+    externalizeLinks(root);
+    return template.innerHTML;
+  }
+
+  function descriptionHtml(text, markdown) {
+    return `<section class="pr-description" aria-label="Description">
+      <div class="pr-body-host">${bodyBarHtml('Description', text)}<div class="md">${markdown}</div></div></section>`;
   }
 
   // The PR body as its author wrote it, folded by default under the verdict
@@ -1105,8 +1134,8 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
 
   function prErrorHtml(error) {
     const errorHtml = esc(error).replace(
-      'Settings → Integrations',
-      '<a href="#settings/integrations/github">Settings → Integrations</a>',
+      'Settings → Account',
+      '<a href="#settings/account/github">Settings → Account</a>',
     );
     const period = /[.!?]$/.test(error.trim()) ? '' : '.';
     return `<p class="pr-error" role="status">Couldn't read the pull request: ${errorHtml}${period} <button type="button" data-pr-retry>Try again</button></p>`;
@@ -1120,14 +1149,11 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     if (pr) {
       out += `<dl class="pr-meta-rows">${githubRowsHtml(run, state, pr)}</dl>`;
       out += verification;
-      out += `<section class="pr-description" aria-label="Description">
-        <div class="pr-body-host">${bodyBarHtml('Description', pr.body)}
-        <div class="md">${renderPrMarkdown(pr.body.trim() ? pr.body : '_No description provided._', { runId: run.id, prUrl: state.url })}</div></div></section>`;
+      out += descriptionHtml(pr.body, renderPrMarkdown(pr.body.trim() ? pr.body : '_No description provided._', { runId: run.id, prUrl: state.url }));
       const checks = pr.checks.length
         ? `<ul class="pr-checks">${pr.checks.map(checkItemHtml).join('')}</ul>`
         : '<p class="pr-none">No checks reported.</p>';
       out += sectionHtml(state, 'checks', 'Checks', checks);
-      out += deliveryHistoryHtml(run, state);
       return out;
     }
     if (state.error) out += prErrorHtml(state.error);
@@ -1138,13 +1164,12 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       out += `<section class="pr-description" aria-label="${esc(title)}">
         <div class="pr-body-host" data-body="${esc(path)}" data-title="${esc(title)}" aria-busy="true"></div></section>`;
     }
-    out += deliveryHistoryHtml(run, state);
     return out;
   }
 
   async function loadBodies(run, state, paths, editable, previousEditors, signal) {
     for (const path of paths) {
-      const host = body.querySelector(`.pr-body-host[data-body="${CSS.escape(path)}"]`);
+      const host = live.querySelector(`.pr-body-host[data-body="${CSS.escape(path)}"]`);
       if (!host) continue;
       const pending = pendingPrBodySaves.get(prBodySaveKey(run.id, path));
       const previous = previousEditors.get(path)?.save;
@@ -1161,8 +1186,11 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       if (text === null) { host.innerHTML = '<p class="pr-error" role="status">Couldn\'t load this body.</p>'; continue; }
       if (editable) {
         save ??= newPrBodySave(run.id, path, text, size, updateDelivery);
-        const handle = mountPrBodyEditor(host, run.id, path, save, updateDelivery);
+        const getStatus = paths.length === 1 ? () => live.querySelector('.pr-head .pr-body-save') : null;
+        const onStatusChange = paths.length > 1 ? () => syncHeadSaveStatus(state, editable) : null;
+        const handle = mountPrBodyEditor(host, run.id, path, save, updateDelivery, { getStatus, onStatusChange });
         state.editors.set(path, { media: mediaSignature(run), handle, save });
+        if (paths.length > 1) syncHeadSaveStatus(state, editable);
       } else {
         host.innerHTML = bodyBarHtml(host.dataset.title, text) +
           `<div class="md">${renderPrMarkdown(text, { allowRelative: true })}</div>`;
@@ -1204,29 +1232,12 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     return true;
   }
 
-  function readinessHtml(run, state) {
-    const working = chatWorkingOn(run.id) ?? agentWorking(run.meta || {});
-    const summary = state.verification ? readinessChecksSummary(state.verification.checks, working) : null;
-    const stat = state.detail
-      ? { files: state.detail.changedFiles, additions: state.detail.additions, deletions: state.detail.deletions }
-      : state.stat;
-    const parts = [];
-    if (summary) {
-      parts.push(`<span class="pr-ship-dot" data-tone="${esc(summary.tone)}" aria-hidden="true"></span><span class="pr-ship-checks">${esc(summary.text)}</span>`);
-      if (summary.webkitVerified) parts.push('<span class="pr-ship-webkit">WebKit verified</span>');
-    }
-    if (stat) parts.push(diffStatButtonHtml(stat, 'pr-ship-stat'));
-    return parts.join('<span class="pr-ship-sep" aria-hidden="true">·</span>');
-  }
-
-  function updateReadiness(run, state) {
-    if (!footer || footer.hidden) return;
-    const el = footer.querySelector('.pr-ship-readiness');
-    if (!el) return;
-    const html = readinessHtml(run, state);
-    if (el.innerHTML !== html) el.innerHTML = html;
-    el.hidden = !html;
-  }
+  prPanelSheet?.addEventListener('change', () => {
+    if (!shownRun || !shownState) return;
+    syncFooter(shownRun, shownState);
+    // Apply any pending save to the new frame after Chat switches layouts.
+    queueMicrotask(() => { if (shownRun) updateDelivery(shownRun.id); });
+  });
 
   function syncFooter(run, state) {
     if (!footer) return;
@@ -1240,50 +1251,82 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     const footerKey = JSON.stringify([run.id, merging, isPrDeliveryReady(run.meta)]);
     if (footer.dataset.footerKey !== footerKey || !footer.firstChild) {
       footer.dataset.footerKey = footerKey;
-      footer.innerHTML = '<div class="pr-ship-readiness" hidden></div>' +
-        `<div class="pr-delivery-slot">${merging ? shipMergingButtonHtml(merging) : `<iframe class="pr-delivery" title="Delivery actions" src="/runs/${encodeURIComponent(run.id)}/pr-delivery"></iframe>`}</div>`;
+      footer.innerHTML = `<div class="pr-delivery-slot">${merging ? shipMergingButtonHtml(merging) : `<iframe class="pr-delivery" title="Delivery actions" src="/runs/${encodeURIComponent(run.id)}/pr-delivery"></iframe>`}</div>`;
     }
-    footer.hidden = false;
-    updateReadiness(run, state);
+    footer.hidden = state.history.visible !== state.history.current;
+  }
+
+  function roundHtml({ round, label, since, branch }) {
+    const time = since === null ? '' : ` for <span data-round-since="${since}">${esc(formatElapsed(Date.now() - since))}</span>`;
+    return `<section class="pr-round" aria-label="Round ${round}">
+      <span class="status-spinner" aria-hidden="true"></span>
+      <div class="pr-round-main">
+        <div class="pr-round-head"><strong role="status">Round ${round} in progress</strong><span class="pr-round-time">${esc(label)}${time}</span></div>
+        <p></p>
+        ${branch ? `<div class="pr-round-foot"><code title="${esc(branch)}">${esc(branch)}</code><button type="button" data-round-changes aria-controls="run-diff">View changes so far</button></div>` : ''}
+      </div>
+    </section>`;
+  }
+
+  // Only the timer's own text changes each second: a repaint would drop focus.
+  // It stops when the card goes or the panel hides, and the next sync restarts it.
+  let roundTimer = 0;
+  function stopRoundTimer() {
+    clearInterval(roundTimer);
+    roundTimer = 0;
+  }
+  function tickRound() {
+    const time = body.querySelector('[data-round-since]');
+    if (!time || !body.offsetParent) { stopRoundTimer(); return; }
+    time.textContent = formatElapsed(Date.now() - Number(time.dataset.roundSince));
+    roundTimer ||= setInterval(tickRound, 1000);
   }
 
   function paint(run, state, paths, editable) {
     const scrollTop = body.scrollTop;
+    const previousRound = state.history.visible;
     const previousEditors = retireEditors(state);
     for (const [path, entry] of previousEditors) {
       if (editable && entry.handle?.pending()) previousEditors.set(path, { save: entry.save });
       else previousEditors.delete(path);
     }
-    state.preDraft = !paths.length && !resolvePrUrls(run.meta).urls.length && !isLocalReviewRun(run.meta);
-    const content = summaryHtml(run, state, paths, editable);
-    if (state.preDraft) {
-      const [note, why] = ['complete', ...PR_BODY_LOCKED_STATUSES].includes(run.meta?.status)
+    const preDraft = !paths.length && !resolvePrUrls(run.meta).urls.length && !isLocalReviewRun(run.meta);
+    if (state.preDraft && !preDraft) state.history.picked = state.history.current;
+    state.preDraft = preDraft;
+    state.working = preDraft && roundInProgress(run, state.history.entries);
+    body.querySelector(':scope > .pr-round')?.remove();
+    if (state.working) live.insertAdjacentHTML('beforebegin', roundHtml(state.working));
+    if (preDraft) {
+      const [note, why] = PR_DRAFT_OVER_STATUSES.includes(run.meta?.status)
         ? ['No pull request', 'This run finished without one.']
         : [state.history.entries.length ? 'No pull request for this round yet' : 'No pull request yet', 'Its draft shows here when the run reaches Ship.'];
-      const history = deliveryHistoryHtml(run, state);
-      body.innerHTML = `<div class="pr-verification-host">${verificationHtml(run, state)}</div><div data-no-draft${state.verificationHtml ? ' hidden' : ''} class="run-diff-note" role="status"><p><strong>${note}</strong></p><p class="run-diff-why">${why}</p></div>${history ? `<div class="pr-content">${history}</div>` : ''}`;
-      syncFooter(run, state);
+      const checks = `<div class="pr-verification-host">${verificationHtml(run, state)}</div>`;
+      live.innerHTML = state.working ? checks
+        : `${checks}<div data-no-draft${state.verificationHtml ? ' hidden' : ''} class="run-diff-note" role="status"><p><strong>${note}</strong></p><p class="run-diff-why">${why}</p></div>`;
+      showRound(run, state);
+      if (previousRound === state.history.visible) body.scrollTop = scrollTop;
       return;
     }
+    const content = summaryHtml(run, state, paths, editable);
     const urls = resolvePrUrls(run.meta).urls;
     const url = prUrlFor(run, urls);
     const switcher = switcherHtml(urls, url);
     const focusedPr = body.querySelector('.pr-switch [data-pr-index]:focus')?.dataset.prIndex;
     // A picked PR replaces the whole tab, so the last one's drafts never show while it loads.
     if (state.switching && !state.detail && !state.error) {
-      body.innerHTML = switcher + '<div class="run-diff-note" role="status"><p>Loading pull request…</p></div>';
+      live.innerHTML = switcher + '<div class="run-diff-note" role="status"><p>Loading pull request…</p></div>';
     } else {
-      body.innerHTML = switcher + headHtml(run, state, editable) + `<div class="pr-content">${content}</div>`;
+      live.innerHTML = switcher + headHtml(run, state, editable, { multiBody: paths.length > 1 }) + `<div class="pr-content">${content}</div>`;
     }
     if (focusedPr !== undefined) body.querySelector(`.pr-switch [data-pr-index="${focusedPr}"]`)?.focus({ preventScroll: true });
-    syncFooter(run, state);
+    showRound(run, state);
     if (state.switching && !state.detail && !state.error) return;
-    body.querySelectorAll('.pr-content .md').forEach(node => {
+    live.querySelectorAll('.pr-content .md').forEach(node => {
       sanitizePrDom(node, { allowRelative: false });
       bindFileReferences(node, run.id);
       externalizeLinks(node);
     });
-    body.scrollTop = scrollTop;
+    if (previousRound === state.history.visible) body.scrollTop = scrollTop;
     if (!state.detail) {
       bodyLoads = new AbortController();
       loadBodies(run, state, paths, editable, previousEditors, bodyLoads.signal);
@@ -1352,7 +1395,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     // Names behind a Slack reaction repaint the panel without a new PR read.
     const slackBy = (run.meta?.slackReviewPosts || []).map(post => post.by || []);
     const url = urls.length ? prUrlFor(run, urls) : null;
-    const entries = (Array.isArray(run.meta?.deliveryHistory) ? run.meta.deliveryHistory : [])
+    const entries = (!isLocalReviewRun(run.meta) && Array.isArray(run.meta?.deliveryHistory) ? run.meta.deliveryHistory : [])
       .filter(item => item && typeof item === 'object').map((item, index) => ({
         round: Number.isInteger(item.round) && item.round > 0 ? item.round : index + 1,
         mergeCommit: typeof item.mergeCommit === 'string' ? item.mergeCommit.trim() : '',
@@ -1361,10 +1404,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       }));
     const historyKey = JSON.stringify(entries);
     if (state.history?.key !== historyKey) {
-      state.history = { entries, key: historyKey };
-      if (entries.length) loadHistory(run, state, state.history);
+      mountRounds(run, state, entries, historyKey);
     }
-    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, isPrDeliveryReady(run.meta), shipMergingLabel(run.meta), reviewKey, slackBy, historyKey, recapKey]);
+    const signature = JSON.stringify([run.id, paths, urls, url, editable, run.meta?.phase, run.meta?.status, isPrDeliveryReady(run.meta), shipMergingLabel(run.meta), reviewKey, slackBy, historyKey, recapKey,
+      !paths.length && !urls.length && roundInProgress(run, entries)]);
     const fresh = signature !== paintedSignature;
     shownRun = run;
     paintedSignature = signature;
@@ -1376,13 +1419,14 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       if (deliveryChanged) {
         footer?.querySelector('.pr-delivery')?.contentWindow?.location.reload();
       }
-      if (!state.detail) {
+      if (!state.detail && isLocalReviewRun(run.meta)) {
         const titleEl = body.querySelector('.pr-title');
         const nextTitle = run.meta?.review?.prTitle || run.meta?.title || run.id;
-        syncPrTitleElement(titleEl, nextTitle);
+        if (titleEl && titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
       }
       syncFooter(run, state);
     }
+    tickRound();
     updateDelivery(run.id);
     loadVerification(run, state);
     const statChanged = !urls.length && await loadStat(run, state);
@@ -1391,16 +1435,20 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     if (detailChanged || (statChanged && !body.querySelector('.pr-body-editor, .pr-body-host[aria-busy]'))) {
       paint(run, state, paths, editable);
     } else if (statChanged) {
-      const headEl = body.querySelector('.pr-head');
-      if (headEl?.querySelector('.pr-title.is-editing')) {
-        const branchesEl = headEl.querySelector('.pr-branches');
-        const probe = document.createElement('div');
-        probe.innerHTML = headHtml(run, state, editable);
-        const nextBranches = probe.querySelector('.pr-branches');
-        if (branchesEl && nextBranches) branchesEl.replaceWith(nextBranches);
-        else if (nextBranches) headEl.append(nextBranches);
-      } else if (headEl) headEl.outerHTML = headHtml(run, state, editable);
-      updateReadiness(run, state);
+      const headEl = live.querySelector('.pr-head');
+      if (headEl) {
+        const prevStatus = headEl.querySelector('.pr-autosave');
+        const prevText = prevStatus?.textContent;
+        const prevFailed = prevStatus?.hasAttribute('data-failed');
+        headEl.outerHTML = headHtml(run, state, editable, { multiBody: paths.length > 1 });
+        if (prevStatus) {
+          const nextStatus = live.querySelector('.pr-head .pr-autosave');
+          if (nextStatus && prevText !== undefined) {
+            nextStatus.textContent = prevText;
+            nextStatus.toggleAttribute('data-failed', Boolean(prevFailed));
+          }
+        }
+      }
     }
   };
 
@@ -1442,15 +1490,21 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     }
   }
 
+  // An archived picture that is gone shows its caption, not a broken image.
+  body.addEventListener('error', event => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || !image.closest('.pr-archive .md')) return;
+    const caption = document.createElement('span');
+    caption.className = 'pr-history-missing';
+    caption.textContent = image.alt.trim() || 'Picture not found';
+    image.replaceWith(caption);
+  }, true);
+
   body.addEventListener('toggle', event => {
     if (event.target.matches('.pr-verification-passed') && shownState) {
       shownState.verificationPassedOpen = event.target.open;
       verificationHtml(shownRun, shownState);
-      return;
     }
-    const round = event.target.dataset.round;
-    const row = shownState?.history?.rows?.[round];
-    if (row) row.open = event.target.open;
   }, true);
 
   body.addEventListener('click', event => {
@@ -1469,15 +1523,10 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       prPanelShow(shownRun);
       return;
     }
-    const trigger = event.target.closest('.pr-title-trigger');
-    if (trigger && shownRun) {
-      startInlineTitleEdit(trigger.closest('.pr-title'), shownRun);
-      return;
-    }
-    // The file count is the way to the diff those files are in.
-    if (event.target.closest('.pr-stat')) {
+    // The file count and a running round's link both open the diff.
+    if (event.target.closest('.pr-stat, [data-round-changes]')) {
       revealDiffPanel('diff', { scope: 'branch' });
-      // The count leaves with the Pull request tab, so focus goes to the tab it opened.
+      // The button leaves with the Pull request tab, so focus goes to the tab it opened.
       document.getElementById('run-panel-tab-diff').focus();
       return;
     }
@@ -1498,27 +1547,16 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       openYourReview(shownRun);
       return;
     }
+    const ask = event.target.closest('[data-rr-ask]');
+    if (ask) {
+      askAboutFinding(shownRun, ask);
+      return;
+    }
     if (event.target.closest('[data-pr-retry]')) {
       state.detailAt = 0;
       paintedSignature = null;
       prPanelShow(shownRun);
     }
   });
-
-  footer?.addEventListener('click', event => {
-    if (!shownRun) return;
-    if (event.target.closest('.pr-ship-stat')) {
-      revealDiffPanel('diff', { scope: 'branch' });
-      document.getElementById('run-panel-tab-diff').focus();
-    }
-  });
-
-  if (typeof matchMedia === 'function') {
-    matchMedia(SHEET_MEDIA).addEventListener('change', () => {
-      if (!shownRun || !shownState) return;
-      syncFooter(shownRun, shownState);
-      queueMicrotask(() => { if (shownRun) updateDelivery(shownRun.id); });
-    });
-  }
 
 })();

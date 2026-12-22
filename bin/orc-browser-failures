@@ -37,6 +37,8 @@ DEFAULT_ABOUT = (
     "bin/test check failures against this list instead of rerunning Playwright at "
     "the base commit."
 )
+# How tests/e2e/fixtures.js starts the reason it gives for these skips.
+NO_WEBKIT = "WebKit is not installed"
 LINE_COL_SUFFIX = re.compile(r"(?::\d+){1,2}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -417,6 +419,9 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
     # them, so bin/test can estimate a selection before it runs it.
     spec_seconds: dict[str, float] = {}
     parallel_slots: set[int] = set()
+    # Tests that proved nothing because this machine has no WebKit.
+    no_webkit = 0
+    no_webkit_specs: set[str] = set()
 
     def resolve_spec(raw_file: str | None) -> str | None:
         if not raw_file:
@@ -435,7 +440,7 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
                 return None
 
     def walk_suite(suite: dict, ancestors: list[str], inherited_file: str | None) -> None:
-        nonlocal total_tests
+        nonlocal total_tests, no_webkit
         suite_file = suite.get("file") if isinstance(suite.get("file"), str) else inherited_file
         title = suite.get("title") if isinstance(suite.get("title"), str) else ""
         next_ancestors = list(ancestors)
@@ -470,6 +475,12 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
                     slot = result.get("parallelIndex")
                     if isinstance(slot, int) and slot >= 0:
                         parallel_slots.add(slot)
+                if status == "skipped" and any(
+                    str(note.get("description") or "").startswith(NO_WEBKIT)
+                    for note in test_obj.get("annotations") or [] if isinstance(note, dict)
+                ):
+                    no_webkit += 1
+                    no_webkit_specs.add(spec_path)
                 result_statuses = {r.get("status") for r in results if isinstance(r, dict)}
                 if status == "unexpected" or (
                     status not in ("expected", "flaky", "skipped")
@@ -498,13 +509,14 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
             walk_suite(top_suite, [], None)
 
     errors = report.get("errors") if isinstance(report.get("errors"), list) else []
-    passed_specs = sorted(all_specs - bad_specs)
+    passed_specs = sorted(all_specs - bad_specs - no_webkit_specs)
     workers = max(parallel_slots) + 1 if parallel_slots else config.get("workers")
     return {
         "totalTests": total_tests,
         "passedSpecs": passed_specs,
         "failedTests": failed_tests,
         "flakyTests": flaky_tests,
+        "withoutWebKit": no_webkit,
         "runnerErrors": len(errors),
         "specSeconds": {spec: round(seconds, 1) for spec, seconds in sorted(spec_seconds.items())},
         "workers": workers if isinstance(workers, int) and workers > 0 else None,
@@ -636,6 +648,8 @@ def cmd_check_report(args: argparse.Namespace, root: Path, common: Path | None) 
     elif not args.quiet:
         for item in summary["flakyTests"]:
             print(f"FLAKY {item['spec']} › {item['title']} (failed, then passed on retry)")
+        if parsed["withoutWebKit"]:
+            print(f"SKIPPED {parsed['withoutWebKit']} WebKit tests: {NO_WEBKIT} here")
         for item in known_failures:
             print(f"KNOWN MAIN FAILURE {item['spec']} › {item['title']} ({item['kind']}: {item['reason']})")
         for item in unlisted_failures:

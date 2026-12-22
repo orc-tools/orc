@@ -233,9 +233,6 @@ def comparable(text: str) -> str:
 def fetch_live_body(url: str) -> str | None:
     """The PR's body on GitHub, or None when gh cannot read it."""
     import settings_backup
-    from github_provider import enabled
-    if not enabled():
-        return None
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     try:
         result = subprocess.run(

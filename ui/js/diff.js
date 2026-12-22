@@ -287,6 +287,11 @@ function diffSectionNote(text, start, end) {
 }
 // END TESTABLE: deferred files
 
+export function previewFiles(api, text, truncated) {
+  const complete = truncated ? diffCompleteFiles(text) : text;
+  return complete ? parseDiffPatch(api, complete) : [];
+}
+
 function parseDiffPatch(api, text) {
   const files = [];
   const pushBatch = slice => {
@@ -1582,7 +1587,7 @@ function diffRenderJumpList(c) {
   if (filter) filter.setAttribute('aria-activedescendant', `diff-jump-opt-${diffJumpActiveIdx}`);
 }
 
-function diffJumpToFile(c, path) {
+export function diffJumpToFile(c, path) {
   closeDiffJump(false);
   const body = c.querySelector('#run-diff-body');
   const card = body && [...body.querySelectorAll(':scope > .diff-files > .diff-file')].find(el => el.dataset.path === path);
@@ -1637,6 +1642,7 @@ function diffBindJump(c) {
   const panel = c.querySelector('#diff-jump-panel');
   if (panel && !panel.dataset.jumpBound) {
     panel.dataset.jumpBound = 'true';
+    panel.querySelector('#diff-jump-cancel').addEventListener('click', () => closeDiffJump(true));
     const filter = panel.querySelector('#diff-jump-filter');
     const list = panel.querySelector('#diff-jump-list');
     filter?.addEventListener('input', () => {
@@ -1714,7 +1720,7 @@ function diffBindKeyboardReview(c) {
     const panelDiff = c.querySelector('#run-panel-diff');
     if (!panelDiff || panelDiff.hidden) return;
     const target = event.composedPath?.()[0] || event.target;
-    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable], orc-input, orc-textarea, orc-select')) return;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable], orc-input, orc-textarea, orc-select, orc-model-select')) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (key === 'f') {
       event.preventDefault();
@@ -2024,10 +2030,10 @@ function diffReconcileFiles(c, body, tools, nextFiles, noticeHtml) {
   if (diffJumpOpen) diffRenderJumpList(c);
 }
 
-function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, downloadName, scope = diffActiveScope }) {
+function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, downloadName, scope = diffActiveScope, prepared }) {
   try {
     diffsApi = api;
-    const files = parseDiffPatch(api, text);
+    const files = prepared ?? parseDiffPatch(api, text);
     if (!files.length) return false;
     diffDownload = { url: downloadUrl, name: downloadName };
     const previews = files.reduce((n, f) => n + (f.binary && mediaKind(f.newPath) ? (f.status === 'modified' ? 2 : 1) : 0), 0);
@@ -2132,7 +2138,7 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
   }
 }
 
-export function renderDiffPanel(api, text, runId, { truncated = false, proof = null, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch', scope } = {}) {
+export function renderDiffPanel(api, text, runId, { truncated = false, proof = null, downloadUrl = fileUrl(runId, 'diff.patch'), downloadName = 'diff.patch', scope, prepared } = {}) {
   const c = $('run-diff');
   const resolvedScope = scope ?? (diffReviewState.runId === runId ? diffActiveScope : 'turn');
   if (diffReviewState.runId !== runId) {
@@ -2153,7 +2159,7 @@ export function renderDiffPanel(api, text, runId, { truncated = false, proof = n
   // behind Load diff, and plain text is only for a patch the library can't
   // format or a first file that alone passes the byte limit.
   const complete = truncated ? diffCompleteFiles(text) : text;
-  if (api && complete && renderDiffPatch(api, complete, c, runId, { truncated, downloadUrl, downloadName, scope: resolvedScope })) {
+  if (api && complete && renderDiffPatch(api, complete, c, runId, { truncated, downloadUrl, downloadName, scope: resolvedScope, prepared })) {
     diffReopenWriting(c);
     return;
   }

@@ -1,0 +1,805 @@
+:root[data-bricks] {
+  color-scheme: light;
+  --bg: #edf0f5; --panel: #ffffff; --border: #b6becb;
+  --text: #222936; --heading: #151b27; --muted: #667180;
+  --accent: #17588b; --accent-soft: #d5e8fc; --chip: #e4e8ef; --code: #e6eaf0;
+  --green: #206842; --yellow: #795506; --red: #ae322a;
+  --purple: #684194; --cyan: #11696e; --orange: #905114;
+  --bricks-room-photo: url("./workshop-day.webp");
+  --bricks-tools: url("./home-tools-day.webp");
+  --bricks-floor: url("./home-floor-day.webp");
+  --bricks-wall: url("./home-wall-day.webp");
+  --bricks-bench: url("./bench-day.webp");
+  --bricks-plate: #faf9f5;
+  --bricks-stud: url("./stud.svg");
+}
+:root[data-bricks][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1d2128; --panel: #272d36; --border: #3b424e;
+  --text: #e3e7ed; --heading: #f4f6fb; --muted: #98a3b4;
+  --accent: #76bcff; --accent-soft: #263d55; --chip: #303847; --code: #13171f;
+  --green: #78d39c; --yellow: #ffd378; --red: #ff8f8b;
+  --purple: #c6a6ff; --cyan: #72cfd4; --orange: #ffb36a;
+  --bricks-room-photo: url("./workshop-night.webp");
+  --bricks-tools: url("./home-tools-night.webp");
+  --bricks-floor: url("./home-floor-night.webp");
+  --bricks-wall: url("./home-wall-night.webp");
+  --bricks-bench: url("./bench-night.webp");
+  --bricks-plate: #1c2027;
+  --bricks-stud: url("./stud.svg#dark");
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-bricks]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1d2128; --panel: #272d36; --border: #3b424e;
+    --text: #e3e7ed; --heading: #f4f6fb; --muted: #98a3b4;
+    --accent: #76bcff; --accent-soft: #263d55; --chip: #303847; --code: #13171f;
+    --green: #78d39c; --yellow: #ffd378; --red: #ff8f8b;
+    --purple: #c6a6ff; --cyan: #72cfd4; --orange: #ffb36a;
+    --bricks-room-photo: url("./workshop-night.webp");
+    --bricks-tools: url("./home-tools-night.webp");
+    --bricks-floor: url("./home-floor-night.webp");
+    --bricks-wall: url("./home-wall-night.webp");
+    --bricks-bench: url("./bench-night.webp");
+    --bricks-plate: #1c2027;
+    --bricks-stud: url("./stud.svg#dark");
+  }
+}
+
+:root[data-bricks] {
+  --sidebar-surface: var(--bg);
+  --bricks-base: light-dark(color-mix(in srgb, var(--bg) 64%, var(--border)), color-mix(in srgb, var(--bg) 52%, var(--panel)));
+  --bricks-tile-edge: light-dark(color-mix(in srgb, var(--border) 42%, transparent), color-mix(in srgb, var(--code) 66%, transparent));
+  --sidebar-bg: linear-gradient(155deg, var(--bricks-base), color-mix(in srgb, var(--bricks-base) 35%, var(--bg)) 92%) var(--bg);
+  --run-row-bg: var(--panel);
+  --run-row-border-width: 1px;
+  --run-row-border-color: color-mix(in srgb, var(--border) 76%, transparent);
+  --run-row-radius: 7px;
+  --run-row-gap: 5px;
+  --run-row-padding: 4px 7px;
+  --run-row-shadow: inset 0 -1.5px var(--bricks-tile-edge), inset 0 1px #fff1, 0 2px 3px #0001;
+  --run-row-hover-bg: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+  --run-row-active-bg: light-dark(#c2dfff, #12559b);
+  --run-row-active-border-color: color-mix(in srgb, var(--accent) 64%, var(--border));
+  --tab-bar-bg: var(--bg);
+  --tab-indicator-color: var(--accent-soft);
+  --bricks-inset: inset 0 2px 6px #0004, inset 0 1px 2px #0005, inset 0 -1px #fff2;
+  --bricks-key-shine: linear-gradient(#ffffff18, transparent 60%, #0001);
+  --bricks-controls: linear-gradient(#fff1, transparent 1px, #00000008), light-dark(#24487509, #95b9f408);
+  --composer-radius: 8px;
+  --composer-bg: var(--panel);
+  --orc-button-radius: 5px;
+  --nc-firefly-alpha: 0;
+  --nc-mist-alpha-low: 0;
+  --nc-mist-alpha-high: 0;
+}
+
+:root[data-bricks][data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar {
+  --nav-rail-bg: color-mix(in srgb, light-dark(var(--bricks-base), var(--bg)) 95%, black);
+}
+
+@media (forced-colors: none) {
+  :root[data-bricks] #sidebar-head > h1::after {
+    content: "";
+    flex: 1 0 0px;
+    min-height: 0;
+    pointer-events: none;
+    opacity: .78;
+    background: var(--bricks-stud) center / 23px 23px space;
+    height: 23px;
+    max-width: 161px;
+    margin-inline: auto;
+    position: relative;
+    inset-inline-end: 4px;
+  }
+  /* Split the leftover space between both edges. The background position
+     uses the box minus one tile, which leaves the same remainder. */
+  @supports (width: mod(100%, 23px)) {
+    :root[data-bricks] #sidebar-head > h1::after {
+      --bricks-trim: calc(mod(100%, 23px) / 2);
+      background-repeat: repeat;
+      background-position: var(--bricks-trim) var(--bricks-trim);
+      clip-path: inset(var(--bricks-trim));
+    }
+  }
+}
+:root[data-bricks] #sidebar-usage { background: var(--sidebar-surface); }
+:root[data-bricks] .run.active {
+  --muted-strong: light-dark(#253950, #e0efff);
+  --blue-text: light-dark(#103e67, #f2f8ff);
+  --state-working: var(--blue-text);
+}
+:root[data-bricks] .nc-note {
+  --note-paper: color-mix(in srgb, var(--note-tint) 15%, var(--panel));
+  --note-lean: 0;
+  --note-radius: 4px;
+  --note-trim: inset 0 2px #fff3, inset 0 -4px #0002;
+  --note-shadow: drop-shadow(1px 4px 3px #0004);
+  --note-tape: radial-gradient(circle at 40% 30%, #fff6, transparent 55%) var(--note-tint);
+}
+:root[data-bricks] .nc-note-tape {
+  width: 18px; height: 18px; border-radius: 50%; box-shadow: 0 3px 2px #0004;
+}
+:root[data-bricks] :is(#nc-send, #nc-start, #chat-send, orc-split-button:has(> #chat-send)) {
+  --orc-green: #237b48;
+  --orc-button-text: #fff;
+}
+
+/* Leave room for the benches without changing the collapsed rail or the phone drawer. */
+@media (min-width: 980px) and (min-height: 501px) {
+  :root[data-bricks]:not([data-sidebar-collapsed], [data-sidebar-motion], [data-focus-mode]) aside#run-sidebar {
+    max-width: calc(var(--nav-rail-width, 48px) + clamp(232px, 100vw - 1060px, 300px));
+  }
+  :root[data-bricks] #sidebar-head { padding-block: 9px; }
+  :root[data-bricks] .run .name { margin-top: 1px; font-size: 12.5px; }
+  :root[data-bricks] .run [data-part="run-meta"] { font-size: 11px; margin-top: 1px; }
+  :root[data-bricks] .run-project { font-size: 11px; height: 16px; }
+  :root[data-bricks] #head { padding: 10px 16px 5px; --run-tools-top: 8px; --run-tools-right: 16px; }
+  :root[data-bricks] #head h2 { font-size: 15px; margin-bottom: 5px; }
+  :root[data-bricks] [data-part="tab-bar"] { padding-inline: 16px; border-top: 1px solid var(--border); }
+  :root[data-bricks] #tabs button { padding: 6px 10px; font-size: 12px; }
+  :root[data-bricks] #tabs .tab-indicator { top: auto; bottom: 0; height: 2px; background: var(--accent); }
+}
+
+/* The original room also paints Home while the project crew is loading. */
+:root[data-bricks] #new-view:not([data-design], [data-evals]) {
+  background: var(--bricks-room-photo) center / cover no-repeat var(--bg);
+  container-type: inline-size;
+  --bricks-unit: 1px;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-startbar {
+  max-width: 720px;
+  width: min(69%, 100% - 50px);
+  padding-top: clamp(10px, 5vh, 62px);
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-title {
+  align-self: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: linear-gradient(#fff1, transparent), var(--bricks-plate);
+  padding: 12px 16px;
+  border-radius: 2px;
+  box-shadow: inset 0 2px #fff2, inset 0 -3px #0001, 4px 10px 14px #0006;
+  margin-bottom: clamp(20px, 5vh, 52px);
+  font-size: clamp(21px, 1.92vw, 28px);
+}
+/* The side tiles repeat one complete stud. The top, bottom and control
+   panels stay fixed while the field grows inside the recessed frame. */
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt {
+  --composer-bg: var(--bricks-plate);
+  --composer-shadow: 0 calc(31 * var(--bricks-unit)) 17px 6px #0006;
+  margin-block: calc(44 * var(--bricks-unit));
+  border-image: url("./frame.webp") 174 150 175 /
+    calc(87 * var(--bricks-unit)) calc(75 * var(--bricks-unit)) calc(87.5 * var(--bricks-unit)) /
+    calc(44 * var(--bricks-unit)) calc(28 * var(--bricks-unit)) calc(45 * var(--bricks-unit)) stretch round;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt::before {
+  border: 0;
+  background: var(--composer-bg);
+  box-shadow: var(--typing-glow, 0 0 transparent), var(--bricks-inset),
+    0 0 0 1px #030d1cad, 0 -1px 2px 1px #09111a94, 0 1px 0 1px #fff6;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-beam { display: none; }
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt footer {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
+  background: var(--bricks-controls);
+  padding: 7px 12px 9px;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) #nc-start {
+  border-radius: var(--orc-button-radius);
+  box-shadow: 0 2px #104326, 0 3px 3px #0004;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) #nc-send::part(button),
+:root[data-bricks] #new-view:not([data-design], [data-evals]) #nc-start::part(trigger) {
+  background-image: var(--bricks-key-shine);
+  box-shadow: inset 0 1px #ffffff61;
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt textarea {
+  width: calc(100% - 7px);
+  min-height: 4.25em;
+  font-size: 14px;
+  padding: 13px 9px 6px 16px;
+}
+:root[data-bricks] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+  outline-offset: -2px;
+  outline-width: 1px;
+}
+@media (forced-colors: none) {
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    outline-offset: 0;
+    outline: 2px solid light-dark(#001832a6, #dff3ff61);
+  }
+}
+:root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-tray {
+  position: relative;
+  margin: 0 14px;
+  padding: 5px 10px 6px;
+  color: var(--text);
+  font-size: 11px;
+  background: linear-gradient(#fff1, transparent 60%, #0001), var(--bricks-plate);
+  border: none;
+  border-radius: 2px;
+  box-shadow: inset 0 1px #fff2, inset 0 -2px #0002, 0 8px 12px #0006;
+}
+:root[data-bricks] .nc-startbar::after {
+  content: "";
+  position: absolute;
+  inset: auto 12% calc(clamp(8px, 3vh, 28px) - 15px);
+  height: 15px;
+  pointer-events: none;
+  background: linear-gradient(#0007, #0002) 0 0 / 8% 100% no-repeat,
+    linear-gradient(#0007, #0002) 100% 0 / 8% 100% no-repeat,
+    linear-gradient(to right, var(--panel) 8%, transparent 8% 92%, var(--panel) 92%);
+  filter: drop-shadow(2px 5px 4px #0008);
+}
+
+/* Each edge keeps its own view of the square painting. Clip the right
+   half so neither bench can paint over the other in a narrow chat.
+   On short screens, cover at least the space outside the widest pane. */
+:root[data-bricks] .chat {
+  --bricks-rail: 18px;
+  --bricks-pane-max: 912px;
+  --card-radius: 6px;
+  isolation: isolate;
+}
+:root[data-bricks] .chat, :root[data-bricks] .chat::after {
+  background:
+    linear-gradient(#11182655, #1118261a 58%, #11182666),
+    var(--bricks-bench) left top / auto max(100%, 50vw - var(--bricks-pane-max) / 2) no-repeat var(--bg);
+}
+:root[data-bricks] .chat::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 50%;
+  z-index: -1;
+  background-position: right top;
+  pointer-events: none;
+}
+:root[data-bricks] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
+  background: var(--bg);
+}
+:root[data-bricks] .chat-row-user:not(.is-queued) .chat-bubble:not(.is-shell) {
+  --heading: #211b10;
+  --text: #31240d;
+  --muted-strong: #493912;
+  --accent-text: #153b62;
+  --code: #ffdc69;
+  --chat-bubble-user-bg: linear-gradient(#ffcf36, #eeb316);
+  --chat-bubble-radius: 7px;
+  --chat-bubble-shadow: inset 0 1px #fff6, inset 0 -1px #97580066, 0 3px 12px #ffbf203b;
+}
+@container (min-width: 780px) {
+  :root[data-bricks] .chat > :is(.chat-body, .chat-reviews, .chat-composer),
+  :root[data-bricks] .chat::before { --chat-pane: clamp(656px, 71cqw + 32px, var(--bricks-pane-max)); }
+  :root[data-bricks] :is(.chat-scroll, .chat-reviews, .chat-composer) > div { max-width: none; }
+  :root[data-bricks] .chat::before {
+    /* The top has 46 equal cells. Only their spacing changes with width.
+       The sides repeat whole 18px rows behind the console. */
+    --bricks-frame-stud: radial-gradient(circle, #fff1 4px, #0002 5px, transparent 5.5px);
+    --bricks-frame-shade: radial-gradient(circle at 50% 60%, #0004 4px, transparent 7px);
+    --bricks-frame-red: #b32b24;
+    --bricks-frame-gold: #deb222;
+    --bricks-frame-blue: #285799;
+    --bricks-frame-green: #237748;
+    --bricks-frame-cell: calc(100% / 46);
+    --bricks-frame-tile: var(--bricks-rail) var(--bricks-rail);
+    --bricks-frame-top: linear-gradient(to right,
+      var(--bricks-frame-red) calc(6 * var(--bricks-frame-cell)), var(--bricks-frame-gold) 0 calc(12 * var(--bricks-frame-cell)),
+      var(--bricks-frame-blue) 0 calc(18 * var(--bricks-frame-cell)), var(--bricks-frame-gold) 0 calc(28 * var(--bricks-frame-cell)),
+      var(--bricks-frame-blue) 0 calc(34 * var(--bricks-frame-cell)), var(--bricks-frame-green) 0 calc(40 * var(--bricks-frame-cell)),
+      var(--bricks-frame-red) 0);
+    --bricks-frame-side: repeating-linear-gradient(var(--bricks-frame-red) 0 126px, var(--bricks-frame-green) 126px 252px,
+      var(--bricks-frame-gold) 252px 396px, var(--bricks-frame-blue) 396px 594px, var(--bricks-frame-green) 594px 720px);
+    content: "";
+    position: absolute;
+    inset: 0 0 48px;
+    margin: auto;
+    width: calc(var(--chat-pane) + 2 * var(--bricks-rail));
+    background:
+      var(--bricks-frame-stud) left top / var(--bricks-frame-cell) var(--bricks-rail) repeat-x,
+      var(--bricks-frame-shade) left top / var(--bricks-frame-cell) var(--bricks-rail) repeat-x,
+      linear-gradient(#fff5, transparent 15%, #0001 85%, #0005) top / 100% var(--bricks-rail) no-repeat,
+      var(--bricks-frame-top) top / 100% var(--bricks-rail) no-repeat,
+      var(--bricks-frame-stud) left top / var(--bricks-frame-tile) repeat-y,
+      var(--bricks-frame-stud) right top / var(--bricks-frame-tile) repeat-y,
+      var(--bricks-frame-shade) left top / var(--bricks-frame-tile) repeat-y,
+      var(--bricks-frame-shade) right top / var(--bricks-frame-tile) repeat-y,
+      var(--bricks-frame-side) left / var(--bricks-rail) 100% no-repeat,
+      var(--bricks-frame-side) right / var(--bricks-rail) 100% no-repeat;
+    filter: drop-shadow(0 4px 4px #0009) drop-shadow(3px 0 2px #0004);
+    pointer-events: none;
+  }
+  :root[data-bricks] .chat > .chat-body {
+    margin-top: var(--bricks-rail);
+    box-shadow: inset 0 5px 9px -4px #0008;
+  }
+  :root[data-bricks] .chat-scroll, :root[data-bricks] .chat-reviews {
+    padding-inline-start: 22px;
+  }
+  /* Move the hover time just above its row when the frame takes the gutter. */
+  :root[data-bricks] .chat-gutter-time {
+    inset: auto 0 100% auto;
+    width: auto;
+    padding: 1px 4px;
+    background: var(--bg);
+    pointer-events: none;
+  }
+  :root[data-bricks] .chat-md { font-size: clamp(12px, 1.24cqw, 14px); line-height: 1.5; letter-spacing: -.01em; }
+  :root[data-bricks] .chat [data-part="transcript-message"] { margin-bottom: 7px; }
+  :root[data-bricks] .chat-md li + li { margin-top: 1px; }
+  :root[data-bricks] .chat-md :is(p, ul, ol):not(:last-child) { margin-bottom: 6px; }
+  :root[data-bricks] .chat div:has(> .chat-files-title) { padding-block: 4px; }
+  :root[data-bricks] .chat div:has(> .chat-files-title) + ul { padding-block: 1px; }
+  :root[data-bricks] .chat-work-line:has(.chat-live) {
+    background: var(--panel); border-color: var(--border);
+  }
+  :root[data-bricks] .chat-md table { font-size: min(1em, 13px); }
+  :root[data-bricks] .chat-md :is(td, th) { padding: 2px 7px; }
+  :root[data-bricks] .chat-md :not(pre) > code { font-size: .92em; }
+  :root[data-bricks] .chat :is(.chat-work-line, .chat-fold, .chat-working) { font-size: 12px; min-height: 21px; }
+  :root[data-bricks] .chat-bubble { --chat-bubble-padding: 6px 11px; max-width: 94%; }
+  :root[data-bricks] .chat > .chat-composer {
+    position: relative;
+    padding: 0 22px 18px;
+    background: linear-gradient(var(--bg) calc(100% - 40px), transparent 0);
+  }
+  /* The deck follows the reply field below any review or status rows. Its
+     sloping ends stay full size while the middle follows the text width. */
+  :root[data-bricks] .chat-composer .newconv-prompt {
+    --composer-bg: var(--bricks-plate);
+    --composer-radius: 9px;
+    margin-top: 28px;
+    border-image: url("./console.webp") 188 150 76 fill / 94px 75px 38px / 42px 74px 16px stretch;
+  }
+  /* Seat one rounded rim over the deck. Only the plain section between
+     the keypads and the vents stretches when the reply grows. */
+  :root[data-bricks] .chat-composer .newconv-prompt::before {
+    border: 0;
+    background: var(--composer-bg);
+    box-shadow: var(--typing-glow, 0 0 transparent), var(--bricks-inset),
+      0 0 0 1px #020c1a, 0 0 0 2px #142e4d,
+      0 -1px 1px 2px #031635b3, 0 1px 0 2px #bce5ff80;
+  }
+  :root[data-bricks] .chat-composer .nc-beam { display: none; }
+  :root[data-bricks] .chat-composer .newconv-prompt::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: -52px -74px auto;
+    height: 38px;
+    background:
+      radial-gradient(circle at 34px 19px, #ffedd1 1px, #ff4936aa 4px, #ff220033 12px, transparent 19px),
+      radial-gradient(circle at calc(100% - 34px) 19px, #ffffca 1px, #7aff3aaa 4px, #24fb0033 12px, transparent 19px);
+  }
+  :root[data-bricks] .chat-composer .newconv-prompt textarea {
+    padding: 7px 13px 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    min-height: 44px;
+  }
+  :root[data-bricks] .chat-composer .newconv-prompt footer {
+    min-height: 41px;
+    padding: 4px 9px 6px 6px;
+    border-radius: 0 0 var(--composer-radius) var(--composer-radius);
+    border-color: color-mix(in srgb, var(--border) 70%, transparent);
+    background: var(--bricks-controls);
+  }
+  :root[data-bricks] .chat-composer #chat-stop { --bricks-key: #be372d; }
+  :root[data-bricks] .chat-composer #chat-send { --bricks-key: var(--orc-green); }
+  :root[data-bricks] .chat-composer :is(#chat-stop, #chat-send)::part(button) {
+    padding-inline: 9px;
+    background: var(--bricks-key-shine), var(--bricks-key);
+    border-color: #0003;
+    box-shadow: inset 0 1px #ffffff61, inset 0 0 0 1px #fff1,
+      0 2px color-mix(in srgb, var(--bricks-key) 55%, black), 0 3px 3px #0005;
+    color: white;
+    text-shadow: 0 1px 1px #0004;
+  }
+  :root[data-bricks] .chat-composer :is(#chat-stop, #chat-send):not([disabled]):hover::part(button) {
+    background-color: color-mix(in srgb, var(--bricks-key) 88%, black);
+  }
+  :root[data-bricks] .chat-composer :is(#chat-stop, #chat-send):not([disabled]):active::part(button) {
+    transform: translateY(2px);
+    box-shadow: inset 0 2px 3px #0004;
+  }
+  :root[data-bricks] .chat-composer::before {
+    content: "";
+    position: absolute;
+    inset: auto -70px 0;
+    height: 24px;
+    background: radial-gradient(ellipse at center, #000d 55%, transparent 72%);
+    pointer-events: none;
+  }
+}
+
+/* Keep one clear stretch of the Home floor between the controls and the
+   notes. The entire model, including its studs, uses a single camera. */
+.bricks-workshop {
+  position: relative;
+  flex: none;
+  height: clamp(220px, 35vh, 370px);
+  margin-block: -9px 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+#new-view:is([data-evals], [data-design]) :is(.bricks-workshop, .bricks-backdrop) { display: none; }
+.bricks-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.bricks-room, .bricks-room-camera, .bricks-horizon {
+  position: absolute;
+  transform-origin: 0 0;
+}
+.bricks-wall, .bricks-floor {
+  position: absolute;
+  left: calc(-1 * var(--room-reach));
+  width: calc(2 * var(--room-reach));
+}
+/* The wall and the exposed studs are samples from the same room. A short
+   underlap keeps the junction closed even at fractional camera scales. */
+.bricks-wall {
+  bottom: 0;
+  z-index: 1;
+  height: var(--room-reach);
+  background: var(--bricks-wall) center bottom / var(--bricks-wall-size) repeat;
+}
+.bricks-floor {
+  top: -12px;
+  height: var(--room-reach);
+  background: var(--bricks-floor) center 12px / var(--bricks-floor-size) repeat;
+}
+.bricks-floor-photo {
+  position: absolute;
+  top: -1px;
+}
+.bricks-wall::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 45px;
+  background: linear-gradient(to bottom, #18172038, transparent);
+}
+.bricks-fittings {
+  position: absolute;
+  z-index: 2;
+}
+.bricks-fittings::before, .bricks-fittings::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--bricks-wing);
+  background: var(--bricks-tools) left bottom / 200% 100% no-repeat;
+}
+.bricks-fittings::after {
+  inset: 0 0 0 auto;
+  background-position: right bottom;
+}
+/* Little rooms in the wall. Each is a strip of eight frames behind a brick
+   frame, with a roller shutter over its opening while it opens or closes. */
+.bricks-nooks { position: absolute; z-index: 1; }
+.bricks-nook { position: absolute; }
+.bricks-nook::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: 0 var(--nook-px) var(--nook-px) #0009,
+    var(--nook-px) calc(4 * var(--nook-px)) calc(7 * var(--nook-px)) #0008;
+}
+.bricks-nook-loop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.bricks-nook-strip {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 800%;
+  background: 0 0 / 100% 100% no-repeat;
+}
+.bricks-nook-door {
+  position: absolute;
+  inset: 7.1429% 5%;
+  overflow: hidden;
+}
+.bricks-nook-shutter {
+  position: absolute;
+  inset: 0;
+  background: url("./home-room-shutter.webp") 0 0 / 100% 100% no-repeat;
+}
+.bricks-yard {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+}
+.bricks-station, .bricks-landmark {
+  position: absolute;
+  width: var(--brick-width);
+  height: var(--brick-height);
+  transform-origin: 50% var(--bricks-contact);
+}
+.bricks-window, .bricks-arrival { position: absolute; }
+.bricks-arrival { inset: 0; }
+.bricks-window, .bricks-reaction { overflow: hidden; }
+.bricks-work-strip, .bricks-walk-strip {
+  display: block;
+  height: 100%;
+  background: 0 0 / 100% 100% no-repeat;
+}
+.bricks-work-strip { width: 900%; }
+.bricks-walk-strip { width: 800%; }
+.bricks-landmark {
+  background: url("./home-landmarks.webp") 100% 0 / var(--bricks-landmark-size) 100% no-repeat;
+}
+/* Interactive hit zones stay strictly inside the open floor band so the
+   workshop container keeps pointer-events: none for empty studs. */
+.bricks-hit {
+  position: absolute;
+  left: 28%;
+  right: 22%;
+  top: 26%;
+  bottom: 18%;
+  pointer-events: auto;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.bricks-landmark-hit {
+  left: 18%;
+  right: 18%;
+  top: 22%;
+  bottom: 18%;
+}
+.bricks-bubble {
+  position: absolute;
+  z-index: 900;
+  transform: translate(-50%, -100%);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: 210px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.bricks-bubble.bricks-bubble-below { transform: translate(-50%, 0); }
+.bricks-bubble[hidden] { display: none; }
+.bricks-bubble-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--heading);
+  line-height: 1.25;
+}
+.bricks-bubble-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.2;
+}
+.bricks-pop-stud {
+  position: absolute;
+  z-index: 920;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  background: url("./pieces.webp") 0% var(--bricks-piece) / 1600% 800% no-repeat;
+}
+@keyframes bricks-hop {
+  0% { transform: translateY(0); }
+  25% { transform: translateY(-9px); }
+  50% { transform: translateY(-13px); }
+  75% { transform: translateY(-4px); }
+  100% { transform: translateY(0); }
+}
+.bricks-builder { display: var(--bricks-builder, block); }
+.bricks-reaction { display: var(--bricks-reaction, none); }
+:root[data-bricks]:has(.run:hover:is([data-state="working"], [data-state="blocked"], [data-state="ready"], [data-state="done"])) .bricks-workshop,
+:root[data-bricks] #new-view:has(#nc-prompt:focus:not(:placeholder-shown)) .bricks-workshop {
+  --bricks-builder: none;
+  --bricks-reaction: block;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .bricks-workshop[data-bricks-moving] .bricks-work-strip {
+    animation: bricks-work var(--work-time) steps(8, end) var(--work-offset) infinite;
+  }
+  .bricks-backdrop[data-bricks-moving] .bricks-nook-strip {
+    animation: bricks-nook var(--nook-time) steps(8, end) infinite;
+  }
+  .bricks-workshop[data-bricks-moving] .bricks-hop > .bricks-window,
+  .bricks-workshop[data-bricks-moving] .bricks-hop.bricks-landmark {
+    animation: bricks-hop .34s steps(4, end);
+  }
+  .bricks-workshop[data-bricks-moving] .bricks-pop-stud {
+    animation: bricks-click .5s steps(1, end) both;
+  }
+  .bricks-workshop[data-bricks-moving][data-bricks-reframe] .bricks-yard,
+  .bricks-backdrop[data-bricks-reframe] :is(.bricks-room-camera, .bricks-horizon) {
+    transition: transform .8s cubic-bezier(.22, .75, .25, 1);
+  }
+}
+.bricks-workshop .bricks-station.bricks-arriving .bricks-work-strip {
+  animation: none;
+  transform: translateX(-88.888889%);
+}
+@keyframes bricks-nook {
+  to { transform: translateX(-100%); }
+}
+@keyframes bricks-work {
+  to { transform: translateX(-88.888889%); }
+}
+
+/* Each row is one action. Column zero doubles as its still pose. */
+:root[data-bricks] #new-view.newconv .nc-tray::before,
+:root[data-bricks] .bricks-reaction::before {
+  content: "";
+  position: absolute;
+  width: var(--bricks-size, 196px);
+  aspect-ratio: 1;
+  top: -72px;
+  right: calc(100% - 32px);
+  pointer-events: none;
+  background: url("./builder.webp") 0% var(--bricks-row, 0%) / 800% 600% no-repeat;
+  filter: drop-shadow(1px 3px 1px #0005) drop-shadow(5px 9px 4px #0005);
+  z-index: 1;
+}
+:root[data-bricks] .bricks-reaction {
+  position: absolute;
+  width: 54%;
+  aspect-ratio: 1;
+  bottom: 21%;
+  left: 22%;
+}
+:root[data-bricks] .bricks-reaction::before {
+  inset: 0 auto auto 0;
+  width: 800%;
+  height: 100%;
+  aspect-ratio: auto;
+  background-size: 100% 600%;
+  filter: none;
+}
+:root[data-bricks] .chat-composer::after { display: none; }
+@container (min-width: 895px) {
+  :root[data-bricks] .chat-composer::after {
+    display: block;
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    z-index: 1;
+    width: min(11cqw, 128px);
+    aspect-ratio: 3 / 4;
+    bottom: 92px;
+    right: calc(100% + 24px);
+    background: url("./mechanic.webp") center / contain no-repeat;
+    filter: brightness(.76) drop-shadow(2px 4px 1px #0006) drop-shadow(6px 7px 4px #0006);
+  }
+}
+:root[data-bricks]:has(.run:hover[data-state="working"]) .bricks-workshop {
+  --bricks-row: 40%;
+}
+:root[data-bricks]:has(.run:hover[data-state="blocked"]) .bricks-workshop {
+  --bricks-row: 60%;
+}
+:root[data-bricks]:has(.run:hover[data-state="ready"]) .bricks-workshop {
+  --bricks-row: 80%;
+}
+:root[data-bricks]:has(.run:hover[data-state="done"]) .bricks-workshop {
+  --bricks-row: 100%;
+}
+:root[data-bricks] #new-view:has(#nc-prompt:focus:not(:placeholder-shown)) .bricks-workshop {
+  --bricks-row: 20%;
+}
+:root[data-bricks] #new-view:is([data-evals], [data-design]) .nc-startbar::after,
+:root[data-bricks] #new-view:is([data-evals], [data-design]) .nc-tray::before { display: none; }
+@container (max-width: 820px) {
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-startbar {
+    width: calc(100% - 32px); --bricks-unit: .72px;
+  }
+  :root[data-bricks] .nc-startbar::after { display: none; }
+}
+@container (max-width: 520px) {
+  .bricks-workshop { height: clamp(180px, 31vh, 270px); }
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-startbar {
+    width: calc(100% - 8px); --bricks-unit: .53px;
+  }
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt textarea {
+    font-size: 16px;
+  }
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-title {
+    padding: 9px; margin-bottom: 18px;
+  }
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .nc-tray {
+    margin-inline: 4px;
+  }
+}
+:root[data-bricks] #new-view.newconv {
+  --bricks-unit: .6px;
+  width: 100%; height: 100%; justify-content: center; padding: 40px 92px 80px;
+}
+:root[data-bricks] #new-view.newconv .nc-title { font-size: 18px; margin-bottom: 2px; }
+:root[data-bricks] #new-view.newconv .nc-tray::before {
+  --bricks-size: 110px; top: -34px; left: auto; right: calc(100% - 18px);
+}
+
+.bricks-stud {
+  width: 20px; height: 20px;
+  background: url("./pieces.webp") 0% var(--bricks-piece) / 1600% 800% no-repeat;
+  animation: bricks-click .5s steps(1, end) both;
+}
+@keyframes bricks-click {
+  from { transform: translate(-50%, -50%); }
+  16% { background-position-x: 13.3333%; transform: translate(calc(-50% + var(--bricks-dx) * .2), -90%); }
+  33% { background-position-x: 26.6667%; transform: translate(calc(-50% + var(--bricks-dx) * .4), -125%); }
+  50% { background-position-x: 40%; transform: translate(calc(-50% + var(--bricks-dx) * .6), -145%); }
+  67% { background-position-x: 53.3333%; transform: translate(calc(-50% + var(--bricks-dx) * .8), -130%); }
+  83% { background-position-x: 66.6667%; transform: translate(calc(-50% + var(--bricks-dx)), var(--bricks-dy)); }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-bricks]:not([data-orc-shot]) .bricks-workshop[data-bricks-moving] .bricks-reaction::before {
+    animation: bricks-preview .8s steps(8, end) infinite;
+  }
+  :root[data-bricks]:has(.run:hover[data-state="done"]) .bricks-workshop .bricks-reaction::before {
+    animation: none;
+  }
+}
+@keyframes bricks-preview {
+  to { transform: translateX(-100%); }
+}
+@media (forced-colors: active) {
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) { background: Canvas; }
+  :root[data-bricks] #new-view:not([data-design], [data-evals]) .newconv-prompt,
+  :root[data-bricks] .chat-composer .newconv-prompt { border-image: none; }
+  :root[data-bricks] .chat-composer .newconv-prompt::before,
+  :root[data-bricks] .chat-composer .newconv-prompt::after,
+  :root[data-bricks] .chat::before, :root[data-bricks] .chat::after,
+  :root[data-bricks] .chat-composer::before, :root[data-bricks] .chat-composer::after,
+  :root[data-bricks] #new-view .newconv-prompt::before,
+  :root[data-bricks] .nc-tray::before,
+  :root[data-bricks] .bricks-workshop,
+  :root[data-bricks] .bricks-backdrop,
+  :root[data-bricks] .nc-startbar::after { display: none; }
+}
+
+/* Printed plates sit above the back row and below the front benches. */
+:root[data-bricks] .factory-label {
+  width: max-content;
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: inset 0 1px #ffffff20, 0 2px 0 #0003, 0 3px 5px #0003;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  line-height: 1.22;
+}
+:root[data-bricks] .factory-label .factory-label-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 12px;
+}
+:root[data-bricks] .factory-label-name::before {
+  border-radius: 2px;
+  box-shadow: inset 0 1px 2px #fff9, 0 1px 2px #0005;
+}
+:root[data-bricks] .factory-label[data-state="failed"] .factory-label-meta {
+  color: var(--red);
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  :root[data-bricks] .factory-label:not(.is-main) {
+    max-width: 118px;
+    line-height: 1.12;
+    padding: 3px 6px;
+  }
+  :root[data-bricks] .factory-label:not(.is-main) .factory-label-name { font-size: 11px; }
+}

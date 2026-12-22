@@ -17,6 +17,13 @@ const notify = () => listeners.forEach(fn => fn());
 const notifyTime = () => timeListeners.forEach(fn => fn());
 const fileName = clip => clip.split('/').pop();
 
+function playErrorMessage(clip, error) {
+  if (error?.name === 'NotAllowedError') return 'Press Play to start playback with audio.';
+  const name = fileName(clip);
+  const detail = typeof error?.message === 'string' ? error.message.trim() : '';
+  return detail ? `Couldn't play ${name} (${detail})` : `Couldn't play ${name}`;
+}
+
 export function onClipChange(fn) {
   listeners.add(fn);
 }
@@ -52,12 +59,13 @@ export function clipError(runId) {
 
 // Plays `paths` in turn from `index`, `at` seconds in. `paused` cues the clip
 // without starting it, for a seek or a step while paused.
-export function playClips(runId, paths, urlFor, { index = 0, at = 0, paused = false, owner = null } = {}) {
+export function playClips(runId, paths, urlFor, { index = 0, at = 0, paused = false, owner = null, playsInline = true } = {}) {
   stopClips({ quiet: true });
   lastError = null;
   current = {
     runId, owner, paths, urlFor, index: index - 1, media: null,
     paused, pendingAt: at || null, failed: [], custom: false, onStop: null,
+    playsInline: Boolean(playsInline),
   };
   advance(current);
 }
@@ -81,14 +89,16 @@ export function playCustomMedia(runId, path, media, { owner = null, paused = fal
     lastError = { runId: playback.runId, message: `Stream playback failed for ${fileName(path)}` };
     notify();
   });
+  notify();
   if (!playback.paused) {
-    Promise.resolve(media.play()).catch(() => {
+    applyPreferences(media);
+    Promise.resolve(media.play()).catch(error => {
       if (!live() || playback.paused) return;
       playback.paused = true;
+      lastError = { runId: playback.runId, message: playErrorMessage(path, error) };
       notify();
     });
   }
-  notify();
 }
 
 export function stopClips({ quiet = false } = {}) {
@@ -112,9 +122,12 @@ export function setClipsPaused(paused) {
   playback.paused = paused;
   if (paused) playback.media?.pause();
   else if (playback.media) {
-    Promise.resolve(playback.media.play()).catch(() => {
-      if (current !== playback) return;
+    lastError = null;
+    applyPreferences(playback.media);
+    Promise.resolve(playback.media.play()).catch(error => {
+      if (current !== playback || playback.paused) return;
       playback.paused = true;
+      lastError = { runId: playback.runId, message: playErrorMessage(playback.paths[playback.index], error) };
       notify();
     });
   }
@@ -216,11 +229,18 @@ function bindMediaEvents(playback, media, live, onEnded, onError) {
   });
 }
 
-function mediaFor(clip, src) {
-  if (mediaKind(clip) !== 'video') return new window.Audio(src);
+function mediaFor(clip, src, playsInline = true) {
+  if (mediaKind(clip) !== 'video') {
+    const audio = new window.Audio(src);
+    audio.preload = 'auto';
+    return audio;
+  }
   const video = document.createElement('video');
   video.preload = 'auto';
-  video.playsInline = true;
+  video.playsInline = Boolean(playsInline);
+  if (video.playsInline && typeof video.setAttribute === 'function') {
+    video.setAttribute('playsinline', '');
+  }
   video.src = src;
   return video;
 }
@@ -237,7 +257,7 @@ function advance(playback) {
     return;
   }
   const clip = playback.paths[playback.index];
-  const media = mediaFor(clip, playback.urlFor(playback.runId, clip));
+  const media = mediaFor(clip, playback.urlFor(playback.runId, clip), playback.playsInline);
   playback.media = media;
   applyPreferences(media);
   let settled = false;
@@ -250,7 +270,12 @@ function advance(playback) {
     advance(playback);
   };
   bindMediaEvents(playback, media, live, () => next(false), () => next(true));
-  // A pause before play() settles rejects it too, which is no failure.
-  if (!playback.paused) Promise.resolve(media.play()).catch(() => { if (!playback.paused) next(true); });
+  // Mount the new video element in the stage before starting playback so
+  // mobile browsers see a connected element during the tap gesture.
   notify();
+  // A pause before play() settles rejects it too, which is no failure.
+  if (!playback.paused) {
+    applyPreferences(media);
+    Promise.resolve(media.play()).catch(() => { if (!playback.paused) next(true); });
+  }
 }

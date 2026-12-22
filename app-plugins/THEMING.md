@@ -109,6 +109,8 @@ Fonts, corners and the few effects Orc leaves to the theme.
 | `--orc-muted-strong` | Design-system small secondary text |
 | `--stage-radius` | Corner radius of the run terminal stage |
 | `--head-glow` | A background-image behind the sidebar head (none by default) |
+| `--run-tools-top` | How far down #head the run tools and the notification bell sit (12px by default); set it on #head |
+| `--run-tools-right` | Their distance from #head's right edge (22px by default); set it on #head |
 | `--typing-glow` | A box-shadow on the composer while you type (none by default) |
 | `--float-shadow` | The one shadow under every floating layer: menus, popovers, tooltips, toasts, drawers and anything being dragged. One layer with no spread, as it is also used inside drop-shadow() |
 | `--nc-beam-underlay` | The colour of the composer's rim under its beam; the shell sets it on .newconv-prompt:has(textarea:focus), so set it there too |
@@ -130,6 +132,7 @@ Shape, borders, backgrounds and shadows for individual parts of the shell. Any y
 | `--sidebar-border-color` | Border colour on the right edge of the runs sidebar |
 | `--sidebar-bg` | Background of the runs sidebar. On a phone Orc uses the sidebar's ::before and ::after for a solid --bg floor, so a see-through background shows that colour, not the page |
 | `--sidebar-surface` | Solid colour of the runs sidebar (--panel by default). --sidebar-bg falls back to it, and the parts drawn over the list match it: project headings, the Settled shelf and its scrim, and the fades at the list's ends |
+| `--nav-rail-bg` | Solid background of the left navigation rail and its status badges. Set it on the runs sidebar (aside#run-sidebar) where the rail colour is defined |
 | `--sidebar-shadow` | Shadow cast by the runs sidebar |
 | `--run-row-padding` | Padding inside a row in the run list |
 | `--run-row-inset` | Gap between a row and each side of the run list (8px by default); the list's scrollbar sits inside the right one |
@@ -208,6 +211,7 @@ Swamp's fireflies and mist on the new-run screen.
 | `--nc-mist-haze` | High mist colour |
 | `--nc-mist-alpha-low` | Low mist opacity |
 | `--nc-mist-alpha-high` | High mist opacity |
+| `--world-scrim` | How strong the patch is that a living world puts behind the heading and the hint line, as a percentage |
 
 ### Sticky notes
 
@@ -241,6 +245,7 @@ Orc sets these; read them, do not set them.
 | `--orc-view-y` | Set by Orc during a screen change: where it started, vertically |
 | `--orc-view-r` | Set by Orc during a screen change: distance to the farthest corner |
 | `--note-tint` | Set by Orc on each .nc-note: the colour of its project, one of --yellow, --green, --cyan, --orange and --purple |
+| `--nav-rail-width` | Set by Orc on <html> on a wide window with the nav on the left, outside Focus mode: the rail's width (48px, or 184px with labels). Unset with a bottom nav bar, in Focus mode and on a phone, so read it with a 0px fallback |
 
 ## Hooks
 
@@ -305,7 +310,6 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `::part(control)` | Outer control wrapper in <orc-checkbox>, <orc-combobox>, <orc-select>, <orc-switch>, <orc-effort-slider>, and <orc-model-picker> |
 | `::part(dialog)` | Modal <dialog> surface inside <orc-dialog> |
 | `::part(dot)` | Status dot inside <orc-chip> and <orc-select> |
-| `::part(face)` | Interactive face inside <orc-effort-slider> |
 | `::part(field)` | Field frame inside <orc-input>, <orc-textarea>, and <orc-select> |
 | `::part(fill)` | Active range fill inside <orc-effort-slider> |
 | `::part(footer)` | Footer bar inside <orc-dialog> |
@@ -342,6 +346,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#logo-icon` | The persona picture inside #logo |
 | `#run-sidebar` | The runs sidebar |
 | `#sidebar-head` | The top of the sidebar, around #logo |
+| `#sidebar-runs-heading` | The Runs heading in the sidebar head, shown only while the navigation sits on the left |
 | `#sidebar-close` | The button that closes the sidebar on narrow windows |
 | `#sidebar-collapse` | The button that hides and shows the sidebar on wide windows |
 | `#sidebar-status` | The status line under the run list |
@@ -371,6 +376,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#settled-head` | The button heading the Settled shelf |
 | `#search-wrap` | The search row under the sidebar head: the search field, the filter menu and New |
 | `#chat-send` | The chat composer's Send button |
+| `#nc-prompt` | The new-run screen's text box, inside its composer |
 | `#nc-send` | The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send |
 | `#nc-start` | The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Plan first / Build now menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts |
 | `#chat-stop` | The chat composer's Stop button |
@@ -386,8 +392,12 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.nc-title` | The new-run screen's heading |
 | `.nc-tray` | The new-run screen's option tray |
 | `.nc-beam` | The beam of light that runs round a composer's rim, drawn from --green and --yellow |
+| `.world` | A living world behind project home, from world.js in the scene kit; its data-world is painting, warming, live or freed |
+| `.world-tag` | The name beside something in a living world, in its <b>; data-kind is waiting, merged or empty |
+| `.world-scrim` | The patch of the page's own colour a living world puts behind the heading and the hint line, as strong as --world-scrim |
 | `.nc-notes` | The sticky notes board on project home, between the start bar and the foot of the screen |
 | `.nc-note` | A sticky note on project home; set the --note-… tokens on it |
+| `.nc-note-flyer` | The copy of a note that flies into the composer when you attach it; set the same --note-… tokens on it as on .nc-note |
 | `.nc-note-paper` | A note's face, inside .nc-note |
 | `.nc-note-tape` | What holds a note up: tape by default, a pin or a clip if you redraw it |
 | `.nc-note-curl` | A note's bottom right corner, which resizes it; keep it reachable |
@@ -456,9 +466,11 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.logo-word` | The word inside #logo |
 | `.tab-indicator` | The sliding marker under the selected run tab |
 | `.tab-hover-indicator` | The sliding hover pill behind an inactive run tab |
-| `.run-tools` | The run header's buttons in its top right corner, placed over the title's first line; move it with #head's top padding |
+| `.run-tools` | The run header's buttons in its top right corner, placed over the title's first line; move it and the bell with --run-tools-top and --run-tools-right |
 | `.dot` | The live status dot |
 | `.chat-body` | The chat's message column |
+| `.chat-scroll` | The scrolling transcript inside the chat body |
+| `.chat-gutter-time` | A row’s timestamp shown on hover or keyboard focus |
 | `.chat-reviews` | Review cards under the chat |
 | `.plan-chat-lane` | The plan’s notes tray and message composer |
 | `.plan-notes` | The notes tray in the plan chat lane, hidden when there are no notes to show |
@@ -495,9 +507,10 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-part]` | Names a promised part of the shell; see Named parts below |
 | `[data-state]` | On run rows, status lamps, state tags, factory stage, and answer-mode markers |
 | `[data-unread]` | On a run row that stopped, or came back with a result, and has not been opened since |
-| `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed to its 44px strip on a wide window |
+| `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip when navigation is at the bottom or in Focus mode |
 | `[data-sidebar-motion]` | On <html> for the 140 ms while Hide or Show sidebar moves the divider. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion]) |
 | `[data-focus-mode]` | On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded |
+| `[data-nav-position]` | On <html>: left while the nav sits on a rail beside the run list, which then ends --nav-rail-width further right; bottom while it sits in a bar under the list |
 | `[data-orc-shot]` | On <html> while Orc's own screenshots are taken; hold animations still |
 | `[data-animations-off]` | On <html> while Disable animations is on; hold animations still and hide motion that only decorates |
 | `[data-mode]` | On .chat: working or busy while the agent works and Stop shows; any other value while it does not, such as idle or question when it waits for you |
@@ -545,6 +558,7 @@ README.md describes what a scene module exports and what a Factory skin receives
 | `/theme-kit/3/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
 | `/theme-kit/3/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
 | `/theme-kit/3/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
+| `/theme-kit/3/world.js` | What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; the rest serves the scene | `STANDING`, `beforeEvents`, `createFeed`, `createMergeGroup`, `createTags`, `createWorld`, `growth` |
 | `/theme-kit/3/swamp.js` | Swamp's scene module, to build on | `default` |
 
 ## Page modules
@@ -557,5 +571,5 @@ Orc's own page modules a theme's frontend or terminal module may import by URL. 
 | `/js/motion.js` | Motion preferences | `animationsOff`, `reducedMotion` |
 | `/js/core.js` | Announcements and artifact frames | `announce`, `syncOpenArtifactThemes` |
 | `/js/theme-components.js` | Safe DOM builder and replaceable component registry | `el`, `registerThemeComponents`, `themeComponent`, `unregisterThemeComponents` |
-| `/js/activity.js` | Sound preference and quiet hours | `soundsAreEnabled` |
+| `/js/activity.js` | Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. Pass {workingOnly: true} as the second argument for unsettled sessions marked working in the sidebar. Listen for orc:runs and orc:settled-changed on the document; the oldest merged sessions can arrive an event after the rest. | `extendProjectComposer`, `soundsAreEnabled` |
 | `/js/sound.js` | Shared audio context and playback volume | `soundContext`, `soundVolume` |

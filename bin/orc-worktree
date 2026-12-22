@@ -27,6 +27,7 @@ from state_transitions import RefusedTransition, refuse
 import clarification_files
 import merge_target
 import project_setup
+import plan_prototype
 import worktree_monitor
 import worktree_pool
 from worktree_checkout import (
@@ -74,7 +75,7 @@ def servers():
     worktree_servers.activate(SimpleNamespace(**{key: globals()[key] for key in (
         "WorktreeError", "load_config", "matching_value", "run_git", "devd_repo",
         "normalized", "home", "write_json", "config_path", "canonical_repo",
-        "port_open", "process_in_tree", "process_group", "listening_pids",
+        "port_open", "process_in_tree", "process_group", "listening_pids", "listening_ports",
         "server_pids", "install_marker", "clear_server", "process_identity",
         "run_server_state",
     )}))
@@ -1692,8 +1693,6 @@ def start_minimal(
     elif not meta.get("branch") and (meta.get("reopenedAt") or meta.get("deliveryHistory")):
         clean_branch = fresh_reopened_branch(repo, meta, clean_branch)
 
-    meta["title"] = clean_title
-    meta.pop("titlePending", None)
     meta.pop("noDiffCompletion", None)
     meta["lifecycleVersion"] = 4
     meta["mode"] = "quick"
@@ -1731,7 +1730,7 @@ def start_minimal(
         for item in meta["repositories"]:
             if isinstance(item, dict) and item.get("primary") is True:
                 item["branch"] = clean_branch
-    write_meta(meta_path, meta, caller="orc-worktree")
+    write_meta(meta_path, meta, caller="orc-worktree", agent_title=clean_title)
     # Build means the Clarification is settled; a question file left behind
     # would keep showing its card.
     if (run_dir / clarification_files.BRIEF).is_file():
@@ -1959,6 +1958,7 @@ def parser() -> argparse.ArgumentParser:
             sub.add_argument(
                 "--database", action="store_true",
                 help="give the worktree its own database copy (the run adds a migration)")
+    plan_prototype.add_parser(subs)
     start_min = subs.add_parser(
         "start-minimal",
         help="adopt stub, register project, freeze build spec, and set up minimal-shell checkout",
@@ -2065,6 +2065,11 @@ def main() -> int:
         elif args.command == "setup-devd":
             result = setup_generic(args.run_dir, args.repo_id, expected="devd",
                                    database=args.database)
+        elif args.command == "prototype":
+            try:
+                result = plan_prototype.execute(args, resolve_base)
+            except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+                raise WorktreeError(str(exc)) from exc
         elif args.command == "start-minimal":
             result = start_minimal(
                 args.run_dir,

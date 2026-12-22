@@ -21,7 +21,7 @@ import build_progress
 import github_cli
 from github_provider import component
 import merge_target
-from ship_when_done import choice_enabled
+from ship_when_done import choice_enabled, handoff_matches
 from linked_pr import cli_delivery_supported, linked_pr_url, pr_endpoint, pr_fields, query_open_pr
 from pr_body_images import local_paths
 import pr_body_sync
@@ -35,10 +35,6 @@ from app_plugins import valid_review_request
 
 
 def command(args, cwd, *, stdin=None):
-    if args and args[0] == "gh":
-        from github_provider import enabled
-        if not enabled():
-            raise DeliveryError("Enable the GitHub plugin to deliver a pull request.")
     try:
         result = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True,
                                 timeout=90, env=dict(os.environ, GIT_TERMINAL_PROMPT="0",
@@ -381,7 +377,9 @@ def deliver(run_dir, args):
         if meta.get("phase") not in SHIP_GATE_PHASES or (meta.get("prFeedback") or {}).get("state") == "awaiting-push":
             raise DeliveryError("a run waiting at its Ship gate is required")
         if meta["phase"] != args.gate or (args.ship_when_done and
-                (args.gate != "ship" or not choice_enabled(run_dir))):
+                (args.gate not in SHIP_GATE_PHASES or not choice_enabled(run_dir)
+                 or not handoff_matches(run_dir, meta, args.authority, "toggle", args.action,
+                                        os.environ.get("ORC_CONFIG_DIR")))):
             raise DeliveryError("the Ship gate or Ship when done choice changed before delivery")
         linked = linked_pr_url(meta)
         if args.action and args.action != ("pr-push" if linked else "pr"):
@@ -467,9 +465,6 @@ def main():
     runs = Path(os.environ.get("ORC_RUNS_DIR", home / "runs")).expanduser().resolve()
     run_dir = runs / args.run_id
     try:
-        from github_provider import enabled
-        if not enabled():
-            raise DeliveryError("Enable the GitHub plugin to deliver a pull request.")
         if run_dir.is_symlink():
             raise DeliveryError("invalid run directory")
         print(update_body(run_dir, args.update_body) if args.update_body is not None

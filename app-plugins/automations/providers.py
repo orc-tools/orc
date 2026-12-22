@@ -81,7 +81,7 @@ def webhook_rules(config, store):
         yield {"id": key, "title": hook.get("name") or "Run webhook", "enabled": hook.get("enabled", True),
                "trigger": {"type": "lifecycle", "events": hook.get("events", list(webhooks.EVENTS)),
                            "repos": hook.get("repos", [])},
-               "actions": [step, *extra.get("after", [])], "filters": extra.get("filters", []),
+               "actions": [step, *extra.get("after", [])], "project": extra.get("project", ""), "filters": extra.get("filters", []),
                "notify": extra.get("notify", False), "model": extra.get("model", ""), "tools": extra.get("tools", "default")}
 
 

@@ -8,6 +8,7 @@ import collections
 import datetime
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -20,6 +21,9 @@ FINISHED = frozenset({"merged", "merged-to-parent", "complete"})
 LEFT_OUT_ROUTES = frozenset({"orchestration-worker", "local-review", "planning-session"})
 STORE_NAME = "run-timings.json"
 STORE_VERSION = 2
+SETTLE_AGE_SECONDS = 120.0
+TERMINAL_STATUSES = frozenset({"merged", "merged-to-parent", "complete", "cancelled", "failed"})
+RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-\d+)?$")
 # Reading every transcript takes over ten seconds, so one request reads for
 # this long and reports the rest as pending.
 BUDGET_SECONDS = 2.0
@@ -27,6 +31,7 @@ CLAUDE_KINDS = tuple(b'"type":%s"%s"' % (gap, kind) for gap in (b"", b" ") for k
 CODEX_TURN_STARTS = frozenset({"task_started", "user_message"})
 
 _LOCK = threading.Lock()
+_STORE_CACHE = {"path": None, "key": None, "runs": None}
 
 
 def _seconds(stamp):
@@ -222,14 +227,33 @@ def _stamp(path):
     return [str(path), stat.st_mtime_ns, stat.st_size]
 
 
+def _file_key(path):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _run_stamp(run_id):
+    stamp = RUN_STAMP.search(run_id)
+    return stamp.group(1) if stamp else ""
+
+
 def _load(path):
+    key = _file_key(path)
+    if _STORE_CACHE["path"] == path and _STORE_CACHE["key"] == key and _STORE_CACHE["runs"] is not None:
+        return _STORE_CACHE["runs"]
     try:
         with open(path, encoding="utf-8") as handle:
             stored = json.load(handle)
     except (OSError, ValueError):
-        return {}
-    runs = stored.get("runs") if isinstance(stored, dict) and stored.get("version") == STORE_VERSION else None
-    return runs if isinstance(runs, dict) else {}
+        runs = {}
+    else:
+        parsed = stored.get("runs") if isinstance(stored, dict) and stored.get("version") == STORE_VERSION else None
+        runs = parsed if isinstance(parsed, dict) else {}
+    _STORE_CACHE.update(path=path, key=key, runs=runs)
+    return runs
 
 
 def _save(path, runs):
@@ -240,51 +264,63 @@ def _save(path, runs):
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump({"version": STORE_VERSION, "runs": runs}, handle)
         os.replace(temporary, path)
+        _STORE_CACHE.update(path=path, key=_file_key(path), runs=runs)
     except (OSError, TypeError, ValueError):
         if temporary and os.path.exists(temporary):
             os.unlink(temporary)
 
 
-def _current(entry, meta_stamp):
+def _current(entry, meta_stamp, meta_age=None):
     """Whether a stored entry still holds, judged by stat alone: finding a
-    transcript again globs every agent's sessions."""
+    transcript again globs every agent's sessions. A settled finished run
+    skips even the transcript stat until its meta changes."""
     if not isinstance(entry, dict) or entry.get("meta") != meta_stamp:
         return False
     transcript = entry.get("transcript")
-    return transcript is None or (isinstance(transcript, list) and bool(transcript)
-                                  and _stamp(transcript[0]) == transcript)
+    if transcript is None:
+        return True
+    if entry.get("row") is not None and meta_age is not None and meta_age >= SETTLE_AGE_SECONDS:
+        return True
+    return (isinstance(transcript, list) and bool(transcript)
+            and _stamp(transcript[0]) == transcript)
 
 
 def _timing(row):
     return {key: row[key] for key in ("seconds", "turns", "longestStepSeconds", "startedAt", "model", "effort")}
 
 
-def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.monotonic):
+def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.monotonic,
+            watch=None, now=time.time):
     """Every finished run's time, measured once and kept in ``usage_dir``.
 
     ``pending`` counts the runs this call ran out of time to read; asking
     again reads more. A figure outlives its transcript, so history stays
     after an agent prunes its old sessions."""
     store = os.path.join(usage_dir, STORE_NAME)
+    now_wall = now()
     with _LOCK:
         stored = _load(store)
         kept, rows, pending, changed = {}, [], 0, False
         deadline = clock() + budget
         try:
-            names = sorted(os.listdir(runs_dir))
+            names = sorted(os.listdir(runs_dir), key=lambda name: (_run_stamp(name), name), reverse=True)
         except OSError:
             names = []
         for run_id in names:
+            meta_path = os.path.join(runs_dir, run_id, "meta.json")
             try:
-                meta_stamp = os.stat(os.path.join(runs_dir, run_id, "meta.json")).st_mtime_ns
+                meta_st = os.stat(meta_path)
             except OSError:
                 continue
+            meta_stamp = meta_st.st_mtime_ns
+            meta_age = now_wall - meta_st.st_mtime
             entry = stored.get(run_id)
-            if not _current(entry, meta_stamp):
+            if not _current(entry, meta_stamp, meta_age):
                 meta = read_meta(run_id) or {}
                 old = entry.get("row") if isinstance(entry, dict) and isinstance(entry.get("row"), dict) else None
                 if not counts(meta):
-                    entry = {"meta": meta_stamp, "transcript": None, "row": None}
+                    terminal = meta.get("status") in TERMINAL_STATUSES or meta.get("outcome") == "question"
+                    entry = {"meta": meta_stamp, "transcript": None, "row": None, "terminal": terminal}
                 elif clock() >= deadline:
                     pending += 1
                     # A figure that may be out of date still beats a gap.
@@ -302,6 +338,12 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
                     entry = {"meta": meta_stamp, "transcript": transcript,
                              "row": _row(run_id, meta, timing) if timing else None}
                 changed = changed or entry != stored.get(run_id)
+            if watch is not None:
+                if entry is None or meta_age < SETTLE_AGE_SECONDS or entry.get("terminal") is False:
+                    watch.append((meta_path, (meta_st.st_mtime_ns, meta_st.st_size)))
+                    if (isinstance(entry, dict) and isinstance(entry.get("transcript"), list)
+                            and entry["transcript"] and meta_age < SETTLE_AGE_SECONDS):
+                        watch.append((entry["transcript"][0], (entry["transcript"][1], entry["transcript"][2])))
             if entry is None:
                 continue
             kept[run_id] = entry

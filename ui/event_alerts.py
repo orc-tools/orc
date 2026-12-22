@@ -82,6 +82,12 @@ def run_event(meta, previous):
         if phase in ("ship", "ship-review"):
             return "ship", phase
         if phase == "plan" or (phase == "planning" and (meta.get("planning") or {}).get("state") == "complete"):
+            progress = meta.get("planProgress") or {}
+            if progress.get("addedWork") and not meta.get("planRevising"):
+                if any(row.get("state") == "launching" and row.get("mode") != "orc-plan-session"
+                       for row in meta.get("relationshipChildren") or [] if isinstance(row, dict)):
+                    return None
+                return "plan", phase, progress["steps"]
             if meta.get("planRevising") or any(
                     child.get("state") == "launched" and child.get("childRunId") and child.get("mode") != "orc-plan-session"
                     for child in meta.get("relationshipChildren") or [] if isinstance(child, dict)):
@@ -100,6 +106,7 @@ class Notifications:
         self.broadcast = broadcast
         self.push = push
         self.previous = None
+        self.notified_plan_sizes = {}
         self.outbox = queue.Queue(maxsize=64)
         self.lock = threading.Lock()
         self.sending = False
@@ -112,6 +119,11 @@ class Notifications:
             old = previous.get(name) if previous else None
             event = run_event(meta, old)
             current[name] = event
+            # A revision can briefly disappear while editing or retrying a launch.
+            if event and event[0] == "plan" and len(event) == 3:
+                if self.notified_plan_sizes.get(name) == event[2]:
+                    continue
+                self.notified_plan_sizes[name] = event[2]
             if previous is None or not event or event == old:
                 continue
             if on_transition and (kind := lifecycle_event(event, meta)):
@@ -120,6 +132,8 @@ class Notifications:
                 continue
             message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
             pending.append((meta.get("title") or name, message, "#" + quote(name, safe="")))
+        self.notified_plan_sizes = {name: size for name, size in self.notified_plan_sizes.items()
+                                    if name in current}
         self.previous = current
         for title, message, url in pending:
             self.send(title, message, url, settings)

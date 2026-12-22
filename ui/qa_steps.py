@@ -196,6 +196,17 @@ def _step(raw, number, taken):
             "title": _text(raw.get("title"), where + ": title", MAX_TITLE, required=True).replace("\n", " "),
             "do": _text(raw.get("do"), where + ": do", MAX_TEXT),
             "expect": _text(raw.get("expect"), where + ": expect", MAX_TEXT)}
+    for field in ("setup", "observed"):
+        if raw.get(field):
+            step[field] = _text(raw[field], where + ": " + field, MAX_TEXT)
+    # References are identifiers in the run's own reports, never file paths or URLs.
+    for field in ("checks", "shots"):
+        refs = raw.get(field, [])
+        if (not isinstance(refs, list) or len(refs) > 40
+                or any(not isinstance(ref, str) or not ref.strip() or len(ref) > 200 for ref in refs)):
+            raise QaError("%s: %s must be a list of up to 40 names" % (where, field))
+        if refs:
+            step[field] = list(dict.fromkeys(refs))
     group = raw.get("group")
     if group not in (None, EDGE):
         raise QaError("%s: group must be %s, or left out for a QA step" % (where, EDGE))
@@ -412,6 +423,9 @@ def step_hash(step):
     """What a result was recorded against. A step that is rewritten loses its
     result: the verdict was about other words."""
     fields = {key: step.get(key) for key in ("kind", "title", "do", "expect", "path", "command", "mcp")}
+    # Changing the setup changes the exercise. Attaching evidence does not.
+    if step.get("setup"):
+        fields["setup"] = step["setup"]
     if step.get("api") is not None:
         # Only API steps carry it, so older steps keep the hash their result
         # was recorded against.

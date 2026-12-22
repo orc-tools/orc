@@ -1,4 +1,4 @@
-"""Open QA browser: what its picker lists, and fresh QA sessions.
+"""Open QA browser: what the QA page and its picker list, and fresh QA sessions.
 
 Start fresh opens tools on the main checkout without creating a run."""
 import datetime
@@ -134,9 +134,11 @@ class Service:
         runs, running, main_apps = [], [], {}
         for run_id, meta, updated in self.candidates(metas):
             steps = self.steps(run_id, meta)
-            project = project_name(run_project(meta))
+            path = run_project(meta)
+            project = project_name(path)
             title = run_title(run_id, meta)
-            runs.append({"id": run_id, "title": title, "project": project, "steps": steps,
+            runs.append({"id": run_id, "title": title, "project": project,
+                         "projectPath": self.runtime["configured_repo_cwd"](path) or path, "steps": steps,
                          "status": meta.get("status"), "phase": meta.get("phase"), "pr": run_pr(meta),
                          "kind": run_kind(meta), "updatedAt": iso(updated) if updated else None})
             up, url = self.running_url(run_id, meta, main_apps)

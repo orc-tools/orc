@@ -10,8 +10,10 @@ import sys
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
+import staged_images
 import stat_cache
 
 
@@ -31,7 +33,7 @@ TICKET_IMAGES_MAX = 20
 # serve.py has never had, and rejects anything it did not write rather than
 # guessing at it.
 TICKET_SCALARS = ("id", "title", "status", "created", "updated",
-                  "launchedPane", "rank")
+                  "launchedPane", "rank", "remindAt")
 # Frontmatter keys older versions wrote and this one no longer keeps. A ticket
 # used to belong to a project and could carry composer settings; each line is
 # read past and dropped on the next save, so no file on disk needs migrating.
@@ -66,6 +68,27 @@ def ticket_note(value):
         number = min(high, max(low, number))
         note[key] = round(number, 4) if key == "x" else int(round(number))
     return note
+
+
+def ticket_remind_at(value):
+    """A reminder's due time as UTC `YYYY-MM-DDTHH:MM:SSZ`, or None.
+
+    A time with no zone is refused rather than guessed at: the server and the
+    browser that sent it may not share one, and a reminder an hour out is
+    worse than one that says it could not be set.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None or "T" not in text.upper():
+        return None
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ticket_now():
@@ -253,7 +276,7 @@ class Service:
         appends its own uploads, so a run sees them as attachments."""
         for ticket in tickets:
             for name in ticket.get("images") or []:
-                line = "[Image attachment: %s]" % os.path.join(self.ticket_image_dir(), name)
+                line = staged_images.attachment_line(os.path.join(self.ticket_image_dir(), name))
                 if line in prompt:
                     continue
                 prompt += ("\n" if prompt and not prompt.endswith("\n") else "") + line
@@ -476,6 +499,16 @@ class Service:
                 return None, "rank must be a finite number"
             else:
                 patch["rank"] = float(rank)
+        if "remindAt" in data:
+            # Empty clears it, which turns a reminder back into a plain note.
+            value = data.get("remindAt")
+            if value is None or value == "":
+                patch["remindAt"] = ""
+            else:
+                remind_at = ticket_remind_at(value)
+                if remind_at is None:
+                    return None, "remindAt must be an ISO time with a time zone"
+                patch["remindAt"] = remind_at
         if "note" in data:
             # Null takes the ticket off the saved layout; the board places it
             # again on its next render.
@@ -533,6 +566,45 @@ class Service:
                 patch["images"] = kept + added
         return patch, None
 
+    def new_ticket(self, ticket_id, body, *, status="todo", remind_at="",
+                   run_ids=(), note=None, images=()):
+        now = ticket_now()
+        ticket = {"id": ticket_id, "status": status, "created": now,
+                  "updated": now, "runIds": list(run_ids), "body": body}
+        if remind_at:
+            ticket["remindAt"] = remind_at
+        if note:
+            ticket["note"] = note
+        if images:
+            ticket["images"] = list(images)
+        return ticket
+
+    def create_ticket(self, body, *, status="todo", remind_at="", run_ids=(), note=None):
+        """File one ticket outside an HTTP request, such as from `orc-remind`.
+
+        Takes the same lock as the create route, so a ticket filed here and one
+        saved in the browser at the same moment cannot take the same number.
+        Returns the ticket, or None when it could not be written.
+        """
+        if status not in TICKET_STATUSES or not isinstance(body, str):
+            return None
+        if remind_at:
+            remind_at = ticket_remind_at(remind_at)
+            if remind_at is None:
+                return None
+        try:
+            os.makedirs(self.root(), mode=0o700, exist_ok=True)
+            with open(os.path.join(self.root(), ".create.lock"), "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                ticket_id = self.new_ticket_id()
+                if not ticket_id:
+                    return None
+                ticket = self.new_ticket(ticket_id, body, status=status, remind_at=remind_at,
+                                         run_ids=run_ids, note=ticket_note(note))
+                return ticket if self.write_ticket(ticket) else None
+        except OSError:
+            return None
+
     def post_ticket_create(self, handler):
         data = handler.read_mutation_body()
         if data is None:
@@ -578,15 +650,9 @@ class Service:
                     ticket_id = self.new_ticket_id()
                     if not ticket_id:
                         return handler.json_error(409, "could not allocate a ticket id")
-                    now = ticket_now()
-                    ticket = {"id": ticket_id,
-                              "status": patch.get("status", "backlog"),
-                              "created": now, "updated": now, "runIds": [],
-                              "body": patch.get("body", "")}
-                    if patch.get("note"):
-                        ticket["note"] = patch["note"]
-                    if images:
-                        ticket["images"] = images
+                    ticket = self.new_ticket(
+                        ticket_id, patch.get("body", ""), status=patch.get("status", "backlog"),
+                        remind_at=patch.get("remindAt", ""), note=patch.get("note"), images=images)
                     # Reserve the exact id before writing, so an interrupted save can resume.
                     if receipt_path and not self.write_json(receipt_path, {"ticket": ticket, "complete": False}):
                         return handler.json_error(500, "ticket receipt could not be written")

@@ -97,7 +97,7 @@ def arguments(argv=None):
         if args.lan and (not lan_ip or args.ssl_certfile):
             parser.error("managed LAN HTTP listeners must use plain HTTP on a private or loopback IP")
         if not args.lan and (not loopback or args.ssl_certfile):
-            parser.error("managed HTTP listeners must use plain HTTP on loopback behind Tailscale Serve")
+            parser.error("managed HTTP listeners must use plain HTTP on loopback behind Orc Connect")
     return args
 
 
@@ -111,11 +111,11 @@ def default_state_dir(command):
         if isinstance(network, dict) and network.get("mode") == "lan":
             return root / "lan"
         try:
-            host = json.loads((Path.home() / ".orc/tailscale.json").read_text())["mcp"]["host"]
+            host = json.loads((Path.home() / ".orc/connect/local.json").read_text())["registration"]["host"]
         except (OSError, ValueError, KeyError, TypeError):
             host = None
-        if isinstance(host, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.ts\.net", host):
-            return root / "tailscale" / host
+        if isinstance(host, str) and re.fullmatch(r"[a-f0-9]{32}", host):
+            return root / "connect" / ("mcp-" + host + ".orc.tools")
     return root
 
 

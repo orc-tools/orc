@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback recording</title>
+<link rel="stylesheet" href="badge.css">
+<script type="module" src="badge.js"></script>
+</head>
+<body>
+<main class="badge-stack">
+  <section class="live" id="live" aria-labelledby="live-title" hidden>
+    <header class="live-head">
+      <span class="live-dot" aria-hidden="true"></span>
+      <h1 id="live-title">Live transcript</h1>
+      <span class="live-app" id="live-app"></span>
+      <button type="button" class="live-close" id="live-close" aria-label="Hide transcript">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <p class="live-hint" id="live-match-hint" hidden>Orc uses a saved label only when the match is clear.</p>
+    <ol class="live-lines" id="live-lines" aria-live="polite"></ol>
+    <p class="live-empty" id="live-empty">Start talking. Your words appear here.</p>
+    <section class="speaker-drawer" id="speaker-drawer" aria-labelledby="speaker-drawer-title" hidden>
+      <div class="speaker-drawer-head">
+        <h2 id="speaker-drawer-title">Label speaker for this call</h2>
+        <button type="button" class="live-link" id="speaker-done">Done</button>
+      </div>
+      <div class="speaker-mode" role="group" aria-label="Speaker label mode">
+        <button type="button" class="speaker-mode-btn" id="speaker-mode-numbered" aria-pressed="true">Numbered</button>
+        <button type="button" class="speaker-mode-btn" id="speaker-mode-named" aria-pressed="false">Custom label</button>
+      </div>
+      <div class="speaker-name-row" id="speaker-name-row" hidden>
+        <input type="text" class="speaker-input" id="speaker-name-input" maxlength="80" placeholder="Guest A" aria-label="Speaker label">
+        <button type="button" class="speaker-save-btn" id="speaker-name-save">Save</button>
+      </div>
+      <label class="speaker-consent" id="speaker-consent-row">
+        <input type="checkbox" id="speaker-voice-consent">
+        <span><span id="speaker-consent-label">This speaker</span> agrees to save a voice profile on this computer.</span>
+      </label>
+      <p class="speaker-hint" id="speaker-consent-hint">Optional. Orc can then recognise this speaker on future calls.</p>
+      <details class="speaker-line-details" id="speaker-line-details">
+        <summary>Correct a single line</summary>
+        <div class="line-edit-box">
+          <input type="text" class="speaker-input" id="line-edit-text" maxlength="4000" aria-label="Edit transcript line">
+          <div class="line-edit-speakers" id="line-edit-speakers" role="group" aria-label="Reassign speaker"></div>
+          <div class="line-edit-actions">
+            <button type="button" class="speaker-save-btn" id="line-edit-save">Save line</button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="voices-drawer" id="voices-drawer" hidden>
+      <h2 class="voices-title">Remembered on this computer</h2>
+      <ul class="voices-list" id="voices-list"></ul>
+      <p class="speaker-hint">Forget removes the voice profile and keeps past transcripts intact.</p>
+    </section>
+
+    <footer class="live-ask" id="live-ask">
+      <p class="live-ask-info" id="live-ask-info">Ask sends your question and 0 finished lines. Speaker labels stay on this computer.</p>
+      <div class="live-ask-box" id="live-ask-box">
+        <textarea id="live-ask-input" rows="2" placeholder="Ask about this recording…" aria-label="Question about this recording"></textarea>
+        <label class="speaker-consent live-ask-consent" id="ask-consent-wrap" hidden>
+          <input type="checkbox" id="ask-consent">
+          <span>Everyone agrees to share these lines with the selected model.</span>
+        </label>
+        <p class="live-ask-error" id="live-ask-error" role="alert" hidden></p>
+        <div class="live-ask-foot">
+          <span class="live-ask-label">Default for questions</span>
+          <details class="live-model-menu" id="live-model-menu">
+            <summary id="live-model-summary" aria-label="Default model for questions">Sonnet 5.5</summary>
+            <div class="live-model-list" id="live-model-list" role="listbox" aria-label="Default model for questions"></div>
+          </details>
+          <button type="button" class="live-ask-btn" id="live-ask-send" disabled>Ask</button>
+        </div>
+      </div>
+      <div class="live-reply" id="live-reply" hidden>
+        <div class="live-reply-head">
+          <strong id="live-reply-model"></strong>
+          <button type="button" class="live-reply-back" id="live-reply-back">Back to question</button>
+        </div>
+        <p class="live-reply-text" id="live-reply-text"></p>
+      </div>
+    </footer>
+  </section>
+
+  <div class="badge-menu" id="badge-menu" role="menu" aria-label="Feedback recording options" hidden>
+    <button type="button" class="badge-menu-item" role="menuitem" id="menu-record-call">Record call audio…</button>
+    <button type="button" class="badge-menu-item" role="menuitem" id="menu-setup">Set up recording…</button>
+    <button type="button" class="badge-menu-item" role="menuitem" id="menu-hide">Hide recorder</button>
+  </div>
+
+  <section class="badge-pause" id="badge-pause" role="alert" hidden>
+    <h1 class="badge-pause-title" id="badge-pause-title"></h1>
+    <p class="badge-pause-body" id="badge-pause-body"></p>
+  </section>
+
+  <div class="badge" id="badge-bar" role="toolbar" aria-label="Feedback recording">
+    <img class="badge-mark" src="/pwa/icon-192.png?v=3d-1" width="22" height="22" alt="" draggable="false">
+    <button type="button" class="badge-button badge-idle-btn" id="badge-idle-start" aria-label="Record feedback" title="Start recording (right-click for options)">Record</button>
+    <span class="badge-wave" id="badge-wave" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    <span class="badge-app" id="badge-app" hidden>Ready</span>
+    <span class="badge-time" id="badge-time" role="timer" hidden>00:00</span>
+    <button type="button" class="badge-button" id="badge-transcript" aria-pressed="false" aria-controls="live" hidden>Transcript</button>
+    <button type="button" class="badge-button badge-stop-call" id="badge-stop-call" hidden>Stop call audio</button>
+    <button type="button" class="badge-button badge-resume" id="badge-resume" hidden>Resume</button>
+    <button type="button" class="badge-button badge-stop" id="badge-stop" hidden><span class="badge-square" id="badge-stop-square" aria-hidden="true"></span><span>Stop</span></button>
+  </div>
+  <p class="badge-error" id="badge-error" role="alert" hidden></p>
+</main>
+</body>
+</html>

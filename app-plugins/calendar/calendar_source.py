@@ -22,7 +22,7 @@ import zlib
 import subprocess
 
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import windows_host
 
@@ -94,7 +94,7 @@ def granola_installed(paths=GRANOLA_APPS):
     if windows_host.WSL and paths is GRANOLA_APPS:
         try:
             return subprocess.run(["reg.exe", "query", r"HKCR\granola\shell\open\command"],
-                                  capture_output=True, timeout=3).returncode == 0
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=3).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
     return any(os.path.isdir(os.path.expanduser(path)) for path in paths)
@@ -471,3 +471,299 @@ class CalendarSource:
         """(from, to) that Quiet during meetings asks about: the day ahead of the last step."""
         start = datetime.fromtimestamp(self._clock() // MEETINGS_STEP * MEETINGS_STEP, timezone.utc)
         return start, start + MEETINGS_AHEAD
+
+    def now(self):
+        """This source's clock as an aware UTC time."""
+        return datetime.fromtimestamp(self._clock(), timezone.utc)
+
+
+# ---------- Today's meetings, for the Vaults page ----------
+
+# Matches calendar/frontend.js: the start of an invite is enough to prep with.
+PREP_DESCRIPTION_CHARS = 4000
+# The chat a run opens on, core.js's CHAT_KEY.
+CHAT_KEY = "__chat__"
+DAY_FROM, DAY_TO = 9, 18
+ONE_TO_ONE_AHEAD = timedelta(days=7)
+_RUN_STAMP = re.compile(r"-(\d{8})-(\d{4,6})(?:-(\d+))?$")
+_RULE_LINE = re.compile(r"^[\s\-_=~*·•─━—–]*$")
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_HIDDEN = re.compile("[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_ZONE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_+\-/]{0,63}\Z")
+_ONE_TO_ONE_TITLE = re.compile(r"1:1|1-1|one-to-one", re.IGNORECASE)
+_WITH = re.compile(r"\bwith\s+(.+)$", re.IGNORECASE)
+_PLACES = ((re.compile(r"(^|\.)zoom\.us$"), "Zoom"), (re.compile(r"(^|\.)meet\.google\.com$"), "Meet"))
+
+
+def local_day(now, zone=None):
+    """(from, to) in UTC for the whole local day ``now`` falls in, midnight
+    to midnight. ``zone`` None means this Mac's own time zone."""
+    day = now.astimezone(zone).date()
+    after = day + timedelta(days=1)
+    if zone is None:
+        return (datetime(day.year, day.month, day.day).astimezone().astimezone(timezone.utc),
+                datetime(after.year, after.month, after.day).astimezone().astimezone(timezone.utc))
+    return (datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(timezone.utc),
+            datetime(after.year, after.month, after.day, tzinfo=zone).astimezone(timezone.utc))
+
+
+def local_zone_name(zone=None):
+    """The IANA name of ``zone`` (or this Mac's zone), such as Europe/London,
+    or "" when it has none."""
+    name = getattr(zone, "key", None)
+    if name is None and zone is None:
+        name = os.environ.get("TZ", "").lstrip(":")
+        if not _ZONE_NAME.fullmatch(name or ""):
+            real = os.path.realpath("/etc/localtime")
+            name = real.split("zoneinfo/", 1)[1] if "zoneinfo/" in real else ""
+    return name if isinstance(name, str) and _ZONE_NAME.fullmatch(name) else ""
+
+
+def js_instant(value):
+    """A feed time as JavaScript's Date.toISOString() writes it, milliseconds
+    and Z included, so keys built here match the calendar view's."""
+    return parse_instant(value).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def prep_key(event):
+    """The key the calendar view gives a meeting's prep run (its sourceRef):
+    the iCal UID, or the event id, then the start."""
+    return ("%s|%s" % (event.get("uid") or event["id"], js_instant(event["start"])))[:512]
+
+
+def run_order(run_id):
+    """A run id's start stamp as text that sorts in time order, or ""."""
+    match = _RUN_STAMP.search(run_id or "")
+    if not match:
+        return ""
+    return match.group(1) + match.group(2).ljust(6, "0") + (match.group(3) or "0").rjust(4, "0")
+
+
+def tidy_description(text):
+    """The description without the rule lines invites wrap around it."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and _RULE_LINE.match(lines[0]):
+        lines.pop(0)
+    while lines and _RULE_LINE.match(lines[-1]):
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _clean(value, limit):
+    return _CONTROL.sub(" ", str(value or ""))[:limit]
+
+
+def _web(url):
+    if not isinstance(url, str):
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parts.scheme.lower() in ("http", "https") and parts.hostname else ""
+
+
+def meeting_prep(event, calendar_name=None, zone_name=""):
+    """What Prep hands to window.orcComposeMeeting, field for field as the
+    calendar view's meetingPrep() builds it."""
+    url = _web(event.get("url"))
+    fields = {
+        "key": prep_key(event), "title": _clean(event.get("title") or "(No title)", 300),
+        "start": js_instant(event["start"]), "end": js_instant(event["end"]),
+        "organizer": _clean(event.get("organizer"), 300), "location": _clean(event.get("location"), 500),
+        "calendar": _clean(calendar_name, 200),
+        "description": _clean(tidy_description(event.get("description")), PREP_DESCRIPTION_CHARS),
+        "url": url if len(url) <= 2000 else "",
+        "timeZone": zone_name if _ZONE_NAME.fullmatch(zone_name or "") else "",
+    }
+    meeting = {key: value for key, value in fields.items() if value != ""}
+    meeting["allDay"] = bool(event.get("allDay"))
+    attendees = event.get("attendees")
+    if isinstance(attendees, int) and not isinstance(attendees, bool) and attendees >= 0:
+        meeting["attendees"] = attendees
+    return meeting
+
+
+def prep_runs(runs):
+    """{prep key: latest run} among calendar prep runs. ``runs`` is what
+    the server's run_metas() returns: [{"id", "meta"}]."""
+    latest = {}
+    for run in runs or []:
+        meta = run.get("meta") if isinstance(run, dict) else None
+        if not isinstance(meta, dict) or meta.get("source") != "calendar" or not isinstance(meta.get("sourceRef"), str):
+            continue
+        key, known = meta["sourceRef"], latest.get(meta["sourceRef"])
+        if known is None or run_order(run.get("id")) > run_order(known.get("id")):
+            latest[key] = run
+    return latest
+
+
+def prep_state(event, latest, calendar_name=None, zone_name=""):
+    """Where a meeting's flashcard stands: idle (with what Prep sends),
+    working, or ready, as the calendar view decides it."""
+    run = latest.get(prep_key(event))
+    meta = (run.get("meta") or {}) if run else {}
+    if run and meta.get("outcome") == "question":
+        return {"state": "ready", "runId": run["id"]}
+    if run and meta.get("status") not in ("cancelled", "escalated"):
+        return {"state": "working", "runId": run["id"]}
+    return {"state": "idle", "compose": meeting_prep(event, calendar_name, zone_name)}
+
+
+def prep_action(state):
+    """The row's button for a prep state."""
+    if state["state"] == "ready":
+        return {"label": "Open card", "href": "#%s/%s" % (quote(state["runId"], safe="-_.!~*'()"), CHAT_KEY),
+                "primary": True}
+    if state["state"] == "working":
+        return {"busy": "Prepping"}
+    return {"label": "Prep", "compose": state["compose"]}
+
+
+def _fit(text, limit):
+    text = " ".join(_HIDDEN.sub("", str(text or "")).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _minutes_text(minutes):
+    hours, rest = divmod(max(0, minutes), 60)
+    return ("%d h%s" % (hours, " %d min" % rest if rest else "")) if hours else "%d min" % rest
+
+
+def _minutes(delta):
+    return int(-(-delta.total_seconds() // 60))
+
+
+def _place(event):
+    location = (event.get("location") or "").strip()
+    for text in (event.get("join"), location):
+        host = ""
+        if isinstance(text, str) and text.lower().startswith(("http://", "https://")):
+            try:
+                host = (urlsplit(text).hostname or "").lower()
+            except ValueError:
+                host = ""
+        for pattern, name in _PLACES:
+            if host and pattern.search(host):
+                return name
+    return "" if location.lower().startswith(("http://", "https://")) else location
+
+
+def _guests(event):
+    names = []
+    for guest in event.get("guests") or []:
+        name = guest if isinstance(guest, str) else (guest.get("name") or guest.get("email")) if isinstance(guest, dict) else None
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def face(name):
+    """A guest's initial and a hue that stays the same for the same name."""
+    initial = next((char for char in name if char.isalnum()), "?").upper()
+    return {"initial": initial, "hue": zlib.crc32(name.lower().encode()) % 360}
+
+
+def _hour(moment, day_start):
+    return round(min(24.0, max(0.0, (moment - day_start).total_seconds() / 3600)), 3)
+
+
+def today_widget(found, now, zone=None, runs=(), zone_name=""):
+    """The Vaults page's "Today's meetings" widget, in the shape
+    vault_board.clean_offered checks. ``found`` is events() over today's
+    local day; ``now`` an aware time; ``runs`` run_metas()'s answer."""
+    names = {calendar["id"]: calendar.get("name") for calendar in found.get("calendars", [])}
+    day_start, day_end = local_day(now, zone)
+    today = []
+    for event in found.get("events", []):
+        if not is_meeting(event):
+            continue
+        start, end = parse_instant(event["start"]), parse_instant(event["end"])
+        if end > day_start and start < day_end:
+            today.append((start, end, event))
+    today.sort(key=lambda item: (item[0], item[1], item[2]["id"]))
+    latest = prep_runs(runs)
+    done = [item for item in today if item[1] <= now]
+    left = [item for item in today if item[1] > now]
+
+    first = min([DAY_FROM] + [int(_hour(start, day_start)) for start, _, _ in today])
+    last = max([DAY_TO] + [int(-(-_hour(end, day_start) // 1)) for _, end, _ in today])
+    step = max(3, -(-(last - first) // 7))
+    blocks = [{"from": _hour(start, day_start), "to": _hour(end, day_start),
+               "tone": "past" if end <= now else "next" if left and event is left[0][2] else "left"}
+              for start, end, event in today]
+    day = {"from": first, "to": last, "now": _hour(now, day_start), "blocks": blocks[:24],
+           "hours": ["%02d" % hour for hour in range(first, last + 1, step)]}
+
+    def when(start):
+        return start.astimezone(zone).strftime("%H:%M")
+
+    rows = []
+    for index, (start, end, event) in enumerate(left[:8]):
+        state = prep_state(event, latest, names.get(event.get("calendarId")), zone_name)
+        meta = [_minutes_text(_minutes(end - start))]
+        if _place(event):
+            meta.append(_place(event))
+        if state["state"] == "ready":
+            meta.append("card ready")
+        guests = _guests(event)
+        row = {"time": when(start), "title": _fit(event.get("title") or "(No title)", 120),
+               "meta": _fit(" · ".join(meta), 160), "action": prep_action(state)}
+        if guests:
+            row["faces"] = [face(name) for name in guests[:3]]
+        if len(guests) > 3:
+            row["more"] = "+%d" % min(len(guests) - 3, 9999)
+        if index == 0:
+            row["next"] = True
+        rows.append(row)
+    groups = [{"title": None, "rows": rows}] if rows else []
+    if done:
+        groups.append({"title": "Earlier today", "done": True, "rows": [
+            {"time": when(start), "title": _fit(event.get("title") or "(No title)", 120),
+             "meta": _minutes_text(_minutes(end - start))} for start, end, event in done[-8:]]})
+
+    if left:
+        start, _, event = left[0]
+        soon = "now" if start <= now else "in " + _minutes_text(_minutes(start - now))
+        lead = {"text": _fit(event.get("title") or "(No title)", 80), "soon": soon,
+                "meta": "%d left today" % len(left)}
+    else:
+        lead = {"text": "No more meetings today"}
+    widget = {"id": "today", "name": "Today’s meetings", "about": "The meetings left today, each with Prep",
+              "icon": "calendar", "size": "2x2", "lead": lead, "day": day, "groups": groups,
+              "link": {"label": "Open calendar", "href": "#calendar"}}
+    if not today:
+        widget["empty"] = "Nothing on your calendar today"
+    return widget
+
+
+def is_one_to_one(event):
+    """A meeting of two people: exactly two attendees, or 1:1 in its title."""
+    return event.get("attendees") == 2 or bool(_ONE_TO_ONE_TITLE.search(event.get("title") or ""))
+
+
+def _other_person(event, me=None):
+    me = (me or "").strip().lower()
+    for name in _guests(event):
+        if name.lower() != me:
+            return name
+    match = _WITH.search(event.get("title") or "")
+    if match and match.group(1).strip():
+        return match.group(1).strip()
+    organizer = (event.get("organizer") or "").strip()
+    return organizer if organizer and organizer.lower() != me else None
+
+
+def next_one_to_one(found, now, runs=(), zone_name=""):
+    """The next 1:1 not yet over among ``found``'s events, or None."""
+    names = {calendar["id"]: calendar.get("name") for calendar in found.get("calendars", [])}
+    candidates = sorted((event for event in found.get("events", [])
+                         if is_meeting(event) and parse_instant(event["end"]) > now and is_one_to_one(event)),
+                        key=lambda event: (parse_instant(event["start"]), event["id"]))
+    if not candidates:
+        return None
+    event = candidates[0]
+    calendar = names.get(event.get("calendarId"))
+    return {"title": event.get("title") or "(No title)", "start": js_instant(event["start"]),
+            "end": js_instant(event["end"]), "with": _other_person(event, calendar),
+            "prep": prep_state(event, prep_runs(runs), calendar, zone_name)}

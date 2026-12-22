@@ -1,136 +1,65 @@
 #!/usr/bin/env python3
-"""Validate capture metadata for screenshots authored by current Orc QA runs."""
+"""Validate screenshot/GIF manifests and verify referenced media files."""
 
 import json
-import math
 import os
+import struct
 import sys
 
-
-USAGE = "usage: orc-validate-shots --strict <shots-dir|manifest.json>"
-ALLOWED_METHODS = ("focused", "viewport", "full-page")
-STRATEGY_FIELDS = ("method", "target", "padding", "viewport", "setup")
-RULES_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-    "assets", "playwright", "capture-reason-rules.json",
+sys.path.insert(
+    0,
+    os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "ui"),
 )
-with open(RULES_PATH, encoding="utf-8") as rules_file:
-    REASON_RULES = json.load(rules_file)
+
+import staged_images  # noqa: E402
 
 
-def is_number(value):
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+USAGE = "usage: orc-validate-shots [--strict] <shots-dir|manifest.json>"
+STILL_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".avif"})
+STILL_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/avif"})
+VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".webm"})
+SUPPORTED_EXTENSIONS = STILL_EXTENSIONS | {".gif", ".bmp"} | VIDEO_EXTENSIONS
 
 
-def validate_bounds(value, field, where, errors):
-    if not isinstance(value, dict):
-        errors.append(f"{where}.{field} must be an object")
-        return False
-    valid = True
-    for dimension in ("x", "y", "width", "height"):
-        number = value.get(dimension)
-        if not is_number(number):
-            errors.append(f"{where}.{field}.{dimension} must be a finite number")
-            valid = False
-        elif dimension in ("width", "height") and number <= 0:
-            errors.append(f"{where}.{field}.{dimension} must be greater than zero")
-            valid = False
-    return valid
+def is_valid_media(path, extension):
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return False, "file cannot be read"
+    if not head:
+        return False, "file is empty"
 
+    if extension in VIDEO_EXTENSIONS:
+        if staged_images.video_type(head) is None:
+            return False, "is not a valid video file"
+        return True, None
 
-def validate_viewport(value, where, errors):
-    if not isinstance(value, dict):
-        errors.append(f"{where}.viewport must be an object")
-        return
-    for dimension in ("width", "height"):
-        number = value.get(dimension)
-        if not is_number(number) or number <= 0:
-            errors.append(
-                f"{where}.viewport.{dimension} must be a finite number greater than zero"
-            )
+    mime = staged_images.image_type(head)
+    if extension == ".gif":
+        if mime != "image/gif" or len(head) < 10:
+            return False, "is not a valid GIF"
+        width, height = struct.unpack("<HH", head[6:10])
+        if width <= 0 or height <= 0:
+            return False, "is not a valid GIF"
+        return True, None
 
+    if extension == ".bmp":
+        if mime != "image/bmp" or len(head) < 14:
+            return False, "is not a valid image"
+        return True, None
 
-def invalid_exception_reason(reason):
-    if not isinstance(reason, str) or not reason.strip():
-        return True
-    normalized = reason.lower().replace("’", "'")
-    return any(
-        not any(term in normalized for term in REASON_RULES[field])
-        for field in ("framingTerms", "limitationTerms", "contextTerms")
-    )
-
-
-def validate_frame(frame, where, errors):
-    if not isinstance(frame, dict):
-        errors.append(f"{where} must be an object")
-        return
-
-    version = frame.get("captureVersion")
-    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
-        errors.append(f"{where}.captureVersion must equal 1")
-
-    method = frame.get("method")
-    if method not in ALLOWED_METHODS:
-        allowed = ", ".join(ALLOWED_METHODS)
-        errors.append(f"{where}.method must be one of: {allowed}")
-
-    target = frame.get("target")
-    if not isinstance(target, str) or not target.strip():
-        errors.append(f"{where}.target must be a non-empty string")
-
-    if "reason" not in frame:
-        errors.append(f"{where}.reason is required")
-    elif method == "focused":
-        reason = frame["reason"]
-        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-            errors.append(f"{where}.reason must be null or a non-empty string")
-    elif method in ("viewport", "full-page") and invalid_exception_reason(frame["reason"]):
-        errors.append(
-            f"{where}.reason must explain why a padded crop cannot show the change"
-        )
-
-    if "padding" not in frame:
-        errors.append(f"{where}.padding is required")
-    elif method == "focused":
-        padding = frame["padding"]
-        if not is_number(padding) or padding < 0:
-            errors.append(f"{where}.padding must be a non-negative number")
-    elif frame["padding"] is not None:
-        errors.append(f"{where}.padding must be null for {method} captures")
-
-    target_valid = validate_bounds(frame.get("targetBounds"), "targetBounds", where, errors)
-    image_valid = validate_bounds(frame.get("imageBounds"), "imageBounds", where, errors)
-    validate_viewport(frame.get("viewport"), where, errors)
-
-    if "setup" in frame:
-        setup = frame["setup"]
-        if not isinstance(setup, str) or not setup.strip():
-            errors.append(f"{where}.setup must be a non-empty string when present")
-
-    if method == "viewport" and target_valid and image_valid:
-        target_bounds = frame["targetBounds"]
-        image_bounds = frame["imageBounds"]
-        visible_width = max(0, min(
-            target_bounds["x"] + target_bounds["width"],
-            image_bounds["x"] + image_bounds["width"],
-        ) - max(target_bounds["x"], image_bounds["x"]))
-        visible_height = max(0, min(
-            target_bounds["y"] + target_bounds["height"],
-            image_bounds["y"] + image_bounds["height"],
-        ) - max(target_bounds["y"], image_bounds["y"]))
-        ratio = (
-            visible_width
-            * visible_height
-            / (image_bounds["width"] * image_bounds["height"])
-        )
-        if ratio < 0.20:
-            errors.append(
-                f"{where}: target fills {ratio * 100:.1f}% of viewport; minimum is 20%"
-            )
+    if mime not in STILL_MIMES:
+        return False, "is not a valid image"
+    if mime == "image/png":
+        if len(head) < 24 or head[12:16] != b"IHDR":
+            return False, "is not a valid PNG"
+        width, height = struct.unpack(">II", head[16:24])
+        if width <= 0 or height <= 0:
+            return False, "is not a valid PNG"
+    elif mime == "image/jpeg" and len(head) < 4:
+        return False, "is not a valid JPEG"
+    return True, None
 
 
 def validate_file_path(value, field, where, shots_dir, errors, nullable=False):
@@ -152,6 +81,16 @@ def validate_file_path(value, field, where, shots_dir, errors, nullable=False):
         return
     if not os.path.isfile(candidate):
         errors.append(f"{where}.{field} file does not exist: {value}")
+        return
+
+    extension = os.path.splitext(value)[1].lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        errors.append(f"{where}.{field} is not a supported media file: {value}")
+        return
+
+    valid, problem = is_valid_media(candidate, extension)
+    if not valid:
+        errors.append(f"{where}.{field} {problem}: {value}")
 
 
 def validate_entry(entry, index, shots_dir, errors):
@@ -167,29 +106,15 @@ def validate_entry(entry, index, shots_dir, errors):
         validate_file_path(entry.get("mockup"), "mockup", where, shots_dir, errors)
 
     capture = entry.get("capture")
+    if capture is None:
+        return
     if not isinstance(capture, dict):
         errors.append(f"{where}.capture must be an object")
         return
-
-    before_path = entry.get("before")
-    before_capture = capture.get("before")
-    after_capture = capture.get("after")
-    if before_path is None:
-        if before_capture is not None:
-            errors.append(f"{where}.capture.before must be null when before is null")
-    else:
-        validate_frame(before_capture, f"{where}.capture.before", errors)
-    validate_frame(after_capture, f"{where}.capture.after", errors)
-
-    if before_path is not None and isinstance(before_capture, dict) and isinstance(after_capture, dict):
-        fields = STRATEGY_FIELDS
-        # `target` describes the view in prose a branch may reword; the stable
-        # view id says whether both sides framed the same thing.
-        if "view" in before_capture and "view" in after_capture:
-            fields = tuple("view" if field == "target" else field for field in STRATEGY_FIELDS)
-        for field in fields:
-            if before_capture.get(field) != after_capture.get(field):
-                errors.append(f"{where} before/after {field} must match")
+    for side in ("before", "after"):
+        frame = capture.get(side)
+        if frame is not None and not isinstance(frame, dict):
+            errors.append(f"{where}.capture.{side} must be an object")
 
 
 def validate_manifest(manifest, shots_dir, valid_labels=None):
@@ -227,11 +152,15 @@ def resolve_manifest_path(path):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] != "--strict":
+    if len(argv) == 2 and argv[0] == "--strict":
+        target = argv[1]
+    elif len(argv) == 1 and not argv[0].startswith("-"):
+        target = argv[0]
+    else:
         print(USAGE, file=sys.stderr)
         return 2
 
-    manifest_path, shots_dir = resolve_manifest_path(argv[1])
+    manifest_path, shots_dir = resolve_manifest_path(target)
     try:
         with open(manifest_path, encoding="utf-8") as source:
             manifest = json.load(source)

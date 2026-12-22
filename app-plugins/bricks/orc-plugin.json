@@ -1,0 +1,23 @@
+{
+  "apiVersion": 3,
+  "id": "bricks",
+  "name": "Bricks",
+  "version": "1.0.0",
+  "icon": "icon.png",
+  "description": "A brick-built workshop that grows with your project's runs, from one hammer bench to a hundred working orcs.",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "bricks",
+      "label": "Bricks",
+      "description": "Build it one brick at a time",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "favicon": "icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "scene": "scene.bundle.js"
+    }
+  },
+  "build": { "scene": "scene.js" }
+}

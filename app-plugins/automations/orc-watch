@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Set a watch from a run's Chat: Orc checks something on a schedule and acts once.
+
+    orc-watch --run-id <id> --title "<a few words>" --every 2h
+              (--pr <github pull request url> | --command '<shell command>')
+              (--start-run-file <file> | --note-file <file>)...
+              [--ended-note-file <file>] [--for 30d] [--project <path>]
+    orc-watch --list
+    orc-watch --cancel <watch id>
+
+Orc's server runs each check, whether or not any agent is running, and the
+watch lives on Orc's Automations page, where the user pauses or deletes it. A
+pull request check is met when the PR merges and ends when it closes without
+merging. A command check is met when the command exits 0 and waits while it
+exits 1; it stays paused until the user turns it on in Automations, which
+approves the command. When it is met the watch starts a plan run with the text
+of --start-run-file and/or leaves the note in --note-file, alerts, and stops.
+When it ends instead (closed, or ran out after --for) it leaves
+--ended-note-file's note, or a default one, and starts nothing. A check that
+fails three times in a row alerts the user and the watch keeps checking.
+A watch only opens plan runs, leaves notes and alerts: it never ships, pushes
+or merges.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+package = Path(__file__).resolve().parent
+config = Path(os.environ.get("ORC_CONFIG_DIR") or Path.home() / ".orc")
+# A bundled plugin sits inside the Orc it shipped with; an installed runtime
+# could be older than this script.
+core = package.parents[1]
+if not (core / "ui" / "app_plugins.py").is_file():
+    core = config / "runtime" / "current"
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(package), str(core / "ui")]
+
+import engine  # noqa: E402
+import run_relationships  # noqa: E402
+
+DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?")
+
+
+def minutes(text):
+    found = DURATION.fullmatch((text or "").strip().lower())
+    if not found or not any(found.groups()):
+        return None
+    days, hours, mins = (int(part or 0) for part in found.groups())
+    return days * 1440 + hours * 60 + mins or None
+
+
+def every_text(total):
+    if total % 1440 == 0:
+        return "day" if total == 1440 else "%d days" % (total // 1440)
+    if total % 60 == 0:
+        return "hour" if total == 60 else "%d hours" % (total // 60)
+    return "%d minutes" % total
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def projects():
+    """Configured projects, by real path, as Orc's server lists them."""
+    repos = (read_json(config / "config.json") or {}).get("repos") or {}
+    return {os.path.realpath(os.path.expanduser(path)): "" for path in repos if isinstance(path, str)}
+
+
+def read_text(parser, flag, path):
+    if not path:
+        return None
+    try:
+        text = Path(path).expanduser().read_text().strip()
+    except (OSError, UnicodeDecodeError) as error:
+        parser.error("cannot read %s: %s" % (flag, error))
+    if not text:
+        parser.error("%s is empty" % flag)
+    return text
+
+
+def store():
+    return engine.Store(config / "automations")
+
+
+def watches():
+    return [rule for rule in store().rules().values() if rule["trigger"]["type"] == "watch"]
+
+
+def state(rule):
+    finished = rule.get("finished")
+    if finished:
+        return "finished: " + finished["result"]
+    if not rule["enabled"]:
+        return "paused"
+    return "every %s until %s" % (every_text(rule["trigger"]["minutes"]), when(rule["trigger"]["until"]))
+
+
+def when(value):
+    return engine.parse(value).strftime("%a %d %b, %H:%M")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run-id")
+    parser.add_argument("--title", help="a few words naming what is watched")
+    parser.add_argument("--every", help="how often to check, such as 30m, 2h or 1d")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--pr", help="a GitHub pull request link: met when it merges")
+    target.add_argument("--command", help="a shell command: met on exit 0, not yet on exit 1")
+    parser.add_argument("--start-run-file", help="when met, start a plan run with this file's text")
+    parser.add_argument("--note-file", help="when met, leave this file's text as a note")
+    parser.add_argument("--ended-note-file", help="when it ends without being met, leave this note")
+    parser.add_argument("--for", dest="window", default="30d", help="how long to keep watching (default 30d)")
+    parser.add_argument("--project", help="the project to start runs in (default: this run's)")
+    parser.add_argument("--list", action="store_true", help="list watches")
+    parser.add_argument("--cancel", metavar="WATCH_ID", help="delete a watch")
+    args = parser.parse_args()
+
+    if args.list:
+        rows = watches()
+        for rule in rows:
+            print("%s  %s  %s" % (rule["id"], rule["title"], state(rule)))
+        if not rows:
+            print("No watches")
+        return
+    if args.cancel:
+        if not any(rule["id"] == args.cancel for rule in watches()):
+            parser.error("no watch %s" % args.cancel)
+        store().delete(args.cancel)
+        print("Watch deleted")
+        return
+
+    if not (args.run_id and args.title and args.every and (args.pr or args.command)):
+        parser.error("needs --run-id, --title, --every and --pr or --command")
+    if not (args.start_run_file or args.note_file):
+        parser.error("needs --start-run-file or --note-file: what to do once it happens")
+    if not run_relationships.valid_run_id(args.run_id):
+        parser.error("not a run id: %s" % args.run_id)
+    meta = read_json(config / "runs" / args.run_id / "meta.json")
+    if not isinstance(meta, dict) or meta.get("runId") != args.run_id:
+        parser.error("no run %s" % args.run_id)
+    every, window = minutes(args.every), minutes(args.window)
+    if not every:
+        parser.error("cannot read --every %r" % args.every)
+    if not window:
+        parser.error("cannot read --for %r" % args.window)
+    project = args.project or meta.get("mainRepoPath") or meta.get("repoPath") or ""
+    project = os.path.realpath(os.path.expanduser(project)) if project else ""
+
+    actions = []
+    start = read_text(parser, "--start-run-file", args.start_run_file)
+    if start:
+        actions.append({"type": "run", "text": start})
+    note = read_text(parser, "--note-file", args.note_file)
+    if note:
+        actions.append({"type": "note", "text": note})
+    ended = read_text(parser, "--ended-note-file", args.ended_note_file)
+    now = datetime.now().astimezone()
+    check = {"type": "pr", "url": args.pr} if args.pr else {"type": "command", "command": args.command}
+    data = {"title": args.title, "project": project, "origin": args.run_id,
+            # A command waits for the user's approval on the Automations page.
+            "enabled": not args.command,
+            "trigger": {"type": "watch", "minutes": every, "check": check,
+                        "until": (now + timedelta(minutes=window)).isoformat(timespec="minutes")},
+            "actions": actions, "otherwise": [{"type": "note", "text": ended}] if ended else []}
+    try:
+        rule = engine.definition(data, projects(), {})
+    except ValueError as error:
+        parser.error(str(error))
+    now_text = engine.stamp()
+    rule.update(id=uuid.uuid4().hex, since=now_text, created=now_text)
+    store().save(rule)
+
+    trigger = rule["trigger"]
+    name = engine.watch_target(trigger["check"])
+    print("Watching %s every %s until %s." % (name, every_text(every), when(trigger["until"])))
+    did = [("start a plan run in " + Path(project).name) if a["type"] == "run" else "leave a note"
+           for a in actions]
+    print("When it %s: %s. Otherwise: leave a note." % (
+        "merges" if args.pr else "succeeds", " and ".join(did)))
+    if args.command:
+        print("Paused until you turn it on in Automations, which approves the command.")
+    print("http://127.0.0.1:%s/#automations/%s" % (os.environ.get("ORC_UI_PORT") or 4173, rule["id"]))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,35 @@
+/* A living world (ui/yeet/world.js): a theme's own scene on project home, over
+   its painting and under everything else there. It fades in once it has drawn a
+   good frame. world.js loads this sheet, so a Home without a world does not. */
+.world { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.world canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .35s ease-out; }
+.world[data-world="live"] canvas { opacity: 1; transition-duration: .9s; }
+/* A soft patch of the page's own colour behind the heading and the line under
+   the prompt, so they stay readable whatever happens behind them. Where the
+   page is plain it does not show. */
+.world-scrim {
+  --scrim: color-mix(in srgb, var(--bg) var(--world-scrim, 60%), transparent);
+  position: absolute; background: var(--scrim); box-shadow: 0 0 22px 16px var(--scrim);
+  opacity: 0; transition: opacity .35s ease-out;
+}
+.world[data-world="live"] .world-scrim { opacity: 1; transition-duration: .9s; }
+/* The heading is big enough to need only half as much. */
+.world[data-world="live"] .world-scrim:first-of-type { opacity: .5; }
+/* What something in the world is called: the name, and a hair from the edge of
+   the thing to it, as long as the way round a note takes. */
+.world-tag { --tag-tint: var(--border); position: absolute; left: 0; top: 0; z-index: 1; animation: world-tag .22s ease-out; }
+.world-tag[data-kind="waiting"] { --tag-tint: var(--orange); }
+.world-tag[data-kind="merged"] { --tag-tint: var(--purple); }
+.world-tag b {
+  position: absolute; left: 0; top: 0; display: flex; max-width: 372px; padding: 4px 10px; white-space: pre;
+  border: 1px solid color-mix(in srgb, var(--tag-tint) 62%, var(--border)); border-radius: 7px;
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+  color: color-mix(in srgb, var(--tag-tint) 22%, var(--heading)); font-size: 12px; font-weight: 550; line-height: 17px;
+}
+.world-tag b span { overflow: hidden; text-overflow: ellipsis; }
+.world-tag::after {
+  content: ""; position: absolute; left: -.5px; bottom: calc(var(--skip) + 1px); width: 1px; height: var(--line);
+  background: color-mix(in srgb, var(--tag-tint) 60%, var(--heading));
+}
+.world-tag[data-below]::after { bottom: auto; top: calc(var(--skip) + 1px); }
+@keyframes world-tag { from { opacity: 0; } }

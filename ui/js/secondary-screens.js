@@ -77,7 +77,7 @@ function openRunTerminalIds() {
 
 function currentHashRunId() {
   const head = location.hash.slice(1).split('/')[0] || '';
-  if (!head || ['new', 'settings', 'changelog', 'servers', 'welcome', 'stats', 'gallery', 'tickets', 'timings', 'instructions'].includes(head)) return '';
+  if (!head || ['new', 'new-theme', 'settings', 'changelog', 'servers', 'welcome', 'stats', 'gallery', 'tickets', 'timings', 'instructions'].includes(head)) return '';
   try { return decodeURIComponent(head); } catch { return ''; }
 }
 
@@ -132,34 +132,58 @@ export function bindCommandPalette() {
     paletteLoading = null;
     throw err;
   })));
+  let deferGen = 0;
   const openDeferred = (invoke) => {
     const dialog = $('cmdk');
     const combo = $('cmdk-combobox');
-    if (dialog?.dataset?.loadingPalette === '1') {
+    // Closes a palette shown while its code loads, so the load does not open it.
+    const cancelLoading = () => {
+      if (dialog?.dataset?.loadingPalette !== '1') return false;
+      deferGen++;
       delete dialog.dataset.loadingPalette;
       dialog.close();
-      return;
-    }
+      return true;
+    };
+    if (cancelLoading()) return;
+    const myGen = ++deferGen;
+    // The palette's own keys arrive with its code. Until then Escape cancels,
+    // and Enter is kept for the first row, as long as nothing more is typed.
+    let entered = false;
+    const onKey = event => {
+      if (event.key === 'Escape' && cancelLoading()) event.preventDefault();
+      else if (event.key === 'Enter' && !event.isComposing) entered = true;
+    };
+    const onInput = () => { entered = false; };
+    const stopListening = () => {
+      dialog?.removeEventListener('keydown', onKey);
+      dialog?.removeEventListener('input', onInput);
+    };
     if (dialog && !dialog.open) {
       if (combo) combo.value = '';
       if (dialog.dataset) dialog.dataset.loadingPalette = '1';
       dialog.show();
+      dialog.addEventListener('keydown', onKey);
+      dialog.addEventListener('input', onInput);
       combo?.focus();
     }
     loadPalette().then(() => {
-      if (dialog && dialog.dataset?.loadingPalette !== '1' && !dialog.open) return;
+      stopListening();
+      if (myGen !== deferGen) return;
+      if (dialog && (dialog.dataset?.loadingPalette !== '1' || !dialog.open)) return;
       invoke();
+      if (entered) combo?.activate?.(combo.activeIndex);
     }).catch(error => {
-      if (dialog?.dataset?.loadingPalette === '1') {
-        delete dialog.dataset.loadingPalette;
-        dialog.close();
-      }
+      stopListening();
+      if (myGen === deferGen) cancelLoading();
       reportChunkLoadError(error, { label: 'the command palette' });
     });
   };
 
   if (!window.orcOpenCommandPalette) {
     window.orcOpenCommandPalette = () => openDeferred(() => window.orcOpenCommandPalette());
+  }
+  if (!window.orcShowGameActions) {
+    window.orcShowGameActions = (run, launch) => openDeferred(() => window.orcShowGameActions(run, launch));
   }
   if (!window.orcOpenLinkRunPalette) {
     window.orcOpenLinkRunPalette = () => openDeferred(() => window.orcOpenLinkRunPalette());
@@ -248,7 +272,7 @@ export function showServers(hash = 'servers') {
   serversShowWanted = true;
   serversWantedHash = hash;
   if (serversMod) { serversMod.showServers(hash); return; }
-  loadServers().then(mod => {
+  return loadServers().then(mod => {
     if (serversShowWanted) mod.showServers(serversWantedHash);
   }).catch(error => reportChunkLoadError(error, { label: 'Servers' }));
 }
@@ -492,9 +516,9 @@ export function showAssetsPanel(run) {
     if (assetsWantedRunId === run?.id && !$('run-panel-assets')?.hidden) mod.showAssetsPanel(run);
   }).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
 }
-export function openAssetClips(run, paths) {
-  if (assetsMod) { assetsMod.openAssetClips(run, paths); return; }
-  loadAssets().then(mod => mod.openAssetClips(run, paths)).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
+export function openAssetClips(run, paths, options) {
+  if (assetsMod) { assetsMod.openAssetClips(run, paths, options); return; }
+  loadAssets().then(mod => mod.openAssetClips(run, paths, options)).catch(error => reportChunkLoadError(error, { label: 'Assets' }));
 }
 export function openRunAsset(run, rawPath, options) {
   if (!run?.id) return false;
@@ -632,18 +656,32 @@ export function bindMermaid() {
 
 export function bindTypingFx() {
   if (typeof document === 'undefined') return;
-  document.addEventListener('input', event => {
+  let queued = [];
+  let loading = false;
+  const onInput = event => {
     const path = event.composedPath ? event.composedPath() : [];
-    const snapshot = {
+    queued.push({
       isTrusted: event.isTrusted,
       inputType: event.inputType,
       data: event.data,
       timeStamp: event.timeStamp,
       target: event.target,
       composedPath: () => path,
-    };
-    import('./typing-fx.js').then(mod => mod.startTypingFx(snapshot)).catch(() => {});
-  }, { capture: true, passive: true, once: true });
+    });
+    if (loading) return;
+    loading = true;
+    import('./typing-fx.js').then(mod => {
+      document.removeEventListener('input', onInput, { capture: true });
+      const pending = queued;
+      queued = [];
+      mod.startTypingFx();
+      for (const item of pending) mod.startTypingFx(item);
+    }).catch(() => {
+      queued = [];
+      loading = false;
+    });
+  };
+  document.addEventListener('input', onInput, { capture: true, passive: true });
 }
 
 let launchControlsPromise = null;

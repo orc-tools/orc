@@ -26,6 +26,14 @@ def _is_signed_in(handler):
     return bool(checker()) if callable(checker) else True
 
 
+def _is_allowed(handler, method):
+    if _is_signed_in(handler):
+        return True
+    mcp_scope = getattr(handler, '_mcp_has_scope', None)
+    required = 'orc:read' if method == 'GET' else 'orc:admin'
+    return bool(callable(mcp_scope) and mcp_scope(required))
+
+
 def _send(handler, status, payload):
     handler._respond(status, json.dumps(payload).encode('utf-8'), 'application/json', {'Cache-Control': 'no-store'})
 
@@ -46,7 +54,7 @@ class Service:
     def handle(self, handler, method, path):
         if not (path == PREFIX or path.startswith(PREFIX + '/')) or method not in ('GET', 'POST'):
             return False
-        if not _is_signed_in(handler):
+        if not _is_allowed(handler, method):
             _send(handler, 403, {'error': FORBIDDEN, 'code': 'forbidden'})
             return True
         try:

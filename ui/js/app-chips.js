@@ -218,14 +218,18 @@ document.addEventListener('pointerdown', event => {
   pressedOpenChip = chip && chip.dataset.serversMenu === menuRun ? menuRun : null;
 }, true);
 
+document.addEventListener('pointercancel', () => { pressedOpenChip = null; }, true);
+document.addEventListener('keydown', () => { pressedOpenChip = null; }, true);
+
 document.addEventListener('click', event => {
   const chip = event.target.closest?.('#links [data-servers-menu]');
   if (!chip) return;
   const runId = chip.dataset.serversMenu;
-  if (pressedOpenChip === runId) {
+  if (event.detail !== 0 && pressedOpenChip === runId) {
     pressedOpenChip = null;
     return;
   }
+  pressedOpenChip = null;
   if (menuRun === runId) return closeMenu({ refocus: true });
   openMenu(chip);
 });

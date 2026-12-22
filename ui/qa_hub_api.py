@@ -221,6 +221,12 @@ class Service:
     def meta(self, run_id):
         return qa_sessions.meta(self.runtime, run_id)
 
+    def summary(self, run_id):
+        # The tab must not start the window's access checks, servers or linked apps.
+        import qa_summary
+        return qa_summary.read(self.directory(run_id), run_id, self.meta(run_id) or {},
+                               self.runtime.get("qa_run_head"))
+
     def qa_payload(self, run_id, *, access_action=None):
         with qa_hub.run_lock(run_id):
             run_dir = self.directory(run_id)
@@ -584,6 +590,8 @@ class Service:
                 return handler.json_error(400, "unknown QA action")
         except qa_hub.ActionError as error:
             return handler.json_error(error.status, error.message)
+        if data.get("view") == "summary" and action in ("verdict", "note"):
+            return handler.send_body(json.dumps(self.summary(run_id)).encode(), "application/json")
         return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
 
     def greg_host(self, run_id):
@@ -770,7 +778,7 @@ class Service:
     def get(self, handler, path):
         if not path.startswith("/api/runs/"):
             return False
-        for suffix in ("/qa/chat", "/qa/terminal", "/qa/api", "/qa"):
+        for suffix in ("/qa/summary", "/qa/chat", "/qa/terminal", "/qa/api", "/qa"):
             if path.endswith(suffix):
                 run_id = path[len("/api/runs/"):-len(suffix)]
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -779,6 +787,8 @@ class Service:
                     self.get_run_qa_chat(handler, run_id)
                 elif not os.path.isdir(self.directory(run_id)):
                     handler.send_error(404)
+                elif suffix == "/qa/summary":
+                    handler.send_body(json.dumps(self.summary(run_id)).encode(), "application/json")
                 elif suffix == "/qa/terminal":
                     self.serve_qa_terminal(handler, run_id)
                 elif suffix == "/qa/api":
