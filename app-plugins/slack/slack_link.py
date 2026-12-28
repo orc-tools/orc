@@ -1,5 +1,5 @@
-"""Orc's own Slack sign-in, and the Slack MCP calls Pull requests makes with it.
-The Slack plugin owns the one ``Link``; Pull requests borrows it while the
+"""Orc's own Slack sign-in, and the Slack calls Pull requests and Automations
+make with it. The Slack plugin owns the one ``Link``; they borrow it while the
 plugin is on.
 
 Slack's MCP server has no self-registration, so the user makes a Slack app in
@@ -12,7 +12,9 @@ The client secret and both tokens are Keychain secrets named
 ``orc-slack.<field>``. Everything else, which says nothing secret, is kept in
 ``slack/sign-in.json`` in Orc's settings folder, on this Mac only:
 config.json is backed up and synced. A sign-in belongs to the MCP address it
-was made for, and its token is never sent anywhere else.
+was made for. Its token goes to that address and, because Slack's MCP server
+has no tool for a channel's topic, to Slack's own Web API on slack.com. A
+sign-in made for any other host never leaves that host.
 """
 from __future__ import annotations
 
@@ -24,6 +26,8 @@ import re
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 import keychain_secrets
 import mcp_client
@@ -31,12 +35,29 @@ import mcp_oauth
 
 # What Pull requests does in Slack: read review channels, find a channel by
 # name, read and add reactions, name who reacted, and post a review ask when
-# you press Post on a run's PR card.
+# you press Post on a run's PR card. Automations also reads a channel's topic,
+# and sets it when you press Set header.
 SCOPES = ("channels:history", "groups:history", "reactions:read", "reactions:write", "users:read",
-          "search:read.public", "search:read.private", "chat:write")
+          "search:read.public", "search:read.private", "chat:write", "channels:read", "channels:write.topic")
 # A sign-in made before posting was added lacks this one, so Ask for review
 # asks for a fresh sign-in instead of letting Slack turn the post away.
 POST_SCOPE = "chat:write"
+# Either of these lets Orc set a topic; Orc asks new sign-ins for the narrower one.
+TOPIC_SCOPES = ("channels:write.topic", "channels:write")
+API = "https://slack.com/api/"
+# The most characters Slack keeps in a topic.
+TOPIC_LENGTH = 250
+MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+# The Web API's answers to a token that MCP would turn away with a 401.
+TURNED_AWAY = ("invalid_auth", "not_authed", "token_expired", "token_revoked")
+API_ERRORS = {
+    "missing_scope": "Your Slack sign-in can’t do this yet. Add the scope to your Slack app, then sign in again from Settings, Slack.",
+    "not_in_channel": "Join the channel in Slack first.",
+    "channel_not_found": "Slack can’t find that channel for you. Join it in Slack first.",
+    "is_archived": "That channel is archived.",
+    "too_long": "The new header is too long for Slack.",
+    "ratelimited": "Slack is busy. Try again in a minute.",
+}
 # Slack's user tokens say "user" where OAuth says "Bearer"; they are sent as Bearer.
 TOKEN_TYPES = ("bearer", "user")
 SECRET_PREFIX = "orc-slack."
@@ -49,17 +70,16 @@ CLIENT_INFO = {"name": "orc", "title": "Orc", "version": "1.0"}
 CALL_TIMEOUT = 30.0
 SIGN_IN_AGAIN = "Sign in again from Settings, Slack."
 NOT_SIGNED_IN = "Orc is not signed in to Slack. Sign in from Settings, Slack."
-# Slack's MCP server, unless config.json's prManager.slackMcpUrl names another.
-DEFAULT_MCP_URL = "https://mcp.slack.com/mcp"
 
 
 class SlackError(Exception):
     """A Slack step failed; str(exc) is a sentence for the user. ``unanswered``
-    says that Slack may have done it all the same."""
+    says that Slack may have done it all the same, and ``code`` is Slack's own
+    word for what went wrong when its Web API gave one."""
 
-    def __init__(self, message, unanswered=False):
+    def __init__(self, message, unanswered=False, code=""):
         super().__init__(message)
-        self.unanswered = unanswered
+        self.unanswered, self.code = unanswered, code
 
 
 class NotSignedIn(SlackError):
@@ -74,9 +94,10 @@ class Link:
 
     SlackError = SlackError
     NotSignedIn = NotSignedIn
+    TOPIC_LENGTH = TOPIC_LENGTH
 
     def __init__(self, path, *, read_secret=None, save_secret=None, delete_secret=None,
-                 opener=None, connection=None, clock=time.time):
+                 opener=None, connection=None, clock=time.time, api=API):
         self.path = path
         self.prefix = secret_prefix(path)
         self.read_secret = read_secret or keychain_secrets.read
@@ -84,7 +105,7 @@ class Link:
         self.delete_secret = delete_secret or keychain_secrets.delete
         self.opener = opener
         self.connection_factory = connection or mcp_client.Connection
-        self.clock = clock
+        self.clock, self.api = clock, api
         self._lock = threading.RLock()
         self._secrets = {}
         self._pending = {}
@@ -168,6 +189,14 @@ class Link:
             sign_in = self._meta().get("signIn")
             return bool(isinstance(sign_in, dict) and sign_in.get("mcpUrl") == mcp_url
                         and (self._secret("access") or self._secret("refresh")))
+
+    def works(self, mcp_url):
+        """Whether the sign-in for ``mcp_url`` works now. One that ran out is
+        renewed first, so this can wait on Slack."""
+        try:
+            return bool(self._token(mcp_url))
+        except SlackError:
+            return False
 
     def granted(self, mcp_url, scope):
         """Whether the sign-in for ``mcp_url`` was given ``scope``. A sign-in
@@ -373,6 +402,81 @@ class Link:
         texts = [item["text"] for item in result.get("content") or []
                  if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
         return texts, bool(result.get("isError"))
+
+    # -- a channel's topic, on Slack's Web API --
+
+    def _web(self, mcp_url, method, fields):
+        """One Web API method's answer. The token leaves for the API only when it was made for the same site."""
+        host, api = (urllib.parse.urlsplit(url).hostname or "" for url in (mcp_url, self.api))
+        if host != api and not host.endswith("." + api):
+            raise SlackError("Orc only reads a channel’s header from Slack itself, not from %s." % (host or "that address"))
+        rejected = None
+        for attempt in (0, 1):
+            token = self._token(mcp_url, rejected)
+            request = urllib.request.Request(self.api + method, urllib.parse.urlencode(fields).encode(), {
+                "Authorization": "Bearer " + token, "Content-Type": "application/x-www-form-urlencoded"})
+            try:
+                status, body = mcp_oauth.send(request, self.opener, CALL_TIMEOUT)
+            except mcp_oauth.OAuthError:
+                raise SlackError("Slack could not be reached.", unanswered=True) from None
+            answer = mcp_oauth.json_object(body) or {}
+            code = "" if answer.get("ok") is True else str(answer.get("error") or ("ratelimited" if status == 429 else "HTTP %s" % status))
+            if code in TURNED_AWAY:
+                if attempt == 0:
+                    rejected = token
+                    continue
+                raise NotSignedIn("Slack turned Orc's sign-in away. " + SIGN_IN_AGAIN)
+            if code:
+                raise SlackError(API_ERRORS.get(code, "Slack answered with an error: %s." % code[:80]), status >= 500, code)
+            return answer
+        raise AssertionError("unreachable")
+
+    def sets_topics(self, mcp_url):
+        return any(self.granted(mcp_url, scope) for scope in TOPIC_SCOPES)
+
+    def topic(self, mcp_url, channel):
+        """The topic of ``channel`` (its ID) as Slack stores it, mentions and links in Slack's own markup."""
+        found = self._web(mcp_url, "conversations.info", {"channel": channel}).get("channel")
+        topic = found.get("topic") if isinstance(found, dict) else None
+        if not isinstance(topic, dict) or not isinstance(topic.get("value"), str):
+            raise SlackError("Slack answered without the channel’s header.")
+        return topic["value"]
+
+    def set_topic_line(self, mcp_url, channel, line, seen):
+        """Put ``line`` in place of the first line of ``channel``'s topic, then read it back. ``seen`` is the topic
+        the person agreed to change: when it has changed since, nothing is sent. What Slack kept is returned
+        whether or not it is what was sent, because writing again could lose more of it."""
+        if self.topic(mcp_url, channel) != seen:
+            raise SlackError("Somebody changed the header while this was open. Look again before you set it.", code="changed")
+        wanted = with_first_line(seen, line)
+        if len(wanted) > TOPIC_LENGTH:
+            raise SlackError("The new header has %d characters. Slack keeps %d." % (len(wanted), TOPIC_LENGTH), code="too_long")
+        self._web(mcp_url, "conversations.setTopic", {"channel": channel, "topic": wanted})
+        try:
+            kept = self.topic(mcp_url, channel)
+        except SlackError:
+            raise SlackError("Slack took the header, but Orc could not read it back. Look at it in Slack.", unanswered=True) from None
+        return {"wanted": wanted, "kept": kept}
+
+    def people(self, mcp_url, text):
+        """The names behind the mentions in ``text``, by ID. A person Slack won't name is left out."""
+        names = {}
+        for person in dict.fromkeys(MENTION.findall(text)):
+            try:
+                user = self._web(mcp_url, "users.info", {"user": person}).get("user")
+            except SlackError:
+                continue
+            user = user if isinstance(user, dict) else {}
+            profile = user.get("profile") if isinstance(user.get("profile"), dict) else {}
+            name = profile.get("display_name") or profile.get("real_name") or user.get("real_name") or user.get("name")
+            if isinstance(name, str) and name.strip():
+                names[person] = name.strip()
+        return names
+
+
+def with_first_line(topic, line):
+    """``topic`` with ``line`` for its first line and every other line as it was."""
+    return line + topic[len(topic.split("\n", 1)[0]):]
 
 
 def secret_prefix(path):

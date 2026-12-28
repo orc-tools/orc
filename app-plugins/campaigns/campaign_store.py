@@ -19,6 +19,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 try:
+    import orc_crypto
+except ImportError:  # pragma: no cover - standalone fallback
+    orc_crypto = None
+
+FILE_DOMAIN = "campaigns:file"
+
+try:
     from . import features
 except ImportError:  # orc-campaign imports this file on its own
     import features
@@ -159,8 +166,11 @@ def _clean_name(name) -> str:
     return clean
 
 
-def _write_atomic(path: Path, data: bytes, mode=0o600):
+def _write_atomic(path: Path, data: bytes, mode=0o600, *, key: bytes | None = None):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if key is not None and orc_crypto is not None:
+        orc_crypto.write_maybe_encrypted_bytes(path, data, FILE_DOMAIN, key)
+        return
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
@@ -176,25 +186,39 @@ def _write_atomic(path: Path, data: bytes, mode=0o600):
                 tmp_path.unlink()
 
 
-def _write_json(path: Path, value):
+def _write_json(path: Path, value, *, key: bytes | None = None):
+    if key is not None and orc_crypto is not None:
+        orc_crypto.write_maybe_encrypted_json(path, value, FILE_DOMAIN, key)
+        return
     _write_atomic(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def _read_json(path: Path, default=None):
+def _read_json(path: Path, default=None, *, key: bytes | None = None):
     try:
         if path.is_symlink() or not path.is_file():
             return default
+        if orc_crypto is not None:
+            raw = path.read_bytes()
+            if orc_crypto.is_encrypted_bytes(raw):
+                return json.loads(orc_crypto.decrypt_bytes(raw, key, FILE_DOMAIN).decode("utf-8"))
+            parsed = json.loads(raw.decode("utf-8"))
+            if orc_crypto.is_envelope(parsed):
+                return orc_crypto.decrypt_json(parsed, key, FILE_DOMAIN)
+            return parsed
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, UnicodeDecodeError):
         return default
 
 
-def _read_text(path: Path, default=""):
+def _read_text(path: Path, default="", *, key: bytes | None = None):
     try:
         if path.is_symlink() or not path.is_file():
             return default
+        if orc_crypto is not None:
+            raw, _ = orc_crypto.read_maybe_encrypted_bytes(path, FILE_DOMAIN, key)
+            return raw.decode("utf-8", errors="replace")
         return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):
         return default
 
 
@@ -536,12 +560,30 @@ def _one_at_a_time(change):
 
 
 class Store:
-    def __init__(self, orc_dir: Path | str, own_model=lambda model: model):
+    def __init__(self, orc_dir: Path | str, own_model=lambda model: model, *, encryption_key=None):
         """``own_model`` gives the release Orc now uses for a model it ships."""
         self.own_model = own_model
+        self.encryption_key = encryption_key
         self.lock = threading.RLock()
         self.orc_dir = Path(orc_dir).expanduser()
         self.root = self.orc_dir / "campaigns"
+
+    def _key(self) -> bytes | None:
+        if callable(self.encryption_key):
+            return self.encryption_key()
+        return self.encryption_key if isinstance(self.encryption_key, (bytes, bytearray)) else None
+
+    def _rj(self, path: Path, default=None):
+        return _read_json(path, default, key=self._key())
+
+    def _wj(self, path: Path, value):
+        _write_json(path, value, key=self._key())
+
+    def _rt(self, path: Path, default=""):
+        return _read_text(path, default, key=self._key())
+
+    def _wa(self, path: Path, data: bytes):
+        _write_atomic(path, data, key=self._key())
 
     def _ensure_root(self):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -573,7 +615,7 @@ class Store:
 
     def load_meta(self, slug: str) -> dict:
         folder = self._require_dir(slug)
-        data = _read_json(folder / CAMPAIGN_JSON)
+        data = self._rj(folder / CAMPAIGN_JSON)
         if not isinstance(data, dict):
             raise not_found(f"Feature '{slug}' metadata is unreadable.")
         return features.public(data)
@@ -582,7 +624,7 @@ class Store:
     def save_meta(self, slug: str, meta: dict) -> dict:
         folder = self._require_dir(slug)
         meta["updatedAt"] = now_iso()
-        _write_json(folder / CAMPAIGN_JSON, features.stored(meta, meta["updatedAt"]))
+        self._wj(folder / CAMPAIGN_JSON, features.stored(meta, meta["updatedAt"]))
         return self.load_meta(slug)
 
     def saved_models(self, slug: str) -> set[str]:
@@ -596,8 +638,8 @@ class Store:
         itself has not changed, so its place in the list stays."""
         meta = self.load_meta(slug)
         if (meta.get("defaultModel") or DEFAULT_MODEL) == old:
-            _write_json(self._require_dir(slug) / CAMPAIGN_JSON,
-                        features.stored({**meta, "defaultModel": new}, meta.get("updatedAt") or now_iso()))
+            self._wj(self._require_dir(slug) / CAMPAIGN_JSON,
+                     features.stored({**meta, "defaultModel": new}, meta.get("updatedAt") or now_iso()))
         state = self.read_automations(slug)
         moved = [item for item in state["items"] if item.get("model") == old]
         for item in moved:
@@ -726,10 +768,10 @@ class Store:
             "diagramSyncedAt": stamp,
         }
         clean_brief = str(brief or "").strip()[:4000]
-        _write_json(folder / CAMPAIGN_JSON, features.stored(meta, stamp))
-        _write_atomic(folder / CONTEXT_MD, _seed_context(clean_name, clean_repos, norm_linear, seed_context, brief=clean_brief).encode("utf-8"))
-        _write_atomic(folder / DECISIONS_MD, _seed_decisions(clean_name).encode("utf-8"))
-        _write_atomic(folder / DIAGRAMS_DIR / "flow.mmd", _starter_mermaid(clean_name, clean_repos, norm_linear).encode("utf-8"))
+        self._wj(folder / CAMPAIGN_JSON, features.stored(meta, stamp))
+        self._wa(folder / CONTEXT_MD, _seed_context(clean_name, clean_repos, norm_linear, seed_context, brief=clean_brief).encode("utf-8"))
+        self._wa(folder / DECISIONS_MD, _seed_decisions(clean_name).encode("utf-8"))
+        self._wa(folder / DIAGRAMS_DIR / "flow.mmd", _starter_mermaid(clean_name, clean_repos, norm_linear).encode("utf-8"))
 
         items = []
         if enable_presets:
@@ -739,8 +781,8 @@ class Store:
                 if not norm_linear and preset.get("action") in ("linear_update", "linear_gap_alert"):
                     continue
                 items.append(self._preset_item(preset, stamp))
-        _write_json(folder / AUTOMATIONS_JSON, {"items": items, "drafts": [], "firedEvents": {}})
-        _write_json(folder / CHAT_JSON, {"turns": []})
+        self._wj(folder / AUTOMATIONS_JSON, {"items": items, "drafts": [], "firedEvents": {}})
+        self._wj(folder / CHAT_JSON, {"turns": []})
         return self.detail(candidate)
 
     def _preset_item(self, preset: dict, stamp: str | None = None) -> dict:
@@ -767,7 +809,7 @@ class Store:
 
     def read_context(self, slug: str) -> str:
         folder = self._require_dir(slug)
-        return _read_text(folder / CONTEXT_MD)
+        return self._rt(folder / CONTEXT_MD)
 
     @_one_at_a_time
     def save_context(self, slug: str, text: str) -> str:
@@ -777,7 +819,7 @@ class Store:
         raw = text.encode("utf-8")
         if len(raw) > CONTEXT_MAX_BYTES:
             raise invalid("context.md exceeds 256 KB.")
-        _write_atomic(folder / CONTEXT_MD, raw)
+        self._wa(folder / CONTEXT_MD, raw)
         meta = self.load_meta(slug)
         meta["contextUpdatedAt"] = now_iso()
         self.save_meta(slug, meta)
@@ -797,14 +839,14 @@ class Store:
 
     def read_decisions_text(self, slug: str) -> str:
         folder = self._require_dir(slug)
-        return _read_text(folder / DECISIONS_MD)
+        return self._rt(folder / DECISIONS_MD)
 
     @_one_at_a_time
     def save_decisions_text(self, slug: str, text: str) -> list[dict]:
         folder = self._require_dir(slug)
         if not isinstance(text, str):
             raise invalid("Decisions must be text.")
-        _write_atomic(folder / DECISIONS_MD, text.encode("utf-8"))
+        self._wa(folder / DECISIONS_MD, text.encode("utf-8"))
         self.save_meta(slug, self.load_meta(slug))
         return parse_decisions(text)
 
@@ -842,7 +884,7 @@ class Store:
             rows.append({
                 "name": path.name,
                 "kind": "html" if path.suffix == ".html" else "mermaid",
-                "content": path.read_text(encoding="utf-8", errors="replace"),
+                "content": self._rt(path),
                 "updatedAt": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
             })
         return rows
@@ -857,7 +899,7 @@ class Store:
         return {
             "name": name,
             "kind": "html" if name.endswith(".html") else "mermaid",
-            "content": path.read_text(encoding="utf-8", errors="replace"),
+            "content": self._rt(path),
         }
 
     @_one_at_a_time
@@ -872,7 +914,7 @@ class Store:
         folder = self._require_dir(slug)
         diag_dir = folder / DIAGRAMS_DIR
         diag_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _write_atomic(diag_dir / name, raw)
+        self._wa(diag_dir / name, raw)
         meta = self.load_meta(slug)
         meta["diagramSyncedAt"] = now_iso()
         self.save_meta(slug, meta)
@@ -880,7 +922,7 @@ class Store:
 
     def read_automations(self, slug: str) -> dict:
         folder = self._require_dir(slug)
-        data = _read_json(folder / AUTOMATIONS_JSON)
+        data = self._rj(folder / AUTOMATIONS_JSON)
         if not isinstance(data, dict):
             return {"items": [], "drafts": [], "firedEvents": {}}
         return {
@@ -897,7 +939,7 @@ class Store:
             "drafts": list(data.get("drafts") or [])[:DRAFTS_LIMIT],
             "firedEvents": dict(data.get("firedEvents") or {}),
         }
-        _write_json(folder / AUTOMATIONS_JSON, payload)
+        self._wj(folder / AUTOMATIONS_JSON, payload)
         return payload
 
     @_one_at_a_time
@@ -1030,7 +1072,7 @@ class Store:
 
     def read_chat(self, slug: str) -> list[dict]:
         folder = self._require_dir(slug)
-        data = _read_json(folder / CHAT_JSON, {})
+        data = self._rj(folder / CHAT_JSON, {})
         if isinstance(data, dict) and isinstance(data.get("turns"), list):
             return list(data["turns"])
         return []
@@ -1051,7 +1093,7 @@ class Store:
         turns = self.read_chat(slug)
         turns.append(turn)
         turns = turns[-CHAT_LIMIT:]
-        _write_json(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
+        self._wj(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
         return turn
 
     @_one_at_a_time
@@ -1063,7 +1105,7 @@ class Store:
         for key in ("text", "cards", "pending", "error", "model", "effort"):
             if key in changes and changes[key] is not None:
                 target[key] = changes[key]
-        _write_json(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
+        self._wj(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
         return target
 
     @_one_at_a_time
@@ -1103,7 +1145,7 @@ class Store:
     def resolve_linked_runs(self, slug: str, runs_dir: Path | str | None = None) -> tuple[list[dict], dict, list[dict]]:
         meta = self.load_meta(slug)
         explicit = list(meta.get("linkedRuns") or [])
-        repos = set(meta.get("repos") or [])
+        repos = {features.real(repo) for repo in meta.get("repos") or []}
         by_id = {}
         available = []
         for rid, rmeta, mpath in self._run_metadata(runs_dir):
@@ -1128,7 +1170,7 @@ class Store:
             }
             if is_linked:
                 by_id[rid] = row
-            elif (not repos or row["repoPath"] in repos) and rmeta.get("route") != "orchestration-worker":
+            elif (not repos or features.real(row["repoPath"]) in repos) and rmeta.get("route") != "orchestration-worker":
                 available.append(row)
         # Include explicit run IDs whose directory may not exist yet or was archived
         for rid in explicit:

@@ -714,7 +714,12 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     number.className = 'terminal-tab-number';
     number.textContent = String(item.number);
     select.append(number);
-    if (item.label && item.label !== String(item.number)) select.append(item.label);
+    if (item.label && item.label !== String(item.number)) {
+      const name = document.createElement('span');
+      name.className = 'terminal-tab-name';
+      name.textContent = item.label;
+      select.append(name);
+    }
     row.append(select, close);
     return row;
   }
@@ -828,28 +833,48 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
   });
   bindContextMenu(tabMenu, closeTabMenu);
 
-  // herdr pushes its tabs on every change, agent status included, so the
-  // strip is rebuilt often: focus stays on the same tab's control, or moves
-  // to the shown tab when that one has gone.
-  function renderHerdrStrip(strip) {
+  const strip = $('run-terminal-tabs');
+
+  // herdr pushes its tabs on every change, agent status included. WebKit
+  // resets scrollLeft on replacement, so keep a swipe to other tabs unless
+  // the selection changed. Keyboard focus takes priority over both.
+  function renderHerdrStrip() {
     const focused = strip.contains(document.activeElement) ? document.activeElement.getAttribute('data-key') : null;
+    const previous = strip.querySelector('.terminal-tab.active button')?.dataset.key;
+    const left = strip.scrollLeft;
     strip.replaceChildren(...herdrTabs.map(herdrItem), ...tabs.filter(tab => tab.kind === 'shell').map(shellItem));
     $('run-terminal-new').hidden = false;
     $('run-terminal-new').setAttribute('label', hintedLabel('New tab', shortcutKeyLabel('Mod+T')));
-    if (!focused) return;
-    const buttons = strip.querySelectorAll('button');
-    const find = key => [...buttons].find(button => button.getAttribute('data-key') === key);
     const shownKey = active?.kind === 'herdr'
       ? `herdr:${herdrTabs.find(item => item.focused)?.id}:select` : `shell:${active?.index}:select`;
+    if (!focused) {
+      if (shownKey !== previous) revealTab();
+      else if (left) strip.scrollLeft = left;
+      return;
+    }
+    const buttons = strip.querySelectorAll('button');
+    const find = key => [...buttons].find(button => button.getAttribute('data-key') === key);
     (find(focused) || find(shownKey) || $('run-terminal-new')).focus();
   }
 
+  // Keep the whole tab, including Close, in view when Send output appears
+  // or the phone turns. Scroll only the strip, never Chat behind it.
+  function revealTab() {
+    if (!strip.clientWidth || strip.scrollWidth <= strip.clientWidth) return;
+    const tab = strip.querySelector('.terminal-tab:focus-within') || strip.querySelector('.terminal-tab.active');
+    if (!tab) return;
+    const box = tab.getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    if (box.left < bounds.left) strip.scrollLeft += Math.floor(box.left - bounds.left);
+    else if (box.right > bounds.right) strip.scrollLeft += Math.ceil(box.right - bounds.right);
+  }
+  new ResizeObserver(revealTab).observe(strip);
+
   function renderStrip() {
     if (renamingHolds()) return;
-    const strip = $('run-terminal-tabs');
-    if (herdrMode()) { renderHerdrStrip(strip); return; }
+    if (herdrMode()) { renderHerdrStrip(); return; }
     strip.replaceChildren(...tabs.map(shellItem));
-    strip.querySelector('.terminal-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    revealTab();
     $('run-terminal-new').setAttribute('label', 'New shell tab');
   }
 
@@ -1671,6 +1696,9 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     setStageInert(on);
     syncToggle();
     renderTree();
+    // WebKit can shift the strip while swapping the stage controls even
+    // when the final width is unchanged (so ResizeObserver won't fire).
+    revealTab();
     scheduleFit();
   }
 

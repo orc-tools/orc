@@ -1,7 +1,6 @@
 """Incremental, thread-owned async question discovery from Codex rollouts."""
 
 import collections
-from contextlib import closing
 import hashlib
 import json
 import os
@@ -12,8 +11,10 @@ import threading
 import time
 
 import codex_accounts
+import sqlite_cache
 
 THREAD_ID = re.compile(r"[0-9a-fA-F-]{36}\Z")
+RESPONSE_ITEM = re.compile(rb'^\s*\{(?:"timestamp"\s*:\s*"[^"]*"\s*,\s*)?"type"\s*:\s*"response_item"')
 READ_BUDGET = 2 * 1024 * 1024
 LINE_LIMIT = 1024 * 1024
 _cache = collections.OrderedDict()
@@ -58,20 +59,33 @@ def rollout_home(thread_id):
     return None, None
 
 
+def thread_client(thread_id):
+    """Use the account that indexed the thread, or the default for a new thread."""
+    from codex_rpc import Client
+    home, _ = rollout_home(thread_id)
+    return Client(home=home)
+
+
 def rollout_path(thread_id):
     """The rollout file Codex indexed for this thread, or None."""
     return rollout_home(thread_id)[1]
 
 
+# The account, question and subagent lookups all use the same thread index.
+THREAD_INDEX = sqlite_cache.ReadCache(databases=8, entries=512)
+
+
+def thread_databases(home):
+    return sorted(home.glob("state_*.sqlite"), reverse=True)[:3]
+
+
 def _rollout(home, thread_id):
     # The indexed lookup avoids walking every session directory on each poll.
-    for db in sorted(home.glob("state_*.sqlite"), reverse=True)[:3]:
+    for db in thread_databases(home):
         try:
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
-                row = conn.execute("SELECT rollout_path FROM threads WHERE id = ?",
-                                   (thread_id,)).fetchone()
-            if row:
-                path = Path(row[0]).resolve()
+            rows = THREAD_INDEX.rows(db, "SELECT rollout_path FROM threads WHERE id = ? LIMIT 1", (thread_id,))
+            if rows:
+                path = Path(rows[0][0]).resolve()
                 if path.is_relative_to((home / "sessions").resolve()):
                     return path
         except (OSError, sqlite3.Error, ValueError):
@@ -82,6 +96,7 @@ def _rollout(home, thread_id):
 class Reader:
     def __init__(self, thread_id):
         self.thread_id = thread_id
+        self.home = None
         self.path = None
         self.identity = None
         self.offset = 0
@@ -156,14 +171,17 @@ class Reader:
                             self.answered.append({"id": q["id"], "version": q["version"]})
                             del self.questions[q["id"]]
 
-    def poll(self, home, *, headless=False):
+    def poll(self, *, headless=False, inspection=False):
+        # Chat polls again. A one-shot status request needs to distinguish a
+        # partial read from a complete log with no outstanding questions.
+        incomplete = {"questions": [], "incomplete": True} if inspection else None
         if self.path is None:
             if time.monotonic() < self.next_lookup:
-                return None
+                return incomplete
             self.next_lookup = time.monotonic() + 10
-            self.path = _rollout(home, self.thread_id)
+            self.home, self.path = rollout_home(self.thread_id)
             if self.path is None:
-                return None
+                return incomplete
         try:
             with self.path.open("rb") as stream:
                 stat = os.fstat(stream.fileno())
@@ -176,7 +194,7 @@ class Reader:
                     self.discard_line = False
                     self.identity = identity
                 stream.seek(self.offset)
-                remaining = READ_BUDGET
+                remaining = READ_BUDGET * (4 if inspection else 1)
                 while remaining > 0:
                     line = stream.readline(min(LINE_LIMIT, remaining))
                     if not line:
@@ -192,26 +210,36 @@ class Reader:
                     if self.discard_line:
                         self.discard_line = False
                         continue
+                    # Skip tool output without decoding it. Escaped names and
+                    # wide-character JSON still go through the normal parser.
+                    if RESPONSE_ITEM.match(line):
+                        continue
+                    if (b'Message"' not in line
+                            and b'"session_meta"' not in line and b'"task_complete"' not in line
+                            and b'"turn_aborted"' not in line and b'\\u' not in line and b'\0' not in line):
+                        continue
                     try:
                         record = json.loads(line)
                         if isinstance(record, dict):
                             self.event(record)
                     except (ValueError, TypeError):
                         continue
-                if self.offset < os.fstat(stream.fileno()).st_size:
-                    return None  # Never advertise an old question before reading its reply.
+                if self.discard_line or self.offset < os.fstat(stream.fileno()).st_size:
+                    return incomplete  # Never advertise an old question before reading its reply.
         except OSError:
             self.path = None
-            return None
+            return incomplete
         if not self.questions:
             return None
+        if inspection:
+            return {"questions": list(self.questions.values())}
         from codex_rpc import loaded_threads
         return {"harness": "codex", "threadId": self.thread_id, "kind": "async",
-                "replyMode": "inline" if headless or self.thread_id in loaded_threads(home) else "terminal", "questions": list(self.questions.values()),
+                "replyMode": "inline" if headless or self.thread_id in loaded_threads(self.home) else "terminal", "questions": list(self.questions.values()),
                 "acknowledged": list(self.answered)}
 
 
-def pending(meta):
+def pending(meta, *, inspection=False):
     thread_id = meta.get("codexThreadId")
     if not isinstance(thread_id, str) or not THREAD_ID.fullmatch(thread_id):
         return None
@@ -222,7 +250,7 @@ def pending(meta):
         _cache.move_to_end(key)
         while len(_cache) > 128:
             _cache.popitem(last=False)
-        return reader.poll(home, headless=meta.get("sessionBackend") == "headless")
+        return reader.poll(headless=meta.get("sessionBackend") == "headless", inspection=inspection)
 
 
 def validate_reply(question, data):
@@ -259,7 +287,7 @@ def _save_replies(run_dir, state):
 
 
 def answer(meta, run_dir, data, *, headless_send=None):
-    from codex_rpc import Client, RpcError, RpcRejected
+    from codex_rpc import RpcError, RpcRejected
 
     with _reply_lock:
         if meta.get("harness") != "codex" or meta.get("status") in ("complete", "merged", "merged-to-parent", "cancelled"):
@@ -298,7 +326,7 @@ def answer(meta, run_dir, data, *, headless_send=None):
                 return error[0], {"error": error[1], "retryable": True}
             return 202, {"state": "sending", "questionId": q["id"], "version": key}
         try:
-            with Client() as client:
+            with thread_client(question["threadId"]) as client:
                 turns = client.call("thread/turns/list", {"threadId": question["threadId"],
                     "limit": 1, "itemsView": "summary"}).get("data", [])
                 active = next((turn for turn in turns if turn.get("status") == "inProgress"), None)

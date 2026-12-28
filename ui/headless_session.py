@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import fcntl
 import gzip
 import json
@@ -55,6 +56,8 @@ ERROR_CHARS = 300
 START_SLACK_SECONDS = 2.0
 START_WINDOW_SECONDS = 30.0
 INTERRUPT_GRACE_SECONDS = 5.0
+# How long SIGTERM, and then SIGKILL, get to end a turn that ignored that.
+FORCE_GRACE_SECONDS = 2.0
 ORC_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STEER_HOOK = os.path.join(ORC_ROOT, "bin", "orc-chat-steer")
 HOOK_POLICY = os.path.join(ORC_ROOT, "bin", "orc-hook-policy")
@@ -323,7 +326,7 @@ _SESSION_ENV = re.compile(
     r"HERDR_\w*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CONFIG_DIR|AI_AGENT"
     r"|CLAUDE_CODE_(?:ENTRYPOINT|EXECPATH|CHILD_SESSION|MESSAGING_\w+|SESSION_\w+)"
     r"|CODEX_THREAD_ID|CODEX_SANDBOX\w*|ORC_RESCUE_TOKEN|ORC_HIGH_POWER|ORC_LOW_POWER|ORC_POWER_RUN"
-    r"|ORC_TEST_RETRY_GUIDANCE")
+    r"|ORC_TEST_RETRY_GUIDANCE|ORC_RUN_INSPECTION")
 
 # Print mode labels its requests sdk-cli, which Claude's five-hour window
 # charges at roughly 1.8x a custom label for the same work
@@ -410,9 +413,14 @@ def _locked(run_dir, name=".lock"):
 def after_exit(run_dir):
     """Exclude a new turn while disposing of a finished turn's copies."""
     with _locked(run_dir, ".turn.lock"):
-        state = _read_state(run_dir)
-        yield bool(state and state.get("runId") == os.path.basename(run_dir)
-                   and state.get("status") == "exited" and "cleanupMembers" not in state)
+        yield turn_exited(run_dir)
+
+
+def turn_exited(run_dir):
+    """Whether the latest turn is over. Only `after_exit` keeps it that way."""
+    state = _read_state(run_dir)
+    return bool(state and state.get("runId") == os.path.basename(run_dir)
+                and state.get("status") == "exited" and "cleanupMembers" not in state)
 
 
 def _read_state(run_dir):
@@ -486,6 +494,10 @@ _MATCHED_TURNS_LOCK = threading.Lock()
 MATCHED_TURN_SECONDS = 30.0
 
 
+def _turn_start_matches(spawned, started):
+    return spawned - START_SLACK_SECONDS <= started <= spawned + START_WINDOW_SECONDS
+
+
 def _turn_process_alive(state, reuse_match=False):
     """Whether the turn's own process still runs. `reuse_match` lets a
     read that only reports state skip the process table while a recent
@@ -516,8 +528,7 @@ def _turn_process_alive(state, reuse_match=False):
         # process on the same conversation.
         return True
     started, zombie = seen
-    alive = (not zombie and spawned - START_SLACK_SECONDS <= started
-             <= spawned + START_WINDOW_SECONDS)
+    alive = not zombie and _turn_start_matches(spawned, started)
     with _MATCHED_TURNS_LOCK:
         if alive:
             if len(_MATCHED_TURNS) >= 256:
@@ -619,6 +630,16 @@ def _tail(path, limit):
         return None
 
 
+def turn_log_lines(run_dir, turn):
+    """The raw lines of one turn's log, packed or not."""
+    path = _path(run_dir, _turn_name(turn, "jsonl"))
+    try:
+        with (open(path, "rb") if os.path.exists(path) else gzip.open(path + ".gz", "rb")) as handle:
+            yield from handle
+    except (OSError, EOFError):
+        return
+
+
 def _last_line(path):
     data = _tail(path, 64 * 1024)
     if data is None:
@@ -628,6 +649,22 @@ def _last_line(path):
         if line.strip():
             return line.strip()[:ERROR_CHARS]
     return None
+
+
+def _never_ran(run_dir, state):
+    """Whether Orc died after it saved this ended turn and before its agent got
+    the prompt. A warm worker prints a line for every message it takes."""
+    log, err = (_path(run_dir, _turn_name(state["turn"], suffix)) for suffix in ("jsonl", "err"))
+    if not state.get("warmWorker"):
+        return _last_line(err) == NEVER_RAN
+    return state.get("exitCode") is None and _last_line(log) is None and _last_line(err) is None
+
+
+def nothing_ran(run_dir):
+    """Whether no agent was ever given this run's first prompt."""
+    turn = turn_state(run_dir)
+    return turn is None or bool(turn.get("neverRan")) and all(
+        _last_line(_path(run_dir, _turn_name(number, "err"))) == NEVER_RAN for number in range(1, turn["turn"]))
 
 
 def _provider_error(raw):
@@ -647,21 +684,38 @@ def _provider_error(raw):
     return kind if isinstance(kind, str) else None
 
 
-def _log_outcome(path, agent=None):
-    """(failed, message) from a turn's own JSONL, or (None, None) when it
-    never reported an ending. Used when no reaper saw the exit code."""
-    data = _tail(path, 256 * 1024)
-    if data is None:
-        return None, None
-    lines = data.decode("utf-8", "replace").splitlines()
-    provider_outcome = getattr(harnesses.get(agent), "turn_event_outcome", None) if agent else None
-    for line in reversed(lines):
+def turn_events(folder, turn):
+    """The provider's JSON events, skipping incomplete lines during a turn."""
+    path = _path(folder, _turn_name(turn, "jsonl"))
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return []
+    events = []
+    for line in lines:
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
+def _last_events(path):
+    for line in reversed((_tail(path, 256 * 1024) or b"").decode("utf-8", "replace").splitlines()):
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _log_outcome(path, agent=None):
+    """(failed, message) from a turn's own JSONL, or (None, None) when it
+    never reported an ending. Used when no reaper saw the exit code."""
+    provider_outcome = getattr(harnesses.reader(agent), "turn_event_outcome", None) if agent else None
+    for event in _last_events(path):
         if provider_outcome is not None:
             outcome = provider_outcome(event)
             if outcome is not None:
@@ -748,6 +802,8 @@ def exit_recorded(run_dir):
 
 
 def _record_exit(run_dir, turn, pid, code):
+    # Keep state locked through capture so the next dispatch cannot claim
+    # an unfinished worker. Stop owns .turn.lock while waiting for this exit.
     with _locked(run_dir):
         state = _read_state(run_dir)
         if not state or state.get("turn") != turn or state.get("pid") != pid:
@@ -755,10 +811,44 @@ def _record_exit(run_dir, turn, pid, code):
         now = _now_iso()
         state.update(status="exited", exitCode=code, endedAt=now, idleAt=now)
         _write_state(run_dir, state)
-    with contextlib.suppress(Exception):
-        import run_diff
-        run_diff.record_turn_diff(run_dir)
-    return True
+        with contextlib.suppress(Exception):
+            import run_diff
+            run_diff.record_turn_diff(run_dir)
+        # Ship may save a diff mid-turn. Only the reaper has a terminal event.
+        if code == 0 and state.get("userTurn") == turn and not state.get("interruptedAt"):
+            with contextlib.suppress(Exception):
+                log = _path(run_dir, _turn_name(turn, "jsonl"))
+                if _log_outcome(log, state.get("harness"))[0] is False:
+                    import turn_versions
+                    terminal = next((e.get("result") for e in _last_events(log)
+                                     if e.get("type") == "result" or e.get("event") == "result"), None)
+                    if isinstance(terminal, dict):
+                        terminal = terminal.get("response")
+                    turn_versions.capture(run_dir, state, terminal=terminal)
+        return True
+
+
+# The agent's own process waits here until Orc has saved its pid. When Orc dies
+# first the pipe closes, `read` fails and no agent runs, so a restart never
+# finds a run idle whose agent is at work. The turn's error log then says so.
+NEVER_RAN = "Orc closed before the agent started."
+_START_GATE = 'read -r _ </dev/fd/"$1" || { echo "$2" >&2; exit 125; }; shift 2; exec "$@"'
+
+
+def _start_held(popen, argv, *, env, **options):
+    """Start ``argv`` held at the gate: ``(process, gate)``. A byte written to
+    ``gate`` lets the agent run; closing it without one ends the process."""
+    if shutil.which(argv[0], path=env.get("PATH")) is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
+    held, gate = os.pipe()
+    try:
+        return popen(["/bin/sh", "-c", _START_GATE, "orc-turn", str(held), NEVER_RAN, *argv],
+                     env=env, pass_fds=(held,), **options), gate
+    except BaseException:
+        os.close(gate)
+        raise
+    finally:
+        os.close(held)
 
 
 @contextlib.contextmanager
@@ -840,18 +930,14 @@ def interrupt_for_message(run_dir):
     # that allows for that says whether Claude has replied.
     replied = (bool(replied_background_tasks(log)) if state.get("harness") == "claude"
                else _log_outcome(log, state.get("harness"))[0] is False)
-    outcome = interrupt(run_dir)
-    if outcome != "stopped" or replied:
-        return outcome
-    with _locked(run_dir):
-        current = _read_state(run_dir)
-        if current and all(current.get(key) == state.get(key) for key in ("turn", "pid")):
-            # A turn Orc started on its own carries no message of the user's.
-            own = [turn] if current.get("userTurn", turn) == turn else []
-            current["unansweredTurns"] = [*(current.get("carriedTurns") or []), *own]
-            with contextlib.suppress(OSError):
-                _write_state(run_dir, current)
-    return outcome
+    # Saved with the interrupt itself: the message taking this turn's place is
+    # lost if Orc dies before its turn starts, and what is left has to say so.
+    note = {"interruptedFor": "message"}
+    if not replied:
+        # A turn Orc started on its own carries no message of the user's.
+        own = [turn] if state.get("userTurn", turn) == turn else []
+        note["unansweredTurns"] = [*(state.get("carriedTurns") or []), *own]
+    return interrupt(run_dir, expect=(turn, state.get("pid")), note=note)
 
 
 def _ended_epoch(state, fallback):
@@ -943,6 +1029,14 @@ def _check_running(run_dir):
     return False
 
 
+def _ship_review_running(run_dir, meta):
+    from run_lifecycle import SHIP_GATE_PHASES
+    if meta.get("phase") not in SHIP_GATE_PHASES:
+        return False
+    import local_review
+    return local_review.in_progress(run_dir)
+
+
 def settles_background_tasks(run_dir, meta=None, *, pending_question=None):
     """Whether background tasks still running after a Claude reply are leftover
     work to settle rather than an active wait that will wake Claude back up."""
@@ -950,7 +1044,7 @@ def settles_background_tasks(run_dir, meta=None, *, pending_question=None):
         meta = _read_run_meta(run_dir)
     if (meta.get("status") == "awaiting-gate" and meta.get("phase") != "done"
             and not meta.get("outcome") and not meta.get("pendingQuestion")
-            and _check_running(run_dir)):
+            and (_check_running(run_dir) or _ship_review_running(run_dir, meta))):
         return False
     if (meta.get("status") in _BACKGROUND_SETTLE_STATUSES
             or meta.get("phase") == "done"
@@ -1058,7 +1152,8 @@ def steer_turn(run_dir, text, item):
     warm Claude worker this process owns, and return True. Otherwise send
     nothing and return False: the caller queues it for bin/orc-chat-steer
     and the end-of-turn flush. ``item`` is the follow-up queue entry the
-    message goes back to the queue as if the worker never takes it."""
+    message goes back to the queue as if the worker never takes it. The
+    caller holds the queue's lock."""
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
         state = _read_state(run_dir)
         if _steerable(state):
@@ -1076,21 +1171,28 @@ def steer_refusal(run_dir):
 
 
 def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen, turn_base=None,
-               user_turn=True, on_exit=None, warm=False, session_id=None, account=None):
+               user_turn=True, on_exit=None, warm=False, session_id=None, account=None, continuation_start=False,
+               on_recorded=None, on_line=None, review_process=None):
     """Start the run's next turn and return its state. Raises HeadlessBusy
     while the current turn is still running. The reaper calls ``on_exit(run_dir)``
     after saving the current turn's exit and diff, outside its state locks.
+    The optional on_recorded callback runs under the launch locks after the
+    state is saved but before the process or warm prompt is released.
+    A cold turn can observe each stdout line as it arrives via ``on_line``.
 
     A turn Orc starts on its own (``user_turn=False``: a Ship gate reminder, a
     main-moved notice, a rescue) carries on the user's last turn, so it keeps
     that turn's "Last code change" baseline and is recorded in ``orcTurns``."""
     if not os.path.isdir(cwd):
         raise HeadlessError("launch directory does not exist: " + cwd, "no_cwd")
-    use_warm = (agent == "claude" and popen is subprocess.Popen
+    use_warm = (on_line is None and agent == "claude" and popen is subprocess.Popen
                 and (warm == "force" or (bool(warm) and claude_warm_worker.enabled())))
     if not use_warm:
         claude_warm_worker.retire(run_dir, wait=True)
     with _locked(run_dir, ".turn.lock"), _locked(run_dir):
+        from run_lifecycle import continuation_locked
+        if continuation_locked(_read_run_meta(run_dir), starting=continuation_start):
+            raise HeadlessError("Check the linked continuation before starting a turn.", "continuation")
         with _IDLE_TURNS_LOCK:
             _IDLE_TURNS.pop(run_dir, None)
         previous = _read_state(run_dir)
@@ -1098,6 +1200,14 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
                 previous.get("status") == "running" and _turn_process_alive(previous))):
             raise HeadlessBusy()
         turn = (previous or {}).get("turn", 0) + 1
+        meta = _read_run_meta(run_dir) or {}
+        if "turnStart" in meta:
+            import turn_versions
+            try:
+                turn_versions.validate_checkout(meta, cwd)
+            except turn_versions.Unavailable as exc:
+                raise HeadlessError(str(exc), "no_cwd") from exc
+        starting_build = user_turn and not meta.get("branch")
         if not user_turn:
             turn_base = None
         elif turn_base is None:
@@ -1114,45 +1224,70 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
         with open(prompt_path, "w") as handle:
             handle.write(prompt)
         if use_warm:
-            try:
-                open(log_path, "wb").close()
-                open(err_path, "wb").close()
-                warm_log_name = "warm-%03d.jsonl" % turn
-                warm_err_name = "warm-%03d.err" % turn
-                worker, log_offset, err_offset, reused = claude_warm_worker.dispatch(
-                    run_dir, turn=turn, argv=argv, prompt=prompt, cwd=cwd, env=env,
-                    session_id=session_id, popen=popen,
-                    warm_log_name=warm_log_name, warm_log_path=_path(run_dir, warm_log_name),
-                    warm_err_name=warm_err_name, warm_err_path=_path(run_dir, warm_err_name))
-            except Exception:
-                for path in (prompt_path, log_path, err_path):
+            warm_log_name = "warm-%03d.jsonl" % turn
+            warm_err_name = "warm-%03d.err" % turn
+            turn_started = time.time()
+            recorded = False
+
+            def forget_turn():
+                if recorded and previous is None:
+                    os.unlink(_path(run_dir, STATE_FILE))
+                elif recorded:
+                    _write_state(run_dir, previous)
+                for path in (prompt_path, log_path, err_path,
+                             _path(run_dir, warm_log_name), _path(run_dir, warm_err_name)):
                     with contextlib.suppress(OSError):
                         os.unlink(path)
-                raise
-            turn_started = time.time()
-            state = {"schemaVersion": 1, "runId": os.path.basename(os.path.normpath(run_dir)),
-                     "harness": agent, "turn": turn, "pid": worker.pid,
-                     "spawnedAt": worker.spawned_at, "startedAt": _now_iso(),
-                     "status": "running", "exitCode": None,
-                     "warmWorker": True, "warmLog": worker.warm_log_name,
-                     "warmOffset": log_offset, "warmErr": worker.warm_err_name,
-                     "warmErrOffset": err_offset}
-            idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
-            if isinstance(idle_at, str) and idle_at:
-                state["idleAt"] = idle_at
-            state.update(_turn_origin(previous, turn, turn_started, user_turn), **_carried_turns(previous))
-            try:
-                _write_state(run_dir, state)
-            except OSError as error:
-                if not reused:
-                    claude_warm_worker.rollback_spawn(run_dir, worker)
-                else:
-                    claude_warm_worker.retire(run_dir, wait=False)
-                raise HeadlessError("could not record the turn: %s" % error, "state_failed")
+
+            while True:
+                try:
+                    open(log_path, "wb").close()
+                    open(err_path, "wb").close()
+                    worker, log_offset, err_offset, reused = claude_warm_worker.dispatch(
+                        run_dir, turn=turn, argv=argv, cwd=cwd, env=env,
+                        session_id=session_id, popen=popen,
+                        warm_log_name=warm_log_name, warm_log_path=_path(run_dir, warm_log_name),
+                        warm_err_name=warm_err_name, warm_err_path=_path(run_dir, warm_err_name))
+                except Exception:
+                    forget_turn()
+                    raise
+                state = {"schemaVersion": 1, "runId": os.path.basename(os.path.normpath(run_dir)),
+                         "harness": agent, "turn": turn, "pid": worker.pid,
+                         "spawnedAt": worker.spawned_at, "startedAt": _now_iso(),
+                         "status": "running", "exitCode": None,
+                         "warmWorker": True, "warmLog": worker.warm_log_name,
+                         "warmOffset": log_offset, "warmErr": worker.warm_err_name,
+                         "warmErrOffset": err_offset}
+                idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
+                if isinstance(idle_at, str) and idle_at:
+                    state["idleAt"] = idle_at
+                state.update(_turn_origin(previous, turn, turn_started, user_turn), **_carried_turns(previous))
+                if starting_build:
+                    state["beforeBuild"] = True
+                try:
+                    _write_state(run_dir, state)
+                except OSError as error:
+                    if not reused:
+                        claude_warm_worker.rollback_spawn(run_dir, worker)
+                    else:
+                        claude_warm_worker.retire(run_dir, wait=False)
+                    forget_turn()
+                    raise HeadlessError("could not record the turn: %s" % error, "state_failed")
+                recorded = True
+                if on_recorded:
+                    on_recorded(state)
+                unsent = worker.send_prompt(prompt)
+                if unsent is None:
+                    break
+                claude_warm_worker.retire(run_dir, wait=True, join_thread=False)
+                if reused:
+                    continue  # the idle worker had just ended: use a new one
+                forget_turn()
+                raise HeadlessError("could not send prompt to %s: %s" % (argv[0], unsent), "spawn_failed")
             if turn_base is not None:
                 with contextlib.suppress(Exception):
                     import run_diff
-                    run_diff.commit_turn_base(run_dir, turn_base)
+                    run_diff.commit_turn_base(run_dir, turn_base, turn=turn)
             worker.activate_turn(turn=turn, turn_log_path=log_path, turn_err_path=err_path,
                                  on_exit=on_exit)
             return state
@@ -1163,9 +1298,9 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
             with _prompt_input(prompt_path, module) as stdin, open(log_path, "wb") as stdout, \
                     open(err_path, "wb") as stderr, \
                     harness_accounts.prepare_launch(agent, selected_account):
-                process = popen(argv, stdin=stdin, stdout=stdout, stderr=stderr,
-                                cwd=cwd, env=env, start_new_session=True,
-                                close_fds=True)
+                output = stdout if on_line is None else subprocess.PIPE
+                process, gate = _start_held(popen, argv, stdin=stdin, stdout=output, stderr=stderr,
+                                            cwd=cwd, env=env, start_new_session=True)
         except (OSError, RuntimeError) as error:
             # Left behind, they would read as a newer turn than state.json names.
             # A harness's account switch fails with a RuntimeError.
@@ -1173,37 +1308,81 @@ def start_turn(run_dir, *, agent, argv, prompt, cwd, env, popen=subprocess.Popen
                 with contextlib.suppress(OSError):
                     os.unlink(path)
             raise HeadlessError("could not start %s: %s" % (argv[0], error), "spawn_failed")
-        state = {"schemaVersion": 1, "runId": os.path.basename(os.path.normpath(run_dir)),
-                 "harness": agent, "turn": turn, "pid": process.pid,
-                 "spawnedAt": spawned, "startedAt": _now_iso(),
-                 "status": "running", "exitCode": None}
-        idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
-        if isinstance(idle_at, str) and idle_at:
-            state["idleAt"] = idle_at
-        state.update(_turn_origin(previous, turn, spawned, user_turn), **_carried_turns(previous))
         try:
-            _write_state(run_dir, state)
-        except OSError as error:
-            # An untracked turn would let the next message start a second one.
-            with contextlib.suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=2)
-            raise HeadlessError("could not record the turn: %s" % error, "state_failed")
-        if turn_base is not None:
-            with contextlib.suppress(Exception):
-                import run_diff
-                run_diff.commit_turn_base(run_dir, turn_base)
+            state = {"schemaVersion": 1, "runId": os.path.basename(os.path.normpath(run_dir)),
+                     "harness": agent, "turn": turn, "pid": process.pid,
+                     "spawnedAt": spawned, "startedAt": _now_iso(),
+                     "status": "running", "exitCode": None}
+            idle_at = (previous or {}).get("endedAt") or (previous or {}).get("idleAt")
+            if isinstance(idle_at, str) and idle_at:
+                state["idleAt"] = idle_at
+            state.update(_turn_origin(previous, turn, spawned, user_turn), **_carried_turns(previous))
+            if starting_build:
+                state["beforeBuild"] = True
+            try:
+                _write_state(run_dir, state)
+            except OSError as error:
+                # Still held at the gate, so the agent never saw the prompt.
+                with contextlib.suppress(OSError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=2)
+                for path in (prompt_path, log_path, err_path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                raise HeadlessError("could not record the turn: %s" % error, "state_failed")
+            if turn_base is not None:
+                with contextlib.suppress(Exception):
+                    import run_diff
+                    run_diff.commit_turn_base(run_dir, turn_base, turn=turn)
+            if on_recorded:
+                on_recorded(state)
+            with contextlib.suppress(BrokenPipeError):  # stopped before it ran
+                os.write(gate, b"\n")
+        finally:
+            os.close(gate)
+
+    if review_process is not None:
+        review_process.attach(process)
 
     def reap():
+        failed = False
+        if on_line is not None:
+            try:
+                with process.stdout as stream, open(log_path, "ab") as log:
+                    for line in stream:
+                        on_line(line)
+                        log.write(line)
+            except Exception:
+                # A partial transcript cannot prove a successful provider exit.
+                failed = True
+            try:
+                if not _preserve_review_group(run_dir, state, process):
+                    failed = True
+            except Exception:
+                # A failed inspection must not skip wait(), exit recording or notification.
+                failed = True
+        if review_process is not None:
+            review_process.release()
         code = process.wait()
+        if failed and not code:
+            code = 1
         with contextlib.suppress(FileNotFoundError):  # the run was deleted
             with _locked(run_dir, ".exit.lock"):
                 recorded = _record_exit(run_dir, turn, process.pid, code)
             if recorded and on_exit is not None:
                 on_exit(run_dir)
 
-    threading.Thread(target=reap, name="headless-reap-%d" % process.pid, daemon=True).start()
+    try:
+        threading.Thread(target=reap, name="headless-reap-%d" % process.pid, daemon=True).start()
+    except RuntimeError:
+        if review_process is not None:
+            review_process.kill()
+            review_process.release()
+            process.wait(timeout=5)
+        if on_line is not None:
+            process.stdout.close()
+        raise
     return state
 
 
@@ -1337,6 +1516,8 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
             outcome, cause = "completed", None
         elif state.get("interruptedAt"):
             outcome, cause = "interrupted", "Stopped by request."
+        elif failed is None and _never_ran(run_dir, state):
+            outcome, error, cause = "failed", NEVER_RAN, NEVER_RAN
         elif failed or (isinstance(code, int) and code != 0):
             outcome = "failed"
             error = (message or _last_line(_path(run_dir, _turn_name(turn, "err")))
@@ -1355,8 +1536,12 @@ def turn_state(run_dir, *, meta=None, pending_question=None):
         idle_at = state.get("endedAt") or state.get("idleAt")
         if isinstance(idle_at, str) and idle_at:
             result["idleAt"] = idle_at
+        if cause == NEVER_RAN:
+            result["neverRan"] = True
         if state.get("interruptedAt"):
             result["interrupted"] = True
+        if state.get("interruptedFor"):
+            result["interruptedFor"] = state["interruptedFor"]
         if signature is not None:
             _cache_idle_turn(run_dir, signature, result)
         return result
@@ -1425,11 +1610,11 @@ def _append_closing_line(run_dir, turn, line):
 _CLEANUP_KEYS = ("cleanupMembers", "cleanupCommands", "cleanupForced")
 
 
-def _checkpoint_cleanup(run_dir, state, members, mark="interruptedAt", commands=None, forced=False):
+def _checkpoint_cleanup(run_dir, state, members, mark="interruptedAt", commands=None, forced=False, note=None):
     """Record what Stop still has to end: the turn's group ``members``, the
     shell ``commands`` it started in groups of their own, and whether Stop
     has had to force the turn, which is when those commands are ended too.
-    ``members=None`` records that nothing is left."""
+    ``members=None`` records that nothing is left. ``note`` is saved with it."""
     with _locked(run_dir):
         current = _read_state(run_dir)
         if not current or any(current.get(key) != state.get(key) for key in ("turn", "pid")):
@@ -1443,13 +1628,14 @@ def _checkpoint_cleanup(run_dir, state, members, mark="interruptedAt", commands=
                 cleanup["cleanupCommands"] = {str(pid): started for pid, started in commands.items()}
             if forced:
                 cleanup["cleanupForced"] = True
-            if all(current.get(key) == cleanup.get(key) for key in _CLEANUP_KEYS):
+            if not note and all(current.get(key) == cleanup.get(key) for key in _CLEANUP_KEYS):
                 return True
             for key in _CLEANUP_KEYS:
                 current.pop(key, None)
             current.update(cleanup)
             if "interruptedAt" not in current and "settledAt" not in current:
                 current[mark] = _now_iso()
+        current.update(note or {})
         try:
             _write_state(run_dir, current)
         except OSError:
@@ -1457,20 +1643,173 @@ def _checkpoint_cleanup(run_dir, state, members, mark="interruptedAt", commands=
     return True
 
 
-def _saved_commands(state):
-    saved = state.get("cleanupCommands")
+EXITED_LEADER = "exited"
+
+
+def _is_start_time(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _saved_processes(state, key, *, allow_unknown=False):
+    saved = state.get(key)
     if not isinstance(saved, dict):
         return {}
     commands = {}
     for pid, started in saved.items():
-        with contextlib.suppress(ValueError, TypeError):
-            if isinstance(started, (int, float)):
-                commands[int(pid)] = started
+        if isinstance(pid, bool) or not isinstance(pid, (int, str)):
+            continue
+        try:
+            pid = int(pid)
+        except ValueError:
+            continue
+        if pid <= 1 or isinstance(started, bool):
+            continue
+        if _is_start_time(started) or (
+            allow_unknown and (started is None or started == EXITED_LEADER)
+        ):
+            commands[pid] = started
     return commands
 
 
-def interrupt(run_dir, *, wait=INTERRUPT_GRACE_SECONDS, sig=signal.SIGINT, expect=None, settled=None,
-              report=None):
+def remember_starts(saved, observed):
+    """A missing or exited marker must not erase a verified process identity."""
+    for pid, started in observed.items():
+        if pid not in saved or _is_start_time(started) or (started == EXITED_LEADER and saved[pid] is None):
+            saved[pid] = started
+
+
+def switch_processes(table, identities, groups):
+    """Return live process identities and whether all session checks succeeded.
+
+    A shell can exit before its build, and either can start a separate group.
+    Check start times when a pid or group leader may have been reused.
+    """
+    # A shell can form its own group and exit between snapshots. Its
+    # children keep that group number, which is the shell's former pid.
+    leaders = set()
+    for group in groups.keys() | identities.keys():
+        started = groups.get(group)
+        identity = identities.get(group)
+        if started is None or (started == EXITED_LEADER and _is_start_time(identity)):
+            started = identity
+        leader = table.get(group)
+        if started == EXITED_LEADER:
+            if not leader:
+                leaders.add(group)
+        elif not leader or started is None or leader[2] in (None, started):
+            leaders.add(group)
+    children, members, queue = {}, {}, []
+    for pid, (parent, group, current, zombie) in table.items():
+        if pid <= 1:
+            continue
+        children.setdefault(parent, []).append(pid)
+        members.setdefault(group, []).append(pid)
+        identity = identities.get(pid)
+        matches = (pid in identities and identity != EXITED_LEADER
+                   and (identity is None or current in (None, identity)))
+        if matches or group in leaders:
+            queue.append(pid)
+    live, seen = {}, set()
+
+    def follow_links():
+        while queue:
+            child = queue.pop()
+            if child in seen:
+                continue
+            seen.add(child)
+            _, group, started, zombie = table[child]
+            if not zombie:
+                live[child] = started
+            queue.extend(children.get(child, ()))
+            queue.extend(members.pop(group, ()))
+
+    # Keep every provable link even if another group's session is unreadable.
+    follow_links()
+    complete = True
+    # A subreaper can adopt an orphan. Each remaining group belongs to one
+    # POSIX session, whose ID survives its leader's exit.
+    for pids in members.values():
+        unreadable = False
+        for pid in pids:
+            if table[pid][3]:
+                continue
+            try:
+                session = os.getsid(pid)
+            except ProcessLookupError:
+                continue
+            except OSError:
+                unreadable = True
+                continue
+            if session in leaders or session in seen:
+                queue.append(pid)
+            elif session != pid:
+                children.setdefault(session, []).append(pid)
+            break
+        else:
+            if unreadable:
+                complete = False
+    follow_links()
+    return live, complete
+
+
+def _switch_blocked(table, pid, allowed, report, observed):
+    """Check both the current tree and processes seen before a parent exited."""
+    # Keep every observed member, even on a poll that refuses Stop. A
+    # child can detach after its parent exits and before the next retry.
+    members = report.setdefault("switchMembers", {})
+    remember_starts(members, observed)
+    identities = {**members, **allowed}
+    switch_groups = report.setdefault("switchGroups", {})
+    live, complete = switch_processes(table, identities, {pid: switch_groups.get(pid)})
+    current = {child: start for child, start in live.items() if table[child][1] == pid}
+    if current:
+        # A leaderless group can outlive every member in this snapshot.
+        remember_starts(members, current)
+        pid_start = members.get(pid)
+        if not _is_start_time(pid_start):
+            if switch_groups.get(pid) == EXITED_LEADER:
+                pid_start = EXITED_LEADER
+            elif pid in table and table[pid][1] == pid:
+                pid_start = table[pid][2]
+            else:
+                pid_start = EXITED_LEADER
+        remember_starts(switch_groups, {pid: pid_start})
+    commands = {child: started for child, started in live.items() if table[child][1] != pid}
+    unexpected = dict(commands.items() - allowed.items())
+    if not unexpected:
+        return not complete
+    groups = {table[child][1] for child in unexpected}
+    report["unexpectedCommands"] = unexpected
+    report["unexpectedGroups"] = {
+        group: (table[group][2] if group in table
+                else (identities[group] if _is_start_time(identities.get(group)) else EXITED_LEADER))
+        for group in groups
+    }
+    return True
+
+
+def _switch_snapshot(state, *, has_members=False):
+    """Read the turn and its commands together. None means no matching turn."""
+    pid = state.get("pid")
+    if not isinstance(pid, int) or pid <= 1:
+        return None
+    table = _process_table()
+    if table is _UNKNOWN or "cleanupMembers" in state:
+        return table
+    leader = table.get(pid)
+    if leader is not None:
+        spawned = state.get("spawnedAt")
+        if leader[2] is None or not isinstance(spawned, (int, float)):
+            return _UNKNOWN
+        if not _turn_start_matches(spawned, leader[2]):
+            return None
+    elif state.get("status") != "running" and not has_members:
+        return None
+    return table
+
+
+def interrupt(run_dir, *, wait=None, sig=signal.SIGINT, expect=None, settled=None, report=None,
+              note=None, allowed_commands=None, switch_members=None, before_retire=None):
     """Interrupt the running turn's process group, as Esc does in a terminal,
     escalating to SIGTERM and then SIGKILL when it will not stop. Returns
     ``stopped``, ``idle`` when nothing is running, or ``failed``.
@@ -1484,11 +1823,21 @@ def interrupt(run_dir, *, wait=INTERRUPT_GRACE_SECONDS, sig=signal.SIGINT, expec
     A sweep passes the ``(turn, pid)`` it judged as ``expect``, so a turn
     the user started since is left alone. ``settled`` ends a turn whose agent
     had already finished: it is the line that closes the turn's log, written
-    before the next turn can start, and the turn reads as completed."""
+    before the next turn can start, and the turn reads as completed.
+    ``note`` is what to save in the turn's state with the interrupt.
+    A session switch passes the detached processes it verified as
+    allowed_commands keyed by pid and matched by start time. switch_members
+    tracks children seen before the turn lock was taken. before_retire
+    saves the last idle group snapshot before closing the worker's stdin."""
+    if report is None:
+        report = {}
+    if wait is None:
+        wait = INTERRUPT_GRACE_SECONDS
     state = _read_state(run_dir)
     if not state:
         claude_warm_worker.retire(run_dir, wait=True)
         return "idle"
+    table = None
     # Completion reads and new turns wait for group cleanup, while the reaper
     # retains access to the state lock to record the leader's exit.
     with _locked(run_dir, ".turn.lock"):
@@ -1498,29 +1847,166 @@ def interrupt(run_dir, *, wait=INTERRUPT_GRACE_SECONDS, sig=signal.SIGINT, expec
         elif expect is not None and (state.get("turn"), state.get("pid")) != tuple(expect):
             return "idle"
         else:
+            if allowed_commands is not None:
+                # Check the very snapshot Stop will use, including idle workers
+                # whose stdin will close when they retire.
+                observed = dict(switch_members or {})
+                observed.update(_saved_processes(state, "cleanupMembers"))
+                observed.update(_saved_processes(state, "cleanupCommands"))
+                table = _switch_snapshot(state, has_members=bool(observed))
+                if table is _UNKNOWN:
+                    return "failed"
+            if table is not None:
+                if _switch_blocked(table, state["pid"], allowed_commands, report, observed):
+                    return "failed"
             claude_warm_worker.mark_stopping(run_dir)
             result = _stop_group(run_dir, state, wait, sig, "interruptedAt" if settled is None else "settledAt",
-                                 {} if report is None else report)
+                                 report, note, table=table, allowed_commands=allowed_commands)
             if result in ("stopped", "idle"):
                 with _MATCHED_TURNS_LOCK:
                     _MATCHED_TURNS.pop((state.get("pid"), state.get("spawnedAt")), None)
             if result == "stopped" and settled is not None:
                 _append_closing_line(run_dir, state["turn"], settled)
     if result in ("stopped", "idle"):
+        # Idle workers exit on stdin close, outside the signal loop.
+        idle_switch = result == "idle" and table is not None and state["pid"] in table
+        if idle_switch:
+            pid = state["pid"]
+            observed = {child: row[2] for child, row in table.items() if row[1] == pid and not row[3]}
+            leader_start = table[pid][2] if pid in table else EXITED_LEADER
+            if _is_start_time(leader_start):
+                remember_starts(report.setdefault("switchGroups", {}), {pid: leader_start})
+            if before_retire is not None:
+                before_retire(pid, observed, leader_start)
         claude_warm_worker.retire(run_dir, wait=True)
+        if idle_switch:
+            current = _process_table()
+            if current is _UNKNOWN or _switch_blocked(current, pid, allowed_commands, report, observed):
+                return "failed"
     return result
+
+
+def stop_unfinished(run_dir):
+    """Whether a Stop of the latest turn was recorded and nothing is finishing
+    it, as when Orc died meanwhile. The run reads as working and takes no new
+    turn until ``interrupt`` is called again."""
+    try:
+        if '"cleanupMembers"' not in stat_cache.RUN_FILES.read(_path(run_dir, STATE_FILE)):
+            return False
+        with open(_path(run_dir, ".turn.lock"), "a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "cleanupMembers" in (_read_state(run_dir) or {})
+    except OSError:
+        return False
 
 
 def _group_done(members):
     return not members or all(zombie for _, zombie in members.values())
 
 
-def _stop_group(run_dir, state, wait, sig, mark, report):
+class ReviewProcess:
+    """Keep the child PID pinned until the reaper is ready to collect it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.child = None
+
+    def attach(self, process):
+        with self.lock:
+            self.child = process
+
+    def release(self):
+        # Revoke permission to signal before wait() can free the PID.
+        with self.lock:
+            self.child = None
+
+    def kill(self):
+        with self.lock:
+            if self.child is None:
+                return False
+            _kill_unreaped_group(self.child)
+            return True
+
+
+def _kill_unreaped_group(process):
+    if process.returncode is None and process.pid > 1:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
+def _preserve_review_group(run_dir, state, process):
+    """Wait for the launcher without freeing its PID before recording survivors."""
+    wait_for_exit = False
+    try:
+        exit_info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        if not exit_info or exit_info.si_pid != process.pid:
+            return False
+    except ChildProcessError:
+        return False
+    except (AttributeError, NotImplementedError, OSError):
+        # EOF can precede exit. Observe the entire group without polling
+        # Popen, which would free the launcher's PID before we save survivors.
+        wait_for_exit = True
+
+    if remember_exiting_group(run_dir, state, wait_for_exit=wait_for_exit):
+        return True
+    # As at launch, a failed state write cannot leave an untracked group.
+    if process.pid == state["pid"]:
+        _kill_unreaped_group(process)
+    return False
+
+
+def remember_exiting_group(run_dir, state, *, wait_for_exit=False):
+    """Pin surviving members while the zombie still proves group ownership."""
+    if state.get("status") != "running" or "cleanupMembers" in state:
+        return True
+    failures = 0
+    while failures < 3:
+        failures += 1
+        try:
+            with _locked(run_dir, ".turn.lock"):
+                current = _read_state(run_dir)
+                if not current or any(current.get(k) != state.get(k) for k in ("pid", "turn", "spawnedAt")):
+                    return False
+                if current.get("status") != "running" or "cleanupMembers" in current:
+                    return True
+                members = _process_group_members(state["pid"])
+                if members is _UNKNOWN:
+                    raise OSError("Cannot inspect the reviewer group")
+                if _group_done(members):
+                    return True
+                leader = members.get(state["pid"])
+                if (not leader or not state["spawnedAt"] - START_SLACK_SECONDS <= leader[0]
+                        <= state["spawnedAt"] + START_WINDOW_SECONDS):
+                    return False
+                if not leader[1]:
+                    if not wait_for_exit:
+                        return False
+                    failures = 0
+                elif _checkpoint_cleanup(run_dir, state, members):
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def _stop_group(run_dir, state, wait, sig, mark, report, note=None, *, table=None, allowed_commands=None):
     pending = "cleanupMembers" in state
-    if not pending and (state.get("status") != "running" or not _turn_process_alive(state)):
+    if not pending and state.get("status") != "running":
+        return "idle"
+    if allowed_commands is not None:
+        # Only a normal Stop may take its own, unguarded snapshot.
+        if table is None:
+            return "failed" if pending else "idle"
+        leader = table.get(state["pid"])
+        if not pending and (leader is None or leader[3]):
+            return "idle"
+    elif not pending and not _turn_process_alive(state):
         return "idle"
     pid = state["pid"]
-    table = _process_table()
+    if table is None:
+        table = _process_table()
     if table is _UNKNOWN:
         return "failed"
     members = _group_members(table, pid)
@@ -1528,9 +2014,10 @@ def _stop_group(run_dir, state, wait, sig, mark, report):
         return "failed"
     if pending:
         forced = state.get("cleanupForced") is True
-        commands = _live_commands(_saved_commands(state), table)
+        commands = (_live_commands(_saved_processes(state, "cleanupCommands"), table)
+                    if allowed_commands is None else {})
         if _group_done(members) and not (forced and commands):
-            return "stopped" if _checkpoint_cleanup(run_dir, state, None) else "failed"
+            return "stopped" if _checkpoint_cleanup(run_dir, state, None, note=note) else "failed"
         owned = state["cleanupMembers"]
         if not isinstance(owned, dict) or not _group_done(members) and not any(
                 owned.get(str(member)) == identity[0] for member, identity in members.items()):
@@ -1539,22 +2026,24 @@ def _stop_group(run_dir, state, wait, sig, mark, report):
         if not members:
             return "idle"
         leader = members.get(pid)
-        if (leader is None or leader[1]
-                or not state["spawnedAt"] - START_SLACK_SECONDS <= leader[0]
-                <= state["spawnedAt"] + START_WINDOW_SECONDS):
+        if leader is None or leader[1] or not _turn_start_matches(state["spawnedAt"], leader[0]):
             return "failed"
         # Taken before any signal: once the turn is gone, its commands are
         # adopted by launchd and nothing ties them to it.
-        forced, commands = False, _group_commands(table, pid)
+        # On a switch, only the agent group receives signals. Its watcher
+        # closes on EOF and rescue verifies that separately, even on retry.
+        forced = False
+        commands = _group_commands(table, pid) if allowed_commands is None else {}
     # Stop may outlive its caller and its leader. Persist ownership before
     # signaling so a fresh process can finish cleanup after either exits.
-    if not _checkpoint_cleanup(run_dir, state, members, mark, commands, forced):
+    if not _checkpoint_cleanup(run_dir, state, members, mark, commands, forced, note):
         return "failed"
     sent = False
     # Once the group is seen gone, only its commands are left to signal: the
     # group number is no longer the turn's.
     group_gone = _group_done(members)
-    for stop_signal, grace in ((sig, wait), (signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+    for stop_signal, grace in ((sig, wait), (signal.SIGTERM, FORCE_GRACE_SECONDS),
+                               (signal.SIGKILL, FORCE_GRACE_SECONDS)):
         forced = forced or stop_signal != signal.SIGINT
         if forced and commands and not _checkpoint_cleanup(run_dir, state, members, mark, commands, forced):
             return "failed"
@@ -1569,7 +2058,7 @@ def _stop_group(run_dir, state, wait, sig, mark, report):
             for command in commands:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(command, stop_signal)
-        if group_gone and not (forced and commands):
+        if group_gone and not (forced and commands) and allowed_commands is None:
             if not _checkpoint_cleanup(run_dir, state, None):
                 return "failed"
             return "stopped" if sent else "idle"
@@ -1580,6 +2069,10 @@ def _stop_group(run_dir, state, wait, sig, mark, report):
             table = _process_table()
             if table is _UNKNOWN:
                 return "failed"
+            if allowed_commands is not None:
+                observed = {child: started for child, (started, zombie) in members.items() if not zombie}
+                if _switch_blocked(table, pid, allowed_commands, report, observed):
+                    return "failed"
             current = _group_members(table, pid)
             if current is _UNKNOWN:
                 return "failed"
@@ -1692,7 +2185,7 @@ def archive_turn_logs(run_dir, move=None, history_saved=False):
             # A harness whose turn logs are its only local history gathers
             # them first, and the gathering never reads a .gz. With its
             # package off they cannot be gathered, so they stay, gzipped.
-            module = harnesses.get(launch["agent"])
+            module = harnesses.reader(launch["agent"])
             history_saved = module is not None and hasattr(module, "sync_transcript")
             if history_saved:
                 module.sync_transcript(run_dir, final=live is None, strict=True)

@@ -105,6 +105,7 @@ export function stopClips({ quiet = false } = {}) {
   if (!current) return;
   const stopped = current;
   current = null;
+  stopped.preview?.stop();
   stopped.media?.pause();
   if (typeof stopped.onStop === 'function') {
     try { stopped.onStop(); } catch {}
@@ -120,13 +121,17 @@ export function setClipsPaused(paused) {
   if (!current || current.paused === paused) return;
   const playback = current;
   playback.paused = paused;
-  if (paused) playback.media?.pause();
+  if (paused) {
+    playback.preview?.stop();
+    playback.media?.pause();
+  }
   else if (playback.media) {
     lastError = null;
     applyPreferences(playback.media);
     Promise.resolve(playback.media.play()).catch(error => {
       if (current !== playback || playback.paused) return;
       playback.paused = true;
+      playback.preview?.stop();
       lastError = { runId: playback.runId, message: playErrorMessage(playback.paths[playback.index], error) };
       notify();
     });
@@ -142,6 +147,7 @@ function maxSeekable(media) {
 
 export function seekClip(seconds) {
   if (!current?.media) return;
+  current.preview?.stop();
   const { media } = current;
   const end = maxSeekable(media);
   const at = Math.max(0, Math.min(seconds, end));
@@ -172,29 +178,88 @@ export function setClipsMuted(next) {
 export function setClipsPlaybackRate(rate) {
   const value = Number(rate);
   if (!Number.isFinite(value) || value <= 0) return;
+  current?.preview?.stop();
   preferredRate = value;
   if (current?.media) current.media.playbackRate = preferredRate;
   notify();
 }
 
+export function frameSeconds(deltaFrames, fps) {
+  return (Number(deltaFrames) || 0) / (Number.isFinite(fps) && fps > 0 ? fps : 30);
+}
+
 export function stepClipFrame(deltaFrames, fps = 30) {
   if (!current?.media) return;
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-  const deltaSeconds = (Number(deltaFrames) || 0) / safeFps;
+  const deltaSeconds = frameSeconds(deltaFrames, fps);
   if (!current.paused) setClipsPaused(true);
   const baseTime = current.pendingAt ?? (current.media.currentTime || 0);
   seekClip(baseTime + deltaSeconds);
 }
 
+// A review loop belongs to the mounted player. A seek, pause or change of
+// asset releases it without changing the user's speed or advancing the queue.
+export function previewClipSections(media, sections, onStop) {
+  const playback = current;
+  if (!media || playback?.media !== media || playback.custom || !sections.length) return;
+  playback.preview?.stop();
+  let index = 0;
+  let frame;
+  function jump(previousEnd) {
+    const { start, end, rate = preferredRate } = sections[index];
+    playback.preview.rate = rate;
+    media.playbackRate = rate;
+    // Keep the decoder running across an adjacent speed change.
+    if (previousEnd === start && media.currentTime >= start && media.currentTime < end) return;
+    if (media.readyState >= 1) media.currentTime = start;
+    else playback.pendingAt = start;
+  }
+  function next() {
+    const previousEnd = sections[index].end;
+    index = (index + 1) % sections.length;
+    jump(previousEnd);
+    if (media.paused && !playback.paused) {
+      playback.paused = true;
+      setClipsPaused(false);
+    }
+  }
+  function tick() {
+    if (!media.seeking && media.currentTime >= sections[index].end) next();
+  }
+  function watch() {
+    tick();
+    frame = requestAnimationFrame(watch);
+  }
+  function stop() {
+    if (playback.preview?.stop !== stop) return;
+    cancelAnimationFrame(frame);
+    playback.preview = null;
+    media.playbackRate = preferredRate;
+    onStop();
+  }
+  playback.preview = { next, tick, stop };
+  jump();
+  setClipsPaused(false);
+  frame = requestAnimationFrame(watch);
+  return stop;
+}
+
 function applyPreferences(media) {
   media.volume = preferredVolume;
   media.muted = preferredMuted;
-  media.playbackRate = preferredRate;
+  media.playbackRate = current?.preview?.rate ?? preferredRate;
 }
 
 function bindMediaEvents(playback, media, live, onEnded, onError) {
-  media.addEventListener('ended', onEnded);
-  media.addEventListener('error', onError);
+  media.addEventListener('ended', () => {
+    if (!live()) return;
+    if (playback.preview) {
+      if (media.ended) playback.preview.next();
+    } else onEnded();
+  });
+  media.addEventListener('error', () => {
+    if (live()) playback.preview?.stop();
+    onError();
+  });
   media.addEventListener('loadedmetadata', () => {
     if (!live()) return;
     applyPreferences(media);
@@ -203,11 +268,16 @@ function bindMediaEvents(playback, media, live, onEnded, onError) {
     notify();
   });
   media.addEventListener('durationchange', () => { if (live()) notifyTime(); });
-  for (const type of ['timeupdate', 'seeked']) media.addEventListener(type, () => { if (live()) notifyTime(); });
+  for (const type of ['timeupdate', 'seeked']) media.addEventListener(type, () => {
+    if (!live()) return;
+    playback.preview?.tick();
+    notifyTime();
+  });
   // A pause from outside, such as a media key, shows as paused too. The
   // pause that comes with a clip's end is not one.
   media.addEventListener('pause', () => {
-    if (!live() || media.ended || playback.paused) return;
+    if (!live() || media.ended || playback.paused || !media.paused) return;
+    playback.preview?.stop();
     playback.paused = true;
     notify();
   });
@@ -224,7 +294,7 @@ function bindMediaEvents(playback, media, live, onEnded, onError) {
   });
   media.addEventListener('ratechange', () => {
     if (!live()) return;
-    if (Number.isFinite(media.playbackRate) && media.playbackRate > 0) preferredRate = media.playbackRate;
+    if (!playback.preview && Number.isFinite(media.playbackRate) && media.playbackRate > 0) preferredRate = media.playbackRate;
     notify();
   });
 }

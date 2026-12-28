@@ -1,5 +1,6 @@
 import { needsTextPreview, renderTextPreview } from './text-preview.js';
 import { $, esc, externalizeLinks, showToast } from './core.js';
+import { filePathParts } from './chat-timeline.js';
 import { stripFrontMatter } from './markdown-render.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 
@@ -26,12 +27,14 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
   const search = $('run-files-search');
   const searchToggle = $('run-files-search-toggle');
   const crumb = $('run-files-crumb');
+  const copyPath = $('run-files-copy');
   const previewToggle = $('run-files-preview');
   const remoteLink = $('run-files-remote');
   const states = new Map();
   let runId = null;
   let checkout = '';
   let searchTimer = 0;
+  let searchResults = null;
   let paintSeq = 0;
   let remoteSeq = 0;
   let shownRemote = null;
@@ -125,15 +128,17 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     body.scrollTop = 0;
   }
 
-  // The crumb runs right to left so a long path loses its start, which would
-  // carry an absolute path's leading slash to the end. A left-to-right mark
-  // keeps it in front.
-  const crumbText = path => path.startsWith('/') ? `\u200E${path}` : path;
+  function showFilePath(path) {
+    const { dir, base } = filePathParts(path);
+    crumb.title = path;
+    crumb.innerHTML = `<span class="diff-dir"><bdi dir="ltr">${esc(dir)}</bdi></span>` +
+      `<span class="diff-base"><bdi dir="ltr">${esc(base)}</bdi></span>`;
+  }
 
   async function paintFile(id, state) {
     const seq = ++paintSeq;
     const path = state.file;
-    crumb.textContent = crumbText(path);
+    showFilePath(path);
     body.innerHTML = note('Loading file…');
     let data;
     try { data = await fetchJson(apiUrl(id, 'file', { path })); } catch (error) {
@@ -144,7 +149,9 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     // An absolute path inside the checkout comes back checkout-relative, so
     // Back and Open in find it.
     state.file = data.path;
-    crumb.textContent = crumbText(data.path);
+    showFilePath(data.path);
+    copyPath.setAttribute('value', data.path);
+    copyPath.hidden = false;
     state.outside = !!data.outside;
     setOpenDisabled(!!data.outside);
     paintRemote(id, state, data.outside ? null : data.path);
@@ -263,8 +270,12 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
   }
 
   function paint() {
+    clearTimeout(searchTimer);
     setOpenDisabled(!checkout);
     previewToggle.hidden = true;
+    copyPath.hidden = true;
+    copyPath.removeAttribute('state');
+    crumb.removeAttribute('title');
     const state = stateOf(runId);
     paintRemote(runId, state, checkout && !state.file ? '' : null);
     if (!checkout && !state.file) {
@@ -278,9 +289,12 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     }
     view.classList.toggle('showing-file', !!state.file);
     if (search.value !== state.query) search.value = state.query;
-    setSearchOpen(!!state.query || search.matches(':focus-within'));
+    setSearchOpen(!state.file && (!!state.query || search.matches(':focus-within')));
     if (state.file) return paintFile(runId, state);
-    if (state.query.trim()) return paintSearch(runId, state);
+    if (state.query.trim()) {
+      searchResults = paintSearch(runId, state);
+      return searchResults;
+    }
     return paintTree(runId, state);
   }
 
@@ -295,7 +309,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     view.dataset.shown = '1';
     paint();
   };
-  const hide = () => { ++paintSeq; view.dataset.shown = ''; };
+  const hide = () => { clearTimeout(searchTimer); ++paintSeq; view.dataset.shown = ''; };
   const open = (id, path, lines) => {
     stateOf(id).file = path;
     stateOf(id).lines = lines;
@@ -356,14 +370,12 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
   });
 
   search.addEventListener('input', () => {
+    if (!runId) return;
+    stateOf(runId).query = search.value.slice(0, 256);
+    ++paintSeq;
+    searchResults = null;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      if (!runId) return;
-      const state = stateOf(runId);
-      state.query = search.value.slice(0, 256);
-      state.file = null;
-      paint();
-    }, 200);
+    searchTimer = setTimeout(paint, 200);
   });
   searchToggle.addEventListener('click', () => {
     setSearchOpen(true);
@@ -372,7 +384,20 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
   search.addEventListener('focusout', () => {
     if (!search.value) setSearchOpen(false);
   });
-  search.addEventListener('keydown', event => {
+  search.addEventListener('keydown', async event => {
+    if (event.isComposing) return;
+    if ((event.key === 'ArrowDown' || event.key === 'Enter') && search.value.trim()) {
+      event.preventDefault();
+      // Flush the debounce or join the current lookup. Never open a previous query's first hit.
+      const ready = searchResults || paint();
+      const seq = paintSeq;
+      await ready;
+      if (seq !== paintSeq || !search.matches(':focus-within')) return;
+      const first = body.querySelector('.files-results [data-file]');
+      if (event.key === 'Enter') first?.click();
+      else first?.focus();
+      return;
+    }
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
@@ -383,6 +408,17 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     }
     search.value = '';
     search.dispatchEvent(new Event('input'));
+  });
+  body.addEventListener('keydown', event => {
+    const row = event.target.closest('.files-results li');
+    if (!row || !['ArrowDown', 'ArrowUp', 'Escape'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape' || (event.key === 'ArrowUp' && !row.previousElementSibling)) search.focus();
+    else {
+      const next = event.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling;
+      next?.querySelector('[data-file]')?.focus();
+    }
   });
   signal.addEventListener('abort', () => { clearTimeout(searchTimer); ++paintSeq; ++remoteSeq; }, { once: true });
   return { show, hide, open, paintActions };

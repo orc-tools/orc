@@ -4,6 +4,19 @@
 import { formatDuration } from './chat-timeline.js';
 import { formatCostNow } from './currency.js';
 
+// Run settings starts the first read alongside the chart's code and styles.
+// Subsequent reads come from the live chart itself.
+export async function readWaterfall(runId) {
+  try {
+    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/waterfall`, { cache: 'no-store' });
+    if (response.ok) {
+      const data = await response.json();
+      if (data?.unavailable || Array.isArray(data?.turns)) return data;
+    }
+  } catch {}
+  return null;
+}
+
 // In the order the legend lists them.
 export const ACTIVITIES = [
   { key: 'think', label: 'Thinking' },
@@ -16,15 +29,12 @@ export const ACTIVITIES = [
 // The wait between two turns is left off the axis; this share of the run's
 // working time stands in for each one, so turns read as separate.
 const GAP_SHARE = 0.018;
-// More rows than this and only the longest turns open with their steps
-// showing, so the controls below stay a short scroll away.
-export const ROW_BUDGET = 32;
 const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 43200, 86400];
 const MOST_TICKS = 8;
 // Two tick labels closer than this share of the axis would collide.
 const TICK_ROOM = 0.07;
-// A wait shorter than this between turns is not worth a line of its own.
-export const IDLE_NOTE_SECONDS = 60;
+// A wait shorter than this before a turn is not worth naming on its card.
+const IDLE_NOTE_SECONDS = 60;
 
 function costTokens(n) {
   n = Number(n) || 0;
@@ -84,18 +94,12 @@ export function layout(data) {
 
 const children = turn => (turn.steps.length > 1 ? turn.steps.length : 0) + turn.agents.length;
 
-// The turns that open with their steps showing: all of them while the chart
-// stays within ROW_BUDGET rows, otherwise the longest first.
-export function defaultExpanded(turns, budget = ROW_BUDGET) {
-  const open = new Set();
-  let rows = turns.length;
-  const byLength = turns.filter(children).sort((a, b) => (b.end - b.start) - (a.end - a.start));
-  for (const turn of byLength) {
-    if (open.size && rows + children(turn) > budget) continue;
-    open.add(turn.index);
-    rows += children(turn);
-  }
-  return open;
+// The turns drawn with their steps showing: the newest while the run works,
+// and any the reader opened. `picked` is what they chose, turn by turn, and
+// always wins, so a turn they folded stays folded.
+export function openTurns(turns, live, picked = new Map()) {
+  const newest = turns.at(-1);
+  return new Set(turns.filter(turn => children(turn) && (picked.get(turn.index) ?? (Boolean(live) && turn === newest))).map(turn => turn.index));
 }
 
 // The run's own agent ran on more than one model, so each turn says which.
@@ -148,31 +152,33 @@ function crewTitle(entry) {
   return entry.count === 1 ? capital(named) : `${entry.count} ${named}`;
 }
 
-// Who did the run's work, as the strip above the chart lists them: the
-// run's own agent by model, then its subagents and its Orchestrate workers.
-// Each one's share is of the estimated cost while every one of them has a
-// price, and of the tokens otherwise.
+// Who did the run's work: the run's own agent by model, then its subagents and
+// its Orchestrate workers.
 export function crewRows(data) {
-  const crew = data.crew || [];
-  const used = crew.map(entry => tokenTotal(entry.tokens));
-  const byCost = crew.every((entry, index) => !used[index] || (entry.cost !== null && entry.cost !== undefined && !entry.unpriced?.length))
-    && crew.some(entry => entry.cost > 0);
-  const parts = crew.map((entry, index) => byCost ? entry.cost || 0 : used[index]);
-  const whole = parts.reduce((sum, part) => sum + part, 0);
-  return crew.map((entry, index) => ({
+  return (data.crew || []).map(entry => ({
     key: entry.key,
     kind: entry.kind,
     title: crewTitle(entry),
     model: entry.model && entry.model !== 'unknown' ? entry.model : '',
     effort: entry.effort || '',
     seconds: entry.seconds || 0,
-    tokens: used[index],
+    tokens: tokenTotal(entry.tokens),
     cost: entry.cost,
     unpriced: entry.unpriced || [],
-    share: whole > 0 ? parts[index] / whole : 0,
-    shareText: shareText(parts[index], whole),
-    basis: byCost ? 'estimated cost' : 'tokens',
   }));
+}
+
+const HELPERS = [['subagent', 'subagent'], ['swarm', 'swarm worker'], ['workflow', 'workflow'], ['worker', 'worker']];
+const HELPER_LIST = new Intl.ListFormat('en-GB');
+
+// The helpers in one line, such as "1 subagent and 2 workers helped". Empty
+// when the run's own agent did all of it.
+export function helpersText(data) {
+  const parts = HELPERS.map(([kind, noun]) => {
+    const count = (data.crew || []).filter(entry => entry.kind === kind).reduce((sum, entry) => sum + entry.count, 0);
+    return count ? `${count} ${noun}${count === 1 ? '' : 's'}` : '';
+  }).filter(Boolean);
+  return parts.length ? `${HELPER_LIST.format(parts)} helped` : '';
 }
 
 // Whether a row is part of one crew entry's work. A turn is when anything
@@ -233,6 +239,7 @@ export function rowDetail(row, data) {
     startedAt: item.startedAt,
     seconds: seconds(row),
     timeShare: row.kind === 'agent' ? '' : shareText(seconds(row), data.seconds),
+    idleBefore: row.kind === 'turn' && item.idleBefore >= IDLE_NOTE_SECONDS ? item.idleBefore : 0,
     tokens: tokenTotal(tokens),
     input: tokens.input || 0,
     output: tokens.output || 0,

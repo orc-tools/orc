@@ -148,7 +148,10 @@ def dispatch(directory, operation, *, read_meta, write_meta, save, notify, mutat
         if status in ("ready", "failed"):
             meta.update(phase="done", status="complete" if status == "ready" else "failed")
         meta["externalRun"] = external
-        if not save(directory / RECORD, record) or not write_meta(run_id, meta):
+        # A call on its way out shows as working first: until the record has it,
+        # the agent was told nothing. Its result is on record before it shows.
+        writes = [lambda: save(directory / RECORD, record), lambda: write_meta(run_id, meta)]
+        if not all(write() for write in (writes[::-1] if status == "working" else writes)):
             raise OSError("Could not save the agent’s update.")
         notify(run_id)
 
@@ -200,7 +203,6 @@ def dispatch(directory, operation, *, read_meta, write_meta, save, notify, mutat
             if record.get("inFlight"):
                 what = "the start" if record["inFlight"] == "start" else "your answer"
                 _add(record, "assistant", unconfirmed(harnesses.label(meta["harness"]), what))
-                record.pop("inFlight")
                 publish(meta, record, "failed")
                 return False
         request = dict(runId=run_id, runDir=str(directory), project=meta["mainRepoPath"], prompt=prompt,

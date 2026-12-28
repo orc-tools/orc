@@ -1,6 +1,7 @@
 // orc-ui: the animations gallery (#gallery).
 
-import { $, announce, dotHtml, esc, runs, runState, toast } from './core.js';
+import { $, announce, dotHtml, downloadFile, esc, runs, runState, showMainView, toast } from './core.js';
+import { encodeFrames } from './media-export.js';
 import { reducedMotion } from './motion.js';
 import { SCENES } from './scene-poses.js';
 import { playingScene } from './page-scene.js';
@@ -8,6 +9,7 @@ import { mountScene, playPrOpened, playYeet, recordScene } from './send-offs.js'
 import { defaultTheme, pickableFunModes } from './fun-modes.js';
 import { formatBytes, revealInFinder } from './finder.js';
 import { showInFileManagerLabel } from './platform.js';
+import { SAMPLE_EARLY_RESET, playEarlyResetCelebration, renderEarlyResetPreview } from './early-reset-celebration.js';
 // The full scenes tear the whole page, so the cards loop only the silent 3D
 // stage and the play button runs the silent full-screen scene.
 const GALLERY_DELIVERY_SCENES = [
@@ -70,13 +72,7 @@ async function exportGalleryScene(item, capture) {
   try {
     const shot = await capture(format, done => note.update({ description: `${kind} · ${Math.round(done * 100)}%` }));
     note.update({ title: `Encoding ${title}`, description: kind });
-    const res = await fetch('/api/gallery-gif', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, format, deliver, ...shot }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `${kind} export failed`);
+    const body = await encodeFrames(title, format, deliver, shot);
     const size = formatBytes(body.size);
     if (body.copied) {
       note.update({ tone: 'success', title: `Copied ${body.name}`, description: [size, 'ready to paste'].filter(Boolean).join(' · ') });
@@ -86,12 +82,7 @@ async function exportGalleryScene(item, capture) {
         actions: [{ label: showInFileManagerLabel(), onClick: () => revealInFinder(body.path) }],
       });
     } else {
-      const a = document.createElement('a');
-      a.href = body.url;
-      a.download = body.name || `gallery-scene.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      downloadFile(body.url, body.name || `gallery-scene.${format}`);
       note.update({ tone: 'success', title: `Exported ${body.name || title}`, description: [size, 'browser downloads'].filter(Boolean).join(' · ') });
     }
   } catch (err) {
@@ -146,7 +137,28 @@ function buildGallery() {
         </div>`).join('')}
       </div>
     </div>`).join('');
+  const earlyResetHost = $('gallery-early-reset');
+  if (earlyResetHost) {
+    earlyResetHost.innerHTML = `
+      <div class="gallery-scene-card">
+        <div class="gallery-scene-stage gallery-early-reset-stage">
+          <span class="gallery-scene-tag">Bonus reset</span>
+          <canvas id="gallery-early-reset-canvas" aria-hidden="true"></canvas>
+        </div>
+        <div class="gallery-scene-body gallery-delivery-body">
+          <div>
+            <p class="gallery-scene-title">Arcade Orc Jackpot</p>
+            <p class="gallery-scene-when">Plays once when a subscription window resets earlier than predicted.</p>
+          </div>
+          <button type="button" class="gallery-scene-play" id="gallery-early-reset-play" data-early-reset-play aria-label="Play Early usage reset celebration">${GALLERY_PLAY_ICON}<span>Play</span></button>
+        </div>
+      </div>`;
+  }
   $('gallery-view').addEventListener('click', event => {
+    if (event.target.closest('[data-early-reset-play]')) {
+      playEarlyResetCelebration(SAMPLE_EARLY_RESET, { force: true });
+      return;
+    }
     const play = event.target.closest('[data-delivery-play]');
     if (play) {
       GALLERY_DELIVERY_SCENES.find(s => s.scene === play.dataset.deliveryPlay)?.play(deliveryTheme(play));
@@ -314,23 +326,42 @@ function startGalleryDeliveryScenes() {
     .map(host => runDeliveryScene(host, deliveryTheme(host)));
 }
 let galleryCameFrom = null;
+let earlyResetPreviewCleanup = null;
+function startEarlyResetPreview() {
+  earlyResetPreviewCleanup?.();
+  earlyResetPreviewCleanup = null;
+  const canvas = $('gallery-early-reset-canvas');
+  if (!canvas) return;
+  const draw = () => renderEarlyResetPreview(canvas);
+  draw();
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(draw) : null;
+  resizeObserver?.observe(canvas.parentElement || canvas);
+  const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(draw) : null;
+  themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  const scheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: light)') : null;
+  scheme?.addEventListener?.('change', draw);
+  earlyResetPreviewCleanup = () => {
+    resizeObserver?.disconnect();
+    themeObserver?.disconnect();
+    scheme?.removeEventListener?.('change', draw);
+  };
+}
 export function showGallery(cameFrom) {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  $('empty').hidden = true; $('head').hidden = true;
-  $('tabs').hidden = true; $('version-banner').hidden = true; $('content').hidden = true;
-  $('settings-view').hidden = true; $('stats-view').hidden = true;
-  $('new-view').hidden = true; $('changelog-view').hidden = true;
-  if ($('bots-view')) $('bots-view').hidden = true;
-  $('gallery-view').hidden = false;
+  showMainView('gallery-view');
   galleryCameFrom = cameFrom ?? null;
   buildGallery();
   startGalleryDeliveryScenes();
+  startEarlyResetPreview();
   const h = $('gallery-view').querySelector('.gallery-head h2');
   if (h) h.focus();
   announce('Animations reference');
 }
-export function hideGallery() { stopGalleryDeliveryScenes(); $('gallery-view').hidden = true; }
+export function hideGallery() {
+  stopGalleryDeliveryScenes();
+  earlyResetPreviewCleanup?.();
+  earlyResetPreviewCleanup = null;
+  $('gallery-view').hidden = true;
+}
 // Close goes back, so #gallery leaves no history trace; a
 // deep-loaded #gallery falls through to the run list.
 function closeGallery() {

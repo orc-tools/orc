@@ -22,6 +22,7 @@ import threading
 
 import branch_patch
 import collision_radar
+import eval_site_file
 import plan_check
 import run_assets
 import run_diff
@@ -169,7 +170,7 @@ def home(meta: dict, checkout: str | None, *, run_dir: str | None = None, place:
         if run_dir and os.path.isdir(run_dir):
             if meta.get("route") == "planning-session":
                 return run_dir, True
-            if _is_question_run(meta, run_dir):
+            if _is_question_run(meta, run_dir) or eval_site_file.documents(run_dir, meta):
                 return run_dir, False
         raise AssetError(400, "That is not one of this run's documents.")
     worktree = meta.get("worktree") or {}
@@ -181,14 +182,17 @@ def home(meta: dict, checkout: str | None, *, run_dir: str | None = None, place:
             return meta["mainRepoPath"], False
         raise AssetError(409, "This run's worktree is gone, so its document is too.")
     if not checkout or not os.path.isdir(checkout):
-        raise AssetError(404, "This run has no checkout on this Mac.")
+        raise AssetError(404, "This run has no checkout on this device.")
     return checkout, not merged and meta.get("status") not in MERGING
 
 
 def locate(run_dir: str, root: str, path, *, place: str = "checkout", meta: dict | None = None) -> str:
     """The file of one of the run's documents under `root`."""
     if place == "run":
-        allowed = question_docs(run_dir) if (meta and _is_question_run(meta, run_dir)) else plan_docs(run_dir)
+        if meta and eval_site_file.is_file_run(meta):
+            allowed = eval_site_file.documents(run_dir, meta)
+        else:
+            allowed = question_docs(run_dir) if (meta and _is_question_run(meta, run_dir)) else plan_docs(run_dir)
     else:
         allowed = run_diff.html_docs(run_dir)
     if not isinstance(path, str) or path not in allowed:
@@ -198,7 +202,7 @@ def locate(run_dir: str, root: str, path, *, place: str = "checkout", meta: dict
     except run_files.FilesError as error:
         raise AssetError(error.status, error.message) from None
     if not os.path.isfile(full):
-        raise AssetError(404, f"{path} is not on this Mac any more.")
+        raise AssetError(404, f"{path} is not on this device any more.")
     return full
 
 
@@ -221,7 +225,7 @@ def _branch_base(meta: dict, root: str) -> str:
     branch, base = meta.get("branch"), meta.get("buildBaseCommit")
     if not isinstance(branch, str) or not branch or not isinstance(base, str) or not base:
         raise AssetError(409, "This run has no branch to commit the change on.")
-    if collision_radar._git_op_in_progress(root):
+    if collision_radar.git_op_in_progress(root):
         raise AssetError(409, "Git is busy in this run's checkout. Try again in a moment.")
     current = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     if current.returncode != 0 or current.stdout.strip() != branch:

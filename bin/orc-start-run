@@ -19,8 +19,8 @@ worker task: a worker task ends as Done with no page of its own. Each item
 opens as its own top-level run, as the composer would, linked back to this
 run as `related`, in this run's project unless `--project` names another:
 
-- by default a plan run, as the composer's Start: it stops at its plan for
-  the user to press Start work, or answers an item that is only a question;
+- by default a plan run, as a typed `/orc:plan`: it stops at its plan for the
+  user to press Start work, or answers an item that is only a question;
 - `--build` a run that builds straight away and stops at Ship, only when the
   user said to skip the plan;
 - `--review` a review of each item, a pull request link.
@@ -34,6 +34,9 @@ for exact duplicate prompts or matching PR URLs (`--allow-duplicate` overrides)
 and warns on fuzzy keyword overlaps.
 The user starts each build and ships each run (unless `--ship-when-done` was
 asked for): this run never does. `--list` shows where each opened run is. A
+remote run appears as @computer:run-id and sends readiness and completion
+notes back automatically. Use orc-note list to see the connection and
+orc-note unwatch --to @computer:run-id to stop watching. A
 finished run, such as a merged one, can still open runs from its Chat; only a
 cancelled run opens none.
 """
@@ -53,7 +56,8 @@ import run_dir_args  # noqa: E402
 import staged_images  # noqa: E402
 
 TOOL = "orc-start-run"
-STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship"}
+STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship",
+          "stopping": "stopping watch", "stopped": "watch stopped", "build-failed": "build failed"}
 MAX_IMAGES = 12
 PERSISTENT_MIN = 1
 PERSISTENT_MAX = 1440
@@ -195,6 +199,8 @@ def print_overlaps(overlaps, header=None):
 
 
 def show(run_id, reply):
+    for warning in reply.get("warnings", []):
+        print(warning, file=sys.stderr)
     runs = reply.get("runs") or []
     if not runs:
         print("This run has opened no runs.")
@@ -306,6 +312,11 @@ def main(argv=None):
         print_overlaps(reply["overlaps"], header=header)
     for child in reply.get("runIds") or []:
         print("Opened run %s: http://127.0.0.1:%d/#%s" % (child, port(), child))
+        warning = (reply.get("watchErrors") or {}).get(child)
+        if warning:
+            print(f"The run opened, but Orc could not watch it. {warning}", file=sys.stderr)
+        elif child.startswith("@"):
+            print("Orc will report watch updates here. Check the connection with orc-note list.")
     for error in reply.get("errors") or []:
         print("Could not open %s" % error, file=sys.stderr)
     if args.ship_when_done:

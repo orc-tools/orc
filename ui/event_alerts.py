@@ -1,5 +1,8 @@
 """Opt-in notifications from settled run transitions and approved vault rules."""
+from collections import deque
 import queue
+import secrets
+import time
 import sys
 import threading
 from urllib.parse import quote
@@ -20,8 +23,9 @@ def vault_alert_on(settings, kind):
 
 
 def review_prompts_on(settings):
-    """The pop-ups that bring a review round's buttons to whichever run is
-    open (ui/js/review-prompts.js). They start on too."""
+    """The pop-ups that bring a run's next press, such as a review round's
+    buttons, Start run or Ship, to whichever run is open
+    (ui/js/review-prompts.js). They start on too."""
     return settings.get("reviewPrompts") is not False
 
 
@@ -39,6 +43,15 @@ def push_gate(event, meta):
 # An alert's identity for a reply to a follow-up on a finished run.
 REPLY = ("reply-to-follow-up",)
 
+# What the user's own press leaves on a run that settles once it lands.
+SETTLE_PRESSES = ("settleAfterMerge", "settleAfterReview")
+
+
+def has_finish_notice(event, meta):
+    """The page says this ending itself, with Undo and the next run
+    (ui/js/finish-notice.js)."""
+    return event[0] in ("merged", "finished") and any(meta.get(mark) is True for mark in SETTLE_PRESSES)
+
 
 def choices(config):
     ui = config.get("ui") if isinstance(config, dict) else None
@@ -46,8 +59,8 @@ def choices(config):
     return saved if isinstance(saved, dict) else {}
 
 
-def watching(settings):
-    return any(settings.get(key) is True for key in LABELS)
+def watching(settings, linked=False):
+    return linked or any(settings.get(key) is True for key in LABELS)
 
 
 def lifecycle_event(event, meta):
@@ -119,7 +132,9 @@ def run_event(meta, previous):
 class Notifications:
     """One observer per server. The first snapshot establishes a quiet baseline."""
 
-    def __init__(self, broadcast, push):
+    def __init__(self, broadcast, push, linked=lambda: False):
+        self.linked = linked
+        self.recent = deque(maxlen=50)
         self.broadcast = broadcast
         self.push = push
         self.previous = None
@@ -129,9 +144,13 @@ class Notifications:
         self.lock = threading.Lock()
         self.sending = False
 
-    def observe(self, rows, settings, on_transition=None, listed=lambda _run_id: True):
+    def observe(self, rows, settings, on_transition=None, listed=lambda _run_id: True,
+                settles=lambda _run_id, _meta: True, gate_pop_up=lambda _run_id, _meta: False):
         """``listed`` says whether a run is off the Settled shelf, where no
-        pop-up comes for it."""
+        pop-up comes for it, and ``gate_pop_up`` whether a finished plan or
+        build brings one of its own. ``settles`` says whether a run your press
+        finished has nothing left to hold it in the list, so its own notice
+        is on the way."""
         previous = self.previous
         current, pending = {}, []
         for row in rows:
@@ -152,11 +171,20 @@ class Notifications:
                 continue
             if on_transition and (kind := lifecycle_event(event, meta)):
                 on_transition(kind, name, meta)
-            if event[0] not in LABELS or settings.get(event[0]) is not True:
+            if event[0] not in LABELS:
                 continue
+            enabled = settings.get(event[0]) is True
+            if not enabled and not self.linked():
+                continue
+            has_pop_up = has_pop_up or (event[0] in ("plan", "ship") and gate_pop_up(name, meta))
+            prompt = has_pop_up and review_prompts_on(settings) and listed(name)
             message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
-            pending.append((meta.get("title") or name, message, "#" + quote(name, safe=""),
-                            has_pop_up and review_prompts_on(settings) and listed(name)))
+            title, url = meta.get("title") or name, "#" + quote(name, safe="")
+            if enabled:
+                pending.append((title, message, url, prompt or has_finish_notice(event, meta) and settles(name, meta)))
+            elif event[0] == "merged" or prompt:
+                # Linked computers choose whether to show these independently of local pop-ups.
+                self.remember(title, message, url)
         self.notified_plan_sizes = {name: size for name, size in self.notified_plan_sizes.items()
                                     if name in current}
         self.push_gates = {name: push for name, push in self.push_gates.items() if name in current}
@@ -164,21 +192,36 @@ class Notifications:
         for title, message, url, quiet in pending:
             self.send(title, message, url, settings, quiet=quiet)
 
-    def send(self, title, message, url, settings, detail="", quiet=False, design=None):
+    def remember(self, title, message, url, detail=""):
+        # Only the source computer can act on a prompt or an automation.
+        with self.lock:
+            self.recent.appendleft(dict(id=secrets.token_hex(12), ts=time.time(), title=title,
+                                        message=message, url=url, detail=detail or ""))
+
+    def linked_alerts(self):
+        with self.lock:
+            return list(self.recent)
+
+    def send(self, title, message, url, settings, detail="", quiet=False, design=None, ask=None):
         """``quiet`` goes to the bell's list with no pop-up on the page, which
         has one of its own for it. The phone is told either way. ``design`` is
         how somebody laid their automation's notification out (Automations'
         notices.py): the page draws it, and its ``phone``, when it has one,
-        decides over Settings' switch."""
+        decides over Settings' switch. ``ask`` is the request for review whose
+        buttons its pop-up brings (ui/js/review-prompts.js)."""
         event = {"type": "notification", "title": title, "message": message, "url": url}
         if detail:
             event["detail"] = detail
         if quiet:
             event["quiet"] = True
+        if ask:
+            event["ask"] = ask
         phone = settings.get("phone") is True
         if design:
             event["design"] = {key: value for key, value in design.items() if key != "phone"}
             phone = design.get("phone", phone)
+        if self.linked():
+            self.remember(title, message, url, detail)
         self.broadcast(event)
         if not phone:
             return

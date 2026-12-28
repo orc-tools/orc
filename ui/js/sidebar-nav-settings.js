@@ -1,40 +1,35 @@
 // Settings -> Appearance -> Sidebar navigation card and ribbon editor.
-// Controls Position (Left | Bottom), Show text labels, and per-item
-// ordering/visibility synced live with #sidebar-footer.
+// Controls Show text labels and per-item ordering/visibility, synced live
+// with #sidebar-footer.
 
+import { appPluginsSettled } from './app-plugins.js';
 import { $ } from './core.js';
-import { settingsRowHtml } from './settings-sections.js';
 import { announce, esc } from './dom-text.js';
+import { pluginEnabled } from './harnesses.js';
 import { glideAll, placesOf } from './motion.js';
-import { navItemsSnapshot, reorderNavItems, resetNavDefaults } from './sidebar-footer.js';
-import {
-  hideNavItem, navLabelsOn, navPosition, onNavPrefsChange,
-  setNavLabelsOn, setNavPosition, showNavItem,
-} from './sidebar-nav-prefs.js';
+import { hideNavButton, navItemsSnapshot, reorderNavItems, resetNavDefaults } from './sidebar-footer.js';
+import { hiddenNavIds, navLabelsOn, onNavPrefsChange, setNavLabelsOn, showNavItem } from './sidebar-nav-prefs.js';
 
-const POSITION_HINT = 'Put app and plugin shortcuts in a left rail or along the bottom of the sidebar.';
 const LABELS_HINT = 'Keep names beside each icon; also controlled by the expand button above Settings.';
 const GRIP_SVG = '<svg class="ribbon-grip" width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>';
 const DRAG_SLOP = 4;
+const PLUGIN_WAIT_MS = 3000;
 
 let activeMountAbort = null;
+let pluginDeadline;
 
 export function sidebarNavCardHtml() {
-  const position = navPosition();
-  const isBottom = position === 'bottom';
   const labels = navLabelsOn();
   return `<div class="settings-card" id="sidebar-nav-settings" data-settings-anchor="sidebar-navigation" data-section-icon="sidebar">
     <fieldset class="settings-fieldset">
       <legend class="settings-label">Sidebar navigation</legend>
-      ${settingsRowHtml('Position', `<orc-segmented id="nav-position-picker" label="Position" aria-describedby="hint-nav-position" value="${position}"><button type="button" value="left">Left</button><button type="button" value="bottom">Bottom</button></orc-segmented>`,
-        { hint: POSITION_HINT, hintId: 'hint-nav-position', controlClass: 'theme-scheme nav-position-scheme' })}
       <orc-switch class="settings-check" id="nav-labels-toggle" name="nav-labels-toggle" label="Show text labels" description="${LABELS_HINT}"${labels ? ' checked' : ''}></orc-switch>
       <p class="settings-hint" id="hint-nav-labels">${LABELS_HINT}</p>
       <div class="nav-ribbon-section">
         <div class="nav-ribbon-head">
           <div class="nav-ribbon-title-row">
-            <span class="ribbon-title" id="nav-ribbon-heading">${isBottom ? 'Shown in bar' : 'Shown in rail'}</span>
-            <span class="settings-hint">Drag to reorder. Right-click any icon in Orc to hide it.</span>
+            <span class="ribbon-title" id="nav-ribbon-heading">Shown in rail</span>
+            <span class="settings-hint">Drag or use Alt + arrows to reorder. Right-click a rail icon to hide.</span>
           </div>
           <button type="button" class="settings-btn-inline ribbon-reset" id="nav-ribbon-reset">Reset default</button>
         </div>
@@ -48,73 +43,66 @@ export function sidebarNavCardHtml() {
   </div>`;
 }
 
-function decoratePositionPicker(control, signal) {
-  if (!control?.shadowRoot) return;
-  control.addEventListener('keydown', event => {
-    if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') control.dataset.keyboard = '';
-  }, { signal });
-  const clearKeyboard = () => { delete control.dataset.keyboard; };
-  control.addEventListener('pointerdown', clearKeyboard, { signal });
-  control.addEventListener('blur', clearKeyboard, { signal });
-
-  const previews = {
-    left: `<rect width="48" height="30" fill="var(--panel)"/>
-      <rect width="7" height="30" fill="var(--accent)" opacity=".28"/>
-      <rect x="2" y="3" width="3" height="3" rx="1" fill="var(--accent)"/>
-      <rect x="2" y="9" width="3" height="2" rx="1" fill="var(--heading)" opacity=".7"/>
-      <rect x="2" y="13" width="3" height="2" rx="1" fill="var(--heading)" opacity=".45"/>
-      <rect x="2" y="24" width="3" height="3" rx="1" fill="var(--heading)" opacity=".6"/>
-      <rect x="7" width="1" height="30" fill="var(--heading)" opacity=".24"/>
-      <rect x="8" width="12" height="30" fill="var(--heading)" opacity=".06"/>
-      <rect x="10" y="5" width="7" height="2" rx="1" fill="var(--heading)" opacity=".5"/>
-      <rect x="10" y="10" width="8" height="2" rx="1" fill="var(--heading)" opacity=".25"/>
-      <rect x="10" y="14" width="6" height="2" rx="1" fill="var(--heading)" opacity=".25"/>
-      <rect x="20" width="1" height="30" fill="var(--heading)" opacity=".24"/>
-      <rect x="24" y="6" width="16" height="2" rx="1" fill="var(--heading)" opacity=".65"/>
-      <rect x="24" y="11" width="20" height="2" rx="1" fill="var(--heading)" opacity=".3"/>`,
-    bottom: `<rect width="48" height="30" fill="var(--panel)"/>
-      <rect width="20" height="30" fill="var(--heading)" opacity=".06"/>
-      <rect x="20" width="1" height="30" fill="var(--heading)" opacity=".24"/>
-      <rect x="3" y="5" width="11" height="2" rx="1" fill="var(--heading)" opacity=".5"/>
-      <rect x="3" y="10" width="14" height="2" rx="1" fill="var(--heading)" opacity=".25"/>
-      <rect x="3" y="14" width="12" height="2" rx="1" fill="var(--heading)" opacity=".25"/>
-      <rect y="23" width="20" height="1" fill="var(--heading)" opacity=".24"/>
-      <rect y="24" width="20" height="6" fill="var(--accent)" opacity=".28"/>
-      <rect x="3" y="26" width="3" height="2" rx="1" fill="var(--accent)"/>
-      <rect x="8.5" y="26" width="3" height="2" rx="1" fill="var(--heading)" opacity=".6"/>
-      <rect x="14" y="26" width="3" height="2" rx="1" fill="var(--heading)" opacity=".6"/>
-      <rect x="24" y="6" width="16" height="2" rx="1" fill="var(--heading)" opacity=".65"/>
-      <rect x="24" y="11" width="20" height="2" rx="1" fill="var(--heading)" opacity=".3"/>`,
+// Plugins create buttons in their frontends, not their manifests. Until then
+// size the bundled destinations from the enabled packages and their captions.
+// These are only spacers: the footer always supplies the editable list.
+function loadingNavItems() {
+  const { shown, hidden } = navItemsSnapshot();
+  const buttons = new Map([...shown, ...hidden].map(item => [item.id, item]));
+  const plugin = (key, id = `${key}-btn`, caption) => {
+    if (buttons.has(id)) return buttons.get(id);
+    if (!pluginEnabled(key)) return null;
+    const label = caption || window.ORC_APP_PLUGINS.plugins.find(p => p.id === key).name;
+    // The ribbon copies SVGs only. Datadog uses an image.
+    return { id, label, utility: id === 'stay-awake', iconHtml: key === 'datadog' ? '' : '<svg></svg>' };
   };
-  for (const option of control.shadowRoot.querySelectorAll('[part~="option"]')) {
-    if (option.querySelector('[part~="preview"]')) continue;
-    const inner = previews[option.value];
-    if (!inner) continue;
-    option.insertAdjacentHTML('afterbegin', `<svg part="preview" aria-hidden="true" width="48" height="30" viewBox="0 0 48 30">
-      ${inner}
-      <rect x=".5" y=".5" width="47" height="29" rx="3.5" fill="none" stroke="var(--heading)" opacity=".38"/>
-    </svg>`);
-  }
+  const runs = buttons.get('runs-btn');
+  const feedback = plugin('feedback-recording', 'feedback-btn', 'Feedback');
+  const utilities = [plugin('stay-awake', 'stay-awake'), buttons.get('settings-btn')];
+  // The phone bar keeps Feedback near the front and Settings before Stay awake.
+  if (!runs) utilities.reverse();
+  const items = [
+    runs, runs && !document.documentElement.hasAttribute('data-focus-mode') && plugin('qa-browser'),
+    buttons.get('stats-btn'), buttons.get('run-gallery-btn'), plugin('evals'), !runs && feedback, plugin('calendar'), plugin('vaults'),
+    plugin('pull-requests', 'prs-btn', 'PRs'), plugin('postgres'), plugin('campaigns'),
+    plugin('automations'), plugin('datadog'), runs && feedback, plugin('mcp-client', 'mcp-client-btn', 'MCP'),
+    ...utilities,
+  ].filter(Boolean);
+  const hiddenIds = new Set(hiddenNavIds());
+  return {
+    shown: items.filter(item => !hiddenIds.has(item.id)),
+    hidden: items.filter(item => hiddenIds.has(item.id)),
+  };
 }
 
-function ribbonPillHtml(item, isBottom) {
-  const movable = isBottom ? !item.pinned : (!item.pinned && !item.utility);
+function ribbonPillHtml(item, loading) {
+  const movable = !item.pinned && !item.utility;
   const canHide = !item.pinned;
   const label = esc(item.label);
   const id = esc(item.id);
   const icon = item.iconHtml ? `<span class="ribbon-icon" aria-hidden="true">${item.iconHtml}</span>` : '';
-  return `<div class="ribbon-item" role="listitem" data-nav-id="${id}"${movable ? ' tabindex="0" data-movable' : ''}${item.pinned ? ' data-pinned' : ''}${item.utility ? ' data-utility' : ''}>
-    ${movable ? GRIP_SVG : ''}${icon}<span class="ribbon-label">${label}</span>${canHide ? `<button type="button" class="ribbon-hide" data-hide-id="${id}" aria-label="Hide ${label}" title="Hide ${label}">×</button>` : ''}
+  const content = `${movable ? GRIP_SVG : ''}${icon}<span class="ribbon-label">${label}</span>`;
+  if (loading) return `<span class="ribbon-item ribbon-placeholder" aria-hidden="true">${content}${canHide ? '<span class="ribbon-hide"></span>' : ''}</span>`;
+  return `<div class="ribbon-item" role="listitem" id="nav-ribbon-item-${id}" data-nav-id="${id}"${movable ? ' tabindex="0" data-movable' : ''}${item.pinned ? ' data-pinned' : ''}${item.utility ? ' data-utility' : ''}>
+    ${content}${canHide ? `<button type="button" class="ribbon-hide" id="nav-ribbon-toggle-${id}" data-hide-id="${id}" aria-label="Hide ${label}" title="Hide ${label}">×</button>` : ''}
   </div>`;
 }
 
-function hiddenPillHtml(item) {
+function hiddenPillHtml(item, loading) {
   const label = esc(item.label);
   const id = esc(item.id);
   const icon = item.iconHtml ? `<span class="ribbon-icon" aria-hidden="true">${item.iconHtml}</span>` : '';
-  return `<button type="button" class="ribbon-available" data-show-id="${id}">
-    <span class="ribbon-add-plus" aria-hidden="true">+</span>${icon}<span>${label}</span>
-  </button>`;
+  const content = `<span class="ribbon-add-plus" aria-hidden="true">+</span>${icon}<span>${label}</span>`;
+  if (loading) return `<span class="ribbon-available" aria-hidden="true">${content}</span>`;
+  return `<button type="button" class="ribbon-available" id="nav-ribbon-toggle-${id}" data-show-id="${id}">${content}</button>`;
+}
+
+// The rail often reports the order the editor already has. Leave the live
+// controls (and their focus and glides) alone in that case.
+function syncPills(container, html) {
+  const next = container.cloneNode(false);
+  next.innerHTML = html;
+  if (!container.isEqualNode(next)) container.replaceChildren(...next.childNodes);
 }
 
 export function mountSidebarNavSettings() {
@@ -126,74 +114,74 @@ export function mountSidebarNavSettings() {
   const { signal } = controller;
   activeMountAbort = controller;
 
-  const positionControl = $('nav-position-picker');
   const labelsSwitch = $('nav-labels-toggle');
-  const ribbonHeading = $('nav-ribbon-heading');
   const track = $('nav-ribbon-track');
   const tray = $('nav-ribbon-tray');
   const resetBtn = $('nav-ribbon-reset');
-
-  decoratePositionPicker(positionControl, signal);
-
-  const syncControls = () => {
-    const position = navPosition();
-    const isBottom = position === 'bottom';
-    if (positionControl && positionControl.value !== position) positionControl.value = position;
-    if (labelsSwitch) labelsSwitch.checked = navLabelsOn();
-    if (ribbonHeading) ribbonHeading.textContent = isBottom ? 'Shown in bar' : 'Shown in rail';
-  };
+  if (!track || !tray) return;
 
   let ribbonDrag = null;
+  // A redraw must never put an already editable ribbon back into loading.
+  pluginDeadline ??= performance.now() + PLUGIN_WAIT_MS;
+  const remaining = pluginDeadline - performance.now();
+  let waiting = remaining > 0 && !appPluginsSettled();
   const paintRibbon = () => {
-    if (!track || !tray || ribbonDrag?.active) return;
-    const isBottom = navPosition() === 'bottom';
-    const { shown, hidden } = navItemsSnapshot();
-    const main = isBottom ? shown : shown.filter(item => !item.utility);
-    const utils = isBottom ? [] : shown.filter(item => item.utility);
-    const parts = main.map(item => ribbonPillHtml(item, isBottom));
-    if (!isBottom && main.length && utils.length) {
-      parts.push('<span class="ribbon-divider" aria-hidden="true"></span>');
-    }
-    parts.push(...utils.map(item => ribbonPillHtml(item, isBottom)));
-    track.innerHTML = parts.join('');
-    tray.innerHTML = hidden.length
-      ? hidden.map(hiddenPillHtml).join('')
-      : '<span class="settings-hint">All installed navigation items are shown.</span>';
+    if (ribbonDrag || (waiting && track.childElementCount)) return;
+    const { shown, hidden } = waiting ? loadingNavItems() : navItemsSnapshot();
+    const main = shown.filter(item => !item.utility);
+    const utils = shown.filter(item => item.utility);
+    const pill = item => ribbonPillHtml(item, waiting);
+    const parts = main.map(pill);
+    if (main.length && utils.length) parts.push('<span class="ribbon-divider" aria-hidden="true"></span>');
+    parts.push(...utils.map(pill));
+    const focused = root.contains(document.activeElement) && document.activeElement.id;
+    syncPills(track, parts.join(''));
+    const available = hidden.map(item => hiddenPillHtml(item, waiting)).join('');
+    const status = '<span class="settings-hint" role="status"><span class="status-spinner"></span> Loading navigation…</span>';
+    syncPills(tray, waiting ? available + status : available || '<span class="settings-hint">No hidden items to restore.</span>');
+    if (focused && document.activeElement === document.body) $(focused)?.focus({ preventScroll: true });
   };
 
   const syncAll = () => {
     if (!root.isConnected) { controller.abort(); return; }
-    syncControls();
+    if (labelsSwitch) labelsSwitch.checked = navLabelsOn();
     paintRibbon();
   };
 
+  // A stalled plugin must not hold up the rest of Appearance, or keep the
+  // partial rail uneditable.
+  if (waiting) {
+    track.setAttribute('aria-busy', 'true');
+    const ready = () => {
+      clearTimeout(timeout);
+      window.removeEventListener('orc-plugins-changed', onPluginsChanged);
+      waiting = false;
+      track.removeAttribute('aria-busy');
+      syncAll();
+    };
+    const onPluginsChanged = () => { if (appPluginsSettled()) ready(); };
+    const timeout = setTimeout(ready, remaining);
+    window.addEventListener('orc-plugins-changed', onPluginsChanged, { signal });
+    signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
+  }
   syncAll();
 
   root.addEventListener('change', event => {
     event.stopPropagation();
-    if (event.target === positionControl) {
-      setNavPosition(positionControl.value);
-      announce(`Sidebar navigation moved to ${positionControl.value}`);
-    } else if (event.target === labelsSwitch) {
-      setNavLabelsOn(labelsSwitch.checked);
-    }
+    if (event.target === labelsSwitch) setNavLabelsOn(labelsSwitch.checked);
   }, { signal });
 
-  resetBtn?.addEventListener('click', () => {
-    resetNavDefaults();
-    paintRibbon();
-    announce('Sidebar navigation restored to defaults');
-  }, { signal });
+  resetBtn?.addEventListener('click', resetNavDefaults, { signal });
 
-  track?.addEventListener('click', event => {
+  track.addEventListener('click', event => {
     const hideBtn = event.target.closest('[data-hide-id]');
     if (!hideBtn) return;
     const id = hideBtn.dataset.hideId;
     const label = hideBtn.closest('.ribbon-item')?.querySelector('.ribbon-label')?.textContent || id;
-    if (hideNavItem(id)) announce(`Hid ${label} from navigation`);
+    hideNavButton(id, label);
   }, { signal });
 
-  tray?.addEventListener('click', event => {
+  tray.addEventListener('click', event => {
     const showBtn = event.target.closest('[data-show-id]');
     if (!showBtn) return;
     const id = showBtn.dataset.showId;
@@ -202,20 +190,21 @@ export function mountSidebarNavSettings() {
   }, { signal });
 
   // Keyboard Alt+Arrow reordering on movable pills inside the ribbon
-  track?.addEventListener('keydown', event => {
+  track.addEventListener('keydown', event => {
     if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
     const pill = step && event.target.closest('.ribbon-item[data-movable]');
     if (!pill) return;
+    event.preventDefault(); // At the ends, don't let Alt+Left/Right navigate away.
     const movables = [...track.querySelectorAll('.ribbon-item[data-movable]')];
     const target = movables[movables.indexOf(pill) + step];
     if (!target) return;
-    event.preventDefault();
     const before = placesOf(movables);
-    if (step < 0) target.before(pill);
-    else target.after(pill);
+    // Move the neighbour so the focused pill never leaves the document.
+    if (step < 0) pill.after(target);
+    else pill.before(target);
     glideAll(before, pill);
-    pill.focus();
+    pill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const orderedIds = [...track.querySelectorAll('.ribbon-item')].map(el => el.dataset.navId).filter(Boolean);
     reorderNavItems(orderedIds);
     const label = pill.querySelector('.ribbon-label')?.textContent || '';
@@ -239,16 +228,15 @@ export function mountSidebarNavSettings() {
     window.removeEventListener('pointermove', onDragMove, true);
     window.removeEventListener('pointerup', onDragEnd, true);
     window.removeEventListener('pointercancel', onDragCancel, true);
-    if (!state.active) return;
     delete state.pill.dataset.dragging;
-    if (commit) {
+    if (state.active && commit) {
       const orderedIds = [...track.querySelectorAll('.ribbon-item')].map(el => el.dataset.navId).filter(Boolean);
       reorderNavItems(orderedIds);
       const label = state.pill.querySelector('.ribbon-label')?.textContent || '';
       announce(`${label} reordered`);
-    } else {
-      paintRibbon();
     }
+    // Include any plugin changes that arrived while the pointer was down.
+    paintRibbon();
   };
 
   function onDragMove(event) {
@@ -283,7 +271,12 @@ export function mountSidebarNavSettings() {
     if (ribbonDrag && event.pointerId === ribbonDrag.pointerId) stopRibbonDrag(false);
   }
 
-  track?.addEventListener('pointerdown', event => {
+  // A horizontal drag here belongs to the pill, not the Runs drawer swipe.
+  track.addEventListener('touchstart', event => {
+    if (event.target.closest('[data-movable]')) event.stopPropagation();
+  }, { passive: true, signal });
+
+  track.addEventListener('pointerdown', event => {
     if (ribbonDrag || event.button !== 0 || !event.isPrimary) return;
     if (event.target.closest('.ribbon-hide')) return;
     const pill = event.target.closest('.ribbon-item[data-movable]');
@@ -291,20 +284,20 @@ export function mountSidebarNavSettings() {
     ribbonDrag = {
       pill, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false,
     };
-    window.addEventListener('pointermove', onDragMove, true);
-    window.addEventListener('pointerup', onDragEnd, true);
-    window.addEventListener('pointercancel', onDragCancel, true);
+    window.addEventListener('pointermove', onDragMove, { capture: true, signal });
+    window.addEventListener('pointerup', onDragEnd, { capture: true, signal });
+    window.addEventListener('pointercancel', onDragCancel, { capture: true, signal });
   }, { signal });
 
   onNavPrefsChange(syncAll, { signal });
 
   const footer = $('sidebar-footer');
   if (footer) {
-    const observer = new MutationObserver(() => {
-      if (!root.isConnected) { controller.abort(); observer.disconnect(); return; }
-      paintRibbon();
+    const observer = new MutationObserver(records => {
+      if (!root.isConnected) { controller.abort(); return; }
+      if (records.some(r => r.target === footer || (r.type === 'attributes' && r.target.parentElement === footer))) paintRibbon();
     });
-    observer.observe(footer, { childList: true, attributeFilter: ['data-nav-hidden', 'label', 'data-caption'] });
+    observer.observe(footer, { childList: true, subtree: true, attributeFilter: ['data-nav-hidden', 'label', 'aria-label', 'data-caption'] });
     signal.addEventListener('abort', () => observer.disconnect(), { once: true });
   }
 }

@@ -2,13 +2,14 @@
   "apiVersion": 3,
   "id": "amp",
   "name": "Amp",
-  "version": "1.4.0",
-  "description": "Run Orc's agents through Amp: Run with Amp, project scope, Amp sign-in and what your Amp plan has left",
+  "version": "2.0.0",
+  "description": "Send whole runs to Amp and bring them back as pull requests, with your Amp threads, sign-in and what your Amp plan has left",
   "icon": "icon.png",
-  "adoptOnUpgrade": true,
+  "required": true,
   "contributes": {
     "frontend": "frontend.js",
     "backend": "backend.py",
+    "commands": {"orc-amp-reply": "orc-amp-reply"},
     "harness": {
       "id": "amp",
       "label": "Amp",
@@ -117,10 +118,7 @@
         "max"
       ],
       "cloud": {
-        "label": "Run with Amp",
-        "hint": "Execute the selected model through Amp",
-        "githubOwnersConfig": "ampGithubOwners",
-        "projectsConfig": "ampProjects"
+        "githubOwnersConfig": "ampGithubOwners"
       },
       "reviews": false
     }

@@ -90,7 +90,7 @@ function repositoryStep(draft) {
   </fieldset>
   <div id="prs-onboard-picker"${draft.all ? ' hidden' : ''}>
     <div class="prs-onboard-find"><label class="prs-onboard-search"><span class="sr-only">Search organizations and repositories</span>
-      <input id="prs-onboard-search" type="search" placeholder="Search an organization or owner/repo" autocomplete="off" spellcheck="false" value="${esc(draft.query)}"></label>
+      <input id="prs-onboard-search" type="search" placeholder="Org or owner/repo" autocomplete="off" spellcheck="false" value="${esc(draft.query)}"></label>
       <button type="button" id="prs-find-runs" class="settings-btn-inline">Find from my runs</button></div>
     <p id="prs-find-runs-note" class="prs-setup-note" role="status" hidden></p>
     <div id="prs-onboard-notice"></div>
@@ -112,11 +112,29 @@ function slackStep(draft) {
       <label for="prs-onboard-nudge">Nudge message</label>
       <input id="prs-onboard-nudge" type="text" autocomplete="off" maxlength="300" aria-describedby="prs-nudge-help" placeholder="${esc(draft.nudgeDefault)}" value="${esc(draft.nudge)}">
       <p id="prs-nudge-help" class="prs-setup-note">Orc offers to post this in a review's thread after a working day with no reaction. Leave it empty to post “${esc(draft.nudgeDefault)}”.</p>
+      ${draft.asks ? `<fieldset class="prs-asks"><legend>Request review buttons</legend>
+        <ul id="prs-asks"></ul>
+        <button type="button" id="prs-ask-add" class="settings-btn-inline">Add a button</button>
+        <p class="prs-setup-note">When Zerohands passes your pull request, its pop-up has these buttons, and one press posts as you. <code>{pr}</code> is the pull request's linked title. Remove them all to go back to Orc's own.</p></fieldset>` : ''}
       <label for="prs-onboard-teams">Teams</label>
       <textarea id="prs-onboard-teams" rows="4" autocomplete="off" spellcheck="false" aria-describedby="prs-teams-help" placeholder="Payments: ada-lovelace, grace-hopper&#10;Search: alan-turing">${esc(draft.teams)}</textarea>
       <p id="prs-teams-help" class="prs-setup-note">One team a line: its name, a colon, then GitHub names. Group by team uses these first, in this order, and a name here wins over Slack.</p>
       ${postedTeamsHtml(draft.team)}
     </div>`;
+}
+
+const blankAsk = ({ label, channel, message }) => !label.trim() && !channelName(channel) && !message.trim();
+const asksText = asks => JSON.stringify(asks.filter(ask => !blankAsk(ask)).map(({ label, channel, message }) => [label.trim(), channelName(channel), message.trim()]));
+
+// Your request review buttons, one line each: what it says, where it posts
+// and its message.
+function asksHtml(asks) {
+  const field = (index, name, label, value, more = '') => `<input type="text" data-ask="${index}" name="${name}" value="${esc(value)}" aria-label="${label} ${index + 1}" autocomplete="off" ${more}>`;
+  return asks.map(({ label, channel, message }, index) => `<li>
+    ${field(index, 'label', 'Button', label, 'maxlength="40" placeholder="Ask my team"')}
+    ${field(index, 'channel', 'Channel for button', channel && `#${channelName(channel)}`, 'spellcheck="false" placeholder="#team-reviews"')}
+    ${field(index, 'message', 'Message for button', message, 'maxlength="300" placeholder="{pr}"')}
+    <button type="button" data-remove-ask="${index}" aria-label="Remove ${esc(label || `button ${index + 1}`)}">×</button></li>`).join('');
 }
 
 // The lists the board can show: a Slack list waits, kept, while Slack is off.
@@ -149,6 +167,7 @@ function layoutListsHtml(draft, viewer) {
     <p class="prs-layout-adds"><button type="button" class="prs-layout-new" data-list-new data-focus-key="new-list">${PLUS_SVG}New list</button>${adds}</p>`;
 }
 
+const ASKS_MAX = 4;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 // Export and Import, as Orchestrate shares a preset: the board as text on
@@ -189,7 +208,7 @@ function layoutStep(draft, viewer) {
   return `<div class="prs-board-share-slot" id="prs-board-share-slot">${shareHtml(draft.share)}</div>
     <div class="prs-layout-group" role="group" aria-labelledby="prs-layout-lists-label"><p class="prs-layout-legend" id="prs-layout-lists-label">Lists</p>
       <div id="prs-layout-lists">${layoutListsHtml(draft, viewer)}</div></div>
-    <fieldset class="prs-choices prs-layout-columns"><legend>Columns</legend>${columns.join('')}</fieldset>
+    <fieldset class="prs-choices prs-layout-columns"><legend>Extra columns</legend>${columns.join('')}</fieldset>
     <figure class="prs-board-example"><figcaption>Row preview</figcaption><div id="prs-board-preview"></div></figure>`;
 }
 
@@ -210,12 +229,15 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     runRepos: new Map(), runsNote: '',
     blocked: slackBlocked(snapshot.slack), channelInput: '',
     nudge: snapshot.slack?.nudge || '', nudgeDefault: snapshot.slack?.nudgeDefault || 'Could someone take a look?',
+    // Orc's own follow the channels above until you change them.
+    asks: editing && snapshot.slack?.asks?.map(ask => ({ ...ask })), ownAsks: snapshot.slack?.ownAsks,
     teams: teamsText(snapshot.team?.teams), team: snapshot.team,
     lists: boardLists(snapshot),
-    columns: new Set(snapshot.columns || Object.keys(COLUMNS)),
+    columns: new Set(snapshot.columns || []),
     linearTickets: snapshot.linearTickets !== false,
     share: { mode: null, text: '', found: null, error: '', status: '' },
   };
+  const asksBefore = draft.asks && asksText(draft.asks);
   const viewer = snapshot.viewer?.login || '';
   const catalog = { orgs: new Map(), repos: new Map() };
   const events = new AbortController();
@@ -244,27 +266,30 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     return [...new Set([...draft.channels, ...channelNames(draft.channelInput)])];
   }
 
+  const asksValid = () => (draft.asks || []).every(ask => blankAsk(ask) || (ask.label.trim() && CHANNEL.test(channelName(ask.channel))));
+
+  const channelsValid = () => pendingChannels().length > 0 && pendingChannels().every(name => CHANNEL.test(name));
+
   function valid(index) {
     if (index === 0) return draft.all || draft.orgs.size + draft.repos.size > 0;
-    if (index === 1) {
-      const channels = pendingChannels();
-      return !draft.useSlack || (channels.length > 0 && channels.every(name => CHANNEL.test(name)));
-    }
+    if (index === 1) return !draft.useSlack || (channelsValid() && asksValid());
     return availableLists(draft).length > 0;
   }
 
   function summary() {
     if (!step) {
-      if (draft.all) return 'You can change this in Settings.';
+      if (draft.all) return 'You can change this in Board settings.';
       return [draft.orgs.size && `${draft.orgs.size} organization${draft.orgs.size === 1 ? '' : 's'}`, draft.repos.size && `${draft.repos.size} ${draft.repos.size === 1 ? 'repository' : 'repositories'}`].filter(Boolean).join(' · ') || 'Choose at least one repository or organization';
     }
     if (step === 1) {
       if (!draft.useSlack) return 'GitHub only';
-      if (!valid(1)) return pendingChannels().length ? 'Use letters, numbers, dots, dashes or underscores.' : 'Add a channel to continue';
+      if (!channelsValid()) return pendingChannels().length ? 'Use letters, numbers, dots, dashes or underscores.' : 'Add a channel to continue';
+      if (!asksValid()) return 'Give each request review button a name and a channel';
       return `${pendingChannels().length} ${pendingChannels().length === 1 ? 'channel' : 'channels'} selected`;
     }
     const lists = availableLists(draft).length;
-    return lists ? `${lists} ${lists === 1 ? 'list' : 'lists'} · ${draft.columns.size} ${draft.columns.size === 1 ? 'column' : 'columns'}` : 'Keep at least one list';
+    if (!lists) return 'Keep at least one list';
+    return [plural(lists, 'list'), draft.columns.size && plural(draft.columns.size, 'extra column')].filter(Boolean).join(' · ');
   }
 
   function sync() {
@@ -284,8 +309,8 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     }
     if (step === 1) {
       $('prs-channel-settings').hidden = !draft.useSlack;
-      $('prs-channel-add').disabled = !channelNames(draft.channelInput).length || !valid(1);
-      $('prs-onboard-channel').setAttribute('aria-invalid', String(!!draft.channelInput.trim() && !valid(1)));
+      $('prs-channel-add').disabled = !channelNames(draft.channelInput).length || !channelsValid();
+      $('prs-onboard-channel').setAttribute('aria-invalid', String(!!draft.channelInput.trim() && !channelsValid()));
     }
     if (last) $('prs-board-preview').innerHTML = preview([...draft.columns]);
   }
@@ -503,6 +528,13 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
     $('prs-channel-teams-help').hidden = !draft.channels.length;
   }
 
+  function renderAsks(focus) {
+    if (!draft.asks) return;
+    $('prs-asks').innerHTML = asksHtml(draft.asks);
+    $('prs-ask-add').disabled = draft.asks.length >= ASKS_MAX;
+    if (focus !== undefined) ($('prs-asks').querySelector(`[data-ask="${focus}"]`) || $('prs-ask-add')).focus();
+  }
+
   function show(index, focus = true) {
     step = index;
     visited = Math.max(visited, step);
@@ -514,7 +546,10 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       renderCatalog();
       if (!catalogLoaded && !repoRequest) loadRepos();
     }
-    if (step === 1) renderChannels();
+    if (step === 1) {
+      renderChannels();
+      renderAsks();
+    }
     sync();
     if (focus) {
       $('pr-manager-title').focus({ preventScroll: true });
@@ -523,7 +558,7 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
   }
 
   function addChannels() {
-    if (!valid(1)) return;
+    if (!channelsValid()) return;
     for (const name of pendingChannels()) if (!draft.channels.includes(name)) draft.untagged.add(name);
     draft.channels = pendingChannels();
     draft.channelInput = '';
@@ -556,6 +591,10 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       found.textContent = foundText(draft.share);
       found.classList.toggle('is-error', !!read.error);
       for (const button of $('prs-board-share-slot').querySelectorAll('[data-board-apply]')) button.disabled = !read.found;
+    } else if (event.target.dataset.ask) {
+      draft.asks[event.target.dataset.ask][event.target.name] = event.target.value;
+      $('prs-onboard-error').textContent = '';
+      sync();
     } else if (event.target.id === 'prs-onboard-nudge') {
       draft.nudge = event.target.value;
     } else if (event.target.id === 'prs-onboard-teams') {
@@ -625,6 +664,14 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       const after = shown[shown.indexOf(id) + 1] || shown[shown.indexOf(id) - 1];
       setLists(deleteList(draft.lists, id), after ? `delete:${after}` : 'new-list');
     }
+    else if (button.id === 'prs-ask-add') {
+      draft.asks.push({ label: '', channel: '', message: '' });
+      renderAsks(draft.asks.length - 1);
+    } else if (button.dataset.removeAsk) {
+      draft.asks.splice(Number(button.dataset.removeAsk), 1);
+      renderAsks(Math.min(Number(button.dataset.removeAsk), draft.asks.length - 1));
+      sync();
+    }
     else if (button.hasAttribute('data-remove-channel')) {
       draft.channels = draft.channels.filter(name => name !== button.dataset.removeChannel);
       renderChannels();
@@ -681,6 +728,8 @@ export function mountBoardSetup(view, snapshot, { saved, cancel, preview, crest,
       mode: draft.all ? 'all' : 'selected', orgs: draft.all ? [] : [...draft.orgs.values()], repos: draft.all ? [] : [...draft.repos.values()],
       useSlack: draft.useSlack, slackChannels: draft.useSlack ? pendingChannels() : draft.channels,
       slackNudge: draft.nudge.trim(),
+      // With Slack off a half-filled button is off the page, so what was saved stays.
+      ...(draft.asks && asksValid() && (draft.ownAsks || asksText(draft.asks) !== asksBefore) ? { slackAsks: draft.asks.filter(ask => !blankAsk(ask)) } : {}),
       teams: parseTeams(draft.teams),
       slackChannelTeams: Object.fromEntries(pendingChannels().filter(name => draft.channelTeams[name]).map(name => [name, draft.channelTeams[name]])),
       // A channel typed but never added with Add starts on Show too.

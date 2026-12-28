@@ -4,19 +4,26 @@
 // The Settings card pairs and unlinks. /api/link always answers from this
 // laptop's side, so the same calls work from any window.
 
-import { $, announce, esc, isOtherComputerWindow, labelMenuTrigger, lastActiveRunId, needsAttention, runs, showToast, setSidebarOpen } from './core.js';
+import { $, announce, esc, isOtherComputerWindow, labelMenuTrigger, lastActiveRunId, nativeInput, needsAttention, runs, showToast, setSidebarOpen } from './core.js';
+import { attentionDeferred } from './run-presentation.js';
+import { activeThreadSource, selectThreadSource, threadSources } from './plugin-threads.js';
+import { harnessMark } from './agent-marks.js';
 import { paintedFunMode } from './fun-modes.js';
+import { followCurrentComputer, withSwitchDraft } from './activity.js';
+import { REORDER_HINT, startRowDrag } from './row-reorder.js';
 import { newRequestId } from './request-id.js';
-import { inboxUnread } from './workspace-notifications.js';
+import { toast } from './toast.js';
+import { inboxUnread, refreshLinkedAlerts } from './workspace-notifications.js';
 import { pluginStatuses } from './app-plugins.js';
 import { cliCompatStatuses, paintCliCompatChecked } from './cli-compat.js';
-import { desktopUpdateStatuses, updateWaitedTooLong } from './desktop-update.js';
+import { desktopUpdateStatuses, installUpdateNow, updateWaitedTooLong } from './desktop-update.js';
 import { openContextComposer } from './panel-navigation.js';
 import { syncConflictContext, syncConflictOf, syncConflictText } from './sync-conflict.js';
-import { shortcutMatches } from './shortcuts.js';
-import { LOCAL_ONLY_HINT, laptopArrival, laptopMenuLive, refreshLaptopMenu, viewedInboxUnread, LAPTOP_ICON, markLinkedLaptopsChecked, openLaptop, registerLinkModeSetter, updateCurrentLaptopId, updateLinkRunListMode, updateLaptops } from './linked-runs.js';
+import { numberPickIndex, numberPickLabel, shortcutMatches } from './shortcuts.js';
+import { laptopArrival, laptopMenuLive, refreshLaptopMenu, viewedInboxUnread, computerIcon, computerNoteHtml, markLinkedLaptopsChecked, openLaptop, refuseAsleep, registerLinkModeSetter, selectSidebarLaptop, sidebarLaptop, updateCurrentLaptopId, updateLinkRunListMode, updateLaptops } from './linked-runs.js';
 import { captureSidebarSwitchState, isSettledByHand, restoreSeparateSidebarState, saveSeparateSidebarState, sidebarRunTitle, sidebarRunUnread } from './filters.js';
 import { leaveForLaptop, resetLaptopSwitch } from './laptop-switch.js';
+import { hasDesktopWindows, openInNewWindow, wantsNewWindow } from './desktop-windows.js';
 
 const LINK_POLL_MS = 10000;
 const LINK_PAIRING_POLL_MS = 3000;
@@ -59,11 +66,6 @@ const LINK_UPDATE_FOR_PHONE = name => `Wake ${name} and check its connection in 
 // mode and a Run list mode switch on local windows.
 export function linkSwitchModel(status, all = false) {
   const peers = linkPeers(status);
-  const canLock = !status?.remote && typeof status?.localOnly === 'boolean';
-  if (canLock && status.localOnly) {
-    return { text: status.selfName, label: `${status.selfName}, other computers hidden`, localOnly: true,
-      menu: [], onPeer: false, asleep: false };
-  }
   if (!peers.length) return null;
   const shownPeer = linkShownPeer(status);
   const shown = shownPeer ? shownPeer.name : status.selfName;
@@ -72,14 +74,13 @@ export function linkSwitchModel(status, all = false) {
   const hasMode = status.runList === 'combined' || status.runList === 'separate';
   const combined = status.runList === 'combined';
   const showMode = hasMode && !status.remote;
-  if (!all && !canLock && !showMode && peers.length === 1) {
+  if (!all && !showMode && peers.length === 1) {
     const peer = peers[0];
     const other = shownPeer ? status.selfName : peer.name;
     const otherAsleep = !shownPeer && !peer.online;
     const href = shownPeer ? selfHref : linkPeerHref(status, peer);
-    const switchTo = href || !status.remote
-      ? `Switch to ${other}${otherAsleep ? ', asleep, to see what it last sent' : ''}`
-      : LINK_UPDATE_FOR_PHONE(other);
+    const switchTo = otherAsleep ? `${other} is asleep`
+      : href || !status.remote ? `Switch to ${other}` : LINK_UPDATE_FOR_PHONE(other);
     return {
       text: asleep ? `${shown} · asleep` : shown,
       label: `Showing ${shown}${asleep ? ', asleep' : ''}. ${switchTo}`,
@@ -87,7 +88,7 @@ export function linkSwitchModel(status, all = false) {
       asleep,
       onPeer: !!shownPeer,
       busy: { text: `${other}…`, label: `Opening ${other}` },
-      to: { name: other, asleep: otherAsleep, hasCache: shownPeer ? true : peer.hasCache },
+      to: { name: other, asleep: otherAsleep },
       warm: !shownPeer && !!peer.online,
     };
   }
@@ -99,14 +100,18 @@ export function linkSwitchModel(status, all = false) {
   const visibleCount = validIds.size - hiddenSet.size;
   const showVisibility = combined && !status.remote;
   const hasHidden = combined && hiddenSet.size > 0;
-  const row = (id, name, current, sleeping, href, hasCache = true, peerId = null, lastSeen = 0) => {
+  const row = (id, name, current, sleeping, href, headless, peerId = null, lastSeen = 0, splitRuns = false) => {
     const hidden = hiddenSet.has(id);
+    // On a phone, "this device" would mean the phone.
+    const thisDevice = id === 'self' && !status.remote;
     return {
-      id, peerId: peerId || (id === 'self' ? status.selfId || null : id), name, current, asleep: sleeping, href, hasCache,
-      note: id === 'self' ? (canLock ? 'this computer' : 'this laptop') : sleeping ? 'asleep' : '',
+      id, peerId: peerId || (id === 'self' ? status.selfId || null : id), name, current, asleep: sleeping, href, thisDevice,
+      note: thisDevice ? 'this device' : sleeping ? 'asleep' : '',
       hint: status.remote && !href && !current ? LINK_UPDATE_FOR_PHONE(name) : '',
       busy: { text: `${name}…`, label: `Opening ${name}` },
       warm: id !== 'self' && !current && !sleeping && !!href,
+      ...(splitRuns ? { splitRuns: true } : {}),
+      ...(headless ? { headless } : {}),
       ...(sleeping && lastSeen ? { lastSeen: lastSeen * 1000 } : {}),
       ...(combined ? { hidden, canHide: showVisibility && (hidden || visibleCount > 1) } : {}),
     };
@@ -119,10 +124,9 @@ export function linkSwitchModel(status, all = false) {
     onPeer: !!shownPeer,
     busy: null,
     warm: false,
-    ...(canLock ? { localOnly: false, selfName: status.selfName } : {}),
     ...(hasMode ? { mode: status.runList, showMode, showVisibility, hasHidden } : {}),
-    menu: [row('self', status.selfName, !shownPeer, false, selfHref, true, status.selfId || null),
-      ...peers.map(peer => row(peer.id, peer.name, linkSamePeer(peer, shownPeer), !peer.online, linkPeerHref(status, peer), peer.hasCache, peer.id, peer.lastSeen))],
+    menu: [row('self', status.selfName, !shownPeer, false, selfHref, status.selfHeadless, status.selfId || null),
+      ...peers.map(peer => row(peer.id, peer.name, linkSamePeer(peer, shownPeer), !peer.online, linkPeerHref(status, peer), peer.headless, peer.peerId || peer.id, peer.lastSeen, peer.splitRuns))],
   };
 }
 
@@ -137,27 +141,35 @@ export function linkBannerModel(status) {
   if (!asleep && !queue.length) return null;
   const waiting = [...new Set(queue.map(item => item.peerName).filter(Boolean))];
   const names = waiting.length ? waiting : [(shown || peers[0]).name];
+  const needsCheck = queue.some(item => item.state === 'failed');
   const only = names.length === 1 ? peers.find(peer => peer.name === names[0]) || shown || peers[0] : null;
   return {
     asleep,
-    title: asleep ? `${shown.name} is asleep` : `Waiting to send to ${linkNames(names)}`,
-    note: asleep
-      ? `You're seeing what ${shown.name} last sent, read-only. Messages, question answers and new runs wait here and send when it wakes.`
+    title: asleep ? `${shown.name} is asleep`
+      : needsCheck ? `Check delivery to ${linkNames(names)}` : `Waiting to send to ${linkNames(names)}`,
+    note: needsCheck ? 'Check the other computer before sending again. Only waiting items retry automatically.' : asleep
+      ? `This window carries on when it wakes up. Messages, question answers and new runs wait here until then.`
       : only ? `${only.name} is ${only.online ? 'back. These send in a moment' : 'asleep. These send when it wakes'}.`
         : 'Each one sends when its laptop is awake.',
-    items: queue.map(item => ({ ...item, failed: item.state === 'failed', to: names.length > 1 ? item.peerName : '' })),
+    items: queue.map(item => {
+      const failed = item.state === 'failed';
+      const delivery = !failed ? 'waiting to send' : item.uncertain ? 'delivery unconfirmed' : 'not sent';
+      return { ...item, failed, delivery, to: names.length > 1 ? item.peerName : '' };
+    }),
   };
 }
 
 export function linkStatusText(status) {
   if (!status) return 'Couldn’t read the linked laptops.';
   if (!status.eligible) return 'Only the Orc that runs Orc.app can link laptops.';
-  if (status.error) return status.error;
   const peers = linkPeers(status);
+  // A link works by address on a computer that others cannot find by name.
+  const unfound = status.running && peers.length ? status.error : null;
+  if (status.error && !unfound) return status.error;
   if (peers.length && !status.enabled) return 'Off. Your linked computers are paused until you turn this on.';
   if (peers.length) {
     const machines = linkMachinesModel(status);
-    return `Linked with ${linkNames(peers.map(peer => peer.name))}.${machines?.needsAction ? ` ${machines.summary}` : ''}`;
+    return `Linked with ${linkNames(peers.map(peer => peer.name))}.${machines?.needsAction ? ` ${machines.summary}` : ''}${unfound ? ` ${unfound}` : ''}`;
   }
   if (!status.enabled) {
     return status.account?.signedIn ? `Off. Turn this on to link the computers signed in as ${status.account.login}.`
@@ -315,9 +327,10 @@ export function linkLaptopCards(status) {
   const peerMachine = peer => machines.find(machine => machine.target === 'peer'
     && (machine.peer === peer.id || (machine.peer === undefined && peers.length === 1)));
   return [
-    { ...self, name: status.selfName, tag: 'this laptop', detail: '', unlink: null },
+    { ...self, name: status.selfName, headless: !!status.selfHeadless,
+      tag: [!status.remote && 'this device', status.selfHeadless && 'headless'].filter(Boolean).join(' · '), detail: '', unlink: null },
     ...peers.map(peer => ({
-      ...version(peerMachine(peer)), name: peer.name, tag: '', unlink: peer.id ?? '',
+      ...version(peerMachine(peer)), name: peer.name, headless: !!peer.headless, tag: peer.headless ? 'headless' : '', unlink: peer.id ?? '',
       detail: `${status.enabled === false ? 'Paused' : peer.online ? 'Awake' : 'Asleep'} · ${LINK_VIA[peer.via] || 'Linked with a pairing code'}`,
       unlinkWarning: `This deletes everything copied from ${peer.name} and drops anything still waiting to send to it. Each laptop keeps what lives on it. ${peer.name} stays unlinked until you link it again from Find Orcs on this Wi-Fi.`,
     })),
@@ -398,6 +411,8 @@ async function linkRefresh() {
   link.timer = setTimeout(linkRefresh, pairing || syncing ? LINK_PAIRING_POLL_MS : LINK_POLL_MS);
 }
 
+const NEW_WINDOW_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><path d="M12 11.5v5.5"/><path d="M9.25 14.25h5.5"/></svg>';
+const ASLEEP_ICON = '<svg class="asleep-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11h8l-8 10h8"/><path d="M14 3h7l-7 8h7"/></svg>';
 const EYE_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.4 16.4 0 0 1-2.9 3.8M6.5 6.9C3.9 8.6 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.7-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
 
@@ -408,23 +423,26 @@ function currentWindowLaptopId() {
 
 function linkRender() {
   link.status = displayNames(link.status);
-  const localOnly = !link.status?.remote && link.status?.localOnly === true;
-  if (localOnly && link.status.viewing === 'peer') {
-    window.location.replace(`http://127.0.0.1:${link.status.localPort}/`);
-    return;
+  // A newly paired computer can reuse a former peer's local port. Match the
+  // server's initial map of running views when rendering subsequent links.
+  if (globalThis.ORC_INSTANCE && link.status && !link.status.remote) {
+    globalThis.ORC_INSTANCE.linkedRunPorts = Object.fromEntries(linkPeers(link.status)
+      .filter(peer => peer.viewPort && peer.viewRunning !== false && peer.id)
+      .map(peer => [peer.viewPort, peer.id]));
   }
   const currentId = link.status ? currentWindowLaptopId() : null;
-  if (currentId) updateCurrentLaptopId(currentId);
-  const hasMode = link.status?.runList === 'combined' || link.status?.runList === 'separate';
-  const combined = !localOnly && link.status?.runList === 'combined';
-  updateLinkRunListMode(linkPeers(link.status).length && hasMode && !link.status?.remote ? link.status.runList : null, localOnly);
-  const destinations = linkSwitchModel(link.status, true)?.menu || [];
+  if (currentId) updateCurrentLaptopId(currentId, link.status.selfId);
+  const model = linkSwitchModel(link.status, true);
+  const combined = link.status?.runList === 'combined';
+  updateLinkRunListMode(model?.showMode ? model.mode : null);
+  const destinations = model?.menu || [];
   if (link.status?.connect) {
     for (const item of destinations) item.connect = true;
   }
   updateLaptops(combined ? destinations : [], destinations);
+  refreshLinkedAlerts(link.status?.linkedAlerts !== false && !link.status?.remote ? destinations : []);
   if (link.checked) {
-    if (!combined && !localOnly) restoreSeparateSidebarState(currentId || 'self');
+    if (!combined) restoreSeparateSidebarState(currentId || 'self');
     markLinkedLaptopsChecked();
   }
   linkRenderSwitch();
@@ -437,9 +455,9 @@ function linkRender() {
 
 
 
-function linkMachineHeadHtml(name, tag, badge, commit) {
+function linkMachineHeadHtml(name, tag, badge, commit, headless) {
   return `<div class="orc-machine-head">
-        <span class="orc-machine-name">${LAPTOP_ICON}<span translate="no">${esc(name)}</span>${tag ? ` <small>${esc(tag)}</small>` : ''}</span>
+        <span class="orc-machine-name">${computerIcon(headless)}<span translate="no">${esc(name)}</span>${tag ? ` <small>${esc(tag)}</small>` : ''}</span>
         ${badge ? `<span class="orc-machine-badge">${esc(badge)}</span>` : ''}
         ${commit ? `<code class="orc-machine-commit" translate="no" title="Installed Orc">${esc(commit)}</code>` : ''}
       </div>`;
@@ -485,7 +503,7 @@ function linkLaptopsHtml(cards) {
     const actions = editing ? '' : edit + linkSyncButtonsHtml(card) + unlink;
     return `<li class="orc-machine link-laptop is-${card.tone}"${card.machine ? ` data-link-machine="${card.machine}"` : ''}>
       <div class="link-name">
-        <div>${linkMachineHeadHtml(card.name, card.tag, card.badge, card.commit)}
+        <div>${linkMachineHeadHtml(card.name, card.tag, card.badge, card.commit, card.headless)}
         ${alias ? `<p class="link-laptop-note">Original name · ${esc(original)}</p>` : ''}</div>
         ${self && !editing ? edit : ''}
       </div>
@@ -537,7 +555,10 @@ function linkVersionsOpen(open) {
   const panel = $('orc-versions');
   const warning = $('orc-version-warning');
   if (!panel || !warning) return;
-  if (open) $('dev-servers-badge')?.setAttribute('aria-expanded', 'false');
+  if (open) {
+    $('dev-servers-badge')?.setAttribute('aria-expanded', 'false');
+    window.dispatchEvent(new Event('orc-versions-open'));
+  }
   panel.hidden = !open;
   warning.setAttribute('aria-expanded', String(open));
 }
@@ -552,6 +573,16 @@ function linkFixClick(event) {
   linkVersionsOpen(false);
   setSidebarOpen(false);
   openContextComposer(syncConflictContext(conflict), conflict.repo);
+}
+
+async function linkUpdateNowClick(event) {
+  const button = event.target.closest('[data-update-now]');
+  if (!button) return;
+  button.disabled = true;
+  const error = await installUpdateNow();
+  button.disabled = false;
+  if (error) showToast(error);
+  else toast('Updating Orc. It restarts by itself when it is done.');
 }
 
 async function linkSyncClick(event) {
@@ -579,13 +610,35 @@ async function linkSyncClick(event) {
 }
 
 
+// A thread list changes this window's sidebar only. Keep it out of launch
+// destinations, the computer picker and the saved Combined/Separate choice.
+function sidebarMenuModel() {
+  const sources = threadSources();
+  if (!sources.length && !sidebarLaptop) return linkSwitchModel(link.status);
+  const model = linkSwitchModel(link.status, true);
+  const name = link.status?.selfName || 'This computer';
+  const menu = model?.menu.length ? model.menu : [{ id: 'self', name, current: true }];
+  const active = activeThreadSource();
+  const picked = sidebarLaptop && sidebarLaptop.name + (sidebarLaptop.asleep ? ' · asleep' : '');
+  const text = active?.label || picked || model?.text || name;
+  return { ...model, menu, text, sources, active, label: 'Showing ' + text + '. Choose a run list',
+    onPeer: sidebarLaptop ? sidebarLaptop.id !== 'self' : model?.onPeer,
+    asleep: !active && (sidebarLaptop || model)?.asleep };
+}
+
 function linkRenderSwitch() {
   const button = $('link-switch');
   if (!button) return;
-  const model = linkSwitchModel(link.status);
+  const model = sidebarMenuModel();
   const menu = $('link-menu');
   button.hidden = !model || !!model.menu;
-  if (menu) menu.hidden = !model?.menu;
+  if (menu) {
+    menu.hidden = !model?.menu;
+    if (menu.hidden && linkMenuItems?.childElementCount) {
+      menu.close?.();
+      linkPaint(linkMenuItems, '');
+    }
+  }
   if (!model) return;
   if (model.menu) return linkRenderMenu(menu, model);
   button.textContent = model.text;
@@ -606,7 +659,7 @@ function laptopIndicator(laptop) {
   for (const run of live.rows) {
     const { id, meta } = run;
     if (!meta || meta.status === 'cancelled' || (laptop.current && isSettledByHand(id))) continue;
-    if (needsAttention(meta) || meta.pendingQuestion?.questions?.some(question => question.replyState !== 'sending')) {
+    if (needsAttention(meta) || (meta.pendingQuestion?.questions?.some(question => question.replyState !== 'sending') && !attentionDeferred(meta))) {
       return { input: true, label: 'Needs input' };
     }
     if (meta.unread && sidebarRunUnread(run, live.rows, laptop.current ? lastActiveRunId : null)) {
@@ -624,7 +677,7 @@ function laptopIndicator(laptop) {
 
 function paintLaptopIndicators() {
   if (!linkMenu?.open) return;
-  for (const laptop of linkSwitchModel(link.status)?.menu || []) {
+  for (const laptop of sidebarMenuModel()?.menu || []) {
     const button = linkMenuItems.querySelector(`[data-link-laptop="${CSS.escape(laptop.id)}"]`);
     if (!button) continue;
     const indicator = laptopIndicator(laptop);
@@ -636,32 +689,119 @@ function paintLaptopIndicators() {
   }
 }
 
-function localOnlySwitch(model) {
-  if (model.localOnly === undefined) return '';
-  const hint = model.localOnly ? 'Turn off to switch computers again.'
-    : model.onPeer ? `Switch back to ${esc(model.selfName)} and show only its runs.` : `Show only runs from ${esc(model.selfName)}.`;
-  return `${model.localOnly ? '' : '<div class="link-menu-sep" role="separator"></div>'}<button type="button" role="menuitemcheckbox" data-link-local-only aria-checked="${model.localOnly}"
-      aria-labelledby="link-local-label" aria-describedby="link-local-hint">
-    <span id="link-local-label">Hide other computers</span>
-    <span class="menu-switch-track" aria-hidden="true"></span>
-    <small id="link-local-hint">${hint}</small>
-  </button>`;
+// A linked window can have a different origin. Save on the viewing computer
+// where possible, with browser storage for remote and older hosts.
+const SOURCE_ORDER_KEY = 'orcRunSourceOrder';
+let browserOrder = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(SOURCE_ORDER_KEY));
+  if (Array.isArray(saved)) browserOrder = saved;
+} catch {}
+const canSaveOrder = () => !link.status?.remote && link.status?.eligible && Array.isArray(link.status.sourceOrder);
+let pendingOrder = null;
+let savingOrder = false;
+const sourceOrder = () => pendingOrder || (canSaveOrder() ? link.status.sourceOrder : browserOrder);
+
+async function saveSourceOrder(order) {
+  if (!canSaveOrder()) {
+    browserOrder = order;
+    try { localStorage.setItem(SOURCE_ORDER_KEY, JSON.stringify(order)); } catch {}
+    linkRenderSwitch();
+    return;
+  }
+  pendingOrder = order;
+  linkRenderSwitch();
+  if (savingOrder) return;
+  savingOrder = true;
+  while (pendingOrder) {
+    const sourceOrder = pendingOrder;
+    const saved = await saveDisplay({ sourceOrder });
+    if (sourceOrder === pendingOrder) {
+      pendingOrder = null;
+      if (!saved) showToast('Could not save the run list order. Try again.');
+      linkRenderSwitch();
+    }
+  }
+  savingOrder = false;
+}
+
+function moveSource(row, rows) {
+  const id = row.dataset.source;
+  const order = rows.map(item => item.dataset.source);
+  const name = row.querySelector('.link-menu-name').textContent;
+  saveSourceOrder(order);
+  const moved = linkMenuItems.querySelector(`[data-source="${CSS.escape(id)}"]`);
+  linkMenuFocusItem(moved?.querySelector('[role="menuitemradio"]'));
+  announce(`${name} moved to position ${order.indexOf(id) + 1} of ${order.length}`);
+  return moved;
+}
+
+let draggingSource = false;
+let cancelSourceDrag;
+let suppressSourceClick = false;
+function sourcePointerDown(event) {
+  suppressSourceClick = false;
+  const button = event.target.closest('[aria-keyshortcuts]');
+  if (!button || !event.isPrimary || event.button !== 0 || draggingSource) return;
+  cancelSourceDrag?.();
+  const row = button.closest('[data-source]');
+  cancelSourceDrag = startRowDrag(event, row, {
+    scroller: linkMenu.menu,
+    onStart: () => { draggingSource = true; },
+    onEnd: (changed, rows) => {
+      cancelSourceDrag = null;
+      draggingSource = false;
+      if (changed === null) return;
+      suppressSourceClick = true;
+      if (changed) return moveSource(row, rows);
+      linkRenderSwitch();
+      linkMenuFocusItem(button);
+    },
+  });
+}
+
+function sourceKeyDown(event) {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  const row = event.target.closest('[aria-keyshortcuts]')?.closest('[data-source]');
+  if (!row || draggingSource) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const rows = [...row.parentElement.children];
+  const from = rows.indexOf(row);
+  const to = from + (event.key === 'ArrowUp' ? -1 : 1);
+  if (!rows[to]) return;
+  rows.splice(to, 0, ...rows.splice(from, 1));
+  moveSource(row, rows)?.scrollIntoView({ block: 'nearest' });
 }
 
 function linkRenderMenu(menu, model) {
-  if (!menu) return;
+  if (!menu || draggingSource) return;
   labelMenuTrigger(menu, model.label);
   menu.classList.toggle('is-asleep', model.asleep);
-  menu.classList.toggle('is-peer', model.onPeer);
+  menu.classList.toggle('is-peer', !model.active && model.onPeer);
   menu.classList.toggle('has-hidden', !!model.hasHidden);
   menu.classList.remove('is-switching');
   menu.removeAttribute('aria-busy');
   const dot = menu.querySelector('.link-menu-dot');
   if (dot) dot.hidden = !model.hasHidden;
-  const lock = menu.querySelector('.link-local-lock');
-  if (lock) lock.hidden = !model.localOnly;
   $('link-menu-shown').textContent = model.text;
-  const rowsHtml = model.menu.map(laptop => {
+  let row = 0;
+  const keyHtml = () => {
+    const label = numberPickLabel(row++);
+    return label && `<kbd aria-hidden="true">${label}</kbd>`;
+  };
+  const entries = new Map(model.menu.map(laptop => [laptop.id, { laptop }]));
+  for (const source of model.sources || []) entries.set('plugin:' + source.plugin, { source });
+  const order = new Set([...sourceOrder(), ...entries.keys()]);
+  const hint = entries.size > 1 ? ` aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="${REORDER_HINT}"` : '';
+  const rowsHtml = [...order].filter(id => entries.has(id)).map(id => {
+    const { laptop, source } = entries.get(id);
+    if (source) {
+      const mark = harnessMark(source.agent)?.[1] || '';
+      return `<div data-source="${esc(id)}" class="link-menu-row"><button type="button" role="menuitemradio" aria-checked="${model.active === source}" data-thread-source="${esc(source.plugin)}"${hint}>
+        <span class="link-menu-name">${esc(source.label)}</span><span class="link-menu-note" aria-hidden="true">${mark}</span>${keyHtml()}
+      </button></div>`;
+    }
     const hidden = !!laptop.hidden;
     const visLabel = !laptop.canHide
       ? `Keep at least one laptop visible`
@@ -669,22 +809,25 @@ function linkRenderMenu(menu, model) {
     const visBtn = model.showVisibility
       ? `<button type="button" class="link-menu-vis" data-link-hide="${esc(laptop.id)}" aria-pressed="${hidden}" aria-label="${esc(visLabel)}" title="${esc(visLabel)}"${laptop.canHide ? '' : ' disabled'}>${hidden ? EYE_OFF_ICON : EYE_ICON}</button>`
       : '';
-    return `<div class="link-menu-row${hidden ? ' is-hidden' : ''}"><button type="button" role="menuitemradio" aria-checked="${laptop.current}" data-link-laptop="${esc(laptop.id)}">
-      <span class="link-menu-name" translate="no">${esc(laptop.name)}</span><span class="link-menu-indicator"></span>${laptop.note ? `<span class="link-menu-note">${esc(laptop.note)}</span>` : ''}
-    </button>${visBtn}</div>`;
+    const windowLabel = `Open ${laptop.name} in a new window`;
+    const windowBtn = hasDesktopWindows() && laptop.href && !laptop.asleep
+      ? `<button type="button" class="link-menu-window" data-link-window="${esc(laptop.id)}" aria-label="${esc(windowLabel)}" title="${esc(windowLabel)}">${NEW_WINDOW_ICON}</button>`
+      : '';
+    const checked = !model.active && (sidebarLaptop ? laptop.id === sidebarLaptop.id : laptop.current);
+    return `<div data-source="${esc(laptop.id)}" class="link-menu-row${hidden ? ' is-hidden' : ''}${laptop.asleep ? ' is-asleep' : ''}"><button type="button" role="menuitemradio" aria-checked="${checked}"${laptop.asleep && !laptop.current ? ' aria-disabled="true"' : ''} data-link-laptop="${esc(laptop.id)}"${hint}>
+      <span class="link-menu-name" translate="no" title="${esc(laptop.name)}">${esc(laptop.name)}</span><span class="link-menu-indicator"></span>${laptop.asleep ? ASLEEP_ICON : ''}${computerNoteHtml(laptop.note, laptop.headless)}${keyHtml()}
+    </button>${windowBtn}${visBtn}</div>`;
   }).join('');
   const modeHtml = model.showMode
     ? `<div class="link-menu-sep" role="separator"></div>
       <div class="link-menu-label" id="link-menu-mode-label">Run list</div>
       <div role="group" aria-labelledby="link-menu-mode-label">
-        <button type="button" role="menuitemradio" aria-checked="${model.mode === 'combined'}" data-link-mode="combined"><span class="link-menu-name">Combined</span></button>
-        <button type="button" role="menuitemradio" aria-checked="${model.mode === 'separate'}" data-link-mode="separate"><span class="link-menu-name">Separate</span></button>
+        <button type="button" role="menuitemradio" aria-checked="${model.mode === 'combined'}" data-link-mode="combined"><span class="link-menu-name">Combined</span>${keyHtml()}</button>
+        <button type="button" role="menuitemradio" aria-checked="${model.mode === 'separate'}" data-link-mode="separate"><span class="link-menu-name">Separate</span>${keyHtml()}</button>
       </div>`
     : '';
-  const bodyHtml = model.showMode
-    ? `<div role="group" aria-label="Laptops">${rowsHtml}</div>${modeHtml}`
-    : rowsHtml;
-  linkPaint($('link-menu-items'), bodyHtml + localOnlySwitch(model));
+  const group = model.showMode ? ` role="group" aria-label="${model.sources?.length ? 'Run source' : 'Laptops'}"` : '';
+  linkPaint(linkMenuItems, `<div class="link-sources"${group}>${rowsHtml}</div>${modeHtml}`);
   paintLaptopIndicators();
   // <orc-menu> counts its items on slotchange, and filling this slotted div
   // fires none, so its "No actions available" note would stay up under them.
@@ -693,36 +836,75 @@ function linkRenderMenu(menu, model) {
 
 function linkMenuLaptop(event) {
   const item = event.target.closest?.('[data-link-laptop]');
-  return item ? linkSwitchModel(link.status)?.menu?.find(laptop => laptop.id === item.dataset.linkLaptop) : null;
+  return item ? sidebarMenuModel()?.menu?.find(laptop => laptop.id === item.dataset.linkLaptop) : null;
 }
 
-function linkMenuWarm(event) {
-  if (link.status?.remote) return;
-  const laptop = linkMenuLaptop(event);
-  if (!laptop?.warm || Date.now() - (link.warmed[laptop.id] || 0) < LINK_WARM_MS) return;
+function warmComputer(laptop) {
+  if (link.status?.remote || !laptop?.warm || Date.now() - (link.warmed[laptop.id] || 0) < LINK_WARM_MS) return;
   link.warmed[laptop.id] = Date.now();
   linkCall('/warm', { peer: laptop.id }).catch(() => {});
 }
 
-function linkMenuPick(event) {
-  switchLaptop(linkMenuLaptop(event));
+function linkMenuWarm(event) {
+  // Separate already prepares every awake computer with the menu's live read.
+  if (link.status?.runList !== 'separate') warmComputer(linkMenuLaptop(event));
 }
 
-function switchLaptop(laptop) {
-  if (!laptop || laptop.current) return;
+function linkMenuPick(event) {
+  const source = event.target.closest?.('[data-thread-source]');
+  if (source) selectThreadSource(source.dataset.threadSource);
+  else switchLaptop(linkMenuLaptop(event));
+}
+
+function switchHref(href, hash) {
+  // Orc.app resumes a retained Mac page only for a clean switch URL.
+  const drawerOpen = !window.webkit?.messageHandlers?.orcComputer && document.body.classList.contains('sidebar-open');
+  if (!hash && !drawerOpen) return href;
+  try {
+    const url = new URL(href, location.href);
+    if (hash) url.hash = hash;
+    if (drawerOpen) url.searchParams.set('orc-sidebar', 'open');
+    return url.href;
+  } catch {
+    return href;
+  }
+}
+
+async function switchLaptop(laptop) {
+  if (!laptop || (!laptop.current && refuseAsleep(laptop))) return;
+  if (laptop.current || laptop.href) selectThreadSource(null);
+  if (laptop.current) return followCurrentComputer();
   if (!laptop.href) {
     if (laptop.hint) showToast(laptop.hint);
     return;
   }
-  if (link.status?.remote) {
-    location.assign(laptop.href);
-    return;
+  const remote = link.status?.remote;
+  const combined = link.status?.runList === 'combined';
+  const keepEvals = /^#evals(?:\/|$)/.test(location.hash);
+  try {
+    await withSwitchDraft(laptop, remote, draft => {
+      const targetHash = draft ? '#new' : keepEvals ? '#evals' : '';
+      if (remote) return location.assign(switchHref(laptop.href, targetHash === '#evals' ? '#evals' : ''));
+      if (combined) return openLaptop(laptop.id, targetHash, { ...draft, machineOnly: true, list: captureSidebarSwitchState() },
+        destination => leaveForLaptop({ ...destination, href: switchHref(destination.href) }));
+      if (draft) return openLaptop(laptop.id, '#new', draft, leaveSeparate);
+      return leaveSeparate(laptop, targetHash);
+    });
+  } catch (error) {
+    showToast(error.message);
   }
-  const seamless = link.status?.runList === 'combined';
-  if (seamless && laptop.id) {
-    openLaptop(laptop.id, '', { list: captureSidebarSwitchState() });
-    return;
-  }
+}
+
+function leaveSeparate(laptop, hash = '') {
+  return leaveForLaptop({
+    from: currentWindowLaptopId(), id: laptop.id, name: laptop.name, href: switchHref(laptop.href, hash),
+    quick: link.status?.runList === 'separate',
+    markLeaving: () => markLeaving(laptop), putBadgeBack: linkRenderSwitch,
+  });
+}
+
+// A retained page keeps its own scroll position and badge.
+function markLeaving(laptop) {
   saveSeparateSidebarState(currentWindowLaptopId());
   const badge = linkSwitchModel(link.status)?.menu ? $('link-menu') : $('link-switch');
   if (badge === $('link-menu')) {
@@ -735,7 +917,6 @@ function switchLaptop(laptop) {
   }
   badge.classList.add('is-switching');
   badge.setAttribute('aria-busy', 'true');
-  leaveForLaptop({ from: currentWindowLaptopId(), name: laptop.name, asleep: laptop.asleep, href: laptop.href, hasCache: laptop.hasCache, seamless, putBadgeBack: linkRenderSwitch });
 }
 
 function computerPreview(row) {
@@ -746,6 +927,13 @@ function computerPreview(row) {
   const mode = appearance?.mode;
   const screen = document.createElement('span');
   screen.className = 'computer-picker-preview';
+  if (row.headless) {
+    const terminal = document.createElement('code');
+    terminal.textContent = '$ orc status\nOrc is running headless.';
+    terminal.ariaHidden = 'true';
+    screen.append(terminal);
+    return screen;
+  }
   if (appearance && /^[a-z0-9-]+$/.test(appearance.theme)) {
     const fallback = document.createElement('span');
     fallback.textContent = appearance.theme.replaceAll('-', ' ');
@@ -765,9 +953,9 @@ function openComputerPicker() {
   const dialog = $('computer-picker');
   const model = linkSwitchModel(link.status, true);
   if (!dialog || dialog.open) return;
-  if (model?.localOnly) return showToast(LOCAL_ONLY_HINT);
   if (!model?.menu.length) return showToast('No other computers are linked.');
   const rows = model.menu;
+  if (model.mode === 'separate') rows.forEach(warmComputer);
   const middle = Math.floor(rows.length / 2);
   const first = (rows.findIndex(row => row.current) - middle + rows.length) % rows.length;
   const ordered = rows.slice(first).concat(rows.slice(0, first));
@@ -781,15 +969,19 @@ function openComputerPicker() {
     name.translate = false;
     button.append(computerPreview(row), name);
     if (row.current) button.setAttribute('aria-current', 'true');
-    const state = [row.current && 'Current', row.asleep && 'Asleep'].filter(Boolean).join(' · ');
+    button.classList.toggle('is-asleep', row.asleep);
+    if (row.asleep && !row.current) button.ariaDisabled = 'true';
+    const state = [row.current && 'Current', row.asleep && 'Asleep', row.headless && 'Headless'].filter(Boolean).join(' · ');
     if (state) {
       const note = document.createElement('small');
       note.textContent = state;
+      if (row.asleep) note.insertAdjacentHTML('afterbegin', ASLEEP_ICON);
       button.append(note);
     }
-    button.onclick = () => {
+    button.onclick = event => {
       dialog.close();
       const latest = linkSwitchModel(link.status, true)?.menu.find(item => item.id === row.id);
+      if (latest?.href && !latest.asleep && wantsNewWindow(event)) return openInNewWindow(latest.href);
       switchLaptop(latest);
     };
     choices.append(button);
@@ -837,6 +1029,7 @@ function linkRenderIncoming() {
 function linkRenderBanner() {
   let banner = $('link-banner');
   const model = linkBannerModel(link.status);
+  document.documentElement.toggleAttribute('data-computer-asleep', !!model?.asleep);
   if (!model) {
     if (banner) banner.hidden = true;
     return;
@@ -853,8 +1046,8 @@ function linkRenderBanner() {
   banner.classList.toggle('is-asleep', model.asleep);
   banner.innerHTML = `<h2 id="link-banner-title">${esc(model.title)}</h2>
     <p>${esc(model.note)}</p>
-    ${model.items.length ? `<ul class="link-queue" aria-label="Waiting to send">${model.items.map(item => `<li data-link-item="${esc(item.id)}">
-      <span class="link-queue-label">${esc(item.label)}${item.to ? ` on <span translate="no">${esc(item.to)}</span>` : ''}${item.failed ? ' <strong>· not sent</strong>' : ' · waiting to send'}</span>
+    ${model.items.length ? `<ul class="link-queue" aria-label="Linked queue">${model.items.map(item => `<li data-link-item="${esc(item.id)}">
+      <span class="link-queue-label">${esc(item.label)}${item.to ? ` on <span translate="no">${esc(item.to)}</span>` : ''} ${item.failed ? `<strong>· ${esc(item.delivery)}</strong>` : `· ${esc(item.delivery)}`}</span>
       ${item.text != null ? (link.editing === item.id
         ? `<textarea class="link-queue-edit" aria-label="Edit ${esc(item.label)}">${esc(item.text)}</textarea>`
         : `<span class="link-queue-text">${esc(item.text)}</span>`) : ''}
@@ -914,12 +1107,22 @@ export function linkSettingsHtml() {
       <section id="link-pair" class="link-pair" aria-labelledby="link-pair-title" hidden>
         <h3 id="link-pair-title" class="link-pair-title">Link a laptop</h3>
         <p class="settings-note" id="link-account" hidden></p>
-        <button type="button" id="link-find" class="settings-btn-inline">Find Orcs on this Wi-Fi</button>
+        <div class="lan-actions">
+          <button type="button" id="link-find" class="settings-btn-inline">Find Orcs on this Wi-Fi</button>
+          <button type="button" id="link-by-address" class="settings-btn-inline" aria-expanded="false" aria-controls="link-address-form">Link by address</button>
+        </div>
         <ul id="link-found" class="link-found" aria-label="Orcs on this Wi-Fi"></ul>
+        <div id="link-address-form" class="link-confirm" hidden>
+          <label class="settings-field"><span>Address of the other computer</span>
+            <orc-input type="text" id="link-address" aria-label="Address of the other computer" description="On a headless one, run orc link in its terminal to see it." placeholder="192.168.1.20"></orc-input>
+            <span>On a headless one, run orc link in its terminal to see it.</span>
+          </label>
+          <div class="lan-actions"><button type="button" id="link-address-go" class="settings-btn-inline">Ask for its code</button></div>
+        </div>
         <div id="link-confirm" class="link-confirm" hidden>
           <p class="settings-hint" id="link-confirm-hint"></p>
           <label class="settings-field"><span>Code shown on the other laptop</span>
-            <orc-input type="text" id="link-code" autocomplete="off" aria-label="Code shown on the other laptop"></orc-input>
+            <orc-input type="text" id="link-code" aria-label="Code shown on the other laptop"></orc-input>
           </label>
           <label class="settings-field"><span>Name this laptop</span>
             <orc-input type="text" id="link-self-name" aria-label="Name this laptop" placeholder="Personal"></orc-input>
@@ -944,7 +1147,7 @@ function linkRenderSettings() {
   const status = link.status;
   const peers = linkPeers(status);
   note.textContent = linkStatusText(status);
-  note.className = `settings-note${status?.error ? ' error' : status?.enabled && peers.some(peer => peer.online) ? ' ok' : ''}`;
+  note.className = `settings-note${status?.error && !(status.running && peers.length) ? ' error' : status?.enabled && peers.some(peer => peer.online) ? ' ok' : ''}`;
   const account = linkAccountText(status);
   $('link-account').hidden = !account;
   $('link-account').textContent = account;
@@ -956,7 +1159,7 @@ function linkRenderSettings() {
   $('link-pair').hidden = !(status?.enabled && status.viewing === 'self');
   $('link-pair-title').textContent = peers.length ? 'Link another laptop' : 'Link a laptop';
   if (!peers.some(peer => (peer.id ?? '') === link.unlinking)) link.unlinking = null;
-  $('link-run-list').hidden = !peers.length || !status?.runList || !!status.localOnly;
+  $('link-run-list').hidden = !peers.length || !status?.runList;
   if (status?.runList && $('link-mode').value !== status.runList) $('link-mode').value = status.runList;
   if (link.aliasTarget && $('link-alias') && (link.aliasTarget === 'self' || peers.some(peer => peer.id === link.aliasTarget))) return;
   linkPaint($('link-laptops'), linkLaptopsHtml(linkLaptopCards(status)));
@@ -995,6 +1198,33 @@ async function linkFind(status) {
   linkRenderFound();
 }
 
+// Have the other Orc show a code, then take it here with both names.
+async function linkAskForCode(status, orc) {
+  linkSetActionStatus(status, `Asking ${orc.name} for a code…`);
+  const name = link.status?.original || link.status?.selfName || '';
+  let asked;
+  try {
+    // An older Orc does not say what the other one is called.
+    ({ asked = orc.name } = await linkCall('/request-code', { host: orc.host, port: orc.port, name }));
+  } catch (error) {
+    linkSetActionStatus(status, error.message, true);
+    return;
+  }
+  link.pairing = orc;
+  linkSetActionStatus(status, '');
+  linkShowAddress(false);
+  $('link-confirm').hidden = false;
+  $('link-confirm-hint').textContent = `${asked} now shows a code. A headless one prints it with orc link or orc status. Type it here and name both computers.`;
+  $('link-self-name').value = name;
+  $('link-peer-name').value = asked;
+  $('link-code').focus();
+}
+
+function linkShowAddress(open) {
+  $('link-address-form').hidden = !open;
+  $('link-by-address').setAttribute('aria-expanded', String(open));
+}
+
 async function saveDisplay(change) {
   const statusEl = $('link-action-status');
   try {
@@ -1012,7 +1242,7 @@ async function saveDisplay(change) {
     }
     return true;
   } catch (error) {
-    if (statusEl && change.localOnly === undefined) linkSetActionStatus(statusEl, error.message, true);
+    if (statusEl) linkSetActionStatus(statusEl, error.message, true);
     else showToast(error.message);
     linkRenderSettings();
     return false;
@@ -1063,21 +1293,18 @@ async function linkSettingsClick(event) {
       linkRender();
       return;
     }
-    linkSetActionStatus(status, `Asking ${orc.name} for a code…`);
-    try {
-      await linkCall('/request-code', { host: orc.host, port: orc.port, name: link.status?.original || link.status?.selfName || '' });
-    } catch (error) {
-      linkSetActionStatus(status, error.message, true);
-      return;
-    }
-    link.pairing = orc;
-    linkSetActionStatus(status, '');
-    $('link-confirm').hidden = false;
-    $('link-confirm-hint').textContent = `${orc.name} now shows a code. Type it here and name both laptops.`;
-    $('link-self-name').value = link.status?.original || link.status?.selfName || '';
-    $('link-peer-name').value = orc.name;
-    $('link-code').focus();
+    return linkAskForCode(status, orc);
+  }
+  if (event.target.closest('#link-by-address')) {
+    const opening = $('link-address-form').hidden;
+    linkShowAddress(opening);
+    if (opening) $('link-address').focus();
     return;
+  }
+  if (event.target.closest('#link-address-go')) {
+    const [host, port] = $('link-address').value.trim().split(':');
+    if (!host) return $('link-address').focus();
+    return linkAskForCode(status, { name: host, host, port });
   }
   if (event.target.closest('#link-confirm-cancel')) {
     link.pairing = null;
@@ -1101,7 +1328,8 @@ async function linkSettingsClick(event) {
     link.found = link.found.map(found => (found === paired ? { ...found, linked: true, offerCode: false } : found));
     $('link-confirm').hidden = true;
     linkSetActionStatus(status, `Linked with ${name.trim()}. Use the badge at the top to switch.`);
-    linkRenderFound();
+    // Linking by address needs no search, whose empty list would say that no Orc was found.
+    if (link.found.length) linkRenderFound();
     linkRender();
     return;
   }
@@ -1143,8 +1371,17 @@ export function wireLinkSettings() {
   const card = $('link-card');
   if (!card) return;
   link.aliasTarget = null;
+  // macOS would correct a computer's name, or a code that looks like a word.
+  for (const id of ['link-address', 'link-code']) {
+    nativeInput($(id), { autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+  }
   $('link-mode').addEventListener('change', event => saveDisplay({ runList: event.target.value }));
   card.addEventListener('keydown', event => {
+    // Return moves from the address to the code, so a held key must not send the code too.
+    if (event.target.matches('.link-confirm orc-input') && event.key === 'Enter' && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      event.target.closest('.link-confirm').querySelector('.lan-actions button').click();
+    }
     if (event.target.id !== 'link-alias' || !['Enter', 'Escape'].includes(event.key)) return;
     event.preventDefault();
     card.querySelector(event.key === 'Enter' ? '[data-alias-save]' : '[data-alias-cancel]').click();
@@ -1174,9 +1411,11 @@ const versionPanel = $('orc-versions');
 versionWarning?.addEventListener('click', () => linkVersionsOpen(versionPanel.hidden));
 versionPanel?.addEventListener('click', linkSyncClick);
 versionPanel?.addEventListener('click', linkFixClick);
+versionPanel?.addEventListener('click', linkUpdateNowClick);
 window.addEventListener('orc-plugin-status', linkRenderVersionWarning);
 window.addEventListener('orc-desktop-update', linkRenderVersionWarning);
 window.addEventListener('orc-cli-compat', linkRenderVersionWarning);
+window.addEventListener('orc-rail-about-open', () => linkVersionsOpen(false));
 linkRenderVersionWarning();
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !versionPanel || versionPanel.hidden) return;
@@ -1191,16 +1430,16 @@ document.addEventListener('pointerdown', event => {
 });
 
 async function linkMenuItemClick(event) {
-  if (event.target.closest?.('[data-link-local-only]')) {
-    const model = linkSwitchModel(link.status);
-    if (model?.localOnly === undefined || link.savingLock) return;
-    link.savingLock = true;
-    const localOnly = !model.localOnly;
-    if (await saveDisplay({ localOnly })) {
-      announce(localOnly ? 'Hide other computers' : 'Computer switching enabled');
-      try { localStorage.setItem('orc.linkChanged', String(Date.now())); } catch {}
-    }
-    link.savingLock = false;
+  if (suppressSourceClick && event.detail) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const opens = event.target.closest?.('[data-link-window]');
+  if (opens) {
+    const laptop = sidebarMenuModel()?.menu?.find(entry => entry.id === opens.dataset.linkWindow);
+    if (laptop?.href) openInNewWindow(laptop.href);
+    $('link-menu').close('programmatic', true);
     return;
   }
   const toggle = event.target.closest?.('[data-link-hide]');
@@ -1211,7 +1450,7 @@ async function linkMenuItemClick(event) {
     event.stopPropagation();
     if (toggle.disabled) return;
     const id = toggle.dataset.linkHide;
-    const laptop = linkSwitchModel(link.status)?.menu?.find(entry => entry.id === id);
+    const laptop = sidebarMenuModel()?.menu?.find(entry => entry.id === id);
     if (!laptop || !laptop.canHide) return;
     const nextHidden = !laptop.hidden;
     if (await saveDisplay({ target: id, hidden: nextHidden })) {
@@ -1220,11 +1459,12 @@ async function linkMenuItemClick(event) {
     return;
   }
   const modeBtn = event.target.closest?.('[data-link-mode]');
-  if (modeBtn) {
-    const mode = modeBtn.dataset.linkMode;
-    if (mode !== link.status?.runList && await saveDisplay({ runList: mode })) {
-      announce(`Run list: ${mode === 'combined' ? 'Combined' : 'Separate'}`);
-    }
+  if (modeBtn) await changeRunListMode(modeBtn.dataset.linkMode);
+}
+
+async function changeRunListMode(mode) {
+  if (mode !== link.status?.runList && await saveDisplay({ runList: mode })) {
+    announce(`Run list: ${mode === 'combined' ? 'Combined' : 'Separate'}`);
   }
 }
 
@@ -1233,30 +1473,31 @@ let linkMenuPointer = null;
 function linkMenuFocusItem(item) {
   const menu = $('link-menu');
   if (!menu?.open || !item || item.disabled || item.getAttribute('aria-disabled') === 'true') return;
-  for (const entry of menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]')) {
+  for (const entry of menu.querySelectorAll('[role="menuitemradio"]')) {
     entry.tabIndex = entry === item ? 0 : -1;
   }
   item.focus({ preventScroll: true });
 }
 
 function linkMenuPointerMove(event) {
-  if (event.pointerType === 'touch') return;
+  if (draggingSource || event.pointerType === 'touch') return;
   const point = { x: event.clientX, y: event.clientY };
   const samePoint = linkMenuPointer && linkMenuPointer.x === point.x && linkMenuPointer.y === point.y;
   linkMenuPointer = point;
   if (samePoint) return;
-  const item = event.target.closest?.('button[role="menuitemradio"], [data-link-local-only]');
+  const item = event.target.closest?.('button[role="menuitemradio"]');
   if (!item || item === document.activeElement) return;
   linkMenuFocusItem(item);
 }
 
 const linkMenu = $('link-menu');
 const linkMenuItems = $('link-menu-items');
-registerLinkModeSetter(async mode => {
-  if (mode !== link.status?.runList && await saveDisplay({ runList: mode })) {
-    announce(`Run list: ${mode === 'combined' ? 'Combined' : 'Separate'}`);
-  }
-});
+registerLinkModeSetter(changeRunListMode);
+document.addEventListener('orc:sidebar-laptop', linkRenderSwitch);
+document.addEventListener('orc:thread-source', linkRenderSwitch);
+document.addEventListener('orc:plugin-threads', linkRenderSwitch);
+linkMenuItems?.addEventListener('pointerdown', sourcePointerDown);
+linkMenuItems?.addEventListener('keydown', sourceKeyDown);
 linkMenuItems?.addEventListener('click', linkMenuItemClick);
 linkMenuItems?.addEventListener('pointermove', linkMenuPointerMove);
 linkMenu?.addEventListener('click', linkMenuPick);
@@ -1264,15 +1505,38 @@ linkMenu?.addEventListener('open', () => {
   refreshLaptopMenu(true);
   paintLaptopIndicators();
 });
+linkMenu?.addEventListener('cancel', event => {
+  if (draggingSource && event.detail.reason === 'escape') {
+    event.preventDefault();
+    cancelSourceDrag();
+  }
+});
 linkMenu?.addEventListener('close', () => {
+  cancelSourceDrag?.();
   linkMenuPointer = null;
   refreshLaptopMenu(false);
 });
 document.addEventListener('orc:inbox-unread', reportInbox);
+window.addEventListener('orc-config-changed', event => {
+  if (!link.status || link.status.remote || isOtherComputerWindow()) return;
+  const enabled = event.detail?.config?.ui?.eventAlerts?.linked !== false;
+  if (enabled === (link.status.linkedAlerts !== false)) return;
+  link.status.linkedAlerts = enabled;
+  linkRender();
+});
 for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs', 'orc:laptop-menu', 'orc:inbox-unread']) {
   document.addEventListener(type, paintLaptopIndicators);
 }
 for (const type of ['pointerover', 'focusin']) linkMenu?.addEventListener(type, linkMenuWarm);
+// On the window, so a number still picks when the pointer took focus off the menu.
+window.addEventListener('keydown', event => {
+  if (!linkMenu?.open || draggingSource || event.defaultPrevented || event.isComposing) return;
+  const item = linkMenuItems.querySelectorAll('[role="menuitemradio"]')[numberPickIndex(event)];
+  if (!item) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) item.click();
+}, true);
 
 if ($('link-switch')) {
   const button = $('link-switch');
@@ -1289,6 +1553,19 @@ if ($('link-switch')) {
     try { previous = sessionStorage.getItem('orc.previousLaptop'); } catch {}
   }
   laptopArrival?.then(payload => remember(payload?.from));
+  window.addEventListener('orc-computer', event => {
+    remember(event.detail.from);
+    if (link.status?.runList === 'separate' || !location.hash || location.hash === '#new') followCurrentComputer();
+    else selectSidebarLaptop(null);
+    // A menu choice leaves focus on the trigger. Resume typing where the
+    // page was left, without moving a scrolled chat or stealing another field.
+    const active = document.activeElement;
+    if (active === document.body || active === button || linkMenu?.contains(active)) {
+      const prompt = [$('nc-prompt'), $('chat-prompt'), $('changes-chat-text')].find(field => field?.offsetWidth && !field.disabled);
+      prompt?.focus({ preventScroll: true });
+    }
+    announce(`Showing ${$('link-menu-shown').textContent}`);
+  });
   window.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || !shortcutMatches('switch-computer', event)) return;
     event.preventDefault();
@@ -1301,10 +1578,9 @@ if ($('link-switch')) {
     if (!model) return;
     event.preventDefault();
     if (event.repeat || document.documentElement.dataset.laptopSwitch) return;
-    if (model.localOnly) return showToast(LOCAL_ONLY_HINT);
     if (!model.menu) return button.click();
     const others = model.menu.filter(item => !item.current && item.href);
-    const target = others.find(item => item.id === previous)
+    const target = others.find(item => item.id === previous && !item.asleep)
       || others.find(item => !item.asleep) || others[0];
     if (target) switchLaptop(target);
   });
@@ -1322,15 +1598,6 @@ if ($('link-switch')) {
   $('link-code-cancel')?.addEventListener('click', async () => {
     $('link-code-dialog').close();
     try { await linkCall('/cancel-incoming', {}); } catch {}
-  });
-  const url = new URL(location.href);
-  if (url.searchParams.has('orc-local-only')) {
-    url.searchParams.delete('orc-local-only');
-    history.replaceState(history.state, '', url);
-    showToast(LOCAL_ONLY_HINT);
-  }
-  window.addEventListener('storage', event => {
-    if (event.key === 'orc.linkChanged') linkRefresh();
   });
   linkRefresh();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) linkRefresh(); });

@@ -1,13 +1,14 @@
-import { syncModelCatalog } from './model-catalog.js';
-import { modelGlyph } from './agent-marks.js';
-import { announce } from './core.js';
+import { modelIsHidden, modelIsPinned, syncModelCatalog } from './model-catalog.js';
+import { agentMarkHtml, modelGlyph } from './agent-marks.js';
+import { announce, esc, showToast } from './core.js';
+import { loadStyle } from './lazy-css.js';
 import { ensureLaunchControls } from './secondary-screens.js';
 import { deleteEvalsLineup, evalsLineupCount, evalsLineupSkipNotice, evalsLineupSummary, planEvalsLineup, readEvalsLineups, rememberLastEvalsLineup, renameEvalsLineup, saveEvalsLineup } from './evals-lineups.js';
 import { cliCompatLaunchNotice, cliCompatStatus } from './cli-compat.js';
-import { withLaunchHost, discoveredModels, claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness } from './harnesses.js';
+import { withLaunchHost, defaultsToFast, discoveredModels, claudeSignedIn, cloudHarness, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessFixedEffort, harnessFor, harnessRunsIn, knownHarness, localLaunch } from './harnesses.js';
 import { currentLaunchPreset, launchPreset, launchPresetDetails, launchPresets, pickLaunchPreset, subscribeLaunchPresets } from './launch-presets.js';
-import { ncAgentOptions, browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchEffortLevels, launchFastChoice, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedAgentAccount, ncSupportsUltra, normalizeAgentAccounts, permissionDefaultSkips, rememberAgentAccount, rememberLaunchAgent, parseTimeLimit, PERSISTENT_TIME_LIMITS, rememberTimeLimit, savedTimeLimit, timeLimitApplies, timeLimitName } from './launch-options.js';
-import { DESIGN_DEFAULT_VARIATION, DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, validDesignVariation } from './design-state.js';
+import { accountChoices, ncAgentOptions, browserLaunchStorage, effortLabel, fastLabel, isFastChoice, launchEffortLevels, launchFastChoice, launchPermissionMode, launchTakesEffort, launchTakesFast, launchTakesPermissions, ncAgents, NC_DEFAULT_EFFORT, NC_EFFORT_OPTIONS, ncSavedAgent, ncSavedAgentAccount, ncSupportsUltra, normalizeAgentAccounts, permissionDefaultSkips, rememberAgentAccount, rememberLaunchAgent, parseTimeLimit, PERSISTENT_TIME_LIMITS, rememberTimeLimit, savedTimeLimit, timeLimitApplies, timeLimitName } from './launch-options.js';
+import { DESIGN_DEFAULT_VARIATION, DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, DESIGN_OFFERS, validDesignVariation } from './design-state.js';
 
 const CODEX_DEFAULT = 'gpt-6.3-astra';
 const LOCAL_MODELS = {
@@ -67,8 +68,6 @@ export function knownLaunchModel(agent, model) {
   return harness ? harnessRows(harness).find(([id]) => id === model) : undefined;
 }
 
-// Tickets and running sessions retain their wire format; only the
-// shared selection boundary translates harness modes into independent controls.
 const CLAUDE_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku'];
 // Claude Code runs a family name on the family's newest model, so an alias
 // reads as the newest one listed.
@@ -91,21 +90,6 @@ export function launchModelFor(agent, rawModel) {
   return null;
 }
 
-export function launchModelSelection({ agent, model }) {
-  const harness = knownHarness(agent);
-  if (!harness?.cloud) return { agent, model, cloud: false };
-  const mode = harness.modes.find(entry => entry.id === (model || harness.modes[0].id));
-  return mode ? { agent: mode.agent, model: mode.model, cloud: true } : { agent, model, cloud: true };
-}
-
-export function launchExecution({ agent, model, cloud = false }) {
-  const harness = cloud && !harnessFor(agent) && cloudHarness();
-  if (!harness) return { agent, model };
-  const mode = harness.modes.find(entry => entry.agent === agent && entry.model === model);
-  return mode ? { agent: harness.id, model: mode.id } : { agent, model };
-}
-
-
 const modelDefaults = {
   'gpt-6.2-sol': 'low', [CODEX_DEFAULT]: 'max', 'gpt-6.2-astra': 'max', 'gpt-6.1-sol': 'low', 'gpt-6-astra': 'max', 'gpt-6-luna': 'low', 'gpt-6.1-terra': 'low',
   'claude-opus-5-6': 'medium', 'claude-opus-5-5': 'medium', 'claude-haiku-5-5': 'low',
@@ -120,8 +104,14 @@ const ORCHESTRATE_KEY = 'orcComposerOrchestrate';
 // The composer's overrides of the selected preset's lead defaults.
 const LEAD_EFFORT_KEY = 'orcComposerLeadEffort';
 const LEAD_FAST_KEY = 'orcComposerLeadFast';
+// The lead route those overrides were set over. They end when it changes, also
+// when it changed while this page was closed.
+const LEAD_ROUTE_KEY = 'orcComposerLeadRoute';
+const leadRouteKey = lead => JSON.stringify([lead.agent, lead.model, lead.routeEffort, lead.routeFast]);
 const encodeFast = speed => speed === 'ultrafast' ? speed : speed ? 'on' : 'off';
-const decodeFast = saved => saved === 'ultrafast' ? saved : saved === 'on';
+const decodeFast = saved => saved === 'ultrafast' ? saved : saved === 'on' ? true : saved === 'off' ? false : undefined;
+const agentFastKey = agent => `orcNewConvFast:${agent}`;
+const frontFastKey = route => `orcComposerFrontFast:${route}`;
 
 function resolveHarnessModel(agent, model) {
   const harness = knownHarness(agent);
@@ -143,12 +133,11 @@ const normProjectPath = value => {
 };
 const projectBaseName = value => String(value || '').replace(/\/+$/, '').split('/').pop() || String(value || '');
 
-// Hides a cloud harness outside its picked projects, and marks it unavailable
-// when its GitHub app cannot reach the repo. Toggle-less surfaces omit the
-// "Turn off ..." suffix from the reason.
-export function projectCloudAvailability(config, projects, projectRef, { toggle = true } = {}) {
+// Whether the cloud harness takes this project's runs: `offered` when it is one
+// of its picked projects, and `reason` when its GitHub app cannot reach the repo.
+export function projectCloudAvailability(config, projects, projectRef) {
   const cloud = cloudHarness();
-  if (!cloud) return { hidden: [], unavailable: {} };
+  if (!cloud) return { offered: false, reason: '' };
   const list = Array.isArray(projects) ? projects : [];
   const ref = String(projectRef || '');
   const isPath = ref.includes('/') || ref.startsWith('~');
@@ -164,16 +153,12 @@ export function projectCloudAvailability(config, projects, projectRef, { toggle 
     const name = projectBaseName(path || ref);
     const owner = project.githubOwner;
     if (!owner) {
-      reason = toggle
-        ? `${name} has no GitHub remote, so ${cloud.label} can’t reach it. Turn off ${cloud.cloud.label}.`
-        : `${name} has no GitHub remote, so ${cloud.label} can’t reach it.`;
+      reason = `${name} has no GitHub remote, so ${cloud.label} can’t reach it.`;
     } else if (!owners.some(allowed => String(allowed).toLowerCase() === String(owner).toLowerCase())) {
-      reason = toggle
-        ? `The ${cloud.label} GitHub app isn’t installed on ${owner}. Turn off ${cloud.cloud.label} for ${name}.`
-        : `The ${cloud.label} GitHub app isn’t installed on ${owner}.`;
+      reason = `The ${cloud.label} GitHub app isn’t installed on ${owner}.`;
     }
   }
-  return { hidden: offered ? [] : [cloud.id], unavailable: reason ? { [cloud.id]: reason } : {} };
+  return { offered, reason };
 }
 
 const LAUNCH_AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
@@ -188,7 +173,13 @@ export function launchSettingsLabel(launch) {
     launch.orchestration && 'Orchestrate'].filter(Boolean).join(' · ');
 }
 
+export const EVALS_MIN_CANDIDATES = 2;
 export const EVALS_MAX_CANDIDATES = 6;
+
+// A Swarm profile and its lead model are separate choices, even on the same agent.
+export const sameEvalsPick = (a, b) => a.preset || b.preset
+  ? a.preset === b.preset : a.agent === b.agent && a.model === b.model;
+export const matchesTrial = (row, pick) => sameEvalsPick(row, pick) && (!pick.effort || row.effort === pick.effort);
 
 // Each candidate reads like the composer's own controls; a repeat of an
 // earlier candidate is a repeat trial, numbered from its second occurrence.
@@ -205,7 +196,7 @@ export function evalsCandidateLabels(candidates) {
 // Why Start must wait, or '' when an evals launch can go.
 export function evalsStartBlocker(state) {
   if (!state.evals) return '';
-  const missing = 2 - state.evalsCandidates.length;
+  const missing = EVALS_MIN_CANDIDATES - state.evalsCandidates.length;
   if (missing <= 0) return '';
   return missing === 1 ? 'Evals needs one more candidate to compare' : 'Evals needs at least two candidates to compare';
 }
@@ -254,14 +245,17 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   let pickedHere = null;
   let restoredPreset = null;
   let followsDefault = false;
-  let agent, model, fast = false, orchestration = false;
+  // Leave the speed unset until this launch overrides the computer or browser preference.
+  let agent, model, fast, orchestration = false;
   // Keep the chosen rows apart from the subset this project can show.
   // A launch clears task text from both panels, even the one out of view.
-  let savedCandidates = [], savedVariants = [];
-  let evals = false, candidates = [], candidateKeys = 0;
-  // Design mode keeps 2..6 variant rows plus a round-level variation default.
-  // Each row inherits the default unless it sets its own variation stop.
-  let design = false, designVariation = DESIGN_DEFAULT_VARIATION, designVariants = [], designKeys = 0;
+  let savedCandidates = [];
+  let evals = false, candidates = [], candidateKeys = 0, synthesis = null;
+  // Design draws 2..6 variants, and a package's start choice 1..6. `savedPicks`
+  // holds how many each model draws, as the user left it; it is empty until
+  // they choose, and then the composer's model draws them all. `designSolo` is
+  // on without a project, where every variant needs the same model.
+  let design = false, designLeast = DESIGN_MIN_VARIANTS, designSolo = false, designVariation = DESIGN_DEFAULT_VARIATION, savedPicks = [];
   // Orchestrate and the effort set over its lead are remembered: they stay as
   // the user left them across launches and reloads.
   // Releasing a ticket's settings returns Orchestrate to the user's own choice.
@@ -272,8 +266,13 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // slider can set another effort for the lead until the route changes.
   // Picking any model by hand turns Orchestrate off.
   let leadOverrides = {}, ownLeadOverrides = {}, led = null;
-  const overrideLead = (key, value, remember) => {
-    leadOverrides = { ...leadOverrides, [key]: value };
+  // The leadRouteKey() the overrides belong to, or '' for an older saved one.
+  let overriddenRoute = '';
+  // `effortKept` marks an effort that came along from another start mode. It
+  // lasts for this prompt only, here and in `frontOverrides`.
+  const overrideLead = (key, value, remember, kept = false) => {
+    if (led) overriddenRoute = leadRouteKey(led.want);
+    leadOverrides = { ...leadOverrides, [key]: value, ...key === 'effort' && { effortKept: kept } };
     if (remember) ownLeadOverrides = { ...ownLeadOverrides, [key]: value };
   };
   // False until the saved draft is read, so the opening calls cannot erase it.
@@ -294,21 +293,20 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     }
     return selectedAccounts[target];
   };
-  let unavailable = {};
-  // Agents this project does not offer, and the harness selection one of them
-  // displaced, which returns with the agent unless something else was picked.
-  let hidden = new Set();
-  let displaced = null;
   const read = key => { try { return storage?.getItem(key); } catch { return null; } };
   const write = (key, value) => { try { storage?.setItem(key, value); } catch {} };
-  const savedFast = () => decodeFast(read(`orcNewConvFast:${agent}`));
-  const rememberFast = () => write(`orcNewConvFast:${agent}`, encodeFast(fast));
-  const selectedFast = () => launchFastChoice({ agent, model, fast });
-  const levelsFor = (agent, model) => launchEffortLevels(capabilities, agent, model);
-  const ultraAvailable = () => {
-    const selected = launchModelSelection({ agent, model });
-    return ncSupportsUltra(capabilities, selected.agent, selected.model);
+  // Keep a page copy when browser storage is unavailable.
+  const unsavedSpeeds = new Map();
+  const rememberFast = (key, speed) => {
+    write(key, encodeFast(speed));
+    if (decodeFast(read(key)) === speed) unsavedSpeeds.delete(key);
+    else unsavedSpeeds.set(key, speed);
   };
+  const readFast = key => unsavedSpeeds.get(key) ?? decodeFast(read(key));
+  const savedFast = (target = agent) => defaultsToFast(target) || (readFast(agentFastKey(target)) ?? false);
+  const selectedFast = () => launchFastChoice({ agent, model, fast: fast ?? savedFast() });
+  const levelsFor = (agent, model) => launchEffortLevels(capabilities, agent, model);
+  const ultraAvailable = () => ncSupportsUltra(capabilities, agent, model);
   const current = () => ({ agent, model, ...launchTakesEffort({ agent, model }) && { effort } });
   // A model that has no picked effort yet starts at the effort the composer
   // would restore for it.
@@ -320,9 +318,8 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   };
   const presetOrchestrates = preset => preset?.orchestrates !== false;
   const normalizeCandidate = pick => {
-    // An agent that cannot run here stays editable: its row is marked, and the
-    // launch waits on it (blocker()), so its prompt and toggles are not lost.
-    if (!pick || !ncAgents(externalRuns).includes(pick.agent) || hidden.has(pick.agent)) return null;
+    if (pick) pick = { ...pick, ...localLaunch(pick) };
+    if (!pick || !ncAgents(externalRuns).includes(pick.agent)) return null;
     let pickModel = pick.model;
     let pickEffort = pick.effort;
     const legacy = resolveHarnessModel(pick.agent, pickModel);
@@ -337,7 +334,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const hasPreset = typeof pick.preset === 'string' && harnessFor(pick.agent)?.orchestration !== false;
     const orchestrates = hasPreset && presetOrchestrates(resolvePreset(pick.preset));
     const toggles = {
-      fast: launchFastChoice({ agent: pick.agent, model: pickModel, fast: pick.fast }),
+      fast: launchFastChoice({ agent: pick.agent, model: pickModel, fast: pick.fast ?? defaultsToFast(pick.agent) }),
       orchestration: orchestrates,
       ...hasPreset && { preset: pick.preset },
       ...typeof pick.prompt === 'string' && { prompt: pick.prompt },
@@ -357,76 +354,93 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   };
   const normalizeDesignVariant = pick => {
     const base = normalizeCandidate({ agent: pick?.agent, model: pick?.model, effort: pick?.effort, fast: pick?.fast });
-    if (!base) return null;
-    const clean = {
-      agent: base.agent,
-      model: base.model,
-      ...base.effort && { effort: base.effort },
-      fast: base.fast,
-    };
-    const variation = pick?.variation && validDesignVariation(pick.variation) === pick.variation ? pick.variation : null;
-    return {
-      ...clean,
-      ...variation && { variation },
-      ...typeof pick?.note === 'string' && { note: pick.note },
-    };
+    return base && { agent: base.agent, model: base.model, ...base.effort && { effort: base.effort }, fast: base.fast };
   };
-  const newDesignVariant = pick => {
-    const variant = normalizeDesignVariant(pick);
-    return variant && { key: ++designKeys, ...variant };
-  };
+  // The model that leads a Design run: the profile's design route when it has
+  // one, else the composer's, at the effort and speed the composer shows for it.
   const composerDesignVariant = () => {
     const preset = presetActive() && composerPreset();
     const route = preset?.design || preset?.planner;
-    return route && normalizeDesignVariant({ ...route, effort: route.effort || effort })
-      || { ...current(), fast: selectedFast() };
+    const front = planMode === 'design' ? frontControlState() : route && { ...route, effort: route.effort || effort };
+    return front && normalizeDesignVariant(front) || { ...current(), fast: selectedFast() };
   };
-  const ensureDesignVariants = () => {
-    while (designVariants.length < DESIGN_MIN_VARIANTS) {
-      const next = newDesignVariant(composerDesignVariant());
-      if (!next) break;
-      designVariants = [...designVariants, next];
+  const countDesigns = picks => picks.reduce((total, pick) => total + pick.count, 0);
+  // One pick per model from a list of variants, each counted by its rows.
+  // Rows an older Orc added to reach the least were never chosen.
+  const picksFromVariants = rows => {
+    const picks = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const variant = row?.filler !== true && normalizeDesignVariant(row);
+      if (!variant) continue;
+      const known = picks.find(pick => sameModel(pick, variant));
+      if (known) known.count += 1;
+      else picks.push({ agent: variant.agent, model: variant.model, count: 1 });
     }
+    return picks;
   };
+  const savedPicksFrom = draft => Array.isArray(draft.designPicks)
+    ? draft.designPicks.filter(pick => Number.isInteger(pick?.count) && pick.count > 0 && normalizeDesignVariant(pick))
+      .map(({ agent, model, count }) => ({ agent, model, count: Math.min(count, DESIGN_MAX_VARIANTS) }))
+    : picksFromVariants(draft.designVariants);
+  // Whether a pick can draw here: without a project, only the lead model can.
+  const drawable = (pick, first = composerDesignVariant()) => Boolean(normalizeDesignVariant(pick)) && (!designSolo || sameModel(pick, first));
+  // What this project can draw of the saved picks, within the least and most.
+  const designPicks = () => {
+    const first = composerDesignVariant();
+    if (!first.agent) return [];
+    let picks = savedPicks.filter(pick => drawable(pick, first));
+    if (!picks.length) picks = [{ agent: first.agent, model: first.model, count: 0 }];
+    const short = Math.max(0, designLeast - countDesigns(picks));
+    let left = DESIGN_MAX_VARIANTS;
+    return picks.map((pick, index) => {
+      const count = Math.min(pick.count + (index ? 0 : short), left);
+      left -= count;
+      return { ...pick, count };
+    }).filter(pick => pick.count);
+  };
+  const designModelName = ({ agent, model }) => knownLaunchModel(agent, model)?.[1] || model || harnessFor(agent)?.label || agent;
   const designMixedModels = () => {
     if (!design || evals) return false;
     const first = composerDesignVariant();
-    return designVariants.some(variant => !sameModel(variant, first));
+    return designPicks().some(pick => !sameModel(pick, first));
   };
-  const designVariantRows = () => designVariants.map(variant => {
-    const takesEffort = launchTakesEffort(variant);
-    const fixed = takesEffort ? null : harnessFixedEffort(variant.agent, variant.model);
-    const modelName = knownLaunchModel(variant.agent, variant.model)?.[1] || variant.model || harnessFor(variant.agent)?.label || variant.agent;
-    return {
-      ...variant,
-      label: modelName,
-      takesEffort,
-      fixedEffort: fixed?.effort || null,
-      takesFast: launchTakesFast(variant),
-      effortLevels: fixed ? fixed.effortLevels : levelsFor(variant.agent, variant.model),
-      ultraAvailable: ncSupportsUltra(capabilities, variant.agent, variant.model),
+  // The models the step shows: the picks, then the composer's, the starred
+  // ones, one from each other agent, and the rest of the composer's agent.
+  const designOffers = () => {
+    const first = composerDesignVariant();
+    const picks = designPicks();
+    const offers = picks.map(({ agent, model }) => ({ agent, model }));
+    const models = launchModels();
+    const agents = ncAgents(false);
+    const offer = (agent, model) => {
+      if (offers.length >= DESIGN_OFFERS || offers.some(entry => sameModel(entry, { agent, model }))) return;
+      if (modelIsHidden(agent, model) || !normalizeDesignVariant({ agent, model })) return;
+      offers.push({ agent, model });
     };
-  });
-  // While every Design row still matches the composer's previous model, keep
-  // single-model Design runs in sync when the composer switches model/effort/fast.
-  const syncSingleModelDesign = prev => {
-    if (!prev || !designVariants.length) return;
-    if (!designVariants.every(variant => variant.agent === prev.agent && variant.model === prev.model)) return;
-    const base = composerDesignVariant();
-    if (sameModel(base, prev) && base.effort === prev.effort && base.fast === prev.fast) return;
-    designVariants = designVariants.map(variant => {
-      const updated = normalizeDesignVariant({ ...base, variation: variant.variation, note: variant.note });
-      return updated ? { key: variant.key, ...updated } : variant;
-    });
+    offer(first.agent, first.model);
+    for (const agent of agents) for (const [model] of models[agent] || []) if (modelIsPinned(agent, model)) offer(agent, model);
+    for (const agent of agents) {
+      if (offers.some(entry => entry.agent === agent)) continue;
+      const saved = read(`orcNewConvModel:${agent}`);
+      offer(agent, (models[agent] || []).some(([model]) => model === saved) ? saved : models[agent]?.[0]?.[0]);
+    }
+    for (const [model] of models[first.agent] || []) offer(first.agent, model);
+    return offers.map(entry => ({ ...entry, label: designModelName(entry),
+      count: picks.find(pick => sameModel(pick, entry))?.count || 0 }));
+  };
+  // A lone pick that was the composer's model follows it to the next one.
+  const followComposerDesign = (previous, next) => {
+    if (previous && next.agent && savedPicks.length === 1 && sameModel(savedPicks[0], previous) && !sameModel(previous, next)) {
+      savedPicks = [{ agent: next.agent, model: next.model, count: savedPicks[0].count }];
+    }
   };
   // A lineup row's model as the picker names it, or as it read when kept.
   const lineupRowName = row => knownLaunchModel(row.agent, row.model)?.[1]
     || row.name || row.model || harnessFor(row.agent)?.label || row.agent;
   // A lineup row as a candidate, or null when this project does not offer it:
-  // a hidden or unavailable agent, or a model no longer in the catalog. Its
+  // an agent not offered here, or a model no longer in the catalog. Its
   // effort and speed are clamped to what the model takes now.
   const lineupCandidate = row => {
-    if (unavailable[row.agent]) return null;
     // normalizeCandidate reads only the fields a row has, so the kept name stays behind.
     const candidate = normalizeCandidate(row);
     return candidate && clampCandidateEffort(candidate);
@@ -435,45 +449,56 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   let lineupLoad = null;
   const composerCandidate = () => ({ ...current(), fast: selectedFast(), orchestration: orchestrates(),
     ...presetActive() && composerPreset() && { preset: composerPreset().id } });
+  // A profile without a usable lead keeps the row's model. The blocker says what it needs.
+  const profileCandidate = (preset, fallback) => {
+    const lead = leadSetup(resolvePreset(preset)?.lead);
+    return { ...fallback, preset, orchestration: true,
+      ...lead && { agent: lead.agent, model: lead.model, fast: lead.routeFast, ...lead.effort && { effort: lead.effort } } };
+  };
+  const candidateSetup = pick => {
+    const composer = composerCandidate();
+    if (sameEvalsPick(composer, pick)) return composer;
+    return pick.preset ? profileCandidate(pick.preset, current()) : { ...pick, fast: savedFast(pick.agent) };
+  };
+  // Own prompts belong to the original row, even when its settings are repeated.
+  const repeatCandidate = row => newCandidate({ ...row, prompt: undefined });
   // A row draws its controls from the same fields the composer's state has.
+  const builderControls = candidate => {
+    const takesEffort = launchTakesEffort(candidate);
+    const fixed = takesEffort ? null : harnessFixedEffort(candidate.agent, candidate.model);
+    return {
+      ...candidate, takesEffort, fixedEffort: fixed?.effort || null,
+      takesFast: launchTakesFast(candidate),
+      takesOrchestration: harnessFor(candidate.agent)?.orchestration !== false,
+      effortLevels: fixed ? fixed.effortLevels : levelsFor(candidate.agent, candidate.model),
+      ultraAvailable: ncSupportsUltra(capabilities, candidate.agent, candidate.model),
+    };
+  };
+  // A combined build follows the strongest original unless the user picks a
+  // model. Neither choice inherits an own prompt or a Swarm profile.
+  const synthesisPick = pick => {
+    if (pick === 'best') return pick;
+    const row = pick && normalizeCandidate({ agent: pick.agent, model: pick.model, effort: pick.effort, fast: false });
+    return row ? { agent: row.agent, model: row.model, ...row.effort && { effort: row.effort } } : null;
+  };
   const candidateRows = () => {
     const resolved = candidates.map(candidate => {
       const resolvedPreset = candidate.preset ? resolvePreset(candidate.preset) : null;
       const rowOrchestrates = Boolean(candidate.preset && harnessFor(candidate.agent)?.orchestration !== false
         && presetOrchestrates(resolvedPreset));
-      return { ...candidate, orchestration: rowOrchestrates, preset: candidate.preset ? resolvedPreset?.id || null : null };
+      return { ...candidate, fast: launchFastChoice(candidate), orchestration: rowOrchestrates, preset: candidate.preset ? resolvedPreset?.id || null : null };
     });
-    return evalsCandidateLabels(resolved).map((label, index) => {
-      const candidate = resolved[index];
-      const takesEffort = launchTakesEffort(candidate);
-      const fixed = takesEffort ? null : harnessFixedEffort(candidate.agent, candidate.model);
-      return {
-        ...candidate, label,
-        takesEffort,
-        fixedEffort: fixed?.effort || null,
-        takesFast: launchTakesFast(candidate),
-        takesOrchestration: harnessFor(candidate.agent)?.orchestration !== false,
-        effortLevels: fixed ? fixed.effortLevels : levelsFor(candidate.agent, candidate.model),
-        ultraAvailable: ncSupportsUltra(capabilities, candidate.agent, candidate.model),
-      };
-    });
+    return evalsCandidateLabels(resolved).map((label, index) => ({ ...builderControls(resolved[index]), label }));
   };
   // The lead route `preset` launches on, as a check for the blocker.
   const presetCheck = (preset, who) => presetBlocker(preset, preset?.lead, Boolean(preset?.lead && leadSetup(preset.lead)), who);
   const blocker = () => {
-    if (unavailable[agent]) return unavailable[agent];
     if (!evals) {
-      if (design) {
-        const variant = designVariants.find(entry => unavailable[entry.agent]);
-        if (variant) return `A design variant cannot run here. ${unavailable[variant.agent]}`;
-      }
       if (!orchestration || !takesOrchestration()) return '';
       if (composerPreset()?.sleeping) return '';
       if (restoredPreset && availablePresets().length) return '';
       return presetCheck(composerPreset());
     }
-    const candidate = candidates.find(candidate => unavailable[candidate.agent]);
-    if (candidate) return `An eval candidate cannot run here. ${unavailable[candidate.agent]}`;
     return candidates.map((candidate, index) => candidate.preset
       ? presetCheck(resolvePreset(candidate.preset), `Candidate ${index + 1}: `) : '').find(Boolean) || '';
   };
@@ -499,20 +524,19 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const leadRoute = preset?.lead || null;
     const sameTarget = route.agent === agent && route.model === model;
     const sameEffort = (route.effort || null) === (leadRoute?.effort || null);
-    const sameFast = Boolean(route.fast) === Boolean(leadRoute?.fast);
+    const sameFast = (route.fast ?? defaultsToFast(route.agent)) === (leadRoute?.fast ?? defaultsToFast(agent));
     if (sameTarget && sameEffort && sameFast) return null;
-    const key = `${preset.id}:${planMode}:${route.agent}:${route.model}:${route.effort || ''}:${route.fast || ''}`;
+    const key = `${preset.id}:${planMode}:${route.agent}:${route.model}:${route.effort || ''}:${route.fast ?? ''}`;
     return { ...route, key };
   };
   const frontControlState = () => {
     const route = frontRoute();
     if (!route) return null;
     const override = frontOverrides.get(route.key) || {};
-    const selected = launchModelSelection({ agent: route.agent, model: route.model });
     const takesEffort = launchTakesEffort({ agent: route.agent, model: route.model });
     const fixed = takesEffort ? null : harnessFixedEffort(route.agent, route.model);
     const effortLevels = fixed ? fixed.effortLevels : levelsFor(route.agent, route.model);
-    const ultra = ncSupportsUltra(capabilities, selected.agent, selected.model);
+    const ultra = ncSupportsUltra(capabilities, route.agent, route.model);
     const available = effortControlState(NC_DEFAULT_EFFORT, ultra, effortLevels);
     const defaultEffort = route.effort && available.options.some(([key]) => key === route.effort)
       ? route.effort
@@ -523,13 +547,17 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const routeAccount = accountFor(route.agent);
     const claudeAcc = route.agent === 'claude' ? routeAccount : accountFor('claude');
     const takesFast = launchTakesFast(route);
-    const shownFast = launchFastChoice({ agent: route.agent, model: route.model, fast: override.fast ?? Boolean(route.fast) });
+    const speed = override.fast ?? (defaultsToFast(route.agent)
+      ? route.fast ?? true : readFast(frontFastKey(route.key)) ?? route.fast);
+    const shownFast = launchFastChoice({ ...route, fast: speed });
     return {
-      ...selected,
+      agent: route.agent,
+      model: route.model,
       frontRoute: true,
       frontKey: route.key,
       defaultEffort,
       effort: shownEffort,
+      effortKept: Boolean(override.effortKept),
       ultraAvailable: ultra,
       effortLevels,
       takesEffort,
@@ -543,15 +571,13 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       claudeAccounts: [...accountsFor('claude')],
     };
   };
-  // The lead route as a setup this composer can launch, or null. A harness
-  // this project does not offer runs as the same model on this machine.
+  // The lead route as a setup this composer can launch, or null.
   const leadSetup = route => {
     if (!route || typeof route !== 'object') return null;
-    const place = hidden.has(route.agent) ? launchModelSelection(route) : route;
-    const pick = normalizeCandidate({ agent: place.agent, model: place.model, effort: route.effort });
-    if (!pick || unavailable[pick.agent] || harnessFor(pick.agent)?.orchestration === false) return null;
+    const pick = normalizeCandidate({ agent: route.agent, model: route.model, effort: route.effort });
+    if (!pick || harnessFor(pick.agent)?.orchestration === false) return null;
     return { ...pick, effort: route.effort ? pick.effort : undefined, routeEffort: route.effort || null,
-      routeFast: launchFastChoice({ ...pick, fast: route.fast }) };
+      routeFast: launchFastChoice({ ...pick, fast: route.fast ?? defaultsToFast(pick.agent) }) };
   };
   const sameLead = (one, other) => sameModel(one, other) && one.routeEffort === other.routeEffort
     && one.routeFast === other.routeFast;
@@ -584,13 +610,18 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (led && !leadOverrides.effort) effort = led.effort;
       return;
     }
+    if (overriddenRoute !== leadRouteKey(want)) leadOverrides = ownLeadOverrides = {};
     const from = setup();
     if (want.agent !== agent) {
       agent = want.agent;
-      fast = savedFast();
+      fast = undefined;
     }
     model = want.model;
-    const defaultFast = want.routeFast || fast;
+    const defaultFast = route.fast === undefined ? fast ?? savedFast() : want.routeFast;
+    if (defaultsToFast(agent)) {
+      delete ownLeadOverrides.fast;
+      delete leadOverrides.fast;
+    }
     fast = leadOverrides.fast ?? defaultFast;
     if (want.effort) effort = want.effort;
     else restoreEffort();
@@ -604,7 +635,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     const takesEffort = launchTakesEffort({ agent, model });
     const fixed = takesEffort ? null : harnessFixedEffort(agent, model);
     return {
-      ...launchModelSelection({ agent, model }), effort, ultraAvailable: ultraAvailable(),
+      agent, model, effort, effortKept: isLed() && Boolean(leadOverrides.effortKept), ultraAvailable: ultraAvailable(),
       effortLevels: fixed ? fixed.effortLevels : levelsFor(agent, model),
       takesEffort,
       fixedEffort: fixed?.effort || null,
@@ -614,43 +645,29 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       fast: !evals && selectedFast(),
       orchestration: orchestrates(), evals,
       design: Boolean(design && !evals),
+      designLeast,
+      designSolo,
       designVariation,
-      designVariants: designVariantRows(),
-      designMixedModels: designMixedModels(),
+      designOffers: design && !evals ? designOffers() : [],
+      designTotal: design && !evals ? countDesigns(designPicks()) : 0,
       // The preset the model picker shows as chosen, while Orchestrate is on.
       preset: selection.selectedPreset,
       led: isLed(),
+      leadRoute: isLed() ? leadRouteKey(led.want) : null,
       evalsCandidates: candidateRows(),
+      synthesis: synthesis && synthesis !== 'best' ? builderControls(synthesis) : synthesis,
       account: accountFor(agent),
       accounts: [...accountsFor(agent)],
       claudeAccount: agent === 'claude' ? accountFor('claude') : accountFor('claude'),
       claudeAccounts: [...accountsFor('claude')],
-      unavailable: { ...unavailable },
-      hidden: [...hidden],
     };
   };
-  // A hidden harness cannot be turned off by hand, so its mode runs as the
-  // same model on this machine. Nothing is saved: the preference still holds
-  // wherever the harness is offered.
+  // An agent that signed out or was turned off hands over to the saved one.
   function settle() {
-    if (!ncAgents(externalRuns).includes(agent)) {
-      led = null;
-      restoredPreset = null;
-      displaced = null;
-      const saved = ncSavedAgent(storage, externalRuns);
-      const fallback = saved && !hidden.has(saved) ? saved : (ncAgents(externalRuns).find(id => !hidden.has(id)) || null);
-      restoreAgent(fallback, true);
-      return;
-    }
-    if (!hidden.has(agent)) return;
-    const from = { agent, model };
-    const local = launchModelSelection(from);
-    if (local.agent === agent) return;
-    const tookEffort = launchTakesEffort(from);
-    ({ agent, model } = local);
-    if (!tookEffort) restoreEffort();
-    displaced = { from, to: { agent, model } };
-    if (!ncAgents(externalRuns).includes(agent)) restoreAgent(ncAgents(externalRuns).find(id => !hidden.has(id)) || null, true);
+    if (ncAgents(externalRuns).includes(agent)) return;
+    led = null;
+    restoredPreset = null;
+    restoreAgent(ncSavedAgent(storage, externalRuns), true);
   }
   function restoreEffort(defaultEffort = null) {
     if (!agent) { effort = NC_DEFAULT_EFFORT; return; }
@@ -673,7 +690,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // Until someone picks, the model is Orc's default, which the catalog and the
   // config each settle when they arrive.
   function followDefault() {
-    if (!followsDefault || !agent || led || displaced) return false;
+    if (!followsDefault || !agent || led) return false;
     const next = preferredModel(read(`orcNewConvModel:${agent}`));
     if (!next || next === model) return false;
     model = next;
@@ -684,7 +701,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     if (!nextAgent) {
       agent = null;
       model = null;
-      fast = false;
+      fast = undefined;
       effort = NC_DEFAULT_EFFORT;
       return;
     }
@@ -696,16 +713,12 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       const legacy = resolveHarnessModel(agent, saved);
       if (legacy) saved = legacy.model;
       model = preferredModel(saved);
-      fast = savedFast();
+      fast = undefined;
       restoreEffort(legacy?.effort ?? savedEffort);
     } else if (force) restoreEffort();
   }
   const restoredCandidates = () => savedCandidates.map(newCandidate).filter(Boolean);
-  const restoreRows = () => {
-    candidates = evals ? restoredCandidates() : [];
-    designVariants = savedVariants.map(newDesignVariant).filter(Boolean);
-    if (design) ensureDesignVariants();
-  };
+  const restoreRows = () => { candidates = evals ? restoredCandidates() : []; };
   const withoutKeys = rows => rows.map(({ key, ...row }) => row);
   const saveDraft = () => {
     if (!draftRestored) return;
@@ -715,10 +728,14 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     if (ownEffort !== (read(LEAD_EFFORT_KEY) || '')) write(LEAD_EFFORT_KEY, ownEffort);
     const ownFast = ownOrchestration && isFastChoice(ownLeadOverrides.fast) ? encodeFast(ownLeadOverrides.fast) : '';
     if (ownFast !== (read(LEAD_FAST_KEY) || '')) write(LEAD_FAST_KEY, ownFast);
+    const ownRoute = ownEffort || ownFast ? overriddenRoute : '';
+    if (ownRoute !== (read(LEAD_ROUTE_KEY) || '')) write(LEAD_ROUTE_KEY, ownRoute);
     const draft = {
       ...evals && { evals: true },
+      ...synthesis && { synthesis },
       ...savedCandidates.length && { candidates: savedCandidates },
-      ...savedVariants.length && { designVariation, designVariants: savedVariants },
+      ...(savedPicks.length || designVariation !== DESIGN_DEFAULT_VARIATION) && { designVariation },
+      ...savedPicks.length && { designPicks: savedPicks },
     };
     const next = Object.keys(draft).length ? JSON.stringify(draft) : '';
     if (next !== (read(DRAFT_OPTIONS_KEY) || '')) write(DRAFT_OPTIONS_KEY, next);
@@ -728,13 +745,12 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     try { draft = JSON.parse(read(DRAFT_OPTIONS_KEY)); } catch {}
     if (draft && typeof draft === 'object') {
       evals = draft.evals === true;
+      synthesis = synthesisPick(draft.synthesis);
       designVariation = validDesignVariation(draft.designVariation);
       if (Array.isArray(draft.candidates)) {
         savedCandidates = draft.candidates.map(normalizeCandidate).filter(Boolean).slice(0, EVALS_MAX_CANDIDATES);
       }
-      if (Array.isArray(draft.designVariants)) {
-        savedVariants = draft.designVariants.map(normalizeDesignVariant).filter(Boolean).slice(0, DESIGN_MAX_VARIANTS);
-      }
+      savedPicks = savedPicksFrom(draft);
       restoreRows();
     }
     // A draft saved before Orchestrate became a preference carries it. One
@@ -749,8 +765,9 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (NC_EFFORT_OPTIONS.some(([key]) => key === savedEffort)) {
         overrideLead('effort', savedEffort, true);
       }
-      const savedSpeed = read(LEAD_FAST_KEY);
-      if (['off', 'on', 'ultrafast'].includes(savedSpeed)) overrideLead('fast', decodeFast(savedSpeed), true);
+      const savedSpeed = decodeFast(read(LEAD_FAST_KEY));
+      if (isFastChoice(savedSpeed)) overrideLead('fast', savedSpeed, true);
+      overriddenRoute = read(LEAD_ROUTE_KEY) || '';
     }
     draftRestored = true;
   };
@@ -764,74 +781,99 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       syncLead();
       return snapshot();
     },
+    // Forget the draft's temporary account and route, including a choice
+    // made on the same agent. Picks made by hand are already in storage.
+    reset() {
+      selectedAccounts = {};
+      frontOverrides.clear();
+      led = restoredPreset = null;
+      leadOverrides = ownLeadOverrides;
+      orchestration = ownOrchestration;
+      restoreAgent(null);
+      return selection.open();
+    },
     accepted() {
+      // The run started on an effort kept from another mode, so an older one
+      // saved for the lead is over too: the next prompt starts at the route's.
+      if (leadOverrides.effortKept) ownLeadOverrides = { ...ownLeadOverrides, effort: null };
+      for (const override of frontOverrides.values()) {
+        if (override.effortKept) delete override.effort;
+        delete override.effortKept;
+        delete override.fast;
+      }
       leadOverrides = ownLeadOverrides;
       if (isLed()) {
         effort = effortControlState(leadOverrides.effort || led.effort, ultraAvailable(), levelsFor(agent, model)).value;
         fast = leadOverrides.fast ?? led.fast;
-      } else if (evals) fast = savedFast();
+      } else fast = undefined;
       // Use last lineup tracks launches independently of subsequent edits.
-      if (evals && candidates.length) rememberLastEvalsLineup(storage, candidates, lineupRowName);
+      if (evals && candidates.length) rememberLastEvalsLineup(storage, candidates, lineupRowName, synthesis);
+      synthesis = null;
       evals = false;
-      savedCandidates = savedCandidates.map(({ prompt, ...row }) => row);
-      savedVariants = savedVariants.map(({ note, ...row }) => row);
+      savedCandidates = savedCandidates.map(({ prompt, ...row }) =>
+        defaultsToFast(row.agent) ? { ...row, fast: true } : row);
       restoreRows();
       saveDraft();
       return snapshot();
     },
-    setDesign(active) {
-      const next = Boolean(active);
-      if (next === design && (!next || designVariants.length >= DESIGN_MIN_VARIANTS)) return snapshot();
-      design = next;
-      if (design) ensureDesignVariants();
+    setDesign(active, { least = DESIGN_MIN_VARIANTS, solo = false } = {}) {
+      design = Boolean(active);
+      designLeast = least;
+      designSolo = solo;
       return snapshot();
     },
     setDesignVariation(level) {
       designVariation = validDesignVariation(level);
-      designVariants = designVariants.map(variant => {
-        if (variant.variation !== designVariation) return variant;
-        const copy = { ...variant };
-        delete copy.variation;
-        return copy;
-      });
       return snapshot();
     },
-    addDesignVariant() {
-      if (designVariants.length >= DESIGN_MAX_VARIANTS) return snapshot();
-      let base = composerDesignVariant();
-      if (designVariants.length) {
-        const last = designVariants.at(-1);
-        base = { agent: last.agent, model: last.model, ...last.effort && { effort: last.effort }, fast: last.fast };
+    // How many designs one model draws. The total stays within the least and
+    // most, and picks this project cannot show are kept for the next one.
+    setDesignCount(pick, count) {
+      const variant = normalizeDesignVariant(pick);
+      if (!variant || !drawable(variant)) return snapshot();
+      const shown = designPicks();
+      const known = shown.some(entry => sameModel(entry, variant));
+      const others = countDesigns(shown.filter(entry => !sameModel(entry, variant)));
+      const next = Math.max(designLeast - others, 0, Math.min(count, DESIGN_MAX_VARIANTS - others));
+      const away = savedPicks.filter(entry => !drawable(entry));
+      const edited = known ? shown : [...shown, { agent: variant.agent, model: variant.model, count: 0 }];
+      savedPicks = [...edited.map(entry => sameModel(entry, variant) ? { ...entry, count: next } : entry).filter(entry => entry.count), ...away];
+      return snapshot();
+    },
+    // Preview the same defaults and supported levels as the candidate editor.
+    trialEfforts(pick) {
+      const candidate = normalizeCandidate(candidateSetup(pick));
+      if (!candidate || !launchTakesEffort(candidate)) return null;
+      const { effort, ultraAvailable, effortLevels } = builderControls(candidate);
+      return effortControlState(effort, ultraAvailable, effortLevels);
+    },
+    // Apply the picker in one edit. Keep each surviving row's key, prompt and
+    // settings, including repeats that the user has tuned separately.
+    setCandidates(picks) {
+      if (picks.length < EVALS_MIN_CANDIDATES || picks.length > EVALS_MAX_CANDIDATES) return;
+      const remaining = [...candidates], rows = [];
+      for (const pick of picks) {
+        // A vanished profile must not silently become the default profile.
+        if (pick.preset && !availablePresets().some(profile => profile.id === pick.preset && !profile.sleeping)) return;
+        const matches = row => matchesTrial(row, pick);
+        const at = remaining.findIndex(matches);
+        if (at >= 0) {
+          rows.push(...remaining.splice(at, 1));
+          continue;
+        }
+        const previous = rows.findLast(matches);
+        const next = previous ? repeatCandidate(previous)
+          : newCandidate({ ...candidateSetup(pick), ...pick.effort && { effort: pick.effort } });
+        if (!next || !matchesTrial(next, pick)) return;
+        rows.push(next);
       }
-      const next = newDesignVariant(base) || newDesignVariant(composerDesignVariant());
-      if (!next) return snapshot();
-      designVariants = [...designVariants, next];
-      design = true;
-      return snapshot();
-    },
-    updateDesignVariant(index, change = {}) {
-      const { key, ...variant } = designVariants[index] || {};
-      if (!key) return snapshot();
-      const edited = { ...variant, ...change };
-      if (change.agent && !change.model) edited.model = launchModels()[change.agent]?.[0][0];
-      if (change.note === null) delete edited.note;
-      if (change.variation === null || change.variation === designVariation) delete edited.variation;
-      const next = normalizeDesignVariant(edited);
-      if (next) designVariants = designVariants.map((entry, at) => at === index ? { key, ...next } : entry);
-      return snapshot();
-    },
-    removeDesignVariant(index) {
-      if (designVariants.length <= DESIGN_MIN_VARIANTS) return snapshot();
-      designVariants = designVariants.filter((_, at) => at !== index);
-      return snapshot();
+      candidates = rows;
+      evals = true;
     },
     // A new row copies the last one, so the next step is changing what differs.
-    // Its prompt stays behind: an own prompt belongs to the row it was written for.
     addCandidate() {
       if (candidates.length >= EVALS_MAX_CANDIDATES) return snapshot();
-      const last = { ...(candidates.at(-1) || {}) };
-      delete last.prompt;
-      const next = (candidates.length && newCandidate(last)) || newCandidate(composerCandidate());
+      const next = candidates.length ? repeatCandidate(candidates.at(-1)) : newCandidate(composerCandidate());
       if (!next) return snapshot();
       candidates = [...candidates, next];
       evals = true;
@@ -843,14 +885,12 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       const { key, ...candidate } = candidates[index] || {};
       if (!key) return snapshot();
       const { preset: presetId, ...rest } = change;
-      const edited = { ...candidate, ...rest };
+      let edited = { ...candidate, ...rest };
+      if (change.agent && change.agent !== candidate.agent && !isFastChoice(change.fast)) {
+        edited.fast = defaultsToFast(change.agent);
+      }
       if (typeof presetId === 'string') {
-        // A preset from its picker: Orchestrate on, on that preset's lead. A
-        // preset with no usable lead keeps the row's model, and the blocker
-        // says what it needs.
-        const lead = leadSetup(resolvePreset(presetId)?.lead);
-        Object.assign(edited, { orchestration: true, preset: presetId },
-          lead && { agent: lead.agent, model: lead.model, fast: lead.routeFast, ...lead.effort && { effort: lead.effort } });
+        edited = profileCandidate(presetId, edited);
       } else if (change.agent || change.model) {
         // A model picked by hand runs without Orchestrate.
         edited.orchestration = false;
@@ -860,6 +900,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (change.prompt === null) delete edited.prompt;
       const next = normalizeCandidate(edited);
       if (next) candidates = candidates.map((entry, at) => at === index ? { key, ...next } : entry);
+      return snapshot();
+    },
+    setSynthesis(pick) {
+      synthesis = synthesisPick(pick);
       return snapshot();
     },
     // Replaces the rows with a lineup's, turning Evals on. `which` is 'last' or
@@ -879,6 +923,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         notice: picks.length ? notice : `Nothing in ${name} is offered here, so the rows stay as they were.` };
       if (!picks.length) return snapshot();
       candidates = picks.map(pick => ({ key: ++candidateKeys, ...pick }));
+      synthesis = synthesisPick(lineup.synthesis);
+      if (lineup.synthesis && !synthesis) {
+        lineupLoad.notice = [lineupLoad.notice, 'The combined model is unavailable. Choose another to combine ideas.'].filter(Boolean).join(' ');
+      }
       evals = true;
       return snapshot();
     },
@@ -886,16 +934,19 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     // summary and count it shows, and whether these rows can be saved.
     get lineups() {
       const { last, saved } = readEvalsLineups(storage);
-      const describe = rows => ({ summary: evalsLineupSummary(rows, lineupRowName, effortLabel), count: evalsLineupCount(rows) });
+      const describe = ({ candidates: rows, synthesis }) => ({
+        summary: evalsLineupSummary(rows, lineupRowName, effortLabel),
+        count: evalsLineupCount(rows) + (synthesis ? ' + combined' : ''),
+      });
       return {
-        last: last && describe(last.candidates),
-        saved: saved.map(entry => ({ id: entry.id, name: entry.name, ...describe(entry.candidates) })),
+        last: last && describe(last),
+        saved: saved.map(entry => ({ id: entry.id, name: entry.name, ...describe(entry) })),
         canSave: evals && candidates.length >= 2,
       };
     },
     get lineupLoad() { return lineupLoad; },
     saveLineup(name) {
-      return evals && candidates.length >= 2 ? saveEvalsLineup(storage, name, candidates, lineupRowName) : null;
+      return evals && candidates.length >= 2 ? saveEvalsLineup(storage, name, candidates, lineupRowName, synthesis) : null;
     },
     renameLineup: (id, name) => renameEvalsLineup(storage, id, name),
     deleteLineup: id => deleteEvalsLineup(storage, id),
@@ -905,6 +956,11 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       return snapshot();
     },
     restore(options = {}) {
+      // The settings are the lead's. In Plan or Design mode choose() would set
+      // the planner's or designer's controls instead.
+      const shownMode = planMode;
+      planMode = '';
+      if (options.agent) options = { ...options, ...localLaunch(options) };
       // Restore the preset before applying the attempt's effort and speed so
       // recovering a launch preserves the underlying hand-picked settings.
       const onPreset = (options.orchestration === true || (!ownPreset && typeof options.preset === 'string'))
@@ -932,12 +988,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       if (options.design && typeof options.design === 'object') {
         design = true;
         designVariation = validDesignVariation(options.design.variation);
-        const restored = (Array.isArray(options.design.variants) ? options.design.variants : [])
-          .map(row => newDesignVariant(row?.variation === designVariation ? { ...row, variation: null } : row))
-          .filter(Boolean).slice(0, DESIGN_MAX_VARIANTS);
-        designVariants = restored;
-        ensureDesignVariants();
+        const picks = picksFromVariants(options.design.variants);
+        savedPicks = [...picks, ...savedPicks.filter(entry => !drawable(entry) && !picks.some(pick => sameModel(pick, entry)))];
       }
+      planMode = shownMode;
       return snapshot();
     },
     // Reads the preset's lead route again, when the presets or the composer
@@ -946,43 +1000,27 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       syncLead();
       return snapshot();
     },
-    choose(choice, { remember = true } = {}) {
+    choose(choice, { remember = true, kept = false } = {}) {
       // A preset from the model picker: Orchestrate on, on that preset's lead.
       // The lead's own agent is the one that orchestrates, so the model the
       // composer had does not decide whether it can.
       if (typeof choice.preset === 'string') {
         if (evals) return snapshot();
+        const samePreset = isLed() && composerPreset()?.id === choice.preset;
         restoredPreset = null;
         frontOverrides.clear();
         if (ownPreset || presets) pickedHere = choice.preset;
         else pickLaunchPreset(choice.preset);
         orchestration = true;
         if (remember) ownOrchestration = true;
-        leadOverrides = ownLeadOverrides = {};
+        if (!samePreset) leadOverrides = ownLeadOverrides = {};
         syncLead();
-        return snapshot();
-      }
-      if (typeof choice.cloud === 'boolean') {
-        if (!agent) return snapshot();
-        const selected = launchModelSelection({ agent, model });
-        if (choice.cloud === selected.cloud) return snapshot();
-        takeOver(remember);
-        frontOverrides.clear();
-        followsDefault = false;
-        ({ agent, model } = launchExecution({ ...selected, cloud: choice.cloud }));
-        effort = effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).value;
-        if (remember) {
-          rememberLaunchAgent(agent, storage, externalRuns);
-          write(`orcNewConvModel:${agent}`, model);
-          rememberFast();
-          write(`orcNewConvEffort:${agent}:${model}`, effort);
-        }
         return snapshot();
       }
       if (typeof choice.evals === 'boolean') {
         // Leaving Evals hands back the saved Fast choice it was hiding.
         if (evals && !choice.evals) {
-          fast = savedFast();
+          fast = isLed() ? leadOverrides.fast ?? led.fast : undefined;
           candidates = [];
         } else if (!evals && choice.evals && !candidates.length) {
           candidates = restoredCandidates();
@@ -1028,13 +1066,19 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         if (front) {
           if (!launchTakesFast(front)) return snapshot();
           const nextFast = launchFastChoice({ agent: front.agent, model: front.model, fast: choice.fast });
-          frontOverrides.set(front.frontKey, { ...frontOverrides.get(front.frontKey), fast: nextFast });
+          if (defaultsToFast(front.agent)) remember = false;
+          if (remember) rememberFast(frontFastKey(front.frontKey), nextFast);
+          frontOverrides.set(front.frontKey, { ...frontOverrides.get(front.frontKey), fast: remember ? undefined : nextFast });
           return snapshot();
         }
         if (!launchTakesFast({ agent })) return snapshot();
         fast = launchFastChoice({ agent, model, fast: choice.fast });
+        if (defaultsToFast(agent)) remember = false;
         if (isLed()) overrideLead('fast', fast === led.fast ? null : fast, remember);
-        else if (remember) rememberFast();
+        else if (remember) {
+          rememberFast(agentFastKey(agent), fast);
+          fast = undefined;
+        }
         return snapshot();
       }
       const legacyModel = choice.model ? resolveHarnessModel(agent, choice.model) : null;
@@ -1057,35 +1101,19 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
           if (remember) write(`orcNewConvEffort:${agent}:${model}`, effort);
         }
       } else if (front && front.takesEffort && effortControlState(front.effort, front.ultraAvailable, front.effortLevels).options.some(([key]) => key === choice.effort)) {
-        frontOverrides.set(front.frontKey, { ...frontOverrides.get(front.frontKey), effort: choice.effort });
+        frontOverrides.set(front.frontKey, { ...frontOverrides.get(front.frontKey), effort: choice.effort, effortKept: kept });
       } else if (launchTakesEffort({ agent, model }) && effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).options.some(([key]) => key === choice.effort)) {
         // The slider moves the lead's effort for this preset, or the model's own.
+        // Restoring a failed launch at the effort shown keeps its mark.
+        const stillKept = !remember && effort === choice.effort && leadOverrides.effortKept;
         effort = choice.effort;
         if (isLed()) {
-          overrideLead('effort', effort === led.effort ? null : effort, remember);
+          overrideLead('effort', effort === led.effort ? null : effort, remember, kept || stillKept);
         } else if (remember) write(`orcNewConvEffort:${agent}:${model}`, effort);
       }
       return snapshot();
     },
     snapshot,
-    setUnavailable(next = {}) {
-      unavailable = { ...next };
-      return snapshot();
-    },
-    setHidden(next = []) {
-      // Another project can offer other agents, so the lead route is read
-      // again there: hand the composer back before it is.
-      if (isLed()) ({ agent, model, effort, fast } = led.from);
-      led = null;
-      const changed = next.length !== hidden.size || next.some(id => !hidden.has(id));
-      hidden = new Set(next);
-      if (displaced && !hidden.has(displaced.from.agent)) {
-        if (agent === displaced.to.agent && model === displaced.to.model) ({ agent, model } = displaced.from);
-        displaced = null;
-      }
-      if (changed) restoreRows();
-      return snapshot();
-    },
     catalogReady: () => (followDefault() ? snapshot() : null),
     refresh(nextCapabilities, nextAccounts) {
       capabilities = nextCapabilities || {};
@@ -1100,13 +1128,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         }
       }
       const offered = new Set(ncAgents(externalRuns));
-      if (displaced && !offered.has(displaced.from.agent)) displaced = null;
       if (evals) {
         candidates = candidates.filter(candidate => offered.has(candidate.agent));
         if (!candidates.length) evals = false;
       }
-      designVariants = designVariants.filter(variant => offered.has(variant.agent));
-      if (design) ensureDesignVariants();
       syncLead();
       settle();
       followDefault();
@@ -1120,15 +1145,22 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         effort = effortControlState(effort, ultraAvailable(), levelsFor(agent, model)).value;
       }
       candidates = candidates.map(clampCandidateEffort);
-      designVariants = designVariants.map(clampCandidateEffort);
       return snapshot();
     },
     get value() {
       return { ...current(), fast: !evals && selectedFast() };
     },
-    setPlanMode(mode) {
+    // `keepEffort` is for a mode the user picked: the effort on screen stays
+    // while the model does. Other changes show each mode's own effort.
+    setPlanMode(mode, { keepEffort = false } = {}) {
       const next = mode === 'design' || mode === 'plan' ? mode : '';
-      if (next !== planMode) planMode = next;
+      if (next === planMode) return snapshot();
+      const before = selection.controlState;
+      planMode = next;
+      const now = selection.controlState;
+      if (keepEffort && !evals && before.takesEffort && sameModel(before, now) && before.effort !== now.effort) {
+        return selection.choose({ effort: before.effort }, { remember: false, kept: true });
+      }
       return snapshot();
     },
     get planMode() { return planMode; },
@@ -1148,7 +1180,6 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         ...(limit ? { timeLimitHours: limit } : {}),
       };
     },
-    get cloud() { return Boolean(harnessFor(agent)?.cloud); },
     get blocker() { return blocker(); },
     // The composer's choices in the shape restore() takes back.
     get settings() {
@@ -1167,23 +1198,25 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     get evals() { return evals; },
     get design() { return Boolean(design && !evals); },
     get designVariation() { return designVariation; },
-    get designVariants() { return designVariantRows(); },
+    get designTotal() { return countDesigns(designPicks()); },
     get designMixedModels() { return designMixedModels(); },
     get designConfig() {
       if (!design || evals) return null;
-      ensureDesignVariants();
+      const first = composerDesignVariant();
       return {
         variation: designVariation,
-        variants: designVariantRows().map(({ agent: vAgent, model: vModel, effort: vEffort, fast: vFast, variation, note, label }) => ({
-          agent: vAgent,
-          model: vModel,
-          ...vEffort && { effort: vEffort },
-          fast: vFast,
-          variation: validDesignVariation(variation || designVariation),
-          ...note?.trim() && { note: note.trim() },
-          label,
-        })),
+        // The composer's own model keeps its speed. Any other runs at the
+        // effort last used with it.
+        variants: designPicks().flatMap(({ count, ...pick }) => {
+          const variant = sameModel(pick, first) ? first
+            : normalizeDesignVariant({ ...pick, fast: sameModel(pick, setup()) ? selectedFast() : defaultsToFast(pick.agent) });
+          return Array.from({ length: count }, () => ({ ...variant, variation: designVariation, label: designModelName(pick) }));
+        }),
       };
+    },
+    get evalsSetup() {
+      const builder = synthesis && synthesis !== 'best' ? { ...synthesis, label: launchSettingsLabel({ ...synthesis, fast: false }) } : synthesis;
+      return { candidates: selection.evalsCandidates, ...builder && { synthesis: builder } };
     },
     // What the server needs to launch one child each, named as its row is.
     // A row's own prompt is its typed text; the composer adds what every
@@ -1208,21 +1241,19 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   // outermost call settles.
   let depth = 0;
   let lastDesignRoute;
-  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'addCandidate', 'updateCandidate', 'removeCandidate', 'loadLineup', 'setDesign', 'setDesignVariation', 'addDesignVariant', 'updateDesignVariant', 'removeDesignVariant', 'setHidden']) {
+  for (const name of ['open', 'reset', 'restore', 'choose', 'lead', 'setCandidates', 'addCandidate', 'updateCandidate', 'removeCandidate', 'setSynthesis', 'loadLineup', 'setDesign', 'setDesignVariation', 'setDesignCount']) {
     const run = selection[name];
     selection[name] = (...args) => {
-      const previousCandidates = candidates, previousVariants = designVariants;
+      const previousCandidates = candidates;
       depth += 1;
       try { run(...args); } finally { depth -= 1; }
       if (!depth) {
         settle();
-        if (['choose', 'lead', 'setHidden'].includes(name)) syncSingleModelDesign(lastDesignRoute);
-        lastDesignRoute = composerDesignVariant();
+        const designRoute = composerDesignVariant();
+        if (['choose', 'lead'].includes(name)) followComposerDesign(lastDesignRoute, designRoute);
+        lastDesignRoute = designRoute;
         // Showing a panel or filtering rows for a project is not an edit.
-        if (previousVariants !== designVariants && name !== 'setHidden' && (name !== 'setDesign' || !savedVariants.length)) {
-          savedVariants = withoutKeys(designVariants);
-        }
-        if (previousCandidates !== candidates && name !== 'setHidden' && (name !== 'choose' || !savedCandidates.length)) {
+        if (previousCandidates !== candidates && (name !== 'choose' || !savedCandidates.length)) {
           savedCandidates = withoutKeys(candidates);
         }
         saveDraft();
@@ -1235,16 +1266,87 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   return selection;
 }
 
-export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [], accountNames = {}, loadEvalsCandidates = () => import('./evals-candidates.js'), loadDesignVariants = () => import('./design-variants.js') } = {}) {
+// What a prompt box's launch controls are set to, for the model picker's pill
+// to name. `controls` is the state those controls draw.
+export function launchSetup(controls, { evals = false, skipsPermissions = false, timeLimit = 0, cloud = '', names = {} } = {}) {
+  const account = controls.accounts?.length > 1 ? controls.account || controls.accounts[0] : '';
+  return {
+    effort: (controls.takesEffort ? controls.effort : controls.fixedEffort) || '',
+    fast: Boolean(controls.takesFast && !evals) && controls.fast,
+    skipsPermissions,
+    timeLimit: timeLimitApplies({ ...controls, evals }) ? timeLimit : 0,
+    cloud,
+    account: account && (names[account] || account),
+  };
+}
+
+// Another computer's launch options (loadDestination in linked-launch.js) as the
+// globals the launch helpers read, with its presets.
+export const launchHostOf = options => ({
+  ...options.globals, presets: [...(options.presets || [])],
+  ORC_CLAUDE_SIGNED_IN: options.agents.includes('claude'),
+  ORC_CODEX_SIGNED_IN: options.agents.includes('codex'),
+});
+
+// A launch selection whose every read and edit happens on `host`, so no setting
+// or sign-in of this window changes.
+export function selectionOnHost(host, options) {
+  const onHost = read => withLaunchHost(host, read);
+  return new Proxy(onHost(() => createLaunchSelection({ ...options, presets: host.presets })), {
+    get(target, key) {
+      const value = onHost(() => target[key]);
+      return typeof value === 'function' ? (...args) => onHost(() => value.apply(target, args)) : value;
+    },
+  });
+}
+
+// What the model picker lists for `host`. Call it inside withLaunchHost.
+export const hostCatalogue = host => ({ options: ncAgentOptions(), models: launchModels(), presets: host.presets });
+
+// `host`'s preset as a launch there sends it, or null.
+export function hostPresetSnapshot(host, id) {
+  const preset = host.presets.find(entry => entry.id === id);
+  if (!preset?.routes) return null;
+  return { id: preset.id, name: preset.name, ...(preset.icon ? { icon: structuredClone(preset.icon) } : {}), routes: structuredClone(preset.routes) };
+}
+
+export function mountLaunchSelection(root, { capabilities = {}, presetAgent, accounts = [], accountNames = {}, loadEvalsCandidates = () => import('./evals-candidates.js'), loadDesignStep = () => import('./design-step.js') } = {}) {
   let namesByAgent = accountNames && typeof accountNames === 'object' ? accountNames : {};
   const local = createLaunchSelection({ capabilities, presetAgent, accounts, externalRuns: true });
   let selection = local;
   let destination;
   let destinationReview = [];
+  // Keep the requested level separate from a destination's temporary fallback.
+  // A planner or designer can share a model with the lead but has its own slider.
+  const carriedEfforts = new Map();
+  let restoredEffort = false;
+  function effortKey(controls) {
+    // An effort set over one lead route does not follow the preset to another.
+    return controls.frontKey || JSON.stringify([controls.agent, controls.model, controls.preset, controls.leadRoute]);
+  }
+  function captureEffort(edited = false) {
+    const controls = selection.controlState;
+    const key = effortKey(controls);
+    if (controls.takesEffort && (edited || !carriedEfforts.has(key))) carriedEfforts.set(key, { effort: controls.effort, kept: controls.effortKept });
+  }
+  function applyEffort(state, review = false, onUnavailable) {
+    if (!carriedEfforts.size) return state;
+    const controls = selection.controlState;
+    const { effort: requested, kept } = carriedEfforts.get(effortKey(controls)) || {};
+    if (!requested || !controls.takesEffort) return state;
+    const { value } = effortControlState(requested, controls.ultraAvailable, controls.effortLevels);
+    if (value !== requested) {
+      if (review) destinationReview.push('effort');
+      onUnavailable?.();
+    }
+    if (review && !controls.frontRoute && value === requested) restoredEffort = true;
+    return value === controls.effort ? state : selection.choose({ effort: value }, { remember: false, kept });
+  }
   let storage = browserLaunchStorage;
   let localPermissions;
   const onHost = read => destination ? withLaunchHost(destination, read) : read();
   const picker = root.querySelector('#nc-model');
+  picker.trialEfforts = pick => selection.trialEfforts(pick);
   const slider = root.querySelector('#nc-effort');
   const fastToggle = root.querySelector('#nc-fast');
   const permissionToggle = root.querySelector('#nc-permission');
@@ -1263,10 +1365,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   };
   const effortNotice = root.querySelector('#nc-effort-notice');
   const cliNotice = root.querySelector('#nc-cli-notice');
-  // The Auto merge package keeps its own choice; the composer only hides it while Evals is on.
-  const autoMergeSlot = root.querySelector('.nc-startbar-auto-merge');
   const evalsPanel = root.querySelector('#nc-evals-panel');
-  const designPanel = root.querySelector('#nc-design-panel');
+  const composerBox = root.querySelector('.newconv-prompt');
   const accountToggle = root.querySelector('#nc-account');
   const timeLimitMenu = root.querySelector('#nc-time-limit');
   // Start waits on the candidates too, so each edit to them is a change.
@@ -1280,6 +1380,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     max: EVALS_MAX_CANDIDATES,
     sharedPrompt: () => root.querySelector('#nc-prompt')?.value.trim() || '',
     add: () => editCandidates(selection.addCandidate()),
+    combine: pick => editCandidates(selection.setSynthesis(pick)),
     change: (index, change) => editCandidates(selection.updateCandidate(index, change)),
     remove: index => {
       // Removing the last row leaves Evals, and takes the panel's focus with it.
@@ -1315,40 +1416,27 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   let evalsRowsLoading = null;
   let pendingEvalsFocus = false;
   let latestState = null;
-  const mountDesignWith = mountFn => designPanel ? mountFn(designPanel, {
-    max: DESIGN_MAX_VARIANTS,
-    setVariation: level => editCandidates(selection.setDesignVariation(level)),
-    add: () => editCandidates(selection.addDesignVariant()),
-    change: (index, change) => editCandidates(selection.updateDesignVariant(index, change)),
-    remove: index => editCandidates(selection.removeDesignVariant(index)),
-  }) : null;
-  let designRows = typeof globalThis.mountDesignVariants === 'function' ? mountDesignWith(globalThis.mountDesignVariants) : null;
-  let designRowsLoading = null;
-  function ensureDesignRows() {
-    if (!designPanel) return Promise.resolve(null);
-    if (designRows) return Promise.resolve(designRows);
-    return (designRowsLoading ??= Promise.all([
-      loadDesignVariants(),
-      typeof ensureLaunchControls === 'function' ? ensureLaunchControls() : Promise.resolve(),
+  let designStep = null, designStepLoading = null;
+  function ensureDesignStep() {
+    if (!composerBox || designStep) return Promise.resolve(designStep);
+    return (designStepLoading ??= Promise.all([
+      loadDesignStep(), ensureLaunchControls(), loadStyle('/design-step.css'),
     ]).then(([mod]) => {
-      designRows = mountDesignWith(mod.mountDesignVariants);
-      if (latestState && designRows) designRows.render(latestState);
-      return designRows;
-    }, err => {
-      designRowsLoading = null;
-      throw err;
+      designStep = mod.mountDesignStep(composerBox, {
+        setVariation: level => editCandidates(selection.setDesignVariation(level)),
+        setCount: (pick, count) => editCandidates(selection.setDesignCount(pick, count)),
+        startFocus: () => root.querySelector('#nc-send').focus(),
+      });
+      if (latestState) designStep.render(latestState);
+      return designStep;
+    }).catch(error => {
+      designStepLoading = null;
+      throw error;
     }));
   }
   function renderDesign(state) {
-    const active = Boolean(state.design && !state.evals);
-    root.toggleAttribute?.('data-design', active);
-    if (designRows) {
-      designRows.render(state);
-    } else if (active && designPanel) {
-      ensureDesignRows().catch(() => {});
-    } else if (designPanel) {
-      designPanel.hidden = true;
-    }
+    if (designStep) designStep.render(state);
+    else if (state.design) ensureDesignStep().catch(() => {});
   }
   function ensureEvalsRows() {
     if (evalsRows) return Promise.resolve(evalsRows);
@@ -1385,11 +1473,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   }
   function renderControls(state) {
     const controls = selection.controlState || state;
-    if (destination) state = { ...state, catalogue: {
-      options: ncAgentOptions().filter(([agent]) => !harnessFor(agent)?.cloud),
-      models: launchModels(), presets: destination.presets,
-    } };
-    picker.selection = { ...state, externalRuns: !destination, designLead: Boolean(state.design && !state.evals && state.designMixedModels) };
+    if (destination) state = { ...state, catalogue: hostCatalogue(destination) };
+    picker.selection = { ...state, externalRuns: !destination };
     const showEffort = controls.takesEffort || Boolean(controls.fixedEffort);
     slider.closest('.newconv-field').hidden = !showEffort;
     if (showEffort) slider.selection = controls;
@@ -1401,32 +1486,38 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     }
     const harness = harnessFor(state.agent);
     const external = harness?.externalRun;
+    cloudToggle.hidden = cloudToggle.closest('.newconv-field').hidden = !external?.cloudLabel;
     if (external) {
-      cloudToggle.hidden = cloudToggle.closest('.newconv-field').hidden = !external.cloudLabel;
       syncExternalCloud(external);
       cloudToggle.checked = takesExternalCloud(harness);
       cloudToggle.unavailable = '';
-    } else {
-      const cloud = cloudHarness();
-      cloudToggle.hidden = cloudToggle.closest('.newconv-field').hidden = !cloud || state.hidden.includes(cloud.id) || Boolean(harness && !harness.cloud);
-      cloudToggle.harness = cloud;
-      cloudToggle.checked = state.cloud;
-      const cloudModel = cloud?.modes.some(mode => mode.agent === state.agent && mode.model === state.model);
-      cloudToggle.unavailable = cloud ? state.unavailable[cloud.id] || (!state.cloud && !cloudModel ? `This model is unavailable through ${cloud.cloud?.label || cloud.label || 'this cloud runner'}.` : '') : '';
     }
     effortNotice.textContent = controls.effortNotice;
     effortNotice.hidden = !controls.effortNotice;
     renderCliNotice(controls);
     renderEvals(state);
     renderDesign(state);
-    syncPackageToggles(state);
     accountToggle.agent = controls.agent;
     accountToggle.names = namesByAgent?.[controls.agent] || {};
     accountToggle.accounts = controls.accounts;
     accountToggle.value = controls.account;
-    accountToggle.closest('.newconv-field').hidden = (!controls.frontRoute && state.cloud) || controls.accounts.length < 2;
+    accountToggle.closest('.newconv-field').hidden = controls.accounts.length < 2;
     renderTimeLimit({ ...controls, evals: state.evals });
+    syncSetup();
     return state;
+  }
+  function syncSetup() {
+    onHost(() => {
+      const controls = selection.controlState, { agent } = selection.value;
+      const cloudLabel = !destination && harnessFor(agent)?.externalRun?.cloudLabel;
+      picker.setup = launchSetup(controls, {
+        evals: selection.evals,
+        skipsPermissions: launchTakesPermissions(agent, destination) && skipPermissions,
+        timeLimit: savedTimeLimit(controls.model, storage),
+        cloud: cloudLabel && cloudToggle.checked ? cloudLabel : '',
+        names: namesByAgent?.[controls.agent],
+      });
+    });
   }
   function renderTimeLimit(state) {
     if (!timeLimitMenu) return;
@@ -1440,11 +1531,28 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     cliNotice.textContent = notice;
     cliNotice.hidden = !notice;
   }
-  function syncPackageToggles(state) {
-    if (autoMergeSlot) autoMergeSlot.hidden = !autoMergeSlot.querySelector('#nc-auto-merge') || state.evals;
+  function setEvals(active) {
+    editCandidates(selection.choose({ evals: active }));
+    pendingEvalsFocus = active && !evalsRows;
+    if (active && evalsRows) evalsRows.focusAdd();
   }
-  picker.addEventListener('change', () => {
-    const { agent, model, preset } = picker.choice;
+  picker.addEventListener('change', event => {
+    // The controls in the picker's foot say their own changes through it.
+    if (event.target !== picker) return;
+    const { agent, model, preset, candidates, editRows } = picker.choice;
+    if (editRows) return setEvals(true);
+    if (candidates) {
+      const state = selection.setCandidates(candidates);
+      if (state.evalsCandidates.length !== candidates.length || !state.evalsCandidates.every((row, i) => matchesTrial(row, candidates[i]))) {
+        showToast('A model, profile or effort is no longer available. Choose the candidates again.');
+        return;
+      }
+      render(state);
+      evalsRows?.clearNote();
+      announce(`Evals set up with ${candidates.length} candidates. The composer model is the judge.`);
+      return;
+    }
+    carriedEfforts.clear();
     // A preset turns Orchestrate on, on its lead. Says what the lead route
     // chose, since the model and effort change under the pointer.
     if (preset) {
@@ -1460,18 +1568,16 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       return;
     }
     if (harnessFor(agent)?.externalRun && selection.evals) selection.choose({ evals: false });
-    const execution = onHost(() => launchExecution({ agent, model: model || launchModels()[agent]?.[0][0], cloud: selection.cloud }));
-    render(selection.choose({ agent: execution.agent }));
-    if (model || selection.cloud) render(selection.choose({ model: execution.model }));
+    render(selection.choose({ agent }));
+    if (model) render(selection.choose({ model }));
   });
   syncModelCatalog().then(() => {
     const updated = selection.catalogReady();
     if (updated) render(updated);
   });
   cloudToggle.addEventListener('change', () => {
-    const agent = selection.value.agent;
-    if (harnessFor(agent)?.externalRun) externalCloud.set(externalCloudKey(agent), cloudToggle.checked);
-    else render(selection.choose({ cloud: cloudToggle.checked }));
+    externalCloud.set(externalCloudKey(selection.value.agent), cloudToggle.checked);
+    syncSetup();
   });
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const onPluginsChanged = () => {
@@ -1482,14 +1588,6 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       render(selection.refresh(capabilities));
     };
     window.addEventListener('orc-plugins-changed', onPluginsChanged);
-    const onConfigChanged = () => {
-      if (picker.isConnected === false) {
-        window.removeEventListener('orc-config-changed', onConfigChanged);
-        return;
-      }
-      syncPackageToggles(selection.value);
-    };
-    window.addEventListener('orc-config-changed', onConfigChanged);
     const stopPresets = subscribeLaunchPresets(() => {
       if (picker.isConnected === false) {
         stopPresets();
@@ -1507,7 +1605,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
     window.addEventListener('orc-cli-compat', onCliCompat);
   }
   fastToggle.addEventListener('change', () => render(selection.choose({ fast: fastToggle.speed })));
-  permissionToggle?.addEventListener('change', () => { skipPermissions = permissionToggle.checked; });
+  permissionToggle?.addEventListener('change', () => { skipPermissions = permissionToggle.checked; syncSetup(); });
   accountToggle.addEventListener('change', () => render(selection.choose({ account: accountToggle.value })));
   if (timeLimitMenu) {
     bindTimeLimitMenu(timeLimitMenu, {
@@ -1515,13 +1613,19 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       choose: hours => {
         if (!rememberTimeLimit(selection.controlState.model, hours, storage)) return false;
         renderTimeLimit({ ...selection.controlState, evals: selection.evals });
+        syncSetup();
         return true;
       },
     });
   }
   // Native range input updates the live value during a drag; change saves it.
-  slider.addEventListener('input', () => render(selection.choose({ effort: slider.value }, { remember: false })));
-  slider.addEventListener('change', () => render(selection.choose({ effort: slider.value })));
+  function editEffort(remember) {
+    const state = selection.choose({ effort: slider.value }, { remember });
+    if (carriedEfforts.size || destination) captureEffort(true);
+    render(state);
+  }
+  slider.addEventListener('input', () => editEffort(false));
+  slider.addEventListener('change', () => editEffort(true));
   selection.refresh(capabilities);
   render(selection.lead());
   const DESTINATION_TASK_JOBS = ['implementation', 'research', 'review', 'design', 'images', 'test', 'general'];
@@ -1541,7 +1645,9 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
         model: route.model,
         ...(matched?.[1] ? { name: matched[1] } : {}),
         ...(route.effort ? { effort: Array.isArray(route.effort) ? route.effort[route.effort.length - 1] : route.effort } : {}),
-        fast: launchFastChoice({ agent: route.provider, model: route.model, fast: route.fast || false }),
+        // Keep an inherited speed unset, as on the local route. Materialising
+        // the host default changes the planner key and loses its effort.
+        ...(route.fast !== undefined && { fast: launchFastChoice({ agent: route.provider, model: route.model, fast: route.fast }) }),
       };
     };
     const routes = snapshot.routes || {};
@@ -1586,22 +1692,23 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
   return {
     setDestination(data, choice, carriedPreset = null) {
       if (!destination && !data) return;
+      restoredEffort = false;
+      // A reloaded draft asks for its own effort, not the one shown until now.
+      const savedEffort = data && choice.effort !== selection.value.effort ? choice.effort : null;
+      captureEffort();
       const activePlanMode = selection.planMode;
       destinationReview = [];
       let draft;
       try { draft = data && storage.getItem(DRAFT_OPTIONS_KEY); } catch {}
       if (!destination) localPermissions = skipPermissions;
-      destination = data ? {
-        ...data.globals, presets: [...(data.presets || [])],
-        ORC_CLAUDE_SIGNED_IN: data.agents.includes('claude'),
-        ORC_CODEX_SIGNED_IN: data.agents.includes('codex'),
-      } : undefined;
+      destination = data ? launchHostOf(data) : undefined;
       selection = local;
       storage = browserLaunchStorage;
       skipPermissions = localPermissions;
       if (!data) {
-        if (local.planMode !== activePlanMode) local.setPlanMode(activePlanMode);
-        return;
+        // Preset changes went to the destination's selection until now.
+        local.lead();
+        return render(applyEffort(local.setPlanMode(activePlanMode), true));
       }
       capabilities = data.launchEffort || {};
       namesByAgent = data.agentAccountNames || {};
@@ -1616,15 +1723,7 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
         destination.presets = [carried.preset, ...rest];
         destinationReview = carried.unsupported;
       }
-      // Bind all selection reads and edits to the destination. No settings or
-      // sign-in globals in the rest of this window change.
-      const remote = onHost(() => createLaunchSelection({ storage, capabilities, accounts: data.agentAccounts, presets: destination.presets }));
-      selection = new Proxy(remote, {
-        get(target, key) {
-          const value = onHost(() => target[key]);
-          return typeof value === 'function' ? (...args) => onHost(() => value.apply(target, args)) : value;
-        },
-      });
+      selection = selectionOnHost(destination, { storage, capabilities, accounts: data.agentAccounts });
       if (choice.timeLimitHours) rememberTimeLimit(choice.model, choice.timeLimitHours, storage);
       const compatible = carried?.leadOffered
         ? carried.preset
@@ -1634,65 +1733,104 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
         const evaluated = onHost(() => buildDestinationPreset({ id: compatible.id, name: compatible.name, routes: compatible.routes }, data));
         if (evaluated) destinationReview = evaluated.unsupported;
       }
-      const restored = selection.restore({ ...choice, preset: compatible?.id, orchestration: Boolean(compatible) });
+      const restored = selection.restore({ ...choice, fast: choice.fast || onHost(() => defaultsToFast(choice.agent)),
+        preset: compatible?.id, orchestration: Boolean(compatible) });
+      if (savedEffort) carriedEfforts.set(effortKey(restored), { effort: savedEffort });
       // Restore the lead's effort and speed before switching into Plan or Design
       // mode so lead settings never overwrite the planner/design route's controls.
-      return render(activePlanMode ? selection.setPlanMode(activePlanMode) : restored);
+      return render(applyEffort(activePlanMode ? selection.setPlanMode(activePlanMode) : restored, true));
     },
     get destinationReview() { return [...destinationReview]; },
+    get restoredEffort() { return restoredEffort; },
+    // Use the destination's signed-in agents and catalogue, just like the
+    // picker. A spoken choice must never opt into an external action.
+    get offeredModels() {
+      return onHost(() => {
+        const models = launchModels();
+        return ncAgentOptions().flatMap(([agent, provider]) => (models[agent] || [])
+          .filter(([model]) => !modelIsHidden(agent, model))
+          .map(([model, label]) => ({ agent, provider, model, label })));
+      });
+    },
+    chooseForDraft(choice) {
+      if (choice.agent) {
+        carriedEfforts.clear();
+        selection.choose({ agent: choice.agent }, { remember: false });
+      }
+      const state = selection.choose(choice.model ? { model: choice.model } : choice, { remember: false });
+      if (choice.effort && destination) captureEffort(true);
+      return render(state);
+    },
+    clearDraftChoices() {
+      carriedEfforts.clear();
+      return render(selection.reset());
+    },
     get presetSnapshot() {
       const id = selection.selectedPreset;
       if (!id) return null;
-      if (destination) {
-        const preset = destination.presets.find(entry => entry.id === id);
-        if (!preset?.routes) return null;
-        return { id: preset.id, name: preset.name, ...(preset.icon ? { icon: structuredClone(preset.icon) } : {}), routes: structuredClone(preset.routes) };
-      }
-      return launchPresetDetails(id);
+      return destination ? hostPresetSnapshot(destination, id) : launchPresetDetails(id);
     },
     open: presetAgent => {
       skipPermissions = permissionDefaultSkips(destination);
       selection.open(presetAgent);
-      return render(selection.lead());
+      return render(applyEffort(selection.lead()));
     },
-    accepted: () => render(selection.accepted()),
+    accepted: () => {
+      for (const [key, { kept }] of carriedEfforts) if (kept) carriedEfforts.delete(key);
+      return render(applyEffort(selection.accepted()));
+    },
     upgrade: ({ model, effort }) => {
+      carriedEfforts.clear();
       selection.choose({ model });
       if (effort) selection.choose({ effort });
       render(selection.snapshot());
     },
-    restore: options => render(selection.restore(options)),
+    restore: options => {
+      carriedEfforts.clear();
+      return render(selection.restore(options));
+    },
     get settings() { return selection.settings; },
     get orchestration() { return selection.orchestration; },
     get selectedPreset() { return selection.selectedPreset; },
     // The picked preset, or null for the package's first.
     get orchestrationPreset() { return selection.orchestrationPreset; },
-    get cloud() { return selection.cloud; },
-    // A project's default machine, not a choice to remember.
-    setCloud: active => render(selection.choose({ cloud: active }, { remember: false })),
     get evals() { return selection.evals; },
-    setEvals(active) {
-      editCandidates(selection.choose({ evals: active }));
-      pendingEvalsFocus = active && !evalsRows;
-      if (active && evalsRows) evalsRows.focusAdd();
-    },
+    setEvals,
     get evalsCandidates() { return selection.evalsCandidates; },
+    get evalsSetup() { return selection.evalsSetup; },
     get design() { return selection.design; },
     get designVariation() { return selection.designVariation; },
-    get designVariants() { return selection.designVariants; },
+    get designTotal() { return selection.designTotal; },
     get designMixedModels() { return selection.designMixedModels; },
     get designConfig() { return selection.designConfig; },
-    setDesign: active => {
-      const before = selection.design;
-      const next = selection.setDesign(active);
-      if (before !== next.design || (next.design && !designRows)) render(next);
+    setDesign: (active, options) => {
+      const before = selection.snapshot();
+      const next = selection.setDesign(active, options);
+      if (before.design !== next.design || before.designLeast !== next.designLeast || before.designSolo !== next.designSolo) render(next);
       return next;
     },
-    setPlanMode: mode => {
+    // The step that takes the text box's place and asks what to compare.
+    get designOpen() { return Boolean(designStep?.asking); },
+    loadDesignStep: ensureDesignStep,
+    setDesignBrief: brief => designStep.setBrief(brief),
+    openDesignStep: (brief, back) => {
+      designStep.open(brief, back);
+      root.toggleAttribute('data-design', true);
+      render(selection.snapshot());
+    },
+    closeDesignStep: () => {
+      designStep?.close();
+      root.toggleAttribute('data-design', false);
+    },
+    setPlanMode: (mode, onUnavailable, { keepEffort = false } = {}) => {
       const before = selection.planMode;
-      const next = selection.setPlanMode(mode);
-      if (before !== selection.planMode) render(next);
-      return next;
+      const carries = Boolean(destination || carriedEfforts.size);
+      if (before !== mode && carries) captureEffort();
+      const next = selection.setPlanMode(mode, { keepEffort });
+      if (before === selection.planMode) return next;
+      // The effort just kept replaces the one this mode carried before.
+      if (carries && selection.controlState.effortKept) captureEffort(true);
+      return render(applyEffort(next, false, onUnavailable));
     },
     get plannerLaunch() { return selection.plannerLaunch; },
     get controlState() { return selection.controlState; },
@@ -1704,14 +1842,6 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       capabilities = nextCapabilities || {};
       if (nextNames && typeof nextNames === 'object') namesByAgent = nextNames;
       return render(selection.refresh(capabilities, nextAccounts));
-    },
-    setUnavailable: next => {
-      selection.setUnavailable(next);
-      return render(selection.lead());
-    },
-    setHidden: next => {
-      selection.setHidden(next);
-      return render(selection.lead());
     },
     get value() { return selection.value; },
     get externalAgent() {
@@ -1728,6 +1858,12 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       externalAction = action;
       if (this.externalAgent) syncExternalCloud(this.externalAgent.externalRun);
     },
+    // The start menu sets the cloud switch for each action, and the pill follows.
+    setCloud(on, unavailable) {
+      cloudToggle.checked = on;
+      cloudToggle.unavailable = unavailable;
+      syncSetup();
+    },
     get account() { return selection.account; },
     get claudeAccount() { return selection.claudeAccount; },
     // The hours Codex's Persistent effort is asked to finish within, or 0.
@@ -1741,6 +1877,39 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       return launchTakesPermissions(agent, destination) ? launchPermissionMode(agent, skipPermissions) : undefined;
     },
   };
+}
+
+// The effort slider beside a prompt box's model picker.
+export const effortFieldHtml = (id = '') => `<div class="newconv-field nc-startbar-effort"><orc-effort-slider orc${id && ` id="${id}"`}></orc-effort-slider></div>`;
+
+// The account a run is paid from, as a menu that names every account.
+export const accountMenuHtml = () => `<orc-menu class="nc-account-menu" data-flag="account" label="Account" size="compact">
+  <span slot="trigger" class="nc-account-mark" aria-hidden="true"></span>
+  <span slot="trigger" class="nc-account-label"></span>
+</orc-menu>`;
+
+export function drawAccountMenu(menu, { agent, accounts, account, names }) {
+  const choices = accountChoices(accounts, names, agent);
+  // Redrawing the rows of an open menu would drop its focus.
+  const drawn = JSON.stringify([agent, account, choices]);
+  if (menu.dataset.drawn === drawn) return;
+  menu.dataset.drawn = drawn;
+  const current = choices.find(choice => choice.account === account) || choices[0];
+  menu.querySelector('.nc-account-mark').innerHTML = agentMarkHtml(agent);
+  menu.querySelector('.nc-account-label').textContent = current.name || current.label;
+  menu.setAttribute('trigger-label', `Account: ${current.label}`);
+  menu.querySelectorAll('[data-account-choice]').forEach(item => item.remove());
+  menu.insertAdjacentHTML('beforeend', choices.map(choice =>
+    `<button type="button" role="menuitemradio" aria-checked="${choice === current}" data-account-choice="${esc(choice.account)}">${esc(choice.label)}</button>`).join(''));
+}
+
+export function bindAccountMenu(menu, choose) {
+  menu.addEventListener('click', event => {
+    const item = event.target.closest?.('[data-account-choice]');
+    if (!item) return;
+    choose(item.dataset.accountChoice);
+    announce(item.textContent);
+  });
 }
 
 // The time limit menu beside Codex's Persistent effort, in the composer and

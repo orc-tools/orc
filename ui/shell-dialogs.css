@@ -1,33 +1,11 @@
 /* cs-in is still used by #filter-menu's own open animation, below */
 @keyframes cs-in { from { opacity: 0; transform: translateY(-4px); } }
-#welcome-view { flex: 1; min-height: 0; overflow-y: auto; padding: 32px 22px 60px; }
-.welcome-wrap { max-width: 640px; margin: 0 auto; display: grid; gap: 20px; }
-.welcome-head h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; color: var(--heading); }
-.welcome-head h2:focus { outline: none; }
-.welcome-head p { margin: 0; color: var(--muted-strong); }
-.welcome-steps { margin: 0; padding: 0; list-style: none; counter-reset: welcome; display: grid; gap: 14px; }
-.welcome-step { counter-increment: welcome; display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-.welcome-step :is(.welcome-step-body, .welcome-done) > h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--heading); }
-.welcome-step :is(.welcome-step-body, .welcome-done) > h3::before { content: counter(welcome) ". "; color: var(--muted-strong); }
-.welcome-step :is(.welcome-step-body, .welcome-done) > p { margin: 0; }
-.welcome-step-body .settings-hint a { color: var(--accent-text); text-decoration: none; }
-.welcome-step-body .settings-hint a:hover { text-decoration: underline; text-underline-offset: .2em; }
-.welcome-step-body { display: grid; gap: 10px; }
-/* A finished step: its heading, what it settled, and a way back in. */
-.welcome-done { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.welcome-done > p { flex: 1 1 auto; }
-.welcome-done > button { align-self: center; margin: -4px 0; }
-.project-default { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.project-default .settings-hint { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
-.welcome-project { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 /* Doubled class: .settings-btn-inline comes later in this file. */
 .settings-btn-inline:is(.welcome-primary, .connect-primary) { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
 .settings-btn-inline:is(.welcome-primary, .connect-primary):not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: var(--bg); filter: brightness(1.08); }
-.welcome-primary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.welcome-step-body[hidden], .welcome-done[hidden] { display: none; }
 /* Orc Connect, as Welcome and Settings share it. settings.css has its rows and
    connect-pairing.css the prompt that approves a phone. */
-.connect-body, .connect-part, .connect-group:not([hidden]), .connect-setting { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.connect-body, .connect-part, .connect-group:not([hidden]), .connect-setting, .dialog-stack { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 .connect-setting { gap: 5px; }
 .connect-setting .settings-hint { padding-inline: 12px; }
 .connect-setting orc-checkbox + .settings-hint { padding-inline-start: 24px; }
@@ -54,27 +32,9 @@
 .confirm-face { flex: none; border-radius: 50%; background: var(--chip); }
 /* What a change is doing, then how it went. The words change; the mark only repeats them. */
 .connect-note { display: flex; align-items: baseline; gap: 7px; }
+.connect-note .status-spinner { align-self: center; }
 .connect-note[data-tone="ok"] { color: var(--green-text, var(--green)); }
 .connect-note[data-tone="error"] { color: var(--red-text, var(--red)); }
-.connect-note[data-tone="busy"]::before {
-  content: ""; flex: none; align-self: center; box-sizing: border-box; width: 11px; height: 11px;
-  border: 1.6px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent); border-radius: 50%;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .connect-note[data-tone="busy"]::before { animation: pending-spin .8s linear infinite; }
-}
-.welcome-foot .connect-body { flex: 1 1 16rem; }
-.welcome-foot:has([data-join]:not([hidden])) { align-items: start; }
-.welcome-foot:has([data-join]:not([hidden])) .connect-body { flex-basis: 100%; }
-.welcome-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.welcome-foot :is(.welcome-continue, [data-action="join"]) {
-  box-sizing: border-box; width: min(100%, 14em); min-height: 40px; padding: 9px 18px;
-  border-radius: 8px; font: inherit; cursor: var(--orc-cursor-pointer, pointer);
-}
-.welcome-continue { border: 1px solid transparent; background: var(--accent); color: var(--bg); }
-@media (pointer: coarse) {
-  .welcome-foot :is(.welcome-continue, [data-action="join"]) { min-height: 44px; }
-}
 /* Still used by the few buttons that stay native because they carry an
    accessible name or description on the element itself, which cannot reach
    a <button> inside a shadow root. */
@@ -89,8 +49,8 @@ a.settings-btn-inline { text-decoration: none; }
 .settings-note.warn { color: var(--yellow-text); }
 .settings-note.error { color: var(--red-text); }
 .settings-note.ok { color: var(--green-text); }
-.settings-btn-inline:not(:disabled):hover { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
-.settings-btn-inline:disabled { opacity: .5; cursor: default; }
+.settings-btn-inline:not(:disabled, [aria-disabled="true"]):hover { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
+.settings-btn-inline:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 /* Destructive actions. The design system ships primary and ghost only, so
    danger re-points the ghost variant's own accent hooks at the red family —
    no shadow piercing, just the custom properties the component already reads.
@@ -108,6 +68,9 @@ orc-button.danger {
   --orc-accent: var(--red);
   --orc-accent-text: var(--red-text);
 }
+/* Before the component loads, WebKit can give a closed dialog's autofocus
+   control the focus meant for an arriving draft. */
+orc-dialog:not(:defined) { display: none; }
 /* <orc-dialog>'s shadow description wrapper has no padding of its own, so
    slotted description content sits flush against the dialog's left edge and
    the header rule instead of lining up with the heading and body. The light
@@ -119,13 +82,19 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
    own surface, backdrop and heading inside its shadow root. What remains here
    is per-dialog sizing, which the component exposes through
    --orc-dialog-max-width. */
-#queue-dialog, #queue-mode-dialog, #export-dialog, #delete-dialog, #project-delete-dialog, #view-delete-dialog, #account-confirm-dialog,
-#settle-confirm-dialog, #model-upgrade-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #add-project-dialog, #run-rename-dialog,
-#asset-rename-dialog, #asset-delete-dialog, #feedback-dialog {
+#queue-dialog, #queue-mode-dialog, #export-dialog, #delete-dialog, #project-delete-dialog, #account-confirm-dialog,
+#settle-confirm-dialog, #model-upgrade-dialog, #terminal-close-dialog, #cancel-dialog, #wt-cleanup-dialog, #link-pr-dialog, #run-rename-dialog,
+#project-rename-dialog, #asset-rename-dialog, #asset-delete-dialog, #feedback-dialog, #continue-build-dialog {
   --orc-dialog-max-width: 480px;
 }
-#queue-mode-dialog, #model-upgrade-dialog { --orc-dialog-body-padding: 12px 16px 16px; }
+#queue-mode-dialog, #model-upgrade-dialog, #continue-build-dialog { --orc-dialog-body-padding: 12px 16px 16px; }
+.move-build { font-size: 13px; line-height: 1.5; color: var(--muted-strong); }
+.move-build strong { color: var(--heading); }
+.move-build p { margin: 0; }
+.move-build pre { margin: 0; max-height: 10em; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 #queue-mode-dialog > [slot="description"] { margin: 0; padding: 12px 16px 0; font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
+#feedback-status:empty, #continue-build-status:empty { display: none; }
+#feedback-status[data-error], #continue-build-status[data-error] { color: var(--red-text); }
 .queue-mode-body, #feedback-form { display: flex; flex-direction: column; gap: 10px; }
 .queue-mode-limit { max-width: 220px; }
 .queue-mode-label { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
@@ -162,28 +131,95 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #queue-mode-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 #project-delete-dialog { max-height: min(82vh, 720px); }
 #view-dialog { --orc-dialog-max-width: 520px; }
-/* Year in review: the card sits beside its data controls when there is room
-   and stacks above them on narrow windows. The card SVG carries its own
-   theme colours, resolved when it is drawn. */
-#year-review-dialog { --orc-dialog-max-width: 920px; --orc-dialog-max-height: min(90vh, 860px); }
-#year-review-body { display: grid; gap: 16px; align-items: start; }
-#year-review-period { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-#year-review-stepper { display: flex; align-items: center; gap: 4px; }
-#year-review-label { min-width: 12.5em; text-align: center; font-weight: 600; color: var(--heading); font-variant-numeric: tabular-nums; }
-#year-review-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; justify-self: center; width: min(100%, 360px); }
-#year-review-card { margin: 0; width: 100%; aspect-ratio: 1080 / 1350; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); }
-#year-review-card img { display: block; width: 100%; height: 100%; }
-#year-review-card img:not([src]) { visibility: hidden; }
-#year-review-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-#year-review-status { margin: 0; min-height: 1.4em; }
-#year-review-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-#year-review-step { font-size: 13px; color: var(--muted-strong); font-variant-numeric: tabular-nums; text-align: center; }
-.year-review-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#year-review-paste { --orc-textarea-font-size: 12px; }
-@media (min-width: 760px) {
-  #year-review-body { grid-template-columns: 360px minmax(0, 1fr); }
-  #year-review-period { grid-column: 1 / -1; }
+/* ---- command palette ---- */
+/* The dialog opens before the command list downloads. Keep the layout and
+   field in the shell so typing never moves the field. */
+#cmdk {
+  --cmdk-min-height: min(260px, var(--cmdk-max-height));
+  --cmdk-max-height: min(600px, calc(100vh - 96px));
+  --cmdk-body-height: min(468px, calc(100vh - 210px));
+  --cmdk-banner-height: 32px;
+  /* Where a step's title and the search field or label under it start. */
+  --cmdk-inset: 16px;
+  --orc-dialog-margin: min(8vh, 72px) auto auto;
+  --orc-dialog-max-width: 880px;
+  --orc-dialog-min-height: var(--cmdk-min-height);
+  --orc-dialog-max-height: var(--cmdk-max-height);
+  --orc-dialog-body-padding: 0;
+  --dialog-border-width: 1px;
+  --orc-radius-md: 12px;
 }
+/* Short pickers (including live theme choices) leave the page in view. */
+#cmdk[compact] { --orc-dialog-max-width: 560px; --cmdk-body-height: auto; }
+#cmdk-layout {
+  display: flex; flex-direction: column;
+  min-height: calc(var(--cmdk-min-height) - 2px);
+  max-height: calc(var(--cmdk-max-height) - 2px);
+}
+/* A theme's banner across the top of the palette: the theme sets its words and
+   colours. One height for all of them keeps the palette the same size in every
+   theme. A theme with no banner has no strip. */
+#cmdk-layout::before {
+  display: flex; align-items: center; justify-content: center;
+  flex: none; box-sizing: border-box; block-size: var(--cmdk-banner-height);
+  white-space: pre; overflow: hidden;
+}
+#cmdk-crumb {
+  padding: 8px var(--cmdk-inset); font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--muted-strong);
+}
+/* <orc-combobox> is the palette's input, listbox, group labels, active-option
+   highlight, disabled rows and empty state. It grows as the flex child and is
+   a flex column itself: the dialog's height comes from its content, so a
+   percentage height inside the host resolves to nothing, and only a flex
+   chain hands the results list a height to scroll in. A column, because a
+   row would shrink the palette to the width of its content. */
+#cmdk-combobox { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
+#cmdk-combobox[hidden], #cmdk-owner[hidden] { display: none; }
+#cmdk-count:empty, #cmdk-cancel, #cmdk[compact] :is(#cmdk-count, #cmdk-preview),
+#cmdk-combobox[loading] :is(#cmdk-count, #cmdk-preview) { display: none; }
+#cmdk-combobox:not([value]) #cmdk-clear { visibility: hidden; }
+#cmdk:not([compact]) #cmdk-combobox:not([value], [switch-project]) #cmdk-clear { display: none; }
+#cmdk[data-loading-palette] #cmdk-hints { visibility: hidden; height: 38px; }
+#cmdk[data-loading-palette] #cmdk-meta { display: flex; align-items: center; }
+#cmdk[data-loading-palette] #cmdk-clear { width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--muted-strong); }
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  /* The iPad keeps both panes. Fit the top-layer dialog to the same panned
+     viewport as the shell; the keyboard covers the home indicator. */
+  #cmdk::part(dialog) {
+    inset-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    max-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 16px);
+  }
+  :root[data-phone-keyboard] #cmdk {
+    --cmdk-max-height: min(600px, calc(var(--phone-height) - env(safe-area-inset-top) - 16px));
+  }
+  :root[data-phone-keyboard] #cmdk::part(dialog) {
+    top: calc(var(--phone-top) + env(safe-area-inset-top) + 8px);
+    margin-top: 0;
+  }
+  :root[data-phone-keyboard] #cmdk-hints:not([data-error], [data-project-actions]),
+  :root[data-phone-keyboard] #cmdk-hints:not([data-error]) #cmdk-footer { display: none; }
+}
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+  #cmdk { --cmdk-inset: 10px; }
+  /* No preview or shortcut footer here. Let the list use their space. */
+  #cmdk:not([compact]) { --cmdk-body-height: var(--cmdk-max-height); }
+  #cmdk-combobox[switch-project] { --cmdk-body-height: auto; }
+  #cmdk-meta { gap: 0; }
+  #cmdk-preview, #cmdk-hints:not([data-error], [data-project-actions]),
+  #cmdk-hints:not([data-error]) #cmdk-footer { display: none; }
+  #cmdk-hints[data-project-actions] { flex-wrap: wrap; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  #cmdk-clear, #cmdk[data-loading-palette] #cmdk-clear { width: 44px; height: 44px; }
+  #cmdk-cancel {
+    display: block; min-width: 44px; min-height: 44px; padding: 0 4px; border: 0; background: none;
+    color: var(--accent-text); font: inherit; cursor: var(--orc-cursor-pointer, pointer);
+  }
+  #cmdk-project-actions button { min-height: 44px; }
+}
+@media (max-width: 480px) { #cmdk-count { display: none; } }
+
 #view-groups { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 8px; max-height: 46vh; overflow-y: auto; }
 .view-group { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel, var(--bg)); }
 .view-group-add { align-self: flex-start; }
@@ -208,7 +244,7 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #export-list orc-checkbox { --orc-font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 #export-list .export-count { color: var(--muted-strong); font-size: 12px; }
 #model-upgrade-actions, #year-review-actions, #export-actions, #delete-actions, #project-delete-actions,
-#cancel-actions, #view-delete-actions, #account-confirm-actions, #asset-delete-actions, #settle-confirm-actions,
+#cancel-actions, #account-confirm-actions, #asset-delete-actions, #settle-confirm-actions,
 #terminal-close-actions, #wt-cleanup-actions, #link-pr-actions, .project-dialog-actions {
   display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end;
 }
@@ -230,7 +266,7 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 #settle-confirm-list section + section { margin-top: 16px; }
 #settle-confirm-list ul { list-style: none; margin: 0; padding: 0; }
 #settle-confirm-list li + li { margin-top: 12px; }
-#settle-confirm-list summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); font-size: 13px; padding-block: 8px; }
+#settle-confirm-list summary, .move-build summary { color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer); font-size: 13px; padding-block: 8px; }
 .settle-title { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; color: var(--heading); }
 .settle-state {
   flex: none; max-width: 42%; padding: 2px 8px; border-radius: 12px;
@@ -267,8 +303,12 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 /* the other modals get breathing room from an input/list between hint and
    actions; this dialog is hint-then-buttons, so space the row itself */
 #wt-cleanup-actions { margin-top: 16px; }
-#delete-dialog ul { margin: 12px 0 16px; padding-left: calc(1rem + 18px); font-size: 13px; }
-#delete-dialog li { margin: 4px 0; }
+.run-confirm { max-height: 54vh; overflow-y: auto; }
+.run-confirm strong { color: var(--heading); }
+.dialog-run strong { display: block; font-size: 14px; }
+.dialog-run code { font-size: 12px; }
+.dialog-runs { max-height: 30vh; overflow-y: auto; margin: 0; padding-left: 18px; color: var(--heading); }
+.dialog-runs li + li { margin-top: 4px; }
 #delete-warning-text { margin: 0; font-size: 13px; }
 .settings-btn-inline.danger {
   border-color: color-mix(in srgb, var(--red) 45%, var(--border));
@@ -278,37 +318,6 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
   color: var(--red-text);
 }
 .settings-btn-inline.danger:not(:disabled):hover { background: var(--panel); border-color: var(--red); color: var(--red-text); }
-
-/* Give feedback (Cmd+K): a slimmer header and footer than the other dialogs,
-   since the message box is the whole point of it. */
-#feedback-dialog {
-  --orc-space-4: 8px;
-  --orc-space-3: 8px;
-  --orc-dialog-body-padding: 12px 16px 14px;
-}
-#feedback-hint, #feedback-sent, #feedback-status { margin: 0; }
-#feedback-hint { color: var(--text); font-size: 13px; line-height: 1.45; }
-#feedback-sent { color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
-#feedback-message, #feedback-email {
-  width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--bg); color: var(--heading); font: inherit; font-size: 14px;
-}
-#feedback-message { min-height: 132px; padding: 10px 12px 46px; line-height: 1.5; resize: vertical; }
-#feedback-email { min-height: 36px; padding: 6px 12px; }
-#feedback-message:focus-visible, #feedback-email:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.feedback-box { position: relative; }
-#feedback-attach {
-  position: absolute; z-index: 2; left: 8px; bottom: 8px; width: 28px; height: 28px;
-  display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px;
-  background: transparent; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
-}
-#feedback-attach:hover { background: var(--button-hover, var(--accent-soft)); color: var(--heading); }
-#feedback-attach:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-#feedback-attach svg { width: 16px; height: 16px; }
-#feedback-status { font-size: 12px; color: var(--muted-strong); }
-#feedback-status:empty { display: none; }
-#feedback-status[data-error] { color: var(--red-text); }
-#feedback-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Full-screen modal text viewer (ui/js/text-stage.js). */
 .text-stage[open] {
@@ -337,6 +346,10 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
   font-family: var(--orc-font-mono); font-size: 12px; line-height: 1.4; color: var(--muted-strong);
 }
 .text-stage-actions { display: flex; align-items: center; flex: none; gap: 4px; }
+.text-stage-page {
+  flex: 1; min-height: 0; width: 100%; border: 0; background: Canvas; color-scheme: light;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
 .text-stage-text {
   flex: 1; min-height: 0; margin: 0; padding: 18px 22px; overflow: auto; background: var(--code); color: var(--text);
   font: 400 13px/1.65 var(--orc-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; outline: none;
@@ -356,7 +369,6 @@ orc-dialog > [slot="description"] { padding: 8px 1rem 0; }
 }
 .text-stage-md.md table { overflow-wrap: normal; }
 .text-stage-md.md td:first-child { min-width: 9em; }
-#cancel-confirm .status-spinner { display: inline-block; margin-right: 6px; vertical-align: -1px; border-color: currentColor; border-right-color: transparent; }
 
 /* Answer mode's buttons. They load at start, not with answer-mode.css,
    because the Pull requests setup and other plugin screens use them before

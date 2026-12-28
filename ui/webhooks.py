@@ -1,4 +1,6 @@
-"""Outbound run notifications. Only a receiver's HTTP status leaves the transport."""
+"""Outbound run notifications. A receiver's HTTP status leaves the transport, and the
+start of what it said when it refused one, without the secret it was sent."""
+import contextlib
 import hmac
 import http.client
 import json
@@ -11,6 +13,8 @@ from urllib.parse import urlsplit
 
 EVENTS = ("plan", "completed", "failed", "merged", "attention")
 TIMEOUT = 10
+# The most of a refusal that is kept, which is enough to say which field was wrong.
+ANSWER = 2000
 RESERVED = {"host", "connection", "content-type", "content-length", "transfer-encoding",
             "idempotency-key", "x-orc-event", "upgrade", "trailer", "expect", "proxy-authorization"}
 
@@ -175,6 +179,7 @@ def headers(hook, body, event, key):
 
 
 def post(url, body, fields):
+    """The receiver's status, and what it said unless it took the request."""
     target = urlsplit(url)
     client = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
     connection = client(target.hostname, target.port, timeout=TIMEOUT)
@@ -182,28 +187,37 @@ def post(url, body, fields):
         path = target.path or "/"
         connection.request("POST", path + ("?" + target.query if target.query else ""), body, fields)
         with connection.getresponse() as response:
-            return response.status
+            answer = b""
+            if not 200 <= response.status < 300:
+                # The status alone still says how it went when the rest never comes.
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    answer = response.read(ANSWER * 4)
+            return response.status, answer.decode("utf-8", "replace")
     finally:
         connection.close()
 
 
 def deliver(hook, data, *, retry=True):
+    """Send `data`. What went wrong, or "" once it was taken, and what the receiver said about it."""
     body = json.dumps(render(hook, data), ensure_ascii=False, separators=(",", ":")).encode()
     key = uuid.uuid4().hex
     for attempt in range(2):
+        answer = ""
         try:
-            status = post(hook["url"], body, headers(hook, body, data["event"], key))
+            status, answer = post(hook["url"], body, headers(hook, body, data["event"], key))
             if 200 <= status < 300:
-                return None
+                return "", ""
+            # Some receivers repeat the key they refused. It goes before the cut, which could leave half of it.
+            answer = answer.replace(hook.get("secret") or "\0", "[secret]").strip()[:ANSWER]
             error = f"HTTP {status}"
             if status < 500 and status not in (408, 429):
-                return error
+                return error, answer
         except TimeoutError:
             error = "Request timed out"
         except (OSError, http.client.HTTPException):
             error = "Connection failed"
         except Exception:
-            return "Could not send webhook"
+            return "Could not send webhook", ""
         if attempt or not retry:
-            return error
+            return error, answer
         time.sleep(1)

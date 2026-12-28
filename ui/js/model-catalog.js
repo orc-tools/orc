@@ -17,6 +17,24 @@ let upgrades = [];
 export const upgradeIsSaved = offer => Boolean(offer.pinned || offer.presets.length || offer.places?.length);
 export const modelUpgrades = () => upgrades.filter(item => !modelIsHidden(item.agent, item.target));
 const listeners = new Set();
+// The new models whose pop-up was closed, on any device. The host keeps the
+// list. One closed here also waits in this browser until the host lists it, so
+// a close made offline is sent again with a later catalog read.
+const closedCards = new Map();
+const UNSENT_KEY = 'orc.model-cards.unsent';
+const cardKey = ({ agent, target }) => JSON.stringify([agent, target]);
+const addClosed = cards => { for (const card of Array.isArray(cards) ? cards : []) closedCards.set(cardKey(card), card); };
+function unsentCards() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(UNSENT_KEY));
+    return Array.isArray(saved) ? saved.filter(card => card?.agent && card.target) : [];
+  } catch { return []; }
+}
+function keepUnsent(cards) {
+  try { localStorage.setItem(UNSENT_KEY, JSON.stringify(cards)); } catch {}
+}
+export const modelCardClosed = card => closedCards.has(cardKey(card));
+addClosed(unsentCards());
 const firstSeen = new Map();
 const NEW_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 export const modelIsNew = (agent, model) => {
@@ -66,6 +84,47 @@ export const modelIsPinned = (agent, model) => has('pinned', agent, model);
 export const subscribeModelCatalog = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 globalThis.addEventListener?.('orc-plugins-changed', () => { refreshedAt = 0; });
 
+// Cards another device closed. Closes only ever add up, so a late answer
+// never brings a card back.
+export function modelCardsClosed(cards) {
+  const before = closedCards.size;
+  addClosed(cards);
+  if (closedCards.size > before) notify();
+}
+
+async function sendClosed({ agent, target }) {
+  try {
+    const response = await fetch('/api/model-card-close', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent, target }),
+    });
+    if (response.ok) {
+      const { closed } = await response.json();
+      settleClosed(closed);
+      modelCardsClosed(closed);
+    } else if (response.status === 400) {
+      // The host will never take this one, so only this browser keeps it.
+      keepUnsent(unsentCards().filter(card => cardKey(card) !== cardKey({ agent, target })));
+    }
+  } catch { /* It waits for the next catalog read. */ }
+}
+
+// What the host now lists no longer has to be sent; answers with the rest.
+function settleClosed(cards) {
+  const listed = new Set((Array.isArray(cards) ? cards : []).map(cardKey));
+  const waiting = unsentCards();
+  const left = waiting.filter(card => !listed.has(cardKey(card)));
+  if (left.length < waiting.length) keepUnsent(left);
+  return left;
+}
+
+export function closeModelCard({ agent, target }) {
+  const card = { agent, target };
+  if (modelCardClosed(card)) return;
+  addClosed([card]);
+  keepUnsent([...unsentCards(), card]);
+  sendClosed(card);
+}
+
 export function syncModelCatalog() {
   if (pending) return pending;
   if (Date.now() - refreshedAt < 300_000) return Promise.resolve();
@@ -82,6 +141,8 @@ export function syncModelCatalog() {
       if (Array.isArray(data.pinned)) marks.pinned = data.pinned;
       upgrades = Array.isArray(data.upgrades) ? data.upgrades : [];
     }
+    addClosed(data.closed);
+    settleClosed(data.closed).forEach(sendClosed);
     const arrivals = recordModels(data.models);
     remember();
     notify(arrivals);
@@ -114,6 +175,8 @@ export function saveModelUpgrade(choice) {
       if (item.agent !== offer.agent || item.model !== offer.model) return [item];
       return declined ? [] : [{ ...item, pinned: false, presets: [], places: [] }];
     });
+    // Before the notice below, which would offer the next older model its turn.
+    if (choice.dismiss) closeModelCard(offer);
     remember();
     notify();
     return data.rules;

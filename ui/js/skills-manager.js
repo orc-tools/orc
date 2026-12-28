@@ -1,6 +1,7 @@
 import { $, announce } from './core.js';
 import { toast } from './toast.js';
-import { SKILL_MD_LIMIT, detectSkillInputKind, skillsByteLength, skillsCountLabel, skillsFileUrl, tidyDoneWord } from './skills-model.js';
+import { offerUndo, refusedForGood } from './undo-history.js';
+import { SKILL_MD_LIMIT, detectSkillInputKind, skillsByteLength, skillsCountLabel, skillsFileUrl, tidyDoneWord, undoneLine } from './skills-model.js';
 import {
   DETAIL_SKELETON,
   DIALOGS_HTML,
@@ -12,6 +13,8 @@ import {
   listRegions,
 } from './skills-views.js';
 import { SKILLS_HASH, skillHash } from './skills-list.js';
+import { createWizard, newWizard } from './skills-wizard.js';
+import { MERV_POSES, mervSrc } from './skills-wizard-view.js';
 import { shortcutKeyLabel } from './shortcuts.js';
 
 const ENTER_MS = 1100;
@@ -46,6 +49,7 @@ const state = {
   // Skills whose removal is on its way to the server: their bins are off.
   removing: new Set(),
   sectionStatus: {},
+  wizard: newWizard(),
 };
 
 let active = false;
@@ -131,6 +135,8 @@ function setDialogStatus(id, text, tone = '') {
 function takeSnapshot(data) {
   if (data.revision < state.snapshot?.revision) return;
   state.snapshot = data;
+  // Once the caller has painted, since this can change what Merv asks next.
+  queueMicrotask(() => wizard.resume());
 }
 
 async function loadSnapshot({ quietDueCheck = true } = {}) {
@@ -429,33 +435,48 @@ async function submitNewSkill(form) {
   else render();
 }
 
-// Every fix comes back with an undo token; the toast that follows offers it.
-function offerUndo(message, token) {
-  toast(message, {
-    tone: 'info',
-    actions: token ? [{ label: 'Undo', onClick: () => undoTidy(token) }] : [],
-  });
+// A change to the skills comes back with an undo token; the toast that follows
+// offers it. A token works once, so there is no redo.
+function offerSkillUndo(message, token, back, undo) {
+  if (token) offerUndo({ key: `skills:${token}`, title: message, back, stands: () => true, undo: () => undo(token) });
+  else toast(message, { tone: 'info' });
   announce(`${message}.${token ? ' Undo is in the notification.' : ''}`);
 }
+// What came back depends on what you changed since, so the undo says it itself.
+const offerTidyUndo = (message, token) => offerSkillUndo(message, token, '', undoTidy);
 
-async function runSyncAll() {
-  if (state.busyKey) return;
-  startBusy('sync-all', 'list', 'Syncing every skill…');
-  const res = await api('/api/skills-manager/sync-all', { strategy: 'tidy' });
-  state.busyKey = '';
-  if (!res.ok) {
-    fail('list', res.data.error || 'Could not sync skills.');
-    return;
+// Merv's card holds his questions, his result and its Undo. When he gets
+// there while you are on another screen, a toast brings them to you.
+function wizardNews(message, { undo = null, asks = false, tone = 'info', always = false } = {}) {
+  announce(message);
+  if (active && !state.detailSlug && !always) return;
+  const actions = [];
+  if (undo) actions.push({ label: 'Undo', onClick: undo });
+  if (asks) actions.push({ label: 'Answer', onClick: () => { location.hash = SKILLS_HASH; } });
+  toast(tone === 'error' ? message : `Merv: ${message}`, { tone, actions });
+}
+
+// Merv has something new to say: he hops, and focus moves to his words
+// unless you have gone on to another control.
+function focusWizard() {
+  const card = document.querySelector('#skills-r-wizard .skills-wizard');
+  if (!card) return;
+  card.classList.add('is-arriving');
+  const at = document.activeElement;
+  if (!at || at === document.body || card.contains(at)) {
+    keepFocus = '';
+    $('skills-wizard-lead')?.focus({ preventScroll: true });
   }
-  takeSnapshot(res.data);
-  const report = res.data.tidyReport || {};
-  const fixed = (report.fixed || []).length;
-  const errors = Object.keys(report.errors || {});
-  setStatus('list', errors.length
-    ? `Could not sync ${errors.join(', ')}: ${Object.values(report.errors)[0]}`
-    : '', errors.length ? 'error' : '');
-  render();
-  offerUndo(fixed ? `Synced ${fixed} ${fixed === 1 ? 'skill' : 'skills'}` : 'Nothing needed syncing', res.data.undo?.token);
+}
+
+const wizard = createWizard({
+  state, api, takeSnapshot, render, announce, notify: wizardNews, focusLead: focusWizard,
+});
+
+function startWizard() {
+  // His other poses, so none of them pops in late.
+  for (const pose of MERV_POSES) new Image().src = mervSrc(pose);
+  return wizard.start();
 }
 
 async function runTidy(slug, kind) {
@@ -470,7 +491,7 @@ async function runTidy(slug, kind) {
   takeSnapshot(res.data);
   setStatus('list', '');
   render();
-  offerUndo(`${tidyDoneWord(res.data.undo?.kind || kind)} ${skillName(slug)}`, res.data.undo?.token);
+  offerTidyUndo(`${tidyDoneWord(res.data.undo?.kind || kind)} ${skillName(slug)}`, res.data.undo?.token);
 }
 
 async function undoTidy(token) {
@@ -479,12 +500,14 @@ async function undoTidy(token) {
     const msg = res.data.error || 'Could not undo that.';
     toast(msg, { tone: 'error' });
     announce(msg);
-    return;
+    return refusedForGood(res.status) ? 'gone' : false;
   }
   takeSnapshot(res.data);
-  announce('Put everything back.');
+  toast(undoneLine(res.data.undoReport?.kept), { tone: 'info' });
+  announce(undoneLine(res.data.undoReport?.kept));
   if (active && state.detailSlug) await loadDetail(state.detailSlug);
   else if (active) render();
+  return true;
 }
 
 async function setIgnored(slug, ignored) {
@@ -562,7 +585,9 @@ async function moveSkill(slug, to) {
 function openMenu(slug, step = '') {
   state.menu = { slug, step };
   render();
-  document.querySelector('#skills-view .skills-menu .skills-menu-item')?.focus({ preventScroll: true });
+  const menu = document.querySelector('#skills-view .skills-menu');
+  menu?.scrollIntoView({ block: 'nearest' });
+  menu?.querySelector('.skills-menu-item')?.focus({ preventScroll: true });
 }
 
 function closeMenu({ focusChip = false } = {}) {
@@ -622,7 +647,7 @@ async function runKeepCopy(digest, everywhere) {
   takeSnapshot(res.data);
   setStatus('detail', '');
   await loadDetail(slug);
-  offerUndo(`${everywhere ? 'Using one copy of' : 'Kept one copy of'} ${skillName(slug)}`, res.data.undo?.token);
+  offerTidyUndo(`${everywhere ? 'Using one copy of' : 'Kept one copy of'} ${skillName(slug)}`, res.data.undo?.token);
 }
 
 async function runDetailUpdate() {
@@ -789,11 +814,7 @@ async function removeSkill(slug) {
   }
   takeSnapshot(res.data);
   const token = res.data.removal?.token;
-  toast(`Removed ${name}`, {
-    tone: 'info',
-    actions: token ? [{ label: 'Undo', onClick: () => undoRemove(slug, name, token) }] : [],
-  });
-  announce(`Removed ${name}.${token ? ' Undo is in the notification.' : ''}`);
+  offerSkillUndo(`Removed ${name}`, token, `Put back ${name}`, () => undoRemove(slug, name, token));
   if (fromPage && active) {
     location.hash = SKILLS_HASH;
     return;
@@ -807,11 +828,11 @@ async function undoRemove(slug, name, token) {
     const msg = res.data.error || `Could not put ${name} back.`;
     toast(msg, { tone: 'error' });
     announce(msg);
-    return;
+    return refusedForGood(res.status) ? 'gone' : false;
   }
   takeSnapshot(res.data);
-  announce(`Put back ${name}.`);
   if (active && !state.detailSlug) render();
+  return true;
 }
 
 // The defaults card, opened from the foot of the list.
@@ -905,6 +926,11 @@ const ACTIONS = {
     if (event.target.closest('a, button, orc-switch, .skills-where-wrap') || String(getSelection())) return;
     location.hash = skillHash(el.dataset.skill);
   },
+  retry: () => {
+    state.listError = '';
+    render();
+    loadSnapshot();
+  },
   filter: el => {
     state.filterMode = el.dataset.filter;
     render();
@@ -913,6 +939,7 @@ const ACTIONS = {
     state.filterMode = 'all';
     state.searchQuery = '';
     render();
+    $('skills-search-input').focus({ preventScroll: true });
   },
   'focus-add': () => openAdd(),
   'add-toggle': () => {
@@ -959,7 +986,11 @@ const ACTIONS = {
     chooseState = null;
     $('skills-quickadd-input')?.focus();
   },
-  'sync-all': () => runSyncAll(),
+  'wizard-start': () => startWizard(),
+  'wizard-answer': el => wizard.answer(el.dataset.slug, el.dataset.answer, el.dataset.digest),
+  'wizard-answer-all': () => wizard.answerAll(),
+  'wizard-skip': el => wizard.skip(el.dataset.slug),
+  'wizard-undo': () => wizard.undo(),
   'check-updates': () => runCheckUpdates(),
   prefer: el => runDetailPreferSync(el.dataset.source),
   'keep-copy': el => runKeepCopy(el.dataset.digest, el.dataset.everywhere === 'true'),
@@ -1193,6 +1224,7 @@ export function showSkills(hash = '#' + SKILLS_HASH) {
 export function hideSkills() {
   active = false;
   state.lastToggledSlug = '';
+  if (state.wizard.phase === 'done') state.wizard = newWizard();
   viewHash = '';
   listReq++;
   detailReq++;
@@ -1226,11 +1258,11 @@ export function skillsCommands() {
     },
     ...(canManage(state) ? [
       {
-        label: 'Sync all skills',
-        sub: 'Link what is missing, remove duplicates, apply updates and keep the newest of any differing copies',
+        label: 'Fix all my skills',
+        sub: 'Merv links what is missing, removes duplicates and applies updates, and asks before replacing anything you wrote',
         action: async () => {
           if (!active || state.detailSlug) openSkills();
-          await runSyncAll();
+          await startWizard();
         },
       },
       {

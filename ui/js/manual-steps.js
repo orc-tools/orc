@@ -1,12 +1,22 @@
 // A run's agent leaves steps only the user can do with `orc-manual-step add`:
 // a deploy, a migration, a database to start. Chat lists them here with the
-// command to paste, and the run cannot be settled until each one is ticked, or
-// skipped when it no longer applies. A skipped step stays listed, not done.
+// command to paste. Ticking, skipping or closing a step clears it for Settle.
+// Skip keeps the step on the card so the user can reopen it. Close hides it.
+// A step that asks for a key ticks itself once Secrets has it, and one that asks
+// for a sign-in once Orc is signed in.
 // A done run's PR body follow-ups join the list as steps that start a run,
 // tick themselves once that run starts, and link to the runs started for them.
-import { CARD_CHEVRON, animateCardFold, cardPreference, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
+// Fix here sends one to this run's own agent instead, and ticks it once sent.
+// Do these for me hands the agent every other step it can take on, and the agent
+// ticks each as it gets it done.
+import { animateCardFold, flipCardPreference, selectingTextIn, wireCardHead } from './chat-card.js';
 import { announce, dotHtml, esc, keepRecent, linkedText, presentRun, runs, stateText } from './core.js';
+import { PHONE_MEDIA } from './layout-media.js';
+import { runReminders } from './run-presentation.js';
+import { runButtonHtml } from './shell-lines.js';
+import { CLOSE_ICON } from './toast.js';
 import { trackUsage } from './usage-tracking.js';
+import { sentLink } from './portable-runs.js';
 import {
   LATEST_STEPS_MAX,
   applyManualStepsCount,
@@ -26,11 +36,15 @@ import {
   releaseManualStepsHold,
   stepCardOpen,
   stepPrefField,
+  stepsForAgent,
   stepsFoldKey,
 } from './manual-steps-state.js';
 export { applyManualStepsCount, effectiveOpenSteps, effectiveSteps, flushManualSteps, holdManualSteps, manualStepsCard, noteFollowUpStarted, openSteps, releaseManualStepsHold };
 
-const plural = count => `${count} step${count === 1 ? '' : 's'}`;
+// What is on its way to this run's agent: a follow-up by `run:step`, or
+// `run:all` for Do these for me.
+const sendingToAgent = new Set();
+const ALL_STEPS = 'all';
 
 // A long one-line command reads one part per line: it breaks after each `&&`,
 // `||`, `;` and `|` outside quotes and brackets, and the parts after the first
@@ -119,77 +133,122 @@ function existingRunNote(startedList, waitingList) {
   return 'Linked to existing and queued plan runs.';
 }
 
+// An open step that wants a key Orc's Secrets lacks: the saved keys that could
+// stand in, each one press to copy to the name it wants, and the way to add one.
+function secretOfferHtml(step, index) {
+  if (!step.secret || step.secretSaved || step.saving || !isOpen(step)) return '';
+  const similar = step.secretSimilar || [];
+  const names = similar.map(name => `<code translate="no">${esc(name)}</code>`).join(', ');
+  return `${similar.length ? `<p class="chat-step-detail">Not saved under this name. Secrets has ${names}.</p>` : ''}
+    <div class="chat-step-secret">${similar.map(name => `<button type="button" class="chat-step-button chat-step-use" data-use="${index}" data-secret="${esc(name)}" data-focus-key="use:${esc(step.id)}:${esc(name)}">Use ${esc(name)}</button>`).join('')}
+      <a href="#settings/account/secrets" data-focus-key="add-key:${esc(step.id)}">${similar.length ? 'Add a different key' : `Add ${esc(step.secret)}`}</a></div>`;
+}
+
+function skipButtonHtml(step, index) {
+  if (step.state === 'done') return '';
+  const action = isSkipped(step) ? 'Reopen' : 'Skip';
+  return `<button type="button" class="chat-step-button chat-step-skip" data-skip="${index}" data-focus-key="skip:${esc(step.id)}" aria-label="${action}: ${esc(step.title)}" title="${isSkipped(step) ? 'Put this step back on your list' : 'Skip this step but keep it here'}"${step.saving ? ' aria-disabled="true"' : ''}>${action}</button>`;
+}
+
+// A follow-up's two ways on: a run of its own, or this run's agent.
+function followUpActionsHtml(step, index, { runId, onStartRun, onFixHere }) {
+  const sending = sendingToAgent.has(`${runId}:${step.id}`);
+  const start = onStartRun ? `<button type="button" class="chat-step-button" data-start="${index}" data-focus-key="start:${esc(step.id)}" aria-label="Start a run for: ${esc(step.title)}" title="Ticks this step once the run starts">Start run</button>` : '';
+  const fix = onFixHere ? `<button type="button" class="chat-step-button" data-fix="${index}" data-focus-key="fix:${esc(step.id)}" aria-label="Fix here: ${esc(step.title)}" title="Ticks this step once this run’s agent has it"${sending ? ' aria-disabled="true"' : ''}>${sending ? 'Sending…' : 'Fix here'}</button>` : '';
+  return start || fix ? `<div class="chat-step-actions">${start}${fix}</div>` : '';
+}
+
+// The card's one press for a reader who would rather do none of it. It stands in
+// the header, so it stays in view while a long list scrolls.
+function doStepsHtml(open, forAgent, { runId, agent, onDoSteps, doing }) {
+  // It takes the button's focus, so a second Enter does nothing else.
+  if (doing) return `<p class="chat-steps-doing chat-card-fades" role="status" tabindex="-1" data-focus-key="do-steps">${esc(agent)} is doing these</p>`;
+  if (!onDoSteps || !forAgent.length) return '';
+  const sending = sendingToAgent.has(`${runId}:${ALL_STEPS}`);
+  const label = forAgent.length < open ? `Do ${forAgent.length} of these for me`
+    : open === 1 ? 'Do this for me' : 'Do these for me';
+  return `<button type="button" class="chat-action is-primary chat-steps-do chat-card-fades" data-focus-key="do-steps"${sending ? ' aria-disabled="true"' : ''}>${sending ? 'Sending…' : label}</button>`;
+}
+
+// `onDoSteps` sends the steps given to it to the run's agent, and is null when
+// that agent takes no message; `doing` says it is already at work on them.
 // `covered` says another card stands open in the steps' place, so they wait
 // as one line; `onUncover` folds that card when the reader opens the steps.
 // `onToggle` repaints whatever shares the card's place once the reader folds
-// or opens it.
-export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = false, onChanged, onStartRun, covered = false, onUncover, onToggle }) {
+// or opens it. `onClosed` offers a closed step's undo and redo, and returns a
+// way to withdraw the offer, for a close the host could not save.
+export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = false, onChanged, onClosed, onStartRun, onFixHere = null, onDoSteps = null, doing = false, covered = false, onUncover, onToggle }) {
   keepRecent(latestSteps, runId, steps, LATEST_STEPS_MAX);
-  const view = effectiveSteps(runId, steps);
-  const preference = cardPreference(stepsFoldKey(runId));
+  const { view, preference, count: open, listed, html } = manualStepsCard(runId, steps, { beforeDelivery, covered });
   const started = view.map(startedRuns);
   const waiting = view.map(waitingRuns);
   const signature = JSON.stringify([runId, agent, view, beforeDelivery, manualStepErrors.get(runId) || '', preference, covered,
     started.map(list => list.map(({ id, run }) => run && [id, run.meta?.title, stateText(presentRun(run).state)])),
-    waiting]);
+    waiting, !!onFixHere, !!onDoSteps, doing, [ALL_STEPS, ...view.map(step => step.id)].map(id => sendingToAgent.has(`${runId}:${id}`))]);
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;
-  host.hidden = !view.length;
-  if (!view.length) { delete host.dataset.folded; host.replaceChildren(); return; }
   const focusKey = host.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  const open = openSteps(view);
-  const listed = !covered && stepCardOpen(open, beforeDelivery, preference);
+  // Both a tick and its save rebuild the list. The folded copy has no
+  // scroll position, so keep the last open one until the reader returns.
+  const previous = host.querySelector('#chat-steps-list');
+  if (previous && !previous.hidden) host.stepsScrollTop = previous.scrollTop;
+  host.hidden = !view.length;
+  if (!view.length) {
+    delete host.dataset.folded;
+    delete host.stepsScrollTop;
+    host.replaceChildren();
+    // Not on a touch screen, where it would raise the keyboard.
+    if (focusKey && !matchMedia('(pointer: coarse)').matches) document.getElementById('chat-prompt')?.focus({ preventScroll: true });
+    return;
+  }
+  const forAgent = stepsForAgent(view);
   host.toggleAttribute('data-folded', !listed);
-  const skipped = view.filter(isSkipped).length;
-  const done = view.length - open - skipped;
-  const closed = skipped ? (done ? 'done or skipped' : 'skipped') : 'done';
-  const heading = open
-    ? `${plural(open)} ${beforeDelivery ? 'after shipping' : 'left for you'}`
-    : `${view.length === 1 ? 'Your step is' : `All ${view.length} steps are`} ${closed}`;
-  const count = skipped ? `${done} done, ${skipped} skipped of ${view.length}` : `${done} of ${view.length} done`;
-  const followUpHint = view.some(step => isFollowUp(step) && isOpen(step))
-    ? '. A follow-up ticks itself when you start its run, so skip one to drop it' : '';
-  const why = beforeDelivery
-    ? `Not needed to ship. Tick ${open === 1 ? 'it' : 'each'} once done, or skip ${open === 1 ? 'it if it' : 'one that'} no longer applies${followUpHint}.`
-    : `Tick ${open === 1 ? 'the' : 'each'} step when you have done it, or skip ${open === 1 ? 'it' : 'one'} if it no longer applies${followUpHint}. This run cannot be settled until then.`;
-  host.innerHTML = `<section class="chat-card chat-steps-card" data-state="${open ? 'open' : 'done'}" ${listed ? '' : 'data-folded'} aria-labelledby="chat-steps-title">
-    <div class="chat-card-head chat-steps-head">
-      <span class="chat-card-dot" aria-hidden="true"></span>
-      <h2 id="chat-steps-title">${heading}</h2>
-      ${open ? `<span class="chat-card-count">${count}</span>
-        <button type="button" class="chat-card-toggle chat-card-fold chat-steps-toggle" aria-expanded="${listed}" aria-controls="chat-steps-list" aria-label="${listed ? 'Minimize steps' : 'Show steps'}" data-focus-key="toggle">${CARD_CHEVRON}</button>`
-        : `<button type="button" class="chat-card-toggle chat-steps-toggle" aria-expanded="${listed}" aria-controls="chat-steps-list" data-focus-key="toggle">${listed ? 'Hide' : 'Show'}</button>`}
-    </div>
-    ${open && listed ? `<p class="chat-card-body chat-steps-why">${why}</p>` : ''}
-    <ol id="chat-steps-list" class="chat-card-body chat-card-list chat-steps-list" ${listed ? '' : 'hidden'}>${view.map((step, index) => `
-      <li class="chat-step" data-state="${isOpen(step) ? 'open' : isSkipped(step) ? 'skipped' : 'done'}">
+  const action = listed && open ? doStepsHtml(open, forAgent, { runId, agent, onDoSteps, doing }) : '';
+  const body = `<ol id="chat-steps-list" class="chat-card-body chat-card-list chat-steps-list" ${listed ? '' : 'hidden'}>${view.map((step, index) => `
+      <li class="chat-step" data-state="${isOpen(step) ? 'open' : step.state}">
         <div class="chat-step-row">
           <label class="chat-step-check">
-            <input type="checkbox" data-step="${index}" data-focus-key="check:${esc(step.id)}" ${isOpen(step) || isSkipped(step) ? '' : 'checked'}${isSkipped(step) ? ' aria-describedby="chat-step-skipped-' + index + '"' : ''}>
+            <input type="checkbox" data-step="${index}" data-focus-key="check:${esc(step.id)}" ${step.state === 'done' ? 'checked' : ''}${isSkipped(step) ? ` aria-describedby="chat-step-skipped-${index}"` : ''}>
             <span class="chat-step-title">${isFollowUp(step) ? '<span class="chat-step-kind">Follow-up</span> ' : ''}${esc(step.title)}</span>
           </label>
-          ${isOpen(step) ? `<button type="button" class="chat-step-skip" data-skip="${index}" data-focus-key="skip:${esc(step.id)}" aria-label="Skip: ${esc(step.title)}">Skip</button>` : ''}
+          ${step.deferred ? `<button type="button" class="chat-step-button chat-step-restore" data-restore="${index}" data-focus-key="restore:${esc(step.id)}" aria-label="Restore: ${esc(step.title)}">Restore</button>` : ''}
+          ${skipButtonHtml(step, index)}
+          ${isOpen(step) ? `<button type="button" class="chat-close" data-close="${index}" data-focus-key="close:${esc(step.id)}" aria-label="Close: ${esc(step.title)}" title="Close and hide this step">${CLOSE_ICON}</button>` : ''}
         </div>
-        ${isSkipped(step) ? `<p class="chat-step-by" id="chat-step-skipped-${index}">Skipped, not done. <button type="button" class="chat-step-undo" data-undo="${index}" data-focus-key="skip:${esc(step.id)}" aria-label="Undo the skip: ${esc(step.title)}">Undo</button></p>` : ''}
+        ${step.deferred ? '<p class="chat-step-by">Saved for later</p>' : ''}
+        ${step.sentTo && sentLink(step.sentTo) ? `<p class="chat-step-by">Sent to ${sentLink(step.sentTo)}</p>` : ''}
+        ${isSkipped(step) ? `<p class="chat-step-by" id="chat-step-skipped-${index}">Skipped</p>` : ''}
         ${step.state === 'done' && step.doneBy === 'agent' ? `<p class="chat-step-by">${esc(agent)} ran this for you.</p>` : ''}
         ${step.state === 'done' && step.doneBy === 'run' && step.run ? `<p class="chat-step-by">${started[index].some(entry => entry.id === step.run)
           ? 'Ticked when you started its run.' : `Ticked when you started <a href="#${encodeURIComponent(step.run)}">its run</a>.`}</p>` : ''}
+        ${step.state === 'done' && step.doneBy === 'fix-here' ? '<p class="chat-step-by">Ticked when you chose to fix it here.</p>' : ''}
         ${step.state === 'done' && step.doneBy === 'existing-run' ? `<p class="chat-step-by">${esc(existingRunNote(started[index], waiting[index]))}</p>` : ''}
+        ${step.state === 'done' && step.doneBy === 'secret' ? `<p class="chat-step-by">Ticked because ${esc(step.secret)} is saved in Secrets.</p>` : ''}
+        ${step.state === 'done' && step.doneBy === 'connection' ? `<p class="chat-step-by">Ticked because Orc is signed in to ${esc(step.connectionName)}.</p>` : ''}
         ${step.detail ? `<p class="chat-step-detail">${linkedText(step.detail)}</p>` : ''}
+        ${secretOfferHtml(step, index)}
         ${step.command ? `<div class="chat-step-command">
-          <pre tabindex="0" aria-label="Command for: ${esc(step.title)}"><code translate="no">${commandHtml(step.command)}</code></pre>
-          <button type="button" class="chat-step-copy" data-copy="${index}" data-focus-key="copy:${esc(step.id)}" aria-label="Copy the command for: ${esc(step.title)}">Copy</button>
+          <pre tabindex="0" data-focus-key="command:${esc(step.id)}" aria-label="Command for: ${esc(step.title)}"><code translate="no">${commandHtml(step.command)}</code></pre>
+          <div class="chat-step-tools">
+            ${runButtonHtml(step.command, `terminal:${step.id}`)}
+            <button type="button" class="chat-step-button chat-step-copy" data-copy="${index}" data-focus-key="copy:${esc(step.id)}" aria-label="Copy the command for: ${esc(step.title)}">Copy</button>
+          </div>
         </div>` : ''}
         ${started[index].length + waiting[index].length ? `<ul class="chat-step-runs" aria-label="${started[index].length + waiting[index].length === 1 ? 'Run' : 'Runs'} started for: ${esc(step.title)}">${[...started[index].map(startedRunHtml), ...waiting[index].map(waitingRunHtml)].join('')}</ul>`
-          : isFollowUp(step) && isOpen(step) && onStartRun ? `<button type="button" class="chat-step-start" data-start="${index}" data-focus-key="start:${esc(step.id)}" aria-label="Start a run for: ${esc(step.title)}">Start run</button>` : ''}
+          : isFollowUp(step) && isOpen(step) ? followUpActionsHtml(step, index, { runId, onStartRun, onFixHere }) : ''}
       </li>`).join('')}
     </ol>
     <p class="chat-card-more" aria-hidden="true" hidden>More below ↓</p>
-    <p class="chat-steps-error" role="alert">${esc(manualStepErrors.get(runId) || '')}</p>
-  </section>`;
-  const repaint = () => renderManualSteps(host, { runId, agent, steps: latestSteps.get(runId) || steps, beforeDelivery, onChanged, onStartRun, covered, onUncover, onToggle });
+    <p class="chat-steps-error" role="alert">${esc(manualStepErrors.get(runId) || '')}</p>`;
+  host.innerHTML = html({ action, body });
+  const repaint = () => renderManualSteps(host, { runId, agent, steps: latestSteps.get(runId) || steps, beforeDelivery, onChanged, onClosed, onStartRun, onFixHere, onDoSteps, doing, covered, onUncover, onToggle });
   const toggle = host.querySelector('.chat-steps-toggle');
   toggle.onclick = () => {
+    // Once Show has been pressed, let the keyboard go. Otherwise the phone
+    // shell scrolls the newly opened list away to keep the draft in view.
+    if (!listed && document.activeElement?.id === 'chat-prompt' && matchMedia(PHONE_MEDIA).matches) {
+      toggle.focus({ preventScroll: true });
+    }
     const field = stepPrefField(open, beforeDelivery);
     const currentlyOpen = stepCardOpen(open, beforeDelivery, preference);
     // Opening the steps from under another card: only a preference that keeps them folded changes.
@@ -200,6 +259,19 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
     }, 'chat-steps-ghost');
   };
   wireCardHead(host.querySelector('.chat-steps-head'), toggle);
+  const card = host.querySelector('.chat-steps-card');
+  // Blurring the draft brings the phone tabs back between press and click,
+  // moving the target under the reader's finger. Tab still moves focus.
+  card.onmousedown = event => {
+    if (event.button === 0 && document.activeElement?.id === 'chat-prompt' && matchMedia(PHONE_MEDIA).matches
+        && event.target.closest('button, a, .chat-step-check, .chat-steps-head')) event.preventDefault();
+  };
+  card.onkeydown = event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    if (listed) toggle.click();
+    document.getElementById('chat-prompt')?.focus();
+  };
   // A step's title is its box's label, so selecting the title must not tick the box.
   host.querySelectorAll('.chat-step-check').forEach(label => {
     label.onclick = event => {
@@ -208,7 +280,6 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
   });
   host.querySelectorAll('[data-step]').forEach(box => {
     const step = view[Number(box.dataset.step)];
-    // A skipped step's box shows a dash. Ticking it marks the step done.
     box.indeterminate = isSkipped(step);
     box.onchange = () => {
       // A disabled box would drop keyboard focus, so a tick still being saved is held instead.
@@ -220,17 +291,37 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
       tick(runId, step, box.checked ? 'done' : 'open', { repaint, onChanged });
     };
   });
-  host.querySelectorAll('[data-skip], [data-undo]').forEach(button => {
+  host.querySelectorAll('[data-restore]').forEach(button => {
+    const step = view[Number(button.dataset.restore)];
+    button.onclick = () => runReminders?.restoreStep(runId, step.id);
+  });
+  host.querySelectorAll('[data-skip]').forEach(button => {
+    const step = view[Number(button.dataset.skip)];
     button.onclick = () => {
-      const step = view[Number(button.dataset.skip ?? button.dataset.undo)];
       if (step.saving) return;
-      if (button.dataset.skip !== undefined) trackUsage('chat.skip-step', 'Chat › Skip a step');
-      tick(runId, step, button.dataset.skip !== undefined ? 'skipped' : 'open', { repaint, onChanged });
+      if (isOpen(step)) trackUsage('chat.skip-step', 'Chat › Skip a step');
+      tick(runId, step, isSkipped(step) ? 'open' : 'skipped', { repaint, onChanged, keepVisible: true });
+    };
+  });
+  host.querySelectorAll('[data-close]').forEach(button => {
+    button.onclick = () => closeStep(runId, view[Number(button.dataset.close)], { repaint, onChanged, onClosed });
+  });
+  host.querySelectorAll('[data-use]').forEach(button => {
+    button.onclick = () => {
+      const step = view[Number(button.dataset.use)];
+      if (step.saving) return;
+      trackUsage('chat.use-saved-key', 'Chat › Use a saved key for a step');
+      tick(runId, step, 'done', { repaint, onChanged, secret: button.dataset.secret });
     };
   });
   host.querySelectorAll('[data-start]').forEach(button => {
     button.onclick = () => onStartRun(view[Number(button.dataset.start)]);
   });
+  host.querySelectorAll('[data-fix]').forEach(button => {
+    button.onclick = () => fixHere(runId, view[Number(button.dataset.fix)], { repaint, onChanged, onFixHere });
+  });
+  const doButton = host.querySelector('.chat-steps-do');
+  if (doButton) doButton.onclick = () => sendToAgent(runId, ALL_STEPS, () => onDoSteps(forAgent), repaint);
   host.querySelectorAll('[data-step-run], [data-step-waiting]').forEach(link => {
     link.onclick = () => trackUsage('chat.open-follow-up-run', 'Chat › Open a follow-up’s run');
   });
@@ -249,11 +340,22 @@ export function renderManualSteps(host, { runId, agent, steps, beforeDelivery = 
     };
   });
   watchMoreBelow(host);
-  // Ticking the last step folds the list away, so focus moves to the control that shows it again.
+  // Ticking the last step folds the list away, so focus moves to the control that
+  // shows it again. A closed step hands it to the one that took its place.
   if (focusKey) {
-    const target = host.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
-    (target && !target.closest('[hidden]') ? target : toggle)?.focus({ preventScroll: true });
+    const [action, stepId] = focusKey.split(':');
+    // A one-use button hands focus back to the step's box.
+    const target = host.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)
+      || (['use', 'fix', 'restore'].includes(action) && host.querySelector(`[data-focus-key="${CSS.escape(`check:${stepId}`)}"]`))
+      || (action === 'close' && stepAfter(host, steps, view, stepId));
+    (target && !target.closest('[hidden]') ? target : toggle).focus({ preventScroll: true });
   }
+}
+
+function stepAfter(host, steps, view, stepId) {
+  const at = steps.findIndex(step => step.id === stepId);
+  const next = view.find(step => steps.findIndex(other => other.id === step.id) > at) || view.at(-1);
+  return host.querySelector(`[data-focus-key="${CSS.escape(`check:${next.id}`)}"]`);
 }
 
 // WebKit hides scroll bars until a scroll starts, so a list taller than the
@@ -263,6 +365,7 @@ function watchMoreBelow(host) {
   const list = host.querySelector('.chat-steps-list');
   const more = host.querySelector('.chat-card-more');
   if (!list || !more) return;
+  if (!list.hidden && host.stepsScrollTop) list.scrollTop = host.stepsScrollTop;
   const sync = () => {
     const below = !list.hidden && list.scrollHeight - list.scrollTop - list.clientHeight > 4;
     if (more.hidden === below) more.hidden = !below;
@@ -275,29 +378,82 @@ function watchMoreBelow(host) {
   sync();
 }
 
-const announcement = (state, step, left) => {
-  const rest = left ? `${plural(left)} left.` : 'Every step is done or skipped, so this run can be settled.';
+const announcement = (state, step, left, keepVisible) => {
+  const remaining = `${left} step${left === 1 ? '' : 's'} left.`;
+  const rest = left ? remaining : 'No steps are left, so this run can be settled.';
   if (state === 'done') return `Ticked: ${step.title}. ${rest}`;
-  if (state === 'skipped') return `Skipped: ${step.title}. ${rest}`;
-  return `${step.state === 'skipped' ? 'Skip undone' : 'Unticked'}: ${step.title}. ${plural(left)} left.`;
+  if (state === 'skipped') return `${keepVisible ? 'Skipped' : 'Closed'}: ${step.title}. ${rest}`;
+  return `${step.state === 'skipped' ? 'Brought back' : 'Unticked'}: ${step.title}. ${remaining}`;
 };
 
-// `state` is where the step goes: open, done or skipped.
-async function tick(runId, step, state, { repaint, onChanged }) {
+// Sends what `send` holds to this run's agent, once at a time for each `id`.
+// `send` answers why it was not accepted, which the card then says. Returns
+// whether it was.
+async function sendToAgent(runId, id, send, repaint) {
+  const key = `${runId}:${id}`;
+  if (sendingToAgent.has(key)) return false;
+  sendingToAgent.add(key);
+  manualStepErrors.delete(runId);
+  repaint();
+  let error;
+  try {
+    error = await send();
+  } catch {
+    error = 'Message not sent. Try again.';
+  } finally {
+    sendingToAgent.delete(key);
+  }
+  if (error) manualStepErrors.set(runId, error);
+  repaint();
+  return !error;
+}
+
+// Ticks a follow-up once this run's agent has accepted it.
+async function fixHere(runId, step, { repaint, onChanged, onFixHere }) {
+  if (step.saving) return;
+  if (await sendToAgent(runId, step.id, () => onFixHere(step), repaint)) {
+    await tick(runId, step, 'done', { repaint, onChanged, by: 'fix-here' });
+  }
+}
+
+// Closes a step the user does not want to do. Taking it back waits for the
+// close to be saved, so the two cannot reach the host out of order.
+async function closeStep(runId, step, { repaint, onChanged, onClosed }) {
+  if (step.saving) return;
+  trackUsage('chat.close-step', 'Chat › Close a step');
+  const closing = tick(runId, step, 'skipped', { repaint, onChanged });
+  const offer = onClosed?.(step, {
+    reopen: async () => {
+      await closing;
+      return tick(runId, { ...step, state: 'skipped' }, 'open', { repaint, onChanged, quiet: true });
+    },
+    close: () => tick(runId, step, 'skipped', { repaint, onChanged, quiet: true }),
+    isOpen: () => (latestSteps.get(runId) || []).some(other => other.id === step.id && isOpen(other)),
+  });
+  if (await closing) offer?.withdraw();
+}
+
+// `state` is where the step goes: open, done or skipped. `secret` names a saved
+// key to copy to the one the step wants, which is what ticks it. `by` says what
+// ticked it when that was not its box. Answers null once saved, or why it was
+// not: `gone` when the run no longer holds the step. The card says it too,
+// unless the caller does (`quiet`).
+async function tick(runId, step, state, { repaint, onChanged, secret, by, quiet = false, keepVisible = false }) {
   const key = `${runId}:${step.id}`;
-  manualStepSaving.set(key, state);
+  const change = { state, ...(state === 'skipped' && keepVisible ? { keepVisible } : {}) };
+  manualStepSaving.set(key, change);
   manualStepErrors.delete(runId);
   applyManualStepsCount(runId, effectiveOpenSteps(runId, latestSteps.get(runId)));
   repaint();
   onChanged({});
   let body = {};
   const request = (async () => {
-    const response = await fetch(`/runs/${encodeURIComponent(runId)}/manual-step`, {
+    const response = await fetch(`/runs/${encodeURIComponent(runId)}/manual-step${secret ? '-secret' : ''}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: step.id, state }),
+      body: JSON.stringify(secret ? { id: step.id, from: secret } : { id: step.id, ...change, ...(by ? { by } : {}) }),
     });
     body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || 'try again');
+    if (!response.ok) throw Object.assign(new Error(body.error || 'try again'), { gone: response.status === 409 });
   })();
   let active = inFlight.get(runId);
   if (!active) { active = new Set(); inFlight.set(runId, active); }
@@ -308,11 +464,12 @@ async function tick(runId, step, state, { repaint, onChanged }) {
     active.delete(request);
     if (!active.size) inFlight.delete(runId);
     manualStepSaving.delete(key);
-    manualStepErrors.set(runId, `Not saved: ${failure.message}`);
+    const message = `Not saved: ${failure.message}`;
+    if (!quiet) manualStepErrors.set(runId, message);
     const token = applyManualStepsCount(runId, effectiveOpenSteps(runId, latestSteps.get(runId)));
     repaint();
     onChanged({ token: inFlight.has(runId) ? null : token });
-    return;
+    return { message, gone: failure.gone === true };
   }
   active.delete(request);
   if (!active.size) inFlight.delete(runId);
@@ -320,6 +477,7 @@ async function tick(runId, step, state, { repaint, onChanged }) {
   keepRecent(latestSteps, runId, body.steps, LATEST_STEPS_MAX);
   const left = effectiveOpenSteps(runId, body.steps);
   const token = applyManualStepsCount(runId, left);
-  announce(announcement(state, step, left));
+  announce(announcement(state, step, left, keepVisible));
   onChanged({ steps: body.steps, token: inFlight.has(runId) ? null : token });
+  return null;
 }

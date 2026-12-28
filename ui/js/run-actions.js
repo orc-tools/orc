@@ -3,13 +3,18 @@
 // offer the same actions and never drift apart.
 
 import { refresh } from './panel-navigation.js';
+import { canSetUpDeploys, setUpDeploys } from './chat.js';
 import { announce, isReadOnlyRun, queueRunsAtOnce, runs, toast } from './core.js';
-import { openRunRename } from './run-rename.js';
+import { batchActions, batchByKey, editBatch, releaseRun, renameBatch } from './sidebar-batches.js';
+import { openRename, openRunRename } from './run-rename.js';
+import { canContinueBuild, previewContinuation } from './build-continuation.js';
+import { hasDesktopWindows, openInNewWindow, watchRun } from './desktop-windows.js';
 import { canCancelRun, isOrchestrationWorker, runPauseActions, stalledRun } from './run-presentation.js';
-import { changeRunPause, deleteRun, openCancel } from './dialogs.js';
+import { changeRunPause, deleteRun, deleteRuns, openCancel, openCancelRuns } from './dialogs.js';
 import {
-  clearPriorityRoot, clearRunWarning, isSettledByHand, movePriorityRoot, priorityPosition, renderList, setRunWarning, toggleSettle,
+  clearPriorityRoot, clearRunWarning, movePriorityRoot, priorityPosition, renderList, runSettleAction, setRunWarning, settleGroup, settleLinkedRun, toggleSettle,
 } from './filters.js';
+import { offerUndo, refusedForGood } from './undo-history.js';
 
 async function postJson(url, body) {
   try {
@@ -19,7 +24,7 @@ async function postJson(url, body) {
       body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
-    return res.ok ? data : { error: data.error || `request failed (${res.status})` };
+    return res.ok ? data : { status: res.status, error: data.error || `request failed (${res.status})` };
   } catch {
     return { error: 'Orc is not answering' };
   }
@@ -55,20 +60,28 @@ function canDetachFromParent(id) {
   return true;
 }
 
-async function detachFromParent(id) {
+async function changeParent(id, undo = false) {
+  const failed = undo ? 'Could not put it back under its parent' : 'Could not detach from parent';
   clearRunWarning(id, { kind: 'action', render: true });
-  const data = await postJson(`/runs/${encodeURIComponent(id)}/detach-parent`, {});
+  const data = await postJson(`/runs/${encodeURIComponent(id)}/detach-parent`, undo ? { undo } : {});
   if (data.error) {
-    setRunWarning(id, `Could not detach from parent: ${data.error}`);
-    toast('Could not detach from parent', { tone: 'error', description: data.error });
-    return;
+    setRunWarning(id, `${failed}: ${data.error}`);
+    toast(failed, { tone: 'error', description: data.error });
+    return refusedForGood(data.status) ? 'gone' : false;
   }
   clearRunWarning(id);
-  const title = runTitle(id);
-  announce(`Detached ${title} from parent`);
-  toast('Detached from parent', { tone: 'success', description: title });
   try { await refresh({ force: true }); } catch {}
   renderList();
+  return true;
+}
+
+async function detachFromParent(id) {
+  const parentOf = () => runs.find(run => run.id === id)?.meta?.parentRunId;
+  const parent = parentOf();
+  if (await changeParent(id) !== true) return;
+  offerUndo({ key: `detach:${id}`, title: 'Detached from parent', back: 'Back under its parent', look: { tone: 'success', description: runTitle(id) },
+    stands: () => runs.some(run => run.id === id) && !parentOf(), undo: () => changeParent(id, true),
+    canRedo: () => parentOf() === parent, redo: () => changeParent(id) });
 }
 
 async function unstickRun(id) {
@@ -92,11 +105,22 @@ async function unstickRun(id) {
 // `paletteLabel` is the name a row needs out of the menu's context, where
 // "Rename…" alone would not say what it renames.
 export function runActionItems(id) {
-  const meta = runs.find(run => run.id === id)?.meta || {};
+  const settleAction = runSettleAction(id);
+  const settleItem = settleAction === 'unsettle'
+    ? { key: 'unsettle', label: 'Unsettle run', sub: 'Put it back in the list' }
+    : settleAction === 'settle'
+      ? { key: 'settle', label: 'Settle run', sub: 'Move it to the settled shelf' }
+      : null;
+  const watch = { key: 'watch', label: 'Watch', paletteLabel: 'Watch run' };
+  if (id.startsWith('@')) return [...(settleItem ? [settleItem, { separator: true }] : []), watch];
+  const run = runs.find(run => run.id === id);
+  const meta = run?.meta || {};
   const readOnly = isReadOnlyRun(meta);
-  const settled = isSettledByHand(id);
   const stalled = stalledRun(meta);
   const items = [
+    ...(settleItem ? [settleItem, { separator: true }] : []),
+    ...(hasDesktopWindows() ? [{ key: 'new-window', label: 'Open in new window', paletteLabel: 'Open run in new window' }] : []),
+    watch, { separator: true },
     ...(stalled && !readOnly ? [{
       key: 'unstick',
       label: stalled.action === 'fresh_session' ? 'Unstick session' : 'Continue run',
@@ -104,9 +128,13 @@ export function runActionItems(id) {
       sub: stalled.dirty ? `${stalled.dirtyFiles} uncommitted edit${stalled.dirtyFiles === 1 ? '' : 's'}` : 'Resume mid-work',
     }] : []),
     { key: 'rename', label: 'Rename…', paletteLabel: 'Rename run…', disabled: readOnly, sub: readOnly ? 'read-only run' : '' },
-    settled
-      ? { key: 'unsettle', label: 'Unsettle run', sub: 'Put it back in the list' }
-      : { key: 'settle', label: 'Settle run', sub: 'Move it to the settled shelf' },
+    ...(canSetUpDeploys(id) ? [{ key: 'deploy-setup', label: 'Set up deploys…' }] : []),
+    ...(!readOnly && canContinueBuild(id, meta) ? [{
+      key: 'continue-build', label: 'Continue on another computer…',
+      disabled: meta.sessionActivity === 'running',
+      sub: meta.sessionActivity === 'running' ? 'Wait for the agent to finish' : '',
+    }] : []),
+    ...batchActions(run),
     ...(canDetachFromParent(id) ? [{
       key: 'detach-parent',
       label: 'Detach from parent',
@@ -151,9 +179,18 @@ export function runActionCopy(id, key) {
 
 // Does every non-copy action. Returns false for a key it does not know.
 export function runAction(id, key) {
-  if (key === 'unstick') unstickRun(id);
+  if (key === 'new-window') openInNewWindow(`#${encodeURIComponent(id)}`);
+  else if (key === 'watch') watchRun(id);
+  else if (key === 'unstick') unstickRun(id);
   else if (key === 'rename') openRunRename(id);
-  else if (key === 'settle' || key === 'unsettle') toggleSettle(id, { unsettle: key === 'unsettle' });
+  else if (key === 'deploy-setup') setUpDeploys(id);
+  else if (key === 'continue-build') previewContinuation(id, runTitle(id));
+  else if (key === 'group-runs') editBatch(id);
+  else if (key === 'release-run') releaseRun(id, renderList);
+  else if (key === 'settle' || key === 'unsettle') {
+    if (id.startsWith('@')) settleLinkedRun(id, key === 'unsettle' ? 'undo' : 'settle');
+    else toggleSettle(id, { unsettle: key === 'unsettle' });
+  }
   else if (key === 'detach-parent') detachFromParent(id);
   else if (key === 'cancel') openCancel(id);
   else if (key === 'delete') deleteRun(id);
@@ -165,4 +202,33 @@ export function runAction(id, key) {
     if (at) movePriorityRoot(id, { 'priority-top': 0, 'priority-up': at.index - 1, 'priority-down': at.index + 1 }[key]);
   } else return false;
   return true;
+}
+
+// The same for a group the user made in the sidebar: each action takes every
+// run in it that can still take it, and its label says how many that is.
+export function groupActionItems(key) {
+  const members = batchByKey(key)?.runs || [];
+  const count = (label, list) => (list.length ? `${label} ${list.length} run${list.length === 1 ? '' : 's'}…` : `${label} runs…`);
+  const open = members.filter(run => canCancelRun(run.meta || {}));
+  const deletable = members.filter(run => !isReadOnlyRun(run.meta));
+  return [
+    { key: 'rename', label: 'Rename…' },
+    { key: 'choose', label: 'Choose runs…' },
+    { key: 'settle', label: 'Settle group', disabled: !members.length,
+      sub: `Move its ${members.length === 1 ? 'run' : `${members.length} runs`} to the shelf` },
+    { separator: true },
+    { key: 'cancel', label: count('Cancel', open), sub: open.length ? '' : 'None are unfinished', disabled: !open.length, danger: true },
+    { key: 'delete', label: count('Delete', deletable), sub: deletable.length ? '' : 'All are read-only', disabled: !deletable.length, danger: true },
+  ];
+}
+
+export function groupAction(key, action, focus) {
+  const group = batchByKey(key);
+  if (!group) return;
+  if (action === 'rename') {
+    openRename({ heading: 'Rename group', label: 'Group name', value: group.title, save: title => renameBatch(key, title), focus });
+  } else if (action === 'choose') editBatch(group.runs[0]?.id);
+  else if (action === 'settle') settleGroup(group);
+  else if (action === 'cancel') openCancelRuns(group.runs);
+  else if (action === 'delete') deleteRuns(group.runs);
 }

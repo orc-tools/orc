@@ -3,7 +3,9 @@
 // Figures can be exported as JSON and pasted into another machine's Orc to
 // combine the two.
 
-import { $, announce, esc, runs } from './core.js';
+import { machinePicker, missingMachines, readReport, reportMachines } from './activity-machines.js';
+import { $, announce, downloadFile, esc, runs } from './core.js';
+import { downloadBlob, encodeFrames } from './media-export.js';
 import { isOrchestrationWorker, isQuestionRun, modelLabel } from './run-presentation.js';
 import { runProject } from './filters.js';
 import { formatWholeCostNow } from './currency.js';
@@ -195,6 +197,7 @@ function yirCleanRecord(raw, period) {
   const id = yirText(raw.id, 200), t = typeof raw.t === 'string' && YIR_STAMP.test(raw.t) ? raw.t : null;
   if (!id || !t || !yirStart(t) || (period && !yearInReviewInPeriod(period, t))) return null;
   const record = { id, t, host: yirText(raw.host, 80) || 'Unknown machine', h: raw.h === 'codex' ? 'codex' : 'claude', ...yirUsage(raw) };
+  if (typeof raw.source === 'string' && /^(?:[a-f0-9]{16}|[a-f0-9]{32})$/.test(raw.source)) record.source = raw.source;
   if (raw.w) return { ...record, w: 1 };
   const project = yirText(raw.p, 120), model = yirText(raw.m, 80);
   if (project) record.p = project;
@@ -232,12 +235,12 @@ export function yearInReviewParse(text) {
   return { period, records, skipped: Math.min(data.runs.length, YIR_MAX_RECORDS) - records.length };
 }
 
-// One record per run id. Later sets win, so this machine's live runs replace
+// One record per machine and run id. Later sets win, so this machine's live runs replace
 // an older import of the same run instead of counting it twice.
 export function yearInReviewMerge(...sets) {
   const byId = new Map();
-  sets.forEach(set => (set || []).forEach(record => byId.set(record.id, record)));
-  return [...byId.values()].sort((a, b) => a.t.localeCompare(b.t) || a.id.localeCompare(b.id));
+  sets.forEach(set => (set || []).forEach(record => byId.set(JSON.stringify([record.source || record.host, record.id]), record)));
+  return [...byId.values()].sort((a, b) => a.t.localeCompare(b.t) || a.id.localeCompare(b.id) || a.host.localeCompare(b.host));
 }
 
 // The activity chart's buckets: months of a year, days of a month or week,
@@ -849,7 +852,11 @@ let figures = null;
 let deck = [];
 let index = 0;
 // Token counts per run id, by the year the server counted them for.
-const usageByYear = new Map();
+let machines = [];
+let machineId = '';
+let sources = [];
+let reading;
+const machineSlot = $('year-review-machine-slot');
 let generation = 0;
 let themeObserver = null;
 // Each card is shown as the same PNG that Copy image and Download PNG hand
@@ -910,11 +917,54 @@ function go(step) {
   paint();
 }
 function syncControls() {
+  machineSlot.hidden = machines.length < 2 || store.replace;
   modeEl.value = store.replace ? 'replace' : 'combine';
   clearEl.hidden = !store.imported.length;
 }
+function selectedSources() {
+  return sources.filter(source => !machineId || source.machine.id === machineId);
+}
+
+function fromMachine(record, machine) {
+  const source = machine.peerId || (!machine.current && machine.id);
+  return { ...record, host: machine.name, ...(source ? { source } : {}) };
+}
+
+// Older exports have only the original hostname. Match those before applying
+// display names, using the run ID to distinguish machines with the same host.
+function importOwner() {
+  const hosts = new Map(), owners = new Map();
+  const remember = (map, key, machine) => {
+    if (!map.has(key)) map.set(key, machine);
+    else if (map.get(key) !== machine) map.set(key, null);
+  };
+  for (const { machine, rows } of sources) {
+    remember(hosts, machine.name, machine);
+    for (const row of rows) {
+      const host = yirText(row.meta?.host, 80);
+      if (!host) continue;
+      remember(hosts, host, machine);
+      remember(owners, JSON.stringify([host, row.id]), machine);
+    }
+  }
+  return record => record.source
+    ? machines.find(machine => (machine.peerId || machine.id) === record.source)
+    : owners.get(JSON.stringify([record.host, record.id])) || hosts.get(record.host);
+}
+
+function pastedRuns() {
+  if (!store.imported.length || store.replace || machines.length === 1) return store.imported;
+  const owner = importOwner();
+  return store.imported.flatMap(record => {
+    const machine = owner(record);
+    if (machineId && machine?.id !== machineId) return [];
+    return [machine ? fromMachine(record, machine) : record];
+  });
+}
+
 function stamps() {
-  return [...runs.map(run => yirStamp(run?.id)), ...store.imported.map(record => record.t)].filter(Boolean);
+  const live = store.replace ? [] : selectedSources().flatMap(source => source.rows.map(run => yirStamp(run?.id)));
+  return [...live, ...pastedRuns().map(record => record.t)].filter(Boolean);
 }
 function syncPeriod() {
   const kindName = `${period.kind[0].toUpperCase()}${period.kind.slice(1)}`;
@@ -929,57 +979,126 @@ function periodYears(at) {
   const first = at.start.getFullYear(), last = new Date(at.end - 1).getFullYear();
   return Array.from({ length: last - first + 1 }, (_, i) => first + i);
 }
-function usageFor(at) {
-  return Object.assign({}, ...periodYears(at).map(year => usageByYear.get(year) || {}));
-}
 function records() {
-  const pasted = store.imported.filter(record => yearInReviewInPeriod(period, record.t));
-  return store.replace ? pasted : yearInReviewMerge(pasted, yearInReviewRecords(runs, period, usageFor(period)));
+  const pasted = pastedRuns().filter(record => yearInReviewInPeriod(period, record.t));
+  if (store.replace) return pasted;
+  const live = selectedSources().flatMap(({ machine, rows, usage }) => {
+    const counts = Object.assign({}, ...periodYears(period).map(year => usage.get(year)));
+    const records = yearInReviewRecords(rows, period, counts);
+    return machines.length === 1 ? records : records.map(record => fromMachine(record, machine));
+  });
+  return yearInReviewMerge(pasted, live);
 }
-// Counting tokens reads every run's transcript, which can take the better part
-// of a minute the first time; the server keeps the counts after that.
-function loadUsage(years) {
-  return Promise.all(years.map(year => fetch(`/api/year-in-review/usage?year=${year}`)
-    .then(response => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-    .then(payload => { usageByYear.set(year, yearInReviewUsage(payload)); return true; }, () => false)))
-    .then(results => results.every(Boolean));
+
+async function loadUsage(source, year, signal) {
+  source.usage.delete(year);
+  try {
+    const response = await readReport(source.machine, 'year-in-review', { year, signal });
+    const payload = await response.json();
+    if (!payload?.runs || signal.aborted) return false;
+    source.usage.set(year, yearInReviewUsage(payload));
+    return true;
+  } catch {
+    return false;
+  }
 }
-async function generate() {
+
+function beginRead() {
+  reading?.abort();
+  const controller = new AbortController();
+  reading = controller;
+  const timer = setTimeout(() => controller.abort(), 90000);
+  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
+async function generate({ refresh = false, latest = false, done = '' } = {}) {
   const ticket = ++generation;
-  let note = '';
-  if (!store.replace) {
-    const stale = !figures || figures.period.kind !== period.kind || figures.period.key !== period.key;
-    if (stale || !periodYears(period).every(year => usageByYear.has(year))) {
-      show(yearInReviewFigures(records(), period), deck[index]?.key);
-      syncControls();
-    }
-    setStatus('Counting tokens from every run’s transcript. The first count can take a minute.');
-    if (!(await loadUsage(periodYears(period)))) note = ' Token counts are unavailable right now.';
+  const signal = beginRead();
+  for (const source of sources) if (source.machine.current) source.rows = runs;
+  const chosen = store.replace ? [] : selectedSources();
+  const pending = chosen.filter(source => !source.machine.current && !source.machine.unavailable
+    && (refresh || !source.loaded));
+  if (pending.length) {
+    setStatus('Reading runs from linked machines…');
+    show(yearInReviewFigures(records(), period), deck[index]?.key);
+    syncControls();
+    await Promise.all(pending.map(async source => {
+      try {
+        const response = await readReport(source.machine, 'activity', { signal });
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error('Invalid run list.');
+        if (!signal.aborted) Object.assign(source, { rows, loaded: true });
+      } catch {
+        if (ticket === generation) Object.assign(source, { rows: [], loaded: false });
+      }
+    }));
     if (ticket !== generation) return;
   }
+  if (latest) period = yearInReviewLatest(store.kind, stamps());
+  syncPeriod();
+  const missing = chosen.filter(source => !source.loaded).map(source => source.machine);
+  let note = missingMachines(missing);
+  if (!store.replace) {
+    show(yearInReviewFigures(records(), period), deck[index]?.key);
+    syncControls();
+    setStatus('Counting tokens from every run’s transcript. The first count can take a minute.');
+    const years = periodYears(period);
+    const results = await Promise.all(chosen.filter(source => source.loaded).flatMap(source =>
+      years.map(year => loadUsage(source, year, signal))));
+    if (ticket !== generation) return;
+    reading.abort();
+    if (!results.every(Boolean)) note += ' Token counts are unavailable right now.';
+  }
   show(yearInReviewFigures(records(), period), deck[index]?.key);
-  store = yearInReviewRemember(store, figures);
+  // Saved figures belong to the single-machine view. Never replay another
+  // computer's figures after an unlink, or a filtered period as the total.
+  if (machines.length === 1 || store.replace) store = yearInReviewRemember(store, figures);
   writeStore();
   syncControls();
-  const machines = figures.machines.length > 1 ? ` across ${yirCount(figures.machines.length, 'machine')}` : '';
-  setStatus(`${figures.runs ? `Generated from ${yirCount(figures.runs, 'run')}${machines} just now.` : `No runs ${period.kind === 'day' ? 'on' : 'in'} ${periodLabel()} yet.`}${note}`);
+  const across = figures.machines.length > 1 ? ` across ${yirCount(figures.machines.length, 'machine')}` : '';
+  const summary = figures.runs ? `Generated from ${yirCount(figures.runs, 'run')}${across} just now.`
+    : missing.length ? '' : `No runs ${period.kind === 'day' ? 'on' : 'in'} ${periodLabel()} yet.`;
+  setStatus(`${done || summary} ${note}`.trim());
 }
-function load(next) {
+
+function load(next, latest = false) {
   period = next;
   generation++;
   syncPeriod();
-  const saved = yearInReviewCached(store, period);
+  const saved = (machines.length === 1 || store.replace) && yearInReviewCached(store, period);
   if (saved) {
+    const signal = beginRead();
     show(saved, deck[index]?.key);
     syncControls();
     setStatus(`Saved figures from ${savedAtLabel(figures.generatedAt)}. Regenerate to include newer runs.`);
-    // Fetched quietly so Copy JSON carries this machine's token counts.
-    const missing = periodYears(period).filter(year => !usageByYear.has(year));
-    if (missing.length) loadUsage(missing);
+    const local = sources.find(source => source.machine.current);
+    if (!store.replace) {
+      for (const year of periodYears(period)) if (!local.usage.has(year)) loadUsage(local, year, signal);
+    }
   } else {
-    generate();
+    generate({ latest });
   }
 }
+
+function syncMachines() {
+  const next = reportMachines();
+  if (JSON.stringify(next) === JSON.stringify(machines)) return;
+  const opening = machines.length < 2;
+  machines = next;
+  if (!machines.some(item => item.id === machineId)) machineId = '';
+  machineSlot.innerHTML = machinePicker('year-review-machine', machines, machineId);
+  sources = machines.map(machine => ({
+    machine, rows: machine.current ? runs : [], loaded: machine.current, usage: new Map(),
+  }));
+  load(opening ? yearInReviewLatest(store.kind, stamps()) : period, opening);
+}
+
+machineSlot.addEventListener('change', event => {
+  machineId = event.target.value;
+  generate();
+});
+
 // Pasted runs or the Combine/Replace setting changed, so every saved period's
 // figures are out of date.
 function poolChanged() {
@@ -1006,7 +1125,10 @@ export function openYearInReview(kind) {
   deck = [];
   pasteEl.value = '';
   dialog.show();
-  load(yearInReviewLatest(store.kind, stamps()));
+  machines = [];
+  machineId = '';
+  document.addEventListener('orc:launch-laptops', syncMachines);
+  syncMachines();
   watchTheme(true);
   // Without preventScroll a phone scrolls the card's top out of view.
   nextEl.focus({ preventScroll: true });
@@ -1014,15 +1136,6 @@ export function openYearInReview(kind) {
 
 function exportText() {
   return JSON.stringify(yearInReviewExport(period, records()), null, 2);
-}
-function download(blob, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 // An SVG drawn through an <img> cannot load the page's web fonts, so Inter
 // travels inside it, as the Mermaid diagram export does.
@@ -1082,22 +1195,11 @@ async function exportGif(deliver) {
   setStatus('Making the GIF…');
   try {
     const shot = await gifFrames();
-    const response = await fetch('/api/gallery-gif', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: name, format: 'gif', deliver, ...shot }),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || 'GIF export failed');
+    const body = await encodeFrames(name, 'gif', deliver, shot);
     if (body.copied) setStatus(`Copied ${body.name}. Paste it into Slack, Messages or a folder.`);
     else if (body.path) setStatus(`Saved ${body.name} to Downloads.`);
     else {
-      const a = document.createElement('a');
-      a.href = body.url;
-      a.download = body.name || `${name}.gif`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      downloadFile(body.url, body.name || `${name}.gif`);
       setStatus(`Downloading ${body.name || `${name}.gif`}.`);
     }
   } catch (error) {
@@ -1109,7 +1211,7 @@ prevEl.onclick = () => go(-1);
 nextEl.onclick = () => go(1);
 // Arrow keys step through the cards unless a control that uses them has focus.
 dialog.addEventListener('keydown', e => {
-  if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.target.closest?.('orc-textarea, orc-segmented, input, textarea')) return;
+  if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.target.closest?.('orc-textarea, orc-segmented, orc-select, input, textarea')) return;
   e.preventDefault();
   go(e.key === 'ArrowLeft' ? -1 : 1);
 });
@@ -1123,12 +1225,18 @@ kindEl.addEventListener('change', e => {
 });
 earlierEl.addEventListener('click', () => { if (!earlierEl.disabled) load(yearInReviewStep(period, -1)); });
 laterEl.addEventListener('click', () => { if (!laterEl.disabled) load(yearInReviewStep(period, 1)); });
-$('year-review-regenerate').onclick = () => { generate(); announce(`Year in review regenerating for ${periodLabel()}.`); };
+$('year-review-regenerate').onclick = () => { generate({ refresh: true }); announce(`Year in review regenerating for ${periodLabel()}.`); };
 $('year-review-close').onclick = () => dialog.close();
-dialog.addEventListener('close', () => { generation++; watchTheme(false); });
+dialog.addEventListener('close', () => {
+  generation++;
+  reading?.abort();
+  document.removeEventListener('orc:launch-laptops', syncMachines);
+  sources = [];
+  watchTheme(false);
+});
 modeEl.addEventListener('change', e => {
   store = { ...store, replace: e.detail.value === 'replace' };
-  if (store.imported.length) {
+  if (store.imported.length || machines.length > 1) {
     poolChanged();
     generate();
   } else {
@@ -1147,14 +1255,23 @@ $('year-review-import').onclick = () => {
   period = parsed.period;
   syncPeriod();
   const skipped = parsed.skipped ? ` Skipped ${yirCount(parsed.skipped, 'malformed run')}.` : '';
-  const done = `${store.replace ? 'Replaced with' : 'Combined with'} ${yirCount(parsed.records.length, 'pasted run')}.${skipped}`;
-  generate().then(() => setStatus(done));
+  let switched = '';
+  if (machineId && !store.replace) {
+    const owner = importOwner();
+    if (parsed.records.some(record => owner(record)?.id !== machineId)) {
+      machineId = '';
+      $('year-review-machine').value = '';
+      switched = ' Showing all machines to include the pasted runs.';
+    }
+  }
+  const done = `${store.replace ? 'Replaced with' : 'Combined with'} ${yirCount(parsed.records.length, 'pasted run')}.${skipped}${switched}`;
+  generate({ done });
 };
 clearEl.onclick = () => {
   store = { ...store, imported: [], replace: false };
   poolChanged();
   syncPeriod();
-  generate().then(() => setStatus('Removed pasted runs. Showing this machine only.'));
+  generate({ done: machines.length === 1 ? 'Removed pasted runs. Showing this machine only.' : 'Removed pasted runs.' });
   $('year-review-regenerate').focus();
 };
 $('year-review-copy-json').onclick = async () => {
@@ -1166,12 +1283,12 @@ $('year-review-copy-json').onclick = async () => {
   }
 };
 $('year-review-download-json').onclick = () => {
-  download(new Blob([exportText()], { type: 'application/json' }), `${fileStem()}.json`);
+  downloadBlob(new Blob([exportText()], { type: 'application/json' }), `${fileStem()}.json`);
   setStatus('Downloaded the JSON.');
 };
 $('year-review-download').onclick = async () => {
   try {
-    download(await cardPng(index).png, cardName());
+    downloadBlob(await cardPng(index).png, cardName());
     setStatus(`Downloaded ${deck[index].label} as a PNG.`);
   } catch {
     setStatus('Could not draw the card as a PNG. Try again.');

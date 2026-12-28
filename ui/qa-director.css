@@ -696,6 +696,5 @@
 .qad-bar-meta select { max-width: 100%; }
 
 @media (max-width: 407px) {
-  [data-qad-status] .qa-val, .qad-status-actions { grid-column: 3 / -1; }
-  .qad-status-actions { justify-self: start; }
+  [data-qad-status] .qa-val { grid-column: 3 / -1; }
 }

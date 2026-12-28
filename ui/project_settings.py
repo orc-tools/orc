@@ -69,9 +69,10 @@ MAX_BODY_LINES = 6
 # Said once so the default instructions and orc-pr-body-lint agree on its words.
 CODE_REVIEW_ONLY = "Code review only: there is nothing to test by hand"
 
-DEFAULT_PR_BODY_INSTRUCTIONS = f"""Start with a ## headline naming the outcome a reader cares about, in plain words, not the parts that changed. Explain why it was needed in one sentence of up to {MAX_CONTEXT_WORDS} words.
-Under ### QA, give reviewers {MIN_QA_STEPS}–{MAX_QA_STEPS} short steps to try the happy path on their own development host. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead. When a step needs data that's hard to get, give the seed command or file in a collapsed <details> block right where the step needs it. Use <details> nowhere else: what changed, checks and notes stay visible.
-Aim for a body of about {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and that QA seed data. Omit file-by-file descriptions, implementation history, and the file names, function names and mechanisms the diff already shows.
+DEFAULT_PR_BODY_INSTRUCTIONS = f"""Write one plain-language description for Orc and GitHub. Start with a ## headline naming the outcome. In one sentence of up to {MAX_CONTEXT_WORDS} words, say who benefits, what changed and why it matters.
+Put any screenshots next, under ### Screenshots. Under ### How to try it, give {MIN_QA_STEPS}–{MAX_QA_STEPS} short numbered steps using everyday actions and expected results. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead.
+Keep limitations and risks visible after the steps, then checks and any essential setup or technical notes. When a step needs data that's hard to get, put the seed command or file in a collapsed <details> block beside that step. Use <details> nowhere else.
+Aim for about {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and seed data. Omit implementation history and details already clear from the diff.
 When needed, give follow-ups, scope exclusions, risks or related fixes one visible line each. Separate distinct follow-up tasks with a semicolon."""
 
 
@@ -112,6 +113,14 @@ def _normalize_generated_timeout(raw_timeout):
     if not math.isfinite(raw_timeout) or raw_timeout <= 0:
         return None
     return max(MIN_GENERATED_RULE_TIMEOUT, min(MAX_GENERATED_RULE_TIMEOUT, raw_timeout))
+
+
+def display_name(project):
+    """An optional Orc label. A folder or remote remains the project identity."""
+    name = project.get("displayName") if isinstance(project, dict) else None
+    if isinstance(name, str) and name.isprintable() and len(name.strip()) <= 100:
+        return name.strip() or None
+    return None
 
 
 def generated_files(project):
@@ -260,86 +269,15 @@ def runs_at_once(project):
     return value
 
 
-MAX_MACHINE_ID = 128
-MAX_MACHINE_NAME = 120
-
-
-def _clean_machine_token(value, limit):
-    if not isinstance(value, str):
-        return ""
-    text = value.strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        return ""
-    return text
-
-
-def default_machine(project):
-    """The project's saved default machine destination, or None to ask each time.
-
-    Synced across linked computers. Two shapes are supported:
-    - {"kind": "computer", "id": "<peer-id>", "name": "<display-name>"}
-    - {"kind": "cloud", "harness": "<harness-id>", "label": "<display-label>",
-       "hostId": "<peer-id>", "hostName": "<host-display-name>"}
-    """
-    raw = project.get("defaultMachine") if isinstance(project, dict) else None
-    if not isinstance(raw, dict):
-        return None
-    kind = raw.get("kind")
-    if kind == "computer":
-        machine_id = _clean_machine_token(raw.get("id"), MAX_MACHINE_ID)
-        if not machine_id:
-            return None
-        name = _clean_machine_token(raw.get("name"), MAX_MACHINE_NAME) or machine_id
-        return {"kind": "computer", "id": machine_id, "name": name}
-    if kind == "cloud":
-        harness_id = _clean_machine_token(raw.get("harness"), MAX_MACHINE_ID)
-        if not harness_id:
-            return None
-        label = _clean_machine_token(raw.get("label"), MAX_MACHINE_NAME) or harness_id
-        host_id = _clean_machine_token(raw.get("hostId"), MAX_MACHINE_ID)
-        host_name = _clean_machine_token(raw.get("hostName"), MAX_MACHINE_NAME)
-        out = {"kind": "cloud", "harness": harness_id, "label": label}
-        if host_id:
-            out["hostId"] = host_id
-        if host_name:
-            out["hostName"] = host_name
-        return out
-    return None
-
-
-def default_machine_label(choice):
-    """Short label for Switch project and notices."""
-    if not isinstance(choice, dict):
-        return ""
-    if choice.get("kind") == "cloud":
-        return choice.get("label") or choice.get("harness") or ""
-    if choice.get("kind") == "computer":
-        return choice.get("name") or choice.get("id") or ""
-    return ""
-
-
-def default_machine_target_id(choice):
-    """Peer ID of the computer that executes `choice`, or '' when local/unset."""
-    if not isinstance(choice, dict):
-        return ""
-    if choice.get("kind") == "cloud":
-        return choice.get("hostId") or ""
-    if choice.get("kind") == "computer":
-        return choice.get("id") or ""
-    return ""
-
-
-def default_machine_is_local(choice, self_id=None):
-    """True when `choice` executes on this computer."""
-    target = default_machine_target_id(choice)
-    if not target or target == "self":
-        return True
-    return bool(self_id and target == self_id)
-
-
 def known_ship_action(value):
     """`value` as a current Ship action, or None."""
     return value if isinstance(value, str) and value in SHIP_ACTIONS else None
+
+
+def offers_fast_mode(config):
+    """One computer's switch applies to launch choices and routed turns alike."""
+    ui = config.get("ui")
+    return not (isinstance(ui, dict) and ui.get("offerFastMode") is False)
 
 
 def default_ship_action(config):
@@ -425,7 +363,7 @@ def deploy_advice(meta, config_dir=None):
         return guidance, ""
     command = deploy_command(entry(repo, config_dir))
     if "wrangler" in command.lower() or "cloudflare" in command.lower():
-        return "Check the Cloudflare plugin to confirm which steps the saved deploy command covers.", ""
+        return "Check the Cloudflare account to confirm which steps the saved deploy command covers.", ""
     return "", command
 
 
@@ -531,12 +469,6 @@ def sanitize_seed_paths(raw_paths):
         if len(cleaned) >= MAX_SEED_PATHS:
             break
     return cleaned
-
-
-def worktree_seed_paths(project):
-    """Per-project `worktreeSeedPaths` from config.json, validated."""
-    raw = project.get("worktreeSeedPaths") if isinstance(project, dict) else None
-    return sanitize_seed_paths(raw)
 
 
 def _read_repo_json(repo, filename):

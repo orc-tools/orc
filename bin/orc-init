@@ -24,15 +24,10 @@ import ubuntu_disk
 
 
 SETUP_VERSION = project_setup.SETUP_VERSION
-IGNORE_FILE = ".DS_Store\n.env\n.env.*\n!.env.example\n!.env.sample\n*.log\n"
-# Shared agent context (AGENTS.md and CLAUDE.md) stays committed; only
-# per-developer, generated, and secret-bearing agent files are ignored.
-AGENT_IGNORE_HEADER = "# agent files (orc-init)\n"
-CLAUDE_LOCAL_SETTINGS = ".claude/settings.local.json\n"
-AGENT_IGNORE = AGENT_IGNORE_HEADER + CLAUDE_LOCAL_SETTINGS + (
-    "*.local.md\nAGENTS.override.md\n.mcp.json\n"
-    ".codex/\n.aider*\n.specstory/\n.impeccable/\n.orc/\n"
-)
+IGNORE_FILE = project_setup.IGNORE_FILE
+AGENT_IGNORE_HEADER = project_setup.AGENT_IGNORE_HEADER
+CLAUDE_LOCAL_SETTINGS = project_setup.CLAUDE_LOCAL_SETTINGS
+AGENT_IGNORE = project_setup.AGENT_IGNORE
 NO_ATTRIBUTION = {"commit": "", "pr": ""}
 # The solo engineering rules a personal project gets. Appended under its own
 # heading so an existing AGENTS.md keeps whatever it already said, and so the

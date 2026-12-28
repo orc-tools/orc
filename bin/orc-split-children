@@ -195,6 +195,26 @@ def prepare_child(parent_dir: Path, parent: dict, authority: dict, entry: dict) 
         "handsOn": child_hands_on(parent_dir, child_dir, authority["handsOn"], participant),
         "feedbackEvidence": feedback_evidence,
     }
+    if review := proof[0].get("blindReview"):
+        # Keep the original review and its scope separate from the child's current check proof.
+        from blind_review import build_path, build_scope, receipt_path, reviewed_binding
+        import local_review
+        binding = next(item for item in authority["participants"] if item["participantId"] == participant)
+        binding, receipt = reviewed_binding(parent_dir, binding, authority["source"])
+        relative = build_path(binding, authority["source"], parent_dir)
+        if review.get("path") != relative:
+            raise SplitError(f"{child_id}: unexpected parent review path")
+        report = local_review.path_at(parent_dir, relative).read_bytes()
+        if hashlib.sha256(report).hexdigest() != review.get("sha256"):
+            raise SplitError(f"{child_id}: the parent review changed during the split")
+        # Only the parent may have an older, verdictless report at the original path.
+        target = (build_path(binding, authority["source"], child_dir) if receipt else
+                  f'review/blind-{build_scope(binding, authority["source"])}.json')
+        local_review.write(child_dir, target, report, immutable=True)
+        if receipt:
+            local_review.write(child_dir, receipt_path(binding), receipt, immutable=True)
+        supplied["buildProof"] = [dict(proof[0], blindReview=dict(review, path=target))]
+        supplied["blindDecisions"] = {review["runId"]: review["decisions"]}
     input_path = child_dir / "inputs/split-authority-input.json"
     write_json(input_path, supplied)
     result = subprocess.run(

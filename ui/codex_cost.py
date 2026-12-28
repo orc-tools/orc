@@ -1,15 +1,22 @@
 """Codex-owned transcripts and cumulative token usage for API estimates."""
 
+from functools import lru_cache
 import json
+import re
 from pathlib import Path
 
 import codex_questions
 import run_chat
 import run_subagents
+import stat_cache
 import token_usage
 
 
-TOKEN_FIELDS = token_usage.FIELDS
+# Skip the large tool records by their header. Let the JSON decoder handle
+# other layouts and escapes so we never miss a model, owner or usage change.
+_TOOL_RECORD = re.compile(
+    r'^\s*\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?"type"\s*:\s*'
+    r'(?:"response_item"|"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"item_(?:started|completed)")')
 
 
 def transcripts(thread_id):
@@ -18,8 +25,9 @@ def transcripts(thread_id):
     main = run_chat.codex_rollout(thread_id)
     if main is None:
         return {}
-    roots = [(codex_home / "sessions").resolve() for codex_home in codex_questions.homes()]
-    candidates = {thread_id: main, **dict(run_subagents.codex_children(thread_id))}
+    homes = codex_questions.homes()
+    roots = run_subagents.codex_session_roots(homes)
+    candidates = {thread_id: main, **dict(run_subagents.codex_children(thread_id, homes))}
     sources = {}
     pending = list(candidates)
     for ident in pending:
@@ -54,37 +62,53 @@ def token_totals(sources):
             continue
         seen_paths.add(real)
         try:
-            handle = open(path, encoding="utf-8", errors="replace")
+            counts = _file_totals(owner, real, stat_cache.file_key(real))
         except OSError:
             continue
-        owned, model = False, "unknown"
-        meter = token_usage.CodexMeter()
-        with handle:
-            for line in handle:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
-                    continue
-                kind, payload = record.get("type"), record["payload"]
-                if kind == "session_meta":
-                    owned = payload.get("id") == owner
-                if not owned or payload.get("thread_id", owner) != owner:
-                    continue
-                if kind == "turn_context":
-                    model = payload.get("model") or "unknown"
-                    continue
-                if kind != "event_msg" or payload.get("type") != "token_count":
-                    continue
-                info = payload.get("info")
-                step = meter.step(info.get("total_token_usage") if isinstance(info, dict) else None)
-                if step is None:
-                    continue
-                tokens, reasoning, long_context = step
-                if long_context:
-                    tokens["longContext"] = dict(tokens)
-                bucket = models.setdefault(str(model), dict.fromkeys(TOKEN_FIELDS, 0))
-                token_usage.add(bucket, tokens)
-                bucket["reasoning"] = bucket.get("reasoning", 0) + reasoning
+        for model, tokens in counts.items():
+            _add(models, model, tokens, tokens["reasoning"])
+    return models
+
+
+def _add(models, model, tokens, reasoning):
+    bucket = models.setdefault(model, token_usage.blank())
+    token_usage.add(bucket, tokens)
+    bucket["reasoning"] = bucket.get("reasoning", 0) + reasoning
+
+
+@lru_cache(maxsize=256)
+def _file_totals(owner, path, version):
+    """A growing thread changes only its own counts. Include the owner in
+    the key because one file can also contain another thread's history."""
+    models = {}
+    owned, model = False, "unknown"
+    meter = token_usage.CodexMeter()
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if _TOOL_RECORD.match(line):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
+                continue
+            kind, payload = record.get("type"), record["payload"]
+            if kind == "session_meta":
+                owned = payload.get("id") == owner
+            if not owned or payload.get("thread_id", owner) != owner:
+                continue
+            if kind == "turn_context":
+                model = payload.get("model") or "unknown"
+                continue
+            if kind != "event_msg" or payload.get("type") != "token_count":
+                continue
+            info = payload.get("info")
+            step = meter.step(info.get("total_token_usage") if isinstance(info, dict) else None)
+            if step is None:
+                continue
+            tokens, reasoning, long_context = step
+            if long_context:
+                tokens["longContext"] = dict(tokens)
+            _add(models, str(model), tokens, reasoning)
     return models

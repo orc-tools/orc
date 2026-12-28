@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 from typing import Any
@@ -25,12 +26,10 @@ from build_spec import (
 import branch_patch
 import deployment
 import conflict_clear
-import qa_sharing
-import ship_when_done
 from delivery_record import DeliveryError, meta_lock
 from linked_pr import linked_pr_url
 from merge_queue import MergeQueue, ProtocolError, entry_for
-from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
+from run_lifecycle import SHIP_REVIEW, Snapshot, continuation_locked, write_meta
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -139,11 +138,30 @@ def require_committed_worktrees(participants: list[dict]) -> None:
                 "commit them, delete them, or add them to .gitignore, then publish again")
 
 
+def amp_commands(meta: dict, participants: list[dict]) -> list[dict]:
+    """The checks Amp reported for a run Write PR started, while its commit is
+    in the run's branch. Each says whose claim it is and at which commit: none
+    ran on this computer, nor again once a merge moved the branch on."""
+    amp = meta.get("ampThread")
+    if not isinstance(amp, dict) or len(participants) != 1 or subprocess.run(
+            ["git", "-C", participants[0]["repoPath"], "merge-base", "--is-ancestor", amp["head"],
+             participants[0]["head"]], capture_output=True, check=False).returncode:
+        return []
+    claim = f"Amp reported, at {amp['head'][:7]}"
+    if participants[0]["head"] != amp["head"]:
+        claim += ", not run again since"
+    return [{"command": item["command"], "status": "pass", "exitCode": 0,
+             "result": f"{item['result']} ({claim})"} for item in amp["commands"]]
+
+
 def open_project_checks(run_dir: Path, participants: list[dict], whens: tuple | None = None) -> list[dict]:
     """The plugins' checks still open before this push (run_checks.project_gaps).
-    Plugins Orc cannot read never hold a build: say so and carry on."""
+    Plugins Orc cannot read never hold a build: say so and carry on. A run
+    Write PR started has none: its checks belong to Amp."""
     import run_checks
 
+    if read_object(run_dir / "meta.json").get("ampThread"):
+        return []
     try:
         return run_checks.project_gaps(
             str(run_dir), whens or run_checks.push_whens(read_object(run_dir / "meta.json")),
@@ -269,7 +287,7 @@ def freeze_build_spec(args: argparse.Namespace) -> int:
     return 0
 
 
-def payload_from_input(run_dir: Path, supplied: dict[str, Any]) -> dict[str, Any]:
+def payload_from_input(run_dir: Path, supplied: dict[str, Any], *, collecting_review=False) -> dict[str, Any]:
     meta = read_object(run_dir / "meta.json")
     if meta.get("lifecycleVersion") != 4:
         raise ValueError("delivery authority requires lifecycleVersion 4")
@@ -279,6 +297,13 @@ def payload_from_input(run_dir: Path, supplied: dict[str, Any]) -> dict[str, Any
     hands_on = supplied.get("handsOn")
     feedback = supplied.get("feedbackEvidence", [])
     validate_build_proof(build_proof, participants)
+    # before_ship replaces any supplied verdict before final validation.
+    if not collecting_review:
+        import blind_review
+        for entry in build_proof:
+            participant = next(item for item in participants if item["participantId"] == entry["participantId"])
+            if "blindReview" in entry or blind_review.has_ship_record(run_dir, participant):
+                blind_review.validate_entry(run_dir, participant, source, entry.get("blindReview"))
     validate_hands_on(run_dir, hands_on)
     validate_feedback(run_dir, feedback, participants)
     published_at = supplied.get("publishedAt") or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -323,7 +348,8 @@ def validate_payload(run_dir: Path, payload: Any) -> None:
 
 def json_argument(raw: str) -> dict[str, Any]:
     path = Path(raw)
-    value = read_object(path) if path.is_file() else json.loads(raw)
+    # Before Python 3.14, Path.is_file raises on JSON text too long for a file name.
+    value = read_object(path) if os.path.isfile(path) else json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("--input must contain a JSON object")
     return value
@@ -353,10 +379,20 @@ def link_branch_pr(run_dir: Path, meta: Snapshot) -> str | None:
 
 def publish(args: argparse.Namespace) -> int:
     try:
+        import blind_review
+
+        supplied = json_argument(args.input)
+        with gate_lock(args.run_dir) as state:
+            participants = payload_from_input(args.run_dir, supplied, collecting_review=True)["participants"]
+            require_committed_worktrees(participants)
+        args.check_owner()
+        blind_review.before_ship(args.run_dir, state, participants, supplied, args.check_owner)
         with gate_lock(args.run_dir) as meta:
-            payload = payload_from_input(args.run_dir, json_argument(args.input))
-            require_committed_worktrees(payload["participants"])
+            require_same_run(meta, state, participants)
+            require_committed_worktrees(participants)
+            payload = payload_from_input(args.run_dir, supplied)
             validate_payload(args.run_dir, payload)
+            args.check_owner()
             atomic_write(args.run_dir / "delivery-authority.json", canonical_json(payload))
             linked = link_branch_pr(args.run_dir, meta)
     except (DeliveryError, OSError, TypeError, ValueError) as exc:
@@ -396,6 +432,8 @@ def ship_template(args: argparse.Namespace) -> int:
         deployment.ensure(args.run_dir)
     filled, stale = run_checks.proven_commands(
         str(args.run_dir), {item["participantId"]: item["head"] for item in participants})
+    for command in amp_commands(meta, participants):
+        filled[participants[0]["participantId"]].append(command)
     template = {
         "buildProof": [
             {"participantId": item["participantId"], "head": item["head"],
@@ -521,8 +559,7 @@ def prepare_gate_evidence(args, participants, supplied):
     if deployment.has_configured_adapter(args.run_dir):
         deployment.ensure(args.run_dir, execute=False)
     original = pr_body_dest.read_text()
-    shared = qa_sharing.for_ship(args.run_dir, read_object(args.run_dir / "meta.json"), primary["head"], original)
-    refreshed = deployment.strip_ship_text(shared)
+    refreshed = deployment.strip_ship_text(original)
     if refreshed != original:
         atomic_write(pr_body_dest, refreshed.encode())
     payload = payload_from_input(args.run_dir, supplied)
@@ -571,6 +608,7 @@ def open_delivery_gate(run_dir, run_id):
 def require_reviewable(run_dir, meta):
     phase, status = meta.get("phase"), meta.get("status")
     if (meta.get("lifecycleVersion") != 4 or meta.get("outcome")
+            or continuation_locked(meta)
             or meta.get("route") not in (None, "minimal-shell")
             or meta.get("mergeConflict") or meta.get("mergeMainTransaction")
             or (status == "running" and meta.get("shipClaim") in ("pr", "pr-push"))):
@@ -679,9 +717,20 @@ def report_gate(run_dir, updated_meta, proof, linked, delivery=None):
     return 0
 
 
+def require_same_run(meta, state, participants):
+    import harness_accounts
+
+    keys = ("phase", "status", "outcome", "mainRepoPath", "branch", "harness", "sessionBackend")
+    if (meta.get("status") == "cancelled" or any(meta.get(key) != state.get(key) for key in keys)
+            or harness_accounts.account_from_meta(meta) != harness_accounts.account_from_meta(state)
+            or participant_bindings(meta) != participants):
+        raise ValueError("the run changed during regression checks; verify the latest head and retry")
+
+
 @contextlib.contextmanager
 def checked_gate(args, *, manual):
     """Run tests outside the repository mutation lock, then verify the checked head still stands."""
+    import blind_review
     import merge_checks
 
     with gate_lock(args.run_dir) as meta:
@@ -695,19 +744,19 @@ def checked_gate(args, *, manual):
             # Main may have just been merged in: those checks have not seen this commit.
             require_project_checks(args.run_dir, participants)
         primary = participants[0]
-        if not merge_checks.is_source(primary["repoPath"]):
-            yield meta, participants, supplied
-            return
         state = read_object(args.run_dir / "meta.json")
 
-    merge_checks.check(primary["repoPath"], primary["base"], primary["head"], args.run_dir)
+    if merge_checks.is_source(primary["repoPath"]):
+        merge_checks.check(primary["repoPath"], primary["base"], primary["head"], args.run_dir)
+    args.check_owner()
+    blind_review.before_ship(args.run_dir, state, participants, supplied, args.check_owner)
     with gate_lock(args.run_dir) as meta:
-        if (any(meta.get(key) != state.get(key) for key in ("phase", "status", "mainRepoPath", "branch"))
-                or participant_bindings(meta) != participants):
-            raise ValueError("the run changed during regression checks; verify the latest head and retry")
+        require_same_run(meta, state, participants)
         if manual:
             require_reviewable(args.run_dir, meta)
         require_committed_worktrees(participants)
+        require_project_checks(args.run_dir, participants)
+        args.check_owner()
         yield meta, participants, supplied
 
 
@@ -718,33 +767,21 @@ def review(args: argparse.Namespace) -> int:
         print(message, file=sys.stderr)
     if message and not cleared:
         raise ValueError(message)
+    if cleared:
+        # Only the expected gate changes. Keep the original account, branch and turn.
+        args.review_meta.update(phase=SHIP_REVIEW, status="awaiting-gate")
     with checked_gate(args, manual=True) as (meta, participants, supplied):
         with published_evidence(args, participants, supplied) as proof:
+            args.check_owner()
             updated = open_review_gate(args.run_dir, meta)
-        delivery = hand_off(args.run_dir, updated, proof[0], held=getattr(args, "no_handoff", False))
-        return report_gate(args.run_dir, updated, proof, linked_pr_url(updated), delivery)
-
-
-def hand_off(run_dir, meta, authority, held=False):
-    """Record the hand-off for the user's live advance Ship choice, bound to
-    this review's authority, action and destination, so Orc's watchers can
-    deliver it. The agent runs no second command: auto mode refuses one that
-    reads as a merge or push nobody asked for in this turn. `held` (review
-    --no-handoff) leaves delivery to a manual Ship decision."""
-    intent = ship_when_done.review_intent(run_dir, meta, authority, os.environ.get("ORC_CONFIG_DIR"))
-    if held and intent.get("intent"):
-        intent = {key: value for key, value in intent.items() if key != "intent"}
-        intent["reason"] = "Held by review --no-handoff. Ship manually."
-    if intent.get("intent"):
-        meta["shipHandoff"] = intent["intent"]
-        write_meta(run_dir / "meta.json", meta, caller="orc-delivery-authority review")
-    return intent
+        return report_gate(args.run_dir, updated, proof, linked_pr_url(updated))
 
 
 def ship(args: argparse.Namespace) -> int:
     with checked_gate(args, manual=False) as (meta, participants, supplied):
         linked = link_branch_pr(args.run_dir, meta)
         with published_evidence(args, participants, supplied) as proof:
+            args.check_owner()
             updated = open_delivery_gate(args.run_dir, str(meta.get("runId") or args.run_dir.name))
         return report_gate(args.run_dir, updated, proof, linked)
 
@@ -810,15 +847,16 @@ def rerun_project_checks(run_dir: Path, participant: dict, mark) -> None:
         raise ValueError(run_checks.gap_message(gaps, run_dir))
 
 
-def rerun_checks(run_dir: Path, participant: dict, mark) -> int:
+def rerun_checks(run_dir: Path, participant: dict, mark, *, reported: int = 0) -> int:
     """Rerun each passing `orc-check run` check that ran at an older commit,
-    at the live one. Returns how many checks the proof holds; raises on the
-    first failure, which `mark` has already recorded."""
+    at the live one. Returns how many checks the proof holds, with the
+    `reported` ones that ran in Amp; raises on the first failure, which `mark`
+    has already recorded."""
     import run_checks
 
     pid, head = participant["participantId"], participant["head"]
     plan, done = run_checks.rerunnable(str(run_dir), {pid: head})
-    total = len(plan) + done
+    total = len(plan) + done + reported
     if not total:
         raise ValueError("no `orc-check run` check to rerun: run the targeted checks "
                          "with `orc-check run`, then `orc-delivery-authority reverify` again")
@@ -870,7 +908,8 @@ def reverify(args: argparse.Namespace) -> int:
             print(f"Moved the diff base from {reset[0][:7]} to {reset[1][:7]}, the main commit "
                   "the branch already holds.", file=sys.stderr)
         rerun_project_checks(run_dir, participant, mark)
-        total = rerun_checks(run_dir, participant, mark)
+        reported = amp_commands(meta, participants)
+        total = rerun_checks(run_dir, participant, mark, reported=len(reported))
         if deployment.has_configured_adapter(run_dir):
             deployment.ensure(run_dir)
         if git_head(participant["repoPath"]) != head:
@@ -879,7 +918,7 @@ def reverify(args: argparse.Namespace) -> int:
         proven_head = next((entry.get("head") for entry in authority.get("participants") or []
                             if isinstance(entry, dict)), None)
         proof = {"participantId": participant["participantId"], "head": head,
-                 "commands": filled[participant["participantId"]]}
+                 "commands": filled[participant["participantId"]] + reported}
         known = next((entry.get("knownFailures") for entry in authority.get("buildProof") or []
                       if isinstance(entry, dict) and "knownFailures" in entry), None)
         if known is not None:
@@ -897,6 +936,7 @@ def reverify(args: argparse.Namespace) -> int:
         ship_input = run_dir / "ship-input.json"
         atomic_write(ship_input, canonical_json(supplied))
         args.input, args.pr_body = str(ship_input), None
+        args.check_owner()
         review(args)
     except Exception as exc:
         current = read_object(run_dir / "meta.json").get(ship_reverify.KEY) or {}
@@ -922,9 +962,6 @@ def parser() -> argparse.ArgumentParser:
         gate.add_argument("--run-dir", type=Path, required=True)
         gate.add_argument("--input", required=True)
         gate.add_argument("--pr-body", type=Path)
-        if name == "review":
-            gate.add_argument("--no-handoff", action="store_true",
-                              help="open review without handing a saved Ship choice to Orc")
         gate.set_defaults(handler=handler)
     reverify_parser = commands.add_parser(
         "reverify", help="rerun the recorded checks at the live commit and publish local Ship review again")
@@ -950,12 +987,31 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = parser().parse_args()
     args.run_dir = args.run_dir.expanduser().resolve()
-    try:
-        return args.handler(args)
-    except (DeliveryError, ProtocolError, OSError, TypeError, ValueError) as exc:
-        print(f"ERROR {exc}", file=sys.stderr)
-        return 1
+    with contextlib.ExitStack() as stack:
+        try:
+            if args.command in ("publish", "review", "ship", "reverify"):
+                import blind_review
+                import local_review
+
+                meta = read_object(args.run_dir / "meta.json")
+                if meta.get("lifecycleVersion") != 4:
+                    raise ValueError("delivery authority requires lifecycleVersion 4")
+                # Keep the same turn and lock through checks, all repositories,
+                # gate reacquisition and publication, including error reporting.
+                stack.enter_context(local_review.locked(args.run_dir, blocking=False))
+                projects = repository_roster(meta).values() if blind_review.managed_session(meta) else ()
+                args.review_meta = meta
+                args.check_owner = blind_review.publication_check(args.run_dir, args.review_meta, projects)
+            return args.handler(args)
+        except (DeliveryError, ProtocolError, OSError, TypeError, ValueError) as exc:
+            print(f"ERROR {exc}", file=sys.stderr)
+            return 1
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
 
 
 if __name__ == "__main__":
+    # A review that is stopped also stops the reviewer it started, which runs in a session of its own.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     raise SystemExit(main())

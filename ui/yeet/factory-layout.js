@@ -61,7 +61,6 @@ export const PILE_CLEAR = 10;
 export const pileReach = rise => (rise > PILE_HEIGHT ? 0 : rise <= 0 ? PILE_GROUND.rx : 49.5 - 22 * rise / PILE_HEIGHT);
 export const pileSpot = (hall = HALL_RIM) => ({ x: hall.rx + 112, y: -22 });
 
-export const LIVE = new Set(['queued', 'running']);
 export const FINISHED = new Set(['done', 'failed', 'stopped']);
 // Closed for good with nothing left to collect: these stations are
 // decommissioned and stand empty on the floor. A failed one stays lit to be

@@ -121,6 +121,7 @@ def _pending(runs, fix_ids, run_state=None):
     found = {}
     for run_id, run_dir in runs:
         rows = {} if run_id in fix_ids else merge_checks.inherited(run_dir, standing=run_state)
+        rows = {key: row for key, row in rows.items() if not run_checks.decision(row[0])}
         if rows:
             found[run_id] = (run_dir, rows)
     return found
@@ -182,7 +183,7 @@ def _red(state, folder):
         run_dir = folder(run_id)
         item = next((row for row in (run_checks.checks(run_dir) if run_dir else ())
                      if row["id"] == check_id and row["status"] == "fail" and row.get("onMain") is True
-                     and row.get("updatedAt") == mark.get("updatedAt")), None)
+                     and not run_checks.decision(row) and row.get("updatedAt") == mark.get("updatedAt")), None)
         yield key, run_id, run_dir, item, set(mark["tests"])
 
 

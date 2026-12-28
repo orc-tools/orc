@@ -18,7 +18,8 @@ own straight after the first ``result``. ``--replay-user-messages`` makes it
 echo every message it takes, with the ``uuid`` it was sent under, before the
 ``result`` that answers it, so the Orc turn ends only at a ``result`` with no
 injected message still unechoed. A message the worker never took goes back to
-the run's follow-up queue. So does one still unechoed ``steer_ack_seconds()``
+the run's follow-up queue, which keeps a record of each until then
+(``follow_up_queue.handed``) in case Orc restarts before the turn ends. So does one still unechoed ``steer_ack_seconds()``
 after the turn's last output: Orc then ends the turn and retires the worker,
 so the message is sent at the end of the turn and the next turn starts fresh.
 """
@@ -346,6 +347,17 @@ class _WarmWorker:
         # does could not acknowledge a steer, so none is sent to it.
         self.echoes = False
 
+    def send_prompt(self, prompt):
+        """Start the turn ``dispatch`` chose this worker for. Returns None, or
+        the error when the worker is gone and never took it."""
+        with self.cond:
+            try:
+                self.process.stdin.write(encode_user_message(prompt))
+                self.process.stdin.flush()
+            except (OSError, ValueError) as error:
+                return error
+        return None
+
     def wait_until_settled(self, timeout=2.0):
         deadline = time.monotonic() + timeout
         with self.cond:
@@ -375,6 +387,7 @@ class _WarmWorker:
                 # steered messages given up on unechoed, which go back to the queue.
                 "active_at": time.monotonic(),
                 "untaken": [],
+                "steered": False,
             }
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -505,7 +518,7 @@ class _WarmWorker:
                 self.finishing = False
                 self.cond.notify_all()
             _stop_process(self.process, wait=True)
-            _requeue(self.run_dir, info["untaken"])
+            _requeue(self.run_dir, info, info["untaken"])
             if recorded and on_exit is not None:
                 on_exit(self.run_dir)
             return False
@@ -534,6 +547,7 @@ class _WarmWorker:
                         evicted.append(oldest)
                     self.cond.notify_all()
 
+        _requeue(self.run_dir, info, [])
         if retire_now:
             _stop_process(self.process, wait=True)
             if recorded and on_exit is not None:
@@ -604,7 +618,7 @@ class _WarmWorker:
                                 )
                         # After the exit, so a queue lock held elsewhere cannot
                         # delay it; before on_exit, whose flush may send them.
-                        _requeue(self.run_dir, untaken)
+                        _requeue(self.run_dir, info, untaken)
                         on_exit = info["on_exit"]
                         if recorded and on_exit is not None:
                             on_exit(self.run_dir)
@@ -658,16 +672,17 @@ class _WarmWorker:
                         del _RETIRING[self.run_dir]
 
 
-def _requeue(run_dir, items):
-    """Put steered messages the worker never took back at the front of the
-    run's follow-up queue, where the PostToolUse hook or the end-of-turn
-    flush sends them as if they had never left."""
-    if not items:
+def _requeue(run_dir, info, items):
+    """The turn in ``info`` is over: put steered messages the worker never
+    took back at the front of the run's follow-up queue, where the PostToolUse
+    hook or the end-of-turn flush sends them as if they had never left."""
+    if not info["steered"]:
         return
     import follow_up_queue
 
     try:
-        follow_up_queue.restore(run_dir, items, caller="claude_warm_worker")
+        follow_up_queue.end_turn(run_dir, info["turn"], {item["id"] for item in items},
+                                 caller="claude_warm_worker")
     except Exception as error:  # the watcher thread must still record the exit
         print("claude_warm_worker: could not requeue %d steered message(s) for %s: %s"
               % (len(items), run_dir, error), file=sys.stderr)
@@ -700,24 +715,56 @@ def steer_refusal(run_dir, *, turn, pid):
         return _refusal(worker, turn, pid)
 
 
+def _steer_uuid(item):
+    """The uuid ``item`` is sent under, which the worker echoes. Claude Code
+    also echoes a uuid it has already seen in the session, but never answers
+    it, so an item is steered at most once."""
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, item["id"]))
+
+
+def untaken(run_dir, turn, items):
+    """The ids of ``items``, handed to the finished ``turn``, that its log
+    does not show the worker taking."""
+    import headless_session
+
+    echoed = set()
+    for line in headless_session.turn_log_lines(run_dir, turn):
+        if b'"isReplay"' in line:
+            with contextlib.suppress(ValueError, AttributeError):
+                echoed.add(json.loads(line).get("uuid"))
+    return {item["id"] for item in items if _steer_uuid(item) not in echoed}
+
+
 def steer(run_dir, *, turn, pid, text, item):
     """Write ``text`` to the warm worker running ``turn`` as a mid-turn
     message. Returns False, sending nothing, unless that turn is still
-    working on a worker that echoes the messages it takes."""
+    working on a worker that echoes the messages it takes. The caller holds
+    the run's follow-up queue lock."""
+    import follow_up_queue
+    import orc_context
+    import visual_feedback
+
     norm = _norm_dir(run_dir)
     with _POOL_LOCK:
         worker = _WORKERS.get(norm)
     if worker is None:
         return False
-    message_uuid = str(uuid.uuid4())
+    message_uuid = _steer_uuid(item)
+    text = orc_context.wrap(visual_feedback.guidance(run_dir, text), text)
     with worker.cond:
         if _refusal(worker, turn, pid):
             return False
         info = worker.active_turn
         try:
+            follow_up_queue.hand_over(run_dir, item, turn, caller="claude_warm_worker")
+        except (OSError, ValueError):
+            return False
+        info["steered"] = True
+        try:
             worker.process.stdin.write(encode_user_message(text, message_uuid))
             worker.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
+            follow_up_queue.take_back(run_dir, item, caller="claude_warm_worker")
             return False
         info["pending"].append({"uuid": message_uuid, "item": dict(item)})
         info["active_at"] = time.monotonic()
@@ -881,7 +928,7 @@ def close_all(*, wait=True):
     return len(workers)
 
 
-def _try_reuse(norm_dir, fp, prompt_bytes):
+def _try_reuse(norm_dir, fp):
     with _POOL_LOCK:
         worker = _WORKERS.get(norm_dir)
     if worker is None:
@@ -902,23 +949,16 @@ def _try_reuse(norm_dir, fp, prompt_bytes):
             return None
         _IDLE_ORDER.pop(norm_dir, None)
         with worker.cond:
-            log_offset = worker.read_pos
-            err_offset = worker.err_pos
-            try:
-                worker.process.stdin.write(prompt_bytes)
-                worker.process.stdin.flush()
-            except (OSError, ValueError):
-                _mark_retiring_locked(worker)
-                worker.retired = True
-                worker.cond.notify_all()
-                return None
-            return worker, log_offset, err_offset
+            return worker, worker.read_pos, worker.err_pos
 
 
-def dispatch(run_dir, *, turn, argv, prompt, cwd, env, session_id=None,
+def dispatch(run_dir, *, turn, argv, cwd, env, session_id=None,
              popen=subprocess.Popen, warm_log_name, warm_log_path,
              warm_err_name, warm_err_path):
     """Reuse an idle warm worker matching ``(argv, cwd, env)`` or spawn one.
+    It does nothing until ``send_prompt``, which the caller calls once the turn
+    is on disk. When Orc dies before that, the worker's stdin closes and it
+    exits, so a restart never finds a run idle whose worker is at work.
 
     Returns ``(worker, log_offset, err_offset, reused)``. Raises ``HeadlessError``
     if spawning a new worker fails.
@@ -927,9 +967,8 @@ def dispatch(run_dir, *, turn, argv, prompt, cwd, env, session_id=None,
 
     norm = _norm_dir(run_dir)
     fp = fingerprint(argv, cwd, env)
-    prompt_bytes = encode_user_message(prompt)
 
-    reused = _try_reuse(norm, fp, prompt_bytes)
+    reused = _try_reuse(norm, fp)
     if reused is not None:
         worker, log_offset, err_offset = reused
         return worker, log_offset, err_offset, True
@@ -973,18 +1012,6 @@ def dispatch(run_dir, *, turn, argv, prompt, cwd, env, session_id=None,
                 os.unlink(path)
         raise headless_session.HeadlessError(
             "could not start %s: %s" % (spawn_argv[0], error), "spawn_failed"
-        )
-
-    try:
-        process.stdin.write(prompt_bytes)
-        process.stdin.flush()
-    except (OSError, ValueError) as error:
-        _stop_process(process, wait=True)
-        for path in (warm_log_path, warm_err_path):
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-        raise headless_session.HeadlessError(
-            "could not send prompt to %s: %s" % (spawn_argv[0], error), "spawn_failed"
         )
 
     worker = _WarmWorker(

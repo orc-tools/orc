@@ -154,9 +154,12 @@ function startHtml(status, offer) {
   return offer.team ? `<b>${esc(offer.team)}:</b> ${link}` : link;
 }
 
+// What a pop-up's button posts: its own message, with what the box holds where
+// the pull request's link goes ({pr}).
+export const askMessage = (ask, words) => ask.message.replaceAll('{pr}', () => words);
+
 // The message on its own, to edit and post from a pop-up (review-prompts.js),
-// with the form's formatting keys and link pasting.
-// `ask` has the PR's url and title, and your team's label.
+// with the form's formatting keys and link pasting. `ask` has the PR's url and title.
 export function slackMessageBox(ask) {
   const box = document.createElement('div');
   box.className = 'toast-message chat-pr-ask-editor';
@@ -235,26 +238,42 @@ function styled(node, name) {
   return false;
 }
 
-// Slack's own formatting (mrkdwn) for what the box holds.
+// How each kind of post writes what a box holds: Slack's own formatting
+// (mrkdwn), and the standard Markdown its server and other services take.
+const SLACK = { bold: '*', italic: '_', strike: '~', text: escapeText, person: id => `<@${id}>`,
+  link(href, text) {
+    const target = href.replace(/&/g, '&amp;');
+    return !text || text === href ? `<${target}>` : `<${target}|${escapeText(text).replace(/\|/g, '¦')}>`;
+  } };
+const MARKDOWN = { bold: '**', italic: '_', strike: '~~', text: text => text,
+  link: (href, text) => !text || text === href ? href : markdownLink(text, href) };
+
+export const markdownLink = (text, url) => `[${text.replace(/\[/g, '(').replace(/\]/g, ')')}](${
+  url.replace(/[ \t\r\n()<>]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))})`;
+
+// What a piece of a line holds. `inner` reads what is inside it.
+function inline(node, how, inner) {
+  if (node.nodeType === 3) return how.text(node.nodeValue.replace(/\u00a0/g, ' '));
+  if (node.nodeType !== 1) return '';
+  if (node.nodeName === 'BR') return '\n';
+  const user = node.dataset?.slackUser;
+  if (user) return how.person && SLACK_USER_ID.test(user) ? how.person(user) : how.text(node.textContent);
+  if (node.nodeName === 'CODE') return wrap(how.text(node.textContent), '`');
+  if (node.nodeName === 'A') {
+    const href = node.getAttribute('href') || '';
+    return !/^(https?:|mailto:)/i.test(href) || /[\s<>|]/.test(href) ? how.text(node.textContent) : how.link(href, node.textContent.trim());
+  }
+  let text = inner(node);
+  if (styled(node, 'bold')) text = wrap(text, how.bold);
+  if (styled(node, 'italic')) text = wrap(text, how.italic);
+  if (styled(node, 'strike')) text = wrap(text, how.strike);
+  return text;
+}
+
+// Slack's own formatting for what the box holds.
 export function slackMarkdown(root) {
   const walk = node => {
-    if (node.nodeType === 3) return escapeText(node.nodeValue.replace(/\u00a0/g, ' '));
-    if (node.nodeType !== 1) return '';
-    if (node.nodeName === 'BR') return '\n';
-    const user = node.dataset?.slackUser;
-    if (user) return SLACK_USER_ID.test(user) ? `<@${user}>` : escapeText(node.textContent);
-    if (node.nodeName === 'CODE') return wrap(escapeText(node.textContent), '`');
-    if (node.nodeName === 'A') {
-      const href = node.getAttribute('href') || '';
-      const text = node.textContent.trim();
-      if (!/^(https?:|mailto:)/i.test(href) || /[\s<>|]/.test(href)) return escapeText(node.textContent);
-      const target = href.replace(/&/g, '&amp;');
-      return !text || text === href ? `<${target}>` : `<${target}|${escapeText(text).replace(/\|/g, '¦')}>`;
-    }
-    let inner = children(node);
-    if (styled(node, 'bold')) inner = wrap(inner, '*');
-    if (styled(node, 'italic')) inner = wrap(inner, '_');
-    if (styled(node, 'strike')) inner = wrap(inner, '~');
+    const inner = inline(node, SLACK, children);
     // Enter makes each line a block (<div>line</div>, <div><br></div> when
     // empty): a block starts a new line and holds one.
     return BLOCKS.has(node.nodeName) ? `\n${inner === '\n' ? '' : inner.replace(/^\n/, '')}` : inner;
@@ -267,6 +286,45 @@ export function slackMarkdown(root) {
   }, { text: '', block: false }).text;
   return children(root).replace(/\n{3,}/g, '\n\n').trim();
 }
+
+const cells = row => `| ${[...row.children].map(cell => lines(cell).replace(/\n/g, ' ').replace(/\|/g, '\\|')).join(' | ')} |`;
+// What stands apart from the lines around it, with a blank line on each side.
+const APART = {
+  P: lines, BLOCKQUOTE: node => lines(node).split('\n').map(line => line ? '> ' + line : '>').join('\n'), HR: () => '---',
+  PRE: node => '```' + (node.dataset.lang || '') + '\n' + node.textContent.replace(/\n$/, '') + '\n```',
+  UL: list, OL: list,
+  TABLE(node) {
+    const [head, ...rows] = node.querySelectorAll('tr');
+    return head ? [cells(head), `|${' --- |'.repeat(head.children.length)}`, ...rows.map(cells)].join('\n') : '';
+  },
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(size => ['H' + size, node => `${'#'.repeat(size)} ${lines(node)}`])),
+};
+function list(node) {
+  const start = Number(node.getAttribute('start')) || 1;
+  return [...node.children].map((item, at) => {
+    const mark = node.nodeName === 'OL' ? `${start + at}. ` : '- ';
+    return mark + lines(item, '\n').replace(/\n(?=.)/g, '\n' + ' '.repeat(mark.length));
+  }).join('\n');
+}
+function lines(root, gap = '\n\n') {
+  let text = '', apart = false, below = false;
+  for (const node of root.childNodes) {
+    const block = APART[node.nodeName], line = node.nodeName === 'DIV';
+    const said = block ? block(node) : line ? lines(node, gap).replace(/^\n$/, '') : node.nodeName === 'INPUT' ? `[${node.checked ? 'x' : ' '}] `
+      : inline(node, MARKDOWN, inner => lines(inner, gap));
+    // The line breaks between the tags themselves are not words.
+    if (!line && (!said || apart && !said.trim())) continue;
+    if (text && (block || apart)) text = text.replace(/\n+$/, '') + gap;
+    else if (text && (line || below)) text += '\n';
+    text += said;
+    apart = Boolean(block);
+    below = line;
+  }
+  return text;
+}
+
+// Standard Markdown for what the box holds: its lists, quotes and tables too.
+export const boxMarkdown = root => lines(root).replace(/\n{3,}/g, '\n\n').trim();
 
 const PASTED_LINK = /^(https?:\/\/|mailto:)[^\s<>|]+$/i;
 

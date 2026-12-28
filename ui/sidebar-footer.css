@@ -1,5 +1,5 @@
-/* App destinations sit in the slim left navigation rail by default, or along the
-   sidebar's bottom bar when Position is Bottom or on phones. Items that do not
+/* App destinations sit in the slim left navigation rail, or along the foot of
+   the drawer on phones and of the run list in Focus mode. Items that do not
    fit move into the More menu; non-pinned items can be hidden by right-click
    or in Settings -> Appearance. */
 #sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: 0; padding: 2px 3px; border-top: 1px solid var(--border); }
@@ -32,46 +32,57 @@
 #sidebar-more { --orc-menu-min-width: 172px; }
 #sidebar-more[hidden] { display: none; }
 #sidebar-more svg { flex: none; color: var(--muted-strong); }
-#new-btn {
-  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 8px;
-  border: 0; background: none; color: var(--muted-strong); text-decoration: none; cursor: var(--orc-cursor-pointer, pointer);
-}
-#new-btn:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
 
-/* Desktop Bottom mode with text labels off: icon-only compact bar. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer .footer-caption { display: none; }
-  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > orc-icon-button::part(button),
-  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > #sidebar-more::part(trigger),
-  :root[data-nav-position="bottom"][data-nav-labels="off"] #sidebar-footer > :where(button[aria-pressed]) {
-    min-block-size: 32px; block-size: 32px; min-height: 32px; padding: 4px 6px;
+  @media (pointer: coarse) {
+    /* Use actual button boxes so the overflow check can make room for them.
+       Preserve the logo's centre and share the 3px left after the rail border. */
+    #sidebar-footer { --rail-touch-size: 44px; --rail-padding: 5px 1.5px; }
+    :root:not([data-focus-mode]) #sidebar-footer > orc-icon-button::part(button) { box-sizing: border-box; }
+    /* Leave the rail clear: dragging over it moves a row out of More. */
+    :root:not([data-focus-mode]) #sidebar-more { --orc-menu-max-height: 100vh; }
+    :root:not([data-focus-mode]) #sidebar-more::part(menu) { margin-left: var(--nav-rail-width); }
+    :root:not([data-focus-mode]) #sidebar-more [role="menuitem"] { min-height: 44px; touch-action: pan-y; }
   }
-
-  /* Desktop Left rail: higher specificity beats theme plugin footer boxes. */
+  /* Desktop rail: higher specificity beats theme plugin footer boxes. */
   :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
+    --rail-square: var(--rail-touch-size, 34px);
+    --rail-row: var(--rail-touch-size, 32px);
     position: relative; z-index: 4;
     display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px;
-    margin: 0; padding: 10px 7px;
+    margin: 0; padding: var(--rail-padding, 10px 7px);
     border: 0; border-right: 1px solid var(--border); border-radius: 0; box-shadow: none;
     background: var(--nav-rail-bg);
   }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > [data-rail-chrome],
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #runs-btn {
+  :root[data-nav-position="left"]:not([data-focus-mode]) #sidebar-footer > :is([data-rail-chrome], #runs-btn) {
     display: flex;
   }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more[hidden] { display: none; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand { order: -20; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-sep-top { order: -19; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #runs-btn { order: -10; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :not([data-rail-chrome]):not(#runs-btn):not(#sidebar-more):not(#stay-awake):not(#settings-btn) { order: 0; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more { order: 89; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-utility-sep { order: 90; margin-top: auto; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #stay-awake { order: 95; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-expand-btn { order: 97; }
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #settings-btn { order: 99; }
+  /* The pinned controls keep their places once the icon buttons upgrade.
+     Until plugins finish joining, the movable buttons are measurable for
+     layout and their destinations are available through More. Stay awake
+     can take More's place, so wait for an in-use startup menu to close. */
+  :root[data-nav-position="left"]:not([data-focus-mode]) #sidebar-footer > :is([data-pinned], #sidebar-more):not(:defined),
+  :root[data-nav-position="left"]:not([data-focus-mode]) #sidebar-footer > #settings-btn:not(:defined) ~ #rail-expand-btn,
+  :root[data-nav-labels="off"] #run-sidebar #sidebar-footer[data-startup-menu] > #sidebar-more[open] > .footer-caption,
+  #sidebar-footer[data-startup-menu] > :is(#rail-utility-sep, #stay-awake),
+  :root[data-nav-position="left"]:not([data-focus-mode], [data-plugins-ready]) #sidebar-footer > :not([data-pinned], #rail-brand, #rail-sep-top, #rail-expand-btn, #sidebar-more) {
+    visibility: hidden;
+  }
+  [data-startup-menu] > #sidebar-more { --orc-menu-max-height: 40rem; }
 
-  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > .rail-sep {
+  /* Destinations follow their saved DOM order between the pinned controls. */
+  :root:not([data-focus-mode]) #sidebar-footer > * { order: 0; }
+  :root:not([data-focus-mode]) #sidebar-footer > #rail-brand { order: -20; }
+  :root:not([data-focus-mode]) #sidebar-footer > #rail-sep-top { order: -19; }
+  :root:not([data-focus-mode]) #sidebar-footer > #runs-btn { order: -10; }
+  :root:not([data-focus-mode]) #sidebar-footer > #rail-utility-sep { order: 90; margin-top: auto; }
+  :root:not([data-focus-mode]) #sidebar-footer > #stay-awake { order: 95; }
+  /* Anchor More to Expand so a late utility cannot move the trigger. */
+  :root:not([data-focus-mode]) #sidebar-footer > #sidebar-more { order: 96; }
+  :root:not([data-focus-mode]) #sidebar-footer > #rail-expand-btn { order: 97; }
+  :root:not([data-focus-mode]) #sidebar-footer > #settings-btn { order: 99; }
+
+  :root:not([data-focus-mode]) #sidebar-footer > .rail-sep {
     width: 24px; height: 1px; background: var(--border); margin: 4px 0; flex: none;
   }
   /* Movable rail dividers (sidebar-footer.js): a 1px hairline centered inside
@@ -117,15 +128,21 @@
     display: none !important;
   }
   :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand {
-    width: 34px; height: 34px; border-radius: 8px;
+    width: var(--rail-square); height: var(--rail-square); border-radius: 8px;
+    border: 0; padding: 0; background: transparent; font: inherit;
     align-items: center; justify-content: center;
     text-decoration: none; color: var(--heading);
+    cursor: var(--orc-cursor-pointer, pointer);
   }
   :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand:hover {
     background: var(--button-hover);
   }
+  :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
   :root[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #rail-brand:focus-visible {
-    outline: 1px solid var(--focus); outline-offset: 2px;
+    outline: 2px solid var(--focus); outline-offset: 2px;
   }
   :root[data-nav-position="left"]:not([data-focus-mode]) #rail-logo-icon { flex: none; width: 24px; height: 24px; }
   :root[data-nav-position="left"]:not([data-focus-mode]) .rail-brand-word {
@@ -143,8 +160,8 @@
   :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > orc-icon-button::part(button),
   :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more::part(trigger),
   :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(#stay-awake, #rail-expand-btn, #qa-browser-btn) {
-    width: 34px; height: 34px; min-width: 34px; min-height: 34px;
-    inline-size: 34px; min-inline-size: 34px; block-size: 34px; min-block-size: 34px;
+    inline-size: var(--rail-square); min-inline-size: var(--rail-square);
+    block-size: var(--rail-square); min-block-size: var(--rail-square);
     padding: 0; border-radius: 8px; flex-direction: row; align-items: center; justify-content: center; gap: 0;
     overflow: visible;
   }
@@ -157,14 +174,14 @@
     opacity: 0; visibility: hidden;
     transition: opacity 110ms ease, transform 110ms ease;
   }
-  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer > :where(:hover, :focus-visible, :focus-within) > .footer-caption,
-  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more:not([open]):where(:hover, :focus-within) .footer-caption {
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer:not([data-touch]) > :where(:hover, :focus-visible, :focus-within) > .footer-caption,
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]):not([data-footer-dragging]) aside#run-sidebar > nav#sidebar-footer:not([data-touch]) > #sidebar-more:not([open]):where(:hover, :focus-within) .footer-caption {
     opacity: 1; visibility: visible; transform: translateY(-50%);
   }
 
   /* Expanded rail (Show text labels = On, or mid-motion transition) */
   :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
-    align-items: stretch; padding: 10px 8px;
+    align-items: stretch; padding-inline: 8px;
   }
   :root[data-nav-position="left"][data-nav-motion]:not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer {
     overflow: hidden;
@@ -189,8 +206,8 @@
   :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > #sidebar-more::part(trigger),
   :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer > :is(#stay-awake, #rail-expand-btn, #qa-browser-btn) {
     box-sizing: border-box;
-    width: 100%; min-width: 0; height: 32px; min-height: 32px;
-    inline-size: 100%; min-inline-size: 0; block-size: 32px; min-block-size: 32px;
+    inline-size: 100%; min-inline-size: 0;
+    block-size: var(--rail-row); min-block-size: var(--rail-row);
     padding: 0 8px; border-radius: 8px;
     flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px;
   }
@@ -198,7 +215,7 @@
     flex: none; order: 0;
   }
   :root[data-nav-position="left"]:is([data-nav-labels="on"], [data-nav-motion]):not([data-focus-mode]) aside#run-sidebar > nav#sidebar-footer .footer-caption {
-    position: static; transform: none; opacity: 1; visibility: visible; transition: none;
+    position: static; transform: none; opacity: 1; transition: none;
     border: 0; padding: 0; background: none; box-shadow: none;
     font-size: 13px; font-weight: 500; line-height: 1.2; color: inherit;
     order: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -271,9 +288,6 @@
 .footer-drag-ghost::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: var(--float-shadow); }
 .footer-drag-ghost .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
 [data-footer-dragging], [data-footer-dragging] * { cursor: grabbing !important; }
-
-/* The footer's Servers key keeps its width in a narrow sidebar. */
-#servers-btn { flex-shrink: 0; }
 
 /* Count badge on a shared or plugin footer button. */
 #sidebar-footer > orc-icon-button:has(> .footer-badge) { position: relative; }

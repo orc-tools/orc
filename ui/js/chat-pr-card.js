@@ -3,22 +3,25 @@ import { clock, landedBase, mergeUnsettled, plural, prApproved, prStatus, prNeed
 import { onLiveEvent } from './live-events.js';
 import { mergedHere, mergeLineHtml } from './chat-pr-merge.js';
 import { choiceItemHtml } from './push-split.js';
-import { PR_ADDRESS_CHOICES, modelLabel, prAddressChoice, proactivePlanText } from './run-presentation.js';
-import { proactivePlanning } from './launch-options.js';
+import { PR_ADDRESS_CHOICES, agentWorking, hasOpenPullRequest, prAddressChoice, prPushPending, prRepliesPending, prRoundBlocker, prRoundText } from './run-presentation.js';
+import { commentBodyHtml, commentHunkHtml, commentPlace } from './review-comment.js';
 import { slackAskHtml, slackRowHtml } from './chat-slack-ask.js';
 
 // The PR card at the foot of Chat: one card per pull request the run has,
 // saying where it stands now in four rows (Pushed, Checks, Review, Deploy;
-// pr-status.js works them out), and a fifth, Base, while a stacked PR waits
-// for Point at main, with everything that happened on it behind
-// a History fold. It replaces the stack of one card per PR event and build.
+// pr-status.js works them out), Main while the branch is behind main, and
+// Base while a stacked PR waits for Point at main, with everything that
+// happened on it behind a History fold. It replaces the stack of one card
+// per PR event and build.
 //
 // Chat reads each PR's detail from the Pull request panel's own endpoint,
 // which holds it for 30 seconds (ui/run_pull_request.py), so the card checks
 // at that pace while a check runs or a review is still to come, once when
 // Chat opens the run, and again when a new PR event comes in. While it could
-// offer a merge it keeps a slower watch, and reads at once after a relay's
-// `pr-changed`, a refused merge or the run's PR work ending.
+// offer a merge or an update from main it keeps a slower watch, and reads at once after a relay's
+// `pr-changed`, a refused merge or the run's PR work ending. A `pr-changed`
+// with `base` is git's news alone (the PR's base moved), so that read leaves
+// the server's copy of the PR in place and answers at once.
 
 const RECHECK_MS = 30_000;
 const MERGE_WATCH_MS = 2 * 60_000;
@@ -26,25 +29,29 @@ const MERGE_WATCH_MS = 2 * 60_000;
 const UNSETTLED_READS = 10;
 const follows = new Map();
 
-// The next look at this PR asks GitHub again, past every cache.
-export function rereadPullRequest(url) {
+// The next look at this PR asks GitHub again, past every cache. `known` is
+// what a press already settled, shown until that read lands.
+export function rereadPullRequest(url, known = {}) {
   for (const byUrl of follows.values()) {
     const follow = byUrl.get(url);
-    if (follow) follow.stale = true;
+    if (!follow) continue;
+    follow.stale = true;
+    if (follow.detail) follow.detail = { ...follow.detail, ...known };
   }
 }
 
 onLiveEvent('pr-changed', event => {
   for (const runId of event.runs || []) {
     for (const follow of follows.get(runId)?.values() || []) {
-      follow.stale = true;
+      if (event.base) follow.moved = true;
+      else follow.stale = true;
       follow.repaint?.();
     }
   }
 });
 
-// Reads and keeps up each card's PR detail. Returns a Map of PR URL to the
-// detail Chat has now (or null). `repaint` runs when a read brings news;
+// Cards can keep showing the last read during an outage. Only a confirmed
+// read can guide the next action. `repaint` runs when a read brings news.
 // `active` is false once the run's PR work is over (merged or cancelled), so
 // each PR is read once and no more.
 export function followPullRequests(runId, cards, { active = true, repaint } = {}) {
@@ -56,7 +63,7 @@ export function followPullRequests(runId, cards, { active = true, repaint } = {}
     clearTimeout(follow.timer);
     byUrl.delete(url);
   }
-  const details = new Map();
+  const details = new Map(), confirmed = new Map();
   for (const card of cards) {
     if (!urls.has(card.url)) continue;
     let follow = byUrl.get(card.url);
@@ -67,12 +74,13 @@ export function followPullRequests(runId, cards, { active = true, repaint } = {}
     follow.newest = newest;
     if (news) follow.unsettled = 0;
     const waiting = follow.unsettled > 0 && follow.unsettled < UNSETTLED_READS;
-    if (follow.active && !active) follow.stale = true;
+    if (follow.active !== undefined && follow.active !== active) follow.stale = true;
     follow.active = active;
     const soon = waiting || prNeedsWatch(card, follow.detail);
-    const mergeable = follow.detail?.state === 'open' && prApproved(follow.detail);
-    const now = news || follow.stale;
-    const wanted = !follow.checkedAt || now || (active && (soon || mergeable));
+    const slow = Boolean(follow.detail?.base) || (follow.detail?.state === 'open' && prApproved(follow.detail));
+    const now = news || follow.stale || follow.moved;
+    if (now) follow.confirmed = false;
+    const wanted = !follow.checkedAt || now || (active && (soon || slow));
     // News during a read is read again as soon as that one lands.
     if (now && follow.loading) follow.again = true;
     if (now && follow.timer) { clearTimeout(follow.timer); follow.timer = 0; }
@@ -84,8 +92,9 @@ export function followPullRequests(runId, cards, { active = true, repaint } = {}
     const shown = follow.detail?.zerohands?.state === 'reviewing' && follow.early
       ? { ...follow.detail, zerohands: { ...follow.detail.zerohands, findings: follow.early } } : follow.detail;
     details.set(card.url, shown && mergedHere(card.url) ? { ...shown, state: 'merged' } : shown);
+    if (follow.confirmed) confirmed.set(card.url, details.get(card.url));
   }
-  return details;
+  return { details, confirmed };
 }
 
 async function check(runId, url, follow) {
@@ -94,12 +103,14 @@ async function check(runId, url, follow) {
   follow.loading = true;
   const query = new URLSearchParams(follow.stale ? { url, fresh: '1' } : { url });
   follow.stale = false;
+  follow.moved = false;
   const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/pull-request?${query}`,
     { cache: 'no-store' }).catch(() => null);
   const detail = response?.ok ? await response.json().catch(() => null) : null;
   follow.loading = false;
   follow.checkedAt = Date.now();
   if (follows.get(runId)?.get(url) !== follow) return;
+  follow.confirmed = Boolean(detail?.state && !follow.again);
   if (follow.again) {
     follow.again = false;
     follow.timer = setTimeout(() => check(runId, url, follow), 0);
@@ -132,12 +143,29 @@ async function readEarlyFindings(runId, url, follow) {
   if (changed) follow.repaint?.();
 }
 
+// Update from main as the Main row draws it: why it cannot start right now,
+// and how its last press went (`last`: { pending } or { error }). `fixing` is
+// how many conflicting files the run's agent was handed by a press
+// (ui/pr_base.py KEY), while it works or `sending` says a message is on its
+// way to it. null for a run with no open PR of its own.
+export function updatePress(meta, { unpushed = false, sending = false, last = null } = {}) {
+  if (!meta || !hasOpenPullRequest(meta)) return null;
+  return { ...last, fixing: !last && (sending || agentWorking(meta)) ? meta.baseUpdate?.files || 0 : 0,
+    blocker: prRoundBlocker(meta, sending) || (unpushed ? 'Push this branch’s commits to the PR first.' : '') };
+}
+
 // The statuses of a run's PR cards, with the details Chat has read. `meta` is
-// the run's record and `move` how its last Point at main went.
-export function prStatuses(cards, details, reviewerName, { unpushed = false, meta = null, move = null } = {}) {
+// the run's record, `move` how its last Point at main went and `update` its
+// Update from main (updatePress). `shotsStale` (shotsStaleNote) is about the
+// run, not one PR, so it goes on the run's own PR's card alone.
+export function prStatuses(cards, details, reviewerName, { unpushed = '', meta = null, move = null, update = null, shotsStale = '' } = {}) {
+  const own = cards.find(card => card.url && card.url === meta?.prUrl) || cards[0];
+  // What a press of Address feedback adds its fixes to, when a round still waits.
+  const joins = !meta ? '' : prPushPending(meta) ? 'the fix waiting to be pushed' : prRepliesPending(meta) ? 'the replies waiting to be posted' : '';
   return cards.map(card => {
     const detail = details.get(card.url) || null;
-    return prStatus(card, { detail, reviewerName, unpushed, landed: landedBase(meta, card.url, detail), move });
+    return { ...prStatus(card, { detail, reviewerName, unpushed, landed: landedBase(meta, card.url, detail), move, update,
+      round: prRoundText(meta), shotsStale: card === own ? shotsStale : '' }), joins };
   });
 }
 
@@ -161,7 +189,7 @@ export function addressButtonHtml(item, focusKey, { blocker = '', starting = fal
   const choice = prAddressChoice(addressChoice());
   const main = roundButtonHtml(choice.label, `data-chat-action="address-feedback" data-card="${esc(item.id)}" data-address-choice="${esc(choice.value)}" data-focus-key="${esc(focusKey)}"`, { blocker, starting });
   const items = PR_ADDRESS_CHOICES.map(option => choiceItemHtml({ ...option, action: 'address-pick', dataKey: 'address-choice', checked: option.value === choice.value })).join('');
-  return `<orc-split-button class="address-split" size="compact" label="Ways to answer the review" menu-label="More review choices"${starting ? ' disabled' : ''}>${main}${items}${proactiveItemsHtml()}</orc-split-button>`;
+  return `<orc-split-button class="address-split" size="compact" label="Ways to answer the review" menu-label="More review choices"${starting ? ' disabled' : ''}>${main}${items}</orc-split-button>`;
 }
 
 // How the last press on a round button of this card went, by the id it was
@@ -171,17 +199,6 @@ function pressOf(id, { blocker, answering }) {
   const starting = Boolean(mine && !mine.error);
   return { starting, blocker: starting ? '' : blocker,
     refusal: mine?.error ? `<p class="chat-pr-error" role="alert">${esc(mine.error)}</p>` : '' };
-}
-
-// Under a rule, Proactive planning's switch, which plans every review's
-// comments as soon as they land (ui/pr_proactive.py), and its model, which
-// opens Settings where it is chosen.
-const EFFORT_WORDS = { low: 'low', medium: 'medium', high: 'high' };
-function proactiveItemsHtml() {
-  const proactive = proactivePlanning();
-  const model = modelLabel(proactive.model).replace(/^Claude /, '');
-  return `<button type="button" slot="menu" role="menuitemcheckbox" aria-checked="${proactive.on}" class="push-choice address-proactive" data-chat-action="proactive-toggle"><span class="push-choice-text"><span class="push-choice-name">Proactive planning</span><span class="push-choice-line">Plan the fixes in the background as soon as a review arrives</span></span><span class="menu-switch-track" aria-hidden="true"></span></button>`
-    + `<button type="button" slot="menu" role="menuitem" class="push-choice push-choice-settings address-proactive-model" data-chat-action="proactive-settings">Model: ${esc(model)}, ${EFFORT_WORDS[proactive.effort]}…</button>`;
 }
 
 // A row's button, such as the one that starts a review round. `attrs` are its escaped data
@@ -213,14 +230,6 @@ function detailHtml(parts) {
   return shown.length ? `<span class="chat-pr-detail"> · ${shown.map(esc).join(', ')}</span>` : '';
 }
 
-// Where a review's proactive plan is, after the review's own words. It takes
-// the place of the row's detail (when the review finished), which matters
-// less once a plan is on the way. A plan that failed says nothing.
-function planHtml(plan) {
-  const text = proactivePlanText(plan);
-  return text ? `<span class="chat-pr-detail"> · </span><span class="chat-pr-plan" data-plan="${esc(plan.state)}">${esc(text)}</span>` : '';
-}
-
 const stateHtml = (commit, state) => [commit ? `<code>${esc(commit)}</code>` : '', state ? esc(state) : ''].filter(Boolean).join(' ');
 
 // The Review row's fold: each step of Zerohands' run with its time, and what a
@@ -250,7 +259,7 @@ const slideAttrs = open => (open ? ' data-open data-settled' : '');
 function rowHtml(row, status, actions) {
   const reviewKey = `pr-review:${status.key}`;
   const reviewOpen = Boolean(row.review) && actions.expanded.has(reviewKey);
-  const press = pressOf(row.address?.id, actions);
+  const press = pressOf(row.address?.id, { ...actions, blocker: actions.roundBlocker });
   const address = row.address && actions.canAddress
     ? addressButtonHtml(row.address, `pr:${status.key}:address`, press) : '';
   const dismiss = row.dismiss
@@ -258,10 +267,13 @@ function rowHtml(row, status, actions) {
   const move = row.move ? roundButtonHtml(`Point at ${row.move.to}`,
     `data-chat-action="point-at-main" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(status.key)}:move"`,
     { starting: row.move.pending, busyLabel: 'Moving…' }) : '';
+  const update = row.update && actions.canAddress ? roundButtonHtml(row.update.label,
+    `data-chat-action="update-from-base" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(status.key)}:update"`,
+    { starting: row.update.pending, busyLabel: 'Updating…', blocker: row.update.blocker }) : '';
   const toggle = row.review ? `<button type="button" class="chat-pr-min" data-toggle="${esc(reviewKey)}" data-focus-key="toggle:${esc(reviewKey)}" aria-expanded="${reviewOpen}" aria-label="${reviewOpen ? 'Hide' : 'Show'} the review's steps">${DOWN}</button>` : '';
-  const after = [linkHtml(row.link, `pr:${status.key}:${row.name.toLowerCase()}:link`), address, dismiss, move,
+  const after = [linkHtml(row.link, `pr:${status.key}:${row.name.toLowerCase()}:link`), address, dismiss, move, update,
     row.review ? marksHtml(row.review, reviewKey) : '', toggle].filter(Boolean).join('');
-  const detail = planHtml(row.address?.plan) || detailHtml(row.detail);
+  const detail = detailHtml(row.detail);
   const extra = press.refusal + (row.review ? reviewFoldHtml(row, status, reviewOpen) : row.error ? `<p class="chat-pr-error">${esc(row.error)}</p>`
     : row.lines ? `<pre class="chat-pr-lines chat-mono">${esc(row.lines.join('\n'))}</pre>` : '');
   const mark = row.approved ? TICK : `<span class="chat-pr-dot${row.tone === 'live' ? ' is-live' : ''}" aria-hidden="true"></span>`;
@@ -275,7 +287,7 @@ function rowHtml(row, status, actions) {
 
 function historyHtml(status, actions) {
   return `<ol class="chat-pr-log">${status.history.map(entry => {
-    const press = pressOf(entry.address?.id, actions);
+    const press = pressOf(entry.address?.id, { ...actions, blocker: actions.roundBlocker });
     const address = entry.address && actions.canAddress
       ? addressButtonHtml(entry.address, `pr:${status.key}:address:${entry.id}`, press) : '';
     const link = entry.link ? linkHtml({ url: entry.link, label: 'Open' }, `pr:${status.key}:history:${entry.id}`) : '';
@@ -293,6 +305,34 @@ const TICK = '<span class="chat-pr-tick" aria-hidden="true"><svg viewBox="0 0 24
 const verdict = status => (status.state === 'merged' ? 'Merged' : status.approved && status.state !== 'closed' ? 'Approved' : '');
 const SHOWN = 3;
 
+// People's comments no one has answered (ui/pr_comments.py), each in full as
+// GitHub shows it: who, where, the code and their words. One button under them
+// answers them all; past the first three the rest wait behind a fold.
+function commentsHtml(status, item, actions) {
+  const fold = `pr-comments:${status.key}`;
+  const open = actions.expanded.has(fold);
+  const { comments } = item;
+  const shown = open ? comments : comments.slice(0, SHOWN);
+  const each = shown.map(comment => {
+    const link = /^https:\/\//.test(comment.url || '') ? { url: comment.url, label: 'View on GitHub' } : null;
+    const place = commentPlace(comment);
+    return `
+      <li class="chat-pr-comment"><p class="chat-pr-comment-by"><span class="chat-pr-avatar" aria-hidden="true">${esc(comment.author.charAt(0).toUpperCase())}</span><strong>${esc(comment.author)}</strong>${place ? `<span class="chat-pr-detail">on</span><code title="${esc(comment.path)}">${esc(place)}</code>` : ''}${linkHtml(link, `pr:${status.key}:comment:${comment.id}`)}</p>${commentHunkHtml(comment.diffHunk, 'chat-pr-hunk')}<div class="chat-pr-comment-body">${commentBodyHtml(comment.body)}</div></li>`;
+  }).join('');
+  const rest = comments.length - SHOWN;
+  const more = rest > 0 ? `<button type="button" class="chat-pr-comments-more chat-toggle" data-toggle="${esc(fold)}" data-focus-key="toggle:${esc(fold)}" aria-expanded="${open}">${open ? 'Show fewer' : `Show ${plural(rest, 'more comment')}`}</button>` : '';
+  const press = pressOf(item.id, actions);
+  const joins = status.joins ? `Joins ${status.joins}, so one push sends both` : '';
+  const foot = actions.canAddress ? `
+      <div class="chat-pr-comment-foot">${addressButtonHtml(item, `pr:${status.key}:address:comments`, press)}${joins ? `<span class="chat-pr-detail">${esc(joins)}</span>` : ''}</div>${press.refusal}` : '';
+  return `
+    <section class="chat-pr-comments" aria-label="Comments to answer">
+      <span class="chat-pr-comments-title">${esc(status.asked)}</span>
+      <ol class="chat-pr-comment-list">${each}
+      </ol>${more}${foot}
+    </section>`;
+}
+
 // A passing review's optional suggestions (pr-status.js): a line with their
 // count, Address suggestions, which starts a review round on just these
 // (chat.js), and a fold listing them, the first three in full. Each listed
@@ -309,7 +349,7 @@ function suggestionsHtml(status, suggestions, actions, expanded) {
   const picked = unsent.filter(index => !skipped.has(index));
   const links = [...new Set(picked.map(index => suggestions.items[index].url).filter(Boolean))];
   const label = picked.length === unsent.length ? 'Address suggestions' : `Address suggestions (${picked.length} of ${unsent.length})`;
-  const { refusal, starting, blocker } = pressOf(key, actions);
+  const { refusal, starting, blocker } = pressOf(key, { ...actions, blocker: actions.roundBlocker });
   const address = actions.canAddress && unsent.length
     ? roundButtonHtml(label, `data-chat-action="address-suggestions" data-suggestions="${esc(key)}" data-picked="${picked.join(' ')}" data-who="${esc(String(suggestions.reviewer || ''))}" data-number="${esc(String(suggestions.number || ''))}" data-pr-url="${esc(String(suggestions.prUrl || ''))}" data-links="${esc(links.join(' '))}" data-focus-key="pr:${esc(status.key)}:suggestions"`,
     { starting, blocker: blocker || (picked.length ? '' : 'Tick a suggestion to address it') }) : '';
@@ -379,13 +419,14 @@ function slide(fold, open) {
 }
 
 // One PR's card. `canAddress` offers Address feedback, with `blocker` saying
-// why it is off and `answering` how its last press went; `expanded` holds the open folds,
-// and `pr-min:<key>` in it minimizes the card to its head. The arrow is the
-// keyboard's toggle; the rest of the head toggles too, for the pointer.
+// why it is off for people's comments and `roundBlocker` for every other
+// round, and `answering` how its last press went; `expanded` holds the open
+// folds, and `pr-min:<key>` in it minimizes the card to its head. The arrow is
+// the keyboard's toggle; the rest of the head toggles too, for the pointer.
 // `slack` ({ post, offer, draft, canAsk }) adds the Slack row and, while
 // Ask for review is open, its form (chat-slack-ask.js).
-export function prCardHtml(status, { expanded = new Set(), canAddress = false, blocker = '', answering = null, slack = null } = {}) {
-  const actions = { canAddress, blocker, answering, expanded };
+export function prCardHtml(status, { expanded = new Set(), canAddress = false, blocker = '', roundBlocker = blocker, answering = null, slack = null } = {}) {
+  const actions = { canAddress, blocker, roundBlocker, answering, expanded };
   const title = status.number ? `PR #${status.number}` : 'Pull request';
   const fold = `pr-history:${status.key}`;
   const open = expanded.has(fold);
@@ -402,7 +443,7 @@ export function prCardHtml(status, { expanded = new Set(), canAddress = false, b
   <section class="chat-pr-card${minimized ? ' is-minimized' : ''}" aria-label="${esc(label)}">
     <div class="chat-pr-head"><button type="button" class="chat-pr-head-toggle" data-toggle="${esc(minKey)}" tabindex="-1" aria-hidden="true">${head}</button>${linkHtml(status.url ? { url: status.url, label: 'View PR' } : null, `pr:${status.key}:open`, 'chat-pr-open')}<button type="button" class="chat-pr-min" data-toggle="${esc(minKey)}" data-focus-key="toggle:${esc(minKey)}" aria-expanded="${!minimized}" aria-label="${minimized ? 'Show' : 'Minimize'} ${esc(title)}">${DOWN}</button></div>
     <div class="chat-pr-slide chat-pr-body"${slideAttrs(!minimized)}><div class="chat-pr-slide-in">
-    <dl class="chat-pr-facets">${status.rows.map(row => rowHtml(row, status, actions)).join('')}${slackRow}</dl>${asking}${mergeLineHtml(status)}${status.suggestions ? suggestionsHtml(status, status.suggestions, actions, expanded) : ''}${status.historyLabel ? `
+    <dl class="chat-pr-facets">${status.rows.map(row => rowHtml(row, status, actions)).join('')}${slackRow}</dl>${asking}${status.comments ? commentsHtml(status, status.comments, actions) : ''}${mergeLineHtml(status)}${status.suggestions ? suggestionsHtml(status, status.suggestions, actions, expanded) : ''}${status.historyLabel ? `
     <button type="button" class="chat-pr-fold chat-toggle" data-toggle="${esc(fold)}" data-focus-key="toggle:${esc(fold)}" aria-expanded="${open}"><span class="chat-pr-fold-label">${esc(status.historyLabel)}</span><span class="chat-pr-fold-chevron" aria-hidden="true">${DOWN}</span></button>${open ? historyHtml(status, actions) : ''}` : ''}
     </div></div>
   </section>

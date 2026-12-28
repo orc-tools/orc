@@ -8,9 +8,9 @@ saved bytes, so an agent rewrite after the save is linted again.
 
 import hashlib
 import json
-import os
 from pathlib import Path
-import tempfile
+
+from build_spec import atomic_write
 
 RECORD = "pr-body-edits.json"
 
@@ -27,14 +27,26 @@ def _read(run_dir):
     return value if isinstance(value, dict) else {}
 
 
+def _write(run_dir, edits):
+    atomic_write(Path(run_dir) / RECORD, json.dumps(edits, indent=2, sort_keys=True).encode())
+
+
 def record(run_dir, rel_path, data):
-    """Note that the user saved `data` as the PR body at `rel_path`."""
+    """Record the saved bytes and return the previous markers for rollback."""
     edits = _read(run_dir)
-    edits[rel_path] = _digest(data)
-    fd, tmp = tempfile.mkstemp(dir=run_dir, prefix=".pr-body-edits.", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(edits, handle, indent=2, sort_keys=True)
-    os.replace(tmp, Path(run_dir) / RECORD)
+    _write(run_dir, {**edits, rel_path: _digest(data)})
+    return edits
+
+
+def save(run_dir, rel_path, data):
+    """Under the run lock, mark the edit before making its bytes visible.
+    A failed marker write must never leave a draft eligible for auto-push."""
+    previous = record(run_dir, rel_path, data)
+    try:
+        atomic_write(Path(run_dir) / rel_path, data)
+    except OSError:
+        _write(run_dir, previous)
+        raise
 
 
 def user_authored(body, run_dir):

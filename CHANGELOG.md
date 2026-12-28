@@ -7,6 +7,36 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v4.207.0 (2026-12-28)
+
+- Gallery lets you look back through past runs by their pictures. It is one wall of pictures, each project has a timeline, and it can include linked computers and Amp results.
+- Before and after pictures show in Chat and in the pull request beside it, with a slider to compare them. The slider is now on by default, and a merged run's pictures can be browsed one at a time.
+- Home is more useful. Recent merges show once each with their pictures and can be dragged into the chat as references. You can favourite runs by searching, add a merge picture to your draft, edit saved prompt buttons with optional drafting help, and switch Home sections on or off in settings.
+- Sticky notes and reminders now live in Home itself, and your existing ones carry over.
+- On desktop you can swipe a run left in the sidebar to settle it. Search, filter and New run now share one bar, and you can reset the navigation icons and their order from the context menu, with undo.
+- Linked computers work together more. Activity and Year in Review combine them, each login is listed once in usage, merge alerts and bonus resets are shared, and new runs go to the computer you picked. Your model and effort choice stays when you switch.
+- Synced data is now encrypted by default when you're signed in to Orc Connect. You can manage your encryption key under Account & devices in Settings.
+- Amp pops up what's ready or needs you and shows its progress among your runs. Finished threads offer shipping, a report and archiving, and the agent's suggestions arrive as quick replies. Whole notification cards are clickable.
+- Automations that fail now say what went wrong and offer Fix it, Try again and Dismiss.
+- Themes: preview any theme in light and dark with one button, with prompt and chat previews that play. Sporelight, Lantern Festival and Silent Night are retired, and your colour preferences are kept.
+- Evals shows the winning model on a podium beside the verdict, and the Evals sidebar now matches the Runs sidebar.
+- On your phone you can dictate silently, then tap again to edit the live transcript.
+- A swarm task can now wait for the tasks it needs before it starts.
+- Notification pop-ups now appear at the top right, clear of the bell. About Orc offers Restart when the window needs a reload, and a new version and updates popover sits on the rail.
+- Pull request summaries now lead with results and the steps you can see. Ship keeps one independent review report through repairs and retries, and says where the rule is when automatic delivery stops.
+- Setting up Orc on a headless Linux machine is now guided by the installer.
+- On phones, the draft and Build stay clear of the keyboard, and the runs drawer stays open when you switch computers.
+- Smaller fixes: the focused task border and composer edge stay visible at any zoom, the Alpenglow theme has an orc driver in the merge send-off, the asleep page is redesigned, and the Orc Rewind plugin, Gallery Rewind and the Home widgets plugin are removed.
+
+## Theme changes
+
+| Old | New | What to edit |
+|---|---|---|
+| `.factory-label`, `.factory-label-name`, `.factory-label-meta`, `.factory-label-effort`, `.is-main`, `[data-retired]` | `contributes.theme.townlet` | In API 4, Agents draws a Townlet world. Remove station label rules and use `.factory-main` or `.factory-agent` to style roster rows. |
+| `--factory-stage-bg` | Townlet world | Set the ground colour in the world’s day and night palettes. |
+| `.factory-recenter`, `.factory-zoom` | — | Remove these rules. Townlet handles the camera and zoom gestures. |
+| `#radio-now` | — | Radio is no longer part of Orc, so its now-playing strip never shows. Remove `#radio-now` rules from your theme. |
+
 ## v3.1019.0 (2026-12-22)
 
 - Automations: build an automation by dragging blocks into place. Automations can also send laid-out notifications with their own words and buttons, which show in pop-ups and the bell, and pressing a button runs the next step.

@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import batch_runner  # noqa: E402
 import deployment  # noqa: E402
 import linear_review  # noqa: E402
+import merge_checks  # noqa: E402
 import run_checks  # noqa: E402
 import run_dir_args  # noqa: E402
 
@@ -187,7 +188,7 @@ def failure_summary(lines, code):
     return tail
 
 
-def _write_failure_log(run_dir, check_id, text):
+def _write_check_log(run_dir, check_id, text):
     if not text or not text.strip():
         return ""
     rel = run_checks.check_log_path(check_id)
@@ -222,16 +223,29 @@ def _remove_failure_log(run_dir, check_id):
         pass
 
 
+def report_main_failures(run_dir, check_id, log_text):
+    """Keep a row for the tests `bin/test --changed` passed over because main
+    fails them too, so the user still sees them and can have them fixed. It
+    goes once the same check passes without them."""
+    row = "%s-on-main" % check_id[:32]
+    files = merge_checks.waived_files(log_text)
+    if files:
+        run_checks.report(str(run_dir), row, "fail", label="Other failing tests", detail=clip(", ".join(sorted(files))),
+                          artifact=_write_check_log(run_dir, row, log_text), on_main=True)
+    elif any(item["id"] == row for item in run_checks.checks(str(run_dir))):
+        run_checks.remove(str(run_dir), row)
+
+
 def failure_outcome(run_dir, check_id, result):
     """(detail, saved log) for a command that failed, stalled or ran out of time."""
     log_text = result["logText"]
     if result["status"] not in ("stalled", "timed_out"):
-        return failure_summary(result["lines"], result["exitCode"]), _write_failure_log(run_dir, check_id, log_text)
+        return failure_summary(result["lines"], result["exitCode"]), _write_check_log(run_dir, check_id, log_text)
     error_line = result.get("error") or ("Stalled" if result["stalled"] else "Timed out")
     if "[orc-watchdog]" not in log_text:
         log_text = (log_text + ("\n" if log_text and not log_text.endswith("\n") else "")
                     + "[orc-check] %s\n" % error_line)
-    return clip(error_line), _write_failure_log(run_dir, check_id, log_text)
+    return clip(error_line), _write_check_log(run_dir, check_id, log_text)
 
 
 def _env_stall_timeout():
@@ -247,11 +261,12 @@ def _env_stall_timeout():
 
 
 def execute_watched(argv, cwd, *, stall_timeout=0.0, wall_timeout=0.0, heartbeat_path=None, cancel_event=None,
-                    stream=True):
+                    stream=True, env=None):
     """Run ``argv`` with output streaming, line/byte bounds, and stall/wall watchdogs."""
     return batch_runner.run_watched(
         argv,
         cwd=cwd,
+        env=env,
         shell=False,
         stall_timeout=stall_timeout,
         wall_timeout=wall_timeout,
@@ -328,9 +343,12 @@ def run(args, argv):
     artifact = ""
     split = run_checks.over_budget(lines) if code == 4 else None
     refused = run_checks.too_many_specs(lines) if code == 4 and not split else None
-    if split or refused:
+    unavailable = (code == 3 and Path(argv[0]).name == "orc-webkit"
+                   and last_line(lines).startswith("orc-webkit: the system WebKit is only on macOS"))
+    skipped = split or refused or unavailable
+    if skipped:
         _remove_failure_log(run_dir, args.id)
-        detail = clip(refused or run_checks.over_budget_detail(split))
+        detail = last_line(lines) if unavailable else clip(refused or run_checks.over_budget_detail(split))
     elif code == 0:
         _remove_failure_log(run_dir, args.id)
         detail = last_line(lines) or "exit 0"
@@ -339,9 +357,11 @@ def run(args, argv):
         if result["status"] in ("stalled", "timed_out"):
             print("orc-check: %s" % detail, file=sys.stderr)
     try:
-        item = run_checks.report(str(run_dir), args.id, "skip" if split or refused else "pass" if code == 0 else "fail",
+        item = run_checks.report(str(run_dir), args.id, "skip" if skipped else "pass" if code == 0 else "fail",
                                  detail=detail, artifact=artifact, proof=proof, split=split,
-                                 timing=None if split or refused else run_checks.UNTIMED if reused(lines) else timing)
+                                 timing=None if skipped else run_checks.UNTIMED if reused(lines) else timing)
+        if code == 0:
+            report_main_failures(run_dir, args.id, result["logText"])
     except run_checks.CheckError as error:
         print("orc-check: the command exited %d but its result was not recorded: %s" % (code, error),
               file=sys.stderr)
@@ -358,7 +378,7 @@ def run(args, argv):
                  "Chat shows them as one row in place of this one." % (args.id, item["label"], split["parts"]))
     elif refused:
         nudge = " Report each list as its own `orc-check run %s-<I> -- ...`." % args.id
-    elif code != 0:
+    elif code != 0 and not skipped:
         log_note = " Saved output to %s." % artifact if artifact else ""
         nudge = ("%s Fix and rerun `orc-check run %s`, or if it fails on the base commit too "
                  "mark it with `orc-check fail %s --on-main --detail \"...\"`." % (log_note, args.id, args.id))
@@ -375,9 +395,14 @@ def run_project_check(run_dir, check, cancel_event):
     argv = [str(check["path"])]
     for arg in check["args"]:
         argv.append(arg.replace("{runDir}", str(run_dir)).replace("{checkout}", where))
+    env = None
+    if check.get("reviewProvider"):
+        import review_provider
+        env = review_provider.reviewer_environment()
+        argv = [sys.executable, "-I", "-B", *argv]
     started_at, started = run_checks._now(), time.monotonic()
     result = execute_watched(argv, where, wall_timeout=check["timeoutMinutes"] * 60, cancel_event=cancel_event,
-                             stream=False)
+                             stream=False, env=env)
     timing = {"startedAt": started_at, "seconds": round(time.monotonic() - started, 1)}
     code, artifact = result["exitCode"], ""
     proof = {"participantId": check["participantId"], "head": head,
@@ -394,9 +419,18 @@ def run_project_check(run_dir, check, cancel_event):
         detail, artifact = failure_outcome(run_dir, check["id"], result)
         if result["status"] == "timed_out":
             detail = "Took longer than %d minutes" % check["timeoutMinutes"]
+    if proof and check.get("reviewProvider"):
+        # A recorded blocker survives any shutdown code. A pass needs both sources to agree.
+        verdict, summary = review_provider.completed_build(run_dir, check, result["logText"])
+        if verdict == "fail" or status == "pass":
+            status, detail = verdict, summary
+        if code == 0:
+            artifact = _write_check_log(run_dir, check["id"], result["logText"])
     # A first-push check may outlast the commit it started at: it read that one.
-    # A skip read nothing, so it holds for the commit it was asked about.
-    if proof and status != "skip" and check["when"] == run_checks.EVERY_PUSH and run_checks.commit(where) != head:
+    # Ordinary skips read nothing. A reviewer can instead skip because the
+    # checkout changed between writing its report and verifying it on exit.
+    verify_checkout = status != "skip" or check.get("reviewProvider")
+    if proof and verify_checkout and check["when"] == run_checks.EVERY_PUSH and run_checks.commit(where) != head:
         proof = {"command": proof["command"], "exitCode": code}
         detail = "The checkout changed while it ran. Commit any changes it made and run it again. %s" % detail
     return run_checks.report(str(run_dir), check["id"], status, label=check["label"], when=check["when"],

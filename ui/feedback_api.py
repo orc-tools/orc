@@ -1,6 +1,6 @@
-"""Give feedback (Cmd+K): sends a message, the pictures and videos pasted
+"""Give Orc feedback (Cmd+K): sends a message, the pictures and videos pasted
 into its box and an optional reply address to the feedback service
-(``cloud/feedback``), which keeps it for Orc's maker.
+(``cloud/feedback``), which keeps it for Orc's creator.
 
 Orc's own server sends it rather than the page, so the attachments are read
 from the staged upload jail the paste went to and never leave this Mac until

@@ -46,6 +46,7 @@ PERMISSION_MODES = {'default': [], 'bypass': ['--dangerously-skip-permissions']}
 REVIEWS = False
 EFFORT_REFUSAL = 'This Gemini model sets its own effort.'
 CONVERSATION = transcript.CONVERSATION
+NATIVE_SWARM_RE = re.compile(r'^\s*/swarm(?:\s|$)', re.I)
 # How long Antigravity's record of a turn must sit finished while its process
 # stays alive before Orc ends the turn. In 179 recorded conversations a
 # finished reply was always followed by more work within 10 seconds, or had
@@ -203,6 +204,36 @@ def turn_argv(binary, *, session_id=None, resume=False, extra_args=()):
     return argv
 
 
+# A tool-free turn runs as this agent, which has no tools. Every action is denied
+# too, in case an agy release reads the agent file differently.
+# Pictures would need `read_file`. Its allow rules do not limit it to one folder,
+# and a hook that should do so lets the call through when it breaks.
+TOOL_FREE_AGENT = 'orc-tool-free'
+TOOL_FREE_FILE = """---
+name: %s
+description: Answers from the message alone.
+tools: []
+excludeDefaultComponents: true
+subagent: false
+---
+Answer the message. You have no tools.
+""" % TOOL_FREE_AGENT
+TOOL_FREE_ARGS = ('--sandbox', '--agent', TOOL_FREE_AGENT, '--settings', json.dumps({
+    'toolPermission': 'strict',
+    'permissions': {'deny': [action + '(*)' for action in (
+        'read_file', 'write_file', 'read_url', 'execute_url', 'command', 'mcp')]}}))
+
+
+def tool_free_argv(binary, cwd, model):
+    """argv for one question answered from its text alone, run in the empty folder ``cwd``."""
+    chosen = MODEL_ALIASES.get(model, model) or DEFAULT_MODEL
+    check_launch(chosen, None)
+    folder = Path(cwd, '.agents', 'agents')
+    folder.mkdir(parents=True)
+    (folder / (TOOL_FREE_AGENT + '.md')).write_text(TOOL_FREE_FILE)
+    return [*turn_argv(binary, extra_args=['--model', chosen]), *TOOL_FREE_ARGS]
+
+
 def compat_probe(binary):
     """What changed in agy's command line that Orc relies on. agy's model
     service cannot be scripted, so this checks only the flags and commands
@@ -212,7 +243,7 @@ def compat_probe(binary):
 
     conversation = '00000000-0000-0000-0000-000000000000'
     turns = [*turn_argv(binary, extra_args=['--dangerously-skip-permissions']),
-             *turn_argv(binary, session_id=conversation, resume=True), '--model', '--effort']
+             *turn_argv(binary, session_id=conversation, resume=True), '--model', '--effort', *TOOL_FREE_ARGS]
     failures = harness_compat.flag_failures(binary, (), [*turns, *provider_usage.AGY_USAGE_ARGS])
     try:
         listed = harness_compat.help_text(binary, 'models')
@@ -223,10 +254,29 @@ def compat_probe(binary):
     return failures
 
 
+def native_swarm_skill_path():
+    path = Path.home() / '.gemini' / 'antigravity-cli' / 'builtin' / 'skills' / 'native_swarm' / 'SKILL.md'
+    return path if path.is_file() else None
+
+
+def is_native_swarm_command(text):
+    return isinstance(text, str) and bool(NATIVE_SWARM_RE.match(text))
+
+
 def skill_catalog(cwd):
-    # agy runs with slash commands off, so only Orc's skills work: turn_prompt
-    # points the agent at the file a leading `/orc:<name>` names.
-    return chat_skills.orc_skills('gemini')
+    # agy runs with slash commands off, so Orc points the agent at skill files
+    # explicitly: `/orc:<name>` for Orc's skills and `/swarm` for Antigravity's
+    # built-in native Swarm coordinator skill when installed.
+    skills = chat_skills.orc_skills('gemini')
+    swarm_skill = native_swarm_skill_path()
+    if swarm_skill is not None:
+        skills.append({
+            'name': 'swarm',
+            'description': "Run Antigravity's native Swarm of parallel workers on a shared board",
+            'invocation': '/swarm',
+            'path': str(swarm_skill),
+        })
+    return skills
 
 
 def encode_prompt(text):
@@ -405,6 +455,51 @@ def _plan(data, cwd):
     return 'plan', 'Proposed a plan', detail, {}
 
 
+def _swarm(data, cwd):
+    action = str(data.get('action') or '').strip()
+    name = str(data.get('name') or '').strip()
+    title_arg = str(data.get('title') or '').strip()
+    model_arg = str(data.get('model') or '').strip()
+    if action == 'add' and name:
+        title = f'Added @{name} to swarm'
+    elif action == 'kill' and name:
+        title = f'Removed @{name} from swarm'
+    elif action == 'model' and name:
+        title = f'Switched @{name} model' + (f' to {model_arg}' if model_arg else '')
+    elif action == 'title' and title_arg:
+        title = f'Named swarm "{run_chat.clip(title_arg, 120)}"'
+    elif action == 'status':
+        title = 'Checked swarm status'
+    elif action == 'models':
+        title = 'Listed swarm models'
+    else:
+        title = f'Swarm ({action})' if action else 'Swarm'
+    brief = data.get('brief')
+    detail = run_chat.clip(brief, run_chat.DETAIL_LIMIT) or None if isinstance(brief, str) and brief.strip() else None
+    return 'agent', run_chat.clip(title, 240), detail, {'agentType': 'swarm'}
+
+
+def _swarm_post(data, cwd):
+    text = str(data.get('text') or '').strip()
+    mentions = re.findall(r'@[a-zA-Z][a-zA-Z0-9_-]{0,23}', text)
+    target = mentions[0] if mentions else 'board'
+    title = f'Posted to {target}'
+    detail = run_chat.clip(text, run_chat.DETAIL_LIMIT) or None if text else None
+    return 'agent', title, detail, {'agentType': 'swarm'}
+
+
+def _swarm_read(data, cwd):
+    since = data.get('since')
+    title = f'Read swarm board since #{since}' if isinstance(since, int) else 'Read swarm board'
+    return 'read', title, None, {}
+
+
+def _swarm_wait(data, cwd):
+    since = data.get('since')
+    title = f'Waiting on swarm board (since #{since})' if isinstance(since, int) else 'Waiting on swarm board'
+    return 'agent', title, None, {'agentType': 'swarm'}
+
+
 CHAT_TOOLS = {
     'run_command': _command,
     'read_file': _read,
@@ -418,4 +513,8 @@ CHAT_TOOLS = {
     'update_steps': _steps,
     'ask_question': _question,
     'exit_plan_mode': _plan,
+    'swarm': _swarm,
+    'post_message': _swarm_post,
+    'read_board': _swarm_read,
+    'swarm_wait': _swarm_wait,
 }

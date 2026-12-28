@@ -1,8 +1,11 @@
 // orc-ui: Pane find, preview badge, browser-to-app handoff, polling boot, and lightbox.
 
+import { setupMarkup } from './image-markup.js';
+import { feedbackRunId } from './image-feedback.js';
+import { openPairs, pairExportMenu, pairsFit, picturePair, pictureZoom, restorePictureFocus, sentScreens, tableScreens } from './picture-pairs.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { fetchConfigData } from './config-data.js';
-import { markSilentSoundCatchUp, noteWindowVisible, refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, silenceSoundsUntilVisible, closeSettingsToOrigin } from './activity.js';
+import { markSilentSoundCatchUp, noteWindowVisible, playSoundsHere, refresh, routeWithViewTransition, runPollFallbackDue, runsPushedLive, setSoundsEnabled, silenceSoundsUntilVisible, soundsPlayElsewhere, closeSettingsToOrigin } from './activity.js';
 import { closeImageMenu, isImageMenuOpen, wasImageMenuDismissedOverLightbox } from './image-menu.js';
 import { $, announce, artifactRoute, esc, holdInert, isOrcApp, mediaRoute, runById, selectArtifact, setSidebarProjectOrder } from './core.js';
 import { openRunAsset } from './secondary-screens.js';
@@ -15,6 +18,7 @@ import { planPictureNotes } from './plan-notes-model.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
 import { setShortcutOverrides } from './shortcuts.js';
 import { receiveNotification } from './workspace-notifications.js';
+import { keepToastsClearOf } from './toast.js';
 import { startShortcutTips } from './shortcut-tips.js';
 
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
@@ -418,8 +422,9 @@ if (window.ORC_INSTANCE?.browserOnly && !window.ORC_INSTANCE.remote) {
   }
   if (window.ORC_INSTANCE?.browserOnly) return;
   const frag = location.hash.slice(1);
-  // Settings tabs stay in the browser; a project's settings page still hands off.
-  if (!frag || frag === 'settings' || /^settings\/(?!project\/)/.test(frag) || frag === 'gallery' || frag === 'new-theme') return;
+  // Settings tabs and the theme pages stay in the browser, whose own theme they
+  // set; a project's settings page still hands off.
+  if (!frag || frag === 'settings' || /^settings\/(?!project\/)/.test(frag) || frag === 'gallery' || /^(?:themes|new-theme)(?:\/|$)/.test(frag)) return;
   if (navigator.userAgent.includes('OrcApp')) return;
   if (sessionStorage.getItem('orc-stay')) return;
   // Only a fresh navigation is a click. A reload, a back/forward, or the
@@ -518,13 +523,14 @@ setInterval(() => {
 // itself while its window is open on this computer.
 window.orcBackgroundPoll = () => refresh({ background: true });
 window.orcSilenceUntilVisible = () => silenceSoundsUntilVisible();
+window.orcSoundsHere = here => playSoundsHere(here);
 window.addEventListener('focus', () => {
   if (!document.hidden) noteWindowVisible();
   refresh();
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    if (!isOrcApp()) markSilentSoundCatchUp();
+    if (!isOrcApp() || soundsPlayElsewhere()) markSilentSoundCatchUp();
   } else {
     noteWindowVisible();
     refresh();
@@ -534,10 +540,12 @@ document.addEventListener('visibilitychange', () => {
 (function () {
   const lb = $('lightbox'), lbImg = lb.querySelector('.lb-stage img');
   const closeBtn = $('lightbox-close');
+  const pairExport = pairExportMenu(closeBtn);
   const badgeLabel = lb.querySelector('.lb-label'), badgeHint = lb.querySelector('.lb-hint');
   const which = lb.querySelector('.lb-which'), seg = lb.querySelector('.lb-seg'), badgeCount = lb.querySelector('.lb-count');
   const prevBtn = lb.querySelector('.lb-prev'), nextBtn = lb.querySelector('.lb-next');
   const stage = lb.querySelector('.lb-stage'), pins = lb.querySelector('.lb-pins');
+  const useDesign = lb.querySelector('.lb-use');
   const zoomOut = lb.querySelector('.lb-zoom-out'), zoomLevel = lb.querySelector('.lb-zoom-level'), zoomIn = lb.querySelector('.lb-zoom-in');
   const annotateSwitch = lb.querySelector('.lb-annotate'), notesToggle = lb.querySelector('.lb-notes-toggle');
   const notesPanel = lb.querySelector('.lb-notes'), notesList = lb.querySelector('.lb-notes-list');
@@ -551,8 +559,12 @@ document.addEventListener('visibilitychange', () => {
   let spot = null;    // Where the note being written is pinned: { image, x, y }.
   let shown = '';     // The note last picked from the list, whose pin stands out.
 
+  let markupOrigin = null;
+  const markup = setupMarkup(lb, lbImg, pins, panBy, closeLightbox);
+
   // zoom / pan state — scale about the stage centre, translate in px
-  const MIN = 1, MAX = 8, STEP = 1.25, TAP_ZOOM = 2;
+  const MIN = 1, STEP = 1.25;
+  const zoomLevels = () => pictureZoom(lbImg.naturalWidth, lbImg.naturalHeight, lbImg.offsetWidth, stage.clientWidth);
   // ⌘] and ⌘[ zoom a step, as + and − do; Ctrl on Windows and Linux.
   const MOD = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || '') ? '⌘' : 'Ctrl+';
   let scale = 1, tx = 0, ty = 0;
@@ -567,10 +579,11 @@ document.addEventListener('visibilitychange', () => {
     zoomLevel.textContent = percent;
     zoomLevel.setAttribute('aria-label', `Zoom ${percent}. Fit the picture`);
     // A button about to go grey hands its focus to the scale beside it.
-    const spent = scale <= MIN ? zoomOut : scale >= MAX ? zoomIn : null;
+    const atMax = scale >= zoomLevels().max;
+    const spent = scale <= MIN ? zoomOut : atMax ? zoomIn : null;
     if (spent && document.activeElement === spent) zoomLevel.focus({ preventScroll: true });
     zoomOut.disabled = scale <= MIN;
-    zoomIn.disabled = scale >= MAX;
+    zoomIn.disabled = atMax;
     placeBox();
   }
   function resetZoom(ease = false) { scale = 1; tx = 0; ty = 0; applyTransform(ease); }
@@ -583,9 +596,15 @@ document.addEventListener('visibilitychange', () => {
     tx = Math.max(-maxX, Math.min(maxX, tx));
     ty = Math.max(-maxY, Math.min(maxY, ty));
   }
+  function panBy(dx, dy) {
+    tx += dx;
+    ty += dy;
+    clampPan();
+    applyTransform();
+  }
   // zoom by factor, keeping the point under (clientX,clientY) fixed
   function zoomAt(factor, clientX, clientY, ease = false) {
-    const next = Math.max(MIN, Math.min(MAX, scale * factor));
+    const next = Math.max(MIN, Math.min(zoomLevels().max, scale * factor));
     if (next === scale) return;
     const r = stage.getBoundingClientRect();
     const dx = clientX - (r.left + r.width / 2), dy = clientY - (r.top + r.height / 2);
@@ -606,7 +625,7 @@ document.addEventListener('visibilitychange', () => {
   // keys zoom further.
   function toggleZoom(clientX, clientY) {
     if (scale > MIN) resetZoom(true);
-    else zoomAt(TAP_ZOOM, clientX, clientY, true);
+    else zoomAt(zoomLevels().click, clientX, clientY, true);
   }
   // The middle of the picture as laid out, in the window: zoom and pan are
   // measured from it.
@@ -663,8 +682,16 @@ document.addEventListener('visibilitychange', () => {
   function paintNotes() {
     const all = plan ? plan.list() : [];
     const here = pathAt(at);
+    const use = plan?.designButton(here);
+    useDesign.hidden = !use;
+    useDesign.disabled = !use || use.disabled || Boolean(spot);
+    useDesign.textContent = use?.textContent || '';
     annotating = wanted && Boolean(plan?.takes && here);
-    if (!annotating) dropSpot();
+    if (!annotating) {
+      // A poll can lock picture notes while the reader is still typing.
+      if (plan && !plan.takes && writing()) plan.keepMessage(noteField.value);
+      dropSpot();
+    }
     if (!all.length) listOpen = false;
     annotateSwitch.hidden = !(plan?.takes && here);
     annotateSwitch.checked = annotating;
@@ -783,7 +810,11 @@ document.addEventListener('visibilitychange', () => {
   zoomIn.addEventListener('click', () => zoomCentre(STEP));
   zoomLevel.addEventListener('click', () => resetZoom(true));
   lbImg.addEventListener('load', layoutPins);
-  new ResizeObserver(layoutPins).observe(stage);
+  new ResizeObserver(() => {
+    layoutPins();
+    if (markup.active) { clampPan(); applyTransform(); }
+    if (offsetX || offsetY) placeUse();
+  }).observe(stage);
   // The pictures of the pair `index` belongs to: a plan's Today and Mockup, or
   // a row's Before and After. Pictures handed over by another page carry no
   // pair, so there it is the run around `index` whose labels all differ.
@@ -830,8 +861,9 @@ document.addEventListener('visibilitychange', () => {
     const plan = ofPlan(img) && img.closest('.plan-page');
     const chatReply = img.closest('.chat-image') && img.closest('.chat-row-assistant');
     const scope = plan || chatReply || img.closest('.before-after, #pairs tr, #run-pr-body tr');
-    const inScope = image => plan ? ofPlan(image) : chatReply ? Boolean(image.closest('.chat-image')) && !image.hidden : true;
+    const inScope = image => plan ? ofPlan(image) && !image.closest('.ba-pane[data-missing]') : chatReply ? Boolean(image.closest('.chat-image')) && !image.hidden : true;
     const imgs = scope ? [...scope.querySelectorAll('img')].filter(image => (image.currentSrc || image.src) && inScope(image)) : [img];
+    if (plan && img.hasAttribute('data-plan-order')) imgs.sort((a, b) => a.dataset.planOrder - b.dataset.planOrder);
     const table = img.closest('#run-pr-body table');
     const rows = table ? [...table.rows].map(row => [...row.querySelectorAll('img')]
       .filter(image => image.currentSrc || image.src)).filter(images => images.length) : [];
@@ -845,12 +877,14 @@ document.addEventListener('visibilitychange', () => {
     if (!keepColumn) column = it.column ?? at;
     lbImg.src = it.src;
     lbImg.alt = it.alt;
+    markup.show(it, markupOrigin);
     dropSpot();
     shown = '';
     resetZoom();
     const many = items.length > 1;
     // Which picture this is, large above it, beside the others of its pair.
     const run = labelledRun(at);
+    pairExport.show(picturePair(run.map(index => items[index])) || { after: it.src }, it.src);
     seg.innerHTML = run.length > 1
       ? run.map(index => `<button type="button" data-lb-show="${index}" aria-current="${index === at}">${esc(items[index].label)}</button>`).join('')
       : it.label ? `<span aria-current="true">${esc(it.label)}</span>` : '';
@@ -872,6 +906,45 @@ document.addEventListener('visibilitychange', () => {
     show(Number(picked.dataset.lbShow));
     seg.querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
   });
+  // Only a fresh press can choose. Releasing a drag also fires a click.
+  let press = null, dragged = false, offsetX = 0, offsetY = 0;
+  function placeUse(x = 0, y = 0) {
+    offsetX = x;
+    offsetY = y;
+    useDesign.style.transform = x || y ? `translate(${x}px, ${y}px)` : '';
+  }
+  useDesign.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0 || e.ctrlKey || useDesign.disabled) return;
+    dragged = false;
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, left: offsetX, top: offsetY };
+    useDesign.setPointerCapture(e.pointerId);
+  });
+  useDesign.addEventListener('pointermove', e => {
+    if (press?.id !== e.pointerId) return;
+    const dx = e.clientX - press.x, dy = e.clientY - press.y;
+    if (!dragged && Math.hypot(dx, dy) <= 5) return;
+    dragged = true;
+    useDesign.classList.add('moving');
+    const limit = Math.max(0, (stage.clientWidth - useDesign.offsetWidth) / 2 - 12);
+    placeUse(Math.max(-limit, Math.min(limit, press.left + dx)),
+      Math.max(-stage.clientHeight, Math.min(0, press.top + dy)));
+  });
+  useDesign.addEventListener('lostpointercapture', e => {
+    if (press?.id !== e.pointerId) return;
+    press = null;
+    useDesign.classList.remove('moving');
+  });
+  useDesign.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    placeUse();
+  });
+  useDesign.addEventListener('click', e => {
+    if (e.ctrlKey || (dragged && e.detail) || useDesign.disabled) return;
+    const use = plan?.designButton(pathAt(at));
+    if (!use?.isConnected || use.disabled) return;
+    closeLightbox();
+    use.click();
+  });
   function moveRow(step) {
     const next = rowAt + step;
     if (next < 0 || next >= rows.length) return;
@@ -882,39 +955,50 @@ document.addEventListener('visibilitychange', () => {
     show(target, true);
   }
   // `notes` is the plan's notes on its pictures, when a plan opened the viewer.
-  function openLightbox(list, i, imageRows = [], row = 0, notes = null) {
+  function openLightbox(list, i, imageRows = [], row = 0, notes = null, origin = null, trigger = null) {
+    if (markup.active) return;
+    markupOrigin = origin;
     rows = imageRows;
     rowAt = row;
     items = list;
     if (plan) plan.onchange = null;
     plan = notes;
     if (plan) plan.onchange = paintNotes;
-    wanted = false;
+    wanted = Boolean(plan?.takes && trigger?.dataset.planPicture === 'note');
     listOpen = false;
+    lastFocus = trigger || document.activeElement;
     show(i ?? 0);
     $('lightbox-title').textContent = $('title').textContent || document.title;
     lb.classList.add('open');
+    keepToastsClearOf(lb.querySelector('.lb-bar'), 'player');
     document.documentElement.style.overflow = 'hidden';
-    holdInert('lightbox', document.querySelectorAll('body > :not(#lightbox):not(#image-menu)'));
-    lastFocus = document.activeElement;
+    holdInert('lightbox', document.querySelectorAll('body > :not(#lightbox):not(#image-menu):not(#toast-region)'));
     closeBtn.focus();
   }
   function closeLightbox() {
+    markup.finish();
+    pairExport.show(null);
+    markupOrigin = null;
     closeImageMenu();
     lb.classList.remove('open');
+    keepToastsClearOf(null, 'player');
     document.documentElement.style.overflow = '';
     holdInert('lightbox');
     lbImg.removeAttribute('src');
     resetZoom();
     items = [];
     rows = [];
+    placeUse();
     // Closing the viewer puts its unsent note away, as Cancel does.
     if (plan) { plan.onchange = null; plan.draft(''); }
     plan = null;
     wanted = false;
     listOpen = false;
     paintNotes();
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    const opener = lastFocus;
+    lastFocus = null;
+    if (opener?.closest?.('.plan-page')) restorePictureFocus(opener, () => lb.classList.contains('open'));
+    else opener?.focus?.();
   }
   // The lightbox inerts the whole shell, so a route behind it would land on a
   // view the user cannot touch.
@@ -936,6 +1020,8 @@ document.addEventListener('visibilitychange', () => {
   const handleDocumentMediaClick = e => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
     const link = e.target.closest('a[href]');
+    // The check's own handler opens the lightbox. Don't also open Assets behind it.
+    if (link?.matches('.run-check-open[data-pictures]')) return true;
     if (!link || link.querySelector('img') || link.matches('.chat-asset-link, .assets-now-open') || link.closest('#run-panel-assets')) return false;
     if (!openMediaLink(link.href, link)) return false;
     e.preventDefault();
@@ -958,18 +1044,28 @@ document.addEventListener('visibilitychange', () => {
         return;
       }
     }
-    const img = e.target.tagName === 'IMG' ? e.target : e.target.closest('a')?.querySelector('img');
-    if (!img || img.hidden) return;
+    const action = e.target.closest('.plan-screen [data-plan-picture]');
+    const img = action ? action.closest('.plan-screen').querySelector('[data-side="mockup"] img[data-plan-order]')
+      : e.target.tagName === 'IMG' ? e.target : e.target.closest('a')?.querySelector('img');
+    if (!img || img.hidden || img.closest('.orc-attachment-preview, .changes-tour')) return;
     e.preventDefault();
     const g = lbGroup(img);
     const page = !img.closest('.plan-note-form') && img.closest('.plan-doc, .plan-lede') && img.closest('.plan-page');
-    openLightbox(g.items, g.i, g.rows, g.row, (page && planPictureNotes.get(page)) || null);
+    const origin = !page && img.closest('.chat-image, .chat-attachment, #pairs') ? { runId: feedbackRunId() } : null;
+    openLightbox(g.items, g.i, g.rows, g.row, (page && planPictureNotes.get(page)) || null, origin, action || (page && e.isTrusted && img.tabIndex === 0 ? img : null));
   });
+  // Before and After fill the window side by side where there is room for them.
+  function openRunPairs({ screens, at }) {
+    if (at < 0 || !pairsFit()) return false;
+    const id = feedbackRunId(), run = runById(id);
+    openPairs({ runs: [{ id, title: run?.meta.title || id, screens }], run: id, screen: at });
+    return true;
+  }
   // Crepe handles image clicks inside its node views, so intercept the preview
   // before the editor consumes it or follows an image's enclosing link.
   const previewImage = e => {
     const img = e.target.closest('.pr-content img');
-    return img && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey ? img : null;
+    return img && !img.closest('[data-picture], .changes-tour') && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey ? img : null;
   };
   // A press that reaches ProseMirror selects the image node, and closing the
   // lightbox refocuses the editor with it still selected, so the next keystroke
@@ -984,14 +1080,25 @@ document.addEventListener('visibilitychange', () => {
     if (!img) return;
     e.preventDefault();
     e.stopPropagation();
+    if (openRunPairs(tableScreens($('run-pr-body'), img))) return;
     const g = lbGroup(img);
-    openLightbox(g.items, g.i, g.rows, g.row);
+    openLightbox(g.items, g.i, g.rows, g.row, null, { runId: feedbackRunId() });
   }, true);
   window.addEventListener('message', e => {
     if (e.origin !== location.origin || !e.data || e.data.type !== 'orc-lightbox') return;
     if (!e.data.items || !e.data.items.length) return;
-    openLightbox(e.data.items, e.data.i);
+    const runId = feedbackRunId();
+    const proof = e.data.feedbackRunId === runId && e.source === window
+      || e.data.items.every(item => String(item.src).includes('/runs/' + encodeURIComponent(runId) + '/shots/'));
+    if (!e.data.markup && openRunPairs(sentScreens(e.data.items, e.data.i))) return;
+    if (proof) openLightbox(e.data.items, e.data.i, [], 0, null, { runId });
+    else openLightbox(e.data.items, e.data.i);
+    if (e.data.markup) markup.mark();
   });
+  window.orcPreviewDraftImage = (field, reference, src) => {
+    const alt = reference.split('/').pop();
+    openLightbox([{ src, alt, label: 'Attachment' }], 0, [], 0, null, { field, reference });
+  };
   closeBtn.addEventListener('click', closeLightbox);
   prevBtn.addEventListener('click', () => show(at - 1));
   nextBtn.addEventListener('click', () => show(at + 1));
@@ -1024,7 +1131,7 @@ document.addEventListener('visibilitychange', () => {
   window.addEventListener('pointerdown', e => { touchPress = e.pointerType === 'touch'; }, true);
   lbImg.addEventListener('mousedown', e => {
     // Ctrl-click is a Mac's right click, and belongs to the picture's context menu.
-    if (e.button !== 0 || e.ctrlKey || touchPress) return;
+    if (markup.active || e.button !== 0 || e.ctrlKey || touchPress) return;
     e.preventDefault();
     dragging = true; moved = false; sx = e.clientX; sy = e.clientY;
   });
@@ -1032,7 +1139,7 @@ document.addEventListener('visibilitychange', () => {
     if (!dragging) return;
     const dx = e.clientX - sx, dy = e.clientY - sy;
     if (!moved && Math.hypot(dx, dy) > 4) { moved = true; stage.classList.add('panning'); }
-    if (moved) { tx += dx; ty += dy; sx = e.clientX; sy = e.clientY; clampPan(); applyTransform(); }
+    if (moved) { panBy(dx, dy); sx = e.clientX; sy = e.clientY; }
   });
   window.addEventListener('mouseup', e => {
     if (!dragging) return;
@@ -1074,14 +1181,9 @@ document.addEventListener('visibilitychange', () => {
       const before = Math.hypot(prev.x - other.x, prev.y - other.y);
       const after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
       if (before > 0) zoomAt(after / before, (e.clientX + other.x) / 2, (e.clientY + other.y) / 2);
-    } else if (fingers.size === 1) {
+    } else if (fingers.size === 1 && !markup.active) {
       if (swipe && !swipe.moved && Math.hypot(e.clientX - swipe.x, e.clientY - swipe.y) > TAP_SLOP) swipe.moved = true;
-      if (scale > MIN) {
-        tx += e.clientX - prev.x;
-        ty += e.clientY - prev.y;
-        clampPan();
-        applyTransform();
-      }
+      if (scale > MIN) panBy(e.clientX - prev.x, e.clientY - prev.y);
     }
     prev.x = e.clientX;
     prev.y = e.clientY;
@@ -1090,7 +1192,7 @@ document.addEventListener('visibilitychange', () => {
     if (!fingers.delete(e.pointerId) || fingers.size) return;
     const s = swipe;
     swipe = null;
-    if (pinched || !s) { suppressClose = true; return; }
+    if (markup.active || pinched || !s) { suppressClose = true; return; }
     const dx = e.clientX - s.x, dy = e.clientY - s.y;
     if (s.moved) {
       suppressClose = true;
@@ -1113,7 +1215,7 @@ document.addEventListener('visibilitychange', () => {
   stage.addEventListener('pointercancel', endTouch);
   stage.addEventListener('click', e => {
     if (suppressClose) { suppressClose = false; return; }
-    if (wasImageMenuDismissedOverLightbox()) return;
+    if (markup.active || wasImageMenuDismissedOverLightbox()) return;
     if (e.target === lbImg) return;
     // A click off the picture puts an open note away before it closes the viewer.
     if (spot) closeBox({ refocus: true });
@@ -1131,7 +1233,7 @@ document.addEventListener('visibilitychange', () => {
     zoomCentre(zoom);
   }, true);
   document.addEventListener('keydown', e => {
-    if (!lb.classList.contains('open') || isImageMenuOpen()) return;
+    if (!lb.classList.contains('open') || isImageMenuOpen() || pairExport.menu.open || e.defaultPrevented || markup.keydown(e)) return;
     if (e.key === 'Escape') {
       if (e.isComposing || e.defaultPrevented) return;   // Esc here cancels the word being composed.
       e.preventDefault();   // The view under the picture stays open.
@@ -1140,7 +1242,7 @@ document.addEventListener('visibilitychange', () => {
     }
     if (e.key === 'Tab') {
       e.preventDefault();
-      const stops = [...lb.querySelectorAll('button, orc-switch, orc-button, textarea, img[tabindex]')]
+      const stops = [...lb.querySelectorAll('button, orc-menu, orc-switch, orc-button, input, textarea, img[tabindex]')]
         .filter(el => !el.disabled && el.getClientRects().length);
       let k = stops.indexOf(document.activeElement);
       if (k < 0) k = e.shiftKey ? 0 : -1;

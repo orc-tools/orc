@@ -491,7 +491,7 @@ export function buildWorkshop({ panels, allSessions, openSession }) {
   scroller.addEventListener('scroll', alignRoom, { passive: true, signal });
   const changes = new MutationObserver(motion);
   changes.observe(root, { attributeFilter: ['data-animations-off'] });
-  changes.observe(view, { attributeFilter: ['hidden', 'data-evals', 'data-design'] });
+  changes.observe(view, { attributeFilter: ['hidden', 'data-evals'] });
   for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) {
     document.addEventListener(type, populate, { signal });
   }

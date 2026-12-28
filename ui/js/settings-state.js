@@ -5,8 +5,9 @@ import { normPath } from './config-data.js';
 import { runProjectPath } from './filters.js';
 import { knownPrPushAction } from './run-presentation.js';
 
-export function projectName(path) {
-  const text = String(path || '');
+export function projectName(project) {
+  if (project?.displayName) return project.displayName;
+  const text = typeof project === 'string' ? project : project?.path || project?.key || '';
   return text.split('/').filter(Boolean).pop() || text;
 }
 export function projectOrderFromConfigPayload(data) {
@@ -54,7 +55,7 @@ export function settingsProjectForPath(path, configured) {
   const folded = key.toLowerCase();
   let fallback;
   for (const project of configured) {
-    for (const alias of [project.key, project.path, project.checkoutPath]) {
+    for (const alias of [project.key, project.path, project.checkoutPath, project.configKey]) {
       if (typeof alias !== 'string' || !alias) continue;
       const value = normPath(alias);
       if (value === key) return project;
@@ -119,13 +120,35 @@ export function projectShipAction(config, projectPath) {
 // (project_settings.pr_push_action): the config's top-level `prPushAction`.
 export const prPushActionOf = config => knownPrPushAction(config?.prPushAction);
 export const SHIP_ACTION_SETTINGS_HASH = '#settings/projects/ship-action';
-// Settings › General › Proactive planning: its switch, model and effort.
-export const PROACTIVE_PLANNING_SETTINGS_HASH = '#settings/general/proactive-planning';
 
 export let settingsData = null; // { config, configMtime, projects, home, configError? } from GET /api/config
 export const setSettingsData = value => { settingsData = value; };
+// What the form asked to save and has not saved yet.
+export let settingsPendingConfig = null;
+export const keepPendingConfig = value => { settingsPendingConfig = value; };
 export let settingsDeferredData = null;
 export const setSettingsDeferredData = value => { settingsDeferredData = value; };
+// Settings keeps its own copy of the config and the file's mtime. A save made
+// outside its form puts the same values in that copy and in any save still
+// waiting, or Settings' next save would put the old ones back. The copy counts
+// as current only when it was read from the file this save changed: a change
+// made elsewhere before it is not in the copy, so the mtime stays old and the
+// next save is refused and reads the file again.
+export function syncSettingsUi(patch, { baseMtime, configMtime }) {
+  // A refresh held back while Themes showed predates this save.
+  setSettingsDeferredData(null);
+  if (!settingsData) return;
+  settingsData.config ||= {};
+  for (const config of [settingsData.config, settingsPendingConfig].filter(Boolean)) {
+    const ui = { ...config.ui };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete ui[key];
+      else ui[key] = value;
+    }
+    config.ui = ui;
+  }
+  if (settingsData.configMtime === baseMtime) settingsData.configMtime = configMtime;
+}
 export let settingsViewActive = false;
 export const setSettingsViewActive = value => { settingsViewActive = Boolean(value); };
 export let settingsRenderedHash = null;
@@ -165,3 +188,12 @@ export function requestLiveDeploymentEdit(projectKey) {
 let unsavedInstructionsCheck = () => false;
 export function registerUnsavedInstructions(fn) { unsavedInstructionsCheck = fn; }
 export function hasUnsavedInstructions() { return unsavedInstructionsCheck(); }
+
+// Keep links to settings that moved out of General.
+const MOVED_SETTINGS = {
+  'settings/general/fast-mode': 'settings/account/fast-mode',
+  'settings/general/pr-review': 'settings/plugin/pull-requests/pr-review',
+  'settings/general/qa-window': 'settings/plugin/qa-browser/qa-window',
+  'settings/general/auto-qa': 'settings/plugin/qa-browser/auto-qa',
+};
+export const movedSettingsHash = hash => MOVED_SETTINGS[hash] || null;

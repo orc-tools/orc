@@ -1,3 +1,5 @@
+import { esc } from './dom-text.js';
+
 // What Orc knows about this machine's Connect account, shared by Settings,
 // Swarm, the pairing prompt and Connect Admin. Only the machine Orc
 // runs on can read it: the server answers 403 to everything else.
@@ -49,4 +51,65 @@ export async function loadCloud() {
 
 export async function syncSwarmProfiles() {
   return publishCloud(await connectApi('/sync-now', {}));
+}
+
+// A plugin supplies the value it actually has on this computer. Only a
+// deliberate switch change can start remembering it on the account.
+export function mountPluginPreference(host, key, signal) {
+  const amp = key === 'ampEmail';
+  let local = '', saving = false, error = '', last = '';
+  const render = () => {
+    if (signal.aborted) return;
+    const sync = snapshot?.pluginSync;
+    const saved = sync?.[key];
+    const value = saved || local;
+    const pending = sync?.pending?.includes(key);
+    const issue = error || sync?.issues?.[key];
+    const hint = amp ? `Suggest ${value} when you set up Amp on another computer. You’ll still sign in there.`
+      : `Use ${value} for Linear ticket links on computers with Settings sync on.`;
+    const html = !sync || sync.supported === false ? '' : `
+      ${value ? `<div class="plugin-remember">
+        <div><strong>Remember this ${amp ? 'account' : 'workspace'} in Orc Connect</strong>
+          <p class="settings-hint" id="${key}-hint">${esc(hint)}</p></div>
+        <orc-switch aria-label="Remember ${esc(value)} in Orc Connect" aria-describedby="${key}-hint"${saved ? ' checked' : ''}${saving ? ' disabled' : ''}></orc-switch>
+      </div>` : ''}
+      ${pending ? '<p class="settings-note" role="status">Waiting to sync. <button class="settings-btn-inline" type="button">Retry</button></p>' : ''}
+      ${issue ? `<p class="settings-note error" role="alert">${esc(issue)}</p>` : ''}`;
+    if (last === html) return;
+    const focus = host.contains(document.activeElement);
+    host.innerHTML = last = html;
+    if (focus) host.querySelector('orc-switch,button')?.focus({ preventScroll: true });
+  };
+  const save = async (value, retry = false) => {
+    if (saving || !snapshot?.pluginSync) return;
+    saving = true;
+    error = '';
+    render();
+    const userId = snapshot.userId;
+    try {
+      const response = await (retry ? connectApi('/sync-now', {}) : connectApi('/plugin-choice', {
+        key, userId, value, previous: snapshot.pluginSync[key] ?? null,
+      }));
+      if (snapshot?.userId === userId) publishCloud(response);
+    } catch (e) {
+      if (snapshot?.userId === userId) error = e.message;
+    } finally {
+      saving = false;
+      render();
+    }
+  };
+  host.addEventListener('change', event => {
+    event.stopPropagation();
+    save(event.target.checked ? local : null);
+  }, { signal });
+  host.addEventListener('click', event => {
+    if (event.target.closest('button')) save(null, true);
+  }, { signal });
+  document.addEventListener('orc:cloud-account', render, { signal });
+  if (!snapshot) loadCloud();
+  return (value, edited = false) => {
+    local = value || '';
+    if (edited && snapshot?.pluginSync?.[key]) save(local || null);
+    else render();
+  };
 }

@@ -159,14 +159,34 @@ def nudge(row: Row, post: dict[str, Any], nudged_at: str | None, now: float) -> 
             "permalink": post.get("permalink"), "nudgedAt": nudged_at}
 
 
+def ask(row: Row, offer: Callable[[str], dict[str, Any]], read_at: dict[str, str | None],
+        now: float) -> dict[str, Any] | None:
+    """The ask an open PR waits for, with a button for each place it can be
+    posted, or None when Orc can't post one now. `offer` is
+    Manager.ask_review_offer."""
+    terms = offer(row["url"])
+    asks = terms.get("asks")
+    # A read that failed may have missed a post made by hand.
+    if terms.get("state") != "ready" or not asks or not read_lately((item["channel"] for item in asks), read_at, now):
+        return None
+    return {"kind": "ask", "asks": asks}
+
+
+def about(row: Row, press: dict[str, Any]) -> dict[str, Any]:
+    """`press`, with the PR it is for and the commit that was at."""
+    return {**press, "url": row["url"], "number": row["number"], "title": row.get("title") or "", "head": row.get("headOid")}
+
+
 def presses(rows: Iterable[Row], snapshot: dict[str, Any], verdicts: dict[str, Any],
-            offer: Callable[[str], dict[str, Any]], now: float) -> list[dict[str, Any]]:
+            offer: Callable[[str], dict[str, Any]], now: float,
+            unready: Callable[[Row], bool] = lambda row: False) -> list[dict[str, Any]]:
     """The press waiting on each of `rows`, a run's open PRs: at most one a PR,
     merges first. `snapshot` is Manager.watched(): every open PR of yours, for
     the ones these are stacked on or linked with, and the Slack posts, nudges
     and reads. `verdicts` is pr_updates.verdicts, and `offer` says whether
     Orc can post an ask (Manager.ask_review_offer), asked only for a PR that
-    would use it."""
+    would use it. `unready` says whether the run still has something to do on a
+    PR GitHub would merge, such as a comment to answer or a fix to push."""
     by_url = {row["url"]: row for row in snapshot.get("mine") or ()}
     asks = snapshot.get("asks") or {}
     posts, nudges = asks.get("posts") or {}, asks.get("nudges") or {}
@@ -176,6 +196,8 @@ def presses(rows: Iterable[Row], snapshot: dict[str, Any], verdicts: dict[str, A
         key = key_for_url(row["url"])
         post, press = posts.get(key), None
         if not merge_hold(row):
+            if unready(row):
+                continue
             press = {"kind": "merge", "by": approvers(row), "base": row.get("baseRef"), "notReady": _related(row, by_url)}
             if _approved_before_last_commit(row):
                 press["beforeLastCommit"] = True
@@ -186,12 +208,8 @@ def presses(rows: Iterable[Row], snapshot: dict[str, Any], verdicts: dict[str, A
             else:
                 press = None
         elif awaits_ask(row, post) and passed(row, verdicts.get(key)):
-            terms = offer(row["url"])
-            # A read that failed may have missed a post made by hand.
-            if terms.get("state") == "ready" and read_lately([terms.get("channel")], read_at, now):
-                press = {"kind": "ask", "channel": terms.get("channel"), "team": terms.get("team")}
+            press = ask(row, offer, read_at, now)
         if press:
-            found.append({**press, "url": row["url"], "number": row["number"], "title": row.get("title") or "",
-                          "head": row.get("headOid")})
+            found.append(about(row, press))
     order = ("merge", "ask", "nudge")
     return sorted(found, key=lambda press: order.index(press["kind"]))

@@ -8,6 +8,7 @@ import { globalShortcutCode, parseShortcut, shortcutKeyLabel, shortcutKeys, shor
 import { projectLocked, reviewHtml, reviewState, suggestionCount, wireReview } from './review.js';
 import { activeSeconds, clock, escapeHtml as esc, formatGB, recordingTitle, since, sourcesLabel, speakerDisplayName } from './clock.js';
 import { attachAudioMix, audioMixHtml, clearMix } from './playback.js';
+import { openReplayDialog, replayCommands, replayPaneHtml, replayStamp, selectedFrame, wireReplay } from './replay.js';
 import { canRecordVoice, startVoice } from './voice.js';
 
 const API = '/api/feedback-recording';
@@ -27,6 +28,7 @@ const FEEDBACK_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="c
 const WISPR_MARK_SVG = '<svg class="feedback-wispr-mark" width="14" height="14" viewBox="0 0 126 125" fill="none" aria-hidden="true"><path d="M8.98429 0C4.02176 0 0 4.01378 0 8.96647V115.286C0 120.239 4.02176 124.252 8.98429 124.252C13.9468 124.252 17.9686 120.239 17.9686 115.286V8.96647C17.9686 4.01378 13.9468 0 8.98429 0Z" fill="currentColor"/><path d="M35.976 56.9092C31.0135 56.9092 26.9917 60.923 26.9917 65.8756V102.832C26.9917 107.785 31.0135 111.799 35.976 111.799C40.9385 111.799 44.9603 107.785 44.9603 102.832V65.8756C44.9603 60.923 40.9385 56.9092 35.976 56.9092Z" fill="currentColor"/><path d="M62.9645 20.3242C58.002 20.3242 53.9802 24.338 53.9802 29.2907V94.1185C53.9802 99.0712 58.002 103.085 62.9645 103.085C67.9271 103.085 71.9488 99.0712 71.9488 94.1185V29.2907C71.9488 24.338 67.9271 20.3242 62.9645 20.3242Z" fill="currentColor"/><path d="M89.9546 56.9092C84.9921 56.9092 80.9703 60.923 80.9703 65.8756V102.832C80.9703 107.785 84.9921 111.799 89.9546 111.799C94.9172 111.799 98.9389 107.785 98.9389 102.832V65.8756C98.9389 60.923 94.9172 56.9092 89.9546 56.9092Z" fill="currentColor"/><path d="M116.943 0C111.981 0 107.959 4.01378 107.959 8.96647V115.286C107.959 120.239 111.981 124.252 116.943 124.252C121.906 124.252 125.928 120.239 125.928 115.286V8.96647C125.928 4.01378 121.906 0 116.943 0Z" fill="currentColor"/></svg>';
 const icon = body => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const WINDOW_ICON = icon('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 9h18"/>');
+const REPLAY_ICON = icon('<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/><path d="m10 8 6 4-6 4z"/>');
 const CALL_ICON = icon('<path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/>');
 const MIC_ICON = icon('<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>');
 const MORE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
@@ -54,7 +56,7 @@ const wisprKindLabel = item => (item?.kind === 'wispr-note' ? 'Wispr note' : 'Wi
 const SOURCE_ROWS = [
   ['video', 'Window video', 'Capture one window for clips and screenshots.', 'Orc won’t capture clips or screenshots.'],
   ['appAudio', 'App audio', 'Sound from the recorded app only.', 'Orc leaves out the app’s audio track.'],
-  ['mic', 'Microphone', window.orcWindowsFeedback ? 'Orc transcribes your voice live on this PC.' : 'Apple Speech transcribes your voice live on this Mac.', 'Without the mic, Orc saves recordings with no transcript.'],
+  ['mic', 'Microphone', window.orcWindowsFeedback ? 'Orc transcribes your voice live on this device.' : 'Apple Speech transcribes your voice live on this device.', 'Without the mic, Orc saves recordings with no transcript.'],
 ];
 const NATIVE_MODIFIERS = [['ctrl', 'control'], ['alt', 'option'], ['shift', 'shift'], ['meta', 'command']];
 const FALLBACK_ASK_MODELS = [
@@ -79,6 +81,7 @@ export function nativeShortcut(text) {
 }
 
 const shortcutText = () => shortcutKeys(SHORTCUT_ID)[0] || '';
+const replayKeys = () => shortcutKeys('feedback-replay')[0] || '';
 const KEY_NAMES = [['ctrl', 'Control', 'Ctrl'], ['alt', 'Option', 'Alt'], ['shift', 'Shift', 'Shift'], ['meta', 'Command', 'Win']];
 const onMac = /mac/i.test(navigator.userAgentData?.platform || navigator.platform || '');
 function keysHtml(text) {
@@ -94,6 +97,7 @@ let callCapabilities = { callAudioSupported: null, fluidAudioAvailable: false };
 let voices = [];
 let options = { projects: [], askModels: FALLBACK_ASK_MODELS };
 let native = { state: 'idle', session: null, pause: null, error: '', shortcutError: '' };
+let replay = null;
 let devices = [];
 let sessions = null;
 let cards = new Set();
@@ -121,6 +125,7 @@ let disconnectReview;
 let disconnectAudioMix;
 const askThreads = new Map(); // sessionId -> [{question, answer, modelLabel}]
 const askDrafts = new Map(); // sessionId -> string
+const replayDrafts = new Map(); // sessionId -> { text, frame, mode }
 let summarizingId = null;
 
 let asking = false;
@@ -245,7 +250,7 @@ function saveAnalysisChoice(sessionId, choice) {
 }
 
 function canCheckWisprMatch(item) {
-  return Boolean(item && isAnalyzableRecording(item) && !isActiveRecording(item) && item.sources?.mic && usableSpeechLines(item).length);
+  return Boolean(item && item.kind !== 'replay' && isAnalyzableRecording(item) && !isActiveRecording(item) && item.sources?.mic && usableSpeechLines(item).length);
 }
 
 function wisprMatchStatusHtml(item) {
@@ -267,6 +272,9 @@ function wisprMatchStatusHtml(item) {
 }
 
 function analyzeDisclosureText(item, hasSpeech, active) {
+  if (item.kind === 'replay') return hasSpeech
+    ? 'Orc sends your comments and up to six frames at those times to the model. Review the suggestions before starting a run.'
+    : 'Add a comment in Replay about what you want to fix. You can also ask about a frame there without starting a run.';
   if (active) return 'Stop the recording first. Analysis reads your local transcript once recording ends.';
   if (!hasSpeech) {
     if (!item.sources?.mic) {
@@ -345,9 +353,16 @@ function configure(enabled = true) {
   post({
     type: 'configure', enabled,
     shortcut: shortcutRecordingActive() ? null : nativeShortcut(shortcutText()),
+    replayShortcut: shortcutRecordingActive() ? null : nativeShortcut(replayKeys()),
     sources: settings?.sources || { video: true, appAudio: true, mic: true },
     micDeviceId: settings?.micDeviceId || null,
   });
+}
+
+function openReplay() {
+  if (!replay) return;
+  const dialog = ensureDialog('feedback-replay-dialog', 'Instant replay');
+  if (!dialog.open) openReplayDialog(dialog, replay, keysHtml(replayKeys()), post);
 }
 
 function statusLine() {
@@ -364,6 +379,7 @@ function statusLine() {
   }
   if (native.state === 'starting') return 'Starting the recording…';
   if (native.state === 'stopping') return 'Saving the recording…';
+  if (replay?.enabled) return `Instant replay is on for ${replay.apps.map(app => app.name).join(', ')}.`;
   return 'The plugin is on. Nothing is recording.';
 }
 
@@ -371,7 +387,8 @@ function renderCards() {
   for (const card of cards) {
     const line = card.querySelector('[data-feedback-status]');
     if (line) line.textContent = statusLine();
-    const message = native.error || native.shortcutError || '';
+    card.querySelector('[data-feedback-replay]').hidden = !replay;
+    const message = native.error || native.shortcutError || replay?.error || replay?.shortcutError || '';
     const error = card.querySelector('[data-feedback-error]');
     if (error) { error.textContent = message; error.hidden = !message; }
     const keys = card.querySelector('[data-feedback-keys]');
@@ -388,9 +405,11 @@ function mountCard(card) {
     <div class="feedback-card-actions">
       <button type="button" class="settings-btn-inline" data-feedback-card-call>Record call audio</button>
       <a class="settings-btn-inline" href="#${VIEW_HASH}">Recordings</a>
+      <button type="button" class="settings-btn-inline" data-feedback-replay hidden>Instant replay</button>
       <orc-button variant="secondary" size="compact" data-feedback-setup>Set up recording</orc-button>
     </div>`;
   card.querySelector('[data-feedback-card-call]').onclick = () => openCallAudioFlow();
+  card.querySelector('[data-feedback-replay]').onclick = openReplay;
   card.querySelector('[data-feedback-setup]').onclick = () => openSetup();
   cards.add(card);
   renderCards();
@@ -793,14 +812,17 @@ function sessionMenuItems(item) {
       key: 'summarize',
       label: suggestLabel,
       disabled: isActive || isBusy || hasReviewWork || !hasTranscript,
-      sub: isActive ? 'Recording in progress' : !hasTranscript ? 'No transcript' : hasReviewWork ? 'Runs already started' : '',
+      sub: isActive ? 'Recording in progress' : hasReviewWork ? 'Runs already started'
+        : item.kind === 'replay' ? (hasTranscript ? 'Share comments and up to six frames' : 'Add a comment first')
+          : !hasTranscript ? 'No transcript' : '',
     },
     { separator: true },
     ...(isLocal ? [
       { key: 'open', label: 'Open in default app', disabled: isActive || !hasMedia, sub: isActive ? 'Recording in progress' : !hasMedia ? 'No video or audio' : '' },
       { key: 'reveal', label: revealInFileManagerLabel() },
     ] : []),
-    { key: 'copy-transcript', label: 'Copy transcript', disabled: !hasTranscript, sub: !hasTranscript ? 'No transcript' : '' },
+    { key: 'copy-transcript', label: item.kind === 'replay' ? 'Copy comments' : 'Copy transcript', disabled: !hasTranscript,
+      sub: !hasTranscript ? (item.kind === 'replay' ? 'No comments' : 'No transcript') : '' },
     { separator: true },
     { key: 'delete', label: 'Delete…', danger: true, disabled: isActive, sub: isActive ? 'Recording in progress' : '' },
   ];
@@ -1052,6 +1074,7 @@ function openDeleteDialog(item, opener = null) {
       reviewStates.delete(item.id);
       askDrafts.delete(item.id);
       askThreads.delete(item.id);
+      replayDrafts.delete(item.id);
       autoSummarizedIds.delete(item.id);
       clearMix(item.id);
       if (deletingCurrent) {
@@ -1180,7 +1203,13 @@ function renderHead() {
   const section = $('recordings-view');
   if (!section) return;
   const hint = section.querySelector('[data-feedback-shortcut-hint]');
-  if (hint) {
+  if (hint && replay?.saving) {
+    hint.textContent = 'Saving replay…';
+  } else if (hint && replay?.enabled) {
+    hint.innerHTML = replayKeys() && !replay.shortcutError
+      ? `<span class="feedback-keys">${keysHtml(replayKeys())}</span> saves a replay in a chosen app.`
+      : 'Use the command palette to save a replay of a chosen app.';
+  } else if (hint) {
     const keys = shortcutText();
     hint.innerHTML = bridge()
       ? keys
@@ -1192,20 +1221,15 @@ function renderHead() {
   }
   const call = section.querySelector('[data-feedback-call]');
   if (call) call.hidden = !bridge();
+  const replayButton = section.querySelector('[data-feedback-view-replay]');
+  replayButton.hidden = !replay;
+  replayButton.querySelector('span').textContent = replay?.enabled ? 'Replay on' : 'Instant replay';
+  replayButton.title = replay?.enabled ? `Instant replay: ${replay.apps.map(app => app.name).join(', ')}` : '';
   const voiceButton = section.querySelector('[data-feedback-voice-new]');
   if (voiceButton) {
     voiceButton.hidden = !canRecordVoice();
     voiceButton.toggleAttribute('disabled', Boolean(voice || voiceBusy));
   }
-}
-
-async function refreshWisprStatus({ reloadSessions = false } = {}) {
-  try {
-    const body = await request('/wispr');
-    if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-    if (reloadSessions) await loadSessions();
-    else renderWisprHeader();
-  } catch { /* ignore transient status errors */ }
 }
 
 async function connectWispr() {
@@ -1521,6 +1545,7 @@ function openWisprMenu(button) {
 
 function kindIcon(item) {
   if (isWisprItem(item)) return WISPR_MARK_SVG;
+  if (item.kind === 'replay') return REPLAY_ICON;
   if (item.kind === 'call') return CALL_ICON;
   if (item.kind === 'voice' || item.origin === 'browser') return MIC_ICON;
   return WINDOW_ICON;
@@ -1528,6 +1553,7 @@ function kindIcon(item) {
 
 function kindName(item) {
   if (isWisprItem(item)) return wisprKindLabel(item);
+  if (item.kind === 'replay') return 'Replay';
   if (item.kind === 'call') return 'Call';
   if (item.kind === 'voice' || item.origin === 'browser') return 'Voice note';
   return 'Window';
@@ -1753,6 +1779,7 @@ function currentDetailMode(item) {
   if (!item) return 'transcript';
   const explicit = detailModes.get(item.id);
   if (explicit) return explicit;
+  if (item.kind === 'replay') return 'transcript';
   if (summarizingId === item.id || item.review?.state === 'ready' || item.review?.state === 'error') return 'review';
   if (isAnalyzableRecording(item) && !isActiveRecording(item)) return 'review';
   return 'transcript';
@@ -1781,9 +1808,9 @@ function tabsHtml(item, mode) {
     : 'Suggested runs';
   const tab = (id, label, extra = '') => `<button type="button" role="tab" id="feedback-tab-${id}" class="feedback-tab${mode === id ? ' is-current' : ''}"
       aria-selected="${mode === id}" aria-controls="feedback-pane" tabindex="${mode === id ? 0 : -1}" data-feedback-mode="${id}">${label}${extra}</button>`;
+  const reviewTab = tab('review', firstLabel, count ? ` <span class="feedback-tab-count">${count}</span>` : '');
   return `<div class="feedback-tabs" role="tablist" aria-label="Recording view">
-    ${tab('review', firstLabel, count ? ` <span class="feedback-tab-count">${count}</span>` : '')}
-    ${tab('transcript', 'Transcript')}
+    ${item.kind === 'replay' ? tab('transcript', 'Replay') + reviewTab : reviewTab + tab('transcript', 'Transcript')}
   </div>`;
 }
 
@@ -1795,15 +1822,19 @@ function askHtml(item, lines, hasComputerLines = false) {
   const draft = askDrafts.get(item.id) || '';
   const isCall = item.kind === 'call';
   const askAgreed = !isCall || Boolean(item.consent?.askAgreed);
+  const isReplay = item.kind === 'replay';
+  const disclosure = isReplay ? 'Shares this frame, your question, comments and recent chat with the model. No runs start.'
+    : `Shares only your question and ${lineScope}. Answers never create tasks.`;
   return `
     <section class="feedback-chat" aria-label="Ask Orc">
-      ${thread.map(entry => `
+      ${thread.map((entry, index) => `
         <div class="feedback-qa-thread">
           <p class="feedback-qa-q">${esc(entry.question)}</p>
-          <div class="feedback-qa-a"><p>${esc(entry.answer)}</p><p class="feedback-qa-attr">Answered by ${esc(entry.modelLabel)}</p></div>
+          <div class="feedback-qa-a"><p>${esc(entry.answer)}</p><p class="feedback-qa-attr">Answered by ${esc(entry.modelLabel)}${isReplay
+            ? ` · <button type="button" class="feedback-link" data-replay-use="${index}">Use as comment at ${replayStamp(entry.at)}</button>` : ''}</p></div>
         </div>`).join('')}
       <form class="feedback-composer feedback-ask-form" data-feedback-ask-form>
-        <textarea name="question" rows="1" placeholder="Ask about this recording…" aria-label="Question about this recording">${esc(draft)}</textarea>
+        <textarea name="question" rows="1" placeholder="${isReplay ? 'Ask about this frame…' : 'Ask about this recording…'}" aria-label="Question about this recording">${esc(draft)}</textarea>
         ${isCall ? `
           <label class="feedback-source feedback-ask-consent">
             <input type="checkbox" data-feedback-ask-consent ${askAgreed ? 'checked' : ''}>
@@ -1812,8 +1843,8 @@ function askHtml(item, lines, hasComputerLines = false) {
         <p class="feedback-error" role="alert" data-feedback-ask-error${askError ? '' : ' hidden'}>${esc(askError)}</p>
         <div class="feedback-composer-foot">
           <orc-select size="compact" name="askModel" aria-label="Model for Ask Orc">${askModelOptionsHtml(chosenModel)}</orc-select>
-          <span class="feedback-composer-hint">Shares only your question and ${lineScope}. Answers never create tasks.</span>
-          <orc-button variant="primary" size="compact" type="submit" data-feedback-ask-submit${!lines.length || asking || !askAgreed ? ' disabled' : ''}>${asking ? 'Asking…' : 'Ask'}</orc-button>
+          <span class="feedback-composer-hint">${disclosure}</span>
+          <orc-button variant="primary" size="compact" type="submit" data-feedback-ask-submit${(!isReplay && !lines.length) || asking || !askAgreed ? ' disabled' : ''}>${asking ? 'Asking…' : isReplay ? 'Ask with frame' : 'Ask'}</orc-button>
         </div>
       </form>
     </section>`;
@@ -1821,6 +1852,7 @@ function askHtml(item, lines, hasComputerLines = false) {
 
 function transcriptPaneHtml(item) {
   const lines = item.transcript || [];
+  if (item.kind === 'replay') return replayPaneHtml(item, `${API}/sessions/${esc(item.id)}/recording.mp4`, askHtml(item, lines));
   const isCall = item.kind === 'call';
   const isWispr = isWisprItem(item);
   const splitSources = isSplitSourceWindow(item);
@@ -1903,10 +1935,10 @@ function analyzePaneHtml(item) {
   const buttonLabel = isError ? 'Try again' : 'Analyze feedback';
   return `<div class="feedback-analyze" data-feedback-analyze>
     <dl class="feedback-analyze-status">
-      <dt>Transcript</dt>
+      ${item.kind === 'replay' ? `<dt>Replay comments</dt><dd>${speechLines.length}</dd>` : `<dt>Transcript</dt>
       <dd data-feedback-transcript-status>${esc(transcriptStatus)}</dd>
       <dt>Wispr Flow</dt>
-      <dd data-feedback-wispr-match>${wisprMatchStatusHtml(item)}</dd>
+      <dd data-feedback-wispr-match>${wisprMatchStatusHtml(item)}</dd>`}
     </dl>
     ${isError ? `<p class="feedback-error" role="alert">${esc(item.review.error || 'Could not analyze this recording.')}</p>` : ''}
     <div class="feedback-analyze-choices">
@@ -2062,7 +2094,8 @@ function detailHtml(item) {
   const started = Date.parse(item.startedAt || '');
   const when = Number.isFinite(started) ? new Date(started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
   const length = item.endedAt && Number.isFinite(started) ? clock(activeSeconds(item)) : '';
-  const facts = [when, length, isWispr ? wisprKindLabel(item) : sourcesLabel(item.sources)].filter(Boolean).map(esc);
+  const source = item.kind === 'replay' ? `Instant replay · ${item.fps} fps · Video only` : isWispr ? wisprKindLabel(item) : sourcesLabel(item.sources);
+  const facts = [when, length, source].filter(Boolean).map(esc);
   const project = item.review?.state === 'ready'
     ? `<span class="feedback-meta-project">Project <orc-select size="compact" aria-label="Target project" data-feedback-project${projectLocked(item.review) ? ' disabled' : ''}>${projectOptionsHtml(item.review.project)}</orc-select></span>`
     : '';
@@ -2261,6 +2294,7 @@ async function summarizeSession(sessionId, { automatic = false } = {}) {
   try {
     const payload = {
       ...(automatic ? { automatic: true } : {}),
+      ...(targetSession?.kind === 'replay' && !automatic ? { shareReplay: true } : {}),
       ...(analysisLaunch ? { analysisLaunch } : {}),
     };
     const body = await request(`/sessions/${encodeURIComponent(sessionId)}/summarize`, {
@@ -2474,7 +2508,31 @@ function wireDetail(detail) {
   }
 
   wireForgetButtons(detail);
-  // Ask Orc form (Transcript mode).
+  if (detail.querySelector('[data-replay-comment]')) {
+    const item = viewSession;
+    if (!replayDrafts.has(item.id)) replayDrafts.set(item.id, {});
+    wireReplay(detail.querySelector('#feedback-pane'), item, {
+      draft: replayDrafts.get(item.id),
+      thread: () => askThreads.get(item.id) || [],
+      error: showToast,
+      save: async data => {
+        const result = await request(`/sessions/${encodeURIComponent(item.id)}/comments`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+        });
+        item.transcript = result.transcript;
+        item.hasTranscript = Boolean(item.transcript.length);
+        if (viewSession === item) applyLoadedSession(item.id, item);
+        announce(data.remove ? 'Comment removed' : 'Comment saved');
+      },
+    });
+  }
+  wireAsk(detail);
+  const root = detail.querySelector('.fr-review');
+  if (root) disconnectReview = connectReview(root, viewSession, playClip, showStillAt, cueMedia);
+  scheduleAppTranscriptPoll();
+}
+
+function wireAsk(detail) {
   const askForm = detail.querySelector('[data-feedback-ask-form]');
   if (askForm && viewSession) {
     const qBox = askForm.querySelector('textarea[name="question"]');
@@ -2521,43 +2579,51 @@ function wireDetail(detail) {
     askForm.addEventListener('submit', async event => {
       event.preventDefault();
       if (asking || !viewSession) return;
+      const item = viewSession;
+      const redraw = () => {
+        // Keep the same video and playhead while the model answers.
+        const box = detail.querySelector('[data-replay-ask]');
+        if (!box) return renderView();
+        box.innerHTML = askHtml(viewSession, viewSession.transcript || []);
+        wireAsk(detail);
+      };
       if (viewSession.kind === 'call' && !viewSession.consent?.askAgreed) {
         askError = 'Everyone on the call must agree before sharing lines with Ask.';
         renderView();
         return;
       }
       const question = qBox.value.trim();
-      if (!question) { askError = 'Type a question about this recording.'; renderView(); return; }
+      if (!question) { askError = 'Type a question about this recording.'; redraw(); return; }
       const payloadLines = (viewSession.transcript || [])
         .filter(line => !isComputerLine(line))
         .map(line => ({ start: line.start, text: line.text }));
       asking = true;
       askError = '';
-      renderView();
       try {
         const payload = { question, lines: payloadLines, model: modelSel?.value || settings?.askModel };
-        if (viewSession.kind === 'call') payload.sessionId = viewSession.id;
+        if (item.kind === 'call') payload.sessionId = item.id;
+        if (item.kind === 'replay') {
+          Object.assign(payload, selectedFrame(detail.querySelector('video'), item));
+          payload.previous = (askThreads.get(item.id) || []).slice(-4).map(({ question, answer }) => ({ question, answer }));
+        }
+        redraw();
         const body = await request('/ask', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const list = askThreads.get(viewSession.id) || [];
-        list.push({ question, answer: body.answer, modelLabel: body.modelLabel || body.model });
-        askThreads.set(viewSession.id, list);
-        askDrafts.set(viewSession.id, '');
+        const list = askThreads.get(item.id) || [];
+        list.push({ question, answer: body.answer, modelLabel: body.modelLabel || body.model, at: payload.at });
+        askThreads.set(item.id, list);
+        if (askDrafts.get(item.id)?.trim() === question) askDrafts.delete(item.id);
       } catch (failure) {
-        askError = failure.message;
+        if (viewSession?.id === item.id) askError = failure.message;
       } finally {
         asking = false;
-        renderView();
+        redraw();
       }
     });
   }
-
-  const root = detail.querySelector('.fr-review');
-  if (root) disconnectReview = connectReview(root, viewSession, playClip, showStillAt, cueMedia);
-  scheduleAppTranscriptPoll();
 }
 
 let appTranscriptTimer = null;
@@ -2701,6 +2767,8 @@ async function openSavedSession(id) {
   if (location.hash !== `#${canonicalTarget}`) {
     history.replaceState(null, '', `#${canonicalTarget}`);
   }
+  // Replay is always a local review first, even with Suggest runs when I stop on.
+  if (loaded.kind === 'replay') return;
   if (isAnalyzableRecording(loaded) && !isActiveRecording(loaded) && detailModes.get(loaded.id) !== 'review') {
     detailModes.set(loaded.id, 'review');
     if (viewActive) {
@@ -2734,12 +2802,6 @@ async function openSavedSession(id) {
 }
 
 function showView(hash) {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  for (const id of ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times', 'calendar-view', 'feedback-view']) {
-    const el = $(id);
-    if (el) el.hidden = true;
-  }
   const section = $('recordings-view');
   section.hidden = false;
   viewActive = true;
@@ -2819,7 +2881,18 @@ function hideView() {
 
 function receive(detail) {
   if (!detail || typeof detail !== 'object') return;
-  if (detail.type === 'state') {
+  if (detail.type === 'replay-state') {
+    const previous = replay;
+    replay = detail;
+    if (detail.error && previous?.error !== detail.error) showToast(detail.error);
+    if (detail.shortcutError && previous?.shortcutError !== detail.shortcutError) showToast(detail.shortcutError);
+    if (detail.enabled !== previous?.enabled || detail.saving !== previous?.saving
+        || detail.error !== previous?.error || detail.shortcutError !== previous?.shortcutError
+        || detail.apps.map(app => app.id).join() !== previous?.apps.map(app => app.id).join()) {
+      renderHead();
+      renderCards();
+    }
+  } else if (detail.type === 'state') {
     const prevShortcutError = native.shortcutError;
     const nextShortcutError = typeof detail.shortcutError === 'string'
       ? detail.shortcutError
@@ -2996,6 +3069,7 @@ export function activate({ signal, base, commands, settings: registerSettings, v
         <p class="recordings-view-hint" data-feedback-shortcut-hint></p></div>
       <div class="recordings-view-actions">
         <orc-button variant="secondary" size="compact" data-feedback-view-setup>Set up</orc-button>
+        <orc-button variant="secondary" size="compact" data-feedback-view-replay hidden>${REPLAY_ICON}<span>Instant replay</span></orc-button>
         <orc-button variant="ghost" size="compact" data-feedback-call hidden>${CALL_ICON}Record a call</orc-button>
         <orc-button variant="primary" size="compact" data-feedback-voice-new hidden>${MIC_ICON}Record a voice note</orc-button>
       </div></header>
@@ -3012,6 +3086,7 @@ export function activate({ signal, base, commands, settings: registerSettings, v
     <div class="feedback-all" data-feedback-all>${allPageHtml()}</div>`;
   section.querySelector('[data-feedback-call]').onclick = () => openCallAudioFlow();
   section.querySelector('[data-feedback-view-setup]').onclick = () => openSetup();
+  section.querySelector('[data-feedback-view-replay]').onclick = openReplay;
   section.querySelector('[data-feedback-voice-new]').onclick = event => openVoiceDialog(event.currentTarget);
   section.querySelector('[data-feedback-show-hidden]').onclick = event => openHiddenWisprDialog(event.currentTarget);
   wireAllPage(section.querySelector('[data-feedback-all]'));
@@ -3053,6 +3128,7 @@ export function activate({ signal, base, commands, settings: registerSettings, v
     loadVoices(),
     request('/wispr').catch(() => ({ wispr: null })),
   ]).then(([, callBody, , wisprBody]) => {
+    if (signal.aborted) return;
     callSettings = callBody.callSettings;
     if (wisprBody?.wispr) wispr = { ...wispr, ...wisprBody.wispr };
     renderWisprHeader();
@@ -3084,6 +3160,7 @@ export function activate({ signal, base, commands, settings: registerSettings, v
   });
   commands(() => {
     const items = [
+      ...replayCommands(replay, openReplay, post),
       ...(bridge() && native.state === 'idle'
         ? [{ label: 'Open feedback recorder', sub: 'Show the floating Record button', keywords: ['feedback', 'record', 'recorder', 'recording', 'floating', 'button', 'open'], action: () => post({ type: 'openRecorder' }) }]
         : []),
@@ -3116,6 +3193,8 @@ export function activate({ signal, base, commands, settings: registerSettings, v
 
   return () => {
     configure(false);
+    $('feedback-replay-dialog')?.close();
+    replay = null;
     native = { state: 'idle', session: null, pause: null, error: '', shortcutError: '' };
     clearInterval(tick);
     stopVoice();
@@ -3138,6 +3217,9 @@ export function activate({ signal, base, commands, settings: registerSettings, v
     settingsPromise = null;
     voicesPromise = null;
     sessionsPromise = null;
+    replayDrafts.clear();
+    askDrafts.clear();
+    askThreads.clear();
     wisprAutoRefreshPromise = null;
     wisprAutoRefreshFailed = false;
     autoSummarizedIds.clear();

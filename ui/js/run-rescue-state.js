@@ -32,6 +32,9 @@ export function canRescueRun(meta = {}) {
   return true;
 }
 
+// The last switch, or the last turn, ended in a failure the form answers.
+export const rescueFailed = (meta = {}) => meta.sessionRescue?.state === 'failed' || meta.headlessTurn?.outcome === 'failed';
+
 export function rescueExpectedOwner(meta = {}) {
   const harness = meta.harness || (meta.sessionId ? 'claude' : '');
   const session = harness === 'claude' ? meta.sessionId : harness === 'codex' ? meta.codexThreadId : '';

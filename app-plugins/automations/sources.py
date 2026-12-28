@@ -1,10 +1,9 @@
 """Read-only inputs and local drafts. No model receives tools or credentials."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-import http.client
 import json
 import re
+import time
 
 import model_catalog
 import quick_claude
@@ -12,51 +11,26 @@ import quick_claude
 from . import github
 from .engine import parse, require
 
-LINEAR_QUERY = """query Changes($filter: IssueFilter!, $after: String) {
-  issues(first: 50, after: $after, filter: $filter, orderBy: updatedAt) {
-    pageInfo { hasNextPage endCursor }
-    nodes { identifier title url updatedAt state { name } assignee { name } project { name } }
-  }
-}"""
 
+class SetUp:
+    """Whether a service is set up, asked again only after a while: finding out
+    can start a program, and an open page asks every few seconds. One that is
+    not is asked about sooner, as somebody may be setting it up."""
 
-def linear_page(token, variables):
-    client = http.client.HTTPSConnection("api.linear.app", timeout=25)
-    try:
-        client.request("POST", "/graphql", json.dumps({"query": LINEAR_QUERY, "variables": variables}),
-                       {"Authorization": token, "Content-Type": "application/json"})
-        response = client.getresponse()
-        require(response.status == 200, "Linear could not load issues. Check access and rate limits.")
-        payload = json.loads(response.read())
-        require(not payload.get("errors"), "Linear could not read the selected issues.")
-        return payload["data"]["issues"]
-    finally:
-        client.close()
+    FOR, UNTIL_SET_UP = 60, 5
 
+    def __init__(self, ask):
+        self.ask, self.held = ask, (False, 0)
 
-def linear(store, key, step, read_secret):
-    token = read_secret("LINEAR_API_KEY")
-    require(token, "Save LINEAR_API_KEY in Orc’s Secrets to read Linear issues.")
-    until = datetime.now(timezone.utc)
-    since = store.get(key) or (until - timedelta(days=7)).isoformat()
-    field = "key" if step["scope"] == "team" else "name"
-    filters = {step["scope"]: {field: {"eq": step["value"]}},
-               "updatedAt": {"gt": since, "lte": until.isoformat()}}
-    cursor, rows = None, []
-    for _ in range(20):
-        page = linear_page(token, {"filter": filters, "after": cursor})
-        rows.extend(page["nodes"])
-        if not page["pageInfo"]["hasNextPage"]:
-            break
-        cursor = page["pageInfo"]["endCursor"]
-    else:
-        raise ValueError("Over 1,000 updates. Choose a narrower Linear project.")
-    lines = []
-    for item in rows:
-        owner = (item.get("assignee") or {}).get("name") or "Unassigned"
-        lines.append(f'{item["identifier"]} · {item["state"]["name"]} · {owner} · {item["title"]}\n{item["url"]}')
-    return {"result": f"{len(rows)} Linear issues updated" if rows else "No new Linear updates",
-            "output": "\n".join(lines), "cursor": until.isoformat()}
+    def __call__(self):
+        found, until = self.held
+        if time.monotonic() >= until:
+            try:
+                found = bool(self.ask())
+            except Exception:
+                found = False
+            self.held = found, time.monotonic() + (self.FOR if found else self.UNTIL_SET_UP)
+        return found
 
 
 def releases(store, key):

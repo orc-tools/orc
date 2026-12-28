@@ -13,9 +13,8 @@ when that differs.
 """
 import hashlib
 import threading
+from dataclasses import dataclass
 from typing import NamedTuple, Optional
-
-from keyed_locks import KeyedLocks
 
 
 class Bar(NamedTuple):
@@ -28,77 +27,112 @@ def version_of(body):
     return hashlib.sha256(body).hexdigest()[:16] if body else ""
 
 
+class Pending(NamedTuple):
+    stamp: object
+    done: threading.Event
+
+
+@dataclass(eq=False)
+class RunState:
+    """A new instance for each build, retaining the last bar until it finishes."""
+    bar: Optional[Bar] = None
+    pending: Optional[Pending] = None
+
+    def kept(self, stamp):
+        if stamp is not None and self.bar is not None and self.bar.stamp == stamp:
+            return self.bar
+        return None
+
+
 class PrebuiltBars:
     def __init__(self):
         self._lock = threading.Lock()
-        self._bars = {}
-        self._build_lock = KeyedLocks()
-
-    def _kept(self, run_id, stamp):
-        # A run with no stamp cannot be told apart from its earlier self.
-        if stamp is None:
-            return None
-        with self._lock:
-            bar = self._bars.get(run_id)
-        return bar if bar is not None and bar.stamp == stamp else None
-
-    def _build(self, run_id, stamp, build):
-        # The stamp is read before the build, so a change that lands while it
-        # runs leaves the result looking stale instead of current.
-        try:
-            body = build() or None
-        except Exception:
-            # Remembered as tried, so a broken run is not rebuilt every tick.
-            self._keep(run_id, Bar(stamp, None, ""))
-            raise
-        bar = Bar(stamp, body, version_of(body))
-        self._keep(run_id, bar)
-        return bar
-
-    def _keep(self, run_id, bar):
-        if bar.stamp is None:
-            return
-        with self._lock:
-            self._bars[run_id] = bar
+        self._runs = {}
 
     def built(self, run_id, stamp):
         """Whether a build already ran under this stamp, bar or no bar."""
-        return self._kept(run_id, stamp) is not None
+        with self._lock:
+            state = self._runs.get(run_id)
+            return state is not None and state.kept(stamp) is not None
 
     def building(self, run_id):
-        """Whether a build of this run is running now."""
-        return self._build_lock(run_id).locked()
+        """Whether the latest build of this run is still running."""
+        with self._lock:
+            state = self._runs.get(run_id)
+            return state is not None and state.pending is not None
+
+    def _load(self, run_id, stamp_of, build, *, refresh):
+        with self._lock:
+            first = state = self._runs.setdefault(run_id, RunState())
+        waited = False
+        while state is not None:
+            # Reading the queue can take time. If a newer build started during
+            # that read, sample again before deciding which build to replace.
+            stamp = stamp_of()
+            with self._lock:
+                latest = self._runs.get(run_id)
+                if latest is not state:
+                    state = latest
+                    continue
+                current = state.pending
+                # A completed build started after this call is fresh enough
+                # even for a version check. Never use its unfinished result.
+                if not refresh or (state is not first and current is None):
+                    bar = state.kept(stamp)
+                    if bar is not None and bar.body:
+                        return bar, None if waited and current is None else bar.version
+                if current is not None and current.stamp == stamp:
+                    pending = None
+                else:
+                    # A queued merge can draw without waiting for an old check.
+                    pending = Pending(stamp, threading.Event())
+                    self._runs[run_id] = RunState(state.bar, pending)
+                    if current is not None:
+                        current.done.set()
+            if pending is None:
+                current.done.wait()
+            else:
+                bar = self._build(run_id, pending, build)
+                if bar is not None:
+                    return bar, None
+            waited = True
+            with self._lock:
+                state = self._runs.get(run_id)
+        # The watcher dropped this run while it was being read or built.
+        return Bar(None, None, ""), None
+
+    def _build(self, run_id, pending, build):
+        """Return a bar only if this build still owns the run when it finishes."""
+        # A failed build still counts as tried for the watcher.
+        bar = Bar(pending.stamp, None, "")
+        try:
+            body = build() or None
+            bar = Bar(pending.stamp, body, version_of(body))
+        finally:
+            with self._lock:
+                state = self._runs.get(run_id)
+                owner = state is not None and state.pending is pending
+                if owner:
+                    state.pending = None
+                    state.bar = bar if pending.stamp is not None else None
+                pending.done.set()
+        return bar if owner else None
 
     def shown(self, run_id, stamp_of, build):
-        """The bar to draw, as `(body, version)`.
-
-        `version` is set only for a kept bar the caller did not just build:
-        the page should check that one. A build that offered no bar is never
-        drawn from the keep, so the next request builds again.
-        """
-        bar = self._kept(run_id, stamp_of())
-        if bar is not None and bar.body:
-            return bar.body, bar.version
-        with self._build_lock(run_id):
-            # A build that finished while this one waited is as fresh as its own.
-            stamp = stamp_of()
-            bar = self._kept(run_id, stamp)
-            if bar is None or not bar.body:
-                bar = self._build(run_id, stamp, build)
-        return bar.body, None
+        """Only a previously built bar needs a version check after drawing."""
+        bar, version = self._load(run_id, stamp_of, build, refresh=False)
+        return bar.body, version
 
     def fresh(self, run_id, stamp_of, build):
-        """Build now, keep the result, and return its version ("" for no bar).
-
-        Waits for a build already running and then builds again: the caller
-        wants a build that started after it asked.
-        """
-        with self._build_lock(run_id):
-            return self._build(run_id, stamp_of(), build).version
+        """Use a check that started after this call, even if one just finished."""
+        bar, _ = self._load(run_id, stamp_of, build, refresh=True)
+        return bar.version
 
     def keep_only(self, run_ids):
         """Forget every run not named, such as one that left the gate."""
         wanted = set(run_ids)
         with self._lock:
-            for run_id in set(self._bars) - wanted:
-                del self._bars[run_id]
+            for run_id in set(self._runs) - wanted:
+                state = self._runs.pop(run_id)
+                if state.pending is not None:
+                    state.pending.done.set()

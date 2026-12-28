@@ -147,9 +147,9 @@ function vaultPageState(detail, error = '', { inOrc = false } = {}) {
     turns: [...turns.slice(-VAULT_PAGE_TURNS), ...queued], error: String(error || ''),
   };
 }
-// What a page's message asks of Orc: {ask: text}, {stop: true} or {ready:
-// true}, or null for anything else. An ask is trimmed and must say something;
-// one too long to build is {tooLong: true}, so the page hears why. An ask
+// What a page's message asks of Orc: {ask: text}, {compose: item's id},
+// {stop: true} or {ready: true}, or null for anything else. An ask is trimmed
+// and must say something; one too long to build is {tooLong: true}, so the page hears why. An ask
 // carries the id its answer goes back with, when the page gave one.
 // What a page saved about itself: its changes, text under names (null
 // clears one), or null when the message holds none.
@@ -169,6 +169,9 @@ function vaultPageRequest(data) {
     const id = Number.isInteger(data.orcVaultAskId) ? { id: data.orcVaultAskId } : {};
     if (!text) return null;
     return text.length <= VAULT_PAGE_ASK_MAX ? { ask: text, ...id } : { tooLong: true, ...id };
+  }
+  if (typeof data.orcVaultCompose === 'string') {
+    return { compose: data.orcVaultCompose, ...(Number.isInteger(data.orcVaultAskId) ? { id: data.orcVaultAskId } : {}) };
   }
   if (data.orcVaultStop === true) return { stop: true };
   if (data.orcVaultReady === true) return { ready: true };
@@ -193,6 +196,36 @@ function vaultPageAnswer(id, error = '') {
 function vaultPageGesture({ active, sinceOrcInput, sinceShown }) {
   return !!active && Number(sinceOrcInput) > VAULT_GESTURE_MS && Number(sinceShown) > VAULT_GESTURE_MS;
 }
+// Opens New conversation filled in for one of the page's live items, in a
+// window of its own so the vault stays on screen; the user still starts it
+// there. `post` asks Orc for the item's prompt. A browser opens a window only
+// while the press is fresh, so it opens at once, empty, and is sent on once
+// Orc has answered.
+// Returns the error to tell the page, or '' and the address no window opened on.
+async function vaultCompose(item, { post, openNative, open = () => window.open('', '_blank') }) {
+  const opened = openNative ? null : open();
+  const result = await post(item);
+  const { project, prompt } = result.data;
+  const id = `vault-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  let error = result.ok && typeof prompt === 'string' ? '' : result.data.error || 'Orc could not open a new conversation. Try again.';
+  if (!error) {
+    try {
+      const { NEW_CONV_HANDOFF_KEY } = await import('/js/qa-dev-server.js');
+      localStorage.setItem(NEW_CONV_HANDOFF_KEY, JSON.stringify({ id, project: project || '', prompt }));
+    } catch { error = 'Orc could not hand this to a new conversation. Try again.'; }
+  }
+  if (error) {
+    opened?.close();
+    return { error, blocked: '' };
+  }
+  const url = `/#new?handoff=${encodeURIComponent(id)}`;
+  if (openNative) openNative(url);
+  else if (opened) opened.location.replace(url);
+  else return { error: VAULT_COMPOSE_BLOCKED, blocked: url };
+  return { error: '', blocked: '' };
+}
+const VAULT_COMPOSE_BLOCKED = 'Your browser stopped the new window. Press Open where Orc asks about it.';
+const VAULT_COMPOSE_PRESS = 'Orc opens a conversation only straight after you press a button in this page. Wait a few seconds and press it again.';
 // What the box held when the user last left this vault, kept per vault on
 // this browser so moving away and back does not lose it.
 const vaultDraftKey = slug => `orcVaultDraft:${slug}`;
@@ -257,5 +290,5 @@ function vaultPlaceNudge(at, key, home) {
 export {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultMoveSlug, vaultToolLabel,
   VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPermalink, vaultTrustsLink,
-  VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer, vaultKeepDraft, vaultQueue, vaultReadDraft,
+  VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer, VAULT_COMPOSE_PRESS, vaultCompose, vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

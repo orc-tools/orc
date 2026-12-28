@@ -29,6 +29,12 @@ Each address is a secret in the macOS Keychain (`ORC_CALENDAR_ICS_URL`, then
 `ORC_CALENDAR_ICS_URL_2` to `_10`) and never appears in a response, a log or
 the browser.
 
+## Who is in a meeting
+
+Orc uses the names of a meeting's guests only for its own work on this Mac: a
+vault page that preps for the meeting, an automation that filters by guest, and
+a Meetings block that lists today's. The Calendar view gets how many there are.
+
 ## Google sign-in is gone
 
 Calendar 2.0 removed Google sign-in and editing events from Orc. On its first

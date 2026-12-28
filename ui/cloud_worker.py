@@ -1,10 +1,10 @@
 """The user's Cloudflare Worker: where it is, how to
 reach it, and this machine's identity there.
 
-Usage stats, release version claims, vault sync, settings backup and the
-assistant all talk to the same Worker through this module. Two setups name
-it: a GitHub sign-in (``cloudAccount`` in config.json with its machine token,
-see ui/cloud_account.py) or the user's own token (``projectMemorySync`` with
+Usage stats, release version claims, vault sync and laptop links all talk to
+the same Worker through this module. Two setups name it: a GitHub sign-in from
+before Orc Connect (``cloudAccount`` in config.json with its machine token, see
+ui/cloud_account.py) or the user's own token (``projectMemorySync`` with
 ``ORC_PROJECT_MEMORY_SYNC_TOKEN``, set by ``orc-cloud configure``). The
 stored names keep their original spelling so existing setups keep working.
 """

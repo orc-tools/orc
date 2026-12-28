@@ -108,7 +108,7 @@ def default_state_dir(command):
             network = json.loads((root / "network.json").read_text())
         except (OSError, ValueError, TypeError):
             network = {}
-        if isinstance(network, dict) and network.get("mode") == "lan":
+        if isinstance(network, dict) and network.get("mode") == "lan" and network.get("enabled"):
             return root / "lan"
         try:
             host = json.loads((Path.home() / ".orc/connect/local.json").read_text())["registration"]["host"]
@@ -280,7 +280,7 @@ def main(argv=None):
             origin_host = "[%s]" % args.host if ":" in args.host else args.host
             origin = public_origin(args.public_url or "http://%s:%d" % (origin_host, args.port), allow_lan=args.lan)
             provider = OrcOAuthProvider(state_dir / "oauth.sqlite3", origin, origin + "/mcp",
-                                        owner_code_command=owner_code_command(args))
+                                        owner_code_command=owner_code_command(args), allow_lan=args.lan)
             app = create_http_app(bridge, provider, origin, allow_lan=args.lan)
             uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False, access_log=False,
                         ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile)

@@ -2,8 +2,10 @@
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -55,8 +57,12 @@ def git_env():
     return env
 
 
+def _repo_path(repo):
+    return Path(repo).expanduser()
+
+
 def git(repo, *args):
-    result = subprocess.run(['git', '-C', str(repo), *args], env=git_env(),
+    result = subprocess.run(['git', '-C', str(_repo_path(repo)), *args], env=git_env(),
                             capture_output=True, text=True, timeout=10)
     return result.stdout.strip() if result.returncode == 0 else ''
 
@@ -83,12 +89,54 @@ def installed_commit():
     return current.resolve().name if current.is_symlink() and current.exists() else ''
 
 
+def iso_utc(timestamp):
+    """Format an epoch timestamp as an ISO-8601 UTC string, or None."""
+    if not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool) or not math.isfinite(timestamp) or timestamp <= 0:
+        return None
+    try:
+        return datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def last_updated_at(repo=None):
+    """ISO-8601 UTC timestamp of when the running Orc was last updated."""
+    home = runtime_home()
+    current = home / 'current'
+    try:
+        st = os.lstat(current)
+        if st.st_mtime > 0:
+            formatted = iso_utc(st.st_mtime)
+            if formatted:
+                return formatted
+    except OSError:
+        pass
+    version_file = home / 'version.json'
+    try:
+        st = os.stat(version_file)
+        if st.st_mtime > 0:
+            formatted = iso_utc(st.st_mtime)
+            if formatted:
+                return formatted
+    except OSError:
+        pass
+    if repo:
+        try:
+            target = Path(repo).expanduser().resolve()
+            raw = git(target, 'log', '-1', '--format=%ct', 'HEAD')
+            if raw:
+                return iso_utc(int(raw))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def runtime_ref(repo):
     return os.environ.get('ORC_RUNTIME_REF') or git(repo, 'config', '--get', 'orc.runtimeRef') or 'refs/heads/main'
 
 
 def is_ancestor(repo, old, new):
-    return subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', old, new],
+    return subprocess.run(['git', '-C', str(_repo_path(repo)), 'merge-base', '--is-ancestor', old, new],
                           env=git_env(), capture_output=True).returncode == 0
 
 
@@ -120,6 +168,7 @@ _INPUTS_DIFFER = {}
 
 
 def inputs_differ(repo, old, new):
+    repo = _repo_path(repo)
     key = (str(repo), old, new)
     known = _INPUTS_DIFFER.get(key)  # one lookup: another thread may clear()
     if known is not None:
@@ -139,6 +188,7 @@ def inputs_differ(repo, old, new):
 def same_install(repo, old, new):
     """Whether two commits install the same files. Only trees that were both
     read count: an unreadable one never makes two commits the same."""
+    repo = _repo_path(repo)
     return not inputs_differ(repo, old, new) and _INPUTS_DIFFER.get((str(repo), old, new)) is False
 
 
@@ -147,7 +197,10 @@ _ORIG_INSTALLED_COMMIT = installed_commit
 _ORIG_READ_STATE = read_state
 _STATUS_CACHE = {}
 _STATUS_CACHE_LOCK = threading.Lock()
-STATUS_CACHE_SECONDS = 10.0
+STATUS_CACHE_SECONDS = 10
+# Everything a finished install's status is read from is in _status_stamp. The
+# other states also follow GitHub's branch, which is not.
+CURRENT_CACHE_SECONDS = 10 * 60
 
 
 def clear_status_cache():
@@ -179,13 +232,11 @@ def _git_dir_fast(repo):
     return None
 
 
-def _status_stamp(repo, git_dir, ref_path):
+def _status_stamp(git_dir, ref):
     rhome = runtime_home()
+    names = ('HEAD', 'config', 'packed-refs', 'reftable', *([ref] if ref.startswith('refs/') else []))
     return (
-        _optional_stat_key(git_dir / 'HEAD') if git_dir else None,
-        _optional_stat_key(git_dir / 'config') if git_dir else None,
-        _optional_stat_key(git_dir / 'packed-refs') if git_dir else None,
-        _optional_stat_key(git_dir / ref_path) if git_dir and ref_path else None,
+        *(_optional_stat_key(git_dir / name) for name in names if git_dir),
         _optional_stat_key(rhome / 'current', follow_symlinks=False),
         installed_commit(),
         _optional_stat_key(rhome / 'update.json'),
@@ -194,22 +245,31 @@ def _status_stamp(repo, git_dir, ref_path):
 
 def status(repo):
     repo = Path(repo).expanduser().resolve()
-    can_cache = (git is _ORIG_GIT and installed_commit is _ORIG_INSTALLED_COMMIT
-                 and read_state is _ORIG_READ_STATE)
-    cache_key = (str(repo), os.environ.get('ORC_RUNTIME_REF', ''), str(runtime_home()))
-    git_dir = _git_dir_fast(repo) if can_cache else None
-    now = time.monotonic()
-    if can_cache:
-        with _STATUS_CACHE_LOCK:
-            cached = _STATUS_CACHE.get(cache_key)
-        if cached is not None:
-            cached_at, cached_ref, cached_stamp, cached_result = cached
-            if (now - cached_at < STATUS_CACHE_SECONDS
-                    and _status_stamp(repo, git_dir, cached_ref) == cached_stamp):
-                return dict(cached_result)
+    if git is not _ORIG_GIT or installed_commit is not _ORIG_INSTALLED_COMMIT or read_state is not _ORIG_READ_STATE:
+        return _read_status(repo, runtime_ref(repo))
+    key = (str(repo), os.environ.get('ORC_RUNTIME_REF', ''), str(runtime_home()))
+    git_dir = _git_dir_fast(repo)
+    with _STATUS_CACHE_LOCK:
+        kept = _STATUS_CACHE.get(key)
+    if kept is not None:
+        until, ref, stamp, result = kept
+        if time.monotonic() < until and _status_stamp(git_dir, ref) == stamp:
+            return dict(result)
+    ref = runtime_ref(repo)
+    # Before the reads, so a commit that lands during them is seen next time.
+    stamp = _status_stamp(git_dir, ref)
+    result = _read_status(repo, ref)
+    hold = CURRENT_CACHE_SECONDS if result['state'] == 'current' else STATUS_CACHE_SECONDS
+    with _STATUS_CACHE_LOCK:
+        if len(_STATUS_CACHE) >= 16:
+            _STATUS_CACHE.clear()
+        _STATUS_CACHE[key] = (time.monotonic() + hold, ref, stamp, dict(result))
+    return result
+
+
+def _read_status(repo, ref):
     common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     primary = Path(common).parent.resolve() if common else None
-    ref = runtime_ref(repo)
     desired = git(repo, 'rev-parse', '--verify', ref + '^{commit}') if primary else ''
     installed = installed_commit()
     prior = read_state()
@@ -220,12 +280,6 @@ def status(repo):
               'recovery': shlex.join([str(repo / 'install.sh'), '--skip-health-checks'])}
     if not primary or primary != repo or not desired:
         result['reason'] = 'Updates require the primary checkout and its configured runtime ref.'
-        if can_cache:
-            ref_path = ref if ref.startswith('refs/') else ''
-            with _STATUS_CACHE_LOCK:
-                if len(_STATUS_CACHE) >= 16:
-                    _STATUS_CACHE.clear()
-                _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
         return result
     # A failed installer may already have switched current before rolling back.
     # Only its final success marker settles that attempt, not the pointer alone.
@@ -242,12 +296,6 @@ def status(repo):
         )
         if 'attemptedAt' in prior:
             result['attemptedAt'] = prior['attemptedAt']
-        if can_cache:
-            ref_path = ref if ref.startswith('refs/') else ''
-            with _STATUS_CACHE_LOCK:
-                if len(_STATUS_CACHE) >= 16:
-                    _STATUS_CACHE.clear()
-                _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
         return result
     outstanding = prior.get('state') in ('pending', 'installing', 'failed', 'blocked')
     if installed and not inputs_differ(repo, installed, desired) and not outstanding:
@@ -256,23 +304,17 @@ def status(repo):
         result['state'] = 'pending'
         result['reason'] = 'Committed updates have not finished installing.'
         if prior.get('desiredCommit') == desired and outstanding:
-            result.update({key: prior[key] for key in ('state', 'reason', 'attemptedAt', 'failures', 'waitingSince')
+            result.update({key: prior[key] for key in ('state', 'reason', 'attemptedAt', 'failures', 'waitingFor', 'waitingSince')
                            if key in prior})
     else:
         result['reason'] = 'No managed desktop release is installed.'
-    if can_cache:
-        ref_path = ref if ref.startswith('refs/') else ''
-        with _STATUS_CACHE_LOCK:
-            if len(_STATUS_CACHE) >= 16:
-                _STATUS_CACHE.clear()
-            _STATUS_CACHE[cache_key] = (time.monotonic(), ref_path, _status_stamp(repo, git_dir, ref_path), dict(result))
     return result
 
 
 def ignore_local_clutter(repo):
     """Python's __pycache__ and Finder's .DS_Store are not edits (local_clutter.py)."""
     import local_clutter
-    local_clutter.ignore(repo)
+    local_clutter.ignore(_repo_path(repo))
 
 
 def uncommitted(repo):
@@ -351,26 +393,27 @@ def defer_automatic(repo, current, now):
     if focused:
         since = current.get('waitingSince')
         pending['waitingSince'] = since if isinstance(since, (int, float)) and since <= now else now
-        reason = 'until no Orc window has had focus for a minute'
+        waiting_for, reason = 'focus', 'until no Orc window has had focus for a minute'
     else:
         pending.pop('waitingSince', None)
         if busy:
-            reason = 'for system load to drop'
+            waiting_for, reason = 'load', 'for system load to drop'
         elif batching:
-            reason = 'to group recent changes into one install'
+            waiting_for, reason = 'batch', 'to group recent changes into one install'
         else:
             return False
-    pending['reason'] = f'Waiting {reason}.'
+    pending.update(waitingFor=waiting_for, reason=f'Waiting {reason}.')
     if prior != pending:
         write_state(pending)
     print(f'orc: desktop update waits {reason}', flush=True)
     return True
 
 
-def check(repo, old='', retry=False, explicit=False):
+def check(repo, old='', retry=False, explicit=False, foreground=False):
     """Install the runtime branch's head when it differs from the installed
     release. Only `explicit` installs (orc-ui open, Sync, a public release
-    the reader chose) go ahead while someone is using Orc."""
+    the reader chose, Update now) go ahead while someone is using Orc.
+    `foreground` brings Orc.app back in front if the install reopens it."""
     repo = Path(repo).expanduser().resolve()
     common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     if not common:
@@ -415,6 +458,7 @@ def check(repo, old='', retry=False, explicit=False):
             return 0
         if not explicit and follows_main(repo) and defer_automatic(repo, current, time.time()):
             return 0
+        current.pop('waitingFor', None)
         current.pop('waitingSince', None)
         drift = installer_drift(repo, desired)
         if drift:
@@ -435,12 +479,13 @@ def check(repo, old='', retry=False, explicit=False):
         with (home / 'update.log').open('w+b') as log:
             try:
                 # A hook's GIT_INDEX_FILE would otherwise reach the restarted daemon.
-                # ORC_INSTALL_AUTOMATIC keeps Orc.app running unless its binary changed.
+                # ORC_INSTALL_AUTOMATIC keeps Orc.app running unless its binary changed;
+                # `foreground` reopens a changed one in front.
                 # ORC_INSTALL_COMMIT installs that commit as committed, so
                 # uncommitted files or another branch in the checkout never
                 # hold the update back.
                 result = subprocess.run([str(repo / 'install.sh'), '--skip-health-checks'],
-                                        cwd=repo, env={**git_env(), 'ORC_INSTALL_AUTOMATIC': '1',
+                                        cwd=repo, env={**git_env(), 'ORC_INSTALL_AUTOMATIC': 'foreground' if foreground else '1',
                                                        'ORC_INSTALL_COMMIT': desired},
                                         stdout=log, stderr=subprocess.STDOUT)
                 code = result.returncode
@@ -480,7 +525,7 @@ def installer_drift(repo, commit):
     """The installer files whose working-tree copy differs from `commit`'s:
     install.sh runs from the checkout, so an older branch's or a half-edited
     installer would otherwise run unattended."""
-    listed = subprocess.run(['git', '-C', str(repo), 'diff', '--name-only', commit, '--', *INSTALLER_FILES],
+    listed = subprocess.run(['git', '-C', str(_repo_path(repo)), 'diff', '--name-only', commit, '--', *INSTALLER_FILES],
                             env=git_env(), capture_output=True, text=True)
     if listed.returncode:
         return list(INSTALLER_FILES[:1])
@@ -506,7 +551,7 @@ def bare_url(url):
 
 
 def is_public_distribution(repo):
-    return (runtime_home() / 'current/distribution.json').exists() or (Path(repo) / 'distribution.json').exists()
+    return (runtime_home() / 'current/distribution.json').exists() or (_repo_path(repo) / 'distribution.json').exists()
 
 
 def record_refused(repo, target_commit, reason):
@@ -559,8 +604,9 @@ def release_signature_error(repo, commit=None):
 
 
 def distribution_source_error(repo, remote=None):
+    repo = _repo_path(repo)
     installed_manifest = runtime_home() / 'current/distribution.json'
-    manifest = Path(repo) / 'distribution.json'
+    manifest = repo / 'distribution.json'
     if not installed_manifest.exists() and not manifest.exists():
         return ''
     try:
@@ -604,6 +650,7 @@ def pull(repo, fetch=True):
     lost: a fast-forward, or for a checkout install a clean merge of GitHub's
     commits into its own. Returns why the branch stayed behind, or '' when
     nothing is left to pull."""
+    repo = _repo_path(repo).resolve()
     followed = runtime_branch(repo)
     if not followed:
         return ''
@@ -707,6 +754,7 @@ CONFLICT_COMMITS = 10
 def conflict_details(repo, local, upstream, files):
     """What New conversation needs to fix a conflict: the files, both heads
     and the commits on each side that touched them."""
+    repo = _repo_path(repo)
     def commits(since, until):
         return git(repo, 'log', '--no-merges', f'--max-count={CONFLICT_COMMITS}', '--format=%h %s',
                    f'{since}..{until}', '--', *files).splitlines()
@@ -723,7 +771,7 @@ def conflict_joined(repo, conflict):
 
 def merge_tree(repo, local, upstream):
     """Merge two commits in memory. Returns (tree, conflicted files, error)."""
-    merged = subprocess.run(['git', '-C', str(repo), 'merge-tree', '--write-tree', '--name-only',
+    merged = subprocess.run(['git', '-C', str(_repo_path(repo)), 'merge-tree', '--write-tree', '--name-only',
                              '--no-messages', local, upstream],
                             env=git_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True)
     lines = merged.stdout.strip().splitlines()
@@ -741,6 +789,7 @@ def rebuilt_merge(repo, local, upstream, name):
     Returns (commit, conflicted files, error). All three are empty when no
     generated file is involved and a plain merge will do; the files leave out
     the generated ones."""
+    repo = _repo_path(repo)
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)
@@ -794,6 +843,7 @@ def merge_commit(repo, local, upstream, name):
     """Merge `upstream` into `local` without touching the checkout.
     Returns (commit, '', None), or ('', why it could not merge, the
     conflict_details when files conflict)."""
+    repo = _repo_path(repo)
     branch = name.split('/', 1)[-1]
     commit, conflicts, error = rebuilt_merge(repo, local, upstream, name)
     if commit:
@@ -848,6 +898,7 @@ def move_branch(repo, ref, local, target, name):
     """Move `ref` from `local` to `target`, a commit that contains it. Where
     the branch is checked out, a fast-forward updates its files and keeps any
     uncommitted edit Git can keep; elsewhere only the ref moves."""
+    repo = _repo_path(repo)
     busy = busy_with(repo, ref)
     if busy:
         return f'{name} has new commits, but a rebase or bisect of {ref.removeprefix("refs/heads/")} is under way in {busy}.'
@@ -931,7 +982,7 @@ def remote_head(repo, remote, merge):
     """GitHub's head of `merge`, read without fetching: one short git
     request, not a call to GitHub's API. None when GitHub can't be reached."""
     try:
-        listed = subprocess.run(['git', '-C', str(repo), 'ls-remote', '--quiet', remote, merge],
+        listed = subprocess.run(['git', '-C', str(_repo_path(repo)), 'ls-remote', '--quiet', remote, merge],
                                 env=network_env(), stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, timeout=FETCH_SECONDS, start_new_session=True)
     except subprocess.TimeoutExpired:
@@ -948,6 +999,7 @@ def remote_head(repo, remote, merge):
 def follow_remote(repo, now):
     """The checkout install's once-a-minute look at GitHub. It fetches only
     when GitHub's branch moved, and backs off after failed looks."""
+    repo = _repo_path(repo)
     state = read_json(pull_state_path())
     due = state.get('nextAt')
     if isinstance(due, (int, float)) and now < due <= now + REMOTE_CHECK_MAX_SECONDS:
@@ -987,11 +1039,54 @@ def follow_remote(repo, now):
     return reason
 
 
+def check_remote_now(repo, now=None):
+    """Force an immediate upstream check for a checkout install, bypassing
+    nextAt backoff. Returns an error string, or '' when the check succeeded."""
+    now = time.time() if now is None else now
+    repo = Path(repo).expanduser().resolve()
+    followed = runtime_branch(repo)
+    if not followed:
+        clear_status_cache()
+        return ''
+    ref, branch, remote, merge = followed
+    head = remote_head(repo, remote, merge)
+    state = read_json(pull_state_path())
+    if head is None:
+        failures = state.get('failures') if type(state.get('failures')) is int else 0
+        failures += 1
+        wait = min(REMOTE_CHECK_SECONDS * 2 ** failures, REMOTE_CHECK_MAX_SECONDS)
+        write_json(pull_state_path(), {**state, 'checkedAt': now, 'nextAt': now + wait, 'failures': failures})
+        clear_status_cache()
+        return f'Could not reach {remote}.'
+    wait = REMOTE_CHECK_SECONDS
+    write_json(pull_state_path(), {**state, 'checkedAt': now, 'nextAt': now + wait, 'failures': 0})
+    if not head:
+        clear_status_cache()
+        return ''
+    tracking = git(repo, 'rev-parse', '--verify', f'{branch}@{{upstream}}')
+    local = git(repo, 'rev-parse', '--verify', ref)
+    if head == tracking and local and is_ancestor(repo, tracking, local):
+        set_pull_block(None)
+        clear_status_cache()
+        return ''
+    reason = pull(repo, fetch=head != tracking)
+    if reason and not pull_block():
+        state = read_json(pull_state_path())
+        failures = (state.get('failures') if type(state.get('failures')) is int else 0) + 1
+        write_json(pull_state_path(), {
+            **state,
+            'failures': failures,
+            'nextAt': now + min(REMOTE_CHECK_SECONDS * 2 ** failures, REMOTE_CHECK_MAX_SECONDS),
+        })
+    clear_status_cache()
+    return reason
+
+
 def release_check_due(repo, now):
     """Whether a public install should look for a release again. Opening
     Orc.app only starts the viewer, so a copy nobody opens from a terminal
     would otherwise never hear of one. A development checkout pulls by hand."""
-    if not (Path(repo) / 'distribution.json').is_file():
+    if not (_repo_path(repo) / 'distribution.json').is_file():
         return False
     marker = runtime_home() / 'release-check'
     try:
@@ -1115,16 +1210,18 @@ def release_auto_path():
     return runtime_home() / 'release-auto.json'
 
 
-def check_release_listing(now, fetch=fetch_latest_tag):
+def check_release_listing(now, fetch=fetch_latest_tag, force=False):
     """Ask for the public repository's latest release when the last answer
-    is an hour old. A failed ask keeps the release it knew."""
+    is an hour old (or immediately when force=True). A failed ask keeps the
+    release it knew. Returns the resulting listing dict, or None if not a
+    GitHub-hosted public install."""
     slug = github_slug(installed_source())
     if not slug:
-        return
+        return None
     prior = read_json(release_listing_path())
     checked = prior.get('checkedAt')
-    if prior.get('slug') == slug and isinstance(checked, (int, float)) and 0 <= now - checked < RELEASE_LISTING_SECONDS:
-        return
+    if not force and prior.get('slug') == slug and isinstance(checked, (int, float)) and 0 <= now - checked < RELEASE_LISTING_SECONDS:
+        return prior
     listing = {'slug': slug, 'checkedAt': now}
     try:
         tag = fetch(slug)
@@ -1134,6 +1231,7 @@ def check_release_listing(now, fetch=fetch_latest_tag):
         if prior.get('slug') == slug and release_tuple(prior.get('latest')):
             listing['latest'] = prior['latest']
     write_json(release_listing_path(), listing)
+    return listing
 
 
 def release_offer(now=None):
@@ -1225,9 +1323,9 @@ def background(repo):
     return check(repo, retry=True)
 
 
-def refresh(repo):
-    """Pull, then promote, so `orc-ui open` shows a PR merged on GitHub without
-    a manual pull first. Offline fetch failures may still promote an approved
+def refresh(repo, foreground=False):
+    """Pull, then promote, so `orc-ui open` and Update now bring in a PR merged
+    on GitHub without a manual pull first. Offline fetch failures may still promote an approved
     local revision; source boundary violations block both steps."""
     repo = Path(repo).expanduser().resolve()
     source_error = distribution_source_error(repo)
@@ -1237,7 +1335,7 @@ def refresh(repo):
     reason = pull(repo)
     if reason:
         print(f'orc: {reason}; opening the installed release', file=sys.stderr)
-    return check(repo, explicit=True)
+    return check(repo, explicit=True, foreground=foreground)
 
 
 def catch_up(repo, target, peer='The linked laptop'):
@@ -1284,20 +1382,28 @@ def catch_up(repo, target, peer='The linked laptop'):
 def checkout_state(repo):
     """What the per-laptop version badges show: where the primary checkout
     stands against GitHub as of its last fetch, and what is installed."""
+    import repo_state  # only the server asks this; an install must not need it
     repo = Path(repo).expanduser().resolve()
+    branches = repo_state.known(repo).ask('branch standing', lambda: branch_standing(repo))
+    update = status(repo)
+    git_dir = _git_dir_fast(repo)
+    return {**branches,
+            'dirty': bool(git(repo, 'status', '--porcelain', '--untracked-files=normal')),
+            'merging': bool(git_dir and (git_dir / 'MERGE_HEAD').exists()),
+            'installed': installed_commit(), 'update': update['state'], 'updateReason': update['reason'],
+            'waitingSince': update.get('waitingSince')}
+
+
+def branch_standing(repo):
+    """The part of checkout_state that holds until a branch moves."""
     ref = runtime_ref(repo)
     branch = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ''
     upstream = git(repo, 'rev-parse', '--abbrev-ref', f'{branch}@{{upstream}}') if branch else ''
     counts = git(repo, 'rev-list', '--left-right', '--count', f'{ref}...{upstream}').split() if upstream else []
     ahead, behind = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-    update = status(repo)
     return {'branch': branch, 'head': git(repo, 'rev-parse', '--verify', ref + '^{commit}'),
             'onBranch': bool(branch) and git(repo, 'symbolic-ref', '-q', 'HEAD') == ref,
-            'dirty': bool(git(repo, 'status', '--porcelain', '--untracked-files=normal')),
-            'merging': bool(git(repo, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')),
-            'upstream': upstream, 'ahead': ahead, 'behind': behind,
-            'installed': installed_commit(), 'update': update['state'], 'updateReason': update['reason'],
-            'waitingSince': update.get('waitingSince')}
+            'upstream': upstream, 'ahead': ahead, 'behind': behind}
 
 
 MERGE_LOCK_WAIT_SECONDS = 30
@@ -1314,7 +1420,7 @@ def merge_lock(repo):
         # A copy without the merge queue has no orc-merge-main to wait for.
         return contextlib.nullcontext()
     runs = Path(os.environ.get('ORC_RUNS_DIR', '~/.orc/runs')).expanduser()
-    path = merge_queue.lock_path(runs, repo)
+    path = merge_queue.lock_path(runs, _repo_path(repo).resolve())
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open('a+')
     deadline = time.monotonic() + MERGE_LOCK_WAIT_SECONDS
@@ -1333,7 +1439,7 @@ def _quiet(repo, *args, timeout=FETCH_SECONDS):
     # Hooks still run: post-merge reconciles VERSION and pre-push guards it.
     # The runtime check is deferred until the merge lock is released.
     try:
-        return subprocess.run(['git', '-C', str(repo), *args],
+        return subprocess.run(['git', '-C', str(_repo_path(repo)), *args],
                               env={**git_env(), 'GIT_TERMINAL_PROMPT': '0', 'ORC_DEFER_RUNTIME_CHECK': '1'},
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=timeout, start_new_session=True)
@@ -1430,7 +1536,7 @@ ARTIFACT_REASON = ('This copy has no Git checkout, so it cannot update itself. I
 
 def installed(repo, commit, artifact=False):
     """Publish provenance before a reconciled viewer can schedule a retry."""
-    write_state({'repo': '' if artifact else str(Path(repo).resolve()),
+    write_state({'repo': '' if artifact else str(_repo_path(repo).resolve()),
                  'desiredCommit': '' if artifact else commit, 'installedCommit': commit,
                  'state': 'current', 'reason': ARTIFACT_REASON if artifact else ''})
 
@@ -1444,6 +1550,7 @@ def main():
     parser.add_argument('--old', default='')
     parser.add_argument('--commit', default='')
     parser.add_argument('--artifact', action='store_true')
+    parser.add_argument('--foreground', action='store_true')
     parser.add_argument('--peer', default='The linked laptop')
     parser.add_argument('--result', default='')
     args = parser.parse_args()
@@ -1482,7 +1589,7 @@ def main():
         installed(args.repo, args.commit, artifact=args.artifact)
         return 0
     if args.action == 'refresh':
-        return refresh(args.repo)
+        return refresh(args.repo, foreground=args.foreground)
     if args.action == 'retry':
         return background(args.repo)
     return check(args.repo, args.old)

@@ -3,12 +3,14 @@
 
 gather   writes evals/facts.json, the deterministic facts per candidate under
          a blind letter, and evals/blind.json, which letter is which child.
+prepare  records the blind review and hands one combined build to Orc.
+test     runs an explicit targeted test against each candidate's recorded head.
 publish  checks a written report and the judge's verdict, saves the report as
          evals-report.md, records the verdict in meta.json's evals.verdict
          and settles the parent while its Chat stays open for follow-up
          questions.
 
-Both print one JSON object; exit 0 on success, 1 with {"error": ...}.
+Commands print one JSON object; exit 0 on success, 1 with {"error": ...}.
 """
 
 from __future__ import annotations
@@ -20,12 +22,20 @@ import os
 from pathlib import Path
 import random
 import re
+import shlex
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import batch_runner
+import run_checks
+import shots_freshness
+import staged_images
+import worktree_checkout
+from build_spec import artifact
 from run_lifecycle import Snapshot, write_meta
+from run_scratch import regular
 
 
 SETTLED = {"escalated", "complete", "merged", "merged-to-parent", "cancelled", "failed"}
@@ -143,6 +153,14 @@ def existing(path: Path):
     return str(path) if path.exists() else None
 
 
+def evidence_digest(runs, child_id):
+    if child_id:
+        try:
+            return artifact(runs / child_id, "delivery-authority.json", "evidence")["sha256"]
+        except (OSError, ValueError):
+            return None
+
+
 def candidate_facts(child: dict, runs: Path) -> dict:
     child_id = child.get("childRunId")
     child_dir = runs / child_id if child_id else None
@@ -208,6 +226,8 @@ def gather(run_dir: Path) -> dict:
                      orchestration=candidate.get("orchestration", evals.get("orchestration")) is True)
         letters[letter] = candidate_facts(child, runs)
         letters[letter]["prompt"] = candidate.get("prompt") or evals.get("prompt")
+        if evals.get("synthesis"):
+            entry["evidenceDigest"] = evidence_digest(runs, child.get("childRunId"))
     facts = {"schemaVersion": 2, "gatheredAt": now(), "prompt": evals.get("prompt"),
              "ownPrompts": any(candidate.get("prompt") for candidate in candidates.values()),
              "baseCommit": evals.get("baseCommit"),
@@ -259,6 +279,225 @@ def one_line(value, what: str) -> str:
     if len(value.strip()) > LINE_LIMIT:
         raise ValueError("%s is longer than %d characters" % (what, LINE_LIMIT))
     return value.strip()
+
+
+def round_inputs(run_dir, evals):
+    """Keep both rounds tied to the actual lineup, including failed launches."""
+    facts = read_json(run_dir / "evals" / "facts.json") or {}
+    letters = (read_json(run_dir / "evals" / "blind.json") or {}).get("letters", {})
+    rows = facts.get("candidates", {})
+    children = {child["index"]: child for child in evals["children"]}
+    if (not facts.get("allSettled") or set(letters) != set(rows)
+            or len(letters) != len(evals["candidates"]) or len(children) != len(letters)
+            or {entry["index"] for entry in letters.values()} != set(children)):
+        raise ValueError("Wait for every candidate, then run gather again.")
+    for letter, entry in letters.items():
+        child = children[entry["index"]]
+        child_id = child.get("childRunId")
+        if (entry["childRunId"] != child_id or rows[letter]["childRunId"] != child_id
+                or entry.get("evidenceDigest") != evidence_digest(run_dir.parent, child_id)
+                or not rows[letter]["settled"] or (child["state"] != "failed" and
+                    not settled(read_json(run_dir.parent / child_id / "meta.json")))):
+            raise ValueError("A candidate changed. Wait for it to settle and gather again.")
+    return letters, rows
+
+
+def implemented(row):
+    return row["launch"] == "launched" and (row.get("diff") or {}).get("files", 0) > 0
+
+
+def prepare(run_dir, path):
+    meta = Snapshot(parent_meta(run_dir))
+    evals = meta["evals"]
+    mix = evals.get("synthesis") or {}
+    if mix.get("state") != "reviewing" or evals.get("reportRequestedAt"):
+        raise ValueError("This eval is not waiting for a synthesis brief.")
+    letters, rows = round_inputs(run_dir, evals)
+    data = read_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("reviews"), dict) or set(data["reviews"]) != set(rows):
+        raise ValueError("Review every original by blind letter, including missing implementations.")
+    if type(data.get("ui")) is not bool:
+        raise ValueError("Set ui to true or false for the shared task.")
+    notes = {}
+    for letter, row in rows.items():
+        review = data["reviews"][letter]
+        if not isinstance(review, dict):
+            raise ValueError("Give a strength, weakness and decision for " + letter)
+        notes[letter] = {key: one_line(review.get(key), letter + " " + key)
+                         for key in ("strength", "weakness", "decision")}
+        notes[letter]["evidence"] = {key: row[key] for key in
+                                     ("prompt", "diffPatch", "prBody", "screenshots", "buildProof")}
+    lead = data.get("lead")
+    if sum(map(implemented, rows.values())) < 2:
+        mix.update(state="skipped", reason="Fewer than two originals produced an implementation.")
+    else:
+        if not isinstance(lead, str) or lead not in rows or not implemented(rows[lead]):
+            raise ValueError("Choose a lead letter with an implementation.")
+        brief = {"lead": lead, "reviews": notes, "strategy": one_line(data.get("strategy"), "strategy"),
+                 "ui": data["ui"], "baseCommit": evals["baseCommit"]}
+        write_atomic(run_dir / "evals" / "synthesis.json", json.dumps(brief, indent=2) + "\n")
+        mix.update(state="ready", lead=letters[lead]["index"], ui=data["ui"])
+    write_meta(run_dir / "meta.json", meta, caller="orc-evals-report")
+    return {"ok": True, "state": mix["state"]}
+
+
+def test_checkout(run_dir, meta, row):
+    """Use only this parent's own, clean, single-project Ship worktrees."""
+    if not implemented(row):
+        return None
+    child_id = row["childRunId"]
+    folder = run_dir.parent / child_id
+    child = read_json(folder / "meta.json") or {}
+    proof = (read_json(folder / "delivery-authority.json") or {}).get("buildProof") or []
+    project = meta.get("mainRepoPath")
+    cwd = child.get("repoPath")
+    if (not project or not cwd or child.get("parentRunId") != run_dir.name
+            or child.get("mainRepoPath") != project or child.get("remote")
+            or child.get("buildBaseCommit") != meta["evals"]["baseCommit"]
+            or len(proof) != 1 or not proof[0].get("head")
+            or Path(cwd).resolve() == Path(project).resolve()
+            or run_checks.repo_clean_head(cwd) != proof[0]["head"]):
+        return None
+    try:
+        if Path(cwd).resolve() not in worktree_checkout.listed_worktrees(Path(project)):
+            return None
+    except (OSError, worktree_checkout.WorktreeError):
+        return None
+    return cwd, proof[0]["head"]
+
+
+def compare_tests(run_dir, argv, unavailable):
+    meta = parent_meta(run_dir)
+    evals = meta["evals"]
+    if (evals.get("synthesis") or {}).get("state") != "building" or not evals.get("reportRequestedAt"):
+        raise ValueError("Wait for the combined candidate before testing.")
+    letters, rows = round_inputs(run_dir, evals)
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    if bool(unavailable) == bool(argv):
+        raise ValueError("Supply -- followed by the targeted test command, or --unavailable and a reason.")
+    target = run_dir / "evals" / "tests.json"
+    checks = read_json(target) or {}
+    if unavailable:
+        if checks.get("tests"):
+            raise ValueError("The completed checks already record the evidence.")
+        checks["unavailable"] = one_line(unavailable, "reason")
+    else:
+        # Only the judge's explicit argv goes to the runner. Never replay text
+        # from a candidate's proof, prompt or proposed synthesis.
+        command = shlex.join(argv)
+        trials = checks.setdefault("tests", {})
+        checks.pop("unavailable", None)
+        results = trials[command] = {}
+        for letter, row in sorted(rows.items()):
+            checkout = test_checkout(run_dir, meta, row)
+            result = {"index": letters[letter]["index"], "childRunId": row["childRunId"], "status": "unavailable"}
+            results[letter] = result
+            if not checkout:
+                continue
+            cwd, head = checkout
+            log = run_dir / "evals" / "tests" / (str(list(trials).index(command)) + "-" + letter + ".log")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            observed = batch_runner.run_watched(argv, cwd=cwd, stall_timeout=120, wall_timeout=600, log_path=log)
+            if test_checkout(run_dir, meta, row) == checkout:
+                result.update(head=head, status=observed["status"], exitCode=observed["exitCode"], log=str(log))
+    write_atomic(target, json.dumps(checks, indent=2) + "\n")
+    # The judge gets results by blind letter only. Keep identities and heads
+    # in the saved record so publish can detect changed or reassigned builds.
+    if unavailable:
+        return checks
+    return {"tests": {command: {letter: {key: trial[key] for key in ("status", "exitCode", "log") if key in trial}
+                                 for letter, trial in results.items()}}}
+
+
+def has_visual_proof(folder, head):
+    authority = read_json(folder / "delivery-authority.json") or {}
+    hands_on = authority.get("handsOn") or {}
+    try:
+        if (hands_on.get("state") != "ready" or
+                hands_on.get("shots") != artifact(folder, "shots/manifest.json", "shots")):
+            return False
+    except (OSError, ValueError):
+        return False
+    for entry in shots_freshness.entries(folder):
+        after = entry.get("after")
+        if not isinstance(after, str) or entry.get("head", head) != head:
+            continue
+        try:
+            with regular(folder / "shots", after) as (_, _, media):
+                header = media.read(64)
+        except (OSError, ValueError):
+            continue
+        if staged_images.image_type(header) or staged_images.video_type(header):
+            return True
+    return False
+
+
+def verify_comparison(run_dir, meta, verdict):
+    evals = meta["evals"]
+    mix = evals.get("synthesis")
+    if not mix:
+        return
+    if mix["state"] not in ("building", "skipped") or not evals.get("reportRequestedAt"):
+        raise ValueError("The combined candidate has not finished. Do not publish yet.")
+    letters, rows = round_inputs(run_dir, evals)
+    by_index = {entry["index"]: entry["scores"] for entry in verdict["candidates"]}
+    if set(by_index) != {entry["index"] for entry in letters.values()}:
+        raise ValueError("Score every original and the combined candidate.")
+    winner = verdict["winner"]
+    if any(entry["index"] == winner and not implemented(rows[letter]) for letter, entry in letters.items()):
+        raise ValueError("Only a candidate with an implementation can win.")
+    if mix["state"] == "skipped":
+        return
+    dimensions = set(DIMENSIONS if mix["ui"] else REQUIRED_DIMENSIONS)
+    if any(set(scores) != dimensions for scores in by_index.values()):
+        raise ValueError("Use the same dimensions for every candidate, including UI for a visual task.")
+    checks = read_json(run_dir / "evals" / "tests.json") or {}
+    trials = checks.get("tests", {})
+    if not trials and not checks.get("unavailable"):
+        raise ValueError("Run orc-evals-report test for the final comparison first.")
+    combined_wins = winner == mix["index"]
+    if combined_wins and not trials:
+        raise ValueError("The combined candidate cannot win without common test results.")
+    verdict["commonTests"] = []
+    for letter, row in rows.items():
+        at = letters[letter]["index"]
+        checkout = test_checkout(run_dir, meta, row) if trials else None
+        statuses = []
+        for results in trials.values():
+            result = results.get(letter, {})
+            current = (checkout and result.get("head") == checkout[1] and result.get("index") == at
+                       and result.get("childRunId") == row["childRunId"])
+            status = result.get("status") if current else None
+            if status == "passed" and result.get("exitCode") != 0:
+                status = "failed"
+            statuses.append(status)
+        ran = sum(status in ("passed", "failed") for status in statuses)
+        verdict["commonTests"].append({"index": at, "total": len(statuses), "ran": ran,
+                                       "passed": statuses.count("passed")})
+        if not implemented(row):
+            continue
+        if (combined_wins or winner == at) and ran != len(trials):
+            raise ValueError("Missing or stale test evidence for " + letter)
+        if winner == at and "failed" in statuses:
+            raise ValueError("The recommended candidate did not pass every common test.")
+        if combined_wins and mix["ui"] and not has_visual_proof(run_dir.parent / row["childRunId"], checkout[1]):
+            raise ValueError("Missing comparable visual evidence for " + letter)
+        if combined_wins and at == winner and not row["buildProof"]:
+            raise ValueError("Missing Build proof for the combined candidate.")
+    if not combined_wins:
+        return
+    totals = {}
+    for letter, row in rows.items():
+        if not implemented(row):
+            continue
+        at = letters[letter]["index"]
+        scores = [item["score"] for item in by_index[at].values()]
+        if "unknown" in scores:
+            raise ValueError("A combined win needs evidence for every dimension of " + letter)
+        totals[at] = sum(scores)
+    if any(total >= totals[winner] for at, total in totals.items() if at != winner):
+        raise ValueError("The combined candidate needs a clear advantage over every original.")
 
 
 def read_verdict(run_dir: Path, path: Path) -> dict:
@@ -323,6 +562,7 @@ def publish(run_dir: Path, report: Path, verdict_path: Path) -> dict:
     meta = Snapshot(meta)
     validate_report(text, meta["evals"].get("children") or [])
     verdict = read_verdict(run_dir, verdict_path)
+    verify_comparison(run_dir, meta, verdict)
     write_atomic(run_dir / "evals-report.md", text if text.endswith("\n") else text + "\n")
     meta["evals"]["reportPublishedAt"] = now()
     meta["evals"]["verdict"] = verdict
@@ -337,6 +577,13 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     gather_parser = commands.add_parser("gather")
     gather_parser.add_argument("--run-dir", required=True, type=Path)
+    prepare_parser = commands.add_parser("prepare")
+    prepare_parser.add_argument("--run-dir", required=True, type=Path)
+    prepare_parser.add_argument("--brief", required=True, type=Path)
+    test_parser = commands.add_parser("test")
+    test_parser.add_argument("--run-dir", required=True, type=Path)
+    test_parser.add_argument("--unavailable")
+    test_parser.add_argument("argv", nargs=argparse.REMAINDER)
     publish_parser = commands.add_parser("publish")
     publish_parser.add_argument("--run-dir", required=True, type=Path)
     publish_parser.add_argument("--report", required=True, type=Path)
@@ -344,8 +591,15 @@ def main(argv=None) -> int:
                                 help="the judge's winner, reason and rubric scores, by blind letter")
     args = parser.parse_args(argv)
     try:
-        result = gather(args.run_dir.resolve()) if args.command == "gather" \
-            else publish(args.run_dir.resolve(), args.report, args.verdict)
+        run_dir = args.run_dir.resolve()
+        if args.command == "gather":
+            result = gather(run_dir)
+        elif args.command == "prepare":
+            result = prepare(run_dir, args.brief)
+        elif args.command == "test":
+            result = compare_tests(run_dir, args.argv, args.unavailable)
+        else:
+            result = publish(run_dir, args.report, args.verdict)
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

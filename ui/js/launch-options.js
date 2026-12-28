@@ -1,5 +1,5 @@
 import { esc } from './dom-text.js';
-import { claudeSignedIn, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessTakesEffort, harnessTakesFast, knownHarness } from './harnesses.js';
+import { claudeSignedIn, codexSignedIn, enabledHarnesses, harnessEffortLevels, harnessTakesEffort, harnessTakesFast, knownHarness, localLaunch } from './harnesses.js';
 import { modelLabel } from './run-presentation.js';
 
 const CORE_AGENT_OPTIONS = [
@@ -112,10 +112,6 @@ function claudeModelChoice(saved, fallback) {
   };
 }
 export const qaChatChoice = ui => claudeModelChoice(ui?.qaChat, QA_CHAT_DEFAULT);
-// The model and effort that plan a review's comments in the background
-// (ui/pr_proactive.py), saved as `ui.proactivePlanningModel`.
-export const PROACTIVE_PLANNING_DEFAULT = { model: 'claude-opus-5-5', effort: 'medium' };
-export const proactivePlanningChoice = ui => claudeModelChoice(ui?.proactivePlanningModel, PROACTIVE_PLANNING_DEFAULT);
 // What Review in Orc starts on, saved as `ui.prReview`. The Pull requests
 // plugin's backend reads the same setting (REVIEW_DEFAULT in its backend.py). A
 // model only means something on its own agent, so the two are read together.
@@ -125,13 +121,6 @@ export function prReviewChoice(ui) {
   const named = value => typeof value === 'string' && value.trim() !== '';
   if (!named(saved?.agent) || !named(saved?.model)) return { ...PR_REVIEW_DEFAULT };
   return { agent: saved.agent.trim(), model: saved.model.trim(), effort: named(saved.effort) ? saved.effort : PR_REVIEW_DEFAULT.effort };
-}
-// Proactive planning (ui/pr_proactive.py): whether Orc plans a review's
-// comments as soon as they land, and on which model. index.html's
-// ORC_PROACTIVE_PLANNING holds it when not the default, off on Opus 5.5 at
-// medium effort, and a Settings save or the menu's switch keeps it current.
-export function proactivePlanning(value = globalThis.ORC_PROACTIVE_PLANNING) {
-  return { on: value?.on === true, ...claudeModelChoice(value, PROACTIVE_PLANNING_DEFAULT) };
 }
 // A harness's own modes may pick their effort; the launch refuses one on those.
 export const launchTakesEffort = launch => harnessTakesEffort(launch?.agent, launch?.model);
@@ -244,10 +233,6 @@ export function sessionModelBadge(meta, session = {}) {
 // The bolts after a session's model and effort; nothing at standard speed.
 export const sessionSpeedHtml = speedName => (speedName
   ? `<span class="chat-session-speed" role="img" aria-label="${speedName}">${boltIcon().repeat(speedName === 'Ultrafast' ? 2 : 1)}</span>` : '');
-// The badge markup shared by Chat and plan-page composers: text in its own
-// shrinking span so it ellipsizes while any speed bolts stay pinned beside it.
-export const sessionModelBadgeHtml = badge => (badge?.text
-  ? `<span class="chat-session-label">${esc(badge.text)}</span>` : '') + sessionSpeedHtml(badge?.speedName);
 
 const SESSION_CARET_SVG = '<svg class="chat-session-caret" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -272,7 +257,7 @@ export function sessionModelPillHtml(meta, session = {}, { markFor } = {}) {
 
 // Each core agent's auto mode. Keys only: serve.py's NEW_CONV_PERMISSION_MODES owns the flags.
 const AUTO_PERMISSION_MODES = { claude: 'auto', codex: 'fullAuto' };
-// Settings' Offer the permissions switch: off until someone turns it on, so a
+// Permissions in the composer: off until someone turns it on, so a
 // new user's runs all use the default. serve.py's offers_permission_switch()
 // reads the same rule.
 export const offersPermissionSwitch = ui => ui?.offerPermissionSwitch === true;
@@ -284,17 +269,6 @@ export const launchTakesPermissions = (agent, source = globalThis) => source.ORC
 export const permissionPreference = value => value === 'bypass' ? 'bypass' : 'auto';
 export const permissionDefaultSkips = (source = globalThis) => permissionPreference(source.ORC_PERMISSION_DEFAULT) === 'bypass';
 export const launchPermissionMode = (agent, skip) => skip ? 'bypass' : AUTO_PERMISSION_MODES[agent];
-// Ultra is Codex-only and depends on the model, so a proposal's setup offers up to Max.
-export const PROPOSAL_EFFORT_OPTIONS = NC_EFFORT_OPTIONS.filter(([key]) => key !== 'ultra' && key !== 'persistent');
-export const proposalEffortOptions = (agent, model = null) => {
-  const levels = harnessEffortLevels(agent, model);
-  return levels ? PROPOSAL_EFFORT_OPTIONS.filter(([key]) => levels.includes(key)) : PROPOSAL_EFFORT_OPTIONS;
-};
-export const proposalEffortFor = (agent, effort, fallback = NC_DEFAULT_EFFORT, model = null) => {
-  const options = proposalEffortOptions(agent, model);
-  if (options.some(([key]) => key === effort)) return effort;
-  return options.some(([key]) => key === fallback) ? fallback : options[0][0];
-};
 
 export function launchEffortLevels(capabilities, agent, model) {
   const support = capabilities?.codex;
@@ -327,7 +301,24 @@ function rememberLaunchChoice(key, choices, value, storage = browserLaunchStorag
   return true;
 }
 
+// The composer remembered an agent that only takes whole runs now: remember
+// the model it ran, on that model's own agent.
+function keepCloudChoiceHere(storage) {
+  try {
+    const saved = storage.getItem('orcNewConvAgent');
+    if (!knownHarness(saved)?.cloud) return;
+    const mode = storage.getItem(`orcNewConvModel:${saved}`);
+    const { agent, model } = localLaunch({ agent: saved, model: mode });
+    if (agent === saved) return;
+    const effort = storage.getItem(`orcNewConvEffort:${saved}:${mode}`);
+    storage.setItem('orcNewConvAgent', agent);
+    storage.setItem(`orcNewConvModel:${agent}`, model);
+    if (effort) storage.setItem(`orcNewConvEffort:${agent}:${model}`, effort);
+  } catch { /* Without storage there is no saved choice to keep. */ }
+}
+
 export function ncSavedAgent(storage = browserLaunchStorage, externalRuns = false) {
+  keepCloudChoiceHere(storage);
   return savedLaunchChoice('orcNewConvAgent', ncAgents(externalRuns), ncAgents(externalRuns)[0] || null, storage);
 }
 
@@ -373,6 +364,32 @@ export function normalizeAgentAccounts(accounts) {
   return normalized;
 }
 
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+
+function nameNumber(account, agent) {
+  if ((agent === 'claude' && account === '.claude') || (agent === 'codex' && account === '.codex')) return 1;
+  const suffix = /^\.(?:claude|codex)-(.+)$/.exec(account)?.[1].toLowerCase();
+  if (!suffix) return null;
+  if (/^\d+$/.test(suffix)) return Number(suffix) || null;
+  const word = NUMBER_WORDS.indexOf(suffix);
+  return word < 0 ? null : word + 1;
+}
+
+// One unnamed or duplicate number would make two buttons ambiguous, so the
+// whole list falls back to its order, which is the order accounts were added.
+export function accountNumbers(accounts, agent) {
+  const named = accounts.map(account => nameNumber(account, agent));
+  const usable = named.every(Boolean) && new Set(named).size === named.length;
+  return usable ? named : accounts.map((_, index) => index + 1);
+}
+
+// Each account as a list of choices names it: its number, then the name it was given.
+export function accountChoices(accounts, names, agent) {
+  const numbers = accountNumbers(accounts, agent);
+  return accounts.map((account, index) => ({ account, number: numbers[index], name: names?.[account],
+    label: `Account ${numbers[index]}${names?.[account] ? ` · ${names[account]}` : ''}` }));
+}
+
 const agentAccountStorageKey = agent => (agent === 'claude' ? 'orcClaudeAccount' : `orcAccount:${agent}`);
 
 export function ncSavedAgentAccount(agent, accounts, storage = browserLaunchStorage) {
@@ -385,20 +402,6 @@ export function rememberAgentAccount(agent, account, accounts, storage = browser
   return rememberLaunchChoice(agentAccountStorageKey(agent), list, account, storage);
 }
 
-// The ticket page has no account control, so its launches reuse the account
-// chosen in the composer.
-export function ncSavedClaudeAccount(accounts, storage = browserLaunchStorage) {
-  return ncSavedAgentAccount('claude', accounts, storage);
-}
-
-export function rememberClaudeAccount(account, accounts, storage = browserLaunchStorage) {
-  return rememberAgentAccount('claude', account, accounts, storage);
-}
-
 export function ncLaunchBackend(config) {
   return { backend: 'headless', available: config?.headlessAvailable === true };
-}
-
-export function ncLaunchUnavailableReason(backend) {
-  return 'The agent CLI was not found';
 }

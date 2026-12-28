@@ -32,6 +32,18 @@ _CODEX_PERMISSION_FLAGS = (
 _FLAG_PREFIX_TOKENS = ("--permission-mode", "--dangerously-skip-permissions")
 
 
+def codex_no_tools_args():
+    # A read-only sandbox alone leaves connectors, hooks and web search available.
+    disabled = ("shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent",
+                "multi_agent_v2", "computer_use", "browser_use", "image_generation",
+                "view_image", "code_mode_host", "skill_mcp_dependency_install", "goals")
+    return [*args_for_meta({"launchPermissionMode": "readOnly"}, "codex"),
+            "--ephemeral", "--ignore-user-config", "--ignore-rules",
+            "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+            "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0",
+            *(arg for feature in disabled for arg in ("--disable", feature))]
+
+
 def _flag_matches(item: str, flag: str) -> bool:
     return item == flag or (flag.startswith("--") and item.startswith(flag + "="))
 

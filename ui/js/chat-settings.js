@@ -1,10 +1,10 @@
 // Settings a chat changed (ui/chat_settings.py), followed by every open page.
-// The assistant's chat and a run's Chat change a setting the user plainly asked for;
-// the host bumps a revision, and this page polls it. On a new revision it
-// applies the browser settings the host holds (Factory visuals, animations,
-// send-offs), pulls the host theme and re-reads config.json. A flip of one of
-// those browser settings in this page's own Settings goes up to the host, so
-// every other browser and device follows it too.
+// A run's Chat changes a setting the user plainly asked for; the host bumps a
+// revision, and this page polls it. On a new revision it applies the browser
+// settings the host holds (animations, send-offs), pulls the host theme and
+// re-reads config.json. A flip of one of those browser settings in this page's
+// own Settings goes up to the host, so every other browser and device follows
+// it too.
 
 import { applyUiConfig } from './panel-navigation.js';
 import { afterFirstPaint } from './core.js';
@@ -12,6 +12,7 @@ import { fetchConfigData } from './config-data.js';
 import { isStyleLoaded } from './lazy-css.js';
 import { pullHostTheme } from './host-theme.js';
 import { animationsOff, onReducedMotionChange, setAnimationsOff } from './motion.js';
+import { HOME_PREF_SPECS, homePref, onHomePrefsChange, setHomePref } from './home-prefs.js';
 import { onSendOffsChange, sendOffsEnabled, setSendOffsEnabled } from './send-offs-state.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
@@ -20,6 +21,10 @@ const POLL_SSE_MS = 30000;
 const BROWSER = {
   animations: { read: () => !animationsOff(), write: on => setAnimationsOff(!on), fallback: () => window.ORC_HOST_ANIMATIONS_OFF !== true },
   sendOffs: { read: sendOffsEnabled, write: setSendOffsEnabled, fallback: () => false },
+  ...Object.fromEntries(Object.entries(HOME_PREF_SPECS).map(([key, spec]) => [
+    key,
+    { read: () => homePref(key), write: on => setHomePref(key, on), fallback: () => spec.defaultValue },
+  ])),
 };
 
 let rev = null;
@@ -130,6 +135,7 @@ export function startChatSettings() {
   for (const key of Object.keys(BROWSER)) sent[key] = BROWSER[key].read();
   onReducedMotionChange(() => pushLocal('animations'));
   onSendOffsChange(() => pushLocal('sendOffs'));
+  onHomePrefsChange(key => { if (key && key in BROWSER) pushLocal(key); });
   onLiveEvent('chat-settings', () => poll({ force: true }));
   if (typeof afterFirstPaint === 'function') afterFirstPaint(() => poll());
   else poll();

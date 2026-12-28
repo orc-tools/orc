@@ -177,6 +177,7 @@ function slowerHtml(ctx) {
     <p class="act-hint">Checks whose typical time over the last ${SLOWER_WINDOW_DAYS} days is at least ${SLOWER_BY}% longer than the ${SLOWER_WINDOW_DAYS} days before, with ${SLOWER_MIN_RUNS} or more timed runs on each side.</p></div></div>`;
   const body = items.length
     ? `<ul class="act-flags">${items.map((item, index) => `<li><p><b>${esc(item.label)}</b> in ${esc(item.project.label)} now typically takes <b>${formatShortDuration(item.recent)}</b>, up from ${formatShortDuration(item.before)}. ${changeHtml(item.change)} slower</p>
+        ${index === 0 ? '<img src="/assets/persona/pip.webp" alt="" width="112" height="72">' : ''}
         <button type="button" class="settings-btn-inline" data-speedup="${index}" data-focus="speedup:${esc(item.key)}">Start a run to speed it up</button></li>`).join('')}</ul>`
     : `<p class="act-plot-empty act-flags-none">${ctx.checksLoaded ? 'No check has slowed down. Checks show here once they run a quarter longer than the month before.' : 'Reading check times…'}</p>`;
   return `<section class="act-panel act-slower" aria-labelledby="act-slower-title">${head}${body}</section>`;
@@ -202,15 +203,12 @@ function checkRowsHtml(ctx) {
 function spendHtml(ctx) {
   const spend = ctx.checks.spend;
   const bars = items => items.map(item => `<li><span>${esc(item.name)}</span><b>${esc(item.value)}</b><div class="act-cost-bar" aria-hidden="true"><i style="width:${f(item.share * 100)}%"></i></div></li>`).join('');
-  const head = '<div><h3 id="act-spend-title">Where the time went</h3><p class="act-hint">Time agents spent waiting on checks.</p></div>';
+  const head = `<div><h3 id="act-spend-title">Where the time went</h3><p class="act-hint">Time agents spent waiting on checks${spend.total ? `, ${formatShortDuration(spend.perRun)} in a typical run` : ''}.</p></div>`;
   if (!spend.total) return `<section class="act-panel act-costs" aria-labelledby="act-spend-title">${head}<p class="act-plot-empty">${ctx.checksLoaded ? 'No check times recorded here yet.' : 'Reading check times…'}</p></section>`;
   const checks = spend.checks.map(item => ({ name: `${item.label} · ${item.project.label}`, value: formatTotal(item.seconds), share: item.share }));
   const ended = spend.ended.map(item => ({ name: { pass: 'Passed', skip: 'Skipped', fail: 'Failed' }[item.status], value: item.count.toLocaleString('en-GB'), share: item.share }));
   return `<section class="act-panel act-costs" aria-labelledby="act-spend-title">${head}
-    <div class="act-cost-total">${formatTotal(spend.total)}</div>
-    <div class="act-cost-foot">${formatShortDuration(spend.perRun)} in a typical run that ran checks</div>
-    <p class="act-cost-group" id="act-spend-checks">By check</p>
-    <ul class="act-cost-list" aria-labelledby="act-spend-checks">${bars(checks)}${spend.more ? `<li><span>${plural(spend.more, 'other check')}</span></li>` : ''}</ul>
+    <ul class="act-cost-list" aria-label="Time by check">${bars(checks)}${spend.more ? `<li><span>${plural(spend.more, 'other check')}</span></li>` : ''}</ul>
     <p class="act-cost-group" id="act-spend-ended">How they ended</p>
     <ul class="act-cost-list" aria-labelledby="act-spend-ended">${bars(ended)}</ul>
   </section>`;
@@ -218,12 +216,13 @@ function spendHtml(ctx) {
 
 export function verificationHtml(ctx) {
   const data = ctx.checks.figures;
-  const versus = (delta, otherwise) => ctx.versus(ctx.deltaHtml(...delta), otherwise);
+  const versus = (delta, otherwise) => ctx.deltaHtml(...delta) || otherwise;
+  const points = change => (Math.abs(change) === 1 ? ' pt' : ' pts');
   const figures = `<section class="act-figures act-figures-flat" aria-label="Verification figures">
-    ${ctx.figureHtml('Checks run', data.checks.value.toLocaleString('en-GB'), '', versus([data.checks.change], `In ${plural(data.runs, 'run')}`), [])}
-    ${ctx.figureHtml('Passed', data.passed.value.toLocaleString('en-GB'), data.checks.value ? percent(data.passed.share) : '', versus([data.passed.change, { goodWhen: 'up', unit: ' pts' }], 'Skips count as not passed'), [])}
-    ${ctx.figureHtml('Time verifying', data.time.timed ? formatTotal(data.time.value) : '—', data.time.share !== null && data.time.timed ? `${percent(data.time.share)} of agent time` : '', versus([data.time.change], `Across ${plural(data.time.timed, 'timed check')}`), [])}
-    ${ctx.figureHtml('Typical check', data.typical.timed ? formatShortDuration(data.typical.value) : '—', '', versus([data.typical.change, { goodWhen: 'down' }], 'Median time a check took'), [])}
+    ${ctx.figureHtml('Checks run', data.checks.value.toLocaleString('en-GB'), '', versus([data.checks.change, data.checks.before?.toLocaleString('en-GB')], `In ${plural(data.runs, 'run')}`), [])}
+    ${ctx.figureHtml('Passed', data.passed.value.toLocaleString('en-GB'), data.checks.value ? percent(data.passed.share) : '', versus([data.passed.change, percent(data.passed.before), { goodWhen: 'up', unit: points(data.passed.change) }], 'Skips count as not passed'), [])}
+    ${ctx.figureHtml('Time verifying', data.time.timed ? formatTotal(data.time.value) : '—', data.time.share !== null && data.time.timed ? `${percent(data.time.share)} of agent time` : '', versus([data.time.change, formatTotal(data.time.before)], `Across ${plural(data.time.timed, 'timed check')}`), [])}
+    ${ctx.figureHtml('Typical check', data.typical.timed ? formatShortDuration(data.typical.value) : '—', '', versus([data.typical.change, formatShortDuration(data.typical.before), { goodWhen: 'down' }], 'Median time a check took'), [])}
   </section>`;
   const picked = ctx.checks.picked;
   const history = picked ? `<section class="act-panel act-history" aria-labelledby="act-history-title">

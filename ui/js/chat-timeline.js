@@ -1,3 +1,4 @@
+import { firstOffsetAfter } from './vertical-offsets.js';
 import { knownHarness } from './harnesses.js';
 import { hintedLabel, shortcutHint } from './shortcuts.js';
 // orc-ui: Chat timeline rules. Turns the items GET /api/runs/<id>/chat reads
@@ -123,7 +124,7 @@ export function planSummary(text) {
 
 // A message that reached the agent mid-turn (steer) joins that turn.
 // A silent handoff starts the replacement session's turn without drawing a user bubble.
-const startsTurn = item => (item.kind === 'user' && !item.steer)
+export const startsTurn = item => (item.kind === 'user' && !item.steer)
   || (item.kind === 'notice' && item.turn === true)
   || item.kind === 'handoff';
 const endsTurn = item => item.kind === 'turn-end' || item.kind === 'interrupt';
@@ -151,25 +152,6 @@ export function chatWorking({ items = [], sessionRunning = false, sessionIdle = 
   const prompt = [...items].reverse().find(startsTurn);
   const at = prompt && Date.parse(prompt.at);
   return Number.isFinite(at) && now - at < FRESH_PROMPT_MS;
-}
-
-export function splitTurns(items) {
-  const turns = [];
-  let turn = { prompt: null, body: [] };
-  for (const item of items) {
-    if (item.kind === 'model-switch') {
-      if (turn.prompt || turn.body.length) turns.push(turn);
-      turns.push({ divider: item, prompt: null, body: [] });
-      turn = { prompt: null, body: [] };
-    } else if (startsTurn(item)) {
-      if (turn.prompt || turn.body.length) turns.push(turn);
-      turn = { prompt: item, body: [] };
-    } else {
-      turn.body.push(item);
-    }
-  }
-  if (turn.prompt || turn.body.length) turns.push(turn);
-  return turns;
 }
 
 // Per path, summed across a turn's edits.
@@ -244,7 +226,7 @@ export function publishedMediaImages(body) {
 
 // A media path Chat, PR bodies, or rendered documents can open in Assets:
 // local `file://` URLs unwrap to their path, while web/unsafe URLs, shell
-// command snippets, traversal (`..` / `.git`), and bare filenames (unless
+// commands, traversal (`..` / `.git`), and bare filenames (unless
 // `allowBare` is explicitly requested to match a run/diff file) are ignored.
 export function mediaReferencePath(value, { allowBare = false } = {}) {
   if (typeof value !== 'string') return null;
@@ -292,6 +274,7 @@ export function diffFiles(patch) {
     } else if (!file) {
       continue;
     } else if (!inHunk && line.startsWith('deleted file mode')) {
+      if (/(^|\/)readme\.md$/i.test(file.path)) file.deleted = true;
       if (file.media && /^deleted file mode 100(?:644|755)$/.test(line)) file.removed = true;
       else delete file.media;
     } else if (!inHunk && file.removed && line.startsWith('index ')) {
@@ -810,6 +793,7 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //                  stepped the launch's permission mode down
 //   answer         a published answer.md, the reply to show when the
 //                  conversation itself cannot be read
+//   resultAt       the build result's time, or '' for an undated result
 //   diffFiles      the run's diff.patch per file, summed on the last settled
 //                  turn in place of that turn's own edits
 //   folderClips    runFolderClips(run.files), offered on the last settled turn
@@ -822,13 +806,20 @@ export function groupRows(items, { live = false, afterNotice = null, switchedAft
 //                  placed the same way, each with its Undo
 //   watches        watches this run set (Automations), each a card placed
 //                  where it was set and kept current
+//   addedAutomations  what this run added to Automations when asked to,
+//                  placed the same way, each with its Undo
 //   autoMergeChanges  each time Auto merge was turned on or off, placed where
 //                  it happened, inside a turn too
-//   buildProgress  watched builds no PR card holds, one card each after it
-//   deploy         the run's Deploy after merge (ui/deploys.py), shown after
-//                  the conversation while it runs and once it has ended
+//   buildProgress  watched builds no PR card holds: a line on the deploy card
+//                  for the push it deploys, else one card each after it
+//   deploy         the run's Deploy after merge (ui/deploys.py). A successful
+//                  deployment stays with the result when the chat continues.
 //   fixingDeploy   true while a Fix it repair for the current failed deploy is
 //                  running: hides the failure card and renames Thinking
+//   orcUpdate      a merged Orc change that is not in the installed Orc yet:
+//                  one card with Update now, under the deploy
+//   deploySetup    the project nothing deploys yet, on its newest merged run:
+//                  one card that offers to set deploys up
 const HEX_SHA_RE = /^[0-9a-f]{4,64}$/i;
 const DEPLOY_PROVIDER_RES = [
   ['cloudflare', /(?:^|[\s&·])cloudflare(?=$|[\s&·])/i],
@@ -842,11 +833,9 @@ function sameCommit(a, b) {
   return left === right || left.startsWith(right) || right.startsWith(left);
 }
 
-function deployCoversBuild(deploy, build) {
+// Whether a watched build came from the push this Deploy after merge is for.
+function sharesPush(deploy, build) {
   if (!deploy?.state || !build || build.pr) return false;
-  const provider = typeof build.provider === 'string' ? build.provider.trim().toLowerCase() : '';
-  const match = DEPLOY_PROVIDER_RES.find(([name]) => name === provider);
-  if (!match || typeof deploy.command !== 'string' || !match[1].test(deploy.command)) return false;
   if (build.branch && deploy.branch && build.branch !== deploy.branch) return false;
   if (deploy.commit && build.sha) return sameCommit(deploy.commit, build.sha);
   if (deploy.state === 'queued' && !deploy.commit && deploy.branch && build.branch) {
@@ -855,14 +844,35 @@ function deployCoversBuild(deploy, build) {
   return false;
 }
 
+function sameHost(deploy, build) {
+  const provider = typeof build.provider === 'string' ? build.provider.trim().toLowerCase() : '';
+  if (provider && provider === deploy.provider) return true;
+  const match = DEPLOY_PROVIDER_RES.find(([name]) => name === provider);
+  return !!match && typeof deploy.command === 'string' && match[1].test(deploy.command);
+}
+
+// One push, one card. The deploy card already says how its own host's build
+// went (that build is dropped) and lists the push's builds on other hosts
+// (`beside`). Builds of any other push keep their own card (`apart`), as do
+// all of them while a Fix it repair hides the deploy card.
+function placeBuilds(deploy, builds, hidden) {
+  const beside = [];
+  const apart = [];
+  for (const build of builds) {
+    if (!sharesPush(deploy, build)) apart.push(build);
+    else if (!sameHost(deploy, build)) (hidden ? apart : beside).push(build);
+  }
+  return { beside, apart };
+}
+
 export function chatRows(items, {
   working = false, expanded = new Set(), startPrompt = null, launch = null,
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
   agentName = 'The agent', hasDiff = false, diffFiles = null, folderClips = [], waitingOnYou = false,
   queueStranded = false, queueError = null, answer = null, turnFailure = null, stalled = null,
-  permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], runActions = [], watches = [], pluginIntro = {},
-  autoMergeChanges = [], mergeConfirmation = null,
-  deploy = null, fixingDeploy = false, buildProgress = [], pauses = [], cache = null,
+  permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], runActions = [], watches = [], addedAutomations = [],
+  autoMergeChanges = [], mergeConfirmation = null, resultAt = null, walkthroughs = [], startDetail = '',
+  deploy = null, fixingDeploy = false, orcUpdate = null, deploySetup = null, buildProgress = [], pauses = [], cache = null,
 } = {}) {
   const liveLabel = fixingDeploy ? { label: 'Fixing deployment' } : {};
   const turns = turnsFromItems(items, cache);
@@ -875,7 +885,13 @@ export function chatRows(items, {
   }
   const paused = pausedTurns(turns, pauses);
   const { afterNotice, afterTurn, switchedAfterNotice } = passedNoticeDividers(turns, working, now);
-  const lastWorkTurnIndex = turns.findLastIndex(turn => !turn.divider);
+  // A later question doesn't own the build's pictures, files or clips. Keep
+  // them with the finished turn, including when opening an existing chat.
+  const resultTime = resultAt ? Date.parse(resultAt) : NaN;
+  const followUp = Number.isFinite(resultTime) ? turns.findIndex(turn =>
+    Date.parse((turn.prompt || turn.divider)?.at) > resultTime) : -1;
+  const lastWorkTurnIndex = turns.findLastIndex((turn, index) => !turn.divider && (followUp < 0 || index < followUp));
+  let resultIndex;
   const prompted = turns.some(turn => turn.prompt && turn.prompt.kind === 'user');
   if (!prompted && startPrompt && (startPrompt.text || (startPrompt.attachments || []).length)) {
     rows.push({ kind: 'user', id: 'start-prompt', item: { id: 'start-prompt', kind: 'user', ...startPrompt, pending: true } });
@@ -884,7 +900,9 @@ export function chatRows(items, {
     ...(mergeConfirmation ? [{ kind: 'merge-confirmation', item: mergeConfirmation }] : []),
     ...settingChanges.map(item => ({ kind: 'setting-change', item })),
     ...runActions.map(item => ({ kind: 'run-action', item })),
+    ...walkthroughs.map(item => ({ kind: 'walkthrough', item })),
     ...watches.filter(item => item.at).map(item => ({ kind: 'watch', item })),
+    ...addedAutomations.map(item => ({ kind: 'automation', item })),
     ...autoMergeChanges.map(change => ({ kind: 'auto-merge', item: { ...change, kind: 'auto-merge' } })),
   ].sort((a, b) => Date.parse(a.item.at) - Date.parse(b.item.at));
   const pushUpdatesBefore = at => {
@@ -906,8 +924,10 @@ export function chatRows(items, {
   };
   turns.forEach((turn, index) => {
     const last = index === turns.length - 1;
+    const at = (turn.prompt || turn.divider)?.at;
+    if ((index > 0 || index === followUp) && at) pushUpdatesBefore(at);
+    if (index === followUp) resultIndex = rows.length;
     if (turn.divider) {
-      if (index > 0 && turn.divider.at) pushUpdatesBefore(turn.divider.at);
       rows.push({ kind: 'divider', id: turn.divider.id, item: turn.divider });
       if (last && working) {
         rows.push(waitingOnYou
@@ -918,7 +938,6 @@ export function chatRows(items, {
       return;
     }
     const id = turn.prompt ? turn.prompt.id : `turn:${index}`;
-    if (index > 0 && turn.prompt?.at) pushUpdatesBefore(turn.prompt.at);
     const active = last && working;
     if (turn.prompt?.kind === 'user') rows.push(...userRows(turn.prompt));
     else if (turn.prompt && turn.prompt.kind !== 'handoff') {
@@ -1046,10 +1065,15 @@ export function chatRows(items, {
   });
   pushUpdatesBefore(null);
   for (const status of prCards) rows.push({ kind: 'pr-card', id: `pr-card:${status.key}`, status });
-  for (const build of buildProgress) {
-    if (!deployCoversBuild(deploy, build)) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
+  const { beside, apart } = placeBuilds(deploy, buildProgress, fixingDeploy);
+  for (const build of apart) rows.push({ kind: 'build-progress', id: 'build-' + build.id, build });
+  if (deploy?.state && !fixingDeploy) {
+    const card = { kind: 'deploy', id: 'deploy', deploy, builds: beside };
+    if (resultIndex !== undefined && deploy.state === 'deployed') rows.splice(resultIndex++, 0, card);
+    else rows.push(card);
   }
-  if (deploy?.state && !fixingDeploy) rows.push({ kind: 'deploy', id: 'deploy', deploy });
+  if (orcUpdate) rows.push({ kind: 'orc-update', id: 'orc-update', update: orcUpdate });
+  if (deploySetup) rows.push({ kind: 'deploy-setup', id: 'deploy-setup', setup: deploySetup });
   // With nothing readable, say why rather than show a start that never ends.
   // A fresh session records its id before its first transcript write, so a
   // missing transcript only means something once the agent has stopped.
@@ -1063,9 +1087,8 @@ export function chatRows(items, {
       : 'This session left no transcript on this machine.' });
   } else if (!turns.length && working) {
     const trust = launch && launch.state === 'needs-trust';
-    rows.push({ kind: 'working', id: 'working:start', since: null,
-                label: trust ? `${agentName} is waiting for you` : `Starting ${agentName}…` });
-    if (!trust) rows.push({ kind: 'live', id: 'thinking:start', item: null, ...liveLabel });
+    rows.push(trust ? { kind: 'working', id: 'working:start', since: null, label: `${agentName} is waiting for you` }
+      : { kind: 'starting', id: 'working:start', label: `Starting ${agentName}`, detail: startDetail });
   }
   if (launch && launch.state === 'needs-trust') {
     rows.push({ kind: 'launch', id: 'launch', state: 'needs-trust',
@@ -1081,17 +1104,12 @@ export function chatRows(items, {
   } else if (stalled && !working) {
     rows.push({ kind: 'run-stalled', id: `run-stalled:${stalled.turn ?? 'idle'}:${stalled.kind}`, stalled, agentName });
   }
+  if (resultAt !== null) rows.splice(resultIndex ?? rows.length, 0, { kind: 'result', id: 'build-result' });
   for (const entry of outbox) rows.push({ kind: 'outbox', id: `outbox:${entry.id}`, entry });
   for (const entry of queued) rows.push({ kind: 'queued', id: `queued:${entry.id}`, entry, stranded: entry.stranded ?? queueStranded });
   if (queued.length && queueError) {
     rows.push({ kind: 'notice', id: 'queue-error', item: { id: 'queue-error', kind: 'notice', tone: 'error',
       text: `Couldn't send the queued messages: ${queueError}. Orc tries again every 15 seconds.` } });
-  }
-  const intro = Object.entries(pluginIntro);
-  if (intro.length) {
-    const first = rows.findIndex(row => row.kind === 'user');
-    if (first >= 0) rows.splice(first + 1, 0, ...intro.map(([plugin, data]) =>
-      ({ id: `plugin-intro:${plugin}`, kind: 'plugin-intro', plugin, data })));
   }
   if (!rows.some(row => row.id !== 'permission-fallback')) {
     // Before the session's first transcript write, a spinner stands in for
@@ -1143,11 +1161,10 @@ export function windowStart(rows, count, end = rows.length) {
   return start;
 }
 
-// The prompt text and the image, video, and audio attachment paths it
-// references, the same split ui/run_chat.py makes on the server.
+// The prompt text and the attachment paths it references, the same split ui/run_chat.py makes on the server.
 export function splitAttachments(text) {
   const attachments = [];
-  const rest = String(text || '').replace(/^\[(?:Image|Video|Audio) attachment: (\/[^\]\r\n]+)\]\s*$/gm, (line, path) => {
+  const rest = String(text || '').replace(/^\[(?:Image|Video|Audio|File) attachment: (\/[^\]\r\n]+)\]\s*$/gm, (line, path) => {
     attachments.push(path);
     return '';
   });
@@ -1165,8 +1182,33 @@ export function attachmentUrl(path) {
   return null;
 }
 
-export const isVideoAttachment = path => /\.(mp4|mov|webm)$/i.test(String(path || ''));
-export const isAudioAttachment = path => /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|aif|aiff)$/i.test(String(path || ''));
+// What an attachment is, from its extension as ui/staged_images.py tells it:
+// 'image', 'video', 'audio', or 'file' for everything else.
+export function attachmentKind(path) {
+  const value = String(path || '');
+  if (/\.(mp4|mov|webm)$/i.test(value)) return 'video';
+  if (/\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|aif|aiff)$/i.test(value)) return 'audio';
+  return /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(value) ? 'image' : 'file';
+}
+
+// Whether Orc cannot say that a message sent to a run arrived or did not: no
+// answer, or one that names neither outcome.
+export function uncertainReply(response, body) {
+  if (!response || !body || body.code === 'uncertain') return true;
+  if (body.code === 'definitely_unsent') return false;
+  if (response.ok) return !body.sent && !body.queued && body.state !== 'launched' && !body.ok;
+  return response.status >= 500 && body.retryable !== true;
+}
+
+// The line that hands an attachment to the agent.
+export function attachmentLine(path) {
+  const kind = attachmentKind(path);
+  return `[${kind[0].toUpperCase()}${kind.slice(1)} attachment: ${path}]`;
+}
+
+// A stored attachment's own name, without the suffix its upload gave it.
+export const attachmentName = path => String(path || '').split('/').pop()
+  .replace(/-[0-9a-f]+-[0-9a-f]{10}(?=\.[^.]*$|$)/, '');
 
 // Which runs get a Chat tab: every run whose agent session Orc can name, and
 // every run the composer launched, which has one on the way.
@@ -1322,15 +1364,10 @@ export function chatTurnOutline(rows, { working = false, shipReady = false, chec
   return turns;
 }
 
-// Picks which turn is currently in view from each turn's top offset relative to the scroller.
-export function activeTurnIndex(offsets, viewportHeight, { atTop = false, atBottom = false } = {}) {
-  if (!Array.isArray(offsets) || !offsets.length) return -1;
+export function activeTurnIndex(turns, viewportHeight, { atTop = false, atBottom = false, offsetOf = value => value } = {}) {
+  if (!Array.isArray(turns) || !turns.length) return -1;
   if (atTop && !atBottom) return 0;
-  if (atBottom) return offsets.length - 1;
+  if (atBottom) return turns.length - 1;
   const threshold = Math.min(112, Math.max(64, Math.round((Number(viewportHeight) || 0) * 0.16)));
-  let active = 0;
-  for (let i = 0; i < offsets.length; i += 1) {
-    if (offsets[i] <= threshold) active = i;
-  }
-  return active;
+  return Math.max(0, firstOffsetAfter(turns, threshold, offsetOf) - 1);
 }

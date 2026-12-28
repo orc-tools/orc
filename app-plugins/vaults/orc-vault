@@ -21,8 +21,23 @@ from datetime import datetime
 
 # Orc refuses packages that hold bytecode caches.
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1] / "ui"))
 import vault_store  # noqa: E402
+try:
+    import orc_crypto  # noqa: E402
+except ImportError:
+    orc_crypto = None
+
+
+def _cli_key():
+    if os.environ.get("ORC_DISABLE_ENCRYPTION") or orc_crypto is None:
+        return None
+    try:
+        return orc_crypto.read_key()
+    except Exception:
+        return None
 
 CONFIG_DIR = pathlib.Path(os.environ.get("ORC_HOME", "~/.orc")).expanduser()
 PAGE = "http://127.0.0.1:4173/#vaults/%s"
@@ -65,7 +80,7 @@ def main(argv=None):
     propose.add_argument("--run-dir", help="the run proposing it")
     propose.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    store = vault_store.Store(CONFIG_DIR)
+    store = vault_store.Store(CONFIG_DIR, encryption_key=_cli_key)
     try:
         if args.command == "list":
             vaults = store.list()

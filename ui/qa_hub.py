@@ -13,9 +13,10 @@ import secrets
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 
 import qa_sandbox
@@ -43,6 +44,9 @@ OUTPUT_DRAIN_SECONDS = 2
 # own run's agent, never both: which one is the server's call (the run's kind),
 # so a colleague's step text never reaches an agent that edits code.
 TARGETS = ("review", "agent")
+# How Orc's own test of a step ended (ui/qa_tester.py). `left` is a step it
+# could not settle, so it is still the person's to do.
+ORC_STATES = ("passed", "failed", "left")
 FAILURE_TAIL_LINES = 12
 FAILURE_TAIL_CHARS = 2000
 MAX_PAGE = 2000
@@ -101,7 +105,7 @@ def output_tail(run_dir, step_id):
     return text.rstrip("\n")
 
 
-def _step(document, step_id, kind=None, seen=None):
+def step_named(document, step_id, kind=None, seen=None):
     """The step an action names. `seen` is the hash of the step as the window
     showed it: a step rewritten since then is refused, so Run never starts a
     command the person has not read."""
@@ -117,7 +121,7 @@ def _step(document, step_id, kind=None, seen=None):
 
 def _change(run_dir, run_id, document, step_id, change, kind=None, seen=None):
     """Applies `change(entry)` to one step's result and saves it."""
-    step = _step(document, step_id, kind, seen)
+    step = step_named(document, step_id, kind, seen)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         change(qa_steps.entry_for(results, step))
@@ -142,6 +146,66 @@ def set_verdict(run_dir, run_id, document, step_id, verdict, seen=None, page=Non
         elif _page_path(page):
             entry["page"] = page
     _change(run_dir, run_id, document, step_id, change, seen=seen)
+
+
+def stored_result(run_dir, step):
+    return qa_steps.result_for(qa_steps.read_results(run_dir), step)
+
+
+def set_orc(run_dir, run_id, document, step_id, state, note, head, seen, page=None, image=None):
+    """Keeps what Orc's own test of a step found, beside the person's result
+    and never as their verdict. It counts only for these words of the step at
+    this commit (`orc_result`). `image` is the page as a JPEG."""
+    step = step_named(document, step_id, seen=seen)
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        entry = qa_steps.entry_for(results, step)
+        _drop_orc(run_dir, entry)
+        entry["orc"] = {"state": state, "note": note, "hash": qa_steps.step_hash(step), "head": head, "at": now_iso(),
+                        "page": page if _page_path(page) else None,
+                        "shot": _save_picture(run_dir, entry, step_id + "-orc", image, "jpg") if image else None}
+        qa_steps.write_results(run_dir, results)
+
+
+def clear_orc(run_dir, run_id, steps):
+    """Forgets what Orc found on these steps, before it tests them again."""
+    with run_lock(run_id):
+        results = qa_steps.read_results(run_dir)
+        for step in steps:
+            _drop_orc(run_dir, results["steps"].get(step["id"]) or {})
+        qa_steps.write_results(run_dir, results)
+
+
+def _drop_orc(run_dir, entry):
+    old = entry.pop("orc", None)
+    if entry.get("verdict") != "fail":
+        # It was Orc's failure that went, and that failure is gone.
+        entry.pop("sent", None)
+    shot = old.get("shot") if isinstance(old, dict) else None
+    if isinstance(shot, str) and qa_steps.SHOT_PATH.fullmatch(shot) and "-orc-" in shot:
+        with suppress(OSError):
+            os.unlink(os.path.join(run_dir, shot))
+
+
+def orc_result(stored, step, head):
+    """What Orc found on `step`, or None once the step or the code has
+    changed. A result carried over from a seeded step is the person's alone."""
+    orc = stored.get("orc")
+    if not isinstance(orc, dict) or orc.get("state") not in ORC_STATES or not isinstance(orc.get("note"), str) \
+            or orc.get("hash") != qa_steps.step_hash(step) or not orc.get("head") or orc["head"] != head():
+        return None
+    return orc
+
+
+def _with_orc_failure(stored, step, head):
+    """The result a failure is sent as. One only Orc found has its words, its
+    picture and its page; the person's own come first where they gave any."""
+    orc = orc_result(stored, step, head) if stored.get("verdict") in (None, "fail") else None
+    if not orc or orc["state"] != "failed":
+        return stored
+    return {**stored, "verdict": "fail", "note": stored.get("note") or orc["note"],
+            "page": stored.get("page") or orc.get("page"),
+            "shots": stored.get("shots") or ([orc["shot"]] if orc.get("shot") else [])}
 
 
 def set_note(run_dir, run_id, document, step_id, note, seen=None):
@@ -196,7 +260,7 @@ def add_screenshot(run_dir, run_id, document, step_id, image, seen=None):
     ours and the bytes are checked, so the file can only ever be served as
     the image it is."""
     data, extension = _decode_image(image)
-    step = _step(document, step_id, seen=seen)
+    step = step_named(document, step_id, seen=seen)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         entry = qa_steps.entry_for(results, step)
@@ -210,7 +274,7 @@ def add_screenshot(run_dir, run_id, document, step_id, image, seen=None):
 
 
 def remove_screenshot(run_dir, run_id, document, step_id, path):
-    step = _step(document, step_id)
+    step = step_named(document, step_id)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         entry = qa_steps.entry_for(results, step)
@@ -287,7 +351,7 @@ def add_element_note(run_dir, run_id, document, step_id, data, seen=None):
         raise ActionError(400, "That page is not one of the app's.")
     image = data.get("image")
     picture = _decode_image(image, "picture") if image is not None and image != "" else None
-    step = _step(document, step_id, seen=seen)
+    step = step_named(document, step_id, seen=seen)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         entry = qa_steps.entry_for(results, step)
@@ -307,7 +371,7 @@ def add_element_note(run_dir, run_id, document, step_id, data, seen=None):
 def set_element_note_text(run_dir, run_id, document, step_id, note_id, note):
     """Rewrites a note on an element that has not been sent."""
     note = _element_note_text(note)
-    step = _step(document, step_id)
+    step = step_named(document, step_id)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         stored = _stored_element_note(qa_steps.entry_for(results, step), note_id)
@@ -319,7 +383,7 @@ def set_element_note_text(run_dir, run_id, document, step_id, note_id, note):
 
 def remove_element_note(run_dir, run_id, document, step_id, note_id):
     """Takes a note off an element, sent or not, with its picture."""
-    step = _step(document, step_id)
+    step = step_named(document, step_id)
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
         entry = qa_steps.entry_for(results, step)
@@ -386,11 +450,12 @@ def _sent(stored):
     return sent if isinstance(sent, dict) and sent.get("to") in TARGETS else None
 
 
-def unsent_failures(document, results):
-    """(number, step, stored result) for each failed step not sent yet."""
+def unsent_failures(document, results, head=lambda: None):
+    """(number, step, stored result) for each failed step not sent yet:
+    those the person failed, and those Orc's test did at the commit `head` reads."""
     found = []
     for number, step in enumerate((document or {}).get("steps", []), 1):
-        stored = qa_steps.result_for(results, step)
+        stored = _with_orc_failure(qa_steps.result_for(results, step), step, head)
         if stored.get("verdict") == "fail" and not _sent(stored):
             found.append((number, step, stored))
     return found
@@ -594,7 +659,7 @@ def agent_message(items, attachments):
     return "\n\n".join(parts + (["\n".join(pictures)] if pictures else []))
 
 
-def send_failures(run_dir, run_id, document, shown, to, deliver, commit=None):
+def send_failures(run_dir, run_id, document, shown, to, deliver, commit=None, head=lambda: None):
     """Sends the steps the window showed, `shown` as [{id, hash, notes}], to
     `to`. An unsent failure goes whole, with every unsent note on its
     elements; any other step goes as the unsent notes on elements its `notes`
@@ -611,7 +676,7 @@ def send_failures(run_dir, run_id, document, shown, to, deliver, commit=None):
     changed = ActionError(409, "Your failed steps changed since you looked. Check them again.")
     with run_lock(run_id):
         results = qa_steps.read_results(run_dir)
-        unsent = {step["id"]: (number, step, stored) for number, step, stored in unsent_failures(document, results)}
+        unsent = {step["id"]: (number, step, stored) for number, step, stored in unsent_failures(document, results, head)}
         noted = {step["id"]: (number, step, stored) for number, step, stored in unsent_note_steps(document, results)}
         # By step id: [found, failed, the note ids that go or None for all].
         picked = {}
@@ -713,11 +778,46 @@ def _extract_urls(env, urls=None):
     return found
 
 
+def compare_command(step, main, branch, urls):
+    """Transient walkthrough evidence. Never replace a saved command or verdict."""
+    if not all(path and os.path.isdir(path) for path in (main, branch)) or os.path.samefile(main, branch):
+        raise ActionError(409, "Open the branch in a separate checkout to compare it with main.")
+
+    def capture(cwd, env):
+        with ExitStack() as cleanup:
+            argv, sandbox_env, paths = qa_sandbox.prepare_run(step["command"], cwd, urls=env)
+            cleanup.callback(qa_sandbox.cleanup_paths, paths)
+            log = cleanup.enter_context(tempfile.TemporaryFile())
+            process = subprocess.Popen(argv, cwd=cwd, env=sandbox_env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                raise ActionError(408, "The comparison took longer than a minute on one checkout.") from None
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(0, size - TAIL_BYTES))
+            return {"exitCode": code, "tail": clean_output(log.read(TAIL_BYTES)).rstrip("\n"),
+                    "truncated": size > TAIL_BYTES}
+
+    baseline = dict(urls)
+    baseline.pop("ORC_QA_APP_URL", None)
+    if baseline.get("ORC_QA_MAIN_URL"):
+        baseline["ORC_QA_APP_URL"] = baseline["ORC_QA_MAIN_URL"]
+    try:
+        return {"main": capture(main, baseline), "branch": capture(branch, urls)}
+    except (OSError, qa_sandbox.SandboxError) as error:
+        raise ActionError(503, str(error)) from None
+
+
 def run_command(run_dir, run_id, document, step_id, cwd, env=None, seen=None):
     """Starts a command step inside the QA sandbox in the run's checkout.
     Its output goes to a log under the run, and its exit code and duration land
     in the results when it ends."""
-    step = _step(document, step_id, "command", seen)
+    step = step_named(document, step_id, "command", seen)
     if not cwd or not os.path.isdir(cwd):
         raise ActionError(409, "This run's checkout is not on this computer.")
     with run_lock(run_id), ExitStack() as rollback:
@@ -824,7 +924,7 @@ def _await_command(run_dir, run_id, step_id, process, clock, cleanup=(), copier=
 
 def run_in_terminal(run_dir, run_id, document, step_id, cwd, urls=None, seen=None):
     """Types a command step into its interactive sandboxed terminal."""
-    step = _step(document, step_id, "command", seen)
+    step = step_named(document, step_id, "command", seen)
     if not cwd or not os.path.isdir(cwd):
         raise ActionError(409, "This run's checkout is not on this computer.")
     try:
@@ -837,7 +937,7 @@ def run_in_terminal(run_dir, run_id, document, step_id, cwd, urls=None, seen=Non
 
 def reset_terminal(run_id, document, step_id):
     """Closes the interactive sandboxed terminal for `step_id` and wipes its scratch dir."""
-    _step(document, step_id, "command")
+    step_named(document, step_id, "command")
     qa_sandbox.reset_terminal(run_id, step_id)
 
 
@@ -845,7 +945,7 @@ def stop_command(run_dir, run_id, document, step_id):
     """Ends a running command and everything it started. It goes by the step's
     id alone: a command keeps running, and must stay stoppable, after the
     step it came from is rewritten or the server restarts."""
-    _step(document, step_id, "command")
+    step_named(document, step_id, "command")
     with run_lock(run_id):
         with _running_guard:
             process = _running.get((run_id, step_id))
@@ -943,7 +1043,7 @@ def compare(run_dir, run_id, document, step_id, servers, act, seen=None):
     """Sends the step's call to main and to the run at once and keeps both
     answers. `servers` is {"main": ..., "pr": ...}, each {label, name, url,
     headers} or {label, error} when that side has no server to call."""
-    step = _step(document, step_id, "mcp", seen)
+    step = step_named(document, step_id, "mcp", seen)
     sides = {}
 
     def call(name):
@@ -1013,6 +1113,11 @@ def _element_note_views(run_id, stored):
              "sent": bool(note["sent"])} for note in _element_notes(stored)]
 
 
+def _orc_view(run_id, orc):
+    return orc and {"state": orc["state"], "note": orc["note"], "at": orc.get("at"),
+                    "shot": (_shot_views(run_id, [orc["shot"]]) or [None])[0] if orc.get("shot") else None}
+
+
 def _sent_view(stored, head):
     """Where a failure went, and for one sent to the agent whether the run has
     a new commit since, so it is worth testing again. A checkout whose head is
@@ -1039,22 +1144,23 @@ def _previous_view(run_id, stored):
 
 
 def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_server=None, mcp_hash=None,
-            meta=None, delivery=None, saved_only=False):
+            meta=None, delivery=None, saved_only=False, read_head=None):
     """Everything the QA window draws. `run`, `app`, `main` and `review` are
     built by the server, which knows the run's project and its servers. A
     page step with no page of its own opens the page in the run's `meta`
     that matches it best (qa_steps.fallback_paths). `delivery` says where
     failed steps go, {target, state, head}: `state` is "open" when they can
-    go now, and `head` reads the run's commit for Retest."""
+    go now, and `head` reads the run's commit for Retest. `read_head` reads it
+    where failures do not go to the run's agent."""
     results = qa_steps.read_results(run_dir)
-    head = None
-    if delivery and callable(delivery.get("head")):
-        read_head, cached = delivery["head"], []
+    shot_links = qa_steps.read_shot_links(run_dir)
+    retest_head = (delivery or {}).get("head")
+    read_head, cached = retest_head or read_head, []
 
-        def head():
-            if not cached:
-                cached.append(read_head())
-            return cached[0]
+    def head():
+        if not cached:
+            cached.append(read_head() if read_head else None)
+        return cached[0]
     steps, checked = [], 0
     root = app.get("url") if app.get("state") == "running" else None
     fallback = qa_steps.fallback_paths((document or {}).get("steps", []), meta or {})
@@ -1062,7 +1168,10 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
         stored = qa_steps.result_for(results, step)
         view = {"id": step["id"], "number": number, "kind": step["kind"], "title": step["title"],
                 "do": step.get("do"), "expect": step.get("expect"), "hash": qa_steps.step_hash(step)}
-        for field in ("setup", "observed", "checks", "shots"):
+        # Merge only in the view: editing a step must not publish its removable links.
+        view["linkedShots"] = qa_steps.linked_shots(shot_links, step, view["hash"])
+        view["shots"] = step.get("shots", []) + view["linkedShots"]
+        for field in ("setup", "observed", "checks"):
             if field in step:
                 view[field] = step[field]
         if step.get("group") == qa_steps.EDGE:
@@ -1089,12 +1198,13 @@ def payload(run_dir, run_id, document, *, run, app, main, review, writing, mcp_s
             "elementNotes": _element_note_views(run_id, stored),
             "command": _command_view(run_dir, run_id, step, stored) if step["kind"] == "command" else None,
             "mcp": _mcp_view(stored) if step["kind"] == "mcp" else None,
-            "sent": _sent_view(stored, head), "previous": _previous_view(run_id, stored)}
+            "orc": _orc_view(run_id, orc_result(stored, step, head)),
+            "sent": _sent_view(_with_orc_failure(stored, step, head), head if retest_head else None), "previous": _previous_view(run_id, stored)}
         steps.append(view)
     failures = None
     if delivery and delivery.get("target") in TARGETS and steps:
         failures = {"target": delivery["target"], "state": delivery.get("state") or "none",
-                    "count": len(unsent_failures(document, results)),
+                    "count": len(unsent_failures(document, results, head)),
                     "notes": sum(1 for step in (document or {}).get("steps", [])
                                  for note in _element_notes(qa_steps.result_for(results, step)) if not note["sent"])}
     return {"run": run, "app": app, "main": main, "review": review,

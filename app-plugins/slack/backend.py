@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import integrations
 import keychain_secrets
+import slack_search
 
 from . import slack_link
 
@@ -40,13 +41,6 @@ def sign_in_path(config_dir):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         os.replace(old, path)
     return path
-
-
-def mcp_url(config):
-    """Slack's MCP server, as Pull requests settings name it."""
-    raw = config.get("prManager") if isinstance(config, dict) else None
-    value = raw.get("slackMcpUrl") if isinstance(raw, dict) else None
-    return value.strip() if isinstance(value, str) and value.strip() else slack_link.DEFAULT_MCP_URL
 
 
 def screen(sign_in, reads, url, redirect_uri, enabled=True):
@@ -103,10 +97,10 @@ class Service:
         return self.context["pr_manager"]() if "pr_manager" in self.context else None
 
     def status(self, redirect_uri=None):
-        """The settings screen's data, and Settings' Integrations card's.
-        Nothing here reads Slack."""
+        """The settings screen's data, and Settings' Integrations card's, with
+        the automations that look in Slack. Nothing here reads Slack."""
         config = self._config()
-        url = mcp_url(config)
+        url = slack_search.mcp_url(config)
         try:
             sign_in = self.link().status(url)
         except (OSError, ValueError):
@@ -118,7 +112,14 @@ class Service:
                 reads = manager.slack_status()
             except (OSError, ValueError, KeyError, TypeError):
                 reads = {"onboarded": False, "useSlack": True, "channels": []}
-        return screen(sign_in, reads, url, redirect_uri, integrations.enabled(config, "slack"))
+        automations = self.context.get("automation_provider", lambda _: None)("automations")
+        return {**screen(sign_in, reads, url, redirect_uri, integrations.enabled(config, "slack")),
+                "automations": automations.looks_in_slack() if automations else []}
+
+    def sign_ins(self):
+        """What a run's step can wait for here (app-plugins/README.md)."""
+        return [{"connection": "slack", "name": "Slack", "pages": ("Slack", "Plugins", "Integrations"),
+                 "signed_in": lambda: self.link().works(slack_search.mcp_url(self._config()))}]
 
     def deactivate(self):
         with self._lock:
@@ -182,7 +183,7 @@ class Service:
             elif action == "sign-out":
                 link.sign_out()
             else:
-                url = link.start(mcp_url(self._config()), redirect_uri)
+                url = link.start(slack_search.mcp_url(self._config()), redirect_uri)
                 return {**self.status(redirect_uri), "signInUrl": url}, 200
         except slack_link.SlackError as error:
             return {"error": str(error)}, 400 if action == "save-app" else 409
@@ -204,8 +205,10 @@ class Service:
         except OSError:
             notice = None
         manager = self._manager()
-        if notice and notice.get("ok") and manager is not None:
-            manager.request_refresh(force=True, after_save=True)
+        if notice and notice.get("ok"):
+            self.context.get("sign_in_finished", lambda: None)()
+            if manager is not None:
+                manager.request_refresh(force=True, after_save=True)
         # Slack came back to localhost; Orc's pages are on 127.0.0.1.
         handler._respond(302, b"", None, {"Location": "http://127.0.0.1:%d/#settings/plugin/slack"
                                                       % handler.server.server_address[1],

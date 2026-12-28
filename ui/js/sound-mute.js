@@ -3,9 +3,8 @@
 // palette, Settings and `orc-setting sounds` always agree.
 
 import { $ } from './core.js';
-import { saveUiConfig } from './config-data.js';
-import { applyUiConfig, soundsSwitchOn } from './activity.js';
-import { syncSettingsUi } from './project-order.js';
+import { soundsSwitchOn } from './activity.js';
+import { saveUiSetting } from './ui-setting.js';
 import { quietNow } from './quiet.js';
 
 const TIME = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
@@ -32,11 +31,7 @@ export const currentMuteSoundRow = () => muteSoundRow(soundsSwitchOn(), quietNow
 
 // Saves Sound effects through config.json.
 export async function saveSoundsEnabled(on) {
-  const { config, configMtime } = await saveUiConfig({ sounds: withSounds({}, on).ui.sounds });
-  applyUiConfig(config);
-  // Settings keeps its own copy of the config; without this its next save
-  // would be refused as stale or put the old answer back.
-  syncSettingsUi({ sounds: config.ui.sounds }, configMtime);
+  await saveUiSetting({ sounds: withSounds({}, on).ui.sounds });
   const control = $('set-sounds');
   if (control) control.checked = on;
 }

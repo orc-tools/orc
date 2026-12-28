@@ -3,17 +3,17 @@ import contextlib
 import dataclasses
 import http.client
 import json
+import re
 import secrets
 import socket
 import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 import connect_preview as preview
 import device_sessions
-import lan_access
 import share_server
 from connect_account import ORIGIN, Error
 from connect_connector import Connector
@@ -23,8 +23,43 @@ COOKIE = "__Host-orc"
 PREVIEW_COOKIE = "__Host-preview"
 
 
-def cookie(name, token):
-    return f"{name}={token}; Path=/; HttpOnly; Secure; SameSite=Strict"
+# A vault's own app (app-plugins/vaults), which a phone opens from its home screen.
+VAULT_APP_PATH = re.compile(r"/vault/[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?")
+RUN_PAGE_PATH = re.compile(r"/runs/[A-Za-z0-9][A-Za-z0-9._-]{0,200}/.+")
+
+
+def cookie(name, token, *, persistent=False):
+    # The app can reopen for the lifetime of a Connect login. Each request
+    # still needs the current device binding and a live lease.
+    lifetime = "; Max-Age=2592000" if persistent else ""
+    return f"{name}={token}; Path=/; HttpOnly; Secure; SameSite=Strict{lifetime}"
+
+
+def cookie_value(headers, name):
+    for part in (headers.get("Cookie") or "").split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
+
+
+def return_path(candidate):
+    """Where a phone goes once it is signed in: the page it asked for when
+    that is one of Orc's own, else the start page."""
+    def unsafe(text):
+        return any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in unquote(text))
+
+    if not isinstance(candidate, str):
+        return "/"
+    if VAULT_APP_PATH.fullmatch(candidate):
+        return candidate
+    if RUN_PAGE_PATH.fullmatch(candidate):
+        parts = unquote(candidate.split("#", 1)[0].split("?", 1)[0]).split("/")[3:]
+        if any(not part or part.startswith(".") for part in parts):
+            return "/"
+    elif candidate != "/" and not candidate.startswith("/#"):
+        return "/"
+    return "/" if unsafe(candidate) else quote(candidate, safe="/#?=&%:+,;@!$'()*-._~")
 
 
 @dataclasses.dataclass
@@ -46,6 +81,10 @@ class PrivateResponse:
             super().send_header(keyword, value)
 
     def end_headers(self):
+        if origin := getattr(self, "activity_origin", None):
+            super().send_header("Access-Control-Allow-Origin", origin)
+            super().send_header("Access-Control-Allow-Credentials", "true")
+            super().send_header("Vary", "Origin")
         super().send_header("Cache-Control", "private, no-store")
         super().end_headers()
 
@@ -92,8 +131,16 @@ class Host:
                 "selfUrl": self.phone_url(), "selfName": self.account.status()["hostName"],
                 "runList": "separate", "connect": True, "peers": self.peers, "queue": []}
 
+    def wants(self, name):
+        """Whether a channel should run. MCP follows its plugin: with that on, only
+        an explicit off keeps a connected computer's clients away."""
+        saved = self.account.state.get(name)
+        if name == "mcp":
+            return bool(self.account.state.get("remote") and saved is not False and self.mcp.provider())
+        return saved is True
+
     def feature_on(self, name):
-        return self.online() and self.account.state.get(name) is True
+        return self.online() and self.wants(name)
 
     def may_notify(self, identifier):
         proof = self.live.get(identifier)
@@ -109,7 +156,6 @@ class Host:
                 self.stop()
                 self.endpoints = registration["endpoints"]
                 self.server = self.make_server(self)
-                self.server.orc_lan = True
                 self.server.orc_remote_origin = "https://" + self.endpoints["phone"]
                 self.server.connect = self
                 try:
@@ -130,11 +176,20 @@ class Host:
             self.live = updated
             self.expire()
             if registration:
-                for key in ("mcp", "sharing"):
-                    if self.feature_on(key):
-                        self.feature(key, True)
-            if self.mcp.mcp and not self.mcp.provider():
+                if self.feature_on("sharing"):
+                    self.feature("sharing", True)
+            self.follow_mcp()
+
+    def follow_mcp(self):
+        """Start or stop MCP to match its plugin. Every renewal asks again, so a
+        failure here never ends remote access."""
+        if not self.feature_on("mcp"):
+            if self.mcp.mcp:
                 self.feature("mcp", False)
+            self.mcp.error = None
+        elif not self.mcp.running() and not (self.mcp.provider() or {}).get("installing"):
+            with contextlib.suppress(ValueError, OSError):
+                self.feature("mcp", True)
 
     def _watchdog(self, server):
         while self.server is server:
@@ -255,18 +310,17 @@ class Host:
 
     def status(self):
         name = self.endpoints.get("mcp")
-        enabled = bool(self.account.state.get("mcp"))
+        enabled = self.wants("mcp")
         return {"eligible": True, "connected": self.online(), "host": name,
                 "error": None if self.online() else "Confirm this computer in Account & devices.",
-                "mcp": {"enabled": enabled, "running": bool(enabled and self.online() and self.mcp.mcp
-                         and self.mcp.mcp.poll() is None), "url": "https://" + name + "/mcp" if name else None}}
+                "mcp": {"enabled": enabled, "running": enabled and self.online() and self.mcp.running(),
+                        "error": self.mcp.error, "url": "https://" + name + "/mcp" if name else None}}
 
     def mcp_enable(self):
         self.account.action("mcp", {"enabled": True})
 
     def mcp_disable(self):
-        if self.account.state.get("mcp"):
-            self.account.action("mcp", {"enabled": False})
+        self.account.action("mcp", {"enabled": False})
 
     def mcp_owner_code(self):
         if not self.feature_on("mcp"):
@@ -285,7 +339,7 @@ class Host:
             self.connections[handler.connection] = (identifier, channel)
 
     def authenticate(self, headers):
-        token = lan_access.cookie_value(headers, COOKIE)
+        token = cookie_value(headers, COOKIE)
         device = device_sessions.find(self.devices, token)
         if not device or not self.online() or not self.matches(device):
             return None
@@ -305,7 +359,7 @@ class Host:
             raise Error("Invalid sign-in.", 400)
         form = parse_qs(handler.rfile.read(length).decode())
         ticket = form.get("ticket", [""])[0]
-        target = lan_access.pairing_return_path(form.get("target", ["/"])[0])
+        target = return_path(form.get("target", ["/"])[0])
         with self.account.lock:
             result = self.account.bound("redeem", ticket=ticket)
             device = result["device"]
@@ -321,7 +375,8 @@ class Host:
                 self.expire()
                 self.live[device["id"]] = dict(device, sid=result["sid"], until=result["until"])
                 token = device_sessions.connect(self.devices, device, result["sid"], result["host"], result["account"])
-        handler._respond(303, extra_headers={"Location": target, "Set-Cookie": cookie(COOKIE, token),
+        app = "OrcApp/" in handler.headers.get("User-Agent", "")
+        handler._respond(303, extra_headers={"Location": target, "Set-Cookie": cookie(COOKIE, token, persistent=app),
                                             "Cache-Control": "no-store"})
 
     def open_preview(self, handler):
@@ -364,7 +419,7 @@ class Host:
                 handler._respond(303, extra_headers={"Location": entry.public_origin + value[3],
                     "Set-Cookie": cookie(PREVIEW_COOKIE, token), "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
                 return
-            session = lan_access.cookie_value(handler.headers, PREVIEW_COOKIE)
+            session = cookie_value(handler.headers, PREVIEW_COOKIE)
             item = self.preview_keys.get(session)
             if not item or item[0] != name or item[3] or self.clock() >= item[2]:
                 raise Error("Open this preview from Orc.", 401)
@@ -376,13 +431,20 @@ class Host:
         delegate(handler, preview._ProxyHandler, handler.server, "forward", entry)
 
     def forward_mcp(self, handler):
-        if not self.mcp.mcp or self.mcp.mcp.poll() is not None or not self.mcp.provider():
+        if not self.mcp.running() or not self.mcp.provider():
             raise Error("Private MCP is off.", 403)
         length = int(handler.headers.get("Content-Length", "0"))
         if length < 0 or length > 16 * 1024 * 1024:
             raise Error("Request too large.", 413)
         allowed = {"host", "authorization", "content-type", "accept", "origin", "mcp-protocol-version", "mcp-session-id"}
         headers = {k: v for k, v in handler.headers.items() if k.lower() in allowed}
+        if handler.path.split("?", 1)[0] == "/consent":
+            for cookie in handler.headers.get("Cookie", "").split(";"):
+                if cookie.strip().startswith("orc_mcp_consent="):
+                    headers["Cookie"] = cookie.strip()
+                    break
+            if "Sec-Fetch-Site" in handler.headers:
+                headers["Sec-Fetch-Site"] = handler.headers["Sec-Fetch-Site"]
         connection = http.client.HTTPConnection("127.0.0.1", 4174, timeout=60)
         try:
             connection.request(handler.command, handler.path, handler.rfile.read(length), headers)
@@ -422,10 +484,18 @@ class Host:
             self.enter(handler)
         else:
             origin = handler.headers.get("Origin")
-            if origin and origin != self.phone_url() and not (origin == "null" and handler.command == "GET"
+            # A Connect window may read only figures from a sibling in this
+            # host's live account lease. The destination still checks its own
+            # session cookie and device approval on every request.
+            activity = (handler.command == "GET" and origin and origin.startswith("https://")
+                        and any(peer.get("online") and peer.get("switchUrl") == origin + "/"
+                                for peer in self.peers)
+                        and re.fullmatch(r"/api/(?:runs\?part=activity|timings|costs|check-timings|year-in-review/usage\?year=[0-9]{4})",
+                                         handler.path))
+            if not activity and origin and origin != self.phone_url() and not (origin == "null" and handler.command == "GET"
                     and handler.path.startswith(handler.remote_file_prefix)):
                 raise Error("Open this link from Orc.", 403)
-            if (handler.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+            if (not activity and handler.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
                     and (handler.command != "GET" or handler.path.startswith("/api/"))):
                 raise Error("Open this link from Orc.", 403)
             handler.orc_device = self.authenticate(handler.headers)
@@ -438,6 +508,8 @@ class Host:
                         ORIGIN + '/?' + query + '#return="+encodeURIComponent(location.pathname+location.search+location.hash))</script>')
                 handler._respond(200, page.encode(), "text/html", {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
                 return False
+            if activity:
+                handler.activity_origin = origin
             self._remember(handler, handler.orc_device["id"], "phone")
             if handler.path.split("?")[0] == "/connect/open":
                 self.open_preview(handler)

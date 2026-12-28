@@ -2,7 +2,7 @@
 
 <!-- Written by bin/orc-theme-surface --write from app-plugins/theme-surface.json. Edit that file, not this one. -->
 
-Everything Orc promises a theme, for plugin API 3. A theme that uses only what
+Everything Orc promises a theme, for plugin API 4. A theme that uses only what
 this page lists keeps working across releases. When a release removes or renames
 something here, its notes say so under **Theme changes**, with the old name, the new
 name and what to edit, and the plugin API version goes up. A theme made for an older
@@ -15,22 +15,27 @@ Your own names start with your theme's id: `--paper-ink`, `.paper-cloud`,
 
 1. Run `orc-app-plugin new <folder> --id <id> --name "<Label>"` to scaffold a
    `check`-clean `orc-plugin.json`, `theme.css` and `favicon.svg` (or write them by hand;
-   see the Paper example in [README.md](README.md#package-contract-api-3)).
+   see the Paper example in [README.md](README.md#package-contract-api-4)).
 2. Set the palette under `:root[data-<id>]`. Give night twice: as
    `:root[data-<id>][data-theme="dark"]`, and as `:root[data-<id>]:not([data-theme="light"])`
    inside `@media (prefers-color-scheme: dark)` for people who leave the mode on Auto.
 3. Run `orc-app-plugin check <folder>`. It names missing tokens, colours that miss
    the contrast floors below, and anything you use that Orc does not promise.
-4. Run `orc-app-plugin link <folder>` and pick the theme in Settings → Visuals, or
+4. Run `orc-app-plugin link <folder>` and pick the theme on the Themes page, or
    photograph it directly against the showcase world with `orc-shot agent --theme <folder>`.
    Orc reads linked folders directly, so a saved edit shows in open windows within a few
    seconds. `orc-app-plugin remove <id>` unlinks it.
-5. Share it as a folder or a Git subdirectory; others run `orc-app-plugin install`.
+5. Run `orc-shot theme-pictures --theme <folder>` to take what the Themes page shows of it.
+   Add `--motion` to record four-second loops of both screens in light and dark
+   (requires `img2webp` and either `ffmpeg` or `magick`). The page keeps the stills
+   for quick browsing and reduced motion. Existing loops refresh on later captures.
+   Run it again after a change to how the theme looks.
+6. Share it as a folder or a Git subdirectory; others run `orc-app-plugin install`.
 
 ## Code or no code
 
 A theme that is only `theme.css`, pictures and declarative manifest fields (`favicon`,
-`announce`, `backdrop`, `radio`) is **no code**: installing it cannot run anything.
+`announce`, `backdrop`) is **no code**: installing it cannot run anything.
 A theme with a `scene`, `terminal`, `components` or `frontend` module **runs code**
 with the person's permissions (use `defineFunMode` from `/js/fun-modes.js` to wire an
 animated `frontend.js` without controller boilerplate), as does any package with other
@@ -114,7 +119,6 @@ Fonts, corners and the few effects Orc leaves to the theme.
 | `--typing-glow` | A box-shadow on the composer while you type (none by default) |
 | `--float-shadow` | The one shadow under every floating layer: menus, popovers, tooltips, toasts, drawers and anything being dragged. One layer with no spread, as it is also used inside drop-shadow() |
 | `--nc-beam-underlay` | The colour of the composer's rim under its beam; the shell sets it on .newconv-prompt:has(textarea:focus), so set it there too |
-| `--factory-stage-bg` | The ground behind the Factory floor, set from the floor's skin |
 | `--settled-shelf-bg` | Background of the Settled shelf at the foot of the run list |
 | `--settled-shelf-border-color` | Border colour of the Settled shelf |
 | `--settled-shelf-border-width` | Border widths of the Settled shelf (1px 1px 0 by default) |
@@ -153,11 +157,18 @@ Shape, borders, backgrounds and shadows for individual parts of the shell. Any y
 | `--tab-active-bg` | Background of the selected run tab button |
 | `--tab-font` | Font shorthand for run tab labels |
 | `--tab-indicator-height` | Height of the sliding active tab indicator |
-| `--tab-indicator-color` | Fill of the sliding active tab indicator |
+| `--tab-indicator-color` | Fill of the active tab indicator and selected plugin tabs |
+| `--tab-indicator-text` | Text on the selected tab fill, defaulting to --accent-text |
 | `--tab-hover-indicator-color` | Fill of the sliding hover pill behind an inactive run tab |
 | `--composer-border-width` | Border width of the prompt composer |
 | `--composer-border-color` | Border colour of the prompt composer |
 | `--composer-radius` | Corner radius of the prompt composer |
+| `--banner-bg` | Background of a banner above the prompt, such as a support day's |
+| `--banner-border` | Border colour of that banner |
+| `--banner-radius` | Corner radius of that banner; the composer's own when unset |
+| `--banner-ring` | Colour of the banner's lifebuoy |
+| `--banner-band` | The four bands on the lifebuoy |
+| `--banner-wave` | The water under the lifebuoy |
 | `--composer-bg` | Background of the prompt composer |
 | `--composer-shadow` | Resting shadow on the prompt composer |
 | `--chat-bubble-padding` | Padding inside a chat bubble |
@@ -245,7 +256,7 @@ Orc sets these; read them, do not set them.
 | `--orc-view-y` | Set by Orc during a screen change: where it started, vertically |
 | `--orc-view-r` | Set by Orc during a screen change: distance to the farthest corner |
 | `--note-tint` | Set by Orc on each .nc-note: the colour of its project, one of --yellow, --green, --cyan, --orange and --purple |
-| `--nav-rail-width` | Set by Orc on <html> on a wide window with the nav on the left, outside Focus mode: the rail's width (48px, or 184px with labels). Unset with a bottom nav bar, in Focus mode and on a phone, so read it with a 0px fallback |
+| `--nav-rail-width` | Set by Orc on <html> on a wide window outside Focus mode: the nav rail's width (48px, or 184px with labels). Unset in Focus mode and on a phone, so read it with a 0px fallback |
 
 ## Hooks
 
@@ -289,8 +300,8 @@ Stable `data-part` hooks on the main regions of the shell. Prefer these over ids
 | `[data-part="chat"]` | The chat column for a run |
 | `[data-part="transcript-message"]` | A user or assistant message row in the chat transcript |
 | `[data-part="chat-bubble"]` | A message bubble inside a user transcript row |
-| `[data-part="factory-stage"]` | The floor's stage area inside the Factory tab |
-| `[data-part="factory-roster"]` | The agent roster beside the Factory stage |
+| `[data-part="factory-stage"]` | The Townlet map and job ticket in Agents |
+| `[data-part="factory-roster"]` | The list of agents beside the map |
 | `[data-part="side-panel"]` | The side panel beside a run (diff, files, browser) |
 | `[data-part="command-palette"]` | The ⌘K command palette dialog |
 
@@ -310,6 +321,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `::part(control)` | Outer control wrapper in <orc-checkbox>, <orc-combobox>, <orc-select>, <orc-switch>, <orc-effort-slider>, and <orc-model-picker> |
 | `::part(dialog)` | Modal <dialog> surface inside <orc-dialog> |
 | `::part(dot)` | Status dot inside <orc-chip> and <orc-select> |
+| `::part(face)` | The orc beside a prompt box's <orc-effort-slider> |
 | `::part(field)` | Field frame inside <orc-input>, <orc-textarea>, and <orc-select> |
 | `::part(fill)` | Active range fill inside <orc-effort-slider> |
 | `::part(footer)` | Footer bar inside <orc-dialog> |
@@ -348,13 +360,13 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#sidebar-head` | The top of the sidebar, around #logo |
 | `#sidebar-runs-heading` | The Runs heading in the sidebar head, shown only while the navigation sits on the left |
 | `#sidebar-close` | The button that closes the sidebar on narrow windows |
-| `#sidebar-collapse` | The button that hides and shows the sidebar on wide windows |
+| `#sidebar-collapse` | The retired desktop sidebar button, kept hidden for theme compatibility |
 | `#sidebar-status` | The status line under the run list |
+| `#sidebar-view-slot` | The slot holding a plugin screen's own list inside the shared sidebar |
 | `#sidebar-usage` | Subscription usage rows in the sidebar |
 | `#sidebar-footer` | The links at the foot of the sidebar |
 | `#settled-shelf` | The Settled heading over finished runs |
 | `#focus-indicator` | The Queue mode badge in the sidebar head |
-| `#radio-now` | Radio's now-playing strip |
 | `#content` | The run page's main column |
 | `#empty` | The empty state when no run is open |
 | `#new-view` | The new-run screen |
@@ -362,7 +374,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#run-terminal-bar` | The bar above the run terminal |
 | `#run-terminal-title` | The run terminal's title |
 | `#run-diff` | The side panel beside a run (diff, files, browser) |
-| `#cmdk-layout` | The command palette body. Its `::before` is your banner across the top: Orc sets its height and centres its content so the palette is one size in every theme, so leave `display` and the height alone. With no banner, the theme picker shows your theme's name there |
+| `#cmdk-layout` | The command palette body. Its `::before` is your banner across the top: Orc sets its height and centres its content so the palette is one size in every theme, so leave `display` and the height alone |
 | `#cmdk-footer` | The command palette footer |
 | `#orc-copy` | Copy button on gate and answer pages |
 | `#copy-answers` | Copy answers button on question pages |
@@ -374,11 +386,14 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `#run-times` | The run's start and activity times inside #tabbar |
 | `#run-panel-tabs` | The tabs of the side panel beside a run |
 | `#settled-head` | The button heading the Settled shelf |
-| `#search-wrap` | The search row under the sidebar head: the search field, the filter menu and New |
+| `#search-wrap` | The row under the sidebar head holding the full-width New run button, which swaps into the search field while [data-search-open] is set |
 | `#chat-send` | The chat composer's Send button |
 | `#nc-prompt` | The new-run screen's text box, inside its composer |
+| `#nc-fallback` | The new-run screen's line under the tray that asks where to run when a computer is away |
+| `#nc-laptop` | The Run on menu above the new-run heading. It carries [hidden] when there is no computer to choose. |
+| `#nc-laptop-notice` | The new-run screen's message above the composer when a computer or project needs another choice |
 | `#nc-send` | The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send |
-| `#nc-start` | The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Plan first / Build now menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts |
+| `#nc-start` | The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Build / Build & ship / Evals menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts |
 | `#chat-stop` | The chat composer's Stop button |
 
 ### Classes
@@ -388,13 +403,20 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.newconv-prompt` | The composer box (new run and chat); carries [data-typing-hot] while you type |
 | `.newconv` | The new-run screen's column: the start bar and the cards under it |
 | `.nc-startbar` | The new-run screen's start bar: .nc-title, the composer and .nc-tray |
+| `.nc-top` | The new-run screen's row above .nc-startbar, which holds the banners an automation shows; empty most days |
+| `.nc-banner` | One of those banners; .is-done once everything it asked for is done |
 | `.nc-scroll` | The new-run screen's scrolling column inside #new-view: .newconv, the row holding .nc-handout, then .nc-notes |
 | `.nc-title` | The new-run screen's heading |
 | `.nc-tray` | The new-run screen's option tray |
 | `.nc-beam` | The beam of light that runs round a composer's rim, drawn from --green and --yellow |
+| `.nc-orb-art` | The phone's Tap to talk artwork. The img shows the theme's Gary portrait. The five i elements form a waveform that takes the text colour and moves with speech. |
+| `.nc-voice-caption` | The phone's voice prompt, transcript and choices. Give them a backing when they sit over busy artwork. |
 | `.world` | A living world behind project home, from world.js in the scene kit; its data-world is painting, warming, live or freed |
-| `.world-tag` | The name beside something in a living world, in its <b>; data-kind is waiting, merged or empty |
 | `.world-scrim` | The patch of the page's own colour a living world puts behind the heading and the hint line, as strong as --world-scrim |
+| `.run-on-menu` | A Run on menu outside the new-run screen, such as the feedback note's. It looks like #nc-laptop and carries [hidden] when there is no computer to choose. |
+| `.start-menu` | A split start button outside the new-run screen, such as the feedback note's: its ::part(trigger) is the arrow and ::part(menu) is the menu, as on #nc-start |
+| `.start-send` | The start button inside .start-menu; it carries [disabled] until there is something to send, as #nc-send does |
+| `.nc-peeling` | On #new-view while someone drags a new sticky note or reminder onto the board |
 | `.nc-notes` | The sticky notes board on project home, between the start bar and the foot of the screen |
 | `.nc-note` | A sticky note on project home; set the --note-… tokens on it |
 | `.nc-note-flyer` | The copy of a note that flies into the composer when you attach it; set the same --note-… tokens on it as on .nc-note |
@@ -427,15 +449,12 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.am-btn` | An answer-mode button |
 | `.am-glyph` | The step marker beside a question |
 | `.am-trail` | The row of question markers |
-| `.factory-main` | The Factory tab's stage |
-| `.factory-summary` | The Factory tab's summary line |
-| `.factory-tally` | The run's tokens, agent time and cost under the Factory's main agent |
-| `.factory-agent` | An agent row beside the Factory floor |
-| `.factory-label` | A station's floating label |
-| `.factory-label-name` | The name in a station label |
-| `.factory-label-meta` | The detail line in a station label |
-| `.factory-label-effort` | The effort level beside the name in a station label |
-| `.is-hot` | A station label for the agent working right now |
+| `.townlet` | The Townlet host. Its first grid row holds the map. Keep decorative overlays clear of the labels and pointer input. |
+| `.factory-main` | The main agent’s row in Agents |
+| `.factory-summary` | The summary of agent states |
+| `.factory-tally` | Tokens, time and cost under the main agent |
+| `.factory-agent` | An agent row beside the map |
+| `.is-hot` | The agent row under the pointer or keyboard focus |
 | `.name` | A run's title in the run list, with .run |
 | `.run-project` | A run's project line in the run list |
 | `.run-age` | How long ago a run in the list last moved |
@@ -485,15 +504,12 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `.chat-steps-toggle` | The button that shows or hides agent steps |
 | `.chat-files-title` | The changed-files card title |
 | `.am-invite` | The invitation to answer questions in answer mode |
-| `.factory-roster` | The agent list beside the Factory floor |
-| `.factory-recenter` | The Reset view button in the Factory floor corner |
-| `.factory-zoom` | The zoom button group in the Factory floor corner |
-| `.factory-roster-toggle` | The Show/Hide agents button in the Factory floor corner |
-| `.factory-ticket` | The picked agent's job ticket laid over the Factory floor |
-| `.factory-ticket-name` | The heading inside the Factory job ticket |
-| `.factory-ticket-facts` | The row of facts inside the Factory job ticket |
-| `.is-main` | The main agent's floating label on the Factory floor |
-| `.is-selected` | A selected station label or roster row in the Factory tab |
+| `.factory-roster` | The list of agents beside the map |
+| `.factory-roster-toggle` | The button that shows or hides the roster |
+| `.factory-ticket` | The selected agent’s job ticket |
+| `.factory-ticket-name` | The heading inside the job ticket |
+| `.factory-ticket-facts` | The facts inside the job ticket |
+| `.is-selected` | The selected agent row |
 
 ### Attributes
 
@@ -507,17 +523,16 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-part]` | Names a promised part of the shell; see Named parts below |
 | `[data-state]` | On run rows, status lamps, state tags, factory stage, and answer-mode markers |
 | `[data-unread]` | On a run row that stopped, or came back with a result, and has not been opened since |
-| `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip when navigation is at the bottom or in Focus mode |
-| `[data-sidebar-motion]` | On <html> for the 140 ms while Hide or Show sidebar moves the divider. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion]) |
+| `[data-sidebar-collapsed]` | On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip in Focus mode |
+| `[data-sidebar-motion]` | On <html> for the 140 ms while the sidebar divider moves. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion]) |
 | `[data-focus-mode]` | On <html> while Focus mode shows a run's chat and pull request in Basics, with the sidebar folded |
-| `[data-nav-position]` | On <html>: left while the nav sits on a rail beside the run list, which then ends --nav-rail-width further right; bottom while it sits in a bar under the list |
+| `[data-nav-position]` | On <html>: always left. On a wide window outside Focus mode the nav sits on a rail beside the run list, which then ends --nav-rail-width further right |
 | `[data-orc-shot]` | On <html> while Orc's own screenshots are taken; hold animations still |
 | `[data-animations-off]` | On <html> while Disable animations is on; hold animations still and hide motion that only decorates |
 | `[data-mode]` | On .chat: working or busy while the agent works and Stop shows; any other value while it does not, such as idle or question when it waits for you |
 | `[data-tint]` | On a project-home sticky note: its paper tint (yellow, green, cyan, orange or purple) |
 | `[data-evals]` | On #new-view while the composer builds an eval: the Evals candidates take the board's place |
-| `[data-design]` | On #new-view while the composer starts a Design run: the Design controls take the board’s place |
-| `[data-retired]` | On a decommissioned station's floating label in the Factory tab |
+| `[data-design]` | On #new-view while Design asks what to compare, in the text box's place |
 
 ### Shared names
 
@@ -542,24 +557,24 @@ run, previewing another theme swaps and reverts mounted slots live, and any slot
 
 ## Scene kit
 
-ES modules served at /theme-kit/3/. A scene or factory module imports them by URL and needs no build step. For example:
+ES modules served at /theme-kit/4/. A scene or factory module imports them by URL and needs no build step. For example:
 
 ```js
-import { Mesh, MeshStandardMaterial, SphereGeometry } from '/theme-kit/3/three.js';
-import { createStage, smooth } from '/theme-kit/3/stage.js';
+import { Mesh, MeshStandardMaterial, SphereGeometry } from '/theme-kit/4/three.js';
+import { createStage, smooth } from '/theme-kit/4/stage.js';
 ```
 
 README.md describes what a scene module exports and what a Factory skin receives.
 
 | Module | What it is | Promised exports |
 |---|---|---|
-| `/theme-kit/3/three.js` | three.js r186, every export | all of three.js |
-| `/theme-kit/3/stage.js` | The scene stage and easing helpers every scene uses | `back`, `clamp`, `createStage`, `fall`, `keys`, `mix`, `out`, `pulse`, `range`, `smooth`, `wearSkin`, `whip`, `wobble` |
-| `/theme-kit/3/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
-| `/theme-kit/3/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
-| `/theme-kit/3/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
-| `/theme-kit/3/world.js` | What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; the rest serves the scene | `STANDING`, `beforeEvents`, `createFeed`, `createMergeGroup`, `createTags`, `createWorld`, `growth` |
-| `/theme-kit/3/swamp.js` | Swamp's scene module, to build on | `default` |
+| `/theme-kit/4/three.js` | three.js r186, every export | all of three.js |
+| `/theme-kit/4/stage.js` | The scene stage and easing helpers every scene uses | `back`, `clamp`, `createStage`, `fall`, `keys`, `mix`, `out`, `pulse`, `range`, `smooth`, `wearSkin`, `whip`, `wobble` |
+| `/theme-kit/4/party.js` | The All settled fireworks | `CLEAR_LANDS`, `createFireworks`, `finale` |
+| `/theme-kit/4/factory.js` | The Factory engine, a flat SVG floor; a skin is the second argument | `createFactory`, `createKit`, `stock` |
+| `/theme-kit/4/factory-layout.js` | Where Factory stations stand on the flat floor, tipped back by TILT | `CAPACITY`, `HALL_RIM`, `STATION_RIM`, `TILT`, `slotPosition` |
+| `/theme-kit/4/world.js` | What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; followRuns gives it every computer's runs and counts them in a corner; OPEN_GROUND matches what of Home is the scene's to be pressed; the rest serves the scene. createTags is retired and draws nothing | `OPEN_GROUND`, `STANDING`, `beforeEvents`, `createFeed`, `createMergeGroup`, `createTags`, `createWorld`, `daylight`, `followRuns`, `growth`, `openGpu` |
+| `/theme-kit/4/swamp.js` | Swamp's scene module, to build on | `default` |
 
 ## Page modules
 
@@ -571,5 +586,5 @@ Orc's own page modules a theme's frontend or terminal module may import by URL. 
 | `/js/motion.js` | Motion preferences | `animationsOff`, `reducedMotion` |
 | `/js/core.js` | Announcements and artifact frames | `announce`, `syncOpenArtifactThemes` |
 | `/js/theme-components.js` | Safe DOM builder and replaceable component registry | `el`, `registerThemeComponents`, `themeComponent`, `unregisterThemeComponents` |
-| `/js/activity.js` | Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. machineSessions() returns the same rows across all projects on this computer, including No project. allSessions({workingOnly}) adds the runs of every linked computer in the run list, each with its owner, and returns null until they have answered; countedComputers() lists those computers and openSession(row) opens a row on its own one. Pass {workingOnly: true} as the second argument to projectSessions for unsettled sessions marked working in the sidebar. Listen for orc:runs, orc:settled-changed and, with allSessions, orc:linked-runs on the document; the oldest merged sessions can arrive an event after the rest. | `extendProjectComposer`, `soundsAreEnabled` |
+| `/js/activity.js` | Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. machineSessions() returns the same rows across all projects on this computer, including No project. allSessions({workingOnly}) adds the runs of every linked computer in the run list, each with its owner, and returns null until they have answered; countedComputers() lists those computers, openSession(row) opens a row on its own one and showSession(row) scrolls the run list to it. Pass {workingOnly: true} as the second argument to projectSessions for unsettled sessions marked working in the sidebar. Listen for orc:runs, orc:settled-changed and, with allSessions, orc:linked-runs on the document; the oldest merged sessions can arrive an event after the rest. | `extendProjectComposer`, `soundsAreEnabled` |
 | `/js/sound.js` | Shared audio context and playback volume | `soundContext`, `soundVolume` |

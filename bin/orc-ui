@@ -33,73 +33,26 @@ merge_path() {
 }
 export PATH="$(merge_path "$PATH" "${ORC_UI_EXTRA_PATH-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}")"
 
-# Orc's Python needs 3.11 (tomllib). Started from Finder, PATH begins with
-# /usr/bin, whose python3 is macOS's 3.9, and the viewer dies on import while
-# Orc.app shows an empty window. Use the first python3 on PATH that is new
-# enough, then a versioned python3.1x, then the same search on the PATH an
-# interactive login shell sets (pyenv, mise and asdf add themselves in
-# ~/.zshrc). /usr/bin/python3 is never run on macOS: it is 3.9 at best, and
-# without the Command Line Tools it opens an install prompt.
-python_ok() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; }
-python_in() {
-  local IFS=: dir candidate
-  for dir in $1; do
-    candidate="$dir/python3"
-    [ -n "$dir" ] && [ -x "$candidate" ] || continue
-    [ "$candidate" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] && continue
-    python_ok "$candidate" && { printf '%s\n' "$candidate"; return 0; }
-  done
-  for dir in $1; do
-    for candidate in "$dir"/python3.[1-9][0-9]; do
-      [ -n "$dir" ] && [ -x "$candidate" ] || continue
-      python_ok "$candidate" && { printf '%s\n' "$candidate"; return 0; }
-    done
-  done
-  return 1
+# This script's own folder, through any links to it. macOS 12 has no realpath.
+script="${BASH_SOURCE[0]}"
+while [ -L "$script" ]; do
+  link="$(readlink "$script")"
+  case "$link" in
+    /*) script="$link" ;;
+    *) script="$(dirname "$script")/$link" ;;
+  esac
+done
+SCRIPT_ROOT="$(cd "$(dirname "$script")/.." && pwd -P)"
+
+. "$SCRIPT_ROOT/ui/python.sh"
+if [ -n "${ORC_PYTHON:-}" ] && ! python_ok "$ORC_PYTHON"; then
+  echo "orc-ui: ORC_PYTHON=$ORC_PYTHON is not Python 3.11 or newer; point it at one, or unset it to let Orc look" >&2
+  exit 69
+fi
+find_python || {
+  echo "orc-ui: Orc needs Python 3.11 or newer and found none. Run Orc Installer (or install.sh) again: it downloads one for Orc. To use your own, set ORC_PYTHON to its path." >&2
+  exit 69
 }
-# PATH as an interactive login shell sets it, or nothing after 5 seconds.
-login_shell_path() {
-  local out pid
-  out="$(mktemp "${TMPDIR:-/tmp}/orc-ui-login-path.XXXXXX")" || return 0
-  "${SHELL:-/bin/zsh}" -lic 'printf "\n__ORC_LOGIN_PATH__=%s\n" "$PATH"' </dev/null >"$out" 2>/dev/null &
-  pid=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
-           21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 \
-           41 42 43 44 45 46 47 48 49 50; do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  # Profiles can print their own lines, so only the marked one counts.
-  sed -n 's/^__ORC_LOGIN_PATH__=//p' "$out" | tail -n 1
-  command rm -f "$out"
-}
-LOGIN_SHELL_PATH=""
-LOGIN_SHELL_PATH_READ=0
-ensure_login_shell_path() {
-  if [ "$LOGIN_SHELL_PATH_READ" = 0 ]; then
-    LOGIN_SHELL_PATH="$(login_shell_path)"
-    LOGIN_SHELL_PATH_READ=1
-  fi
-}
-find_python() {
-  if [ -n "${ORC_PYTHON:-}" ]; then
-    python_ok "$ORC_PYTHON" && return 0
-    echo "orc-ui: ORC_PYTHON=$ORC_PYTHON is not Python 3.11 or newer; point it at one, or unset it to let Orc look" >&2
-    return 1
-  fi
-  if ORC_PYTHON="$(python_in "$PATH")"; then
-    return 0
-  fi
-  ensure_login_shell_path
-  if ORC_PYTHON="$(python_in "$LOGIN_SHELL_PATH")"; then
-    return 0
-  fi
-  echo "orc-ui: Orc needs Python 3.11 or newer and found none on PATH or in your login shell (macOS's own /usr/bin/python3 is 3.9). Install one with 'brew install python', or set ORC_PYTHON to its path, then open Orc again." >&2
-  return 1
-}
-find_python || exit 69
 export ORC_PYTHON
 # Every python3 below, and the viewer and what it starts, use that one.
 python3() { "$ORC_PYTHON" "$@"; }
@@ -120,12 +73,13 @@ for port in "$DEFAULT_PORT" "$PORT"; do
   fi
 done
 URL="http://127.0.0.1:$PORT/"
-SCRIPT_ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 open_url() {
   if [ -n "${WSL_DISTRO_NAME:-}" ]; then
     "$SCRIPT_ROOT/ui/windows_host.py" "$1"
   elif command -v open >/dev/null 2>&1; then
     open "$1"
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1"
   else
     echo "link: $1"
   fi
@@ -153,7 +107,7 @@ esac
 # execution remains useful for tests/bootstrap, but an installed default always
 # takes its UI bytes from the promoted immutable release.
 if [ "$DEFAULT_INSTANCE" = 1 ] && [ -f "$RUNTIME_CURRENT/ui/serve.py" ]; then
-  SERVE="$(realpath "$RUNTIME_CURRENT/ui/serve.py")"
+  SERVE="$(cd "$RUNTIME_CURRENT/ui" && pwd -P)/serve.py"
 else
   SERVE="${ORC_UI_SERVE:-$SCRIPT_ROOT/ui/serve.py}"
 fi
@@ -225,11 +179,11 @@ print(os.path.expanduser(repo) if isinstance(repo, str) else "")
 PY
 )"
   [ -n "$repo" ] || return 0
-  before="$(realpath "$RUNTIME_CURRENT" 2>/dev/null || true)"
+  before="$(cd "$RUNTIME_CURRENT" 2>/dev/null && pwd -P || true)"
   was_connected=false
   if app_connected; then was_connected=true; fi
   python3 "$SCRIPT_ROOT/ui/runtime_updates.py" refresh --repo "$repo" || true
-  [ "$(realpath "$RUNTIME_CURRENT" 2>/dev/null || true)" != "$before" ] || return 0
+  [ "$(cd "$RUNTIME_CURRENT" 2>/dev/null && pwd -P || true)" != "$before" ] || return 0
   # The promotion restarted the daemon. Orc.app reconnects on a 2s retry, and a
   # navigate sent before it does falls through to a browser tab.
   [ "$was_connected" = true ] || return 0
@@ -244,7 +198,7 @@ daemon_matches_launcher() {
   [ -f "$PIDFILE" ] || return 1
   pid="$(cat "$PIDFILE" 2>/dev/null || true)"
   case "$pid" in *[!0-9]*|'') return 1 ;; esac
-  command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  command="$(ps -p "$pid" -ww -o command= 2>/dev/null || true)"
   case "$command" in
     *"$SERVE $PORT"*) ;;
     *) return 1 ;;
@@ -262,24 +216,33 @@ release_start_lock() {
 
 acquire_start_lock() {
   mkdir -p "$STATE_DIR"
-  attempt=0
+  local start_wait="${ORC_UI_START_WAIT:-60}"
+  case "$start_wait" in *[!0-9]*|'') start_wait=60 ;; esac
+  local lock_wait="${ORC_UI_LOCK_WAIT:-$((start_wait + 15))}"
+  case "$lock_wait" in *[!0-9]*|'') lock_wait=$((start_wait + 15)) ;; esac
+  local deadline=$((SECONDS + lock_wait + 1))
+  local empty_attempts=0 owner
   while ! mkdir "$START_LOCK" 2>/dev/null; do
     owner="$(cat "$START_LOCK/pid" 2>/dev/null || true)"
     case "$owner" in
       *[!0-9]*|'')
+        empty_attempts=$((empty_attempts + 1))
         # Allow an acquiring process time to write its owner before treating an
         # empty lock as abandoned. rmdir remains safe if that write wins.
-        if [ "$attempt" -ge 20 ]; then rmdir "$START_LOCK" 2>/dev/null || true; fi
+        if [ "$empty_attempts" -ge 20 ]; then
+          rmdir "$START_LOCK" 2>/dev/null || true
+          empty_attempts=0
+        fi
         ;;
       *)
+        empty_attempts=0
         if ! kill -0 "$owner" 2>/dev/null; then
           command rm -f "$START_LOCK/pid"
           rmdir "$START_LOCK" 2>/dev/null || true
         fi
         ;;
     esac
-    attempt=$((attempt + 1))
-    if [ "$attempt" -ge 200 ]; then
+    if [ "$SECONDS" -ge "$deadline" ]; then
       echo "failed to acquire viewer startup lock: $START_LOCK" >&2
       return 1
     fi
@@ -332,7 +295,7 @@ stop_pid() {
     sleep 0.1
   done
   kill -0 "$pid" 2>/dev/null || return 0
-  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  cmd="$(ps -p "$pid" -ww -o command= 2>/dev/null || true)"
   case "$cmd" in
     *"$expected_match $expected_port"*)
       kill -KILL "$pid" 2>/dev/null || true
@@ -374,7 +337,7 @@ retire_recorded_pid() {
   [ "$old_port" = "$DEFAULT_PORT" ] && [ "$old_id" = default ] || return 1
   old_pid="$(cat "$PIDFILE" 2>/dev/null || true)"
   case "$old_pid" in *[!0-9]*|'') return 1 ;; esac
-  case "$(ps -p "$old_pid" -o command= 2>/dev/null || true)" in
+  case "$(ps -p "$old_pid" -ww -o command= 2>/dev/null || true)" in
     *"$old_serve $DEFAULT_PORT"*) ;;
     *) return 1 ;;
   esac
@@ -390,7 +353,7 @@ default_release_listener() {
   listener="$(lsof -ti "tcp:$DEFAULT_PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
   case "$listener" in *[!0-9]*|'') return 1 ;; esac
   releases="$(canonical "$RUNTIME_HOME/releases")"
-  case "$(ps -p "$listener" -o command= 2>/dev/null || true)" in
+  case "$(ps -p "$listener" -ww -o command= 2>/dev/null || true)" in
     *"$releases/"*"/ui/serve.py $DEFAULT_PORT"*) echo "$listener" ;;
     *) return 1 ;;
   esac
@@ -510,17 +473,21 @@ preview_command() {
 # state change cannot claim the gate is ready.
 mark_gate_awaiting() {
   python3 - "$1" "$SCRIPT_ROOT/bin/orc-delivery-authority" "$SCRIPT_ROOT/ui" "${2:-}" <<'PY'
-import json, os, subprocess, sys
+import contextlib, json, os, subprocess, sys
 sys.path.insert(0, sys.argv[3])
 from run_lifecycle import SHIP_REVIEW, Snapshot, write_meta
 from run_relationships import retired_lifecycle
+import headless_session
+import pr_updates
 import pushed_history
 import run_checks
 frag = sys.argv[1]
 authority_helper = sys.argv[2]
 clean_title = sys.argv[4].strip() if len(sys.argv) > 4 else ""
-if frag.partition("/")[2].lower() in ("grilling.html", "grilling.mdx"):
-    sys.exit("WARN: the Grilling gate has been retired")
+retired_gate = {"grilling.html": "Grilling", "grilling.mdx": "Grilling",
+                "mvp/mvp.html": "MVP"}.get(frag.partition("/")[2].lower())
+if retired_gate:
+    sys.exit("WARN: the %s gate has been retired" % retired_gate)
 run_id = frag.split("/", 1)[0]
 if not run_id or run_id.startswith("."):
     sys.exit("WARN: invalid run ID")
@@ -576,13 +543,6 @@ recap = os.path.basename(frag) == "recap.html" and not review
 present = os.path.basename(frag) == "present.html"
 pr_result = os.path.basename(frag) == "pr-body.md" and meta.get("lifecycleVersion") == 4
 ship_page = os.path.basename(frag) == "ship.html" or pr_result
-mvp_page = os.path.basename(frag) == "mvp.html"
-marker = meta.get("mvpCheckpointVersion")
-mvp = (mvp_page and meta.get("mode") == "gated"
-       and type(marker) is int and marker in (1, 2))
-if mvp_page and not mvp:
-    print("WARN: %s has no gated MVP checkpoint marker — gate not opened" % run_id)
-    sys.exit(0)
 ship = ship_page and meta.get("lifecycleVersion") in (3, 4)
 if ship_page and not ship:
     print("WARN: %s has no supported lifecycle — Ship gate not opened" % run_id)
@@ -616,11 +576,8 @@ if ship:
                 or not isinstance(receipt.get("handsOn"), dict)):
             print("WARN: %s has no passing live verification receipt — Ship gate not opened" % run_id)
             sys.exit(0)
-landing_phase = ("ship" if ship else "present" if present else "recap" if recap
-                 else "mvp" if mvp else None)
-if (landing_phase and meta.get("phase") != landing_phase
-        and (landing_phase != "mvp"
-             or meta.get("status") in ("running", "awaiting-gate"))):
+landing_phase = "ship" if ship else "present" if present else "recap" if recap else None
+if landing_phase and meta.get("phase") != landing_phase:
     meta["phase"] = landing_phase
 st = meta.get("status")
 # The PR feedback round is the one gate that opens on a *finished* run: its
@@ -665,6 +622,9 @@ if os.path.basename(frag) in ("pr-comments.html", "pr-review-questions.json"):
         print("WARN: %s — %s Then open the gate again; not flipped to awaiting-gate"
               % (run_id, run_checks.gap_message(gaps, run_dir)))
     elif st in ("running", "complete", "awaiting-gate"):
+        # Before the save, so Chat never reads the round with its button still on.
+        with contextlib.suppress(OSError):
+            pr_updates.mark_round(run_dir, headless_session.last_turn_started(run_dir))
         meta["status"] = "awaiting-gate"
         save()
     else:
@@ -742,7 +702,7 @@ if ship:
 gate_phase = {
     "clarification.html": "clarification",
     "plan.html": "plan", "review.html": "review",
-    "qa-review.html": "qa", "mvp.html": "mvp",
+    "qa-review.html": "qa",
     "recap.html": "recap", "present.html": "present", "ship.html": "ship",
 }.get(os.path.basename(frag)) if not review else None
 gate_phase = gate_phase or meta.get("phase")
@@ -817,8 +777,10 @@ case "${1:-open}" in
     # the file aside keeps its lines out of this start's log, which is what a
     # failure below shows.
     [ -f "$LOGFILE" ] && command mv -f "$LOGFILE" "$LOGFILE.1"
+    # The viewer keeps the folder it starts in, and once that folder is deleted
+    # every relative path fails, so it starts in the home folder.
     # no setsid on macOS — detach via python (execv keeps the pid, so $! stays valid)
-    PATH="$daemon_path" nohup "$ORC_PYTHON" -c 'import os,sys; os.setsid(); os.execv(sys.executable, [sys.executable] + [arg for arg in sys.argv[1:] if arg])' \
+    PATH="$daemon_path" nohup "$ORC_PYTHON" -c 'import os,sys; os.setsid(); os.chdir(os.path.expanduser("~")); os.execv(sys.executable, [sys.executable] + [arg for arg in sys.argv[1:] if arg])' \
       "$boot" "$SERVE" "$PORT" >"$LOGFILE" 2>&1 &
     daemon_pid=$!
     echo "$daemon_pid" >"$PIDFILE"

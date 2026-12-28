@@ -379,20 +379,6 @@ def record_mission(state: dict, mission: dict) -> dict:
     return mission
 
 
-def update_lane(state: dict, lane_id: str, *, mission_id: str | None = None, **changes) -> dict | None:
-    """Update fields on a lane inside ``state`` and return the updated lane."""
-    for mission in reversed(state.get("missions") or []):
-        if not isinstance(mission, dict):
-            continue
-        if mission_id and mission.get("missionId") != mission_id:
-            continue
-        for lane in mission.get("lanes") or []:
-            if isinstance(lane, dict) and lane.get("laneId") == lane_id:
-                lane.update(changes)
-                return lane
-    return None
-
-
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in HOOK_GIT_ENV:

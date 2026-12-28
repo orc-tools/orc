@@ -4,7 +4,7 @@ import { revealCreditSetup } from './secrets.js';
 import { normPath } from './config-data.js';
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
 import { defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
-import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey } from './core.js';
+import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey, showMainView } from './core.js';
 import { compactAge, focusControl, projectIconHtml } from './filters.js';
 import { releaseUpdateBadgeHtml } from './desktop-update.js';
 import { paintedFunMode, pickableFunModes } from './fun-modes.js';
@@ -15,10 +15,11 @@ import { activateOrchestrate, deactivateOrchestrate } from './orchestrate.js';
 import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
 import { hideSkills, showSkills } from './secondary-screens.js';
-import { sectionTop, settingsRowHtml } from './settings-sections.js';
+import { forgetSettingsFolds, sectionTop, settingsFoldClosed } from './settings-sections.js';
+import { clearSpotlight, holdInView, releaseHold, showSpotlight, spotlitNode } from './spotlight.js';
 import {
   MERGE_BRANCH_MODES, PROJECT_SHIP_ACTIONS, SHIP_ACTIONS, defaultShipAction, knownShipAction,
-  mergedRepoEntry, pendingSpotlightKey, prPushActionOf, projectMergeBranchMode, projectName,
+  keepPendingConfig, mergedRepoEntry, pendingSpotlightKey, prPushActionOf, projectMergeBranchMode, projectName,
   projectSettingsHash, projectShipOverride,
   registerProjectSpotlightHandler,
   setPendingSpotlightKey, setSettingsDirty,
@@ -32,7 +33,7 @@ export {
   projectSettingsTargetHash, projectShipAction, projectShipOverride, requestDeployCommandEdit,
   requestDevServerSetup, requestSettingsSpotlight, setSettingsData, setSettingsDeferredData,
   setSettingsDirty, setSettingsRenderedHash, settingsData, settingsDeferredData, settingsDirty,
-  settingsRenderedHash, settingsViewActive, shipActionLabel,
+  settingsPendingConfig, settingsRenderedHash, settingsViewActive, shipActionLabel,
 } from './settings-state.js';
 let buildConfigFromForm;
 let loadSettings;
@@ -51,13 +52,22 @@ export function projectKeyFromSettingsHash(hash = location.hash.slice(1)) {
   try { return decodeURIComponent(hash.slice(prefix.length)); }
   catch { return ''; }
 }
+const PLUGIN_PREFIX = 'settings/plugin/';
 export function pluginIdFromSettingsHash(hash = location.hash.slice(1)) {
-  if (hash === 'settings/plugin/project-memory') return 'campaigns';
-  const prefix = 'settings/plugin/';
-  if (!hash.startsWith(prefix)) return null;
-  try { return decodeURIComponent(hash.slice(prefix.length)); }
+  if (!hash.startsWith(PLUGIN_PREFIX)) return null;
+  try { return decodeURIComponent(hash.slice(PLUGIN_PREFIX.length).split('/', 1)[0]); }
   catch { return ''; }
 }
+// `#settings/plugin/<id>/<key>` opens that plugin's page on one of its cards.
+function pluginAnchorFromHash(hash) {
+  try { return decodeURIComponent(hash.slice(PLUGIN_PREFIX.length).split('/').slice(1).join('/')) || null; }
+  catch { return null; }
+}
+// Keys that older links and saved pages still use, by tab.
+const SETTINGS_ANCHOR_ALIASES = {
+  account: { 'connected-devices': 'connect' },
+  general: { performance: 'run-mode', storage: 'storage-usage' },
+};
 // General keeps the bare #settings hash, so older links still land on it.
 // `icon` is the inside of a 24px stroked SVG.
 export const SETTINGS_TABS = [
@@ -105,6 +115,7 @@ export function settingsTabFromHash(hash = location.hash.slice(1)) {
 // `#settings/<tab>/<key>` opens the tab on the element that carries
 // data-settings-anchor="<key>", such as one account's row.
 export function settingsAnchorFromHash(hash = location.hash.slice(1)) {
+  if (pluginIdFromSettingsHash(hash)) return pluginAnchorFromHash(hash);
   const tab = settingsTabFromHash(hash);
   // `#settings/skills/<slug>` names a skill's page, not an element to find.
   if (!tab || SETTINGS_TAB_VIEWS.has(tab)) return null;
@@ -117,44 +128,19 @@ export function settingsAnchorFromHash(hash = location.hash.slice(1)) {
   if (!prefix) return null;
   try {
     const key = decodeURIComponent(hash.slice(prefix.length));
-    return tab === 'account' && key === 'connected-devices' ? 'connect' : key || null;
+    return SETTINGS_ANCHOR_ALIASES[tab]?.[key] || key || null;
   }
   catch { return null; }
 }
 const ANCHOR_WAIT_MS = 10000;
-const ANCHOR_SETTLE_MS = 3000;
-const SPOTLIGHT_MS = 1800;
 let anchorWatch = null;
-let anchorSettle = null;
-let spotlightTimer = null;
-let spotlightNode = null;
-function stopAnchorSettle() {
-  if (!anchorSettle) return;
-  anchorSettle.observer?.disconnect();
-  anchorSettle.listeners?.abort();
-  clearTimeout(anchorSettle.timer);
-  anchorSettle = null;
-}
 function stopAnchorWatch() {
-  stopAnchorSettle();
+  releaseHold();
   anchorWatch?.disconnect();
   clearTimeout(anchorWatch?.timer);
   anchorWatch = null;
 }
-function clearSettingsSpotlight() {
-  clearTimeout(spotlightTimer);
-  spotlightTimer = null;
-  spotlightNode?.removeAttribute('data-settings-spotlight');
-  spotlightNode = null;
-}
-export function spotlightSettingsElement(target, { stay = false } = {}) {
-  if (!target) return;
-  clearSettingsSpotlight();
-  target.setAttribute('data-settings-spotlight', stay ? 'stay' : '');
-  spotlightNode = target;
-  if (!stay) spotlightTimer = setTimeout(clearSettingsSpotlight, SPOTLIGHT_MS);
-}
-// Servers' Set up link and Chat's Edit links: the project's page rings the
+// Chat's Edit links: the project's page rings the
 // matching subblock until you use something on the page or leave it. The
 // request outlives a redraw, which replaces the ringed block, and is dropped
 // once the page is used or left.
@@ -168,15 +154,15 @@ function endProjectSpotlight() {
   if (!projectSpotlight) return;
   projectSpotlight.listeners?.abort();
   projectSpotlight = null;
-  clearSettingsSpotlight();
+  clearSpotlight();
 }
 // Focus the ring took by itself is no edit for a refreshed page to protect.
 export const devServerSetupUnused = () => Boolean(projectSpotlight?.listeners && !projectSpotlight.used
-  && spotlightNode?.contains(document.activeElement));
+  && spotlitNode()?.contains(document.activeElement));
 // The commands a project's files suggest arrive after the page and can push
 // the ring out of view.
 export function keepDevServerSetupInView() {
-  if (devServerSetupUnused()) spotlightNode.scrollIntoView({ block: 'nearest' });
+  if (devServerSetupUnused()) spotlitNode().scrollIntoView({ block: 'nearest' });
 }
 function ringProjectSpotlight() {
   if (!projectSpotlight) return null;
@@ -192,8 +178,8 @@ function ringProjectSpotlight() {
   }
   const target = isDevServer && block.hidden ? $('proj-wt').closest('.proj-wt-wrap, .settings-field') : block;
   if (isDevServer && block.hidden) projectSpotlight.fromWorktree = true;
-  if (target !== spotlightNode) {
-    spotlightSettingsElement(target, { stay: true });
+  if (target !== spotlitNode()) {
+    showSpotlight(target, { stay: true });
     target.scrollIntoView({ block: 'nearest' });
   }
   return target;
@@ -238,38 +224,15 @@ function scrollAnchorIntoView(target) {
   if (target.matches('.settings-sections .settings-card')) sectionTop(target).scrollIntoView({ block: 'start' });
   else target.scrollIntoView({ block: fits ? 'center' : 'start' });
 }
-function holdAnchorInView(panel, target) {
-  if (typeof ResizeObserver !== 'function') return;
-  stopAnchorSettle();
-  const view = $('settings-view');
-  let lastTop = target.getBoundingClientRect().top;
-  const listeners = new AbortController();
-  const observer = new ResizeObserver(() => {
-    if (!target.isConnected || !view || view.hidden) {
-      stopAnchorSettle();
-      return;
-    }
-    const viewRect = view.getBoundingClientRect();
-    const rect = target.getBoundingClientRect();
-    if (rect.top < viewRect.top + 16
-      || (rect.height <= viewRect.height - 32 && rect.bottom > viewRect.bottom - 16)
-      || Math.abs(rect.top - lastTop) > 48) {
-      scrollAnchorIntoView(target);
-      lastTop = target.getBoundingClientRect().top;
-    }
-  });
-  observer.observe(panel);
-  for (const card of panel.querySelectorAll('.settings-card')) observer.observe(card);
-  if (view) {
-    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
-      view.addEventListener(type, stopAnchorSettle, { signal: listeners.signal, passive: true });
-    }
-  }
-  anchorSettle = {
-    observer,
-    listeners,
-    timer: setTimeout(stopAnchorSettle, ANCHOR_SETTLE_MS),
-  };
+// A link into a folding row opens it. It lands at once, so what follows can
+// measure where the target came to rest. A row closed since stays closed,
+// unless someone just asked for it.
+function openSettingsFold(target, asked) {
+  const fold = target.closest('.settings-fold');
+  if (!fold || fold.open || (!asked && settingsFoldClosed(fold.dataset.fold))) return;
+  fold.setAttribute('no-motion', '');
+  fold.open = true;
+  fold.removeAttribute('no-motion');
 }
 // Account rows and plugin cards are drawn after their own fetch, so the
 // target may arrive after the tab does.
@@ -277,8 +240,7 @@ export function revealSettingsAnchor() {
   stopAnchorWatch();
   if (projectSpotlight) revealProjectSpotlight();
   const key = settingsAnchorFromHash();
-  const tab = settingsTabFromHash();
-  const panel = key && $(`settings-panel-${tab}`);
+  const panel = key && $(pluginIdFromSettingsHash() ? 'app-plugin-detail' : `settings-panel-${settingsTabFromHash()}`);
   if (!panel) return;
   const reveal = () => {
     let target = [...panel.querySelectorAll('[data-settings-anchor]')].find(node => node.dataset.settingsAnchor === key);
@@ -286,7 +248,7 @@ export function revealSettingsAnchor() {
     stopAnchorWatch();
     // If an in-tab filter or inactive plugin tab hides the target, reveal it so the jump lands visibly.
     if (target.hidden) {
-      const search = panel.querySelector('#proj-search, [data-plugin-search], [data-theme-search]');
+      const search = panel.querySelector('#proj-search, [data-plugin-search]');
       if (search && search.value) {
         search.value = '';
         search.dispatchEvent(new Event('input', { bubbles: true }));
@@ -297,18 +259,19 @@ export function revealSettingsAnchor() {
     if (hiddenPluginPanel) {
       panel.querySelector(`[data-plugin-tab="${hiddenPluginPanel.dataset.pluginPanel}"]`)?.click();
     }
+    openSettingsFold(target, pendingSpotlightKey === key);
     if (key === 'secrets') revealCreditSetup();
     scrollAnchorIntoView(target);
-    holdAnchorInView(panel, target);
+    holdInView(target, { scroller: $('settings-view'), watch: [panel, ...panel.querySelectorAll('.settings-card')], place: scrollAnchorIntoView });
     // The list beside the page lights the section this landed in.
     target.dispatchEvent(new CustomEvent('orc:settings-anchor', { bubbles: true }));
     const shouldSpotlight = pendingSpotlightKey === key;
     if (shouldSpotlight) {
       setPendingSpotlightKey(null);
-      spotlightSettingsElement(target);
+      showSpotlight(target);
       const focusable = target.matches('a[href], button, input, select, textarea, orc-switch, orc-select, orc-input, orc-segmented')
         ? target
-        : target.matches('[data-theme-card], [data-account-row]')
+        : target.matches('[data-account-row]')
           ? null
           : target.querySelector('orc-switch, orc-select, orc-input, orc-segmented, button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), a[href]');
       if (focusable) focusControl(focusable, { preventScroll: true });
@@ -514,7 +477,7 @@ function projectLastRunHtml(lastRun, now) {
 // compare its own count with and draws no meter.
 export function projectIndexRowHtml(p, now = Date.now(), busiest = 0) {
   const key = p.key || p.path;
-  const name = projectName(p.path);
+  const name = projectName(p);
   const runs = Number(p.runCount) || 0;
   const runCount = runs ? `${new Intl.NumberFormat().format(runs)} run${runs === 1 ? '' : 's'}` : 'No runs yet';
   const meter = busiest > 0 ? `<span class="proj-meter" style="--cp-share: ${Math.min(1, runs / busiest).toFixed(3)}" aria-hidden="true"></span>` : '';
@@ -527,14 +490,12 @@ export function projectIndexRowHtml(p, now = Date.now(), busiest = 0) {
     </a>
   </li>`;
 }
-// Kept as the public renderer name used by the small VM regression tests.
-const projectRowHtml = projectIndexRowHtml;
 
 // Search narrows the rendered rows in place; it never rebuilds the list.
 export const busiestProjectRuns = projects => Math.max(0, ...(projects || []).map(project => Number(project.runCount) || 0));
 
 function projectSortName(project) {
-  return projectName((project && (project.path || project.key)) || '');
+  return projectName(project);
 }
 
 function projectSortPath(project) {
@@ -572,7 +533,8 @@ export function sortSettingsProjects(projects) {
 
 export function projectSearchMatches(rows, query) {
   const needle = String(query || '').trim().toLocaleLowerCase();
-  const matches = (rows || []).map(row => !needle || String((row && (row.path || row.key)) || '').toLocaleLowerCase().includes(needle));
+  const matches = (rows || []).map(row => !needle || [row?.path || row?.key, row?.displayName]
+    .some(value => String(value || '').toLocaleLowerCase().includes(needle)));
   return { query: needle, matches, visible: matches.filter(Boolean).length };
 }
 
@@ -672,10 +634,10 @@ export function shipDefaultCardHtml(config, projects) {
   const fallback = defaultShipAction(config);
   const repos = config?.repos || {};
   const overrides = projects
-    .map(project => ({ project, action: projectShipSummary(mergedRepoEntry(repos, project.key || project.path), fallback) }))
+    .map(project => ({ project, action: projectShipSummary(mergedRepoEntry(repos, project.configKey || project.key || project.path), fallback) }))
     .filter(({ action }) => action);
   const chip = ({ project, action }, index) =>
-    `<a class="ship-override" href="${projectSettingsHash(project.key || project.path)}"${index >= SHIP_OVERRIDES_SHOWN ? ' hidden' : ''}>${esc(projectName(project.path))} <span>${esc(action)}</span></a>`;
+    `<a class="ship-override" href="${projectSettingsHash(project.key || project.path)}"${index >= SHIP_OVERRIDES_SHOWN ? ' hidden' : ''}>${esc(projectName(project))} <span>${esc(action)}</span></a>`;
   const more = overrides.length - SHIP_OVERRIDES_SHOWN;
   const overridesHtml = overrides.length
     ? `<div class="ship-overrides" id="ship-overrides"><span id="ship-overrides-title">Have their own:</span>${overrides.map(chip).join('')}${more > 0
@@ -875,10 +837,9 @@ export let settingsSaving = false;
 export const setSettingsSaving = value => { settingsSaving = value; };
 export let settingsSaveQueued = false;
 export const setSettingsSaveQueued = value => { settingsSaveQueued = value; };
-export let settingsPendingConfig = null;
 let saveStatus = null;
 export const setSettingsPendingConfig = value => {
-  settingsPendingConfig = value;
+  keepPendingConfig(value);
   if (!value) saveStatus = null;
 };
 export let settingsSaveTimer = null;
@@ -900,6 +861,19 @@ export const settingsStatusBarHtml = () => `<div id="settings-actions">
 export function paintSettingsStatus(text, tone = '', state = tone || (text ? 'busy' : 'idle')) {
   saveStatus = { text, tone, state };
   syncSettingsActions();
+  // A multiline failure can grow over the field. Leave focus alone and
+  // don't pull someone back to an edit they've already scrolled past.
+  if (state !== 'error') return;
+  const view = $('settings-view');
+  const actions = $('settings-actions');
+  const active = document.activeElement;
+  if (!actions || !view?.contains(active) || active === view || actions.contains(active)) return;
+  const field = active.getBoundingClientRect();
+  const bounds = view.getBoundingClientRect();
+  const overlap = field.bottom - actions.getBoundingClientRect().top;
+  if (overlap > 0 && field.top >= bounds.top && field.bottom <= bounds.bottom) {
+    view.scrollTop += overlap + 8;
+  }
 }
 
 export function syncSettingsActions(tab = settingsTabFromHash()) {
@@ -929,7 +903,7 @@ export function settingsControlNeedsDebounce(control) {
 export function scheduleSettingsSave({ debounce = false } = {}) {
   setSettingsDirty(true);
   settingsRevision += 1;
-  settingsPendingConfig = buildConfigFromForm();
+  keepPendingConfig(buildConfigFromForm());
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = null;
   if (debounce) {
@@ -954,19 +928,14 @@ export function settingsSkinLabel() {
   const painted = paintedFunMode();
   return pickableFunModes().find(theme => theme.name === painted)?.label || '';
 }
-function settingsSkinHref() {
-  return `#settings/appearance/${encodeURIComponent(paintedFunMode())}`;
-}
 function paintSettingsSkin() {
   const chip = $('settings-skin');
   if (!chip) return;
   const label = settingsSkinLabel();
   chip.closest('[data-skin-readout]').hidden = !label;
-  chip.setAttribute('aria-label', `Theme: ${label}. Open Appearance`);
-  chip.href = settingsSkinHref();
+  chip.setAttribute('aria-label', `Theme: ${label}. Open Themes`);
   chip.querySelector('[data-skin-label]').textContent = label;
 }
-// A preview from the theme list repaints the page, and the chip names it.
 window.addEventListener('orc-theme-painted', paintSettingsSkin);
 window.addEventListener('orc-plugins-changed', paintSettingsSkin);
 
@@ -986,7 +955,7 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
     return `<header id="${id}" class="settings-head settings-head-sub${projectHeaderHtml ? ' settings-head-project' : ''}"><nav class="settings-breadcrumb" aria-label="Breadcrumb"><a class="settings-back" href="${esc(backHref)}">${SETTINGS_BACK_ICON}<span data-back-label>${esc(backLabel)}</span></a></nav>${projectHeaderHtml}<div class="settings-head-actions"><h2 class="settings-sub-label" tabindex="-1">Settings</h2>${versionRow}${searchButton}${themeButton}</div></header>`;
   }
   const readout = (name, value, extra = '') => `<div class="cp-readout"${extra}><span class="cp-readout-name">${name}</span>${value}</div>`;
-  const skinChip = `<a id="settings-skin" class="cp-skin" href="${esc(settingsSkinHref())}" aria-label="Theme: ${esc(skin)}. Open Appearance">${SETTINGS_SKIN_ICON}<span data-skin-label>${esc(skin)}</span></a>`;
+  const skinChip = `<a id="settings-skin" class="cp-skin" href="#themes" aria-label="Theme: ${esc(skin)}. Open Themes">${SETTINGS_SKIN_ICON}<span data-skin-label>${esc(skin)}</span></a>`;
   return `<header id="${id}" class="settings-head"><span class="cp-beacon" aria-hidden="true"></span><div class="settings-head-main"><h2 tabindex="-1">Settings</h2></div><div class="cp-readouts">${readout('Version', versionRow, ' data-version-readout')}${readout('Theme', skinChip, skin ? ' data-skin-readout' : ' data-skin-readout hidden')}</div><div class="settings-head-actions">${searchButton}${themeButton}</div></header>`;
 }
 
@@ -1022,9 +991,60 @@ export function focusSettingsHeading() {
   announce(h?.textContent || 'Settings');
 }
 
+const settingsView = $('settings-view');
+
+// The phone shell fits the view to the keyboard, but WebKit can leave the
+// field behind the sticky save bar. Watch the pane only while editing: a pan
+// or a deliberate scroll doesn't resize it. Never scroll the document.
+const keyboardLayout = new ResizeObserver(() => {
+  if (!document.documentElement.hasAttribute('data-phone-keyboard')) return;
+  const field = document.activeElement;
+  if (!settingsView.contains(field)) return;
+  const bounds = settingsView.getBoundingClientRect();
+  const menu = field.closest('.settings-sections')?.querySelector('.settings-jump-menu');
+  const menuHeight = menu?.offsetHeight || 0;
+  const barHeight = $('settings-actions')?.offsetHeight || 0;
+  // A landscape keyboard can leave only one row. If a 48px control and
+  // its two 8px gaps won't fit, let the menu and Save scroll with the form.
+  const unpin = bounds.height - menuHeight - barHeight < 64;
+  settingsView.toggleAttribute('data-unpin', unpin);
+  const top = bounds.top + (unpin ? 4 : menuHeight + 8);
+  const bottom = bounds.bottom - (unpin ? 4 : barHeight + 8);
+  if (field.localName === 'textarea') {
+    field.style.setProperty('--settings-editor-room', `${bottom - top}px`);
+    // Shrinking a textarea clips its last visible lines. Measure up to the
+    // caret with the same wrapping, without moving the selection or focus.
+    if (field.scrollHeight > field.clientHeight) {
+      const caret = field.selectionDirection === 'backward' ? field.selectionStart : field.selectionEnd;
+      const mirror = field.cloneNode(false);
+      mirror.removeAttribute('id');
+      mirror.removeAttribute('name');
+      mirror.style.cssText = `position: fixed; visibility: hidden; box-sizing: border-box; width: ${field.offsetWidth}px; height: 0; min-height: 0`;
+      mirror.value = field.value.slice(0, caret);
+      field.after(mirror);
+      const end = mirror.scrollHeight;
+      mirror.remove();
+      if (end > field.scrollTop + field.clientHeight) field.scrollTop = end - field.clientHeight;
+    }
+  }
+  const box = field.getBoundingClientRect();
+  // Leave room below Skills search for the first match or the empty state,
+  // even when the keyboard opens before the first keystroke.
+  if (field.id === 'skills-search-input') settingsView.scrollTop += box.top - top;
+  else if (box.bottom > bottom) settingsView.scrollTop += box.bottom - bottom;
+  else if (box.top < top) settingsView.scrollTop += box.top - top;
+});
+settingsView.addEventListener('focusin', ({ target }) => {
+  if (target.matches('input:read-write, orc-input, textarea:read-write, [contenteditable="true"]')
+    && !target.closest('dialog, orc-dialog')) keyboardLayout.observe(settingsView);
+});
+// CSS pins the bar again when the keyboard closes. Doing it on blur would
+// move the bar under a finger between pressing and releasing a result.
+settingsView.addEventListener('focusout', () => keyboardLayout.disconnect());
+
 // The initial catalog already knows which built-in handles the version link.
 // Its view may still be loading when someone first opens Settings.
-$('settings-view').addEventListener('click', event => {
+settingsView.addEventListener('click', event => {
   if (!event.target.closest?.('a#settings-version')) return;
   if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const target = window.ORC_APP_PLUGINS?.plugins?.find(plugin =>
@@ -1047,21 +1067,15 @@ document.addEventListener('click', event => {
 // is already rendered, so a view transition can wait for it.
 export function showSettings() {
   const entering = !settingsViewActive;
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  $('empty').hidden = true;
-  $('head').hidden = true;
-  $('tabs').hidden = true;
-  $('version-banner').hidden = true;
-  $('content').hidden = true;
-  $('stats-view').hidden = true;
-  $('new-view').hidden = true;
-  $('changelog-view').hidden = true;
-  $('gallery-view').hidden = true;
-  if ($('bots-view')) $('bots-view').hidden = true;
-  $('settings-view').hidden = false;
+  showMainView('settings-view');
   setSettingsViewActive(true);
   $('settings-btn').setAttribute('label', 'Close settings');
+  if (['#settings/plugin/cloudflare', '#settings/plugins/plugin-cloudflare'].includes(location.hash)) {
+    history.replaceState(history.state, '', '#settings/account/cloudflare');
+  }
+  if (['#settings/plugin/figma', '#settings/integrations/figma', '#settings/plugins/plugin-figma'].includes(location.hash)) {
+    history.replaceState(history.state, '', '#settings/account/figma');
+  }
   if (['#settings/plugin/github', '#settings/integrations/github', '#settings/plugins/plugin-github'].includes(location.hash)) {
     history.replaceState(history.state, '', '#settings/account/github');
   }
@@ -1110,15 +1124,16 @@ export function hideSettings() {
   $('settings-sections')?.removeAttribute('open');
   window.orcCloseSettingsSearch?.();
   endProjectSpotlight();
-  clearSettingsSpotlight();
+  clearSpotlight();
   deactivateInstructions();
   deactivateOrchestrate();
   deactivateIntegrations();
   hideSkills();
   unmountPluginSettingsDetail();
   unmountFileActionsSettings?.();
+  forgetSettingsFolds();
   stopAnchorWatch();
-  $('settings-view').hidden = true;
+  settingsView.hidden = true;
   if (!keepPendingForm) settingsInited = false;
   setSettingsViewActive(false);
   $('settings-btn').setAttribute('label', 'Settings');
@@ -1193,14 +1208,7 @@ async function loadChangelog() {
 }
 
 export function showChangelog() {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  $('empty').hidden = true; $('head').hidden = true;
-  $('tabs').hidden = true; $('version-banner').hidden = true; $('content').hidden = true;
-  $('settings-view').hidden = true; $('stats-view').hidden = true;
-  $('new-view').hidden = true; $('gallery-view').hidden = true;
-  if ($('bots-view')) $('bots-view').hidden = true;
-  $('changelog-view').hidden = false;
+  showMainView('changelog-view');
   if (changelogData || Array.isArray(settingsData?.changelog)) renderChangelog(); else loadChangelog();
 }
 
@@ -1215,24 +1223,20 @@ export const STARTED_RUN_KEY = SHORTCUT_IS_MAC ? '⌘Enter' : 'Ctrl+Enter';
 
 export const PERMISSION_OPTIONS = [
   { value: 'bypass', label: 'Skip checks', hint: 'The agent runs every action without asking.' },
-  { value: 'auto', label: 'Auto', hint: 'The agent’s own checks approve or refuse each action.' },
+  { value: 'auto', label: 'Auto', hint: 'The agent’s own checks approve or refuse each action. Agents other than Claude Code and Codex have none, and skip them.' },
 ];
 
-// General's Costs card: "Show costs in" dollars or pounds (ui.costCurrency).
-// Unchosen, it shows what this device starts on: pounds in the UK.
-export function costCurrencyCardHtml(ui) {
-  const value = validCostCurrency(ui?.costCurrency) || defaultCostCurrency();
+// "Show costs in" dollars or pounds (ui.costCurrency). Unchosen, it shows what
+// this device starts on: pounds in the UK.
+export const costCurrencyValue = ui => validCostCurrency(ui?.costCurrency) || defaultCostCurrency();
+export function costCurrencyOptions() {
   const rate = exchangeRate();
-  const rateText = rate
-    ? `Today’s rate: $1 is £${rate.usdToGbp.toFixed(4)}${rate.date ? `, the European Central Bank’s for ${esc(rate.date)}` : ''}.`
-    : 'Orc has no rate yet, so costs stay in dollars until it fetches one.';
-  return `<div class="settings-card" data-settings-anchor="costs" data-section-icon="cost">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Costs</legend>
-      ${settingsRowHtml('Show costs in', `<orc-segmented id="set-cost-currency" label="Show costs in" aria-describedby="hint-cost-currency" value="${value}"><button type="button" value="usd">Dollars ($)</button><button type="button" value="gbp">Pounds (£)</button></orc-segmented>`,
-        { hint: `Every cost Orc shows is worked out in US dollars at API prices. Pounds convert with a rate Orc fetches once a day. ${rateText}`, hintId: 'hint-cost-currency' })}
-    </fieldset>
-    </div>`;
+  return [
+    { value: 'usd', label: 'Dollars ($)', hint: 'At API prices.' },
+    { value: 'gbp', label: 'Pounds (£)', hint: rate
+      ? `$1 is £${rate.usdToGbp.toFixed(4)} today.`
+      : 'Orc has no rate yet, so costs stay in dollars until it fetches one.' },
+  ];
 }
 
 // Saves the choice once it was made or differs from this device's start, so

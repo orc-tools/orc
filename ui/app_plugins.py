@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import date
 import fcntl
 import hashlib
 import importlib.util
@@ -22,18 +23,25 @@ import sys
 import zipfile
 from urllib.parse import unquote, urlsplit
 
+import windows_host
 from install_home import configured_target
 from review_context import github_origin
 
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = re.compile(r'[a-z][a-z0-9-]{0,63}\Z')
+# A file that a stylesheet names beside itself: no path from the root, no scheme, no part of an SVG.
+RELATIVE_CSS_URL = re.compile(r'''url\((['"]?)(?![/#'"]|%23|[a-zA-Z][a-zA-Z0-9+.-]*:)''')
 # Lower case, as github_origin() reports a checkout's origin.
 GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'projectChecks', 'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy'}
+         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'projectChecks', 'reviewProvider',
+         'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy', 'startChoice'}
+# The one-line texts a start choice gives the composer and its runs, and how
+# long each may be.
+START_CHOICE_TEXTS = {'name': 24, 'line': 60, 'verb': 40, 'busy': 24}
 # A check a plugin names for a repository runs before every push, or once
 # before a branch's first push.
 PROJECT_CHECK_KEYS = {'id', 'label', 'command', 'args', 'when', 'timeoutMinutes'}
@@ -54,11 +62,12 @@ HOST_THEME_IDS = {'theme', 'fun-mode', 'orc-embedded', 'orc-questions-only', 'or
 # (app-plugins/theme-surface.json, which must match it) and rises when that
 # surface drops a promise. Older packages still load, marked as made for an
 # older Orc.
-API_VERSION = 3
+API_VERSION = 4
 PLATFORMS = ('darwin', 'linux', 'win32')
 _PLATFORM_NAMES = {'darwin': 'macOS', 'linux': 'Linux', 'win32': 'Windows'}
 # Bundled packages retired or moved by a release, by their old manifest names.
-RETIRED_THEMES = {'forest': 'Forest', 'hive': 'Hive', 'comic-strip': 'Comic Strip', 'grand-theft-orc': 'Grand Theft Orc', 'ninetyseven': 'Orcsoft 97', 'pocket': 'Pocket'}
+RETIRED_THEMES = {'forest': 'Forest', 'hive': 'Hive', 'comic-strip': 'Comic Strip', 'grand-theft-orc': 'Grand Theft Orc', 'ninetyseven': 'Orcsoft 97', 'pocket': 'Pocket', 'silent-night': 'Silent Night',
+                  'lantern': 'Lantern Festival', 'sporelight': 'Sporelight'}
 RETIRED_BUNDLED = {
     'msn': 'MSN Messenger',
     'usage': 'Subscription usage',
@@ -70,10 +79,13 @@ RETIRED_BUNDLED = {
     'gemini': 'Gemini',
     'worktree-servers': 'Worktree servers',
     'instructions': 'Instructions',
+    'sticky-notes': 'Sticky notes',
+    'reminders': 'Reminders',
 }
 # Bundled packages renamed in a later release: old id -> new id.
 RENAMED_BUNDLED = {
     'hawkins': 'upside-down',
+    'ocean': 'jellyfish',
     'leonida': 'grand-theft-orc',
 }
 
@@ -90,9 +102,12 @@ def saved_theme(theme):
 REMOVED_PACKAGES = {
     "tailscale": "Tailscale",
     'github': 'GitHub',
+    'cloudflare': 'Cloudflare',
+    'figma': 'Figma',
     **RETIRED_THEMES,
     'leonida': 'Grand Theft Orc',
     'memory-bank': 'Memory bank',
+    'project-memory': 'Project Memory',
     'radio': 'Radio',
     # Part of core now: a pinned or linked copy would offer a second set of
     # presets and its orc-routes would shadow core's bin/orc-routes.
@@ -167,6 +182,8 @@ def parse_git_link(text):
         match = pattern.fullmatch(raw)
         if match:
             host, path, rest = match.groups()
+            if host == 'gitlab.com' and path.endswith('.git') and not rest:
+                path = path[:-4]
             break
     else:
         match = _GIT_HTTPS.fullmatch(raw) or _GIT_SSH.fullmatch(raw)
@@ -206,13 +223,13 @@ def git_failure(stderr, source, branch=None):
                                      'permission denied', 'host key verification failed',
                                      'invalid username or password', 'returned error: 403', 'returned error: 401')):
         if transport == 'ssh':
-            return GitFailure("%s turned down this Mac's SSH key for %s. HTTPS sign-in may still work." % (host, name),
+            return GitFailure("%s turned down this device's SSH key for %s. HTTPS sign-in may still work." % (host, name),
                               'auth', text, transport)
-        return GitFailure("%s turned down this Mac's HTTPS sign-in for %s. An SSH key may still work." % (host, name),
+        return GitFailure("%s turned down this device's HTTPS sign-in for %s. An SSH key may still work." % (host, name),
                           'auth', text, transport)
     if any(sign in low for sign in ('repository not found', 'not found', 'does not appear to be a git repository',
                                      'does not exist', 'no such file')):
-        return GitFailure("Orc could not find the repository %s. Check the address, or that this Mac's Git sign-in "
+        return GitFailure("Orc could not find the repository %s. Check the address, or that this device's Git sign-in "
                           "can see it." % name, 'missing', text, transport)
     return GitFailure('Git could not read the source/revision; check access with your existing credentials',
                       'other', text, transport)
@@ -342,6 +359,19 @@ def _validate_qa_setup_fixes(spec):
         raise PluginError('QA setup fix ids must be unique')
 
 
+def _validate_start_choice(spec):
+    """A way to start a run, which the composer lists after Build and Build &
+    ship. Its run plans, so Start work can build what it settles."""
+    if not isinstance(spec, dict) or not START_CHOICE_TEXTS.keys() <= spec.keys() <= START_CHOICE_TEXTS.keys() | {'design'}:
+        raise PluginError('A start choice needs name, line, verb and busy, and may add design')
+    for key, limit in START_CHOICE_TEXTS.items():
+        text = spec[key]
+        if not isinstance(text, str) or not text.strip() or len(text) > limit or len(text.splitlines()) != 1:
+            raise PluginError('Start choice %s must be one line of at most %d characters' % (key, limit))
+    if not isinstance(spec.get('design', False), bool):
+        raise PluginError('Start choice design must be a boolean')
+
+
 def relative_path(value):
     if not isinstance(value, str) or not value or '\\' in value:
         raise PluginError('Package paths must be relative POSIX paths')
@@ -362,11 +392,6 @@ def package_file(root, value, *, _resolved_root=None, _regular_files=None):
     if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
         raise PluginError('Missing or unsafe package file: ' + value)
     return path
-
-
-def _nonempty_str_list(value, label):
-    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
-        raise PluginError(label)
 
 
 def _validate_theme_declarative(root, theme, *, _resolved_root=None, _regular_files=None):
@@ -404,31 +429,6 @@ def _validate_theme_declarative(root, theme, *, _resolved_root=None, _regular_fi
             raise PluginError('Theme backdrop count must be an integer between 1 and 64')
         if 'id' in backdrop and (not isinstance(backdrop['id'], str) or not IDENTIFIER.fullmatch(backdrop['id'])):
             raise PluginError('Theme backdrop id must be a valid identifier')
-    if 'radio' in theme:
-        spec = theme['radio']
-        allowed = {'style', 'leads', 'scenes', 'textures', 'words', 'moods', 'kinds'}
-        if not isinstance(spec, dict) or set(spec) - allowed:
-            raise PluginError('Theme radio station has unknown fields')
-        if not isinstance(spec.get('style'), str) or not spec['style'].strip():
-            raise PluginError('Theme radio station requires a style description')
-        for field in ('leads', 'scenes', 'textures'):
-            _nonempty_str_list(spec.get(field), 'Theme radio station requires non-empty %s list' % field)
-        if 'words' in spec:
-            words = spec['words']
-            if not isinstance(words, dict) or set(words) != {'first', 'second', 'places'}:
-                raise PluginError('Theme radio words requires first, second and places lists')
-            for field in ('first', 'second', 'places'):
-                _nonempty_str_list(words.get(field), 'Theme radio words.%s must be a non-empty string list' % field)
-        if 'kinds' in spec:
-            _nonempty_str_list(spec.get('kinds'), 'Theme radio kinds must be a non-empty string list')
-        if 'moods' in spec:
-            moods = spec['moods']
-            if not isinstance(moods, list) or not moods or not all(
-                    isinstance(m, dict) and isinstance(m.get('sky'), list) and len(m['sky']) == 2
-                    and isinstance(m.get('land'), list) and len(m['land']) == 2
-                    and isinstance(m.get('glow'), str) and isinstance(m.get('sun'), str)
-                    for m in moods):
-                raise PluginError('Theme radio moods must list {sky:[a,b], glow, sun, land:[a,b]} palettes')
 
 
 def trust(data):
@@ -436,7 +436,7 @@ def trust(data):
     when any part of it runs as a program with the person's permissions."""
     contributes = data.get('contributes', {})
     theme = contributes.get('theme') or {}
-    if set(contributes) - {'theme'} or any(key in theme for key in ('scene', 'components')):
+    if set(contributes) - {'theme'} or any(key in theme for key in ('scene', 'components', 'townlet')):
         return 'runs-code'
     return 'no-code'
 
@@ -626,9 +626,12 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
         raise PluginError('Invalid plugin id')
     if not all(isinstance(value.get(key), str) and value[key].strip() for key in ('name', 'description', 'version')):
         raise PluginError('Plugin requires name, description and version')
-    for key in ('required', 'adoptOnUpgrade', 'onByDefault', 'pairedSwitch'):
+    for key in ('required', 'adoptOnUpgrade', 'onByDefault', 'pairedSwitch', 'wideView', 'retiredStartChoice'):
         if key in value and not isinstance(value[key], bool):
             raise PluginError(key + ' must be a boolean')
+    if 'keywords' in value and not (isinstance(value['keywords'], list) and all(
+            isinstance(item, str) and item.strip() for item in value['keywords'])):
+        raise PluginError('keywords must be a list of words people search for')
     if 'platforms' in value:
         platforms = value['platforms']
         if (not isinstance(platforms, list) or not platforms
@@ -662,13 +665,14 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
     contributions = value.get('contributes', {})
     if not isinstance(contributions, dict) or contributions.keys() - KINDS:
         raise PluginError('Unknown contribution kind')
-    for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal', 'turnPolicy'):
+    for key in ('frontend', 'backend', 'qaWindow', 'railsHelpers', 'worktreeServers', 'sendOffs', 'terminal',
+                'turnPolicy', 'reviewProvider'):
         if key in contributions:
             path = package_file(root, contributions[key], _regular_files=regular_files)
             if key == 'qaWindow' and path.suffix != '.js':
                 raise PluginError('qaWindow entrypoint must be a .js file')
-            if key == 'turnPolicy' and path.suffix != '.py':
-                raise PluginError('turnPolicy entrypoint must be a .py file')
+            if key in ('turnPolicy', 'reviewProvider') and path.suffix != '.py':
+                raise PluginError(key + ' entrypoint must be a .py file')
     commands = contributions.get('commands', {})
     if not isinstance(commands, dict):
         raise PluginError('Commands must map names to package paths')
@@ -734,6 +738,10 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
         _validate_qa_browser(root, contributions['qaBrowser'], _regular_files=regular_files)
     if 'qaSetupFixes' in contributions:
         _validate_qa_setup_fixes(contributions['qaSetupFixes'])
+    if 'startChoice' in contributions:
+        if value.get('retiredStartChoice'):
+            raise PluginError('A retired start choice cannot also be offered')
+        _validate_start_choice(contributions['startChoice'])
     harness = contributions.get('harness')
     if harness is not None:
         if (not isinstance(harness, dict) or not isinstance(harness.get('id'), str)
@@ -754,7 +762,7 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
             raise PluginError('Theme requires a label')
         # `terminal` named a stage scene module, which Orc no longer loads;
         # packages made for it still install.
-        for key in ('css', 'icon', 'gary', 'sheila', 'scene', 'terminal', 'components', 'tokens'):
+        for key in ('css', 'icon', 'gary', 'sheila', 'scene', 'townlet', 'terminal', 'components', 'tokens'):
             if key in theme:
                 package_file(root, theme[key], _regular_files=regular_files)
         # The assistant's in-app faces: character cutouts, unlike icon.png,
@@ -764,6 +772,16 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
                 raise PluginError('Theme %s must be a PNG' % key)
         if 'css' not in theme:
             raise PluginError('Theme requires CSS')
+        # The day the theme first shipped. The Themes page marks a recent one
+        # as new and never shows the date itself.
+        if 'added' in theme:
+            try:
+                readable = date.fromisoformat(theme['added']).isoformat() == theme['added']
+            except (TypeError, ValueError):
+                readable = False
+            # Python reads spellings such as 20261219 that a browser does not.
+            if not readable:
+                raise PluginError('Theme added must be a date such as 2026-12-19')
         _validate_theme_declarative(root, theme, _regular_files=regular_files)
     return value
 
@@ -882,7 +900,7 @@ def _validate_pull_request_relay(value):
         raise PluginError('Pull request relay requires a wss:// url with no credentials, query or fragment')
 
 
-# A plugin zip dropped on Settings -> Plugins. The cap on the zip is the one
+# A plugin zip dropped on Orc. The cap on the zip is the one
 # the hub promises; the others stop a small zip unpacking into a huge tree.
 ZIP_MAX_BYTES = 50 * 1024 * 1024
 ZIP_MAX_UNPACKED = 200 * 1024 * 1024
@@ -895,6 +913,16 @@ def _zip_junk(name):
     Compress carries and no package means."""
     parts = name.rstrip('/').split('/')
     return parts[0] == '__MACOSX' or parts[-1] == '.DS_Store'
+
+
+def zip_holds(archive, name):
+    """Whether a zip has a file called ``name`` at its top or in its one folder."""
+    try:
+        with zipfile.ZipFile(archive) as handle:
+            return any(path == name or path.count('/') == 1 and path.endswith('/' + name) and not _zip_junk(path)
+                       for path in handle.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
 
 
 def unpack_zip(archive, destination):
@@ -966,6 +994,47 @@ def _zip_refusal(error):
     return sentence
 
 
+# What `orc-shot theme-pictures` puts in a theme's package for the Themes page:
+# the prompt screen and a chat, by day and by night, and a small icon.
+THEME_PICTURES = {mode: tuple('pictures/%s-%s.webp' % (screen, mode) for screen in ('home', 'chat'))
+                  for mode in ('light', 'dark')}
+THEME_MOTION = {mode: tuple(name.removesuffix('.webp') + '-motion.webp' for name in names)
+                for mode, names in THEME_PICTURES.items()}
+THEME_SMALL_ICON = 'pictures/icon.webp'
+# The colours that page wears for a theme, and each theme's look by its folder
+# and revision (_theme_look).
+THEME_LOOK_TOKENS = ('--bg', '--panel', '--border', '--text', '--heading', '--muted', '--accent', '--accent-soft',
+                     '--focus', '--red', '--orc-button-text')
+_THEME_LOOKS = {}
+
+
+def _zip_theme_colours(root, theme):
+    """Give the preview literal colours only. Never serve a dropped stylesheet."""
+    from theme_surface import theme_palettes, parse_colour
+
+    path = package_file(root, theme['css'])
+    if path.stat().st_size > 128 * 1024:
+        return {}
+    css = path.read_text(encoding='utf-8', errors='replace')
+    # The theme checker expects authored CSS. Bound nesting before parsing
+    # an unknown archive, and leave unsupported values to Orc's base theme.
+    if css.count('{') > 1024:
+        return {}
+    names = ('--bg', '--panel', '--heading', '--text', '--border', '--accent', '--accent-soft',
+             '--chip', '--sidebar-surface', '--run-row-active-bg', '--composer-bg', '--green',
+             '--yellow', '--purple', '--orange', '--orc-green', '--orc-button-text')
+    result = {}
+    for mode, palette in zip(('light', 'dark'), theme_palettes(css, theme['id'])):
+        colours = {}
+        for name in names:
+            value = palette.get(name, '')
+            if len(value) <= 64 and (rgb := parse_colour(value)):
+                colours[name] = '#%02x%02x%02x' % rgb
+        if colours:
+            result[mode] = colours
+    return result
+
+
 def zip_adds(data):
     """What a package adds, in the words the confirm screen lists. Each row
     is ``{'text', 'code'}``; ``code`` names commands or skills to show as code."""
@@ -978,9 +1047,11 @@ def zip_adds(data):
     if contributes.get('frontend'):
         rows.append({'text': "Code that runs in Orc's window", 'code': []})
     if contributes.get('backend'):
-        rows.append({'text': 'A background service on this Mac', 'code': []})
+        rows.append({'text': 'A background service on this device', 'code': []})
     if contributes.get('turnPolicy'):
         rows.append({'text': 'Instructions for agents when a turn starts', 'code': []})
+    if contributes.get('startChoice'):
+        rows.append({'text': 'A way to start a run: ' + contributes['startChoice']['name'], 'code': []})
     if contributes.get('externalService'):
         rows.append({'text': 'A service that keeps running outside Orc', 'code': []})
     harness = contributes.get('harness')
@@ -1004,6 +1075,8 @@ def zip_adds(data):
         rows.append({'text': 'Verification guides for:', 'code': sorted(contributes['verificationGuides'])})
     if contributes.get('projectChecks'):
         rows.append({'text': 'Checks before each push for:', 'code': sorted(contributes['projectChecks'])})
+    if contributes.get('reviewProvider'):
+        rows.append({'text': 'Reviews local changes, pull requests and builds across projects', 'code': []})
     if contributes.get('qaGregGuides'):
         rows.append({'text': 'QA setup guides for Greg in:', 'code': sorted(contributes['qaGregGuides'])})
     if contributes.get('qaReproduction'):
@@ -1042,6 +1115,14 @@ def _digest_files(root, files):
         result.update(str(mode).encode() + b'\0')
         result.update(path.read_bytes())
     return result.hexdigest()
+
+
+def matches_legacy_package(root, record):
+    """Unreadable legacy content cannot establish catalog ownership."""
+    try:
+        return digest(root) == record['digest']
+    except (OSError, PluginError):
+        return False
 
 
 def digest(root):
@@ -1106,7 +1187,14 @@ def default_home():
 
 def platform_supported(data, current=None):
     platforms = data.get('platforms') if isinstance(data, dict) else None
-    return not platforms or (sys.platform if current is None else current) in platforms
+    if not platforms:
+        return True
+    # Fixtures name one platform. On a real WSL install plugins can use both
+    # the Linux runtime and the Windows desktop.
+    override = current or os.environ.get('ORC_PLUGIN_PLATFORM')
+    if override:
+        return override in platforms
+    return sys.platform in platforms or (windows_host.WSL and 'win32' in platforms)
 
 
 def _unsupported_platform_error(data):
@@ -1261,9 +1349,7 @@ class Registry:
     def catalog(self):
         """Packages that ship with Orc in ``app-plugins/``, plus any entries
         an optional catalog policy supplies."""
-        policy_key = (self._policy.catalog_key(self)
-                      if self._policy and hasattr(self._policy, 'catalog_key') else None)
-        key = (policy_key, self.state_key())
+        key = self.catalog_key()
         if self._catalog_cache is not None and self._catalog_cache[0] == key:
             return self._catalog_cache[1]
         catalog = dict(self._scan('app-plugins'))
@@ -1318,6 +1404,13 @@ class Registry:
             return None
         return info.st_mtime_ns, info.st_size, info.st_ino
 
+    def catalog_key(self):
+        """Changes with the registry state, and with what the catalog policy
+        reads, such as who is signed in to GitHub."""
+        policy_key = (self._policy.catalog_key(self)
+                      if self._policy and hasattr(self._policy, 'catalog_key') else None)
+        return policy_key, self.state_key()
+
     def _state(self):
         if not self.state_path.exists():
             return {'revision': 0, 'setupComplete': False, 'installed': {}}
@@ -1365,13 +1458,23 @@ class Registry:
             raise PluginError('Invalid installed package path')
         return path
 
-    def _with_catalog_icon(self, identifier, data):
-        if data.get('icon') or data.get('contributes', {}).get('theme', {}).get('icon'):
+    def _with_catalog_metadata(self, identifier, data):
+        has_icon = data.get('icon') or data.get('contributes', {}).get('theme', {}).get('icon')
+        if has_icon and not data.get('contributes', {}).get('startChoice'):
             return data
         scanned = self._scan('private').get(identifier) or self._scan('app-plugins').get(identifier)
         if not scanned:
             return data
         _, catalog_data = scanned
+        # A pinned copy can still be active before the installer refreshes it.
+        # Apply the release's retirement to both menus and launch resolution
+        # without changing the stored manifest or the policy for existing runs.
+        if catalog_data.get('retiredStartChoice') and 'startChoice' in data.get('contributes', {}):
+            contributions = dict(data['contributes'])
+            del contributions['startChoice']
+            data = {**data, 'retiredStartChoice': True, 'contributes': contributions}
+        if has_icon:
+            return data
         if catalog_data.get('icon'):
             return {**data, 'icon': catalog_data['icon']}
         theme_icon = catalog_data.get('contributes', {}).get('theme', {}).get('icon')
@@ -1384,38 +1487,19 @@ class Registry:
 
     def list(self):
         state = self._state_readonly()
-        scans_before = set(self._scans)
+        cached_roots = set(self._manifests)
         catalog = self.catalog()
-        fresh_roots = set()
-        for folder in set(self._scans) - scans_before:
-            for pkg_root, _ in self._scans[folder].values():
-                if str(pkg_root) in self._manifests:
-                    fresh_roots.add(str(pkg_root))
-        # Prefetch uncached bundled manifests and digests in parallel to cut cold-start I/O latency.
+        # A shared catalog scan need not have read this registry's manifests.
+        # Prefetch digests only for trees just read by _scan. For older entries,
+        # _row checks the metadata inline, cheaper than starting a thread pool.
+        fresh_roots = self._manifests.keys() - cached_roots
         installed = state['installed']
-        missing_manifests = []
-        missing_digests = []
-        for identifier, (pkg_root, _) in catalog.items():
-            record = installed.get(identifier)
-            if record and record.get('linked'):
-                continue
-            root_str = str(pkg_root)
-            if root_str not in fresh_roots:
-                missing_manifests.append(pkg_root)
-            if root_str not in self._digests:
-                missing_digests.append(pkg_root)
-        if len(missing_manifests) > 1:
-            def _warm_manifest(pkg_root):
-                try:
-                    self._manifest(pkg_root)
-                except PluginError:
-                    pass
-            _map_io(_warm_manifest, missing_manifests)
-            for pkg_root in missing_manifests:
-                if str(pkg_root) in self._manifests:
-                    fresh_roots.add(str(pkg_root))
-        if len(missing_digests) > 1:
-            _map_io(self._bundled_digest, missing_digests)
+        if fresh_roots:
+            missing_digests = [root for identifier, (root, _) in catalog.items()
+                               if str(root) in fresh_roots and str(root) not in self._digests
+                               and not (installed.get(identifier) or {}).get('linked')]
+            if len(missing_digests) > 1:
+                _map_io(self._bundled_digest, missing_digests)
         rows = [row for identifier in sorted(catalog.keys() | installed.keys())
                 if (row := self._row(identifier, state, catalog, _fresh_roots=fresh_roots))]
         by_id = {row['id']: row for row in rows}
@@ -1446,8 +1530,8 @@ class Registry:
             record = None
         elif self._blocked_by_policy(identifier, catalog):
             return None
-        if (identifier == "github" and record and not bundled
-                and record["manifest"].get("name") == "GitHub"):
+        if (identifier in ("github", "cloudflare", "figma") and record and not bundled
+                and record["manifest"].get("name") == REMOVED_PACKAGES[identifier]):
             # Requests can reach the runtime before deferred upgrade cleanup.
             return None
         if not record and not bundled:
@@ -1471,7 +1555,7 @@ class Registry:
         except PluginError as exc:
             error = str(exc)
             data = record['manifest'] if record else bundled[1]
-        data = self._with_catalog_icon(identifier, data)
+        data = self._with_catalog_metadata(identifier, data)
         if not self.platform_supported(data):
             return None
         # A required package is part of Orc: a record left disabled by an
@@ -1484,14 +1568,48 @@ class Registry:
                'enabled': enabled, 'required': required, 'bundled': bool(bundled),
                **self._row_extras(identifier, data, always_on),
                'digest': revision, 'root': str(root), 'error': error,
+               **({} if error else self._theme_look(root, data, revision)),
                'trust': trust(data), 'linked': str(root) if linked else None,
                'olderApi': type(data.get('apiVersion')) is int and data['apiVersion'] < API_VERSION,
                'state': 'error' if error else 'enabled' if enabled else 'disabled' if record else 'available'}
+        if record and 'initialProjects' in record:
+            row['initialProjects'] = record['initialProjects']
+        elif required and not record:
+            self._initial_projects(row)
         if record and record.get('gitSource'):
             row['gitSource'] = self._git_row(identifier, record)
         if record and not enabled and self.external_service_pending(record):
             row.update(state='stopping', message=self.recovery_message(record))
         return row
+
+    def _theme_look(self, root, data, revision):
+        """What the Themes page paints before a theme's own files load: its
+        colours by day and night, which of those it has pictures for, and
+        whether it has a small icon."""
+        theme = data.get('contributes', {}).get('theme')
+        if not theme:
+            return {}
+        read = _THEME_LOOKS.get(str(root))
+        if not read or read[0] != revision:
+            from theme_surface import resolve, theme_palettes
+            try:
+                css = package_file(root, theme['css']).read_text(encoding='utf-8', errors='replace')
+            except (OSError, PluginError):
+                # One theme's missing stylesheet never takes the list with it.
+                return {}
+            palettes = theme_palettes(css, theme['id'], bool(data.get('required')))
+            colours = {}
+            for mode, sky, palette in zip(('light', 'dark'), ('day', 'night'), palettes):
+                found = {name: resolve(palette, palette.get(name), mode=sky) for name in THEME_LOOK_TOKENS}
+                colours[mode] = {name: '#%02x%02x%02x' % rgb for name, rgb in found.items() if rgb}
+
+            def pairs(files):
+                return [mode for mode, names in files.items() if all((root / name).is_file() for name in names)]
+
+            read = _THEME_LOOKS[str(root)] = (revision, {
+                'colours': colours, 'icon': (root / THEME_SMALL_ICON).is_file(),
+                'pictures': pairs(THEME_PICTURES), 'motion': pairs(THEME_MOTION)})
+        return {'look': read[1]}
 
     def _retired_row(self, identifier, state):
         """list()'s row for a removed package whose external service is still
@@ -1499,7 +1617,7 @@ class Registry:
         record = state.get('retired', {}).get(identifier)
         if not record or identifier in state['installed'] or not self.external_service_pending(record):
             return None
-        retired_data = self._with_catalog_icon(identifier, record['manifest'])
+        retired_data = self._with_catalog_metadata(identifier, record['manifest'])
         return {**retired_data, 'installed': False, 'enabled': False, 'required': False,
                 'bundled': False, **self._row_extras(identifier, retired_data, False),
                 'digest': record['digest'], 'root': str(self._root(record, pinned=True)),
@@ -1546,9 +1664,7 @@ class Registry:
         if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier):
             return None
         installed = self._state_readonly()['installed']
-        policy_key = (self._policy.catalog_key(self)
-                      if self._policy and hasattr(self._policy, 'catalog_key') else None)
-        cache_key = (policy_key, self.state_key())
+        cache_key = self.catalog_key()
         if self._catalog_cache is not None and self._catalog_cache[0] == cache_key:
             package = self._enabled_package(identifier, installed, self._catalog_cache[1])
             return package[0] if package else None
@@ -1577,6 +1693,8 @@ class Registry:
 
     def _enabled_package(self, identifier, installed, catalog, *, single=False):
         record = installed.get(identifier)
+        if identifier in ("cloudflare", "figma") and identifier not in catalog:
+            return None
         if self._always_on(identifier, catalog):
             root = catalog[identifier][0]
         elif self._blocked_by_policy(identifier, catalog, single=single):
@@ -1633,10 +1751,28 @@ class Registry:
             if package is None:
                 continue
             root, data = package
+            data = self._with_catalog_metadata(identifier, data)
             if kind in data.get('contributes', {}):
-                data = self._with_catalog_icon(identifier, data)
                 providers.append((root, data['contributes'][kind]))
         return providers
+
+    def start_choice(self, identifier):
+        """What enabled package ``identifier`` adds to the composer's start menu, or None."""
+        return next((spec for root, spec in self.contributions('startChoice')
+                     if self._manifest(root)['id'] == identifier), None)
+
+    def check_plan(self, identifier, plan, brief):
+        """Only the enabled package that opened this plan can check its brief."""
+        root = self.enabled_root(identifier)
+        if not root:
+            return None
+        data = self._manifest(root)
+        contributions = data.get('contributes', {})
+        if not contributions.get('turnPolicy') or not (contributions.get('startChoice') or data.get('retiredStartChoice')):
+            return None
+        policy = cached_module('orc_turn_policy_', root, contributions['turnPolicy'])
+        check = getattr(policy, 'check_plan', None)
+        return check(plan, brief) if check else None
 
     def deployment_workflows(self, slug):
         claims = [(self._manifest(root)['id'], rules[slug.lower()])
@@ -1675,6 +1811,18 @@ class Registry:
         matched on its GitHub origin, as ``{'plugin', 'path'}`` rows."""
         return self._repository_guides('verificationGuides', repo)
 
+    def review_provider(self):
+        """One reviewer across all projects, including checkouts without an origin."""
+        import run_checks
+        providers = self.contributions('reviewProvider')
+        if not providers:
+            return None
+        root, entry = providers[0]
+        data = self._manifest(root)
+        revision = self._bundled_digest(root)
+        return {'id': data['id'], 'name': data['name'], 'root': root, 'entry': entry,
+                'checkId': run_checks.fitted_id('review-%s-%s' % (data['id'], revision[:10]))}
+
     def project_checks(self, repo):
         """The checks enabled packages name for this checkout's GitHub origin,
         in package order: each as ``{'plugin', 'id', 'label', 'when', 'args',
@@ -1684,6 +1832,16 @@ class Registry:
         providers = self.contributions('projectChecks')
         slug = github_origin(repo) if providers else None
         rows, taken = [], set()
+        reviewer = self.review_provider()
+        if reviewer:
+            # A different reviewer or package revision must earn its own result at this head.
+            identifier = reviewer['checkId']
+            taken.add(identifier)
+            rows.append({'id': identifier, 'plugin': reviewer['name'],
+                         'label': ' '.join(reviewer['name'].split())[:run_checks.LABEL_MAX],
+                         'command': 'orc-local-review', 'path': self.root / 'bin' / 'orc-local-review',
+                         'args': ['evaluate', '--run-dir', '{runDir}', '--build', '--provider', identifier],
+                         'when': run_checks.EVERY_PUSH, 'timeoutMinutes': 5, 'reviewProvider': identifier})
         for root, checks in providers:
             data = self._manifest(root) if checks.get(slug) else None
             for check in checks.get(slug) or []:
@@ -1767,6 +1925,19 @@ class Registry:
         """Whether the MCP server package provides the local operation bridge."""
         return self.command('orc-mcp') is not None
 
+    def syncable_tool(self, identifier):
+        """Only tools in the release itself, even when policy extends the catalog."""
+        catalog = self.catalog()
+        installed = self._state_readonly()
+        row = self._row(identifier, installed, catalog)
+        shipped = self._scan('app-plugins').get(identifier)
+        if (not row or not shipped or catalog.get(identifier) != shipped
+                or not row['bundled'] or row.get('error') or row.get('gitSource')
+                or any(row.get(k) for k in ('private', 'hidden', 'linked', 'required', 'setupPlugin'))
+                or self._always_on(identifier, catalog)):
+            raise PluginError('This plugin cannot sync on this computer.')
+        return row, installed['revision']
+
     def browser_state(self):
         state = self.list()
         for row in state['plugins']:
@@ -1792,7 +1963,7 @@ class Registry:
         if len(parts) != 3:
             raise PluginError('Invalid plugin asset')
         identifier, revision, name = parts
-        if Path(name).suffix not in ('.js', '.css', '.svg', '.png', '.ico', '.mp3', '.wav', '.webp', '.jpg'):
+        if Path(name).suffix not in ('.js', '.css', '.svg', '.png', '.ico', '.mp3', '.wav', '.webp', '.jpg', '.woff2', '.bin'):
             raise PluginError('Not a browser asset')
         # Only this package's row: listing every package walks every tree,
         # and a theme gallery asks for dozens of files at once.
@@ -1828,10 +1999,16 @@ class Registry:
     def _theme_preview(row, name):
         return bool(row['bundled'] and row.get('contributes', {}).get('theme')) and Path(name).suffix != '.js'
 
-    def theme_css(self):
+    def theme_css(self, *, served=False):
+        # Served as one sheet, away from the package, a theme's own fonts and
+        # pictures need their full address.
+        def styles(row):
+            name = row['contributes']['theme']['css']
+            css = package_file(Path(row['root']), name).read_text()
+            folder = PurePosixPath('/app-plugin-assets', row['id'], row['digest'], name).parent
+            return RELATIVE_CSS_URL.sub(rf'url(\1{folder}/', css) if served else css
         rows = sorted(self.list()['plugins'], key=lambda row: not row['required'])
-        return '\n'.join(package_file(Path(row['root']), row['contributes']['theme']['css']).read_text()
-                         for row in rows if row['enabled'] and not row['error'] and row.get('contributes', {}).get('theme'))
+        return '\n'.join(styles(row) for row in rows if row['enabled'] and not row['error'] and row.get('contributes', {}).get('theme'))
 
     def _skill_homes(self):
         homes = [self.home / '.agents', self.home / '.claude']
@@ -1884,6 +2061,22 @@ class Registry:
                                       f'{path}. Orc left it alone. Rename or remove it, then try again.')
         return old, new, changed
 
+    def _commit_choices(self, before, after, identifiers, adopted=None, *, installing=False):
+        # Store each explicit choice in the same atomic write as its effect.
+        # Maintenance and sync keep the previous choice and its revision.
+        for identifier in sorted(identifiers):
+            record = after['installed'].get(identifier)
+            choice = ('on' if record['enabled'] else 'off') if record else 'removed'
+            after.setdefault('pluginEdits', {})[identifier] = [before['revision'] + 1, choice]
+            if record and (installing or identifier not in before['installed']):
+                removals = after.get('pluginRemovalEdits', {}).get(identifier)
+                if removals:
+                    import plugin_inventory
+                    removals.pop(plugin_inventory.origin_fingerprint(self, identifier, record), None)
+                prior = before.get('pluginEdits', {}).get(identifier)
+                after.setdefault('pluginInstallEdits', {})[identifier] = [before['revision'] + 1, prior]
+        self._commit(before, after, adopted)
+
     def _commit(self, before, after, adopted=None):
         old, new, changed = self._validate_links(before, after, adopted)
         self.bin.mkdir(parents=True, exist_ok=True)
@@ -1909,21 +2102,22 @@ class Registry:
 
     def reconcile_links(self):
         with self._lock(None) as before:
-            for row in self.list()['plugins']:
+            rows = self.list()['plugins']
+            for row in rows:
                 if row['enabled']:
-                    self._validate_collisions(row['id'], row, before)
+                    self._validate_collisions(row['id'], row, before, rows)
             _, _, changed = self._validate_links(before, before)
             if changed:
                 self._commit(before, json.loads(json.dumps(before)))
 
-    def _validate_collisions(self, identifier, data, state):
+    def _validate_collisions(self, identifier, data, state, rows=None):
         for name in data.get('contributes', {}).get('commands', {}):
             if (self.root / 'bin' / name).exists():
                 raise PluginError('Command shadows a core command: ' + name)
         theme = data.get('contributes', {}).get('theme', {}).get('id')
-        for row in self.list()['plugins']:
-            if row['id'] != identifier and theme and row.get('contributes', {}).get('theme', {}).get('id') == theme:
-                raise PluginError('Theme id collision: ' + theme)
+        if theme and any(row['id'] != identifier and row.get('contributes', {}).get('theme', {}).get('id') == theme
+                         for row in rows or self.list()['plugins']):
+            raise PluginError('Theme id collision: ' + theme)
         harness = data.get('contributes', {}).get('harness', {}).get('id')
         if harness and any(key != identifier and item['manifest'].get('contributes', {}).get('harness', {}).get('id') == harness
                            for key, item in state['installed'].items()):
@@ -2008,6 +2202,12 @@ class Registry:
             raise PluginError('Disable this executable package before updating it; the working revision was retained')
         record = {'id': identifier, 'digest': content_digest, 'enabled': bool(enable or data.get('required')),
                   'manifest': data, 'sourceRevision': source_revision, 'skillHomes': self._skill_homes()}
+        if previous and 'initialProjects' in previous:
+            record['initialProjects'] = previous['initialProjects']
+        elif not retained and not adopt_legacy:
+            self._initial_projects(record)
+        if bundled:
+            record['catalogOrigin'] = self.catalog()[identifier][0].parent.name
         if git_source:
             record['gitSource'] = git_source
         if adopted:
@@ -2016,6 +2216,7 @@ class Registry:
         after['installed'][identifier] = record
         if bundled:
             self._settle_adoption(after, identifier, data)
+        after.get('removedGit', {}).pop(identifier, None)
         after.get('retired', {}).pop(identifier, None)
         self._requirements_met(after, identifier)
         self._validate_links(before, after, adopted)
@@ -2053,17 +2254,26 @@ class Registry:
         return {**results[0], 'message': '%s installed%s.' % (data.get('name') or data['id'], done)}
 
     def install(self, source, enable=True, expected_revision=None, *, bundled=False, adopt_legacy=None, source_revision=None,
-                replace_running=False, git_source=None):
+                replace_running=False, git_source=None, explicit=True, expected_manifest=None, expected_digest=None):
         source = Path(source).absolute()
         data = manifest(source)
         identifier = data['id']
+        if expected_manifest is not None and data != expected_manifest:
+            raise Conflict('Plugin changed before install')
         bundled = self._install_source(source, data, bundled)
         with self._lock(expected_revision) as before:
             record, after, adopted = self._install_plan(
                 source, data, before, enable=enable, bundled=bundled, adopt_legacy=adopt_legacy,
                 source_revision=source_revision, replace_running=replace_running, git_source=git_source)
+            if git_source and not explicit:
+                prior = before['installed'].get(identifier) or before.get('removedGit', {}).get(identifier)
+                if prior and prior.get('gitSource') == git_source:
+                    record['gitIdentity'] = prior.get('gitIdentity', [prior.get('sourceRevision'), prior['digest']])
             content_digest = record['digest']
             destination = self._root(record)
+            if expected_digest is not None and (content_digest != expected_digest or destination.is_symlink()
+                                                or digest(destination) != expected_digest):
+                raise Conflict('Approved plugin changed before restore')
             created = not bundled and not destination.exists()
             if created:
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -2078,7 +2288,7 @@ class Registry:
                     staged.chmod(staged.stat().st_mode | 0o200)
                     staged.rename(destination)
             try:
-                self._commit(before, after, adopted)
+                self._commit_choices(before, after, (identifier,) if explicit else (), adopted, installing=True)
             except BaseException:
                 if created:
                     shutil.rmtree(destination)
@@ -2096,6 +2306,38 @@ class Registry:
         record = state['installed'].get(identifier)
         if record and record['enabled'] and not record.get('linked') and record['digest'] == digest(root):
             raise PluginError('this version of %s is already installed and on' % data['name'])
+
+    def exportable(self, identifier):
+        """Whether ``identifier`` runs from Orc's own copy of a package installed
+        by hand or from Git: not one Orc ships, nor a linked folder."""
+        record = self._state_readonly()['installed'].get(identifier)
+        return bool(record) and not record.get('linked') and identifier not in self.catalog()
+
+    def export_zip(self, identifier, destination):
+        """Zips the installed copy of ``identifier`` to ``destination`` in one
+        folder named for its id, which unpack_zip() takes back. A failure
+        leaves no partial file."""
+        if not self.exportable(identifier):
+            raise PluginError('Only an installed package that Orc does not ship can be exported')
+        root = self._root(self._state_readonly()['installed'][identifier], pinned=True)
+        name = manifest(root)['name']
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix='.plugin-export-', suffix='.zip', dir=destination.parent)
+        try:
+            with os.fdopen(fd, 'wb') as handle, zipfile.ZipFile(
+                    handle, 'w', zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
+                for path in sorted(root.rglob('*')):
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_file() and not _zip_junk(relative):
+                        archive.write(path, identifier + '/' + relative)
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, destination)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+        return {'path': str(destination), 'name': destination.name, 'size': destination.stat().st_size,
+                'plugin': {'id': identifier, 'name': name}}
 
     def check_zip(self, archive, filename=None):
         """What the confirm screen shows for a dropped plugin zip, installing
@@ -2117,6 +2359,10 @@ class Registry:
                 if isinstance(raw.get(key), str) and raw[key].strip():
                     result[key] = raw[key].strip()
             icon = raw.get('icon')
+            contributions = raw.get('contributes')
+            theme = contributions.get('theme') if isinstance(contributions, dict) else None
+            if not icon and isinstance(theme, dict):
+                icon = theme.get('icon')
             try:
                 path = package_file(root, icon) if isinstance(icon, str) and icon.lower().endswith('.png') else None
                 if path and path.stat().st_size <= ZIP_ICON_MAX_BYTES:
@@ -2133,7 +2379,11 @@ class Registry:
                               requires=[self._requirement_row(need, state) for need in data.get('requires', [])])
                 self._refuse_zip(root, data, state)
                 self._install_source(root, data, False)
+                if result['theme'] and set(data['contributes']) <= LINKABLE:
+                    result['themeOnly'] = True
+                    result['colours'] = _zip_theme_colours(root, data['contributes']['theme'])
                 with self._lock(None) as before:
+                    result['revision'] = before['revision']
                     self._install_plan(root, data, before, enable=True, bundled=False, replace_running=True,
                                        service_stops=True)
             except PluginError as error:
@@ -2191,10 +2441,11 @@ class Registry:
             after['installed'][identifier] = {
                 'id': identifier, 'digest': digest(source), 'enabled': bool(enable), 'manifest': data,
                 'linked': str(source.resolve()), 'skillHomes': self._skill_homes()}
+            after.get('removedGit', {}).pop(identifier, None)
             after.get('retired', {}).pop(identifier, None)
             self._requirements_met(after, identifier)
             self._validate_links(before, after)
-            self._commit(before, after)
+            self._commit_choices(before, after, (identifier,))
         return {**self.list(), 'installedId': identifier}
 
     def _adopt(self, source, data, legacy):
@@ -2224,7 +2475,7 @@ class Registry:
             raise PluginError('Legacy command ownership could not be verified: ' + next(iter(commands)))
         return adopted
 
-    def set_enabled(self, identifier, enabled, expected_revision=None):
+    def set_enabled(self, identifier, enabled, expected_revision=None, *, explicit=True, expected_manifest=None, expected_digest=None):
         if not isinstance(enabled, bool):
             raise PluginError('Enabled must be a boolean')
         with self._lock(expected_revision) as before:
@@ -2238,6 +2489,8 @@ class Registry:
             after = json.loads(json.dumps(before))
             record = after['installed'][identifier]
             data = manifest(self._root(record))
+            if expected_manifest is not None and data != expected_manifest:
+                raise Conflict('Plugin changed before switching')
             if enabled and not self.platform_supported(data):
                 raise PluginError(_unsupported_platform_error(data))
             if enabled:
@@ -2245,10 +2498,14 @@ class Registry:
                 record['skillHomes'] = list(dict.fromkeys([*record.get('skillHomes', []), *self._skill_homes()]))
             record['enabled'] = enabled
             self._requirements_met(after, identifier)
-            self._commit(before, after)
+            if expected_digest is not None:
+                root = self._root(record)
+                if root.is_symlink() or digest(root) != expected_digest:
+                    raise Conflict('Approved plugin changed before switching')
+            self._commit_choices(before, after, (identifier,) if explicit else ())
         return self.list()
 
-    def uninstall(self, identifier, expected_revision=None):
+    def uninstall(self, identifier, expected_revision=None, *, explicit=True):
         with self._lock(expected_revision) as before:
             catalog = self.catalog()
             if self._policy and hasattr(self._policy, 'allow_uninstall'):
@@ -2260,9 +2517,27 @@ class Registry:
             after = json.loads(json.dumps(before))
             if after['installed'][identifier]['manifest'].get('contributes', {}).get('externalService'):
                 after.setdefault('retired', {})[identifier] = after['installed'][identifier]
+            record = after['installed'][identifier]
+            # Preserve the source even if it leaves the catalog before the next check-in.
+            removed = {k: record[k] for k in ('id', 'digest', 'gitSource', 'gitIdentity', 'sourceRevision', 'linked', 'catalogOrigin')
+                       if k in record}
+            if (identifier in catalog and not record.get('linked') and not record.get('sourceRevision')
+                    and not self._root(record, pinned=True).exists()
+                    and (record.get("catalogOrigin") or matches_legacy_package(catalog[identifier][0], record))):
+                removed.setdefault('catalogOrigin', catalog[identifier][0].parent.name)
+            if explicit:
+                # Keep the revision of each distinct removed source, even when
+                # another install under the same ID supersedes removedGit.
+                import plugin_inventory
+                origin = plugin_inventory.origin_fingerprint(self, identifier, removed)
+                after.setdefault('pluginRemovalEdits', {}).setdefault(identifier, {})[origin] = before['revision'] + 1
+            after.setdefault('removedGit', {})[identifier] = removed
             del after['installed'][identifier]
+            if identifier in catalog and 'catalogSeen' in after:
+                # Removed before the next start recorded it: still not new.
+                after['catalogSeen'] = sorted({*after['catalogSeen'], identifier})
             self._requirements_met(after, identifier)
-            self._commit(before, after)
+            self._commit_choices(before, after, (identifier,) if explicit else ())
         # In-flight requests can still own code from this revision; data and pinned
         # revisions survive removal rather than invalidating those requests.
         return self.list()
@@ -2272,20 +2547,32 @@ class Registry:
                 if source.parent == self.root / 'app-plugins' and data.get('contributes', {}).get('theme')
                 and self.platform_supported(data)}
 
+    def _on_when_new(self, catalog):
+        """Packages that come on once when they are new to this home: public
+        themes, and what the catalog policy adds. catalogSeen remembers them,
+        so a later disable or removal sticks."""
+        ids = self._public_themes(catalog)
+        if self._policy and hasattr(self._policy, 'on_by_default'):
+            ids |= {identifier for identifier, (_, data) in catalog.items()
+                    if self.platform_supported(data) and self._policy.on_by_default(self, identifier, data)}
+        return ids
+
+    def _new_arrivals(self, state, catalog):
+        seen = set(state.get('catalogSeen', catalog))
+        seen.update(new for old, new in RENAMED_BUNDLED.items() if old in seen)
+        return self._on_when_new(catalog) - seen
+
     def _pending_adoptions(self, state, catalog):
         excluded = (self._policy.exclude_from_adoptions
                     if self._policy and hasattr(self._policy, 'exclude_from_adoptions') else lambda _r, _d: False)
         tools = {identifier: data for identifier, (_, data) in catalog.items()
                  if 'theme' not in data.get('contributes', {}) and not excluded(self, data)
                  and self.platform_supported(data)}
-        # Tools opt in to adoption. Themes use catalog history so a removal
-        # sticks even when there is no installed record left to migrate.
+        # Tools opt in to adoption. What is on when new uses catalog history so
+        # a removal sticks even when there is no installed record left to migrate.
         upgrade = {identifier for identifier, data in tools.items()
                    if data.get('adoptOnUpgrade') or self._adopt_marker(data)}
-        seen = set(state.get('catalogSeen', catalog))
-        seen.update(new for old, new in RENAMED_BUNDLED.items() if old in seen)
-        themes = self._public_themes(catalog) - seen
-        return sorted(themes | (upgrade - set(state.get('upgradeAdopted', []))))
+        return sorted(self._new_arrivals(state, catalog) | (upgrade - set(state.get('upgradeAdopted', []))))
 
     @staticmethod
     def _unasked_adoptions(state, catalog):
@@ -2325,7 +2612,7 @@ class Registry:
                            if need in catalog and need not in choices)
         return choices
 
-    def setup(self, choices, expected_revision=None, *, include_themes=False):
+    def setup(self, choices, expected_revision=None, *, include_themes=False, explicit=True):
         catalog = self.catalog()
         if not isinstance(choices, list) or any(not isinstance(item, str) or item not in catalog for item in choices):
             raise PluginError('Setup accepts bundled plugin ids only')
@@ -2334,15 +2621,17 @@ class Registry:
         for item in choices:
             if not self.platform_supported(catalog[item][1]):
                 raise PluginError(_unsupported_platform_error(catalog[item][1]))
+        requested = set(choices) if explicit else set()
         adoptable = sorted(identifier for identifier, (_, data) in catalog.items()
                            if (data.get('adoptOnUpgrade') or 'adoptOnUpgradeIf' in data)
                            and self.platform_supported(data))
         with self._lock(expected_revision) as before:
             if include_themes and not before.get('setupComplete'):
-                choices = [*choices, *sorted(self._public_themes(catalog) - set(choices))]
+                choices = [*choices, *sorted(self._on_when_new(catalog) - set(choices))]
             choices = self._bundled_requirements(choices, catalog)
             if before.get('setupComplete'):
-                # An explicit rerun selects tools by name but still picks up new themes.
+                # An explicit rerun selects tools by name but still picks up what is on when new.
+                arrivals = self._new_arrivals(before, catalog)
                 pending = self._pending_adoptions(before, catalog)
                 unseen = catalog.keys() - set(before.get('catalogSeen', catalog))
                 selected = [identifier for identifier in choices if identifier in pending or identifier in unseen]
@@ -2350,40 +2639,52 @@ class Registry:
                     return self.list()
                 after = json.loads(json.dumps(before))
                 for identifier in pending:
-                    if identifier not in selected and catalog[identifier][1].get('contributes', {}).get('theme'):
+                    if identifier not in selected and identifier in arrivals:
                         selected.append(identifier)
                     if identifier not in after.setdefault('upgradeAdopted', []):
                         after['upgradeAdopted'].append(identifier)
                 for identifier in self._bundled_requirements(selected, catalog):
                     if identifier not in after['installed']:
-                        self._add_bundled(after, identifier)
+                        self._add_bundled(after, identifier, chosen=identifier in choices)
                 self._requirements_met(after, None)
                 after['catalogSeen'] = sorted(set(before.get('catalogSeen', [])) | catalog.keys())
-                self._commit(before, after)
+                self._commit_choices(before, after, requested.intersection(after['installed']) - before['installed'].keys())
                 return self.list()
             after = json.loads(json.dumps(before))
             for identifier, (source, data) in catalog.items():
                 if identifier in after['installed'] or not (data.get('required') or identifier in choices):
                     continue
-                self._add_bundled(after, identifier)
+                self._add_bundled(after, identifier, chosen=identifier in choices)
             after['catalogSeen'] = sorted(catalog)
             after['upgradeAdopted'] = adoptable
             after['setupComplete'] = True
-            self._commit(before, after)
+            self._commit_choices(before, after, requested.intersection(after['installed']) - before['installed'].keys())
         return self.list()
 
     def setup_defaults(self, expected_revision=None):
-        """Enable public themes alongside required and default packages."""
+        """Enable what is on when new alongside required and default packages."""
         choices = [identifier for identifier, (_, data) in self.catalog().items()
                    if data.get('onByDefault') and self.platform_supported(data)]
-        return self.setup(choices, expected_revision, include_themes=True)
+        return self.setup(choices, expected_revision, include_themes=True, explicit=False)
 
-    def _add_bundled(self, state, identifier):
+    @staticmethod
+    def _initial_projects(record):
+        # New installs of built-ins and explicitly chosen tools inherit the default. Older installs
+        # and automatic adoptions may have saved None by omitting the scope.
+        cloud = record.get('manifest', record).get('contributes', {}).get('harness', {}).get('cloud')
+        if isinstance(cloud, dict) and cloud.get('initialProjects') == 'all':
+            record['initialProjects'] = 'all'
+
+    def _add_bundled(self, state, identifier, *, chosen=False):
         source, data = self.catalog()[identifier]
         self._validate_collisions(identifier, data, state)
         self._settle_adoption(state, identifier, data)
+        state.get('removedGit', {}).pop(identifier, None)
         state['installed'][identifier] = {'id': identifier, 'digest': digest(source), 'enabled': True,
+                                          'catalogOrigin': source.parent.name,
                                           'manifest': data, 'skillHomes': self._skill_homes()}
+        if chosen or data.get('required'):
+            self._initial_projects(state['installed'][identifier])
 
     def _retired_bundled(self, state, catalog):
         """Installed records of RETIRED_BUNDLED packages that came from an old
@@ -2458,47 +2759,10 @@ class Registry:
                 renamed.append((old_id, new_id))
         return renamed
 
-    @staticmethod
-    def _projects_upgrade(state, catalog):
-        projects = catalog.get('campaigns')
-        if not projects or 'orc-remember' not in projects[1]['contributes'].get('commands', {}):
-            return False
-        installed = state['installed']
-        memory = installed.get('project-memory')
-        current = installed.get('campaigns')
-        return bool((memory and memory['manifest']['name'] == 'Project Memory') or
-                    (current and not current.get('linked') and current['manifest']['name'] == 'Campaigns'))
-
-    def _combine_projects(self, before, catalog):
-        # Move both commands in the same registry transaction. A separate
-        # uninstall would briefly leave the old and new command owners racing.
-        after = json.loads(json.dumps(before))
-        installed = after['installed']
-        memory = installed.get('project-memory')
-        if memory and memory['manifest']['name'] == 'Project Memory':
-            installed.pop('project-memory')
-        else:
-            memory = None
-        if 'campaigns' not in installed:
-            self._add_bundled(after, 'campaigns')
-            installed['campaigns']['enabled'] = False
-        record = installed['campaigns']
-        if not record.get('linked'):
-            source, data = catalog['campaigns']
-            record.update(manifest=data, digest=digest(source))
-        if memory and memory['enabled']:
-            record['enabled'] = True
-        self._commit(self._without_replaced_links(before), after)
-
     def adopt_upgrades(self):
         """Remember old catalogs without overriding their optional choices."""
         catalog = self.catalog()
         state = self._state()
-        if self._projects_upgrade(state, catalog):
-            with self._lock(None) as before:
-                if self._projects_upgrade(before, catalog):
-                    self._combine_projects(before, catalog)
-            state = self._state()
         if self._renamed_bundled(state, catalog):
             with self._lock(None) as before:
                 renamed = self._renamed_bundled(before, self.catalog())
@@ -2506,9 +2770,12 @@ class Registry:
                     after = json.loads(json.dumps(before))
                     for old_id, new_id in renamed:
                         old_record = after['installed'].pop(old_id)
-                        if new_id not in after['installed']:
+                        target = after['installed'].get(new_id)
+                        if not target:
                             self._add_bundled(after, new_id)
                             after['installed'][new_id]['enabled'] = bool(old_record.get('enabled'))
+                        elif old_record.get('enabled') and not target.get('linked'):
+                            target['enabled'] = True
                         for key in ('catalogSeen', 'upgradeAdopted'):
                             if key in after and old_id in after[key]:
                                 after[key] = sorted({new_id if item == old_id else item for item in after[key]})
@@ -2519,6 +2786,17 @@ class Registry:
                 retired = self._retired_bundled(before, self.catalog())
                 if retired:
                     after = json.loads(json.dumps(before))
+                    if "cloudflare" in retired:
+                        from cloudflare_account.cloudflare_link import Link
+                        Link(self.state_path.parent).remember_activation(before["installed"]["cloudflare"]["enabled"])
+                    migrated_home = {}
+                    if "sticky-notes" in retired and before["installed"]["sticky-notes"].get("enabled"):
+                        migrated_home["homeStickyNotes"] = True
+                    if "reminders" in retired and before["installed"]["reminders"].get("enabled"):
+                        migrated_home["homeReminders"] = True
+                    if migrated_home:
+                        import chat_settings
+                        chat_settings.seed_prefs(str(self.state_path.parent), migrated_home)
                     for identifier in retired:
                         after['installed'].pop(identifier)
                     self._commit(self._without_replaced_links(before), after)
@@ -2600,8 +2878,8 @@ class Registry:
         if not record or record.get('linked') or record.get('sourceRevision') or digest(source) == record['digest']:
             return None
         name = manifest(source).get('name') or identifier
-        done = self._replace_running(record, lambda: self.install(source, enable=record['enabled'], replace_running=True),
-                                     run, sleep)
+        done = self._replace_running(record, lambda: self.install(
+            source, enable=record['enabled'], replace_running=True, explicit=False), run, sleep)
         return None if done is None else name + ' updated to this release' + done
 
     def _replace_running(self, record, install, run, sleep):
@@ -2738,7 +3016,7 @@ class Registry:
         # being turned down, since GitHub hides private repositories.
         worst = next((failure for failure in failures if failure.kind != 'auth'), failures[0])
         if len(failures) > 1 and all(failure.kind == 'auth' for failure in failures):
-            raise GitFailure("This Mac's Git sign-in was turned down over HTTPS and SSH for %s." % link['path'], 'auth')
+            raise GitFailure("This device's Git sign-in was turned down over HTTPS and SSH for %s." % link['path'], 'auth')
         worst.kinds = {failure.kind for failure in failures}
         raise worst
 
@@ -2989,7 +3267,7 @@ class Registry:
                     raise PluginError('the plugin changed while Orc checked its branch')
                 done = self._replace_running(current, lambda: self.install(
                     package, enable=current['enabled'], source_revision=latest, git_source=current['gitSource'],
-                    replace_running=True), run, sleep)
+                    replace_running=True, explicit=False), run, sleep)
                 if done is None:
                     raise PluginError('turn it on again first: it is being turned off')
             installed = self._state()['installed'].get(identifier) or {}
@@ -3014,7 +3292,10 @@ class Runtime:
     RESYNC_SECONDS = 1.0
     clock = staticmethod(time.monotonic)
 
-    def __init__(self, registry, context):
+    def __init__(self, registry, context, *, services=None):
+        # Built-in services share dispatch and event hooks, but have no package
+        # lifecycle. Give them priority over old or conflicting installations.
+        self.services = services or {}
         self.registry = registry
         self.context = context
         self.active = {}
@@ -3036,9 +3317,10 @@ class Runtime:
     def sync(self):
         with self.lock:
             # Read before the listing: a change during it must sync again.
-            key = self.registry.state_key()
+            key = self.registry.catalog_key()
             state = self.registry.list()
-            desired = {row['id']: row for row in state['plugins'] if row['enabled'] and not row['error']}
+            desired = {row['id']: row for row in state['plugins']
+                       if row['enabled'] and not row['error'] and row['id'] not in self.services}
             for identifier, (revision, _) in list(self.errors.items()):
                 if identifier not in desired or desired[identifier]['digest'] != revision:
                     del self.errors[identifier]
@@ -3065,6 +3347,7 @@ class Runtime:
                     with no_bytecode():
                         module = load_package_module('orc_app_' + row['digest'], root, entry)
                         service = module.activate({**self.context, 'root': root,
+                            'initial_projects': row.get('initialProjects'),
                             'external_service_pending': lambda record={'id': identifier, 'digest': row['digest'], 'manifest': row}:
                                 self._service_pending(record),
                             'recovery_message': self.registry.recovery_message({'id': identifier, 'digest': row['digest'], 'manifest': row})
@@ -3087,13 +3370,14 @@ class Runtime:
                     service = self.active[row['id']][1]
                     row.update(state='stopping', message=getattr(service, 'message',
                         'Finishing existing work. New requests are blocked; retry Apply when it finishes.'))
-            self.routes = {row['id']: self.active[row['id']][1] for row in state['plugins']
-                           if row['active'] and row['enabled'] and row['state'] == 'enabled'}
+            self.routes = dict(self.services)
+            self.routes.update({row['id']: self.active[row['id']][1] for row in state['plugins']
+                                if row['active'] and row['enabled'] and row['state'] == 'enabled'})
             self.synced = (key, self.clock(), {(identifier, row['digest']) for identifier, row in desired.items()})
             return state
 
     def _sync_is_fresh(self, synced):
-        return (synced is not None and synced[0] == self.registry.state_key()
+        return (synced is not None and synced[0] == self.registry.catalog_key()
                 and self.clock() - synced[1] < self.RESYNC_SECONDS)
 
     def _enabled_copy(self, identifier, revision):
@@ -3125,8 +3409,9 @@ class Runtime:
 
     def _routes(self):
         """{id: service} for the services taking requests. Every request to
-        the server asks, so this syncs only when it has to: the registry
-        changed, a service is still stopping, or the last sync is old."""
+        the server asks, so this syncs only when it has to: the registry or the
+        GitHub sign-in changed, a service is still stopping, or the last sync
+        is old."""
         with self.lock:
             if self.stopping or not self._sync_is_fresh(self.synced):
                 self.sync()

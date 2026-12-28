@@ -23,12 +23,46 @@ are optional inputs, never `plan.mdx`, approval artifacts, or replacements for
 the frozen request. New evidence can refine these notes while the frozen source
 remains unchanged.
 
-## During implementation
+## Follow a bug to its other callers and implementations
 
-For a reported bug or an observed failure whose cause is unknown, establish
-the symptom and test falsifiable hypotheses against repository or runtime
-evidence before choosing a fix. Keep diagnostic changes within the assigned
-worktree and scope. Repair a known cause once the evidence supports it.
+Apply this to each bug in scope, including projects that ship by PR.
+Keep diagnostic changes within the assigned worktree and scope.
+
+1. Reproduce the report before editing. Record the trigger, expected behaviour
+   and actual result. Trace the failing operation back to the assumption it
+   breaks. Test competing causes by varying one condition. Keep a working
+   case as a control. If blocked, state what the trace establishes and what
+   remains unverified.
+2. Search the checkout by cause. Follow the shared owner through callers,
+   wrappers, readers and writers. Also look for copies and independent paths
+   under other names. Run `orc-related --via 'symbolOrKey' --near 'operation' 'condition'`
+   with literals from the failing path. Repeat either flag for alternatives.
+   It lists tracked text locations for each literal after `--via` or a pair
+   within 20 lines. Follow `nextOffset` with `--offset`. Refine broad terms
+   and use references or local search for gaps, including untracked work.
+   Use `--include-generated` if generated files matter.
+   For clipping, check positioning and overflow across dropdowns, popovers,
+   tooltips and other floating controls. For lost drafts, trace who owns,
+   saves, restores and clears state across navigation and late responses.
+3. Account for every plausible path. Group identical routes to one operation,
+   split different guards or lifetimes, and replay the trigger on each
+   distinct path. A match alone proves nothing. Record each as reproduced,
+   unaffected (why), or unverified (what blocked it) in the existing notes.
+   Leave unverified or unrelated candidates unchanged.
+   Stop after a focused search for an isolated cause. Widen only along
+   evidence of the same failure, especially for data loss.
+4. Fix the report and all confirmed equivalents within scope. Prefer one
+   repair at the shared boundary when the contracts agree. Keep unrelated
+   cleanup out. Respect narrower user limits and worker file ownership.
+   Rerun the failing cases and the control, covering the common rule and
+   distinct paths with targeted regression tests where useful.
+5. Workers return evidence to control. In `pr-body.md`, control groups fixes
+   by cause. Separate the report from each
+   additional affected action, its before/after evidence and any gaps.
+   Count a failing action once, even with many matches. For an isolated
+   fix, one line on what else was checked is enough.
+
+## During implementation
 
 Keep Orc's test exclusions. Do not add tests for reversible, low-impact edits
 or tests that mirror implementation. When no meaningful test seam exists,

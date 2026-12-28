@@ -1,6 +1,7 @@
-"""GitHub repos for Add project: search the repos the gh CLI's account can
-reach, and clone one beside the user's other projects. Every call goes through
-gh, so Orc holds no GitHub token of its own."""
+"""GitHub repos for Add project and Set up GitHub: search the repos the gh
+CLI's account can reach, clone one beside the user's other projects, and create
+one for a project that has none. Every call goes through gh, so Orc holds no
+GitHub token of its own."""
 import collections
 import json
 import os
@@ -287,14 +288,13 @@ def origin(path):
     return name
 
 
-def local_projects(projects):
-    """{lowercased owner/name: project} for the projects cloned from GitHub."""
+def local_projects(catalog):
+    """Group usable launch checkouts by GitHub repo, including hidden copies."""
     local = {}
-    for project in projects:
-        path = os.path.expanduser(project)
-        name = origin(path) if os.path.isdir(path) else None
+    for path, row in catalog:
+        name = row["githubRepo"]
         if name:
-            local.setdefault(name, project)
+            local.setdefault(name.lower(), []).append(path)
     return local
 
 
@@ -304,8 +304,103 @@ def clone(name, directory, progress=None):
     path = os.path.join(directory, name.partition('/')[2])
     if os.path.lexists(path):
         _ORIGINS.pop(path, None)
-        if origin(path) == name.lower():
+        if os.path.exists(os.path.join(path, '.git')) and origin(path) == name.lower():
             return path, False
         raise GithubError('%s already exists and is not a clone of %s' % (path, name))
     _gh('repo', 'clone', name, path, timeout=CLONE_TIMEOUT, job='actions', progress=progress)
     return path, True
+
+
+def owners(login):
+    """Who a new repository can belong to: the account, then its organisations.
+    An account whose organisations cannot be read still has its own name."""
+    try:
+        orgs = _gh('api', '--paginate', 'user/orgs?per_page=100', '--jq', '.[].login', timeout=15).split()
+    except GithubError:
+        orgs = []
+    return [login, *orgs]
+
+
+def commit_identity():
+    """The current sign-in, never a cached login or the profile's email."""
+    # remote_url always publishes to github.com, never a different gh host.
+    if (os.environ.get('GH_HOST') or 'github.com').lower() != 'github.com':
+        raise GithubError('Check your github.com sign-in.')
+    user = json.loads(_gh('api', 'user', '--jq', '{id, login}', timeout=15))
+    login = user.get('login') if isinstance(user, dict) else None
+    if (not isinstance(login, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}', login)
+            or type(user.get('id')) is not int or user['id'] <= 0):
+        raise GithubError('Could not verify the signed-in GitHub account.')
+    return login, f"{user['id']}+{login}@users.noreply.github.com"
+
+
+def suggested_name(folder):
+    """A folder's name as GitHub would store it: anything else becomes a dash."""
+    name = re.sub(r'[^A-Za-z0-9_.-]+', '-', folder).strip('-')
+    name = re.sub(r'(?:\.git)+$', '', name, flags=re.IGNORECASE)[:100]
+    return name if repo_name('owner/' + name) == 'owner/' + name else 'project'
+
+
+def availability(name):
+    """Whether owner/name can be this project's repository: ``free``,
+    ``taken``, or ``empty`` for one the account runs that has no commits yet,
+    which is what a setup that stopped halfway leaves behind."""
+    try:
+        info = json.loads(_gh('api', 'repos/' + name, timeout=15))
+    except NotFound:
+        return {'state': 'free'}
+    # GitHub answers a renamed repository's old name with the new one.
+    if not isinstance(info, dict) or not isinstance(info.get('full_name'), str):
+        raise GithubError('Could not verify this GitHub repository.')
+    if info['full_name'].lower() != name.lower():
+        return {'state': 'free'}
+    permissions, private = info.get('permissions'), info.get('private')
+    visibility = 'private' if private else 'public'
+    if (isinstance(permissions, dict) and permissions.get('admin') is True
+            and isinstance(private, bool) and info.get('visibility', visibility) == visibility
+            and json.loads(_gh('api', 'repos/%s/branches?per_page=1' % name, timeout=15)) == []):
+        return {'state': 'empty', 'private': private}
+    return {'state': 'taken'}
+
+
+def create(name, private):
+    """Create an empty owner/name on GitHub."""
+    global _REPOS
+    try:
+        _gh('repo', 'create', name, '--private' if private else '--public', job='actions')
+    except GithubError as error:
+        # An organisation's private repository the account cannot see looks
+        # free until GitHub refuses the name.
+        if 'already exists' in str(error).lower():
+            raise GithubError('%s is taken. Choose another name.' % name) from error
+        raise
+    with _LOCK:
+        _REPOS = (0.0, None)
+
+
+def remote_url(name):
+    """owner/name's address in the protocol gh uses for Git."""
+    if _gh('config', 'get', 'git_protocol', '--host', 'github.com', timeout=15).strip() == 'ssh':
+        return 'git@github.com:%s.git' % name
+    return 'https://github.com/%s.git' % name
+
+
+def empty_remote(name, private, wanted=lambda: True):
+    """Create an empty repository or resume an interrupted setup. The caller
+    holds the GitHub setup lock through the push. None means it was cancelled."""
+    found = availability(name)
+    if found['state'] == 'taken':
+        raise GithubError('%s is taken. Choose another name.' % name)
+    if found['state'] == 'empty' and found['private'] != private:
+        raise GithubError('%s already exists and is %s.' % (name, 'private' if found['private'] else 'public'))
+    url = remote_url(name)
+    if not wanted():
+        return None
+    if found['state'] == 'free':
+        create(name, private)
+    return url
+
+
+def forget_origin(path):
+    """A folder's origin just changed, so the next look reads it again."""
+    _ORIGINS.pop(path, None)

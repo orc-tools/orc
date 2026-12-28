@@ -30,6 +30,80 @@ function effortDescription(agent, model, level) {
   return claudeEffort[level];
 }
 
+// The orc a prompt box draws beside its slider (the `orc` attribute). Its brows
+// lower as the effort rises, Ultra sets it alight and Persistent wears a helmet.
+const ORC_FACE = `<svg class="face" part="face" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <defs>
+    <radialGradient id="skin" cx=".32" cy=".22" r=".8">
+      <stop stop-color="color-mix(in srgb, var(--green) 65%, white)"/>
+      <stop offset=".5" stop-color="var(--green)"/>
+      <stop offset="1" stop-color="color-mix(in srgb, var(--green) 40%, black)"/>
+    </radialGradient>
+    <linearGradient id="jaw" x2=".3" y2="1">
+      <stop stop-color="var(--green)"/>
+      <stop offset="1" stop-color="color-mix(in srgb, var(--green) 45%, black)"/>
+    </linearGradient>
+    <linearGradient id="ivory" x2="1" y2=".7">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="color-mix(in srgb, var(--green) 35%, white)"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="32" y1="-16" x2="32" y2="20" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f5ddff"/>
+      <stop offset=".38" stop-color="#c88aff"/>
+      <stop offset=".72" stop-color="#9747ee"/>
+      <stop offset="1" stop-color="#55218c"/>
+    </linearGradient>
+    <linearGradient id="steel" x2="1" y2=".65">
+      <stop stop-color="var(--accent)"/>
+      <stop offset=".38" stop-color="var(--steel)"/>
+      <stop offset=".75" stop-color="var(--iron)"/>
+      <stop offset="1" stop-color="var(--steel)"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".2" y2="1">
+      <stop stop-color="var(--shine)"/>
+      <stop offset=".6" stop-color="var(--yellow)"/>
+      <stop offset="1" stop-color="var(--bronze)"/>
+    </linearGradient>
+  </defs>
+  <path d="m17 23-15-8 5 21 12 5m28-18 15-8-5 21-12 5" fill="url(#skin)"/>
+  <path d="m14 26-8-5 4 12 6 3m34-10 8-5-4 12-6 3" fill="color-mix(in srgb, var(--green) 40%, black)"/>
+  <path d="M13 27C12 12 20 5 32 5s20 7 19 22l-2 17c-1 10-9 16-17 16S16 54 15 44Z" fill="url(#skin)"/>
+  <path d="M18 20C20 11 30 8 39 12" stroke="white" stroke-opacity=".22" stroke-width="2" stroke-linecap="round"/>
+  <g class="flames">
+    <path d="M14 23C7 14 17 10 12 1c7 1 10 5 11 9C19-2 32-4 29-16c10 5 13 14 9 22 7-3 6-11 12-14-3 11 9 14 4 23l-5 9-8-6-9 3-9-3Z" fill="url(#flame)"/>
+    <path d="M23 16c-6-8 8-11 7-20 6 6 2 10 3 16 7-2 9-5 10-9 3 7-3 11-5 14l-7-3Z" fill="#e9c5ff"/>
+    <path d="M14 2c-4-5-1-9 1-11 0 4 4 7-1 11Zm39-7c-2-5 0-8 3-10-1 4 2 6-3 10Z" fill="#bd8aff"/>
+  </g>
+  <path d="m16 32 12 3-3 9-9-4m32-8-12 3 3 9 9-4" fill="color-mix(in srgb, var(--green) 50%, black)"/>
+  <path d="M18 43q14-9 28 0l-2 9q-12 11-24 0Z" fill="url(#jaw)"/>
+  <path d="M20 45q12 5 24 0" stroke="color-mix(in srgb, var(--green) 20%, black)" stroke-width="3" stroke-linecap="round"/>
+  <path class="standard" d="M20 49c-3-2-3-8-2-13l7 12m19 1c3-2 3-8 2-13l-7 12" fill="url(#ivory)"/>
+  <path d="m29 29-3 11q6 4 12 0l-3-11" fill="url(#skin)"/>
+  <path d="M29 40h1m4 0h1" stroke="color-mix(in srgb, var(--green) 30%, black)" stroke-width="2" stroke-linecap="round"/>
+  <g class="warpaint" fill="#813fc8">
+    <path d="m15 26 10 2 7-4 7 4 10-2-1 8-9 2-7-4-7 4-9-2Z"/>
+    <path d="m17 35 7 3-2 9-5-3Zm30 0-7 3 2 9 5-3Z"/>
+    <path d="m18 36 3 2-1 6-2-1Zm28 0-3 2 1 6 2-1Z" fill="#dbb2ff"/>
+  </g>
+  <path d="m19 29 8 2m10 0 8-2" stroke="color-mix(in srgb, var(--green) 20%, black)" stroke-width="7" stroke-linecap="round"/>
+  <g class="standard">
+    <path d="m20 30 5 1m14 0 5-1" stroke="url(#ivory)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M23 30v2m18-2v2" stroke="color-mix(in srgb, var(--green) 15%, black)" stroke-width="2"/>
+    <path class="brows" d="m18 24 9 4m10 0 9-4" stroke="url(#skin)" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g class="helmet" stroke-linejoin="round">
+    <path d="M19 50Q15 47 17 35L25 49Q22 51 19 50M45 50Q49 47 47 35L39 49Q42 51 45 50" fill="url(#ivory)"/>
+    <path d="m19 30 7 2m12 0 7-2" stroke="var(--shine)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M18 24Q0 20 3 -2Q7 11 22 10M46 24Q64 20 61 -2Q57 11 42 10" fill="url(#gold)" stroke="var(--bronze)" stroke-width="1.5"/>
+    <path d="M4 2Q8 12 19 11L15 15Q8 13 4 2M60 2Q56 12 45 11L49 15Q56 13 60 2" fill="var(--shine)"/>
+    <path d="M11 25Q10 6 24 4L32 0L40 4Q54 6 53 25L52 39L47 44L48 24L32 30L16 24L17 44L12 39Z" fill="url(#steel)" stroke="var(--bronze)" stroke-width="2"/>
+    <path d="M13 19Q14 8 24 6L19 17ZM51 19Q50 8 40 6L45 17Z" fill="var(--accent)" opacity=".65"/>
+    <path d="M12 21L26 24L32 27L38 24L52 21L52 26L38 29L32 34L26 29L12 26Z" fill="var(--iron)"/>
+    <path d="M11 20L25 23L32 27L39 23L53 20L53 24L40 27L32 31L24 27L11 24Z" fill="url(#gold)"/>
+    <path d="M32 14C27 7 21 7 21 14S27 21 32 14S43 7 43 14S37 21 32 14Z" stroke="var(--shine)" stroke-width="3.8"/>
+  </g>
+</svg>`;
+
 class OrcEffortSlider extends HTMLElement {
   constructor() {
     super();
@@ -48,6 +122,17 @@ class OrcEffortSlider extends HTMLElement {
         .control.disabled .track { opacity: .55; }
         .control.disabled output { color: var(--muted-strong); }
         .ultra output { color: var(--purple-text); }
+        .face { width: 32px; height: 34px; flex: none; overflow: visible; }
+        .control.disabled .face { opacity: .45; filter: saturate(.2); }
+        .persistent .face {
+          --iron: color-mix(in srgb, var(--accent) 20%, black);
+          --steel: color-mix(in srgb, var(--accent) 60%, black);
+          --bronze: color-mix(in srgb, var(--yellow) 50%, black);
+          --shine: color-mix(in srgb, var(--yellow) 50%, white);
+        }
+        .flames, .warpaint, .helmet, .persistent .standard { display: none; }
+        .persistent .helmet, .ultra :is(.flames, .warpaint) { display: block; }
+        .brows { transform: translateY(var(--brow-y)); transition: transform 160ms ease-out; }
         .heading { display: contents; }
         output { order: 1; flex: 0 0 68px; color: var(--heading); font-size: 12px; line-height: 1; font-weight: 600; white-space: nowrap; }
         .track { flex: 1; position: relative; height: 34px; margin: 0 10px; }
@@ -85,7 +170,7 @@ class OrcEffortSlider extends HTMLElement {
           input::-webkit-slider-thumb { appearance: auto; background: ButtonText; opacity: 1; }
           input::-moz-range-thumb { background: ButtonText; opacity: 1; }
           .rail, .fill, .stops, .thumb { display: none; }
-          .control.disabled .track { opacity: 1; }
+          .control.disabled :is(.face, .track) { opacity: 1; filter: none; }
           .control.disabled output { color: GrayText; }
         }
       </style>
@@ -121,6 +206,8 @@ class OrcEffortSlider extends HTMLElement {
   }
 
   connectedCallback() {
+    const control = this.shadowRoot.querySelector('.control');
+    if (this.hasAttribute('orc') && !control.querySelector('.face')) control.insertAdjacentHTML('afterbegin', ORC_FACE);
     for (const prop of ['selection', 'value', 'ultraAvailable']) {
       if (Object.prototype.hasOwnProperty.call(this, prop)) {
         const value = this[prop];
@@ -191,8 +278,10 @@ class OrcEffortSlider extends HTMLElement {
     const control = this.shadowRoot.querySelector('.control');
     this.tooltip.set(label, caption);
     control.classList.toggle('ultra', !disabled && key === 'ultra');
+    control.classList.toggle('persistent', !disabled && key === 'persistent');
     control.classList.toggle('disabled', disabled);
     control.style.setProperty('--fill', `${index / ((this.options.length - 1) || 1) * 100}%`);
+    control.style.setProperty('--brow-y', `${2 - index}px`);
     this.shadowRoot.querySelectorAll('.stop').forEach((stop, i) => stop.classList.toggle('lit', i <= index));
   }
 }

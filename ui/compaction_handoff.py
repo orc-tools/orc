@@ -610,6 +610,12 @@ def rotate_session(run_dir: str | os.PathLike[str], *, reason: str = "compaction
 
         old_turn = headless_session.turn_state(str(run_root), meta=previous) or {}
         first_turn = int(old_turn.get("turn") or 0) + 1
+        old_rescue = meta.get("sessionRescue")
+        if isinstance(old_rescue, dict) and old_rescue.get("checkpoint"):
+            # Clear the old rescue checkpoint so the next fresh turn uses this handoff
+            # instead of validating an outdated workspace snapshot, while keeping the
+            # rescue token/state for optimistic-locking and history.
+            meta["sessionRescue"] = {k: v for k, v in old_rescue.items() if k != "checkpoint"}
         meta["compactionHandoff"] = {
             "epoch": saved["epoch"],
             "token": saved["token"],

@@ -1,3 +1,4 @@
+import { isResultTab, resultTab } from './run-results.js';
 import { artifactLoadCanWrite, commitArtifactRender, saveScroll } from './artifact-load.js';
 import { artifactHtml, markdownHtml } from './markdown-render.js';
 import { planPageShows } from './plan-page-state.js';
@@ -57,13 +58,13 @@ export async function loadFile(run, key, load) {
   if (key !== MCP_KEY) unmountMcp();
   if (key !== REVIEW_KEY) unmountReviewTab();
   if (!planPageShows(run, key)) unmountPlanPage();
-  if (!isMainTab(key)) unmountMainTab();
+  if (!isMainTab(key) && !isResultTab(key)) unmountMainTab();
   if (key === FACTORY_KEY) {
     try {
       const factory = await loadFactory();
       if (commitArtifactRender(load)) factory.mountFactory(run, c);
     } catch (error) {
-      await showTabLoadError(c, error, { label: 'Factory', canWrite: () => artifactLoadCanWrite(load) });
+      await showTabLoadError(c, error, { label: 'Agents', canWrite: () => artifactLoadCanWrite(load) });
     }
     return;
   }
@@ -83,8 +84,8 @@ export async function loadFile(run, key, load) {
     }
     return;
   }
-  if (isMainTab(key)) {
-    if (commitArtifactRender(load)) mountMainTab(run, key, c);
+  if (isMainTab(key) || isResultTab(key)) {
+    if (commitArtifactRender(load)) mountMainTab(run, key, c, resultTab(key));
     return;
   }
   if (key === MCP_KEY) {
@@ -98,9 +99,8 @@ export async function loadFile(run, key, load) {
     return;
   }
   if (key === CONTROL_KEY) {
-    // Run Control is drawn as the Settings console: its cards, lamps and
-    // labels come from settings.css, which otherwise loads only with Settings.
-    await loadStyles(['/settings.css']);
+    // Keep the shared Settings console before the run's overrides, as in index.html.
+    await loadStyles(['/settings.css', '/control.css']);
     if (!commitArtifactRender(load)) return;
     renderControlCenter(run, load.scrollTop);
     return;

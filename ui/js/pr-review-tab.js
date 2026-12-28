@@ -2,6 +2,7 @@ import { EDIT_ICON, focusControl } from './core.js';
 import { announce, esc } from './dom-text.js';
 import { emojiReady, emojifyHtml } from './github-emoji.js';
 import { askAboutInReview, mountReviewChat, unmountReviewChat, updateReviewChat } from './review-chat.js';
+import { commentWhyHtml } from './review-comment.js';
 import { MAX_IMAGES, entryFor, prNumberHtml, footHtml, imagesHtml, imagesWord, loadPrReview, replyEditorHtml, repaintWithEmoji, saveReviewBody, sendReviewChange, shortWhere, wirePostButtons, wireReplyEditor } from './pr-review-card.js';
 
 // orc-ui: the Your review tab (#<run>/__review__) of a review of a colleague's
@@ -124,7 +125,7 @@ function prtCommentHtml(comment, entry, open) {
     target: comment.id, label: 'Your comment', what: comment.header, text: comment.body, images: comment.images || [],
     empty: '', open, aria: `your comment on ${comment.header}`, lead: ask, extra: drop,
   });
-  const found = comment.finding ? `<p class="prt-found">Orc found: ${esc(comment.finding)}</p>` : '';
+  const found = commentWhyHtml(comment.finding, comment) || (comment.finding ? `<p class="prt-found">Orc found: ${esc(comment.finding)}</p>` : '');
   const head = comment.path
     ? `<code title="${esc(comment.path)}">${esc(comment.path)}</code>${comment.line ? `<span class="prt-line">line ${comment.line}</span>` : ''}`
     : '<span class="prt-line">Review comment</span>';

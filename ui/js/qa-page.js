@@ -9,6 +9,7 @@
 // (GET /api/runs/<id>/qa/summary, which does not start its app).
 
 import { $, esc, runById, setSidebarOpen, toast } from './core.js';
+import { CLOSE_ICON } from './toast.js';
 import { openQaWindow, reserveQaWindow } from './qa-launch.js';
 import {
   BROWSER_ICON, fetchQaBrowser, mountPickerList, pickerFieldHtml, readyToTest, savedQaProject, saveQaProject,
@@ -73,7 +74,7 @@ function titleHtml() {
   const name = targetRun()?.project || project?.name;
   if (!name) return page.data ? 'What should we test?' : '';
   return `What should we test in ${page.data.projects.length > 1
-    ? `<button type="button" class="nc-project-switch" data-qa-open="project" title="Switch project" aria-haspopup="dialog" aria-expanded="false" translate="no">${esc(name)}</button>`
+    ? `<button type="button" class="nc-project-switch" data-qa-open="project" title="Switch project" aria-haspopup="dialog" aria-expanded="false" translate="no"><span>${esc(name)}</span></button>`
     : `<span translate="no">${esc(name)}</span>`}?`;
 }
 
@@ -112,11 +113,10 @@ function mainHtml() {
 
 function runHtml() {
   if (!targetRun()) {
-    if (page.listedFor !== page.target) return '<p class="qa-home-note">Loading this run…</p>';
     return noteHtml('Orc can’t test this run here. It may be a plan, a question or a cancelled run, or its project is not on this computer.', 'Test the main checkout', 'data-qa-main');
   }
   if (page.stepsError) return noteHtml(page.stepsError, 'Try again', 'data-qa-retry', true);
-  if (!page.steps) return '<p class="qa-home-note">Loading the QA steps…</p>';
+  if (!page.steps) return null;
   if (!page.steps.length) return '<p class="qa-home-note">This run has no QA steps. Open a tool to test it yourself.</p>';
   const count = verdict => page.steps.filter(step => verdictOf(step) === verdict).length;
   const passed = count('pass');
@@ -134,8 +134,11 @@ function runHtml() {
     })).join('')}</ul></div>`;
 }
 
+const needsList = () => !page.data || (page.target !== null && !targetRun() && page.listedFor !== page.target);
+
+// null means still loading. An empty list on main is a settled result ('').
 function bodyHtml() {
-  if (!page.data) return page.loadError ? noteHtml(page.loadError, 'Try again', 'data-qa-retry', true) : '';
+  if (needsList()) return page.loadError ? noteHtml(page.loadError, 'Try again', 'data-qa-retry', true) : null;
   return page.target === null ? mainHtml() : runHtml();
 }
 
@@ -153,16 +156,20 @@ function render() {
   const name = page.target === null ? 'Main checkout' : run?.title || runById(page.target)?.meta?.title || page.target;
   home.querySelector('.qa-home-target').innerHTML = `<button type="button" class="qa-home-pill" data-qa-open="target" aria-haspopup="dialog" aria-expanded="false">${BROWSER_ICON} Testing <strong>${esc(name)}</strong>${CHEVRON}</button>`;
   home.querySelector('.nc-title').innerHTML = titleHtml();
+  // The hint belongs below the results, never below a temporary loading note.
+  const body = bodyHtml();
+  home.querySelector('.qa-home-hint').hidden = body === null;
+  const loading = page.data ? `<p class="qa-home-note">${run ? 'Loading the QA steps…' : 'Loading this run…'}</p>` : '';
   const box = home.querySelector('.qa-home-box');
   box.setAttribute('aria-busy', String(Boolean(page.busy) && page.target === null));
-  box.innerHTML = `${toolsHtml()}${page.error ? `<p class="qa-home-error" role="alert">${esc(page.error)}</p>` : ''}${bodyHtml()}`;
+  box.innerHTML = `${toolsHtml()}${page.error ? `<p class="qa-home-error" role="alert">${esc(page.error)}</p>` : ''}${body ?? loading}`;
   if (panel) triggerOf(panel.kind)?.setAttribute('aria-expanded', 'true');
   if (held) home.querySelector(held)?.focus({ preventScroll: true });
 }
 
 // ---- Data ----
 
-async function loadSteps(mine) {
+async function loadSteps(mine, focusSteps) {
   const id = page.target;
   if (id === null || !targetRun()) return;
   try {
@@ -177,26 +184,29 @@ async function loadSteps(mine) {
     if (!page.steps) page.stepsError = failure.message;
   }
   render();
+  // After choosing a run, reach Start or Continue even below the fold. Don't
+  // pull focus back from someone already using a tool or another search.
+  if (focusSteps && document.activeElement === triggerOf('target')) page.home.querySelector('[data-qa-go]')?.focus();
 }
 
 // Only the newest load paints: a slow answer for a run left behind is dropped.
-async function load() {
+async function load(focusSteps = false) {
   const mine = ++loads;
-  if (page.stepsFor !== page.target) Object.assign(page, { steps: null, stepsError: '', stepsFor: page.target });
+  if (page.stepsFor !== page.target) Object.assign(page, { loadError: '', steps: null, stepsError: '', stepsFor: page.target });
   render();
   const known = targetRun();
-  if (known) loadSteps(mine);
+  if (known) loadSteps(mine, focusSteps);
   try {
     const data = await fetchQaBrowser();
     if (mine !== loads) return;
     Object.assign(page, { data, loadError: '', listedFor: page.target });
   } catch (failure) {
     if (mine !== loads) return;
-    if (!page.data) page.loadError = failure.message;
+    if (needsList()) page.loadError = failure.message;
   }
   render();
   panel?.render();
-  if (!known) loadSteps(mine);
+  if (!known) loadSteps(mine, focusSteps);
 }
 
 // ---- Opening ----
@@ -247,7 +257,7 @@ function onClick(event) {
   if (!button) return;
   const { qaOpen, qaTool, qaRun, qaStep, qaSession } = button.dataset;
   page.opener = focusSelector(button);
-  if (qaOpen) togglePanel(qaOpen);
+  if (qaOpen) togglePanel(qaOpen, { touch: event.detail && matchMedia('(pointer: coarse)').matches });
   else if (qaTool) openTool(qaTool);
   else if (qaRun) go(runHash(qaRun));
   else if (qaStep) openQaWindow(page.target, null, qaStep);
@@ -288,37 +298,43 @@ function choose(pick) {
 function place() {
   const box = triggerOf(panel.kind)?.getBoundingClientRect();
   if (!box) return;
-  const height = window.visualViewport?.height || innerHeight;
-  const width = Math.min(440, innerWidth - 16);
-  const top = Math.max(8, Math.min(box.bottom + 6, height - 260));
+  // The keyboard can pan the visible area independently of resizing it.
+  const { offsetTop = 0, offsetLeft = 0, height = innerHeight, width = innerWidth } = window.visualViewport || {};
+  const panelWidth = Math.min(440, width - 16);
+  const top = Math.max(offsetTop + 8, Math.min(box.bottom + 6, offsetTop + height - 260));
+  const left = Math.max(offsetLeft + 8, Math.min(offsetLeft + width - panelWidth - 8, box.left + (box.width - panelWidth) / 2));
   Object.assign(panel.node.style, {
-    width: `${width}px`, top: `${top}px`, maxHeight: `${Math.min(480, height - top - 8)}px`,
-    left: `${Math.max(8, Math.min(innerWidth - width - 8, box.left + (box.width - width) / 2))}px`,
+    width: `${panelWidth}px`, top: `${top}px`, left: `${left}px`, maxHeight: `${Math.min(480, offsetTop + height - top - 8)}px`,
   });
 }
 
 function closePanel({ refocus = false } = {}) {
   if (!panel) return;
-  const { kind, node, stop } = panel;
+  const { kind, node, stop, returnTo } = panel;
   panel = null;
   stop.abort();
   node.remove();
   const trigger = triggerOf(kind);
   trigger?.setAttribute('aria-expanded', 'false');
-  if (refocus) trigger?.focus({ preventScroll: true });
+  if (refocus) ((returnTo && page.home.querySelector(returnTo)) || trigger)?.focus();
 }
 
-function togglePanel(kind, text = '') {
+function togglePanel(kind, { text = '', touch = false } = {}) {
   const same = panel?.kind === kind;
   closePanel({ refocus: same });
   if (same) return;
   const target = kind === 'target';
   const node = document.createElement('div');
   node.className = 'qa-home-switch';
+  node.tabIndex = -1;
   node.setAttribute('role', 'dialog');
   node.setAttribute('aria-label', target ? 'Choose what to test' : 'Switch project');
   node.innerHTML = pickerFieldHtml('qa-home-switch-list', target ? SEARCH_LABEL : 'Search projects', SEARCH_ICON);
   const input = node.querySelector('input');
+  if (target) input.placeholder = 'Search runs or paste a link';
+  input.insertAdjacentHTML('afterend', `<button type="button" class="qa-home-close" aria-label="Close">${CLOSE_ICON}</button>`);
+  const close = node.querySelector('.qa-home-close');
+  close.addEventListener('click', () => closePanel({ refocus: true }));
   const list = mountPickerList({
     input, list: node.querySelector('[role="listbox"]'), onChoose: choose,
     view: (query, pull) => {
@@ -330,28 +346,46 @@ function togglePanel(kind, text = '') {
   });
   const stop = new AbortController();
   const { signal } = stop;
-  panel = { kind, node, stop, render: list.render };
+  panel = { kind, node, stop, render: list.render, returnTo: text && focusSelector(document.activeElement) };
   document.body.append(node);
   triggerOf(kind)?.setAttribute('aria-expanded', 'true');
   input.value = text;
   list.render();
   place();
-  input.focus({ preventScroll: true });
+  // A tap can pick a recent run or project without bringing up the keyboard.
+  (touch ? node : input).focus({ preventScroll: true });
   node.addEventListener('keydown', event => {
     if (event.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       closePanel({ refocus: true });
-    } else if (event.key === 'Tab') closePanel({ refocus: true });
+    } else if (event.key === 'Tab') {
+      const last = close.offsetWidth ? close : input;
+      if (event.shiftKey ? event.target !== close : event.target === last) closePanel({ refocus: true });
+    }
   }, { signal });
+  // WebKit repeats the last tap's mousemove as the list slides under it.
+  // Only a moving pointer should replace the keyboard selection.
+  let mouseX, mouseY;
+  node.addEventListener('mousemove', event => {
+    if (event.clientX === mouseX && event.clientY === mouseY) event.stopPropagation();
+    mouseX = event.clientX;
+    mouseY = event.clientY;
+  }, { capture: true, signal });
   const outside = event => {
     if (!node.contains(event.target) && !triggerOf(kind)?.contains(event.target)) closePanel();
   };
   document.addEventListener('pointerdown', outside, { capture: true, signal });
   document.addEventListener('focusin', outside, { signal });
-  window.addEventListener('resize', place, { signal });
-  window.visualViewport?.addEventListener('resize', place, { signal });
+  const resize = () => {
+    place();
+    // The keyboard can shrink the list after an arrow key has selected a row.
+    if (document.activeElement === input) node.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  };
+  window.addEventListener('resize', resize, { signal });
+  window.visualViewport?.addEventListener('resize', resize, { signal });
+  window.visualViewport?.addEventListener('scroll', place, { signal });
   page.home.parentElement.addEventListener('scroll', place, { signal, passive: true });
 }
 
@@ -368,14 +402,14 @@ function takesTyping(event) {
 document.addEventListener('keydown', event => {
   if (event.key.length !== 1 || event.key === ' ' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || !takesTyping(event)) return;
   event.preventDefault();
-  togglePanel('target', event.key);
+  togglePanel('target', { text: event.key });
 });
 document.addEventListener('paste', event => {
   if (!takesTyping(event)) return;
   const text = event.clipboardData?.getData('text/plain').trim().split('\n')[0].slice(0, 500);
   if (!text) return;
   event.preventDefault();
-  togglePanel('target', text);
+  togglePanel('target', { text });
 });
 
 // A verdict given in the session, or an app started since, shows on return.
@@ -392,7 +426,7 @@ window.addEventListener('orc:qa-visibility', event => {
     // The hidden session's button can still count as focused for a moment.
     const at = document.activeElement;
     if (at !== document.body && !at?.closest('#qa-shell-host')) return;
-    ((page.opener && page.home.querySelector(page.opener)) || triggerOf('target')).focus({ preventScroll: true });
+    ((page.opener && page.home.querySelector(page.opener)) || triggerOf('target')).focus();
   }));
 });
 window.addEventListener('focus', () => { if (page.shown && !covered()) load(); });
@@ -414,12 +448,16 @@ export function showQaPage(target, { focus = false } = {}) {
     page.home.addEventListener('click', onClick);
     $('new-view').querySelector('.nc-scroll').append(page.home);
   }
-  if (arriving || page.target !== target) page.error = '';
+  const changed = page.target !== target;
+  if (arriving || changed) page.error = '';
   Object.assign(page, { shown: true, target });
   // On a phone the runs drawer covers the page it just opened.
   if (document.body.classList.contains('sidebar-open')) setSidebarOpen(false);
-  load();
-  if (focus) (arriving ? page.home.querySelector('.nc-title') : triggerOf('target')).focus({ preventScroll: true });
+  load(focus && !arriving && changed);
+  const switchingProject = target === null && document.activeElement === triggerOf('project');
+  if (focus && !panel && !switchingProject) {
+    (arriving ? page.home.querySelector('.nc-title') : triggerOf('target')).focus();
+  }
 }
 
 export function hideQaPage() {

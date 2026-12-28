@@ -1,7 +1,6 @@
-"""Amp's headless turns: their argv, the transcript Orc gathers from their
-logs, and their threads.
+"""Amp's launch modes and flags, and the runs Orc once worked on through it.
 
-Amp keeps its threads on ampcode.com, so its turns' output is gathered into
+Amp keeps its threads on ampcode.com, so those runs' output was gathered into
 ``amp-transcript.jsonl`` in the run's ``.headless/`` folder, where Chat reads
 it as it reads a Claude transcript.
 """
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import headless_session
 import headless_transcript
+import staged_images
 
 
 MANIFEST = json.loads((Path(__file__).resolve().parent / "orc-plugin.json").read_text())["contributes"]["harness"]
@@ -25,55 +25,28 @@ AMP_CLAUDE_CODE_MODE = "claude-code"
 AMP_CLAUDE_CODE_MODELS = {
     mode["id"]: mode["model"] for mode in MANIFEST["modes"]
     if mode["id"] in (AMP_CLAUDE_CODE_MODE, "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6")}
-# Every mode a run may have started in. Later turns rebuild ``-m`` from the
-# launch flags, so runs started in the retired medium and high modes keep them.
-AMP_MODES = (*AMP_LAUNCH_MODES, "medium", "high")
-# Without --no-archive-after-execute a turn archives its thread and the next
-# turn cannot continue it.
-AMP_TURN_ARGS = ("-x", "--stream-json", "--dangerously-allow-all",
-                 "--no-archive-after-execute", "--no-ide", "--no-notifications")
+# Orc offers Fast on Codex's models alone, as it does on this computer.
+AMP_FAST_MODES = frozenset(mode["id"] for mode in MANIFEST["modes"] if mode["agent"] == "codex")
 AMP_THREAD_ID = re.compile(r"T-[0-9A-Za-z-]{8,64}")
-AMP_TRANSCRIPT = "amp-transcript.jsonl"
 
 
-def amp_flags(extra_args, resume=False):
-    """The launch flags Amp keeps: the mode ``--model`` names, or Claude Code
-    mode on Opus 5.5 when it names none of ``AMP_MODES``, the mode's ``--effort``,
-    ``--fast``, and Orchestrate's ``--mcp-config``. Every other launch flag is
-    Claude's or Codex's and means nothing to Amp."""
-    extra = list(extra_args or [])
-
-    def value(flag):
-        return extra[extra.index(flag) + 1] if flag in extra[:-1] else None
-
-    mode = value("--model") if value("--model") in AMP_MODES else AMP_CLAUDE_CODE_MODE
-    effort = value("--effort")
+def amp_flags(mode, effort, fast=False):
+    """The flags that start a thread on ``mode`` at ``effort``. Claude Code
+    mode takes its model and effort as thread features instead. ``fast`` is for
+    ``AMP_FAST_MODES``."""
     pinned = AMP_CLAUDE_CODE_MODELS.get(mode)
-    flags = ["-m", AMP_CLAUDE_CODE_MODE if pinned else mode]
-    # Amp keeps the thread's features from its first turn, so repeating them
-    # on `threads continue` changes nothing.
-    features = ["fast"] if "--fast" in extra else []
     if pinned:
-        features.append("model:" + pinned)
-        if effort:
-            features.append("effort:" + effort)
-    elif effort and mode in AMP_LAUNCH_MODES and not resume:
-        # Amp sets a model's effort only on a new thread, which then keeps it.
-        flags += ["--effort", effort]
-    if features:
-        flags += ["--features", ",".join(features)]
-    if value("--mcp-config"):
-        flags += ["--mcp-config", value("--mcp-config")]
-    return flags
+        return ["-m", AMP_CLAUDE_CODE_MODE, "--features", "model:%s,effort:%s" % (pinned, effort)]
+    return ["-m", mode, "--effort", effort, *(["--fast"] if fast else [])]
 
 
-def amp_turn_argv(binary, *, session_id=None, resume=False, extra_args=()):
-    turn = [*AMP_TURN_ARGS, *amp_flags(extra_args, resume)]
-    if not resume:
-        return [binary, *turn]
-    if not isinstance(session_id, str) or not AMP_THREAD_ID.fullmatch(session_id):
-        raise headless_session.HeadlessError("a resumed Amp turn needs a thread id", "no_session")
-    return [binary, "threads", "continue", session_id, *turn]
+def thread_title(title):
+    """The launch title can end in a clipped attachment reference."""
+    text = title if isinstance(title, str) else ""
+    text = re.split(staged_images.LINE_START, text, maxsplit=1)[0]
+    text = re.sub(r"[\s\x00-\x1f\x7f-\x9f\ud800-\udfff]+", " ", text).strip()
+    text = re.sub(r"^(?:Orc ·(?: |$))+", "", text, flags=re.IGNORECASE)
+    return "Orc · " + (text[:80].rstrip() or "Untitled run")
 
 
 def sync_amp_transcript(run_dir, final=False, strict=False):
@@ -99,6 +72,10 @@ def amp_thread_id(run_dir):
     return None
 
 
+def archive_command(binary, thread, archived=True):
+    return [binary, "threads", "archive", thread, *([] if archived else ["--unarchive"])]
+
+
 def set_amp_thread_archived(run_dir, archived):
     """Archive or restore the run's thread. Best
     effort: Orc's settled list stays the record when Amp is unreachable."""
@@ -106,7 +83,7 @@ def set_amp_thread_archived(run_dir, archived):
     if not launch or launch["agent"] != "amp":
         return
     for thread in filter(None, (amp_thread_id(run_dir),)):
-        argv = [headless_session.agent_binary("amp"), "threads", "archive", thread, *([] if archived else ["--unarchive"])]
+        argv = archive_command(headless_session.agent_binary("amp"), thread, archived)
         try:
             subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, env=headless_session.child_env(os.environ), timeout=60)

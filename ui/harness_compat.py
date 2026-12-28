@@ -442,20 +442,27 @@ def server_errors(server):
 
 def clis():
     """{cli: (label, npm package, probe)} for every agent CLI with a probe:
-    Claude Code and Codex, and each enabled harness package with one."""
+    Claude Code and Codex, and each enabled harness package with one, launchable here or not."""
     # Imported here because both modules import this one for the shared steps.
     import harness_compat_claude
     import harness_compat_codex
     found = {cli: (module.LABEL, module.PACKAGE, module.probe) for cli, module in
              (("claude", harness_compat_claude), ("codex", harness_compat_codex))}
-    for cli, module in harnesses.enabled().items():
+    for cli, module in harnesses.readers().items():
         if callable(getattr(module, "compat_probe", None)):
             found[cli] = (harnesses.label(cli), getattr(module, "COMPAT_PACKAGE", None), module.compat_probe)
     return found
 
 
 def installed(cli):
-    return shutil.which(headless_session.agent_binary(cli))
+    """The CLI's executable, or None. bin/test puts programs that refuse to run
+    first on PATH and names the real ones in ORC_TEST_REAL_*: these checks run
+    them against a local model, so they spend nothing."""
+    binary = headless_session.agent_binary(cli)
+    real = os.environ.get("ORC_TEST_REAL_%s" % cli.upper())
+    if real is not None and binary == cli:
+        return real or None
+    return shutil.which(binary)
 
 
 # Wall-clock time a probe may run ahead of the awake clock before the probe
@@ -627,6 +634,9 @@ def check_all(cache=None, latest=False, only=None):
 
 CHECK_EVERY = datetime.timedelta(hours=6)
 STALE_AFTER = datetime.timedelta(days=3)
+# The Orc whose probes these are: an installed release's folder is named after
+# its commit.
+ORC_RELEASE = Path(__file__).resolve().parents[1].name
 
 
 def home(config_dir):
@@ -767,8 +777,14 @@ def status(config_dir, now=None):
 
 
 def due(config_dir, now=None):
-    last = _parse(read_state(config_dir).get("checkedAt"))
-    return last is None or not datetime.timedelta(0) <= _moment(now) - last < CHECK_EVERY
+    """Whether to check now: CHECK_EVERY has passed, or the user is being
+    warned by another Orc's probes. The Orc update may have fixed what they
+    reported, whether that was Orc's reading of the CLI or the probe itself."""
+    state = read_state(config_dir)
+    last = _parse(state.get("checkedAt"))
+    if last is None or not datetime.timedelta(0) <= _moment(now) - last < CHECK_EVERY:
+        return True
+    return state.get("checkedBy") != ORC_RELEASE and bool(warnings(state, now))
 
 
 def _waiting(earlier, results, stamp):
@@ -782,8 +798,7 @@ def _waiting(earlier, results, stamp):
 
 
 def tick(config_dir, *, now=None, background=True, check=check_all, force=False):
-    """Check every CLI when CHECK_EVERY has passed since the last check (or
-    now, with ``force``), in the background so the caller's loop never waits
+    """Check every CLI when a check is ``due`` (or now, with ``force``), in the background so the caller's loop never waits
     on it, and record the results in state.json for ``status``. A check that
     stops keeps the last results and records why."""
     if not (force or due(config_dir, now)) or not _RUNNING.acquire(blocking=False):
@@ -804,7 +819,7 @@ def tick(config_dir, *, now=None, background=True, check=check_all, force=False)
                       "error": "%s: %s" % (type(error).__name__, error),
                       "stoppedSince": state.get("stoppedSince") or stamp}
         try:
-            write_state(config_dir, record)
+            write_state(config_dir, {**record, "checkedBy": ORC_RELEASE})
         except OSError:
             pass
         finally:

@@ -1,33 +1,24 @@
-/* What the run is doing (run-banner.js). It tucks in behind the reply box's
-   top corners, as the plan page's notes tray does, so the two read as one. */
-.run-banner {
-  --tuck: var(--composer-radius, 9px);
-  container: run-banner / inline-size; position: relative;
-  margin-bottom: calc(-1 * var(--tuck)); padding-bottom: var(--tuck);
-  border: 1px solid var(--border); border-bottom: 0; border-radius: 10px 10px 0 0;
-  background: var(--panel); color: var(--muted-strong);
-  font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums;
-}
+/* Background work and the Swarm board. The first worker count and its
+   space above the reply box are part of Chat's initial layout in chat.css. */
 .run-banner [hidden], .run-banner[hidden] { display: none; }
-.run-banner > * { margin: 0; padding: 8px 14px; }
 .run-banner > :not([hidden]) ~ .run-banner-swarm { border-top: 1px solid var(--border); }
 .run-banner-tasks-waiting { padding-top: 0; }
 .run-banner > [hidden] + [hidden] + .run-banner-tasks-waiting { padding-top: 8px; }
-.run-banner strong { font-weight: 600; color: var(--heading); }
 .run-banner svg { flex: none; }
 .run-banner a { color: var(--heading); text-decoration: none; }
 .run-banner a:hover, .run-banner-row:is(a):hover .run-banner-name { color: var(--accent-text); }
 .run-banner :is(a, button):focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }
 .run-banner ul { margin: 0; padding: 0; list-style: none; }
 
-.run-banner-head { position: relative; display: flex; align-items: center; gap: 10px; }
-.run-banner-figures { flex: none; margin-left: auto; white-space: nowrap; }
-
-.run-banner-wait .status-spinner { margin: 0 3px; }
-.run-banner-wait.is-leftover .status-spinner { border-color: var(--muted-strong); animation: none; }
+.run-banner-wait .status-spinner { margin: 0 5px; }
+/* Claude has finished, so its mark is a still, closed ring. */
+.run-banner-wait.is-leftover .status-spinner {
+  box-sizing: border-box; border: 2px solid var(--muted-strong); border-radius: 50%;
+  background: none; -webkit-mask: none; mask: none; animation: none;
+}
 .run-banner-wait { display: flex; flex-wrap: wrap; align-items: end; gap: 0 10px; }
 .run-banner-wait .run-banner-head { flex: 0 0 100%; }
-.run-banner-wait-body { flex: 1; min-width: 0; margin-left: 26px; }
+.run-banner-wait-body { flex: 1; min-width: 0; margin-left: 30px; }
 .run-banner-wait p { margin: 4px 0 0; }
 .run-banner-tasks li { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .run-banner-tasks li > span { flex: none; }
@@ -44,15 +35,13 @@
 .run-banner-wait .chat-action:hover { color: var(--heading); background: color-mix(in srgb, var(--chip) 45%, transparent); }
 
 /* The whole head folds the Swarm; its figures stay outside the button, so a
-   new total never renames it. */
-.run-banner-fold {
-  display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; padding: 0;
-  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
-}
-.run-banner-fold::after { content: ""; position: absolute; inset: -8px -14px; }
-.run-banner-fold:focus-visible { outline: none; }
+   new total never renames it. Keep the hit area inside the head: extending
+   it down over the first row would fold instead of opening that worker. */
+.run-banner-fold::after { content: ""; position: absolute; inset: 0 -14px; }
+.run-banner .run-banner-fold:focus-visible { outline: none; }
 .run-banner .run-banner-fold:focus-visible::after { outline: var(--orc-focus-ring); outline-offset: -3px; border-radius: 8px; }
-.run-banner-head:has(.run-banner-fold:hover) :is(strong, .run-banner-chevron) { color: var(--accent-text); }
+.run-banner-head:has(.run-banner-fold[aria-expanded]:hover) :is(strong, .run-banner-chevron) { color: var(--accent-text); }
+.run-banner-chevron { pointer-events: none; }
 .run-banner-fold[aria-expanded="true"] ~ .run-banner-chevron { transform: rotate(180deg); }
 .chat-swarm-groups { display: flex; flex: 1; min-width: 0; white-space: nowrap; }
 /* Counts never shrink. Names give way instead. */
@@ -69,46 +58,61 @@
   content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px;
   border-radius: 50%; background: var(--dot); vertical-align: 1px;
 }
+/* A working row's spinner is wider than a dot, so the dots sit in the middle of its width. */
+:is(.run-banner-state, .run-banner-foot .chat-swarm-count)::before { margin: 0 9px 0 2px; }
+.run-banner-state.is-working::before { display: none; }
+.run-banner-state .status-spinner { margin-right: 7px; vertical-align: -1px; }
 
-.run-banner-bar { display: flex; gap: 3px; height: 6px; margin: 8px 0 6px; }
-.run-banner-bar i { flex: 1; border-radius: 3px; background: var(--dot); }
+/* A single unfinished worker can share a line with Open Agents. */
+.run-banner-single { display: flex; align-items: center; gap: 16px; }
+.run-banner-single .run-banner-rows { flex: 1; min-width: 0; }
 /* In a short window the rows give way before the reply box does. */
-.run-banner-rows { max-height: clamp(24px, calc(100dvh - 480px), 104px); overflow-y: auto; }
+.run-banner-rows {
+  max-height: clamp(var(--row-height), calc(var(--phone-height, 100dvh) - var(--chat-room, 480px)), calc(4 * var(--row-height)));
+  overflow-y: auto;
+}
 .run-banner-row {
-  display: grid; grid-template-columns: 66px 92px minmax(0, 1fr) 60px 64px;
-  align-items: center; gap: 0 10px; padding: 3px 0; white-space: nowrap;
+  display: grid; grid-template-columns: 71px 92px minmax(0, 1fr) 60px 64px;
+  align-items: center; gap: 0 10px; min-height: var(--row-height); padding: 3px 0; white-space: nowrap;
 }
 .run-banner a.run-banner-row { color: inherit; }
 .run-banner a.run-banner-row:focus-visible { outline-offset: -2px; }
 .run-banner-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .run-banner-name { color: var(--heading); }
 .run-banner-tokens, .run-banner-time { text-align: right; }
-.run-banner-foot { display: flex; align-items: center; gap: 10px; padding-top: 3px; white-space: nowrap; }
+.run-banner-foot { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.run-banner-foot a { display: inline-flex; align-items: center; min-width: var(--row-height); min-height: var(--row-height); }
 .run-banner-foot .chat-swarm-names { margin-left: -5px; }
-.run-banner-open { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: auto; }
+.run-banner-open { flex: none; gap: 4px; margin-left: auto; }
 
-@container run-banner (max-width: 610px) {
+/* The space left after the figures, which can be long in landscape. */
+@container swarm-fold (max-width: 490px) {
   .run-banner-fold .chat-swarm-names { display: none; }
   .run-banner-fold .chat-swarm-groups { flex-wrap: wrap; gap: 0 11px; }
   .run-banner-fold .chat-swarm-group + .chat-swarm-group .chat-swarm-count { margin-left: 0; }
 }
+@container run-banner (max-width: 610px) {
+  .run-banner-single .run-banner-row { grid-template-columns: 71px minmax(0, 1fr) 52px; }
+  .run-banner-single :is(.run-banner-task, .run-banner-time) { display: none; }
+}
 @container run-banner (max-width: 440px) {
-  /* The figures take a line of their own, under the head's words. */
-  .run-banner-head { flex-wrap: wrap; gap: 0 10px; }
+  .run-banner-wait .run-banner-head { flex-wrap: wrap; gap: 0 10px; }
   .run-banner-head strong[role] { flex: 1; }
-  .run-banner-fold { flex: 1 0 calc(100% - 24px); }
-  .run-banner-head .run-banner-figures { order: 1; flex: 0 0 100%; padding-left: 26px; }
-  .run-banner-row { grid-template-columns: 66px minmax(0, 1fr) 60px; }
+  .run-banner-wait .run-banner-head .run-banner-figures { order: 1; flex: 0 0 100%; padding-left: 30px; }
+  .run-banner-row { grid-template-columns: 71px minmax(0, 1fr) 60px; }
   .run-banner-task, .run-banner-time { display: none; }
   .run-banner-tasks li { flex-wrap: wrap; gap: 4px 10px; }
   /* A command can run to thousands of characters; its title holds them all. */
   .run-banner-tasks code { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 }
+@container run-banner (max-width: 340px) {
+  .run-banner-single .run-banner-row { grid-template-columns: 71px minmax(0, 1fr); grid-template-rows: 18px 18px; }
+  .run-banner-single .run-banner-tokens { grid-column: 2; text-align: left; }
+}
 /* 44px to tap. */
 @media (pointer: coarse), (max-width: 610px) {
-  .run-banner-fold::after { inset: -13px -14px; }
-  .run-banner-row { min-height: 44px; }
-  .run-banner-rows { max-height: clamp(44px, calc(100dvh - 480px), 176px); }
-  .run-banner-foot a { padding: 13px 0; }
+  /* The controls under a narrow reply box also wrap to another line. */
+  .run-banner-swarm { --chat-room: 552px; }
+  .run-banner-fold::after { bottom: clamp(0px, 100% - 44px, 6px); }
   .run-banner-wait .chat-action { min-height: 44px; }
 }

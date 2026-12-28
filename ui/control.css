@@ -25,13 +25,9 @@
   .control-center[data-fresh] legend.settings-label::before {
     animation: cp-lamp-on .55s ease-out both; animation-delay: calc(var(--cp-order, 0) * 50ms + 80ms);
   }
-  #control-group-runtime { --cp-order: 1; }
-  #control-group-lifecycle { --cp-order: 2; }
+  #control-group-run { --cp-order: 1; }
+  .control-details { --cp-order: 2; }
   #control-group-danger { --cp-order: 3; }
-  #control-group-details { --cp-order: 4; }
-  #control-group-delegation { --cp-order: 5; }
-  #control-group-provenance { --cp-order: 6; }
-  #control-group-decisions { --cp-order: 7; }
 }
 .control-readonly {
   margin: 0 0 8px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--yellow) 55%, var(--cp-edge));
@@ -111,7 +107,7 @@
   .cc-jump .cc-list .cp-key[aria-current] { border-color: transparent; background: color-mix(in srgb, var(--heading) 7%, transparent); }
   .cc-jump:not([data-open]) .cc-list { display: none; }
   /* A section a jump lands on stops below the line. */
-  .cc-page .control-group { scroll-margin-top: calc(var(--cc-jump-height) + 46px); }
+  .cc-page [id^="control-group-"] { scroll-margin-top: calc(var(--cc-jump-height) + 46px); }
 }
 /* On phones the title and project link sit above the state and section picker. */
 @container control-room (max-width: 559.98px) {
@@ -125,7 +121,7 @@
   .cc-project { grid-area: 1 / 2; justify-self: end; min-height: 44px; margin: 0; }
   .cc-jump { grid-area: 2 / 2; justify-self: end; }
   .control-center .cc-jump-button { padding-right: 0; }
-  .cc-page .control-group { scroll-margin-top: calc(2 * var(--cc-jump-height) + 34px); }
+  .cc-page [id^="control-group-"] { scroll-margin-top: calc(2 * var(--cc-jump-height) + 34px); }
 }
 @media (pointer: coarse) {
   .cc-frame { --cc-jump-height: 44px; }
@@ -136,60 +132,71 @@
 @media (max-height: 500px) {
   .cc-menu { position: relative; }
 }
-/* The groups are packed into columns so a short one leaves no hole beside a
-   tall one: what you operate, what the run is, and what it handed on and
-   recorded. The columns are fixed, not balanced by CSS columns as Settings'
-   cards are. A balanced page would move a group to another column when its
-   prompt or tasks load, and WebKit reports a group's position wrongly
-   inside CSS columns, which the lit key is read from. Lifecycle sits under
-   Run Details so the first two columns end near the same height. */
-.control-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 16px; align-items: start; min-width: 0; }
-.control-column { min-width: 0; }
-/* One column stacks the groups in the menu's order: Lifecycle comes back up
-   between Runtime and Danger Zone. */
-@container control (max-width: 699.98px) {
-  .control-column { display: contents; }
-  #control-group-runtime, #control-group-lifecycle { order: -1; }
-}
+/* Three cards under the waterfall: what you do with the run, what it is, and
+   what ends it. Side by side, the red card sits under This run, and Details
+   beside them both can open a row without moving either. In one column it
+   comes last, as it does in the menu. */
+.control-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 24px; align-items: start; min-width: 0; margin-top: 28px; }
 /* A jump leaves a section's heading where the page's own padding would. */
-.control-group { margin: 0; padding: 0 0 20px; scroll-margin-top: 20px; }
-.control-group > h4 { margin: 0 0 6px; color: var(--heading); font-size: 15px; text-wrap: balance; }
-.control-modules { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-/* Two columns have no room for the third, so its two groups share a row
-   under them. The decisions are a table that needs the page's width, so they
-   close the page across every column as the waterfall opens it. */
-@container control (min-width: 700px) {
-  .control-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .control-column-pair, .control-span { grid-column: 1 / -1; }
-  .control-column-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
-}
+.control-group { min-width: 0; margin: 0; }
+[id^="control-group-"] { scroll-margin-top: 20px; }
 @container control (min-width: 960px) {
-  .control-groups { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .control-column-pair { grid-column: auto; display: block; }
+  .control-groups { grid-template: auto 1fr / repeat(2, minmax(0, 1fr)); }
+  .control-details { grid-area: 1 / 2 / span 2; }
 }
 /* A module here is the Settings module: a fieldset whose legend sits on its
    top edge. A fieldset is as wide as its longest word unless told otherwise. */
 .control-section { min-width: 0; }
-.control-center .wf { padding-inline: 18px; }
+.control-center .wf { gap: 0; padding: 0 20px 4px; }
+/* The loading line is on screen before the chart's stylesheet arrives. */
+.wf-totals:empty, .wf [data-wf-status]:empty { display: none; }
+.wf [data-wf-status] { display: flex; align-items: center; gap: 8px; padding: 8px 0 12px; }
+/* Leave room for a second line if an empty or failed read wraps. */
+@container control (max-width: 520px) {
+  .wf [data-wf-status] { min-height: calc(3em + 20px); }
+}
 .control-section > legend :is(h4, h5) { display: inline; margin: 0; font: inherit; letter-spacing: inherit; color: inherit; }
 .control-section[data-lamp="on"] { --cp-lamp: var(--cp-on); --cp-lamp-glow: color-mix(in srgb, var(--cp-on) 75%, transparent); }
-.control-section[data-lamp="off"] { --cp-lamp: var(--cp-idle); }
 .control-section[data-lamp="warn"] { --cp-lamp: var(--yellow); }
 .control-section[data-lamp="error"] { --cp-lamp: var(--red); }
-.control-state { margin: 0; color: var(--heading); font-size: 12.5px; font-weight: 600; }
-.control-advanced::part(summary) { color: var(--heading); font-size: 13px; font-weight: 600; }
-.control-advanced::part(panel) { display: grid; gap: 10px; padding-top: 10px; }
+/* A card is a run of rows with a line between them. */
+.control-center .control-rows { gap: 0; padding: 4px 20px; }
+.control-rows > :not(legend) + :is(.control-row, .settings-fold) { border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
+/* The buttons drop under the words when both no longer fit. */
+.control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-width: 0; min-height: 58px; margin: 0; padding: 10px 0; border: 0; }
+.control-row > :not(.control-row-text, .control-actions), .control-row > .control-scripts { flex: 1 0 100%; }
+.control-row > .control-actions { justify-content: flex-end; }
+.control-row-text { flex: 1 1 180px; min-width: 0; }
+.control-row-name { margin: 0; color: var(--heading); font-size: 13px; font-weight: 600; line-height: 1.5; }
+.control-rows .control-row .control-status-line:empty { margin-top: -8px; }
+.control-center .settings-fold::part(panel) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 2px 0 16px; }
+/* Rows inside an open row are set closer than the card's own. */
+.settings-fold .control-row { min-height: 0; padding: 6px 0; }
+/* The two rows whose value is a button: the whole row opens it, so the button
+   is only drawn, and it stands where the chevron would. */
+.control-act::part(chevron) { display: none; }
+.control-act::part(summary) { min-height: 58px; }
+.control-fold-button {
+  display: inline-flex; align-items: center; min-height: 30px; padding: 5px 12px; border: 1px solid var(--control-border); border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--heading); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.control-act:hover .control-fold-button, .control-act[open] .control-fold-button { border-color: var(--accent); }
+.control-fold-code { font: 12px/1.5 "JetBrains Mono", monospace; }
+.control-scripts { justify-content: flex-start !important; }
 #control-decisions-result .md { min-height: 0; padding: 0; border: 0; }
+[data-run-rescue-slot], [data-control-tasks] { display: grid; gap: 10px; justify-items: stretch; }
+[data-task-rows]:empty { display: none; }
+[data-task-retry] { justify-self: start; }
 .control-rescue { display: grid; gap: 10px; }
 .control-rescue label, .control-rescue-field { display: grid; gap: 5px; min-width: 0; color: var(--heading); font-size: 12px; font-weight: 600; }
 .control-rescue-field orc-select { width: 100%; min-width: 0; }
 .control-rescue-field orc-select::part(trigger) { min-height: 44px; padding: 8px 14px 8px 10px; background: var(--bg); }
 .control-rescue input, .control-rescue textarea { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
 .control-rescue textarea { resize: vertical; }
+.control-rescue orc-accordion { font-size: 13px; }
 .control-rescue orc-accordion::part(panel) { display: grid; gap: 10px; padding-top: 10px; }
 .control-rescue button { justify-self: start; min-height: 44px; }
-/* A delegated task is a stacked card that fits the narrow third column: what
-   it is, then its state and who runs it, then whatever came back. */
+/* A delegated task is a stacked card: what it is, then its state and who runs it, then whatever came back. */
 .control-task-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .control-task {
   display: grid; justify-items: start; gap: 3px; min-width: 0; padding: 8px 12px;
@@ -240,25 +247,16 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-status-line.control-error { color: var(--red-text); }
 .control-status-line.control-ok { color: var(--green-text); }
 .control-status-line:empty { height: 0; margin-top: -10px; }
-.control-copy-list { display: grid; gap: 6px; margin: 0; }
+.control-copy-list { display: grid; margin: 0; }
 .control-copy-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px;
-  padding: 7px 8px 7px 12px; border: 1px solid color-mix(in srgb, var(--cp-edge) 75%, transparent);
-  border-radius: var(--orc-radius-sm, 8px); background: var(--cp-well);
-}
-.control-copy-row dt {
-  grid-column: 1; color: var(--muted-strong); font-size: 10px; font-weight: 600; line-height: 1.2;
-  letter-spacing: .1em; text-transform: uppercase;
-}
-.control-copy-row dd { grid-column: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; word-break: normal; color: var(--heading); font: 12px/1.5 "JetBrains Mono", monospace; }
-.control-copy-row orc-copy-button { min-width: 58px; grid-row: 1 / span 2; grid-column: 2; }
-.control-copy-list-flat { gap: 0; margin: 2px 0 0; }
-.control-copy-list-flat .control-copy-row {
-  gap: 2px 12px; padding: 10px 0; border: 0; border-radius: 0; background: transparent;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 9px 0;
   border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent);
 }
-.control-copy-list-flat .control-copy-row:first-child { padding-top: 2px; border-top: 0; }
-.control-copy-list-flat .control-copy-row:last-child { padding-bottom: 2px; }
+.control-copy-row:first-child { padding-top: 0; border-top: 0; }
+.control-copy-row:last-child { padding-bottom: 0; }
+.control-copy-row dt { grid-column: 1; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
+.control-copy-row dd { grid-column: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; word-break: normal; color: var(--heading); font: 12px/1.5 "JetBrains Mono", monospace; }
+.control-copy-row orc-copy-button { display: flex; justify-content: flex-end; min-width: 58px; grid-row: 1 / span 2; grid-column: 2; }
 /* The folder and the last part share a line when both fit; otherwise the
    last part takes the next one. The folder is one line that loses its left
    end: right-to-left gives the ellipsis that side, and the isolate keeps the
@@ -289,15 +287,10 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-history-links a { color: var(--accent); text-decoration: none; }
 .control-history-links a:hover { text-decoration: underline; }
 .control-history-links a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.control-actions, .control-danger { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 8px; }
+.control-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 8px; }
 .control-script-icon { flex: none; margin-inline-end: 6px; vertical-align: -2px; }
-.control-status-now { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.control-status-now-label { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--control-status-color, var(--heading)); font-size: 14px; font-weight: 600; }
-.control-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.control-status-now .control-help { padding-inline-start: 16px; }
-.control-status-manual { margin: 0; color: var(--muted-strong); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
 .control-status-options {
-  display: flex; flex-wrap: wrap; gap: 6px; padding: 6px;
+  display: flex; flex-wrap: wrap; box-sizing: border-box; gap: 6px; padding: 6px;
   border: 1px solid color-mix(in srgb, var(--cp-edge) 75%, transparent);
   border-radius: 10px; background: var(--cp-well);
 }
@@ -336,7 +329,7 @@ a.control-task-title:hover { text-decoration: underline; }
 .control-link-row a { color: var(--heading); min-width: 0; overflow-wrap: anywhere; }
 .control-link-row button { margin-left: auto; flex: 0 0 auto; }
 .control-link-missing { color: var(--muted-strong); cursor: default; }
-.control-section > a { width: fit-content; color: var(--accent-text); font-size: 13px; }
+[data-run-rescue-slot] > a { width: fit-content; color: var(--accent-text); font-size: 13px; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .control-center { padding-bottom: 56px; }
   .control-center .wf { padding-inline: 12px; }

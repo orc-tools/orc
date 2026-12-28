@@ -1,13 +1,9 @@
 import { announce, esc } from './core.js';
 
-// The paperclip on every box that takes images.
-// What the upload endpoint takes (staged_images.TYPES, VIDEO_TYPES, and
-// AUDIO_TYPES in ui/staged_images.py).
+// The images Orc shows (staged_images.TYPES in ui/staged_images.py), for the
+// pickers that take nothing else. The others take any file.
 export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif';
-export const AUDIO_MIME_ACCEPT = 'audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/flac,audio/aac,audio/aiff';
-export const AUDIO_ACCEPT = `${AUDIO_MIME_ACCEPT},.mp3,.wav,.m4a,.ogg,.oga,.opus,.flac,.aac,.aif,.aiff`;
-export const ATTACH_ACCEPT = `${IMAGE_ACCEPT},video/mp4,video/quicktime,video/webm,${AUDIO_ACCEPT}`;
-export const ATTACH_LABEL = 'Attach images, videos, or audio';
+export const ATTACH_LABEL = 'Attach files';
 export const ATTACH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>';
 
 // The files a box of the shared attachment tray (ATTACHMENTS_JS in ui/serve.py)
@@ -42,6 +38,16 @@ export function limitTrayImages(container, { max, fieldFor, holder, noun = 'atta
   return { attach };
 }
 
+// Keep native Undo and the composer's input handlers for sizing, mentions and draft saves.
+export function replacePromptRange(prompt, start, end, text) {
+  prompt.focus({ preventScroll: true });
+  prompt.setSelectionRange(start, end);
+  if (!document.execCommand('insertText', false, text)) {
+    prompt.setRangeText(text, start, end, 'end');
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
 // .nc-beam is the travelling border beam, which project-home.css draws.
 export function promptComposerHtml({ id, label = 'Prompt', footer = '', rows = 6, placeholder = 'Describe the task…' }) {
   return '<div class="newconv-prompt" data-part="composer"><textarea id="' + esc(id) + '" rows="' + rows
@@ -52,6 +58,15 @@ export function promptComposerHtml({ id, label = 'Prompt', footer = '', rows = 6
 // The composer shows typed list markers as • so a list reads as one while
 // drafting; senders pass the text through here so agents and the chat
 // transcript still receive a Markdown list.
+// Where dictation says what it is doing: after the model and Side chat, so
+// neither moves, or before the microphone in a bar with no model.
+export function placeDictationProgress(surface, actions, progress) {
+  const info = surface.querySelector('.chat-composer-info');
+  const before = info?.querySelector(':scope > .chat-side-toggle') || info?.querySelector(':scope > :not(.chat-status)');
+  if (before) before.after(progress);
+  else (info || actions).prepend(progress);
+}
+
 export function composerText(value) {
   return value.replace(/^([ \t]*)• /gm, '$1- ');
 }
@@ -71,7 +86,7 @@ export function bulletEdit(value, start, end, key, shift = false) {
     const removed = shift ? (bullet[1].startsWith('\t') ? 1 : Math.min(2, bullet[1].length)) : 0;
     if (shift && !removed) return null;
     const text = shift ? '' : '  ';
-    return { from: lineStart, to: lineStart + removed, text, caret: start + text.length - removed };
+    return { from: lineStart, to: lineStart + removed, text, caret: Math.max(lineStart, start + text.length - removed) };
   }
   if (key !== 'Enter' || start !== end) return null;
   if (!bullet[5].trim()) return { from: lineStart, to: lineStart + line.length, text: '', caret: lineStart };
@@ -89,7 +104,9 @@ export function autoGrow(prompt, { maxHeight } = {}) {
   const value = prompt.value || '';
   if (!value) {
     if (prompt.style.height) prompt.style.height = '';
-    growState.set(prompt, { len: 0, width: prompt.clientWidth, maxH });
+    // An empty composer uses the stylesheet's height. Its next edit must
+    // measure anyway, so avoid forcing layout while mounting a whole Chat.
+    growState.delete(prompt);
     return;
   }
   const prev = growState.get(prompt);
@@ -125,5 +142,68 @@ export function bindPromptComposer(area) {
   // focus move clears it, so a later Tab back in shows the keyboard ring.
   area.addEventListener('blur', () => {
     if (document.hasFocus()) delete area.closest('.newconv-prompt')?.dataset.suppressFocusRing;
+  });
+
+  const keyboard = () => document.documentElement.hasAttribute('data-phone-keyboard');
+  const landscape = matchMedia('(min-width: 550px) and (max-height: 500px) and (pointer: coarse)');
+  // WebKit keeps the old scroll position when the draft shrinks to one line.
+  // Reveal the tapped line once, then leave scrolling to the reader.
+  area.addEventListener('focus', () => {
+    if (!landscape.matches || keyboard() || !area.value) return;
+    const opening = new ResizeObserver(() => {
+      if (!keyboard()) return;
+      opening.disconnect();
+      if (!landscape.matches || area.scrollHeight <= area.clientHeight) return;
+      const at = area.selectionStart;
+      if (at !== area.selectionEnd || at === area.value.length) return;
+      // Keep the rest of the word for wrapping. Measure inside the mirror:
+      // on iOS its viewport coordinates include the keyboard's pan.
+      const style = getComputedStyle(area);
+      const mirror = document.createElement('div');
+      mirror.style.cssText = `position: fixed; visibility: hidden; width: ${area.clientWidth}px`;
+      for (const key of ['boxSizing', 'font', 'lineHeight', 'letterSpacing', 'tabSize', 'paddingInline', 'whiteSpace', 'overflowWrap']) {
+        mirror.style[key] = style[key];
+      }
+      const rest = document.createElement('span');
+      rest.textContent = area.value.slice(at);
+      mirror.append(area.value.slice(0, at), rest);
+      document.body.append(mirror);
+      const line = parseFloat(style.lineHeight);
+      const top = Math.round(rest.offsetTop / line) * line;
+      mirror.remove();
+      if (top < area.scrollTop) area.scrollTop = top;
+      else if (top + line > area.scrollTop + area.clientHeight) area.scrollTop = top + line - area.clientHeight;
+    });
+    opening.observe(area);
+    area.addEventListener('blur', () => opening.disconnect(), { once: true });
+  });
+
+  // Tapping the arrow opens the menu before WebKit puts the panned page
+  // back. Chat can report its scroll reset even after the editor resizes.
+  // Dismiss on a scroll that moves the button from its restored position.
+  const split = area.closest('.newconv-prompt')?.querySelector('#chat-send-options, #nc-start');
+  split?.addEventListener('open', () => {
+    if (!keyboard() || !landscape.matches) return;
+    let anchor;
+    const hold = event => {
+      if (event.detail?.reason !== 'scroll' || keyboard()) return;
+      const { top, left } = split.getBoundingClientRect();
+      if (!anchor || (Math.abs(top - anchor.top) < 1 && Math.abs(left - anchor.left) < 1)) event.preventDefault();
+    };
+    // A long draft grows again after the width changes. Follow the button
+    // without refocusing the first menu item or crossing the safe inset.
+    const layout = new ResizeObserver(() => {
+      if (keyboard()) return;
+      anchor = split.getBoundingClientRect();
+      split.menu.floatingLayer?.update();
+      const panel = split.menu.menu;
+      panel.style.left = `${Math.max(8, anchor.right - panel.offsetWidth)}px`;
+    });
+    layout.observe(area);
+    split.addEventListener('cancel', hold);
+    split.addEventListener('close', () => {
+      layout.disconnect();
+      split.removeEventListener('cancel', hold);
+    }, { once: true });
   });
 }

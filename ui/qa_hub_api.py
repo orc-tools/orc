@@ -16,9 +16,7 @@ import qa_access
 import qa_chat
 import qa_copies
 import qa_recordings
-import qa_reports
 import qa_reproduction
-import qa_sharing
 import qa_greg_actions
 import qa_hub
 import qa_linked
@@ -26,7 +24,7 @@ import qa_sandbox
 import qa_sessions
 import qa_setup_fix
 import qa_steps
-from review_context import github_origin
+import qa_tester
 import run_diff
 import run_mcp
 import run_terminal
@@ -92,61 +90,69 @@ class Service:
         self.runtime = runtime
         self.reproductions = qa_copies.Sessions(runtime)
         self.access = qa_access.Manager(runtime.get("RUNS"))
+        self.tester = qa_tester.Manager(self, runtime.get("QA_TESTER_DIR") or "")
 
-    def reproduce(self, handler):
-        data = handler.read_json_object(18 * 1024 * 1024) or {}
-        report, images = data.get("report"), data.get("images", [])
-        if (not isinstance(report, str) or not report.strip() or len(report) > qa_reports.MAX_REPORT
-                or not isinstance(images, list) or len(images) > qa_reports.MAX_IMAGES
-                or not all(isinstance(item, str) for item in images)):
-            return handler.json_error(400, "Use a report up to 128K characters and up to three screenshots.")
-        project = self.runtime["configured_repo_cwd"](data.get("repo"))
-        if not project:
-            return handler.json_error(400, "Choose a configured project to reproduce this issue.")
-        return self.start_reproduction(handler, project, intake=(report, images))
-
-    def start_reproduction(self, handler, project, **inputs):
-        # The generic launch stub also saves its prompt and derives the run ID
-        # from it. Neither that prompt nor any agent ever gets the pasted report.
-        run_id, _ = self.runtime["precreate_run_stub"](project, None, "orc", "Reproduce in QA")
-        if not run_id:
-            return handler.json_error(500, "Orc couldn't create the QA run.")
-        meta = self.runtime["run_meta"](run_id)
-        meta.pop("titlePending", None)
-        meta.update(source="reproduction", route=QA_ROUTE, phase=QA_PHASE, status="awaiting-gate")
-        if not self.runtime["_write_run_meta"](run_id, meta):
-            return handler.json_error(500, "Orc couldn't save the QA run.")
-        self.reproductions.start(run_id, project, **inputs)
-        return handler.send_body(json.dumps({"runId": run_id}).encode(), "application/json")
-
-    def open_shared(self, handler, run_id, meta):
-        pr = qa_pull_request(meta)
+    def link_comparisons(self, run_id, screens):
+        """Return local QA references only. This never creates a browser or a Ship offer."""
+        run = Path(self.runtime["RUNS"]) / run_id
+        if not screens or not (run.parent / ".qa-reproductions").is_dir():
+            return {}
+        meta = self.meta(run_id) or {}
+        branch = meta.get("branch")
+        if not branch or meta.get("status") == "cancelled":
+            return {}
         project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
-        if not project or not pr or github_origin(project) != pr["repo"].lower():
-            return handler.json_error(409, qa_reproduction.UNSUPPORTED)
-        try:
-            shared = qa_sharing.shared_recipe(Path(self.runtime["RUNS"]) / run_id)
-            recipe = qa_sharing.checked(shared, project, self.runtime["APP_PLUGINS"])
-        except qa_reproduction.Blocked as error:
-            return handler.json_error(409, str(error))
-        return self.start_reproduction(handler, project, shared=recipe, preferred=local_review.review_branch(pr["url"]))
+        head = self.runtime["qa_run_head"](meta) if project else None
+        if not head or qa_reproduction.local_heads(project).get(branch) != head:
+            return {}
+        matched = {}
+        for screen in screens:
+            if not screen.get("before") or not screen.get("after"):
+                continue
+            fields = {"screen": screen["name"], "before": screen["before"], "after": screen["after"]}
+            link = qa_recordings.read(qa_recordings.index(run, project, branch, head, fields))
+            qa_id, token = link.get("run"), link.get("id")
+            if (not isinstance(qa_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", qa_id)
+                    or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)):
+                continue
+            qa = run.parent / qa_id
+            if qa.is_symlink() or (qa / "qa").is_symlink():
+                continue
+            source = self.meta(qa_id)
+            if (not is_reproduction(source) or source.get("status") == "cancelled"
+                    or self.runtime["configured_repo_cwd"](source.get("mainRepoPath")) != project):
+                continue
+            try:
+                info = qa_recordings.resolve(qa, project, qa_recordings.CHECKPOINT, token)
+                if (info["commits"][1] != head or info["branch"] != branch
+                        or any(info[k] != v for k, v in fields.items())):
+                    continue
+            except (qa_reproduction.Blocked, KeyError, TypeError, IndexError, AttributeError):
+                continue
+            screen["takeover"] = token
+            matched[token] = qa_id
+        return matched
 
     def reproduction_action(self, handler, run_id, meta, data):
         action = data.get("action")
         try:
             if action == "finish":
-                if not self.reproductions.stop(run_id):
-                    return handler.json_error(409, "Orc couldn't discard every copy. Check the plugin.")
-                self.runtime["settle_qa_run"](run_id, True)
-            elif action == "reopen":
-                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
-                self.reproductions.start(run_id, project)
-                self.runtime["settle_qa_run"](run_id, False)
-            elif action in ("open", "reset"):
-                self.reproductions.switch(run_id, reset=action == "reset")
-            elif action == "compare-branches":
+                with qa_hub.run_lock(run_id):
+                    self.reproductions.stop(run_id)
+                    self.runtime["settle_qa_run"](run_id, True)
+            elif action == "compare-branches" and meta.get("status") != "complete":
                 project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
                 self.reproductions.compare(run_id, project, data.get("branch"))
+            elif action == "takeover":
+                if not handler._signed_in_device():
+                    return handler.json_error(403, "Open this comparison on a signed-in device.")
+                owner = (getattr(handler, "orc_device", None) or {}).get("id", "host")
+                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
+                try:
+                    result = self.reproductions.pairs.command(run_id, owner, project, data)
+                except (OSError, KeyError, TypeError, AttributeError):
+                    return handler.json_error(409, qa_recordings.STALE)
+                return handler.send_body(json.dumps(result).encode(), "application/json")
             elif action == "playback":
                 films = qa_recordings.load(Path(self.runtime["RUNS"]) / run_id, data.get("name"), data.get("id"))
                 return handler.send_body(json.dumps({"films": films}).encode(), "application/json")
@@ -224,8 +230,41 @@ class Service:
     def summary(self, run_id):
         # The tab must not start the window's access checks, servers or linked apps.
         import qa_summary
-        return qa_summary.read(self.directory(run_id), run_id, self.meta(run_id) or {},
-                               self.runtime.get("qa_run_head"))
+        meta = self.meta(run_id) or {}
+        saved = qa_summary.read(self.directory(run_id), run_id, meta, self.runtime.get("qa_run_head"))
+        return {**saved, "writing": self.steps_writing(meta), "tester": self.tester_view(run_id, meta, saved)}
+
+    # ---------- Test it for me (ui/qa_tester.py) ----------
+
+    def tester_view(self, run_id, meta, document):
+        """The button's state, or None on a session with no change to test."""
+        return None if is_fresh_session(meta) or is_reproduction(meta) else self.tester.view(run_id, document)
+
+    def tester_choice(self):
+        """The model that tests, which is the QA window's own (Settings)."""
+        return qa_chat.settings(self.runtime["read_config"]()[0])
+
+    def access_providers(self, checkout):
+        registry = self.runtime.get("APP_PLUGINS")
+        return registry.qa_access(checkout) if registry else []
+
+    def compare_step(self, run_id, meta, document, step, seen, main_only_reads=False):
+        """An MCP step's call, sent to main and to this change. With
+        `main_only_reads` main is asked only when main itself says the tool
+        changes nothing."""
+        def act(key, server, call):
+            return mcp_inspect.act(
+                key, server, call,
+                client_info={"name": "orc", "title": "Orc", "version": self.runtime["orc_version"]() or "0.0.0"})
+        named = qa_hub.step_named(document, step, "mcp", seen)
+        servers = self.qa_mcp_servers(run_id, meta, named)
+        main = servers["main"]
+        if main_only_reads and not main.get("error"):
+            _status, listed = act(("qa", run_id, "main"), {**main, "headers": main.get("headers") or {}}, {"action": "list", "what": "tools"})
+            tool = next((item for item in listed.get("items") or [] if item.get("name") == named["mcp"]["tool"]), {})
+            if (tool.get("annotations") or {}).get("readOnlyHint") is not True:
+                servers["main"] = {"label": main["label"], "error": "Not called: main does not say this tool only reads."}
+        qa_hub.compare(self.directory(run_id), run_id, document, step, servers, act, seen)
 
     def qa_payload(self, run_id, *, access_action=None):
         with qa_hub.run_lock(run_id):
@@ -235,7 +274,7 @@ class Service:
                 qa_sessions.visit(run_dir)
         if is_reproduction(meta):
             return {"run": self._qa_run_view(run_id, meta),
-                    "reproduction": self.reproductions.view(run_id, meta.get("status") == "complete")}
+                    "reproduction": self.reproductions.view(run_id, meta)}
         document = qa_steps.steps_for(run_dir, meta)
         linked = self.runtime["qa_linked_view"](run_id, meta)
         mcp = self.runtime["qa_linked_mcp"](run_id, meta, linked=linked["linked"] or {})
@@ -254,7 +293,9 @@ class Service:
             app=app, main=main, review=review, writing=writing,
             mcp_server=mcp["name"] if mcp else self.qa_mcp_server_name(run_id, meta),
             mcp_hash="%s/%s" % (run_id, "__mcp__") if has_mcp_tab else None, meta=meta,
-            delivery=self.runtime["qa_failure_delivery"](run_id, meta))
+            delivery=self.runtime["qa_failure_delivery"](run_id, meta),
+            read_head=lambda: self.runtime["qa_run_head"](meta))
+        payload["tester"] = self.tester_view(run_id, meta, document)
         if fresh and qa_sessions.SESSION.fullmatch(run_id):
             payload["findings"] = qa_hub.findings(run_dir, run_id)
         if fresh and not payload["finishedAt"] and meta.get("status") == "complete":
@@ -267,12 +308,6 @@ class Service:
         if access:
             payload["access"] = access
         payload["shell"] = self.runtime["_qa_shell_status"](meta)
-        if qa_pull_request(meta):
-            try:
-                if qa_sharing.shared_recipe(run_dir):
-                    payload["sharedReproduction"] = {"available": True}
-            except qa_reproduction.Blocked as error:
-                payload["sharedReproduction"] = {"reason": str(error)}
         payload["linked"], payload["linkOptions"] = linked["linked"], linked["options"]
         payload["linkedApps"] = self.runtime["_qa_linked_apps"](run_id, meta)
         if payload["linkedApps"]:
@@ -443,7 +478,7 @@ class Service:
         else:
             document = qa_steps.steps_for(run_dir, meta)
             try:
-                qa_hub._step(document, step_id, "command")
+                qa_hub.step_named(document, step_id, "command")
             except qa_hub.ActionError as error:
                 return handler.json_error(error.status, error.message, False)
         cols = run_terminal.clamp_size((query.get("cols") or [""])[0], 80, 2, 1000)
@@ -503,14 +538,31 @@ class Service:
             if meta.get("status") == "cancelled":
                 return handler.json_error(409, "This QA run was cancelled.")
             return self.reproduction_action(handler, run_id, meta, data)
-        if data.get("action") == "open-reproduction":
-            return self.open_shared(handler, run_id, meta)
-        document = qa_steps.steps_for(run_dir, meta)
+        if data.get("action") == "open-takeover":
+            import ship_offer
+            token = data.get("id")
+            if not handler._signed_in_device():
+                return handler.json_error(403, "Open this comparison on a signed-in device.")
+            if not isinstance(token, str) or data.keys() != {"action", "id"}:
+                return handler.json_error(400, qa_reproduction.INVALID)
+            target = self.link_comparisons(run_id, ship_offer.screens(run_dir)).get(token)
+            if not target:
+                return handler.json_error(409, qa_recordings.STALE)
+            return handler.send_body(json.dumps({"runId": target, "id": token}).encode(), "application/json")
         action, step = data.get("action"), data.get("step")
         # The step as the window showed it. Run must have it: the command is
         # someone else's text, and only the text the person read may start.
         seen = data.get("hash") if isinstance(data.get("hash"), str) else None
         try:
+            if action in ("link-shot", "unlink-shot"):
+                import qa_summary
+                try:
+                    qa_summary.change_shot(run_dir, run_id, lambda: self.meta(run_id), step, seen,
+                                           data.get("label"), unlink=action == "unlink-shot")
+                except OSError:
+                    return handler.json_error(503, "Orc could not save the screenshot links. Try again.")
+                return handler.send_body(json.dumps(self.summary(run_id)).encode(), "application/json")
+            document = qa_steps.steps_for(run_dir, meta)
             if meta.get("temporary") and action in ("finish", "reopen", "linked", "send-failures", "setup-fix"):
                 raise qa_hub.ActionError(409, "Create a run first.")
             if action == "create-run":
@@ -545,6 +597,17 @@ class Service:
                 qa_hub.set_element_note_text(run_dir, run_id, document, step, data.get("id"), data.get("note"))
             elif action == "remove-element-note":
                 qa_hub.remove_element_note(run_dir, run_id, document, step, data.get("id"))
+            elif action == "compare-command":
+                if not seen:
+                    raise qa_hub.ActionError(400, "Read the command before comparing checkouts.")
+                command = qa_hub.step_named(document, step, "command", seen)
+                main = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath") or meta.get("repoPath"))
+                branch = self.runtime["run_checkout_dir"](meta)
+                default = main and self.runtime["repo_default_branch"](main)
+                if not default or self.runtime["_git_value"](main, "branch", "--show-current") != default:
+                    raise qa_hub.ActionError(409, "The project checkout is not on its default branch.")
+                pair = qa_hub.compare_command(command, main, branch, self.qa_command_urls(run_id, meta))
+                return handler.send_body(json.dumps({**pair, "base": default}).encode(), "application/json")
             elif action == "run":
                 if seen is None:
                     raise qa_hub.ActionError(400, "Run needs the step as the QA window showed it.")
@@ -560,13 +623,13 @@ class Service:
             elif action == "terminal-reset":
                 qa_hub.reset_terminal(run_id, document, step)
             elif action == "compare":
-                qa_hub.compare(
-                    run_dir, run_id, document, step,
-                    self.qa_mcp_servers(run_id, meta, qa_hub._step(document, step, "mcp", seen)),
-                    lambda key, server, call: mcp_inspect.act(
-                        key, server, call,
-                        client_info={"name": "orc", "title": "Orc", "version": self.runtime["orc_version"]() or "0.0.0"}),
-                    seen)
+                self.compare_step(run_id, meta, document, step, seen)
+            elif action == "test":
+                if self.tester_view(run_id, meta, document) is None:
+                    raise qa_hub.ActionError(409, "This run has no QA steps to test.")
+                self.tester.start(run_id, document)
+            elif action == "stop-test":
+                self.tester.stop(run_id)
             elif action == "app":
                 target = data.get("target")
                 # A fresh session's own app is the project's main app.
@@ -582,6 +645,8 @@ class Service:
             elif action in ("finish", "reopen"):
                 if document is None:
                     raise qa_hub.ActionError(409, "This run has no QA steps yet.")
+                if action == "finish" and self.tester.running(run_id):
+                    self.tester.stop(run_id)
                 qa_hub.set_finished(run_dir, run_id, action == "finish")
                 self.runtime["settle_qa_run"](run_id, action == "finish")
                 self.runtime["qa_linked_finish"](run_id, meta, document, action == "finish",
@@ -590,7 +655,7 @@ class Service:
                 return handler.json_error(400, "unknown QA action")
         except qa_hub.ActionError as error:
             return handler.json_error(error.status, error.message)
-        if data.get("view") == "summary" and action in ("verdict", "note"):
+        if data.get("view") == "summary" and action in ("verdict", "note", "test", "stop-test"):
             return handler.send_body(json.dumps(self.summary(run_id)).encode(), "application/json")
         return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
 
@@ -754,14 +819,14 @@ class Service:
             elif action == "import-env":
                 if not handler._secret_entry_allowed():
                     return None
-                config_dir = self.runtime["CONFIG_DIR"]
 
                 def save(name, value):
                     # Copying never replaces a key the person already saved.
-                    if keychain_secrets.exists(name):
-                        raise api_client.ApiError(409, "%s is already in your Secrets." % name)
-                    keychain_secrets.save(name, value)
-                    keychain_secrets.remember(config_dir, name, run_id=run_id)
+                    try:
+                        keychain_secrets.save(name, value, replace=False)
+                    except keychain_secrets.SecretExists as error:
+                        raise api_client.ApiError(409, str(error)) from error
+                    self.runtime["remember_secret"](name, run_id)
                 body = api_client.import_env(data, self._api_catalog(meta), save)
             else:
                 return handler.json_error(400, "unknown API action")
@@ -800,9 +865,6 @@ class Service:
         return False
 
     def post(self, handler, path):
-        if path == "/api/reproduce":
-            self.reproduce(handler)
-            return True
         chat = re.fullmatch(r"/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/qa/chat", path)
         if chat:
             self.post_run_qa_chat(handler, chat[1])
@@ -850,4 +912,4 @@ class GregHost:
 
     def save_secret(self, name, value):
         keychain_secrets.save(name, keychain_secrets.validate_value(value))
-        keychain_secrets.remember(self.service.runtime["CONFIG_DIR"], name, run_id=self.run_id)
+        self.service.runtime["remember_secret"](name, self.run_id)

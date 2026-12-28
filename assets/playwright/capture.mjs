@@ -563,6 +563,21 @@ async function loopFraming(page, options, target) {
   return { clip: undefined, framed: framing('viewport', target, reason, null, bounds, imageBounds, viewport, options.setup) };
 }
 
+// WebP theme previews and GIFs use the same short overlap at the seam.
+export async function blendLoop({ framePath, frameCount, fadeCount, tempDir, encoder, runtime = DEFAULT_RUNTIME }) {
+  if (!encoder) encoder = await findGifEncoder(runtime);
+  // Fade the frames just past the loop's end over its start, so it has no visible jump.
+  for (let index = 0; index < fadeCount; index += 1) {
+    await blendFrames(encoder, {
+      from: framePath(frameCount + index),
+      to: framePath(index),
+      weight: (index + 1) / (fadeCount + 1),
+      output: join(tempDir, `blend-${index}.png`),
+    }, runtime);
+    await runtime.rename(join(tempDir, `blend-${index}.png`), framePath(index));
+  }
+}
+
 // A repeatable looping GIF of ambient motion. Unlike captureFocusedAnimation,
 // which samples a triggered change in real time, this seeks each frame, so a
 // slow machine gets the same picture and only takes longer.
@@ -600,16 +615,7 @@ export async function captureLoopGif(page, path, options = {}) {
       throw new BestEffortCaptureError('GIF capture skipped: nothing moves on this screen', 'NO_MOTION');
     }
 
-    // Fade the frames just past the loop's end over its start, so it has no visible jump.
-    for (let index = 0; index < fadeCount; index += 1) {
-      await blendFrames(encoder, {
-        from: framePath(frameCount + index),
-        to: framePath(index),
-        weight: (index + 1) / (fadeCount + 1),
-        output: join(tempDir, `blend-${index}.png`),
-      }, runtime);
-      await runtime.rename(join(tempDir, `blend-${index}.png`), framePath(index));
-    }
+    await blendLoop({ framePath, frameCount, fadeCount, tempDir, encoder, runtime });
 
     const framePaths = Array.from({ length: frameCount }, (_, index) => framePath(index));
     const encodedPath = join(tempDir, 'output.gif');

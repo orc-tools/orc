@@ -1,4 +1,5 @@
-import { LABELS, runs } from './core.js';
+import { onOrcDocument } from './orc-documents.js';
+import { LABELS, runById, runs } from './core.js';
 
 // TESTABLE: usage naming
 const RUN_ID_RE = /[a-z0-9]+(?:-[a-z0-9]+)*-\d{8}-\d{4,6}(?:-\d+)?/gi;
@@ -6,9 +7,9 @@ const EVENT_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
 const PROP_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const SEGMENT_MAX = 60;
 const APP_ROUTES = {
-  '': 'Home', 'new': 'New conversation', 'new-theme': 'Theme creator', 'tickets': 'New conversation', 'stats': 'Activity',
+  '': 'Home', 'new': 'New conversation', 'themes': 'Themes', 'new-theme': 'Theme creator', 'tickets': 'New conversation', 'stats': 'Activity',
   'settings': 'Settings', 'changelog': 'Changelog',
-  'servers': 'Servers', 'prs': 'Pull requests', 'gallery': 'Gallery',
+  'servers': 'Server logs', 'prs': 'Pull requests', 'gallery': 'Gallery', 'run-gallery': 'Run gallery',
   'calendar': 'Calendar', 'timings': 'Activity',
 };
 const SPECIAL_TABS = { __chat__: 'Chat', __qa__: 'QA', '__figma-design__': 'Design', __control__: 'Control', __shots__: 'Shots', __review__: 'Your review', 'diff.patch': 'Diff' };
@@ -121,6 +122,12 @@ function currentView() {
   return viewName(location.hash, LABELS);
 }
 
+// The kind of screen on show, without the name of a run, project or person.
+export function screenName() {
+  const [page] = location.hash.slice(1).split('/');
+  return Object.hasOwn(APP_ROUTES, page) || runById(decode(page)) ? currentView() : 'Another screen';
+}
+
 export function trackUsage(event, feature, props) {
   if (!collectionEnabled) return;
   try {
@@ -161,7 +168,7 @@ const ORC_CONTROLS = new Set([
   'orc-button', 'orc-icon-button', 'orc-split-button', 'orc-checkbox', 'orc-switch', 'orc-select', 'orc-model-select',
   'orc-input', 'orc-textarea', 'orc-combobox', 'orc-segmented', 'orc-tabs', 'orc-menu',
   'orc-copy-button', 'orc-theme-toggle', 'orc-model-picker', 'orc-effort-slider', 'orc-fast-toggle', 'orc-permission-toggle',
-  'orc-auto-merge-toggle', 'orc-account-toggle',
+  'orc-account-toggle',
 ]);
 // Items inside these hosts' shadow roots are the real choice; a string replaces
 // item text that can carry user content (run titles, project names).
@@ -170,7 +177,7 @@ const ITEM_ROLES = new Set(['tab', 'radio', 'option', 'menuitem', 'menuitemradio
 const TEXT_HOSTS = new Set(['orc-input', 'orc-textarea', 'orc-combobox']);
 const TEXT_INPUTS = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'password', 'number', 'date',
   'datetime-local', 'month', 'week', 'time']);
-const CHECKED_HOSTS = new Set(['orc-checkbox', 'orc-switch', 'orc-fast-toggle', 'orc-permission-toggle', 'orc-auto-merge-toggle']);
+const CHECKED_HOSTS = new Set(['orc-checkbox', 'orc-switch', 'orc-fast-toggle', 'orc-permission-toggle']);
 const VALUE_HOSTS = new Set(['orc-segmented', 'orc-select', 'orc-model-select', 'orc-model-picker', 'orc-effort-slider']);
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -182,10 +189,8 @@ const STABLE_LABELS = [
   ['orc-effort-slider', 'Effort'],
   ['orc-fast-toggle', 'Fast mode'],
   ['orc-permission-toggle', 'Skip permission checks'],
-  ['orc-auto-merge-toggle', 'Ship when done'],
   ['orc-account-toggle', 'Claude account'],
-  ['.settle-run', 'Settle run'],
-  ['.unsettle-run', 'Unsettle run'],
+  ['.nc-account-menu, [data-account-choice]', 'Account'],
   ['.run-group-head', 'Run group'],
   ['[data-edit-view]', 'Edit filter view'],
   ['#filter-menu-items [data-view]', 'Filter view'],
@@ -239,6 +244,8 @@ const STABLE_LABELS = [
   ['.pq-pick', 'Answer option'],
   ['.nc-evals-remove', 'Remove candidate'],
   ['#nc-switch-project', 'Switch project'],
+  ['.tp-item[data-tp-id]', 'Theme'],
+  ['.tp-use', 'Use theme'],
 ];
 
 const AREAS = {
@@ -247,11 +254,11 @@ const AREAS = {
   'content-find': 'Find', 'run-terminal': 'Terminal',
   'run-panel-head': 'Side panel', 'run-panel-diff': 'Diff', 'run-panel-files': 'Files',
   'answer-mode': 'Answer mode', 'answer-card': 'Answer mode', 'run-panel-answer': 'Answer', 'run-panel-diagram': 'Diagram', 'run-panel-techdoc': 'Tech doc', 'run-panel-review': 'Review',
-  'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'settings-view': 'Settings',
+  'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'ready-view': 'Ready to ship', 'run-gallery-view': 'Run gallery', 'settings-view': 'Settings',
   'changelog-view': 'Changelog', 'new-view': 'New conversation', 'qa-home': 'QA page',
-  'theme-creator-view': 'Theme creator', 'servers-view': 'Servers', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
+  'theme-page-view': 'Themes', 'theme-creator-view': 'Theme creator', 'servers-view': 'Server logs', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
   'restore-sessions': 'Restore sessions', 'toast-region': 'Toast', 'conn': 'Connection', 'cmdk': 'Palette',
-  'lightbox': 'Lightbox',
+  'lightbox': 'Lightbox', 'pair-viewer': 'Before and after',
 };
 
 const hostOf = el => el.getRootNode().host || null;
@@ -366,12 +373,8 @@ function changeProps({ control, hit }, event) {
 }
 
 const editing = new WeakSet();
-const watchedDocs = new WeakSet();
-const watchedFrames = new WeakSet();
 
 function listen(doc, frameDoc) {
-  if (watchedDocs.has(doc)) return;
-  watchedDocs.add(doc);
   const on = (type, handler) => doc.addEventListener(type, event => {
     try { handler(event); } catch {}
   }, { capture: true, passive: true });
@@ -410,29 +413,6 @@ function listen(doc, frameDoc) {
     const target = event.altKey && !event.metaKey && !event.ctrlKey ? controlFor(event.composedPath()) : null;
     if (!target || !isTextField(target)) trackUsage('ui.shortcut', `Shortcut › ${label}`);
   });
-  watchFrames(doc);
-}
-
-function watchFrames(doc) {
-  const iframes = doc.getElementsByTagName('iframe');
-  const watchNew = () => {
-    for (const iframe of iframes) {
-      if (watchedFrames.has(iframe)) continue;
-      watchedFrames.add(iframe);
-      iframe.addEventListener('load', () => attachFrame(iframe));
-      attachFrame(iframe);
-    }
-  };
-  new MutationObserver(watchNew).observe(doc.documentElement || doc, { childList: true, subtree: true });
-  watchNew();
-}
-
-// contentDocument is null (or throws) for cross-origin previews; those stay untracked.
-function attachFrame(iframe) {
-  try {
-    const doc = iframe.contentDocument;
-    if (doc?.documentElement) listen(doc, doc);
-  } catch {}
 }
 
 let lastViewHash = null;
@@ -449,7 +429,7 @@ export function startUsageTracking() {
   window.orcTrack = trackUsage;
   window.orcTrackView = trackView;
   if (!collectionEnabled) return;
-  listen(document, null);
+  onOrcDocument((doc, isFrame) => listen(doc, isFrame ? doc : null));
   // route() can replace the hash with the tab it resolved, and a view
   // transition runs route() in its update callback a frame later.
   window.addEventListener('hashchange', () => setTimeout(() => {

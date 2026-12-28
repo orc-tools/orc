@@ -3,6 +3,7 @@
 // AGENTS.md or GEMINI.md.
 
 import { $, esc, announce, focusControl, relativeStamp } from './core.js';
+import { onLiveEvent } from './live-events.js';
 import { harnessMark } from './agent-marks.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 import { registerUnsavedInstructions } from './settings-state.js';
@@ -48,10 +49,12 @@ let status = { main: null, accounts: null };
 // back after a reload (ui/js/session-draft.js), still built on that copy, so
 // saving them over a copy changed meanwhile is held back as a conflict.
 const DRAFT_KEY = 'orcInstructionsDraft';
-const savedDraft = readSessionDraft(DRAFT_KEY);
-let draft = typeof savedDraft?.text === 'string' ? savedDraft.text : null;
-let editorBase = draft === null ? null : savedDraft.base ?? null;
-const keepDraft = () => saveSessionDraft(DRAFT_KEY, draft === null ? null : { text: draft, base: editorBase });
+let draftKey;
+let draft = null;
+let editorBase = null;
+const keepDraft = () => {
+  if (draftKey) saveSessionDraft(draftKey, draft === null ? null : { text: draft, base: editorBase });
+};
 // One inline confirm at a time: {kind: 'replace-all'} or {kind, target}.
 let confirming = null;
 // The open comparison: {id, text} once loaded, {id, loading} before.
@@ -157,12 +160,16 @@ function compareHtml(target) {
   if (!comparing || comparing.id !== target.id) return '';
   if (comparing.loading) return '<div class="ins-compare"><p class="ins-quiet">Reading the file…</p></div>';
   if (comparing.error) return `<div class="ins-compare"><p class="ins-quiet">${esc(comparing.error)}</p></div>`;
-  const rows = diffLines(snapshot.main.text, comparing.text);
-  const name = esc(target.label);
+  return instructionDiffHtml(snapshot.main.text, comparing.text, target.label);
+}
+
+export function instructionDiffHtml(main, other, label) {
+  const rows = diffLines(main, other);
+  const name = esc(label);
   if (!rows) return '<div class="ins-compare"><p class="ins-quiet">These files are too long to compare here.</p></div>';
   const changed = rows.filter(row => row.op !== 'same');
   if (!changed.length) {
-    const why = snapshot.main.text === comparing.text ? 'Its text matches the main copy line for line.'
+    const why = main === other ? 'Its text matches the main copy line for line.'
       : 'Only the newline at the very end differs.';
     return `<div class="ins-compare"><p class="ins-quiet">${why}</p></div>`;
   }
@@ -375,6 +382,7 @@ function mainHtml() {
         <code class="ins-path" title="${esc(main.path)}">${esc(main.displayPath)}</code>
         <div class="ins-actions" id="ins-main-actions">${mainActionsHtml()}</div>
       </div>
+      <a id="ins-review" href="#settings/account/connect-sync"${snapshot.needsReview ? '' : ' hidden'}>Review changes to your account instructions</a>
       ${mainStatusHtml()}
       <textarea id="ins-editor" class="ins-editor" spellcheck="false" aria-labelledby="ins-main-title"
         placeholder="# How I like to work&#10;&#10;Write the instructions every agent should follow.">${esc(mainText())}</textarea>
@@ -414,6 +422,8 @@ function restoreFocus(selector) {
 }
 
 function renderMainChrome() {
+  const review = $('ins-review');
+  if (review) review.hidden = !snapshot.needsReview;
   const actions = $('ins-main-actions');
   if (actions) actions.innerHTML = mainActionsHtml();
   const statusEl = $('ins-main-status');
@@ -424,13 +434,16 @@ function renderAccounts() {
   const slot = $('ins-accounts-slot');
   if (!slot) return;
   const focused = slot.contains(document.activeElement) ? focusSelector(document.activeElement) : null;
+  // WebKit clamps the scroller while the old rows are out of the fieldset.
+  const view = $('settings-view');
+  const top = view.scrollTop;
   slot.innerHTML = accountsHtml();
-  if (focused) focusControl(slot.querySelector(focused));
+  if (top) view.scrollTop = top;
+  if (focused) focusControl(slot.querySelector(focused), { preventScroll: true });
 }
 
 // Toggling the dirty state only changes whether sync and replace can run, so
-// update those buttons in place instead of replacing the Accounts fieldset
-// (which clamps #settings-view.scrollTop back to 0 in WebKit).
+// update those buttons in place instead of replacing the Accounts fieldset.
 function updateAccountsForDirty() {
   const slot = $('ins-accounts-slot');
   if (!slot) return;
@@ -469,6 +482,16 @@ function renderBody({ editor = false } = {}) {
 // ---- Loading and actions --------------------------------------------------
 
 function accept(next, { editor = false } = {}) {
+  const key = next.scope && next.scope !== 'local' ? `${DRAFT_KEY}.${next.scope}` : DRAFT_KEY;
+  if (key !== draftKey) {
+    draftKey = key;
+    const saved = readSessionDraft(key);
+    draft = typeof saved?.text === 'string' ? saved.text : null;
+    editorBase = saved?.base ?? null;
+    comparing = confirming = null;
+    clearResults();
+    editor = true;
+  }
   snapshot = next;
   loadError = '';
   if (comparing && !findTarget(comparing.id)) comparing = null;
@@ -498,6 +521,13 @@ async function load() {
   }
 }
 
+onLiveEvent('instructions', () => {
+  if (active && !busy) load();
+});
+onLiveEvent('state', ({ reopened }) => {
+  if (reopened && active && !busy && snapshot?.scope) load();
+});
+
 function clearResults() {
   clearTimeout(freshTimer);
   synced = null;
@@ -516,7 +546,7 @@ async function act(key, path, body, after = () => '') {
   loadSeq++;
   const before = snapshot;
   try {
-    const result = await call(path, { ...body, revision: snapshot.revision });
+    const result = await call(path, { ...body, revision: snapshot.revision, scope: snapshot.scope });
     busy = '';
     confirming = null;
     if (comparing && path !== '/exclude') comparing = null;
@@ -748,6 +778,7 @@ export function activateInstructions() {
   const wasActive = active;
   active = true;
   if (!wasActive) {
+    if (snapshot?.scope) snapshot = null;
     clearResults();
     confirming = null;
   }

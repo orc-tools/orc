@@ -22,6 +22,7 @@ import binascii
 import collections
 import gzip
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -43,6 +44,7 @@ import run_lifecycle
 import run_notes
 import run_subagents
 import skill_commands
+import staged_images
 
 # A first read of a very long session finishes over the next polls instead of
 # holding one request for seconds.
@@ -98,7 +100,7 @@ AGENT_FROM = re.compile(r"<agent-message\s+from=\"([^\"]+)\"")
 CHAT_STEER = re.compile(r"<orc-chat-message>\n(.*?)\n</orc-chat-message>", re.S)
 RESCUE_HANDOFF = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,120}\s+)?\[Orc rescue\](?:\s|$).*", re.S)
 RESCUE_USER_PROMPT = re.compile(r"<orc-user-prompt>\n(.*?)\n</orc-user-prompt>", re.S)
-ATTACHMENT_REFERENCE = re.compile(r"^\[(?:Image|Video|Audio) attachment: (/[^\]\r\n]+)\]\s*$", re.M)
+ATTACHMENT_REFERENCE = re.compile("^" + staged_images.LINE_START + r" (/[^\]\r\n]+)\]\s*$", re.M)
 LAUNCH = re.compile(
     r"--(?:launch-run|answer-follow-up)\s+[A-Za-z0-9][A-Za-z0-9._-]{0,120}\s+(.+)", re.S)
 BARE_LAUNCH = re.compile(r"--launch-run\s+([A-Za-z0-9][A-Za-z0-9._-]{0,120})")
@@ -142,7 +144,7 @@ _readers_lock = threading.Lock()
 _paths = {}
 
 TIMESTAMP_BYTES = re.compile(rb'"timestamp"\s*:\s*"([^"\\]+)"')
-CODEX_RESPONSE_ITEM = re.compile(rb'^\s*\{(?:"timestamp"\s*:\s*"[^"]*"\s*,\s*)?"type"\s*:\s*"response_item"')
+CODEX_RESPONSE_ITEM = codex_questions.RESPONSE_ITEM
 CODEX_SUMMARY_KEEP = re.compile(
     rb'"(?:session_meta|turn_context|task_started|task_complete|turn_aborted|token_count|sub_agent_activity)"')
 CODEX_WATERFALL_KEEP = re.compile(
@@ -218,7 +220,7 @@ def gate_answers(text):
     return result
 
 
-def unwrap_launch(arg):
+def unwrap_launch(arg, *, resolve_prompt_file=True):
     """The prompt an Orc launch carried, without its reservation flags.
 
     Launches carry ``/orc:run --launch-run <id> --quoted-prompt '<prompt>'``
@@ -227,6 +229,9 @@ def unwrap_launch(arg):
     and Chat unwrap them the same way."""
     bare = BARE_LAUNCH.fullmatch(arg.strip())
     if bare:
+        # History scans use only inline text. A bare launch could name another run.
+        if not resolve_prompt_file:
+            return ""
         return reserved_brief(bare.group(1)) or arg
     match = LAUNCH.fullmatch(arg.strip())
     if not match:
@@ -250,13 +255,13 @@ def unwrap_answer_follow_up(text):
     return unwrap_launch(match.group(1)) if match else text
 
 
-def prompt_message(prompt):
+def prompt_message(prompt, *, resolve_prompt_file=True):
     """What the person asked for in a turn's saved prompt, without Orc's
     context and wrappers. Empty when the turn carried no message of theirs."""
     text = orc_context.strip(prompt or "").strip()
     match = LEADING_COMMAND.match(text)
     if match and match.group(1) in ORC_COMMANDS and match.group(2):
-        message = unwrap_launch(match.group(2))
+        message = unwrap_launch(match.group(2), resolve_prompt_file=resolve_prompt_file)
         if message != match.group(2):
             text = message
     text, _ = split_resume_note(text)
@@ -410,21 +415,21 @@ def needs_follow_up_task(text):
 
 
 def split_attachments(text):
-    """The prompt text and the image and video attachment paths it references."""
+    """The prompt text and the attachment paths it references."""
     paths = ATTACHMENT_REFERENCE.findall(text or "")
     if not paths:
         return text, []
     return ATTACHMENT_REFERENCE.sub("", text).strip(), paths
 
 
-def user_message(uid, at, text, *, command=None, steer=False):
+def user_message(uid, at, text, *, command=None, steer=False, resolve_prompt_file=True):
     text, submission = (text, {}) if command else chat_submission(text)
     answers = None if command else gate_answers(text)
     text, attachments = split_attachments(text)
     item = {"id": uid, "kind": "user", "at": at, "text": clip(text, TEXT_LIMIT), **submission}
     if steer:
         item["steer"] = True
-    else:
+    elif resolve_prompt_file:
         body = prompt_file_body(text)
         if body:
             item["promptFile"] = {"body": clip(body, TEXT_LIMIT)}
@@ -444,7 +449,9 @@ def display_path(path, cwd=None):
         return ""
     if path.startswith("file://"):
         path = path[len("file://"):]
-    if cwd and os.path.isabs(path):
+    if not os.path.isabs(path):
+        return path
+    if cwd:
         root = cwd.rstrip("/") + "/"
         if path.startswith(root):
             return path[len(root):]
@@ -610,7 +617,7 @@ def describe_command(command, description=None, light=False):
     return "command", _first_line(command, 400), None if light else clip(command, DETAIL_LIMIT), extra
 
 
-def describe_claude_tool(name, data, cwd, light=False):
+def describe_claude_tool(name, data, cwd, light=False, harness="claude"):
     """(category, title, detail, extra) for one Claude tool call."""
     data = data if isinstance(data, dict) else {}
     extra = {}
@@ -669,10 +676,10 @@ def describe_claude_tool(name, data, cwd, light=False):
         return "plan", "Proposed a plan", None if light else (clip(data.get("plan") or "", PLAN_LIMIT) or None), extra
     if name == "Skill":
         return "skill", clip(data.get("skill") or data.get("command") or "skill", 200), None, extra
-    for module in harnesses.chat_modules():
-        tools = getattr(module, "CHAT_TOOLS", {})
-        if name in tools:
-            return tools[name](data, cwd)
+    # Different agents use the same tool names with different arguments.
+    tools = getattr(harnesses.chat_module(harness), "CHAT_TOOLS", {})
+    if name in tools:
+        return tools[name](data, cwd)
     if orchestrator_tool(name) == DELEGATE:
         handoff = handoff_request(data)
         if not light:
@@ -710,7 +717,9 @@ class Reader:
     builds the message items alone, skipping the Summary, tools and thinking;
     with ``waterfall_only`` it builds only the lean items needed for the waterfall."""
 
-    def __init__(self, harness, path, summary_only=False, text_only=False, start=0, waterfall_only=False):
+    def __init__(self, harness, path, summary_only=False, text_only=False, start=0, waterfall_only=False,
+                 *, resolve_prompt_file=True):
+        self.resolve_prompt_file = resolve_prompt_file
         self.harness = harness
         self.path = path
         self.summary_only = summary_only
@@ -727,7 +736,10 @@ class Reader:
         self.offset = self.start
         self.rev = 0
         self.items = []
-        self.index = {}
+        self._positions = {}
+        # One position per revision, including edits to earlier tool calls.
+        # Older cursors can always fall back to the items' own revisions.
+        self._changes = collections.deque(maxlen=256)
         self.image_records = {}
         self.record_offset = 0
         self.discard_line = self.start > 0
@@ -741,7 +753,7 @@ class Reader:
         self.claude_enqueued = []
         self.codex_legacy = False
         self.packed_read = False
-        self.summary_stamp = None
+        self.read_stamp = None
         self._waterfall_cache = None
         self.summary = run_subagents.Summary()
         self.mcp_calls = {}
@@ -754,30 +766,37 @@ class Reader:
     def cursor(self):
         return "%s:%d" % (self.epoch, self.rev)
 
-    def _bump(self):
+    def _item(self, uid):
+        position = self._positions.get(uid)
+        return self.items[position] if position is not None else None
+
+    def _bump(self, position):
+        self._changes.append(position)
         self.rev += 1
         return self.rev
 
     def _add(self, item):
         # Command output belongs to the notice written just before it.
         self.last_notice = None
-        existing = self.index.get(item["id"])
-        if existing is not None:
+        position = self._positions.get(item["id"])
+        if position is not None:
+            existing = self.items[position]
             # Codex reports a tool call when it starts and again when it
             # ends, and the second report's time replaces the first.
             if item.get("kind") == "tool" and existing.get("at") != item.get("at"):
                 item["startedAt"] = existing.get("startedAt") or existing.get("at")
             existing.update(item)
-            existing["rev"] = self._bump()
+            existing["rev"] = self._bump(position)
             return existing
-        item["rev"] = self._bump()
+        position = len(self.items)
+        item["rev"] = self._bump(position)
         self.items.append(item)
-        self.index[item["id"]] = item
+        self._positions[item["id"]] = position
         return item
 
     def _touch(self, item, **changes):
         item.update(changes)
-        item["rev"] = self._bump()
+        item["rev"] = self._bump(self._positions[item["id"]])
 
     def since(self, cursor):
         """(reset, items) a client holding ``cursor`` still needs."""
@@ -785,6 +804,13 @@ class Reader:
         if epoch != self.epoch or not rev.isdigit():
             return True, [dict(item) for item in self.items]
         seen = int(rev)
+        count = self.rev - seen
+        if count <= 0:
+            return False, []
+        if count <= len(self._changes):
+            # A client needs the latest value of each item in transcript order.
+            positions = sorted(set(itertools.islice(reversed(self._changes), count)))
+            return False, [dict(self.items[i]) for i in positions]
         return False, [dict(item) for item in self.items if item["rev"] > seen]
 
     def poll(self, budget=...):
@@ -793,13 +819,13 @@ class Reader:
             budget = READ_BUDGET
         packed = str(self.path).endswith(".gz")
         try:
-            if ((self.summary_only or self.waterfall_only)
-                    and self.summary_stamp is not None and not self.behind):
-                if self.summary_stamp == self._file_stamp(os.stat(self.path)):
+            # A partial final line also waits here until the writer resumes.
+            if self.read_stamp is not None and not self.behind:
+                if self.read_stamp == self._file_stamp(os.stat(self.path)):
                     return True
             with open(self.path, "rb") as raw:
                 stat = os.fstat(raw.fileno())
-                identity = (stat.st_dev, stat.st_ino)
+                identity = self._identity(stat)
                 # A gzipped copy never grows and a refresh is a new file, so
                 # once read to its end it has nothing more. Seeking a gzip
                 # stream decompresses everything before the offset again.
@@ -816,8 +842,7 @@ class Reader:
                     self._reset(identity)
                 stream.seek(self.offset)
                 self._consume_stream_lines(stream, size, packed, budget)
-                if self.summary_only or self.waterfall_only:
-                    self.summary_stamp = self._file_stamp(stat)
+                self.read_stamp = self._file_stamp(stat)
         except (OSError, EOFError):
             return False
         return True
@@ -872,9 +897,11 @@ class Reader:
     def _consume_stream_lines(self, stream, size, packed, budget):
         remaining = budget if budget is not None else 0
         last_skipped = None
+        pending_response = None
         track_gemini = self._track_gemini_lines()
         while budget is None or remaining > 0:
-            self.record_offset = stream.tell()
+            # Both streams yield bytes at the reader's (uncompressed) offset.
+            self.record_offset = self.offset
             line = stream.readline(LINE_LIMIT)
             if not line:
                 break
@@ -883,10 +910,10 @@ class Reader:
             if not line.endswith(b"\n"):
                 if len(line) >= LINE_LIMIT or self.discard_line:
                     self.discard_line = True
-                    self.offset = stream.tell()
+                    self.offset += len(line)
                     continue
                 break  # the agent is still writing this record
-            self.offset = stream.tell()
+            self.offset += len(line)
             if self.discard_line:
                 self.discard_line = False
                 continue
@@ -925,6 +952,17 @@ class Reader:
                     if b'"timestamp"' in line:
                         last_skipped = line
                     continue
+            elif self.harness == "codex" and not self.codex_legacy and CODEX_RESPONSE_ITEM.match(line):
+                # Modern rollouts repeat the item events. Only tool images
+                # and the last timestamp matter. An image needs a third
+                # object besides the record and its payload. Extra braces
+                # in tool output just send us through the normal decoder.
+                if self.text_only:
+                    continue
+                payload_start = line.find(b"{", 1)
+                if pending_response is None and line.find(b"{", payload_start + 1) < 0:
+                    pending_response = line
+                    continue
             try:
                 record = json.loads(line)
             except (ValueError, UnicodeDecodeError):
@@ -934,7 +972,16 @@ class Reader:
                 continue
             if isinstance(record, dict):
                 last_skipped = None
+                if pending_response and record.get("timestamp"):
+                    pending_response = None
             self._feed_parsed_record(record, line)
+        # No later timestamp superseded it. Keep the usual JSON validation
+        # here too: a malformed final record must not advance the clock.
+        if pending_response:
+            try:
+                self.summary.feed("codex", json.loads(pending_response))
+            except ValueError:
+                pass
         if last_skipped is not None:
             match = TIMESTAMP_BYTES.search(last_skipped)
             if match:
@@ -951,6 +998,12 @@ class Reader:
     @staticmethod
     def _file_stamp(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def _identity(self, stat):
+        """A value that differs once ``path`` holds another file. Orc often writes a Gemini
+        transcript anew, and Linux can give the new file the old one's inode, so there
+        any change counts."""
+        return self._file_stamp(stat) if self.harness == "gemini" else (stat.st_dev, stat.st_ino)
 
     def _poll_gemini_tail_fast(self, raw, identity, budget):
         old_sigs = self._gemini_line_sigs
@@ -996,26 +1049,27 @@ class Reader:
         return False
 
     def _poll_gemini_incremental(self, raw=None, identity=None, budget=None):
-        """Re-parse a replaced Gemini transcript without dropping ``epoch``
+        """Follow a changed Gemini transcript without dropping ``epoch``
         when the existing item ids still match at the prefix, so active chats
         stream only changed or appended items."""
         if raw is not None and identity is not None and self._poll_gemini_tail_fast(raw, identity, budget):
+            self.read_stamp = identity
             return True
-        fresh = Reader(self.harness, self.path)
+        fresh = Reader(self.harness, self.path, resolve_prompt_file=self.resolve_prompt_file)
         if not fresh.poll(budget=None):
             return False
         if len(fresh.items) < len(self.items):
             return False
         if not all(fresh.items[i]["id"] == self.items[i]["id"] for i in range(len(self.items))):
             return False
-        for item in fresh.items:
-            old = self.index.get(item["id"])
-            if old is not None:
+        for position, item in enumerate(fresh.items):
+            if position < len(self.items):
+                old = self.items[position]
                 old_cmp = {k: v for k, v in old.items() if k != "rev"}
                 new_cmp = {k: v for k, v in item.items() if k != "rev"}
-                item["rev"] = old["rev"] if old_cmp == new_cmp else self._bump()
+                item["rev"] = old["rev"] if old_cmp == new_cmp else self._bump(position)
             else:
-                item["rev"] = self._bump()
+                item["rev"] = self._bump(position)
         self.identity = fresh.identity
         self.offset = fresh.offset
         self.behind = fresh.behind
@@ -1026,7 +1080,7 @@ class Reader:
         self.last_turn_start = fresh.last_turn_start
         self.claude_enqueued = fresh.claude_enqueued
         self.codex_legacy = fresh.codex_legacy
-        self.summary_stamp = fresh.summary_stamp
+        self.read_stamp = fresh.read_stamp
         self._waterfall_cache = fresh._waterfall_cache
         self.summary = fresh.summary
         self.mcp_calls = fresh.mcp_calls
@@ -1036,7 +1090,7 @@ class Reader:
         self.record_offset = fresh.record_offset
         self.discard_line = fresh.discard_line
         self.items = fresh.items
-        self.index = fresh.index
+        self._positions = fresh._positions
         self._gemini_line_sigs = fresh._gemini_line_sigs
         self._gemini_tail_text = fresh._gemini_tail_text
         return True
@@ -1053,7 +1107,7 @@ class Reader:
                 "changed its transcript format; `orc-harness-compat` checks."
                 % ("1 entry" if count == 1 else "%d entries" % count,
                    "Codex" if self.harness == "codex" else "Claude Code"))
-        found = self.index.get("unreadable")
+        found = self._item("unreadable")
         if found is None:
             at = record.get("timestamp") if isinstance(record.get("timestamp"), str) else None
             self._add({"id": "unreadable", "kind": "notice", "tone": "error", "at": at, "text": text})
@@ -1114,7 +1168,7 @@ class Reader:
                         # Claude Code dropped an ask and made it again: one step.
                         continue
                     category, title, _detail, extra = describe_claude_tool(
-                        name, block.get("input"), self.cwd, light=True)
+                        name, block.get("input"), self.cwd, light=True, harness=self.harness)
                     item = {"id": "tool:" + block["id"], "kind": "tool", "at": at,
                             "name": name, "category": category, "title": title,
                             "status": "running"}
@@ -1146,7 +1200,7 @@ class Reader:
                     # Claude Code dropped an ask and made it again: one step.
                     continue
                 category, title, detail, extra = describe_claude_tool(
-                    name, block.get("input"), self.cwd)
+                    name, block.get("input"), self.cwd, harness=self.harness)
                 item = {"id": "tool:" + block["id"], "kind": "tool", "at": at,
                         "name": name, "category": category, "title": title,
                         "status": "running"}
@@ -1161,7 +1215,7 @@ class Reader:
         comes back inside the assistant's own message, not as a tool result."""
         log = self.summary.advisor
         for ask_id in sorted(log.changed):
-            item = self.index.get("tool:" + ask_id)
+            item = self._item("tool:" + ask_id)
             if item is not None:
                 self._touch(item, **advisor_step(log.entry(ask_id)))
         log.changed.clear()
@@ -1204,10 +1258,10 @@ class Reader:
         images = sum(1 for block in content if isinstance(block, dict)
                      and block.get("type") == "image") if isinstance(content, list) else 0
         # Every agent turn echoes its whole prompt, Orc's context block included.
-        text = orc_context.strip(text).strip()
+        text, setup = orc_context.for_chat(text)
         match = LEADING_COMMAND.match(text)
         if match and match.group(1) in ORC_COMMANDS:
-            self._user_prompt(uid, at, match.group(2) or "", match.group(1), images, origin)
+            self._user_prompt(uid, at, match.group(2) or "", match.group(1), images, origin, setup=setup)
             return
         if text in INTERRUPTED:
             self._add({"id": uid, "kind": "interrupt", "at": at,
@@ -1258,14 +1312,14 @@ class Reader:
             name = name.group(1) if name else ""
             args = (args.group(1) if args else "").strip()
             if args or name in ORC_COMMANDS:
-                self._user_prompt(uid, at, args, name, images, origin)
+                self._user_prompt(uid, at, args, name, images, origin, setup=setup)
             else:
                 self.last_notice = self._add({"id": uid, "kind": "notice", "tone": "info",
                                               "at": at, "text": "Ran " + (name or "a command")})
             return
         if not text and not images:
             return
-        self._user_prompt(uid, at, text, None, images, origin, steer=late)
+        self._user_prompt(uid, at, text, None, images, origin, steer=late, setup=setup)
 
     def _claude_queue_operation(self, record):
         operation, content = record.get("operation"), record.get("content")
@@ -1293,8 +1347,9 @@ class Reader:
         if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
             return
         prompt = attachment.get("prompt")
-        self._claude_dequeued((prompt if isinstance(prompt, str) else _flatten(prompt)).strip())
-        text = unwrap_pasted_content((prompt if isinstance(prompt, str) else _flatten(prompt)).strip())
+        raw = (prompt if isinstance(prompt, str) else _flatten(prompt)).strip()
+        self._claude_dequeued(raw)
+        text = orc_context.strip(unwrap_pasted_content(raw)).strip()
         if not text:
             return
         at = attachment.get("timestamp") or record.get("timestamp")
@@ -1347,10 +1402,10 @@ class Reader:
         view = note_view(text)
         return {"id": uid, "kind": "user", "at": at, **view, **extra} if view else None
 
-    def _user_prompt(self, uid, at, text, command, images, origin, steer=False):
+    def _user_prompt(self, uid, at, text, command, images, origin, steer=False, setup=None):
         args = text
         if command is not None:
-            text = unwrap_launch(args)
+            text = unwrap_launch(args, resolve_prompt_file=self.resolve_prompt_file)
         plan_launch = command in PLAN_COMMANDS and text != args and args.lstrip().startswith("--launch-run")
         text, resumed = split_resume_note(text or "")
         note = self._note_item(uid, at, text, **resumed)
@@ -1365,8 +1420,10 @@ class Reader:
             text = draft.group(1).strip()
             command = None
         text, forwarded = unwrap_forwarded(text)
-        item = user_message(uid, at, text, command=command)
+        item = user_message(uid, at, text, command=command, resolve_prompt_file=self.resolve_prompt_file)
         item.update(resumed)
+        if setup:
+            item["projectSetup"] = setup
         if plan_launch:
             item.pop("command", None)
         if forwarded:
@@ -1408,17 +1465,18 @@ class Reader:
             answers.append(reply["answer"])
             try:
                 _, call_id, index = json.loads(reply.get("questionItemId") or "")
-                question = self.index["cx:%s" % call_id]["questions"][index]
+                item = self._item("cx:%s" % call_id)
+                question = item["questions"][index]
             except (ValueError, TypeError, KeyError, IndexError):
                 continue
             question["answer"] = clip(reply["answer"], 2000)
-            self._touch(self.index["cx:%s" % call_id])
+            self._touch(item)
         self._turn_notice(uid, at, "You answered")
         if answers:
             self._touch(self.last_turn_start, answer=clip("\n".join(answers), 2000))
 
     def _claude_tool_result(self, block, result, at):
-        item = self.index.get("tool:" + str(block.get("tool_use_id")))
+        item = self._item("tool:" + str(block.get("tool_use_id")))
         if item is None:
             return
         if self.waterfall_only:
@@ -1562,13 +1620,13 @@ class Reader:
         event = payload.get("type")
         if event == "user_message":
             self.codex_legacy = True
-            text = orc_context.strip(unwrap_pasted_content((payload.get("message") or "").strip())).strip()
+            text, setup = orc_context.for_chat(unwrap_pasted_content((payload.get("message") or "").strip()))
             if text:
                 command = None
                 match = LEADING_COMMAND.match(text)
                 if match and match.group(1) in ORC_COMMANDS:
                     command, text = match.group(1), match.group(2) or ""
-                self._user_prompt("cx-user:%s:%d" % (at, self.rev), at, text, command, 0, None)
+                self._user_prompt("cx-user:%s:%d" % (at, self.rev), at, text, command, 0, None, setup=setup)
         elif event == "agent_message":
             self.codex_legacy = True
             text = (payload.get("message") or "").strip()
@@ -1617,9 +1675,9 @@ class Reader:
             return
         uid = "cx:%s" % raw_id
         if item_type == "UserMessage":
-            text = orc_context.strip(unwrap_pasted_content("\n".join(
+            text, setup = orc_context.for_chat(unwrap_pasted_content("\n".join(
                 part.get("text") or "" for part in item.get("content") or []
-                if isinstance(part, dict)).strip())).strip()
+                if isinstance(part, dict)).strip()))
             if not text:
                 return
             if text.startswith("<send_user_message_question_reply"):
@@ -1629,7 +1687,7 @@ class Reader:
             match = LEADING_COMMAND.match(text)
             if match and match.group(1) in ORC_COMMANDS:
                 command, text = match.group(1), match.group(2) or ""
-            self._user_prompt(uid, at, text, command, 0, None)
+            self._user_prompt(uid, at, text, command, 0, None, setup=setup)
         elif item_type == "AgentMessage":
             if self.waterfall_only:
                 has_text = any(isinstance(part, dict) and (part.get("text") or "").strip()
@@ -1723,9 +1781,9 @@ class Reader:
                 entry["detail"] = clip(arguments["task"], DETAIL_LIMIT)
             if not task and entry["status"] != "done":
                 entry["output"] = clip(output, OUTPUT_LIMIT)
-            self._add(entry)
+            entry = self._add(entry)
             if task:
-                self.handoffs[task["taskId"]] = self.index.get(uid) or entry
+                self.handoffs[task["taskId"]] = entry
         elif item_type == "McpToolCall":
             if self.waterfall_only:
                 self._add({"id": uid, "kind": "tool", "at": at, "name": "mcp", "category": "mcp",
@@ -1760,7 +1818,7 @@ class Reader:
                        "status": "done" if completed else "running"})
         elif item_type == "SubAgentActivity":
             thread = item.get("agent_thread_id") or raw_id
-            existing = self.index.get("cx-agent:%s" % thread)
+            existing = self._item("cx-agent:%s" % thread)
             status = "running" if item.get("kind") in ("started", "spawned") else "done"
             if existing is not None:
                 self._touch(existing, status=status)
@@ -1809,7 +1867,7 @@ class Reader:
                 self._add({"id": uid, "kind": "tool", "at": at, "name": "exec",
                            "category": "command", "title": _first_line(script, 400),
                            "detail": clip(script, DETAIL_LIMIT), "status": "running"})
-            elif uid not in self.index:
+            elif uid not in self._positions:
                 self._add({"id": uid, "kind": "tool", "at": at,
                            "name": payload.get("name") or "tool", "category": "other",
                            "title": payload.get("name") or "tool",
@@ -1821,7 +1879,7 @@ class Reader:
                        "detail": clip(payload.get("arguments") or "", DETAIL_LIMIT),
                        "status": "running"})
         elif call_type in ("custom_tool_call_output", "function_call_output"):
-            item = self.index.get(uid)
+            item = self._item(uid)
             if item is None:
                 return
             output = payload.get("output")
@@ -2126,7 +2184,7 @@ def _unread(reader, path):
     except OSError:
         return 0
     # A reader that has not read yet starts where it was made to.
-    same = reader.identity in (None, (stat.st_dev, stat.st_ino))
+    same = reader.identity in (None, reader._identity(stat))
     return stat.st_size - (reader.offset if same else 0)
 
 
@@ -2268,7 +2326,7 @@ def _harness_transcript(meta, run_dir=None):
     if not os.path.isdir(os.path.join(run_dir, headless_session.STATE_DIR)):
         return None
     harness = harness_of(meta)
-    module = harnesses.get(harness)
+    module = harnesses.reader(harness)
     try:
         path = Path(module.sync_transcript(run_dir) if module is not None
                     else headless_session.harness_transcript(run_dir, harness))
@@ -2333,7 +2391,7 @@ def search_transcripts(meta, run_dir):
     return found
 
 
-def message_texts(harness, path, resume=None):
+def message_texts(harness, path, resume=None, *, user_only=False):
     """(texts, resume) for a transcript: the text of each message the user
     and the agent wrote, as Chat shows them, read from ``resume`` (what the
     last call returned) to the end. A different file under the same path
@@ -2345,7 +2403,7 @@ def message_texts(harness, path, resume=None):
         pass
     texts = []
     for item in reader.items:
-        if item.get("kind") in ("user", "assistant"):
+        if item.get("kind") == "user" or (not user_only and item.get("kind") == "assistant"):
             texts.extend(text for text in (item.get("text"), (item.get("promptFile") or {}).get("body"))
                          if isinstance(text, str) and text.strip())
     return texts, [list(reader.identity or ()), reader.offset]
@@ -2735,7 +2793,7 @@ def worker_usage(meta):
                 calls.append((key, entry))
         return {"model": _model(meta, reader), "effort": _effort(meta, reader)["level"],
                 "updatedAt": reader.summary.updated, "calls": calls, "more": reader.behind,
-                "stamp": reader.summary_stamp}
+                "stamp": reader.read_stamp}
 
 
 def mcp_calls(meta, server):
@@ -2750,7 +2808,7 @@ def mcp_calls(meta, server):
     reader = _reader(harness, transcript)
     with reader.lock:
         reader.poll()
-        return ([{**call, "status": (reader.index.get("tool:" + tool_id) or {}).get("status")}
+        return ([{**call, "status": (reader._item("tool:" + tool_id) or {}).get("status")}
                  for tool_id, call in reader.mcp_calls.items() if call["server"] in names], reader.behind)
 
 
@@ -2779,17 +2837,19 @@ def image_referenced_by_session(meta, path):
 def _named_paths(text, image):
     """Paths an assistant message names. An image needs an image embed or an
     image file in a code span; any file may also be a link or a bare path."""
-    for match in re.finditer(r"(?<!`)(`+)((?:/|~/)[^`\r\n]+)\1(?!`)", text):
-        if not image or re.search(r"\.(?:png|jpe?g|webp|gif|bmp|avif)$", match[2], re.I):
-            yield match[2]
-    embed = r"!" if image else r"!?"
-    for match in re.finditer(embed + r'\[(?:\\.|[^\]\\])*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+"[^"\r\n]*")?\s*\)', text):
-        source = match[1] or match[2]
-        if source.lower().startswith("file://"):
-            url = urllib.parse.urlsplit(source)
-            source = urllib.parse.unquote(url.path) if url.netloc in ("", "localhost") else ""
-        yield source
-    if not image:
+    if "`/" in text or "`~/" in text:
+        for match in re.finditer(r"(?<!`)(`+)((?:/|~/)[^`\r\n]+)\1(?!`)", text):
+            if not image or re.search(r"\.(?:png|jpe?g|webp|gif|bmp|avif)$", match[2], re.I):
+                yield match[2]
+    if "](" in text:
+        embed = r"!" if image else r"!?"
+        for match in re.finditer(embed + r'\[(?:\\.|[^\]\\])*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+"[^"\r\n]*")?\s*\)', text):
+            source = match[1] or match[2]
+            if source.lower().startswith("file://"):
+                url = urllib.parse.urlsplit(source)
+                source = urllib.parse.unquote(url.path) if url.netloc in ("", "localhost") else ""
+            yield source
+    if not image and "/" in text:
         for match in re.finditer(r"(?<![\w`/~:.])((?:~/|/)[^\s`<>()\[\]\"']+)", text):
             yield match[1].rstrip(".,;:!?")
 
@@ -2829,7 +2889,7 @@ def _read_transcript_image(harness, path, key):
         try:
             with _open_transcript(path) as stream:
                 info = os.fstat(stream.fileno())
-                if (info.st_dev, info.st_ino) != reader.identity:
+                if reader._identity(info) != reader.identity:
                     return None
                 stream.seek(offset)
                 record = json.loads(stream.readline(LINE_LIMIT))

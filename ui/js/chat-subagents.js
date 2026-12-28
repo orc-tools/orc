@@ -5,7 +5,8 @@ const STATES = { running: 'Running', done: 'Done', interrupted: 'Stopped', error
 
 export function subagentSummary(agents) {
   const running = agents.filter(agent => agent.status === 'running').length;
-  return `${agents.length} subagent${agents.length === 1 ? '' : 's'}${running ? ` · ${running} running` : ''}`;
+  // The phone chip shows the running count only when the whole phrase fits.
+  return `${agents.length} subagent${agents.length === 1 ? '' : 's'}${running ? ` ·\u00a0${running}\u00a0running` : ''}`;
 }
 
 export function subagentRowHtml(agent) {

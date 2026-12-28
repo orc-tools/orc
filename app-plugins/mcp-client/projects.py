@@ -71,11 +71,19 @@ class Projects:
         return {"key": key, "kind": "project" if key in repos else "folder", "name": os.path.basename(key) or key,
                 "path": shown, "servers": len(rows), "agents": found, "missing": not os.path.isdir(key)}
 
-    def listing(self) -> dict:
+    def _page(self) -> tuple[list[str], set[str], list[str], list[str]]:
+        """Orc's own projects, every folder with servers, and the folders the page shows and hides."""
         repos, added, hidden = self._state()
         folders = self.reader.folders({*repos, *added})
-        shown = [path for path in dict.fromkeys([*(path for path in repos if path in folders), *added])
-                 if path not in hidden]
+        return repos, folders, [path for path in dict.fromkeys([*(path for path in repos if path in folders), *added])
+                                if path not in hidden], hidden
+
+    def shown(self) -> list[str]:
+        """The projects on the page, Global first."""
+        return [GLOBAL, *self._page()[2]]
+
+    def listing(self) -> dict:
+        repos, folders, shown, hidden = self._page()
         waiting = [path for path in dict.fromkeys([*folders, *repos]) if path not in shown and path not in hidden]
 
         def described(keys):

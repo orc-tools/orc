@@ -34,6 +34,8 @@ PROBE_SECONDS = 20
 _provider_lock = KeyedLocks()
 _CACHE = {}
 _LAST_GOOD = {}
+# An in-flight snapshot from before a sign-in cannot preview the new login.
+login_revision = object()
 # Claude reset grants come from Anthropic's usage endpoint, which rate limits
 # outside callers hard, so each sign-in is asked at most this often.
 RESET_GRANTS_SECONDS = 15 * 60
@@ -182,6 +184,10 @@ class ProbeError(Exception):
 
 class SignInError(ProbeError):
     pass
+
+
+class MissingError(ProbeError):
+    """The CLI is not on this computer, so there is no allowance to show."""
 
 
 def _terminate(process):
@@ -357,7 +363,7 @@ _INSTALL_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'agy': 'Antigravity
 def _probe(provider, account=None, **reset_options):
     executable = shutil.which(provider)
     if not executable:
-        error = SignInError if provider == 'codex' else ProbeError
+        error = SignInError if provider == 'codex' else MissingError
         raise error(f'Install {_INSTALL_NAMES.get(provider, provider)} and sign in to see your allowance.')
     env = os.environ.copy()
     if provider == 'agy':
@@ -691,6 +697,9 @@ def read_provider(provider, refresh=False, account=None):
         except SignInError as error:
             signed_out = True
             failure = str(error)
+        except MissingError as error:
+            result['missing'] = True
+            failure = str(error)
         except ProbeError as error:
             failure = str(error)
         except (OSError, ValueError, TypeError):
@@ -729,12 +738,14 @@ def cached_windows(provider, account=None, max_age=CACHE_SECONDS):
 
 def invalidate(provider, account=None):
     """Drop cached usage for one login after Orc signs it in or out."""
+    global login_revision
     if account in (claude_accounts.DEFAULT, codex_accounts.DEFAULT):
         account = None
     key = f'{provider}:{account}' if account else provider
     with _provider_lock(key):
         _CACHE.pop(key, None)
         _LAST_GOOD.pop(key, None)
+        login_revision = object()
 
 
 def _reset_outcome(result):
@@ -860,11 +871,25 @@ def _codex_sign_in(account=None, home=None):
 
 def codex_session_owner():
     """Identity used by Codex's local thread index for the current login."""
-    auth = _codex_sign_in().get('https://api.openai.com/auth')
-    if isinstance(auth, dict):
-        account, user = auth.get('chatgpt_account_id'), auth.get('chatgpt_user_id')
-        if all(isinstance(value, str) and value for value in (account, user)):
-            return Path(os.environ.get('CODEX_HOME') or Path.home() / codex_accounts.DEFAULT).resolve(), account, user
+    owner = _codex_owner(_codex_sign_in())
+    if owner:
+        return Path(os.environ.get('CODEX_HOME') or Path.home() / codex_accounts.DEFAULT).resolve(), *owner
+
+
+def _codex_owner(claims):
+    """The (account, user) a Codex token belongs to, or None. Unlike ``sub``,
+    these stay the same when one person signs in by passkey, Google or password."""
+    auth = claims.get('https://api.openai.com/auth')
+    owner = (auth.get('chatgpt_account_id'), auth.get('chatgpt_user_id')) if isinstance(auth, dict) else ()
+    return owner if owner and all(isinstance(value, str) and value for value in owner) else None
+
+
+def _codex_login(account=None):
+    """A hash that tells whether two computers use one Codex login, or None.
+    The auto-reset ``account`` hash cannot: it holds ``sub``, and it names the
+    saved opt-in, so it has to stay as it is."""
+    owner = _codex_owner(_codex_sign_in(account) if account else _codex_sign_in())
+    return hashlib.sha256(json.dumps(['codex', *owner]).encode()).hexdigest() if owner else None
 
 
 def _claude_reset_account(account=None):
@@ -1110,7 +1135,7 @@ class CodexAutoReset:
         state = self._state(account)
         enabled = state.get('enabled') is True
         outcome = state['attempt'].get('outcome') if enabled else None
-        return {'account': account, 'enabled': enabled, 'outcome': outcome}
+        return {'account': account, 'enabled': enabled, 'outcome': outcome, 'login': _codex_login(account_name)}
 
     def statuses(self):
         out = {}
@@ -1124,18 +1149,16 @@ class CodexAutoReset:
 
     def set_enabled(self, account, enabled):
         with self._lock:
-            matched = any(
-                _codex_reset_account(None if folder == codex_accounts.DEFAULT else folder)[1] == account
-                for folder in codex_accounts.available()
-            )
-            if not account or not matched:
+            names = [None if folder == codex_accounts.DEFAULT else folder for folder in codex_accounts.available()]
+            matched = [name for name in names if account and _codex_reset_account(name)[1] == account]
+            if not matched:
                 raise ValueError('The Codex sign-in changed. Refresh usage and try again.')
             state = self._state(account)
             self._save(account, {**state, 'enabled': enabled})
-            outcome = state['attempt'].get('outcome') if enabled else None
+            saved = self.status(matched[0])
         if enabled:
             self._wake.set()
-        return {'account': account, 'enabled': enabled, 'outcome': outcome}
+        return saved
 
     def _save(self, account, state):
         self.directory.mkdir(parents=True, exist_ok=True)

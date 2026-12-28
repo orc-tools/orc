@@ -49,7 +49,7 @@ ORC_SKILL = ORC_ROOT / "skills" / "orc" / "SKILL.md"
 # scans ui/ and app-plugins/ to keep it complete.
 CODEX_APP_SERVER_METHODS = (
     "account/rateLimitResetCredit/consume", "account/rateLimits/read", "account/read", "initialize", "model/list",
-    "skills/list", "thread/loaded/list", "thread/read", "thread/resume", "thread/turns/list",
+    "skills/list", "thread/loaded/list", "thread/read", "thread/turns/list",
     "turn/interrupt", "turn/start", "turn/steer",
 )
 CODEX_APP_SERVER_NOTIFICATIONS = ("initialized",)
@@ -222,9 +222,6 @@ for name, (reader, *args) in json.loads(sys.argv[2]).items():
         elif reader == "skills":
             import chat_skills
             results[name] = chat_skills.catalog({"harness": "codex", "repoPath": args[0]})
-        elif reader == "launch_args":
-            import codex_rpc
-            results[name] = codex_rpc.launch_args()
     except Exception as error:
         results[name] = {"crash": "%s: %s" % (type(error).__name__, error)}
 sys.stdout.write("\n" + json.dumps(results) + "\n")
@@ -651,10 +648,10 @@ def skill_launch_failures(s):
 # ---------- the app server ----------
 
 def app_server_session_failures(s):
-    """A thread opened in the app server by ``codex --remote ... resume``,
-    as a Codex terminal Orc launches opens it, then the calls Orc makes on the
-    control socket with the params it sends, steering and interrupting a held
-    turn, and model discovery through the socket."""
+    """A thread opened in the app server by ``codex --remote ... resume``, as
+    a Codex terminal opens it, then the calls Orc makes on the control socket
+    with the params it sends, steering and interrupting a held turn, and model
+    discovery through the socket."""
     run_dir = s.run_dir()
     s.server.script.put(("text", "Ready."))
     failed = turn_failure("A Codex turn", s.turn(run_dir, "Get ready."))
@@ -668,10 +665,8 @@ def app_server_session_failures(s):
     if codex_rpc.thread_status(s.home, thread, for_completion=True) != "notLoaded":
         return ["Orc's thread status could not read a closed Codex thread through thread/read, so Orc cannot tell "
                 "whether a Codex terminal is still running"]
-    launch = s.orc(args=["launch_args"])["args"]
-    if _crash(launch):
-        return ["Orc's Codex launch arguments stopped: " + _crash(launch)]
-    terminal = _Terminal([s.binary, *launch, "-c", "analytics.enabled=false", "resume", thread],
+    terminal = _Terminal([s.binary, "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
+                          "--remote", "unix://" + str(s.socket), "resume", thread],
                          {**s.env, "TERM": "xterm-256color"}, str(s.work))
     try:
         return _remote_failures(s, thread) + _model_failures(s.orc(models=["models"])["models"], "on the control socket")
@@ -685,7 +680,7 @@ def _remote_failures(s, thread):
         while thread not in (s.call("thread/loaded/list", {"limit": 256, "cursor": None}).get("data") or []):
             if time.monotonic() > deadline:
                 return ["`codex --remote unix://... resume` did not open the thread in the running app server, so Orc "
-                        "cannot steer, answer or stop a Codex terminal it launched"]
+                        "cannot steer, answer or stop a run in a Codex terminal"]
             time.sleep(0.05)
         if thread not in codex_rpc.loaded_threads(s.home):
             return ["Orc's loaded-thread reader did not parse Codex's thread/loaded/list reply"]
@@ -693,10 +688,6 @@ def _remote_failures(s, thread):
         if read.get("id") != thread or read.get("canAcceptDirectInput") is not True:
             return ["Codex's thread/read no longer says an open thread canAcceptDirectInput, so Orc refuses to send "
                     "chat messages to a Codex terminal"]
-        config = codex_rpc.scoped_thread_params(["-c", "check_for_update_on_startup=false"], str(s.work))["config"]
-        resumed = s.call("thread/resume", {"threadId": thread, "excludeTurns": True, "config": config})
-        if resumed.get("thread", {}).get("id") != thread:
-            return ["Codex's thread/resume reply no longer names the thread, which Orc's scoped resume relies on"]
         return _turn_failures(s, thread)
     except codex_rpc.RpcTimeout as error:
         return ["A call Orc makes on Codex's control socket timed out: %s" % error]

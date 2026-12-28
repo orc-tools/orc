@@ -1,9 +1,11 @@
+import { machinePicker, missingMachines, readReport, reportMachines } from './activity-machines.js';
+import { linkedId } from './linked-runs.js';
 import { normPath } from './config-data.js';
 import { $, announce, esc, isConflictResolutionPending, isQuestionRun, runs } from './core.js';
 import { costCurrency, exchangeRate, formatCostNow, formatWholeCostNow } from './currency.js';
 import { runProject, runProjectPath } from './filters.js';
 import { effortLabel } from './launch-options.js';
-import { modelLabel } from './run-presentation.js';
+import { modelLabel, recordedModel } from './run-presentation.js';
 import { prefillNewConversation } from './panel-navigation.js';
 import { checkFigures, checkRows, checkSamples, checkSpend, slowerChecks } from './activity-checks-model.js';
 import { readActivityCache, writeActivityCache } from './activity-cache.js';
@@ -18,11 +20,19 @@ const PENDING_POLL_MS = 150;
 // A finished run's cost never changes and a live one's grows slowly, so the
 // runs poll asks for costs again only this often.
 const COSTS_EVERY_MS = 60000;
+const LINKED_EVERY_MS = 15000;
 const HOVER_REACH_PX = 26;
+// The charts' own heights. On a wide page the two rows share what the window
+// has left, so Overview fits a laptop window without a scroll. In a shorter
+// window When you worked gives up height first: at its usual height the lower
+// row still has room for the run counts under six names.
+const PLOT_HEIGHTS = { rhythm: { usual: 320, least: 236, most: 440 }, lower: { usual: 236, least: 190, most: 320 } };
 const PHONE_WIDTH = 620;
 // The costs column sits beside When you worked only while the chart keeps its
 // legend on one line; in a narrower page it drops below.
 const BESIDE_WIDTH = 1040;
+// Below this the headline figures stand two to a row.
+const FIGURES_WIDTH = 760;
 const DAY_BARS = 26;
 const HOUR_BARS = 44;
 const NODE = 8;
@@ -30,8 +40,10 @@ const DIAMOND = 5;
 
 let active = false;
 let view = null;
-let timingRows = [];
-let costRuns = {};
+let machines = [];
+let machineId = '';
+const sources = new Map();
+let times, costs, checkTimes;
 let filters = { range: '7d', project: '', outcome: '', model: '', effort: '', day: null };
 let group = 'model';
 let breakdownGroup = 'project';
@@ -77,19 +89,6 @@ function effortOf(effort) {
   const label = effortLabel(key);
   if (!label) return { key: 'unknown', label: 'Effort not recorded' };
   return { key, label };
-}
-
-// The model the run recorded for its own orchestrator, newest first.
-function recordedModel(meta) {
-  const launch = typeof meta.launchModel === 'string' ? meta.launchModel.trim() : '';
-  if (launch && !['unknown', '<synthetic>', 'claude-code', 'inherited'].includes(launch)) return launch;
-  const recorded = meta.subagentModels && typeof meta.subagentModels === 'object' ? Object.values(meta.subagentModels) : [];
-  for (const entries of recorded.reverse()) {
-    const list = Array.isArray(entries) ? entries : [entries];
-    const own = list.findLast(entry => entry?.role === 'orchestrator' && entry.model && entry.model !== 'unknown');
-    if (own) return own.model;
-  }
-  return meta.launchModel || meta.orchestratorModel || meta.model || '';
 }
 
 function outcomeOf(run) {
@@ -141,15 +140,31 @@ function adoptTiming(timing, row) {
   };
 }
 
-// A run's cost at API prices, in all and by model, from /api/costs.
-function withCost(row) {
-  const cost = costRuns[row.id];
-  return cost ? { ...row, cost: cost.cost, costModels: cost.models } : row;
+function reportRows() {
+  const listed = [], timed = [], prices = new Map();
+  checkRaw = [];
+  for (const { machine, list, times, costs, checks } of selectedSources()) {
+    if (list && (!list.loaded || list.failure)) continue;
+    const key = id => machine.current ? id : linkedId(machine.peerId || machine.id, id);
+    for (const run of machine.current ? runs : list.rows) {
+      const row = listedRow(run);
+      if (row) listed.push({ ...row, id: key(row.id) });
+    }
+    for (const row of times.rows) timed.push({ ...row, id: key(row.id) });
+    for (const [id, price] of Object.entries(costs.rows)) prices.set(key(id), price);
+    if (tab === 'verification') {
+      for (const row of checks.rows) checkRaw.push({ ...row, runId: key(row.runId) });
+    }
+  }
+  return joinRows(listed, timed, adoptTiming).map(row => {
+    const cost = prices.get(row.id);
+    return cost ? { ...row, cost: cost.cost, costModels: cost.models } : row;
+  });
 }
 
 function compute() {
   const now = new Date();
-  const joined = joinRows(runs.map(listedRow).filter(Boolean), timingRows, adoptTiming).map(withCost);
+  const joined = reportRows();
   const startHour = dayStartHour(joined);
   const placed = placeRows(joined, startHour);
   const span = rangeSpan(filters.range, placed, now, startHour);
@@ -158,7 +173,7 @@ function compute() {
   const before = filters.day === null ? previousSpan(filters.range, span) : null;
   const earlier = before ? inSpan(placed, before).filter(row => matches(row, filters)) : null;
   // One picked day has no daily average to give.
-  const spend = costFigures(lit, earlier, filters.day === null ? span.days : 1);
+  const spend = costFigures(lit, earlier, filters.day === null ? span.days : 1, span);
   const earlierAll = before ? inSpan(placed, before) : null;
   const next = { any: placed.length > 0, startHour, span, scoped, lit, earlierAll, figures: figures(lit, earlier, span), spend };
   if (tab === 'verification') next.checks = computeChecks(placed, next, before);
@@ -194,50 +209,62 @@ function computeChecks(placed, next, before) {
 function signature(next) {
   let hash = 0;
   const add = text => { for (let index = 0; index < text.length; index++) hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0; };
-  for (const row of next.scoped) add(`${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}${row.cost ?? ''}`);
+  // The figures print the period before too, so a change there also repaints.
+  for (const row of [...next.scoped, ...(next.earlierAll || [])]) add(`${row.id}${row.outcome}${row.seconds ?? ''}${row.model.key}${row.cost ?? ''}`);
   if (next.checks) for (const item of checkRaw) add(`${item.runId}${item.id}${item.status}${item.at}${item.seconds ?? ''}`);
-  return JSON.stringify([filters, group, tab, breakdownGroup, pickedCheck, next.checks ? [next.checks.count, next.checks.figures.time.value, next.checks.picked?.key ?? null] : null, next.span, next.startHour, next.scoped.length, hash,
+  return JSON.stringify([machines, machineId, machineStatus(), filters, group, tab, breakdownGroup, pickedCheck, next.checks ? [next.checks.count, next.checks.figures.time.value, next.checks.picked?.key ?? null] : null, next.span, next.startHour, next.scoped.length, hash,
     ...[times, costs, checkTimes].flatMap(feed => [feed.pending, feed.failure, feedReady(feed)]), costCurrency(), exchangeRate()?.usdToGbp ?? null]);
 }
 
 // ---- headline figures ----
 
-function deltaHtml(change, { goodWhen = '', unit = '%' } = {}) {
+// Past ten times over, the percentage is noise: 4 runs to 297 is "up from 4",
+// not "7325%".
+const NOISY_CHANGE = 1000;
+
+// A figure's change and the value it changed from. The heading says once
+// which period that was.
+function deltaHtml(change, from, { goodWhen = '', unit = '%' } = {}) {
   if (change === null) return '';
-  if (!change) return '<span class="act-delta">Level</span> with';
+  if (!change) return `<span class="act-delta">Level</span> with ${esc(from)}`;
   const up = change > 0;
   const tone = goodWhen ? (goodWhen === (up ? 'up' : 'down') ? ' good' : ' bad') : '';
-  return `<span class="act-delta${tone}"><span class="act-delta-arrow" aria-hidden="true">${up ? '▲' : '▼'}</span><span class="sr-only">${up ? 'Up' : 'Down'} </span>${Math.abs(change)}${unit}</span> vs`;
+  const word = up ? 'Up' : 'Down';
+  const amount = Math.abs(change) >= NOISY_CHANGE ? word : `<span class="sr-only">${word} </span>${Math.abs(change)}${unit}`;
+  return `<span class="act-delta${tone}"><span class="act-delta-arrow" aria-hidden="true">${up ? '▲' : '▼'}</span>${amount}</span> from ${esc(from)}`;
 }
 
 function sparkHtml(values) {
   const paths = sparkPaths(values, 84, 26);
-  if (!paths) return '<svg class="act-spark" viewBox="0 0 84 26" aria-hidden="true"></svg>';
-  return `<svg class="act-spark" viewBox="0 0 84 26" aria-hidden="true"><path class="act-spark-area" d="${paths.area}"/><path class="act-spark-line" d="${paths.line}"/><circle class="act-spark-end" cx="${f(paths.lastX)}" cy="${f(paths.lastY)}" r="2.5"/></svg>`;
+  if (!paths) return '';
+  // A dot no length long stays round however far the trend is squeezed.
+  const end = `M${f(paths.lastX)} ${f(paths.lastY)}h.01`;
+  return `<svg class="act-spark" viewBox="0 0 84 26" preserveAspectRatio="none" aria-hidden="true"><path class="act-spark-area" d="${paths.area}"/><path class="act-spark-line" d="${paths.line}"/><path class="act-spark-ring" d="${end}"/><path class="act-spark-end" d="${end}"/></svg>`;
 }
 
 function figureHtml(label, value, aside, foot, trend) {
   return `<div class="act-figure"><div class="act-figure-label">${label}</div>
-    <div class="act-figure-value">${esc(value)}${aside ? `<small>${esc(aside)}</small>` : ''}</div>
-    <div class="act-figure-foot">${foot}</div>${sparkHtml(trend)}</div>`;
+    <div class="act-figure-line"><div class="act-figure-value">${esc(value)}${aside ? `<small>${esc(aside)}</small>` : ''}</div>${sparkHtml(trend)}</div>
+    <div class="act-figure-foot">${foot}</div></div>`;
 }
 
-// A change set against the period before, or `otherwise` with none to compare.
-function versus(delta, otherwise) {
-  return delta && filters.range !== 'all' ? `${delta} the ${rangeOf().label} before` : otherwise;
-}
+const percent = share => `${Math.round(share * 100)}%`;
 
-function figuresHtml(data) {
+function figuresHtml(data, spend) {
   const reading = !feedReady(times);
   const timedFoot = count => reading ? 'Reading run times…' : `Across ${plural(count, 'timed run')}`;
+  const costFoot = spend.priced ? 'At API prices' : costs.failure ? 'Could not be read'
+    : !feedReady(costs) || costs.pending ? 'Reading run costs…' : 'None recorded';
   return `<section class="act-figures" aria-label="Headline figures">
-    ${figureHtml('Runs', String(data.runs.value), '', versus(deltaHtml(data.runs.change), `Across ${plural(new Set(state.lit.map(row => row.project.key)).size, 'project')}`), data.runs.trend)}
-    ${figureHtml('Finished', String(data.finished.value), data.runs.value ? `${Math.round(data.finished.share * 100)}%` : '',
-      versus(deltaHtml(data.finished.change, { goodWhen: 'up', unit: ' pts' }), 'Merged or completed'), data.finished.trend)}
+    ${figureHtml('Runs', String(data.runs.value), '', deltaHtml(data.runs.change, String(data.runs.before)) || `Across ${plural(new Set(state.lit.map(row => row.project.key)).size, 'project')}`, data.runs.trend)}
+    ${figureHtml('Finished', String(data.finished.value), data.runs.value ? percent(data.finished.share) : '',
+      deltaHtml(data.finished.change, percent(data.finished.before), { goodWhen: 'up', unit: Math.abs(data.finished.change) === 1 ? ' pt' : ' pts' }) || 'Merged or completed', data.finished.trend)}
     ${figureHtml('Agent time', data.agentTime.timed ? formatTotal(data.agentTime.value) : '—', '',
-      versus(deltaHtml(data.agentTime.change), timedFoot(data.agentTime.timed)), data.agentTime.trend)}
+      deltaHtml(data.agentTime.change, formatTotal(data.agentTime.before)) || timedFoot(data.agentTime.timed), data.agentTime.trend)}
     ${figureHtml('Typical run', data.typical.timed ? formatDuration(data.typical.value) : '—', '',
-      versus(deltaHtml(data.typical.change, { goodWhen: 'down' }), reading ? 'Reading run times…' : 'Median working time'), data.typical.trend)}
+      deltaHtml(data.typical.change, formatDuration(data.typical.before), { goodWhen: 'down' }) || (reading ? 'Reading run times…' : 'Median working time'), data.typical.trend)}
+    ${figureHtml('Cost', spend.priced ? costText(spend.total) : '—', '',
+      (spend.priced ? deltaHtml(spend.change, costText(spend.before), { goodWhen: 'down' }) : '') || costFoot, spend.trend)}
   </section>`;
 }
 
@@ -264,6 +291,13 @@ function summaryText() {
   const projects = new Set(lit.map(row => row.project.key)).size;
   const dates = `${dayLabel(span.start)} to ${dayLabel(span.end - 1)}`;
   return `${plural(lit.length, 'run')} across ${plural(projects, 'project')}, ${dates}`;
+}
+
+// The period every change on the page is measured against.
+function againstText() {
+  if (filters.range === 'all' || filters.day !== null || !state.earlierAll?.length) return '';
+  const { label } = rangeOf();
+  return `, compared with the ${label === '1 year' ? 'year' : label} before`;
 }
 
 function legendHtml() {
@@ -311,19 +345,16 @@ function costsHtml(data) {
     const empty = !feedReady(costs) ? 'Reading run costs…' : costs.pending || costs.failure ? '' : 'No cost is recorded for these runs.';
     return `${open}${head}${status}${empty ? `<p class="act-plot-empty">${empty}</p>` : ''}</section>`;
   }
-  const typical = `${costText(data.typical)} for a typical run${data.perDay === null ? '' : `, ${costText(data.perDay)} a day`}`;
   const models = data.models.map(item => `<li><span>${esc(modelOf(item.key).label)}</span><b>${costText(item.cost)}</b><div class="act-cost-bar" aria-hidden="true"><i style="width:${f(item.share * 100)}%"></i></div></li>`).join('');
   const more = data.otherModels ? `<li><span>${plural(data.otherModels, 'other model')}</span><b>${costText(data.otherCost)}</b></li>` : '';
-  const delta = versus(deltaHtml(data.change, { goodWhen: 'down' }), '');
   return `${open}${head}
-    <div class="act-cost-total">${costText(data.total)}</div>
-    ${delta ? `<div class="act-cost-foot">${delta}</div>` : ''}
-    <div class="act-cost-foot">${typical}</div>
-    <p class="act-cost-group" id="act-cost-models">By model</p>
-    <ul class="act-cost-list" aria-labelledby="act-cost-models">${models}${more}</ul>
+    <ul class="act-cost-list" aria-label="Cost by model">${models}${more}</ul>
     ${status}
-    <div class="act-cost-top"><p class="act-cost-group">Most expensive run</p>
-      <a href="#${encodeURIComponent(data.top.id)}" data-focus="cost:top"><span>${esc(data.top.title)}</span><b>${costText(data.top.cost)}</b></a></div>
+    <div class="act-cost-notes"><ul class="act-cost-list" aria-label="Cost by run">
+      <li><span>A typical run</span><b>${costText(data.typical)}</b></li>
+      ${data.perDay === null ? '' : `<li><span>A day, on average</span><b>${costText(data.perDay)}</b></li>`}
+      <li class="act-cost-top"><span>Most expensive run</span><b>${costText(data.top.cost)}</b>
+        <a href="${esc(runHref(data.top))}" data-focus="cost:top">${esc(data.top.title)}</a></li></ul></div>
   </section>`;
 }
 
@@ -334,16 +365,16 @@ function emptyHtml() {
 
 function tabsHtml() {
   return `<div class="act-tabs" role="tablist" aria-label="Activity views">${TABS.map(item =>
-    `<button type="button" role="tab" id="act-tab-${item.key}" class="act-tab" data-tab="${item.key}" aria-selected="${tab === item.key}" aria-controls="act-tabpanel" tabindex="${tab === item.key ? 0 : -1}">${item.label}</button>`).join('')}</div>`;
+    `<button type="button" role="tab" id="act-tab-${item.key}" class="act-tab" data-tab="${item.key}" data-focus="tab:${item.key}" aria-selected="${tab === item.key}" aria-controls="act-tabpanel" tabindex="${tab === item.key ? 0 : -1}">${item.label}</button>`).join('')}</div>`;
 }
 
 function overviewHtml() {
-  const dayNote = state.startHour ? ` A day runs from ${clockLabel(state.startHour)}, so a late night stays with the day it began.` : '';
-  return `${figuresHtml(state.figures)}
+  const dayNote = state.startHour ? ` Days run from ${clockLabel(state.startHour)}, so a late night stays with the day it began.` : '';
+  return `${figuresHtml(state.figures, state.spend)}
     <div class="act-lead">
     <section class="act-panel act-rhythm" aria-labelledby="act-rhythm-title">
-      <div class="act-panel-head"><div><h3 id="act-rhythm-title">When you worked</h3>
-        <p class="act-hint">One mark per run, by day and time of day. A bigger dot worked longer, and a ring is a question.${dayNote}</p></div>${legendHtml()}</div>
+      <div class="act-panel-head"><h3 id="act-rhythm-title">When you worked</h3>${legendHtml()}</div>
+      <p class="act-hint act-hint-wide">Each dot is a run: a bigger one worked longer, and a ring is a question.${dayNote}</p>
       <div class="act-plot" id="act-rhythm" data-plot="rhythm" data-focus="plot:rhythm" tabindex="0" role="group" aria-label="${esc(`${plural(state.lit.length, 'run')} by day and time of day. Left and right arrows step through the runs, Enter opens one.`)}"></div>
     </section>
     ${costsHtml(state.spend)}
@@ -356,7 +387,7 @@ function overviewHtml() {
       </section>
       <section class="act-panel act-pace" aria-labelledby="act-pace-title">
         <div class="act-panel-head"><div><h3 id="act-pace-title">How long runs took</h3>
-          <p class="act-hint">Working time of each finished run, with the median and the middle half of each row.</p></div>
+          <p class="act-hint">Each finished run, with its row's median and middle half.</p></div>
           <orc-segmented id="act-group" label="Group run times by" value="${group}">${GROUPS.map(item => `<button type="button" value="${item.key}">${item.label}</button>`).join('')}</orc-segmented></div>
         <p id="act-status" class="act-status" role="status">${statusHtml()}</p>
         <div class="act-plot" id="act-pace" data-plot="pace" data-focus="plot:pace" tabindex="0" role="group" aria-label="Working time of finished runs. Left and right arrows step through the runs, Enter opens one."></div>
@@ -370,20 +401,46 @@ function tabContext() {
     state, filters, matches, breakdownGroup, pickedCheck, sweep, checks: state.checks,
     breakdown: state.breakdown,
     rangeLabel: rangeOf().label, timesLoaded: feedReady(times), checksLoaded: feedReady(checkTimes),
-    slices: trendSlices(state.span), dayLabel, clip, costText, deltaHtml, versus, figureHtml,
+    slices: trendSlices(state.span), dayLabel, clip, costText, deltaHtml, figureHtml,
     statusHtml, checkStatusHtml: () => feedStatusHtml(checkTimes, 'checks', 'more run'),
   };
 }
 
+function runOwner(row) {
+  return machines.find(item => item.current ? !row.id.startsWith('@') : row.id.startsWith(linkedId(item.peerId || item.id, '')));
+}
+
+function runHref(row) {
+  const machine = runOwner(row);
+  // A Connect host without a local link certificate has no peer route.
+  if (machine?.connect && !machine.current && !/^[0-9a-f]{16}$/.test(machine.peerId)) {
+    return new URL('#' + encodeURIComponent(row.id.slice(row.id.indexOf(':') + 1)), machine.href).href;
+  }
+  return '#' + encodeURIComponent(row.id);
+}
+
+function machineStatus() {
+  const selected = machines.filter(item => !machineId || item.id === machineId);
+  const missing = selected.filter(item => item.unavailable || sources.get(item.id)?.list?.failure);
+  if (missing.length) return missingMachines(missing);
+  return selected.some(item => !item.current && !sources.get(item.id)?.list.loaded) ? 'Reading runs…' : '';
+}
+
 function pageHtml() {
+  const status = machineStatus();
+  const retry = selectedSources().some(source => source.list?.failure)
+    ? '<button type="button" class="settings-btn-inline" data-retry="machines" data-focus="retry:machines">Try again</button>' : '';
+  const title = `<h2 tabindex="-1" data-focus="heading">Activity</h2>${machinePicker('act-machine', machines, machineId)}
+    ${status ? `<span class="settings-hint" role="status">${esc(status)} ${retry}</span>` : ''}`;
   if (!state.any) {
-    return `<div class="act"><header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2></div></header>${firstRunHtml()}</div>`;
+    return `<div class="act"><header class="act-head">${title}</header>${status ? '' : firstRunHtml()}</div>`;
   }
   const rangeControl = `<orc-segmented id="act-range" label="Date range" value="${filters.range}">${
     RANGES.map(range => `<button type="button" value="${range.key}">${range.label}</button>`).join('')}</orc-segmented>`;
   const ask = state.scoped.length ? '<button type="button" class="settings-btn-inline act-ask" data-ask data-focus="ask">Ask about these numbers</button>' : '';
-  const head = `<header class="act-head"><div class="act-title"><h2 tabindex="-1" data-focus="heading">Activity</h2>
-      <p class="act-sub"><span id="act-summary">${state.scoped.length ? esc(summaryText()) : ''}</span>${chipsHtml()}</p></div>${rangeControl}</header><div class="act-bar">${tabsHtml()}${ask}</div>`;
+  const head = `<header class="act-head">${title}
+      <p class="act-sub"><span><span id="act-summary">${state.scoped.length ? esc(summaryText()) : ''}</span>${state.scoped.length ? againstText() : ''}</span>${chipsHtml()}</p></header>
+    <div class="act-bar">${tabsHtml()}<div class="act-controls">${rangeControl}${ask}</div></div>`;
   if (!state.scoped.length) return `<div class="act">${head}<div id="act-tabpanel" role="tabpanel" aria-labelledby="act-tab-${tab}">${emptyHtml()}</div></div>`;
   const body = tab === 'breakdown' ? breakdownHtml(tabContext()) : tab === 'verification' ? verificationHtml(tabContext()) : overviewHtml();
   return `<div class="act">${head}
@@ -394,10 +451,8 @@ function pageHtml() {
 
 // ---- when you worked ----
 
-function rhythmSvg(width) {
+function rhythmSvg(width, height) {
   const phone = width < PHONE_WIDTH;
-  // Tall enough that the costs column beside it leaves no gap under the chart.
-  const height = phone ? 250 : 320;
   const box = { left: 42, right: width - (phone ? 6 : HOUR_BARS + 16), top: DAY_BARS + 12, bottom: height - 22 };
   const layout = rhythmLayout(state.scoped, state.span, state.startHour, box, row => matches(row, filters));
   const gap = layout.column > 7 ? 2 : layout.column > 3 ? 1 : 0;
@@ -450,8 +505,7 @@ function clip(label, room) {
   return `${cut.trimEnd()}…`;
 }
 
-function flowSvg(width) {
-  const height = 236;
+function flowSvg(width, height) {
   const rows = state.scoped.filter(row => matches(row, filters, ['project', 'outcome']));
   if (!rows.length) {
     plots.flow = null;
@@ -488,7 +542,7 @@ function flowSvg(width) {
 
 // ---- how long runs took ----
 
-function paceSvg(width) {
+function paceSvg(width, height) {
   const facet = group;
   const rows = state.scoped.filter(row => matches(row, filters, [facet]));
   const timed = rows.filter(row => row.seconds > 0);
@@ -497,7 +551,7 @@ function paceSvg(width) {
     return `<p class="act-plot-empty">${!feedReady(times) ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
   }
   const lanesCount = Math.min(6, new Set(timed.map(row => row[facet].key)).size);
-  const rowHeight = Math.max(28, Math.min(46, Math.floor(208 / lanesCount)));
+  const rowHeight = Math.max(27, Math.min(height > PLOT_HEIGHTS.lower.usual ? 64 : 46, Math.floor((height - 28) / lanesCount)));
   const labelRoom = Math.min(160, Math.max(96, width * 0.3));
   const box = { left: labelRoom + 12, right: width - 62, top: 2 };
   const layout = paceLayout(rows, facet, box, rowHeight);
@@ -532,8 +586,8 @@ function paceSvg(width) {
   const order = points.map((point, index) => index).filter(index => points[index].on)
     .sort((a, b) => points[a].lane - points[b].lane || points[a].row.seconds - points[b].row.seconds);
   plots.pace = { points, order, layout, facet };
-  const height = bottom + 22;
-  return `<svg class="act-chart act-pace-chart${sweep ? ' act-sweep' : ''}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="group" aria-label="Working time by ${facet}">
+  const depth = bottom + 22;
+  return `<svg class="act-chart act-pace-chart${sweep ? ' act-sweep' : ''}" width="${width}" height="${depth}" viewBox="0 0 ${width} ${depth}" role="group" aria-label="Working time by ${facet}">
     ${grid}<text class="act-tick" x="${width}" y="${bottom + 16}" text-anchor="end">median</text>${lanes}<g class="act-marks">${dots}</g>${medians.join('')}<circle class="act-ring" id="act-pace-ring"/>
   </svg>`;
 }
@@ -550,6 +604,39 @@ function drawStrips() {
   }
 }
 
+// Overview's chart heights, measured with the plots empty: what is left of the
+// window once the header, the figures and each panel's own words are counted.
+function plotHeights() {
+  const { rhythm, lower } = PLOT_HEIGHTS;
+  const root = view.querySelector('.act');
+  const [when, where, pace] = ['act-rhythm', 'act-flow', 'act-pace'].map($);
+  if (!root.classList.contains('act-wide')) return { rhythm: when.clientWidth < PHONE_WIDTH ? 250 : rhythm.usual, flow: lower.usual, pace: lower.usual };
+  for (const plot of [when, where, pace]) plot.replaceChildren();
+  // What a panel holds besides its plot: the words above it and the padding below.
+  const words = plot => {
+    const panel = plot.closest('.act-panel');
+    return plot.getBoundingClientRect().top - panel.getBoundingClientRect().top + parseFloat(getComputedStyle(panel).paddingBottom) + 1;
+  };
+  const row = plot => plot.closest('.act-panel').offsetHeight;
+  const inset = getComputedStyle(view);
+  const room = view.clientHeight - parseFloat(inset.paddingTop) - parseFloat(inset.paddingBottom);
+  const deepest = Math.max(words(where), words(pace));
+  const free = Math.floor(room - (root.offsetHeight - row(when) - row(where)) - words(when) - deepest);
+  // Never shorter than the costs column beside it, which would leave a gap under the chart.
+  const least = Math.max(rhythm.least, Math.ceil(row(when) - words(when)));
+  const spare = free - rhythm.usual - lower.usual;
+  const tall = spare < 0 ? Math.max(least, rhythm.usual + spare) : Math.max(least, Math.min(rhythm.most, rhythm.usual + Math.round(spare * 0.6)));
+  const shared = Math.max(lower.least, Math.min(lower.most, free - tall));
+  // The panel with fewer words above its chart draws a taller one, so the row ends level.
+  const own = plot => Math.floor(shared + deepest - words(plot));
+  return { rhythm: tall, flow: own(where), pace: own(pace) };
+}
+
+function markWidth(root) {
+  root.classList.toggle('act-wide', root.clientWidth >= BESIDE_WIDTH);
+  root.classList.toggle('act-narrow', root.clientWidth < FIGURES_WIDTH);
+}
+
 function drawPlots() {
   if (!view || !state?.scoped.length) return;
   if (tab !== 'overview') {
@@ -561,13 +648,17 @@ function drawPlots() {
     drawStrips();
     return;
   }
-  for (const [name, svg] of [['rhythm', rhythmSvg], ['flow', flowSvg], ['pace', paceSvg]]) {
+  // Measuring empties the plots, which would send a scrolled page to its top.
+  const top = view.scrollTop;
+  const heights = plotHeights();
+  for (const [name, svg, height] of [['rhythm', rhythmSvg, heights.rhythm], ['flow', flowSvg, heights.flow], ['pace', paceSvg, heights.pace]]) {
     const plot = $(`act-${name}`);
     if (!plot) continue;
     const width = Math.max(280, Math.floor(plot.clientWidth));
     plot.dataset.width = String(width);
-    plot.innerHTML = svg(width);
+    plot.innerHTML = svg(width, height);
   }
+  view.scrollTop = top;
 }
 
 function focusKey() {
@@ -588,6 +679,9 @@ function restoreFocus(key) {
 
 function render({ force = false } = {}) {
   if (!active || !view) return;
+  times = combinedFeed('times');
+  costs = combinedFeed('costs');
+  checkTimes = combinedFeed('checks');
   const next = compute();
   const sign = signature(next);
   if (!force && sign === painted) return;
@@ -598,22 +692,24 @@ function render({ force = false } = {}) {
   hideTip();
   view.innerHTML = pageHtml();
   const root = view.querySelector('.act');
-  root?.classList.toggle('act-wide', root.clientWidth >= BESIDE_WIDTH);
+  if (root) markWidth(root);
   drawPlots();
   sweep = false;
   view.scrollTop = top;
   restoreFocus(key);
   resizeWatch?.disconnect();
   if (root && 'ResizeObserver' in window) {
-    let width = root.clientWidth;
+    let width = root.clientWidth, height = view.clientHeight;
     resizeWatch = new ResizeObserver(() => {
-      if (root.clientWidth === width) return;
+      if (root.clientWidth === width && view.clientHeight === height) return;
       width = root.clientWidth;
-      root.classList.toggle('act-wide', width >= BESIDE_WIDTH);
+      height = view.clientHeight;
+      markWidth(root);
       hideTip();
       drawPlots();
     });
     resizeWatch.observe(root);
+    resizeWatch.observe(view);
   }
 }
 
@@ -667,7 +763,7 @@ function runLines(row, flag) {
     tipLine('act-tip-value', row.seconds > 0 ? `${formatDuration(row.seconds)} working` : row.outcome),
     tipLine('act-tip-title', row.title),
     ...(row.seconds > 0 ? [outcomeLine(row.outcome)] : []),
-    tipLine('act-tip-line', [row.project.label, row.model.key === 'unknown' ? '' : row.model.label, row.effort.key === 'unknown' ? '' : `${row.effort.label} effort`].filter(Boolean).join(' · ')),
+    tipLine('act-tip-line', [machines.length > 1 && runOwner(row)?.name, row.project.label, row.model.key === 'unknown' ? '' : row.model.label, row.effort.key === 'unknown' ? '' : `${row.effort.label} effort`].filter(Boolean).join(' · ')),
     tipLine('act-tip-line', `Started ${startedLabel(row)}${row.turns ? ` · ${plural(row.turns, 'turn')}` : ''}`),
     ...(row.longestStepSeconds ? [tipLine('act-tip-line', `Longest single step ${formatDuration(row.longestStepSeconds)}`)] : []),
     ...(flag ? [tipLine('act-tip-flag', flag)] : []),
@@ -880,7 +976,7 @@ function onPointerMove(event) {
   hideTip();
 }
 
-function openRun(row) { location.hash = encodeURIComponent(row.id); }
+function openRun(row) { location.assign(runHref(row)); }
 
 function showTab(next, { focus = false } = {}) {
   if (next === tab || !TABS.some(item => item.key === next)) return;
@@ -888,7 +984,7 @@ function showTab(next, { focus = false } = {}) {
   try { localStorage.setItem(TAB_KEY, tab); } catch { /* a convenience only */ }
   sweep = true;
   render({ force: true });
-  if (tab === 'verification' && !checkTimes.loaded && !checkTimes.request) checkTimes.load();
+  if (tab === 'verification') refreshSources();
   if (focus) $(`act-tab-${tab}`)?.focus();
   announce(`${TABS.find(item => item.key === tab).label} shown`);
 }
@@ -902,7 +998,9 @@ function startConversation(text, project = '') {
 function askAboutNumbers() {
   const set = Object.keys(FILTER_NAMES).filter(facet => filters[facet] !== '' && filters[facet] !== null);
   const project = filters.project ? state.scoped.find(row => row.project.key === filters.project)?.project.path || '' : '';
-  startConversation(askPrompt({ ...tabContext(), tab, summary: summaryText(),
+  const owner = machines.find(item => item.id === machineId);
+  const summary = owner ? `${summaryText()} on ${owner.name}` : summaryText();
+  startConversation(askPrompt({ ...tabContext(), tab, summary,
     filterText: set.map(facet => `${FILTER_NAMES[facet].toLowerCase()} ${filterLabel(facet)}`).join(', ') }), project);
 }
 
@@ -936,6 +1034,7 @@ function onClick(event) {
   }
   if (target.closest('[data-range]')) { change({ range: target.closest('[data-range]').dataset.range }); return; }
   const retry = target.closest('[data-retry]');
+  if (retry?.dataset.retry === 'machines') { refreshSources(true); return; }
   if (retry) { ({ costs, checks: checkTimes }[retry.dataset.retry] || times).load(); return; }
   if (target.closest('#act-rhythm')) {
     const at = rhythmAt(event);
@@ -1014,6 +1113,12 @@ function onFocusOut(event) {
 }
 
 function onChange(event) {
+  if (event.target.id === 'act-machine') {
+    machineId = event.target.value;
+    pickedCheck = '';
+    refreshSources();
+    change({ day: null });
+  }
   if (event.target.id === 'act-range') change({ range: event.detail.value });
   if (event.target.id === 'act-bgroup') {
     breakdownGroup = event.detail.value;
@@ -1035,15 +1140,21 @@ const feedReady = feed => feed.loaded || feed.hydrated;
 // One read the server gives in batches: each answer says how many runs are
 // still to read, and the next request follows at once. Complete snapshots are
 // kept in IndexedDB so reopening Activity paints at once and sends If-None-Match.
-function makeFeed(url, what, { cacheKey, take, clear }) {
-  const feed = { request: null, timer: 0, pending: 0, failure: '', loaded: false, hydrated: false, etag: '', at: 0, cacheReady: false };
+function makeFeed(machine, part, what, cacheKey, field) {
+  const take = body => {
+    const rows = field ? body[field] : body;
+    if (part === 'costs' ? !rows || typeof rows !== 'object' : !Array.isArray(rows)) throw new Error('Invalid report.');
+    if (part === 'timings' && !feedReady(feed)) sweep = true;
+    feed.rows = rows;
+  };
+  const feed = { rows: [], request: null, timer: 0, pending: 0, failure: '', loaded: false, hydrated: false, etag: '', at: 0, cacheReady: false };
   feed.stop = () => {
     clearTimeout(feed.timer);
     feed.request?.abort();
     feed.request = null;
   };
   const hydrate = async controller => {
-    if (feed.cacheReady || feed.loaded) return;
+    if (!cacheKey || feed.cacheReady || feed.loaded) return;
     let timer = 0;
     const cached = await Promise.race([
       readActivityCache(cacheKey),
@@ -1052,7 +1163,7 @@ function makeFeed(url, what, { cacheKey, take, clear }) {
     clearTimeout(timer);
     feed.cacheReady = true;
     if (!cached || feed.request !== controller || !active || feed.loaded) return;
-    take(cached.data, feed);
+    take(cached.data);
     feed.etag = typeof cached.etag === 'string' ? cached.etag : '';
     feed.hydrated = true;
     if (!hot) render();
@@ -1064,12 +1175,12 @@ function makeFeed(url, what, { cacheKey, take, clear }) {
     feed.request = controller;
     let timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
-    feed.failure = '';
+    if (part !== 'activity') feed.failure = '';
     try {
       await hydrate(controller);
       if (feed.request !== controller || !active) return;
       const headers = feed.etag ? { 'If-None-Match': feed.etag } : undefined;
-      const response = await fetch(url, { cache: 'no-store', headers, signal: controller.signal });
+      const response = await readReport(machine, part, { headers, signal: controller.signal });
       if (feed.request !== controller || !active) return;
       if (response.status === 304 && feedReady(feed)) {
         feed.pending = 0;
@@ -1083,23 +1194,24 @@ function makeFeed(url, what, { cacheKey, take, clear }) {
       if (!response.ok) throw new Error(`Orc answered ${response.status}.`);
       const body = await response.json();
       if (feed.request !== controller || !active) return;
-      take(body, feed);
+      take(body);
+      feed.failure = '';
       feed.pending = Number(body.pending) || 0;
       const nextEtag = response.headers.get('ETag') || '';
       feed.etag = feed.pending ? '' : nextEtag;
       feed.hydrated = false;
       if (feed.pending) feed.timer = setTimeout(feed.load, PENDING_POLL_MS);
-      else writeActivityCache(cacheKey, { etag: nextEtag, data: body, savedAt: Date.now() });
+      else if (cacheKey) writeActivityCache(cacheKey, { etag: nextEtag, data: body, savedAt: Date.now() });
     } catch (error) {
       // A newer request, or leaving the page, aborted this one.
       if (feed.request !== controller || !active || (controller.signal.aborted && !timedOut)) return;
-      if (feed.hydrated && !feed.loaded) {
-        clear();
+      if (!machine.current || (feed.hydrated && !feed.loaded)) {
+        feed.rows = [];
         feed.hydrated = false;
         feed.etag = '';
       }
       feed.pending = 0;
-      feed.failure = `${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
+      feed.failure = `${machine.current ? '' : machine.name + ': '}${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
     } finally {
       clearTimeout(deadline);
     }
@@ -1112,26 +1224,62 @@ function makeFeed(url, what, { cacheKey, take, clear }) {
   return feed;
 }
 
-const times = makeFeed('/api/timings', 'Run times', {
-  cacheKey: 'timings',
-  take: (body, feed) => {
-    // The first run times give the dots their sizes, so the charts sweep in with them.
-    if (!feedReady(feed)) sweep = true;
-    timingRows = Array.isArray(body.runs) ? body.runs : [];
-  },
-  clear: () => { timingRows = []; },
-});
-const costs = makeFeed('/api/costs', 'Run costs', {
-  cacheKey: 'costs',
-  take: body => { costRuns = body.runs && typeof body.runs === 'object' ? body.runs : {}; },
-  clear: () => { costRuns = {}; },
-});
-// Read only once Verification opens: it reads every run's transcript.
-const checkTimes = makeFeed('/api/check-timings', 'Check times', {
-  cacheKey: 'checks',
-  take: body => { checkRaw = Array.isArray(body.checks) ? body.checks : []; },
-  clear: () => { checkRaw = []; },
-});
+function makeSource(machine) {
+  const cache = key => machine.current ? key : null;
+  const feeds = {
+    list: machine.current ? null : makeFeed(machine, 'activity', 'Runs'),
+    times: makeFeed(machine, 'timings', 'Run times', cache('timings'), 'runs'),
+    costs: makeFeed(machine, 'costs', 'Run costs', cache('costs'), 'runs'),
+    checks: makeFeed(machine, 'check-timings', 'Check times', cache('checks'), 'checks'),
+  };
+  return { machine, ...feeds, stop: () => Object.values(feeds).forEach(feed => feed?.stop()) };
+}
+
+function selectedSources() {
+  return [...sources.values()].filter(source => !machineId || machineId === source.machine.id);
+}
+
+function combinedFeed(name) {
+  const feeds = selectedSources().map(source => source[name]);
+  return {
+    loaded: feeds.every(feed => feed.loaded),
+    hydrated: feeds.every(feedReady),
+    failure: feeds.map(feed => feed.failure).filter(Boolean).join(' '),
+    pending: feeds.reduce((sum, feed) => sum + feed.pending, 0),
+    load: () => feeds.forEach(feed => feed.load()),
+  };
+}
+
+function syncMachines() {
+  const next = reportMachines();
+  if (JSON.stringify(next) === JSON.stringify(machines)) return;
+  machines = next;
+  if (!machines.some(item => item.id === machineId)) machineId = '';
+  for (const [id, source] of sources) {
+    const item = machines.find(machine => machine.id === id);
+    if (!item || JSON.stringify(item) !== JSON.stringify(source.machine)) {
+      source.stop();
+      sources.delete(id);
+    }
+  }
+  for (const machine of machines) {
+    if (!machine.unavailable && !sources.has(machine.id)) sources.set(machine.id, makeSource(machine));
+  }
+  refreshSources();
+  render();
+}
+
+function refreshSources(force = false) {
+  function refresh(feed, interval) {
+    if (feed && !feed.request && (force || (!feed.pending && Date.now() - feed.at >= interval))) feed.load();
+  }
+  for (const source of selectedSources()) {
+    refresh(source.list, LINKED_EVERY_MS);
+    refresh(source.times, source.machine.current ? 0 : LINKED_EVERY_MS);
+    refresh(source.costs, COSTS_EVERY_MS);
+    if (tab === 'verification') refresh(source.checks, COSTS_EVERY_MS);
+  }
+}
 
 export function mountActivityPage(host) {
   if (!host) return;
@@ -1149,29 +1297,27 @@ export function mountActivityPage(host) {
   }
   const wasActive = active;
   active = true;
-  if (!wasActive) sweep = feedReady(times);
+  document.addEventListener('orc:launch-laptops', syncMachines);
+  syncMachines();
+  refreshSources(!wasActive);
   render({ force: !wasActive });
-  for (const feed of [times, costs]) if (!wasActive || !feed.request) feed.load();
-  if (tab === 'verification' && (!wasActive || !checkTimes.request)) checkTimes.load();
 }
 
-// The runs poll calls this. A repaint keeps focus and scroll, so only a reader
-// pointing at a chart has to be left alone.
 export function refreshActivityPage() {
   if (!active || hot) return;
+  refreshSources();
   render();
-  if (!times.request && !times.pending) times.load();
-  if (!costs.request && !costs.pending && Date.now() - costs.at >= COSTS_EVERY_MS) costs.load();
-  if (tab === 'verification' && !checkTimes.request && !checkTimes.pending && Date.now() - checkTimes.at >= COSTS_EVERY_MS) checkTimes.load();
 }
 
 export function unmountActivityPage() {
   active = false;
   hot = null;
   painted = '';
-  times.stop();
-  costs.stop();
-  checkTimes.stop();
+  document.removeEventListener('orc:launch-laptops', syncMachines);
+  for (const source of sources.values()) source.stop();
+  sources.clear();
+  machines = [];
+  machineId = '';
   resizeWatch?.disconnect();
   resizeWatch = null;
 }

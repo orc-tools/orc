@@ -1,4 +1,5 @@
 import { InstancedBufferGeometry, LinearFilter, Mesh, PlaneGeometry, ShaderMaterial } from 'three';
+import { daylight } from '../../ui/yeet/world.js';
 
 // The top of the atlas follows the painted strip pixel for pixel. Red marks
 // molten rock, green marks the vent light, and blue is sky above the crater lip.
@@ -117,10 +118,8 @@ export function volcanicBackdrop(scene, atlas) {
   ground.renderOrder = -2;
   plume.renderOrder = -1;
   scene.add(ground, plume);
-  const preference = matchMedia('(prefers-color-scheme: dark)');
   return seconds => {
-    const mode = document.documentElement.dataset.theme;
-    uniforms.night.value = Number(mode === 'dark' || (mode !== 'light' && preference.matches));
+    uniforms.night.value = 1 - daylight();
     uniforms.seconds.value = seconds;
     uniforms.ventTime.value = seconds % 7.8;
   };

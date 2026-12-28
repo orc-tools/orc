@@ -3,7 +3,7 @@
   "id": "mcp-client",
   "name": "MCP client",
   "version": "1.0.0",
-  "description": "Connect to any MCP server by its URL, sign in with OAuth or an API key header, and try its tools, resources and prompts, with arguments a fast model can suggest.",
+  "description": "Connect to any MCP server by its URL, sign in with OAuth or an API key header, and try its tools, resources and prompts, with arguments a fast model can suggest. Automations can use the tools of the servers you add.",
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",

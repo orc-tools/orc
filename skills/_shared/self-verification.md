@@ -18,9 +18,12 @@ Never drive a live service or shared instance: use a disposable fixture.
 Try the change for real, and say what could not be checked. Use the running
 checkout: the browser through `orc-agent-browser`, or the CLI command, HTTP
 request or MCP call it changes. For a visible UI change, look at the pictures
-you capture (`screenshot.md`). Then close `orc-agent-browser close <run-id>`
+you capture (`screenshot.md`) and record `past-corrections` (`ui-craft.md`,
+section 6). Then close `orc-agent-browser close <run-id>`
 and stop only the fixture or dev processes this run started, keeping saved
 proof on disk.
+
+When Orc's Figma hook asks for verification, follow [the Figma check](../orc-figma/SKILL.md) on the final build. Refresh each linked frame and its comments, measure the page, check other uses of changed components and account for every open thread.
 
 Only when `.orc.json` enables `database-review` (`checks.include`), follow
 [database-review.md](database-review.md); only when a `.deployment.json`
@@ -52,8 +55,8 @@ orc-check pass live-flow --run-dir "$RUN_DIR" --detail "Stops at the security-ke
   holds Ship. `skip` a check that applies but could not run, with why.
 - **Fix what you broke before Ship:** fix any failure your change caused, then
   report the same id again. If a failure is unrelated to your diff or already
-  known to fail on main (such as via `orc-browser-failures check`), mark it
-  with `orc-check fail <id> --on-main` — do not swap files back to
+  known to fail on main (Orc's `bin/test` says so with `KNOWN MAIN FAILURE`),
+  mark it with `orc-check fail <id> --on-main` — do not swap files back to
   `buildBaseCommit` to re-prove unrelated or known failures. Name a test that
   passed on retry (`FLAKY`) in `pr-body.md`; never rerun it.
 
@@ -64,9 +67,7 @@ requires them, and there is **no extra gate**; `ship-template` only pre-fills
 `buildProof` from the `orc-check run` checks that passed at the final head.
 Carry self-verification results directly into `pr-body.md` via `/orc-docs pr`:
 
-- Turn the flows you tried into short, host-free QA steps in `pr-body.md`. Do
-  not publish typed QA steps with `orc-qa-steps` during default Build runs
-  (reserve `orc-qa-steps` for explicit PR QA or review runs).
+- Turn the flows you tried into short, host-free QA steps in `pr-body.md`. Default Build reads that list and links captures locally via `/orc-docs pr`. Do not publish typed QA steps with `orc-qa-steps publish` during default Build runs.
 - Include screenshots or GIFs (`screenshot.md`) for visible UI changes, and
   brief observed outcomes when helpful — never raw log dumps, local worktree
   hosts, or review-status chatter.

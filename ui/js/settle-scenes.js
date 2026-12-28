@@ -1,4 +1,4 @@
-import { animationsOff, systemReducedMotion } from './motion.js';
+import { animationsOff, glideSidebar, sidebarTops, systemReducedMotion } from './motion.js';
 import { sceneEase, sceneRange } from './scene-poses.js';
 import { claimScene, playingScene, releaseScene, restoreScroll, staticClone, stillCopies } from './page-scene.js';
 
@@ -36,22 +36,26 @@ const ROW_STYLE = `
     box-shadow:var(--float-shadow); }`;
 
 // The copies are taken before the request, since the page and the list have
-// moved on by the time it answers. Returns whether settle() did.
-export async function playSettle(settle, arrive) {
+// moved on by the time it answers. Returns whether settle() did. With `rowGone`
+// the row was swiped off the list, so the page leaves alone and the shelf
+// stays quiet.
+export async function playSettle(settle, arrive, { rowGone = false } = {}) {
   // The narrow-screen sidebar lies over the page, so only its row is in view
   // to move; the page goes on to the next screen beneath it, unseen.
   if (document.body.classList.contains('sidebar-open')) return playSettleRow(settle, openRow(), arrive);
   playingScene()?.cancel();
   const still = skipSettleScene();
+  // Copying a long page holds the main thread, so the swiped row sets off first.
+  if (rowGone && !still) await painted();
   const main = document.querySelector('main');
   // An open side panel leaves with the run, so the page is everything right
   // of the sidebar.
   const shot = still ? null : copySources([main, document.getElementById('run-diff')]);
-  const leaving = shot && rowLeaving(openRow());
+  const leaving = shot && !rowGone && rowLeaving(openRow());
   if (!await settle()) return false;
   if (!shot || skipSettleScene()) {
     arrive();
-    landSettled(false);
+    if (!rowGone) landSettled(false);
     return true;
   }
   const target = settleTarget();
@@ -59,7 +63,7 @@ export async function playSettle(settle, arrive) {
   const { shade, sheet, shadow, edge, sheen, card, animations } = scene;
   // Settling has already counted the run on the shelf; it shows the old count
   // until the run lands, so the count ticks over as it arrives.
-  scene.holdCount(-1);
+  if (!rowGone) scene.holdCount(-1);
   // The list is already drawn without the row. The rows that moved wait where
   // they were until the page is ready to go too.
   const closing = leaving ? closeRows(scene, leaving.tops) : [];
@@ -100,11 +104,12 @@ export async function playSettle(settle, arrive) {
   // The shelf takes the run as its row lands. With no row in view, it takes
   // it as the page is gone.
   const landing = leaving ? flyRow(scene, leaving, target) : vanish;
-  glowOnLanding(scene, leaving ? ROW_MS : LIFT_MS + VANISH_MS);
+  if (rowGone) vanish.finished.then(scene.cancel, () => {});
+  else glowOnLanding(scene, leaving ? ROW_MS : LIFT_MS + VANISH_MS);
   // The animations' own ends time what follows: they start on their first
   // painted frame, which can come hundreds of milliseconds after they are made.
   landing.finished.then(() => {
-    if (scene.ended) return;
+    if (scene.ended || rowGone) return;
     scene.releaseCount();
     landSettled(true);
     card?.remove();
@@ -173,9 +178,7 @@ function rowLeaving(row) {
     box, copy: staticClone(row),
     look: { background: getComputedStyle(sidebar).backgroundColor, radius: getComputedStyle(row).borderRadius },
     // The settled row takes a place on the shelf, so only the others close up.
-    tops: new Map([...sidebar.querySelectorAll('.run[data-id]')]
-      .filter(node => node.dataset.id !== row.dataset.id)
-      .map(node => [node.dataset.id, node.getBoundingClientRect().top])),
+    tops: sidebarTops(new Set([row.dataset.id])),
   };
 }
 
@@ -209,14 +212,7 @@ function flyRow({ card, lift, animations }, { box }, target) {
 // The slot stays open while the row lifts out of it, then the rows that were
 // at `tops` close it.
 function closeRows({ animations }, tops) {
-  const closing = [];
-  for (const node of document.querySelectorAll('#run-sidebar .run[data-id]')) {
-    if (!tops.has(node.dataset.id)) continue;
-    const shift = tops.get(node.dataset.id) - node.getBoundingClientRect().top;
-    if (!shift) continue;
-    closing.push(node.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }],
-      { duration: ROW_CLOSE_MS, delay: ROW_LIFT_MS, easing: 'cubic-bezier(.2,.6,.2,1)', fill: 'backwards' }));
-  }
+  const closing = glideSidebar(tops, { duration: ROW_CLOSE_MS, delay: ROW_LIFT_MS });
   animations.push(...closing);
   return closing;
 }

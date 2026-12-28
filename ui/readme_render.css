@@ -1,0 +1,51 @@
+/* A standalone light README image, independent of the viewer's theme. */
+body {
+  margin: 0;
+  background: white;
+  color: #1f2328;
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+article { padding: 32px; overflow: hidden; }
+@media (max-width: 600px) {
+  article { padding: 16px; }
+}
+article > :first-child { margin-top: 0; }
+article > :last-child, blockquote > :last-child { margin-bottom: 0; }
+
+h1, h2, h3, h4, h5, h6 {
+  margin: 24px 0 16px;
+  line-height: 1.25;
+  font-weight: 600;
+}
+h1, h2 { padding-bottom: .3em; border-bottom: 1px solid #d1d9e0; }
+h1 { font-size: 32px; }
+h2 { font-size: 24px; }
+h3 { font-size: 20px; }
+h4 { font-size: 16px; }
+h5, h6 { font-size: 14px; }
+h6, blockquote { color: #59636e; }
+a { color: #0969da; text-decoration: underline; text-underline-offset: .2em; }
+strong, b, th { font-weight: 600; }
+hr { margin: 24px 0; border: 0; height: 4px; background: #d1d9e0; }
+img { max-width: 100%; max-height: 4096px; object-fit: contain; vertical-align: middle; }
+
+p, pre, ul, ol, dl, blockquote, table, details, figure { margin: 0 0 16px; }
+blockquote { padding: 0 1em; }
+ul, ol { padding-left: 2em; }
+li > ul, li > ol { margin: 0; }
+li + li { margin-top: .25em; }
+li:has(> input[type=checkbox]) { list-style: none; }
+li > input[type=checkbox] { margin: 0 .35em 0 -1.4em; }
+
+code, pre, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code, pre, kbd { font-size: 85%; border-radius: 6px; }
+code, kbd { padding: .2em .4em; background: #eff1f3; }
+kbd { border: 1px solid #d1d9e0; }
+pre { padding: 16px; white-space: pre-wrap; line-height: 1.45; background: #f6f8fa; }
+pre code { font-size: inherit; padding: 0; background: transparent; }
+
+table { border-collapse: collapse; max-width: 100%; }
+table img { max-width: 80vw; }
+td, th { padding: 6px 13px; border: 1px solid #d1d9e0; }
+tbody > tr:nth-child(even) { background: #f6f8fa; }

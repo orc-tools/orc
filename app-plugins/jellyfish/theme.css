@@ -1,0 +1,287 @@
+/* Jellyfish. Colours and faces are jellyfish.rickbooth.me's own.
+   Peach is the one colour that means "you can press this". */
+@font-face { font-family: "Jellyfish Display"; src: url("bricolage-grotesque.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Jellyfish Text"; src: url("dm-sans.woff2") format("woff2"); font-weight: 100 1000; font-display: swap; }
+:root[data-jellyfish] {
+  color-scheme: light;
+  --bg: #eef6fa; --panel: #fffdf8; --border: #b0c9d7;
+  --text: #24435c; --heading: #06294a; --muted: #4f6b82; --accent: #ad441a;
+  --accent-soft: #ffe4d2; --chip: #dfecf3; --code: #f5fafc;
+  --green: #1b6b47; --yellow: #7d5d06; --red: #ad2f33;
+  --purple: #6648a8; --cyan: #0b657a; --orange: #a5470e;
+  --focus: var(--accent); --ready-text: var(--green); --blue-text: #1a5b95;
+  --sidebar-bg: #f7fbfc; --sidebar-border-color: #c9dbe5;
+  --composer-bg: #fffdf8;
+  --jellyfish-fill: #ffbf93; --jellyfish-fill-hover: #ffd0ad; --jellyfish-ink: #151923;
+  --jellyfish-line: #0a3d6438; --jellyfish-glow: #ff9d5c;
+  --jellyfish-deep: linear-gradient(#e3f3fa, #eef6fa 42%);
+  --jellyfish-sea: url("sea-day.webp"); --jellyfish-water: url("water-day.webp");
+  --jellyfish-pointer: #0b6fb8; --world-scrim: 0%;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-jellyfish]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #020e1d; --panel: #051729; --border: #2f4860;
+    --text: #d7e4f0; --heading: #fff9ef; --muted: #9ab2c6; --accent: #ffbf93;
+    --accent-soft: #2a2c35; --chip: #0c243b; --code: #031221;
+    --green: #8bdcab; --yellow: #f0cd7c; --red: #ff9189;
+    --purple: #bcaaf7; --cyan: #7edbe9; --orange: #ffab70;
+    --focus: var(--accent); --ready-text: var(--green); --blue-text: #8fc6f6;
+    --sidebar-bg: #03111f; --sidebar-border-color: #142c42;
+    --composer-bg: #051729;
+    --jellyfish-fill: #ffbf93; --jellyfish-fill-hover: #ffdbbd; --jellyfish-ink: #151923;
+    --jellyfish-line: #c1ddef3d; --jellyfish-glow: #ffbf93;
+    --jellyfish-deep: linear-gradient(#06213a, #020e1d 46%);
+    --jellyfish-sea: url("sea-night.webp"); --jellyfish-water: url("water-night.webp");
+    --jellyfish-pointer: hsl(186 100% 73%); --world-scrim: 0%;
+  }
+}
+:root[data-jellyfish][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #020e1d; --panel: #051729; --border: #2f4860;
+  --text: #d7e4f0; --heading: #fff9ef; --muted: #9ab2c6; --accent: #ffbf93;
+  --accent-soft: #2a2c35; --chip: #0c243b; --code: #031221;
+  --green: #8bdcab; --yellow: #f0cd7c; --red: #ff9189;
+  --purple: #bcaaf7; --cyan: #7edbe9; --orange: #ffab70;
+  --focus: var(--accent); --ready-text: var(--green); --blue-text: #8fc6f6;
+  --sidebar-bg: #03111f; --sidebar-border-color: #142c42;
+  --composer-bg: #051729;
+  --jellyfish-fill: #ffbf93; --jellyfish-fill-hover: #ffdbbd; --jellyfish-ink: #151923;
+  --jellyfish-line: #c1ddef3d; --jellyfish-glow: #ffbf93;
+  --jellyfish-deep: linear-gradient(#06213a, #020e1d 46%);
+  --jellyfish-sea: url("sea-night.webp"); --jellyfish-water: url("water-night.webp");
+  --jellyfish-pointer: hsl(186 100% 73%); --world-scrim: 0%;
+}
+
+:root[data-jellyfish] {
+  accent-color: var(--accent);
+  --orc-font-sans: "Jellyfish Text", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --jellyfish-display: "Jellyfish Display", var(--orc-font-sans);
+  --run-row-radius: 14px;
+  --run-row-padding: 6px 12px;
+  --run-row-border-width: 1px;
+  --run-row-shadow: none;
+  --run-row-active-bg: color-mix(in srgb, var(--jellyfish-fill) 13%, var(--panel));
+  --run-row-active-border-color: color-mix(in srgb, var(--jellyfish-fill) 52%, var(--border));
+  --composer-radius: 22px;
+  --composer-border-color: var(--jellyfish-line);
+  --composer-shadow: none;
+  --chat-bubble-radius: 20px;
+  --orc-button-radius: 999px;
+  --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
+  --nc-firefly-halo-gold: none; --nc-firefly-halo-lime: none;
+}
+:root[data-jellyfish] body { font-family: var(--orc-font-sans); }
+:root[data-jellyfish] main { background: var(--jellyfish-deep) var(--bg); }
+:root[data-jellyfish] :is(.nc-title, #head h1, .chat-md :is(h1, h2, h3), dialog h2) {
+  font-family: var(--jellyfish-display); letter-spacing: -.028em; font-weight: 560;
+}
+:root[data-jellyfish] .chat-row-user:not(.is-queued) .chat-bubble:not(.is-shell) {
+  background: var(--run-row-active-bg); border: 1px solid var(--run-row-active-border-color);
+}
+:root[data-jellyfish] .chat-md th { background: var(--chip); }
+:root[data-jellyfish] .chat-md :not(pre) > code { border: 1px solid var(--border); color: var(--heading); }
+:root[data-jellyfish] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button), :root[data-jellyfish] button#nc-send {
+  --orc-green: var(--jellyfish-fill); --orc-button-text: var(--jellyfish-ink);
+}
+:root[data-jellyfish] :is(orc-effort-slider, .nc-tray, #search-wrap, #sidebar-usage) { --green: var(--accent); --green-text: var(--accent); }
+
+/* --- Home: the water itself --- */
+:root[data-jellyfish] main:has(> #new-view):not(:has(> #tabbar)) { isolation: isolate; }
+#jellyfish-sea, :root[data-jellyfish] main:has(> #new-view):not(:has(> #tabbar))::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--jellyfish-sea) 70% top / cover no-repeat;
+}
+:root[data-jellyfish] .nc-startbar { max-width: 716px; }
+:root[data-jellyfish] .nc-title {
+  position: relative; font-size: clamp(27px, 2.5vw, 38px); font-weight: 530; letter-spacing: -.045em;
+  line-height: 1.08; margin-bottom: 22px; text-shadow: 0 1px 4px var(--bg);
+}
+/* Shield the question from white crests in both the painting and the live sea. */
+:root[data-jellyfish] .nc-title::before {
+  content: ""; position: absolute; inset: -1.4em 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--bg) 66%, transparent) 35%, transparent 72%);
+}
+:root[data-jellyfish] .nc-project-switch { text-shadow: inherit; }
+:root[data-jellyfish] .nc-orb-art {
+  color: var(--jellyfish-fill);
+  background: linear-gradient(transparent 36%, #020e1d 88%), var(--jellyfish-water) center top / cover;
+  box-shadow: inset 0 0 0 2px currentColor, inset 0 0 12px 3px #c1ddef80;
+}
+:root[data-jellyfish] .nc-orb-art img { width: 90%; top: 35%; }
+:root[data-jellyfish] .nc-voice-caption {
+  padding: 6px 8px; border-radius: 15px; background: color-mix(in srgb, var(--composer-bg) 90%, transparent);
+}
+:root[data-jellyfish] .nc-beam { display: none; }
+:root[data-jellyfish] .nc-tray { border: 1px solid var(--jellyfish-line); border-radius: 15px; margin-top: 4px; padding: 5px 14px 9px; color: var(--heading); background: color-mix(in srgb, var(--composer-bg) 84%, transparent); }
+:root[data-jellyfish] .nc-startbar .nc-tray :is(a, button) { color: var(--heading); }
+:root[data-jellyfish] .newconv-prompt { --control-border: var(--jellyfish-line); background: color-mix(in srgb, var(--composer-bg) 90%, transparent); }
+:root[data-jellyfish] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) { --control-border: var(--accent); }
+
+/* A sticky note is a pane of sea glass, held by a pearl. */
+:root[data-jellyfish] .nc-note {
+  --note-paper: linear-gradient(160deg, color-mix(in srgb, var(--note-tint) 15%, var(--panel)), var(--panel));
+  --note-edge: color-mix(in srgb, var(--note-tint) 34%, var(--border));
+  --note-radius: 18px; --note-rule: transparent; --note-fold: 0px; --note-lean: .35;
+}
+:root[data-jellyfish] .nc-note-key { border-color: transparent; background: none; padding-inline: 0; color: var(--muted-strong); }
+:root[data-jellyfish] .nc-note-title { font-size: 13.5px; font-weight: 500; }
+:root[data-jellyfish] .nc-note-tape {
+  top: -7px; left: 50%; width: 14px; height: 14px; border-radius: 50%; clip-path: none;
+  background: radial-gradient(circle at 34% 30%, #fff, color-mix(in srgb, var(--note-tint) 24%, #f1e6dc) 46%, color-mix(in srgb, var(--note-tint) 40%, #6d7f95));
+}
+
+/* The site's pointer, in open water only. */
+:root[data-jellyfish] #new-view.jellyfish-in-water, :root[data-jellyfish] #new-view.jellyfish-in-water :is(.nc-scroll, .nc-notes) { cursor: none; }
+.jellyfish-pointer { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; color: var(--jellyfish-pointer); opacity: 0; }
+.jellyfish-pointer:not([data-state="hidden"]) { opacity: 1; }
+.jellyfish-pointer[data-state="contact"] { color: #97ffea; }
+.jellyfish-pointer[data-state="pressed"] { color: #ffcf93; }
+.jellyfish-trail { position: absolute; inset: 0; width: 100%; height: 100%; }
+.jellyfish-threads { opacity: .95; stroke-linejoin: round; }
+.jellyfish-threads path:nth-child(even) { opacity: .68; }
+.jellyfish-pointer-mark { position: absolute; top: 0; left: 0; }
+.jellyfish-bell { position: absolute; width: 48px; height: 48px; margin: -24px; }
+.jellyfish-pointer-mark::before, .jellyfish-pointer-mark::after { content: ""; position: absolute; border-radius: 50%; }
+.jellyfish-pointer-mark::after { width: 4px; height: 4px; margin: -2px; background: #f3ffff; box-shadow: 0 0 0 1px rgb(8 23 34 / 80%), 0 0 8px currentColor; }
+.jellyfish-pointer-mark::before {
+  box-sizing: border-box; width: 32px; height: 32px; margin: -16px; border: 1px solid currentColor;
+  opacity: 0; transform: scale(.55); transition: transform .22s ease-out, opacity .18s ease-out;
+}
+.jellyfish-pointer:is([data-state="contact"], [data-state="pressed"]) .jellyfish-pointer-mark::before { opacity: .8; transform: none; }
+
+.jellyfish-total {
+  position: absolute; top: 16px; right: 62px; pointer-events: none;
+  font: 540 12.5px/30px var(--orc-font-sans); font-variant-numeric: tabular-nums; color: var(--heading); text-shadow: 0 1px 3px var(--bg);
+}
+@media (max-width: 1000px) { .jellyfish-total span { display: none; } }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) { .jellyfish-total { right: 20px; } }
+
+/* --- Chat: the page is a clear channel, with the same water either side --- */
+:root[data-jellyfish] main:has(> #head:not([hidden])) {
+  position: relative; isolation: isolate;
+  background: var(--jellyfish-water) center top / 100% 100% no-repeat var(--bg);
+}
+.jellyfish-current { display: none; position: absolute; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; }
+.jellyfish-current canvas { display: block; width: 100%; height: 100%; }
+:root[data-jellyfish] :is(#head, #tabbar) {
+  --jellyfish-tools: calc(100% - var(--run-tools-room, 250px) - 22px);
+  background:
+    linear-gradient(90deg, transparent calc(var(--jellyfish-tools) - 90px), color-mix(in srgb, var(--bg) 60%, transparent) var(--jellyfish-tools)),
+    linear-gradient(90deg, color-mix(in srgb, var(--bg) 87%, transparent) 24%, color-mix(in srgb, var(--bg) 74%, transparent) 43%,
+      color-mix(in srgb, var(--bg) 28%, transparent) 60%, color-mix(in srgb, var(--bg) 48%, transparent) 86%);
+  text-shadow: 0 1px 2px var(--bg), 0 0 6px var(--bg);
+}
+:root[data-jellyfish] #tabbar { --tab-bar-border-color: var(--jellyfish-line); }
+/* On phones the run tools sit above the title, in main's top padding. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-jellyfish] main {
+    --head-glow: linear-gradient(color-mix(in srgb, var(--bg) 75%, transparent) 65%, transparent);
+  }
+  :root[data-jellyfish] :is(#head, #tabbar) { background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 77%, transparent), transparent 84%); }
+}
+:root[data-jellyfish] #content:has(> .chat) { container-type: inline-size; background: transparent; }
+@container (min-width: 920px) {
+  :root[data-jellyfish]:not(:has(#run-diff:not([hidden]))) #content > .chat {
+    --chat-pane: min(75cqw - 42px, 918px);
+    --jellyfish-side: calc((100cqw - var(--chat-pane)) / 2 - 21px);
+    --jellyfish-mist: color-mix(in srgb, var(--bg) 12%, transparent);
+    background: linear-gradient(90deg, transparent, var(--jellyfish-mist) calc(var(--jellyfish-side) * .60),
+      var(--bg) var(--jellyfish-side) calc(100% - var(--jellyfish-side)), var(--jellyfish-mist) calc(100% - var(--jellyfish-side) * .60), transparent);
+  }
+  :root[data-jellyfish]:not(:has(#run-diff:not([hidden]))) .chat > :is(.chat-body, .chat-reviews, .chat-composer) { margin-left: var(--jellyfish-side); }
+  /* While loading, on machines without WebGL, and with motion turned off. */
+  :root[data-jellyfish]:not(:has(#run-diff:not([hidden]), .jellyfish-live)) .chat::before,
+  :root[data-jellyfish]:not(:has(#run-diff:not([hidden]), .jellyfish-live)) .chat::after {
+    content: ""; position: absolute; pointer-events: none; width: min(29vh, 330px, var(--jellyfish-side)); aspect-ratio: 2 / 3;
+    background-position: center; background-size: contain; background-repeat: no-repeat;
+  }
+  :root[data-jellyfish] .chat::before { left: 0; bottom: 10%; background-image: url("striped.webp"); }
+  :root[data-jellyfish] .chat::after { right: 0; top: 19%; background-image: url("pacific.webp"); scale: -1 1; }
+}
+@media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-jellyfish]:not([data-animations-off]) main:has(> #head:not([hidden])):has(#content:not([hidden]) > .chat) .jellyfish-current { display: block; }
+  :root[data-jellyfish]:not([data-animations-off]) .chat::before { animation: jellyfish-drift 9s ease-in-out infinite alternate; }
+  :root[data-jellyfish]:not([data-animations-off]) .chat::after { animation: jellyfish-drift 11s ease-in-out -4s infinite alternate-reverse; }
+}
+@keyframes jellyfish-drift {
+  from { transform: translateY(16px) rotate(-2.2deg) scale(1.015, .985); }
+  to { transform: translateY(-18px) rotate(2.4deg) scale(.985, 1.02); }
+}
+:root[data-jellyfish] .chat-time { background: transparent; }
+
+/* --- A press anywhere: the site's ripple, two rings and a scatter of sparks --- */
+#jellyfish-ripples { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+:root[data-jellyfish] :is(#new-view, .newconv-prompt) { z-index: 1; }
+:root[data-jellyfish] textarea:not(.newconv-prompt textarea) { position: relative; z-index: 1; }
+@media (min-width: 901px) and (min-height: 501px), (min-width: 901px) and (pointer: fine), (min-width: 901px) and (pointer: none) {
+  :root[data-jellyfish] #run-diff { z-index: 1; }
+}
+.jellyfish-burst { position: fixed; left: var(--px); top: var(--py); translate: -50% -50%; }
+.jellyfish-ring { width: 120px; height: 84px; border-radius: 50%; border: 1.4px solid var(--tint); animation: jellyfish-ring .73s ease-out forwards; }
+.jellyfish-spark { width: 5px; height: 5px; border-radius: 50%; background: var(--tint); animation: jellyfish-spark .8s ease-out forwards; }
+.jellyfish-spark.jellyfish-air { width: 7px; height: 7px; background: none; border: 1px solid var(--tint); }
+@keyframes jellyfish-ring { from { transform: scale(.22); opacity: .96; } to { transform: scale(1.3); opacity: 0; } }
+@keyframes jellyfish-spark {
+  from { transform: scale(.4); opacity: 0; }
+  24% { transform: translate(calc(var(--dx) * .6), calc(var(--dy) * .6)); opacity: .96; }
+  to { transform: translate(var(--dx), calc(var(--dy) - 30px)) scale(.6); opacity: 0; }
+}
+
+/* --- Typing: bubbles leave the caret, a delete closes like a bell, and every so often a small jelly --- */
+.jellyfish-typed-bubble { width: var(--size); height: var(--size); border-radius: 50%; border: 1px solid var(--jellyfish-glow); background: color-mix(in srgb, var(--jellyfish-glow) 16%, transparent); animation: jellyfish-typed-bubble 1.1s ease-out both; }
+.jellyfish-typed-jelly { width: 44px; height: 62px; background: url("sea-nettle.webp") calc(100% + 26px) -5px / 176px auto no-repeat; animation: jellyfish-typed-jelly 2.6s ease-in-out both; }
+.jellyfish-typed-close { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--jellyfish-glow); animation: jellyfish-typed-close .72s cubic-bezier(.5, 0, .4, 1) both; }
+.jellyfish-typed-spark { width: 7px; height: 7px; border-radius: 50%; background: var(--jellyfish-glow); animation: jellyfish-typed-spark .9s ease-out both; }
+@keyframes jellyfish-typed-close {
+  from { translate: -50% calc(-50% - 20px); scale: 1.2 .84; opacity: 0; }
+  30% { scale: 1.06 .92; opacity: .95; }
+  to { translate: -50% calc(-50% - 16px); scale: .14; opacity: .4; }
+}
+@keyframes jellyfish-typed-spark {
+  0%, 56% { translate: -50% calc(-50% - 16px); scale: .2; opacity: 0; }
+  72% { translate: -50% calc(-50% - 16px); scale: 1; opacity: 1; }
+  to { translate: -50% calc(-50% - 9px); scale: .3; opacity: 0; }
+}
+@keyframes jellyfish-typed-bubble {
+  0% { translate: -50% -100%; scale: .3; opacity: 0; }
+  20% { scale: 1; opacity: .9; }
+  100% { translate: calc(-50% + var(--dx)) calc(-100% - 40px); scale: .7; opacity: 0; }
+}
+@keyframes jellyfish-typed-jelly {
+  0% { translate: -50% 10%; scale: .4; opacity: 0; }
+  20% { translate: -50% -60%; scale: 1 .92; opacity: 1; }
+  45% { translate: -40% -110%; scale: .92 1.06; }
+  70% { translate: -56% -165%; scale: 1.04 .94; opacity: 1; }
+  100% { translate: -44% -250%; scale: .9 1.05; opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-jellyfish] .newconv-prompt, :root[data-jellyfish] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    border-color: color-mix(in srgb, var(--jellyfish-glow) clamp(0%, var(--typing-heat) * 200%, 100%), var(--typing-heat-rest));
+    --typing-glow: 0 0 calc(var(--typing-beat) * 6px) calc(var(--typing-beat) * 1px) color-mix(in srgb, var(--jellyfish-glow) calc(var(--typing-beat) * 55%), transparent),
+      0 0 calc(var(--typing-heat) * 26px) calc(var(--typing-heat) * 2px) color-mix(in srgb, var(--jellyfish-glow) calc(var(--typing-heat) * 30%), transparent);
+  }
+}
+:root[data-jellyfish] body :is(#orc-copy, #copy-answers:not(.done)) { background: var(--jellyfish-fill); color: var(--jellyfish-ink); }
+
+@media (forced-colors: active), print {
+  :root[data-jellyfish] main:has(> #head:not([hidden])) { background: var(--bg); }
+  #jellyfish-sea, #jellyfish-ripples, .jellyfish-pointer, :root[data-jellyfish] .chat::before, :root[data-jellyfish] .chat::after,
+  :root[data-jellyfish] main:has(> #new-view):not(:has(> #tabbar))::before { display: none; }
+}
+
+/* The Swarm floor. Orc gives --ff-motion only while a piece's agent is at work, so the jellies rest with it. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-jellyfish] .jellyfish-swim { animation: jellyfish-swim 3.4s var(--ff-motion); }
+  :root[data-jellyfish] .jellyfish-mane { transform-origin: 46px -52px; animation-duration: 4.4s; }
+  :root[data-jellyfish] .jellyfish-nettle { transform-origin: 16px -28px; animation-duration: 3.1s; }
+  :root[data-jellyfish] .jellyfish-moon { transform-origin: 0 -20px; animation-duration: 3.7s; }
+  :root[data-jellyfish] .jellyfish-crown { transform-origin: 0 -8px; animation-duration: 2.8s; }
+}
+/* The bell closes in one push, glides up, and opens again as it sinks. */
+@keyframes jellyfish-swim {
+  0%, 100% { transform: translateY(2.6px) scale(1.03, .97); }
+  24% { transform: translate(1.6px, -3.4px) scale(.925, 1.065); }
+  52% { transform: translate(1px, -2.4px) scale(1.012, .99); }
+  76% { transform: translateY(.6px) scale(1.035, .968); }
+}

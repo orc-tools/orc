@@ -32,20 +32,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
+import pr_body_edits
 import shots_freshness
 import stat_cache
 from keychain_secrets import _locked, _write_json
-from linked_pr import cli_delivery_supported, linked_pr_url
+from linked_pr import GITHUB_PULL_URL_RE, cli_delivery_supported, linked_pr_url
 from pr_body_images import MARKDOWN_IMAGE, local_paths
 
 BODY_FILE = "pr-body.md"
 # Dot-files stay out of the run's file list and its last-activity time.
 PUBLISHED_FILE = ".pr-body-published.json"
 LOCK_FILE = ".pr-body-published.lock"
-# A screenshot's bytes hash once per (size, mtime), not on every run-list scan.
-_FILE_DIGESTS: dict[tuple[str, int, int], str] = {}
-_DIGEST_CACHE: dict[str, tuple[tuple, list[tuple[Path, tuple[int, int] | None]], "Snapshot"]] = {}
-_PUBLISHED_CACHE: dict[str, tuple[str, tuple[str | None, str | None]]] = {}
+# Include inode and change time so an equally sized retake with a preserved
+# modification time cannot reuse the digest the user reviewed.
+_FILE_DIGESTS: dict[tuple, str] = {}
+_DIGEST_CACHE: dict[str, tuple[tuple, list[tuple[Path, tuple | None]], "Snapshot"]] = {}
+_PUBLISHED_CACHE: dict[str, tuple[str, dict]] = {}
 _CACHE_LOCK = threading.Lock()
 # The digest of a body that shows no local screenshot.
 NO_IMAGES = hashlib.sha256(b"").hexdigest()
@@ -67,20 +69,10 @@ _BARE_ASSET = re.compile(r"(?m)^[ \t]*https://github\.com/user-attachments/asset
 _IMAGE_TOKEN = "\0image\0"
 
 
-def _image_stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    return (st.st_size, st.st_mtime_ns)
-
-
-def _file_digest(path: Path) -> str:
-    try:
-        stat = path.stat()
-    except OSError:
+def _file_digest(path: Path, stamp) -> str:
+    if stamp is None:
         return "missing"
-    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    key = (str(path), stamp)
     with _CACHE_LOCK:
         cached = _FILE_DIGESTS.get(key)
     if cached is None:
@@ -120,7 +112,7 @@ def snapshot(run_dir) -> Snapshot | None:
     with _CACHE_LOCK:
         cached = _DIGEST_CACHE.get(folder)
     if cached is not None and cached[0] == body_key:
-        if all(_image_stamp(image) == stamp for image, stamp in cached[1]):
+        if all(stat_cache.optional_file_key(image) == stamp for image, stamp in cached[1]):
             return cached[2]
     try:
         raw = body.read_bytes()
@@ -136,8 +128,9 @@ def snapshot(run_dir) -> Snapshot | None:
     for image in sorted(local_paths(text, body), key=str):
         resolved = image.resolve()
         name = resolved.relative_to(root) if resolved.is_relative_to(root) else resolved
-        image_stamps.append((image, _image_stamp(image)))
-        part = b"\0%s\0%s" % (str(name).encode(), _file_digest(image).encode())
+        stamp = stat_cache.optional_file_key(image)
+        image_stamps.append((image, stamp))
+        part = b"\0%s\0%s" % (str(name).encode(), _file_digest(image, stamp).encode())
         hasher.update(part)
         images.update(part)
     found = Snapshot(hasher.hexdigest(), images.hexdigest(), text)
@@ -154,13 +147,13 @@ def digest(run_dir) -> str | None:
     return found.digest if found else None
 
 
-def _published_record(run_dir) -> tuple[str | None, str | None]:
-    """The saved (digest, images digest); either is None when unknown."""
+def _published_record(run_dir) -> dict:
+    """Cached read-only publication receipt. Older receipts have no hosted hash."""
     folder = str(run_dir)
     try:
         text = stat_cache.RUN_FILES.read(os.path.join(folder, PUBLISHED_FILE))
     except OSError:
-        return None, None
+        return {}
     with _CACHE_LOCK:
         cached = _PUBLISHED_CACHE.get(folder)
     if cached is not None and cached[0] is text:
@@ -170,8 +163,9 @@ def _published_record(run_dir) -> tuple[str | None, str | None]:
     except ValueError:
         data = None
     data = data if isinstance(data, dict) else {}
-    result = tuple(value if isinstance(value, str) else None
-                   for value in (data.get("digest"), data.get("images")))
+    result = {k: v for k, v in data.items() if isinstance(v, str)}
+    if not data.get("updated"):
+        result.pop("at", None)
     with _CACHE_LOCK:
         if len(_PUBLISHED_CACHE) >= 4096:
             _PUBLISHED_CACHE.clear()
@@ -180,10 +174,15 @@ def _published_record(run_dir) -> tuple[str | None, str | None]:
 
 
 def published(run_dir) -> str | None:
-    return _published_record(run_dir)[0]
+    return _published_record(run_dir).get("digest")
+
+
+def _hash(text):
+    return hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
 
 
 def record(run_dir, value: str, *, images: str | None = None,
+           hosted: str | None = None, original: str | None = None,
            only_if_missing: bool = False, replacing: str | None = None) -> bool:
     """Save `value` as what the PR shows, with `images` as the digest of the
     screenshots it was published with when known. Returns whether it was
@@ -204,6 +203,12 @@ def record(run_dir, value: str, *, images: str | None = None,
             data = {"digest": value}
             if images is not None:
                 data["images"] = images
+            if hosted is not None:
+                data["hosted"] = _hash(hosted)
+            elif original is not None:
+                data["original"] = _hash(comparable(original))
+            if not only_if_missing:
+                data["updated"] = True
             data["at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             _write_json(os.path.join(folder, PUBLISHED_FILE), data)
             return True
@@ -212,11 +217,61 @@ def record(run_dir, value: str, *, images: str | None = None,
             os.utime(folder, ns=(kept.st_atime_ns, kept.st_mtime_ns))
 
 
-def record_current(run_dir, value: str) -> bool:
+def record_current(run_dir, value: str, *, hosted: str | None = None) -> bool:
     """Save `value` as what the PR shows, with the current screenshots when
     `value` is the run's current digest."""
     found = snapshot(run_dir)
-    return record(run_dir, value, images=found.images if found and found.digest == value else None)
+    if found and found.digest == value:
+        return record(run_dir, value, images=found.images, original=found.text, hosted=hosted)
+    return record(run_dir, value, hosted=hosted)
+
+
+def preserve_baseline(run_dir, found, detail=None):
+    """Before replacing the draft, retain the previous text fingerprint, even
+    for a PR opened before Orc stored its GitHub body. Never adopt a divergent
+    GitHub edit or replace an already pending baseline."""
+    saved = _published_record(run_dir)
+    if saved.get("digest") not in (None, found.digest) or saved.get("hosted"):
+        return
+    live = detail.get("body") if detail else None
+    if live is not None and comparable(live) != comparable(found.text):
+        live = None
+    if not saved.get("digest"):
+        record(run_dir, found.digest, images=found.images, original=found.text,
+               hosted=live, only_if_missing=True)
+    elif live is not None or not saved.get("original"):
+        with _locked(str(run_dir), LOCK_FILE):
+            if _published_record(run_dir) != saved:
+                return
+            data = json.loads((Path(run_dir) / PUBLISHED_FILE).read_bytes())
+            if live is not None:
+                data["hosted"] = _hash(live)
+            else:
+                data["original"] = _hash(comparable(found.text))
+            _write_json(os.path.join(run_dir, PUBLISHED_FILE), data)
+
+
+def remote_matches(run_dir, live):
+    """Only a known publication can be replaced. Exact hosted hashes cover
+    attachment URL changes too. A legacy local baseline knows only the text."""
+    saved = _published_record(run_dir)
+    if saved.get("hosted"):
+        return _hash(live) == saved["hosted"]
+    if not saved.get("digest"):
+        return live == ""
+    return _hash(comparable(live)) == saved.get("original")
+
+
+def record_partial(run_dir, previous, shown):
+    """gh wrote the text but left a local path on GitHub. A retry may
+    replace that exact result, without counting the upload as successful."""
+    with _locked(str(run_dir), LOCK_FILE):
+        if not remote_matches(run_dir, previous):
+            return
+        path = Path(run_dir) / PUBLISHED_FILE
+        data = json.loads(path.read_bytes()) if path.exists() else {"digest": "screenshots-left-out"}
+        data["hosted"] = _hash(shown)
+        _write_json(path, data)
 
 
 def comparable(text: str) -> str:
@@ -256,16 +311,21 @@ def check_live(run_dir, url: str, saved: str) -> bool:
     # GitHub's copy of a screenshot cannot be compared, so the screenshots
     # must be the ones last published; an old baseline that never noted them
     # only vouches for a body that shows none.
-    saved_images = _published_record(run_dir)[1]
+    saved_images = _published_record(run_dir).get("images")
     if found.images != (saved_images or NO_IMAGES):
         return False
     with _LIVE_SLOTS:
         live = fetch_live_body(url)
     if live is None or comparable(live) != comparable(found.text):
         return False
-    if snapshot(run_dir) != found:
+    body = Path(run_dir) / BODY_FILE
+    # Ignoring whole image tags would silently discard a user's changes to
+    # captions or external image URLs. Leave those to the explicit update.
+    if pr_body_edits.user_authored(body, run_dir) and _hash(live) != _hash(found.text):
         return False
-    return record(run_dir, found.digest, images=found.images, replacing=saved)
+    if local_paths(live, body) or snapshot(run_dir) != found:
+        return False
+    return record(run_dir, found.digest, images=found.images, hosted=live, replacing=saved)
 
 
 def _check_live_in_background(folder, url, saved):
@@ -308,32 +368,57 @@ def start_live_check(folder: str, url: str, saved: str) -> None:
 
 def offers_update(meta) -> bool:
     """A finished single-repository run with one open PR Orc can update."""
-    return (meta.get("status") == "complete" and meta.get("prState") != "closed"
+    url = linked_pr_url(meta)
+    feedback = meta.get("prFeedback")
+    return (meta.get("status") == "complete" and meta.get("phase") == "done"
+            and meta.get("prState") in (None, "open") and meta.get("source") != "pr"
+            and meta.get("route") != "qa" and not meta.get("outcome") and not meta.get("noDiffCompletion")
             and not meta.get("remote") and cli_delivery_supported(meta)
-            and bool(linked_pr_url(meta)))
+            and not (isinstance(feedback, dict) and feedback.get("state") == "awaiting-push")
+            and bool(GITHUB_PULL_URL_RE.fullmatch(url or ""))
+            and meta.get("prUrl", url) == url)
+
+
+def confirmed_open(meta, detail):
+    """A recorded open PR or the panel's confirmation for an older run.
+    A known closed PR or a different head always wins."""
+    if detail is None:
+        return meta.get("prState") == "open"
+    return (detail.get("state") in ("open", "draft") and not detail.get("isCrossRepository")
+            and detail.get("headBranch") == meta.get("branch") and bool(meta.get("branch")))
 
 
 def state(run_dir, meta):
-    """{"pending": True, "digest": ...} when the PR lacks the run's current
-    body or screenshots, else None. Sets the baseline when there is none, and
-    starts a live check of the PR when the run's files moved past it."""
+    """The linked editor's availability and the digest the update must name.
+    A run scan only consults local files and the panel's existing cache."""
     if not offers_update(meta):
         return None
     found = snapshot(run_dir)
     if found is None:
         return None
-    current = found.digest
-    saved = published(run_dir)
-    if saved is None:
+    import run_pull_request
+    detail = run_pull_request.recent_detail(linked_pr_url(meta))
+    editable = confirmed_open(meta, detail)
+    if detail and not editable:
+        return None
+    result = {"editable": True} if editable else {}
+    saved = _published_record(run_dir)
+    if not saved.get("digest"):
         try:
-            record(run_dir, current, images=found.images, only_if_missing=True)
+            preserve_baseline(run_dir, found, detail)
         except OSError:
             pass
-        return None
-    if saved == current:
-        return None
-    _schedule_live_check(str(run_dir), meta, saved, current)
-    return {"pending": True, "digest": current}
+        saved = _published_record(run_dir)
+    if saved.get("digest") in (None, found.digest):
+        if saved.get("at"):
+            result["at"] = saved["at"]
+        return dict(result, pending=False) if result else None
+    if pr_body_edits.user_authored(Path(run_dir) / BODY_FILE, run_dir):
+        result["userAuthored"] = True
+    if detail and not remote_matches(run_dir, detail["body"]):
+        result["conflict"] = True
+    _schedule_live_check(str(run_dir), meta, saved["digest"], found.digest)
+    return dict(result, pending=True, digest=found.digest)
 
 
 def attach(runs, runs_dir):

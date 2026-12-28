@@ -20,31 +20,31 @@
    the amber and orange that mark what needs you are --orbit-flare. */
 :root[data-orbit] {
   color-scheme: light;
-  --bg: #efe6d0; --panel: #f9f3e3; --border: #2a2620;
-  --text: #2b2620; --heading: #14110d; --muted: #6b6150; --accent: #1f5f7a;
-  --accent-soft: #e3d6b8; --chip: #ece2c8; --code: #ece2c8;
-  --green: #2f6b3c; --yellow: #8a5a00; --red: #b3261e;
-  --purple: #6b3fa0; --cyan: #1f5f7a; --orange: #b8470b;
+  --bg: #f6efdd; --panel: #fffaf0; --border: #beb29b;
+  --text: #2e3840; --heading: #172b39; --muted: #686355; --accent: #165b78;
+  --accent-soft: #dce8e7; --chip: #efe8d8; --code: #eee9dc;
+  --green: #276543; --yellow: #895800; --red: #b3261e;
+  --purple: #734594; --cyan: #165b78; --orange: #ad410e;
   --focus: #c2410c;
-  --ready-text: #2f6b3c;
-  --blue-text: #1f5f7a;
+  --ready-text: var(--green);
+  --blue-text: var(--accent);
   --orbit-on-accent: #fffaf0;
-  --orbit-flare: #d8480f; --orbit-go: #c9410f; --orbit-go-ink: #ffffff;
-  --orbit-line: #2a2620;
-  --orbit-sans: "Futura", "Avenir Next", "Helvetica Neue", system-ui, sans-serif;
+  --orbit-flare: #cf501f; --orbit-go: #bd400e; --orbit-go-ink: #ffffff;
+  --orbit-line: #164966;
+  --orbit-sans: "Avenir Next", "Helvetica Neue", "Inter", system-ui, sans-serif;
+  --orbit-display: "Futura", var(--orbit-sans);
   --orc-font-sans: var(--orbit-sans);
-  --orc-font-sans-nudge: 0px;
+  --orc-font-sans-nudge: 1px;
   --orbit-mono: "SF Mono", "JetBrains Mono", ui-monospace, "Menlo", monospace;
-  --orbit-radius: 2px; --orc-radius-sm: 2px; --orc-radius-md: 2px;
-  --orbit-title-case: uppercase; --orbit-title-track: .08em;
+  --orbit-radius: 6px; --orc-radius-sm: 4px; --orc-radius-md: 6px;
   /* A flight manual's graph paper: blue rules, a heavier one every fifth
      square, and the page browned towards its edges. */
   --orbit-pattern:
-    radial-gradient(ellipse 85% 85% at 50% 45%, transparent 55%, rgb(150 104 40 / .14) 100%),
-    repeating-linear-gradient(0deg, transparent 0 199px, rgb(31 95 122 / .2) 199px 200px),
-    repeating-linear-gradient(90deg, transparent 0 199px, rgb(31 95 122 / .2) 199px 200px),
-    repeating-linear-gradient(0deg, transparent 0 39px, rgb(31 95 122 / .11) 39px 40px),
-    repeating-linear-gradient(90deg, transparent 0 39px, rgb(31 95 122 / .11) 39px 40px);
+    radial-gradient(ellipse 85% 85% at 50% 45%, transparent 55%, rgb(150 104 40 / .08) 100%),
+    repeating-linear-gradient(0deg, transparent 0 199px, rgb(31 95 122 / .11) 199px 200px),
+    repeating-linear-gradient(90deg, transparent 0 199px, rgb(31 95 122 / .11) 199px 200px),
+    repeating-linear-gradient(0deg, transparent 0 39px, rgb(31 95 122 / .07) 39px 40px),
+    repeating-linear-gradient(90deg, transparent 0 39px, rgb(31 95 122 / .07) 39px 40px);
   /* What the chrome shows behind itself: by day a printer's registration
      mark in each corner of the window, by night the star field. Fixed, so
      the sidebar, the run's header and the transcript's margins share one sky. */
@@ -66,12 +66,14 @@
      a path under a round cap, which keeps a thousand of them small. The
      stroke has a length: a subpath that closes where it began ("M380 334z")
      can be drawn as lines from star to star. The satellite and the planet's
-     four layers, drawn for project home's scene, live here too, and
+     four layers, the printed planet and the flight path live here too, and
      `node docs/orbit-art/pictures.mjs --write` draws them all. */
   --orbit-star-tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='480' viewBox='0 0 480 480'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M380 334h.01M241 255h.01M401 230h.01M93 228h.01M230 449h.01M228 318h.01M45 30h.01M135 200h.01M294 73h.01M5 202h.01M82 369h.01M401 68h.01M122 142h.01M150 172h.01' stroke='%23dfe8ff' stroke-width='1.4' opacity='.5'/%3E%3Cpath d='M16 135h.01M432 385h.01M247 164h.01M14 454h.01M393 138h.01M65 434h.01M169 263h.01M156 75h.01M107 454h.01M195 168h.01M172 17h.01M304 383h.01' stroke='%23dfe8ff' stroke-width='1.9' opacity='.7'/%3E%3Cpath d='M266 375h.01M102 80h.01M326 206h.01M455 330h.01M43 316h.01M46 192h.01M89 279h.01' stroke='%23dfe8ff' stroke-width='2.5' opacity='.8'/%3E%3Cpath d='M350 264h.01M468 59h.01M405 474h.01M300 452h.01M253 116h.01' stroke='%23ffd9a0' stroke-width='1.6' opacity='.6'/%3E%3Cpath d='M464 262h.01M22 372h.01M188 416h.01' stroke='%23ffd9a0' stroke-width='2.3' opacity='.8'/%3E%3Cpath d='M342 420h.01M293 243h.01M416 321h.01M266 212h.01' stroke='%239be6f5' stroke-width='1.7' opacity='.6'/%3E%3C/g%3E%3C/svg%3E");
   --orbit-star-dust: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='340' height='340' viewBox='0 0 340 340'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M164 51h.01M201 68h.01M181 24h.01M133 49h.01M113 320h.01M177 132h.01M209 286h.01M45 177h.01M121 265h.01M293 90h.01M267 55h.01M98 172h.01M41 239h.01M126 102h.01M231 26h.01M90 298h.01M104 229h.01M41 151h.01M198 240h.01M223 103h.01M27 314h.01M39 112h.01' stroke='%23dfe8ff' stroke-width='.9' opacity='.4'/%3E%3Cpath d='M186 196h.01M331 265h.01M87 58h.01M226 180h.01M155 163h.01M284 317h.01M101 28h.01M62 59h.01M41 278h.01M37 25h.01M229 265h.01M197 322h.01M133 195h.01M302 25h.01' stroke='%23dfe8ff' stroke-width='1.2' opacity='.5'/%3E%3Cpath d='M232 155h.01M175 295h.01M326 144h.01M266 142h.01M314 53h.01' stroke='%23ffd9a0' stroke-width='1' opacity='.5'/%3E%3Cpath d='M269 187h.01M166 87h.01M278 228h.01M313 193h.01M286 127h.01' stroke='%239be6f5' stroke-width='1' opacity='.5'/%3E%3C/g%3E%3C/svg%3E");
   --orbit-sky: url("./sky.webp");
   --orbit-satellite: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 30'%3E%3Cpath d='M22 15h20' stroke='%23aeb8cc' stroke-width='2.4'/%3E%3Cg stroke='%23060a18' stroke-width='1'%3E%3Crect x='1.5' y='8' width='21' height='14' rx='1.5' fill='%232f6fc2'/%3E%3Crect x='41.5' y='8' width='21' height='14' rx='1.5' fill='%232f6fc2'/%3E%3Crect x='26' y='7' width='12' height='16' rx='2.5' fill='%23e3b54e'/%3E%3Cpath d='M32 7V3.4' stroke='%23eef0f4' stroke-width='1.4'/%3E%3Ccircle cx='32' cy='2.9' r='2.4' fill='%23eef0f4'/%3E%3C/g%3E%3Cpath d='M7 8.5v13M12 8.5v13M17 8.5v13M2 15h20M47 8.5v13M52 8.5v13M57 8.5v13M42 15h20' stroke='%23a9d2ff' stroke-opacity='.55' stroke-width='.7' fill='none'/%3E%3Cpath d='M28.5 11h7M28.5 19h7' stroke='%238a6a1e' stroke-width='1' fill='none'/%3E%3C/svg%3E");
+  --orbit-engraving: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='500' height='332' viewBox='0 0 500 332'%3E%3Cdefs%3E%3Cpattern id='hatch' width='5' height='5' patternUnits='userSpaceOnUse' patternTransform='rotate(17)'%3E%3Cpath d='M1 0v5' stroke='%23154764' stroke-width='2'/%3E%3C/pattern%3E%3Cg id='rings' stroke='%23cd5024'%3E%3Cellipse rx='122' ry='33.0' stroke-width='1'/%3E%3Cellipse rx='139' ry='37.6' stroke-width='1.5'/%3E%3Cellipse rx='148' ry='40.0' stroke-width='2.5'/%3E%3Cellipse rx='157' ry='42.5' stroke-width='4'/%3E%3Cellipse rx='166' ry='44.9' stroke-width='3'/%3E%3Cellipse rx='181' ry='49.0' stroke-width='1'/%3E%3Cellipse rx='193' ry='52.2' stroke-width='3'/%3E%3Cellipse rx='207' ry='56.0' stroke-width='1.5'/%3E%3C/g%3E%3CclipPath id='near'%3E%3Cpath d='M-220 0h440v70h-440z'/%3E%3C/clipPath%3E%3CclipPath id='disc'%3E%3Ccircle r='92'/%3E%3C/clipPath%3E%3C/defs%3E%3Cg transform='translate(250 166) rotate(17)' fill='none' stroke='%23164966'%3E%3Cpath d='M-235 0h470M0 -153v306' stroke-dasharray='13 4 2 4' opacity='.65'/%3E%3Cpath d='M-5 -142h10M-3 -132h6M-3 -122h6M-5 142h10M-3 132h6M-3 122h6'/%3E%3Ccircle r='110' stroke-dasharray='1 5' stroke-width='5' opacity='.55'/%3E%3Cuse href='%23rings'/%3E%3Ccircle r='92' fill='%23fff9e9' stroke-width='3'/%3E%3Cg clip-path='url(%23disc)' opacity='.8'%3E%3Cpath d='M-91 -39Q0 6 91 -39M-78 -64Q0 -24 78 -64M-55 -80Q0 -56 55 -80M-92 0Q0 50 92 0M-93 30Q0 79 93 30M-83 54Q0 95 83 54M-66 72Q0 104 66 72'/%3E%3Cellipse rx='40' ry='91'/%3E%3Cellipse rx='73' ry='91'/%3E%3Cpath d='M0 -92v184'/%3E%3Cpath d='M0 -92A92 92 0 0 1 0 92A33 92 0 0 0 0 -92' transform='rotate(-32)' fill='url(%23hatch)'/%3E%3C/g%3E%3Cuse href='%23rings' clip-path='url(%23near)'/%3E%3Ccircle cx='-177' cy='-56' r='9' fill='%23fff9e9' stroke-width='2'/%3E%3Cpath d='M-177 -65a9 9 0 0 1 0 18z' fill='%23164966'/%3E%3Ccircle cx='150' cy='-113' r='4' fill='%23cd5024' stroke='none'/%3E%3Cpath d='M137 -113h26M150 -126v26' opacity='.6'/%3E%3C/g%3E%3C/svg%3E");
+  --orbit-trajectory: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='540' viewBox='0 0 320 540'%3E%3Cg fill='none' stroke='black'%3E%3Ccircle cx='386' cy='292' r='330' opacity='.62'/%3E%3Ccircle cx='386' cy='292' r='339' stroke-dasharray='1 11' stroke-width='6' opacity='.55'/%3E%3Cpath d='M-12 116Q142 106 330 404' stroke-dasharray='5 5' opacity='.85'/%3E%3Ccircle cx='92' cy='142' r='10'/%3E%3Ccircle cx='92' cy='142' r='4' fill='black'/%3E%3Cpath d='M74 142h36M92 124v36M53 380h30M68 365v30'/%3E%3Ccircle cx='68' cy='380' r='6' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E");
   --orbit-ring-back: url("./ring-back.webp");
   --orbit-globe: url("./globe.webp");
   --orbit-shade: url("./shade.webp");
@@ -80,10 +82,11 @@
     var(--orbit-sky) 50% 0 / cover no-repeat fixed,
     var(--orbit-star-tile) 0 0 / 480px 480px fixed,
     var(--orbit-star-dust) 0 0 / 340px 340px fixed;
+  --orbit-home-plate: var(--orbit-engraving);
+  --orbit-margin-plate: var(--orbit-engraving);
   /* A run's lamp: printed as an inked dot by day, lit by night. */
-  --orbit-lamp-off: 0 0 0 1.5px var(--border);
-  --orbit-lamp-on: 0 0 0 1.5px var(--border);
-  --orbit-lamp-alert: 0 0 0 1.5px var(--border);
+  --orbit-lamp-on: none;
+  --orbit-lamp-alert: 0 0 0 2px rgb(207 80 31 / .18);
   --orbit-craft-dot:
     radial-gradient(circle 2.5px at 8.5px 8.5px, var(--orbit-flare) 0 2.5px, var(--border) 2.5px 4px, transparent 4.2px);
   /* The planet under the Settled shelf: by day an engraving, hatched in ink
@@ -91,9 +94,9 @@
      open drawer wears it too, and that is as tall as the list. */
   --orbit-planet:
     repeating-linear-gradient(-58deg, rgb(42 38 32 / .13) 0 1px, transparent 1px 6px),
-    linear-gradient(180deg, #f3c39c 0, #f6dcc0 34px, #f9f3e3 96px);
+    linear-gradient(180deg, #f3c39c 0, #f6dcc0 34px, var(--panel) 96px);
   --orbit-ground: var(--panel); --orbit-ground-rule: var(--border);
-  --orbit-limb: #2a2620; --orbit-limb-glow: 0 0 0 0 transparent; --orbit-arc: #2a2620;
+  --orbit-limb: var(--orbit-line); --orbit-limb-glow: none; --orbit-arc: var(--orbit-line);
   /* The horizon is the top of an ellipse wider than the sidebar, --orbit-over
      past each edge, so it meets the edges on a slant: half an ellipse the
      sidebar's own width would turn straight down there. --orbit-dome is that
@@ -101,26 +104,15 @@
      edge, which is the closed shelf's height less 2px, so the ends land on
      the usage meters. Print has no light, so only the night sky has a sun. */
   --orbit-over: 25%; --orbit-dome: 140px; --orbit-drop: 36px; --orbit-shelf: 38px; --orbit-sun: none;
-  /* Print has no glow, so by day a card stands off the page on a hard shadow,
-     the open run's in the second colour, and the page wears a stripe along
-     its top edge and a double rule under the tabs. */
-  --orbit-lift: 2px 2px 0 rgb(42 38 32 / .22); --orbit-lift-side: 2px 0 0 rgb(42 38 32 / .22);
-  --orbit-active-border: var(--border); --orbit-active-bg: #fffaf0;
-  --orbit-active-shadow: 3px 3px 0 var(--orbit-flare);
-  --orbit-stripe: inset 0 5px 0 var(--orbit-flare);
-  --orbit-rule: 3px double var(--border);
+  --orbit-active-border: #447689; --orbit-active-bg: #d8e7e9;
   /* The few stars that twinkle at the window's edge print as crosses, and
      the satellite and the meteors come out only at night. */
-  --orbit-star: #14110d;
+  --orbit-star: var(--orbit-line);
   --orbit-star-paint:
     linear-gradient(var(--orbit-star), var(--orbit-star)) center / 100% 1px no-repeat,
     linear-gradient(var(--orbit-star), var(--orbit-star)) center / 1px 100% no-repeat;
   --orbit-star-round: 0; --orbit-star-glow: none;
   --orbit-night-only: none;
-  /* At night project home has a sky of its own, satellite and all, so the
-     window's edge keeps its stars and satellite for the other views. A
-     phone's project home has neither: the galaxy alone, nothing moving. */
-  --orbit-edge-on-home: visible;
   /* The swamp's green mist and fireflies stay out of space, by day and by night. */
   --nc-firefly-gold: transparent; --nc-firefly-lime: transparent;
   --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
@@ -129,27 +121,28 @@
 @media (prefers-color-scheme: dark) {
   :root[data-orbit]:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #060a18; --panel: #0c1326; --border: #26355a;
-    --text: #c6d2ee; --heading: #f3f6ff; --muted: #7486b0; --accent: #62d6e8;
-    --accent-soft: #101a33; --chip: #101a33; --code: #101a33;
+    --bg: #060a18; --panel: #0d1529; --border: #2c3b57;
+    --text: #d1ddf4; --heading: #f3f6ff; --muted: #93a5c5; --accent: #74ddec;
+    --accent-soft: #173349; --chip: #17243e; --code: #1b2943;
     --green: #7be0a0; --yellow: #ffc14d; --red: #ff7a6b;
-    --purple: #b9a2ff; --cyan: #62d6e8; --orange: #ffa25c;
+    --purple: #c4afff; --cyan: #74ddec; --orange: #ffa96e;
     --focus: #ffb347;
     --ready-text: var(--green);
     --blue-text: var(--accent);
     --orbit-on-accent: var(--bg);
     --orbit-flare: #ffb347; --orbit-go: #ffb347; --orbit-go-ink: #14110d;
-    --orbit-line: #62d6e8;
-    --orbit-sans: "Avenir Next", "Helvetica Neue", system-ui, sans-serif;
+    --orbit-line: var(--accent);
+    --orbit-sans: "Avenir Next", "Helvetica Neue", "Inter", system-ui, sans-serif;
+    --orbit-display: var(--orbit-sans);
     --orc-font-sans: var(--orbit-sans);
     --orc-font-sans-nudge: 1px;
     --orbit-radius: 10px; --orc-radius-sm: 6px; --orc-radius-md: 10px;
-    --orbit-title-case: none; --orbit-title-track: .01em;
     --orbit-pattern: radial-gradient(ellipse 70% 70% at 20% 0%, rgb(27 42 107 / .55), transparent 100%);
     --orbit-stars: var(--orbit-night-sky);
-    --orbit-lamp-off: 0 0 0 0 transparent;
-    --orbit-lamp-on: 0 0 6px currentColor;
-    --orbit-lamp-alert: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent), 0 0 6px currentColor;
+    --orbit-home-plate: none;
+    --orbit-margin-plate: var(--orbit-ring-front), var(--orbit-shade), var(--orbit-globe), var(--orbit-ring-back);
+    --orbit-lamp-on: 0 0 6px color-mix(in srgb, currentColor 48%, transparent);
+    --orbit-lamp-alert: 0 0 0 2px rgb(255 179 71 / .2), var(--orbit-lamp-on);
     --orbit-craft-dot:
       radial-gradient(circle 2.5px at 8.5px 8.5px, var(--orbit-flare) 0 2.5px, color-mix(in srgb, var(--orbit-flare) 50%, transparent) 2.5px, transparent 8px);
     --orbit-planet:
@@ -172,40 +165,36 @@
     --orbit-sun:
       radial-gradient(ellipse 100% 1.5px at 0 50%, rgb(255 238 204 / .9), transparent 100%) right / 50% 100% no-repeat,
       radial-gradient(circle at 50% 50%, #fffaf0 0 1.5px, rgb(255 216 154 / .95) 3.5px, rgb(255 179 71 / .5) 8px, rgb(255 179 71 / .14) 17px, transparent 27px);
-    --orbit-lift: 0 0 0 0 transparent; --orbit-lift-side: 0 0 0 0 transparent;
-    --orbit-active-border: #3f6f96; --orbit-active-bg: #121e3d;
-    --orbit-active-shadow: 0 0 0 1px rgb(98 214 232 / .12), 0 0 18px -6px rgb(98 214 232 / .7);
-    --orbit-stripe: 0 0 0 0 transparent;
-    --orbit-rule: 1px solid var(--border);
+    --orbit-active-border: #4d92af; --orbit-active-bg: #15324c;
     --orbit-star: #ffffff; --orbit-star-paint: var(--orbit-star); --orbit-star-round: 50%;
     --orbit-star-glow: 0 0 calc(var(--size) * 2) color-mix(in srgb, var(--orbit-star) 70%, transparent);
     --orbit-night-only: block;
-    --orbit-edge-on-home: hidden;
   }
 }
 :root[data-orbit][data-theme="dark"] {
   color-scheme: dark;
-  --bg: #060a18; --panel: #0c1326; --border: #26355a;
-  --text: #c6d2ee; --heading: #f3f6ff; --muted: #7486b0; --accent: #62d6e8;
-  --accent-soft: #101a33; --chip: #101a33; --code: #101a33;
+  --bg: #060a18; --panel: #0d1529; --border: #2c3b57;
+  --text: #d1ddf4; --heading: #f3f6ff; --muted: #93a5c5; --accent: #74ddec;
+  --accent-soft: #173349; --chip: #17243e; --code: #1b2943;
   --green: #7be0a0; --yellow: #ffc14d; --red: #ff7a6b;
-  --purple: #b9a2ff; --cyan: #62d6e8; --orange: #ffa25c;
+  --purple: #c4afff; --cyan: #74ddec; --orange: #ffa96e;
   --focus: #ffb347;
   --ready-text: var(--green);
   --blue-text: var(--accent);
   --orbit-on-accent: var(--bg);
   --orbit-flare: #ffb347; --orbit-go: #ffb347; --orbit-go-ink: #14110d;
-  --orbit-line: #62d6e8;
-  --orbit-sans: "Avenir Next", "Helvetica Neue", system-ui, sans-serif;
+  --orbit-line: var(--accent);
+  --orbit-sans: "Avenir Next", "Helvetica Neue", "Inter", system-ui, sans-serif;
+  --orbit-display: var(--orbit-sans);
   --orc-font-sans: var(--orbit-sans);
   --orc-font-sans-nudge: 1px;
   --orbit-radius: 10px; --orc-radius-sm: 6px; --orc-radius-md: 10px;
-  --orbit-title-case: none; --orbit-title-track: .01em;
   --orbit-pattern: radial-gradient(ellipse 70% 70% at 20% 0%, rgb(27 42 107 / .55), transparent 100%);
   --orbit-stars: var(--orbit-night-sky);
-  --orbit-lamp-off: 0 0 0 0 transparent;
-  --orbit-lamp-on: 0 0 6px currentColor;
-  --orbit-lamp-alert: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent), 0 0 6px currentColor;
+  --orbit-home-plate: none;
+  --orbit-margin-plate: var(--orbit-ring-front), var(--orbit-shade), var(--orbit-globe), var(--orbit-ring-back);
+  --orbit-lamp-on: 0 0 6px color-mix(in srgb, currentColor 48%, transparent);
+  --orbit-lamp-alert: 0 0 0 2px rgb(255 179 71 / .2), var(--orbit-lamp-on);
   --orbit-craft-dot:
     radial-gradient(circle 2.5px at 8.5px 8.5px, var(--orbit-flare) 0 2.5px, color-mix(in srgb, var(--orbit-flare) 50%, transparent) 2.5px, transparent 8px);
   --orbit-planet:
@@ -228,15 +217,10 @@
   --orbit-sun:
     radial-gradient(ellipse 100% 1.5px at 0 50%, rgb(255 238 204 / .9), transparent 100%) right / 50% 100% no-repeat,
     radial-gradient(circle at 50% 50%, #fffaf0 0 1.5px, rgb(255 216 154 / .95) 3.5px, rgb(255 179 71 / .5) 8px, rgb(255 179 71 / .14) 17px, transparent 27px);
-  --orbit-lift: 0 0 0 0 transparent; --orbit-lift-side: 0 0 0 0 transparent;
-  --orbit-active-border: #3f6f96; --orbit-active-bg: #121e3d;
-  --orbit-active-shadow: 0 0 0 1px rgb(98 214 232 / .12), 0 0 18px -6px rgb(98 214 232 / .7);
-  --orbit-stripe: 0 0 0 0 transparent;
-  --orbit-rule: 1px solid var(--border);
+  --orbit-active-border: #4d92af; --orbit-active-bg: #15324c;
   --orbit-star: #ffffff; --orbit-star-paint: var(--orbit-star); --orbit-star-round: 50%;
   --orbit-star-glow: 0 0 calc(var(--size) * 2) color-mix(in srgb, var(--orbit-star) 70%, transparent);
   --orbit-night-only: block;
-  --orbit-edge-on-home: hidden;
 }
 
 :root[data-orbit] body {
@@ -249,9 +233,9 @@
 :where(:root[data-orbit]) :where(button, input, textarea, select) {
   font-family: var(--orbit-sans);
 }
-:root[data-orbit] :is(h1, h2, h3) {
-  font-family: var(--orbit-sans);
-  letter-spacing: .01em;
+:root[data-orbit] :is(h1, h2, h3, .nc-title) {
+  font-family: var(--orbit-display);
+  letter-spacing: -.015em;
 }
 :root[data-orbit] ::selection {
   background: color-mix(in srgb, var(--orbit-flare) 34%, var(--panel));
@@ -262,7 +246,6 @@
 
 /* The sidebar is a window onto the sky, and each run is a card on it. */
 :root[data-orbit] #run-sidebar { background: var(--orbit-stars); }
-:root[data-orbit] :is(#sidebar-head, #head) { box-shadow: var(--orbit-stripe); }
 /* The lockup reads as a mission patch: an orbit ringing Gary, a moon on it,
    and the callsign lettered beside him. */
 :root[data-orbit] #logo { gap: 10px; }
@@ -288,38 +271,16 @@
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-orbit] .link-switch { max-width: 5.5rem; }
 }
-:root[data-orbit] { --run-row-inset: 10px; --run-row-gap: 6px; }
-:root[data-orbit] #list .run {
-  padding: 7px 10px 8px;
-  border: 1px solid var(--border); border-radius: var(--orbit-radius);
-  background: var(--panel);
-  box-shadow: var(--orbit-lift);
-}
-:root[data-orbit] #list .run:hover {
-  background: var(--chip);
-  border-color: color-mix(in srgb, var(--orbit-line) 60%, var(--border));
-}
-/* The open run is lit, not outlined: a brighter card with a short flare
-   mark on its edge, clear of the corners. */
-:root[data-orbit] #list .run.active {
-  border-color: var(--orbit-active-border);
-  background: linear-gradient(var(--orbit-flare) 0 0) left center / 3px 44% no-repeat, var(--orbit-active-bg);
-  box-shadow: var(--orbit-active-shadow);
-}
 /* The branch lines of nested runs cross the gap the cards now leave. */
 :root[data-orbit] #list .run.fork-child { margin-left: 30px; }
 :root[data-orbit] #list .run.fork-child::before { top: -7px; left: -14px; }
 :root[data-orbit] #list .run.fork-child:not(.fork-last)::after { top: -7px; bottom: -7px; left: -14px; }
-:root[data-orbit] .run-project {
-  font: 500 10px/1 var(--orbit-mono); letter-spacing: .08em; text-transform: uppercase;
-}
-:root[data-orbit] .run .name { font-weight: 600; font-size: 13px; }
+:root[data-orbit] .run .name { font-weight: 600; }
 /* The lamp sits inside the title's own line, because nested runs already
    draw their branch on the card's two pseudo-elements. */
 :root[data-orbit] .run .name::before {
-  content: ""; display: inline-block; width: 9px; height: 9px; margin: 0 9px 0 4px;
+  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 9px 1px 4px;
   border-radius: 50%; color: var(--muted); background: currentColor;
-  box-shadow: var(--orbit-lamp-off);
 }
 :root[data-orbit] .run:has(.state-working) .name::before { color: var(--cyan); box-shadow: var(--orbit-lamp-on); }
 :root[data-orbit] .run:has(.state-reviewing, .state-done) .name::before { color: var(--purple); box-shadow: var(--orbit-lamp-on); }
@@ -330,11 +291,11 @@
 :root[data-orbit] .run:has(.state-blocked) .name::before { color: var(--orbit-flare); box-shadow: var(--orbit-lamp-alert); }
 :root[data-orbit] .run[data-unread] .name::before { color: var(--orbit-flare); box-shadow: var(--orbit-lamp-alert); }
 :root[data-orbit] #list .run[data-unread]:not(.active) { border-color: var(--orbit-flare); }
-/* The lamp says a session is live by pulsing, so the row's own dot goes. */
-:root[data-orbit] .run .session-status.running { display: none; }
+/* The title lamp already shows live and blocked states. */
+:root[data-orbit] .run :is(.session-status.running, [data-part="status-lamp"][data-state="blocked"]) { display: none; }
 :root[data-orbit] .run:has(.session-status.running) .name::before { animation: orbit-lamp 1.8s ease-in-out infinite; }
 :root[data-orbit] .run :is(.state-tag, .unread-tag, .stale-tag, .focus-tag, .pushed-tag, .live-tag, .run-age) {
-  font: 500 10px/1.5 var(--orbit-mono); letter-spacing: .06em; text-transform: uppercase;
+  font: 500 11px/1.4 var(--orbit-mono); letter-spacing: 0; text-transform: none;
 }
 /* The Settled shelf is the planet's horizon, closed and open: finished runs
    come down to it, and the usage meters, the radio and the footer stand on its
@@ -394,58 +355,37 @@
   animation: orbit-pass-across 26s cubic-bezier(.37, 0, .63, 1) infinite, orbit-pass-over 26s infinite;
 }
 :root[data-orbit] #settled-head {
-  font: 500 10px/1.2 var(--orbit-mono); letter-spacing: .16em; text-transform: uppercase;
+  font: 600 11px/1.2 var(--orbit-mono); letter-spacing: .06em; text-transform: uppercase;
 }
-:root[data-orbit] :is(#sidebar-usage, #radio-now, #sidebar-footer) {
+:root[data-orbit] :is(#sidebar-usage, #sidebar-footer) {
   background: var(--orbit-ground);
   border-top-color: var(--orbit-ground-rule);
 }
 
-/* The run's header and tab bar are open sky too, lettered like a console. */
+/* Keep the title and tabs in plain type. Only telemetry gets fixed widths. */
 :root[data-orbit] :is(#head, #tabbar) { background: var(--orbit-stars); }
-:root[data-orbit] #tabbar { border-bottom: var(--orbit-rule); }
-:root[data-orbit] #head h2 {
-  text-transform: var(--orbit-title-case); letter-spacing: var(--orbit-title-track);
-}
-:root[data-orbit] #tabs button {
-  padding: 10px 12px 9px;
-  font: 500 11px/1.6 var(--orbit-mono); letter-spacing: .12em; text-transform: uppercase;
-}
-:root[data-orbit] #tabs button.active { color: var(--heading); font-weight: 500; }
-/* The active tab is underlined in the flare, not filled. */
-:root[data-orbit] #tabs .tab-indicator {
-  top: auto; bottom: 0; height: 2px;
-  border: 0; border-radius: 0; background: var(--orbit-flare);
-}
+:root[data-orbit] #head h2 { color: var(--heading); }
 :root[data-orbit] #run-times {
-  font: 10px/1.6 var(--orbit-mono); letter-spacing: .1em; text-transform: uppercase;
-}
-:root[data-orbit] #run-panel-tabs button {
-  font: 500 11px/1.6 var(--orbit-mono); letter-spacing: .12em; text-transform: uppercase;
+  font: 11px/1.6 var(--orbit-mono);
 }
 
 /* The transcript and its composer share one opaque console panel, with the
    sky in the margins either side. 982px is the 832px lane plus the room the
    shell keeps for message times, so the lane stays centred in the panel. The
-   panel is drawn on the transcript and the composer themselves, each one end
-   of it: a layer behind them would need .chat to be a stacking context, and
-   that would trap the composer under the twinkling stars. */
+   panel is drawn on the transcript and the composer themselves so the
+   composer stays above the click and typing effects. */
+:root[data-orbit] #content:has(> .chat) { background: transparent; }
 :root[data-orbit] .chat { background: var(--orbit-stars); }
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   :root[data-orbit] .chat { --chat-pane: min(100cqw - 30px, 982px); }
   :root[data-orbit] .chat > :is(.chat-body, .chat-reviews, .chat-composer) {
     border-inline: 1px solid var(--border);
     background: var(--panel);
-    box-shadow: var(--orbit-lift);
   }
-  /* The transcript is positioned, so it paints over the composer below it:
-     its shadow falls to the side only, or it would rule a line across the
-     composer's top. */
   :root[data-orbit] .chat > .chat-body {
     margin-top: 12px;
     border-top: 1px solid var(--border);
     border-radius: var(--orbit-radius) var(--orbit-radius) 0 0;
-    box-shadow: var(--orbit-lift-side);
   }
   :root[data-orbit] .chat > .chat-composer {
     margin-bottom: 10px;
@@ -456,27 +396,30 @@
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root[data-orbit] .chat { background: var(--panel); }
 }
-:root[data-orbit] .chat-bubble {
-  border: 1px solid var(--border); border-radius: var(--orbit-radius);
-  box-shadow: var(--orbit-lift);
-}
 :root[data-orbit] .chat-md :not(pre) > code {
-  border: 1px solid var(--border); border-radius: min(4px, var(--orbit-radius));
-  color: var(--heading);
+  border-radius: 4px; color: var(--accent);
 }
 :root[data-orbit] .chat-md th { background: var(--chip); }
-/* Timings and step counts are telemetry: small, lettered and spaced. */
-:root[data-orbit] :is(.chat-fold, .chat-working, .chat-steps-toggle, .chat-files-title) {
-  font: 500 10.5px/1.6 var(--orbit-mono); letter-spacing: .1em; text-transform: uppercase;
+:root[data-orbit] :is(.chat-fold, .chat-working, .chat-steps-toggle, .chat-files-title, .chat-composer-info) {
+  font: 500 11.5px/1.6 var(--orbit-mono); letter-spacing: 0; text-transform: none;
 }
 :root[data-orbit] .chat-time { font-family: var(--orbit-mono); }
+/* The phone's voice button wears the same orbit as the mission patch.
+   Its ring passes behind Gary, clear of the level meter below him. */
+:root[data-orbit] .nc-orb-art {
+  color: #ffb347;
+  background: var(--orbit-star-tile) center / 150%, radial-gradient(circle at 50% 38%, #26355a, #060a18 70%);
+  box-shadow: inset 0 0 0 2px var(--orbit-line), inset 0 0 0 5px #060a18, inset 0 0 0 6px #62d6e8;
+}
+:root[data-orbit] .nc-orb-art::before {
+  content: ""; position: absolute; inset: 35% -17%; rotate: -17deg;
+  border: 2px solid var(--orbit-flare); border-radius: 50%;
+}
+:root[data-orbit] .nc-orb-art img { width: 70%; top: 42%; }
+
 /* The composer is a shade off the panel it sits in, and the beam's cover is
    painted to match. */
-:root[data-orbit] .chat .newconv-prompt { border-radius: var(--orbit-radius); background: var(--chip); }
-:root[data-orbit] .chat .nc-beam::after { background: linear-gradient(var(--chip) 0 0) padding-box; }
-:root[data-orbit] .chat-composer-info {
-  font: 10px/1.6 var(--orbit-mono); letter-spacing: .12em; text-transform: uppercase;
-}
+:root[data-orbit] .chat { --composer-bg: color-mix(in srgb, var(--chip) 64%, var(--panel)); }
 
 /* Controls whose own cursor already says drag, busy or unavailable keep it,
    and text entry keeps the native I-beam. The arrow is a little rocket nose;
@@ -492,18 +435,10 @@
   cursor: text;
 }
 
-/* Design-system primary buttons fill with --orc-green; here they are the
-   launch button: amber at night, the manual's orange by day, lettered like a
-   console key. Scoped to the button host so status chips keep their own
-   green. */
+/* Primary buttons take the launch colour. Status chips keep their green. */
 :root[data-orbit] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
   --orc-green: var(--orbit-go);
   --orc-button-text: var(--orbit-go-ink);
-}
-:root[data-orbit] orc-button {
-  --orc-font-sans: var(--orbit-mono);
-  --orc-font-sans-nudge: 0px;
-  letter-spacing: .1em; text-transform: uppercase;
 }
 
 /* The gate pages pin these copy buttons to the swamp's day blue by hex rather
@@ -517,25 +452,42 @@
   background: color-mix(in srgb, var(--accent) 86%, var(--heading));
 }
 
-/* Decorative text below uses the `content: "…" / ""` alternative so screen
-   readers skip it; the first declaration is the fallback for engines that
-   drop the second. */
-:root[data-orbit] #empty::before {
-  content: "·  ✦  🛰️  ✦  ·"; content: "·  ✦  🛰️  ✦  ·" / "";
-  display: block; margin-bottom: 8px; font-size: 32px; text-align: center;
-  white-space: pre; color: var(--orbit-flare);
+/* The margin plates belong to the chat pane, not the window. A sidebar
+   resize or an open diff can leave too little sky for either of them. */
+:root[data-orbit] #empty::before, :root[data-orbit] .chat::after {
+  aspect-ratio: 500 / 332;
+  background-image: var(--orbit-margin-plate); background-size: contain; background-repeat: no-repeat;
+  pointer-events: none;
 }
+:root[data-orbit] #empty::before { content: ""; display: block; width: 200px; margin-inline: auto; }
+.orbit-home::before, :root[data-orbit] .chat::before {
+  position: absolute; left: 0; top: 0; height: min(540px, 100%); pointer-events: none;
+  background: linear-gradient(var(--orbit-line) 65%, transparent); opacity: .44;
+  -webkit-mask: var(--orbit-trajectory) left top / auto 100% no-repeat;
+  mask: var(--orbit-trajectory) left top / auto 100% no-repeat;
+}
+.orbit-home::before { content: ""; width: 320px; }
+@container (min-width: 1140px) {
+  :root[data-orbit] .chat::before, :root[data-orbit] .chat::after {
+    content: ""; width: calc((100cqw - var(--chat-pane)) / 2);
+  }
+  :root[data-orbit] .chat::before { max-height: calc((100cqw - var(--chat-pane)) * 2.2); }
+  :root[data-orbit] .chat::after {
+    position: absolute; right: 0; bottom: 12%; max-width: 300px;
+  }
+}
+/* The second content declaration keeps the decorative callsign out of
+   screen readers. */
 :root[data-orbit] #cmdk-layout::before {
-  content: "🚀  ORBIT · MISSION CONTROL  🛰️"; content: "🚀  ORBIT · MISSION CONTROL  🛰️" / "";
-  padding: 0 14px;
-  font: 500 11px var(--orbit-mono); letter-spacing: .18em; color: var(--heading);
+  content: "Orbit · Mission control"; content: "Orbit · Mission control" / "";
+  padding: 0 44px;
+  font: 600 11px var(--orbit-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
   border-bottom: 1px solid var(--border);
-  background: linear-gradient(90deg, var(--accent-soft), color-mix(in srgb, var(--orbit-flare) 14%, var(--panel)), var(--accent-soft));
+  background: var(--orbit-satellite) 14px center / 23px auto no-repeat var(--accent-soft);
 }
-:root[data-orbit] #cmdk-footer::after { content: " · go for launch 🚀"; content: " · go for launch 🚀" / ""; }
 
-/* A few stars twinkle down the window's right edge, over the transcript's
-   margin, a satellite drifts among them, and now and then a meteor falls past.
+/* A few stars twinkle down the window's right edge, a satellite drifts among
+   them, and now and then a meteor falls past.
    By day the stars print as crosses and the rest stays away. */
 #orbit-sky {
   position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
@@ -559,15 +511,15 @@
 }
 /* The tail points back up the way the meteor came: the turn here and the fall
    in orbit-meteor are the same slope. */
-.orbit-meteor {
+.orbit-piece.orbit-meteor {
   display: var(--orbit-night-only);
   height: 1.5px; border-radius: 1px; rotate: 115deg; opacity: 0;
   background: linear-gradient(90deg, transparent, #dfe8ff);
   animation: orbit-meteor var(--dur) linear var(--delay) infinite;
 }
 
-/* Project home's own sky (frontend.js's orbitHomeLayer), at night and wider
-   than a phone: stars that twinkle, a shooting star about every ten seconds,
+/* Project home shows the printed chart by day. Night brings twinkling stars,
+   a shooting star about every ten seconds,
    a satellite crossing, and low in the bottom right the ringed planet with
    its moons, a storm and cloud streaks turning on the globe and spokes
    riding the rings. It lies under everything else in the view, which is its
@@ -575,9 +527,10 @@
    Reduce animations ends every animation where it starts, so each piece
    rests where it stands without one. */
 .orbit-home {
-  display: var(--orbit-night-only);
   position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  container-type: size;
 }
+.orbit-home > :not(.orbit-planet), .orbit-planet > * { display: var(--orbit-night-only); }
 .orbit-twinkle {
   position: absolute; left: var(--x); top: var(--y); width: var(--s); height: var(--s); margin: calc(var(--s) / -2);
   border-radius: 50%; background: var(--c);
@@ -591,7 +544,7 @@
 .orbit-twinkle-big::after { rotate: 90deg; }
 /* A shooting star waits out of sight for nearly all of its turn, then
    crosses in about a second. */
-.orbit-meteor {
+.orbit-home :where(.orbit-meteor) {
   position: absolute; left: var(--x); top: var(--y); width: var(--len); height: 1.8px; margin-left: calc(-1 * var(--len));
   border-radius: 2px; transform-origin: 100% 50%; rotate: var(--a); opacity: 0;
   background: linear-gradient(90deg, transparent, rgb(190 214 255 / .55) 60%, #fff);
@@ -618,10 +571,21 @@
   background: #ffb347; box-shadow: 0 0 6px 1px #ffb347;
   animation: orbit-beacon 1.6s steps(1, end) infinite;
 }
-/* The planet's four still pictures lie exactly over one another on a
-   500x332 canvas whose centre, 250,166, sits 175px in from the view's right
-   and 120px up from its foot. What moves goes between them. */
-.orbit-planet { position: absolute; right: -75px; bottom: -46px; width: 500px; height: 332px; }
+/* Scale from the corner so the moons stay aligned. A tall board has room
+   below the notes; on shorter ones keep the planet in the right margin. */
+.orbit-planet {
+  position: absolute; right: -10px; bottom: 0; width: 500px; height: 332px;
+  background-image: var(--orbit-home-plate); transform-origin: bottom right;
+}
+@container (max-width: 1450px) and (max-height: 1040px) {
+  .orbit-planet { transform: scale(.72); bottom: 20px; }
+}
+@container (max-width: 1200px) and (max-height: 1040px) {
+  .orbit-planet { transform: scale(.48); bottom: 40px; }
+}
+@container (max-width: 1000px) and (max-height: 1040px) {
+  .orbit-planet { transform: scale(.32); bottom: 54px; }
+}
 .orbit-layer { position: absolute; inset: 0; background: 0 0 / 100% 100% no-repeat; }
 .orbit-ring-back { background-image: var(--orbit-ring-back); }
 .orbit-globe { background-image: var(--orbit-globe); }
@@ -692,7 +656,9 @@
   mask-image: radial-gradient(circle closest-side, transparent 66.6%, #000 68.2% 86.1%, transparent 87.7%);
   animation: orbit-ring-turn 64s linear infinite;
 }
-:root[data-orbit]:has(#new-view:not([hidden])) #orbit-sky > .orbit-piece { visibility: var(--orbit-edge-on-home); }
+/* Chat and project home have their own scenery. Keep the window's floating
+   pieces off the text even when the pane has no margins. */
+:root[data-orbit]:has(#new-view:not([hidden]), #content > .chat) #orbit-sky > .orbit-piece { display: none; }
 
 /* The composers rise over the sky, so nothing shows under what you type.
    Project home's composer sits inside its view's own layer, so the whole view
@@ -838,7 +804,8 @@
 }
 @media (forced-colors: active), print {
   #orbit-sky, .orbit-home { display: none; }
-  :root[data-orbit] #settled-head::after { display: none; }
+  :root[data-orbit] #settled-head::after, :root[data-orbit] #empty::before,
+  :root[data-orbit] .chat::before, :root[data-orbit] .chat::after { display: none; }
 }
 
 /* Typing effects, drawn by frontend.js's orbitTyping into the shell's typing
@@ -930,16 +897,25 @@
   --answer-mode-trim-height: 3px;
   --answer-mode-on-accent: var(--orbit-on-accent);
   --answer-mode-radius: var(--orbit-radius);
+  --run-row-inset: 10px; --run-row-gap: 6px;
+  --run-row-padding: 7px 10px 8px;
   --run-row-radius: var(--orbit-radius);
+  --run-row-border-width: 1px;
+  --run-row-border-color: color-mix(in srgb, var(--border) 66%, var(--panel));
   --run-row-bg: var(--panel);
-  --run-row-shadow: var(--orbit-lift);
+  --run-row-hover-bg: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  --run-row-shadow: none;
   --run-row-active-bg: var(--orbit-active-bg);
   --run-row-active-border-color: var(--orbit-active-border);
-  --tab-indicator-height: 2px;
-  --tab-indicator-color: var(--orbit-flare);
+  --tab-radius: var(--orc-radius-sm);
+  --tab-indicator-color: var(--accent-soft);
+  --tab-indicator-text: var(--accent);
+  --tab-hover-indicator-color: color-mix(in srgb, var(--heading) 8%, transparent);
   --composer-radius: var(--orbit-radius);
   --chat-bubble-radius: var(--orbit-radius);
-  --chat-bubble-shadow: var(--orbit-lift);
+  --chat-bubble-user-bg: var(--accent-soft);
+  --chat-bubble-border-width: 1px;
+  --chat-bubble-border-color: color-mix(in srgb, var(--accent) 24%, var(--panel));
   --card-radius: var(--orbit-radius);
   --dialog-radius: var(--orbit-radius);
 }
@@ -948,7 +924,6 @@
 :root[data-orbit] orc-dialog::part(dialog) {
   border-radius: var(--dialog-radius);
   border-color: var(--border);
-  box-shadow: var(--orbit-lift);
 }
 /* Answering is the go call, so its buttons take the launch colour and the
    card that asks for it has the panel's corners. */
@@ -962,32 +937,23 @@
   border-color: color-mix(in srgb, var(--orbit-go-ink) 45%, transparent); color: var(--orbit-go-ink);
 }
 
-/* Sticky notes: a card out of the flight manual by day, on graph paper with a
-   band of the project's colour and a hard ink shadow; a telemetry panel by
-   night, rimmed and lit in that colour. Either way it sits square. */
-:root[data-orbit] { --orbit-note-glow: 0%; --orbit-note-drop: 3px; }
-:root[data-orbit][data-theme="dark"] { --orbit-note-glow: 46%; --orbit-note-drop: 0px; }
-@media (prefers-color-scheme: dark) {
-  :root[data-orbit]:not([data-theme="light"]) { --orbit-note-glow: 46%; --orbit-note-drop: 0px; }
-}
+/* Flight cards: a faint plotting grid and a colour-coded call sign. */
 :root[data-orbit] .nc-note {
   --note-paper:
-    linear-gradient(var(--note-tint), var(--note-tint)) 0 0 / 100% 5px no-repeat,
-    repeating-linear-gradient(90deg, color-mix(in srgb, var(--note-tint) 13%, transparent) 0 1px, transparent 1px 22px),
+    repeating-linear-gradient(90deg, var(--note-rule) 0 1px, transparent 1px 22px),
     color-mix(in srgb, var(--note-tint) 6%, var(--panel));
-  --note-edge: color-mix(in srgb, var(--note-tint) var(--orbit-note-glow), var(--border));
-  --note-edge-width: 1.5px;
+  --note-edge: color-mix(in srgb, var(--note-tint) 32%, var(--border));
   --note-radius: var(--orbit-radius);
-  --note-shadow: drop-shadow(var(--orbit-note-drop) var(--orbit-note-drop) 0 color-mix(in srgb, var(--border) 40%, transparent))
-    drop-shadow(0 0 6px color-mix(in srgb, var(--note-tint) var(--orbit-note-glow), transparent));
-  --note-shadow-raised: drop-shadow(calc(var(--orbit-note-drop) * 2) calc(var(--orbit-note-drop) * 2) 0 color-mix(in srgb, var(--border) 40%, transparent))
-    drop-shadow(0 0 12px color-mix(in srgb, var(--note-tint) calc(var(--orbit-note-glow) * 1.6), transparent));
-  --note-rule: color-mix(in srgb, var(--note-tint) 13%, transparent);
+  --note-rule: color-mix(in srgb, var(--note-tint) 6%, transparent);
   --note-lean: 0;
   --note-fold: 0px;
   --note-tape: none;
 }
-:root[data-orbit] .nc-note-key { border-radius: 0; font-family: var(--orbit-mono); }
+:root[data-orbit] .nc-note-key {
+  color: color-mix(in srgb, var(--note-tint) 78%, var(--heading));
+  background: color-mix(in srgb, var(--note-tint) 10%, var(--panel));
+  font: 600 11px/1.2 var(--orbit-mono); letter-spacing: .02em;
+}
 
 /* The hidden sidebar's strip keeps its buttons clear of the corner marks. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {

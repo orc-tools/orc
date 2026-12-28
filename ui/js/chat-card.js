@@ -96,7 +96,8 @@ export function animateCardFold(host, repaint, ghostClass, onAfterPaint) {
   card.style.opacity = '0';
   host.append(ghost);
   const timing = { ...CARD_FOLD_TIMING, fill: 'both' };
-  body.forEach(node => node.animate({ opacity: wasOpen ? [1, 0] : [0, 1] }, timing));
+  // What only the open header holds fades with the body, at its own width.
+  [...body, ...ghost.querySelectorAll('.chat-card-fades')].forEach(node => node.animate({ opacity: wasOpen ? [1, 0] : [0, 1] }, timing));
   HEADER_STYLE.forEach(([selector], index) => {
     const node = headerPart(ghost, selector);
     if (node && from[index] && to[index]) node.animate([from[index], to[index]], timing);

@@ -208,7 +208,7 @@ function logHtml(job) {
     `<li${running(job) && index === lines.length - 1 ? ' class="is-now"' : ''}><span class="plan-export-at">${clock(line.at)}</span><span>${esc(line.text)}</span></li>`).join('')}</ol>`;
 }
 
-const SPINNER = '<span class="plan-export-spin" aria-hidden="true"></span>';
+const SPINNER = '<span class="status-spinner" aria-hidden="true"></span>';
 const DONE = '<svg class="plan-export-ok" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
 
 // The step a running export is on, for the line above its log.

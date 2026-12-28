@@ -1,0 +1,125 @@
+/* The gallery (#run-gallery, js/run-gallery.js): pictures as a wall in columns, or a timeline for each project. */
+#run-gallery-view { --rg-side: 24px; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+#run-gallery-view[hidden], #run-gallery-view [hidden] { display: none; }
+#run-gallery-view :is(h2, h3, p, ul) { margin: 0; padding: 0; list-style: none; }
+#run-gallery-view :is(button, a, input):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rg-head {
+  flex: none; display: grid; grid-template-columns: 1fr minmax(0, 420px) 1fr; align-items: center; gap: 16px; min-height: 64px; box-sizing: border-box; padding: 0 var(--rg-side);
+}
+/* It takes the focus so the arrow keys and a screen reader start here. */
+.rg-head h2 { color: var(--heading); font-size: 18px; font-weight: 600; outline: none !important; }
+.rg-search {
+  display: flex; align-items: center; gap: 9px; height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px;
+  background: var(--bg); color: var(--muted-strong); cursor: text;
+}
+.rg-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.rg-search svg { flex: none; }
+#run-gallery-view .rg-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--heading); font: inherit; font-size: 13.5px; }
+.rg-actions { justify-self: end; display: flex; align-items: center; gap: 8px; }
+.rg-layouts { display: flex; gap: 2px; height: 34px; box-sizing: border-box; padding: 2px; border: 1px solid var(--border); border-radius: 8px; }
+.rg-layouts button {
+  display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font: inherit; font-size: 13px;
+  font-weight: 500; cursor: var(--orc-cursor-pointer, pointer);
+}
+.rg-layouts button:hover { background: var(--button-hover); color: var(--heading); }
+.rg-layouts button[aria-pressed="true"] { background: var(--chip); color: var(--heading); }
+.rg-favourites {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border: 1px solid var(--border); border-radius: 8px;
+  background: none; color: var(--heading); font: inherit; font-size: 13px; font-weight: 500; cursor: var(--orc-cursor-pointer, pointer);
+}
+.rg-favourites:hover { background: var(--button-hover); }
+.rg-favourites[aria-pressed="true"] { border-color: var(--accent); background: var(--chip); color: var(--accent-text); }
+:is(.rg-favourites, .rg-star)[aria-pressed="true"] svg, .rg-clip svg { fill: currentColor; }
+
+.rg-projects { flex: none; display: flex; gap: 6px; padding: 2px var(--rg-side) 12px; overflow-x: auto; scrollbar-width: none; }
+.rg-projects::-webkit-scrollbar { display: none; }
+.rg-projects a { flex: none; padding: 5px 11px; border-radius: 8px; color: var(--muted-strong); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.rg-projects a:hover { background: var(--button-hover); color: var(--heading); }
+.rg-projects a[aria-current] { background: var(--chip); color: var(--heading); font-weight: 600; }
+#run-gallery-view .rg-projects a:focus-visible { outline-offset: -2px; }
+
+/* The script holds the wall still as pictures arrive, so the browser must not. */
+.rg-body { flex: 1; min-height: 0; overflow: hidden auto; overflow-anchor: none; scroll-padding-block: 16px; }
+/* Each tile's place and size come from the script. */
+#run-gallery-view .rg-board { position: relative; margin: 4px var(--rg-side) 32px; }
+.rg-tile { position: absolute; }
+.rg-open {
+  position: absolute; inset: 0; display: block; overflow: hidden; border-radius: 12px; background: var(--panel); color: white; text-decoration: none;
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+/* The edge of a pale screenshot on a pale page. */
+.rg-open::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
+.rg-tile:hover .rg-open::after { border-color: var(--muted-strong); }
+.rg-art > :is(img, video) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.rg-clip {
+  position: absolute; left: 7px; bottom: 7px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+  background: color-mix(in srgb, black 74%, transparent); color: white; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.rg-clip span:empty { display: none; }
+
+/* A picture speaks for itself until it is pointed at, or found by a search. */
+.rg-words {
+  position: absolute; inset: auto 0 0; padding: 30px 10px 9px; background: linear-gradient(transparent, color-mix(in srgb, black 82%, transparent) 55%); color: white;
+  opacity: 0; transition: opacity .14s ease-out;
+}
+.rg-words strong {
+  display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere;
+}
+.rg-words small { display: block; margin-top: 2px; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+:is(.rg-tile:hover, .rg-open:focus-visible, [data-searching]) .rg-words { opacity: 1; }
+:is(.rg-tile:hover, .rg-open:focus-visible, [data-searching]) .rg-clip { opacity: 0; }
+.rg-tile[data-state="waiting"] .rg-words { background: none; color: var(--heading); }
+.rg-star {
+  position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
+  background: color-mix(in srgb, black 74%, transparent); color: white; opacity: 0; transition: opacity .14s ease-out; cursor: var(--orc-cursor-pointer, pointer);
+}
+.rg-tile:is(:hover, :focus-within) .rg-star, .rg-star[aria-pressed="true"] { opacity: 1; }
+.rg-star:is(:hover, [aria-pressed="true"]) { color: color-mix(in srgb, var(--accent) 74%, white); }
+
+/* A timeline runs from right to left, so it opens at its newest picture and
+   nothing on screen moves as older ones find their shape. */
+.rg-lane { position: relative; }
+.rg-lane header { display: flex; align-items: center; gap: 4px; height: 44px; box-sizing: border-box; padding: 0 var(--rg-side); }
+.rg-lane h3 { min-width: 0; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.rg-lane h3 a { color: var(--heading); text-decoration: none; }
+.rg-lane h3 a:hover { text-decoration: underline; }
+.rg-lane header small { flex: 1; margin-left: 6px; color: var(--muted-strong); font-size: 13px; white-space: nowrap; }
+.rg-lane header button {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--heading); cursor: var(--orc-cursor-pointer, pointer);
+}
+.rg-lane header button:hover:enabled { background: var(--button-hover); }
+.rg-lane header button:disabled { opacity: .35; cursor: default; }
+.rg-track { direction: rtl; height: calc(100% - 44px); overflow: auto hidden; overflow-anchor: none; overscroll-behavior-x: contain; scroll-padding-inline: var(--rg-side); scrollbar-width: none; outline: none; }
+.rg-track::-webkit-scrollbar { display: none; }
+/* A short one starts at the left. */
+#run-gallery-view .rg-track ul { position: relative; height: 100%; margin-right: auto; direction: ltr; }
+.rg-lanes .rg-tile { scroll-margin-top: 44px; }
+/* The line its days are marked on. */
+.rg-track ul::before { content: ""; position: absolute; right: var(--rg-side); bottom: 43px; left: var(--rg-side); border-top: 1px solid var(--border); }
+.rg-day { display: none; }
+.rg-lanes .rg-day { position: absolute; top: calc(100% + 24px); left: 0; display: block; color: var(--muted-strong); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rg-lanes .rg-day::before { content: ""; position: absolute; top: -13px; left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-strong); }
+.rg-lanes .rg-day[data-dawn] { color: var(--heading); font-weight: 600; }
+.rg-lanes .rg-day[data-dawn]::before { background: var(--accent); }
+
+#run-gallery-view .rg-status { padding: 12px var(--rg-side); color: var(--muted-strong); font-size: 14px; }
+.rg-status:empty { display: none; }
+
+@media (hover: none) {
+  .rg-star { opacity: 1; }
+}
+@media (pointer: coarse) {
+  .rg-star { width: 36px; height: 36px; }
+  .rg-projects a { padding-block: 11px; }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #run-gallery-view { --rg-side: 12px; }
+  .rg-head { grid-template-columns: 1fr auto; gap: 10px 12px; padding-block: 10px; }
+  .rg-search { grid-row: 2; grid-column: 1 / -1; height: 40px; }
+  #run-gallery-view .rg-search input { font-size: 16px; }
+  .rg-favourites, .rg-layouts { height: 40px; }
+  .rg-layouts button { padding: 0 11px; }
+  .rg-layouts span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (prefers-reduced-motion: reduce) { .rg-words, .rg-star { transition: none; } }
+@media (forced-colors: active) { .rg-open::after { border-color: CanvasText; } }

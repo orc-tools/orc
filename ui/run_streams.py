@@ -34,6 +34,8 @@ PROVIDER_CANDIDATES = (
 )
 CATALOG_TTL = 10.0
 CATALOG_TIMEOUT = 15
+REVIEW_TIMEOUTS = {"inspect": 120, "frame": 30}
+MAX_INSPECT_BYTES = 256 * 1024
 START_SYNC_WAIT = 1.0
 STOP_GRACE_SECONDS = 4.0
 MAX_TARGET_LEN = 200
@@ -60,7 +62,7 @@ class StreamError(Exception):
         self.message = message
 
 
-def stream_checkout_dir(meta: dict | None) -> str | None:
+def stream_checkout_dir(meta: dict | None, *, is_dir=None) -> str | None:
     """Checkout directory for a run's stream provider.
 
     Never falls back to `mainRepoPath` when an unmerged run's worktree is
@@ -68,19 +70,21 @@ def stream_checkout_dir(meta: dict | None) -> str | None:
     """
     if not isinstance(meta, dict):
         return None
+    if is_dir is None:
+        is_dir = os.path.isdir
     wt = meta.get("worktree")
     if isinstance(wt, dict) and wt.get("enabled"):
         path = wt.get("path")
-        if isinstance(path, str) and path and os.path.isdir(path):
+        if isinstance(path, str) and path and is_dir(path):
             return path
         if meta.get("status") in ("merged", "merged-to-parent"):
             main_repo = meta.get("mainRepoPath")
-            if isinstance(main_repo, str) and main_repo and os.path.isdir(main_repo):
+            if isinstance(main_repo, str) and main_repo and is_dir(main_repo):
                 return main_repo
         return None
     for key in ("repoPath", "mainRepoPath"):
         path = meta.get(key)
-        if isinstance(path, str) and path and os.path.isdir(path):
+        if isinstance(path, str) and path and is_dir(path):
             return path
     return None
 
@@ -119,11 +123,6 @@ def find_provider(checkout: str | None, repo_config: dict | None = None) -> str 
             if _is_executable_file(candidate + suffix):
                 return candidate + suffix
     return None
-
-
-def has_provider(meta: dict | None, repo_config: dict | None = None) -> bool:
-    """Fast scan-time check without spawning any subprocess."""
-    return find_provider(stream_checkout_dir(meta), repo_config) is not None
 
 
 def _git_stdout(checkout: str, args: list[str]) -> str | None:
@@ -213,7 +212,7 @@ def _default_label(category_id: str) -> str:
 def _clean_int(value, fallback: int | None = None, *, minimum: int = 1, maximum: int = 100000) -> int | None:
     if isinstance(value, bool):
         return fallback
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and minimum - 1 <= value <= maximum + 1:
         num = int(round(value))
         if minimum <= num <= maximum:
             return num
@@ -223,10 +222,8 @@ def _clean_int(value, fallback: int | None = None, *, minimum: int = 1, maximum:
 def _clean_float(value) -> float | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        num = float(value)
-        if num >= 0 and num != float("inf") and num == num:
-            return num
+    if isinstance(value, (int, float)) and 0 <= value <= 1e308:
+        return float(value)
     return None
 
 
@@ -296,8 +293,15 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
             "audio": bool(entry.get("audio", True)),
             "tags": tags,
         }
-        if branch_scoped:
-            target["changed"] = bool(entry.get("changed"))
+        if branch_scoped or isinstance(entry.get("changed"), bool):
+            target["changed"] = entry.get("changed") is True
+        for key in ("changeReason", "launchId"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                target[key] = value.strip()
+        files = entry.get("changedFiles")
+        if isinstance(files, list):
+            target["changedFiles"] = [f.strip() for f in files if isinstance(f, str) and f.strip()]
         targets.append(target)
 
     categories = []
@@ -322,7 +326,17 @@ def _normalize_catalog(raw: dict, run_id: str, host: str | None) -> dict:
                 seen_cats.add(cid)
                 categories.append({"id": cid, "label": _default_label(cid)})
 
+    capabilities = raw.get("capabilities")
+    optional = {}
+    if type(raw.get("version")) is int and raw["version"] in (1, 2):
+        optional["version"] = raw["version"]
+    if isinstance(capabilities, dict):
+        optional["capabilities"] = {
+            key: capabilities[key] for key in ("compare", "audioCritique", "framePin")
+            if isinstance(capabilities.get(key), bool)
+        }
     return {
+        **optional,
         "available": True,
         "branchScoped": branch_scoped,
         "host": host,
@@ -489,7 +503,7 @@ def _provider_invocation(cmd, env):
 
     args = list(cmd[1:])
     for index in range(1, len(args), 2):
-        if args[index] in ("--checkout", "--run-dir", "--session-dir", "--output-dir"):
+        if args[index] in ("--checkout", "--run-dir", "--session-dir", "--output-dir", "--out-dir", "--out"):
             args[index + 1] = native(args[index + 1])
     context = {key: env[key] for key in (
         "ORC_RUN_ID", "ORC_RUN_DIR", "ORC_CHECKOUT", "ORC_HOST", "ORC_STREAM_SCOPE",
@@ -499,10 +513,85 @@ def _provider_invocation(cmd, env):
         context[key] = native(context[key])
     request = dict(provider=native(cmd[0]), args=args, env=context, cwd=context["ORC_CHECKOUT"],
                    commandLine=subprocess.list2cmdline(args),
-                   timeoutMs=CATALOG_TIMEOUT * 1000 if args[0] == "catalog" else 0)
+                   timeoutMs=1000 * (CATALOG_TIMEOUT if args[0] == "catalog" else REVIEW_TIMEOUTS.get(args[0], 0)))
     runner = base64.b64encode(_WINDOWS_RUNNER.encode("utf-16le")).decode("ascii")
     binary = windows_host.powershell_command("")[0]
     return [binary, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", runner], json.dumps(request) + "\n"
+
+
+class Provider:
+    """One checkout snapshot for catalog lookup and the review it authorizes."""
+
+    def __init__(self, checkout, provider, run_id, run_dir, meta, host, scope="run"):
+        self.checkout, self.path = checkout, provider
+        self.run_id, self.run_dir, self.host = run_id, run_dir, host
+        try:
+            mtime = os.stat(provider).st_mtime_ns
+        except OSError:
+            mtime = 0
+        head = _checkout_head(checkout)
+        self.branch = meta["branch"].strip() if isinstance(meta.get("branch"), str) else ""
+        self.base = _resolve_base_commit(checkout, meta, head=head) if scope == "run" else None
+        self.base_branch = _base_branch_name(meta) if scope == "run" else ""
+        self.scope = scope
+        self.key = (checkout, provider, run_id, mtime, head, self.base, scope, run_dir, self.branch, self.base_branch)
+
+    def env(self):
+        return _provider_env(self.run_id, self.run_dir, self.checkout, self.host, base_commit=self.base,
+                             base_branch=self.base_branch, branch=self.branch, scope=self.scope)
+
+    def inspect(self, target, directory, kind):
+        args = ["--base", self.base] if self.base else []
+        return self._review("inspect", target, [*args, "--out-dir", directory, "--kind", kind])
+
+    def frame(self, target, seconds, path):
+        self._review("frame", target, ["--seconds", str(seconds), "--out", path])
+
+    def _review(self, verb, target, args):
+        env = self.env()
+        cmd = [self.path, verb, "--checkout", self.checkout, "--run-dir", self.run_dir, "--target", target, *args]
+        cmd, request = _provider_invocation(cmd, env)
+        proc = subprocess.Popen(cmd, cwd=self.checkout, env=env, start_new_session=True,
+                                stdin=subprocess.PIPE if request else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        output = bytearray()
+
+        def stop():
+            # A child can outlive the provider and keep stdout open. Native
+            # providers already have the launcher's kill-on-close Job Object.
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                elif proc.poll() is None:
+                    proc.kill()
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+        def read_output():
+            # Bound memory even if the provider floods stdout. Closing the pipe
+            # also lets a well-behaved producer stop on a broken pipe.
+            with proc.stdout:
+                output.extend(proc.stdout.read(MAX_INSPECT_BYTES + 1))
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        atexit.register(stop)
+        try:
+            reader.start()
+            if request:
+                with proc.stdin:
+                    proc.stdin.write(request.encode())
+            code = proc.wait(timeout=REVIEW_TIMEOUTS[verb])
+        except subprocess.TimeoutExpired:
+            raise StreamError(504, f"Stream provider {verb} timed out.") from None
+        finally:
+            atexit.unregister(stop)
+            stop()
+        reader.join(timeout=1)
+        if code or reader.is_alive() or len(output) > MAX_INSPECT_BYTES:
+            raise StreamError(502, f"Stream provider {verb} failed.")
+        if verb == "inspect":
+            return json.loads(output)
 
 
 class _StreamSession:
@@ -659,16 +748,26 @@ class StreamManager:
                 "active": None,
                 "error": None,
             }
-        try:
-            provider_mtime = os.stat(provider).st_mtime_ns
-        except OSError:
-            provider_mtime = 0
-        head = _checkout_head(checkout)
-        branch = meta.get("branch").strip() if isinstance(meta, dict) and isinstance(meta.get("branch"), str) else ""
-        base_commit = _resolve_base_commit(checkout, meta, head=head) if scope == "run" else None
-        base_branch = _base_branch_name(meta) if scope == "run" else ""
-        # A provider may report files saved only in the caller's output folder.
-        cache_key = (checkout, provider, run_id, provider_mtime, head, base_commit, scope)
+        context = Provider(checkout, provider, run_id, run_dir, meta, host, scope)
+        return self._provider_catalog(context, refresh)
+
+    def review_target(self, run_id, run_dir, meta, target, *, repo_config=None, host=None):
+        checkout = stream_checkout_dir(meta)
+        provider = find_provider(checkout, repo_config)
+        if not provider:
+            raise StreamError(404, "This run has no stream provider.")
+        context = Provider(checkout, provider, run_id, run_dir, meta, host)
+        catalog = self._provider_catalog(context, False)
+        if catalog.get("error"):
+            raise StreamError(502, "Could not read the stream catalog.")
+        info = next((item for item in catalog["targets"] if item["id"] == target), None)
+        if not info:
+            raise StreamError(404, "Unknown stream target.")
+        return context, info, catalog.get("capabilities", {})
+
+    def _provider_catalog(self, context, refresh):
+        run_id, host = context.run_id, context.host
+        cache_key = context.key
         now = time.monotonic()
         if not refresh:
             with self._catalog_lock:
@@ -678,15 +777,14 @@ class StreamManager:
                     payload["host"] = host
                     payload["active"] = self.active_for_run(run_id)
                     return payload
-        cmd = [provider, "catalog", "--checkout", checkout, "--run-dir", run_dir]
-        if branch:
-            cmd.extend(["--branch", branch])
+        cmd = [context.path, "catalog", "--checkout", context.checkout, "--run-dir", context.run_dir]
+        if context.branch:
+            cmd.extend(["--branch", context.branch])
         try:
-            env = _provider_env(run_id, run_dir, checkout, host, base_commit=base_commit,
-                                base_branch=base_branch, branch=branch, scope=scope)
+            env = context.env()
             cmd, request = _provider_invocation(cmd, env)
             done = subprocess.run(
-                cmd, cwd=checkout, env=env, input=request,
+                cmd, cwd=context.checkout, env=env, input=request,
                 encoding="utf-8", errors="replace",
                 capture_output=True,
                 text=True,

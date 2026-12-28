@@ -21,14 +21,14 @@ import project_settings
 from project_settings import CODE_REVIEW_ONLY, MAX_BODY_LINES, MAX_CONTEXT_WORDS, MAX_QA_STEPS, MIN_QA_STEPS
 from project_setup import canonical_repo
 from pr_body_edits import user_authored
+from qa_steps import QA_HEADINGS
 from pr_body_images import (MARKDOWN_ANGLE_DEST, MARKDOWN_IMAGE, RAW_HTML_SCREENSHOT_TAG, image_identity,
                             image_sources, strip_code_and_comments, strip_fenced_code)
 
 
 CONTEXT_HEADINGS = ("context",)
-QA_HEADINGS = ("qa", "qa steps")
 CHECKLIST_HEADINGS = ("checklist",)
-# Everything from here on is template scaffolding, exempt from the body cap.
+# Sections excluded from the visible prose budget.
 EXEMPT_FROM_BODY = CHECKLIST_HEADINGS + ("limitations", "screenshots", "ai contribution")
 
 TEMPLATE_CANDIDATES = (
@@ -154,16 +154,15 @@ def check_qa(qa_lines: list[str], errors: list[str]) -> None:
 
 
 def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], errors: list[str]) -> None:
-    exempt_from = len(lines)
-    for title, start, _end in sections:
-        if title in EXEMPT_FROM_BODY:
-            exempt_from = min(exempt_from, start)
+    exempt = {
+        index for title, start, end in sections if title in EXEMPT_FROM_BODY for index in range(start, end)
+    }
     qa_lines = {
         index for title, start, end in sections if title in QA_HEADINGS for index in range(start, end)
     }
     counted = 0
     in_details = False
-    for index, line in enumerate(lines[:exempt_from]):
+    for index, line in enumerate(lines):
         stripped = line.strip()
         # A QA step's test data in a collapsed <details> block is exempt, like
         # screenshots. Anywhere else a collapsed block hides what the reviewer
@@ -173,14 +172,14 @@ def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], er
                 summary = re.search(r"<summary>(.*?)</summary>", stripped, re.IGNORECASE)
                 label = summary.group(1).strip() if summary else stripped
                 errors.append(
-                    f'collapsed <details> outside ### QA: "{label[:70]}" — only a QA step\'s '
+                    f'collapsed <details> outside the QA steps: "{label[:70]}" — only a QA step\'s '
                     "seed data goes in one; write the rest as visible lines"
                 )
             in_details = True
         if in_details:
             in_details = not stripped.lower().endswith("</details>")
             continue
-        if not stripped or stripped.startswith("#"):
+        if index in exempt or not stripped or stripped.startswith("#"):
             continue
         # Template intro tips (a bare link line) are exempt scaffolding.
         if LINK.fullmatch(stripped):
@@ -298,7 +297,7 @@ def check_default_style(lines: list[str], warnings: list[str]) -> None:
     if not titles & set(CONTEXT_HEADINGS) and not lines[0].startswith("## "):
         warnings.append("no Context (or headline) section found")
     if not titles & set(QA_HEADINGS):
-        warnings.append("no QA section found")
+        warnings.append("no QA section found (use ### How to try it)")
 
     if titles & set(CONTEXT_HEADINGS) or lines[0].startswith("## "):
         check_context(explainer_lines(lines, sections), warnings)
@@ -449,7 +448,7 @@ def check_shot_images(body: Path, manifest: Path) -> list[str]:
         # A plan's mockup shows in the run's Assets tab, never in the PR.
         source = entry.get("mockup")
         if isinstance(source, str) and image_identity(source, manifest) in images:
-            problems.append(f"Mockup in PR body: {source}; it shows in the run's Assets tab")
+            problems.append(f"Mockup in PR body: {source}; see the run's Assets tab")
     return problems
 
 

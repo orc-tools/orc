@@ -1,6 +1,11 @@
+import { canAddFeedback } from './image-feedback.js';
+import { canAnnotateVideo, setupVideoFeedback } from './video-feedback.js';
+import { videoVersion } from './video-sections.js';
 import { requestStream } from './game-launch.js';
 import { $, esc, fileUrl } from './core.js';
-import { captureFps, isLiveSession } from './assets-streams.js';
+import { keepToastsClearOf } from './toast.js';
+import { captureFps, inspectKind, isLiveSession, reviewSource } from './assets-streams.js';
+import { createAssetsReview } from './assets-review.js';
 import { isClip } from './chat-timeline.js';
 import {
   PLAYBACK_RATES, clipError, clipPlayback, clipPreferences,
@@ -10,7 +15,7 @@ import {
 } from './clip-player.js';
 import {
   attachLiveStream, enterNativeVideoFullscreen, exitNativeVideoFullscreen,
-  ICON_MUTE_ON, ICON_MUTE_OFF, ICON_FULLSCREEN,
+  ICON_MUTE_ON, ICON_MUTE_OFF, ICON_FULLSCREEN, ICON_FRAME_BACK, ICON_FRAME_FWD,
   prefersNativeMobileVideo, setVideoPlaysInline, targetMatchesFilter,
 } from './assets-stream-player.js';
 import { revealDiffPanel, orcRegisterOverlayCloser } from './panel-navigation.js';
@@ -36,8 +41,6 @@ const STREAM_POLL_STARTING_MS = 500;
 const STREAM_POLL_LIVE_MS = 1500;
 const STREAM_PREFIX = '__stream__:';
 
-const ICON_FRAME_BACK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 6v12"/><path d="m18 7-7 5 7 5z" fill="currentColor"/></svg>';
-const ICON_FRAME_FWD = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 6v12"/><path d="m6 7 7 5-7 5z" fill="currentColor"/></svg>';
 const ICON_CHEVRON_DOWN = '<svg class="assets-speed-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const ICON_CHECK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7.5"/></svg>';
 
@@ -60,6 +63,7 @@ function getStreamState(runId) {
       defaults: { fps: 30, fpsOptions: [30], resolution: '1080p' },
       categories: [],
       targets: [],
+      savedTargets: new Map(),
       active: null,
       error: '',
       filterText: '',
@@ -347,12 +351,12 @@ function activeModalAsset(run) {
 }
 
 function assetsPanelShowingRun(runId) {
-  const diff = $('run-diff');
   const panel = $('run-panel-assets');
-  return Boolean(diff && !diff.hidden && panel && !panel.hidden && assetsTab.run?.id === runId);
+  return Boolean(panel && !panel.hidden && assetsTab.run?.id === runId);
 }
 
 function wireVideoContextMenu(video, run, asset) {
+  if (canAnnotateVideo(run.id, asset)) videoVersion(video);
   const filename = asset.path.split('/').pop();
   video.setAttribute('aria-label', filename);
   // WebKit's own video menu bypasses Orc's download delegate. Keep
@@ -452,19 +456,28 @@ function stagePictures(asset, runId) {
   if (asset.built) {
     return [
       { src: assetUrl(runId, asset), alt: `Mockup ${name}`, label: 'Mockup', set: 0 },
-      { src: fileUrl(runId, asset.built.path), alt: `Built ${asset.built.flow || name}`, label: 'Built', set: 0 },
+      { src: fileUrl(runId, asset.built.path), alt: `Built ${asset.built.flow || name}`, name: asset.built.flow || name, label: 'Built', set: 0 },
     ];
   }
   if (asset.prShot && asset.before && asset.before.media === 'image' && asset.after?.media === 'image') {
     return [
       { src: fileUrl(runId, asset.before.path), alt: `Before ${asset.flow}`, label: 'Before', set: 0 },
-      { src: fileUrl(runId, asset.after.path), alt: `After ${asset.flow}`, label: 'After', set: 0 },
+      { src: fileUrl(runId, asset.after.path), alt: `After ${asset.flow}`, name: asset.flow, label: 'After', set: 0 },
     ];
   }
   if (asset.prShot && asset.media === 'image') {
     return [{ src: fileUrl(runId, asset.after.path), alt: `After ${asset.flow}`, label: '', set: -1 }];
   }
   return asset.media === 'image' ? [{ src: assetUrl(runId, asset), alt: name, label: '', set: -1 }] : [];
+}
+
+// What a press on the stage opens: every pair the run has, each as its own
+// set, with the pressed picture's place among them. A lone picture opens alone.
+function openedPictures(asset, assets, runId, index) {
+  if (!isImagePair(asset)) return { items: stagePictures(asset, runId), i: index };
+  const pairs = assets.filter(isImagePair);
+  return { items: pairs.flatMap((item, set) => stagePictures(item, runId).map(picture => ({ ...picture, set }))),
+    i: pairs.indexOf(asset) * 2 + index };
 }
 
 // Each picture is a button that opens it full screen.
@@ -524,6 +537,32 @@ function assetMatchesFilter(asset, query, category, targets) {
   return hay.includes(query);
 }
 
+function targetRowHtml(target, button, state) {
+  const id = esc(target.id);
+  const inspect = inspectKind(state.capabilities)
+    ? `<button type="button" class="assets-fullscreen" data-inspect-target="${id}" data-focus-key="inspect:${id}" aria-label="Inspect ${id}" aria-controls="assets-inspector" aria-expanded="${review?.target === target.id}">Inspect</button>` : '';
+  const reason = target.changed === true && target.changeReason;
+  const files = target.changed === true && target.changedFiles;
+  const details = [
+    typeof reason === 'string' && reason && `<span>${esc(reason)}</span>`,
+    Array.isArray(files) && files.length && `<span class="chat-mono">${files.map(esc).join(' · ')}</span>`,
+  ].filter(Boolean).join('');
+  return `<li class="assets-target">${button}${inspect}${details ? `<div class="assets-changes">${details}</div>` : ''}</li>`;
+}
+
+function checkoutRowHtml(target, state) {
+  const est = Number.isFinite(target.estimatedSeconds) ? `~${clockTime(target.estimatedSeconds)}` : '';
+  const meta = [target.cached ? 'Cached' : 'Stream', est].filter(Boolean).join(' · ');
+  const title = target.title && target.title !== target.id ? `${target.title} (${target.id})` : target.id;
+  const kind = target.kindLabel || 'Video';
+  return targetRowHtml(target, `<button type="button" class="assets-item" data-stream-target="${esc(target.id)}" data-focus-key="stream:${esc(target.id)}" title="${esc(title)}" aria-label="${esc(`${target.id}, ${kind}, ${meta}`)}">
+    <span class="assets-item-icon" aria-hidden="true">${ASSET_ICONS.video}</span>
+    <span class="assets-item-name">${esc(target.id)}</span>
+    <span class="assets-item-path">${esc(kind)}</span>
+    <span class="assets-item-meta">${esc(meta)}</span>
+  </button>`, state);
+}
+
 function recordedAssetRowHtml(asset, selected, runId, playing) {
   if (asset.isLiveStream) {
     const session = asset.streamSession;
@@ -535,12 +574,13 @@ function recordedAssetRowHtml(asset, selected, runId, playing) {
     const targetInfo = assetsTab.streams.get(runId)?.targets?.find(item => item.id === session.target);
     const folder = session.category || targetInfo?.category || 'stream';
     const state = current && playing ? (playing.paused ? ', paused' : ', playing') : '';
-    return `<li><button type="button" class="assets-item" data-asset="${esc(asset.path)}" data-focus-key="asset:${esc(asset.path)}"${current ? ' aria-current="true"' : ''} title="${esc(session.title || session.target)}" aria-label="${esc(`${session.target}, ${metaText}${state}`)}">
+    const button = `<button type="button" class="assets-item" data-asset="${esc(asset.path)}" data-focus-key="asset:${esc(asset.path)}"${current ? ' aria-current="true"' : ''} title="${esc(session.title || session.target)}" aria-label="${esc(`${session.target}, ${metaText}${state}`)}">
       <span class="assets-item-icon" aria-hidden="true">${ASSET_ICONS.video}</span>
       <span class="assets-item-name">${esc(session.target)}</span>
       <span class="assets-item-path chat-mono">${esc(folder)}</span>
       <span class="assets-item-meta"><span class="assets-live-dot" aria-hidden="true"></span>${esc(metaText)}</span>
-    </button></li>`;
+    </button>`;
+    return targetInfo ? targetRowHtml(targetInfo, button, assetsTab.streams.get(runId)) : `<li>${button}</li>`;
   }
   const key = durationKey(runId, asset.path);
   const seconds = assetsTab.durations.get(key);
@@ -581,8 +621,7 @@ function activeStreamTargetId(streamState) {
 
 function checkoutTargetsForState(streamState) {
   if (!streamState?.available) return { visible: [], hiddenCount: 0 };
-  const activeTarget = activeStreamTargetId(streamState);
-  const all = (streamState.targets || []).filter(target => target.id !== activeTarget);
+  const all = streamState.targets || [];
   if (!streamState.branchScoped || streamState.showAllTargets) return { visible: all, hiddenCount: 0 };
   const visible = all.filter(target => target.changed === true);
   return { visible, hiddenCount: all.length - visible.length };
@@ -657,41 +696,43 @@ function listHtml(assets, selected, run, playing, streamState) {
 
   const query = (streamState.filterText || '').trim().toLowerCase();
   const category = streamState.filterCategory || 'all';
-  const filteredAssets = assets.filter(asset => assetMatchesFilter(asset, query, category, streamState.targets));
-  const filteredTargets = visibleTargets.filter(target => targetMatchesFilter(target, query, category));
-
+  const active = activeStreamTargetId(streamState);
+  const targets = visibleTargets.filter(target => targetMatchesFilter(target, query, category));
+  const changed = targets.filter(target => target.changed === true);
+  const other = targets.filter(target => target.changed !== true && target.id !== active);
+  const filteredAssets = assets.filter(asset => {
+    if (asset.isLiveStream && changed.some(target => target.id === active)) return false;
+    return assetMatchesFilter(asset, query, category, streamState.targets);
+  });
   const parts = [];
-  if (filteredAssets.length) {
-    parts.push('<li class="assets-group" role="presentation">Live &amp; recorded</li>');
-    for (const asset of filteredAssets) {
-      parts.push(recordedAssetRowHtml(asset, selected, runId, playing));
-    }
-  }
-
   const fpsOptions = streamState.defaults?.fpsOptions || [30];
   const currentFps = streamState.fps || streamState.defaults?.fps || 30;
   const fpsBtn = fpsOptions.length > 1
     ? `<button type="button" class="assets-fps-toggle" data-assets-action="toggle-fps" data-focus-key="toggle-fps" aria-label="Capture frame rate">${esc(`${currentFps} fps`)}</button>`
     : '';
-  const nextGroup = filteredAssets.length ? ' assets-group-next' : '';
-
-  if (streamState.loading && !streamState.targets.length) {
-    parts.push(`<li class="assets-group${nextGroup}" role="presentation">Stream from checkout</li>`);
-    parts.push('<li class="assets-list-empty" role="status">Loading stream catalog…</li>');
-  } else if (filteredTargets.length) {
-    parts.push(`<li class="assets-group assets-group-row${nextGroup}" role="presentation"><span>Stream from checkout</span>${fpsBtn}</li>`);
-    for (const target of filteredTargets) {
-      const est = Number.isFinite(target.estimatedSeconds) ? `~${clockTime(target.estimatedSeconds)}` : '';
-      const meta = [target.cached ? 'Cached' : 'Stream', est].filter(Boolean).join(' · ');
-      const title = target.title && target.title !== target.id ? `${target.title} (${target.id})` : target.id;
-      parts.push(`<li><button type="button" class="assets-item" data-stream-target="${esc(target.id)}" data-focus-key="stream:${esc(target.id)}" title="${esc(title)}" aria-label="${esc(`${target.id}, ${target.kindLabel}, ${meta}`)}">
-        <span class="assets-item-icon" aria-hidden="true">${ASSET_ICONS.video}</span>
-        <span class="assets-item-name">${esc(target.id)}</span>
-        <span class="assets-item-path">${esc(target.kindLabel)}</span>
-        <span class="assets-item-meta">${esc(meta)}</span>
-      </button></li>`);
+  function heading(label, fps = '') {
+    const next = parts.length ? ' assets-group-next' : '';
+    parts.push(`<li class="assets-group assets-group-row${next}" role="presentation"><span>${label}</span>${fps}</li>`);
+  }
+  if (changed.length) {
+    const total = visibleTargets.filter(target => target.changed === true).length;
+    heading(`<span>Changed on this branch</span> <span class="assets-changed-count">${total}</span>`, fpsBtn);
+    for (const target of changed) {
+      const live = target.id === active && assets.find(asset => asset.isLiveStream);
+      parts.push(live ? recordedAssetRowHtml(live, selected, runId, playing) : checkoutRowHtml(target, streamState));
     }
-  } else if (!filteredAssets.length) {
+  }
+  if (filteredAssets.length) {
+    heading('Live &amp; recorded');
+    for (const asset of filteredAssets) parts.push(recordedAssetRowHtml(asset, selected, runId, playing));
+  }
+  if (streamState.loading && !streamState.targets.length) {
+    heading('Stream from checkout');
+    parts.push('<li class="assets-list-empty" role="status">Loading stream catalog…</li>');
+  } else if (other.length) {
+    heading('Stream from checkout', changed.length ? '' : fpsBtn);
+    for (const target of other) parts.push(checkoutRowHtml(target, streamState));
+  } else if (!parts.length) {
     const emptyMsg = query || category !== 'all'
       ? 'No matching cutscenes or playthroughs.'
       : (streamState.error || 'No streamable targets on this branch.');
@@ -704,11 +745,17 @@ function listHtml(assets, selected, run, playing, streamState) {
   return parts.join('');
 }
 
+let videoFeedback;
+let review;
+
 function updateModalElements(run, selected, playing, time, duration, prefs) {
   const modal = $('assets-video-modal');
   if (!modal || !assetsTab.videoFullscreen) return;
+  videoFeedback.sync(run.id, selected, time, duration);
   const titleEl = modal.querySelector('.assets-fs-title');
   const specEl = modal.querySelector('.assets-fs-spec');
+  modal.querySelector('[data-assets-action="pin-frame"]').hidden = assetsTab.modalStandalone || !canAddFeedback(run.id) || selected?.media !== 'video'
+    || (selected.isLiveStream && !modal.querySelector('.assets-fs-stage video'));
   const stopBtn = modal.querySelector('[data-assets-action="stop-stream"]');
   if (selected?.isLiveStream) {
     const session = selected.streamSession;
@@ -946,6 +993,7 @@ function renderAssets() {
 
   if (!assets.length && !catalogAvailable) {
     body.innerHTML = '<p class="run-diff-note" role="status">No images, audio or video in this run.</p>';
+    body.append(review.root);
     return;
   }
 
@@ -960,6 +1008,7 @@ function renderAssets() {
         ? esc(streamState.error)
         : explorerNoteHtml(run, streamState, hiddenCount, { empty: true });
       body.innerHTML = `<p class="assets-empty-note" role="status">${emptyMsg}</p>`;
+      body.append(review.root);
       return;
     }
   }
@@ -976,7 +1025,7 @@ function renderAssets() {
   const focusKey = hadFocus ? document.activeElement.dataset.focusKey : null;
 
   if (!body.querySelector('.assets-player')) {
-    body.innerHTML = `<section class="assets-player" aria-label="Player">
+    body.innerHTML = `<div class="assets-workbench"><section class="assets-player" aria-label="Player">
       <div class="assets-stage"></div>
       <div class="assets-transport">
         <button type="button" class="diff-tool" data-assets-action="prev" data-focus-key="prev" aria-label="Previous asset" title="Previous asset (↑ or [)">${ASSET_ICONS.prev}</button>
@@ -997,17 +1046,20 @@ function renderAssets() {
         <button type="button" class="assets-fullscreen assets-video-fullscreen" data-assets-action="fullscreen" data-focus-key="video-fullscreen" title="Open full screen (F)">${ICON_FULLSCREEN}Full screen</button>
         <div class="assets-image-meta" hidden>
           <span class="assets-index"></span>
+          <span class="assets-pin-images"></span>
           <button type="button" class="assets-fullscreen" data-zoom="0" data-focus-key="fullscreen" title="Open full screen (Enter)">${ICON_FULLSCREEN}Full screen</button>
         </div>
       </div>
-      <p class="assets-now"><span class="assets-now-name"></span><span class="assets-now-path chat-mono"></span><a class="assets-now-open" target="_blank" rel="noopener" hidden>Open mockup</a><button type="button" class="assets-now-stop" data-assets-action="stop-stream" data-focus-key="stop-stream" hidden>Stop stream</button></p>
+      <p class="assets-now"><span class="assets-now-name"></span><span class="assets-now-path chat-mono"></span>
+        <button type="button" class="assets-fullscreen assets-pin-frame" data-assets-action="pin-frame" data-focus-key="pin-frame" hidden>Pin frame</button><button type="button" class="assets-fullscreen assets-annotate" data-assets-action="annotate" data-focus-key="annotate" hidden>Annotate</button><a class="assets-now-open" target="_blank" rel="noopener" hidden>Open mockup</a><button type="button" class="assets-now-stop" data-assets-action="stop-stream" data-focus-key="stop-stream" hidden>Stop stream</button></p>
       <p class="assets-error" role="status" hidden></p>
-    </section>
+    </section></div>
     <div class="assets-filter-bar" hidden>
       <input type="search" class="diff-jump-filter assets-filter-input" placeholder="Filter cutscenes and playthroughs…" aria-label="Filter cutscenes and playthroughs" data-focus-key="stream-filter">
       <div class="diff-tool-group" role="group" aria-label="Filter stream catalog"></div>
     </div>
     <ul class="assets-list" style="scroll-padding-block:6px" aria-label="Assets"></ul>`;
+    body.querySelector('.assets-workbench').append(review.root);
   }
 
   const stage = assetsTab.videoFullscreen
@@ -1091,7 +1143,11 @@ function renderAssets() {
   imageMeta.hidden = !isImage;
   if (isImage) {
     body.querySelector('.assets-index').textContent = `${index + 1} / ${assets.length}`;
-    body.querySelector('.assets-fullscreen').disabled = !pair && assetsTab.imageErrors.has(durationKey(run.id, selected.path));
+    const imagePins = body.querySelector('.assets-pin-images');
+    const buttons = !canAddFeedback(run.id) ? '' : stagePictures(selected, run.id).map(({ label }, i) =>
+      `<button type="button" class="assets-fullscreen" data-pin-image="${i}" data-focus-key="pin-image:${i}">Pin ${label || 'image'}</button>`).join('');
+    if (imagePins.innerHTML !== buttons) imagePins.innerHTML = buttons;
+    body.querySelector('.assets-image-meta [data-zoom]').disabled = !pair && assetsTab.imageErrors.has(durationKey(run.id, selected.path));
   }
 
   const toggle = body.querySelector('.assets-toggle');
@@ -1107,6 +1163,10 @@ function renderAssets() {
     btn.disabled = !showFrameSteps;
   }
 
+  body.querySelector('.assets-pin-frame').hidden = !showFrameSteps || !canAddFeedback(run.id) || (selected.isLiveStream && !media);
+  body.querySelector('.assets-player').classList.toggle('assets-idle-review', !selected && !streamState?.error && Boolean(inspectKind(streamState?.capabilities)));
+  review.sync(isVideo ? reviewSource(selected, streamState).target : null);
+
   const prefs = live ? { volume: playing.volume, muted: playing.muted, playbackRate: playing.playbackRate } : clipPreferences();
   const volumeWrap = body.querySelector('.assets-volume-wrap');
   const speedWrap = body.querySelector('.assets-speed-wrap');
@@ -1115,6 +1175,7 @@ function renderAssets() {
   if (speedWrap) speedWrap.hidden = !clipSelected;
   videoFsBtn.hidden = !isVideo;
   videoFsBtn.disabled = !isVideo;
+  body.querySelector('.assets-annotate').hidden = !canAnnotateVideo(run.id, selected);
 
   const muted = Boolean(prefs.muted || prefs.volume === 0);
   const muteBtn = body.querySelector('.assets-mute');
@@ -1221,6 +1282,7 @@ async function loadStreamCatalog(run, state, revision) {
       ? data.branchScoped
       : targets.some(target => typeof target?.changed === 'boolean');
     state.targets = targets;
+    state.capabilities = data.capabilities;
     state.error = data.error || '';
     if (isLiveSession(data.active, run.id)) {
       if (data.active.liveOnly) state.watchedSessionId = data.active.sessionId;
@@ -1291,6 +1353,8 @@ function applyStreamSession(run, session, { autoOpen = false } = {}) {
   if (session.state === 'complete' && session.savedPath) {
     state.active = null;
     state.error = '';
+    // A later catalog can omit cachedPath even for a take this tab just opened.
+    state.savedTargets.set(session.savedPath, session.target);
     const target = state.targets.find(item => item.id === session.target);
     if (target) {
       target.cached = true;
@@ -1408,9 +1472,17 @@ function createVideoModal() {
       <span class="assets-fs-spec chat-mono"></span>
     </div>
     <button type="button" class="assets-fs-btn assets-now-stop" data-assets-action="stop-stream" hidden>Stop stream</button>
+    <button type="button" class="assets-fs-btn" data-assets-action="pin-frame" hidden>Pin frame</button>
+    <button type="button" class="assets-fs-btn assets-annotate" aria-controls="video-feedback" aria-expanded="false" hidden>Annotate</button>
     <button type="button" class="assets-fs-btn" data-assets-action="exit-fullscreen" aria-label="Close">Close</button>
   </header>
-  <div class="assets-fs-stage"></div>
+  <div class="assets-fs-view">
+    <div class="video-surface">
+      <div class="assets-fs-stage"></div>
+      <section class="video-timeline" aria-label="Select a video section" hidden></section>
+    </div>
+    <section id="video-feedback" aria-label="Video notes" hidden></section>
+  </div>
   <p class="assets-fs-error" role="status" hidden></p>
   <div class="assets-fs-controls">
     <button type="button" class="diff-tool assets-toggle" data-assets-action="toggle" aria-label="Play"></button>
@@ -1424,6 +1496,18 @@ function createVideoModal() {
     <input type="range" class="assets-volume-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume">
   </div>`;
 
+  videoFeedback = setupVideoFeedback(modal, {
+    pause: () => {
+      const run = activeModalRun();
+      if (run && assetPlayback(run.id)?.path === activeModalAsset(run)?.path) setClipsPaused(true);
+    },
+    seek: seekAsset,
+    frameStep: () => {
+      const run = activeModalRun();
+      return 1 / currentVideoFps(run, activeModalAsset(run));
+    },
+    close: () => closeVideoFullscreen({ restoreFocus: false }),
+  });
   bindFrameStepHold(modal);
 
   modal.addEventListener('click', event => {
@@ -1434,6 +1518,10 @@ function createVideoModal() {
     }
     const actionBtn = event.target.closest('[data-assets-action]');
     const action = actionBtn?.dataset.assetsAction;
+    if (action === 'pin-frame') {
+      pinVideo(modal.querySelector('.assets-fs-stage video'));
+      return;
+    }
     if (action === 'exit-fullscreen') {
       closeVideoFullscreen({ restoreFocus: true });
       return;
@@ -1464,15 +1552,25 @@ function createVideoModal() {
   document.addEventListener('keydown', event => {
     if (modal.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.target.closest('#assets-menu, .assets-speed-menu')) return;
-    if (event.key !== 'Escape' && !modal.contains(event.target) && event.target !== document.body) return;
+    const inNotice = event.target.closest('#toast-region');
+    if (event.key !== 'Escape' && !modal.contains(event.target) && event.target !== document.body
+      && !(inNotice && event.key === 'Tab')) return;
     if (event.key === ' ' && event.target.closest('button')) return;
     if (event.key === 'Tab') {
-      const controls = [...modal.querySelectorAll('button:enabled, input:enabled')].filter(el => el.getClientRects().length);
+      // A notice shows over the player, so Tab reaches its buttons too.
+      const controls = [...document.querySelectorAll(':is(#assets-video-modal, #toast-region) :is(button, input, textarea):enabled')]
+        .filter(el => el.getClientRects().length && !el.closest('[inert]'));
       const index = controls.indexOf(document.activeElement);
       const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
         : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
       event.preventDefault();
       controls[next]?.focus();
+      return;
+    }
+    if (event.target.matches('textarea') && event.key !== 'Escape') return;
+    if (videoFeedback.key(event)) {
+      event.preventDefault();
+      event.stopPropagation();
       return;
     }
     const onScrubber = event.target.matches('.assets-scrubber');
@@ -1549,6 +1647,12 @@ function openNativeVideoFullscreen(run, selected, video, { autoPlay = false, onF
   return started;
 }
 
+function showVideoModal(modal) {
+  assetsTab.videoFullscreen = true;
+  modal.hidden = false;
+  keepToastsClearOf(modal.querySelector('.assets-fs-controls'), 'player');
+}
+
 function openVideoModal({ standalone = false, opener = null, run = null, asset = null } = {}) {
   const targetRun = run || assetsTab.run;
   if (!targetRun) return;
@@ -1562,8 +1666,7 @@ function openVideoModal({ standalone = false, opener = null, run = null, asset =
     assetsTab.modalOpener = opener || null;
     assetsTab.modalRun = targetRun;
     assetsTab.modalAsset = asset;
-    assetsTab.videoFullscreen = true;
-    modal.hidden = false;
+    showVideoModal(modal);
     syncModalState({ remountStage: true });
     modal.focus({ preventScroll: true });
     return;
@@ -1584,8 +1687,7 @@ function openVideoModal({ standalone = false, opener = null, run = null, asset =
   assetsTab.modalOpener = opener || null;
   assetsTab.modalRun = targetRun;
   assetsTab.modalAsset = null;
-  assetsTab.videoFullscreen = true;
-  modal.hidden = false;
+  showVideoModal(modal);
   syncModalState();
   modal.focus({ preventScroll: true });
 }
@@ -1637,6 +1739,8 @@ function closeVideoFullscreen({ restoreFocus = true } = {}) {
   if (!assetsTab.videoFullscreen) return;
   stopFrameHold();
   closeAllSpeedMenus();
+  videoFeedback.reset();
+  keepToastsClearOf(null, 'player');
   const wasStandalone = assetsTab.modalStandalone;
   const opener = assetsTab.modalOpener;
   const modalRun = assetsTab.modalRun;
@@ -1678,7 +1782,8 @@ function closeVideoFullscreen({ restoreFocus = true } = {}) {
   }
   if (assetsTab.run && !$('run-panel-assets')?.hidden) renderAssets();
   if (restoreFocus) {
-    focusVideoFullscreenButton();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    else focusVideoFullscreenButton();
     requestAnimationFrame(() => {
       if (assetsTab.videoFullscreen) return;
       const active = document.activeElement;
@@ -1737,6 +1842,8 @@ function toggleStreamFps() {
 export function hideAssetsPanel() {
   const id = assetsTab.run?.id;
   if (!id) return;
+  review?.destroy();
+  review = null;
   assetsTab.run = null;
   delete $('run-assets-body').dataset.assetsRunId;
   stopFrameHold();
@@ -1766,12 +1873,17 @@ document.addEventListener('orc-watch-session', ({ detail: session }) => {
   applyStreamSession(run, session, { autoOpen: true });
 });
 
-export function showAssetsPanel(run) {
+function setAssetsRun(run) {
   if (assetsTab.run?.id !== run.id) {
     hideAssetsPanel();
     $('run-assets-body').replaceChildren();
+    review = createAssetsReview(run.id, $('run-assets-body'), seekAsset);
   }
   assetsTab.run = run;
+}
+
+export function showAssetsPanel(run) {
+  setAssetsRun(run);
   renderAssets();
   $('run-assets-body').dataset.assetsRunId = run.id;
   if (hasStreamCatalog(run)) {
@@ -1854,8 +1966,7 @@ export function openRunAsset(run, rawPath, { play = true, sourceRun = null, open
     if (!reusing || playing.paused) setClipsPaused(false);
     return true;
   }
-  if (assetsTab.run?.id !== run.id) hideAssetsPanel();
-  assetsTab.run = run;
+  setAssetsRun(run);
   assetsTab.picked.set(run.id, target.path);
   revealDiffPanel('assets');
   if (isClip(target)) {
@@ -2010,6 +2121,20 @@ function toggleAsset() {
   }
 }
 
+function pinVideo(video) {
+  const run = assetsTab.run;
+  if (!run || !review || !video) return;
+  const state = assetsTab.streams.get(run.id);
+  const asset = selectedAsset(combinedAssets(run));
+  if (asset?.media !== 'video') return;
+  const identity = reviewSource(asset, state);
+  const fallback = !identity.assetPath && state?.capabilities?.framePin === true;
+  const opener = $('run-assets-body').querySelector('.assets-pin-frame');
+  const seconds = video.currentTime;
+  review.pin(video, identity, 'video', seconds, opener, fallback);
+  if (assetsTab.videoFullscreen) closeVideoFullscreen({ restoreFocus: false });
+}
+
 function seekAsset(seconds) {
   const run = activeModalRun();
   const selected = activeModalAsset(run);
@@ -2047,11 +2172,10 @@ window.addEventListener('orc-plugins-changed', () => {
 (() => {
   const view = $('run-panel-assets');
   const body = $('run-assets-body');
-  view.tabIndex = -1;
   view.style.outline = 'none';
   bindFrameStepHold(body);
-  $('run-panel-tab-assets')?.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowDown' || view.hidden || !assetsTab.run || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  view.addEventListener('keydown', event => {
+    if (event.target !== view || event.key !== 'ArrowDown' || view.hidden || !assetsTab.run || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const assets = combinedAssets(assetsTab.run);
     if (!assets.length) return;
     const index = assets.indexOf(selectedAsset(assets));
@@ -2060,14 +2184,35 @@ window.addEventListener('orc-plugins-changed', () => {
   });
   body.addEventListener('click', event => {
     if (handleSpeedMenuClick(event)) return;
+    const inspect = event.target.closest('[data-inspect-target]');
+    if (inspect && assetsTab.run) {
+      const state = getStreamState(assetsTab.run.id);
+      const item = state.targets.find(target => target.id === inspect.dataset.inspectTarget);
+      const kind = inspectKind(state.capabilities);
+      if (item && kind) review.inspect(item, kind);
+      return;
+    }
+    const pin = event.target.closest('[data-pin-image]');
+    if (pin && assetsTab.run) {
+      const selected = selectedAsset(combinedAssets(assetsTab.run));
+      const image = body.querySelectorAll('.assets-stage img')[Number(pin.dataset.pinImage)];
+      const path = Number(pin.dataset.pinImage) ? selected.built?.path || selected.after?.path
+        : selected.before?.path || selected.path;
+      review.pin(image, { target: path, assetPath: path }, 'image', null, pin);
+      return;
+    }
     const zoom = event.target.closest('[data-zoom]');
     if (zoom) {
-      const items = stagePictures(selectedAsset(combinedAssets(assetsTab.run)), assetsTab.run.id);
+      // Our viewer handles the entire group. Do not let the document open
+      // the clicked image in a second viewer behind it.
+      event.stopPropagation();
+      const assets = combinedAssets(assetsTab.run);
+      const { items, i } = openedPictures(selectedAsset(assets), assets, assetsTab.run.id, Number(zoom.dataset.zoom));
       if (!items.length) return;
       // The viewer hands focus back to what had it, and WKWebView leaves a
       // clicked <button> unfocused.
       zoom.focus({ preventScroll: true });
-      window.postMessage({ type: 'orc-lightbox', items, i: Number(zoom.dataset.zoom) }, location.origin);
+      window.postMessage({ type: 'orc-lightbox', items, i, feedbackRunId: assetsTab.run.id }, location.origin);
       return;
     }
     const catBtn = event.target.closest('[data-stream-category]');
@@ -2105,6 +2250,14 @@ window.addEventListener('orc-plugins-changed', () => {
     else if (action === 'frame-back') { if (!consumePointerFrameClick(event, actionBtn)) stepFrameIfWithinBounds(-1); }
     else if (action === 'frame-forward') { if (!consumePointerFrameClick(event, actionBtn)) stepFrameIfWithinBounds(1); }
     else if (action === 'mute') toggleMute();
+    else if (action === 'pin-frame') { pinVideo(body.querySelector('.assets-stage video')); return; }
+    else if (action === 'annotate') {
+      const video = body.querySelector('.assets-stage video');
+      if (video) setVideoPlaysInline(video, true);
+      openVideoModal({ opener: actionBtn });
+      videoFeedback.open();
+      return;
+    }
     else if (action === 'fullscreen') { openVideoFullscreen(); return; }
     else if (action === 'stop-stream') { stopActiveStream(assetsTab.run); return; }
     else if (action === 'toggle-fps') { toggleStreamFps(); return; }
@@ -2167,7 +2320,7 @@ window.addEventListener('orc-plugins-changed', () => {
   });
   view.addEventListener('keydown', event => {
     if (!assetsTab.run || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target.matches('.assets-filter-input')) return;
+    if (event.target.closest('.assets-filter-input, .assets-review, [data-inspect-target], [data-pin-image]')) return;
     const assets = combinedAssets(assetsTab.run);
     if (!assets.length) return;
     const item = event.target.closest('[data-asset]');

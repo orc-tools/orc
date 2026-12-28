@@ -1,6 +1,7 @@
 """Run Orc's shared regression checks on a frozen Git tree, away from the live checkout."""
 
 import contextlib
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,8 @@ def is_source(repo):
 def _run(root, *argv, timeout=30):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("GIT_", "ORC_TEST_"))}
+    # These checks compare with main themselves.
+    env["ORC_TEST_ON_MAIN"] = "1"
     with subprocess.Popen(argv, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           start_new_session=True, text=True, errors="replace") as proc:
         try:
@@ -77,6 +80,14 @@ def failed_files(output):
     return set(paths) if all(TEST_PATH.fullmatch(path) for path in paths) else set()
 
 
+def waived_files(output):
+    """The Python and JavaScript test files that `bin/test --changed` passed over,
+    because main fails them in the same way."""
+    if not re.search(r"^PASS \d+ layers \(.*, known main failures waived\)$", output, re.M):
+        return set()
+    return set(filter(TEST_PATH.fullmatch, re.findall(r"^KNOWN MAIN FAILURE (\S+) › ", output, re.M)))
+
+
 def _terminal_output(match):
     captured = match["actual"]
     lines = captured.split(r"\r\n")
@@ -120,6 +131,33 @@ def _request_progress(progress):
     return f"{requests} requests\n{''.join(marks)}\n" + "\n".join(diagnostics) + "\n"
 
 
+def _temp_dir_pattern():
+    custom = []
+    for candidate in dict.fromkeys((tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir()))):
+        normalized = candidate.rstrip("/")
+        if normalized and normalized != "/tmp" and not re.fullmatch(
+                r"(?:/private)?/var/folders/[^/]+/[^/]+/T", normalized):
+            custom.append(re.escape(normalized))
+    roots = [*sorted(custom, key=len, reverse=True),
+             r"(?:/private)?/var/folders/[^\s/'\"`(),:;]+/[^\s/'\"`(),:;]+/T",
+             r"/tmp"]
+    return re.compile(rf"(?<![a-zA-Z0-9_./>-])(?:{'|'.join(roots)})/tmp[a-z0-9_]{{8}}(?![a-zA-Z0-9_.-])")
+
+
+def _temp_dirs(text):
+    """Replace Python TemporaryDirectory roots with per-report placeholders while
+    keeping relative subpaths and distinct temp directory identities intact."""
+    seen = {}
+
+    def alias(match):
+        key = match[0]
+        if key not in seen:
+            seen[key] = f"<tmp{len(seen) + 1}>"
+        return seen[key]
+
+    return _temp_dir_pattern().sub(alias, text)
+
+
 def _python_failure(section):
     first = re.search(r"^(?:FAIL|ERROR): .+", section, re.M)
     if not first or not re.match(r"--- tests/[\w.]+(?:#\d+of\d+)? \(exit 1\) ---\n", section):
@@ -141,8 +179,9 @@ def _python_failure(section):
                      r"/tmp/orc-install-)[\w-]+(?= or rerun with --verbose\.)", r"\1<log>", details, flags=re.M)
     details = re.sub(r"""^(?P<prefix>AssertionError: timed out waiting for b(['"])(?:\\.|[^\\\n])*?\2 in )"""
                      r"""(?P<actual>b['"].+)$""", _terminal_output, details, flags=re.M)
-    return _request_progress(progress) + re.sub(
+    normalized = _request_progress(progress) + re.sub(
         r"^(Ran \d+ tests? in )[\d.]+s(?=\n\nFAILED \()", r"\1<time>", details, flags=re.M)
+    return _temp_dirs(normalized)
 
 
 def _failure(output, root):
@@ -151,7 +190,8 @@ def _failure(output, root):
     footer = re.search(r"^FAIL (python|javascript) \(\d+(?:\.\d+)?s, exit 1\)\n?\Z", output, re.M)
     if not footer:
         return ""
-    report = output[:footer.start()].replace(str(root), "<checkout>")
+    # The line that names the run's own log is never the same twice.
+    report = re.sub(r"^Full output: .*\n", "", output[:footer.start()], flags=re.M).replace(str(root), "<checkout>")
     if footer[1] == "python":
         sections = re.split(r"(?=^--- tests/)", report, flags=re.M)[1:]
         failures = [_python_failure(section) for section in sections]
@@ -214,7 +254,8 @@ def inherited(run_dir, ids=None, standing=None):
         try:
             if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
                 continue
-            files = failed_files(path.read_text(errors="replace"))
+            text = path.read_text(errors="replace")
+            files = failed_files(text) or waived_files(text)
         except OSError:
             continue
         if files:
@@ -228,6 +269,34 @@ def main_head(repo):
         return _checked(repo, "git", "rev-parse", "--verify", "refs/heads/main")
     except (OSError, ValueError):
         return None
+
+
+def start_main_core(repo):
+    """Start at most one core check per source checkout. Never queue old heads."""
+    repo = Path(repo)
+    if not (repo / ".git/orc-lint").is_dir() or not (repo / "node_modules").is_dir():
+        return None
+    folder = repo / ".git/orc"
+    folder.mkdir(exist_ok=True)
+    with (folder / "main-core.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        head = main_head(repo)
+        if not head:
+            return None
+        with contextlib.suppress(FileNotFoundError):
+            with (folder / "main-core.log").open() as log:
+                if log.readline().strip() in (f"PASS {head}", f"FAIL {head}"):
+                    return None
+        # An update can restart the viewer mid-check. The worker keeps the
+        # lock, its private clone and the log until this exact commit finishes.
+        return subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--main-core", head],
+                                cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                # Never import from the viewer's checkout or depend on its working directory.
+                                env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+                                start_new_session=True, pass_fds=(lock.fileno(),))
 
 
 def recheck(repo, files, timeout=45):
@@ -268,3 +337,24 @@ def recheck_main(repo, run_dir, pending, timeout=45):
     head, failing, ran = found
     passed = [item for item, paths in pending.values() if paths <= ran and not paths & failing]
     return run_checks.resolved_on_main(run_dir, passed, head) if passed else set()
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--main-core"]:
+    head = sys.argv[2]
+    os.nice(15)
+    try:
+        with snapshot(Path.cwd(), head) as main:
+            # snapshot also accepts an uncommitted index. Here we have a real
+            # commit, so make HEAD match even if the source is on another branch.
+            _checked(main, "git", "update-ref", "--no-deref", "HEAD", head)
+            code, output = _run(main, "env", "ORC_TEST_BACKGROUND=1", "ORC_TEST_JOBS=2", "bin/test", timeout=45 * 60)
+    except (OSError, ValueError) as error:
+        code, output = 1, str(error)
+    verdict = "FAIL" if code else "PASS"
+    log = Path(".git/orc/main-core.log")
+    pending = log.with_suffix(".tmp")
+    pending.write_text(f"{verdict} {head}\n{output}")
+    pending.replace(log)
+    if code:
+        print(f"Core tests failed on main at {head[:12]}. See {log.resolve()}", file=sys.stderr)
+        sys.exit(1)

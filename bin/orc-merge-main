@@ -296,9 +296,12 @@ def set_aside(checkout, run_id):
     """Stash uncommitted work in the default checkout so a merge never waits on it.
 
     Nothing in Orc commits that work, so a merge that waited for a clean
-    checkout waited for a person. The stash is named in a record beside the
-    repository so `restore_set_aside` puts it back, in this process or the
-    next one after a crash. Returns True when the checkout is already clean."""
+    checkout waited for a person. A record beside the repository names the
+    stash so `restore_set_aside` puts it back, in this process or the next one
+    after a crash. It is saved first, with what `set_aside_stash` needs to find
+    the stash if this process dies before it can name it: files stashed under
+    no record were gone from the checkout and nothing said where.
+    Returns True when the checkout is already clean."""
     require_no_git_operation(checkout, "default")
     dirty = dirty_paths(checkout)
     if not dirty:
@@ -307,28 +310,35 @@ def set_aside(checkout, run_id):
     duplicate = None
     if record.exists():
         previous = read_json(record)
-        if stash_holds_checkout(checkout, previous.get("stash")):
+        previous["stash"] = set_aside_stash(checkout, previous)
+        if stash_holds_checkout(checkout, previous["stash"]):
             # The same files are back. Stashing them again beside the old copy
             # stacked one stash per retry, so the old copy goes once this one is made.
             duplicate = previous["stash"]
-        else:
-            # An earlier stash never went back and new edits arrived since. Keep
-            # that stash rather than stack a second restore on top of it.
-            print("orc-merge-main: parked: %s" % parked_note(previous), file=sys.stderr)
-        record.unlink()
+        elif previous["stash"]:
+            # An earlier stash never went back and new edits arrived since. It
+            # goes back beside them, and this stash takes both. When they are
+            # to the same files, keep that stash and say where it is.
+            if not set_aside_overlap(checkout, previous["stash"]) and apply_set_aside(checkout, previous["stash"]):
+                duplicate, dirty = previous["stash"], dirty_paths(checkout)
+            else:
+                print("orc-merge-main: parked: %s" % parked_note(previous), file=sys.stderr)
     message = "orc-merge: set aside for %s" % run_id
     before = run_git(checkout, "rev-parse", "--verify", "--quiet", "refs/stash",
                      check=False).stdout.strip()
+    saved = {"stash": None, "previousStash": before, "runId": run_id, "checkout": str(checkout),
+             "message": message, "paths": dirty[:50], "setAsideAt": now()}
+    write_json(record, saved)
     run_git(checkout, "stash", "push", "--include-untracked", "--quiet",
             "-m", message, check=False)
     stash = run_git(checkout, "rev-parse", "--verify", "--quiet", "refs/stash",
                     check=False).stdout.strip()
     if not stash or stash == before:
+        record.unlink()
         return False  # require_clean reports what Git could not stash
+    write_json(record, {**saved, "stash": stash})
     if duplicate:
         drop_stash(checkout, duplicate)
-    write_json(record, {"stash": stash, "runId": run_id, "checkout": str(checkout),
-                        "message": message, "paths": dirty[:50], "setAsideAt": now()})
     print("orc-merge-main: set aside uncommitted files in %s for this merge: %s"
           % (checkout, describe_paths(dirty)), file=sys.stderr)
     return False
@@ -339,6 +349,21 @@ def parked_note(record):
             "put back. Restore it with: git -C %s stash apply %s" % (
                 record.get("checkout"), str(record.get("stash"))[:12],
                 record.get("message"), record.get("checkout"), record.get("stash")))
+
+
+def set_aside_stash(checkout, record):
+    """The stash a record is about, or None when none was made. A record saved
+    just before its process died has no name yet: the stash is then the one
+    with its message, made since the stash that was on top before it."""
+    if record.get("stash"):
+        return record["stash"]
+    for line in run_git(checkout, "stash", "list", "--format=%H %gs", check=False).stdout.splitlines():
+        stash, _, subject = line.partition(" ")
+        if stash == record.get("previousStash"):
+            break
+        if subject.endswith(": " + record["message"]):
+            return stash
+    return None
 
 
 def stash_position(checkout, stash):
@@ -352,21 +377,49 @@ def drop_stash(checkout, stash):
         run_git(checkout, "stash", "drop", "--quiet", "stash@{%d}" % position, check=False)
 
 
+def stash_files(checkout, stash):
+    """The names of the untracked and of the tracked files `stash` holds."""
+    untracked = run_git(checkout, "ls-tree", "-r", "-z", "--name-only", stash + "^3", check=False)
+    tracked = run_git(checkout, "diff", "-z", "--no-renames", "--name-only", stash + "^1", stash, check=False)
+    return tuple({name for name in listed.stdout.split("\0") if name} for listed in (untracked, tracked))
+
+
+def set_aside_overlap(checkout, stash):
+    """The files in `stash` that have been changed again since."""
+    return set().union(*stash_files(checkout, stash)) & set(dirty_paths(checkout, content_only=True))
+
+
+def apply_set_aside(checkout, stash):
+    """Put the files of `stash` back. False, with the checkout as it was, when
+    they do not fit. No other uncommitted file is touched, and the caller has
+    checked that none of these is one."""
+    untracked, tracked = stash_files(checkout, stash)
+    if any(os.path.lexists(checkout / name) for name in untracked):
+        return False
+    for flags in (["--index"], []):
+        if run_git(checkout, "stash", "apply", "--quiet", *flags, stash, check=False).returncode == 0:
+            return True
+        for name in tracked:
+            run_git(checkout, "reset", "--quiet", "HEAD", "--", name, check=False)
+            if run_git(checkout, "checkout", "--quiet", "HEAD", "--", name, check=False).returncode:
+                with contextlib.suppress(OSError):
+                    (checkout / name).unlink()
+        for name in untracked:
+            with contextlib.suppress(OSError):
+                (checkout / name).unlink()
+    return False
+
+
 def stash_holds_checkout(checkout, stash):
-    """True when `stash` is still listed and holds exactly the checkout's
-    uncommitted files, byte for byte: nothing would be lost by dropping it."""
+    """True when `stash` is still listed and every file in it is uncommitted in
+    the checkout, byte for byte: nothing would be lost by dropping it."""
     if not stash or stash_position(checkout, stash) is None:
         return False
-    untracked = {name for name in run_git(
-        checkout, "ls-tree", "-r", "-z", "--name-only", stash + "^3",
-        check=False).stdout.split("\0") if name}
-    tracked = {name for name in run_git(
-        checkout, "diff", "-z", "--name-only", stash + "^1", stash,
-        check=False).stdout.split("\0") if name}
-    dirty = set(dirty_paths(checkout, content_only=True))
-    if not dirty or dirty != untracked | tracked:
+    untracked, tracked = stash_files(checkout, stash)
+    names = untracked | tracked
+    if not names or not names <= set(dirty_paths(checkout, content_only=True)):
         return False
-    for name in dirty:
+    for name in names:
         source = stash + "^3" if name in untracked else stash
         expected = run_git(checkout, "rev-parse", "--verify", "--quiet",
                            "%s:%s" % (source, name), check=False).stdout.strip()
@@ -388,7 +441,8 @@ def restore_set_aside(repo):
         if not record_path.exists():
             return
         record = read_json(record_path)
-        checkout, stash = Path(record["checkout"]), record["stash"]
+        checkout = Path(record["checkout"])
+        stash = record["stash"] = set_aside_stash(checkout, record)
         if stash_position(checkout, stash) is None:
             record_path.unlink()
             return
@@ -399,27 +453,16 @@ def restore_set_aside(repo):
                   file=sys.stderr)
             return
         try:
-            require_clean(checkout, "default")
-        except MergeError as exc:
             # A resolution is still using the checkout; the next run restores.
+            require_no_git_operation(checkout, "default")
+            again = set_aside_overlap(checkout, stash)
+            if again:
+                raise MergeError("changed again since: %s" % describe_paths(sorted(again)))
+        except MergeError as exc:
             print("orc-merge-main: set-aside files not put back yet: %s" % exc,
                   file=sys.stderr)
             return
-        untracked = [name for name in run_git(
-            checkout, "ls-tree", "-r", "-z", "--name-only", stash + "^3",
-            check=False).stdout.split("\0") if name]
-        applied = not any(os.path.lexists(checkout / name) for name in untracked)
-        if applied:
-            for flags in (["--index"], []):
-                applied = run_git(checkout, "stash", "apply", "--quiet", *flags, stash,
-                                  check=False).returncode == 0
-                if applied:
-                    break
-                # The checkout was clean, so this only undoes the failed apply.
-                run_git(checkout, "reset", "--hard", "--quiet", "HEAD")
-                for name in untracked:
-                    with contextlib.suppress(OSError):
-                        (checkout / name).unlink()
+        applied = apply_set_aside(checkout, stash)
         record_path.unlink()
         if not applied:
             print("orc-merge-main: parked: %s" % parked_note(record), file=sys.stderr)
@@ -518,9 +561,6 @@ def stage_release(repo, base, head, run_id):
     return version, subjects
 
 
-REMOTE_TIMEOUT = 15  # bound remote tag pushes so an offline merge never hangs
-
-
 def create_release_tag(repo, commit, version, run_id=None, *, changes=None):
     """Create the annotated release tag for a merge commit."""
     if changes is None:
@@ -533,19 +573,6 @@ def create_release_tag(repo, commit, version, run_id=None, *, changes=None):
     run_line = "\nRun: %s\n" % run_id if run_id else ""
     run_git(repo, "tag", "-a", version, "-m",
             "%s\n%s\n%s\n" % (version, run_line, "\n".join(lines)), commit)
-
-
-def tag_release(repo, commit, version, run_id=None):
-    """Best-effort annotated tag for a release already on origin's main.
-
-    Tags are a convenience for browsing; VERSION and CHANGELOG.md are the
-    record, so a tag failure is reported and never fails delivery."""
-    try:
-        create_release_tag(repo, commit, version, run_id=run_id)
-        run_git(repo, "push", "origin", version, timeout=REMOTE_TIMEOUT)
-    except Exception as exc:  # noqa: BLE001 — tagging must never break delivery
-        return "skipped: %s" % exc
-    return "pushed %s" % version
 
 
 def merge_commit_for(repo, source_head, target_head):
@@ -720,7 +747,7 @@ def push_after_origin_moved(runs_dir, target_repo, error, *, branch=None, tag=No
                 require_no_git_operation(checkout, "default")
                 before = git_value(checkout, "rev-parse", "HEAD")
                 sync_with_origin(checkout, branch, runs_dir=runs_dir, primary=target_repo,
-                                 force_fetch=True, run_id="origin sync", in_place=False)
+                                 force_fetch=True, run_id=run_id or "origin sync", in_place=False)
                 moved = git_value(checkout, "rev-parse", "HEAD") != before
             finally:
                 restore_set_aside(target_repo)
@@ -744,23 +771,23 @@ def clear_post_merge_pending(runs_dir, run_id, *, settle=False, deploy=None, pus
     queues the project's Deploy after merge command, in the same write as
     `settle` so the watcher never settles the run before its deploy shows.
     A failed push leaves `deployOnPush` for the Push to origin retry.
+    A run with nothing pending was already wrapped up, by a helper that died
+    before it could say so: asking again would deploy it twice.
 
     Re-reads meta.json right before writing: other writers keep it live."""
     meta_path = runs_dir / run_id / "meta.json"
     try:
         meta = Snapshot(read_json(meta_path))
-        changed = meta.pop("postMergePending", None) is not None
+        if meta.pop("postMergePending", None) is None:
+            return
         if settle and meta.get("settleAfterMerge") is not True:
             meta["settleAfterMerge"] = True
-            changed = True
         if deploy and pushed:
-            changed = meta.pop("deployOnPush", None) is not None or changed
-            changed = deploys.request(meta, deploy, os.environ.get("ORC_CONFIG_DIR")) or changed
+            meta.pop("deployOnPush", None)
+            deploys.request(meta, deploy, os.environ.get("ORC_CONFIG_DIR"))
         elif deploy and deploys.command_for(meta, os.environ.get("ORC_CONFIG_DIR")):
             meta["deployOnPush"] = deploy
-            changed = True
-        if changed:
-            write_run_meta(meta_path, meta)
+        write_run_meta(meta_path, meta)
     except (MergeError, OSError):
         pass  # the UI's wrap-up window still closes on the clock
 
@@ -1256,6 +1283,10 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
             # checkout's files and fail on the same conflict.
             raise MergeError(origin_sync.blocked_error(pending))
     require_no_git_operation(target, "default")
+    # Git refuses the merge commit without these, which reads as a conflict.
+    if run_git(target, "var", "GIT_COMMITTER_IDENT", check=False).returncode:
+        raise MergeError("Git has no name and email for commits on this computer. Set them with "
+                         "git config --global user.name and user.email")
     if in_place:
         require_clean(target, "default")
     elif attempt.open or attempt.resolving:
@@ -2144,7 +2175,7 @@ def land_origin_sync(runs_dir, run_id):
             default = default_checkout(target, branch)
             try:
                 prepare_checkout_for_clean_merge(
-                    default, target, local, head, run_id="origin sync",
+                    default, target, local, head, run_id=run_id,
                     in_place=False, allow_skip=True)
                 run_git(default, "merge", "--ff-only", "--quiet", head)
             finally:
@@ -2321,12 +2352,8 @@ def flush_pending_pushes(runs_dir, target, *, branch=None, owner_run_id=None):
         elif not push_error and tags_list:
             tag_result = "pushed %s" % ", ".join(tags_list)
 
-        with merge_lock(runs_dir, target):
-            origin_sync.clear_pending_pushes(
-                runs_dir, target, b_branch,
-                run_ids={item["runId"] for item in runs_list})
-            if b_branch == default_br:
-                desktop_old_head = desktop_old_head or batch_old_head
+        if b_branch == default_br:
+            desktop_old_head = desktop_old_head or batch_old_head
 
         flushed_count += len(runs_list)
         if push_error and first_push_error is None:
@@ -2342,17 +2369,24 @@ def flush_pending_pushes(runs_dir, target, *, branch=None, owner_run_id=None):
                 c_err = close_run_pane(runs_dir, r_id, push_pending=push_error is not None)
                 if r_id == owner_run_id:
                     owner_close_error = c_err
+            deploys_now = item.get("onDefault") and not item.get("skipDeploy")
             try:
                 clear_post_merge_pending(
                     runs_dir, r_id,
                     settle=bool(item.get("settle")) and push_error is None,
-                    deploy=("yeet" if item.get("settle") else "merge-and-push") if item.get("onDefault") else None,
+                    deploy=("yeet" if item.get("settle") else "merge-and-push") if deploys_now else None,
                     pushed=push_error is None)
             except RefusedTransition as exc:
                 if r_id == owner_run_id:
                     owner_refused = exc
                 else:
                     print("orc-merge-main: %s" % exc, file=sys.stderr)
+        # Last, so a helper that dies on the way leaves the runs it had not
+        # wrapped up where the next flush finds them.
+        with merge_lock(runs_dir, target):
+            origin_sync.clear_pending_pushes(
+                runs_dir, target, b_branch,
+                run_ids={item["runId"] for item in runs_list})
 
     if desktop_old_head:
         start_desktop_update(target, desktop_old_head)
@@ -2378,7 +2412,8 @@ def main(argv=None):
     action.add_argument("--participant", metavar="ID",
                         help="land one non-primary participant repository only")
     action.add_argument("--flush-push", action="store_true",
-                        help="push any deferred coalesced merges for this repository")
+                        help="push any deferred coalesced merges for this repository, and put "
+                             "back files a stopped merge left set aside")
     action.add_argument("--prepare-early-resolution", action="store_true",
                         help="Resolve now: open a scratch merge of the default branch "
                              "into the queued HEAD")
@@ -2445,6 +2480,8 @@ def main(argv=None):
             return 0
         target = target_repo_for(runs_dir, args.run_id)
         if args.flush_push:
+            with merge_lock(runs_dir, target):
+                restore_set_aside(target)
             flush_error, _flush_tag, flushed_count, _close_err, refused = flush_pending_pushes(
                 runs_dir, target, owner_run_id=args.run_id)
             if refused is not None:
@@ -2531,6 +2568,7 @@ def main(argv=None):
                         "settle": bool(settle_after),
                         "close": bool(close_after),
                         "onDefault": bool(on_default),
+                        "skipDeploy": consent.skip_deploy,
                         "tag": tag_created,
                     },
                     old_head=old_head,

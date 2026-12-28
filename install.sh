@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ./install.sh --headless starts Orc on Linux and offers to link another computer.
 # ./install.sh --uninstall reverses everything except personal data (~/.orc).
 # ./install.sh --skip-health-checks skips integration probes and setup guidance.
 set -euo pipefail
@@ -13,6 +14,45 @@ if [ -n "${ORC_TEST_REAL_HOME:-}" ] && [ "$(cd "$HOME" && pwd -P)" = "$(cd "$ORC
   exit 64
 fi
 
+if [ "${1:-}" = --headless ]; then
+  if [ "$#" != 1 ] || [ "$(uname -s)" != Linux ] || [ -n "${WSL_DISTRO_NAME:-}" ]; then
+    echo "Run bash install.sh --headless by itself on a Linux server. For WSL, use Orc Installer on Windows." >&2
+    exit 1
+  fi
+fi
+
+# The public README can change before stable does. Keep the guide in the
+# downloaded script and call the stable installer with its existing flags.
+setup_headless() {
+  local cli answer
+  echo "Setting up Orc for this Linux user. Orc will start at boot where systemd allows it."
+  bash "$1" --skip-health-checks
+  cli="$HOME/.local/bin/orc"
+  echo "Orc installed. Starting it without a window…"
+  if [ "$(command -v orc || :)" != "$cli" ]; then
+    echo 'For orc commands in this shell, run: export PATH="$HOME/.local/bin:$PATH"'
+  fi
+  "$cli" start
+  "$cli" status
+  echo "Add a project with: orc projects add /path/to/project"
+  # The installer may have consumed stdin. Only ask on an interactive terminal.
+  if [ -t 1 ] && { test -r /dev/tty && : </dev/tty; } 2>/dev/null; then
+    echo "A linked computer has full access to Orc. Use a trusted network or VPN on port 4177."
+    if read -r -p "Link a trusted computer now? [y/N] " answer </dev/tty; then
+      case "$answer" in
+        y|Y|[Yy][Ee][Ss])
+          command -v openssl >/dev/null || {
+            echo "Install openssl, then run: orc link" >&2
+            exit 1
+          }
+          echo "On the other computer, turn on Link with my other computers under Linked laptops."
+          exec "$cli" link </dev/tty ;;
+      esac
+    fi
+  fi
+  echo "To link later, run: orc link"
+}
+
 # `curl … | bash` runs this from stdin, and a downloaded install.sh runs from a
 # file, both with no checkout around them. Clone (or fast-forward) Orc into
 # ORC_SRC and run that copy's installer instead. One compound command, so a
@@ -20,8 +60,13 @@ fi
 # source on the stable channel, the same checkout Orc Installer leaves;
 # ORC_CHANNEL=main follows every release instead.
 if [ ! -f "${BASH_SOURCE[0]:-}" ] || [ ! -f "$(dirname "${BASH_SOURCE[0]}")/bin/orc-ui" ]; then
-  command -v git >/dev/null 2>&1 || {
-    echo "ERROR: installing Orc needs git; install it (xcode-select --install) and rerun" >&2
+  # A new Mac has a git that only opens Apple's own install window and fails.
+  git --version >/dev/null 2>&1 || {
+    if [ "$(uname -s)" = Darwin ]; then
+      echo "ERROR: Orc needs Apple's developer tools, and macOS is asking to install them. Choose Install (or run xcode-select --install), then run this again once they are in." >&2
+    else
+      echo "ERROR: Orc needs git. Install it, then run this again." >&2
+    fi
     exit 1
   }
   ORC_SRC="${ORC_SRC:-$HOME/.orc/src}"
@@ -101,10 +146,18 @@ EOF
   # Drain the rest of a piped script so curl finishes cleanly instead of
   # failing to write once the real installer has taken over.
   [ -f "${BASH_SOURCE[0]:-}" ] || [ -t 0 ] || cat >/dev/null
+  if [ "${1:-}" = --headless ]; then
+    setup_headless "$ORC_SRC/install.sh"
+    exit 0
+  fi
   exec bash "$ORC_SRC/install.sh" "$@"
 fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ "${1:-}" = --headless ]; then
+  setup_headless "$REPO_DIR/install.sh"
+  exit 0
+fi
 SKILLS_SRC="$REPO_DIR/skills"
 ORC_HOME="$HOME/.orc"
 RUNTIME_HOME="$ORC_HOME/runtime"
@@ -192,7 +245,7 @@ while [ "$#" -gt 0 ]; do
     --verbose) VERBOSE=true ;;
     --plugins=*) PLUGIN_CHOICES="${1#--plugins=}"; PLUGIN_CHOICES_SET=true ;;
     --app-dir=*) APP_DIR="${1#--app-dir=}" ;;
-    *) echo "usage: ./install.sh [--uninstall] [--skip-health-checks] [--verbose] [--plugins=id,id] [--app-dir=directory]" >&2; exit 1 ;;
+    *) echo "usage: ./install.sh --headless OR ./install.sh [--uninstall] [--skip-health-checks] [--verbose] [--plugins=id,id] [--app-dir=directory]" >&2; exit 1 ;;
   esac
   shift
 done
@@ -203,7 +256,13 @@ if [ "$VERBOSE" = false ]; then
   printf 'Orc: %s in progress. Details: %s\n' "$MODE" "$INSTALL_LOG"
   if ORC_INSTALL_AUTOMATIC="$AUTOMATIC_INSTALL" ORC_INSTALL_COMMIT="$INSTALL_COMMIT" bash "$REPO_DIR/install.sh" --verbose ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >"$INSTALL_LOG" 2>&1; then
     if [ "$MODE" = "install" ]; then
-      printf 'Orc: %s complete. Plugin choices are available in Settings.\n' "$MODE"
+      next='Open it with' start='orc-ui open'
+      if [ "$(uname)" = Linux ] && [ -z "${WSL_DISTRO_NAME:-}" ]; then
+        next='Run it in the background with' start='orc start'
+      fi
+      # The new PATH entry only reaches the next shell.
+      command -v "${start%% *}" >/dev/null || start="~/.local/bin/$start"
+      printf 'Orc: %s complete. %s: %s\n' "$MODE" "$next" "$start"
     else
       printf 'Orc: %s complete.\n' "$MODE"
     fi
@@ -211,9 +270,47 @@ if [ "$VERBOSE" = false ]; then
     status=$?
     printf 'Orc: %s failed (exit %s). Read %s or rerun with --verbose.\n' "$MODE" "$status" "$INSTALL_LOG" >&2
     tail -n 8 "$INSTALL_LOG" >&2
+    if grep -qi 'no space left on device' "$INSTALL_LOG"; then
+      printf 'Orc: this computer is out of disk space. Free up about 1 GB, then run this again.\n' >&2
+    fi
     exit "$status"
   fi
   exit 0
+fi
+
+# -------------------------------------------------------------- what Orc needs
+. "$REPO_DIR/ui/python.sh"
+# A viewer that started this install names its own Python, which an upgrade may
+# have removed since.
+python_ok "${ORC_PYTHON:-}" || ORC_PYTHON=""
+PYTHON_DOWNLOAD=""
+if [ "$MODE" = "install" ]; then
+  missing=""
+  if [ "$(uname)" = Linux ]; then
+    # orc-ui cannot start Orc without these, which a small Linux leaves out.
+    command -v curl >/dev/null 2>&1 || missing="curl"
+    ps -p $$ -o command= >/dev/null 2>&1 || missing="${missing:+$missing, }ps (from procps)"
+  fi
+  if [ -n "$missing" ]; then
+    echo "ERROR: Orc needs these first: $missing. Install them and re-run." >&2
+    exit 1
+  fi
+  if ! find_python; then
+    # Outside ~/.orc, which the public check below must see untouched.
+    PYTHON_DOWNLOAD="$(mktemp -d "${TMPDIR:-/tmp}/orc-python-XXXXXXXX")"
+    trap 'rm -rf "$PYTHON_DOWNLOAD"' EXIT
+    echo "Downloading Python for Orc"
+    fetch_python "$PYTHON_DOWNLOAD" || {
+      echo "ERROR: Orc needs Python 3.11 or newer, which this computer does not have. $PYTHON_PROBLEM" >&2
+      exit 1
+    }
+  fi
+else
+  find_python || true
+fi
+if [ -n "$ORC_PYTHON" ]; then
+  export ORC_PYTHON
+  python3() { "$ORC_PYTHON" "$@"; }
 fi
 
 # ------------------------------------------------------------------- output
@@ -639,6 +736,11 @@ release_install_lock() {
   INSTALL_LOCK_OWNED=false
 }
 
+on_exit() {
+  release_install_lock
+  [ -z "$PYTHON_DOWNLOAD" ] || rm -rf "$PYTHON_DOWNLOAD"
+}
+
 acquire_install_lock() {
   mkdir -p "$ORC_HOME"
   # Artifact installs relocate and exec this script while holding the lock.
@@ -647,7 +749,7 @@ acquire_install_lock() {
   if [ "${ORC_INSTALL_LOCK_PID:-}" = "$$" ] \
      && [ "$(cat "$INSTALL_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
     INSTALL_LOCK_OWNED=true
-    trap release_install_lock EXIT
+    trap on_exit EXIT
     return 0
   fi
 
@@ -677,7 +779,18 @@ acquire_install_lock() {
   printf '%s\n' "$$" >"$INSTALL_LOCK/pid"
   export ORC_INSTALL_LOCK_PID="$$"
   INSTALL_LOCK_OWNED=true
-  trap release_install_lock EXIT
+  trap on_exit EXIT
+}
+
+cleanup_dangling_runtime_links() {
+  [ -L "$CURRENT_LINK" ] && [ -e "$CURRENT_LINK" ] || return 0
+  local link script
+  for link in "$HOME/.local/bin"/orc-*; do
+    script="$(command_script "$link")"
+    case "$script" in
+      "$CURRENT_LINK/bin/"*) [ -e "$script" ] || rm -f "$link" ;;
+    esac
+  done
 }
 
 rollback_promotion() {
@@ -693,6 +806,7 @@ rollback_promotion() {
   if [ -n "$OLD_CURRENT_TARGET" ]; then
     ln -s "$OLD_CURRENT_TARGET" "$CURRENT_LINK.rollback.$$"
     atomic_replace "$CURRENT_LINK.rollback.$$" "$CURRENT_LINK"
+    cleanup_dangling_runtime_links
   else
     rm -f "$CURRENT_LINK"
   fi
@@ -727,7 +841,12 @@ rollback_promotion() {
 on_error() {
   status=$?
   line="$1"
-  rollback_promotion
+  if [ "$PROMOTION_ACTIVE" = true ]; then
+    rollback_promotion
+  elif [ "$MODE" = install ]; then
+    set +e
+    cleanup_dangling_runtime_links
+  fi
   echo "ERROR: $MODE failed at line $line — fix the cause and re-run (the script is idempotent)" >&2
   exit "$status"
 }
@@ -735,12 +854,7 @@ trap 'on_error $LINENO' ERR
 
 # Skills invoke these helpers through PATH; missing links encourage agents to
 # invent replacements. tests/test_installer_bins.py binds this list to skills/.
-BINS=(orc-app-plugin orc-batch orc-browser-failures orc-ui orc-init orc-why orc-record-model orc-phase-handoff orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-mcps orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-cloud orc-scratch orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-render orc-restore-run orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes orc-lanes orc-handoff)
-available_bins=()
-for b in "${BINS[@]}"; do
-  [ ! -f "$REPO_DIR/bin/$b" ] || available_bins+=("$b")
-done
-BINS=("${available_bins[@]}")
+BINS=(orc orc-app-plugin orc-batch orc-browser-failures orc-ui orc-init orc-why orc-locate-ui orc-related orc-record-model orc-phase-handoff orc-run orc-run-project orc-publish-question orc-publish-diagram orc-qa-steps orc-secret orc-skills orc-mcps orc-push-setup orc-manual-step orc-watch-deployment orc-check orc-cloud orc-cloudflare orc-figma orc-scratch orc-settings-backup orc-setting orc-merge-main orc-merge-watch orc-sync-main orc-regenerate orc-worktree orc-validate-shots orc-shots-stale orc-mockup-scaffold orc-design-check orc-plan-lint orc-plan-ready orc-plan-start orc-remind orc-render orc-restore-run orc-start-run orc-sibling orc-note orc-pr orc-pr-body-lint orc-pr-replies orc-pr-review orc-test-select orc-ticket-evidence orc-local-review orc-bring-to-main orc-hook-policy orc-delivery-authority orc-split-children orc-decision orc-record-delivery orc-ship-hold orc-escalate orc-clarification-done orc-complete-parent orc-evals-report orc-theme orc-agent-browser orc-task orc-orchestrator orc-routes orc-lanes orc-handoff)
 # Prune old command links on install and uninstall to avoid dangling entries in ~/.local/bin.
 REMOVED_BINS=(orc-bug-replay orc-snapshot orc-retro orc-feedback orc-migrate-v3 orc-migrate-relationships orc-usage-import orc-merge-parent orc-stats orc-sync-runs orc-sync-r2 orc-config-sync orc-project-context orc-runlog-bridge orc-discord orc-code-graph orc-task-models orc-browser orc-plugin-install orc-project-setup orc-review-evidence orc-memory-sync orc-verification-guides)
 
@@ -813,23 +927,56 @@ if [ "$MODE" = install ] && git -C "$REPO_DIR" rev-parse --is-inside-work-tree >
   release_version="$(release_version_for_ref "$REPO_DIR" "$release_id")"
 fi
 
+# The script a command in ~/.local/bin runs: a link's target, or the one a
+# launcher written by link_command names. Nothing for any other file.
+command_script() {
+  if [ -L "$1" ]; then
+    readlink "$1"
+  elif [ -f "$1" ]; then
+    LC_ALL=C sed -n '2s/^# Orc command: //p' "$1"
+  fi
+}
+
+# For any sh to read back. printf %q in bash 3.2 breaks accented letters.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g")"; }
+
+# Orc's commands start with `#!/usr/bin/env python3`. Where the shell an agent
+# uses would run that with a Python too old for Orc, the command is a launcher
+# that names Orc's Python instead of a link.
+link_command() {
+  local script="$1" command="$2" source="${3:-$1}"
+  if [ "$NAME_PYTHON" = true ] && head -n 1 "$source" | grep -q python3; then
+    # Moved into place: writing to an old link would change the script itself.
+    printf '#!/bin/sh\n# Orc command: %s\nexec %s %s "$@"\n' "$script" \
+      "$(shell_quote "$ORC_PYTHON")" "$(shell_quote "$script")" >"$command.new.$$"
+    chmod +x "$command.new.$$"
+    mv -f "$command.new.$$" "$command"
+  else
+    ln -sfn "$script" "$command"
+  fi
+}
+
 # Matched loosely (any */bin/<name>, not just $REPO_DIR's): the link was often
 # made by a different checkout than the one running now — installing from a
 # worktree is normal — and that copy is on its way out either way.
 prune_removed_bins() {
   for b in "${REMOVED_BINS[@]}"; do
     link="$HOME/.local/bin/$b"
-    [ -L "$link" ] || continue
-    case "$(readlink "$link")" in
+    case "$(command_script "$link")" in
       */bin/"$b") rm "$link"; item "removed stale ~/.local/bin/$b" ;;
     esac
   done
   for link in "$HOME/.local/bin"/orc-*; do
-    [ -L "$link" ] && [ ! -e "$link" ] || continue
+    script="$(command_script "$link")"
+    [ -n "$script" ] || continue
     b="${link##*/}"
     if [ "$MODE" = install ] && [ "$b" = orc-mcp ]; then continue; fi
-    case "$(readlink "$link")" in
-      "$REPO_DIR/bin/$b"|"$ORC_HOME/runtime/current/bin/$b"|"$ORC_HOME/runtime/releases/"*/bin/"$b")
+    case "$script" in
+      "$ORC_HOME/runtime/current/bin/$b"|"$ORC_HOME/runtime/releases/"*/bin/"$b")
+        if [ "$MODE" = install ] && [ -e "$script" ]; then continue; fi
+        rm "$link"; item "removed stale ~/.local/bin/$b" ;;
+      "$REPO_DIR/bin/$b")
+        [ ! -e "$script" ] || continue
         rm "$link"; item "removed stale ~/.local/bin/$b" ;;
     esac
   done
@@ -844,32 +991,6 @@ remove_discord_bridge() {
     [ -e "$path" ] || [ -L "$path" ] || continue
     rm -rf "$path"; item "removed $path"
   done
-}
-
-# An install computes about forty of these, all on small files, so what is
-# measured here is interpreter startup, not hashing: 0.29s through openssl,
-# 0.56s through shasum, 1.20s through python3. openssl prints
-# "SHA256(path)= <hex>", so the digest is the last field. Every branch emits the
-# same lowercase hex, so digests recorded by an earlier install stay valid.
-file_sha256() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 "$1" | awk '{print $NF}'
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$1" <<'PY'
-import hashlib, sys
-digest = hashlib.sha256()
-with open(sys.argv[1], "rb") as handle:
-    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-        digest.update(chunk)
-print(digest.hexdigest())
-PY
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    # Unknown can never match a recorded SHA-256, so uninstall preserves the
-    # file when no hashing tool is available.
-    echo unavailable
-  fi
 }
 
 uninstall_opencode_file() {
@@ -1194,16 +1315,24 @@ PY
   done
 }
 
+# A public install goes only into a home that is new to Orc or already its own.
+# With "claim" it also names its source in ~/.orc/installed-from: an install
+# that stopped partway, or an uninstall that kept the runs, leaves files but no
+# runtime to identify them, and the next install must not take them for a
+# stranger's.
 check_public_install() {
   [ "$MODE" = install ] || return 0
-  python3 -B - "$REPO_DIR" "$ORC_DISTRIBUTION_SOURCE" "$source_kind" <<'PY'
+  python3 -B - "$REPO_DIR" "$ORC_DISTRIBUTION_SOURCE" "$source_kind" "${1:-}" <<'PY'
 import json, os, pathlib, sys
 repo = pathlib.Path(sys.argv[1])
 home = pathlib.Path.home()
 orc = home / '.orc'
 current = orc / 'runtime/current'
+claim = orc / 'installed-from'
 manifest = repo / 'distribution.json'
 if not os.path.lexists(manifest) and not sys.argv[2]:
+    if sys.argv[4]:
+        claim.unlink(missing_ok=True)
     sys.exit(0)
 
 def public_source(path):
@@ -1239,7 +1368,7 @@ try:
                     raise ValueError('ambiguous update provenance')
                 if prior and public_source(pathlib.Path(prior).expanduser() / 'distribution.json') != source:
                     raise ValueError('incompatible update provenance')
-    else:
+    elif not claim.is_file() or claim.read_text().strip() != source:
         # Relocation re-execs under this install's existing lock. It is not
         # evidence of an older installation, unlike any other retained state.
         owned = (os.environ.get('ORC_INSTALL_LOCK_PID') == str(os.getppid())
@@ -1272,21 +1401,19 @@ try:
         sys.path.insert(0, str(repo / 'ui'))
         import release_signing
         release_signing.manifest_signing_keys(json.loads(manifest.read_text()), required=True)
+    if sys.argv[4]:
+        claim.write_text(source + '\n')
 except (OSError, ValueError, KeyError, TypeError) as error:
     sys.exit('ERROR: public installation requires a fresh isolated user environment '
              'or the same public distribution; existing state was not adopted. ' + str(error))
 PY
 }
 
-# preflight — python3 runs release staging and legacy hook cleanup; fail before any mutation.
+# preflight — fail before any mutation.
 # Failures exit here, before anything is touched; the passing notes are held in
 # PREFLIGHT_NOTES so they print under the Preflight section, below the wordmark.
 PREFLIGHT_NOTES=()
 if [ "$MODE" = "install" ]; then
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "ERROR: python3 is required — install it and re-run" >&2
-    exit 1
-  fi
   check_public_install
 fi
 
@@ -1295,7 +1422,19 @@ fi
 # cannot cross promotion/rollback ownership state.
 acquire_install_lock
 # Another installer may have changed the selected distribution while we waited.
-check_public_install
+check_public_install claim
+
+if [ -n "$PYTHON_DOWNLOAD" ]; then
+  # In two steps, so a copy cut short is never taken for a whole Python.
+  if ! python_ok "$ORC_OWN_PYTHON"; then
+    rm -rf "$ORC_HOME/python" "$ORC_HOME/.python-new"
+    mv "$PYTHON_DOWNLOAD/python" "$ORC_HOME/.python-new"
+    mv "$ORC_HOME/.python-new" "$ORC_HOME/python"
+  fi
+  rm -rf "$PYTHON_DOWNLOAD"
+  PYTHON_DOWNLOAD=""
+  ORC_PYTHON="$ORC_OWN_PYTHON"
+fi
 
 if [ -L "$APP_LOCATION" ]; then
   saved_app="$(readlink "$APP_LOCATION")"
@@ -1359,15 +1498,23 @@ if [ "$MODE" = "uninstall" ]; then
   remove_managed_claude_agents
 
   section "CLI"
+  # A headless Orc has no window to quit, and its service would start it again.
+  if [ -e "$ORC_HOME/headless" ]; then
+    if python3 "$REPO_DIR/bin/orc" stop >/dev/null; then
+      item "stopped the headless Orc"
+    else
+      warn "could not stop the headless Orc"
+    fi
+  fi
   for b in "${BINS[@]}"; do
     link="$HOME/.local/bin/$b"
     if [ "$b" = orc-ui ]; then
       case "$(classify_launcher "$link")" in
         stable|legacy) rm "$link"; item "removed ~/.local/bin/$b" ;;
       esac
-    elif [ -L "$link" ]; then
-      case "$(readlink "$link")" in
-        "$REPO_DIR/bin/$b"|"$ORC_HOME/dist/bin/$b"|*-worktrees/*/bin/"$b")
+    else
+      case "$(command_script "$link")" in
+        "$CURRENT_LINK/bin/$b"|"$RELEASES_DIR/"*/bin/"$b"|"$REPO_DIR/bin/$b"|"$ORC_HOME/dist/bin/$b"|*-worktrees/*/bin/"$b")
           rm "$link"; item "removed ~/.local/bin/$b" ;;
       esac
     fi
@@ -1422,6 +1569,11 @@ if [ "$MODE" = "uninstall" ]; then
   git -C "$REPO_DIR" config --unset orc.previousHooksPath 2>/dev/null || true
   git -C "$REPO_DIR" config --remove-section merge.orc-version 2>/dev/null || true
   git -C "$REPO_DIR" config --remove-section merge.orc-changelog 2>/dev/null || true
+  # Last, since everything above may run on it.
+  if [ -d "$ORC_HOME/python" ]; then
+    rm -rf "$ORC_HOME/python"
+    item "removed $ORC_HOME/python"
+  fi
   # never delete the dir this script is running from (zip installs run from dist)
   if [ "$REPO_DIR" = "$(cd "$ORC_HOME/dist" 2>/dev/null && pwd || true)" ]; then
     DIST_NOTE="running from $ORC_HOME/dist — finish with: rm -rf $ORC_HOME/dist"
@@ -1499,7 +1651,7 @@ fi
 # sources instead. The cache lives in the mutable $RUNTIME_HOME, never inside a
 # release, which is sealed read-only.
 APP_CACHE_DIR="$RUNTIME_HOME/appcache"
-APP_SOURCE_FILES=(app/main.swift app/feedback-recorder.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
+APP_SOURCE_FILES=(app/main.swift app/orc-window.swift app/feedback-recorder.swift app/feedback-replay.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
 app_key=""
 
 app_cache_key() {
@@ -1727,17 +1879,24 @@ fi
 
 section "CLI"
 mkdir -p "$HOME/.local/bin"
-# Non-desktop commands remain live development links. orc-ui is different: a
-# stable launcher always resolves the atomically selected immutable runtime.
+available_bins=()
+for b in "${BINS[@]}"; do
+  [ ! -f "$RUNTIME_RELEASE/bin/$b" ] || available_bins+=("$b")
+done
+BINS=("${available_bins[@]}")
+# CLI helpers resolve through the atomically selected immutable runtime
+# ($CURRENT_LINK) so advancing main never skews helpers from the running
+# orc-ui daemon. orc-ui itself uses a stable launcher for the same reason.
 cli_linked=0
+NAME_PYTHON=false
+login_shell_python_ok || NAME_PYTHON=true
 for b in "${BINS[@]}"; do
   if [ "$b" = orc-ui ]; then continue; fi
-  ln -sfn "$REPO_DIR/bin/$b" "$HOME/.local/bin/$b"
+  link_command "$CURRENT_LINK/bin/$b" "$HOME/.local/bin/$b" "$RUNTIME_RELEASE/bin/$b"
   cli_linked=$((cli_linked + 1))
 done
 item "linked:   $cli_linked + orc-ui stable launcher -> ~/.local/bin"
 item_wrap "commands: " "${BINS[*]}"
-prune_removed_bins
 remove_discord_bridge
 
 # A release that cannot serve is refused before anything switches to it, so
@@ -1941,6 +2100,8 @@ if [ -n "$PATH_NOTE" ]; then note "$PATH_NOTE"; fi
 section "Next steps"
 if [ -n "${WSL_DISTRO_NAME:-}" ]; then
   item 'start:    open Orc from Windows Start (or: orc-ui open)'
+elif [ "$(uname)" = Linux ]; then
+  item 'start:    orc start runs it headless, orc start --headed opens its page'
 else
   item 'start:    open Orc.app (or: orc-ui open)'
 fi
@@ -1949,7 +2110,7 @@ if [ "$RUN_HEALTH_CHECKS" = true ]; then
 fi
 
 if [ "$PLUGIN_CHOICES_SET" = true ]; then
-  "$CURRENT_LINK/bin/orc-app-plugin" setup --plugins "$PLUGIN_CHOICES" | rail_pipe
+  python3 "$CURRENT_LINK/bin/orc-app-plugin" setup --plugins "$PLUGIN_CHOICES" | rail_pipe
 elif [ -n "${OLD_CURRENT_TARGET:-}" ] && [ ! -f "$ORC_HOME/app-plugins.json" ]; then
   python3 - "$CURRENT_LINK" <<'PY' | rail_pipe
 import sys
@@ -1995,6 +2156,7 @@ else
   rm -rf "$PROMOTION_TXN"
 fi
 PROMOTION_ACTIVE=false
+prune_removed_bins || warn "could not prune all stale CLI links"
 retire_legacy_skill_plugins || warn "could not clean up all legacy skill plugins"
 retire_claude_user_hooks || warn "could not clean up all legacy Claude hooks"
 retire_codex_user_hooks || warn "could not clean up all legacy Codex hooks"
@@ -2007,15 +2169,19 @@ if [ "$(uname)" = Darwin ]; then
 fi
 # Every install seals a new release and nothing else removes one. Pruning runs
 # only once the promotion has committed, still under the install lock, and
-# never fails the install. macOS only: ~/.Trash is the Bin there.
-if [ "$(uname)" = Darwin ] && [ -x "$REPO_DIR/bin/orc-prune-releases" ]; then
-  python3 "$REPO_DIR/bin/orc-prune-releases" --orc-home "$ORC_HOME" 2>&1 | rail_pipe || true
+# never fails the install. ~/.Trash is a Bin on macOS only.
+if [ -x "$REPO_DIR/bin/orc-prune-releases" ]; then
+  prune_args=()
+  if [ "$(uname)" != Darwin ]; then prune_args=(--delete); fi
+  python3 "$REPO_DIR/bin/orc-prune-releases" --orc-home "$ORC_HOME" ${prune_args[@]+"${prune_args[@]}"} 2>&1 | rail_pipe || true
 fi
 if [ "$install_app" = true ] && [ "$(uname)" = Darwin ]; then
   # Automatic installs replace Orc.app only when its binary changed. A hand-run
   # install always quits it and opens the release it just promoted.
   app_update_args=(--restart)
   if [ -n "$AUTOMATIC_INSTALL" ]; then app_update_args=(); fi
+  # Update now was pressed in Orc, so an Orc.app that has to reopen does so in front.
+  if [ "$AUTOMATIC_INSTALL" = foreground ]; then app_update_args=(--foreground); fi
   if ! python3 "$REPO_DIR/ui/native_app_update.py" "$RUNTIME_HOME" ${app_update_args[@]+"${app_update_args[@]}"} | rail_pipe; then
     warn "Desktop update needs a restart: quit Orc.app and reopen $APP_LINK"
   fi

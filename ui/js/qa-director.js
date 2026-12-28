@@ -25,7 +25,8 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
     stageHandle.reload();
   });
 
-  function progress(step) {
+  // `test` is Test it for me (qa-tester.js), which this menu sits beside.
+  function progress(step, test = '') {
     if (!step || getData()?.run?.temporary) return '';
     const available = getData()?.app?.url || step.url;
     const inFlight = directorData?.recording || directorData?.queued;
@@ -35,12 +36,14 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
       ? `<button data-guide="return">Return to step ${find(guide.stepId)?.number || ''}</button>
          ${guide.state === 'review' ? '<button data-guide="retry">Run step again</button>' : ''}
          <button data-guide="stop">Stop Auto-QA</button>`
-      : `<button data-guide="open" data-qad-open>${inFlight ? 'Watch live' : film?.video ? 'Watch walkthrough' : 'Walkthroughs'}</button>
+      : `${canRun ? `<button data-guide="start" ${pending ? 'disabled' : ''}>Record step ${step.number}</button>` : ''}
+         <button data-guide="open" data-qad-open>${inFlight ? 'Watch live' : film?.video ? 'Watch walkthrough' : 'Walkthroughs'}</button>
          ${available && !inFlight ? `<button data-qad-record data-guide="record">${selection.email ? 'Record account again' : 'Record full walkthrough'}</button>
            <button data-guide="break">Break it</button>` : ''}`;
-    return `<div class="qag-group${canRun ? ' can-run' : ''}" data-qa-cutout>
-      ${canRun ? `<button type="button" data-guide="start" title="Run this step with Auto-QA" ${pending ? 'disabled' : ''}>${icon('play',12)}Run step ${step.number}</button>` : ''}
-      <details class="qag-menu"><summary aria-label="Auto-QA options">${canRun ? '' : 'Auto-QA'}${icon('down',14)}</summary><div>${menu}</div></details>
+    const lead = active() ? '' : test;
+    return `<div class="qag-group${lead ? ' can-run' : ''}" data-qa-cutout>
+      ${lead}
+      <details class="qag-menu"><summary aria-label="Auto-QA options">${lead ? '' : 'Auto-QA'}${icon('down',14)}</summary><div>${menu}</div></details>
     </div>`;
   }
 
@@ -191,7 +194,7 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
     if (menu) menu.open = false;
     const action = button.dataset.guide;
     if (action === 'clip') {
-      const id = button.closest('[data-step]').dataset.step;
+      const id = button.closest('[data-step]')?.dataset.step || getStep().id;
       open(id);
       selectStep(id);
       return;
@@ -263,8 +266,8 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
     for (const stepEl of rail.querySelectorAll('.qa-step[data-step]')) {
       const ch = byId.get(stepEl.dataset.step);
       if (!ch || clip(find(stepEl.dataset.step))) continue;
-      const body = stepEl.querySelector('.qa-body');
-      if (!body) continue;
+      const detail = stepEl.classList.contains('now') && rail.querySelector('.qa-current .qa-body');
+      const body = detail || stepEl.querySelector('.qa-body');
 
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -278,15 +281,12 @@ export function autoQa({ runId, rail, tabs, getData, getStep, selectStep, reload
         stageHandle?.seekTo(ch.startMs);
       };
 
-      const actions = body.querySelector('.qa-actions');
-      if (stepEl.classList.contains('now') && ch.reason) {
+      body.append(chip);
+      if (detail && ch.reason) {
         const hint = document.createElement('div');
         hint.className = 'qad-step-hint';
         hint.textContent = `Auto-QA (${formatTime(ch.startMs)}): ${ch.reason}`;
-        if (actions) actions.before(chip, hint);
-        else body.append(chip, hint);
-      } else {
-        body.append(chip);
+        body.append(hint);
       }
     }
   }

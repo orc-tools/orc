@@ -24,9 +24,9 @@ import merge_target
 from ship_when_done import choice_enabled, handoff_matches
 from linked_pr import cli_delivery_supported, linked_pr_url, pr_endpoint, pr_fields, query_open_pr
 from pr_body_images import local_paths
+import pr_body_edits
 import pr_body_sync
 import pr_updates
-import qa_sharing
 import pushed_history
 from review_context import HOOK_GIT_ENV, PR_URL
 from run_relationships import valid_run_id
@@ -84,12 +84,6 @@ def pr_body(run_dir, repo):
         lint.extend(["--shots", manifest])
     command(lint, repo)
     text = body.read_text(encoding="utf-8")
-    # The author can edit the body between Ship review and publication.
-    if qa_sharing.FENCE in text:
-        try:
-            qa_sharing.checked(qa_sharing.read_recipe(text), repo)
-        except ValueError as error:
-            raise DeliveryError(str(error)) from None
     images = local_paths(text, body)
     for image in images:
         path = image.resolve()
@@ -145,6 +139,7 @@ def verify_delivery(repo, url, branch, head, body=None, *, pushed_elsewhere=Fals
     # GitHub CLI can create the PR even when an attachment upload fails.
     if body and local_paths(published["body"], body):
         raise DeliveryError(f"{url} still references a local screenshot; repair the PR before retrying")
+    return published["body"]
 
 
 def check_pr(url, slug):
@@ -284,7 +279,7 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies, request=None
         push_commit(repo, branch, expected)
         build_progress.note(run_dir, repo, branch, expected, pr=int(url.rsplit("/", 1)[-1]))
         verify_delivery(repo, url, branch, expected)
-        publish_body_with_push(run_dir, repo, url)
+        publish_body_with_push(run_dir, repo, url, branch)
         feedback.update(state="pushed", pushedAt=now())
         meta["prUrl"] = url
         meta["status"] = "awaiting-gate" if has_replies else "complete"
@@ -317,28 +312,53 @@ def update_body(run_dir, expected):
         # just redrafted; a click names the digest its bar showed.
         if current is None or (expected != "current" and current != expected):
             raise DeliveryError("pr-body.md changed since you clicked, so nothing was updated.")
+        if expected == "current" and pr_body_edits.user_authored(run_dir / "pr-body.md", run_dir):
+            raise DeliveryError("Use Update PR body to send your saved draft to GitHub.")
         repo = Path(meta["repoPath"]).expanduser().resolve()
         pr_target(repo, meta["branch"], meta, url)
-        publish_body(run_dir, repo, url, current)
+        publish_body(run_dir, repo, url, meta["branch"], current)
         return url
 
 
-def publish_body(run_dir, repo, url, current):
+def publish_body(run_dir, repo, url, branch, current):
     """Put pr-body.md, whose digest is `current`, and its screenshots on the
     PR at `url`, and note it as what the PR shows."""
+    found = pr_body_sync.snapshot(run_dir)
+    if not found or found.digest != current:
+        raise DeliveryError("pr-body.md or its pictures changed since you clicked, so nothing was updated.")
     body, images = pr_body(run_dir, repo)
-    component("ship").edit_body(command, repo, url, body, images)
+    previous = None
+
+    def checked_command(args, cwd, **options):
+        # Check after lint and the provider's attachment capability probe,
+        # immediately before the command that actually writes to GitHub.
+        nonlocal previous
+        if "--help" not in args:
+            live = pr_view(url, repo)
+            if live["state"] != "OPEN" or live["headRefName"] != branch:
+                raise DeliveryError("The PR is no longer open on this branch.")
+            previous = live["body"]
+            if not pr_body_sync.remote_matches(run_dir, previous):
+                raise DeliveryError("The GitHub description changed. Compare it with your local draft before updating.")
+            if pr_body_sync.digest(run_dir) != current:
+                raise DeliveryError("pr-body.md or its pictures changed since you clicked, so nothing was updated.")
+        return command(args, cwd, **options)
+
+    component("ship").edit_body(checked_command, repo, url, body, images)
     # GitHub CLI updates the body even when an attachment upload fails.
     shown = pr_view(url, repo)["body"]
+    if pr_body_sync.comparable(shown) != pr_body_sync.comparable(found.text):
+        raise DeliveryError("GitHub shows a different description. Compare it with your local draft.")
     if local_paths(shown, body):
+        pr_body_sync.record_partial(run_dir, previous, shown)
         raise DeliveryError(f"{url} still references a local screenshot; update the body again")
     if pr_body_sync.digest(run_dir) != current:
         raise DeliveryError("pr-body.md changed while the PR was updating; update it again.")
-    pr_body_sync.record_current(run_dir, current)
+    pr_body_sync.record_current(run_dir, current, hosted=shown)
     pr_updates.note(str(run_dir), "body-updated", url)
 
 
-def publish_body_with_push(run_dir, repo, url):
+def publish_body_with_push(run_dir, repo, url, branch):
     """After a push to an open PR: put pr-body.md on it when it changed since
     Orc last did, such as a body redrafted with retaken screenshots. The push
     has landed whatever happens here; a failure is reported and leaves Update
@@ -346,8 +366,11 @@ def publish_body_with_push(run_dir, repo, url):
     current = pr_body_sync.digest(run_dir)
     if current is None or pr_body_sync.published(run_dir) == current:
         return
+    if pr_body_edits.user_authored(run_dir / "pr-body.md", run_dir):
+        print("Your local draft is saved. Use Update PR body to send it to GitHub.", file=sys.stderr)
+        return
     try:
-        publish_body(run_dir, repo, url, current)
+        publish_body(run_dir, repo, url, branch, current)
     except DeliveryError as error:
         print(f"The push landed, but the PR body was not updated: {error}", file=sys.stderr)
     else:
@@ -366,8 +389,10 @@ def deliver(run_dir, args):
             # The push and replies landed, but the request never went out.
             ask_reviewer(run_dir, url, args.request_review, args.feedback_commit)
             return url
+        # The PR may merge while its replies still wait to be posted.
+        waiting = ("awaiting-gate", "merged") if args.action == "pr-replies" else ("awaiting-gate",)
         if (meta.get("runId") != run_dir.name or not cli_delivery_supported(meta)
-                or meta.get("status") != "awaiting-gate" or meta.get("outcome")):
+                or meta.get("status") not in waiting or meta.get("outcome")):
             if args.feedback_commit:
                 raise DeliveryError("This round is no longer waiting for your approval, so nothing was pushed.")
             raise DeliveryError("a single-repository v4 run waiting at its approval gate is required")
@@ -392,8 +417,6 @@ def deliver(run_dir, args):
             meta["prUrls"] = [existing]
             write_meta(path, meta, caller="orc-pr")
             raise DeliveryError(f"Found an open PR for this branch: {existing}. Review it and choose Push to PR.")
-        # The author may have compared the approved tip while Ship was open.
-        qa_sharing.prepare_body(run_dir, meta, head)
         if not existing:
             body, images = pr_body(run_dir, repo)
         if pushed_elsewhere:
@@ -406,19 +429,19 @@ def deliver(run_dir, args):
             url, whole = component("ship").create_pr(command, repo, slug, base, branch, meta["title"], body, images)
             existing = check_pr(url, slug)
         build_progress.note(run_dir, repo, branch, head, pr=int(existing.rsplit("/", 1)[-1]))
-        verify_delivery(repo, existing, branch, head, body if created and images else None,
-                        pushed_elsewhere=pushed_elsewhere)
+        shown = verify_delivery(repo, existing, branch, head, body if created and images else None,
+                                pushed_elsewhere=pushed_elsewhere)
         # A body opened without its screenshots is not up to date, so its
         # baseline matches nothing and the done bar offers Update PR body.
         if created:
             digest = pr_body_sync.digest(run_dir)
             if digest:
                 if whole:
-                    pr_body_sync.record_current(run_dir, digest)
+                    pr_body_sync.record_current(run_dir, digest, hosted=shown)
                 else:
-                    pr_body_sync.record(run_dir, "screenshots-left-out")
+                    pr_body_sync.record(run_dir, "screenshots-left-out", hosted=shown)
         else:
-            publish_body_with_push(run_dir, repo, existing)
+            publish_body_with_push(run_dir, repo, existing, branch)
         settled = settle(meta, [existing], False)
         if created and base == meta.get("parentBranch"):
             # The PR's card offers Point at main once this branch lands.

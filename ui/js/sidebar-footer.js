@@ -1,4 +1,5 @@
-// orc-ui: Sidebar navigation rail (left by default) and bottom bar.
+// orc-ui: Sidebar navigation: the left rail, and the bar at the foot of the
+// drawer on a phone.
 // Plugins add their buttons here, items that do not fit move into More,
 // buttons can be reordered by drag (or Settings ribbon), and non-pinned items
 // can be hidden via right-click or Settings.
@@ -7,13 +8,15 @@ import { hideEmbeddedQa } from './qa-host.js';
 import { isQaPageHash } from './qa-launch.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
-import { $, foldSidebar, lastActiveRunId, PANE_MOTION, runs, toast } from './core.js';
+import { $, foldSidebar, PANE_MOTION, runById, runs } from './core.js';
+import { pluginViewHasSidebar } from './app-plugins.js';
 import { announce, esc } from './dom-text.js';
 import { DESKTOP_MEDIA, PHONE_MEDIA } from './layout-media.js';
 import { reducedMotion } from './motion.js';
+import { offerUndo } from './undo-history.js';
 import {
-  hiddenNavIds, hideNavItem, navLabelsOn, navPosition, onNavPrefsChange,
-  PINNED_NAV_IDS, resetNavHidden, setNavLabelsOn, showNavItem, UTILITY_NAV_IDS,
+  hiddenNavIds, hideNavItem, navLabelsOn, onNavPrefsChange,
+  PINNED_NAV_IDS, setHiddenNavIds, setNavLabelsOn, showNavItem, UTILITY_NAV_IDS,
 } from './sidebar-nav-prefs.js';
 
 const footer = $('sidebar-footer');
@@ -27,27 +30,30 @@ const navMenu = $('nav-item-menu');
 const FOOTER_ORDER_KEY = 'orcSidebarFooterOrder';
 const RAIL_SEPS_KEY = 'orcSidebarRailSeps';
 const RAIL_SEP_PREFIX = '__rail_sep__:';
+// Start from the drawer order. The left rail pins Settings and Stay awake
+// with CSS, and ranked() brings Gallery up beside Activity.
 const DEFAULT_NAV_ORDER = [
-  'runs-btn', 'qa-browser-btn', 'stats-btn', 'calendar-btn', 'servers-btn', 'vaults-btn',
-  'prs-btn', 'postgres-btn', 'mcp-btn', 'campaigns-btn', 'automations-btn',
-  'stay-awake', 'settings-btn',
+  'runs-btn', 'qa-browser-btn', 'settings-btn', 'stats-btn', 'evals-btn', 'calendar-btn', 'vaults-btn',
+  'prs-btn', 'postgres-btn', 'campaigns-btn', 'run-gallery-btn', 'automations-btn',
+  'datadog-btn', 'feedback-btn', 'mcp-client-btn', 'stay-awake',
 ];
 const defaultRank = new Map(DEFAULT_NAV_ORDER.map((id, index) => [id, index]));
 const arrivalOrder = new Map();
 // The left rail groups its destinations: core views, then workspace tools,
-// then integrations and every other plugin.
+// then integrations and every other plugin, then the user's own projects.
 const RAIL_GROUPS = [
-  ['runs-btn', 'qa-browser-btn', 'stats-btn'],
-  ['calendar-btn', 'servers-btn', 'vaults-btn', 'prs-btn', 'campaigns-btn', 'postgres-btn'],
+  ['runs-btn', 'qa-browser-btn', 'stats-btn', 'run-gallery-btn', 'evals-btn'],
+  ['calendar-btn', 'vaults-btn', 'prs-btn', 'campaigns-btn', 'postgres-btn'],
 ];
 const railGroupOf = new Map(RAIL_GROUPS.flatMap((ids, group) => ids.map(id => [id, group])));
-const railGroup = item => railGroupOf.get(item.id) ?? RAIL_GROUPS.length;
+const isProject = item => item.hasAttribute('data-project');
+const railGroup = item => (isProject(item) ? RAIL_GROUPS.length + 1 : railGroupOf.get(item.id) ?? RAIL_GROUPS.length);
 const DRAG_SLOP = 4;
 const HOLD_MS = 350;
 const HOLD_SLOP = 8;
 
 const isPhone = () => window.matchMedia(PHONE_MEDIA).matches;
-const isLeftRail = () => navPosition() === 'left' && !isPhone();
+const isLeftRail = () => !isPhone();
 
 const buttons = () => [...footer.children].filter(item => {
   if (item === more || item.hasAttribute('data-rail-chrome')) return false;
@@ -78,6 +84,19 @@ function savedOrder() {
     return Array.isArray(order) ? order.filter(key => typeof key === 'string') : [];
   } catch { return []; }
 }
+
+// Unlike a disabled plugin, the retired Servers button will never come back.
+// Drop just that id from the saved order and hidden list, keeping separators.
+const retiredButton = 'servers-btn';
+const previousOrder = savedOrder();
+if (previousOrder.includes(retiredButton)) {
+  const kept = previousOrder.filter(key => key !== retiredButton);
+  try {
+    if (kept.length) localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify(kept));
+    else localStorage.removeItem(FOOTER_ORDER_KEY);
+  } catch {}
+}
+showNavItem(retiredButton);
 
 function hasCustomSeps() {
   try {
@@ -223,8 +242,19 @@ function syncGroupSeps() {
   for (const sep of seps.slice(starts.length)) sep.remove();
 }
 
+// Plugins put their buttons straight after Activity, and an order can have been
+// saved before Gallery existed. Until it is moved, Gallery follows Activity on
+// the rail. A phone's short row keeps its room for what is already there.
+function ranked(nodes, rank = new Map()) {
+  const entries = nodes.map((item, index) => ({ item, index, rank: rank.get(nodeKey(item)) ?? Infinity }));
+  const entry = id => entries.find(({ item }) => item.id === id);
+  const gallery = entry('run-gallery-btn'), activity = entry('stats-btn');
+  if (isLeftRail() && gallery?.rank === Infinity && activity) Object.assign(gallery, { rank: activity.rank, index: activity.index + .5 });
+  return entries.sort((a, b) => a.rank - b.rank || isProject(a.item) - isProject(b.item) || a.index - b.index).map(({ item }) => item);
+}
+
 // Buttons and separators the saved order names take their places; new plugin
-// buttons join at the end. More stays last before the rail utility separator.
+// buttons join at the end, a project's after them. More stays last before the rail utility separator.
 function applyOrder() {
   for (const item of buttons()) {
     const key = buttonKey(item);
@@ -245,15 +275,10 @@ function applyOrder() {
     for (const [sepId, sep] of existing) {
       if (!savedSepIds.has(sepId)) sep.remove();
     }
-    const nodes = orderNodes();
-    arrangeNodes(nodes.map((item, index) => ({ item, index, rank: rank.get(nodeKey(item)) ?? Infinity }))
-      .sort((a, b) => a.rank - b.rank || a.index - b.index)
-      .map(({ item }) => item));
+    arrangeNodes(ranked(orderNodes(), rank));
     return;
   }
-  arrange(buttons().map((item, index) => ({ item, index, rank: rank.get(buttonKey(item)) ?? Infinity }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map(({ item }) => item));
+  arrange(ranked(buttons(), rank));
 }
 
 function applyHidden() {
@@ -314,6 +339,10 @@ function menuRow(item, row) {
       row.type = 'button';
       row.addEventListener('click', () => item.click());
     }
+    // Swipes scroll More. A held row owns the gesture even after it leaves the menu.
+    row.addEventListener('touchmove', event => {
+      if (drag?.active && event.cancelable) event.preventDefault();
+    }, { passive: false });
     row.setAttribute('role', 'menuitem');
     row.append(document.createElement('span'));
     rowButtons.set(row, item);
@@ -332,10 +361,11 @@ function menuRow(item, row) {
 }
 
 const menuRows = () => [...more.querySelectorAll('[role="menuitem"]')];
+let startupItems = null;
 
 function fillMenu() {
   for (const row of menuRows()) row.remove();
-  more.append(...overflowed().map(item => menuRow(item)));
+  more.append(...(startupItems || overflowed()).map(item => menuRow(item)));
 }
 
 function syncOpenMenu(items) {
@@ -368,7 +398,7 @@ let drag = null;
 let pinned = null;
 
 const isLink = item => item.matches('orc-icon-button[href]');
-const OWN_LINKS = new Set(['settings-btn', 'stats-btn', 'servers-btn']);
+const OWN_LINKS = new Set(['settings-btn', 'stats-btn']);
 
 function leavingFirst(items) {
   const candidates = items.filter(item => {
@@ -408,6 +438,9 @@ function syncExpandButton() {
   if (span && span.textContent !== shortLabel) span.textContent = shortLabel;
 }
 
+// Logs still open outside the workspace, but no rail button represents them.
+const isServerLogsHash = hash => hash === 'servers' || hash.startsWith('servers/');
+
 function syncActiveDestination() {
   const hash = (typeof location !== 'undefined' ? location.hash.slice(1) : '') || '';
   const items = buttons().filter(item => !('navHidden' in item.dataset));
@@ -418,15 +451,17 @@ function syncActiveDestination() {
     matched = $('settings-btn');
   } else if (hash === 'stats' || hash === 'timings' || hash.startsWith('stats/')) {
     matched = $('stats-btn');
-  } else if (hash === 'servers' || hash.startsWith('servers/')) {
-    matched = $('servers-btn');
   } else {
-    matched = items.find(item => {
-      const target = (item.getAttribute('href') || '').replace(/^#/, '');
-      return target && (hash === target || hash.startsWith(`${target}/`));
-    }) || null;
+    // The longest address wins: a project with its own button is also under Projects.
+    let longest = 0;
+    for (const item of items) {
+      for (const address of [item.getAttribute('href'), item.dataset.address]) {
+        const at = (address || '').replace(/^#/, '');
+        if (at.length > longest && (hash === at || hash.startsWith(`${at}/`))) [matched, longest] = [item, at.length];
+      }
+    }
   }
-  if (!matched && isLeftRail()) matched = runsBtn;
+  if (!matched && isLeftRail() && !isServerLogsHash(hash)) matched = runsBtn;
   for (const item of items) {
     const active = item === matched;
     if (active) {
@@ -441,7 +476,7 @@ function syncActiveDestination() {
 
 let layoutQueued = false;
 function layout() {
-  const before = overflowed();
+  const before = startupItems || overflowed();
   applyHidden();
   const items = buttons();
   for (const item of items) {
@@ -452,8 +487,19 @@ function layout() {
   syncActiveDestination();
   syncGroupSeps();
 
-  more.hidden = fits(false);
-  if (!more.hidden) {
+  // A slow plugin must not strand the destinations that already work. Offer
+  // them in More until the rail settles, without replacing a menu in use.
+  const root = document.documentElement;
+  const rail = isLeftRail() && !root.hasAttribute('data-focus-mode');
+  if (rail && !root.hasAttribute('data-plugins-ready')) {
+    startupItems = items.filter(item => !PINNED_NAV_IDS.has(item.id) && !item.hidden && !('navHidden' in item.dataset));
+  } else if (startupItems && (!rail || (!more.open && !more.matches(':hover, :focus-within')))) {
+    startupItems = null;
+    more.hidden = true;
+  }
+  footer.toggleAttribute('data-startup-menu', Boolean(startupItems));
+  more.hidden = startupItems ? !startupItems.length : fits(false);
+  if (!more.hidden && !fits()) {
     for (const item of leavingFirst(items)) {
       item.dataset.overflowed = '';
       syncGroupSeps();
@@ -462,13 +508,14 @@ function layout() {
   }
   if (!savedOrder().length && !hasCustomSeps() && !drag?.active) {
     const out = item => 'overflowed' in item.dataset;
-    arrange([...items.filter(item => !out(item)), ...items.filter(out)]);
+    // The same rule applyOrder() uses: two answers would move Gallery for ever.
+    arrange(ranked([...items.filter(item => !out(item)), ...items.filter(out)]));
   }
   // A group the More menu took leaves no divider of its own behind.
   syncGroupSeps();
-  const after = overflowed();
+  const after = startupItems || overflowed();
   if (more.open && after.length) {
-    syncOpenMenu(after);
+    if (!startupItems) syncOpenMenu(after);
     return;
   }
   more.close('programmatic', false);
@@ -478,6 +525,11 @@ function layout() {
 
 for (const type of ['pointerdown', 'keydown']) {
   more.addEventListener(type, () => { if (!more.open) fillMenu(); }, true);
+}
+for (const type of ['close', 'pointerleave', 'focusout']) {
+  more.addEventListener(type, () => {
+    if (startupItems && document.documentElement.hasAttribute('data-plugins-ready')) queueMicrotask(layout);
+  });
 }
 orcRegisterOverlayCloser('sidebar-more', () => more.close?.('programmatic', false));
 
@@ -525,14 +577,40 @@ export function toggleNavLabelsAnimated() {
 }
 
 footer?.addEventListener('click', event => {
-  if (!document.documentElement.hasAttribute('data-qa-open')) return;
   const link = event.target?.closest?.('a[href], orc-icon-button[href]');
-  if (!link || link.id === 'qa-browser-btn') return;
+  if (!link) return;
+  const target = (link.getAttribute('href') || '').replace(/^#/, '');
+  if (isLeftRail() && target && pluginViewHasSidebar(target)
+    && document.documentElement.hasAttribute('data-sidebar-collapsed')) {
+    foldSidebar(false, { save: true });
+  }
+  if (!document.documentElement.hasAttribute('data-qa-open') || link.id === 'qa-browser-btn') return;
   hideEmbeddedQa({ restoreFocus: false, restoreHash: false });
 });
 window.addEventListener('orc:qa-visibility', () => syncActiveDestination());
 
 expandBtn?.addEventListener('click', toggleNavLabelsAnimated);
+
+// Tapping an icon leaves both :hover and :focus-within over the run list.
+// Keyboard focus lives on the button inside the icon's shadow root.
+footer.addEventListener('pointerover', event => {
+  footer.toggleAttribute('data-touch', event.pointerType === 'touch');
+});
+footer.addEventListener('focusin', event => {
+  if (event.composedPath()[0].matches(':focus-visible')) footer.removeAttribute('data-touch');
+});
+
+// A list refresh records the current page (even a plugin) as lastActiveRunId.
+// Remember the run we left independently of redraws and visits to other tools.
+let returnRunId = null;
+window.addEventListener('hashchange', event => {
+  syncActiveDestination();
+  if (!event.oldURL) return;
+  const previous = new URL(event.oldURL).hash.slice(1).split('/')[0];
+  let id;
+  try { id = decodeURIComponent(previous); } catch { return; }
+  if (runById(id)) returnRunId = id;
+});
 
 runsBtn?.addEventListener('click', () => {
   if (document.documentElement.hasAttribute('data-qa-open')) {
@@ -545,16 +623,15 @@ runsBtn?.addEventListener('click', () => {
   }
   const hash = location.hash.slice(1);
   const onNonRun = isQaPageHash(hash) || hash === 'settings' || hash.startsWith('settings/') || hash === 'stats' || hash.startsWith('stats/')
-    || hash === 'servers' || hash.startsWith('servers/') || hash === 'changelog' || hash === 'instructions'
+    || isServerLogsHash(hash) || hash === 'changelog' || hash === 'instructions'
     || buttons().some(item => {
       const target = (item.getAttribute('href') || '').replace(/^#/, '');
-      return target && !['settings', 'stats', 'servers'].includes(target)
+      return target && !['settings', 'stats'].includes(target)
         && (hash === target || hash.startsWith(`${target}/`));
     });
   if (onNonRun) {
-    if (lastActiveRunId) location.hash = encodeURIComponent(lastActiveRunId);
-    else if (runs.length) location.hash = encodeURIComponent(runs[0].id);
-    else location.hash = 'new';
+    const run = runById(returnRunId) || runs[0];
+    location.hash = run ? encodeURIComponent(run.id) : 'new';
   }
 });
 
@@ -838,6 +915,7 @@ footer.addEventListener('pointerdown', event => {
   }
   const row = event.target.closest?.('[role="menuitem"]');
   const fromMenu = Boolean(row && rowButtons.has(row));
+  if (fromMenu && startupItems) return;
   const item = fromMenu ? rowButtons.get(row) : buttonAt(event.target);
   if (!item) return;
   if (!fromMenu && isLeftRail() && (PINNED_NAV_IDS.has(item.id) || UTILITY_NAV_IDS.has(item.id))) return;
@@ -967,29 +1045,38 @@ function removeSeparator(sep) {
   const index = nodes.indexOf(sep);
   const nextKeys = nodes.slice(index + 1).map(nodeKey).filter(Boolean);
   const prevKeys = nodes.slice(0, Math.max(0, index)).reverse().map(nodeKey).filter(Boolean);
+  const placed = () => movableSeps().find(el => el.dataset.sepId === sepId);
+  const save = () => {
+    saveOrder();
+    layout();
+  };
   sep.remove();
-  saveOrder();
-  layout();
-  announce('Removed separator');
-  toast('Removed separator', {
-    actions: [{
-      label: 'Undo',
-      onClick: () => {
-        if (movableSeps().some(el => el.dataset.sepId === sepId)) return;
-        markSepsCustom();
-        const restored = createRailSep(sepId);
-        const byKey = new Map(orderNodes().map(el => [nodeKey(el), el]));
-        const nextAnchor = nextKeys.map(k => byKey.get(k)).find(Boolean);
-        const prevAnchor = prevKeys.map(k => byKey.get(k)).find(Boolean);
-        if (nextAnchor) nextAnchor.before(restored);
-        else if (prevAnchor) prevAnchor.after(restored);
-        else more.before(restored);
-        saveOrder();
-        layout();
-        announce('Restored separator');
-      },
-    }],
-  });
+  save();
+  offerUndo({ key: `separator:${sepId}`, title: 'Removed separator', back: 'The separator is back', stands: () => !placed(),
+    undo: () => {
+      markSepsCustom();
+      const restored = createRailSep(sepId);
+      const byKey = new Map(orderNodes().map(el => [nodeKey(el), el]));
+      const nextAnchor = nextKeys.map(k => byKey.get(k)).find(Boolean);
+      const prevAnchor = prevKeys.map(k => byKey.get(k)).find(Boolean);
+      if (nextAnchor) nextAnchor.before(restored);
+      else if (prevAnchor) prevAnchor.after(restored);
+      else more.before(restored);
+      save();
+    },
+    canRedo: placed,
+    redo: () => {
+      placed().remove();
+      save();
+    } });
+}
+
+// Hides a rail button, from its own menu or from Settings.
+export function hideNavButton(id, name) {
+  if (!hideNavItem(id)) return;
+  const hidden = () => hiddenNavIds().includes(id);
+  offerUndo({ key: `nav:${id}`, title: `Hid ${name} from navigation`, back: `${name} is back in navigation`,
+    stands: hidden, undo: () => showNavItem(id), canRedo: () => !hidden(), redo: () => hideNavItem(id) });
 }
 
 function closeNavMenu({ refocus = false } = {}) {
@@ -1005,16 +1092,26 @@ function closeNavMenu({ refocus = false } = {}) {
   navMenuState = null;
 }
 
+function navMenuItem(action, label, disabled = false) {
+  return `<button type="button" role="menuitem" data-nav-action="${action}"${disabled ? ' aria-disabled="true"' : ''} tabindex="-1"><span class="run-menu-label">${esc(label)}</span></button>`;
+}
+
+function navMenuHtml(...actions) {
+  const items = actions.filter(Boolean);
+  return [
+    ...items,
+    items.length ? '<div role="separator"></div>' : '',
+    navMenuItem('customize', 'Customize navigation…'),
+    navMenuItem('reset', 'Reset icons and order', !hasCustomNavigation()),
+  ].join('');
+}
+
 function openSepMenu(sep, x, y) {
   if (!navMenu) return;
   closeNavMenu();
   navMenuState = { kind: 'sep', sep };
   sep.dataset.sepMenuOpen = '';
-  navMenu.innerHTML = [
-    '<button type="button" role="menuitem" data-nav-action="remove-sep" tabindex="-1"><span class="run-menu-label">Remove separator</span></button>',
-    '<div role="separator"></div>',
-    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
-  ].join('');
+  navMenu.innerHTML = navMenuHtml(navMenuItem('remove-sep', 'Remove separator'));
   placeContextMenu(navMenu, sep, x, y);
 }
 
@@ -1023,11 +1120,7 @@ function openEmptyRailMenu(x, y) {
   closeNavMenu();
   navMenuState = { kind: 'empty' };
   const disabled = hasVisibleSepAtEnd() || !visibleMainNodes().some(isMainButton);
-  navMenu.innerHTML = [
-    `<button type="button" role="menuitem" data-nav-action="add-sep-end"${disabled ? ' aria-disabled="true"' : ''} tabindex="-1"><span class="run-menu-label">Add separator</span></button>`,
-    '<div role="separator"></div>',
-    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
-  ].join('');
+  navMenu.innerHTML = navMenuHtml(navMenuItem('add-sep-end', 'Add separator', disabled));
   placeContextMenu(navMenu, footer, x, y);
 }
 
@@ -1040,12 +1133,10 @@ function openNavMenu(item, x, y) {
   const canHide = Boolean(id && !PINNED_NAV_IDS.has(id));
   const canAddSep = isLeftRail() && !UTILITY_NAV_IDS.has(id);
   const sepBelow = canAddSep && hasVisibleSepBelow(item);
-  navMenu.innerHTML = [
-    canAddSep ? `<button type="button" role="menuitem" data-nav-action="add-sep-below"${sepBelow ? ' aria-disabled="true"' : ''} tabindex="-1"><span class="run-menu-label">Add separator below</span></button>` : '',
-    canHide ? `<button type="button" role="menuitem" data-nav-action="hide" tabindex="-1"><span class="run-menu-label">Hide ${esc(label)}</span></button>` : '',
-    (canAddSep || canHide) ? '<div role="separator"></div>' : '',
-    '<button type="button" role="menuitem" data-nav-action="customize" tabindex="-1"><span class="run-menu-label">Customize navigation…</span></button>',
-  ].join('');
+  navMenu.innerHTML = navMenuHtml(
+    canAddSep && navMenuItem('add-sep-below', 'Add separator below', sepBelow),
+    canHide && navMenuItem('hide', `Hide ${label}`),
+  );
   placeContextMenu(navMenu, item, x, y);
 }
 
@@ -1063,13 +1154,12 @@ if (navMenu) {
     } else if (action === 'remove-sep' && state?.sep) {
       removeSeparator(state.sep);
     } else if (action === 'hide' && state?.item) {
-      const id = buttonKey(state.item);
-      const name = captionText(state.item) || menuText(state.item) || 'Item';
-      if (hideNavItem(id)) {
-        toast(`Hid ${name} from navigation`, {
-          actions: [{ label: 'Undo', onClick: () => showNavItem(id) }],
-        });
-      }
+      hideNavButton(buttonKey(state.item), captionText(state.item) || menuText(state.item) || 'Item');
+    } else if (action === 'reset') {
+      resetNavDefaults();
+      const target = state?.item || runsBtn;
+      if ('overflowed' in target.dataset) more.focus();
+      else target.focus();
     } else if (action === 'customize') {
       location.hash = 'settings/appearance/sidebar-navigation';
     }
@@ -1144,46 +1234,78 @@ export function reorderNavItems(orderedIds) {
   layout();
 }
 
-export function resetNavDefaults() {
-  try {
-    localStorage.removeItem(FOOTER_ORDER_KEY);
-    localStorage.removeItem(RAIL_SEPS_KEY);
-  } catch {}
+function hasCustomNavigation() {
+  return Boolean(savedOrder().length || hasCustomSeps() || hiddenNavIds().length);
+}
+
+function arrangeDefaultNavigation() {
   for (const sep of movableSeps()) sep.remove();
   const restored = buttons().map((item, index) => {
     const key = buttonKey(item);
     const canon = defaultRank.get(key);
     const arrival = arrivalOrder.get(key) ?? index;
     return { item, canon: canon ?? DEFAULT_NAV_ORDER.length, arrival };
-  }).sort((a, b) => a.canon - b.canon || a.arrival - b.arrival).map(({ item }) => item);
+  }).sort((a, b) => a.canon - b.canon || isProject(a.item) - isProject(b.item) || a.arrival - b.arrival).map(({ item }) => item);
   arrange(restored);
-  resetNavHidden();
-  layout();
+}
+
+function restoreDefaultNavigation() {
+  try {
+    localStorage.removeItem(FOOTER_ORDER_KEY);
+    localStorage.removeItem(RAIL_SEPS_KEY);
+  } catch {}
+  arrangeDefaultNavigation();
+  setHiddenNavIds([]);
+}
+
+export function resetNavDefaults() {
+  if (!hasCustomNavigation()) return;
+  const order = savedOrder();
+  const customSeps = hasCustomSeps();
+  const hidden = hiddenNavIds();
+  restoreDefaultNavigation();
+  offerUndo({
+    key: 'nav:reset',
+    title: 'Sidebar navigation restored to defaults',
+    back: 'Previous navigation restored',
+    stands: () => !hasCustomNavigation(),
+    undo: () => {
+      try {
+        if (order.length) localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify(order));
+      } catch { return false; }
+      if (customSeps) markSepsCustom();
+      setHiddenNavIds(hidden);
+    },
+    canRedo: () => hasCustomSeps() === customSeps
+      && JSON.stringify(savedOrder()) === JSON.stringify(order)
+      && JSON.stringify(hiddenNavIds()) === JSON.stringify(hidden),
+    redo: restoreDefaultNavigation,
+  });
 }
 
 // Gary lives in the rail while it shows, so his warnings go with him: the
 // logo's holder and the versions card move beside the rail and back into the
-// header's title row for the bottom bar, Focus mode and the phone.
+// header's title row for Focus mode and the phone.
 const logoWarning = $('logo-warning');
 const versionPanel = $('orc-versions');
+const aboutPanel = $('rail-about');
 const runsHeading = $('sidebar-runs-heading');
 const desktop = window.matchMedia(DESKTOP_MEDIA);
 function placeLogoWarning() {
   if (!logoWarning || !versionPanel || !runsHeading) return;
-  const inRail = desktop.matches && navPosition() === 'left'
-    && !document.documentElement.hasAttribute('data-focus-mode');
-  if (inRail && logoWarning.parentElement !== footer.parentElement) footer.before(logoWarning, versionPanel);
-  else if (!inRail && logoWarning.previousElementSibling !== runsHeading) runsHeading.after(logoWarning, versionPanel);
+  const inRail = desktop.matches && !document.documentElement.hasAttribute('data-focus-mode');
+  const panels = aboutPanel ? [logoWarning, versionPanel, aboutPanel] : [logoWarning, versionPanel];
+  if (inRail && logoWarning.parentElement !== footer.parentElement) footer.before(...panels);
+  else if (!inRail && logoWarning.previousElementSibling !== runsHeading) runsHeading.after(...panels);
 }
 placeLogoWarning();
 desktop.addEventListener('change', placeLogoWarning);
 new MutationObserver(placeLogoWarning)
-  .observe(document.documentElement, { attributes: true, attributeFilter: ['data-nav-position', 'data-focus-mode'] });
+  .observe(document.documentElement, { attributes: true, attributeFilter: ['data-focus-mode'] });
 
 applyOrder();
 layout();
 new ResizeObserver(layout).observe(footer);
-window.addEventListener('hashchange', syncActiveDestination);
 window.addEventListener('orc-plugins-changed', () => queueMicrotask(layout));
 onNavPrefsChange(() => {
   applyOrder();
@@ -1191,6 +1313,7 @@ onNavPrefsChange(() => {
 });
 window.addEventListener('storage', event => {
   if ([FOOTER_ORDER_KEY, RAIL_SEPS_KEY, null].includes(event.key)) {
+    if (!savedOrder().length && !hasCustomSeps()) arrangeDefaultNavigation();
     applyOrder();
     layout();
   }
@@ -1220,4 +1343,4 @@ new MutationObserver(records => {
       layout();
     });
   }
-}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep'] });
+}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep', 'data-project', 'data-address'] });

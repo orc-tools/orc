@@ -64,6 +64,24 @@ export function holdPostedReviews(list) {
   });
 }
 
+const samePr = url => String(url || '').toLowerCase().match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/)?.[0];
+
+// The day a review was posted or finished, "22 Dec", or '' when nothing says.
+export function reviewDay(at) {
+  const date = new Date(at || NaN);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+// Your newest posted review of the PR at `url` among `list`, for the composer.
+export function postedReviewOf(url, list) {
+  const wanted = samePr(url);
+  return list.filter(run => wanted && run.meta?.review?.posted && samePr(run.meta.review.prUrl) === wanted)
+    .sort((a, b) => String(b.meta.review.posted.at || '').localeCompare(String(a.meta.review.posted.at || '')))[0] || null;
+}
+
+// The run that carried on from this review of its PR.
+export const reviewedAgainIn = (runId, list) => list.find(run => run.meta?.review?.previous?.runId === runId) || null;
+
 export function prDraftFile(run) {
   return run?.meta?.review?.mode === 'flag' && (run.files || []).some(file => file.path === DRAFT_FILE);
 }
@@ -106,7 +124,9 @@ export function prRoundCardPending(run) {
   if (entry?.pushing) return true;
   if (entry?.landed && entry.landed === (meta.prFeedback?.commit ?? null)) return false;
   return (prPushPending(meta) || prRepliesPending(meta))
-    && (meta.status === 'awaiting-gate' || (meta.status === 'running' && !!entry?.sent));
+    && (meta.status === 'awaiting-gate' || (meta.status === 'running' && !!entry?.sent)
+      // The PR can merge before the replies are posted, and they still can be.
+      || (meta.status === 'merged' && prRepliesPending(meta)));
 }
 
 let prRoundPushHandler = null;

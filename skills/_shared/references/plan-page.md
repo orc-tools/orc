@@ -20,14 +20,21 @@ per step at once in the plan's project, and holds a step that waits on
 another until that run reaches Ship, while each step's own small **Start**,
 after its PR, starts just that step's run and PR, built from main and
 waiting on no step. A plan of one step offers **Start run**
-alone. Each button says what it opens, with no line under it. That waiting
+alone. The arrow on Start opens a menu: **Queue run** waits for the project's
+builds, and in Queue mode **Start now** skips the queue. A pick renames the
+button, which goes on the next press. Each button says what it opens, with no line under it. That waiting
 step then **stacks**: its run
 starts from the branch of the step it waits on (from the later step's
 branch, with the other's merged in, when it waits on two), brings that
 step's new commits in whenever it stops in Build, and brings main in once
 that step merges. Its PR targets that step's branch; once that step merges,
 the PR's card offers **Point at main**. Cancelling a step stops the step stacked on
-it, which then offers Start again, from main. Each step's run at Ship
+it, which then offers Start again, from main. A step still waiting on the
+cancelled one holds until that step is restored, started again or skipped.
+**Skip** on a waiting step, or on a cancelled one that others wait on, means
+no run opens for it: the steps behind it wait on, and build on, what it
+waited on instead. **Undo** sits in its place until one of those opens. From
+chat, `orc-run skip-step <plan-run-id> --step N` and `unskip-step` do the same. Each step's run at Ship
 shows **Merge** on the plan page, held for a stacked step until the step
 below it merges. In Queue mode the button reads **Queue run**; under One PR,
 and on a plan of one step, a secondary **Start now** beside it starts the

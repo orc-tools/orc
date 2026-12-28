@@ -3,8 +3,23 @@ and living diagram paths into child runs spawned from or linked to a Project.
 """
 from __future__ import annotations
 
-from . import campaign_store, project_memory
+import os
+from . import campaign_store
 from pathlib import Path
+
+try:
+    import orc_crypto
+except ImportError:
+    orc_crypto = None
+
+
+def _read_key():
+    if os.environ.get("ORC_DISABLE_ENCRYPTION") or orc_crypto is None:
+        return None
+    try:
+        return orc_crypto.read_key()
+    except Exception:
+        return None
 
 SETTLED = {"merged", "complete", "done", "cancelled"}
 CONTEXT_LIMIT = 10000
@@ -12,10 +27,6 @@ DECISIONS_LIMIT = 4000
 
 
 def guidance(config_dir, meta) -> str:
-    return "\n\n".join(filter(None, (project_guidance(config_dir, meta), project_memory.guidance(config_dir, meta))))
-
-
-def project_guidance(config_dir, meta) -> str:
     if not isinstance(meta, dict):
         return ""
     if meta.get("route") == "orchestration-worker":
@@ -23,7 +34,7 @@ def project_guidance(config_dir, meta) -> str:
     if str(meta.get("status") or "").lower() in SETTLED:
         return ""
     run_id = str(meta.get("runId") or "")
-    store = campaign_store.Store(Path(config_dir).expanduser())
+    store = campaign_store.Store(Path(config_dir).expanduser(), encryption_key=_read_key)
     cmeta = store.campaign_for_run(run_id, meta)
     if not cmeta:
         return ""

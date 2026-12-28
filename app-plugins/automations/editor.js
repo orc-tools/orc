@@ -1,7 +1,7 @@
 // Settings the builder borrows for one block, and an automation's past runs.
-import { e, checked, days, icon, fold, actions, templates, status, special, input, select, runEvents, runKey, when, dateText, options,
+import { e, checked, days, icon, fold, actions, templates, status, special, input, select, runEvents, runKey, stateOf, when, dateText, options,
   watchChecks, languages, access } from './rules.js';
-import { sentNotice } from './output.js';
+import { postCard, sentNotice } from './output.js';
 
 const button = (label, action, extra = '') => `<button class="link" data-act="${action}" ${extra}>${e(label)}</button>`;
 export const timing = t => {
@@ -24,9 +24,13 @@ export const timing = t => {
           + '<small>If it closes without merging, Orc leaves a note and starts nothing.</small>')
       + `<small>${t.until ? `Stops watching ${e(dateText(t.until))}. ` : ''}Then it turns itself off. A watch starts a plan run, leaves a note or reminds you. It never ships, pushes or merges.</small>`;
   }
-  if (['every', 'meeting'].includes(t.type)) return input(t.type === 'every' ? 'Every (minutes)' : 'Minutes before start', 'trigger.minutes', t.minutes, 'number');
+  if (t.type === 'meeting') return input('Minutes before start', 'trigger.minutes', t.minutes, 'number');
+  const chosen = `<div class="days">${days.map(d => `<label class="check"><input type="checkbox" data-day="${d}" ${checked(t.days?.includes(d))}>${d[0].toUpperCase() + d.slice(1)}</label>`).join('')}</div>`;
+  if (t.type === 'every') return input('Every (minutes)', 'trigger.minutes', t.minutes, 'number')
+    + `<label class="check"><input type="checkbox" data-hours ${checked(t.from)}>Only on some days, between two times</label>${t.from ? `${chosen}
+      <div class="pair">${input('From', 'trigger.from', t.from, 'time')}${input('Until', 'trigger.to', t.to, 'time')}</div>` : ''}`;
   if (t.type !== 'days') return '';
-  return `<div class="days">${days.map(d => `<label class="check"><input type="checkbox" data-day="${d}" ${checked(t.days.includes(d))}>${d[0].toUpperCase() + d.slice(1)}</label>`).join('')}</div>
+  return `${chosen}
     ${input('Local times, separated by commas', 'trigger.times', t.times.join(', '))}
     ${input('Repeat every (weeks)', 'trigger.everyWeeks', t.everyWeeks || 1, 'number')}`;
 };
@@ -59,19 +63,23 @@ export function scriptFields(a, path, project) {
     <small>${full ? 'Runs as you and can change your files.' : `Can read ${project ? 'this project' : 'your home folder'} but not change it.`} Saving here approves the script.</small>`;
 }
 
-// One past run. Its notification is drawn as it was sent, with its buttons still working.
+// One past run. Its notification or post is drawn as it was sent, with its buttons still working.
 export function trace(row, r) {
   const ev = row.event, steps = row.steps || [];
   const links = (row.links || []).filter(url => /^https:\/\/github\.com\//.test(url))
     .map(url => `<a href="${e(url)}" target="_blank" rel="noopener">${e(url.split('/').pop())}</a>`).join(' ');
-  const output = row.output ? `<details class="output" open><summary>${fold}View output</summary><div class="output-text">${e(row.output)}</div></details>` : '';
-  const sent = steps.map((step, i) => step.sent ? sentNotice(step.sent, row.id + '/' + i) : '').join('');
+  // The answer of an agent that was pressed is on its card.
+  const output = row.output && !steps.some(step => step.post && step.output) ? `<details class="output" open><summary>${fold}View output</summary><div class="output-text">${e(row.output)}</div></details>` : '';
+  const sent = steps.map((step, i) => step.post ? postCard(row, step) : step.sent ? sentNotice(step.sent, row.id + '/' + i) : '').join('');
+  const dismiss = row.needs && row.id && row.status !== 'held' ? button('Dismiss', 'dismiss', `data-event="${e(row.id)}"`) : '';
+  // The alert for what one look left says all there is to know.
+  if (row.left) return `<div class="trace"><div class="sent">${sent}</div>${dismiss}</div>`;
   return `<div class="trace"><dl><dt>Trigger</dt><dd>${e(ev.event ? runEvents[ev.event] + ' · ' + ev.repo : ev.calendar || ev.repo || when(r))} ${e(dateText(ev.start))}</dd>
     ${row.reason ? `<dt>Filter</dt><dd>${e(row.reason)}</dd>` : ''}
     <dt>Result</dt><dd>${e(row.result)}</dd>${steps.length > 1 ? steps.map(s => `<dt>${e(s.name || actions[s.type] || special[s.type])}</dt><dd>${e(s.result)}</dd>`).join('') : ''}</dl>
     ${sent ? `<div class="sent">${sent}</div>` : ''}
     ${links} ${output}
-    ${row.needs && row.id ? button('Dismiss', 'dismiss', `data-event="${e(row.id)}"`) : ''}
+    ${dismiss}
     ${row.run ? `<a href="#${e(row.run)}">Open run</a>` : ''}
     ${row.vault ? `<a href="#vaults/${e(row.vault)}">Open vault</a>` : ''}
     ${row.checks || row.classification ? `<a href="#automations/decisions/${e(row.id)}">Inspect evidence</a>` : ''}
@@ -81,11 +89,11 @@ export function trace(row, r) {
 export function history(r, open) {
   const rows = r.history || [], first = rows.some(row => runKey(row) === open) ? open : runKey(rows[0]);
   return `<section class="history" aria-label="All runs"><div class="top bar"><h2>All runs</h2>
-    <fieldset class="filters" aria-label="Filter runs">${['all','ran','skipped','failed'].map(key =>
+    <fieldset class="filters" aria-label="Filter runs">${['all','held','ran','skipped','failed'].map(key =>
       `<label><input type="radio" name="show" id="automation-${key}" ${checked(key === 'all')}><span>${status[key] || 'All'}</span></label>`).join('')}</fieldset></div>
-    <div class="events">${rows.map(row => `<details class="event ${e(row.status)}" data-event="${e(runKey(row))}" ${runKey(row) === first ? 'open' : ''}>
-      <summary class="event-head"><strong>${e(row.event.title || r.title)}</strong><span class="result">${icon(row.status)}${e(status[row.status])}</span>${fold}
-      <small>${e(dateText(row.at))} · ${e(row.seconds && row.status === 'ran' ? `Completed in ${row.seconds}s` : row.result)}</small></summary>
+    <div class="events">${rows.map(row => `<details class="event ${e(stateOf(row))}" data-event="${e(runKey(row))}" ${runKey(row) === first ? 'open' : ''}>
+      <summary class="event-head"><strong>${e(row.event.title || r.title)}</strong><span class="result ${e(stateOf(row))}">${stateOf(row) === 'held' ? '<i class="dot"></i>' : icon(row.status)}${e(status[stateOf(row)])}</span>${fold}
+      <small>${e([dateText(row.at), row.seconds && row.status === 'ran' ? `Completed in ${row.seconds}s` : row.result !== row.event.title && row.result].filter(Boolean).join(' · '))}</small></summary>
       ${trace(row,r)}</details>`).join('') || '<p class="empty">No runs yet.</p>'}</div></section>`;
 }
 

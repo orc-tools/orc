@@ -1,50 +1,41 @@
-// Settings → Visuals. Every theme is a small model of Orc's window
-// (ui/js/theme-preview.js). Picking one uses it, and installs it first when
-// this Orc does not have it yet.
+// Settings → Appearance: the theme in use, shown by its own two pictures,
+// and a list for switching themes on and off. Picking one happens on the
+// Themes page (ui/js/theme-page.js).
 
-import { $, esc, focusTemporarily, setThemeMode, themeMode } from './core.js';
-import { refreshAppPlugins } from './app-plugins.js';
+import { $, esc, setThemeMode, themeMode } from './core.js';
+import { canSwitchPlugin, isPrivatePlugin, mutateTheme, pluginOn, refreshAppPlugins, switchAction } from './app-plugins.js';
 import {
-  basicsAccents, chooseFunMode, customAccentHex, isCustomAccent, paintedFunMode, savedBasicsAccent, savedCustomAccent,
+  basicsAccents, customAccentHex, isCustomAccent, paintedFunMode, savedBasicsAccent, savedCustomAccent,
   savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
+import { checkoutPlugins, downloadPrivatePlugin } from './finder.js';
 import { animationsOff, onReducedMotionChange, reducedMotion, setAnimationsOff } from './motion.js';
 import { onSendOffsChange, playYeet, sendOffsEnabled, setSendOffsEnabled } from './send-offs.js';
 import {
-  ACTION_ICONS, HUB_ICONS, countPluginGroups, iconButtonHtml, isPrivatePlugin, mutatePlugins, pluginGroupHtml, pluginIconHtml,
-  canSwitchPlugin, pluginOn, pluginSwitchHtml, pluginTileHtml, switchAction, trustChipHtml,
+  ACTION_ICONS, HUB_ICONS, canExportPlugin, countPluginGroups, exportButtonHtml, iconButtonHtml, pluginGroupHtml, pluginIconHtml, pluginSwitchHtml,
+  pluginTileHtml, trustChipHtml,
 } from './plugin-settings.js';
 import { revealSettingsAnchor } from './settings.js';
 import { settingsRowHtml } from './settings-sections.js';
-import { baseTheme, isThemePlugin, mountThemePreviews, themeFrameHtml, themeName, themeReady, themeShowable } from './theme-preview.js';
+import {
+  baseTheme, isThemePlugin, mountThemePreviews, themeDescription, themeFrameHtml, themeName, themePictures, themeReady,
+} from './theme-preview.js';
 
 const galleryMounts = new WeakMap();
-
-const IN_USE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
-const MAKE_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
-
-const themePickable = (plugin, state) => themeReady(plugin)
-  || Boolean(!plugin.error && canSwitchPlugin(plugin, state));
 const themeGroup = plugin => (isPrivatePlugin(plugin) ? 'private' : 'public');
 
-// What a card is built from. Whether the theme is installed is left out, so
-// installing one of Orc's own themes keeps its card and the model in it.
-const cardKey = (plugin, basePlugin, state) => JSON.stringify([
-  themeName(plugin), plugin.description, plugin.digest, themeShowable(plugin), basePlugin?.digest,
-  plugin.private, plugin.bundled, plugin.required, state.canManage, state.canSwitch, plugin.trust, plugin.linked, plugin.message, plugin.error, plugin.state === 'stopping',
+// What a row is built from. Whether the theme is installed is left out, so
+// switching one on keeps its row and the focus in it.
+const cardKey = (plugin, state, exportable) => JSON.stringify([
+  themeName(plugin), plugin.description, plugin.digest, plugin.private, plugin.bundled, plugin.required, state.canManage, state.canSwitch,
+  plugin.trust, plugin.linked, plugin.message, plugin.error, plugin.state === 'stopping', exportable,
 ]);
 
-function themeCardHtml(plugin, state) {
+function themeRowHtml(plugin, state, exportable) {
   const id = esc(plugin.id);
   const nameId = `theme-card-name-${id}`;
-  const descId = `theme-card-desc-${id}`;
-  const screen = themeShowable(plugin)
-    ? themeFrameHtml()
-    : `<span class="theme-card-blank">${pluginIconHtml(plugin)}<span>${plugin.error ? 'This theme has a problem' : 'Shows once installed'}</span></span>`;
-  const chips = trustChipHtml(plugin);
-  // On puts the theme in the theme picker, installing it first; off keeps its files.
-  const toggle = canSwitchPlugin(plugin, state)
-    ? `<span class="theme-card-toggle" title="Show in the theme picker">${pluginSwitchHtml(plugin, `Show ${themeName(plugin)} in the theme picker`)}</span>` : '';
+  // On lists the theme on the Themes page, installing it first; off keeps its files.
+  const toggle = canSwitchPlugin(plugin, state) ? pluginSwitchHtml(plugin, `Show ${themeName(plugin)} on the Themes page`) : '';
   // As in the plugin hub, only a package installed by hand can really be deleted; Orc keeps its own.
   const remove = toggle && state.canManage && plugin.installed && !plugin.bundled
     ? iconButtonHtml('remove', 'Remove', nameId, 'settings-btn-inline app-plugin-remove') : '';
@@ -54,21 +45,23 @@ function themeCardHtml(plugin, state) {
     plugin.message ? `<p class="settings-note">${esc(plugin.message)}</p>` : '',
     plugin.error ? `<orc-accordion label="Error details"><pre>${esc(plugin.error)}</pre></orc-accordion>` : '',
   ].join('');
-  return `<article class="theme-card${toggle ? ' theme-card-switchable' : ''}" data-theme-card="${id}" data-theme-id="${esc(plugin.contributes.theme.id)}" data-settings-anchor="${esc(plugin.contributes.theme.id)}">
-    <button type="button" class="theme-card-pick" data-theme-pick aria-pressed="false" aria-labelledby="${nameId}" aria-describedby="${descId}">
-      <span class="theme-card-screen" data-theme-screen>${screen}
-        <span class="theme-card-used" aria-hidden="true">${IN_USE_ICON}In use</span>
-        <span class="theme-card-veil" data-theme-veil hidden><span class="theme-card-spinner" aria-hidden="true"></span>Installing…</span>
-      </span>
-      <span class="theme-card-caption">
-        <span class="theme-card-name" id="${nameId}">${esc(themeName(plugin))}</span>
-        <span class="theme-card-desc" id="${descId}">${esc(plugin.description)}<span class="theme-card-locked" data-theme-locked hidden> Install it on the computer that runs Orc.</span></span>
-      </span>
-    </button>
-    ${toggle}
-    ${chips || retry || remove ? `<div class="theme-card-extra"><span class="theme-card-chips">${chips}</span>${retry}${remove}</div>` : ''}
+  return `<article class="theme-row" data-theme-card="${id}" data-theme-id="${esc(plugin.contributes.theme.id)}">
+    ${pluginIconHtml(plugin)}
+    <span class="theme-row-words"><span class="theme-row-name" id="${nameId}">${esc(themeName(plugin))}</span><span class="theme-row-desc">${esc(plugin.description)}</span></span>
+    <span class="theme-row-end">${trustChipHtml(plugin)}${retry}${remove}${exportable ? exportButtonHtml(plugin, themeName(plugin)) : ''}${toggle || '<span class="settings-hint">Always on</span>'}</span>
     ${notes}
   </article>`;
+}
+
+// The theme in use, large: its two pictures, or its live model when its
+// package has none. All of it opens the Themes page.
+function themeNowHtml(plugin, mode) {
+  const pictures = themePictures(plugin, mode);
+  const screens = pictures.map(src => `<img src="${esc(src)}" alt="">`).join('')
+    || `<span class="theme-card-screen" data-theme-screen>${themeFrameHtml()}</span>`;
+  return `<button type="button" class="theme-now-screens${pictures.length ? '' : ' theme-now-model'}" data-theme-open aria-label="${esc(themeName(plugin))}, open Themes">${screens}</button>
+    <div class="theme-now-line"><span class="theme-row-words"><span class="theme-row-name">${esc(themeName(plugin))}</span><span class="theme-row-desc">${esc(themeDescription(plugin))}</span></span>
+      <button type="button" class="settings-btn-inline" data-theme-open>Change theme</button></div>`;
 }
 
 const CUSTOM_ACCENT_HINT = 'Paste any colour. Orc picks a lighter shade for dark mode.';
@@ -133,7 +126,7 @@ export function mountThemeGallery() {
   galleryMounts.set(card, controller);
   const { signal } = controller;
   let state;
-  let query = '';
+  let checkout = [];
   let busy = false;
   const themePlugins = () => state.plugins.filter(isThemePlugin);
   const pluginOf = node => state?.plugins.find(plugin => plugin.id === node?.closest('[data-theme-card]')?.dataset.themeCard);
@@ -146,55 +139,38 @@ export function mountThemeGallery() {
 
   const previews = mountThemePreviews(card, signal);
 
-  const applyFilter = () => {
-    const needle = query.trim().toLocaleLowerCase();
-    const cards = [...card.querySelectorAll('[data-theme-card]')];
-    let visible = 0;
-    for (const item of cards) {
-      const plugin = pluginOf(item);
-      item.hidden = Boolean(needle) && !`${themeName(plugin)} ${plugin.description}`.toLocaleLowerCase().includes(needle);
-      if (!item.hidden) visible++;
+  const markStates = () => {
+    for (const item of card.querySelectorAll('[data-theme-card]')) {
+      const toggle = item.querySelector('[data-plugin-switch]');
+      if (toggle) toggle.checked = pluginOn(pluginOf(item));
     }
-    card.querySelector('[data-theme-make]').hidden = Boolean(needle);
-    countPluginGroups(card, '[data-theme-card]');
-    // With no private themes there is one grid, so it needs no headings.
-    card.querySelector('[data-theme-groups]').classList.toggle('theme-groups-single',
-      !card.querySelector('[data-plugin-group="private"] [data-theme-card]'));
-    card.querySelector('[data-theme-count]').textContent = !needle ? ''
-      : visible ? `Showing ${visible} of ${cards.length} themes` : `Nothing matches “${query.trim()}”. Try another name or word.`;
   };
 
-  const markStates = () => {
-    const used = savedFunMode();
-    for (const item of card.querySelectorAll('[data-theme-card]')) {
-      const plugin = pluginOf(item);
-      const pick = item.querySelector('[data-theme-pick]');
-      const ready = themeReady(plugin);
-      const pickable = themePickable(plugin, state);
-      pick.setAttribute('aria-pressed', String(ready && item.dataset.themeId === used));
-      if (pickable) pick.removeAttribute('aria-disabled'); else pick.setAttribute('aria-disabled', 'true');
-      const toggle = item.querySelector('[data-plugin-switch]');
-      if (toggle) toggle.checked = pluginOn(plugin);
-      item.querySelector('[data-theme-locked]').hidden = pickable || Boolean(plugin.error);
-    }
+  // Drawn again only when the theme, its files or light and dark change.
+  const showNow = () => {
+    const now = card.querySelector('[data-theme-now]');
+    const plugin = themePlugins().find(item => item.contributes.theme.id === savedFunMode()) || baseTheme(state.plugins);
+    const mode = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    const key = JSON.stringify([plugin?.id, plugin?.digest, mode]);
+    if (!now || !plugin || now.dataset.key === key) return;
+    now.dataset.key = key;
+    now.innerHTML = themeNowHtml(plugin, mode);
+    if (now.querySelector('[data-theme-screen]')) { previews.show(now, plugin, baseTheme(state.plugins)); previews.fit(); }
   };
 
   const sync = () => {
-    // The Settings header's theme link focuses a card; a card redrawn here keeps that focus.
-    const focusedAnchor = document.activeElement?.matches?.('[data-theme-card]') && card.contains(document.activeElement)
-      ? document.activeElement.dataset.settingsAnchor : null;
-    const basePlugin = baseTheme(state.plugins);
     const wanted = new Set();
     const next = new Map([...card.querySelectorAll('[data-theme-grid]')].map(grid => [grid, grid.firstElementChild]));
     for (const plugin of themePlugins()) {
       wanted.add(plugin.id);
       const grid = card.querySelector(`[data-theme-grid="${themeGroup(plugin)}"]`);
       let before = next.get(grid);
-      const key = cardKey(plugin, basePlugin, state);
+      const exportable = canExportPlugin(plugin, state, checkout);
+      const key = cardKey(plugin, state, exportable);
       let item = card.querySelector(`[data-theme-card="${CSS.escape(plugin.id)}"]`);
       if (item?.dataset.cardKey !== key) {
         const holder = document.createElement('template');
-        holder.innerHTML = themeCardHtml(plugin, state);
+        holder.innerHTML = themeRowHtml(plugin, state, exportable);
         const fresh = holder.content.firstElementChild;
         fresh.dataset.cardKey = key;
         if (item) {
@@ -203,7 +179,6 @@ export function mountThemeGallery() {
         }
         grid.insertBefore(fresh, before);
         item = fresh;
-        previews.show(item, plugin, basePlugin);
       } else if (item !== before) {
         grid.insertBefore(item, before);
       }
@@ -212,35 +187,28 @@ export function mountThemeGallery() {
     for (const item of card.querySelectorAll('[data-theme-card]')) {
       if (!wanted.has(item.dataset.themeCard)) item.remove();
     }
-    previews.fit();
+    const on = themePlugins().filter(pluginOn).length;
+    card.querySelector('[data-theme-list]').setAttribute('label', `Switch themes on and off (${on} of ${wanted.size} on)`);
+    countPluginGroups(card, '[data-theme-card]');
+    // With no private themes there is one list, so it needs no headings.
+    card.querySelector('[data-theme-groups]').classList.toggle('theme-groups-single',
+      !card.querySelector('[data-plugin-group="private"] [data-theme-card]'));
     markStates();
-    applyFilter();
-    if (focusedAnchor && !card.contains(document.activeElement)) {
-      const target = [...card.querySelectorAll('[data-settings-anchor]')].find(item => item.dataset.settingsAnchor === focusedAnchor);
-      if (target && !target.hidden) focusTemporarily(target, { preventScroll: true });
-    }
+    showNow();
   };
 
   const render = () => {
     if (!card.querySelector('[data-theme-grid]')) {
       card.innerHTML = `<fieldset class="settings-fieldset"><legend id="theme-gallery-title" class="settings-label">Themes</legend>
-        <p class="settings-hint" id="theme-gallery-hint">Pick a theme to use it. A theme switched on appears in the theme picker and the command palette; switch it off to hide it there.</p>
-        <div class="app-plugin-tools">
-          <div class="app-plugin-search-box">${HUB_ICONS.search}<input type="search" id="theme-gallery-search" class="app-plugin-search" data-theme-search placeholder="Search themes…" aria-label="Search themes" aria-controls="theme-gallery-groups" aria-describedby="theme-gallery-count" autocomplete="off" spellcheck="false"></div>
-        </div>
-        <p class="settings-note app-plugin-count" id="theme-gallery-count" data-theme-count role="status" aria-live="polite"></p>
-        <div class="app-plugin-sections" id="theme-gallery-groups" data-theme-groups>
-          ${pluginGroupHtml('private', 'theme-group-private', 'themes', '<div class="theme-grid" data-theme-grid="private"></div>')}
-          ${pluginGroupHtml('public', 'theme-group-public', 'themes', `<div class="theme-grid" data-theme-grid="public">
-          <button type="button" id="theme-generate-open" class="theme-card theme-card-make" data-theme-make aria-labelledby="theme-generate-name" aria-describedby="theme-generate-desc">
-            <span class="theme-card-screen theme-card-make-screen" aria-hidden="true">${MAKE_ICON}</span>
-            <span class="theme-card-caption"><span class="theme-card-name" id="theme-generate-name">Generate your own theme…</span><span class="theme-card-desc" id="theme-generate-desc">Describe one and have a run build it.</span></span>
-          </button>
-          </div>`)}
-        </div>
-        <div class="app-plugin-foot"><button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-action="refresh">${ACTION_ICONS.apply}<span>Refresh themes</span></button><p class="settings-note" role="status" data-theme-message></p></div>
-        <orc-accordion class="settings-hint" label="Work on your own theme"><p><code>orc-app-plugin check /path/to/theme</code> finds missing colours, weak contrast and anything Orc does not promise themes. <code>orc-app-plugin link /path/to/theme</code> shows each saved edit here within a few seconds. <code>app-plugins/THEMING.md</code> in Orc lists every promised token and hook. A theme from outside Orc is marked No code or Runs code; code has your permissions.</p></orc-accordion></fieldset>`;
-      card.querySelector('[data-theme-search]').value = query;
+        <div class="theme-now" data-theme-now></div>
+        <p class="settings-note theme-message" role="status" data-theme-message></p>
+        <orc-accordion data-theme-list label="Switch themes on and off"><p class="settings-hint theme-list-hint">A theme switched off leaves the Themes page and the command palette. Its files stay.</p>
+          <div class="app-plugin-sections" id="theme-gallery-groups" data-theme-groups>
+            ${pluginGroupHtml('private', 'theme-group-private', 'themes', '<div class="theme-rows" data-theme-grid="private"></div>')}
+            ${pluginGroupHtml('public', 'theme-group-public', 'themes', '<div class="theme-rows" data-theme-grid="public"></div>')}
+          </div>
+          <div class="app-plugin-foot"><button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-action="refresh">${ACTION_ICONS.apply}<span>Refresh themes</span></button></div></orc-accordion>
+        <orc-accordion class="settings-hint" label="Make your own theme"><p><button type="button" id="theme-generate-open" class="settings-btn-inline">Describe one and have a run build it</button></p><p><code>orc-app-plugin check /path/to/theme</code> finds missing colours, weak contrast and anything Orc does not promise themes. <code>orc-app-plugin link /path/to/theme</code> shows each saved edit here within a few seconds. <code>app-plugins/THEMING.md</code> in Orc lists every promised token and hook. A theme from outside Orc is marked No code or Runs code; code has your permissions.</p></orc-accordion></fieldset>`;
     }
     sync();
   };
@@ -250,51 +218,17 @@ export function mountThemeGallery() {
       <div><button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-action="refresh">${ACTION_ICONS.apply}<span>Refresh themes</span></button></div></fieldset>`;
   };
 
-  const setBusy = (on, item) => {
+  const setBusy = on => {
     busy = on;
     card.querySelector('[data-theme-groups]')?.toggleAttribute('aria-busy', on);
     for (const toggle of card.querySelectorAll('[data-plugin-switch]')) toggle.toggleAttribute('disabled', on);
-    const veil = item?.querySelector('[data-theme-veil]');
-    if (veil) veil.hidden = !on;
-  };
-
-  const mutateThemeState = () => (
-    state && typeof state.hostRevision === 'number'
-      ? { ...state, revision: state.hostRevision }
-      : state
-  );
-
-  const pick = async item => {
-    const plugin = pluginOf(item);
-    if (busy || !plugin || !themePickable(plugin, state)) return;
-    const themeId = plugin.contributes.theme.id;
-    try {
-      if (!themeReady(plugin)) {
-        setBusy(true, item);
-        say(`Installing ${themeName(plugin)}…`);
-        state = await mutatePlugins(mutateThemeState(), plugin.installed ? 'enable' : 'add', { id: plugin.id });
-        if (signal.aborted) return;
-        const installed = state.plugins.find(candidate => candidate.id === plugin.id);
-        if (!installed || !themeReady(installed)) throw new Error(installed?.error || `${themeName(plugin)} did not install.`);
-      }
-      say('');
-      chooseFunMode(themeId, paintedFunMode());
-    } catch (error) {
-      if (signal.aborted) return;
-      say(`${error.message} Refresh themes before retrying.`, true);
-    } finally {
-      if (!signal.aborted) {
-        setBusy(false, item);
-        markStates();
-      }
-    }
   };
 
   const perform = async (action, plugin, { focusSwitch = false } = {}) => {
     if (busy) return;
     setBusy(true);
     try {
-      state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(mutateThemeState(), action, { id: plugin.id });
+      state = action === 'refresh' ? await refreshAppPlugins() : await mutateTheme(state, action, plugin.id);
       if (signal.aborted) return;
       render();
       // A disabled switch cannot take focus, so the gallery frees its controls first.
@@ -305,12 +239,12 @@ export function mountThemeGallery() {
       }
       say(action === 'refresh' ? 'Themes are up to date.'
         : action === 'remove' ? `${themeName(plugin)} removed.`
-        : action === 'disable' ? `${themeName(plugin)} is hidden from the theme picker.`
-        : ['add', 'enable'].includes(action) ? `${themeName(plugin)} is in the theme picker.` : 'Theme state applied.');
+        : action === 'disable' ? `${themeName(plugin)} is off the Themes page.`
+        : ['add', 'enable'].includes(action) ? `${themeName(plugin)} is on the Themes page.` : 'Theme state applied.');
       if (action !== 'refresh') {
         const item = card.querySelector(`[data-theme-card="${CSS.escape(plugin.id)}"]`);
-        const target = item?.querySelector(focusSwitch ? '[data-plugin-switch]' : '[data-theme-pick]');
-        (target || card.querySelector('[data-theme-search]'))?.focus({ preventScroll: true });
+        const target = focusSwitch && item?.querySelector('[data-plugin-switch]');
+        (target || card.querySelector('.theme-now-line [data-theme-open]'))?.focus({ preventScroll: true });
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -328,8 +262,13 @@ export function mountThemeGallery() {
       perform(action.dataset.action, pluginOf(action));
       return;
     }
-    const chosen = event.target.closest('[data-theme-pick]');
-    if (chosen) pick(chosen.closest('[data-theme-card]'));
+    const zip = event.target.closest('button[data-private-zip]');
+    if (zip) {
+      const plugin = pluginOf(zip);
+      downloadPrivatePlugin({ id: plugin.id, name: themeName(plugin) });
+      return;
+    }
+    if (event.target.closest('[data-theme-open]')) location.hash = 'themes';
   }, { signal });
   // The theme is a per-browser choice, not config, so nothing here reaches Settings' autosave.
   card.addEventListener('change', event => {
@@ -339,12 +278,6 @@ export function mountThemeGallery() {
     if (!plugin || busy) { markStates(); return; }
     perform(switchAction(plugin, event.target.checked), plugin, { focusSwitch: true });
   }, { signal });
-  card.addEventListener('input', event => {
-    event.stopPropagation();
-    if (!event.target.matches?.('[data-theme-search]')) return;
-    query = event.target.value;
-    applyFilter();
-  }, { signal });
   card.addEventListener('error', event => {
     if (!event.target.matches?.('img.app-plugin-icon')) return;
     const plugin = pluginOf(event.target);
@@ -353,7 +286,7 @@ export function mountThemeGallery() {
 
   const follow = () => {
     if (!card.isConnected) { controller.abort(); return; }
-    if (card.querySelector('[data-theme-grid]')) markStates();
+    if (card.querySelector('[data-theme-grid]')) { markStates(); showNow(); }
   };
   window.addEventListener('orc-plugins-changed', () => {
     if (!card.isConnected) { controller.abort(); return; }
@@ -364,8 +297,13 @@ export function mountThemeGallery() {
   // is read once that pick has finished.
   window.addEventListener('orc-theme-painted', () => queueMicrotask(follow), { signal });
   window.addEventListener('storage', follow, { signal });
+  window.addEventListener('orc:theme-mode', () => queueMicrotask(follow), { signal });
 
   mountThemeOptions(signal);
+  checkoutPlugins(signal).then(found => {
+    checkout = found;
+    if (checkout.length && state && card.isConnected) render();
+  });
   const show = fresh => {
     const first = !state;
     state = fresh;

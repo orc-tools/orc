@@ -4,8 +4,6 @@
 // (exchangeRate on GET /api/config). Unchosen, a device whose region is the
 // UK starts on pounds. No DOM, so tests load it as it is.
 
-export const COST_CURRENCIES = { usd: { symbol: '$', label: 'Dollars' }, gbp: { symbol: '£', label: 'Pounds' } };
-
 let chosenCostCurrency = null;
 let usdToGbpRate = null;
 let costRegionLanguages = null;
@@ -56,7 +54,6 @@ export function applyCostCurrencyConfig(data) {
   if (data.exchangeRate) setExchangeRate(data.exchangeRate);
 }
 
-export const chosenCurrency = () => chosenCostCurrency;
 export const costCurrency = () => chosenCostCurrency || defaultCostCurrency();
 export const exchangeRate = () => usdToGbpRate;
 

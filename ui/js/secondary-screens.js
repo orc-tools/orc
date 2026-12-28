@@ -1,4 +1,4 @@
-import { $, runById, runs } from './core.js';
+import { $, PAGE_ROUTES, afterFirstPaint, runById, runs } from './core.js';
 import { reportChunkLoadError } from './chunk-load.js';
 import { fetchConfigData } from './config-data.js';
 import { mediaKind } from './chat-timeline.js';
@@ -8,7 +8,9 @@ import { prDraftFile, prRoundCardPending } from './pr-review-state.js';
 import { settingsViewActive } from './settings-state.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { iconButtonTooltip } from './control-tooltip.js';
+import { placeDictationProgress } from './prompt-composer.js';
 import { loadStyles } from './lazy-css.js';
+import { hasLinkedLaunchLaptops, refreshLaunchCatalogs } from './launch-picker.js';
 
 // Phosphor terminal-window, light weight — the header chip's glyph.
 export const TERMINAL_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M126,128a6,6,0,0,1-2.25,4.69l-40,32a6,6,0,0,1-7.5-9.38L110.4,128,76.25,100.69a6,6,0,1,1,7.5-9.38l40,32A6,6,0,0,1,126,128Zm50,26H136a6,6,0,0,0,0,12h40a6,6,0,0,0,0-12Zm54-98V200a14,14,0,0,1-14,14H40a14,14,0,0,1-14-14V56A14,14,0,0,1,40,42H216A14,14,0,0,1,230,56Zm-12,0a2,2,0,0,0-2-2H40a2,2,0,0,0-2,2V200a2,2,0,0,0,2,2H216a2,2,0,0,0,2-2Z"/></svg>';
@@ -77,7 +79,7 @@ function openRunTerminalIds() {
 
 function currentHashRunId() {
   const head = location.hash.slice(1).split('/')[0] || '';
-  if (!head || ['new', 'new-theme', 'settings', 'changelog', 'servers', 'welcome', 'stats', 'gallery', 'tickets', 'timings', 'instructions'].includes(head)) return '';
+  if (!head || PAGE_ROUTES.has(head)) return '';
   try { return decodeURIComponent(head); } catch { return ''; }
 }
 
@@ -120,86 +122,251 @@ export function bindTerminal() {
   });
 }
 
-export function bindCommandPalette() {
-  let paletteMod = false;
+// <orc-dialog> hears that it closed a frame later, and would then shut a
+// search that has been opened again since.
+function ignoreStaleClose(dialog) {
+  dialog.shadowRoot.addEventListener('close', event => {
+    if (event.target.open) event.stopPropagation();
+  }, true);
+}
+
+export function bindCommandPalette(ncFetchProjects) {
+  const dialog = $('cmdk');
+  const combo = $('cmdk-combobox');
+  let paletteReady = false;
   let paletteLoading = null;
-  const loadPalette = () => (paletteMod ? Promise.resolve() : (paletteLoading ??= Promise.all([
-    import('./palette.js'),
-    loadStyles(['/command-palette.css']),
-  ]).then(() => {
-    paletteMod = true;
-  }, err => {
-    paletteLoading = null;
-    throw err;
-  })));
+  let entered = false;
+
+  function loadSwitchProjects() {
+    refreshLaunchCatalogs();
+    return ncFetchProjects().catch(() => null);
+  }
+
+  // The same prompts apply while loading, after the results arrive and on rotation.
+  const shortPrompt = window.matchMedia?.('(max-width: 480px)');
+  function showPaletteSearch(projects) {
+    if (projects) {
+      $('cmdk-crumb').textContent = 'Switch project';
+      combo.setAttribute('placeholder', shortPrompt?.matches || hasLinkedLaunchLaptops() ? 'Search projects…' : 'Search projects to switch to…');
+      combo.setAttribute('aria-label', 'Search projects to switch to');
+    } else {
+      combo.setAttribute('placeholder', shortPrompt?.matches ? 'Command, setting or run…' : 'Find a command, setting or run…');
+      combo.setAttribute('aria-label', 'Search runs or commands');
+    }
+  }
+  shortPrompt?.addEventListener('change', () => {
+    if (!dialog.open || combo.hidden) return;
+    const projects = combo.hasAttribute('switch-project');
+    if (projects || $('cmdk-crumb').hidden) showPaletteSearch(projects);
+  });
+
+  // One field owns typing from the first frame through the first results.
+  // Keep Enter only until the query changes or the dialog closes.
+  combo.addEventListener('keydown', event => {
+    if (!combo.loading) return;
+    entered = event.key === 'Enter' && !event.isComposing;
+    if (entered) event.preventDefault();
+  }, true);
+  combo.addEventListener('input', () => { entered = false; });
+  $('cmdk-clear').addEventListener('click', () => {
+    combo.input.value = '';
+    combo.input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    combo.focus();
+  });
+  $('cmdk-cancel').onclick = () => dialog.close();
+  ignoreStaleClose(dialog);
+  const resultsReady = failed => {
+    if (!entered) return;
+    entered = false;
+    if (!failed && dialog.open && combo.activeIndex >= 0) combo.activate(combo.activeIndex);
+  };
+  const loadPalette = () => {
+    if (paletteLoading) return paletteLoading;
+    installPaletteField(combo);
+    return paletteLoading = Promise.all([
+      import('./palette.js'),
+      loadStyles(['/settings.css', '/command-palette.css']),
+    ]).then(([module]) => {
+      module.installCommandPalette({ loadSwitchProjects, showPaletteSearch, resultsReady });
+      paletteReady = true;
+    }).catch(error => {
+      paletteLoading = null;
+      throw error;
+    });
+  };
+
+  // Its code is ready before the first ⌘K or ⌘P, which would wait for it.
+  afterFirstPaint(() => loadPalette().catch(() => {}));
+
   let deferGen = 0;
-  const openDeferred = (invoke) => {
-    const dialog = $('cmdk');
-    const combo = $('cmdk-combobox');
-    // Closes a palette shown while its code loads, so the load does not open it.
-    const cancelLoading = () => {
-      if (dialog?.dataset?.loadingPalette !== '1') return false;
-      deferGen++;
-      delete dialog.dataset.loadingPalette;
-      dialog.close();
-      return true;
-    };
+  const cancelLoading = () => {
+    if (dialog.dataset.loadingPalette !== '1') return false;
+    delete dialog.dataset.loadingPalette;
+    deferGen++;
+    dialog.open = false;
+    return true;
+  };
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    entered = false;
+    delete dialog.dataset.loadingPalette;
+  });
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && cancelLoading()) event.preventDefault();
+  });
+  const openDeferred = (invoke, projects = false) => {
     if (cancelLoading()) return;
     const myGen = ++deferGen;
-    // The palette's own keys arrive with its code. Until then Escape cancels,
-    // and Enter is kept for the first row, as long as nothing more is typed.
-    let entered = false;
-    const onKey = event => {
-      if (event.key === 'Escape' && cancelLoading()) event.preventDefault();
-      else if (event.key === 'Enter' && !event.isComposing) entered = true;
-    };
-    const onInput = () => { entered = false; };
-    const stopListening = () => {
-      dialog?.removeEventListener('keydown', onKey);
-      dialog?.removeEventListener('input', onInput);
-    };
-    if (dialog && !dialog.open) {
-      if (combo) combo.value = '';
-      if (dialog.dataset) dialog.dataset.loadingPalette = '1';
-      dialog.show();
-      dialog.addEventListener('keydown', onKey);
-      dialog.addEventListener('input', onInput);
-      combo?.focus();
-    }
-    loadPalette().then(() => {
-      stopListening();
-      if (myGen !== deferGen) return;
-      if (dialog && (dialog.dataset?.loadingPalette !== '1' || !dialog.open)) return;
-      invoke();
-      if (entered) combo?.activate?.(combo.activeIndex);
+    const loading = loadPalette();
+    const request = projects ? loadSwitchProjects() : null;
+    entered = false;
+    combo.loading = true;
+    combo.value = '';
+    combo.toggleAttribute('switch-project', projects);
+    dialog.removeAttribute('compact');
+    $('cmdk-crumb').hidden = !projects;
+    showPaletteSearch(projects);
+    dialog.dataset.loadingPalette = '1';
+    dialog.show();
+    combo.focus();
+    loading.then(() => {
+      if (myGen !== deferGen || dialog.dataset.loadingPalette !== '1' || !dialog.open) return;
+      invoke(request);
     }).catch(error => {
-      stopListening();
-      if (myGen === deferGen) cancelLoading();
+      if (myGen !== deferGen) return;
+      cancelLoading();
       reportChunkLoadError(error, { label: 'the command palette' });
     });
   };
 
-  if (!window.orcOpenCommandPalette) {
-    window.orcOpenCommandPalette = () => openDeferred(() => window.orcOpenCommandPalette());
-  }
-  if (!window.orcShowGameActions) {
-    window.orcShowGameActions = (run, launch) => openDeferred(() => window.orcShowGameActions(run, launch));
-  }
-  if (!window.orcOpenLinkRunPalette) {
-    window.orcOpenLinkRunPalette = () => openDeferred(() => window.orcOpenLinkRunPalette());
-  }
-  if (!window.orcOpenSwitchProjectPalette) {
-    window.orcOpenSwitchProjectPalette = () => openDeferred(() => window.orcOpenSwitchProjectPalette());
-  }
+  window.orcOpenCommandPalette = () => openDeferred(() => window.orcOpenCommandPalette());
+  window.orcShowGameActions = (run, launch) => openDeferred(() => window.orcShowGameActions(run, launch));
+  window.orcOpenLinkRunPalette = () => openDeferred(() => window.orcOpenLinkRunPalette());
+  window.orcOpenFavouritePalette = picker => openDeferred(() => window.orcOpenFavouritePalette(picker));
+  window.orcOpenCheckoutPalette = options => openDeferred(() => window.orcOpenCheckoutPalette(options));
+  window.orcOpenSwitchProjectPalette = () => openDeferred(request => window.orcOpenSwitchProjectPalette(request), true);
 
   document.addEventListener('keydown', event => {
-    if (paletteMod) return;
+    if (paletteReady) return;
     const palette = shortcutMatches('command-palette', event);
     if (!palette && !shortcutMatches('switch-project', event)) return;
     event.preventDefault();
     if (palette) window.orcOpenCommandPalette();
     else window.orcOpenSwitchProjectPalette();
   });
+}
+
+// Does what Give Orc feedback does in the command palette, which closes first.
+export function bindFeedbackShortcut() {
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || !shortcutMatches('give-feedback', event)) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const palette = $('cmdk');
+    if (palette.open) palette.close();
+    import('./feedback.js').then(mod => mod.giveFeedback())
+      .catch(error => reportChunkLoadError(error, { label: 'feedback' }));
+  });
+}
+
+function installPaletteField(combo) {
+  const root = combo.shadowRoot;
+  if (root.querySelector('.palette-loading')) return;
+  const style = document.createElement('style');
+  style.textContent = `
+    .combobox {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      flex: 1 1 auto;
+      min-block-size: 0;
+    }
+    .palette-field {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 12px;
+      min-height: 52px;
+      padding-inline: var(--cmdk-inset);
+      border-block-end: 1px solid var(--border);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, transparent), transparent);
+    }
+    .palette-field svg { flex: none; color: var(--green); }
+    input {
+      flex: 1;
+      min-inline-size: 0;
+      min-block-size: 0;
+      text-overflow: ellipsis;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--heading);
+      caret-color: var(--green);
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: -.01em;
+      line-height: 22px;
+    }
+    input::placeholder { font-weight: 400; }
+    input:focus-visible { outline: none; }
+    .palette-field:focus-within { border-block-end-color: var(--focus, var(--orc-green)); }
+    @media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+      .palette-field { gap: 6px; }
+      .palette-field svg { display: none; }
+    }
+    @media (max-width: 720px), (pointer: coarse) {
+      input { min-block-size: 44px; }
+    }
+    @media (forced-colors: active) {
+      .palette-field:focus-within { border-block-end-color: Highlight; }
+    }
+    :host([loading]) .status, :host(:not([loading])) .palette-loading,
+    :host([switch-project]) .loading-commands, :host(:not([switch-project])) .loading-projects {
+      display: none;
+    }
+    .palette-loading {
+      padding: 12px 15px;
+      color: var(--muted-strong);
+      font-size: 12px;
+      line-height: 18px;
+      overflow: hidden;
+    }
+    .palette-loading span {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 30px;
+    }
+    .palette-loading span::before, .palette-loading span::after {
+      content: "";
+      width: 28%;
+      height: 10px;
+      border-radius: 5px;
+      background: var(--chip);
+    }
+    .palette-loading span::after { width: 19%; }
+    .palette-loading span:nth-child(even)::before { width: 17%; }
+    .palette-loading span:nth-child(3n)::after { width: 35%; }
+  `;
+  root.append(style);
+  // Keep the combobox's own input, including its keyboard and ARIA bindings.
+  const input = combo.input;
+  input.setAttribute('autocapitalize', 'off');
+  input.setAttribute('autocorrect', 'off');
+  const field = document.createElement('div');
+  field.className = 'palette-field';
+  field.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <slot name="meta"></slot>`;
+  input.replaceWith(field);
+  field.lastElementChild.before(input);
+  const loading = document.createElement('div');
+  loading.className = 'palette-loading';
+  loading.setAttribute('role', 'status');
+  loading.innerHTML = `<div class="loading-projects">Loading projects…</div>
+    <div class="loading-commands">Loading commands…</div>
+    <span></span><span></span><span></span><span></span>`;
+  root.querySelector('.combobox').append(loading);
 }
 
 export const FACTORY_KEY = '__factory__';
@@ -220,24 +387,59 @@ export function openYearInReview(kind) {
 }
 
 export function bindSettingsSearch() {
-  let generation = 0;
+  const dialog = $('settings-search');
+  const input = $('settings-search-input');
+  ignoreStaleClose(dialog);
   let search;
+  let loading = false;
+  let entered = false;
   function open(fromShortcut) {
     if (!settingsViewActive || $('settings-view').hidden) return false;
     if (fromShortcut && document.querySelector('orc-dialog[open]:not(#settings-search), #lightbox.open')) return false;
-    if (search) return search.openSettingsSearch({ fromShortcut });
-    const requested = ++generation;
-    import('./settings-search.js').then(module => {
-      search = module;
-      if (requested === generation && settingsViewActive) search.openSettingsSearch({ fromShortcut });
-    }).catch(error => reportChunkLoadError(error, { label: 'Settings search' }));
+    entered = false;
+    if (dialog.open) {
+      input.focus();
+      input.select();
+      return true;
+    }
+    // Only the results need the lazy module. Move typing out of the old
+    // field now and use the live query if the dialog is still open later.
+    input.value = '';
+    dialog.show();
+    input.focus();
+    if (search) search.showSettingsResults();
+    else if (!loading) {
+      loading = true;
+      $('settings-search-count').textContent = 'Loading…';
+      import('./settings-search.js').then(module => {
+        search = module;
+        if (dialog.open) search.showSettingsResults(entered);
+      }).catch(error => {
+        loading = false;
+        if (!dialog.open) return;
+        dialog.open = false;
+        reportChunkLoadError(error, { label: 'Settings search' });
+      });
+    }
     return true;
   }
   window.orcOpenSettingsSearch = () => open(true);
-  window.orcCloseSettingsSearch = () => {
-    generation++;
-    search?.closeSettingsSearch({ restoreFocus: false });
-  };
+  window.orcCloseSettingsSearch = () => { dialog.open = false; };
+  $('settings-search-cancel').addEventListener('click', window.orcCloseSettingsSearch);
+  input.addEventListener('input', () => { entered = false; });
+  input.addEventListener('keydown', event => {
+    entered = !search && event.key === 'Enter' && !event.isComposing;
+    if (entered) event.preventDefault();
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dialog.open = false;
+    } else if (event.ctrlKey && (event.key === 'n' || event.key === 'p')) {
+      // These keys belong to the list even while it has no results.
+      event.stopPropagation();
+      event.preventDefault();
+    }
+  });
   $('settings-view')?.addEventListener('click', event => {
     if (event.target.closest?.('#settings-search-btn') && open(false)) event.preventDefault();
   });
@@ -250,37 +452,28 @@ export function bindSettingsSearch() {
 // ---------- lazy-loaded secondary screens & side-panel tabs ----------
 
 const SKILLS_HASH = 'settings/skills';
-const WELCOME_DONE_KEY = 'orc.welcome.done';
+export const WELCOME_DONE_KEY = 'orc.welcome.done';
 
 let serversMod = null;
 let serversLoading = null;
-let serversShowWanted = false;
-let serversWantedHash = 'servers';
-function loadServers() {
-  return serversMod ? Promise.resolve(serversMod) : (serversLoading ??= Promise.all([
-    import('./servers.js'),
+let serversWantedHash = null;
+export function showServers(hash) {
+  serversWantedHash = hash;
+  if (serversMod) { serversMod.showServerLogs(hash); return; }
+  return serversLoading ??= Promise.all([
+    import('./server-logs.js'),
     loadStyles(['/dev-servers.css']),
   ]).then(([mod]) => {
     serversMod = mod;
-    return mod;
-  }, err => {
+    if (serversWantedHash) mod.showServerLogs(serversWantedHash);
+  }).catch(error => {
     serversLoading = null;
-    throw err;
-  }));
-}
-export function showServers(hash = 'servers') {
-  serversShowWanted = true;
-  serversWantedHash = hash;
-  if (serversMod) { serversMod.showServers(hash); return; }
-  return loadServers().then(mod => {
-    if (serversShowWanted) mod.showServers(serversWantedHash);
-  }).catch(error => reportChunkLoadError(error, { label: 'Servers' }));
+    reportChunkLoadError(error, { label: 'Server logs' });
+  });
 }
 export function hideServers() {
-  serversShowWanted = false;
-  if (serversMod) { serversMod.hideServers(); return; }
-  const view = $('servers-view');
-  if (view) view.hidden = true;
+  serversWantedHash = null;
+  serversMod?.hideServerLogs();
 }
 
 let skillsMod = null;
@@ -334,9 +527,9 @@ export function skillsCommands() {
   if (window.ORC_APP_PLUGINS?.canManage ?? true) {
     cmds.push(
       {
-        label: 'Sync all skills',
-        sub: 'Link what is missing, remove duplicates, apply updates and keep the newest of any differing copies',
-        action: () => runLoaded('Sync all skills'),
+        label: 'Fix all my skills',
+        sub: 'Merv links what is missing, removes duplicates and applies updates, and asks before replacing anything you wrote',
+        action: () => runLoaded('Fix all my skills'),
       },
       {
         label: 'Check skill updates',
@@ -394,7 +587,7 @@ let evalsMountGen = 0;
 function loadEvals() {
   return evalsMod ? Promise.resolve(evalsMod) : (evalsLoading ??= Promise.all([
     import('./evals-panel.js'),
-    loadStyles(['/diff-panel.css']),
+    loadStyles(['/evals-panel.css', '/diff-panel.css']),
   ]).then(([mod]) => {
     evalsMod = mod;
     return mod;
@@ -582,45 +775,43 @@ export function syncAnswerCard(run) {
   }).catch(error => reportChunkLoadError(error, { label: 'Questions' }));
 }
 
-let accountsMod = null;
-let accountsLoading = null;
+let welcomeMod = null;
+let welcomeLoading = null;
 let welcomeShowWanted = false;
-function loadAccounts() {
-  return accountsMod ? Promise.resolve(accountsMod) : (accountsLoading ??= Promise.all([
-    import('./agent-accounts.js'),
-    loadStyles(['/settings.css']),
+function loadWelcome() {
+  return welcomeMod ? Promise.resolve(welcomeMod) : (welcomeLoading ??= Promise.all([
+    import('./welcome.js'),
+    loadStyles(['/settings.css', '/welcome.css']),
   ]).then(([mod]) => {
-    accountsMod = mod;
+    welcomeMod = mod;
     return mod;
   }, err => {
-    accountsLoading = null;
+    welcomeLoading = null;
     throw err;
   }));
 }
 export function showWelcome() {
   welcomeShowWanted = true;
-  if (accountsMod) { accountsMod.showWelcome(); return; }
-  loadAccounts().then(mod => {
+  if (welcomeMod) { welcomeMod.showWelcome(); return; }
+  loadWelcome().then(mod => {
     if (welcomeShowWanted) mod.showWelcome();
   }).catch(error => reportChunkLoadError(error, { label: 'Welcome' }));
 }
 export function hideWelcome() {
   welcomeShowWanted = false;
-  if (accountsMod) { accountsMod.hideWelcome(); return; }
   const view = $('welcome-view');
   if (view) view.hidden = true;
 }
-export async function maybeOpenWelcome({ hasRuns }) {
-  if (window.ORC_INSTANCE?.remote || hasRuns) return false;
-  try { if (localStorage.getItem(WELCOME_DONE_KEY)) return false; } catch {}
+/** Where Orc opens on a computer with no runs: Welcome until there is a project, or someone skipped it. */
+export async function firstPage() {
+  if (window.ORC_INSTANCE?.remote) return 'new';
+  try { if (localStorage.getItem(WELCOME_DONE_KEY)) return 'new'; } catch {}
   try {
     const data = await fetchConfigData();
-    if (Object.keys(data?.config?.repos || {}).length) return false;
+    return Object.keys(data?.config?.repos || {}).length ? 'new' : 'welcome';
   } catch {
-    return false;
+    return 'new';
   }
-  if (location.hash === '#new' || !location.hash) location.hash = 'welcome';
-  return true;
 }
 
 // ---------- deferred interaction & boot helpers ----------
@@ -740,7 +931,7 @@ let pendingDictationStart = null;
 let pendingDictationNavBound = false;
 
 function dictationAvailable() {
-  const bridge = window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
+  const bridge = window.orcAndroidDictation || window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
   const speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const needsHttps = !bridge && !window.isSecureContext;
   return Boolean(bridge || speech || needsHttps);
@@ -760,18 +951,14 @@ function loadDictation() {
       pendingDictation.delete(entry.area);
       entry.detachPending();
       if (!entry.removed) {
-        entry.realCleanup = mod.bindDictation(entry.area, {
-          owner: entry.owner,
-          changed: entry.changed,
-          ui: entry.ui,
-        });
+        entry.realCleanup = mod.bindDictation(entry.area, { ...entry.options, ui: entry.ui });
       }
     }
     const queued = pendingDictationStart;
     pendingDictationStart = null;
     if (queued && !queued.entry.removed && queued.area.isConnected
       && !queued.area.disabled && !queued.area.readOnly
-      && queued.area.getClientRects().length > 0 && queued.entry.owner() === queued.owner) {
+      && queued.entry.visible() && queued.entry.owner() === queued.owner) {
       mod.toggleDictationArea(queued.area);
     }
     return mod;
@@ -796,9 +983,9 @@ function queueDictationToggle(area) {
 
 function findPendingDictationArea() {
   const active = pendingDictation.has(document.activeElement) ? document.activeElement : null;
-  if (active && !active.disabled && !active.readOnly && active.getClientRects().length) return active;
-  for (const area of pendingDictation.keys()) {
-    if (area.getClientRects().length && !area.disabled && !area.readOnly) return area;
+  if (active && !active.disabled && !active.readOnly && pendingDictation.get(active).visible()) return active;
+  for (const [area, entry] of pendingDictation) {
+    if (entry.visible() && !area.disabled && !area.readOnly) return area;
   }
   return null;
 }
@@ -828,8 +1015,9 @@ export function bindDictationShortcut() {
   }, true);
 }
 
-export function bindDictation(area, { owner = () => location.hash, changed = () => {} } = {}) {
-  if (dictationMod) return dictationMod.bindDictation(area, { owner, changed });
+export function bindDictation(area, options = {}) {
+  if (dictationMod) return dictationMod.bindDictation(area, options);
+  const { owner = () => location.hash, visible = () => area.getClientRects().length } = options;
   if (!dictationAvailable() || pendingDictation.has(area)) return;
   const surface = area.closest('.newconv-prompt');
   const actions = surface?.querySelector('.nc-actions, .chat-actions');
@@ -858,11 +1046,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
   surface.insertBefore(panel, surface.querySelector('footer'));
   actions.prepend(button);
   iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
-  const info = surface.querySelector('.chat-composer-info');
-  const modelLabel = info?.querySelector(':scope > :not(.chat-status)');
-  if (modelLabel) modelLabel.after(progress);
-  else if (info) info.prepend(progress);
-  else actions.prepend(progress);
+  placeDictationProgress(surface, actions, progress);
 
   const ui = { button, panel, status, progress, progressText };
   const onClick = () => {
@@ -883,7 +1067,8 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
   const entry = {
     area,
     owner,
-    changed,
+    visible,
+    options,
     ui,
     removed: false,
     realCleanup: null,

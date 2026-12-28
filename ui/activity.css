@@ -1,6 +1,9 @@
-/* Activity (#stats): a headline strip and three linked charts. Every colour is
+/* Activity (#stats): a headline band and three linked charts. Every colour is
    a theme token. An outcome reads one --oc custom property from the .o-* class
    its mark carries, so a dot, a ribbon and a legend key agree in every theme. */
+/* The shell gives this screen a padding too, in a sheet that loads before this
+   file in the bundle and after it without one. div# wins in both orders. */
+div#stats-view { padding: 16px 22px 22px; }
 .act {
   --act-line: color-mix(in srgb, var(--border) 50%, transparent);
   --act-divider: color-mix(in srgb, var(--border) 85%, transparent);
@@ -20,11 +23,14 @@
 #stats-view[data-pointer] .act :is(button, [tabindex]):focus-visible { outline: none; }
 #stats-view[data-pointer] .act :is(.act-node, .act-lane):focus-visible :is(.act-node-hit, .act-lane-wash) { stroke: none; }
 
-.act-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 14px; }
-.act-head h2 { margin: 0 0 4px; width: fit-content; color: var(--heading); font-size: 17px; }
-.act-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 26px; margin: 0; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* What the page covers, with its filters. Tall enough for a filter's chip, so
+   picking one moves nothing below. */
+.act-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; min-height: 31px; margin-bottom: 8px; }
+#act-machine, #year-review-machine { width: auto; max-width: min(100%, 220px); }
+.act-head h2 { margin: 0; color: var(--heading); font-size: 17px; line-height: 26px; }
+.act-sub { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .act-chip {
-  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 9px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 9px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--heading); font: inherit; cursor: var(--orc-cursor-pointer, pointer);
 }
 .act-chip:hover { border-color: var(--accent); }
@@ -32,41 +38,64 @@
 .act-chip-x { color: var(--muted-strong); font-size: 11px; }
 .act-sub .linkish { font-size: 12px; }
 
-/* One band, four figures, hairlines between: the page's only numerals at display size. */
-.act-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 12px; background: var(--act-surface); }
-.act-figure { position: relative; min-width: 0; padding: 13px 16px 12px; }
+/* The page owns the gaps between its panels. */
+#act-tabpanel, .act-lead, .act-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+/* Opening the run list narrows the page without resizing the window. */
+.act-head, .act-bar, #act-tabpanel { container: activity / inline-size; }
+
+/* One band, five figures, hairlines between: the page's only numerals at display size.
+   Cost comes last and stands over What it cost, the column that breaks it down. */
+.act-figures { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 12px; background: var(--act-surface); }
+.act-wide .act-figures { grid-template-columns: repeat(4, minmax(0, 1fr)) 295px; }
+.act .act-figures-flat { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.act-figure { min-width: 0; padding: 11px 16px 10px; }
 .act-figure + .act-figure { border-left: 1px solid var(--act-line); }
-.act-figure-label { color: var(--muted-strong); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.act-figure-value { margin-top: 2px; color: var(--heading); font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
-.act-figure-value small { margin-left: 7px; color: var(--muted-strong); font-size: 14px; font-weight: 600; letter-spacing: 0; }
-.act-figure-foot { margin-top: 4px; padding-right: 92px; min-height: 17px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.act-figure-label { color: var(--muted-strong); font-size: 12px; font-weight: 600; line-height: 18px; }
+.act-figure-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 32px; }
+.act-figure-value { flex: none; color: var(--heading); font-size: 24px; font-weight: 700; line-height: 32px; letter-spacing: -.01em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.act-figure-value small { margin-left: 7px; color: var(--muted-strong); font-size: 14px; font-weight: 600; line-height: 1; letter-spacing: 0; }
+.act-figures-flat .act-figure { display: flex; flex-direction: column; }
+.act-figures-flat .act-figure-foot { margin-top: auto; }
+.act-figures-flat .act-figure-line { height: auto; min-height: 32px; }
+.act-figures-flat .act-figure-value { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; column-gap: 7px; min-width: 0; }
+.act-figures-flat .act-figure-value small { margin-left: 0; line-height: 18px; }
+.act-figure-foot { min-height: 18px; color: var(--muted-strong); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+/* Two to a row on a narrow page (.act-narrow, set from the page's own width). */
+.act-narrow .act-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.act-narrow .act-figure { padding-inline: 12px; }
+.act-narrow .act-figure:nth-child(odd) { border-left: 0; }
+.act-narrow .act-figure:nth-child(n + 3) { border-top: 1px solid var(--act-line); }
+.act-narrow .act-figure:nth-child(5) { grid-column: 1 / -1; }
 /* The arrow carries the direction as well as the colour. */
 .act-delta { color: var(--text); font-weight: 600; }
 .act-delta.good { color: var(--green-text); }
 .act-delta.bad { color: var(--red-text); }
 .act-delta-arrow { margin-right: 3px; font-size: 9px; vertical-align: 1px; }
-.act-spark { position: absolute; right: 14px; bottom: 13px; width: 84px; height: 26px; overflow: visible; }
+/* A trend gives up width before its figure does; its line and end dot keep their weight. */
+.act-spark { flex: 0 1 84px; min-width: 0; height: 26px; overflow: visible; }
 .act-spark-area { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
-.act-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
-.act-spark-end { fill: var(--accent); stroke: var(--act-surface); stroke-width: 1.5; }
+.act-spark :is(.act-spark-line, .act-spark-end, .act-spark-ring) { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.act-spark .act-spark-end { stroke-width: 5; }
+.act-spark .act-spark-ring { stroke: var(--act-surface); stroke-width: 8; }
 
-.act-panel { min-width: 0; margin-top: 14px; padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--act-surface); }
+.act-panel { min-width: 0; padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--act-surface); }
 .act-panel-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; }
 .act-panel-head > div { flex: 1 1 200px; min-width: 0; }
 .act-panel-head > orc-segmented { flex: none; }
 .act-panel h3 { margin: 0; color: var(--heading); font-size: 14px; line-height: 1.3; }
-.act-hint { margin: 2px 0 0; max-width: 62ch; color: var(--muted-strong); font-size: 11.5px; line-height: 1.5; }
+.act-hint { margin: 2px 0 0; max-width: 62ch; color: var(--muted-strong); font-size: 12px; line-height: 18px; }
+.act-hint-wide { max-width: none; }
 /* When you worked keeps the width; What it cost is a thin column beside it
    once the page is wide enough (.act-wide, set from the page's own width,
    which the sidebar changes and a media query cannot see). */
-.act-lead { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
-.act-wide .act-lead { grid-template-columns: minmax(0, 1fr) 296px; gap: 14px; }
-.act-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.act-wide .act-lead { grid-template-columns: minmax(0, 1fr) 296px; }
+.act-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-.act-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 2px; margin: -2px -6px 0 0; padding: 0; list-style: none; }
+/* Its keys' padding hangs outside the title's line, so the words under the title sit as they do in every panel. */
+.act-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; margin: -3px -8px -4px 0; padding: 0; list-style: none; }
 .act-key {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid transparent; border-radius: 12px; background: none;
-  color: var(--muted-strong); font: inherit; font-size: 11.5px; cursor: var(--orc-cursor-pointer, pointer);
+  color: var(--muted-strong); font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
 }
 .act-key i, .act-tip-outcome i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--oc, var(--muted-strong)); }
 .act-key.o-Answered i, .act-tip-outcome.o-Answered i { box-sizing: border-box; border: 2px solid var(--oc); background: none; }
@@ -78,7 +107,7 @@
 .act-plot[data-pointing] { cursor: var(--orc-cursor-pointer, pointer); }
 .act-chart { display: block; max-width: 100%; overflow: visible; touch-action: pan-y; }
 .act-grid { stroke: var(--act-line); stroke-width: 1; }
-.act-tick { fill: var(--muted-strong); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.act-tick { fill: var(--muted-strong); font-size: 11px; font-variant-numeric: tabular-nums; }
 .act-margin-label { fill: var(--muted-strong); font-size: 11px; }
 .act-plot-empty, .act-empty { margin: 0; color: var(--muted-strong); font-size: 13px; }
 .act-plot-empty { padding: 28px 0 34px; }
@@ -93,27 +122,35 @@
 }
 .settings-btn-inline.act-first-start:not(:disabled):hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); color: var(--bg); }
 @media (pointer: coarse) { .settings-btn-inline.act-first-start { min-height: 44px; } }
-.act-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0 0; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.act-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0 0; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
 .act-status:empty { display: none; }
 .act-status [data-error="true"] { color: var(--red-text); }
 
-/* What it cost. The total is a figure, so it takes the headline figures' size. */
+/* What it cost, by model and by run. The total is in the band above. */
 .act-costs { display: flex; flex-direction: column; }
-.act-cost-total { margin-top: 12px; color: var(--heading); font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
-.act-cost-foot { margin-top: 4px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.act-cost-group { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--act-divider); color: var(--muted-strong); font-size: 11.5px; }
-.act-cost-list { margin: 4px 0 6px; padding: 0; list-style: none; }
+.act-cost-group { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--act-divider); color: var(--muted-strong); font-size: 12px; }
+.act-cost-list { margin: 8px 0 6px; padding: 0; list-style: none; }
 .act-cost-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 4px 0; font-size: 12px; }
-.act-cost-list span, .act-cost-top a span { overflow: hidden; color: var(--heading); text-overflow: ellipsis; white-space: nowrap; }
-.act-cost-list b, .act-cost-top b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+.act-cost-list :is(span, a) { overflow: hidden; color: var(--heading); text-overflow: ellipsis; white-space: nowrap; }
+.act-cost-list b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
 .act-cost-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--heading) 7%, transparent); }
 .act-cost-bar i { display: block; height: 100%; min-width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 70%, transparent); }
 .act-costs .act-status { margin: 0 0 12px; }
-/* The dearest run sits at the foot, level with the chart's dates. */
-.act-cost-top { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--act-divider); font-size: 12px; }
-.act-cost-top .act-cost-group { margin: 0 0 2px; padding: 0; border: 0; }
-.act-cost-top a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; border-radius: 4px; color: inherit; text-decoration: none; }
-.act-cost-top a:hover span { text-decoration: underline; }
+/* The figures by run sit at the foot, level with the chart's dates. */
+.act-cost-notes { margin-top: auto; border-top: 1px solid var(--act-divider); }
+/* Across a page too narrow for the column, the models and the runs stand side by side. */
+@media (min-width: 761px) {
+  .act:not(.act-wide) .act-lead .act-costs:has(.act-cost-notes) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
+  .act:not(.act-wide) .act-costs:has(.act-cost-notes) > :first-child { grid-column: 1 / -1; }
+  .act:not(.act-wide) .act-costs .act-status { grid-row: 3; margin: 0; }
+  .act:not(.act-wide) .act-cost-notes { grid-area: 2 / 2 / 4 / 3; margin: 0; border-top: 0; }
+  .act:not(.act-wide) .act-cost-notes .act-cost-list { margin: 8px 0 0; }
+}
+.act-cost-notes .act-cost-list { margin: 6px 0 0; }
+.act-cost-notes li { padding: 2px 0; }
+.act-cost-notes span { color: var(--muted-strong); }
+.act-cost-top a { grid-column: 1 / -1; border-radius: 4px; text-decoration: none; }
+.act-cost-top a:hover { text-decoration: underline; }
 
 /* When you worked. The ring in the surface colour keeps overlapping runs apart. */
 .act-weekend { fill: color-mix(in srgb, var(--heading) 3%, transparent); }
@@ -182,43 +219,33 @@
 }
 
 @media (max-width: 900px) {
-  .act-split { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .act-split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  #stats-view { padding: 16px 16px 48px; }
-  .act-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .act-figure:nth-child(3) { border-left: 0; }
-  .act-figure:nth-child(n + 3) { border-top: 1px solid var(--act-line); }
-  .act-figure-foot { padding-right: 0; }
-  .act-spark { top: 14px; bottom: auto; width: 64px; }
+  div#stats-view { padding: 16px 16px 48px; }
   .act-panel { padding: 12px 12px 10px; }
   .act-legend { justify-content: flex-start; margin-left: -8px; }
   .act-key, .act-chip { min-height: 32px; }
 }
-@media (max-width: 480px) {
-  .act-spark { display: none; }
-}
-
 /* Overview, Breakdown and Verification: tabs as DESIGN.md draws them. */
-/* The tabs, with Ask about these numbers at the far end of their row. */
-.act-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: -4px 0 12px; }
+/* The tabs, with the date range and Ask about these numbers at the far end of their row. */
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0 0 14px; }
+.act-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .act-ask { flex: none; white-space: nowrap; }
-.act-tabs { display: flex; min-width: 0; gap: 2px; margin-left: -10px; overflow-x: auto; scrollbar-width: none; }
+.act-tabs { display: flex; min-width: 0; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .act-tab {
   padding: 5px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
   font: inherit; font-size: 13px; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
 }
 .act-tab:hover { color: var(--heading); }
 .act-tab[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
-.act-figures-flat .act-figure-foot { padding-right: 0; }
-.act-figures-flat .act-spark { display: none; }
 
 /* Breakdown and the checks: a table of rows on one grid. */
 .act-table { margin-top: 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .act-row { display: grid; align-items: center; column-gap: 16px; min-height: 40px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; color: var(--text); }
 .act-row > * { min-width: 0; }
 .act-row + .act-row { border-top: 1px solid var(--act-line); }
-.act-row-head { min-height: 0; padding-bottom: 6px; color: var(--muted-strong); font-size: 11.5px; }
+.act-row-head { min-height: 0; padding-bottom: 6px; color: var(--muted-strong); font-size: 12px; }
 .act-row[tabindex] { cursor: var(--orc-cursor-pointer, pointer); }
 .act-row[tabindex]:hover { background: color-mix(in srgb, var(--heading) 4%, transparent); }
 .act-row.is-picked, .act-row.is-picked + .act-row { border-top-color: transparent; }
@@ -226,7 +253,7 @@
 .act-row.is-off { opacity: .55; }
 .act-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .act-row-name { overflow: hidden; color: var(--heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.act-row-name small { display: block; overflow: hidden; color: var(--muted-strong); font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; }
+.act-row-name small { display: block; overflow: hidden; color: var(--muted-strong); font-size: 12px; font-weight: 400; text-overflow: ellipsis; }
 .act-num { text-align: right; }
 .act-strong { color: var(--heading); font-weight: 600; }
 .act-muted { color: var(--muted-strong); }
@@ -248,15 +275,24 @@
 .act-trend-line.is-on { stroke: var(--accent); stroke-width: 2; }
 .act-trend-band { fill: color-mix(in srgb, var(--accent) 13%, transparent); }
 .act-trend-end { fill: var(--accent); stroke: var(--act-surface); stroke-width: 1.5; }
-.act-trend-label { fill: var(--muted-strong); font-size: 11.5px; }
+.act-trend-label { fill: var(--muted-strong); font-size: 12px; }
 .act-trend-label.is-on { fill: var(--heading); font-weight: 600; }
 
 /* Verification. */
 .act-flags { margin: 8px 0 0; padding: 0; list-style: none; }
-.act-flags li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 9px 0; font-size: 12.5px; }
+.act-flags li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 16px; padding: 9px 0; font-size: 12.5px; }
 .act-flags li + li { border-top: 1px solid var(--act-line); }
-.act-flags p { margin: 0; color: var(--text); }
+.act-flags p { margin: 0; color: var(--text); overflow-wrap: anywhere; text-wrap: balance; }
 .act-flags b { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Pip rests his hands on the first button. In a narrow pane he sits beside
+   the timing, and the button spans the row underneath both. */
+.act-flags img { position: relative; pointer-events: none; align-self: end; width: 84px; height: auto; margin: 0 12px -12px 0; }
+.act-flags button { grid-column: 1 / -1; }
+@container activity (min-width: 620px) {
+  .act-slower:has(.act-flags) .act-panel-head { padding-inline-end: 160px; }
+  .act-flags :is(img, button) { grid-area: 1 / 2; align-self: start; }
+  .act-flags img { width: 112px; margin: -68px auto 0; }
+}
 .act-flags-none { padding: 8px 0 4px; }
 .act-ctable .act-row { grid-template-columns: minmax(120px, 200px) minmax(0, 1fr) 62px 92px; min-height: 48px; }
 .act-ctable .act-axis { min-height: 0; padding-top: 2px; border-top: 0; }
@@ -265,12 +301,12 @@
 .act-strip svg { display: block; overflow: visible; }
 .act-pace-dot.is-failed { fill: var(--red); fill-opacity: .85; }
 
-@media (max-width: 900px) {
+@container activity (max-width: 880px) {
   .act-btable .act-c-wide { display: none; }
   .act-btable .act-row { grid-template-columns: minmax(0, 1fr) 40px 72px 224px 110px; }
   .act-btable.no-change .act-row { grid-template-columns: minmax(0, 1fr) 40px 72px 224px; }
 }
-@media (max-width: 620px) {
+@container activity (max-width: 620px) {
   .act-btable .act-row { column-gap: 10px; grid-template-columns: minmax(0, 1fr) 32px 64px 64px; }
   .act-btable.no-change .act-row { grid-template-columns: minmax(0, 1fr) 32px 64px; }
   .act-btable .act-c-trend { display: none; }
@@ -278,19 +314,63 @@
   .act-ctable .act-strip, .act-ctable .act-row > :nth-child(2) { display: none; }
 }
 
-@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .act-tabs { flex-wrap: wrap; margin-left: 0; }
-  .act :is(.act-tab, .act-key, .act-chip, .act-ask, .linkish), .act orc-segmented::part(option) {
-    min-height: 44px; white-space: normal; overflow-wrap: anywhere;
+@media (max-width: 700px), (pointer: coarse) {
+  .act button, .act-brow[tabindex], .act orc-segmented::part(option) { min-height: 44px; }
+  .act-head { min-height: 44px; align-items: center; }
+  /* Keep room for an outcome beside the title so picking one doesn't push the tabs down. */
+  @container activity (max-width: 660px) {
+    .act-head h2 { line-height: 44px; }
+    .act-sub { display: contents; }
+    .act-sub > span { order: 1; flex-basis: 100%; }
   }
-  .act-tab { flex: 1 1 auto; padding-inline: 6px; }
-  .act :is(.act-ask, .act-chip, orc-segmented) { max-width: 100%; }
-  /* The five ranges stay on one row, sharing its width by the length of each. */
-  .act #act-range { width: 100%; }
-  .act #act-range::part(group) { box-sizing: border-box; inline-size: 100%; flex-wrap: nowrap; gap: 2px; }
-  .act #act-range::part(option) { flex: 1 1 auto; padding-inline: 5px; font-size: 12px; white-space: nowrap; }
-  .act-figure { overflow-wrap: anywhere; }
+  /* Keep the full last row above the hint, including the buttons' bottom edge. */
+  .act-rhythm .act-panel-head { align-items: center; }
+  .act-legend { margin-block: 0; }
+  .act :is(.act-ask, .act-chip) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 }
-@media (max-width: 340px) {
+@container activity (max-width: 400px) {
+  .act-tabs { flex-wrap: wrap; }
+  .act-tab { flex: 1 1 auto; padding-inline: 6px; }
+  /* Share a row by label length. In an even narrower pane, wrap whole options. */
+  .act #act-range { width: 100%; }
+  .act #act-range::part(group) { box-sizing: border-box; inline-size: 100%; gap: 2px; }
+  .act #act-range::part(option) { flex: 1 1 auto; padding-inline: 5px; font-size: 12px; }
+}
+@container activity (max-width: 310px) {
   .act #act-range::part(option) { padding-inline: 1px; font-size: 11px; }
+}
+/* With the run list and its navigation labels both open, keep the selected tab's
+   heavier type from changing the number of rows. Give each figure and name a line. */
+@container activity (max-width: 280px) {
+  .act-tab { flex-basis: 76px; padding-inline: 2px; }
+  .act #act-range::part(option) { flex-basis: 30%; }
+  .act-panel-head orc-segmented::part(option) { padding-inline: 2px; min-width: 44px; }
+  .act-narrow .act-figures { grid-template-columns: minmax(0, 1fr); }
+  .act-figure + .act-figure { border-left: 0; border-top: 1px solid var(--act-line); }
+  .act-btable .act-row { grid-template-columns: 32px 1fr 1fr; }
+  .act-btable.no-change .act-row, .act-ctable .act-row { grid-template-columns: 1fr 1fr; }
+  .act-row > :first-child { grid-column: 1 / -1; }
+}
+
+/* Year in review: the card sits beside its data controls when there is room
+   and stacks above them on narrow windows. The card SVG carries its own
+   theme colours, resolved when it is drawn. */
+#year-review-dialog { --orc-dialog-max-width: 920px; --orc-dialog-max-height: min(90vh, 860px); }
+#year-review-body { display: grid; gap: 16px; align-items: start; }
+#year-review-period { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+#year-review-stepper { display: flex; align-items: center; gap: 4px; }
+#year-review-label { min-width: 12.5em; text-align: center; font-weight: 600; color: var(--heading); font-variant-numeric: tabular-nums; }
+#year-review-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; justify-self: center; width: min(100%, 360px); }
+#year-review-card { margin: 0; width: 100%; aspect-ratio: 1080 / 1350; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); }
+#year-review-card img { display: block; width: 100%; height: 100%; }
+#year-review-card img:not([src]) { visibility: hidden; }
+#year-review-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+#year-review-status { margin: 0; min-height: 1.4em; }
+#year-review-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+#year-review-step { font-size: 13px; color: var(--muted-strong); font-variant-numeric: tabular-nums; text-align: center; }
+.year-review-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#year-review-paste { --orc-textarea-font-size: 12px; }
+@media (min-width: 760px) {
+  #year-review-body { grid-template-columns: 360px minmax(0, 1fr); }
+  #year-review-period { grid-column: 1 / -1; }
 }

@@ -3,7 +3,8 @@
 
 import { esc } from './core.js';
 import { isStyleLoaded, loadStyle } from './lazy-css.js';
-import { offerLabel, offerMessage, offerShownElsewhere, replyOffers } from './reply-offers.js';
+import { CLOSE_ICON } from './toast.js';
+import { offerLabel, offerLeft, offerMessage, offerShownElsewhere, replyOffers } from './reply-offers.js';
 
 let read = { text: null, offers: [] };
 // Every render asks about the same last reply, so its offers are read once.
@@ -28,12 +29,20 @@ export function offerState(session, replyId) {
   return session.replyOffer;
 }
 
-// `controls` names what the done bar, Ship line and PR card already offer.
-export function shownOffers(text, { lexer, controls }) {
-  return offersIn(text, lexer).filter(offer => !offerShownElsewhere(offer, controls));
+// `controls` names what the done bar, Ship line and PR card already offer;
+// `done` and `plan` say what has happened since, `picked` what is ticked (offerLeft).
+export function shownOffers(text, { lexer, controls, done, plan, picked }) {
+  return offersIn(text, lexer).filter(offer => !offerShownElsewhere(offer, controls))
+    .map(offer => offerLeft(offer, { done, plan, picked })).filter(Boolean);
 }
 
-export const pickedNumbers = (offer, state) => (offer.ticks ? state.picked || offer.ticks.suggested : []);
+const isTaken = (offer, number) => !!offer.ticks.taken?.includes(number);
+
+export const pickedNumbers = (offer, state) => (offer.ticks
+  ? (state.picked || offer.ticks.suggested).filter(number => !isTaken(offer, number)) : []);
+
+// What the ticks drawn in a reply depend on.
+export const offerTicksKey = (offer, state) => `ticks:${pickedNumbers(offer, state)}|${offer.ticks.taken || ''}`;
 
 export function toggleNumber(offer, state, number, on) {
   const picked = pickedNumbers(offer, state).filter(other => other !== number);
@@ -46,7 +55,8 @@ export function offerReply(offer, state, setupWords = '') {
   return offer.startsWork && setupWords ? `${message.replace(/[.!\s]+$/, '')} with ${setupWords}` : message;
 }
 
-// The reply's HTML with a tick box at the start of each item its offer numbers.
+// The reply's HTML with a tick box at the start of each item its offer numbers,
+// but for a plan step that has started.
 export function offerTicksHtml(html, offer, state) {
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -54,6 +64,7 @@ export function offerTicksHtml(html, offer, state) {
   const picked = pickedNumbers(offer, state);
   [...list?.children || []].forEach((item, index) => {
     const number = offer.ticks.numbers[index];
+    if (isTaken(offer, number)) return;
     const first = [...item.childNodes].find(node => node.nodeType !== Node.TEXT_NODE || node.data.trim());
     // A spaced-out list wraps each item in a paragraph.
     const line = first?.nodeName === 'P' ? first : item;
@@ -62,6 +73,19 @@ export function offerTicksHtml(html, offer, state) {
   });
   return template.innerHTML;
 }
+
+// One close for the row: the buttons answer the same reply.
+const closeButtonHtml = count => {
+  const label = count > 1 ? 'Don’t do any of these' : 'Don’t do this';
+  const attrs = `data-chat-action="offer-close" data-focus-key="offer-close" title="${label}"`;
+  return count === 1
+    ? `<orc-button class="chat-offer-dismiss" variant="primary" size="compact" ${attrs}>${CLOSE_ICON}<span class="sr-only">${label}</span></orc-button>`
+    : `<button type="button" class="chat-close" ${attrs} aria-label="${label}">${CLOSE_ICON}</button>`;
+};
+
+// What the notice calls the offers once they are closed.
+export const closedOffersTitle = (offers, state) => (offers.length > 1 ? 'Closed the suggested replies'
+  : `Closed “${offerLabel(offers[0], pickedNumbers(offers[0], state))}”`);
 
 // `pill` is the model pill's inside, as the composer draws its own.
 export function offerParts(offers, state, { pill }) {
@@ -74,10 +98,13 @@ export function offerParts(offers, state, { pill }) {
     const title = off ? 'Tick at least one first' : offer.send === offer.words ? '' : offer.send;
     return `<orc-button class="chat-offer-send" variant="${variant}" size="compact" data-chat-action="offer" data-offer="${index}" data-focus-key="offer:${index}"${title ? ` title="${esc(title)}"` : ''}${off ? ' disabled' : ''}>${esc(label)}</orc-button>`;
   }).join('');
+  const close = closeButtonHtml(offers.length);
+  const single = offers.length === 1;
+  const replies = single ? `<div class="chat-offer-pair">${buttons}${close}</div>` : buttons;
   const setup = offers.some(offer => offer.startsWork);
   return [
-    { key: 'buttons', html: `<div class="chat-offer-buttons" role="group" aria-label="Reply with">${buttons}${setup
-      ? `<button type="button" class="chat-session-settings" data-chat-action="offer-setup" data-focus-key="offer-setup" aria-expanded="${state.open}" title="Model for the new run">${pill}</button>` : ''}</div>` },
+    { key: 'buttons', html: `<div class="chat-offer-buttons" role="group" aria-label="Reply with">${replies}${setup
+      ? `<button type="button" class="chat-session-settings" data-chat-action="offer-setup" data-focus-key="offer-setup" aria-expanded="${state.open}" title="Model for the new run">${pill}</button>` : ''}${single ? '' : close}</div>` },
     // Its HTML never changes, so the picker keeps its open menu and the slider
     // its drag while the buttons above are drawn again.
     ...setup && state.open ? [{ key: 'setup', html: `<div class="chat-offer-setup chat-switcher-controls" role="group" aria-label="Model for the new run">

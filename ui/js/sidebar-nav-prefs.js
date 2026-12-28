@@ -1,8 +1,6 @@
-// Browser-local preferences for the sidebar navigation rail/footer:
-// position ('left' default | 'bottom'), text labels ('0' default | '1'),
-// and hidden destination IDs.
+// Browser-local preferences for the sidebar navigation rail: text labels
+// ('0' default | '1') and hidden destination IDs.
 
-export const NAV_POSITION_KEY = 'orcSidebarNavPosition';
 export const NAV_LABELS_KEY = 'orcSidebarNavLabels';
 export const NAV_HIDDEN_KEY = 'orcSidebarNavHidden';
 export const NAV_PREFS_CHANGED = 'orc:nav-prefs-change';
@@ -20,10 +18,6 @@ const writeStorage = (key, value) => {
     else localStorage.setItem(key, value);
   } catch {}
 };
-
-export function navPosition() {
-  return readStorage(NAV_POSITION_KEY) === 'bottom' ? 'bottom' : 'left';
-}
 
 export function navLabelsOn() {
   return readStorage(NAV_LABELS_KEY) === '1';
@@ -44,7 +38,8 @@ export function hiddenNavIds() {
 export function applyNavAttrs() {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
-  root.setAttribute('data-nav-position', navPosition());
+  // Themes style the rail through this hook.
+  root.setAttribute('data-nav-position', 'left');
   root.setAttribute('data-nav-labels', navLabelsOn() ? 'on' : 'off');
 }
 
@@ -53,14 +48,6 @@ function notifyNavPrefsChanged(detail = {}) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(NAV_PREFS_CHANGED, { detail }));
   }
-}
-
-export function setNavPosition(position) {
-  const next = position === 'bottom' ? 'bottom' : 'left';
-  if (next === 'left') writeStorage(NAV_POSITION_KEY, null);
-  else writeStorage(NAV_POSITION_KEY, 'bottom');
-  notifyNavPrefsChanged({ position: next });
-  return next;
 }
 
 export function setNavLabelsOn(enabled) {
@@ -95,10 +82,6 @@ export function showNavItem(id) {
   return true;
 }
 
-export function resetNavHidden() {
-  setHiddenNavIds([]);
-}
-
 export function onNavPrefsChange(listener, { signal } = {}) {
   if (typeof window === 'undefined') return;
   window.addEventListener(NAV_PREFS_CHANGED, listener, { signal });
@@ -106,7 +89,7 @@ export function onNavPrefsChange(listener, { signal } = {}) {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
-    if ([NAV_POSITION_KEY, NAV_LABELS_KEY, NAV_HIDDEN_KEY, null].includes(event.key)) {
+    if ([NAV_LABELS_KEY, NAV_HIDDEN_KEY, null].includes(event.key)) {
       notifyNavPrefsChanged({ external: true });
     }
   });

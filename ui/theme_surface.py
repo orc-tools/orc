@@ -15,8 +15,6 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 SURFACE_PATH = ROOT / 'app-plugins' / 'theme-surface.json'
 SWAMP_TOKENS = ROOT / 'app-plugins' / 'swamp' / 'tokens.json'
-# Selectors that are CSS itself, not Orc's markup.
-CSS_ROOT = {'root', 'html', 'body'}
 
 
 def load(path=SURFACE_PATH):
@@ -492,6 +490,26 @@ def check_imports(source, surface=None, *, api=None):
     return warnings
 
 
+def themes_page_gaps(root, data):
+    """What the Themes page would miss from a package. A theme works without
+    any of it: a model of Orc stands in for the pictures."""
+    from app_plugins import THEME_PICTURES, THEME_SMALL_ICON
+    theme = data['contributes']['theme']
+    gaps = []
+    if 'added' not in theme:
+        gaps.append('no "added" date in contributes.theme (such as "2026-12-23"), so the Themes page cannot mark it'
+                    ' New for its first month')
+    wanted = [name for names in THEME_PICTURES.values() for name in names]
+    icon = theme.get('icon') or data.get('icon')
+    if icon and not icon.endswith('.svg'):
+        wanted.append(THEME_SMALL_ICON)
+    missing = [name for name in wanted if not (root / name).is_file()]
+    if missing:
+        gaps.append('%d of %d pictures for the Themes page are missing (%s); take them with: orc-shot theme-pictures'
+                    ' --theme %s' % (len(missing), len(wanted), ' '.join(missing), root))
+    return gaps
+
+
 def check_package(root, surface=None):
     """Everything ``orc-app-plugin check`` reports for the package at ``root``."""
     from app_plugins import API_VERSION, PluginError, manifest, trust
@@ -513,7 +531,7 @@ def check_package(root, surface=None):
     if theme:
         found = check_theme(data, (root / theme['css']).read_text(errors='replace'), surface)
         report['errors'].extend(found['errors'])
-        report['warnings'].extend(found['warnings'])
+        report['warnings'].extend(found['warnings'] + themes_page_gaps(root, data))
     if not theme:
         report['warnings'].append('not a theme: Orc promises a surface to themes only, so this package relies on'
                                   ' internals that can change in any release')
@@ -566,16 +584,21 @@ def render_reference(surface=None):
         '   inside `@media (prefers-color-scheme: dark)` for people who leave the mode on Auto.',
         '3. Run `orc-app-plugin check <folder>`. It names missing tokens, colours that miss',
         '   the contrast floors below, and anything you use that Orc does not promise.',
-        '4. Run `orc-app-plugin link <folder>` and pick the theme in Settings → Visuals, or',
+        '4. Run `orc-app-plugin link <folder>` and pick the theme on the Themes page, or',
         '   photograph it directly against the showcase world with `orc-shot agent --theme <folder>`.',
         '   Orc reads linked folders directly, so a saved edit shows in open windows within a few',
         '   seconds. `orc-app-plugin remove <id>` unlinks it.',
-        '5. Share it as a folder or a Git subdirectory; others run `orc-app-plugin install`.',
+        '5. Run `orc-shot theme-pictures --theme <folder>` to take what the Themes page shows of it.',
+        '   Add `--motion` to record four-second loops of both screens in light and dark',
+        '   (requires `img2webp` and either `ffmpeg` or `magick`). The page keeps the stills',
+        '   for quick browsing and reduced motion. Existing loops refresh on later captures.',
+        '   Run it again after a change to how the theme looks.',
+        '6. Share it as a folder or a Git subdirectory; others run `orc-app-plugin install`.',
         '',
         '## Code or no code',
         '',
         'A theme that is only `theme.css`, pictures and declarative manifest fields (`favicon`,',
-        '`announce`, `backdrop`, `radio`) is **no code**: installing it cannot run anything.',
+        '`announce`, `backdrop`) is **no code**: installing it cannot run anything.',
         'A theme with a `scene`, `terminal`, `components` or `frontend` module **runs code**',
         'with the person\'s permissions (use `defineFunMode` from `/js/fun-modes.js` to wire an',
         'animated `frontend.js` without controller boilerplate), as does any package with other',
@@ -712,17 +735,23 @@ def repository_problems(surface=None, *, published=None, changelog=None):
         problems.append('theme-surface.json apiVersion %s differs from app_plugins.API_VERSION %s'
                         % (surface['apiVersion'], API_VERSION))
     host = _host_source()
+    # The page is 12 MB: read it once for each kind of name, not for each name.
+    # A lookahead leaves the name unread, as it can hold the start of a match.
+    ids = set(re.findall(r'''(?:id=|getElementById\(|\.id\s*=\s*|#)["'`]?(?=([\w-]+))''', host))
+    words = set(re.findall(r'[\w-]+', host))
+    tokens = set(re.findall(r'(?=(--[\w-]+))', host))
+    parts = set(re.findall(r'''data-part\s*=\s*\\?["']([\w-]+)\\?["']''', host))
     for item in surface['hooks']['ids']:
-        if not re.search(r'''(?:id=|getElementById\(|\.id\s*=\s*|#)["'`]?%s(?![\w-])''' % re.escape(item['name']), host):
+        if item['name'] not in ids:
             problems.append('promised id #%s is gone from the page' % item['name'])
     for item in surface['hooks']['classes']:
-        if not re.search(r'(?<![\w-])%s(?![\w-])' % re.escape(item['name']), host):
+        if item['name'] not in words:
             problems.append('promised class .%s is gone from the page' % item['name'])
     for item in surface['hooks']['attributes']:
         if item['name'] not in host and item['name'][len('data-'):] not in host:
             problems.append('promised attribute [%s] is gone from the page' % item['name'])
     for item in surface['hooks'].get('parts', []):
-        if not re.search(r'''data-part\s*=\s*\\?["']%s\\?["']''' % re.escape(item['name']), host):
+        if item['name'] not in parts:
             problems.append('promised part [data-part="%s"] is gone from the page' % item['name'])
     shadow_parts_in_host = {
         word
@@ -737,7 +766,7 @@ def repository_problems(surface=None, *, published=None, changelog=None):
             problems.append('promised shadow part ::part(%s) is gone from the page' % item['name'])
     for group, items in surface['tokens'].items():
         for item in items:
-            if not re.search(r'%s(?![\w-])' % re.escape(item['name']), host):
+            if item['name'] not in tokens:
                 problems.append('promised token %s is no longer read by the page' % item['name'])
     if set(surface['sceneKit']['modules']) != set(KIT_SOURCES):
         problems.append('sceneKit.modules must be exactly ' + ', '.join(sorted(KIT_SOURCES)))

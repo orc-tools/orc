@@ -72,18 +72,18 @@ def parse_nudge(text: str) -> tuple[str, int] | None:
     return repo.lower(), number
 
 
-class _Socket:
-    """One client WebSocket: the upgrade, masked text frames out, and
-    unfragmented frames in. Enough for a relay's short messages. Reads go
-    through its own buffer, since a socket file refuses every read after
-    one times out."""
+class WebSocket:
+    """A bearer-authenticated client. Reads go through its own buffer, since
+    a socket file refuses every read after one times out."""
 
-    def __init__(self, url: str, token: str, timeout: float = CONNECT_TIMEOUT):
+    def __init__(self, url: str, token: str, timeout: float = CONNECT_TIMEOUT, *, user_agent="orc-pr-relay"):
         parts = urlsplit(url)
         secure = parts.scheme == "wss"
         host = parts.hostname or ""
         port = parts.port or (443 if secure else 80)
         self._buffer = b""
+        self._partial = bytearray()
+        self._opcode = None
         raw = socket.create_connection((host, port), timeout=timeout)
         try:
             self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
@@ -92,8 +92,8 @@ class _Socket:
             self.sock.sendall((
                 "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n"
-                "Authorization: Bearer %s\r\nUser-Agent: orc-pr-relay\r\n\r\n"
-                % (parts.path or "/", host_header, key, token)).encode())
+                "Authorization: Bearer %s\r\nUser-Agent: %s\r\n\r\n"
+                % (parts.path or "/", host_header, key, token, user_agent)).encode())
             status = self._line()
             headers = {}
             for _ in range(64):
@@ -150,17 +150,31 @@ class _Socket:
             return True
         return bool(select.select([self.sock], [], [], timeout)[0])
 
-    def receive(self) -> tuple[int, bytes]:
-        """One whole frame as ``(opcode, payload)``."""
+    def receive(self, *, limit: int = FRAME_MAX) -> tuple[int, bytes]:
+        """One frame. Accumulate fragmented data messages across control frames."""
         head = self._read(2)
         size, opcode = head[1] & 127, head[0] & 15
         if size == 126:
             size = struct.unpack("!H", self._read(2))[0]
         elif size == 127:
             size = struct.unpack("!Q", self._read(8))[0]
-        if head[1] & 128 or head[0] & 0x70 or not head[0] & 0x80 or size > FRAME_MAX:
+        final = head[0] & 0x80
+        if head[1] & 128 or head[0] & 0x70:
             raise RelayError("the relay sent a frame Orc does not read")
-        return opcode, self._read(size)
+        if opcode in (8, 9, 10) and final and size <= 125:
+            return opcode, self._read(size)
+        if (opcode not in (0, 1, 2) or (opcode == 0) != (self._opcode is not None)
+                or size + len(self._partial) > limit):
+            raise RelayError("the relay sent an invalid or oversized message")
+        if final and opcode:
+            return opcode, self._read(size)
+        self._opcode = opcode or self._opcode
+        self._partial.extend(self._read(size))
+        if not final:
+            return 0, b""
+        opcode, self._opcode = self._opcode, None
+        data, self._partial = bytes(self._partial), bytearray()
+        return opcode, data
 
     def close(self) -> None:
         try:
@@ -189,7 +203,7 @@ class Listener:
         self._clock = clock
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._socket: _Socket | None = None
+        self._socket: WebSocket | None = None
         self._thread: threading.Thread | None = None
         self.state = "connecting"
         self.detail = ""
@@ -231,7 +245,7 @@ class Listener:
                     self._stop.wait(BACKOFF[-1])
                     continue
                 self._set("connecting")
-                sock = _Socket(self.url, token)
+                sock = WebSocket(self.url, token)
                 with self._lock:
                     if self._stop.is_set():
                         sock.close()
@@ -254,7 +268,7 @@ class Listener:
             self._stop.wait(wait)
         self._set("stopped")
 
-    def _listen(self, sock: _Socket) -> None:
+    def _listen(self, sock: WebSocket) -> None:
         heard = sent = self._clock()
         while not self._stop.is_set():
             now = self._clock()

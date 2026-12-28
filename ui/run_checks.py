@@ -3,7 +3,7 @@
 The agent records each one with ``bin/orc-check``: targeted tests, a type
 check, a flow it drove in the running app, an edge case, a check it skipped
 and why. They are kept in the run's ``checks.json``. The Pull request panel
-lists them under Self-verification at every stage, while Chat shows a
+lists them under Checks at every stage, while Chat shows a
 failed-checks card above the chat box only once the run reaches Ship (and after
 delivery), never during Build, Verify, or a Ship hold.
 
@@ -28,7 +28,8 @@ the same failure. A plugin can name checks a repository's pushes need
 and ``project_gaps`` lists what is still open before a push. Chat and the panel
 show the parts of one split test suite, and the WebKit captures, as one row each (``view``), and a run holds at most
 ``CHECKS_MAX`` of those rows. A run that reported none shows the commands and flows it
-recorded at Ship instead (``ship_proof``).
+recorded at Ship instead (``ship_proof``). The panel adds the automatic review
+Orc ran before Ship, and the files that review did not read (``review_rows``).
 """
 from __future__ import annotations
 
@@ -49,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import linear_review
+import stat_cache
 from keychain_secrets import _locked, _write_json
 
 CHECKS_FILE = "checks.json"
@@ -59,6 +61,7 @@ STATUSES = ("running", "pass", "fail", "skip")
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LABEL_MAX = 60
 DETAIL_MAX = 200
+COMMENT_MAX = 1000
 COMMAND_MAX = 300
 ARTIFACT_MAX = 200
 CHECKS_MAX = 20
@@ -161,7 +164,8 @@ class CheckError(ValueError):
 
 
 def _now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Two otherwise identical reports in a second are distinct review targets.
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def stamp_seconds(stamp):
@@ -237,17 +241,21 @@ def _load(run_dir):
     """The saved checks, in the order they were first reported. A file Orc
     cannot read as checks lists none: the card is a convenience, and Chat
     must not fail over it."""
-    data = read_object(run_dir, CHECKS_FILE)
-    items = data.get("items")
-    found = []
+    return _parse_checks(read_object(run_dir, CHECKS_FILE))
+
+
+def _parse_checks(data):
+    items = data.get("items") if isinstance(data, dict) else None
+    found, seen = [], set()
     for item in items if isinstance(items, list) else []:
         if (isinstance(item, dict) and isinstance(item.get("id"), str)
                 and ID_RE.fullmatch(item["id"]) and isinstance(item.get("label"), str)
                 and item["label"].strip() and item.get("status") in STATUSES
-                and all(entry["id"] != item["id"] for entry in found)):
+                and item["id"] not in seen):
+            seen.add(item["id"])
             found.append(item)
     result = {"items": _bounded(found)}
-    if isinstance(data.get("linear"), dict):
+    if isinstance(data, dict) and isinstance(data.get("linear"), dict):
         result["linear"] = data["linear"]
     return result
 
@@ -372,6 +380,46 @@ def failed_parts(run_dir, ids):
     items = _items(run_dir)
     groups = {_group(item) for item in items if item["id"] in ids}
     return [item for item in items if item["status"] == "fail" and _group(item) in groups]
+
+
+def decision(item):
+    choice = item.get("decision")
+    if (item["status"] == "fail" and isinstance(choice, dict) and choice.get("action") in ("ignore", "force-pass")
+            and isinstance(choice.get("comment"), str) and len(choice["comment"]) <= COMMENT_MAX
+            and (not item.get("when") or choice["comment"].strip())):
+        return {"action": choice["action"], "comment": choice["comment"]}
+    return None
+
+
+def _review_token(failures):
+    # Include all the failed parts, not just the one whose id labels the row.
+    return hashlib.sha256(json.dumps(failures, sort_keys=True).encode()).hexdigest()
+
+
+def decide(run_dir, check_id, token, action, comment):
+    """Apply the reader's choice to exactly the failures they saw. Keep the
+    recorded result, proof, timing and log intact, even on a manual pass."""
+    if (not isinstance(check_id, str) or not ID_RE.fullmatch(check_id) or not isinstance(token, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", token) or action not in ("ignore", "force-pass", "undo")):
+        raise CheckError("Choose a failed check and an action.")
+    if not isinstance(comment, str) or len(comment) > COMMENT_MAX:
+        raise CheckError(f"Use at most {COMMENT_MAX} characters for the comment.")
+    with _locked(run_dir, LOCK_FILE):
+        data = _load(run_dir)
+        failed = [item for item in data["items"] if item["status"] == "fail"]
+        group = next((_group(item) for item in failed if item["id"] == check_id), None)
+        parts = [item for item in failed if _group(item) == group]
+        if not parts or _review_token(parts) != token or (action == "undo") != all(decision(item) for item in parts):
+            return False
+        if action != "undo" and not comment.strip() and any(item.get("when") for item in parts):
+            raise CheckError("Add a reason to override this required project check.")
+        for item in parts:
+            if action == "undo":
+                item.pop("decision", None)
+            else:
+                item["decision"] = {"action": action, "comment": comment.strip()}
+        _save(run_dir, data)
+        return True
 
 
 def resolved_on_main(run_dir, reports, head):
@@ -540,9 +588,15 @@ def _apply(items, entry, run_dir=None):
             artifact = existing
     now = _now()
     timing = _finished_timing(item, entry, now)
+    if entry["status"] in TIMED_STATUSES:
+        # How many times the check has failed, which the Evals page reads as
+        # tries. A failure reported again or marked is not another try.
+        item["fails"] = item.get("fails", 0) + (entry["status"] == "fail" and item.get("status") != "fail")
     item.update(status=entry["status"], detail=entry["detail"], updatedAt=now)
     item.pop("resolvedOnMain", None)
     item.pop("fixRuns", None)
+    item.pop("sentTo", None)
+    item.pop("decision", None)
     for key, value in (("artifact", artifact), ("onMain", entry["onMain"]), ("accepted", entry["accepted"]),
                        ("when", entry["when"]), ("runner", entry["runner"])):
         if value:
@@ -660,9 +714,8 @@ def accepted_reason(item):
 
 
 def may_stand(item):
-    """Whether a failure needs no fix here: it fails on main too, or the agent
-    gave the reason it may stand."""
-    return item.get("onMain") is True or bool(accepted_reason(item))
+    """The failure is inherited, accepted by the agent or settled by the user."""
+    return item.get("onMain") is True or bool(accepted_reason(item) or decision(item))
 
 
 def fitted_id(text):
@@ -968,14 +1021,7 @@ _REPO_HEAD_CACHE_MAX = 128
 _VIEW_CACHE = collections.OrderedDict()
 _VIEW_CACHE_LOCK = threading.Lock()
 _VIEW_CACHE_MAX = 256
-
-
-def _file_stat_key(path):
-    try:
-        st = os.stat(path)
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    except OSError:
-        return None
+_VIEW_INPUTS = stat_cache.FileCache(lambda path: _parse_checks(stat_cache.read_json(path)), limit=64)
 
 
 def _git_state_stamp(repo):
@@ -1017,17 +1063,17 @@ def _git_state_stamp(repo):
     common_ref_stat = None
     if head_val and head_val.startswith("ref:"):
         ref_rel = head_val[4:].strip()
-        ref_stat = _file_stat_key(os.path.join(gitdir, ref_rel))
+        ref_stat = stat_cache.optional_file_key(os.path.join(gitdir, ref_rel))
         if common != gitdir:
-            common_ref_stat = _file_stat_key(os.path.join(common, ref_rel))
+            common_ref_stat = stat_cache.optional_file_key(os.path.join(common, ref_rel))
     return (
         gitdir,
         head_val,
-        _file_stat_key(head_path),
+        stat_cache.optional_file_key(head_path),
         ref_stat,
         common_ref_stat,
-        _file_stat_key(os.path.join(common, "packed-refs")),
-        _file_stat_key(os.path.join(gitdir, "index")),
+        stat_cache.optional_file_key(os.path.join(common, "packed-refs")),
+        stat_cache.optional_file_key(os.path.join(gitdir, "index")),
     )
 
 
@@ -1191,7 +1237,7 @@ def match_related_fix_run(row, candidates):
     }
 
 
-def note_fix_run(run_dir, check_ids, run_id, *, on_main=None):
+def note_fix_run(run_dir, check_ids, run_id, *, on_main=None, sent_to=None):
     """Note `run_id` as started to fix each of `check_ids` that still failed,
     and every failed part grouped with one of them, since Chat shows a group
     under one id. With `on_main` ({check id: its updatedAt when rechecked}),
@@ -1203,14 +1249,17 @@ def note_fix_run(run_dir, check_ids, run_id, *, on_main=None):
         items = data["items"]
 
         def counts(item):
-            return on_main is None or item.get("onMain") is True
+            return not decision(item) and (on_main is None or item.get("onMain") is True)
 
         groups = {_group(item) for item in items if item["id"] in check_ids and counts(item)
                   and (on_main is None or item.get("updatedAt") == on_main.get(item["id"]))}
         noted = []
         for item in items:
             if _group(item) in groups and item["status"] == "fail" and counts(item):
-                item["fixRuns"] = ([known for known in fix_runs(item) if known != run_id] + [run_id])[-FIX_RUNS_MAX:]
+                if sent_to:
+                    item["sentTo"] = sent_to
+                else:
+                    item["fixRuns"] = ([known for known in fix_runs(item) if known != run_id] + [run_id])[-FIX_RUNS_MAX:]
                 noted.append(item["id"])
         if noted:
             _save(run_dir, data)
@@ -1243,8 +1292,12 @@ def _row(run_dir, item, *, panel=False):
         row["onMain"] = True
     if row["status"] == "fail" and accepted_reason(item):
         row["accepted"] = accepted_reason(item)
+    if choice := decision(item):
+        row["decision"] = choice
     if row["status"] == "fail" and fix_runs(item):
         row["fixRuns"] = fix_runs(item)
+    if row["status"] == "fail" and item.get("sentTo"):
+        row["sentTo"] = item["sentTo"]
     artifact = _safe_artifact(item.get("artifact"))
     if artifact and os.path.isfile(os.path.join(run_dir, artifact)):
         row["artifact"] = artifact
@@ -1332,9 +1385,13 @@ def _merged(key, members, total=0):
         row["incomplete"] = True
     if failing and all(member.get("onMain") for member in failing):
         row["onMain"] = True
+    if failing and first.get("decision") and all(member.get("decision") == first["decision"] for member in failing):
+        row["decision"] = first["decision"]
     fixes = [run for member in failing for run in member.get("fixRuns", [])]
     if fixes:
         row["fixRuns"] = list(dict.fromkeys(fixes))[-FIX_RUNS_MAX:]
+    if failing and failing[0].get("sentTo"):
+        row["sentTo"] = failing[0]["sentTo"]
     pictures = [picture for member in members for picture in member.get("pictures", [])][:PICTURES_MAX]
     if pictures:
         row["pictures"] = pictures
@@ -1355,10 +1412,9 @@ def _untested_deployment(item, row):
                    for r in scenarios or [])
 
 
-def _view_stamp(run_dir, panel, untested, data):
-    checks_stat = _file_stat_key(os.path.join(run_dir, CHECKS_FILE))
-    meta_stat = _file_stat_key(os.path.join(run_dir, "meta.json"))
-    auth_stat = _file_stat_key(os.path.join(run_dir, AUTHORITY_FILE))
+def _view_stamp(run_dir, panel, untested, data, checks_stat):
+    meta_stat = stat_cache.optional_file_key(os.path.join(run_dir, "meta.json"))
+    auth_stat = stat_cache.optional_file_key(os.path.join(run_dir, AUTHORITY_FILE))
     artifact_stats = []
     has_dep = False
     has_db = False
@@ -1370,7 +1426,7 @@ def _view_stamp(run_dir, panel, untested, data):
             has_db = True
         artifact = _safe_artifact(item.get("artifact"))
         if artifact:
-            artifact_stats.append((artifact, _file_stat_key(os.path.join(run_dir, artifact))))
+            artifact_stats.append((artifact, stat_cache.optional_file_key(os.path.join(run_dir, artifact))))
     linear_obj = data.get("linear")
     linear_active = isinstance(linear_obj, dict) and linear_obj.get("status") != "skip"
     repo_stamps = ()
@@ -1388,7 +1444,8 @@ def _view_stamp(run_dir, panel, untested, data):
             import deployment
             guides = []
             for _pid, _repo, _base, guide in deployment.participants(run_dir):
-                guides.append((str(guide), _file_stat_key(guide), _file_stat_key(guide.with_suffix(".py"))))
+                guides.append((str(guide), stat_cache.optional_file_key(guide),
+                               stat_cache.optional_file_key(guide.with_suffix(".py"))))
             guide_stamps = tuple(guides)
         needs_working_tree = has_db or (phase != "done" and (has_dep or linear_active))
     return (
@@ -1418,11 +1475,15 @@ def view(run_dir, *, panel=False, untested=False, max_age=0.0):
 
 def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
     use_cache = commit is _ORIGINAL_COMMIT and _git is _ORIGINAL_GIT
-    checks_stat = _file_stat_key(os.path.join(run_dir, CHECKS_FILE)) if use_cache else None
-    if use_cache and checks_stat is None:
-        return []
-    data = _load(run_dir)
-    stamp, needs_working_tree = _view_stamp(run_dir, panel, untested, data) if use_cache else (None, True)
+    if use_cache:
+        try:
+            checks_stat, data = _VIEW_INPUTS.read_with_key(os.path.join(run_dir, CHECKS_FILE))
+        except (OSError, ValueError):
+            return []
+        stamp, needs_working_tree = _view_stamp(run_dir, panel, untested, data, checks_stat)
+    else:
+        data = _load(run_dir)
+        stamp, needs_working_tree = None, True
     cache_eligible = stamp is not None and (not needs_working_tree or max_age > 0)
     if cache_eligible:
         now = time.monotonic()
@@ -1437,6 +1498,7 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
     _CALL_HEAD_MEMO.max_age = max_age
     try:
         grouped, totals, split_commands, over_budget = {}, {}, set(), {}
+        failures = {}
         for item in data["items"]:
             row = _row(run_dir, item, panel=panel)
             if "pictures" not in row and (picture := _out_picture(run_dir, item)):
@@ -1448,6 +1510,8 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
                 row["deploymentOnly"] = True
             key = _group(item)
             grouped.setdefault(key, []).append(row)
+            if panel and item["status"] == "fail":
+                failures.setdefault(key, []).append(item)
             totals[key] = max(totals.get(key, 0), _parts(item))
             if key.startswith("part:") and _PART_RE.search(" " + (item.get("command") or "")):
                 split_commands.add(key)
@@ -1467,8 +1531,14 @@ def _view(run_dir, *, panel=False, untested=False, max_age=0.0):
                 elif key not in taken:
                     ordered[key] = members
             grouped = ordered
-        rows = [members[0] if len(members) == 1 and key not in split_commands else _merged(key, members, totals[key])
-                for key, members in grouped.items()]
+        rows = []
+        for key, members in grouped.items():
+            row = members[0] if len(members) == 1 and key not in split_commands else _merged(key, members, totals[key])
+            if key in failures and row["status"] == "fail":
+                row["reviewToken"] = _review_token(failures[key])
+                if any(part.get("when") for part in failures[key]):
+                    row["reasonRequired"] = True
+            rows.append(row)
         review = _current_review(run_dir, data)
         if review and not any(row["id"] == "linear-review" for row in rows):
             rows.append(linear_review.row(review))
@@ -1489,8 +1559,11 @@ def summary(rows):
     def kind(row):
         if row["status"] != "fail":
             return row["status"]
+        if choice := decision(row):
+            return choice["action"]
         return "main" if row.get("onMain") is True else "accepted" if row.get("accepted") else "fail"
     words = (("pass", "passed"), ("fail", "failed"), ("accepted", "failed and accepted"),
+             ("ignore", "ignored"), ("force-pass", "manually passed"),
              ("main", "fails on main"), ("skip", "skipped"),
              ("running", "running"))
     parts = ["%d %s" % (count, word if status != "main" or count == 1 else "fail on main")
@@ -1502,7 +1575,7 @@ def _list(value):
     return value if isinstance(value, list) else []
 
 
-def _manifest_shots(run_dir, path):
+def manifest_shots(run_dir, path):
     """The entries a shots manifest lists, or None when it cannot be read. A
     manifest is a list of entries or an object holding them under "shots"."""
     try:
@@ -1514,29 +1587,33 @@ def _manifest_shots(run_dir, path):
             if isinstance(shot, dict)]
 
 
+def shot_picture(run_dir, manifest, value):
+    """The picture a shots manifest names, as its path in the run folder, or
+    None. It is named from the manifest's own folder or from the run folder."""
+    if not isinstance(value, str) or not PICTURE_RE.search(value):
+        return None
+    folder = posixpath.dirname(manifest)
+    return next((path for path in (posixpath.join(folder, value) if folder else value, value)
+                 if _safe_artifact(path) and os.path.isfile(os.path.join(run_dir, path))), None)
+
+
 def _pictures(run_dir, artifact, shots=None):
     """The pictures a check's file stands for, so its Open link shows them in
     the lightbox instead of a bare browser tab: the file itself when it is a
     picture, or each "after" picture a shots manifest names, labelled with its
-    flow. A manifest names a picture from its own folder or from the run
-    folder."""
+    flow."""
     if PICTURE_RE.search(artifact):
         return [{"path": artifact, "label": ""}]
     if not artifact.endswith(".json"):
         return []
     if shots is None:
-        shots = _manifest_shots(run_dir, artifact) or []
-    folder = posixpath.dirname(artifact)
+        shots = manifest_shots(run_dir, artifact) or []
     pictures = []
     for shot in shots:
-        after = shot.get("after")
-        if not isinstance(after, str) or not PICTURE_RE.search(after):
-            continue
-        for candidate in (posixpath.join(folder, after) if folder else after, after):
-            if _safe_artifact(candidate) and os.path.isfile(os.path.join(run_dir, candidate)):
-                label = next((shot[key] for key in ("flow", "label") if isinstance(shot.get(key), str)), "")
-                pictures.append({"path": candidate, "label": " ".join(label.split())[:LABEL_MAX * 2]})
-                break
+        path = shot_picture(run_dir, artifact, shot.get("after"))
+        if path:
+            label = next((shot[key] for key in ("flow", "label") if isinstance(shot.get(key), str)), "")
+            pictures.append({"path": path, "label": " ".join(label.split())[:LABEL_MAX * 2]})
     return pictures[:PICTURES_MAX]
 
 
@@ -1547,7 +1624,7 @@ def _shots(run_dir, hands_on):
     path = _safe_artifact(shots.get("path")) if isinstance(shots, dict) else None
     if not path:
         return None
-    listed = _manifest_shots(run_dir, path)
+    listed = manifest_shots(run_dir, path)
     if not listed:
         return None
     pictures = _pictures(run_dir, path, listed)
@@ -1600,9 +1677,68 @@ def ship_proof(run_dir):
     return shown
 
 
+def review_rows(run_dir):
+    """Show only the report bound to Ship. Never credit unread pages or later edits."""
+    import build_spec
+    import review_text
+    authority = read_object(run_dir, AUTHORITY_FILE)
+    bases = {item.get("participantId"): item.get("base") for item in _list(authority.get("participants"))
+             if isinstance(item, dict) and isinstance(item.get("participantId"), str)}
+    proofs = [proof for proof in _list(authority.get("buildProof"))
+              if isinstance(proof, dict) and isinstance(proof.get("blindReview"), dict)]
+    rows = []
+    for proof in proofs:
+        review = proof["blindReview"]
+        try:
+            raw = build_spec.safe_file(Path(run_dir), review.get("path"), "review").read_bytes()
+            report = json.loads(raw) if build_spec.digest(raw) == review.get("sha256") else {}
+        except (OSError, ValueError):
+            continue
+        if (not isinstance(report, dict) or not isinstance(report.get("files"), int)
+                or not isinstance(report.get("unread"), list)):
+            continue
+        read = max(0, report["files"] - len(report["unread"]))
+        findings = [item for item in report.get("findings") or [] if isinstance(item, dict)]
+        blocking = sum(1 for item in findings if item.get("blocking", True))
+        notes = sum(1 for item in findings if item.get("blocking") is False)
+        parts = []
+        if blocking:
+            parts.append("%d finding%s answered" % (blocking, "" if blocking == 1 else "s"))
+        if notes:
+            parts.append("%d note%s" % (notes, "" if notes == 1 else "s"))
+        outcome = report.get("status", "complete")
+        head = report.get("head")
+        base = bases.get(proof.get("participantId")) if isinstance(proof.get("participantId"), str) else None
+        moved = (isinstance(head, str) and (head != proof.get("head") or base and base != report.get("base")))
+        if outcome == "complete" and not moved:
+            status = "pass"
+            detail = "%d file%s read, %s" % (read, "" if read == 1 else "s", ", ".join(parts) or "no findings")
+        else:
+            status = "unfinished" if outcome in ("incomplete", "failed") else "skip"
+            if outcome == "complete":
+                detail = f"Reviewed {head[:8]} only. Later changes were not reviewed."
+            elif outcome == "incomplete" and report.get("pages"):
+                detail = f'Incomplete. Reviewed {report.get("completedPages", 0)} of {report["pages"]} pages.'
+            else:
+                detail = {"failed": "Review failed. No verdict.", "incomplete": "Review interrupted. No verdict."}.get(
+                    outcome, "Reviewer unavailable. No verdict.")
+            if moved and outcome != "complete":
+                detail += f" Based on {head[:8]}."
+            if parts:
+                detail += " " + ", ".join(parts) + "."
+        row = {"id": "automatic-review", "label": "Automatic review", "status": status,
+               "detail": detail, "unread": review_text.groups(report["unread"])}
+        if len(proofs) > 1:
+            name = proof.get("participantId")
+            row.update(id="automatic-review-%s" % name, label="Automatic review · %s" % name)
+        rows.append(row)
+    return rows
+
+
 def qa_checks(run_dir):
-    """Keep the panel's grouping, with the commands and log links for each part."""
-    rows = panel(run_dir)["checks"]
+    """Keep the panel's grouping, with the commands and log links for each part.
+    The automatic review stays out: this list has no place for the files it did not read."""
+    rows = [row for row in panel(run_dir)["checks"] if "unread" not in row]
     items = checks(run_dir)
     groups, by_id = {}, {}
     for item in items:
@@ -1623,9 +1759,9 @@ def qa_checks(run_dir):
 
 def panel(run_dir):
     """GET /api/runs/<id>/checks: the rows of the Pull request panel's
-    Self-verification section, and where they came from."""
-    reported = view(run_dir, panel=True)
+    Checks section, and where they came from."""
+    reported, reviews = view(run_dir, panel=True), review_rows(run_dir)
     if any(not row.get("deploymentOnly") for row in reported):
-        return {"source": "reported", "checks": reported}
+        return {"source": "reported", "checks": reported + reviews}
     recorded = ship_proof(run_dir)
-    return {"source": "ship" if recorded else None, "checks": recorded + reported}
+    return {"source": "ship" if recorded else None, "checks": recorded + reported + reviews}

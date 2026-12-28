@@ -3,16 +3,20 @@
 One row per config folder: every Claude login from ``claude_accounts``, the
 one Codex home, and Gemini's one agy login. Claude Code and Codex are
 asked who is signed in (``claude auth status --json`` and ``codex login
-status``). Gemini's row comes from ``harnesses.signed_in``. Orc asks agy
-itself to sign in (``agy login``, Google in the browser) and to clear its
-saved sign-in, and never reads its token.
+status``). One that is not here can be installed with its maker's own
+installer, and a Claude Code too old to answer can be updated
+(``agent_install``). Gemini's row comes from ``harnesses.signed_in``.
+Orc asks agy itself to sign in (``agy login``, Google in the browser) and to
+clear its saved sign-in, and never reads its token.
 
 stdlib-only, like the rest of ui/.
 """
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +25,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import agent_install
 import claude_accounts
 import codex_accounts
 import harnesses
@@ -36,7 +41,8 @@ CLAUDE_SIGN_IN_SECONDS = CODEX_SIGN_IN_SECONDS
 PROBE_TIMEOUT = 15
 CODEX_ACCESS_TIMEOUT = 5
 CLAUDE_ACCESS_TIMEOUT = CODEX_ACCESS_TIMEOUT
-SIGN_IN_WAIT = 5 * 60
+# Long enough to make an account or change its plan on the way.
+SIGN_IN_WAIT = 10 * 60
 SIGN_IN_POLL = 3
 NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
 WORD_NUMBERS = {number: word for word, number in NUMBER_WORDS.items()}
@@ -121,13 +127,11 @@ def _codex_env(account, home):
 
 
 # What each vendor's install page recommends for macOS, Linux and WSL, where Orc's
-# server runs. A row for a missing CLI carries it so the page can offer it
-# with Copy and a link to the guide.
+# server runs. A row for a missing CLI carries it, for someone who would rather
+# run it than press Install.
 INSTALL = {
-    "claude": {"command": "curl -fsSL https://claude.ai/install.sh | bash",
-               "guide": "https://code.claude.com/docs/en/setup"},
-    "codex": {"command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-              "guide": "https://github.com/openai/codex#quickstart"},
+    **{provider: {"command": agent_install.pasted(provider), "guide": agent_install.GUIDES[provider]}
+       for provider in agent_install.INSTALLERS},
     # Antigravity CLI publishes no one-line installer, only its guide.
     "gemini": {"guide": "https://antigravity.google/docs/install?tab=cli"},
 }
@@ -175,6 +179,11 @@ def probe_claude(account, home=None, run=subprocess.run, which=shutil.which, tim
     except ValueError:
         status = None
     if not isinstance(status, dict):
+        # An old Claude Code has no auth command, so nobody could sign in to it here either.
+        if re.search(r"unknown (option|command)", "%s\n%s" % (result.stderr, result.stdout)):
+            return _row("claude", account, "missing", outdated=True,
+                        detail="The Claude Code on this computer is too old for Orc.",
+                        install={**INSTALL["claude"], "command": shlex.join(agent_install.updater(binary))})
         return _row("claude", account, "error",
                     detail=_short(result.stderr) or _short(result.stdout) or "claude auth status gave no answer.")
     if status.get("loggedIn") is not True:
@@ -256,6 +265,10 @@ class Accounts:
         self.refreshing = False
         self.pending = set()
         self.signing_in = {}
+        self.logins = {}    # the login processes Orc runs itself, by account
+        self.installing = set()
+        # Why each agent's last install left nothing behind, until the next one.
+        self.install_failed = {}
         # An agy login that ended while agy still said signed out, shown on
         # Gemini's card until the next sign-in starts.
         self.gemini_unfinished = False
@@ -579,6 +592,7 @@ class Accounts:
         with self.lock:
             signing = {key for key, until in self.signing_in.items() if until > _now()}
             refreshing = self.refreshing
+            installing, install_failed = set(self.installing), dict(self.install_failed)
         names = self.names()
 
         def named(provider, account):
@@ -587,6 +601,8 @@ class Accounts:
             return {"label": custom or default, "defaultLabel": default, "renamed": bool(custom)}
 
         rows = [dict(row, signingIn=(row.get("provider"), row.get("account")) in signing,
+                     installing=row.get("provider") in installing,
+                     installFailed=install_failed.get(row.get("provider")) if row.get("state") == "missing" else None,
                      **named(row.get("provider"), row.get("account"))) for row in rows]
         # Gemini is a CLI login, never a folder Orc manages, names or saves.
         rows.append(dict(self.gemini_row(refresh=refresh, probe=probe), signingIn=GEMINI in signing,
@@ -604,6 +620,39 @@ class Accounts:
         ]
         return {"accounts": rows, "removed": removed, "refreshing": refreshing,
                 "anyReady": any(row.get("state") == "ready" for row in rows)}
+
+    def install(self, provider):
+        """Starts the maker's own installer for an agent that is not here, or
+        updates one that is too old. The rows say it is installing until they
+        can say what came of it."""
+        if not isinstance(provider, str) or provider not in agent_install.INSTALLERS:
+            raise AccountError("Orc can only install Claude Code or Codex.")
+        with self.lock:
+            if provider in self.installing:
+                return
+            self.installing.add(provider)
+            self.install_failed.pop(provider, None)
+        threading.Thread(target=self._install, args=(provider,), daemon=True).start()
+
+    def _outdated(self, provider):
+        return "outdated" in self.probe(provider, "." + provider)
+
+    def _install(self, provider):
+        try:
+            here = self.which(provider)
+            update = agent_install.updater(here) if here and self._outdated(provider) else None
+            if update or not here:
+                try:
+                    code, printed = agent_install.run(provider, dict(os.environ), command=update)
+                except OSError as exc:
+                    code, printed = 1, str(exc)
+                if self._outdated(provider) if update else not self.which(provider):
+                    with self.lock:
+                        self.install_failed[provider] = agent_install.failure(provider, code, printed, updating=bool(update))
+            self.refresh()
+        finally:
+            with self.lock:
+                self.installing.discard(provider)
 
     def _command(self, provider, account):
         """The login command and the whole environment it runs with."""
@@ -624,6 +673,7 @@ class Accounts:
         if (provider in ("codex", "gemini") or self.platform != "darwin") and not windows_host.WSL:
             process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.logins[(provider, account)] = process
             return lambda: process.poll() is not None
         # Terminal starts the script from a fresh login shell, not from env.
         if provider == "codex":
@@ -685,7 +735,7 @@ class Accounts:
         with self.lock:
             if self.signing_in.get(key, 0) > _now():
                 return started
-            self.signing_in[key] = _now() + SIGN_IN_WAIT
+            until = self.signing_in[key] = _now() + SIGN_IN_WAIT
             if key == GEMINI:
                 self.gemini_unfinished = False
             rows = self.rows
@@ -702,15 +752,41 @@ class Accounts:
                     provider == "codex" and account != codex_accounts.DEFAULT):
                 with self.lock:
                     self.pending.add((provider, account))
+            self._stop_login(key)
             ended = self.launch(provider, account, command, env)
+            with self.lock:
+                cancelled = self.signing_in.get(key) != until
+            if cancelled:
+                # Cancel was pressed before there was a login to end.
+                self._stop_login(key)
         except BaseException:
             with self.lock:
                 self.signing_in.pop(key, None)
                 # Pending logins use folder names in older builds and provider/folder pairs in multi-account builds.
                 self.pending.difference_update((account, key))
             raise
-        threading.Thread(target=self._wait, args=(provider, account, ended, reconnect), daemon=True).start()
+        threading.Thread(target=self._wait, args=(provider, account, ended, reconnect, until), daemon=True).start()
         return started
+
+    def cancel_sign_in(self, provider, account):
+        """Gives the Sign in button back for a login that will not finish, such
+        as one whose browser page was closed."""
+        if not isinstance(provider, str) or not isinstance(account, str):
+            raise AccountError("Unknown account.")
+        key = (provider, account)
+        with self.lock:
+            self.signing_in.pop(key, None)
+        self._stop_login(key)
+
+    def _stop_login(self, key):
+        """Ends a login that Orc runs itself. One in a Terminal window is the
+        user's to close."""
+        process = self.logins.pop(key, None)
+        if process and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except OSError:
+                pass
 
     def _action_target(self, provider, account):
         if not isinstance(provider, str) or not isinstance(account, str) or (provider, account) not in self.folders():
@@ -836,24 +912,35 @@ class Accounts:
             if names.pop("%s:%s" % (provider, account), None) is not None:
                 self._write(NAMES_FILE, names)
 
-    def _wait(self, provider, account, ended=None, reconnect=False):
-        """Polls the account until its login finishes or SIGN_IN_WAIT passes.
-        ``ended`` is the launcher's call that is true once the login process
-        is gone; a reconnect finishes only then."""
+    def _wait(self, provider, account, ended, reconnect, until):
+        """Polls the account until its login finishes, SIGN_IN_WAIT passes or
+        it is cancelled. ``ended`` is the launcher's call that is true once the
+        login process is gone; a reconnect finishes only then. ``until`` tells
+        this login from one started after it was cancelled."""
+        key = (provider, account)
+
+        def finish():
+            """Stops waiting, and says whether this login was still waited
+            for. Needs the lock."""
+            if self.signing_in.get(key) != until:
+                return False
+            del self.signing_in[key]
+            return True
+
         while True:
             with self.lock:
-                if self.signing_in.get((provider, account), 0) <= _now():
-                    self.signing_in.pop((provider, account), None)
+                if self.signing_in.get(key) != until or until <= _now():
+                    finish()
                     return
             time.sleep(SIGN_IN_POLL)
             gone = bool(ended and ended())
             row = self.probe(provider, account)
-            if (provider, account) == GEMINI:
+            if key == GEMINI:
                 done = gone or row["state"] == "ready"
                 if done:
                     with self.lock:
-                        self.signing_in.pop(GEMINI, None)
-                        self.gemini_unfinished = row["state"] == "signin"
+                        if finish():
+                            self.gemini_unfinished = row["state"] == "signin"
                     provider_usage.invalidate("agy")
                     return
                 continue
@@ -869,7 +956,7 @@ class Accounts:
                     self._record_claude_locked([item for item in rows if item["provider"] == "claude"])
                 done = gone or (row["state"] == "ready" and not reconnect)
                 if done:
-                    self.signing_in.pop((provider, account), None)
+                    finish()
                     if row["state"] == "ready":
                         self.pending.discard((provider, account))
                         if provider == "codex" and account != codex_accounts.DEFAULT:
@@ -879,9 +966,6 @@ class Accounts:
                     self._save(rows, _now())
                 provider_usage.invalidate(provider, account)
                 return
-
-    def add_claude(self, name=None):
-        return self.add_account("claude", name)
 
     def add_account(self, provider, name=None):
         with self.actions:

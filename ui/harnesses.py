@@ -7,6 +7,10 @@ A package's ``harness`` contribution names a module that core imports only
 while the package is enabled. Core's launch lists, labels and tables ask that
 module about its agent. Signed out, or with the package off, core neither
 offers nor launches the agent, and refuses it with a message saying why.
+
+A harness that declares ``cloud`` takes whole runs from the composer's Run on
+menu and never runs a turn here. Core still names it and, through ``reader``,
+reads the runs it worked on while it did.
 """
 import sys
 import threading
@@ -26,7 +30,7 @@ SIGN_IN_RETRY_SECONDS = 5
 REGISTRY = None
 _default = None
 _lock = threading.RLock()
-_cache = {"key": None, "enabled": {}, "known": {}, "manifests": {}}
+_cache = {"key": None, "enabled": {}, "known": {}, "manifests": {}, "external": {}, "cloud": {}}
 _sign_ins = {}
 _builtins = {}
 
@@ -122,7 +126,7 @@ def _refresh():
     with _lock:
         if _cache["key"] == key:
             return _cache
-        enabled, known, manifests, external = {}, {}, {}, {}
+        enabled, known, manifests, external, cloud = {}, {}, {}, {}, {}
         for agent, ready in zip(BUILTIN_AGENTS, signed):
             module = builtin(agent)
             known[agent] = (module.MANIFEST["label"], None)
@@ -144,11 +148,11 @@ def _refresh():
             manifests[harness["id"]] = harness
             if row["enabled"]:
                 try:
-                    target = external if "externalRun" in harness else enabled
+                    target = external if "externalRun" in harness else cloud if "cloud" in harness else enabled
                     target[harness["id"]] = load(row["root"], harness["module"])
                 except Exception as error:  # a broken package must not take core down
                     print("application plugin %s: %s" % (row["id"], error), file=sys.stderr)
-        _cache.update(key=key, enabled=enabled, known=known, manifests=manifests, external=external)
+        _cache.update(key=key, enabled=enabled, known=known, manifests=manifests, external=external, cloud=cloud)
         return _cache
 
 
@@ -162,17 +166,24 @@ def enabled():
     return dict(_refresh()["enabled"])
 
 
-def chat_modules():
-    """Harness modules that format saved transcripts: enabled packages plus
-    every built-in agent, even while its CLI is signed out."""
-    modules = dict(_refresh()["enabled"])
-    for agent in BUILTIN_AGENTS:
-        modules.setdefault(agent, builtin(agent))
-    return tuple(modules.values())
+def readers():
+    """``enabled()``, plus each enabled cloud harness, which launches nothing here."""
+    cache = _refresh()
+    return {**cache["enabled"], **cache["cloud"]}
+
+
+def reader(agent):
+    """The module that reads a run ``agent`` worked on, or None."""
+    return None if agent in CORE_AGENTS else readers().get(agent)
+
+
+def chat_module(agent):
+    """Use the run's own tool format, even for a signed-out built-in agent."""
+    return builtin(agent) or reader(agent)
 
 
 def get(agent):
-    """The enabled harness module for a plugin agent, or None."""
+    """The harness module that launches a plugin agent's turns, or None."""
     return None if agent in CORE_AGENTS else _refresh()["enabled"].get(agent)
 
 
@@ -220,11 +231,19 @@ def manifest(agent):
     return _refresh()["manifests"].get(agent)
 
 
+def takes_whole_runs(agent):
+    """Whether ``agent`` runs in its own cloud and never takes a turn here."""
+    return isinstance(agent, str) and "cloud" in (manifest(agent) or {})
+
+
 def local_mode(agent, model):
-    """(core agent, core model) that a cloud harness's mode runs, or None when
-    ``model`` is not one of its modes or runs on no core agent."""
-    for mode in (manifest(agent) or {}).get("modes") or ():
-        if isinstance(mode, dict) and mode.get("id") == model and mode.get("agent") in CORE_AGENTS:
+    """(core agent, core model) that a cloud harness's mode names, its first
+    mode when ``model`` is None. None for any other agent or model."""
+    if not takes_whole_runs(agent):
+        return None
+    model = canonical_model({"agent": agent, "model": model})["model"]
+    for mode in manifest(agent).get("modes") or ():
+        if isinstance(mode, dict) and model in (None, mode.get("id")) and mode.get("agent") in CORE_AGENTS:
             return mode["agent"], mode.get("model")
     return None
 
@@ -238,6 +257,8 @@ def refusal(agent):
     entry = _refresh()["known"].get(agent) if isinstance(agent, str) else None
     if entry and external_runner(agent):
         return "Start %s from the project composer." % entry[0]
+    if takes_whole_runs(agent):
+        return "%s takes whole runs. Choose it in the composer's Run on menu, or pick another agent." % entry[0]
     if entry:
         return "%s needs the %s plugin. Enable it in Settings → Plugins." % entry
     return "unknown agent"

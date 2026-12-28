@@ -14,11 +14,14 @@ nothing. Commits the turn brought in from the branch it builds on are not its
 edits. ``scope="branch"`` diffs ``buildBaseCommit`` against the current
 checkout tree. When a headless turn finishes, and at Ship, ``record_turn_diff``
 saves what the panel shows as ``last.patch``, so settled and merged runs retain
-it after their worktree is removed.
+it after their worktree is removed. Only a completed reply can also produce
+a version in turn_versions. Never use a live or last-change fallback for it.
 """
 from __future__ import annotations
 
 import collections
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -33,7 +36,9 @@ import time
 
 import collision_radar
 import run_files
+import run_search
 import session_identity
+import stat_cache
 
 STATE_DIR = ".turn-diff"
 BASE_FILE = "base.json"
@@ -157,10 +162,18 @@ def summarize_patch_file(patch_path: str) -> tuple[list[dict], int, str] | None:
     try:
         with open(patch_path, "rb") as handle:
             for raw_line in handle:
+                # Inside a hunk only a new file header can change parser state.
+                if in_hunk and raw_line[0] != ord("d"):
+                    if raw_line[0] == ord("+"):
+                        current["additions"] += 1
+                    elif raw_line[0] == ord("-"):
+                        current["deletions"] += 1
+                    continue
                 line = raw_line[:-1] if raw_line.endswith(b"\n") else raw_line
                 head = _SUMMARY_DIFF_HEAD.match(line)
-                if head:
-                    path_bytes = head.group(1)
+                quoted = run_search._git_header_paths(line) if line.startswith(b'diff --git "') else None
+                if head or quoted:
+                    path_bytes = head.group(1) if head else quoted.encode()
                     current = {
                         "path": path_bytes.decode("utf-8", errors="replace"),
                         "additions": 0,
@@ -174,6 +187,8 @@ def summarize_patch_file(patch_path: str) -> tuple[list[dict], int, str] | None:
                 elif current is None:
                     continue
                 elif not in_hunk and line.startswith(b"deleted file mode"):
+                    if current["path"].rsplit("/", 1)[-1].lower() == "readme.md":
+                        current["deleted"] = True
                     if "media" in current and _SUMMARY_DELETED_MODE.match(line):
                         current["removed"] = True
                     else:
@@ -184,10 +199,6 @@ def summarize_patch_file(patch_path: str) -> tuple[list[dict], int, str] | None:
                         current["blob"] = blob.group(1).decode("ascii")
                 elif line.startswith(b"@@"):
                     in_hunk = True
-                elif in_hunk and line.startswith(b"+"):
-                    current["additions"] += 1
-                elif in_hunk and line.startswith(b"-"):
-                    current["deletions"] += 1
     except OSError:
         return None
     for entry in files:
@@ -208,85 +219,77 @@ def patch_summary(run_dir: str) -> tuple[list[dict], int, str] | None:
 _HTML_DOC = re.compile(r"\.html?$", re.I)
 _TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)\.[^/]+$", re.I)
 _DOCUMENT_HEAD = re.compile(rb"^[+ ]\s*<(?:!doctype\s+html|html[\s>])", re.I)
-_HTML_DOCS_CACHE: collections.OrderedDict[tuple[object, ...], list[str]] = collections.OrderedDict()
 
 
-def _whole_documents(patch_path: str) -> set[str]:
-    """Paths whose diff shows a document's opening ``<!doctype html>`` or
-    ``<html>`` line, which a template or partial never has."""
-    found, current = set(), None
+def _read_html_docs(patch_path: str) -> tuple[list[str], list[str]]:
+    """Find whole HTML pages and the subset the branch added in one pass.
+
+    The run list needs neither line counts nor media details. A single
+    non-test app file rules out a document run, regardless of patch size.
+    """
+    docs, added = [], []
+    current = None
+    in_hunk = whole = wrote = False
     with open(patch_path, "rb") as handle:
-        for raw_line in handle:
-            head = _SUMMARY_DIFF_HEAD.match(raw_line.rstrip(b"\n"))
-            if head:
-                current = head.group(1).decode("utf-8", errors="replace")
-            elif current and current not in found and _DOCUMENT_HEAD.match(raw_line):
-                found.add(current)
-    return found
+        for line in handle:
+            if line.startswith(b"diff --git "):
+                if current and not (whole and wrote):
+                    return [], []
+                current = None
+                head = _SUMMARY_DIFF_HEAD.match(line)
+                if not head:
+                    # A quoted test can be ignored. Never offer a document
+                    # action on an unrecognised or ambiguous header.
+                    quoted = run_search._git_header_paths(line) if line.startswith(b'diff --git "') else None
+                    if quoted and _TEST_FILE.search(quoted):
+                        continue
+                    return [], []
+                path = head.group(1).decode("utf-8", errors="replace")
+                if _TEST_FILE.search(path):
+                    continue
+                if not _HTML_DOC.search(path) or path.rsplit("/", 1)[-1].lower() in ("index.html", "index.htm"):
+                    return [], []
+                current = path
+                docs.append(path)
+                in_hunk = whole = wrote = False
+            elif current:
+                if not in_hunk:
+                    if line.startswith(b"new file mode "):
+                        added.append(current)
+                    elif line.startswith(b"deleted file mode "):
+                        return [], []
+                    elif line.startswith(b"@@"):
+                        in_hunk = True
+                else:
+                    wrote = wrote or line.startswith(b"+")
+                    whole = whole or bool(_DOCUMENT_HEAD.match(line))
+    if current and not (whole and wrote):
+        return [], []
+    return docs, added
 
 
-def _new_files(patch_path: str) -> set[str]:
-    """Paths the patch adds (``new file mode``), not ones the base had."""
-    found, current = set(), None
-    with open(patch_path, "rb") as handle:
-        for raw_line in handle:
-            head = _SUMMARY_DIFF_HEAD.match(raw_line.rstrip(b"\n"))
-            if head:
-                current = head.group(1).decode("utf-8", errors="replace")
-            elif current and raw_line.startswith(b"new file mode"):
-                found.add(current)
-    return found
+_HTML_DOCS_CACHE = stat_cache.FileCache(_read_html_docs, limit=_PATCH_SUMMARY_MAX)
 
 
-def new_html_docs(run_dir: str) -> list[str]:
-    """The run's HTML documents (``html_docs``) that its branch added. Only
-    these may be renamed or deleted from the run header: the base already
-    had the others, and a rename or deletion of one makes the diff an edit
-    of the base, which ``html_docs`` no longer counts as documents."""
-    docs = html_docs(run_dir)
-    if not docs:
-        return []
+def html_documents(run_dir: str) -> tuple[list[str], list[str]]:
+    """Both lists must describe the same patch, even when it is replaced."""
+    path = os.path.join(run_dir, "diff.patch")
     try:
-        added = _new_files(os.path.join(run_dir, "diff.patch"))
+        key, (docs, added) = _HTML_DOCS_CACHE.read_with_key(path)
+        if docs and key != stat_cache.file_key(path):
+            return [], []
     except OSError:
-        return []
-    return [path for path in docs if path in added]
+        return [], []
+    return list(docs), list(added)
 
 
 def html_docs(run_dir: str) -> list[str]:
-    """The HTML documents a run made: its diff's paths when, tests aside,
-    every file it changed is a whole ``.html`` document it wrote into (none
-    deleted) and none is an ``index.html``, which is an app's page and wants
-    QA. A diff that also touches code, styles, templates or anything else is
-    an app change, so this is empty for it."""
-    summary = patch_summary(run_dir)
-    if summary is None:
-        return []
-    files, _size, etag = summary
-    patch_path = os.path.join(run_dir, "diff.patch")
-    key = (patch_path, etag)
-    cached = _cached(_HTML_DOCS_CACHE, key)
-    if cached is not None:
-        return list(cached)
-    docs = []
-    for entry in files:
-        path = entry.get("path") or ""
-        if _TEST_FILE.search(path):
-            continue
-        name = path.rsplit("/", 1)[-1].lower()
-        if not _HTML_DOC.search(path) or name in ("index.html", "index.htm") or not entry.get("additions"):
-            docs = []
-            break
-        docs.append(path)
-    if docs:
-        try:
-            whole = _whole_documents(patch_path)
-        except OSError:
-            whole = set()
-        if not whole.issuperset(docs):
-            docs = []
-    _remember(_HTML_DOCS_CACHE, _PATCH_SUMMARY_MAX, key, docs)
-    return list(docs)
+    return html_documents(run_dir)[0]
+
+
+def new_html_docs(run_dir: str) -> list[str]:
+    """Only documents added by the branch can be renamed or deleted."""
+    return html_documents(run_dir)[1]
 
 
 def _cached(cache: collections.OrderedDict, key):
@@ -324,17 +327,60 @@ def _read_meta(run_dir: str) -> dict:
     return session_identity.restore_launch_identity(raw, run_dir)
 
 
+_LOCAL = ContextVar("local_diff", default=None)
+
+
+@contextmanager
+def local_only(objects=None):
+    """Scope automatic preview reads to local objects, including nested Git calls."""
+    token = _LOCAL.set({None: objects})
+    try:
+        yield
+    finally:
+        _LOCAL.reset(token)
+
+
+def _offline_args(cwd, args, env):
+    options = _LOCAL.get()
+    if cwd in options:
+        return [*options[cwd], *args]
+    flags = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
+             "-c", "submodule.recurse=false"]
+    # Even status may clean a file to compare it to the index. Do not
+    # invoke installed filters (for example Git LFS) for an automatic view.
+    names = subprocess.run(
+        ["git", "-C", cwd, *flags, "config", "-z", "--name-only", "--get-regexp",
+         r"^filter\..*\.(clean|process|required)$"],
+        env=env, capture_output=True, timeout=5)
+    if names.returncode not in (0, 1):
+        raise ValueError("Cannot check Git filters")
+    for key in names.stdout.split(b"\0"):
+        if key:
+            flags += ["-c", os.fsdecode(key) + ("=false" if key.endswith(b".required") else "=")]
+    options[cwd] = flags
+    return [*flags, *args]
+
+
 def _git_bytes(cwd: str, args: list[str], *, extra_env: dict[str, str] | None = None,
                optional_locks: bool = False, timeout: int = 15,
-               ok_codes: tuple[int, ...] = (0,)) -> bytes | None:
+               ok_codes: tuple[int, ...] = (0,), stdin: bytes | None = None) -> bytes | None:
     env = dict(os.environ)
+    if _LOCAL.get() is not None:
+        env = {key: value for key, value in env.items() if not key.startswith("GIT_")}
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_TERMINAL_PROMPT="0")
+        if objects := _LOCAL.get()[None]:
+            env["GIT_OBJECT_DIRECTORY"] = objects
     if not optional_locks:
         env["GIT_OPTIONAL_LOCKS"] = "0"
     if extra_env:
         env.update(extra_env)
     try:
+        if _LOCAL.get() is not None:
+            args = _offline_args(cwd, args, env)
         result = subprocess.run(
             ["git", "-C", cwd, *args],
+            input=stdin,
             capture_output=True,
             env=env,
             timeout=timeout,
@@ -412,6 +458,7 @@ def _resolve_commit_tree(cwd: str, info: _RepoInfo | None, spec: str) -> tuple[s
     if not isinstance(spec, str) or not HEX_OID.fullmatch(spec):
         return None
     scope_id: tuple[object, ...] = info.common_id if info is not None else (cwd,)
+    scope_id = (*scope_id, _LOCAL.get() is not None)
     key = (*scope_id, spec.lower())
     cached = _cached(_COMMIT_TREE_CACHE, key)
     if cached is not None:
@@ -562,7 +609,7 @@ def _probe_live_checkout(meta: dict, *, max_age: float = 0.0) -> _LiveProbe | No
     if info is None:
         return None
 
-    meta_sig = (wanted, dedicated, real_cwd)
+    meta_sig = (wanted, dedicated, real_cwd, _LOCAL.get() is not None)
     if max_age > 0.0:
         cached = _cached(_LIVE_PROBE_CACHE, info.repo_id)
         if (cached is not None and cached.meta_sig == meta_sig
@@ -575,8 +622,13 @@ def _probe_live_checkout(meta: dict, *, max_age: float = 0.0) -> _LiveProbe | No
     # --porcelain=v2 --branch --untracked-files=all folds branch verification,
     # HEAD resolution, and per-file untracked fingerprinting (including files
     # inside newly created untracked directories) into a single git subprocess.
-    porcelain = _git_bytes(real_cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
+    status = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
+    if _LOCAL.get() is not None:
+        status.append("--ignore-submodules=all")
+    porcelain = _git_bytes(real_cwd, status)
     if porcelain is None:
+        if _LOCAL.get() is not None:
+            raise ValueError("Could not inspect the live checkout")
         return None
     current, head, clean, sig_items = _parse_porcelain_v2(real_cwd, porcelain)
     if dedicated:
@@ -591,7 +643,7 @@ def _probe_live_checkout(meta: dict, *, max_age: float = 0.0) -> _LiveProbe | No
         branch=current,
         head=head,
         clean=clean,
-        sig=(head, sig_items) if head else None,
+        sig=(head, sig_items, _LOCAL.get() is not None) if head else None,
         dirty_paths=dirty_paths,
     )
     fast_sig = _live_probe_fast_sig(real_cwd, info, current, dirty_paths)
@@ -663,7 +715,9 @@ def _branch_base(cwd: str, meta: dict, tip: str = "HEAD", *, info: _RepoInfo | N
     return None
 
 
-def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None) -> tuple[str, str] | None:
+def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None,
+                             fresh: bool = False, paths: tuple[str, ...] | None = None,
+                             removed: tuple[str, ...] = (), omitted: tuple[str, ...] = ()) -> tuple[str, str] | None:
     """Return ``(head_commit, tree_oid)`` representing the checkout's current
     state, including staged, unstaged, and untracked non-ignored files."""
     if not probe.head:
@@ -677,7 +731,8 @@ def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None) -
 
     sig = probe.sig
     cache_key = info.repo_id
-    if pin_ref is None and sig is not None:
+    cacheable = paths is None and sig is not None and _LOCAL.get() is None
+    if not fresh and pin_ref is None and cacheable:
         cached = _cached(_TREE_CACHE, cache_key)
         if cached is not None and cached[0] == sig and _tree_exists(cwd, info, cached[1]):
             return head, cached[1]
@@ -685,18 +740,41 @@ def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None) -
     src_index = info.index_path
     with tempfile.TemporaryDirectory(prefix="orc-turn-diff-") as tmpdir:
         tmp_index = os.path.join(tmpdir, "index")
-        if src_index and os.path.isfile(src_index):
+        if paths is None and src_index and os.path.isfile(src_index):
             try:
                 shutil.copy2(src_index, tmp_index)
             except OSError:
-                pass
+                return None
         env = {"GIT_INDEX_FILE": tmp_index}
         if not os.path.isfile(tmp_index):
             if _git_bytes(cwd, ["read-tree", head], extra_env=env, optional_locks=True) is None:
                 return None
-        if _git_bytes(cwd, ["add", "-A"], extra_env=env, optional_locks=True, timeout=30) is None:
-            resolved = _resolve_commit_tree(cwd, info, head)
-            return (head, resolved[1]) if resolved else None
+        if paths is None:
+            staged = _git_bytes(cwd, ["add", "-A"], extra_env=env, optional_locks=True, timeout=30)
+        else:
+            # Overlay selected paths on HEAD. The user's index can have
+            # unrelated unmerged entries, which would prevent write-tree.
+            if removed:
+                deleted = b"".join(os.fsencode(p) + b"\0" for p in removed)
+                if _git_bytes(cwd, ["update-index", "--force-remove", "-z", "--stdin"],
+                              extra_env=env, optional_locks=True, stdin=deleted) is None:
+                    return None
+            data = b"".join(os.fsencode(p) + b"\0" for p in paths)
+            staged = _git_bytes(cwd, ["update-index", "--add", "--replace", "--remove", "-z", "--stdin"],
+                                extra_env=env, optional_locks=True, timeout=30, stdin=data)
+        if staged is None:
+            # Using HEAD here would quietly discard edits from a dirty checkout.
+            return None
+        # A private preview index needs the names of files beyond its
+        # byte budget so Git won't report them as deleted or renamed.
+        if omitted and paths is not None and _LOCAL.get() is not None:
+            marker = _git_bytes(cwd, ["hash-object", "-w", "--stdin"], stdin=b"\0orc:omitted\0")
+            if not marker:
+                return None
+            records = b"".join(b"100644 " + marker.strip() + b"\t" + os.fsencode(p) + b"\0" for p in omitted)
+            if _git_bytes(cwd, ["update-index", "--add", "--replace", "-z", "--index-info"],
+                          extra_env=env, optional_locks=True, stdin=records) is None:
+                return None
         tree = _git_text(cwd, ["write-tree"], extra_env=env, optional_locks=True)
         if not tree:
             return None
@@ -712,7 +790,7 @@ def _working_tree_from_probe(probe: _LiveProbe, *, pin_ref: str | None = None) -
         if commit:
             _git_bytes(cwd, ["update-ref", f"refs/orc/turn-base/{safe}", commit], optional_locks=True)
 
-    if sig is not None:
+    if cacheable:
         _remember(_TREE_CACHE, TREE_CACHE_MAX, cache_key, (sig, tree))
     return head, tree
 
@@ -894,17 +972,14 @@ def capture_turn_base(run_dir: str, meta: dict | None = None) -> TurnBase | None
     }, shown)
 
 
-def commit_turn_base(run_dir: str, base: TurnBase | None) -> bool:
+def commit_turn_base(run_dir: str, base: TurnBase | None, *, turn: int | None = None) -> bool:
     if not isinstance(base, TurnBase):
         return False
     state_dir = os.path.join(run_dir, STATE_DIR)
-    payload = (json.dumps(base.record, indent=2) + "\n").encode("utf-8")
+    record = {**base.record, 'turn': turn} if turn else base.record
+    payload = (json.dumps(record, indent=2) + "\n").encode("utf-8")
     return (_atomic_write_bytes(os.path.join(state_dir, PREVIOUS_PATCH_FILE), base.shown)
             and _atomic_write_bytes(os.path.join(state_dir, BASE_FILE), payload))
-
-
-def record_turn_base(run_dir: str, meta: dict | None = None) -> bool:
-    return commit_turn_base(run_dir, capture_turn_base(run_dir, meta))
 
 
 def _read_turn_base(run_dir: str) -> dict | None:
@@ -1181,6 +1256,9 @@ def _read_diff_resolved(run_dir: str, resolved: dict, *, scope: str,
 # ui/js/text-preview.js. A patch over it is cut there, mid-file.
 PANEL_BYTES = 8 * 1024 * 1024
 PANEL_OMITTED = b"Orc-Omitted: "
+PANEL_GENERATED = b"Orc-Generated\n"
+_SAME_PATH_HEAD = re.compile(rb'diff --git a/([^\t\r\n"]+) b/\1\n')
+_RENAMED_HEAD = re.compile(rb'diff --git a/.+\n(?:(?:old mode|new mode|similarity|dissimilarity|rename from|copy from) .+\n)*(?:rename|copy) to ([^"\n]+)\n')
 
 
 def _panel_sections(patch: bytes) -> list[bytes]:
@@ -1202,9 +1280,11 @@ def _panel_sections(patch: bytes) -> list[bytes]:
 
 
 def _without_binary(section: bytes) -> bytes:
-    binary = section.find(b"\nGIT binary patch\n")
+    # A binary marker can only count before the first hunk. Include the
+    # newline ending the header, but never scan the text of the changes.
     hunk = section.find(b"\n@@ ")
-    if binary == -1 or (hunk != -1 and hunk < binary):
+    binary = section.find(b"\nGIT binary patch\n", 0, hunk + 1 if hunk != -1 else None)
+    if binary == -1:
         return section
     return section[:binary + 1] + b"Binary files differ\n"
 
@@ -1218,27 +1298,56 @@ def _without_hunks(section: bytes) -> bytes | None:
         len(body) - 1, body.count(b"\n+"), body.count(b"\n-"))
 
 
+def _section_path(section: bytes) -> bytes | None:
+    """The path a section's header names, or None when Git quoted it."""
+    head = _SAME_PATH_HEAD.match(section) or _RENAMED_HEAD.match(section)
+    return head.group(1) if head else None
+
+
+def _generated_paths(meta: dict, paths: list[bytes]) -> set[bytes]:
+    """Which of ``paths`` the repository's ``.gitattributes`` marks
+    ``linguist-generated``, the mark GitHub folds a file for. A settled run's
+    worktree is gone, so its repository answers instead."""
+    checkouts = (meta.get("repoPath"), meta.get("mainRepoPath"))
+    cwd = next((path for path in checkouts if isinstance(path, str) and os.path.isdir(path)), None)
+    if not cwd or not paths:
+        return set()
+    out = _git_bytes(cwd, ["check-attr", "-z", "--stdin", "linguist-generated"],
+                     stdin=b"".join(path + b"\0" for path in paths))
+    fields = (out or b"").split(b"\0")
+    return {path for path, value in zip(fields[::3], fields[2::3]) if value in (b"set", b"true")}
+
+
 def panel_etag(snapshot: DiffSnapshot) -> str:
     return snapshot.etag[:-1] + ':panel"'
 
 
-def panel_patch(snapshot: DiffSnapshot) -> DiffSnapshot:
+def panel_patch(snapshot: DiffSnapshot, meta: dict | None = None) -> DiffSnapshot:
     """``snapshot`` as the side panel draws it: every changed file listed
     inside the bytes the panel reads. A binary file keeps its header and one
     ``Binary files differ`` line in place of its encoded content. If the patch
     is still over ``PANEL_BYTES``, the files with the most changed text give
     up their hunks, largest first, until it fits: each keeps its header and an
-    ``Orc-Omitted:`` line carrying the size and line counts left out. The
-    download keeps the whole patch."""
+    ``Orc-Omitted:`` line carrying the size and line counts left out. A file
+    the repository of ``meta`` marks as generated gets an ``Orc-Generated``
+    line under its ``diff --git`` line. The download keeps the whole patch."""
     sections = [_without_binary(section) for section in _panel_sections(snapshot.patch)]
+    named = {index: path for index, section in enumerate(sections) if (path := _section_path(section))}
+    generated = _generated_paths(meta or {}, list(named.values()))
+    if generated:
+        for index, path in named.items():
+            if path in generated:
+                head, body = sections[index].split(b"\n", 1)
+                sections[index] = head + b"\n" + PANEL_GENERATED + body
     total = sum(map(len, sections))
-    for index in sorted(range(1, len(sections)), key=lambda at: len(sections[at]), reverse=True):
-        if total <= PANEL_BYTES:
-            break
-        omitted = _without_hunks(sections[index])
-        if omitted is not None:
-            total -= len(sections[index]) - len(omitted)
-            sections[index] = omitted
+    if total > PANEL_BYTES:
+        for index in sorted(range(1, len(sections)), key=lambda at: len(sections[at]), reverse=True):
+            omitted = _without_hunks(sections[index])
+            if omitted is not None:
+                total -= len(sections[index]) - len(omitted)
+                sections[index] = omitted
+                if total <= PANEL_BYTES:
+                    break
     return DiffSnapshot(patch=b"".join(sections), etag=panel_etag(snapshot))
 
 
@@ -1247,6 +1356,35 @@ def read_diff(run_dir: str, meta: dict | None = None, *, scope: str = "turn", ma
     mutating ``run_dir``."""
     resolved = _read_meta(run_dir) if meta is None else meta
     return _read_diff_resolved(run_dir, resolved, scope=scope, max_age=max_age)
+
+
+def tracked_source_excerpt(run_dir: str, meta: dict, limit: int) -> tuple[bytes, bool]:
+    """Keep untracked files, binary payloads and private configuration out of model context."""
+    probe = _probe_live_checkout(meta, max_age=2.0)
+    if probe:
+        base = _branch_base(probe.cwd, meta, probe.head, info=probe.info) if probe.head else None
+        if not base:
+            return b"", False
+        # Unlike the Files panel's full diff, this never stages untracked files
+        # in a temporary index, nor writes Git objects to the checkout.
+        patch = _git_bytes(probe.cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                                      "--no-color", base[0], "--"]) or b""
+    else:
+        patch = _settled_branch(run_dir, meta, _repo_branch_tip(meta)).patch
+    excerpt = bytearray()
+    for section in _panel_sections(patch)[1:]:
+        header = section.partition(b"\n")[0]
+        match = re.fullmatch(rb"diff --git a/([\w/-][\w./-]*) b/\1", header)
+        if not match or b"\n@@ " not in section or b"\nGIT binary patch\n" in section:
+            continue
+        path = match[1].lower()
+        if (b"/." in path or re.search(rb"secret|credential|password|private[-_]?key|\.env\b", path)
+                or not re.search(rb"\.(?:[cm]?[jt]sx?|vue|svelte|html|s?css|py|rb|php|sh|go|rs|swift|m[m]?|[ch](?:pp)?|cs|java|kt|dart|sql)$", path)):
+            continue
+        excerpt.extend(section[:limit - len(excerpt)])
+        if len(excerpt) >= limit:
+            break
+    return bytes(excerpt), len(excerpt) < len(patch)
 
 
 def branch_has_changes(run_dir: str, meta: dict | None = None) -> bool | None:

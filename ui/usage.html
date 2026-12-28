@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Usage · Orc</title>
+<script src="/app-plugin-state.js"></script>
+<script>window.ORC_HOST_THEME = null;</script>
+<script src="/theme-prepaint.js"></script>
+<link rel="stylesheet" href="/shell-base.css">
+<link rel="stylesheet" href="/run-sidebar.css">
+<link rel="stylesheet" href="/provider-usage.css">
+<link rel="stylesheet" href="/app-plugin-themes.css">
+</head>
+<body class="usage-window">
+<main id="sidebar-usage" aria-label="Subscription usage">
+  <button type="button" class="usage-pop-in" title="Return usage to the sidebar">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 7v7h7M21 3 10 14"/></svg>
+    Pop back in
+  </button>
+  <div data-usage-summary>Waiting for Orc…</div>
+</main>
+<script type="module">
+const native = window.webkit?.messageHandlers?.orcFloatingPanel;
+const panel = document.querySelector('main');
+const summary = panel.querySelector('[data-usage-summary]');
+const button = panel.querySelector('button');
+function display(data) {
+  if (data?.type !== 'usage') return;
+  summary.classList.toggle('usage-dense', data.dense);
+  summary.innerHTML = data.html;
+}
+if (native) {
+  document.body.classList.add('native');
+  window.addEventListener('orc-floating-panel', event => display(event.detail));
+  new ResizeObserver(() => {
+    const width = 320, height = panel.offsetHeight;
+    native.postMessage({ action: 'resize', width, height });
+    native.postMessage({ action: 'setDragRect', x: 0, y: 0, width, height });
+  }).observe(panel);
+  button.onclick = () => native.postMessage({ action: 'event', type: 'dock' });
+  native.postMessage({ action: 'event', type: 'ready' });
+} else {
+  window.addEventListener('message', event => {
+    if (window.opener && event.source === window.opener && event.origin === location.origin) display(event.data);
+  });
+  button.onclick = () => {
+    window.opener?.focus();
+    window.close();
+  };
+  window.opener?.postMessage({ type: 'ready' }, location.origin);
+}
+</script>
+</body>
+</html>

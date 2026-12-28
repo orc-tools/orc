@@ -40,7 +40,7 @@
    open over the notes. */
 .nc-notes {
   position: relative; z-index: 0; flex: 1 0 auto; width: 100%;
-  min-height: max(320px, 46vh); margin: 10px 0 32px; border-radius: 18px;
+  margin: 10px 0 32px; border-radius: 18px;
 }
 .nc-note-landing {
   position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
@@ -64,8 +64,8 @@
   background: color-mix(in srgb, var(--red) 10%, var(--panel)); color: var(--red-text); font-size: 12.5px;
 }
 .nc-notes-broken[hidden] { display: none; }
-/* Evals and Design panels take the board's place while the composer builds one. */
-#new-view:is([data-evals], [data-design]) :is(.nc-notes, .nc-note-tools) { display: none; }
+/* The Evals panel takes the board's place while the composer builds one. */
+#new-view[data-evals] :is(.nc-notes, .nc-note-tools) { display: none; }
 /* On a wide screen the handout has the bottom left corner, so the link takes
    the right one. */
 .nc-offline-link {
@@ -76,7 +76,7 @@
 .nc-offline-link:hover { color: var(--accent-text); }
 .nc-offline-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 @media (display-mode: standalone), (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .nc-offline-link { display: inline-block; }
+  .nc-offline-link { display: inline-flex; align-items: center; }
 }
 /* While Orc answers and nothing waits on this device, the link is hidden. */
 .nc-offline-link[hidden] { display: none; }
@@ -349,6 +349,35 @@
 }
 .nc-note-when:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  /* Let the native date picker keep its 16px text, without iOS imposing a
+     minimum content width plus padding. Only the open reminder spreads out:
+     the board still places and saves the original piece of paper. */
+  .nc-note-when { -webkit-appearance: none; appearance: none; height: 44px; }
+  .nc-note-when-row { margin-right: 14px; } /* Clear the folded resize handle. */
+  .nc-note.is-editing:has(.nc-note-when):not(.is-dragging, .is-resizing) {
+    left: 0 !important; right: 0; margin-inline: auto; min-width: min(100%, 288px);
+    min-height: calc(172px + var(--image-room, 0px));
+  }
+  /* Leave both lines and the picker intact even with a full image strip. */
+  .nc-note.is-editing:has(.nc-note-images) { --image-room: 98px; min-height: 196px; }
+  .nc-note-editor { min-height: 44px; line-height: 22px; }
+  /* Measure the writing lines at rest, not halfway through the landing tilt. */
+  :root[data-phone-keyboard] .nc-note.is-editing { animation: none; transition: none; }
+}
+/* A landscape keyboard can leave just 56px below New's toolbar. Put the two
+   fields on the same line so setting the time needs no scroll or blur. */
+@media (min-width: 520px) and (max-height: 500px) {
+  :root[data-phone-keyboard] .nc-note.is-editing:has(.nc-note-when):not(.is-dragging, .is-resizing) {
+    min-width: min(100%, 600px);
+  }
+  :root[data-phone-keyboard] .nc-note:not(.is-dragging, .is-resizing) .nc-note-paper:has(.nc-note-when) {
+    display: grid; grid-template-columns: minmax(0, 1fr) 248px; grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: 16px;
+  }
+  :root[data-phone-keyboard] .nc-note-when-row { grid-area: 1 / 2 / 3; margin: 0; gap: 6px; line-height: 20px; }
+}
+
 /* ---------- The note handout ---------- */
 
 /* The handout and New reminder sit side by side in the corner; a plugin that
@@ -361,23 +390,15 @@
 /* A small pad of notes, and one of reminders: press for a note at the next free
    spot, or drag one off it onto the board. */
 :is(.nc-handout, .nc-reminder-button) {
-  position: relative;
-  display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px 5px 8px;
-  border: 1px solid var(--control-border); border-radius: 999px; background: var(--panel);
-  color: var(--heading); font: inherit; font-size: 12px; font-weight: 550;
-  cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent;
-  transition: transform .15s ease-out, border-color .15s ease-out;
+  position: relative; cursor: grab; touch-action: none;
 }
-.nc-handout-note { flex: none; color: #202722; }
-.nc-reminder-icon { flex: none; }
+.nc-handout { --nc-corner-accent: var(--yellow); }
+.nc-reminder-button { --nc-corner-accent: var(--orange); }
+.nc-handout-note { color: #202722; }
 .nc-reminder-ears { fill: none; stroke: var(--orange); stroke-width: 2.2; stroke-linecap: round; }
 .nc-reminder-dial { fill: var(--orange); }
 .nc-reminder-hands { fill: none; stroke: var(--panel); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.nc-handout:hover { border-color: color-mix(in srgb, var(--yellow) 70%, var(--control-border)); transform: translateY(-1px); }
 :is(.nc-handout, .nc-reminder-button).is-peeling { cursor: grabbing; border-style: dashed; }
-:is(.nc-handout, .nc-reminder-button):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-:is(.nc-handout, .nc-reminder-button)[hidden] { display: none; }
-.nc-reminder-button:hover { border-color: color-mix(in srgb, var(--orange) 70%, var(--control-border)); transform: translateY(-1px); }
 /* While a note is dragged only the handout, turned bin, stays in the corner. */
 .nc-note-buttons:has(.is-trash) .nc-reminder-button { display: none; }
 /* While a saved note is dragged the pad turns into a trash drawer: it opens
@@ -407,7 +428,7 @@
   transform: rotate(-8deg) scale(.4); opacity: .8;
 }
 @media (prefers-reduced-motion: reduce) {
-  .nc-handout, .nc-handout:hover, .nc-handout-lid, .nc-reminder-button, .nc-reminder-button:hover { transition: none; transform: none; }
+  .nc-handout-lid { transition: none; transform: none; }
   .nc-handout.is-trash-hot, .nc-handout.is-trash-hot .nc-handout-lid { transform: none; }
 }
 
@@ -420,34 +441,30 @@
 .nc-note-tools { flex: none; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-note-tools {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    min-height: 32px; margin: 0 4px 10px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 0 4px 10px;
   }
   /* In the row they stack with the page, under the composer's start bar, so a
      menu the composer opens downward lies over them. */
   .nc-note-tools > .nc-offline-link { position: relative; inset: auto; z-index: auto; flex: none; }
   /* Static, so the bin below still pins to the view's corner. */
-  .nc-note-tools > .nc-note-buttons { position: static; z-index: auto; flex: none; }
+  .nc-note-tools > .nc-note-buttons { position: static; z-index: auto; flex: none; min-height: 44px; }
   .nc-note-buttons > * { box-shadow: none; }
-  /* Three pills are wider than a phone: New reminder keeps only its alarm clock
-     (its label stays its name), and on the narrowest screens the offline
-     link takes a line of its own. */
-  .nc-note-tools { flex-wrap: wrap; }
-  .nc-reminder-button { padding: 5px 8px; }
-  .nc-reminder-button .nc-handout-label {
-    position: absolute; width: 1px; height: 1px; overflow: hidden;
-    clip-path: inset(50%); white-space: nowrap;
-  }
   /* The link holds the right end by itself, so it stays put when the handout
      leaves the row to be the bin. */
   .nc-note-tools > .nc-offline-link { margin-left: auto; }
   /* A note dragged low on the board has scrolled the row away, so the bin
      comes back to the corner under the thumb for as long as the drag lasts.
-     The link keeps the row's height, so the board does not move. */
+     The buttons' box keeps its height, so the board does not move. */
   .nc-note-buttons > .nc-handout.is-trash {
     position: absolute; z-index: 3; left: 16px; bottom: max(12px, env(safe-area-inset-bottom));
     box-shadow: var(--float-shadow);
   }
+}
+/* Three pills are wider than a phone held upright, so the buttons keep a line to
+   themselves, during a drag too, and the offline link goes under them. */
+@media (max-width: 480px) {
+  .nc-note-tools > .nc-note-buttons { flex-basis: 100%; }
 }
 
 .nc-startbar .newconv-prompt::after {
@@ -467,7 +484,7 @@
 
 @media (forced-colors: active) {
   .nc-note-paper { border: 1px solid CanvasText; }
-  .nc-note:focus-visible, .nc-handout:focus-visible, .nc-reminder-button:focus-visible { outline-color: Highlight; }
+  .nc-note:focus-visible { outline-color: Highlight; }
   .nc-handout.is-trash-hot { outline: 2px solid Highlight; }
   .nc-reminder-ears { stroke: ButtonText; }
   .nc-reminder-dial { fill: ButtonText; }

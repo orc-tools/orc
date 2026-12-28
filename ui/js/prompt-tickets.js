@@ -6,7 +6,7 @@
 // draft then starts that meeting's prep run, and the typed text is the user's
 // note beside it. A meeting run takes no tickets, so the two never mix: adding
 // one kind replaces the other.
-import { CHAT_KEY, announce, esc, meetingBadgeLabel } from './core.js';
+import { CHAT_KEY, announce, esc, meetingBadgeLabel, runs, runsLoaded } from './core.js';
 import { reducedMotion } from './motion.js';
 import { lookForId, noteLook, ticketKey } from './tickets.js';
 
@@ -80,15 +80,22 @@ function badgeHtml(entry) {
   </span>`;
 }
 
-const MEETING_GLYPH = '<svg class="nc-ticket-badge-glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
-
-function meetingBadgeHtml(entry) {
-  const label = meetingBadgeLabel(entry);
-  return `<span class="nc-ticket-badge nc-meeting-badge" role="listitem" data-tint="cyan">
-    <a class="nc-ticket-badge-link" href="#calendar" data-calendar-meeting="${esc(entry.key)}" title="Show in Calendar">${MEETING_GLYPH}<span>${esc(label)}</span></a>
-    ${removeButton('Remove the meeting from the prompt')}
+// A badge that is the whole request: it names its thing in full, and a long name
+// ends in an ellipsis. `about` holds the attributes of its link, or of its plain
+// text when nothing opens from it.
+function wholeBadgeHtml(name, tint, glyph, label, removes, about) {
+  const tag = about.href ? 'a' : 'span';
+  const attributes = Object.entries(about).map(([key, value]) => ` ${key}="${esc(value)}"`).join('');
+  return `<span class="nc-ticket-badge nc-whole-badge nc-${name}-badge" role="listitem" data-tint="${tint}">
+    <${tag} class="nc-ticket-badge-link"${attributes}>${glyph}<span>${esc(label)}</span></${tag}>
+    ${removeButton(removes)}
   </span>`;
 }
+
+const MEETING_GLYPH = '<svg class="nc-ticket-badge-glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
+
+const meetingBadgeHtml = entry => wholeBadgeHtml('meeting', 'cyan', MEETING_GLYPH, meetingBadgeLabel(entry), 'Remove the meeting from the prompt',
+  { href: '#calendar', 'data-calendar-meeting': entry.key, title: 'Show in Calendar' });
 
 const PLAN_GLYPH = '<svg class="nc-ticket-badge-glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2" width="10" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
 
@@ -96,36 +103,20 @@ const FEEDBACK_GLYPH = '<svg class="nc-ticket-badge-glyph" viewBox="0 0 16 16" a
 
 const SYNC_GLYPH = '<svg class="nc-ticket-badge-glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6.5A5.3 5.3 0 0 0 3.6 5M3 9.5A5.3 5.3 0 0 0 12.4 11M3.4 2.5V5H6M12.6 13.5V11H10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-function feedbackBadgeHtml(entry) {
-  return `<span class="nc-ticket-badge nc-feedback-badge" role="listitem" data-tint="green">
-    <a class="nc-ticket-badge-link" href="#feedback/${encodeURIComponent(entry.id)}" title="Show this feedback">${FEEDBACK_GLYPH}<span>Feedback · ${esc(entry.title)}</span></a>
-    ${removeButton('Remove the feedback from the prompt')}
-  </span>`;
-}
-
-function planBadgeHtml(entry) {
-  const href = `#${encodeURIComponent(entry.runId)}/planning/planning.html`;
-  return `<span class="nc-ticket-badge nc-plan-badge" role="listitem" data-tint="accent">
-    <a class="nc-ticket-badge-link" href="${href}" data-run-ref="${esc(entry.runId)}" title="Open plan">${PLAN_GLYPH}<span>Plan: ${esc(entry.title)}</span></a>
-    ${removeButton('Remove plan context')}
-  </span>`;
-}
-
-function syncConflictBadgeHtml(entry) {
-  return `<span class="nc-ticket-badge nc-sync-badge" role="listitem" data-tint="yellow">
-    <span class="nc-ticket-badge-label" title="${esc((entry.files || []).join('\n'))}">${SYNC_GLYPH}<span>Sync conflict · ${esc(entry.title)}</span></span>
-    ${removeButton('Remove the sync conflict from the prompt')}
-  </span>`;
-}
-
+const feedbackBadgeHtml = entry => wholeBadgeHtml('feedback', 'green', FEEDBACK_GLYPH, `Feedback · ${entry.title}`, 'Remove the feedback from the prompt',
+  { href: `#feedback/${encodeURIComponent(entry.id)}`, title: 'Show this feedback' });
+const planBadgeHtml = entry => wholeBadgeHtml('plan', 'accent', PLAN_GLYPH, `Plan: ${entry.title}`, 'Remove plan context',
+  { href: `#${encodeURIComponent(entry.runId)}/planning/planning.html`, 'data-run-ref': entry.runId, title: 'Open plan' });
+const syncConflictBadgeHtml = entry => wholeBadgeHtml('sync', 'yellow', SYNC_GLYPH, `Sync conflict · ${entry.title}`, 'Remove the sync conflict from the prompt',
+  { title: (entry.files || []).join('\n') });
 // What sits in the plan context's place, one badge at a time: a plan, one
-// piece of feedback (the owner's Feedback page's Start work), or a conflict
-// that stopped a sync (Fix with Orc). `key` names the field that identifies it.
+// piece of feedback, or a conflict that stopped a sync.
+// `key` names the field that identifies it.
 const CONTEXT_KINDS = {
   plan: { key: 'runId', badge: planBadgeHtml, group: 'Plan context in this prompt', hint: 'Describe what to do with this plan…',
     added: entry => `Plan context for ${entry.title} added to the prompt.`, removed: 'Plan context removed from the prompt.' },
   feedback: { key: 'id', title: 'Feedback', badge: feedbackBadgeHtml, group: 'Feedback in this prompt', hint: 'Add anything extra for this feedback…',
-    added: () => 'Feedback added to the prompt. Type anything you want to add to it, then press Plan.', removed: 'Feedback removed from the prompt.' },
+    added: () => 'Feedback added to the prompt. Type anything you want to add to it, then start the run.', removed: 'Feedback removed from the prompt.' },
   'sync-conflict': { key: 'id', title: 'Conflict', badge: syncConflictBadgeHtml, group: 'Sync conflict in this prompt', hint: 'Add anything extra for this conflict…',
     added: () => 'Sync conflict added to the prompt. Type anything you want to add to it, then press Start.', removed: 'Sync conflict removed from the prompt.' },
 };
@@ -146,6 +137,9 @@ export function planContextPrompt(plan, instruction) {
   return `${text}\n\nPlan context (${plan.title}, run ${plan.runId}):\n\n${plan.markdown}`;
 }
 
+// Someone who has never started a run sees what one can sound like.
+const FIRST_RUN_HINT = 'Say what you want in your own words, like “a one-page site for my bakery with opening hours”';
+
 let placeholder = '';
 let agentPlaceholder;
 let promptLabel = '';
@@ -156,29 +150,39 @@ export function setAgentPlaceholder(value) {
   render();
 }
 
+function hintText() {
+  if (meeting) return 'Add anything extra for this meeting…';
+  if (planContext) return contextKind(planContext).hint;
+  if (agentPlaceholder) return agentPlaceholder;
+  if (linked.length) return `Add anything extra for ${linked.length === 1 ? 'this ticket' : 'these tickets'}…`;
+  return runsLoaded && !runs.length ? FIRST_RUN_HINT : placeholder;
+}
+
+// The run list can arrive after the prompt box, and says which hint it needs.
+globalThis.document?.addEventListener?.('orc:runs', () => {
+  if (textarea) textarea.placeholder = hintText();
+});
+
 function render() {
   if (!strip) return;
-  let badges, groupLabel, hint;
+  let badges, groupLabel;
   if (meeting) {
     badges = meetingBadgeHtml(meeting);
     groupLabel = 'Meeting in this prompt';
-    hint = 'Add anything extra for this meeting…';
   } else if (planContext) {
     const kind = contextKind(planContext);
     badges = kind.badge(planContext);
     groupLabel = kind.group;
-    hint = kind.hint;
   } else {
     badges = linked.map(badgeHtml).join('');
     groupLabel = 'Tickets in this prompt';
-    hint = agentPlaceholder || (linked.length ? `Add anything extra for ${linked.length === 1 ? 'this ticket' : 'these tickets'}…` : placeholder);
   }
   strip.innerHTML = badges;
   strip.hidden = !badges;
   strip.setAttribute('aria-label', groupLabel);
   strip.closest('.newconv-prompt')?.classList.toggle('has-tickets', !strip.hidden);
   textarea.setAttribute('aria-label', promptLabel);
-  textarea.placeholder = hint;
+  textarea.placeholder = hintText();
 }
 
 function badge(id) {

@@ -4,7 +4,8 @@
 // (ui/build_progress.py) and, when Chat has read it, the PR's own detail from
 // the Pull request panel (ui/run_pull_request.py: checks, commits and the
 // Zerohands review). It answers four questions, always in this order:
-// Pushed, Checks, Review and Deploy, and keeps everything else as History.
+// Pushed, Checks, Review and Deploy, with Main after Pushed while the branch
+// is behind its base, and keeps everything else as History.
 
 import { formatElapsed } from './chat-timeline.js';
 
@@ -64,6 +65,18 @@ export function buildTone(state) {
   if (['deployed', 'ready', 'success'].includes(state)) return 'ok';
   return BUILD_LIVE.has(state) && state !== 'waiting' ? 'live' : 'quiet';
 }
+// "2m 10s elapsed", and "about 3m left" while it runs and has an estimate.
+export function buildTimes(build, now = Date.now()) {
+  const elapsed = Math.max(0, (build.finished || now / 1000) - build.started);
+  const remaining = build.estimate - elapsed;
+  return { elapsed: `${formatElapsed(elapsed * 1000)} elapsed`,
+    left: BUILD_LIVE.has(build.state) && remaining > 0 ? `about ${Math.max(1, Math.round(remaining / 60))}m left` : '' };
+}
+// What the host last said: the step a build is on, or why it stopped. A build
+// that worked only repeats its title.
+export function buildLines(build) {
+  return buildTone(build.state) !== 'ok' && build.lines?.length ? build.lines : null;
+}
 export const CLOUDFLARE_DASHBOARD_URL = 'https://dash.cloudflare.com/?to=/:account/workers-and-pages';
 
 export function safeWebUrl(value) {
@@ -120,7 +133,11 @@ export function groupPullRequests(prUpdates = [], buildProgress = []) {
     const url = prUrlOf(item);
     if (url) cardFor(url, item.number);
   }
-  for (const item of sorted) cardFor(prUrlOf(item), item.number).items.push(item);
+  for (const item of sorted) {
+    const card = cardFor(prUrlOf(item), item.number);
+    if (item.kind === 'open-comments') card.comments = item;
+    else card.items.push(item);
+  }
   const leftover = [];
   for (const build of buildProgress) {
     const url = buildUrl(build);
@@ -203,19 +220,23 @@ export function landedBase(meta, url, detail) {
 
 // What the card's merge line says for an approved, open PR: ready, or the
 // first thing holding it back. null when there is no line to show. A merge
-// goes to main once the PR's own base (`from`) has `landed` there.
-function mergeState(detail, checks, review, unpushed, landed) {
+// goes to main once the PR's own base (`from`) has `landed` there. Comments no
+// one has answered (`asked`, their count in words) are part of the reason, but
+// do not hold the merge back alone.
+function mergeState(detail, checks, review, unpushed, landed, asked) {
   if (detail?.state !== 'open' || !prApproved(detail)) return null;
   const base = detail.baseBranch || 'the base branch';
-  const reason = detail.mergeable === 'CONFLICTING' || detail.mergeState === 'DIRTY' ? `Conflicts with ${base}`
-    : unpushed ? 'Commits not on the PR yet'
+  const reason = detail.mergeable === 'CONFLICTING' || detail.mergeState === 'DIRTY' || detail.base?.conflicts ? `Conflicts with ${base}`
+    : unpushed ? `${unpushed} to push`
       : checks.failed ? `${plural(checks.failed, 'check')} failed`
         : checks.running ? `${plural(checks.running, 'check')} still running`
           : review.live ? `${review.reviewerName} is still reviewing`
             : mergeUnsettled(detail) ? 'GitHub is still checking'
               : detail.mergeState === 'BEHIND' ? `The branch is behind ${base}`
                 : detail.mergeState === 'BLOCKED' ? 'GitHub is holding this merge' : '';
-  return { state: reason ? 'blocked' : 'ready', reason, base, head: detail.headOid || '',
+  const reasons = [reason, asked].filter(Boolean);
+  if (unpushed) reasons.reverse();
+  return { state: reason ? 'blocked' : 'ready', reason: reasons.join(' and '), ...(asked && { asked }), base, head: detail.headOid || '',
     ...(landed && { base: landed.to, from: landed.from }) };
 }
 
@@ -232,7 +253,7 @@ export function prNeedsWatch(card, detail, now = Date.now()) {
   return Boolean(reviewOpen || checksRunning || reviewLive(review, push, now));
 }
 
-// ---------- the four rows ----------
+// ---------- the rows ----------
 const shortReview = item => (item.text || '')
   .replace(/ has approved this\b/, ' approved')
   .replace(/ has requested changes\b/, ' requested changes')
@@ -241,7 +262,18 @@ const REVIEW_RANK = { changes: 5, comment: 3, 'github-discussion': 2, approved: 
 const reviewTone = item => (item.kind === 'changes' || item.address ? 'warn'
   : item.kind === 'approved' || item.kind === 'slack-approved' ? 'ok' : 'quiet');
 
-function pushedRow(card, detail, now) {
+// The comments waiting for an answer, in words: "2 comments to answer".
+const askedText = comments => (comments ? `${plural(comments.comments.length, 'comment')} to answer` : '');
+
+// Commits the PR lacks lead the row, with when it was last pushed to.
+function pushedRow(card, detail, unpushed, now) {
+  const row = lastPushRow(card, detail, now);
+  if (!unpushed || row?.tone === 'fail') return row;
+  return { name: 'Pushed', tone: 'warn', state: `${unpushed} not pushed yet`,
+    detail: [row?.at ? `last push ${clock(row.at, now)}` : ''], at: row?.at };
+}
+
+function lastPushRow(card, detail, now) {
   const push = card.items.findLast(item => PUSH_KINDS.has(item.kind));
   const body = card.items.findLast(item => item.kind === 'body-updated');
   const bodySince = at => (body && time(body.at) >= time(at) - 60_000 ? 'PR body updated' : '');
@@ -256,7 +288,7 @@ function pushedRow(card, detail, now) {
       state: info.already ? 'already on the PR' : `at ${clock(push.at, now)}`,
       detail: [info.replies ? `${plural(info.replies, 'reply', 'replies')} posted` : '',
         info.repliesLeft ? `${info.repliesLeft === 1 ? 'the reply waits' : 'the replies wait'} for Push comments` : '',
-        bodySince(push.at)],
+        info.merged ? `merged ${info.merged} in` : '', bodySince(push.at)],
       at: push.at };
   }
   if (push?.kind === 'replies-posted') {
@@ -272,6 +304,27 @@ function pushedRow(card, detail, now) {
   }
   if (body) return { name: 'Pushed', tone: 'ok', state: 'PR body updated', detail: [clock(body.at, now)], at: body.at };
   return null;
+}
+
+// How far the branch is behind the PR's base, and what conflicts with it
+// (ui/pr_base.py, which reads git, since GitHub never says "behind" for some
+// repositories and says UNKNOWN for a while after a push). No row while it is
+// up to date. `update` (updatePress in chat-pr-card.js) adds the button that
+// merges the base in; an approved PR gets it only for a conflict, since any
+// push withdraws the approval.
+function mainRow(detail, approved, update) {
+  const { base, behind, conflicts } = detail?.base || {};
+  if (!behind) return null;
+  const main = base === 'main' || base === 'master';
+  const row = { name: main ? 'Main' : 'Base' };
+  const far = `${plural(behind, 'commit')} behind${main ? '' : ` ${base}`}`;
+  if (update?.fixing) return { ...row, tone: 'live', state: `Fixing conflicts in ${plural(update.fixing, 'file')}`, detail: [far] };
+  if (update && (conflicts || !approved)) {
+    row.update = { label: main ? `Update from ${base}` : 'Update branch', pending: !!update.pending, blocker: update.blocker || '' };
+  }
+  return { ...row, error: update?.error,
+    ...(conflicts ? { tone: 'fail', state: `Conflicts in ${plural(conflicts, 'file')}`, detail: [far] }
+      : { tone: 'quiet', state: far, detail: [] }) };
 }
 
 function checksRow(card, detail) {
@@ -385,7 +438,7 @@ export const suggestionsOf = review => (reviewPassed(review) && Array.isArray(re
     line: Number.isInteger(item.line) ? item.line : null, url: https(String(item.url || '')) }))
   : []);
 
-function reviewRow(card, detail, reviewerName, now) {
+function reviewRow(card, detail, reviewerName, round, now) {
   const push = followedPush(card.items);
   const review = shownReview(card.items, detail);
   const name = push?.push?.reviewer || reviewerName || 'Zerohands';
@@ -432,6 +485,17 @@ function reviewRow(card, detail, reviewerName, now) {
       if (row.tone !== 'fail') row.tone = 'warn';
     }
   }
+  const asked = askedText(card.comments);
+  if (asked) {
+    if (row.tone !== 'fail') row.tone = 'warn';
+    if (review || row.tone === 'fail') row.detail = [asked, ...row.detail];
+    else if (['approved', 'changes'].includes(headline?.kind)) row.state += `, with ${asked}`;
+    else row.state = `${plural(card.comments.comments.length, 'comment')} from ${card.comments.who} to answer`;
+  }
+  // A review the open round took offers no button: the round's own card has
+  // the next press, so the row says what it waits for and stops asking.
+  const taken = review?.state === 'commented' ? covered.length > 0 : !review && ['comment', 'changes'].includes(headline?.kind);
+  if (round && taken && !row.address) Object.assign(row, { tone: 'quiet', detail: [round] });
   const live = reviewLive(review, push, now);
   return { name: 'Review', live, reviewerName: name, ...row, risk: reviewRisk(review), detail: [...row.detail, ...also],
     covered: coveredIds, suggestions: optionalSuggestions(review, push, card) };
@@ -450,13 +514,12 @@ function deployRow(card, now) {
   const build = card.builds.at(-1);
   if (!build) return null;
   const live = BUILD_LIVE.has(build.state);
-  const elapsed = Math.max(0, (build.finished || now / 1000) - build.started);
-  const left = live && build.estimate - elapsed > 0 ? `about ${Math.max(1, Math.round((build.estimate - elapsed) / 60))}m left` : '';
+  const { elapsed, left } = buildTimes(build, now);
   const sha = String(build.sha || '').slice(0, 7);
   return { name: 'Deploy', tone: buildTone(build.state), state: buildTitle(build), commit: '',
-    detail: [sha ? `for ${sha}` : '', live ? `${formatElapsed(elapsed * 1000)} elapsed` : '', left],
+    detail: [sha ? `for ${sha}` : '', live ? elapsed : '', left],
     link: buildLink(build),
-    lines: (live || build.state === 'failed') && build.lines?.length ? build.lines : null, live };
+    lines: buildLines(build), live };
 }
 
 // The row of a stacked PR whose parent has landed, with Point at main. `move`
@@ -477,7 +540,8 @@ function historyEntry(item, prUrl) {
       return { ...base, text: info.already ? 'Already pushed' : 'Pushed', commit: info.commit || '',
         detail: [info.replies ? `${plural(info.replies, 'reply', 'replies')} posted` : '',
           info.reviewer && !info.reviewError ? `${info.reviewer} asked to review` : '',
-          info.reviewError ? `${info.reviewer || 'the reviewer'} not asked` : ''], link: '' };
+          info.reviewError ? `${info.reviewer || 'the reviewer'} not asked` : '',
+          info.merged ? `merged ${info.merged} in` : ''], link: '' };
     case 'push-failed':
       return { ...base, tone: 'fail', text: 'Push failed', commit: info.commit || '', detail: [item.tries > 1 ? plural(item.tries, 'try', 'tries') : ''], link: '' };
     case 'replies-posted':
@@ -502,14 +566,21 @@ function buildEntry(build) {
 // ---------- the card ----------
 // Everything the card draws for one PR. `detail` is the PR as the Pull
 // request panel last read it, or null; `reviewerName` names the review bot
-// a push asks when the push card does not; `landed` (landedBase) and `move`
-// draw the Base row.
-export function prStatus(card, { detail = null, reviewerName = null, unpushed = false, landed = null, move = null, now = Date.now() } = {}) {
-  const review = reviewRow(card, detail, reviewerName, now);
+// a push asks when the push card does not; `unpushed` says what the PR still
+// lacks (prUnpushedText), or ''; `landed` (landedBase) and `move`
+// draw the Base row, `update` the Main row's button, and `round` (prRoundText)
+// what the open review round waits for. `shotsStale` says the PR's screenshots
+// are out of date (shotsStaleNote), at the end of the Pushed row.
+export function prStatus(card, { detail = null, reviewerName = null, unpushed = '', landed = null, move = null, update = null, round = '', shotsStale = '', now = Date.now() } = {}) {
+  const comments = card.comments?.address ? card.comments : null;
+  const review = reviewRow({ ...card, comments }, detail, reviewerName, round, now);
   const checks = checksRow(card, detail);
   const approved = prApproved(detail);
   review.approved = approved && review.tone === 'ok';
-  const rows = [pushedRow(card, detail, now), checks, review, deployRow(card, now), landed && baseRow(landed, move)].filter(Boolean);
+  const pushed = pushedRow(card, detail, unpushed, now);
+  if (pushed && shotsStale) pushed.detail = [...pushed.detail, shotsStale];
+  const rows = [pushed, landed ? null : mainRow(detail, approved, update), checks, review,
+    deployRow(card, now), landed && baseRow(landed, move)].filter(Boolean);
   const inRow = new Set(rows.map(row => row.address?.id).filter(Boolean));
   const history = [
     ...card.items.map(item => {
@@ -532,33 +603,26 @@ export function prStatus(card, { detail = null, reviewerName = null, unpushed = 
     // 'open', 'merged' or 'closed' once Chat has read the PR, else null.
     state: detail?.state || null,
     approved,
-    merge: mergeState(detail, checks, review, unpushed, landed),
+    merge: mergeState(detail, checks, review, unpushed, landed, askedText(comments)),
+    // People's comments no one has answered: { id, who, comments: [...], plan }.
+    comments,
+    asked: askedText(comments),
     historyLabel: history.length ? label : '',
-    failedChecks: rows.find(row => row.name === 'Checks')?.failed || 0,
-    reviewRunning: review.live,
     suggestions: review.suggestions,
-    headline: prHeadline(rows),
+    headline: prHeadline(rows, askedText(comments)),
     // "3 of 6" after the minimized head's headline while the review runs.
     progress: review.live && review.review ? review.progress : '',
   };
 }
 
 // The one state a minimized card names beside its dots: a failure first,
-// then something waiting on you, then anything running; null when all is
-// quiet.
-export function prHeadline(rows = []) {
+// then something waiting on you, comments to answer (`asked`) before the rest,
+// then anything running; null when all is quiet.
+export function prHeadline(rows = [], asked = '') {
   for (const tone of ['fail', 'warn', 'live']) {
+    if (asked && tone === 'warn') return { text: asked, tone };
     const row = rows.find(entry => entry.tone === tone && entry.state);
     if (row) return { text: row.state, tone };
   }
   return null;
-}
-
-// What the done bar says is still open across the run's PRs, or '' when
-// nothing is: "1 check failed and a review running".
-export function openPrWork(statuses = []) {
-  const failed = statuses.reduce((sum, status) => sum + (status.failedChecks || 0), 0);
-  const reviewing = statuses.some(status => status.reviewRunning);
-  return [failed ? `${plural(failed, 'check')} failed` : '', reviewing ? 'a review running' : '']
-    .filter(Boolean).join(' and ');
 }

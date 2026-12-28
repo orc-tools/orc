@@ -12,6 +12,8 @@ const pending = new Map();
 let arrivedId = null;
 const EDGES = ['top', 'bottom'];
 const CUE_CLEARANCE_GAP = 8;
+// The fade at the list's foot (run-sidebar.css).
+const FADE_HEIGHT = 12;
 const ARROWS = {
   top: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   bottom: '<path d="M12 5v14M6 13l6 6 6-6"/>',
@@ -99,6 +101,15 @@ function cueInset(list, frame, edge) {
   const listBottom = listTop + list.clientHeight;
   if (edge === 'top') return Math.max(0, Math.ceil(chipRect.bottom - listTop) + CUE_CLEARANCE_GAP);
   return Math.max(0, Math.ceil(listBottom - chipRect.top) + CUE_CLEARANCE_GAP);
+}
+
+// Scrolls a run's row into view, clear of the chips and the fade, and opens
+// nothing: not the run, not a closed group it is in, and not a folded list.
+export function showSidebarRow(id) {
+  const list = $('list');
+  const frame = $('list-frame');
+  if (!frame || !list?.getClientRects().length) return;
+  revealSidebarRow(id, { topInset: cueInset(list, frame, 'top'), bottomInset: Math.max(FADE_HEIGHT, cueInset(list, frame, 'bottom')) });
 }
 
 function hasOtherPendingBeyond(id, rowBox, edge, list) {
@@ -221,7 +232,12 @@ function goTo(id, color, edge) {
   if (!id || !list) return;
   const target = targetFor(id, list);
   // A closed group opens first, then its row scrolls into view.
-  if (target?.kind === 'group') target.el.click();
+  if (target?.kind === 'group') {
+    target.el.click();
+    // Opening a project or computer may reveal a folded batch.
+    const inner = targetFor(id, list);
+    if (inner?.kind === 'group' && inner.el !== target.el) inner.el.click();
+  }
   requestAnimationFrame(() => {
     const row = [...document.querySelectorAll('#list .run')]
       .find(el => el.dataset.id === id && el.getClientRects().length);

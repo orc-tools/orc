@@ -1,20 +1,20 @@
-"""Image, video, and audio attachments: the types Orc accepts, and the staged
-files a composer paste leaves under ``~/.orc/attachments`` for a message to
-reference.
+"""Attachments: the image, video and audio types Orc shows and plays, every
+other file it takes as it is, and the staged files a composer paste leaves
+under ``~/.orc/attachments`` for a message to reference.
 
 A message carries each image as a ``[Image attachment: <path>]`` line. The
 path only means something on the machine that took the upload, so anything
 that hands the message to an agent running elsewhere checks the file here
 first and delivers the bytes itself.
 
-A video travels as a ``[Video attachment: <path>]`` line and an audio clip as
-an ``[Audio attachment: <path>]`` line. Neither is delivered elsewhere: the
-agent reading the message inspects the file at that path.
+A video travels as a ``[Video attachment: <path>]`` line, an audio clip as an
+``[Audio attachment: <path>]`` line, and any other file, such as Markdown, text
+or a PDF, as a ``[File attachment: <path>]`` line. None is delivered elsewhere:
+the agent reading the message inspects the file at that path.
 """
 from __future__ import annotations
 
 import os
-import re
 import stat
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -58,6 +58,11 @@ AUDIO_MIME_ALIASES = {
     "audio/aacp": "audio/aac",
     "audio/x-aiff": "audio/aiff",
 }
+# Any other file is stored as it came: nothing about its content is checked, so
+# it is never shown or played, only read as text or downloaded.
+MAX_FILE_BYTES = 50 * 1024 * 1024
+FILE_TYPE = "application/octet-stream"
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif")
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac", ".aif", ".aiff")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm")
 # ISO BMFF major brands that hold video. Audio-only (M4A) and still-image
@@ -66,7 +71,8 @@ MP4_BRANDS = (b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42",
               b"avc1", b"M4V ", b"M4VH", b"M4VP", b"mmp4", b"dash")
 M4A_BRANDS = (b"M4A ", b"M4B ")
 GENERIC_MP4_AUDIO_BRANDS = (b"mp41", b"mp42", b"isom", b"iso2")
-LINE = re.compile(r"^\[Image attachment: (/[^\]\r\n]+)\][ \t]*$", re.M)
+# How an attachment line opens, for every reader of one to build on.
+LINE_START = r"\[(?:Image|Video|Audio|File) attachment:"
 
 
 def image_type(body):
@@ -126,13 +132,21 @@ def audio_type(head, *, allow_generic_mp4=False):
 
 
 def attachment_label(path):
-    """The prompt line label (`Image`, `Video`, or `Audio`) for an attachment path."""
+    """The prompt line label (`Image`, `Video`, `Audio`, or `File`) for an attachment path."""
     extension = os.path.splitext(str(path or ""))[1].lower()
     if extension in VIDEO_EXTENSIONS:
         return "Video"
     if extension in AUDIO_EXTENSIONS:
         return "Audio"
-    return "Image"
+    return "Image" if extension in IMAGE_EXTENSIONS else "File"
+
+
+def media_type_for(name):
+    """The image, video or audio MIME a file's extension names, or None."""
+    extension = os.path.splitext(str(name or ""))[1].lower()
+    extension = {".jpeg": ".jpg", ".oga": ".ogg", ".opus": ".ogg", ".aif": ".aiff"}.get(extension, extension)
+    return next((mime for types in (TYPES, VIDEO_TYPES, AUDIO_TYPES)
+                 for mime, known in types.items() if "." + known == extension), None)
 
 
 def attachment_line(path):
@@ -174,10 +188,15 @@ def check(config_dir, path):
     return None if image_type(head) else "not a supported image"
 
 
+def _over(limit):
+    return "over %d MB" % (limit // (1024 * 1024))
+
+
 def attachable(config_dir, path):
-    """``(MIME type, None)`` of the staged image, video, or audio file at
-    ``path``, or ``(None, why not)``: outside the jail, over the most a run's
-    chat takes of its kind (10 MB image, 50 MB audio, 200 MB video), or none."""
+    """``(MIME type, None)`` of the staged file at ``path``, or ``(None, why
+    not)``: outside the jail, over the most a run's chat takes of its kind (10
+    MB image, 50 MB audio or other file, 200 MB video), or not the image, video
+    or audio its name says."""
     size, reason = _staged(config_dir, path)
     if reason:
         return None, reason
@@ -186,6 +205,8 @@ def attachable(config_dir, path):
             head = handle.read(64)
     except OSError:
         return None, "unreadable"
+    if attachment_label(path) == "File":
+        return (FILE_TYPE, None) if size <= MAX_FILE_BYTES else (None, _over(MAX_FILE_BYTES))
     kind = (image_type(head)
             or audio_type(head, allow_generic_mp4=path.lower().endswith(".m4a"))
             or video_type(head))
@@ -198,5 +219,5 @@ def attachable(config_dir, path):
     else:
         limit = MAX_BYTES
     if size > limit:
-        return None, "over %d MB" % (limit // (1024 * 1024))
+        return None, _over(limit)
     return kind, None

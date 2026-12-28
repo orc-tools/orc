@@ -23,6 +23,7 @@ export function desktopUpdateModel(update, now = Date.now()) {
     return {
       tone: 'warn', badge: 'Waiting to install',
       todo: 'An Orc window has had focus all day, so the update is still waiting. Leave Orc alone for a minute and it installs.',
+      installNow: update.canInstallNow === true,
       commits: `Installed ${String(update.installedCommit || 'none').slice(0, 12)} · Desired ${String(update.desiredCommit || 'unknown').slice(0, 12)}`,
       recovery: '', needsAction: true, busy: false, sameAsNotInstalled: true, attention: false,
       summary: "This laptop hasn't installed the latest Orc yet.",
@@ -62,6 +63,7 @@ export function desktopUpdateRowHtml(row) {
       <div class="orc-machine-head"><span class="orc-machine-name">Desktop update</span><span class="orc-machine-badge">${esc(row.badge)}</span></div>
       <p class="orc-machine-todo">${esc(row.todo)}</p>
       <p class="orc-machine-commits" translate="no">${esc(row.commits)}</p>
+      ${row.installNow ? '<button type="button" class="settings-btn-inline" data-update-now>Update now</button>' : ''}
       ${row.conflict ? '<button type="button" class="settings-btn-inline" data-sync-fix="update">Fix with Orc</button>' : ''}
       ${retry}</li>`;
 }
@@ -287,11 +289,28 @@ $('release-update')?.addEventListener('click', event => {
   if (event.target.closest('[data-release-dismiss]')) dismissRelease(banner.dataset.key);
 });
 
+export function openReleaseDialogFromAbout(trigger) {
+  openReleaseDialog(trigger);
+}
+
 let current = null;
+let latestUpdate = null;
+let latestUpdateJson = '';
 export const desktopUpdateStatuses = () => current ? [current] : [];
+export const desktopUpdateSnapshot = () => latestUpdate;
+
+export function setDesktopAutoUpdate(autoUpdate) {
+  if (!latestUpdate) return;
+  const release = latestUpdate.release;
+  applyDesktopUpdate({ ...latestUpdate, autoUpdate, release: release && { ...release, auto: autoUpdate } });
+}
 
 function applyDesktopUpdate(update, { startedWhilePosting = false, attempt = installAttempt } = {}) {
   if (!update || typeof update !== 'object') return;
+  const rawJson = JSON.stringify(update);
+  const rawChanged = rawJson !== latestUpdateJson;
+  latestUpdate = update;
+  latestUpdateJson = rawJson;
   if (!startedWhilePosting && attempt === installAttempt && JSON.stringify(update.release ?? null) !== JSON.stringify(release)) {
     release = update.release ?? null;
     postError = '';
@@ -300,9 +319,39 @@ function applyDesktopUpdate(update, { startedWhilePosting = false, attempt = ins
   renderRelease();
   const row = desktopUpdateModel(update);
   const next = row ? { ...row, html: desktopUpdateRowHtml(row) } : null;
-  if (JSON.stringify(next) === JSON.stringify(current)) return;
+  const rowChanged = JSON.stringify(next) !== JSON.stringify(current);
   current = next;
-  window.dispatchEvent(new Event('orc-desktop-update'));
+  if (rowChanged || rawChanged) window.dispatchEvent(new Event('orc-desktop-update'));
+}
+
+// Check for updates immediately (manual button inside #rail-about).
+// Returns { ok, checkError, error, status }.
+export async function checkForUpdates() {
+  try {
+    const response = await fetch('/api/desktop-update/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return { ok: false, error: body.error || "Orc couldn't check for updates." };
+    applyDesktopUpdate(body);
+    return { ok: true, checkError: body.checkError || '', status: body };
+  } catch {
+    return { ok: false, error: "Orc couldn't reach its server to check for updates." };
+  }
+}
+
+// Update now, in Chat and in the sidebar's warning: install the waiting update
+// without its quiet minute. Returns why it could not start, or ''.
+export async function installUpdateNow() {
+  try {
+    const response = await fetch('/api/desktop-update/install-now', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return body.error || "Orc couldn't start the update.";
+    applyDesktopUpdate(body);
+    return '';
+  } catch {
+    return "Orc couldn't reach its server to start the update.";
+  }
 }
 
 async function refreshDesktopUpdate() {

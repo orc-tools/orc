@@ -1,5 +1,6 @@
 import { esc } from './core.js';
-import { hasLinearBadge, sentLinearLinks } from './linear-issues.js';
+import { draftLinearBadges, hasLinearBadge, sentLinearLinks } from './linear-issues.js';
+import { padRunRefs, unpadRunRefs } from './run-refs.js';
 
 // Trailing sentence punctuation is not part of the name: "run /orc:review."
 export const COMMAND = /(?<=^|\s)\/([\w:.-]*\w)(?=[.,!?;:)]*(?:\s|$))/g;
@@ -22,6 +23,26 @@ export function skillRefsHtml(html, lookup) {
     return skill ? `<span class="chat-skill-ref" data-skill-ref="${esc(skill.name)}" tabindex="0">${command}</span>` : command;
   });
 }
+
+// Paste must be handled during the event, even while the picker is loading.
+// Insert the link one step before its Linear badge so Undo brings it back.
+export function pasteDraftRefs(event) {
+  const pasted = event.clipboardData?.getData('text/plain');
+  if (event.defaultPrevented || !pasted || pasted.includes('`')) return;
+  const padded = padRunRefs(pasted);
+  const badged = draftLinearBadges(padded);
+  if (badged === pasted) return;
+  event.preventDefault();
+  if (badged !== padded) {
+    const area = event.currentTarget;
+    const start = area.selectionStart;
+    document.execCommand('insertText', false, padded);
+    area.setSelectionRange(start, start + padded.length);
+  }
+  document.execCommand('insertText', false, badged);
+}
+
+export const sentDraftRefs = draft => sentLinearLinks(unpadRunRefs(draft));
 
 let chatSkillsMod = null;
 let chatSkillsLoading = null;
@@ -103,14 +124,15 @@ export function bindChatSkills(area, source, options = {}) {
     }).catch(() => {});
   };
 
-  for (const type of ['focus', 'input', 'keydown', 'paste']) {
+  area.addEventListener('paste', pasteDraftRefs, { signal: stubLive.signal });
+  for (const type of ['focus', 'input', 'keydown']) {
     area.addEventListener(type, wake, { signal: stubLive.signal });
   }
 
   const invocation = async draft => {
     if (real) return real(draft);
-    // A Linear badge needs no picker to turn back into its link.
-    if (!/(?:^|\s)[/@]/.test(draft || '') && (!findsSkills || !/\/[\w:.-]*\w/.test(draft || ''))) return sentLinearLinks(draft);
+    // Pasted references need no picker to turn back into plain text.
+    if (!/(?:^|\s)[/@]/.test(draft || '') && (!findsSkills || !/\/[\w:.-]*\w/.test(draft || ''))) return sentDraftRefs(draft);
     const inv = await ensure();
     return inv ? inv(draft) : draft;
   };
@@ -124,7 +146,8 @@ export function bindChatSkills(area, source, options = {}) {
     if (real) real.refresh();
     else refreshRequested = true;
   };
-  invocation.mentions = draft => (real ? real.mentions(draft) : sentLinearLinks(draft));
+  invocation.mentions = draft => (real ? real.mentions(draft) : sentDraftRefs(draft));
+  invocation.runRefs = async draft => (await ensure()).runRefs(draft);
   invocation.skill = name => (real ? real.skill(name) : null);
   invocation.preload = () => {
     if (real) real.preload();

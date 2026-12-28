@@ -63,11 +63,23 @@ for (const name of readdirSync(distDir)) {
 // and emit hashed minified files for secondary screens/panels loaded on demand.
 const LAZY_CSS = new Set([
   '/settings.css',
+  '/control.css',
+  '/image-markup.css',
+  '/pair-viewer.css',
+  '/figma.css',
+  '/design-tab.css',
+  '/ready-page.css',
+  '/run-gallery.css',
   '/diff-panel.css',
   '/answer-mode.css',
   '/plan-page.css',
+  '/home-prompt.css',
+  '/home-action-editor.css',
+  '/mobile-assistant.css',
   '/model-upgrades.css',
   '/chat-pr-merge.css',
+  '/chat-side.css',
+  '/chat-deploy-dialogs.css',
   '/chat-offers.css',
   '/run-banner.css',
   '/laid-out-notice.css',
@@ -85,14 +97,25 @@ const LAZY_CSS = new Set([
   '/activity.css',
   '/waterfall.css',
   '/run-terminal.css',
+  '/design-step.css',
   '/markdown-editor.css',
   '/files-browser.css',
   '/animations-gallery.css',
   '/theme-creator.css',
+  '/theme-page.css',
   '/command-palette.css',
   '/provider-usage.css',
+  '/welcome.css',
   '/world.css',
-  '/now-playing.css',
+  '/plugin-threads.css',
+  '/sidebar-batches.css',
+  '/search-filter-picker.css',
+  '/notification-inbox.css',
+  '/run-prompts.css',
+  '/feedback-point.css',
+  '/evals-panel.css',
+  '/evals-site.css',
+  '/rail-about.css',
 ]);
 
 const indexHtml = readFileSync(path.join(here, 'index.html'), 'utf8');
@@ -243,6 +266,12 @@ for (const output of Object.values(pass1.metafile.outputs)) {
   }
 }
 const lazyEntryRels = [...lazyEntrySet].sort();
+// A module in main.js that is also a lazy entry runs twice, and plugins get the
+// second copy, whose state the page never sees.
+const loadedTwice = lazyEntryRels.filter(rel => coreModules.includes(rel));
+if (loadedTwice.length) {
+  throw new Error(`Import ${loadedTwice.join(', ')} statically or through panel-navigation.js: main.js already holds it`);
+}
 
 // Build compact aliased re-exports on ui/dist/main.js for core-bundled modules
 // so import('/js/<mod>.js') via the shell's importmap shares the exact live ES module
@@ -456,10 +485,17 @@ for (const name of emittedFiles) {
   versionHash.update(readFileSync(path.join(distDir, name)));
 }
 
+// On a computer switch the badge is part of the first paint. If it loads
+// lazily, its entry can be just a re-export, so preload its imports too.
+const linkEntry = lazyOutputByRel.get('ui/js/link.js');
+const linkModules = linkEntry ? [...collectStaticInputs(passLazy.metafile, relOutputKey(linkEntry)).visitedOutputs]
+  .map(output => `/dist/${path.posix.basename(output)}`) : [];
+
 const manifest = {
   version: versionHash.digest('hex').slice(0, 12),
   css: '/dist/core.css',
   js: '/dist/main.js',
+  linkModules,
   cssSources,
   lazyCss,
   vendorVersions: {
@@ -510,23 +546,43 @@ function readPublicFilesLines(rev) {
   return new Set(raw.split(/\r?\n/).filter(Boolean));
 }
 
+// What Git is bringing into HEAD, and the commit both sides grew from. A merge
+// brings in a branch; a rebase or cherry-pick brings in one commit's own
+// change, and a revert takes one back.
+function incomingSides() {
+  const commit = rev => tryGitText(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`])?.trim() || '';
+  const merging = commit('MERGE_HEAD');
+  if (merging) return { theirs: merging, base: tryGitText(['merge-base', 'HEAD', merging])?.trim() || '' };
+  // Git leaves REBASE_HEAD behind when a rebase ends, but not its folder.
+  const rebasing = ['rebase-merge', 'rebase-apply'].some(name => {
+    const folder = tryGitText(['rev-parse', '--git-path', name])?.trim();
+    return folder && existsSync(path.resolve(root, folder));
+  });
+  const picked = (rebasing && commit('REBASE_HEAD')) || commit('CHERRY_PICK_HEAD');
+  if (picked) return { theirs: picked, base: commit(`${picked}^`) };
+  const reverted = commit('REVERT_HEAD');
+  return reverted ? { theirs: commit(`${reverted}^`), base: reverted } : null;
+}
+
 // The inventory is a reviewed list of what Orc publishes, so this only replaces
 // the lines for the bundle files it has just written and names any new bundle.
-// Every other file is added by hand. During a merge, --sync-public-files also
-// takes both sides' other lines (.orc-merge.json).
+// Every other file is added by hand. During a merge, rebase, cherry-pick or
+// revert, --sync-public-files also takes both sides' other lines
+// (.orc-merge.json).
 function syncPublicFilesInventory(distFiles, { reconcileMerge }) {
   const inventoryPath = path.join(root, 'distribution', 'public-files.txt');
   if (!existsSync(inventoryPath)) return;
 
-  const before = readFileSync(inventoryPath, 'utf8').split(/\r?\n/).filter(Boolean);
-  const mergeHead = reconcileMerge && tryGitText(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+  const conflictMarker = /^(?:<{7}|\|{7}|={7}|>{7})(?: |$)/;
+  const before = readFileSync(inventoryPath, 'utf8').split(/\r?\n/)
+    .filter(line => line && !conflictMarker.test(line));
+  const sides = reconcileMerge ? incomingSides() : null;
   const kept = new Set();
 
-  if (mergeHead && mergeHead.trim()) {
-    const baseRev = tryGitText(['merge-base', 'HEAD', 'MERGE_HEAD'])?.trim() || '';
-    const base = baseRev ? readPublicFilesLines(baseRev) : new Set();
+  if (sides) {
+    const base = sides.base ? readPublicFilesLines(sides.base) : new Set();
     const ours = readPublicFilesLines('HEAD');
-    const theirs = readPublicFilesLines('MERGE_HEAD');
+    const theirs = readPublicFilesLines(sides.theirs);
     for (const entry of new Set([...base, ...ours, ...theirs])) {
       if (entry.startsWith('ui/dist/')) continue;
       if (base.has(entry) && (!ours.has(entry) || !theirs.has(entry))) continue;

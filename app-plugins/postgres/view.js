@@ -18,10 +18,6 @@ import { secretStoreName } from '/js/platform.js';
 import { SUBMIT_KEY, SUBMIT_KEY_NAME } from '/js/shortcuts.js';
 
 const API = '/api/postgres';
-const SIBLING_VIEWS = [
-  'empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
-  'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times',
-];
 const GROUP_ORDER = ['plugin', 'local', 'project'];
 const STATUS = {
   ready: ['Ready', 'ok'], 'needs-password': ['Needs a password', 'warn'], 'not-tested': ['Not tested', ''],
@@ -856,12 +852,6 @@ function onScroll(event) {
 // ---------- show, hide, mount ----------
 
 function show(hash) {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  for (const id of SIBLING_VIEWS) {
-    const el = $(id);
-    if (el) el.hidden = true;
-  }
   if (!section) return;
   const opening = !active;
   section.hidden = false;

@@ -3,10 +3,14 @@
 // from the pieces this file exports.
 import { prepareCreditSetup } from './secrets.js';
 import { newRequestId } from './request-id.js';
-import { GEAR_ICON, afterFirstPaint, esc } from './core.js';
+import { GEAR_ICON, afterFirstPaint, esc, isOrcApp, isOtherComputerWindow } from './core.js';
+import { compactAge } from './filters.js';
+import { showToast } from './toast.js';
 import { harnessFor } from './harnesses.js';
 import { loadStyle } from './lazy-css.js';
+import { laptopLabel, laptops, readLinkedUsage, sidebarLaptop, sidebarLaptops } from './linked-runs.js';
 import { bindManualResets, manualExpiryText, manualResets, manualResetsClick, manualResetsHtml, manualResetsInput, manualResetsKey, manualResetsRevision, setRemindersOn } from './manual-resets.js';
+import { observeUsageForEarlyReset, startEarlyResetWatcher } from './early-reset-celebration.js';
 
 const NUMBER_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const CORE_PROVIDERS = new Set(['claude', 'codex', 'agy']);
@@ -99,7 +103,7 @@ function excludable(window) {
 }
 
 function excluded(provider, window) {
-  return excludable(window) && excludedWindows.has(windowKey(provider, window));
+  return excludable(window) && (provider.excludedThere || excludedWindows).has(windowKey(provider, window));
 }
 
 // A reply without the list, such as from an Orc older than this package,
@@ -364,6 +368,7 @@ function tooltipRenewalRowHtml(provider) {
     return planText(provider) ? tooltipRowHtml('Plan', esc(planText(provider))) : '';
   }
   const renewal = provider.renewal;
+  if (provider.readOnly && !validDay(renewal?.day)) return '';
   if (!validDay(renewal?.day)) return tooltipRowHtml('Plan renewal', 'Unknown · set in Settings');
   const date = nextRenewal(renewal.day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   return tooltipRowHtml('Plan renews', `<strong>${esc(date)}</strong> · the ${esc(ordinal(renewal.day))} of each month`, ' ');
@@ -372,6 +377,10 @@ function tooltipRenewalRowHtml(provider) {
 function tooltipResetsHtml(provider) {
   const count = Number.isSafeInteger(provider.availableResets) && provider.availableResets >= 0 ? provider.availableResets : null;
   const available = count !== null && count > 0;
+  if (provider.readOnly) {
+    return { row: available ? tooltipRowHtml('Usage resets', `<strong>${count}</strong> · ${esc(resetExpiryText(count, provider.nextResetExpiresAt))}`)
+      : count === 0 ? tooltipRowHtml('Usage resets', 'None available') : '', card: '' };
+  }
   const key = accountKey(provider);
   const codex = provider.provider === 'codex';
   const claude = provider.provider === 'claude';
@@ -445,7 +454,7 @@ function mcpText(provider) {
 }
 
 function creditActionHtml(provider) {
-  if (!provider.creditSetup) return '';
+  if (!provider.creditSetup || provider.readOnly) return '';
   const action = provider.creditAction;
   const verified = provider.mcpVerifiedAt ? 'MCP verified' : '';
   const label = action === 'retry' ? 'Credits unavailable' : verified;
@@ -464,16 +473,19 @@ function tooltipHtml(provider, id, headline) {
     ? `<span class="usage-tip-windows">${windows.map(window => tooltipWindowHtml(provider, window, window === headline)).join('')}</span>`
     : provider.status === 'available' && balanceValue(provider) ? ''
     : `<span class="usage-tip-message">${esc(provider.message || 'Weekly usage is not reported. Try refreshing usage in Settings.')}</span>`;
-  const toggles = provider.status === 'available' ? windows.map(window => windowToggleHtml(provider, window)).join('') : '';
+  const toggles = provider.status === 'available' && !provider.readOnly ? windows.map(window => windowToggleHtml(provider, window)).join('') : '';
   const resets = tooltipResetsHtml(provider);
   const rows = [tooltipCreditsRowHtml(provider), resets.row, tooltipRenewalRowHtml(provider)].filter(Boolean).join('');
   const checked = dateText(provider.checkedAt);
+  const staleText = provider.computer?.asleep ? `; ${provider.computer.name} is asleep`
+    : provider.updating ? ' · Checking for updates…'
+    : provider.rateLimited && provider.message ? `. ${provider.message}` : '; the latest check failed';
   const checkedHtml = checked
-    ? `<span class="usage-tip-checked${provider.stale ? ' usage-tip-stale' : ''}">${esc(`${provider.stale ? 'Last checked' : 'Checked'} ${checked}${provider.stale ? '; the latest check failed' : ''}`)}<span class="sr-only">.</span></span>`
+    ? `<span class="usage-tip-checked${provider.stale ? ' usage-tip-stale' : ''}">${esc(`${provider.stale ? 'Last checked' : 'Checked'} ${checked}${provider.stale ? staleText : ''}`)}<span class="sr-only">.</span></span>`
     : '';
-  const settings = `<a class="usage-tip-settings" href="${esc(settingsHref(provider))}" data-usage-settings data-track="Open account settings"
+  const settings = provider.readOnly ? '' : `<a class="usage-tip-settings" href="${esc(settingsHref(provider))}" data-usage-settings data-track="Open account settings"
     aria-label="${esc(`${name} account settings`)}" title="Account settings">${GEAR_ICON}</a>`;
-  return `<div class="usage-tooltip" id="${id}" role="tooltip"><span class="usage-tip-corner">${toggles ? `<span class="usage-tip-toggles">${toggles}</span>` : ''}${settings}</span><strong>${esc(name)}</strong>${emailText(provider) ? `<span class="usage-tooltip-email">${esc(emailText(provider))}</span>` : ''}
+  return `<div class="usage-tooltip" id="${id}" role="tooltip"><span class="usage-tip-corner">${toggles ? `<span class="usage-tip-toggles">${toggles}</span>` : ''}${settings}</span><strong>${esc(titleWithComputer(provider))}</strong>${emailText(provider) ? `<span class="usage-tooltip-email">${esc(emailText(provider))}</span>` : ''}
     ${mcpText(provider) ? `<span class="usage-tooltip-email">${esc(mcpText(provider))}</span>` : ''}
     ${usage}<div class="usage-tip-meta">${rows ? `<div class="usage-tip-rows">${rows}</div>` : ''}${resets.card}${checkedHtml}</div></div>`;
 }
@@ -817,8 +829,151 @@ const SIDEBAR_COLUMNS = [
   ['headline', 'Weekly'],
 ];
 
-function sidebarSummaryHtml(providers, dense) {
-  const rows = providers.map(provider => {
+// Cached figures and other computers' figures are for display only. Only a
+// live reply from this computer can populate Settings or enable resets.
+let preview = null;
+const linkedUsage = new Map();
+let linkedComputers = '[]';
+
+const listed = value => new Set(Array.isArray(value) ? value : []);
+
+function readOnlyRows(usage, { computer, updating, unreachable }) {
+  const excludedThere = listed(usage.excludedWindows);
+  const hidden = computer ? listed(usage.hiddenUsage) : preview.hidden;
+  const logins = { ...usage.codexAutoResets, ...usage.claudeAutoResets };
+  return usage.providers
+    .filter(row => {
+      if (!computer) return visibleInSidebar(row) && !hidden.has(row.provider);
+      if (!row || row.signedOut || usageHidden(row) || preview?.hidden.has(row.provider)) return false;
+      return CORE_PROVIDERS.has(row.provider) || (typeof row.provider === 'string' && typeof row.label === 'string' && row.label);
+    })
+    .map(row => ({ ...row, readOnly: true, computer, updating, excludedThere, hiddenThere: hidden.has(row.provider),
+      signIn: logins[accountKey(row)], stale: Boolean(row.stale || updating || unreachable || computer?.asleep) }));
+}
+
+function linkedRows(item) {
+  const state = linkedUsage.get(item.id);
+  if (!state?.usage) return [];
+  const computer = { id: item.id, name: item.name, asleep: Boolean(item.asleep || state.asleep) };
+  return readOnlyRows(state.usage, { computer, updating: state.stale && state.busy, unreachable: state.failed });
+}
+
+// Whether two partly used allowances reset at one moment. An unused one may
+// count from whenever it was read, so it never matches.
+function resetTogether(a, b, within) {
+  const [first, second] = [a, b].map(row => reportedWindows(row).find(window => isHeadline(row, window)));
+  return Boolean(first && second) && first.label === second.label
+    && first.remainingPercent < 100 && second.remainingPercent < 100
+    && Math.abs(new Date(first.resetsAt || NaN) - new Date(second.resetsAt || NaN)) < within;
+}
+
+// Whether two computers report one allowance. The auto-reset status holds
+// hashes of the login, which tell two workspaces on one address apart. Codex's
+// `account` hash also changes with the way someone signed in, so `login`
+// decides when both have it. An older Orc sends none: there, one address whose
+// limits reset at the same second is one login. Gemini and ElevenLabs name no
+// login at all, so resetting together has to do.
+function sameAllowance(a, b) {
+  if (a.provider !== b.provider) return false;
+  const [first, second] = [a, b].map(row => row.readOnly ? row.signIn : autoResetFor(row));
+  if (first?.login && second?.login) return first.login === second.login;
+  const emails = [a, b].map(row => emailText(row).toLowerCase());
+  if (first?.account && second?.account) {
+    return first.account === second.account
+      || (a.provider === 'codex' && Boolean(emails[0]) && emails[0] === emails[1] && resetTogether(a, b, 2000));
+  }
+  if (emails[0] || emails[1]) return emails[0] === emails[1];
+  return resetTogether(a, b, 60000);
+}
+
+// The sidebar's rows, each allowance once. With linked computers a row carries
+// the computers it is on, and `repeated` when its name is several allowances.
+function usageRows() {
+  if (!laptops.length && sidebarLaptop) {
+    const state = linkedUsage.get(sidebarLaptop.id);
+    if (!state?.usage && !state?.failed) return null;
+    return linkedRows(sidebarLaptop).filter(row => !row.hiddenThere);
+  }
+  const own = preview ? readOnlyRows(preview, { updating: Boolean(request), unreachable: failed }) : providers?.filter(visibleInSidebar);
+  const shown = laptops.filter(item => !item.hidden);
+  if (!shown.some(item => !item.current && linkedUsage.get(item.id)?.usage)) {
+    if (laptops.length && !shown.some(item => item.current)) {
+      return shown.some(item => linkedUsage.get(item.id)?.busy) ? null : [];
+    }
+    return own || null;
+  }
+  const allowances = [];
+  for (const item of shown) {
+    for (const row of item.current ? own || [] : linkedRows(item)) {
+      const match = allowances.find(entry => !entry.on.includes(item) && entry.copies.some(copy => sameAllowance(copy, row)));
+      if (match) {
+        match.on.push(item);
+        match.copies.push(row);
+      } else allowances.push({ on: [item], copies: [row] });
+    }
+  }
+  // This computer's copy keeps its controls, unless another has a newer answer.
+  const rank = row => (row.status !== 'available' ? 0 : row.stale ? 2 : 4) + (row.computer ? 0 : 1);
+  const answered = shown.filter(item => item.current ? own : linkedUsage.get(item.id)?.usage);
+  const names = new Map();
+  for (const { on, copies } of allowances) {
+    if (copies.every(copy => copy.hiddenThere)) continue;
+    const best = copies.reduce((best, copy) => rank(copy) > rank(best) ? copy : best);
+    const place = {
+      // One that has not answered must not put a name on every shared row.
+      everywhere: on.length === shown.length || (on.length > 1 && on.length === answered.length),
+      computer: on.length === 1 ? on[0]
+        : { name: on.length < shown.length ? on.map(item => item.name).join(' · ') : on.length === 2 ? 'Both computers' : 'All computers' },
+    };
+    const key = `${best.provider} ${providerName(best)}`;
+    if (!names.has(key)) names.set(key, []);
+    // A shared row can change name and owner twice as the two checks finish.
+    // Keep focus on it whichever computer answered first.
+    names.get(key).push({ ...best, place, usageSources: copies.map(usageTooltipId).join(' ') });
+  }
+  const order = [...new Set([...CORE_PROVIDERS, ...allowances.map(({ copies }) => copies[0].provider)])];
+  return [...names.values()]
+    .sort(([a], [b]) => order.indexOf(a.provider) - order.indexOf(b.provider))
+    .flatMap(rows => rows.map(row => ({ ...row, repeated: rows.length > 1 })));
+}
+
+async function refreshLinked() {
+  const others = sidebarLaptops().filter(item => !item.current && !item.hidden && item.href);
+  for (const id of linkedUsage.keys()) if (!others.some(item => item.id === id)) linkedUsage.delete(id);
+  if (suspended) return;
+  await Promise.all(others.map(async ({ id }) => {
+    const state = linkedUsage.get(id) || {};
+    if (state.busy) return;
+    linkedUsage.set(id, state);
+    state.busy = true;
+    try {
+      const first = await readLinkedUsage(id, !state.usage);
+      Object.assign(state, first, { failed: false });
+      if (first.stale && !first.asleep && !suspended && linkedUsage.get(id) === state) {
+        renderUsage();
+        Object.assign(state, await readLinkedUsage(id));
+      }
+    } catch {
+      state.failed = true;
+    } finally {
+      state.busy = false;
+      if (linkedUsage.get(id) === state) renderUsage();
+    }
+  }));
+}
+
+// Run lists announce every change to a linked run; only a change to the
+// computers themselves matters here.
+function syncLinked() {
+  const key = JSON.stringify(sidebarLaptops().map(({ id, name, current, hidden, asleep }) => [id, name, current, hidden, asleep]));
+  if (key === linkedComputers) return;
+  linkedComputers = key;
+  refreshLinked();
+  renderUsage();
+}
+
+function sidebarSummaryHtml(rows, dense, floating = false) {
+  const drawn = rows.map(provider => {
     const available = provider.status === 'available';
     const separateFable = dense && available && provider.provider === 'claude';
     return {
@@ -830,10 +985,20 @@ function sidebarSummaryHtml(providers, dense) {
     };
   });
   const columns = dense ? SIDEBAR_COLUMNS.filter(([key]) =>
-    rows.some(row => !isPluginRow(row.provider) && row[key])) : [];
+    drawn.some(row => !isPluginRow(row.provider) && row[key])) : [];
   const headings = columns.length ? `<div class="usage-headings" aria-hidden="true">${columns.map(([, label]) =>
     `<span>${label}</span>`).join('')}</div>` : '';
-  return headings + rows.map(row => providerRowHtml(row, dense, columns)).join('');
+  let above = '';
+  return headings + drawn.map(row => {
+    // A name on several rows stands once above them; each row says it in full
+    // to assistive tech.
+    const name = row.provider.repeated ? providerName(row.provider) : '';
+    const plugin = isPluginRow(row.provider);
+    const heading = name && name !== above
+      ? `<div class="usage-name${plugin ? ' usage-plugin' : ''}" aria-hidden="true"><span class="usage-row-label">${esc(name)}</span></div>` : '';
+    above = name;
+    return heading + providerRowHtml(row, dense, columns, floating);
+  }).join('');
 }
 
 // Each battery in a row, left to right: a plugin's own one or two, a cell
@@ -850,14 +1015,29 @@ function rowLimits({ provider, headline, fable, short, beside }, dense, columns)
   return headline ? [sidebarLimit(name, headline)] : [];
 }
 
-function providerRowHtml(row, dense, columns) {
+// A login's name, and its computer when it is not on all of them.
+function titleWithComputer(provider) {
+  const computer = provider.place ? !provider.place.everywhere && provider.place.computer : provider.computer;
+  return providerName(provider) + (computer ? ` on ${computer.name}` : '');
+}
+
+function usageTooltipId(provider) {
+  return `usage-tooltip-${provider.provider}${provider.account ? `-${provider.account.replace(/[^\w-]/g, '')}` : ''}${provider.computer ? `-on-${provider.computer.id}` : ''}`;
+}
+
+function providerRowHtml(row, dense, columns, floating) {
   const { provider, headline, short, beside } = row;
   const name = providerName(provider);
+  const title = titleWithComputer(provider);
   const plugin = isPluginRow(provider);
-  const id = `usage-tooltip-${provider.provider}${provider.account ? `-${provider.account.replace(/[^\w-]/g, '')}` : ''}`;
+  const id = usageTooltipId(provider);
+  const sources = provider.usageSources || id;
+  const label = `${title} subscription usage`;
   const balance = !headline && provider.status === 'available' ? balanceValue(provider) : null;
   const stale = plugin && (headline || balance) && provider.stale;
-  let identity = `<span class="usage-row-label">${esc(name)}</span>`;
+  const age = stale && Number.isFinite(Date.parse(provider.checkedAt)) && compactAge(new Date(provider.checkedAt));
+  const staleLabel = provider.updating ? 'Updating…' : age && age !== 'now' ? `Stale · ${age} ago` : 'Stale';
+  let identity = provider.repeated ? '' : `<span class="usage-row-label">${esc(name)}</span>`;
   if (plugin) {
     // No heading names a plugin's batteries, so its own row does.
     const holds = headline ? [headline, beside].filter(Boolean).map(window => window.label).join(' · ') : '';
@@ -865,13 +1045,20 @@ function providerRowHtml(row, dense, columns) {
     identity = `<span class="usage-row-identity">${identity}${holds ? `<span class="usage-row-holds">${esc(holds)}</span>` : ''}${
       verified ? '<span class="usage-credit-status">MCP verified</span>' : ''}</span>`;
   }
+  const place = provider.place;
+  const computer = place && (provider.repeated || !place.everywhere) ? laptopLabel(place.computer, false) : '';
+  identity = provider.repeated ? computer + identity : identity + computer;
   const limits = rowLimits(row, dense, columns).join('');
   let left = '<span class="usage-row-unavailable">Unavailable</span>';
   if (balance) left = `<span class="usage-row-balance">${esc(balance.text)}</span>`;
   else if (limits) left = `<span class="usage-limits${dense || plugin ? ' usage-joined' : ''}">${limits}</span>${!dense && headline && !short ? sidebarReset(headline) : ''}`;
-  return `<div class="usage-row${plugin ? ' usage-plugin' : ''}" tabindex="0" role="group" aria-label="${esc(name)} subscription usage" aria-describedby="${id}">
-    <div class="usage-row-name">${identity}${stale ? '<span class="usage-credit-status">Stale</span>' : ''}${tooltipHtml(provider, id, headline)}</div>
-    ${creditActionHtml(provider) || left}
+  // The floating monitor has room for a native tooltip. Account controls and
+  // reset confirmations belong in the full window, once docked again.
+  const detail = floating ? [title, ...reportedWindows(provider).map(w =>
+    `${w.label}: ${w.remainingPercent}% left, ${resetText(w.resetsAt)}`), provider.message].filter(Boolean).join('\n') : '';
+  return `<div class="usage-row${plugin ? ' usage-plugin' : ''}${provider.repeated ? ' usage-child' : ''}" role="group" aria-label="${esc(label)}" ${floating ? `title="${esc(detail)}"` : `tabindex="0" aria-describedby="${id}" data-usage-sources="${esc(sources)}"`}>
+    <div class="usage-row-name">${identity}${stale ? `<span class="usage-credit-status">${staleLabel}</span>` : ''}${floating ? '' : tooltipHtml(provider, id, headline)}</div>
+    ${(!floating && creditActionHtml(provider)) || left}
     </div>`;
 }
 
@@ -1026,12 +1213,81 @@ function syncGemini() {
   refreshUsage();
 }
 
-// Signed-out Codex (including when the CLI is not installed) stays out of
-// the sidebar list, freeing a row slot; Settings → Account keeps its card. So
+// An agent that is not installed, and a signed-out Codex, stay out of the
+// sidebar list, freeing a row slot; Settings → Account keeps their cards. So
 // does a plugin switched off there.
 function visibleInSidebar(provider) {
   if (isPluginRow(provider)) return !usageHidden(provider);
-  return !(provider.provider === 'codex' && provider.signedOut === true);
+  return provider.missing !== true && !(provider.provider === 'codex' && provider.signedOut === true);
+}
+
+// The original page owns the one-minute poll, including linked computers.
+// Move the summary only after the other window says it can display it.
+let usageWindow = null;
+function bindUsageWindow(panel) {
+  const native = window.webkit?.messageHandlers?.orcFloatingPanel;
+  if (native ? isOtherComputerWindow() : isOrcApp() && !window.orcNativeWindow?.usagePopup) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'usage-pop-out';
+  button.title = 'Pop out usage';
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14"/></svg>';
+  panel.prepend(button);
+  const id = 'orc-usage';
+  let popup, timeout, closed;
+  function dock(focus = false) {
+    clearTimeout(timeout);
+    clearInterval(closed);
+    if (native && button.disabled) native.postMessage({ action: 'close', id });
+    popup?.close();
+    popup = usageWindow = null;
+    button.disabled = false;
+    panel.classList.remove('usage-detached');
+    if (focus) button.focus({ preventScroll: true });
+  }
+  function receive(type) {
+    if (!button.disabled) return;
+    if (type === 'dock') return dock(true);
+    if (type !== 'ready') return;
+    if (panel.hidden) return dock();
+    clearTimeout(timeout);
+    usageWindow = { dock, draw(rows, dense) {
+      const html = rows && sidebarSummaryHtml(rows, dense, true);
+      if (!html) return dock();
+      const payload = { type: 'usage', html, dense };
+      if (native) native.postMessage({ action: 'send', id, payload });
+      else popup.postMessage(payload, location.origin);
+    } };
+    panel.classList.add('usage-detached');
+    renderUsage();
+  }
+  if (native) window.addEventListener('orc-floating-panel', ({ detail }) => {
+    if (detail?.id === id) receive(detail.type);
+  });
+  else window.addEventListener('message', event => {
+    if (popup && event.source === popup && event.origin === location.origin) receive(event.data?.type);
+  });
+  window.addEventListener('pagehide', () => dock());
+  button.onclick = () => {
+    const height = panel.offsetHeight + (panel.querySelector('[data-usage-summary] > .usage-headings') ? 4 : 26);
+    button.disabled = true;
+    timeout = setTimeout(() => {
+      dock(true);
+      showToast('Could not open the usage window.');
+    }, 8000);
+    if (native) {
+      native.postMessage({ action: 'show', id, path: '/usage', width: 320, height });
+    } else {
+      popup = window.open('/usage', '_blank', `popup,width=320,height=${Math.max(height, 100)}`);
+      if (!popup) {
+        dock(true);
+        showToast('Allow pop-ups for Orc to open usage in a window.');
+        return;
+      }
+      closed = setInterval(() => { if (popup.closed) dock(true); }, 500);
+    }
+  };
 }
 
 function renderUsage() {
@@ -1045,14 +1301,15 @@ function renderUsage() {
     const target = panel.querySelector('[data-usage-summary]');
     if (target) {
       const active = target.contains(document.activeElement) ? document.activeElement : null;
-      const focused = active?.closest('.usage-row')?.getAttribute('aria-label');
+      const focused = active?.closest('.usage-row')?.getAttribute('aria-describedby');
       const toggle = active?.dataset.usageWindowToggle;
-      const rows = providers ? providers.filter(visibleInSidebar) : null;
+      const rows = usageRows();
       const dense = rows?.length >= 4;
       target.classList.toggle('usage-dense', dense);
       target.innerHTML = rows ? sidebarSummaryHtml(rows, dense)
         : `<p class="settings-note">${failed ? 'Usage unavailable. Check everything again in Settings.' : 'Checking usage…'}</p>`;
-      const row = focused && Array.from(target.querySelectorAll('.usage-row')).find(item => item.getAttribute('aria-label') === focused);
+      usageWindow?.draw(rows, dense);
+      const row = focused && target.querySelector(`[data-usage-sources~="${CSS.escape(focused)}"]`);
       const control = toggle && Array.from(row?.querySelectorAll('[data-usage-window-toggle]') || []).find(item => item.dataset.usageWindowToggle === toggle);
       // The tooltip is hidden until its row holds focus, so focus the row first.
       if (row) row.focus();
@@ -1080,6 +1337,41 @@ function scheduleRefresh(delay = REFRESH_MS) {
   }, Math.max(1, delay));
 }
 
+function usageProviders(data) {
+  const list = Array.isArray(data?.providers) ? data.providers : [];
+  const claude = list.filter(item => item?.provider === 'claude');
+  const codex = list.filter(item => item?.provider === 'codex');
+  const agy = list.filter(item => item?.provider === 'agy');
+  const plugins = list.filter(item => item && !CORE_PROVIDERS.has(item.provider));
+  if (codex.filter(item => !item.account).length !== 1 || agy.length > 1 || claude.filter(item => !item.account).length !== 1 ||
+      new Set(plugins.map(item => item.provider)).size !== plugins.length ||
+      plugins.some(item => typeof item.provider !== 'string' || typeof item.label !== 'string' || !item.label) ||
+      claude.length + codex.length + agy.length + plugins.length !== list.length) throw new Error('Invalid usage response');
+  return [...claude, ...codex, ...(geminiEnabled ? agy : []), ...plugins];
+}
+
+async function readUsage(force, controller) {
+  const url = `/api/provider-usage${force ? '?refresh=1' : ''}`;
+  const read = headers => fetch(url, { headers, cache: 'no-store', signal: controller.signal });
+  const arrival = !force && !providers && !preview;
+  const live = { 'X-Orc-Link-Refresh': '1' };
+  const offline = response => response.headers.has('X-Orc-Link-Offline');
+  const saved = response => offline(response) || response.headers.get('X-Orc-Link-Stale') === '1';
+  let response = await read(arrival ? { 'X-Orc-Link-Arrival': '1' } : live);
+  if (arrival && response.ok && saved(response)) {
+    try {
+      const data = await response.json();
+      if (request !== controller) return;
+      preview = { ...data, providers: usageProviders(data), hidden: listed(data.hiddenUsage) };
+    } catch { /* A broken preview must not suppress the live check. */ }
+    if (offline(response)) throw new Error('Laptop offline');
+    if (preview) renderUsage();
+    response = await read(live);
+  }
+  if (!response.ok || saved(response)) throw new Error('No live usage');
+  return response.json();
+}
+
 async function refreshUsage(force = false, { fromTimer = false } = {}) {
   if (request || suspended || redeemingKey) return;
   if (!force && !fromTimer && checkedAt !== null) {
@@ -1099,32 +1391,25 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
   const manualAt = manualResetsRevision();
   const timeout = setTimeout(() => controller.abort(), 25000);
   renderUsage();
+  refreshLinked();
   try {
-    const response = await fetch(`/api/provider-usage${force ? '?refresh=1' : ''}`, { cache: 'no-store', signal: controller.signal });
-    if (!response.ok) throw new Error('Usage request failed');
-    const data = await response.json();
-    const list = Array.isArray(data?.providers) ? data.providers : [];
-    const claude = list.filter(item => item?.provider === 'claude');
-    const codex = list.filter(item => item?.provider === 'codex');
-    const agy = list.filter(item => item?.provider === 'agy');
-    const plugins = list.filter(item => item && !CORE_PROVIDERS.has(item.provider));
-    if (codex.filter(item => !item.account).length !== 1 || agy.length > 1 || claude.filter(item => !item.account).length !== 1 ||
-        new Set(plugins.map(item => item.provider)).size !== plugins.length ||
-        plugins.some(item => typeof item.provider !== 'string' || typeof item.label !== 'string' || !item.label) ||
-        claude.length + codex.length + agy.length + plugins.length !== list.length) throw new Error('Invalid usage response');
+    const data = await readUsage(force, controller);
     if (request !== controller) return;
+    const next = usageProviders(data);
     if (manualAt !== manualResetsRevision()) {
       // This check began before a save, so its counts are older than the page's.
-      for (const row of claude) {
+      for (const row of next.filter(item => item.provider === 'claude')) {
         const shown = providers?.find(item => accountKey(item) === accountKey(row));
         if (shown) row.manualResets = shown.manualResets;
       }
     }
     setRemindersOn(data.reminders);
-    providers = [...claude, ...codex, ...(geminiEnabled ? agy : []), ...plugins];
+    providers = next;
+    preview = null;
     applyExcluded(data.excludedWindows);
     if (hiddenAt === hiddenRevision) applyHidden(data.hiddenUsage);
     if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets, data.claudeAutoResets);
+    observeUsageForEarlyReset(next, { excludedKeys: excludedWindows, providerName, signInOf: autoResetFor });
     failed = false;
     if (data.excludedWindows !== undefined) moveLegacyExcluded(data.excludedWindows);
   } catch (_) {
@@ -1226,6 +1511,7 @@ function showSidebarUsage(shown, fiveHour = globalThis.ORC_SHOW_FIVE_HOUR_LIMITS
   }
   const panel = document.getElementById('sidebar-usage');
   if (panel) panel.hidden = !shown || !usageStyled;
+  if (!shown) usageWindow?.dock();
 }
 
 bindManualResets({ find: key => providers?.find(item => accountKey(item) === key), render: renderUsage });
@@ -1242,6 +1528,7 @@ export function usageSnapshot() {
 
 export function startProviderUsage() {
   const panel = document.getElementById('sidebar-usage');
+  bindUsageWindow(panel);
   loadStyle('/provider-usage.css').then(() => {
     usageStyled = true;
     showSidebarUsage(window.ORC_SHOW_USAGE !== false);
@@ -1306,6 +1593,7 @@ export function startProviderUsage() {
   });
   // A new login makes the usage read for the old one wrong, not just old.
   const refreshLoginUsage = () => {
+    preview = null;
     if (request && !redeemingKey) stopRequest();
     refreshUsage(true);
   };
@@ -1318,7 +1606,7 @@ export function startProviderUsage() {
     signedOutCodex = new Set((event.detail?.accounts || [])
       .filter(row => row.provider === 'codex' && (row.state === 'signin' || row.state === 'missing'))
       .map(row => 'codex:' + row.account));
-    if (providers?.some(item => item.provider === 'codex' && !item.signedOut
+    if ((preview?.providers || providers)?.some(item => item.provider === 'codex' && !item.signedOut
       && signedOutCodex.has(usageLoginKey(item)) && !previous.has(usageLoginKey(item)))) refreshLoginUsage();
   });
   // A check that failed while Orc restarted would show Unavailable until the
@@ -1331,6 +1619,8 @@ export function startProviderUsage() {
     checkedAt = null;
     refreshUsage();
   });
+  document.addEventListener('orc:linked-runs', syncLinked);
+  syncLinked();
   window.addEventListener('orc-plugins-changed', syncGemini);
   window.addEventListener('pagehide', () => {
     suspended = true;
@@ -1344,6 +1634,7 @@ export function startProviderUsage() {
     refreshUsage();
   });
   renderUsage();
+  startEarlyResetWatcher();
   if (typeof afterFirstPaint === 'function') afterFirstPaint(() => refreshUsage());
   else refreshUsage();
 }

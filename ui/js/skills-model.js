@@ -205,12 +205,6 @@ export function stateGlyph(state) {
   return STATE_GLYPHS[state] || '–';
 }
 
-// A state that needs the user: a link Orc wants and cannot vouch for, or a
-// copy sitting where no link is wanted.
-export function stateNeedsHelp(state) {
-  return state === 'missing' || state === 'diverged' || state === 'broken' || state === 'extra' || state === 'duplicate';
-}
-
 const SIGIL_EDGES = [[0, 1], [0, 3], [0, 4], [1, 3], [1, 4], [3, 4], [3, 6], [3, 7], [4, 6], [4, 7], [6, 7]];
 const SIGIL_MIRROR = [2, 1, 0, 5, 4, 3, 8, 7, 6];
 
@@ -256,7 +250,15 @@ export function uniqueLines(texts) {
 }
 
 const placeWord = place => (place.id === 'global' ? 'global' : place.label);
-const andList = words => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '');
+export const andList = words => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '');
+
+// What an Undo says. A skill you changed after the fix stays as you left it.
+export function undoneLine(kept = []) {
+  return kept.length
+    ? `You have changed ${andList(kept)} since, so ${plural(kept.length, 'it stays as it is', 'they stay as they are')}.`
+    : 'Put everything back.';
+}
+
 const GLOBAL_PLACE = { id: 'global', label: 'Global' };
 
 // What the Diverged copies panel says: one line on which places differ, and
@@ -397,33 +399,13 @@ export function goodWords(skill, targets = []) {
   return `In ${listWords(inCared.map(t => t.shortLabel || t.label))}`;
 }
 
-// The line beside Sync all: how many skills need tidying and what one press
-// does about them.
-export function tidyLine(summary = {}, { allowNetwork = true } = {}) {
-  const count = Number(summary.tidy) || 0;
-  if (!count) return { lead: '', text: '' };
-  const kinds = summary.tidyKinds || {};
-  const parts = [];
-  if (kinds.link) parts.push('links what is missing');
-  const dupes = Number(summary.duplicates) || Number(kinds['remove-duplicate']) || 0;
-  if (dupes) parts.push(`removes ${dupes} ${plural(dupes, 'duplicate')}`);
-  if (kinds.update && allowNetwork) parts.push(`updates ${kinds.update}`);
-  const newest = summary.newestOf || [];
-  const newestCount = newest.length || Number(kinds['keep-newest']) || 0;
-  if (newestCount) parts.push(newestCount === 1 && newest[0] ? `keeps the newest copy of ${newest[0]}` : `keeps the newest copy of ${newestCount} skills`);
-  return {
-    lead: `${count} ${plural(count, 'skill needs', 'skills need')} tidying.`,
-    text: parts.length ? `Sync all ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.` : '',
-  };
-}
-
 // The list's three groups after the filter and search: skills that need
 // tidying, skills with nothing to do, and the ones you ignored.
 export function listSections(skills, { filter = 'all', query = '' } = {}) {
   const shown = filterSkills(skills, { filter, query });
   const rank = s => TIDY_ORDER.indexOf(s.tidy.kind);
   return {
-    // The loudest fix first, as Sync all makes them; the store's order within each.
+    // The loudest fix first, as Merv makes them; the store's order within each.
     tidy: shown.filter(s => s.tidy && !s.ignored && s.kind !== 'orc-plugin').sort((a, b) => rank(a) - rank(b)),
     good: shown.filter(s => !s.tidy || s.kind === 'orc-plugin'),
     ignored: shown.filter(s => s.tidy && s.ignored && s.kind !== 'orc-plugin'),

@@ -71,7 +71,7 @@ TOOLS = [
          "runs on the coordinator's provider, omitted model/effort use Orc's own default model at medium, "
          "and explicit choices win. Permissions and Fast inherit. State the child's file "
          "ownership and deliverable in the task. Shared isolation uses the parent checkout; worktree isolation starts "
-         "from its current commit and does not copy uncommitted changes. Prefer async for independent "
+         "from its current commit, with the commits of any tasks it needs, and does not copy uncommitted changes. Prefer async for independent "
          "work. Child completion automatically notifies the parent, so continue useful work or end "
          "the turn instead of polling. Wait timeout is a parent wait budget and does not cancel the "
          "child. Keep the returned taskId after waitTimedOut. Delegate at most one review task per run; "
@@ -85,6 +85,13 @@ TOOLS = [
           "isolation": string_schema(values=("shared", "worktree")),
           "mode": string_schema(values=("async", "wait")), "timeoutMs": TIMEOUT,
           "clientRequestId": string_schema(),
+          "needs": {"type": "array", "items": string_schema("taskId or @handle of a task delegated earlier."),
+                    "description":
+                        "Tasks that must complete before this one starts, such as the build a review "
+                        "checks. Orc starts it then, from their commits and with their reports, so queue "
+                        "a whole chain at once. If one fails this task stays waiting and you are told."},
+          "replaces": string_schema("taskId or @handle of a failed task this one redoes. Tasks that "
+                                    "needed the failed one wait for this one instead."),
           "title": string_schema("Short topic-specific title for the child run, at most 60 characters. "
                                  "Describe the work, for example Compare OSRS item data sources."),
           "requestedByUser": {"type": "boolean", "description":
@@ -93,6 +100,7 @@ TOOLS = [
               "the sidebar while it works. Leave it out for work you chose to split off yourself, "
               "including your own reviews and research."},
           "handle": string_schema("Optional short @name handle for the Swarm map and board, e.g. sweep, tests, trace, check."),
+          "thread": string_schema("Optional outcome thread ID from swarm_plan_set that this worker contributes to."),
           "handoffTo": string_schema("Optional @name handle this worker hands off to when done."),
           "handoffLabel": string_schema("Optional short label for the handoff arrow on the Swarm map."),
           "phase": string_schema(
@@ -121,7 +129,8 @@ TOOLS = [
          "is needed during this turn; async completion already wakes the parent.",
          {"taskId": TASK_ID}, ("taskId",), readonly=True),
     tool("task_cancel",
-         "Stop a delegated task and its descendant work, interrupt its active turn, and dispose "
+         "Stop a delegated task, its descendant work and the tasks still waiting for it "
+         "(alsoCancelled), interrupt its active turn, and dispose "
          "automatic parent delivery. Published results remain readable; a terminal task keeps "
          "its existing status.",
          {"taskId": TASK_ID, "reason": string_schema(), "clientRequestId": string_schema()}, ("taskId",)),
@@ -192,12 +201,35 @@ TOOLS = [
          {}, (), readonly=True),
     tool("swarm_board_post",
          "Post a message, handoff, or blocker to the Swarm's durable shared board. Mentioning "
-         "@name wakes the named worker or coordinator so teammates can coordinate across restarts.",
+         "@name wakes the named worker or coordinator so teammates can coordinate across restarts. "
+         "For UI progress, pass screenshot and screenshotCaption (or include a `Screenshot: <path> | <caption>` line).",
          {"text": string_schema("Message text; use @name to mention and wake a worker or @coordinator."),
           "kind": string_schema("Post kind.", values=("message", "handoff", "blocker", "status")),
           "to": string_schema("Optional @name target handle to wake."),
           "handoffLabel": string_schema("Optional short label shown on the map arrow for handoffs."),
-          "file": string_schema("Optional repository-relative file this note refers to.")},
+          "file": string_schema("Optional repository-relative file this note refers to."),
+          "thread": string_schema("Optional outcome thread ID this update belongs to."),
+          "screenshot": string_schema("Optional path to a UI progress screenshot (.png/.jpg/.webp) inside the run or worktree."),
+          "screenshotCaption": string_schema("Optional short caption (<=120 chars) for the Progress reel.")},
          ("text",)),
+    tool("swarm_plan_set",
+         "Publish or update the Swarm Overview's goal and outcome threads (saved in swarm-plan.json). "
+         "Group threads by user-facing outcome rather than by agent; Orc derives live progress and attention cards automatically.",
+         {"goal": object_schema({
+              "title": string_schema("Short goal title (4-8 words)."),
+              "line": string_schema("One-line summary of the goal or current state."),
+          }, ("title",)),
+          "phase": string_schema("Optional short phase label, e.g. Build, Verification, Review."),
+          "threads": {"type": "array", "items": object_schema({
+              "id": string_schema("Stable slug id, e.g. t-retry."),
+              "title": string_schema("Outcome title (1-5 words)."),
+              "goal": string_schema("Short outcome target."),
+              "now": string_schema("Short current status note."),
+              "owners": {"type": "array", "items": string_schema("Worker @handle owning this outcome.")},
+              "taskIds": {"type": "array", "items": string_schema("Optional taskId values in this outcome.")},
+              "stepsDone": {"type": "integer", "minimum": 0},
+              "stepsTotal": {"type": "integer", "minimum": 1},
+          }, ("title",))}},
+         ()),
 ]
 TOOLS_BY_NAME = {item["name"]: item for item in TOOLS}

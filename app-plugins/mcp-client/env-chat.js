@@ -5,7 +5,7 @@
 // tab's styles (ui/chat.css) and sends the next message.
 //
 // One chat view is mounted at a time. What each environment had open, and a
-// message being typed, stay for the next time its tab is shown.
+// message being typed, stay for the next time it is shown.
 import { announce, esc } from '/js/core.js';
 import { mcpFetchJson } from '/js/mcp-tab.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';

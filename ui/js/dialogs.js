@@ -1,78 +1,111 @@
 // orc-ui: Confirm / queue / worktree dialogs raised from the run list and Run Control.
 
-import { ncSwitchProject, refresh, reflectRunChange } from './panel-navigation.js';
+import { ncChooseLaunchProject, ncSwitchProject, refresh, reflectRunChange } from './panel-navigation.js';
+import { launchCatalogState, refreshLaunchCatalogs } from './launch-picker.js';
+import { checkoutChoice, postLinked } from './linked-launch.js';
+import { fetchConfigData } from './config-data.js';
+import { launchLaptops } from './linked-runs.js';
 import { isStyleLoaded, loadStyles } from './lazy-css.js';
-import { $, EDIT_ICON, isOtherComputerWindow, announce, esc, nativeInput, presentRun, runs, setRuns, showToast, stateText, toast } from './core.js';
-import { beginCancel, focusControl, renderList, syncSettledRuns } from './filters.js';
-import { evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-state.js';
+import { $, EDIT_ICON, isOtherComputerWindow, announce, esc, isReadOnlyRun, nativeInput, presentRun, runById, runs, searchControl, setRuns, showToast, stateText, toast, toastKept } from './core.js';
+import { beginCancel, focusControl, renderList, sidebarRunTitle, syncSettledRuns } from './filters.js';
+import { forgetBatchRuns } from './sidebar-batches.js';
+import { evalsCancelOffer, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml, makeEvalsSite } from './evals-state.js';
 import { playingScene } from './page-scene.js';
 import { githubRepoName, projectRepos, repoSize, readClone } from './project-repos.js';
 import { cancelPick, editProjectLocation, folderPicker, pickFolder, projectRequest } from './project-location.js';
 import { ensureGitIdentity } from './git-identity.js';
+import { confirmChange } from './confirm-change.js';
 import { attachPathComplete } from './path-complete.js';
-import { agentWorking } from './run-presentation.js';
+import { agentWorking, canCancelRun } from './run-presentation.js';
 
 // Bundled and installed plugins import the GitHub mark from this module.
 export { GITHUB_MARK_SVG } from './pr-badge.js';
 
+// The heading, list and confirm button all name the same set of runs.
+function showRunDialog(action, targets, onConfirm) {
+  const key = action.toLowerCase();
+  const dialog = $(`${key}-dialog`);
+  const confirm = $(`${key}-confirm`);
+  const single = targets.length === 1;
+  const label = single ? `${action} run` : `${action} ${targets.length} runs`;
+  dialog.setAttribute('heading', `${label}?`);
+  dialog.querySelector('.dialog-run').hidden = !single;
+  const list = $(`${key}-runs`);
+  list.hidden = single;
+  if (single) {
+    const [{ id, meta }] = targets;
+    const title = meta?.title || meta?.sourceRef;
+    $(`${key}-run-name`).textContent = title && title !== id ? title : '';
+    $(`${key}-run-id`).textContent = id;
+  } else {
+    list.innerHTML = targets.map(run => `<li>${esc(sidebarRunTitle(run))}</li>`).join('');
+  }
+  confirm.textContent = label;
+  confirm.disabled = false;
+  confirm.onclick = onConfirm;
+  dialog.show();
+}
+
 const deleteDialog = $('delete-dialog');
-let deleteTarget = null;
-// What deleting this run cuts short, or '' when it is idle or finished.
-function deleteWarning(run) {
+function deleteWarning(targets) {
+  if (targets.length > 1) {
+    const working = targets.filter(run => agentWorking(run.meta)).length;
+    if (!working) return '';
+    return working === 1 ? 'One agent is still working. Deleting its run stops it.'
+      : `${working} agents are still working. Deleting their runs stops them.`;
+  }
+  const [run] = targets;
   const { state, unfinished } = presentRun(run);
-  if (agentWorking(run.meta || {})) return 'This run’s agent is still working. Deleting the run stops it.';
+  if (agentWorking(run.meta)) return 'This run’s agent is still working. Deleting the run stops it.';
   return unfinished && state.key !== 'idle' ? `This run isn’t idle (${stateText(state)}).` : '';
 }
 export function deleteRun(id) {
-  deleteTarget = id;
-  const run = runs.find(r => r.id === id);
-  const warning = run ? deleteWarning(run) : '';
+  const run = runById(id);
+  if (run) deleteRuns([run]);
+}
+export function deleteRuns(targets) {
+  const going = targets.filter(run => !isReadOnlyRun(run.meta));
+  if (!going.length) return;
+  const staying = targets.filter(run => isReadOnlyRun(run.meta));
+  $('delete-kept').hidden = !staying.length;
+  $('delete-kept').textContent = staying.length ? `Kept (read-only): ${staying.map(sidebarRunTitle).join(', ')}.` : '';
+  const warning = deleteWarning(going);
   $('delete-warning-text').textContent = warning;
   $('delete-warning').hidden = !warning;
-  $('delete-run-name').textContent = (run && run.meta && run.meta.title) || id;
-  $('delete-run-id').textContent = id;
-  $('delete-scope').innerHTML = 'Removes the whole run folder from <code>~/.orc/runs</code> — plan, reports, recap, screenshots, decisions, and version history.';
-  deleteDialog.show();
+  const ids = going.map(run => run.id);
+  showRunDialog('Delete', going, () => deleteConfirmed(ids));
 }
 $('delete-cancel').onclick = () => deleteDialog.close();
-$('delete-confirm').onclick = async () => {
-  const id = deleteTarget;
+async function deleteConfirmed(ids) {
+  $('delete-confirm').onclick = null;
   deleteDialog.close();
-  if (!id) return;
-  const res = await fetch('/api/runs/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
-  if (!res?.ok) {
+  const gone = [], kept = [];
+  // One refusal never stops the rest.
+  for (const id of ids) {
+    const res = await fetch('/api/runs/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
+    if (res?.ok) { gone.push(id); continue; }
+    const run = runById(id);
     const detail = await res?.json().then(b => b && b.error, () => null);
-    return toast('Could not delete run', { tone: 'error', description: detail || '' });
+    kept.push({ title: run ? sidebarRunTitle(run) : id, reason: detail || '' });
   }
-  setRuns(runs.filter(r => r.id !== id));
+  if (kept.length && ids.length === 1) return toast('Could not delete run', { tone: 'error', description: kept[0].reason });
+  toastKept('deleted', kept.map(({ title, reason }) => ({ title, reason: reason || 'Orc is not answering' })));
+  if (!gone.length) return;
+  forgetBatchRuns(gone);
+  setRuns(runs.filter(r => !gone.includes(r.id)));
   renderList();
-  announce(`Deleted run ${id}`);
+  announce(gone.length === 1 ? `Deleted run ${gone[0]}` : `Deleted ${gone.length} runs`);
   // the trigger no longer exists after renderList — native dialog focus
   // restore lands on <body>; keep keyboard/SR focus in the list instead
   if (!document.activeElement || document.activeElement === document.body) {
     const next = document.querySelector('#list .run-link');
-    (next || $('search')).focus();
+    (next || searchControl()).focus();
   }
-  if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') === id) {
+  if (gone.includes(decodeURIComponent(location.hash.slice(1).split('/')[0] || ''))) {
     location.hash = '';
     $('empty').hidden = false;
     $('head').hidden = $('tabs').hidden = $('content').hidden = $('version-banner').hidden = true;
   }
-};
-
-const cancelDialog = $('cancel-dialog');
-let cancelTarget = null;
-let cancelDone = null;
-let cancelHooks = {};
-let cancelBusy = false;
-
-// Screens with their own progress feedback keep the dialog until the reply.
-function setCancelBusy(busy) {
-  cancelBusy = busy;
-  const confirm = $('cancel-confirm');
-  confirm.disabled = busy;
-  confirm.innerHTML = busy ? '<span class="status-spinner" aria-hidden="true"></span>Cancelling…' : 'Cancel run';
-  $('cancel-dismiss').disabled = busy;
 }
 
 export async function changeRunPause(id, action) {
@@ -89,31 +122,27 @@ export async function changeRunPause(id, action) {
   reflectRunChange(id);
 }
 
-// `onCancelling(id)` runs as the request goes out, `onFailed(id)` when it is
-// refused, and `onCancelled(id, reply)` once the run is cancelled, so the
-// screen that opened the dialog can show each state where it was.
-export function openCancel(id, { onCancelled = null, onCancelling = null, onFailed = null } = {}) {
-  cancelTarget = id;
-  cancelDone = onCancelled;
-  cancelHooks = { onCancelling, onFailed };
-  $('cancel-run-id').textContent = id;
-  $('cancel-input').value = '';
-  setCancelBusy(false);
-  cancelDialog.show();
-  $('cancel-input').focus();
+const cancelDialog = $('cancel-dialog');
+const cancelInput = $('cancel-input');
+const cancelConfirm = $('cancel-confirm');
+function showCancel(targets, submit) {
+  cancelInput.value = '';
+  $('cancel-dismiss').disabled = false;
+  showRunDialog('Cancel', targets, submit);
+  cancelInput.focus();
 }
 $('cancel-dismiss').onclick = () => cancelDialog.close();
-$('cancel-input').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); $('cancel-confirm').click(); }
+cancelInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); cancelConfirm.click(); }
 });
 // Restore may already have won by the time the interrupt finishes. Read
 // the current run state rather than replaying an old cancellation locally.
-async function postCancel(id, reason) {
+async function postCancel(id, reason, evals) {
   let res;
   try {
     res = await fetch(`/runs/${encodeURIComponent(id)}/cancel`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason })
+      body: JSON.stringify({ reason, ...evals })
     });
   } catch { res = null; }
   if (!res || !res.ok) {
@@ -144,42 +173,84 @@ async function surfaceStopNotices(cancelled, notes) {
   });
 }
 
-$('cancel-confirm').onclick = async () => {
-  const id = cancelTarget;
-  const done = cancelDone;
-  // Enter in the reason field clicks the confirm even while it is disabled.
-  if (!id || cancelBusy) return;
-  const reason = $('cancel-input').value.trim();
-  const { onCancelling, onFailed } = cancelHooks;
-  setCancelBusy(true);
-  onCancelling?.(id);
-  const request = postCancel(id, reason);
-  let finish;
-  if (!done) {
-    cancelTarget = null;
+// Cancels each target ({ id, title }) in turn. One refusal never stops the rest.
+async function cancelEach(targets, reason, cancel = postCancel) {
+  const kept = [], notes = [];
+  for (const { id, title } of targets) {
+    const { error, stopped, note } = await cancel(id, reason);
+    if (error) kept.push({ title, reason: error });
+    else if (!stopped && note) notes.push(note);
+  }
+  return { done: targets.length - kept.length, kept, notes };
+}
+function reportCancelled(cancelled, { done, kept, notes }) {
+  toastKept('cancelled', kept);
+  if (notes.length) return surfaceStopNotices(cancelled, notes);
+  if (done) announce(cancelled);
+}
+
+export function openCancelRuns(members) {
+  const open = members.filter(run => canCancelRun(run.meta));
+  if (!open.length) return;
+  const ids = new Set(open.map(run => run.id));
+  showCancel(open, async () => {
+    cancelConfirm.onclick = null;
     cancelDialog.close();
-    finish = beginCancel(id);
-  }
-  const reply = await request;
-  const { error, stopped, closed, note } = reply;
-  if (finish) {
-    if (!error) await syncSettledRuns();
-    finish();
+    // Never add a run or cancel one that finished while the question was open.
+    const targets = runs.filter(run => ids.has(run.id) && canCancelRun(run.meta))
+      .map(run => ({ id: run.id, title: sidebarRunTitle(run) }));
+    const finish = targets.map(({ id }) => beginCancel(id));
+    if (!document.activeElement || document.activeElement === document.body) (document.querySelector('#list .run-link') || searchControl()).focus();
+    const result = await cancelEach(targets, cancelInput.value.trim());
+    if (result.done) await syncSettledRuns();
+    finish.forEach(done => done());
     renderList();
-  } else {
-    setCancelBusy(false);
-    if (!error) cancelDialog.close();
-  }
-  if (error) {
-    onFailed?.(id);
-    return showToast(error);
-  }
-  refresh({ force: true });
-  done?.(id, reply);
-  if (!stopped && note) return surfaceStopNotices('Run cancelled', [note]);
-  announce(closed ? 'Run cancelled — agent stopped'
-    : stopped ? 'Run cancelled — session interrupted' : 'Run cancelled');
-};
+    refresh({ force: true });
+    reportCancelled(`${result.done} run${result.done === 1 ? '' : 's'} cancelled`, result);
+  });
+}
+
+// Screens with their own progress feedback keep the dialog until the reply.
+// The sidebar instead moves the run out of the way as the request goes out.
+export function openCancel(id, { onCancelled, onCancelling, onFailed } = {}) {
+  if (!id) return;
+  showCancel([runById(id) || { id }], async function submit() {
+    if (cancelConfirm.disabled) return;
+    cancelConfirm.disabled = true;
+    onCancelling?.(id);
+    const request = postCancel(id, cancelInput.value.trim());
+    let finish;
+    if (onCancelled) {
+      $('cancel-dismiss').disabled = true;
+      cancelConfirm.innerHTML = '<span class="status-spinner" aria-hidden="true"></span>Cancelling…';
+    } else {
+      cancelDialog.close();
+      finish = beginCancel(id);
+    }
+    const reply = await request;
+    const { error, stopped, closed, note } = reply;
+    if (finish) {
+      if (!error) await syncSettledRuns();
+      finish();
+      renderList();
+    } else if (cancelConfirm.onclick === submit) {
+      if (!error) cancelDialog.close();
+      else {
+        cancelConfirm.textContent = 'Cancel run';
+        cancelConfirm.disabled = $('cancel-dismiss').disabled = false;
+      }
+    }
+    if (error) {
+      onFailed?.(id);
+      return showToast(error);
+    }
+    refresh({ force: true });
+    onCancelled?.(id, reply);
+    if (!stopped && note) return surfaceStopNotices('Run cancelled', [note]);
+    announce(closed ? 'Run cancelled — agent stopped'
+      : stopped ? 'Run cancelled — session interrupted' : 'Run cancelled');
+  });
+}
 
 // Raised by a Ship bar as soon as its merge is accepted (the merge-queue reply
 // in serve.py): merging one eval candidate picks it, so offer to cancel the
@@ -189,7 +260,8 @@ const evalsPickDialog = $('evals-pick-dialog');
 const EVALS_CANCEL_HEADING = 'Cancel the other candidates?';
 let evalsPick = null;
 // The confirm is red only when it cancels candidates.
-function openEvalsPick(offer, { heading, body, confirm, dismiss }) {
+async function openEvalsPick(offer, { heading, body, confirm, dismiss }) {
+  await loadStyles(['/evals-panel.css']);
   evalsPick = offer;
   $('evals-pick-confirm').classList.toggle('danger', offer.others.length > 0);
   evalsPickDialog.setAttribute('heading', heading);
@@ -199,10 +271,7 @@ function openEvalsPick(offer, { heading, body, confirm, dismiss }) {
   $('evals-pick-confirm').disabled = false;
   evalsPickDialog.show();
 }
-async function offerCancelOtherCandidates(runId) {
-  const offer = evalsPickOffer(runId, runs);
-  if (!offer) return;
-  await playingScene()?.finished;
+function offerCancelOtherCandidates(offer) {
   const one = offer.others.length === 1;
   openEvalsPick(offer, {
     heading: EVALS_CANCEL_HEADING, body: evalsPickOfferHtml(offer),
@@ -210,7 +279,11 @@ async function offerCancelOtherCandidates(runId) {
     dismiss: one ? 'Keep it running' : 'Keep them running',
   });
 }
-window.orcMergeRequested = offerCancelOtherCandidates;
+window.orcMergeRequested = async runId => {
+  await playingScene()?.finished;
+  const offer = evalsPickOffer(runId, runs);
+  if (offer) offerCancelOtherCandidates({ ...offer, delivery: offer.delivery || 'Its merge is queued.' });
+};
 
 // Pick as winner, from a candidate's row on the Evals page: asked once, it
 // ships that candidate as its Ship bar's lead action would (a merge, or its
@@ -233,15 +306,19 @@ function offerPickWinner(parentId, childId) {
 }
 
 export async function onEvalsAction(event) {
-  const pick = event.target.closest('[data-evals-pick]');
-  if (pick) {
-    const parent = event.target.closest('.evals-page')?.dataset.run;
-    if (parent) offerPickWinner(parent, pick.dataset.evalsPick);
+  const site = event.target.closest('[data-evals-site]');
+  if (site) return makeEvalsSite(site.closest('.evals-page').dataset.run, site);
+  const parent = event.target.closest('.evals-page')?.dataset.run;
+  if (!parent) return;
+  if (event.target.closest('[data-evals-cancel-others]')) {
+    const offer = evalsCancelOffer(runById(parent), runs);
+    if (offer) offerCancelOtherCandidates({ ...offer, fromReport: true });
     return;
   }
+  const pick = event.target.closest('[data-evals-pick]');
+  if (pick) return offerPickWinner(parent, pick.dataset.evalsPick);
   const judge = event.target.closest('[data-evals-judge]');
-  const parent = judge && event.target.closest('.evals-page')?.dataset.run;
-  if (!parent || judge.disabled) return;
+  if (!judge || judge.disabled) return;
   judge.disabled = true;
   let reply = null;
   try {
@@ -263,22 +340,23 @@ $('evals-pick-dismiss').onclick = () => evalsPickDialog.close();
 // A link to a candidate leaves the choice for later rather than under the modal.
 $('evals-pick-body').addEventListener('click', event => { if (event.target.closest('a')) evalsPickDialog.close(); });
 
-// One refusal never stops the rest.
 async function cancelOtherCandidates(offer) {
-  const failed = [];
-  const notes = [];
-  let done = 0;
-  for (const other of offer.others) {
-    const { error, stopped, note } = await postCancel(other.id, offer.reason);
-    if (error) { failed.push(`${other.label}: ${error}`); continue; }
-    done += 1;
-    if (!stopped && note) notes.push(note);
-  }
+  // A later candidate can join the merge queue while an earlier one stops.
+  const targets = offer.others.map(({ id, label }) => ({ id, title: label }));
+  const result = await cancelEach(targets, offer.reason, async (id, reason) => {
+    let checked = false;
+    await refresh({ force: true, onFresh: () => { checked = true; } });
+    if (!checked) return { error: 'Could not check the latest run state.' };
+    const current = offer.fromReport
+      ? evalsCancelOffer(runById(offer.evalsParentId), runs, offer.winner.id)
+      : evalsPickOffer(offer.winner.id, runs);
+    if (current?.winner.id !== offer.winner.id || current.evalsParentId !== offer.evalsParentId
+      || !current.others.some(other => other.id === id)) return { error: 'The candidate list changed.' };
+    return postCancel(id, reason, { evalsParentId: offer.evalsParentId, evalsWinnerId: offer.winner.id });
+  });
+  if (result.done) await syncSettledRuns();
   refresh({ force: true });
-  const cancelled = `${done} other candidate${done === 1 ? '' : 's'} cancelled`;
-  if (failed.length) alert(`${cancelled}. Not cancelled:\n\n${failed.join('\n')}`);
-  if (notes.length) return surfaceStopNotices(cancelled, notes);
-  announce(cancelled);
+  reportCancelled(`${result.done} other candidate${result.done === 1 ? '' : 's'} cancelled`, result);
 }
 
 $('evals-pick-confirm').onclick = async () => {
@@ -374,44 +452,163 @@ let addProjectPicked = null;
 let addProjectAskDir = false;
 let addProjectOpening = 0;
 let linkedClone = null;
+// A composer pick preselects a destination, but the user can still change it.
+let composerComputer = null;
 let addProjectCompletion = null;
 // The repo the field names: the one picked from the list, or a typed
 // owner/name or GitHub URL.
 function addProjectRepo() {
-  if (!addProjectGithub) return null;
+  if (!addProjectGithub && !composerComputer) return null;
   const text = $('add-project-input').value.trim();
   if (addProjectPicked && addProjectPicked.name === text) return addProjectPicked;
   const name = githubRepoName(text);
   return name ? { name, project: null } : null;
 }
+// Another computer the picked repo goes to: { computer, options, error }, with
+// options null until it answers. Null is the computer this window shows.
+let cloneTarget = null;
+let cloneTargetRevision = 0;
+let localCheckout = null;
+const cloneComputer = $('clone-computer');
+let cloneComputersPainted = '';
+
+// The computers a repo can be cloned to, the shown one first. Empty when there
+// is no choice: none linked, or a clone already asked for on this computer.
+function cloneComputers() {
+  const current = launchLaptops.find(item => item.current);
+  if (!current || linkedClone || location.hash === '#welcome') return [];
+  const others = launchLaptops.filter(item => !item.current && !item.connect);
+  return others.length ? [current, ...others] : [];
+}
+
+function paintCloneComputers(repo = addProjectRepo()) {
+  const computers = repo ? cloneComputers() : [];
+  $('clone-target').hidden = !computers.length;
+  if (!computers.length) return computers;
+  const chosen = cloneTarget?.computer.id || computers[0].id;
+  const html = computers.map(item => {
+    const state = item.current ? '' : item.asleep ? 'asleep' : !item.href || launchCatalogState(item.id)?.offline ? 'unavailable' : '';
+    const note = [state || (item.thisDevice && 'this device'),
+      item.headless && 'headless'].filter(Boolean).join(', ');
+    return `<option value="${esc(item.id)}"${item.id === chosen ? ' selected' : ''}${state ? ' disabled' : ''}>${esc(item.name)}${note ? ` (${esc(note)})` : ''}</option>`;
+  }).join('');
+  if (html !== cloneComputersPainted) cloneComputer.innerHTML = cloneComputersPainted = html;
+  return computers;
+}
+
+function resetCloneTarget() {
+  cloneTargetRevision++;
+  cloneTarget = null;
+  localCheckout = null;
+}
+
+async function chooseCloneComputer(id) {
+  const repo = addProjectRepo();
+  const computer = cloneComputers().find(item => item.id === id);
+  if (!repo || !computer) return;
+  if (composerComputer) composerComputer = computer;
+  resetCloneTarget();
+  const mine = cloneTargetRevision;
+  addProjectAskDir = false;
+  $('add-project-dir').value = '';
+  dirComplete?.close();
+  setAddProjectError('');
+  clearCloneLog();
+  cloneTarget = computer.current ? null : { computer, options: null };
+  if (computer.current && composerComputer) localCheckout = { checking: true };
+  renderAddProjectClone();
+  if (!cloneTarget) {
+    if (!composerComputer) return;
+    try {
+      const { projects, config } = await fetchConfigData({ fresh: true });
+      if (mine !== cloneTargetRevision) return;
+      const configured = projects.filter(row => Object.hasOwn(config.repos, row.path));
+      localCheckout = checkoutChoice(configured, { githubRepo: repo.name });
+      if (!localCheckout.matches.length && githubReady && !addProjectGithub) {
+        setAddProjectError(`Sign in to GitHub on ${computer.name}, then try again.`);
+      }
+    } catch {
+      if (mine !== cloneTargetRevision) return;
+      setAddProjectError(`Couldn’t check projects on ${computer.name}. Choose it again to retry.`);
+    }
+    renderAddProjectClone();
+    return;
+  }
+  let options = null, error = '';
+  try {
+    options = await postLinked('clone-options', { target: id, repo: repo.name }, computer.name);
+    if (!options.available && !options.project && !options.matches?.length) error = `Sign in to GitHub on ${computer.name}, then choose it again.`;
+  } catch (failure) {
+    error = failure.message;
+  }
+  if (mine !== cloneTargetRevision) return;
+  Object.assign(cloneTarget, { options: error ? null : options, error });
+  renderAddProjectClone();
+  setAddProjectError(error);
+}
+
+// Where the repo would go on the chosen computer.
+function cloneHost(repo) {
+  if (!cloneTarget) {
+    const existing = localCheckout?.matches?.length;
+    return { ready: !localCheckout?.checking && (!repo || !composerComputer || Boolean(existing || addProjectGithub)),
+      matches: existing > 1 ? localCheckout.matches : null,
+      dir: addProjectGithub?.cloneDir, create: addProjectGithub?.createCloneDir,
+      windows: Boolean(window.ORC_INSTANCE?.windows), project: composerComputer ? localCheckout?.project?.path : repo?.project, name: composerComputer?.name || 'this machine' };
+  }
+  const { computer, options } = cloneTarget;
+  return { ready: Boolean(options), dir: options?.cloneDir, create: options?.createCloneDir,
+    windows: Boolean(options?.windows), project: options?.project, matches: options?.matches, name: computer.name };
+}
+
 function setAddProjectError(msg) {
   const el = $('add-project-error');
   el.textContent = msg || '';
   el.hidden = !msg;
   nativeInput(newMode() ? newName : existingInput, { 'aria-invalid': msg ? 'true' : 'false' });
 }
+function selectComposerComputer() {
+  if (composerComputer && !composerComputer.current && addProjectRepo()) {
+    // Never fall back to a local write while a selected peer is disconnected.
+    if (!cloneComputers().some(item => item.id === composerComputer.id)) {
+      cloneTarget = { computer: composerComputer, options: null, error: true };
+      setAddProjectError(`Couldn’t reach ${composerComputer.name}.`);
+    } else return chooseCloneComputer(composerComputer.id);
+  }
+  renderAddProjectClone();
+}
+
 function renderAddProjectClone() {
   if (newMode()) return;
   const repo = addProjectRepo();
-  const waiting = addProjectPicked && !addProjectGithub && existingInput.value === addProjectPicked.name;
-  if (!addProjectDialog.hasAttribute('data-cloning')) confirmProject.disabled = Boolean(waiting);
-  const cloning = repo && !repo.project;
-  const dir = addProjectGithub?.cloneDir;
-  const creating = cloning && addProjectGithub?.createCloneDir;
-  const askDir = Boolean(cloning && !window.ORC_INSTANCE?.windows && (addProjectAskDir || !dir));
-  $('add-project-clone').hidden = !repo || askDir;
-  $('add-project-clone-change').hidden = !cloning || Boolean(window.ORC_INSTANCE?.windows);
+  const waiting = !cloneTarget && !localCheckout?.matches?.length && addProjectPicked && !addProjectGithub && existingInput.value === addProjectPicked.name;
+  const host = cloneHost(repo);
+  if (!addProjectDialog.hasAttribute('data-cloning')) confirmProject.disabled = Boolean(waiting) || !host.ready;
+  const cloning = repo && !host.project && !host.matches?.length;
+  const { dir, windows } = host;
+  const creating = cloning && host.create;
+  const askDir = Boolean(cloning && host.ready && !windows && (addProjectAskDir || !dir));
+  const computers = paintCloneComputers(repo);
+  $('add-project-hint').hidden = Boolean(linkedClone?.confirmOn) || computers.length > 0;
+  $('add-project-clone').hidden = !repo || askDir || Boolean(cloneTarget?.error);
+  $('add-project-clone-change').hidden = !cloning || !host.ready || windows;
   $('add-project-dir-row').hidden = !askDir;
   const size = cloning && repoSize(repo);
-  $('add-project-size').hidden = !size;
+  const sizeInline = size && computers.length && !askDir;
+  $('add-project-size').hidden = !size || sizeInline;
   $('add-project-size').textContent = size ? `Estimated repo size ${size}` : '';
-  if (repo?.project) $('add-project-clone-text').textContent = `${repo.name} is already on this machine at ${repo.project}.`;
-  else if (cloning && !dir && window.ORC_INSTANCE?.windows) $('add-project-clone-text').textContent = 'Check the Ubuntu drive in Settings → Projects.';
+  if (!host.ready) $('add-project-clone-text').textContent = `Checking ${host.name}…`;
+  else if (host.matches?.length) $('add-project-clone-text').textContent = `${host.name} has ${host.matches.length} copies of ${repo.name}.`;
+  else if (repo && host.project) $('add-project-clone-text').textContent = `${repo.name} is already on ${host.name} at ${host.project}.`;
+  else if (cloning && !dir && windows) $('add-project-clone-text').textContent = 'Check the Ubuntu drive in Settings → Projects.';
   else if (creating) $('add-project-clone-text').textContent = `Orc will create ${dir} in Ubuntu and clone ${repo.name.split('/')[1]} there.`;
-  else if (cloning && !askDir) $('add-project-clone-text').textContent = `Clones into ${dir}/${repo.name.split('/')[1]}.`;
+  else if (cloning && !askDir) $('add-project-clone-text').textContent = `Clones into ${dir}/${repo.name.split('/')[1]}.${sizeInline ? ` ${size}.` : ''}`;
   if (askDir) $('add-project-dir-label').textContent = `Folder to clone ${repo.name} into`;
   confirmProject.textContent = waiting && !githubReady ? 'Checking GitHub…'
-    : creating ? 'Create folder and clone' : cloning || waiting ? 'Clone and add' : 'Add project';
+    : host.matches?.length ? 'Choose folder'
+    : cloneTarget ? `${host.project ? 'Use' : 'Clone'} ${host.project ? 'on' : 'to'} ${host.name}`
+      : host.project && composerComputer ? `Use on ${host.name}`
+      : creating ? 'Create folder and clone' : composerComputer && repo ? `Clone to ${host.name}` : linkedClone?.confirmOn ? 'Clone' : cloning || waiting ? 'Clone and add' : 'Add project';
 }
 
 const cloneLog = $('clone-log');
@@ -443,13 +640,17 @@ function showCloneProgress({ step, percent, received, line }) {
 cloneLog.addEventListener('toggle', () => {
   if (cloneLog.open) cloneLines.scrollTop = cloneLines.scrollHeight;
 });
+function projectDialogHeading() {
+  return linkedClone?.confirmOn ? `Clone to ${linkedClone.confirmOn}?` : 'Add project';
+}
+
 function setCloning(repo, folder) {
   addProjectDialog.toggleAttribute('data-cloning', !!repo);
-  addProjectDialog.setAttribute('heading', repo ? `Cloning ${repo.name}` : 'Add project');
+  addProjectDialog.setAttribute('heading', repo ? `Cloning ${repo.name}` : projectDialogHeading());
   $('clone-progress').hidden = !repo;
   if (!repo) return;
   clearCloneLog();
-  const destination = `${folder.replace(/[\\/]+$/, '')}/${repo.name.split('/')[1]}`;
+  const destination = `${cloneTarget ? `${cloneTarget.computer.name} · ` : ''}${folder.replace(/[\\/]+$/, '')}/${repo.name.split('/')[1]}`;
   $('clone-location').textContent = [destination, $('add-project-size').textContent].filter(Boolean).join(' · ');
   showCloneProgress({ step: 'Connecting to GitHub…' });
 }
@@ -457,6 +658,8 @@ const mode = $('add-project-mode');
 const newName = $('new-project-name');
 const existingInput = $('add-project-input');
 const confirmProject = $('add-project-confirm');
+const wizardBody = $('project-wizard');
+const cancelProject = $('add-project-cancel');
 const browse = $('add-project-browse');
 const noMatches = $('add-project-new');
 const useExisting = $('new-project-existing');
@@ -467,6 +670,20 @@ let previewRevision = 0;
 let previewTimer;
 let writing = false;
 let githubReady = false;
+let wizard = null;
+let wizardDraft = null;
+
+function leaveWizard() {
+  if (!wizard) return;
+  wizard.stop();
+  wizard = null;
+  wizardBody.hidden = true;
+  addProjectDialog.removeAttribute('data-setup');
+  addProjectDialog.setAttribute('heading', projectDialogHeading());
+  $('add-project-choice').hidden = $('new-project').hidden = false;
+  cancelProject.textContent = 'Cancel';
+  confirmProject.textContent = 'Continue';
+}
 
 function clearPreview() {
   clearTimeout(previewTimer);
@@ -501,7 +718,7 @@ function previewProject(message = '') {
         };
       } else {
         note.replaceChildren('Orc will create ', path, where + '.', result.missing ? ' Orc will also create the parent folder.' : '');
-        preview = { name, path: result.path };
+        preview = { name, path: result.path, suggestedName: result.suggestedName };
         confirmProject.disabled = false;
       }
     } catch (error) {
@@ -516,6 +733,7 @@ function setExistingPath(path) {
   existingInput.value = path;
   addProjectComplete?.close();
   addProjectPicked = null;
+  resetCloneTarget();
   noMatches.hidden = true;
   setAddProjectError('');
   renderAddProjectClone();
@@ -528,6 +746,7 @@ function switchProjectMode(value, focus = false) {
   dirComplete?.close();
   noMatches.hidden = true;
   mode.value = value;
+  resetCloneTarget();
   $('existing-project').hidden = newMode();
   $('new-project').hidden = !newMode();
   setAddProjectError('');
@@ -536,13 +755,13 @@ function switchProjectMode(value, focus = false) {
   if (newMode()) {
     linkedClone = null;
     if (plainName(query)) newName.value = query;
-    confirmProject.textContent = 'Create project';
+    confirmProject.textContent = 'Continue';
     previewProject();
     if (focus) newName.focus();
   } else {
     if (!query || plainName(query)) existingInput.value = newName.value;
     confirmProject.disabled = false;
-    renderAddProjectClone();
+    selectComposerComputer();
     if (focus) existingInput.focus();
   }
 }
@@ -551,30 +770,48 @@ async function createProject() {
   const target = preview;
   const current = () => target === preview && newMode() && addProjectDialog.open && target.name === newName.value.trim();
   if (!target || !current() || confirmProject.disabled) return;
-  confirmProject.disabled = true;
   setAddProjectError('');
-  let result, started = false;
+  if (!wizard) {
+    confirmProject.disabled = true;
+    try {
+      const { projectWizard } = await import('./project-wizard.js');
+      if (!current()) return;
+      $('add-project-choice').hidden = $('new-project').hidden = true;
+      wizardBody.hidden = false;
+      cancelProject.textContent = 'Back';
+      addProjectDialog.setAttribute('data-setup', '');
+      addProjectDialog.setAttribute('heading', `Set up ${target.name}`);
+      wizard = projectWizard(target, wizardDraft?.name === target.name ? wizardDraft : null, setAddProjectError);
+    } catch (error) {
+      if (!current()) return;
+      confirmProject.disabled = false;
+      setAddProjectError(error.message);
+    }
+    return;
+  }
+  if (!wizard.advance()) return;
+  const choices = wizard.answer();
+  wizardBody.inert = confirmProject.disabled = cancelProject.disabled = true;
+  let result;
   try {
-    if (!await ensureGitIdentity({ newProject: true }, current) || !current()) return;
-    started = writing = true;
+    if (!choices.github && (!await ensureGitIdentity({ newProject: true }, current) || !current())) return;
+    writing = true;
     addProjectDialog.toggleAttribute('no-close', true);
-    $('add-project-cancel').disabled = newName.disabled = $('new-project-edit').disabled = true;
-    $('add-project-choice').inert = true;
     confirmProject.textContent = 'Creating…';
-    result = await projectRequest('create', target);
+    result = await projectRequest('create', { name: target.name, path: target.path, ...choices });
   } catch (error) {
     if (!current()) return;
-    if (error.body?.refresh || error.body?.existing) previewProject(error.message);
-    else setAddProjectError(error.message);
+    if (error.body?.refresh || error.body?.existing) {
+      wizardDraft = wizard.draft();
+      leaveWizard();
+      previewProject(error.message);
+      newName.focus();
+    } else setAddProjectError(error.message);
   } finally {
-    if (started) {
-      writing = false;
-      $('add-project-choice').inert = false;
-      addProjectDialog.removeAttribute('no-close');
-      $('add-project-cancel').disabled = newName.disabled = $('new-project-edit').disabled = false;
-      confirmProject.textContent = 'Create project';
-    }
-    if (current()) confirmProject.disabled = false;
+    writing = false;
+    addProjectDialog.removeAttribute('no-close');
+    wizardBody.inert = cancelProject.disabled = false;
+    if (current()) wizard?.sync();
   }
   if (result?.key) finishProject(result, addProjectCompletion);
 }
@@ -590,6 +827,9 @@ $('new-project-edit').onclick = () => editProjectLocation(() => {
 addProjectDialog.addEventListener('cancel', event => { if (writing) event.preventDefault(); });
 addProjectDialog.addEventListener('close', () => {
   if (addProjectDialog.open) return;
+  ++cloneTargetRevision;
+  leaveWizard();
+  wizardDraft = null;
   clearPreview();
   cancelPick(browse);
 });
@@ -608,19 +848,28 @@ const addProjectComplete = attachPathComplete($('add-project-input'), {
       noMatches.hidden = true;
       addProjectPicked = repo;
       $('add-project-input').value = repo.name;
+      resetCloneTarget();
       setAddProjectError('');
-      renderAddProjectClone();
+      selectComposerComputer();
     },
   },
 });
-const dirComplete = attachPathComplete($('add-project-dir'));
+const dirComplete = attachPathComplete($('add-project-dir'), { enabled: () => !cloneTarget });
+cloneComputer.addEventListener('change', () => chooseCloneComputer(cloneComputer.value));
+for (const type of ['orc:launch-laptops', 'orc:launch-catalogs']) {
+  document.addEventListener(type, () => {
+    if (!addProjectDialog.open || newMode() || addProjectDialog.hasAttribute('data-cloning')) return;
+    renderAddProjectClone();
+  });
+}
 existingInput.addEventListener('input', () => {
   cancelPick(browse);
   noMatches.hidden = true;
   addProjectPicked = null;
+  resetCloneTarget();
   setAddProjectError('');
   clearCloneLog();
-  renderAddProjectClone();
+  selectComposerComputer();
 });
 browse.onclick = () => pickFolder(browse, path => {
   if (!addProjectDialog.open || newMode()) return;
@@ -629,7 +878,8 @@ browse.onclick = () => pickFolder(browse, path => {
 });
 $('add-project-clone-change').onclick = () => {
   addProjectAskDir = true;
-  $('add-project-dir').value = addProjectGithub?.cloneDir ? `${addProjectGithub.cloneDir}/` : '';
+  const { dir } = cloneHost(addProjectRepo());
+  $('add-project-dir').value = dir ? `${dir}/` : '';
   renderAddProjectClone();
   $('add-project-dir').focus();
 };
@@ -640,8 +890,11 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
     addProjectDialog.show();
     return;
   }
+  leaveWizard();
+  wizardDraft = null;
   addProjectCompletion = onAdded;
-  linkedClone = clone && githubRepoName(path) === path ? { ...clone, repo: path } : null;
+  composerComputer = clone?.computer || null;
+  linkedClone = !composerComputer && clone && githubRepoName(path) === path ? { ...clone, repo: path } : null;
   addProjectGithub = github;
   clearCloneLog();
   $('add-project-input').setAttribute('placeholder', `my-repo or ${projectPathExample()}`);
@@ -649,12 +902,19 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
   $('add-project-dir').value = '';
   addProjectPicked = picked;
   addProjectAskDir = false;
+  resetCloneTarget();
+  if (launchLaptops.length > 1) refreshLaunchCatalogs();
   cancelPick(browse);
   addProjectComplete?.close();
   dirComplete?.close();
   githubReady = false;
   browse.hidden = !folderPicker();
-  $('add-project-choice').hidden = isOtherComputerWindow();
+  const confirmClone = Boolean(linkedClone?.confirmOn);
+  addProjectDialog.setAttribute('heading', projectDialogHeading());
+  $('add-project-cancel').textContent = confirmClone ? 'Close' : 'Cancel';
+  $('add-project-choice').hidden = confirmClone || isOtherComputerWindow();
+  $('add-project-field').hidden = confirmClone;
+  $('add-project-label').textContent = confirmClone ? `${path} isn’t on this machine.` : 'Find a folder';
   mode.value = 'existing';
   newName.value = '';
   clearPreview();
@@ -663,11 +923,12 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
   noMatches.hidden = true;
   confirmProject.disabled = false;
   setAddProjectError('');
-  renderAddProjectClone();
+  selectComposerComputer();
   const mine = ++addProjectOpening;
   const showDialog = () => {
     addProjectDialog.show();
-    if (startNew && !isOtherComputerWindow()) switchProjectMode('new', true);
+    if (confirmClone) $('add-project-cancel').focus();
+    else if (startNew && !isOtherComputerWindow()) switchProjectMode('new', true);
     else existingInput.focus();
   };
   const ready = isStyleLoaded('/settings.css') ? Promise.resolve() : loadStyles(['/settings.css']);
@@ -678,15 +939,15 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
     if (mine !== addProjectOpening) return;
     addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '', createCloneDir: body.createCloneDir } : null;
     githubReady = true;
-    $('add-project-label').textContent = addProjectGithub ? 'Find a folder or GitHub repo' : 'Find a folder';
+    if (!confirmClone) $('add-project-label').textContent = addProjectGithub ? 'Find a folder or GitHub repo' : 'Find a folder';
     $('add-project-hint').textContent = window.ORC_INSTANCE?.windows
       ? 'Orc copies Windows folders into Ubuntu and keeps the originals.'
       : 'Type a name to search or paste a folder path' + (addProjectGithub ? ' or GitHub link.' : '.');
     if (newMode()) return;
     renderAddProjectClone();
-    if (addProjectDialog.open && picked && addProjectPicked === picked && !addProjectGithub && existingInput.value === picked.name) {
-      setAddProjectError('Check your connection and sign in to GitHub on this computer, then reopen the clone option.');
-    } else if (linkedClone && addProjectGithub && addProjectDialog.open && existingInput.value === linkedClone.repo) {
+    if (!cloneTarget && addProjectDialog.open && picked && addProjectPicked === picked && !addProjectGithub && existingInput.value === picked.name) {
+      setAddProjectError(`Check your connection and sign in to GitHub on ${composerComputer?.name || 'this computer'}, then reopen the clone option.`);
+    } else if (!confirmClone && linkedClone && addProjectGithub && addProjectDialog.open && existingInput.value === linkedClone.repo) {
       if (!$('add-project-dir-row').hidden) $('add-project-dir').focus();
       else if (addProjectGithub.createCloneDir) $('add-project-confirm').focus();
       else $('add-project-confirm').click();
@@ -696,19 +957,59 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
   });
 }
 window.orcOpenAddProject = openAddProject;
-window.orcOpenNewProject = () => openAddProject('', null, null, null, null, true);
-$('add-project-cancel').onclick = () => addProjectDialog.close();
+export function openNewProject(name = '') {
+  openAddProject(plainName(name) ? name : '', null, null, null, null, true);
+}
+window.orcOpenNewProject = openNewProject;
+cancelProject.onclick = () => {
+  if (!wizard) return addProjectDialog.close();
+  if (wizard.back()) return;
+  wizardDraft = wizard.draft();
+  leaveWizard();
+  previewProject();
+  newName.focus();
+};
 for (const id of ['add-project-input', 'add-project-dir', 'new-project-name']) {
   $(id).addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); confirmProject.click(); }
   });
 }
+// Orc builds in a copy of the last saved version. Resolves true once someone
+// agrees to save a first one, and Git has a name to save it under.
+async function agreesToFirstVersion(key) {
+  return await confirmChange({
+    heading: `Save a first version of ${key.split('/').pop()}?`,
+    text: 'Orc builds in a copy, so it needs a saved version to start from. It saves what is in the folder now, using Git. Your files stay as they are, and nothing leaves this computer.',
+    ok: 'Save and add', danger: false,
+  }) && ensureGitIdentity({ newProject: true }, () => addProjectDialog.open);
+}
 confirmProject.onclick = async () => {
   if (newMode()) return createProject();
   const path = $('add-project-input').value.trim();
   const repo = addProjectRepo();
-  const cloning = repo && !repo.project;
+  const target = cloneTarget;
+  const host = cloneHost(repo);
+  if (!host.ready) return;
+  const cloning = repo && !host.project && !host.matches?.length;
   const onAdded = addProjectCompletion;
+  if (repo && composerComputer && !composerComputer.current && target?.computer.id !== composerComputer.id) {
+    return selectComposerComputer();
+  }
+  // A Use button authorizes selecting that checkout only. An older peer
+  // may give just a path, in which case refresh its catalog without writing.
+  if (target && host.project) {
+    const project = target.options.checkout;
+    if (project?.checkoutKey) return finishRemoteClone({ computer: target.computer, project }, onAdded, repo);
+    addProjectDialog.close();
+    return ncChooseLaunchProject({ computer: target.computer,
+      origin: { name: repo.name.split('/')[1], githubRepo: repo.name }, manual: true });
+  }
+  if (localCheckout?.project && onAdded) {
+    const project = localCheckout.project;
+    addProjectDialog.close();
+    return onAdded({ key: project.path, project }, repo);
+  }
+  if (host.matches?.length) return chooseExistingFolder(target, repo, host.matches, onAdded);
   const clone = cloning && linkedClone?.repo === repo.name ? linkedClone : null;
   const askDir = !$('add-project-dir-row').hidden;
   const dir = $('add-project-dir').value.trim();
@@ -730,25 +1031,38 @@ confirmProject.onclick = async () => {
     return;
   }
   $('add-project-confirm').disabled = true;
-  if (cloning) setCloning(repo, askDir ? dir : addProjectGithub.cloneDir);
+  if (cloning) setCloning(repo, askDir ? dir : host.dir);
   setAddProjectError('');
   let body = {};
+  const streams = cloning || target;
+  const post = history => fetch(target ? '/api/link/clone' : cloning ? '/api/project-clone' : '/api/project-add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: streams ? 'application/x-ndjson' : 'application/json' },
+    body: JSON.stringify(streams ? { ...(target ? { target: target.computer.id } : {}), repo: repo.name,
+      ...(askDir ? { dir } : {}) } : { path: repo?.project || path, history }),
+  }).then(res => readClone(res, showCloneProgress));
   try {
-    const res = await fetch(cloning ? '/api/project-clone' : '/api/project-add', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: cloning ? 'application/x-ndjson' : 'application/json' },
-      body: JSON.stringify(cloning ? { repo: repo.name, ...(askDir ? { dir } : {}) } : { path: repo?.project || path }),
-    });
-    const { status, result } = await readClone(res, showCloneProgress);
+    let { status, result } = await post('ask');
+    if (result.code === 'no-history') {
+      if (!await agreesToFirstVersion(result.key)) {
+        confirmProject.disabled = false;
+        existingInput.focus();
+        return;
+      }
+      confirmProject.textContent = 'Saving…';
+      ({ status, result } = await post('start'));
+    }
     body = result;
     if (status >= 400 || !body.key) throw new Error(body.error || `HTTP ${status}`);
   } catch (e) {
     if (cloning) setCloning(null);
     $('add-project-confirm').disabled = false;
+    if (body.code === 'choose-checkout' && body.matches?.length) return chooseExistingFolder(target, repo, body.matches, onAdded);
     // The server could not tell where this machine keeps its projects.
     if (body.code === 'clone-dir-needed') {
       addProjectAskDir = true;
-      if (addProjectGithub) addProjectGithub.cloneDir = '';
+      if (target?.options) target.options.cloneDir = '';
+      else if (addProjectGithub) addProjectGithub.cloneDir = '';
     }
     renderAddProjectClone();
     setAddProjectError(cloning ? `Couldn’t clone ${repo.name}: ${e.message}` : `Couldn’t add project: ${e.message}`);
@@ -756,12 +1070,42 @@ confirmProject.onclick = async () => {
       toast($('add-project-error').textContent, { tone: 'error', actions: [{ label: 'Retry', onClick: () => addProjectDialog.show() }] });
       return;
     }
-    (cloning && !$('add-project-dir-row').hidden ? $('add-project-dir') : $('add-project-input')).focus();
+    const retry = linkedClone?.confirmOn ? confirmProject : existingInput;
+    (cloning && !$('add-project-dir-row').hidden ? $('add-project-dir') : retry).focus();
     return;
   }
   if (cloning) setCloning(null);
-  finishProject(body, onAdded, clone, repo);
+  if (composerComputer && repo && !addProjectDialog.open) {
+    refreshLaunchCatalogs();
+    announce(`Added ${repo.name} on ${host.name}.`);
+    return;
+  }
+  if (target) finishRemoteClone({ ...body, computer: target.computer }, onAdded, repo);
+  else finishProject(body, onAdded, clone, repo);
 };
+
+function chooseExistingFolder(target, repo, matches, onAdded) {
+  if (!addProjectDialog.open) return;
+  addProjectDialog.close();
+  const computer = target?.computer;
+  if (onAdded && composerComputer) return onAdded({ computer, matches }, repo);
+  const origin = { name: repo.name.split('/')[1], githubRepo: repo.name };
+  ncChooseLaunchProject({ computer, origin, manual: true });
+}
+
+// Point the composer at a project another computer now has.
+export function chooseClonedProject({ computer, project }) {
+  const chosen = launchLaptops.find(item => item.id === computer.id) || computer;
+  return ncChooseLaunchProject({ computer: chosen, project, key: project.checkoutKey || project.launchKey });
+}
+
+function finishRemoteClone(body, onAdded, repo) {
+  addProjectDialog.close();
+  refreshLaunchCatalogs();
+  if (onAdded) onAdded(body, repo);
+  else chooseClonedProject(body);
+  announce(`${body.cloned ? 'Cloned to' : 'Already on'} ${body.computer.name}: ${body.project.name}`);
+}
 
 function finishProject(body, onAdded, clone = null, repo = null) {
   addProjectDialog.close();
@@ -797,7 +1141,22 @@ window.addEventListener('message', event => {
   if (typeof event.data.runId === 'string' && event.data.runId) openQueueDialog(event.data.runId);
 });
 
+// The same line's Set up GitHub…. The dialog lives here because the frame that
+// asked is redrawn as soon as the project has an origin.
+window.addEventListener('message', async event => {
+  const { type, runId, offer } = event.data || {};
+  if (event.origin !== location.origin || type !== 'orc-github-setup' || typeof runId !== 'string' || !offer) return;
+  const bar = event.source;
+  const { openGithubSetupDialog } = await import('./github-setup-dialog.js');
+  openGithubSetupDialog(document, {
+    run: runId, offer,
+    opener: { focus: () => bar.document.querySelector('#orc-next orc-split-button[label="More actions"] button:not([slot])')?.focus() },
+    changed: () => bar.location.reload(),
+  });
+});
+
 export function openQueueDialog(id) {
+  loadStyles(['/chat-pr-merge.css']);
   queueDialogRun = id;
   $('queue-error').hidden = true;
   setQueueProject('');

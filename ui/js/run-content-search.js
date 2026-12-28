@@ -4,7 +4,7 @@
 // the index orc-ui keeps on its own machine (ui/run_search.py). Sidebar search
 // and the palette's Search runs both read it here, below their own instant
 // title matches.
-import { laptops, linkedId } from './linked-runs.js';
+import { linkedId } from './linked-runs.js';
 import { esc } from './core.js';
 import { prQuery } from './pr-badge.js';
 
@@ -43,10 +43,27 @@ function notify(term) {
   }
 }
 
-function remember(term, entry) {
-  cache.delete(term);
-  cache.set(term, entry);
-  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+// Each computer has its own result. Keep all indexes in the open Gallery
+// search, even when there are more computers than cached past searches.
+const retained = new Set();
+function trimCache() {
+  for (const key of cache.keys()) {
+    if (cache.size <= CACHE_LIMIT + retained.size) break;
+    if (!retained.has(key)) cache.delete(key);
+  }
+}
+
+export function retainContentResults(q, scopes) {
+  retained.clear();
+  const term = contentQuery(q);
+  if (term) for (const scope of scopes) retained.add(searchScope(term, scope).key);
+  trimCache();
+}
+
+function remember(key, entry) {
+  cache.delete(key);
+  cache.set(key, entry);
+  trimCache();
 }
 
 async function fetchPage(term, offset, owner) {
@@ -59,73 +76,78 @@ async function fetchPage(term, offset, owner) {
   return page;
 }
 
-function requestPages(term, read) {
-  if (!inflight.has(term)) {
-    inflight.set(term, read().finally(() => inflight.delete(term)));
+function requestPages(key, read) {
+  if (!inflight.has(key)) {
+    inflight.set(key, read().finally(() => inflight.delete(key)));
   }
-  return inflight.get(term);
+  return inflight.get(key);
 }
 
-function hiddenLaptopKey() {
-  if (typeof laptops === 'undefined') return '';
-  return laptops.filter(item => item.hidden).map(item => item.id).sort().join(',');
+// A query can stay in the field while Run on changes the list. Give each
+// set of computers its own results and in-flight read, even for the same text.
+// The palette and a plain local sidebar search this window's index only.
+function searchScope(term, computers = []) {
+  const owners = !computers.length || computers.some(item => item.current && !item.hidden) ? [null] : [];
+  for (const item of computers) {
+    if (!item.current && !item.hidden && item.href) owners.push(item.id);
+  }
+  return { term, owners, key: JSON.stringify([term, owners]) };
 }
 
-async function readPage(term, previous) {
+async function readPage({ term, owners }, previous) {
   const offset = previous?.depth || 0;
-  const hiddenKey = hiddenLaptopKey();
-  const others = typeof laptops === 'undefined' ? [] : laptops.filter(item => !item.current && !item.hidden && item.href);
   // Advance every index by one page, even when another has already run out.
-  const pages = (await Promise.all([null, ...others].map(item =>
-    fetchPage(term, offset, item?.id).catch(() => null)))).filter(page => page && page.available !== false);
+  const pages = (await Promise.all(owners.map(owner =>
+    fetchPage(term, offset, owner).catch(() => null)))).filter(page => page && page.available !== false);
   if (!pages.length) throw new Error('Run search unavailable');
   const additions = pages.flatMap(page => page.hits || []);
   const hits = new Map((previous?.hits || []).map(hit => [hit.id, hit]));
   additions.forEach(hit => hits.set(hit.id, hit));
   const depth = offset + Math.max(...pages.map(page => page.hits?.length || 0));
   const remaining = pages.reduce((count, page) => count + (page.hits?.length ? Math.max(0, page.total - depth) : 0), 0);
-  return { status: 'done', hits: [...hits.values()], total: hits.size + remaining, depth, hiddenKey,
+  return { status: 'done', hits: [...hits.values()], total: hits.size + remaining, depth,
     indexing: pages.find(page => page.indexing)?.indexing || null, at: Date.now() };
 }
 
-async function refreshPages(term, previous) {
+async function refreshPages(scope, previous, active) {
+  const { term, key } = scope;
   let entry;
   try {
-    entry = await readPage(term);
+    entry = await readPage(scope);
     // Keep expanded results in place across the viewer's periodic refresh.
-    while (entry.depth < previous?.depth && entry.hits.length < entry.total) {
-      entry = await readPage(term, entry);
+    while (entry.depth < previous?.depth && entry.hits.length < entry.total && (!active || active())) {
+      entry = await readPage(scope, entry);
     }
   } catch {
     entry = previous ? { ...previous, at: Date.now() }
-      : { status: 'unavailable', hiddenKey: hiddenLaptopKey(), hits: [], total: 0, indexing: null, at: Date.now() };
+      : { status: 'unavailable', hits: [], total: 0, indexing: null, at: Date.now() };
   }
-  remember(term, entry);
+  remember(key, entry);
   if (entry.indexing) {
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(() => { if (cache.get(term) === entry) entry.at = 0; notify(term); }, INDEXING_POLL_MS);
+    pollTimer = setTimeout(() => { if (cache.get(key) === entry) entry.at = 0; notify(term); }, INDEXING_POLL_MS);
   }
   notify(term);
   return entry;
 }
 
-export function retryContentSearch(q) {
-  cache.delete(contentQuery(q));
-  return contentResult(q);
+export function retryContentSearch(q, computers) {
+  cache.delete(searchScope(contentQuery(q), computers).key);
+  return contentResult(q, computers);
 }
 
 // The content result for a query as it stands, starting a load when there is
 // none or it has gone stale. `status` is idle (query too short), loading,
 // done or unavailable.
-export function contentResult(q) {
+export function contentResult(q, computers, active) {
   const term = contentQuery(q);
   if (!term) return { status: 'idle', hits: [], total: 0, indexing: null };
-  const entry = cache.get(term);
-  const visibilityChanged = entry && entry.hiddenKey !== hiddenLaptopKey();
-  if (!inflight.has(term) && (!entry || visibilityChanged || Date.now() - entry.at > FRESH_MS)) {
-    requestPages(term, () => refreshPages(term, visibilityChanged ? undefined : entry));
+  const scope = searchScope(term, computers);
+  const entry = cache.get(scope.key);
+  if (!entry || Date.now() - entry.at > FRESH_MS) {
+    requestPages(scope.key, () => refreshPages(scope, entry, active));
   }
-  return visibilityChanged ? { status: 'loading', hits: [], total: 0, indexing: null } : (entry || { status: 'loading', hits: [], total: 0, indexing: null });
+  return entry || { status: 'loading', hits: [], total: 0, indexing: null };
 }
 
 // The best `limit` hits a list draws, and how many runs matched in all: runs
@@ -137,23 +159,37 @@ export function insideHits(result, { known, exclude, limit }) {
   return { hits: hits.slice(0, limit), count: Math.max(hits.length, result.total - dropped) };
 }
 
+function nextPage(scope, result) {
+  return requestPages(scope.key, async () => {
+    const page = await readPage(scope, result);
+    remember(scope.key, page);
+    notify(scope.term);
+    return page;
+  });
+}
+
+// Gallery wants every match, including those beyond a page of hidden runs.
+// Leave a shared request in flight, but stop before requesting another page.
+export async function readAllContent(q, computers, active) {
+  const scope = searchScope(contentQuery(q), computers);
+  let result = cache.get(scope.key);
+  while (active() && result && result.hits.length < result.total) {
+    result = await nextPage(scope, result);
+  }
+}
+
 // Reveal a page of eligible hits. A server page can contain only title matches
 // or runs outside this viewer, so keep looking until a new row can be shown.
 export async function nextInsideHits(q, options, shown) {
-  const term = contentQuery(q);
-  let result = cache.get(term);
+  const scope = searchScope(contentQuery(q), options.computers);
+  let result = cache.get(scope.key);
   if (!result) return [];
   const seen = new Set(shown.map(hit => hit.id));
   for (;;) {
     const eligible = insideHits(result, { ...options, limit: Infinity }).hits;
     const fresh = eligible.filter(hit => !seen.has(hit.id));
     if (fresh.length >= FETCH_LIMIT || result.hits.length >= result.total) return fresh.slice(0, FETCH_LIMIT);
-    result = await requestPages(term, async () => {
-      const page = await readPage(term, result);
-      remember(term, page);
-      notify(term);
-      return page;
-    });
+    result = await nextPage(scope, result);
   }
 }
 

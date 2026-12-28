@@ -186,8 +186,7 @@ main:has(#head:not([hidden])) {
   :root:not([data-animations-off]) .orc-snooze i:nth-child(3) { animation-delay: .9s; }
 }
 @keyframes orc-snooze { 0%, 100% { opacity: .25; transform: translateY(2px); } 45% { opacity: 1; transform: translateY(-2px); } }
-/* Typing effects (js/typing-fx.js): over the composers, which ocean mode
-   raises, and under the toasts. #typing-fx-top is a popover, so these also
+/* Typing effects (js/typing-fx.js): over the composers and under the toasts. #typing-fx-top is a popover, so these also
    undo its default box. */
 .typing-fx {
   position: fixed; inset: 0; z-index: var(--z-sidebar); width: auto; height: auto;
@@ -270,6 +269,9 @@ main:has(#head:not([hidden])) {
    tools, where it has the full width. */
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   #head { padding-bottom: 8px; }
+  /* The patch is known before its counts arrive. Leave a first line's
+     room for Branch and three tools now, and honour wider counts too. */
+  #head[data-branch] h2::before { min-width: 326px; }
   #head > h2 { display: inline; margin-right: 10px; }
   #head > #links { display: inline-flex; vertical-align: middle; margin: 3px 0; }
   /* Only the run tools, which are out of flow: the row takes no room. */
@@ -318,7 +320,6 @@ main:has(#head:not([hidden])) {
 #links a.pr-link.is-prior:hover, #links a.pr-link.is-prior:focus-visible { opacity: 1; }
 #links a.harness-thread svg { width: 1em; height: 1em; flex-shrink: 0; }
 #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
-#links .qa-chip-step { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
 #links .worktree-app-chip svg, #links .qa-chip svg { flex-shrink: 0; }
 /* The Servers chip (ui/js/app-chips.js): a dot per server, green when it is
    up and red when it is down, and a menu with what each one offers. */
@@ -326,9 +327,7 @@ main:has(#head:not([hidden])) {
 #links .servers-chip-dots { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; }
 :is(#links, #servers-chip-menu) .app-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; flex: none; background: var(--red); }
 :is(#links, #servers-chip-menu) .app-dot[data-app-state="online"] { background: var(--green); }
-:is(#links, #servers-chip-menu) .status-spinner {
-  padding: 0; border: 1.5px solid var(--border); border-top-color: var(--accent); border-radius: 50%; background: none;
-}
+#links .status-spinner { padding: 0; border: 0; background: var(--accent); }
 #links .servers-chip-button[data-app-state="online"] { border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
 #links .servers-chip-button[aria-expanded="true"] { border-color: var(--accent); }
 #links .servers-chip-chevron { color: var(--muted-strong); }
@@ -400,6 +399,12 @@ main:has(#head:not([hidden])) {
   }
   #head #links .side-panel-chip[aria-expanded="true"] > :not(svg:first-child) { display: none; }
 }
+/* Let live counts grow to the left of the desktop panel icon. The border
+   and 5px inset keep it centred in the original 28px button. */
+@media (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  #head #links .side-panel-chip.labelled[aria-expanded="false"] { padding: 0 5px 0 9px; }
+  #head #links .side-panel-chip > svg:first-child { order: 1; }
+}
 /* The label sits inside the button, not as a chip of its own. */
 #head #links .side-panel-chip span {
   padding: 0; border: 0; border-radius: 0; background: none; color: inherit;
@@ -411,6 +416,51 @@ main:has(#head:not([hidden])) {
 #head #links .side-panel-chip .side-panel-chip-plus { color: var(--green-text); }
 #head #links .side-panel-chip .side-panel-chip-minus { color: var(--red-text); }
 #head #links .side-panel-chip-count { display: none; }
+/* A tablet keeps the desktop rail and title. Only the first line needs
+   the height of the tools beside it. Give links real boxes so a wrapped
+   row never borrows the next row's hit area. */
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  #head {
+    container: run-head / inline-size; --run-tool: 44px; --run-tools-top: 8px;
+    padding-block: 8px 4px; min-height: 56px;
+  }
+  #head::first-line { line-height: var(--run-tool); }
+  #head > #links > :is(a, button), #head a.linear-ticket {
+    display: inline-flex; align-items: center; min-width: 44px; min-height: 44px;
+  }
+  /* Leave 8px beside Branch so taps at its edge don't open Terminal. */
+  #head[data-branch] #links .side-panel-chip[aria-expanded="false"] { margin-right: 4px; }
+  /* Give Branch its final width before the diff loads. In a narrow pane
+     keep the same panel icon and file count as on a phone. */
+  @container run-head (min-width: 520px) {
+    #head[data-branch] #links .side-panel-chip[aria-expanded="false"] {
+      width: 216px; justify-content: flex-start; padding-inline: 8px;
+    }
+    #head #links .side-panel-chip .side-panel-chip-stat { flex-wrap: wrap; }
+    #head #links .side-panel-chip.labelled .side-panel-chip-go { margin-left: auto; }
+  }
+  @container run-head (width < 520px) {
+    #head[data-branch] h2::before { min-width: 0; }
+    #head #links .side-panel-chip.labelled { position: relative; width: var(--run-tool); padding: 0; }
+    #head #links .side-panel-chip.labelled > :not(svg:first-child, .side-panel-chip-count) { display: none; }
+    #head #links .side-panel-chip.labelled[aria-expanded="false"] .side-panel-chip-count {
+      display: block; position: absolute; top: 4px; right: 4px; font-size: 11px;
+    }
+  }
+  /* Between the rail and the open panel, reserve the tools' width on
+     the title alone. When even the ticket won't fit, put it below them. */
+  #head:not([hidden]):has(.side-panel-chip[aria-expanded="true"]) {
+    --run-tools-right: clamp(0px, (100% - var(--run-tools-width)) / 2, 22px);
+    padding-inline: var(--run-tools-right);
+  }
+  #head:has(.side-panel-chip[aria-expanded="true"]) > orc-callout { margin-right: 0; }
+  #head:has(.side-panel-chip[aria-expanded="true"]) > h2 {
+    flex-basis: 100%; margin-right: var(--run-tools-room); min-height: var(--run-tool);
+  }
+  @container run-head (max-width: 400px) {
+    #head:has(.side-panel-chip[aria-expanded="true"]) > h2 { margin: var(--run-tool) 0 0; min-height: 0; }
+  }
+}
 /* Search filter menu */
 /* the panel, its placement, elevation and open animation belong to
    <orc-menu>; the rows slotted into it are still styled here */
@@ -479,7 +529,6 @@ main:has(#head:not([hidden])) {
    only their share of the dialog's vertical rhythm is left here */
 #cancel-input, #view-name-input, #link-pr-input, #add-project-input, #add-project-dir { display: block; width: 100%; margin: 4px 0 16px; }
 #view-name-error { margin: -12px 0 14px; font-size: 12px; }
-#view-save-choice { margin: 2px 0 12px; }
 #links span.background-tasks {
   max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--muted-strong); cursor: default;
@@ -640,13 +689,18 @@ main:has(#head:not([hidden])) {
 #tabs { position: relative; isolation: isolate; flex: 0 1 auto; display: flex; gap: 2px; min-width: 0; overflow-x: auto; padding: 0 4px; margin: 0 -4px; }
 #tabs > :not(button):not(.tab-indicator):not(.tab-hover-indicator) { display: contents; }
 #tabs button {
+  /* Scroll whole buttons, even when one label is longer than the strip. */
+  flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
   border: var(--tab-border-width, 0px) solid transparent; border-radius: var(--tab-radius, 0px);
   background: var(--tab-bg, none); color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
   padding: 9px 12px; font: var(--tab-font, inherit); font-size: 13px; white-space: nowrap;
 }
 #tabs button:hover { color: var(--text); }
 #tabs button:focus-visible { outline-offset: -2px; }
-#tabs button.active { background: var(--tab-active-bg, var(--tab-bg, none)); color: var(--accent-text); font-weight: 600; }
+#tabs button.active {
+  background: var(--tab-active-bg, var(--tab-bg, none));
+  color: var(--tab-indicator-text, var(--accent-text)); font-weight: 600;
+}
 /* The active tab is a pill inset from the bar's edges, so it never touches
    the bar's bottom border or a theme's strip drawn along it. */
 #tabs .tab-indicator {
@@ -696,9 +750,10 @@ main:has(#head:not([hidden])) {
 .plugin-group-tab:hover { color: var(--text); }
 .plugin-group-tab[aria-selected="true"] {
   background: var(--tab-indicator-color, color-mix(in srgb, var(--accent) 16%, transparent));
-  color: var(--accent-text); font-weight: 600;
+  color: var(--tab-indicator-text, var(--accent-text)); font-weight: 600;
 }
 .plugin-group-tab:focus-visible { outline: var(--orc-focus-ring); outline-offset: -2px; }
+.plugin-group-tab[aria-selected="true"]:focus-visible { outline-color: currentColor; }
 .plugin-group-badge {
   min-width: 16px; height: 16px; padding: 0 5px; box-sizing: border-box;
   border-radius: 999px; background: var(--green); color: var(--bg);
@@ -828,7 +883,7 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
 /* Focus mode (ui/js/focus-mode.js) keeps the run's title, tabs and pull
    request, the side panel's toggle and anything waiting on the person. */
 [data-focus-mode] #title .linear-ticket,
-[data-focus-mode] #head #links > :not(.run-tools, .questions-chip, .pr-link:not(.is-prior), .headless-turn-outcome),
+[data-focus-mode] #head #links > :not(.run-tools, .questions-chip, .batch-jump, .pr-link:not(.is-prior), .headless-turn-outcome),
 [data-focus-mode] #head #links .run-tools > :not(.side-panel-chip),
 [data-focus-mode] #run-times { display: none; }
 
@@ -850,10 +905,8 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
   position: absolute; z-index: 20; top: 16px; right: 20px;
   max-width: calc(100% - 40px); pointer-events: none;
 }
-#notification-inbox .st-menu:has(#st-inbox:not([hidden])) { width: 378px; }
+#notification-inbox .st-menu:has(#st-inbox:not([hidden])) { width: 400px; z-index: var(--z-menu); }
 #notification-inbox .st-menu > * { pointer-events: auto; }
-#notification-inbox #st-inbox { max-height: calc(100vh - 150px); overflow-y: auto; }
-#notification-inbox #st-inbox p { padding: 0 11px 10px; font-size: 13px; }
 @media (max-width: 540px) {
   #notification-inbox .st-menu { top: 10px; right: 12px; max-width: calc(100% - 24px); }
 }
@@ -866,7 +919,7 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
   width: 30px; height: 30px; border-radius: 8px; color: var(--muted-strong);
 }
 #notification-inbox .st-bell:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
-@media (max-width: 540px) {
+@media (max-width: 540px), (pointer: coarse) {
   #notification-inbox .st-bell { width: 44px; height: 44px; }
 }
 #notification-inbox :where(a,button,summary,input,select,textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -876,46 +929,28 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
   width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
 }
-#notification-inbox #st-inbox {
-  margin: 7px 0 0 auto; width: min(100%, 378px); padding: 5px;
-  border: 1px solid var(--border); border-radius: 10px;
-  background: var(--panel); box-shadow: var(--float-shadow);
-}
-#notification-inbox header, #notification-inbox .st-byline { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
-#notification-inbox header { padding: 7px 11px 9px; }
-#notification-inbox header h2 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0; color: var(--heading); }
-#notification-inbox header button { font-size: 12px; }
-#notification-inbox header .st-links { display: flex; gap: 14px; }
-#notification-inbox ol { margin: 0; padding: 0; list-style: none; }
-#notification-inbox .st-item { display: block; width: 100%; text-align: left; border-radius: 6px; padding: 10px 11px; font-size: 13px; line-height: 1.45; color: var(--text); }
-#notification-inbox .st-item:hover { text-decoration: none; background: var(--chip); }
-#notification-inbox .st-byline { color: var(--muted-strong); font-size: 12px; margin-bottom: 3px; }
-#notification-inbox time { flex: none; font-variant-numeric: tabular-nums; }
-#notification-inbox .st-unread .st-question { font-weight: 600; color: var(--heading); }
-#notification-inbox .st-detail {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-  margin-top: 2px; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere;
-}
-#notification-inbox .st-action { display: block; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
-#notification-inbox .st-unread .st-byline span { display: flex; align-items: center; gap: 6px; }
-#notification-inbox .st-unread .st-byline span::before {
-  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
-}
-@media (max-width: 540px) {
+@media (max-width: 540px), (pointer: coarse) {
   #notification-inbox .st-bell.st-new::after { top: 11px; right: 11px; }
 }
-/* Mark read and Remove sit over the row's time while the pointer or focus is on the row. */
-#notification-inbox li { position: relative; }
-#notification-inbox .st-tools { position: absolute; top: 6px; right: 7px; display: flex; gap: 2px; opacity: 0; pointer-events: none; }
-#notification-inbox li:is(:hover, :focus-within) .st-tools { opacity: 1; pointer-events: auto; }
-#notification-inbox .st-has-tools:is(:hover, :focus-within) .st-item { background: var(--chip); }
-#notification-inbox .st-has-tools:is(:hover, :focus-within) time { visibility: hidden; }
-#notification-inbox .st-tools button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted-strong); }
-#notification-inbox .st-tools button:hover { text-decoration: none; background: color-mix(in srgb, var(--heading) 10%, transparent); color: var(--heading); }
-/* Nothing hovers on a touch screen: keep the buttons out and the time beside them. */
-@media (hover: none) {
-  #notification-inbox .st-tools { opacity: 1; pointer-events: auto; }
-  #notification-inbox .st-has-tools .st-byline { padding-right: 58px; }
-  #notification-inbox .st-has-tools:focus-within time { visibility: visible; }
-  #notification-inbox .st-has-tools:focus-within .st-item { background: none; }
+
+#tabs button > svg { width: 14px; height: 14px; margin-right: 5px; vertical-align: middle; }
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  #tabbar { container: run-tabs / inline-size; padding-inline: 14px; }
+  #tabs button, #tabbar :is(.chat-turns-step, .chat-turns-toggle) {
+    min-width: 44px; min-height: 44px;
+  }
+  #tabbar .chat-turns-nav { margin-block: 0; }
+  #tabbar .chat-turns-pill { gap: 8px; padding: 0; border: 0; background: transparent; }
+  /* A rail or panel can leave less room than a phone. Move the arrows
+     into the Turns menu before the four common tabs would scroll. */
+  @container run-tabs (max-width: 500px) {
+    #tabbar .chat-turns-pill > .chat-turns-step, #run-times { display: none; }
+    #tabbar .chat-turns-pop-steps { display: inline-flex; }
+    #tabs button { padding-inline: 5px; }
+  }
+  @container run-tabs (max-width: 350px) {
+    #tabbar .chat-turns-sep { position: absolute; clip-path: inset(50%); }
+    #tabbar .chat-turns-pos { display: block; margin-top: 2px; }
+    #tabs button, #tabbar .chat-turns-toggle { padding-inline: 3px; }
+  }
 }

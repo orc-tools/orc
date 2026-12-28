@@ -264,7 +264,7 @@ def push(config_dir, force=False):
                                         '--input', '-', data=json.dumps(body)))
             except BackupError as error:
                 if re.search(r'HTTP (409|422)', str(error)):
-                    raise BackupError('The backup in %s changed since this Mac last saved it. Restore it, '
+                    raise BackupError('The backup in %s changed since this device last saved it. Restore it, '
                                       'or replace it with orc-settings-backup push --force.' % name) from error
                 raise
             saved = _save_state(config_dir, name, digest=value, sha=answer['content']['sha'],
@@ -287,6 +287,12 @@ def restore(config_dir):
     settings = doc.get('settings') if isinstance(doc.get('settings'), dict) else {}
     _update_config(config_dir, lambda config: cloud_account.apply_document(config, settings))
     restored = summary(doc)
+    if restored['theme'] and doc['theme']['funMode'] == 'silent-night':
+        import secrets
+        registry = app_plugins.Registry(Path(config_dir).parent)
+        available = registry._public_themes(registry.catalog())
+        choices = sorted(available.intersection(restored['plugins']))
+        restored['theme']['funMode'] = secrets.choice(choices or ['swamp'])
     if restored['theme']:
         cloud_worker.write_json(Path(config_dir) / THEME_FILE, restored['theme'])
     _save_state(config_dir, name, sha=sha, digest=digest(doc))

@@ -10,6 +10,10 @@ call this hook
 takes those items, under the same lock as orc-ui's queue, and returns them as
 additional context. Anything the turn ends without reaching is sent as the
 next turn by orc-ui's ordinary queue flush.
+
+Stop ends the turn's whole process group, this hook included. So the items
+leave the queue only after they were handed over, and a hook killed in between
+leaves them there under the queue's "delivery was not confirmed" hold.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import follow_up_queue
+import visual_feedback
 
 
 FOLLOW_UPS_FILE = "follow-ups.json"
@@ -37,29 +42,34 @@ def read_json(path):
     return value if isinstance(value, dict) else None
 
 
-def take_steers(run_dir):
-    """Remove and return the queued messages meant for the running turn."""
+def hand_over_steers(run_dir, hand_over):
+    """Pass the queued messages meant for the running turn to ``hand_over``
+    and remove them from the queue."""
     path = os.path.join(run_dir, FOLLOW_UPS_FILE)
     if not os.path.exists(path):
-        return []
+        return
     meta = read_json(os.path.join(run_dir, "meta.json")) or {}
     with follow_up_queue.lock(run_dir):
         state = read_json(path)
-        if not state or state.get("held") is True or meta.get("orchestrationQueueHeld"):
-            return []
+        if not state or follow_up_queue.projection(state) != "ready" or meta.get("orchestrationQueueHeld"):
+            return
         items = [item for item in state.get("items") or [] if isinstance(item, dict)]
         steers = [item for item in items
                   if item.get("steer") is True and isinstance(item.get("text"), str)]
         if not steers:
-            return []
+            return
+        before = {"lastError": state["lastError"]} if "lastError" in state else {}
+        follow_up_queue.write(path, {**state, "held": True, "lastError": follow_up_queue.WARNING,
+                                     "delivering": before}, "auto-send", caller="orc-chat-steer")
+        hand_over([item["text"] for item in steers])
         state["items"] = [item for item in items if item not in steers]
-        follow_up_queue.write(path, state, "steer", caller="orc-chat-steer")
-    return [item["text"] for item in steers]
+        follow_up_queue.write(path, state, "accepted", caller="orc-chat-steer")
 
 
-def context(messages):
+def context(messages, run_dir=None):
     blocks = "\n\n".join("<orc-chat-message>\n%s\n</orc-chat-message>" % text for text in messages)
-    return "%s\n\n%s" % (LEAD, blocks)
+    guide = visual_feedback.guidance(run_dir, "\n".join(messages))
+    return "\n\n".join(part for part in (LEAD, guide, blocks) if part)
 
 
 def main(argv):
@@ -67,14 +77,11 @@ def main(argv):
         print("usage: orc-chat-steer <run-dir>", file=sys.stderr)
         return 2
     try:
-        messages = take_steers(argv[1])
+        hand_over_steers(argv[1], lambda messages: print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PostToolUse", "additionalContext": context(messages, argv[1])}}), flush=True))
     except OSError as error:
         # A hook error must not fail the agent's tool call; the message stays queued.
         print("orc-chat-steer: %s" % error, file=sys.stderr)
-        return 0
-    if messages:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PostToolUse", "additionalContext": context(messages)}}))
     return 0
 
 

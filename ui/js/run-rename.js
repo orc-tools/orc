@@ -1,7 +1,8 @@
-import { $, announce, isReadOnlyRun, runs } from './core.js';
+import { $, announce, isReadOnlyRun, runById, showToast } from './core.js';
 import { setRunTitleText } from './artifact.js';
 import { patchRunOrError } from './dialogs.js';
-import { renderList } from './filters.js';
+import { renderList, sidebarRunTitle } from './filters.js';
+import { rememberUndo } from './undo-history.js';
 
 const dialog = $('run-rename-dialog');
 const form = $('run-rename-form');
@@ -9,21 +10,28 @@ const input = $('run-rename-title');
 const status = $('run-rename-status');
 const save = $('run-rename-save');
 let target = null;
-let returnTarget = null;
-let generation = 0;
 
 function showStatus(message, error = false) {
   status.textContent = message;
   status.toggleAttribute('data-error', error);
 }
 
-export function openRunRename(id, opener = null) {
-  const run = runs.find(run => run.id === id);
+export function openRunRename(id) {
+  const run = runById(id);
   if (!run || isReadOnlyRun(run.meta)) return;
-  generation++;
-  target = run;
-  returnTarget = opener;
-  input.value = run.meta.title || run.id;
+  openRename({
+    heading: 'Rename run', label: 'Run title', value: sidebarRunTitle(run),
+    save: title => saveRunTitle(id, title),
+    focus: () => $('list').querySelector(`.run[data-id="${CSS.escape(id)}"] .run-link`),
+  });
+}
+
+// A save can redraw the list, so find the focus target again on close.
+export function openRename(next) {
+  target = next;
+  dialog.setAttribute('heading', next.heading);
+  input.setAttribute('aria-label', next.label);
+  input.value = next.value;
   input.disabled = false;
   save.disabled = false;
   showStatus('');
@@ -35,11 +43,7 @@ export function openRunRename(id, opener = null) {
 $('run-rename-cancel').onclick = () => dialog.close();
 save.addEventListener('click', () => form.requestSubmit());
 dialog.addEventListener('close', () => {
-  generation++;
-  const opener = returnTarget?.isConnected ? returnTarget : null;
-  const row = [...document.querySelectorAll('#list .run')].find(row => row.dataset.id === target?.id);
-  (opener || row?.querySelector('.run-link'))?.focus();
-  returnTarget = null;
+  target?.focus()?.focus();
   target = null;
 });
 
@@ -54,16 +58,25 @@ export function syncPrTitleElement(prTitle, title) {
   }
 }
 
-export async function saveRunTitle(id, rawTitle) {
-  const title = String(rawTitle || '').trim();
-  if (!title || title.length > 60) {
-    return { ok: false, error: 'Enter a title between 1 and 60 characters.' };
-  }
+const titleOf = id => runById(id)?.meta.title;
+let renames = 0;
+
+// The row shows the title it goes back to, so no notice repeats it.
+function rememberRename(id, before, after) {
+  const put = title => async () => {
+    const result = await saveRunTitle(id, title, { record: false });
+    if (!result.ok) showToast(result.error);
+    return result.ok;
+  };
+  rememberUndo({ key: `rename:${id}:${++renames}`, stands: () => titleOf(id) === after, undo: put(before),
+    canRedo: () => titleOf(id) === before, redo: put(after) });
+}
+
+async function saveRunTitle(id, title, { record = true } = {}) {
+  const before = titleOf(id);
   const result = await patchRunOrError(id, { title });
-  if (!result.ok) {
-    return { ok: false, error: result.error || 'Could not save the title. Try again.' };
-  }
-  const current = runs.find(item => item.id === id);
+  if (!result.ok) return result;
+  const current = runById(id);
   if (current) current.meta.title = title;
   renderList();
   if (decodeURIComponent(location.hash.slice(1).split('/')[0]) === id) {
@@ -73,26 +86,28 @@ export async function saveRunTitle(id, rawTitle) {
       syncPrTitleElement(prBody?.querySelector('.pr-title'), title);
     }
   }
+  // Only offer undo for a title the server can put back.
+  if (record && before?.trim() && before !== title && before.length <= input.maxLength) rememberRename(id, before, title);
   announce(`Renamed run to ${title}`);
-  return { ok: true, title };
+  return result;
 }
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (!target || save.disabled) return;
-  const run = target;
-  const attempt = generation;
+  const editing = target;
   const title = input.value.trim();
-  if (!title || title.length > 60) {
-    showStatus('Enter a title between 1 and 60 characters.', true);
+  if (title === editing.value.trim()) return dialog.close();
+  if (!title || title.length > input.maxLength) {
+    showStatus(`Enter a title between 1 and ${input.maxLength} characters.`, true);
     input.focus();
     return;
   }
   input.disabled = true;
   save.disabled = true;
   showStatus('Saving…');
-  const result = await saveRunTitle(run.id, title);
-  if (attempt !== generation) return;
+  const result = await editing.save(title);
+  if (editing !== target) return;
   if (result.ok) dialog.close();
   else {
     input.disabled = false;

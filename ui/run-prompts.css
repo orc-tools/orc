@@ -1,0 +1,76 @@
+/* The pop-ups that bring another run's plan or build (js/run-prompts.js), on
+   top of the card in toast.css. Loaded with the first of them. */
+/* Only the plan mockup has a separate button. */
+.toast-shot { display: block; width: 100%; margin: 8px 0 0; padding: 0; border: 0; border-radius: 6px; background: none; cursor: var(--orc-cursor-pointer, pointer); }
+.toast-picture { display: block; box-sizing: border-box; width: 100%; max-height: 200px; object-fit: cover; object-position: top; border: 1px solid var(--border); border-radius: 6px; }
+.toast-shot:hover .toast-picture { border-color: var(--muted-strong); }
+.toast-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 7px; }
+.toast-pair figure { margin: 0; }
+.toast-pair figcaption { margin-bottom: 3px; color: var(--muted-strong); font-size: 11px; }
+.toast-content > .toast-picture { margin-top: 8px; }
+.toast-pair .toast-picture { aspect-ratio: 136 / 118; }
+.toast-add { color: var(--green-text); }
+.toast-cut { color: var(--red-text); }
+.toast-summary {
+  margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+/* The first button stays under the pointer. The check lands where the burst starts. */
+.toast-action.toast-pushed[aria-disabled="true"] {
+  position: relative; opacity: 1; color: var(--green-text);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border-color: color-mix(in srgb, var(--green) 40%, transparent);
+}
+.toast-pushed::before {
+  content: ""; display: inline-block; width: 5px; height: 9px; margin: 0 8px 0 2px;
+  border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.toast-confetti { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) .toast[data-kind="merge-push"] .toast-action:first-child {
+    transition: transform .16s ease-out;
+  }
+  :root:not([data-animations-off]) .toast[data-kind="merge-push"] .toast-action:first-child:active:not([aria-disabled]) {
+    transform: scale(.95); transition-duration: .07s;
+  }
+  :root:not([data-animations-off]) .toast-pushed { animation: push-land .36s ease-out both; }
+  :root:not([data-animations-off]) .toast-confetti {
+    display: block; position: absolute; left: 14px; top: 50%; pointer-events: none;
+  }
+  .toast-confetti i {
+    position: absolute; width: 3px; height: 7px; background: var(--green);
+    animation: push-confetti .62s cubic-bezier(.18, .7, .32, 1) both;
+  }
+  .toast-confetti i:nth-child(2n) { background: var(--accent); animation-delay: 35ms; }
+  .toast-confetti i:nth-child(3n) { background: var(--yellow); width: 5px; height: 5px; border-radius: 50%; }
+  .toast-confetti i:nth-child(4n) { background: var(--purple); animation-duration: .74s; }
+}
+@keyframes push-land {
+  0% { transform: scale(.94); }
+  42% { transform: scale(1.045); }
+  75% { transform: scale(.99); }
+}
+@keyframes push-confetti {
+  0% { transform: scale(.3); opacity: 0; }
+  12% { opacity: 1; }
+  55% { transform: translate(var(--x), var(--y)) rotate(var(--spin)); opacity: 1; }
+  100% { transform: translate(calc(var(--x) * 1.18), calc(var(--y) + 12px)) rotate(calc(var(--spin) * 1.5)) scale(.45); opacity: 0; }
+}
+.toast-note { overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.toast-note:empty::before { content: attr(data-placeholder); color: var(--placeholder); }
+.toast-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 24px; margin: 0 0 0 auto; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
+}
+.toast-switch { flex: none; box-sizing: border-box; width: 26px; height: 15px; padding: 2px; border-radius: 999px; background: var(--muted); transition: background-color .15s; }
+.toast-switch::before { content: ""; display: block; width: 11px; height: 11px; border-radius: 50%; background: var(--bg); transition: transform .15s; }
+.toast-toggle[aria-checked="true"] .toast-switch { background: var(--accent); }
+.toast-toggle[aria-checked="true"] .toast-switch::before { transform: translateX(11px); }
+.toast-toggle[aria-disabled="true"] { opacity: .6; cursor: default; }
+:is(.toast-shot, .toast-toggle):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .toast-switch, .toast-switch::before { transition: none; } }
+@media (forced-colors: active) {
+  .toast-switch { border: 1px solid CanvasText; }
+  .toast-switch::before { width: 9px; height: 9px; background: CanvasText; }
+}

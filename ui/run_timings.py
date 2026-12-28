@@ -8,12 +8,11 @@ import collections
 import datetime
 import json
 import os
-import re
-import tempfile
 import threading
 import time
 
 import run_chat
+from activity_cache import RunStore, run_names, transcript_stamp as _stamp
 
 FINISHED = frozenset({"merged", "merged-to-parent", "complete"})
 # A worker's time is already inside its parent's, and a review or a planning
@@ -23,7 +22,6 @@ STORE_NAME = "run-timings.json"
 STORE_VERSION = 2
 SETTLE_AGE_SECONDS = 120.0
 TERMINAL_STATUSES = frozenset({"merged", "merged-to-parent", "complete", "cancelled", "failed"})
-RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-\d+)?$")
 # Reading every transcript takes over ten seconds, so one request reads for
 # this long and reports the rest as pending.
 BUDGET_SECONDS = 2.0
@@ -31,7 +29,7 @@ CLAUDE_KINDS = tuple(b'"type":%s"%s"' % (gap, kind) for gap in (b"", b" ") for k
 CODEX_TURN_STARTS = frozenset({"task_started", "user_message"})
 
 _LOCK = threading.Lock()
-_STORE_CACHE = {"path": None, "key": None, "runs": None}
+_STORE = RunStore(STORE_VERSION)
 
 
 def _seconds(stamp):
@@ -219,57 +217,6 @@ def _row(run_id, meta, timing):
     }
 
 
-def _stamp(path):
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return [str(path), stat.st_mtime_ns, stat.st_size]
-
-
-def _file_key(path):
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-
-
-def _run_stamp(run_id):
-    stamp = RUN_STAMP.search(run_id)
-    return stamp.group(1) if stamp else ""
-
-
-def _load(path):
-    key = _file_key(path)
-    if _STORE_CACHE["path"] == path and _STORE_CACHE["key"] == key and _STORE_CACHE["runs"] is not None:
-        return _STORE_CACHE["runs"]
-    try:
-        with open(path, encoding="utf-8") as handle:
-            stored = json.load(handle)
-    except (OSError, ValueError):
-        runs = {}
-    else:
-        parsed = stored.get("runs") if isinstance(stored, dict) and stored.get("version") == STORE_VERSION else None
-        runs = parsed if isinstance(parsed, dict) else {}
-    _STORE_CACHE.update(path=path, key=key, runs=runs)
-    return runs
-
-
-def _save(path, runs):
-    temporary = None
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, temporary = tempfile.mkstemp(prefix=".run-timings-", dir=os.path.dirname(path))
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"version": STORE_VERSION, "runs": runs}, handle)
-        os.replace(temporary, path)
-        _STORE_CACHE.update(path=path, key=_file_key(path), runs=runs)
-    except (OSError, TypeError, ValueError):
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
-
-
 def _current(entry, meta_stamp, meta_age=None):
     """Whether a stored entry still holds, judged by stat alone: finding a
     transcript again globs every agent's sessions. A settled finished run
@@ -299,13 +246,13 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
     store = os.path.join(usage_dir, STORE_NAME)
     now_wall = now()
     with _LOCK:
-        stored = _load(store)
+        stored = _STORE.load(store)
         kept, rows, pending, changed = {}, [], 0, False
         deadline = clock() + budget
         try:
-            names = sorted(os.listdir(runs_dir), key=lambda name: (_run_stamp(name), name), reverse=True)
+            names = run_names(runs_dir)
         except OSError:
-            names = []
+            return {"runs": [], "pending": 0}
         for run_id in names:
             meta_path = os.path.join(runs_dir, run_id, "meta.json")
             try:
@@ -350,6 +297,6 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
             if entry.get("row"):
                 rows.append(entry["row"])
         if changed or len(kept) != len(stored):
-            _save(store, kept)
+            _STORE.save(store, kept)
     rows.sort(key=lambda row: (row["startedAt"], row["id"]))
     return {"runs": rows, "pending": pending}

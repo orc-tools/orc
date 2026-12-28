@@ -1,0 +1,536 @@
+/* Fraunces is the lettering on the tickets and station signs. Work stays in
+   Orc's regular faces, including all source, numbers and message bodies. */
+@font-face {
+  font-family: "Alpenglow"; font-weight: 600; font-display: swap;
+  src: url("./fraunces-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Alpenglow"; font-weight: 600; font-style: italic; font-display: swap;
+  src: url("./fraunces-latin-600-italic.woff2") format("woff2");
+}
+
+:root[data-alpenglow] {
+  color-scheme: light;
+  --bg: #f3f7fa; --panel: #fcfdff; --border: #a2b6c6;
+  --text: #293e53; --heading: #112f48; --muted: #536a7b;
+  --accent: #095d86; --accent-soft: #cbe4f5; --chip: #e1ebf2; --code: #e8f0f6;
+  --green: #286745; --yellow: #805410; --red: #a0323c;
+  --purple: #7a4870; --cyan: #14637b; --orange: #a14321;
+  --sidebar-surface: #e1ebf2;
+  --alpenglow-brass: #98591c; --alpenglow-red: #9b2e14;
+  --alpenglow-print: url("./day.webp"); --alpenglow-orb: url("./sun.webp");
+  --alpenglow-sheet: url("./day-breeze.webp");
+  --alpenglow-stars: none; --alpenglow-beam: .32;
+  --alpenglow-display: "Alpenglow", Georgia, serif;
+  --alpenglow-polish: linear-gradient(90deg, #a66327, #f8ce80 10%, #af7032 27%, #e5b362 69%, #ffe2a3 90%, #a66327);
+  --alpenglow-line: color-mix(in srgb, var(--alpenglow-brass) 64%, var(--border));
+  --alpenglow-hairline: color-mix(in srgb, var(--accent) 30%, transparent);
+  --alpenglow-glass: color-mix(in srgb, var(--bg) 20%, transparent);
+  --alpenglow-ease: cubic-bezier(.32,.06,.14,1);
+  --blue-text: var(--cyan); --ready-text: var(--green); --focus: var(--accent);
+  --orc-radius-sm: 5px; --orc-radius-md: 8px; --orc-button-radius: 6px;
+  --sidebar-bg: var(--sidebar-surface);
+  --run-row-border-width: 1px; --run-row-border-color: transparent;
+  --run-row-radius: 6px; --run-row-gap: 2px; --run-row-shadow: none;
+  --run-row-hover-bg: color-mix(in srgb, var(--panel) 70%, var(--accent-soft));
+  --run-row-active-bg: color-mix(in srgb, var(--accent-soft) 72%, var(--bg));
+  --run-row-active-border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  --settled-shelf-bg: var(--panel);
+  --tab-bar-bg: var(--bg); --tab-radius: 5px; --tab-indicator-color: var(--accent-soft);
+  --composer-bg: var(--panel); --composer-radius: 11px;
+  --composer-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 4px var(--alpenglow-hairline);
+  --chat-bubble-user-bg: var(--accent-soft); --chat-bubble-radius: 6px;
+  --chat-bubble-border-color: color-mix(in srgb, var(--accent) 36%, var(--panel));
+  --chat-bubble-border-width: 1px; --chat-bubble-padding: 10px 14px;
+  --dialog-bg: var(--panel); --dialog-radius: 12px;
+  --card-bg: var(--panel); --card-radius: 8px;
+  --answer-mode-heading-font: 600 18px/1.3 var(--alpenglow-display);
+  --nc-firefly-gold: transparent; --nc-firefly-lime: transparent;
+  --nc-firefly-halo-gold: none; --nc-firefly-halo-lime: none;
+  --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
+}
+:root[data-alpenglow][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1b2d; --panel: #192c43; --border: #435b74;
+  --text: #d7e4f0; --heading: #f2f7ff; --muted: #a1b4cb;
+  --accent: #9bd6fb; --accent-soft: #1e405f; --chip: #253b54; --code: #0a1525;
+  --green: #86dbc0; --yellow: #f7cd70; --red: #ff9394;
+  --purple: #ceafeb; --cyan: #82d6eb; --orange: #ffac81;
+  --sidebar-surface: #13243a;
+  --alpenglow-brass: #f2b95d; --alpenglow-red: #ffbd78;
+  --alpenglow-print: url("./night.webp"); --alpenglow-orb: url("./moon.webp");
+  --alpenglow-sheet: url("./night-breeze.webp");
+  --alpenglow-stars: block; --alpenglow-beam: .85;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-alpenglow]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1b2d; --panel: #192c43; --border: #435b74;
+    --text: #d7e4f0; --heading: #f2f7ff; --muted: #a1b4cb;
+    --accent: #9bd6fb; --accent-soft: #1e405f; --chip: #253b54; --code: #0a1525;
+    --green: #86dbc0; --yellow: #f7cd70; --red: #ff9394;
+    --purple: #ceafeb; --cyan: #82d6eb; --orange: #ffac81;
+    --sidebar-surface: #13243a;
+    --alpenglow-brass: #f2b95d; --alpenglow-red: #ffbd78;
+    --alpenglow-print: url("./night.webp"); --alpenglow-orb: url("./moon.webp");
+    --alpenglow-sheet: url("./night-breeze.webp");
+    --alpenglow-stars: block; --alpenglow-beam: .85;
+  }
+}
+
+:root[data-alpenglow] ::selection { background: var(--accent); color: var(--panel); }
+:root[data-alpenglow] :is(input, textarea) { caret-color: var(--accent); }
+:root[data-alpenglow] :is(orc-button:is(:not([variant]), [variant="primary"]), orc-split-button) {
+  --orc-green: var(--accent); --orc-button-text: var(--panel);
+}
+:root[data-alpenglow] :is(#sidebar-status, #sidebar-usage) { background: var(--panel); }
+/* Reserve the width of “Runs”. Fit the mountain, then its wings, in the
+   space the computer name and sidebar button leave for the heading. */
+:root[data-alpenglow] #sidebar-runs-heading {
+  font: 600 20px/1.15 var(--alpenglow-display); letter-spacing: -.02em;
+  flex: 1 0 2.6em; container-type: inline-size; white-space: nowrap;
+}
+@container (min-width: 76px) {
+  :root[data-alpenglow] #sidebar-runs-heading::after {
+    content: ""; display: inline-block; width: 16px; height: 16px; margin-left: 8px;
+    background: url("./crest.svg") center / auto 104% no-repeat; border-radius: 50%; vertical-align: -1px;
+  }
+}
+@container (min-width: 134px) {
+  :root[data-alpenglow] #sidebar-runs-heading::after {
+    width: 70px; margin-left: 12px; background-size: contain; border-radius: 0;
+  }
+}
+:root[data-alpenglow] [data-part="run-project"] {
+  font-size: 11px; font-weight: 600; letter-spacing: .045em;
+}
+:root[data-alpenglow] [data-part="run-title"] { color: var(--heading); font-weight: 550; }
+:root[data-alpenglow] #head { background: var(--tab-bar-bg); }
+:root[data-alpenglow] #head h2 {
+  color: var(--heading);
+  font: 600 20px/1.28 var(--alpenglow-display); letter-spacing: -.015em;
+}
+:root[data-alpenglow] :is(dialog h2, .chat-md h1, .chat-md h2, .logo-word),
+:root[data-alpenglow] #content > :not(.chat):has(> .alpenglow-windows) :is(h1, h2) {
+  font-family: var(--alpenglow-display); font-weight: 600;
+}
+:root[data-alpenglow] [data-part="tab"] { letter-spacing: .025em; font-weight: 550; }
+:root[data-alpenglow] .chat-files-title { color: var(--accent); }
+:root[data-alpenglow] .nc-beam { display: none; }
+:root[data-alpenglow] .nc-orb-art {
+  color: #ffe2a3;
+  background: radial-gradient(closest-side, var(--alpenglow-red), #112f48 87%, #e5b362 88% 89%, #613313 90% 92%, transparent 93%),
+    var(--alpenglow-polish);
+  box-shadow: inset 0 0 0 1px #613313;
+}
+:root[data-alpenglow] .nc-orb-art img { top: 38%; }
+:root[data-alpenglow] .nc-startbar .newconv-prompt {
+  --alpenglow-rivet: radial-gradient(circle at 42% 38%, #fff0b1, #e6a952 29%, #93551f 47%, #613313 51%, transparent 62%);
+  background: var(--alpenglow-rivet) left 6px top 6px / 6px 6px no-repeat,
+    var(--alpenglow-rivet) right 6px top 6px / 6px 6px no-repeat,
+    var(--alpenglow-polish) center top 3px / calc(100% - 18px) 1px no-repeat var(--composer-bg);
+}
+
+:root[data-alpenglow] .chat :is(.chat-working, .chat-fold[aria-expanded]) {
+  font: italic 600 16px/1.3 var(--alpenglow-display); color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+@media (forced-colors: none) {
+  /* The ticket engraving sits behind the ink, never over controls or text. */
+  :root[data-alpenglow] .run.active:not(.fork-child)::before,
+  :root[data-alpenglow] #content > :has(> .alpenglow-windows) .newconv-prompt::after {
+    content: ""; position: absolute; inset: auto 0 0; height: min(100%, 140px); z-index: -1; pointer-events: none;
+    border-radius: inherit; background: var(--accent); opacity: .13;
+    mask: url("./intaglio.webp") bottom / 100% 100% no-repeat;
+  }
+  :root[data-alpenglow] .chat div:has(> span.chat-working > span)::after {
+    content: ""; width: min(35%, 180px); height: 24px; align-self: flex-end; margin-bottom: -6px;
+    background: url("./coach.webp") left bottom / 50% auto no-repeat, url("./engine.webp") right bottom / 50% auto no-repeat;
+  }
+}
+
+/* Chat sits between the carriage windows and sizes its own column. */
+:root[data-alpenglow] main:has(> .alpenglow-scene:not([hidden])) { position: relative; isolation: isolate; }
+:root[data-alpenglow] #content:has(> * > .alpenglow-windows) { background: transparent; }
+:root[data-alpenglow] #content > :has(> .alpenglow-windows) {
+  position: relative; isolation: isolate; container-type: inline-size; background: transparent;
+  --chat-pane: clamp(680px, 79cqw, 958px);
+}
+.alpenglow-windows {
+  position: absolute; inset: 0; margin-inline: auto; width: var(--chat-pane); background: var(--bg);
+  z-index: -1; pointer-events: none;
+}
+@container (max-width: 839px) {
+  :root[data-alpenglow] #content > :has(> .alpenglow-windows) > * { --chat-pane: 100cqw; }
+  .alpenglow-window { display: none; }
+}
+.alpenglow-window {
+  position: absolute; top: 14px; bottom: 14px; width: calc((100cqw - var(--chat-pane)) / 2 - 24px);
+  overflow: hidden; border-radius: 60px 60px 15px 15px;
+  /* The last shadow fills the corners outside the arch, right up to the jamb. */
+  clip-path: inset(-15px -13px);
+  box-shadow: inset 0 0 0 1px #0b1d24, inset 0 2px 9px #04131f8f,
+    0 0 0 1px #653418, 0 -1px 0 2px #ffda8c, 0 0 0 3px #b27537,
+    0 1px 0 3px #6e3e20, 0 0 0 6px var(--bg), 0 0 0 7px var(--alpenglow-line), 0 0 0 60px var(--bg);
+  background: linear-gradient(to top, var(--alpenglow-glass) 10%, transparent 29%, var(--alpenglow-glass) 62%, transparent);
+}
+.alpenglow-left { right: calc(100% + 12px); --alpenglow-table: url("./buffet.webp"); }
+.alpenglow-right { left: calc(100% + 12px); --alpenglow-table: url("./flowers.webp"); }
+.alpenglow-window::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  --alpenglow-sill: linear-gradient(to top, #492c25, #73412a 29%, #f5c36c 33%, #a06222 41%, #623320 44%, #ae7348 86%, #42271b);
+  background:
+    var(--alpenglow-table) center bottom 6px / min(93%, 22vh) auto no-repeat,
+    var(--alpenglow-sill) center bottom / 100% 26px no-repeat;
+}
+
+/* The sun and moon are separate plates so the disc stays circular when the
+   print stretches, and clears the type and the prompt on a small window. */
+.alpenglow-scene {
+  position: absolute; inset: 0; padding-top: inherit; z-index: -1;
+  pointer-events: none; overflow: hidden; container-type: size;
+}
+.alpenglow-landscape {
+  position: relative; display: block; height: 100%; transform-origin: 50% 30%;
+  background: var(--alpenglow-print) center bottom / 100% 100% no-repeat var(--bg);
+}
+.alpenglow-landscape::after {
+  content: ""; position: absolute; aspect-ratio: 1; translate: 50% -50%;
+  right: 8%; top: max(170px, 24%); width: min(6.5%, 9vh, 50% - 380px);
+  background: var(--alpenglow-orb) center / contain no-repeat;
+  border-radius: 50%; box-shadow: 0 0 42px #ffb56740;
+}
+.alpenglow-aboard .alpenglow-landscape { transform: scale(1.065); }
+.alpenglow-aboard .alpenglow-viaduct { transform: translateY(30vh) scale(1.18); opacity: 0; }
+:root[data-alpenglow] .nc-startbar { max-width: clamp(620px, 76%, 820px); }
+:root[data-alpenglow] .nc-title {
+  font: 600 clamp(26px, 2.52vw, 40px)/1.18 var(--alpenglow-display);
+  letter-spacing: -.035em; margin-bottom: 18px;
+}
+:root[data-alpenglow] .nc-startbar:has(#nc-laptop[hidden]) .nc-title::before {
+  content: ""; display: block; height: 42px; margin: -54px auto 12px;
+  background: url("./crest.svg") center / contain no-repeat; pointer-events: none;
+}
+:root[data-alpenglow] .nc-project-switch {
+  color: var(--alpenglow-red); font-style: italic; text-underline-offset: .1em;
+  text-decoration-color: currentColor; text-decoration-thickness: 1.5px;
+}
+:root[data-alpenglow] .nc-project-switch:is(:hover, :focus-visible) { text-decoration-style: solid; }
+:root[data-alpenglow] .nc-startbar .newconv-prompt {
+  --composer-border-color: var(--alpenglow-line);
+  box-shadow: var(--composer-shadow), 0 4px 18px #041a2f30;
+}
+:root[data-alpenglow] .nc-tray {
+  color: var(--text); background: var(--bg); border-color: var(--alpenglow-line); border-radius: 0 0 8px 8px;
+}
+
+/* A ticket's stub and body are one continuous sheet. The artwork is behind
+   the writing and the bottom corner is still the full-size resize grip. */
+:root[data-alpenglow] :is(.nc-note, .nc-note-flyer) {
+  --alpenglow-stock: light-dark(color-mix(in srgb, var(--note-tint) 11%, var(--panel)),
+    color-mix(in srgb, var(--note-tint) 22%, var(--code)));
+  --note-paper: var(--alpenglow-stock);
+  --note-edge: color-mix(in srgb, var(--note-tint) 36%, var(--alpenglow-line));
+  --note-trim: inset 0 0 0 4px var(--alpenglow-stock), inset 0 0 0 5px color-mix(in srgb, var(--note-edge) 63%, transparent);
+  --note-fold: 0px; --note-lean: 0; --note-radius: 6px; --note-rule: transparent; --note-tape: none;
+  --note-shadow: drop-shadow(0 3px 4px #01182f42);
+}
+:root[data-alpenglow] .nc-note-paper {
+  padding: 10px 16px 14px;
+  mask-image: radial-gradient(circle at 0 38px, transparent 5px, #000 6px),
+    radial-gradient(circle at 100% 38px, transparent 5px, #000 6px);
+  mask-size: 51% 100%; mask-position: left, right; mask-repeat: no-repeat;
+}
+:root[data-alpenglow] .nc-note-paper::before {
+  content: ""; position: absolute; z-index: -1; bottom: 5px; left: 5px; right: 5px; height: 34%;
+  background: var(--heading); opacity: .17;
+  mask: url("./intaglio.webp") bottom / 100% 100% no-repeat;
+}
+:root[data-alpenglow] .nc-note-head {
+  min-height: 29px; margin: 0 -8px 7px; padding: 0 8px 5px;
+  border-bottom: 1px dashed var(--note-edge); box-sizing: border-box;
+}
+:root[data-alpenglow] .nc-note-key {
+  color: color-mix(in srgb, var(--note-tint) 80%, var(--heading));
+  background: none; border: none; padding-inline: 0; font-size: 11px; letter-spacing: .1em;
+}
+@container (min-width: 169px) {
+  :root[data-alpenglow] .nc-note-state { font-size: 11px; }
+}
+:root[data-alpenglow] .nc-note-head:not(:has(.nc-note-state))::after {
+  content: ""; width: 44px; height: 15px;
+  background: url("./crest.svg") center / contain no-repeat;
+}
+:root[data-alpenglow] .nc-note-title { font-weight: 600; }
+
+/* Behind the board the sleeper calls at the viaduct. Its resting pose also
+   serves reduced motion and still captures. */
+.alpenglow-viaduct {
+  position: absolute; left: 0; bottom: 0; width: 100%; height: clamp(30px, 25vh - 150px, min(9vh, 120px));
+}
+.alpenglow-viaduct::before {
+  content: ""; position: absolute; inset: 0;
+  background: url("./viaduct.svg") center top / auto 100% repeat-x;
+}
+.alpenglow-express {
+  position: absolute; display: flex; align-items: flex-end; width: min(73%, 90vh, 1080px);
+  bottom: calc(100% - 1px); left: 50%; translate: -50% 0;
+}
+.alpenglow-coach {
+  position: relative; width: 25%; aspect-ratio: 900/203; background: url("./coach.webp") center / contain no-repeat;
+}
+/* A passing silhouette and its lamplight, visible only through the eight panes. */
+.alpenglow-corridor {
+  position: absolute; inset: 30% 10.6% 48%; overflow: hidden;
+  --alpenglow-panes: linear-gradient(90deg, transparent 10%, black 15% 85%, transparent 90%) 0 0 / 12.5% 100%;
+  -webkit-mask: var(--alpenglow-panes); mask: var(--alpenglow-panes);
+}
+.alpenglow-coach:nth-child(2) { --alpenglow-visit: 5.1s; }
+.alpenglow-coach:nth-child(3) { --alpenglow-visit: 12s; }
+.alpenglow-engine {
+  position: relative; width: 25%; aspect-ratio: 900/236; background: url("./engine.webp") center / contain no-repeat;
+}
+.alpenglow-engine::after {
+  content: ""; position: absolute; left: 95%; top: -20%; width: 94%; height: 115%;
+  background: linear-gradient(90deg, #fffad5, #ffda7644 38%, transparent);
+  opacity: var(--alpenglow-beam); clip-path: polygon(0 45%, 100% 0, 100% 100%, 0 59%);
+}
+.alpenglow-engine::before {
+  content: ""; position: absolute; left: 83%; top: -11%; height: 94%; aspect-ratio: 1;
+  background: radial-gradient(circle, white, #ffda76b0 15%, transparent 70%);
+}
+.alpenglow-steam {
+  position: absolute; left: 75%; top: -17%; width: 8%; aspect-ratio: 1; opacity: 0;
+  background: radial-gradient(ellipse, #fff9ee 15%, #f0efe8bb 42%, transparent 70%);
+}
+.alpenglow-spark, .alpenglow-star {
+  aspect-ratio: 1; background: #ffd078;
+  clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+}
+.alpenglow-star { display: var(--alpenglow-stars); position: absolute; translate: -50% -50%; opacity: .65; }
+.alpenglow-spark { animation: alpenglow-spark .82s ease-out both; }
+.alpenglow-breeze { display: none; position: absolute; inset: 0; }
+.alpenglow-cel { position: absolute; background: var(--alpenglow-sheet) no-repeat; }
+.alpenglow-flock { position: absolute; inset: 0; transform-origin: 88% 47%; }
+.alpenglow-fir { transform-origin: center bottom; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (width: 1cqw) {
+    /* The coach's left edge and the end of the visible text travel together.
+       Measure both against the row, even when the clock gains a digit. */
+    :root[data-alpenglow]:not([data-animations-off]) .chat div:has(> span.chat-working > span) {
+      container-type: inline-size;
+      overflow: clip;
+      --alpenglow-train-width: min(35cqw, 180px);
+      --alpenglow-journey: 1.2s cubic-bezier(.25, .46, .45, 1);
+    }
+    :root[data-alpenglow]:not([data-animations-off]) .chat div:has(> span.chat-working > span)::after {
+      /* WebKit measures cqw in ::after keyframes against the wider pane. */
+      flex: none; position: relative; right: 0;
+      animation: alpenglow-pull-in var(--alpenglow-journey), alpenglow-focus .32s ease-out;
+    }
+    :root[data-alpenglow]:not([data-animations-off]) .chat span.chat-working:has(> span) {
+      animation: alpenglow-unveil var(--alpenglow-journey);
+    }
+  }
+  /* The nearer bridge slips below the camera before the mountain settles.
+     Only a direct crossing gets the move, never a cold start or a tab change. */
+  :root:not([data-animations-off]) .alpenglow-moving .alpenglow-landscape {
+    transition: transform .72s var(--alpenglow-ease);
+  }
+  :root:not([data-animations-off]) .alpenglow-moving .alpenglow-viaduct {
+    transition: transform .62s cubic-bezier(.38,.06,.16,1), opacity .45s ease-in;
+  }
+  /* The shell can measure the new screen before our observer runs. Start
+     the exit directly on [hidden], keeping only the outgoing paint briefly. */
+  :root:not([data-animations-off]) .alpenglow-scene:not([hidden]) ~ :is(#new-view[hidden], #head[hidden],
+    #tabbar:has(> #tabs[hidden]), :has(> #content[hidden])) {
+    pointer-events: none; interactivity: inert; opacity: 0;
+    transition: opacity .3s ease-in-out, transform .3s ease-in, display .3s allow-discrete;
+  }
+  :root:not([data-animations-off]) .alpenglow-scene:not([hidden]) ~ * > :is(#tabs, #content)[hidden] {
+    transition: display .3s allow-discrete;
+  }
+  :root:not([data-animations-off]) .alpenglow-scene:not([hidden]) ~ #new-view[hidden] {
+    position: absolute; inset: 0; padding-top: inherit;
+  }
+  :root:not([data-animations-off]) .alpenglow-scene:not([hidden]) ~ #new-view[hidden] > .nc-scroll {
+    transform: scale(1.07); transition: transform .3s ease-in;
+  }
+  :root:not([data-animations-off]) .alpenglow-scene:not([hidden]) ~ :has(> #content[hidden]) { transform: scale(.925); }
+  :root:not([data-animations-off]) .alpenglow-moving.alpenglow-aboard ~ * #content > :has(> .alpenglow-windows) {
+    animation: alpenglow-arrive .54s .14s var(--alpenglow-ease) backwards;
+  }
+  :root:not([data-animations-off]) .alpenglow-moving.alpenglow-aboard ~ :is(#head, #tabbar) {
+    animation: alpenglow-header .38s .14s var(--alpenglow-ease) backwards;
+  }
+  :root:not([data-animations-off]) .alpenglow-moving.alpenglow-aboard ~ * .alpenglow-window::after {
+    animation: alpenglow-sill .48s .24s var(--alpenglow-ease) backwards;
+  }
+  :root:not([data-animations-off]) .alpenglow-moving:not(.alpenglow-aboard) ~ #new-view {
+    animation: alpenglow-return .54s .14s var(--alpenglow-ease) backwards;
+  }
+  :root:not([data-animations-off]) .alpenglow-moving:not(.alpenglow-aboard) ~ #new-view > .nc-scroll {
+    animation: alpenglow-board .54s .14s var(--alpenglow-ease) backwards;
+  }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-breeze { display: block; }
+  .alpenglow-cloud { animation: alpenglow-cloud linear infinite; }
+  .alpenglow-flock { animation: alpenglow-glide 24s linear -8s infinite; }
+  .alpenglow-gull { animation: alpenglow-wing ease-in-out infinite; }
+  .alpenglow-fir { animation: alpenglow-rustle ease-in-out infinite; }
+  .alpenglow-ripple { animation: alpenglow-ripple linear infinite; }
+  .alpenglow-lamp { animation: alpenglow-lamplight ease-in-out infinite; }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-left::before {
+    content: ""; position: absolute; z-index: 1; bottom: 6px; width: min(93%, 22vh);
+    aspect-ratio: 460 / 551; left: 50%; translate: -50% 0;
+    background: radial-gradient(ellipse at 61% 29%, #fffad580, #ffda7644 24%, transparent 47%);
+    animation: alpenglow-lamplight 9s -1s ease-in-out infinite;
+  }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-meteor {
+    display: var(--alpenglow-stars); position: absolute; left: 17%; top: 3%; width: 7%; height: 10px;
+    transform-origin: left center; opacity: 0;
+    background:
+      radial-gradient(circle at 5px center, #fff 1px, #ffe9acbd 1.6px, transparent 5px),
+      radial-gradient(ellipse 100% 1.2px at left center, #fffad5, #ffd07888 36%, transparent) 5px center no-repeat;
+    animation: alpenglow-meteor 43s 5s linear infinite;
+  }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-corridor::before {
+    content: ""; position: absolute; width: 32%; height: 100%;
+    background: linear-gradient(90deg, transparent, #492c2599 28%, transparent 53%, #fffad588 67%, transparent);
+    animation: alpenglow-passage 46s linear var(--alpenglow-visit, -1.8s) infinite both;
+  }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-express { animation: alpenglow-cross 46s infinite; }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-star { animation: alpenglow-shine ease-in-out infinite; }
+  :root[data-alpenglow]:not([data-animations-off]) .alpenglow-steam { animation: alpenglow-steam 4.32s linear infinite; }
+  :root[data-alpenglow] .alpenglow-aboard:not(.alpenglow-moving) .alpenglow-viaduct *,
+  :root[data-alpenglow] .alpenglow-aboard:not(.alpenglow-moving) .alpenglow-corridor::before {
+    animation-play-state: paused;
+  }
+  :root[data-alpenglow] .newconv-prompt,
+  :root[data-alpenglow] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    border-color: color-mix(in srgb, var(--alpenglow-brass) calc(100% * var(--typing-heat)), var(--typing-heat-rest));
+    --typing-glow: 0 0 15px color-mix(in srgb, #ffab4a calc(42% * var(--typing-heat)), transparent);
+  }
+}
+@keyframes alpenglow-pull-in { from { right: 100%; } }
+@keyframes alpenglow-focus { from { opacity: 0; filter: blur(5px); } }
+@keyframes alpenglow-unveil {
+  from { clip-path: inset(0 calc(100% + var(--alpenglow-train-width)) 0 0); }
+  to { clip-path: inset(0 calc(100% + var(--alpenglow-train-width) - 100cqw) 0 0); }
+}
+@keyframes alpenglow-arrive {
+  from { opacity: 0; transform: scale(.925); }
+  70% { opacity: 1; }
+}
+@keyframes alpenglow-header { from { opacity: 0; } }
+@keyframes alpenglow-sill { from { opacity: 0; transform: translateY(42px); } }
+@keyframes alpenglow-board { from { transform: scale(1.07); } }
+@keyframes alpenglow-return {
+  /* Do not make the departing run and the board split the available height. */
+  0%, 100% { position: absolute; inset: 0; padding-top: inherit; }
+  from { opacity: 0; }
+  70% { opacity: 1; }
+}
+@keyframes alpenglow-cloud {
+  0% { transform: translate(17%, 4%) scale(1.04, .88); opacity: 0; }
+  14%, 72% { opacity: 1; }
+  100% { transform: translate(-21%, -8%) scale(.95, 1.16); opacity: 0; }
+}
+@keyframes alpenglow-glide {
+  0% { transform: translate(17%, -6%) scale(.72) rotate(-7deg); }
+  32% { transform: translate(5%, -2%) scale(.94) rotate(4deg); }
+  55% { transform: translate(0, 0) scale(1.02) rotate(-3deg); }
+  73% { transform: translate(-6%, 1.4%) scale(.86) rotate(6deg); opacity: 1; }
+  100% { transform: translate(-23%, -3%) scale(.32) rotate(-9deg); opacity: 0; }
+}
+@keyframes alpenglow-wing {
+  0%, 100% { transform: translateY(3%) scaleY(.87); }
+  17%, 27%, 37% { transform: translateY(-5%) scaleY(1.48); }
+  22%, 32% { transform: translateY(4%) scaleY(.33); }
+  62% { transform: translateY(-13%) scaleY(.84) rotate(6deg); }
+  81% { transform: translateY(9%) scaleY(1.1) rotate(-4deg); }
+}
+@keyframes alpenglow-rustle {
+  0%, 100% { transform: skewX(.06deg); }
+  10%, 34% { transform: skewX(.35deg); }
+  15%, 54% { transform: skewX(.17deg); }
+  27% { transform: skewX(.78deg); }
+  39%, 77% { transform: skewX(.48deg); }
+  47%, 93% { transform: skewX(-.16deg); }
+  59% { transform: skewX(-.05deg); }
+  69% { transform: skewX(.63deg); }
+  82% { transform: skewX(.57deg); }
+}
+@keyframes alpenglow-ripple {
+  0% { transform: translate(.55%, -.6%); opacity: 0; }
+  40% { opacity: .78; }
+  65% { opacity: .47; }
+  100% { transform: translate(-.65%, .9%); opacity: 0; }
+}
+@keyframes alpenglow-lamplight {
+  0%, 63%, 100% { opacity: 0; }
+  13% { opacity: .54; }
+  21% { opacity: .39; }
+  27% { opacity: .87; }
+  34% { opacity: .7; }
+  42% { opacity: .95; }
+  83% { opacity: .19; }
+}
+@keyframes alpenglow-shine {
+  0%, 100% { opacity: .12; transform: scale(.35); }
+  37% { opacity: .84; transform: scale(1); }
+  52% { opacity: .41; transform: scale(.68); }
+  61% { opacity: 1; transform: scale(1.18); }
+}
+@keyframes alpenglow-meteor {
+  0% { transform: rotate(-34deg) translateX(0) scaleX(.1); opacity: 0; }
+  1.2% { transform: rotate(-34deg) translateX(-110%) scaleX(1); opacity: .91; }
+  3%, 100% { transform: rotate(-34deg) translateX(-270%) scaleX(.22); opacity: 0; }
+}
+@keyframes alpenglow-passage {
+  0% { transform: translateX(-100%); }
+  14%, 100% { transform: translateX(315%); }
+}
+@keyframes alpenglow-spark { to { transform: translate(var(--alpenglow-drift), -39px) rotate(80deg); opacity: 0; } }
+@keyframes alpenglow-steam {
+  0% { transform: translateY(15%) scale(.6); opacity: 0; }
+  12% { opacity: .85; }
+  40% { transform: translate(-95%, -140%) scale(2.5); opacity: .42; }
+  100% { transform: translate(-540%, -230%) scale(4.8); opacity: 0; }
+}
+@keyframes alpenglow-cross {
+  0%, 63% { transform: translateX(0); animation-timing-function: ease-in; }
+  80% { transform: translateX(110vw); animation-timing-function: step-end; }
+  81% { transform: translateX(-110vw); animation-timing-function: ease-out; }
+  100% { transform: translateX(0); }
+}
+@container (max-width: 839px) {
+  .alpenglow-landscape::after { top: 7%; width: min(7%, 8vh); right: 10.5%; }
+}
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  @media (max-height: 880px) {
+    :root[data-alpenglow] .nc-startbar:has(#nc-laptop[hidden]) { padding-block: 34px 4px; }
+    :root[data-alpenglow] .nc-title { margin-bottom: 12px; }
+    :root[data-alpenglow] .nc-startbar:has(#nc-laptop[hidden]) .nc-title::before { height: 30px; margin: -36px auto 6px; }
+  }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .alpenglow-landscape {
+    background: linear-gradient(var(--bg) 56%, transparent 69% 79%, var(--bg) 88%),
+      var(--alpenglow-print) center bottom / 100% 44% no-repeat var(--bg);
+  }
+  .alpenglow-landscape::after { width: 34px; top: 33px; right: calc(15% + 17px); }
+  :root[data-alpenglow] .nc-title { font-size: 22px; }
+  :root[data-alpenglow] .nc-startbar:has(#nc-laptop[hidden]) .nc-title::before { height: 26px; margin: -34px auto 8px; }
+  :root[data-alpenglow] #head h2 { font-size: 17px; }
+  .alpenglow-viaduct { height: 17vh; }
+  .alpenglow-landscape .alpenglow-breeze {
+    top: 56%; mask-image: linear-gradient(transparent, black 29.55% 52.27%, transparent 72.73%);
+  }
+  .alpenglow-viaduct::before { mask-image: linear-gradient(#000, transparent 40%); }
+  .alpenglow-express { width: 110%; left: 40%; }
+}
+@media (forced-colors: active) {
+  .alpenglow-scene, .alpenglow-windows { display: none; }
+  :root[data-alpenglow] :is(#new-view, #head, #tabbar, #content > :has(> .alpenglow-windows)) { background: Canvas; --chat-pane: 100cqw; }
+  :root[data-alpenglow] .nc-note-paper { mask: none; }
+}

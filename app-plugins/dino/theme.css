@@ -1,5 +1,5 @@
 /* Obsidian Caldera. Gate pages inline these tokens through string.Template.
-   The paintings belong to the shell, including Dino's Factory floor. */
+   The paintings belong to the shell. */
 :root[data-dino] {
   color-scheme: light;
   --bg: #f1ebe4; --panel: #fffaf4; --border: #c6b8ae;
@@ -88,23 +88,6 @@
 }
 :root[data-dino] .chat-md th { background: var(--chip); }
 :root[data-dino] .chat-md :not(pre) > code { border: 1px solid var(--border); color: var(--heading); }
-
-:root[data-dino] .factory-label:not(.is-main) {
-  padding-block: 1px 2px;
-}
-
-/* On phones the roster already shows effort. Give that space to the job
-   name until the station is picked. */
-@media (max-width: 600px) {
-  :root[data-dino] .factory-label:not(.is-main, .is-hot, .is-selected) {
-    max-width: 94px;
-    padding-inline: 5px;
-  }
-  :root[data-dino] .factory-label.is-main { padding-inline: 4px; }
-  :root[data-dino] .factory-label:not(.is-hot, .is-selected) .factory-label-effort {
-    display: none;
-  }
-}
 
 /* Each joint moves around its own pivot. The Factory supplies --ff-motion
    only while its owner is working and motion is enabled. */
@@ -228,7 +211,7 @@
 }
 
 /* The ledge and the 3D stage scale together. The static plate also serves
-   the script-free window in the theme gallery. */
+   the small model of Orc (ui/theme-preview.css), which has no script. */
 #dino-jungle, :root[data-dino] main:has(> #new-view):not(:has(> #tabbar))::before {
   content: ""; position: absolute; inset: auto 0 0; z-index: -1;
   pointer-events: none; aspect-ratio: 16 / 9; max-height: 78%; width: 100%;
@@ -281,8 +264,16 @@
   100% { transform: translateY(-22px) rotate(-2deg); opacity: 0; }
 }
 :root[data-dino] .nc-title { font-size: 24px; font-weight: 650; }
-:root[data-dino] .nc-startbar { max-width: 716px; }
+:root[data-dino] :is(.nc-startbar, .nc-top) { max-width: 716px; }
+/* Water, since this theme's own accent is the ring's orange. */
+:root[data-dino] .nc-banner { --banner-wave: var(--cyan); }
 :root[data-dino] .nc-tray { border: 0; margin-inline: 0; padding-inline: 4px; background: none; }
+:root[data-dino] .nc-orb-art {
+  color: #ffc567;
+  background: radial-gradient(circle at 50% 39%, var(--dino-ember), var(--dino-lava) 39%, #281f21 66%);
+  box-shadow: inset 0 0 0 2px #281f21, inset 0 0 0 4px var(--dino-ember);
+}
+:root[data-dino] .nc-orb-art img { top: 38%; }
 :root[data-dino] :is(orc-effort-slider, .nc-tray, #search-wrap, #sidebar-usage) {
   --green: var(--accent); --green-text: var(--accent);
 }

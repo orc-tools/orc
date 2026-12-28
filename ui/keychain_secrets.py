@@ -1,8 +1,8 @@
-"""Credentials stored with Windows DPAPI or the macOS Keychain, plus per-run
-secret requests shown in Chat.
+"""Credentials stored with Windows DPAPI, the macOS Keychain or, on other
+Linux, private files, plus per-run secret requests shown in Chat.
 
-Only credential names and request metadata belong on disk; secret values stay
-in the OS credential store.
+Outside those Linux files, only credential names and request metadata belong on
+disk; secret values stay in the OS credential store.
 """
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import sys
 import tempfile
 
 from datetime import datetime, timezone
@@ -29,12 +31,21 @@ REASON_MAX = 300
 # command reading it back would get the wrong value.
 PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]+")
 NOT_FOUND = 44
+DUPLICATE = 45
+# A Linux keyring unlocks with a desktop login, which a computer reached over
+# SSH never has, so secrets go in files only this user can read.
+PRIVATE_FILES = sys.platform == "linux" and not windows_host.WSL and not shutil.which("security")
 # What a message calls the place secrets go on this computer.
-STORE = "Windows credential store" if windows_host.WSL else "Keychain"
+STORE = ("Windows credential store" if windows_host.WSL
+         else "credential store" if PRIVATE_FILES else "Keychain")
 
 
 class SecretError(ValueError):
     pass
+
+
+class SecretExists(SecretError):
+    """A save that may not replace found the name taken."""
 
 
 def current_account():
@@ -81,31 +92,46 @@ def _security(run, action, argv, **kwargs):
         raise SecretError("The Keychain did not answer when asked to %s the secret." % action) from exc
 
 
-def save(name, value, *, account=None, run=subprocess.run):
+def save(name, value, *, replace=True, account=None, run=subprocess.run):
     """`security -i` takes the add command on stdin, so the value never
-    appears in another process's view of this one's arguments."""
+    appears in another process's view of this one's arguments. Without
+    `replace` the store itself refuses a taken name, as SecretExists."""
+    taken = SecretExists("%s is already in Secrets." % name)
     validate_name(name)
     validate_value(value)
     if windows_host.WSL:
         path = windows_host.credential_file(name, account or current_account())
         try:
-            windows_host.save_credential(path, value, run=run)
+            windows_host.save_credential(path, value, replace=replace, run=run)
+        except FileExistsError:
+            raise taken from None
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise SecretError("Windows could not save the secret.") from exc
         return
-    command = "add-generic-password -U -a %s -s %s -w %s\n" % (
-        _quoted(account or current_account()), _quoted(name), _quoted(value))
+    if PRIVATE_FILES:
+        try:
+            windows_host.write_credential(
+                windows_host.credential_file(name, account or current_account()), value.encode(), replace=replace)
+        except FileExistsError:
+            raise taken from None
+        except OSError as exc:
+            raise SecretError("This computer could not save the secret: %s" % exc.strerror) from exc
+        return
+    command = "add-generic-password %s-a %s -s %s -w %s\n" % (
+        "-U " if replace else "", _quoted(account or current_account()), _quoted(name), _quoted(value))
     result = _security(run, "save", ["security", "-i"], input=command.encode())
+    if result.returncode == DUPLICATE and not replace:
+        raise taken
     if result.returncode != 0:
         raise _security_error(result, "save")
 
 
-def exists(name, *, account=None, run=subprocess.run):
+def exists(name, *, account=None, timeout=30, run=subprocess.run):
     validate_name(name)
-    if windows_host.WSL:
+    if windows_host.WSL or PRIVATE_FILES:
         return windows_host.credential_file(name, account or current_account()).is_file()
     result = run(["security", "find-generic-password", "-a", account or current_account(),
-                  "-s", name], capture_output=True, timeout=30)
+                  "-s", name], capture_output=True, timeout=timeout)
     return result.returncode == 0
 
 
@@ -122,6 +148,13 @@ def read(name, *, account=None, run=subprocess.run):
             raise SecretError("Windows credential storage is unavailable.")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise SecretError("Windows could not read the secret.") from exc
+    if PRIVATE_FILES:
+        try:
+            return windows_host.credential_file(name, account or current_account()).read_text()
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            raise SecretError("This computer could not read the secret.") from exc
     result = _security(run, "read", ["security", "find-generic-password", "-a", account or current_account(),
                                      "-s", name, "-w"])
     if result.returncode == NOT_FOUND:
@@ -133,7 +166,7 @@ def read(name, *, account=None, run=subprocess.run):
 
 def delete(name, *, account=None, run=subprocess.run):
     validate_name(name)
-    if windows_host.WSL:
+    if windows_host.WSL or PRIVATE_FILES:
         windows_host.credential_file(name, account or current_account()).unlink(missing_ok=True)
         return
     result = _security(run, "delete", ["security", "delete-generic-password", "-a", account or current_account(),
@@ -245,7 +278,7 @@ def resolve(run_dir, request_id, state):
 
 
 def read_command(name):
-    if windows_host.WSL:
+    if windows_host.WSL or PRIVATE_FILES:
         return "orc-secret read " + validate_name(name)
     return 'security find-generic-password -a "$USER" -s %s -w' % validate_name(name)
 
@@ -254,6 +287,9 @@ def saved_notice(name):
     if windows_host.WSL:
         return ("The user saved %s with Windows data protection. Use $(%s) inside the "
                 "command that needs it. Never print, echo or log its value." % (name, read_command(name)))
+    if PRIVATE_FILES:
+        return ("The user saved %s on this computer. Use $(%s) inside the command that "
+                "needs it. Never print, echo or log its value." % (name, read_command(name)))
     return ("The user saved secret %s in the macOS Keychain. Read it inside the command "
             "that needs it, for example `TOKEN=\"$(security find-generic-password -a "
             "\"$USER\" -s %s -w)\"`. Never print, echo or log its value." % (name, name))

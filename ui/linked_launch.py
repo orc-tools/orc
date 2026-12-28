@@ -16,7 +16,7 @@ import staged_images
 
 BODY_LIMIT = 512 * 1024
 ATTACHMENT_LIMIT = 20
-_ATTACHMENT_LINE = re.compile(r"\[(?:Image|Video|Audio) attachment: ([^\]\r\n]+)\]")
+_ATTACHMENT_LINE = re.compile(staged_images.LINE_START + r" ([^\]\r\n]+)\]")
 _COPY_LOCKS = [threading.Lock() for _ in range(64)]
 
 
@@ -25,9 +25,7 @@ def browser_harness(manifest):
     fields = ("id", "label", "signedIn", "fast", "reviews", "effortModes", "effortLevels")
     mode_fields = ("id", "agent", "model", "label", "aliases", "effortLevels",
                    "fixedEffort", "fixedEffortModel", "fixedEffortLevels")
-    cloud = manifest.get("cloud")
-    return {**({"cloud": True} if cloud else {}),
-            **{key: manifest[key] for key in fields if key in manifest},
+    return {**{key: manifest[key] for key in fields if key in manifest},
             "modes": [{key: mode[key] for key in mode_fields if key in mode}
                       for mode in manifest.get("modes", []) if isinstance(mode, dict)]}
 
@@ -61,6 +59,11 @@ def request_data(data):
     return {**request, "requestId": request_id, "repeatPolicy": "ask"}
 
 
+def prompt_attachments(prompt):
+    """The staged files `prompt` names, once each and in its order."""
+    return list(dict.fromkeys(_ATTACHMENT_LINE.findall(prompt)))
+
+
 def attachment_paths(data, prompt):
     files = data.get("attachments")
     if (not isinstance(files, list) or len(files) > ATTACHMENT_LIMIT
@@ -69,6 +72,10 @@ def attachment_paths(data, prompt):
     if set(files) != set(_ATTACHMENT_LINE.findall(prompt if isinstance(prompt, str) else "")):
         raise peer_link.LinkError(400, "The attachments must match the prompt. Check your draft and try again.")
     return list(dict.fromkeys(files))
+
+
+def without_attachments(prompt):
+    return _ATTACHMENT_LINE.sub("", prompt).strip()
 
 
 def rewrite_attachments(prompt, references):

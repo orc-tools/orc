@@ -1,4 +1,4 @@
-"""MCP server plugin backend: manages local client setup and LAN / Connect HTTP access."""
+"""MCP server plugin backend: local client setup, the LAN listener and what Settings shows of both networks."""
 import http.client
 from ipaddress import ip_address
 import json
@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+from . import mcp_grants
 
 LAN_PORT = 4174
 HOST_ONLY = 'Manage MCP server in Orc on the host machine.'
@@ -61,8 +64,7 @@ class Service:
                 self.process = subprocess.Popen(
                     [str(Path(context['root']) / 'orc-mcp'), 'setup', '--clients', 'auto'],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        saved = self._read_network()
-        if saved.get('mode') == 'lan' and saved.get('enabled'):
+        if self._lan_enabled():
             threading.Thread(target=self._restore_lan, name='mcp-lan-restore', daemon=True).start()
 
     def state_dir(self):
@@ -70,21 +72,20 @@ class Service:
         base = Path(config()) if callable(config) else Path(self.context['home']) / '.orc'
         return base / 'mcp'
 
-    def _read_network(self):
+    def _lan_enabled(self):
         try:
             data = json.loads(self.network_path.read_text())
-            if isinstance(data, dict):
-                return data
         except (OSError, ValueError):
-            pass
-        return {'mode': 'lan', 'enabled': False}
+            return False
+        # An older Orc could save Connect here as the one network in use.
+        return isinstance(data, dict) and data.get('mode') == 'lan' and data.get('enabled') is True
 
-    def _save_network(self, mode, enabled):
+    def _save_lan(self, enabled):
         self.network_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self.network_path.parent), prefix='.network-', suffix='.tmp')
         try:
             with os.fdopen(fd, 'w') as handle:
-                json.dump({'mode': mode, 'enabled': bool(enabled)}, handle, indent=2)
+                json.dump({'mode': 'lan', 'enabled': enabled}, handle, indent=2)
                 handle.write('\n')
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.network_path)
@@ -201,114 +202,103 @@ class Service:
         return code
 
     def status(self):
-        saved = self._read_network()
-        lan_running = self._lan_running()
         lan_host = self.lan_host
         if not lan_host:
             try:
                 lan_host = _detect_lan_ip()
             except ValueError:
                 lan_host = None
-        lan_url = ('http://%s:%d/mcp' % (lan_host, LAN_PORT)) if lan_host else None
-        lan_enabled = bool(saved.get('enabled') and saved.get('mode') == 'lan')
-
-        ts = self._connect_service()
-        ts_status = ts.status() if ts and hasattr(ts, 'status') else None
-        if isinstance(ts_status, dict):
-            ts_mcp = ts_status.get('mcp') or {}
-            connect = {
-                'available': bool(ts_status.get('eligible')),
-                'connected': bool(ts_status.get('eligible') and ts_status.get('connected')),
-                'host': ts_status.get('host'),
-                'error': ts_status.get('error') if not ts_status.get('connected') else ts_mcp.get('error'),
-                'enabled': bool(ts_mcp.get('enabled')),
-                'owned': bool(ts_mcp.get('owned')),
-                'running': bool(ts_mcp.get('running')),
-                'url': ts_mcp.get('url'),
-            }
-        else:
-            connect = {
-                'available': False, 'connected': False, 'host': None,
-                'error': 'Enable remote access in Account & devices.',
-                'enabled': False, 'owned': False, 'running': False, 'url': None,
-            }
-
-        mode = saved.get('mode') if saved.get('mode') in ('lan', 'connect') else 'lan'
-        if connect['enabled'] and not lan_enabled:
-            mode = 'connect'
+        service = self._connect_service()
+        connect = service.status() if service else {}
+        mcp = connect.get('mcp') or {}
         return {
             'eligible': True,
-            'mode': mode,
             'lan': {
-                'enabled': lan_enabled,
-                'running': lan_running,
-                'host': lan_host,
-                'port': LAN_PORT,
-                'url': lan_url,
+                'enabled': self._lan_enabled(),
+                'running': self._lan_running(),
+                'available': bool(lan_host),
+                'url': 'http://%s:%d/mcp' % (lan_host, LAN_PORT) if lan_host else None,
                 'error': self.lan_error,
             },
-            'connect': connect,
+            'connect': {
+                'enabled': bool(mcp.get('enabled')),
+                'running': bool(mcp.get('running')),
+                'available': bool(connect.get('connected')),
+                'installing': self._installing(),
+                'url': mcp.get('url'),
+                'error': mcp.get('error'),
+            },
         }
 
-    def enable(self, mode='lan'):
-        if mode not in ('lan', 'connect'):
-            raise ValueError('Choose LAN only or Connect only.')
-        ts = self._connect_service()
-        if mode == 'lan':
-            if ts and hasattr(ts, 'mcp_disable'):
-                try:
-                    status = ts.status()
-                    if status.get('mcp', {}).get('enabled') or status.get('mcp', {}).get('owned'):
-                        ts.mcp_disable()
-                except ValueError:
-                    pass
-            self._save_network('lan', True)
-            try:
-                self._start_lan()
-            except ValueError as exc:
-                self.lan_error = str(exc)
-                raise
-            return self.status()
-
-        # Connect only
-        if ts is None or not hasattr(ts, 'mcp_enable'):
-            raise ValueError('Connect access needs the Orc Connect. Enable remote access in Account & devices.')
-        self._stop_lan()
+    def set_lan(self, enabled):
+        self._save_lan(enabled)
         self.lan_error = None
-        self._save_network('connect', True)
-        ts.mcp_enable()
-        return self.status()
+        if not enabled:
+            self._stop_lan()
+            return
+        try:
+            self._start_lan()
+        except ValueError as exc:
+            self.lan_error = str(exc)
+            raise
 
-    def disable(self):
-        saved = self._read_network()
-        mode = saved.get('mode') if saved.get('mode') in ('lan', 'connect') else 'lan'
-        self._stop_lan()
-        self.lan_error = None
-        ts = self._connect_service()
-        if ts and hasattr(ts, 'mcp_disable'):
-            try:
-                status = ts.status()
-                if status.get('mcp', {}).get('enabled') or status.get('mcp', {}).get('owned'):
-                    ts.mcp_disable()
-            except ValueError as exc:
-                self._save_network(mode, False)
-                raise exc
-        self._save_network(mode, False)
-        return self.status()
+    def set_connect(self, enabled):
+        service = self._connect_service()
+        if service is None:
+            raise ValueError('Connect this computer in Account & devices first.')
+        if enabled:
+            service.mcp_enable()
+        else:
+            service.mcp_disable()
 
-    def owner_code(self):
-        current = self.status()
-        if current['mode'] == 'connect' and current['connect']['running']:
-            ts = self._connect_service()
-            if ts is None or not hasattr(ts, 'mcp_owner_code'):
-                raise ValueError('Connect access needs Orc Connect.')
-            return ts.mcp_owner_code()
-        if current['lan']['running']:
-            return self._lan_owner_code()
-        raise ValueError('Turn on Network access first to create an owner code.')
+    def _installing(self):
+        return self.process is not None and self.process.poll() is None
 
-    def accepts_bridge(self):
-        return True
+    def clients(self, action='', body=None):
+        service = self._connect_service()
+        status = service.status() if service else {}
+        host = status.get('host') or ''
+        if not re.fullmatch(r'mcp-[a-z0-9-]+[.]orc[.]tools', host):
+            raise ValueError('Connect this computer first.')
+        if action == 'pair':
+            if not status.get('connected'):
+                raise ValueError('Reconnect this computer first.')
+            if self._installing():
+                return {'installing': True}
+            if not status['mcp']['running']:
+                self.set_connect(True)
+                status = service.status()
+        running = status['mcp']['running']
+        path = self._grants(host)
+        if action and action != 'revoke' and not running:
+            raise ValueError('Turn on Private MCP first.')
+        if not path.is_file() and not action:
+            return {'pending': [], 'clients': [], 'until': 0}
+        result = mcp_grants.manage(path, 'https://' + host + '/mcp', action, body)
+        if not running:
+            result.update(pending=[], until=0)
+        else:
+            result['url'] = status['mcp']['url']
+        return result
+
+    def _grants(self, host=None):
+        """The OAuth store of one network: a Connect host's, or the LAN's."""
+        return self.state_dir() / ('connect/' + host if host else 'lan') / 'oauth.sqlite3'
+
+    def owner_code(self, channel=None):
+        service = self._connect_service()
+        connect = service.status() if service else {}
+        running = {}
+        if (connect.get('mcp') or {}).get('running'):
+            running['connect'] = self._grants(connect['host'])
+        if self._lan_running():
+            running['lan'] = self._grants()
+        if channel is None and running:
+            # A code works on one network, so follow the consent page opened last.
+            channel = max(running, key=lambda name: mcp_grants.consent_opened(running[name]))
+        if channel not in running:
+            raise ValueError('Turn on Orc Connect or Local network in MCP server settings first.')
+        return service.mcp_owner_code() if channel == 'connect' else self._lan_owner_code()
 
     def connect_bot_provider(self):
         command = self.context.get('plugin_command')
@@ -317,6 +307,7 @@ class Service:
             'id': 'mcp',
             'name': 'MCP server',
             'command': str(cli) if cli else None,
+            'installing': self._installing(),
             'setupHint': 'Run orc-mcp setup if dependencies are missing.',
         }
 
@@ -332,28 +323,35 @@ class Service:
             return True
         try:
             if method == 'GET':
-                if action == '':
-                    handler.send_body(json.dumps(self.status()).encode(), 'application/json')
+                if action in ('', 'clients'):
+                    result = self.clients() if action else self.status()
+                    handler.send_body(json.dumps(result).encode(), 'application/json')
                     return True
                 handler.send_error(404)
                 return True
             if method != 'POST':
                 handler.send_error(405)
                 return True
-            if action == 'enable':
+            if action in ('pair', 'approve', 'deny', 'revoke'):
                 body = handler.read_json_object(4096) or {}
-                result = self.enable(body.get('mode') or 'lan')
+                result = self.clients(action, body)
                 handler.send_body(json.dumps(result).encode(), 'application/json')
                 return True
-            if action == 'disable':
-                handler.send_body(json.dumps(self.disable()).encode(), 'application/json')
+            if action in ('connect', 'lan'):
+                body = handler.read_json_object(4096) or {}
+                if type(body.get('enabled')) is not bool:
+                    handler.json_error(400, 'enabled must be true or false', False)
+                    return True
+                (self.set_connect if action == 'connect' else self.set_lan)(body['enabled'])
+                handler.send_body(json.dumps(self.status()).encode(), 'application/json')
                 return True
             if action == 'owner-code':
-                handler.send_body(json.dumps({'code': self.owner_code()}).encode(), 'application/json')
+                body = handler.read_json_object(4096) or {}
+                handler.send_body(json.dumps({'code': self.owner_code(body.get('channel'))}).encode(), 'application/json')
                 return True
             handler.send_error(404)
             return True
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             handler.json_error(409, str(exc), False)
             return True
 

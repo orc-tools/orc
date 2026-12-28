@@ -13,9 +13,10 @@ import os
 import re
 import tempfile
 
-# Headings a pull request's QA section goes by. Orc's own PR bodies use the
-# first two (orc-pr-body-lint); other authors' pull requests often use the rest.
-QA_HEADINGS = ("qa", "qa steps", "how to test", "test plan")
+from pr_body_images import strip_fenced_code
+
+# Shared by PR linting and QA steps, including older bodies.
+QA_HEADINGS = ("how to try it", "qa", "qa steps", "how to test", "test plan")
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 STEP = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$")
 IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
@@ -26,9 +27,11 @@ MAX_TEXT = 400
 MAX_TITLE = 160
 MAX_COMMAND = 2000
 MAX_ARGUMENTS = 16 * 1024
+MAX_REFS = 40
 
 STEPS_FILE = "qa/steps.json"
 RESULTS_FILE = "qa/results.json"
+SHOT_LINKS_FILE = "qa/shot-links.json"
 KINDS = ("page", "command", "mcp", "api")
 # The methods an API step may name; the API tab sends the same ones.
 API_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
@@ -56,7 +59,7 @@ MAX_ROW_TEXT = 2000
 MAX_COMPARE_BYTES = 512 * 1024
 # A step's screenshots are <step id>-<n>, the pictures of the elements its
 # notes point at <step id>-el-<n> (qa_hub.add_element_note).
-SHOT_PATH = re.compile(r"qa/shots/[a-z0-9][a-z0-9-]{0,31}(?:-el)?-\d{1,3}\.(?:png|jpg)")
+SHOT_PATH = re.compile(r"qa/shots/[a-z0-9][a-z0-9-]{0,31}(?:-el|-orc)?-\d{1,3}\.(?:png|jpg)")
 
 
 class QaError(ValueError):
@@ -90,6 +93,7 @@ def section_steps(markdown):
     """The QA section's list items as plain text, in order. Indented lines
     continue the step above; tables and images inside the section are not
     steps."""
+    markdown = strip_fenced_code(markdown, language="orc-reproduction")
     start, end = qa_bounds(markdown)
     steps = []
     for line in markdown[start:end].splitlines():
@@ -179,6 +183,10 @@ def _text(value, name, limit, required=False):
     return value
 
 
+def valid_ref(ref):
+    return isinstance(ref, str) and len(ref) <= 200 and bool(ref.strip())
+
+
 def _step(raw, number, taken):
     where = "step %d" % number
     if not isinstance(raw, dict):
@@ -202,9 +210,8 @@ def _step(raw, number, taken):
     # References are identifiers in the run's own reports, never file paths or URLs.
     for field in ("checks", "shots"):
         refs = raw.get(field, [])
-        if (not isinstance(refs, list) or len(refs) > 40
-                or any(not isinstance(ref, str) or not ref.strip() or len(ref) > 200 for ref in refs)):
-            raise QaError("%s: %s must be a list of up to 40 names" % (where, field))
+        if not isinstance(refs, list) or len(refs) > MAX_REFS or not all(map(valid_ref, refs)):
+            raise QaError("%s: %s must be a list of up to %d names" % (where, field, MAX_REFS))
         if refs:
             step[field] = list(dict.fromkeys(refs))
     group = raw.get("group")
@@ -403,7 +410,7 @@ def derived_steps(markdown, meta):
                       "do": None, "expect": None, "mcp": {"tool": tool, "arguments": arguments}})
     if not steps:
         return None
-    return {"schemaVersion": 1, "source": "pr-body", "steps": steps}
+    return {"schemaVersion": 1, "source": "pr-body", "derived": True, "steps": steps}
 
 
 def steps_for(run_dir, meta):
@@ -435,6 +442,26 @@ def step_hash(step):
         # result was recorded against before groups existed.
         fields.update(group=EDGE, why=step.get("why"))
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def read_shot_links(run_dir):
+    """Explicit links by step id. Never overwrite an unreadable file as if it were empty."""
+    path = os.path.join(run_dir, SHOT_LINKS_FILE)
+    if any(os.path.islink(part) for part in (run_dir, os.path.dirname(path), path)):
+        return None
+    links = _read_json(path) if os.path.exists(path) else {}
+    return links if isinstance(links, dict) else None
+
+
+def linked_shots(links, step, stamp):
+    """Only links the person can remove, never names already in the typed step."""
+    entry = (links or {}).get(step["id"])
+    if not isinstance(entry, dict) or entry.get("hash") != stamp:
+        return []
+    refs = entry.get("shots")
+    if not isinstance(refs, list):
+        return []
+    return list(dict.fromkeys(ref for ref in refs[:MAX_REFS] if valid_ref(ref) and ref not in step.get("shots", [])))
 
 
 def read_results(run_dir):

@@ -604,8 +604,6 @@ def warm_steer_failures(claude):
     run_dir = claude.root / "warm-steer-run"
     run_dir.mkdir(exist_ok=True)
     session_id = str(uuid.uuid4())
-    item = {"id": "compatwarmsteer", "text": STEER, "queuedAt": "2026-01-01T00:00:00Z",
-            "source": "chat", "steer": True}
 
     def turn(prompt, resume):
         headless_session.start_turn(
@@ -614,7 +612,11 @@ def warm_steer_failures(claude):
             prompt=prompt, cwd=str(claude.work), env=claude.env, warm="force", session_id=session_id)
 
     def steer():
-        """None once the worker takes the message, else why it last refused."""
+        """None once the worker takes the message, else why it last refused.
+        Each message has an id of its own, as in Chat: Claude Code does not
+        answer a uuid it has seen before."""
+        item = {"id": uuid.uuid4().hex[:12], "text": STEER, "queuedAt": "2026-01-01T00:00:00Z",
+                "source": "chat", "steer": True}
         deadline = time.monotonic() + COMMAND_SECONDS
         while True:
             if headless_session.steer_turn(str(run_dir), STEER, item):
@@ -633,17 +635,22 @@ def warm_steer_failures(claude):
             time.sleep(0.05)
         return headless_session.turn_state(str(run_dir)) or {}
 
-    def enqueued():
-        """Whether Claude Code recorded the steered message as queued."""
+    def enqueues():
+        """How many steered messages Claude Code has recorded as queued."""
+        path, count = claude.transcript(session_id), 0
+        for line in (path.read_text(errors="replace").splitlines() if path and path.is_file() else ()):
+            with contextlib.suppress(ValueError):
+                record = json.loads(line)
+                count += (isinstance(record, dict) and record.get("type") == "queue-operation"
+                          and record.get("operation") == "enqueue" and STEER in str(record.get("content")))
+        return count
+
+    def enqueued(earlier):
+        """Whether Claude Code recorded one more steered message as queued."""
         deadline = time.monotonic() + COMMAND_SECONDS
         while time.monotonic() < deadline:
-            path = claude.transcript(session_id)
-            for line in (path.read_text(errors="replace").splitlines() if path and path.is_file() else ()):
-                with contextlib.suppress(ValueError):
-                    record = json.loads(line)
-                    if (isinstance(record, dict) and record.get("type") == "queue-operation"
-                            and record.get("operation") == "enqueue" and STEER in str(record.get("content"))):
-                        return True
+            if enqueues() > earlier:
+                return True
             time.sleep(0.05)
         return False
 
@@ -697,8 +704,9 @@ def warm_steer_failures(claude):
             steered.set()
             return ["A reused warm Claude turn never asked the model for its reply"]
         reused = first_pid is not None and claude_warm_worker.active_worker_pid(str(run_dir)) == first_pid
+        earlier = enqueues()
         why = steer()
-        queued = why is None and enqueued()
+        queued = why is None and enqueued(earlier)
         steered.set()
         if why:
             return ["%s refused a Chat message mid-turn: %s" % (

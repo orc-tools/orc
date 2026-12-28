@@ -18,6 +18,7 @@ import tempfile
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from run_relationships import valid_run_id
@@ -42,7 +43,7 @@ TASK_TRANSITIONS = {
                 "observe_failure": "failed", "publish_success": "completed",
                 "publish_failure": "failed", "legacy_complete": "completed",
                 "legacy_interrupt": "interrupted", "cancel": "cancelled"},
-    "waiting": {"release_files": "launching", "bind": "waiting",
+    "waiting": {"release": "launching", "bind": "waiting",
                 "observe_running": "running", "observe_waiting": "waiting",
                 "observe_failure": "failed", "publish_success": "completed",
                 "publish_failure": "failed", "legacy_complete": "completed",
@@ -67,6 +68,8 @@ LEGACY_EVENTS = {
     "failed": "observe_failure", "completed": "legacy_complete",
     "interrupted": "legacy_interrupt", "cancelled": "cancel",
 }
+# What a task that has not started waits for.
+WAITING_KEYS = ("waitingForNeeds", "waitingForFiles", "blockedBy")
 LAUNCH_EVENTS = {"launching": "launch_unknown", "running": "launch_accepted", "failed": "launch_rejected"}
 ARCHIVE_DIR = "tasks-archive"
 # Which parent's archive holds each child, request and send, so a lookup that
@@ -105,12 +108,16 @@ def _now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _empty_store():
+    return {"schemaVersion": 1, "policies": {}, "tasks": []}
+
+
 def _read(config_dir):
     try:
         with open(Path(config_dir) / "tasks.json", encoding="utf-8") as handle:
             store = json.load(handle)
     except FileNotFoundError:
-        return {"schemaVersion": 1, "policies": {}, "tasks": []}
+        return _empty_store()
     except (OSError, ValueError) as exc:
         raise ValueError("task store is unreadable") from exc
     if (not isinstance(store, dict) or store.get("schemaVersion") != 1
@@ -137,7 +144,7 @@ def _remember(path, signature, value):
         keep_recent(_CACHE, path, (signature, value), _CACHE_LIMIT)
 
 
-def _cached(path, read):
+def _cached(path, read, missing):
     """``read(path)``, shared between readers: copy anything handed out."""
     path = str(path)
     try:
@@ -145,7 +152,7 @@ def _cached(path, read):
     except FileNotFoundError:
         with _CACHE_LOCK:
             _CACHE.pop(path, None)
-        return read(path)
+        return missing()
     except OSError as exc:
         raise ValueError("task store is unreadable") from exc
     with _CACHE_LOCK:
@@ -162,7 +169,11 @@ def _cached(path, read):
 
 def _shared(config_dir):
     """The parsed store, shared between readers: copy anything handed out."""
-    return _cached(Path(config_dir) / "tasks.json", lambda path: _read(config_dir))
+    return _cached(Path(config_dir) / "tasks.json", lambda path: _read(config_dir), _empty_store)
+
+
+def _empty_archive():
+    return {"schemaVersion": 1, "tasks": [], "sendReceipts": []}
 
 
 def _read_archive(path):
@@ -170,7 +181,7 @@ def _read_archive(path):
         with open(path, encoding="utf-8") as handle:
             archive = json.load(handle)
     except FileNotFoundError:
-        return {"schemaVersion": 1, "tasks": [], "sendReceipts": []}
+        return _empty_archive()
     except (OSError, ValueError) as exc:
         raise ValueError("task archive is unreadable") from exc
     if (not isinstance(archive, dict) or archive.get("schemaVersion") != 1
@@ -187,7 +198,11 @@ def _archive_path(config_dir, parent_id):
 
 def _archived(config_dir, parent_id):
     """One parent's archive, shared between readers: copy anything handed out."""
-    return _cached(_archive_path(config_dir, parent_id), _read_archive)
+    return _cached(_archive_path(config_dir, parent_id), _read_archive, _empty_archive)
+
+
+def _empty_index():
+    return {"schemaVersion": 1, "children": {}, "requests": {}, "sends": {}, "signatures": {}}
 
 
 def _read_index(path):
@@ -195,7 +210,7 @@ def _read_index(path):
         with open(path, encoding="utf-8") as handle:
             index = json.load(handle)
     except FileNotFoundError:
-        return {"schemaVersion": 1, "children": {}, "requests": {}, "sends": {}, "signatures": {}}
+        return _empty_index()
     except (OSError, ValueError) as exc:
         raise ValueError("task archive index is unreadable") from exc
     if (not isinstance(index, dict) or index.get("schemaVersion") != 1
@@ -212,7 +227,7 @@ def _index_path(config_dir):
 
 def _index(config_dir):
     """The archive index, shared between readers: copy anything handed out."""
-    return _cached(_index_path(config_dir), _read_index)
+    return _cached(_index_path(config_dir), _read_index, _empty_index)
 
 
 def _archived_parents(config_dir):
@@ -385,21 +400,28 @@ def policy(config_dir, parent_id):
     return {"enabled": False}
 
 
-def list_tasks(config_dir, parent_id):
+def _parent_rows(config_dir, parent_id, kind, key):
+    """Shared rows. If archiving stopped after the copy, the live row wins."""
     _parent(parent_id)
-    live = [row for row in _shared(config_dir)["tasks"] if row.get("parentRunId") == parent_id]
-    ids = {row.get("taskId") for row in live}
-    archived = [row for row in _archived(config_dir, parent_id)["tasks"] if row.get("taskId") not in ids]
-    return copy.deepcopy(sorted(archived + live, key=lambda row: row.get("createdAt") or ""))
+    live = [row for row in _shared(config_dir).get(kind, ()) if row.get("parentRunId") == parent_id]
+    ids = {row.get(key) for row in live}
+    archived = [row for row in _archived(config_dir, parent_id)[kind] if row.get(key) not in ids]
+    return archived + live
+
+
+def task_count(config_dir, parent_id):
+    return len(_parent_rows(config_dir, parent_id, "tasks", "taskId"))
+
+
+def list_tasks(config_dir, parent_id):
+    rows = _parent_rows(config_dir, parent_id, "tasks", "taskId")
+    return copy.deepcopy(sorted(rows, key=lambda row: row.get("createdAt") or ""))
 
 
 def list_sends(config_dir, parent_id):
     """The messages ``parent_id`` sent to its workers' threads, oldest first."""
-    _parent(parent_id)
-    live = [row for row in _shared(config_dir).get("sendReceipts", []) if row.get("parentRunId") == parent_id]
-    ids = {row.get("requestId") for row in live}
-    archived = [row for row in _archived(config_dir, parent_id)["sendReceipts"] if row.get("requestId") not in ids]
-    return copy.deepcopy(sorted(archived + live, key=lambda row: row.get("createdAt") or ""))
+    rows = _parent_rows(config_dir, parent_id, "sendReceipts", "requestId")
+    return copy.deepcopy(sorted(rows, key=lambda row: row.get("createdAt") or ""))
 
 
 def get_task(config_dir, parent_id, task_id):
@@ -411,7 +433,61 @@ def get_task(config_dir, parent_id, task_id):
     return copy.deepcopy(row)
 
 
-def reserve(config_dir, parent_id, request_id, request, selection):
+def _known_task(config_dir, store, parent_id, task_id):
+    """A task from the store or its parent's archive. Read only."""
+    return (_find(store["tasks"], parent_id, task_id)
+            or _find(_archived(config_dir, parent_id)["tasks"], parent_id, task_id))
+
+
+def _waits_on(store, parent_id, task_id, target_id):
+    """Whether ``task_id`` cannot start before ``target_id`` completes."""
+    pending, seen = [task_id], set()
+    while pending:
+        current = pending.pop()
+        if current == target_id:
+            return True
+        if current not in seen:
+            seen.add(current)
+            pending.extend((_find(store["tasks"], parent_id, current) or {}).get("needs") or ())
+    return False
+
+
+def replacement(rows, row):
+    """The task that now stands in for ``row``, itself unless it was replaced."""
+    by_replaced = {other["replaces"]: other for other in rows
+                   if other.get("replaces") and other["parentRunId"] == row["parentRunId"]}
+    while row["taskId"] in by_replaced:
+        row = by_replaced[row["taskId"]]
+    return row
+
+
+def _replace_need(config_dir, store, parent_id, old_id, row):
+    """Point every task still waiting on ``old_id`` at ``row`` instead."""
+    old = _known_task(config_dir, store, parent_id, old_id)
+    if old is None or old["state"] not in {"failed", "interrupted"}:
+        raise ValueError("only a failed task can be replaced"
+                         + (f"; {old_id} is {old['state']}" if old else ""))
+    newer = replacement(store["tasks"] + _archived(config_dir, parent_id)["tasks"], old)
+    if newer is not old:
+        raise ValueError(f"{old_id} was already replaced by {newer['taskId']}")
+    if any(_waits_on(store, parent_id, need, old_id) for need in row["needs"]):
+        raise ValueError("a replacement cannot need a task that waits for the one it replaces")
+    for other in store["tasks"]:
+        if (other["parentRunId"] == parent_id and other["state"] not in TERMINAL
+                and old_id in (other.get("needs") or ())):
+            other["needs"] = [row["taskId"] if need == old_id else need for need in other["needs"]]
+            if other.get("waitingForNeeds"):
+                other["waitingForNeeds"] = [row["taskId"] if need == old_id else need
+                                            for need in other["waitingForNeeds"]]
+            other["updatedAt"] = _now()
+
+
+def reserve(config_dir, parent_id, request_id, request, selection, *, needs=(), replaces=None,
+            check_needs=None):
+    """Record a task. ``needs`` are the task ids it waits for, and ``replaces``
+    a failed one whose waiting tasks wait for this one instead. ``check_needs``
+    gets each task that has yet to start and a lookup by id, and raises when the
+    task would not see the work it needs."""
     _parent(parent_id)
     if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 256:
         raise ValueError("invalid request id")
@@ -440,8 +516,24 @@ def reserve(config_dir, parent_id, request_id, request, selection):
                "parentRunId": parent_id, "requestId": request_id,
                "request": request, "selection": selection, "state": "queued",
                "childRunId": None, "result": None, "delivery": {"state": "unread"},
-               "createdAt": now, "updatedAt": now}
+               "launcherPid": os.getpid(), "createdAt": now, "updatedAt": now}
+        if needs or replaces:
+            row["needs"] = list(needs)
+        if replaces:
+            row["replaces"] = replaces
+            _replace_need(config_dir, store, parent_id, replaces, row)
         store["tasks"].append(row)
+        find = partial(_known_task, config_dir, store, parent_id)
+        for need_id in needs:
+            need = find(need_id)
+            if need is None or need["state"] in TERMINAL and need["state"] != "completed":
+                raise ValueError(f"{need_id} {need['state'] if need else 'is gone'}, so a task that needs it "
+                                 "would never start; delegate it again first")
+        if check_needs and (needs or replaces):
+            for other in store["tasks"]:
+                if (other["parentRunId"] == parent_id and other.get("needs")
+                        and (other["state"] == "queued" or waiting_for_turn(other))):
+                    check_needs(other, find)
         return copy.deepcopy(row), True
 
 
@@ -489,20 +581,56 @@ def prepare_launch(config_dir, parent_id, task_id):
         return copy.deepcopy(row)
 
 
-def waiting_for_files(row):
-    return row["state"] == "waiting" and bool(row.get("waitingForFiles")) and not row.get("childRunId")
+def waiting_for_turn(row):
+    """Whether a task has not started because it waits for files or other tasks."""
+    return (row["state"] == "waiting" and not row.get("childRunId")
+            and bool(row.get("waitingForFiles") or row.get("waitingForNeeds")))
 
 
-def prepare_file_turn(config_dir, parent_id, task_id, blockers, *, route_fast=None):
-    """Check earlier reservations and current owners under the same lock as the claim.
+def _report_unstarted(row, caller):
+    """Schedule the notice of a failure that left no result and told nobody."""
+    if row["state"] == "failed" and not row.get("result") and _delivery_state(row) == "unread":
+        _delivery_event(row, "schedule", caller)
+        row["updatedAt"] = _now()
 
-    Only the caller that moves this task to launching may prepare its workspace.
-    A waiting child at a gate already owns its files and must never be relaunched.
+
+def report_failure(config_dir, parent_id, task_id):
+    with _locked_task(config_dir, parent_id, task_id) as (_, row):
+        _report_unstarted(row, "report_failure")
+
+
+def _unmet_needs(config_dir, store, row):
+    unmet = []
+    for need_id in row.get("needs") or ():
+        need = _known_task(config_dir, store, row["parentRunId"], need_id)
+        if need is None or need["state"] != "completed":
+            unmet.append(need_id)
+        live = _find(store["tasks"], row["parentRunId"], need_id)
+        if live is not None:
+            # A task behind this one is stuck until the coordinator hears of it.
+            _report_unstarted(live, "prepare_turn")
+    return unmet
+
+
+def prepare_turn(config_dir, parent_id, task_id, blockers=None, *, route_fast=None):
+    """Start a task whose needs are complete and whose files are free, or leave it waiting.
+
+    Earlier reservations and current owners are checked under the same lock as
+    the claim. ``blockers`` finds who holds the task's files, for one that takes
+    turns on them. Only the caller that moves this task to launching may prepare
+    its workspace. A task that needs a cancelled one comes back cancelled. A waiting child at a gate already owns its files and must
+    never be relaunched.
     """
     with _locked_task(config_dir, parent_id, task_id) as (store, row):
-        waiting = waiting_for_files(row)
+        waiting = waiting_for_turn(row)
         if row.get("childRunId") or row.get("launch") or not (waiting or row["state"] == "queued"):
             return None
+        if any((_known_task(config_dir, store, parent_id, need) or {}).get("state") == "cancelled"
+               for need in row.get("needs") or ()):
+            # Given up on before this task began to wait, so nothing cancelled it then.
+            _cancel_tree(store, row, "prepare_turn")
+            return copy.deepcopy(row)
+        needs = _unmet_needs(config_dir, store, row)
         owners = []
         earlier = True
         for other in store["tasks"]:
@@ -511,20 +639,30 @@ def prepare_file_turn(config_dir, parent_id, task_id, blockers, *, route_fast=No
                 continue
             if other["parentRunId"] != parent_id or not has_live_work(other):
                 continue
-            if not earlier and (other["state"] == "queued" or waiting_for_files(other)):
+            # A task that waits for others holds no files yet: a replacement
+            # for the one it needs may have to take them first.
+            if other.get("waitingForNeeds") and waiting_for_turn(other):
+                continue
+            if not earlier and (other["state"] == "queued" or waiting_for_turn(other)):
                 continue
             owners.append(other)
-        files, handles = blockers(row["request"]["files"], owners)
-        if files:
-            if waiting:
-                return None
-            row.update(state=_task_event(row, "observe_waiting", "prepare_file_turn"),
-                       waitingForFiles=files, blockedBy=handles, routeFast=route_fast, updatedAt=_now())
+        files, handles = blockers(row["request"]["files"], owners) if blockers and not needs else ([], [])
+        held = {key: value for key, value in (("waitingForNeeds", needs), ("waitingForFiles", files),
+                                              ("blockedBy", handles)) if value}
+        changed = held != {key: row[key] for key in WAITING_KEYS if row.get(key)}
+        for key in WAITING_KEYS:
+            row.pop(key, None)
+        row.update(held)
+        if held and waiting:
+            if changed:
+                row["updatedAt"] = _now()
+            return None
+        if held:
+            row.update(state=_task_event(row, "observe_waiting", "prepare_turn"),
+                       routeFast=route_fast, updatedAt=_now())
         else:
-            event = "release_files" if waiting else "prepare"
-            row.update(state=_task_event(row, event, "prepare_file_turn"), updatedAt=_now())
-            row.pop("waitingForFiles", None)
-            row.pop("blockedBy", None)
+            row.update(state=_task_event(row, "release" if waiting else "prepare", "prepare_turn"),
+                       launcherPid=os.getpid(), updatedAt=_now())
         return copy.deepcopy(row)
 
 
@@ -654,6 +792,10 @@ def _cancel_tree(store, root, caller):
                 cancelled.append(row)
         if row.get("childRunId"):
             pending.extend(by_parent.get(row["childRunId"], ()))
+        if row["state"] != "completed":
+            # What waits for a task that was given up on can never start.
+            pending.extend(other for other in by_parent.get(row["parentRunId"], ())
+                           if waiting_for_turn(other) and row["taskId"] in (other.get("needs") or ()))
     return cancelled
 
 
@@ -671,7 +813,7 @@ def record_cancel_cleanup(config_dir, parent_id, task_id, *, error=None):
         return copy.deepcopy(row)
 
 
-def _alive(pid):
+def process_alive(pid):
     if type(pid) is not int or pid <= 0:
         return False
     try:
@@ -685,7 +827,14 @@ def _alive(pid):
 
 def launch_pending(row):
     launch = row.get('launch') or {}
-    return launch.get('state') == 'starting' and _alive(launch.get('pid'))
+    return launch.get('state') == 'starting' and process_alive(launch.get('pid'))
+
+
+def _launch_abandoned(row):
+    """Orc died between accepting the task and starting its worker. A waiting
+    task needs no launcher: it is started when its turn comes."""
+    return (row["state"] in {"queued", "launching"} and not launch_pending(row)
+            and not process_alive(row.get("launcherPid")))
 
 
 def has_live_work(row):
@@ -764,6 +913,19 @@ def current_wait(config_dir, caller):
         return next(iter(_waits.get((str(config_dir), caller), {}).values()), None)
 
 
+def parents_waiting(config_dir):
+    """Runs a task still owes something: pending_count() or current_wait()."""
+    with _wait_lock:
+        found = {caller for (folder, caller), waits in _waits.items() if folder == str(config_dir) and waits}
+    try:
+        rows = _shared(config_dir)["tasks"]
+    except ValueError:
+        return found
+    found.update(row.get("parentRunId") for row in rows if has_live_work(row)
+                 or (row.get("delivery") or {}).get("state") in ("pending", "sending"))
+    return found
+
+
 def pending_count(config_dir, parent_id):
     """Tasks whose notification the parent is still owed: working, or finished
     with the result not yet sent."""
@@ -785,6 +947,9 @@ def answer_result(run_dir):
         os.close(fd)
 
 
+NEVER_STARTED = "Orc restarted before this worker started. Delegate the task again."
+
+
 def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=None):
     """`turn_lookup(run_dir)` reads a headless child's latest turn: a turn
     that failed, such as on a provider rate limit, can exit 0 and leave the
@@ -793,7 +958,7 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
         _cleanup_stale_temps(config_dir)
         for row in store["tasks"]:
             delivery = row.get("delivery") or {}
-            if _delivery_state(row) == "sending" and not _alive(delivery.get("pid")):
+            if _delivery_state(row) == "sending" and not process_alive(delivery.get("pid")):
                 details = {key: value for key, value in delivery.items() if key != "state"}
                 details["error"] = "delivery acceptance is unknown after interruption"
                 _delivery_event(row, "sender_lost", "reconcile", **details)
@@ -807,6 +972,11 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
                     child = child_lookup(row["launchToken"])
                     child_id = child.get("childRunId") if isinstance(child, dict) else None
                     if not valid_run_id(child_id):
+                        # The child is on record before its agent starts, so no agent did.
+                        if _launch_abandoned(row):
+                            _settle_observation(store, row, "observe_failure", "reconcile")
+                            _delivery_event(row, "schedule", "reconcile")
+                            row.update(error=NEVER_STARTED, updatedAt=_now())
                         continue
                     _bind_child(row, child_id, "reconcile")
                     row["updatedAt"] = _now()
@@ -828,7 +998,10 @@ def reconcile(config_dir, runs_dir, valid_question, child_lookup, turn_lookup=No
 def _missing_report(store, row, meta, turn):
     if (meta.get("status") != "running" or meta.get("phase") == "ship"
             or meta.get("pendingQuestion") or meta.get("orchestrationQueueHeld")
-            or turn.get("outcome") not in ("completed", "unknown") or not turn.get("idleAt")):
+            or not (turn.get("outcome") in ("completed", "unknown")
+                    # A message stopped this turn to start its own, and never did.
+                    or turn.get("outcome") == "interrupted" and turn.get("interruptedFor") == "message")
+            or not turn.get("idleAt")):
         return False
     # Allow a queued follow-up or a new turn to take over before failing the task.
     ended = datetime.fromisoformat(turn["idleAt"].replace("Z", "+00:00"))
@@ -845,6 +1018,8 @@ def _observe_child(store, row, meta, run_dir, valid_question, turn_lookup):
         event, result, notification = "legacy_complete", answer_result(run_dir), True
     elif meta.get("status") in {"failed", "escalated"}:
         event, error = "observe_failure", "child run failed"
+    elif turn_lookup and _launch_abandoned(row) and turn_lookup(str(run_dir)) is None:
+        event, error, notification = "observe_failure", NEVER_STARTED, True
     elif (turn_lookup and meta.get("sessionBackend") == "headless"
           and meta.get("status") != "complete"
           and (turn := turn_lookup(str(run_dir)) or {}).get("state") == "idle"

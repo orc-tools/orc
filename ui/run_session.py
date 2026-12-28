@@ -55,7 +55,7 @@ def _process_alive(pid):
 
 
 def process_group_snapshot():
-    """Live processes mapped to their parent and process group.
+    """Processes mapped to their parent, group and zombie status.
 
     One bounded table read serves a whole run scan. Claude's persistent MCP
     children stay in the harness group; detached background shells are direct
@@ -64,7 +64,7 @@ def process_group_snapshot():
     """
     try:
         out = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,pgid=,lstart=,command="],
+            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart=,command="],
             capture_output=True, text=True, timeout=1,
             env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
     except (OSError, subprocess.TimeoutExpired):
@@ -73,11 +73,11 @@ def process_group_snapshot():
         return None
     processes = {}
     for line in out.stdout.splitlines():
-        fields = line.split(None, 8)
-        if len(fields) < 8 or not all(field.isdigit() for field in fields[:3]):
+        fields = line.split(None, 9)
+        if len(fields) < 9 or not all(field.isdigit() for field in fields[:3]):
             continue
         try:
-            started = datetime.strptime(" ".join(fields[3:8]),
+            started = datetime.strptime(" ".join(fields[4:9]),
                                         "%a %b %d %H:%M:%S %Y")
         except ValueError:
             continue
@@ -85,7 +85,8 @@ def process_group_snapshot():
         processes[pid] = {
             "parentPid": parent_pid,
             "processGroup": process_group,
-            "command": fields[8] if len(fields) > 8 else "",
+            "zombie": fields[3].startswith("Z"),
+            "command": fields[9] if len(fields) > 9 else "",
             "startedAt": started.replace(tzinfo=timezone.utc).timestamp(),
         }
     return processes

@@ -4,7 +4,8 @@
 install.sh seals a new release under ~/.orc/runtime/releases/<id> on every
 install and nothing else removes one. After a promotion commits, the
 installer runs this, still holding its install lock, to move every release
-nothing can be using into one Bin folder, where it stays recoverable.
+nothing can be using into one Bin folder, where it stays recoverable. With
+--delete it deletes them, for a computer where nobody empties a Bin.
 
 A release stays when it is the target of runtime/current, one of the
 KEEP_NEWEST newest, younger than KEEP_YOUNGER_THAN_SECONDS, named in
@@ -16,7 +17,7 @@ pin nothing. Orchestration instructions are the exception: written once at
 launch and attached again on every resume, they pin for as long as the run
 is unfinished.
 
-Usage: orc-prune-releases [--dry-run] [--orc-home DIR] [--bin-dir DIR]
+Usage: orc-prune-releases [--dry-run] [--orc-home DIR] [--bin-dir DIR | --delete]
                           [--ps-output FILE]
 """
 
@@ -56,7 +57,7 @@ def _recent(path, since):
         return False
 
 
-def _live_run_texts(orc_home, now=None):
+def live_run_texts(orc_home, now=None):
     since = (time.time() if now is None else now) - KEEP_RUN_TEXTS_SECONDS
     runs = os.path.join(orc_home, "runs")
     try:
@@ -85,7 +86,7 @@ def _live_run_texts(orc_home, now=None):
     return texts
 
 
-def _named_in(path, texts):
+def named_in(path, texts):
     # A path followed by more of a name is another release, not this one.
     names = {path, os.path.realpath(path)}
     pattern = re.compile("|".join(re.escape(name) + r"(?![\w.-])" for name in names))
@@ -107,12 +108,12 @@ def plan(orc_home, ps_text, now=None):
         releases.append((os.lstat(path).st_mtime, path))
     releases.sort(reverse=True)
     current = os.path.realpath(os.path.join(orc_home, "runtime", "current"))
-    texts = [_read(os.path.join(orc_home, "owner")), ps_text] + _live_run_texts(orc_home, now)
+    texts = [_read(os.path.join(orc_home, "owner")), ps_text] + live_run_texts(orc_home, now)
     young = (time.time() if now is None else now) - KEEP_YOUNGER_THAN_SECONDS
     keep, move = [], []
     for index, (mtime, path) in enumerate(releases):
         if (index < KEEP_NEWEST or mtime > young or os.path.realpath(path) == current
-                or _named_in(path, texts)):
+                or named_in(path, texts)):
             keep.append(path)
         else:
             move.append(path)
@@ -138,7 +139,7 @@ def _make_writable(path):
                 os.chmod(name, os.lstat(name).st_mode | stat.S_IWUSR)
 
 
-def _move(source, target):
+def move(source, target):
     # Writable first, so the user can empty the Bin without a permissions prompt.
     _make_writable(source)
     try:
@@ -150,8 +151,8 @@ def _move(source, target):
         shutil.rmtree(source)
 
 
-def _bin_folder(bin_dir):
-    base = os.path.join(bin_dir, "Orc runtime releases %s" % time.strftime("%Y-%m-%d %H%M"))
+def bin_folder(bin_dir, label):
+    base = os.path.join(bin_dir, label + " %s" % time.strftime("%Y-%m-%d %H%M"))
     os.makedirs(bin_dir, exist_ok=True)
     candidate, n = base, 1
     while True:
@@ -163,11 +164,22 @@ def _bin_folder(bin_dir):
             candidate = "%s %d" % (base, n)
 
 
+def _doomed_folder(orc_home):
+    """An empty folder beside the releases. A move into it is one step, so a
+    deletion cut short never leaves half a release for an install to reuse."""
+    folder = os.path.join(orc_home, "runtime", ".old-releases")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.mkdir(folder)
+    return folder
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--orc-home", default=os.path.expanduser("~/.orc"))
-    parser.add_argument("--bin-dir", default=os.path.expanduser("~/.Trash"))
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--bin-dir", default=os.path.expanduser("~/.Trash"))
+    where.add_argument("--delete", action="store_true")
     parser.add_argument("--ps-output", help="read the process list from this file instead of ps")
     args = parser.parse_args(argv)
 
@@ -181,31 +193,33 @@ def main(argv=None):
             print("runtime releases: kept all, the process list is unreadable (%s)" % error,
                   file=sys.stderr)
             return 1
-    keep, move = plan(args.orc_home, ps_text)
-    sizes = {path: _size(path) for path in move}
-    if args.dry_run or not move:
+    keep, old = plan(args.orc_home, ps_text)
+    sizes = {path: _size(path) for path in old}
+    if args.dry_run or not old:
         print("runtime releases: kept %d, %s %d (%.1f MB)" % (
-            len(keep), "would move" if args.dry_run else "moved", len(move),
+            len(keep), "would move" if args.dry_run else "moved", len(old),
             sum(sizes.values()) / 1e6))
         return 0
     try:
-        folder = _bin_folder(args.bin_dir)
+        folder = _doomed_folder(args.orc_home) if args.delete else bin_folder(args.bin_dir, "Orc runtime releases")
     except OSError as error:
-        print("runtime releases: kept all, cannot write to the Bin at %s (%s)" % (
-            args.bin_dir, error.strerror or error), file=sys.stderr)
+        print("runtime releases: kept all, cannot write to %s (%s)" % (
+            error.filename if args.delete else "the Bin at %s" % args.bin_dir, error.strerror or error), file=sys.stderr)
         return 1
     moved = failed = total = 0
-    for path in move:
+    for path in old:
         try:
-            _move(path, os.path.join(folder, os.path.basename(path)))
+            move(path, os.path.join(folder, os.path.basename(path)))
         except OSError:
             failed += 1
             continue
         moved += 1
         total += sizes[path]
-    print("runtime releases: kept %d, moved %d (%.1f MB) to %s%s" % (
-        len(keep) + failed, moved, total / 1e6, folder,
-        ", %d could not move" % failed if failed else ""))
+    if args.delete:
+        shutil.rmtree(folder)
+    print("runtime releases: kept %d, %s %d (%.1f MB)%s%s" % (
+        len(keep) + failed, "deleted" if args.delete else "moved", moved, total / 1e6,
+        "" if args.delete else " to " + folder, ", %d could not move" % failed if failed else ""))
     return 1 if failed else 0
 
 

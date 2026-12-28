@@ -1,12 +1,19 @@
 import { GITHUB_MARK_SVG } from '/js/dialogs.js';
-import { back, checked, dateText, e, github, icon, relative, scope, status, when } from './rules.js';
+import { back, checked, dateText, e, hasMark, icon, relative, scope, stateOf, status, when } from './rules.js';
 import { diffHtml } from './decisions.js';
-import { sentNotice } from './output.js';
+import { postCard, sentNotice } from './output.js';
+import { bannerHtml } from './banner-html.js';
+import { dismissButton, failed, failure, fixFor, pending, trouble, trying, tryingAgain, worked } from './repair.js';
 
 function art(id, fallback) {
   const plugin = globalThis.ORC_APP_PLUGINS?.plugins?.find(p => p.id === id);
   return plugin?.base && plugin.icon ? `<img class="art" src="${e(plugin.base + plugin.icon)}" alt="">` : icon(fallback);
 }
+
+// A zip is taken in, and saved, on the computer that runs Orc.
+const takesZips = () => Boolean(globalThis.ORC_APP_PLUGINS?.canManage);
+// One that belongs to a vault, a Feature or a webhook goes nowhere without it.
+export const shareable = rule => !rule.id.includes(':');
 
 function header(actions) {
   return `<header class="top"><div class="cluster">${art('automations', 'ci')}<h1>Automations</h1></div>
@@ -53,33 +60,42 @@ const examples = [
 }</pre>`},
 ];
 
+// A template a plugin brings, as a row like the ones above. Its sample is the banner it puts over the prompt.
+const brought = ({id, title, mark, timing, needs, description, banner}) => ({
+  ...Object.fromEntries(Object.entries({id, title, timing, needs, description}).map(([key, words]) => [key, e(words)])), mark, offer:e(id),
+  sample:() => !banner ? '' : `<div class="nc-banner-still" inert>${bannerHtml({...banner, rule:'example', rota:'', done:{},
+    parts:banner.parts.map(({type, text = '', label = '', does = ''}) => ({type, text, label, does}))})}</div>`});
+
 // Place the single preview immediately after its row in reading order, including on phones.
 function split(rows, selected, render, preview) {
   return `<div class="list" style="--rows:${rows.length}">${rows.map(row =>
     render(row, row === selected) + (row === selected ? `<div class="detail">${preview}</div>` : '')).join('')}</div>`;
 }
 
-export function chooser(id, saved) {
-  const example = examples.find(item => item.id === id) || examples[0];
+export function chooser(id, saved, templates = []) {
+  // One of Orc's own names stays Orc's.
+  const own = new Set(examples.map(item => item.id));
+  const rows = [examples[0], ...templates.filter(item => !own.has(item.id)).map(brought), ...examples.slice(1)];
+  const example = rows.find(item => item.id === id) || rows[0];
   const pick = (item, active) => `<button class="pick" data-example="${item.id}" aria-pressed="${active}">
     <span class="source">${icon(item.mark)}</span><span><strong>${item.title}</strong><small>${item.timing}</small></span>${icon('down')}</button>`;
   const preview = `<section class="paper" aria-label="Template example" aria-live="polite">
     <div class="lead"><div class="space"><h2>${example.title}</h2><span class="tag">Example</span></div><p>${example.description}</p></div>
     <div class="sample">${example.sample()}</div>
-    <footer><small>Requires ${example.needs}.</small><a class="primary" href="#automations/new/${example.id}">Use template</a></footer></section>`;
+    <footer><small>Requires ${example.needs}.</small>${example.offer ? `<button class="primary" data-act="offer" data-offer="${example.offer}">Use template</button>` : `<a class="primary" href="#automations/new/${example.id}">Use template</a>`}</footer></section>`;
   return `<div class="stage overview chooser">${saved ? back : ''}
-    ${header(`<a class="secondary" href="#automations/new">Start from scratch</a><a class="primary" href="#automations/describe">${icon('plus')}New automation</a>`)}
-    ${split(examples,example,(item,active) => (item === examples[0] ?
+    ${header(`${takesZips() ? '<button class="link" data-act="import">Import</button>' : ''}
+      <div class="starts"><a class="secondary" href="#automations/new">Start from scratch</a><a class="primary" href="#automations/describe">${icon('plus')}New automation</a></div>`)}
+    ${split(rows,example,(item,active) => (item === rows[0] ?
       '<div class="intro"><h2>What should Orc do for you?</h2><p>Pick a template to see an example.</p></div>' : '') + pick(item,active),preview)}</div>`;
 }
 
-const pending = h => h.needs && !h.stale;
 const needs = r => r.history.some(pending);
 const decision = h => h.checks || h.classification;
 const filters = {All: () => true, 'Needs you': needs, Paused: r => !r.enabled};
 const clock = at => new Date(at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
 const next = r => r.nextEvent?.at || r.next;
-const mark = r => r.trigger.type in github || ['meeting', 'watch'].includes(r.trigger.type) ? r.trigger.type :
+const mark = r => hasMark(r.trigger.type) ? r.trigger.type :
   r.actions[0].type === 'proposal' ? 'page' : r.actions[0].type;
 
 function day(at) {
@@ -112,13 +128,14 @@ function agenda(rows) {
 }
 
 function outcome(r) {
-  const h = r.history.find(pending) || r.history[0];
+  // Another try shows in place of the failure it answers.
+  const h = trying(r.history[0]) ? r.history[0] : r.history.find(pending) || r.history[0];
   const edit = '#automations/' + e(r.id);
   if (!h) return {edit, label:r.enabled ? 'Waiting for first run' : r.trigger.type === 'watch' ? 'Paused until you turn it on' : 'Paused'};
   const review = decision(h) && pending(h);
   const action = h.checks ? 'Re-review' : h.verified ? 'Review fix for' : 'Investigate';
   return {edit, h, url:decision(h) ? '#automations/decisions/' + e(h.id) : h.id ? edit + '/' + e(encodeURIComponent(h.id)) : edit,
-    label:review ? `${action} #${h.event.number}` : h.result || status[h.status]};
+    label:review ? `${action} #${h.event.number}` : trying(h) ? 'Trying it again' : failed(h) ? trouble(h, r).what : h.result || status[h.status]};
 }
 
 function entry(r, active, data) {
@@ -134,48 +151,66 @@ function entry(r, active, data) {
     <label class="switch"><input aria-label="${e(r.title)}" type="checkbox" role="switch" data-toggle="${e(r.id)}" ${checked(r.enabled)}></label></div>`;
 }
 
-function preview(r, data) {
+// What a run that waits for somebody leads to. A post has its own buttons on its card.
+function nextStep(h) {
+  if (!h || !pending(h) || !h.id || h.status === 'held' || h.left) return null;
+  return h.vault ? {href:'#vaults/' + e(h.vault), label:'Review the note'} : h.run ? {href:'#' + e(h.run), label:'Open the run'} : null;
+}
+
+function preview(r, data, fixes) {
   const {h, edit, url, label} = outcome(r);
   const event = h?.event || {};
-  const pr = h && decision(h), sent = [...h?.steps || []].reverse().find(step => step.sent)?.sent;
+  const pr = h && decision(h), steps = h?.steps || [], last = steps.findLastIndex(step => step.sent), {sent} = steps[last] || {}, posts = steps.filter(step => step.post);
+  // A card says how its own post went, but not yet where one that waits would go.
+  const told = posts.some(step => !step.held && step.result === h.result) || sent && (h.status === 'ran' || sent.title === h.result);
   const title = [event.title || (h ? status[h.status] : label), event.number && '#' + event.number].filter(Boolean).join(' ');
   const info = h ? [event.author, h.classification ? 'CI failed ' + relative(event.jobs?.[0]?.at || h.at) : relative(h.at),
     h.classification && event.sha?.slice(0,7)].filter(Boolean).join(' · ') : dateText(next(r));
   const concerns = h?.checks?.filter(c => c.status !== 'fixed') || [];
   const proof = h?.verified && !h.stale ? `<span class="good">${icon('ran')} Verified locally</span>` :
-    `<small>${e(h?.stale ? 'Checks changed' : h ? status[h.status] : scope(r,data))}</small>`;
-  return `<section class="paper" aria-label="Automation details" aria-live="polite">
+    `<small>${e(h?.stale ? 'Checks changed' : h ? status[stateOf(h)] : scope(r,data))}</small>`;
+  const lead = `<section class="paper" data-shown="${e(r.id)}" aria-label="Automation details" aria-live="polite">
     <div class="lead"><div class="space"><h2>${e(r.title)}</h2><a href="${edit}">Edit automation</a></div>
-    <p>${e([when(r),scope(r,data),!r.enabled && (r.finished ? 'Finished' : 'Paused')].filter(Boolean).join(' · '))}</p></div>
+    <p>${e([when(r),scope(r,data),!r.enabled && (r.finished ? 'Finished' : 'Paused')].filter(Boolean).join(' · '))}</p></div>`;
+  if (trying(h)) return `${lead}${tryingAgain(r, h, url)}</section>`;
+  if (h && failed(h) && !pr) {
+    return `${lead}${failure(r, h, {edit, view:url, fix:fixFor(fixes.get(r.id), r, h)})}</section>`;
+  }
+  if (h?.retryOf && h.status === 'ran' && !pending(h)) return `${lead}${worked(r, h, url)}</section>`;
+  const leads = nextStep(h);
+  return `${lead}
     <div class="evidence"><div class="space"><div class="cluster">
       ${pr ? GITHUB_MARK_SVG : r.actions[0].vault ? art('vaults','page') : ''}
       <div><h3>${e(title)}</h3><small>${e(info)}</small></div></div>
       ${h && pending(h) ? '<span class="tag needs"><i class="dot"></i>Needs you</span>' : ''}</div>
-      ${sent ? `<div class="sent">${sentNotice(sent)}</div>` : ''}
-      ${h?.result && !(sent && h.status === 'ran') ? `<p>${e(h.result)}</p>` : ''}
-      ${h?.output && !sent ? `<div class="output-text">${e(h.output)}</div>` : ''}
+      ${h?.result && !told ? `<p>${e(h.result)}</p>` : ''}
+      ${posts.length || sent ? `<div class="sent">${posts.map(step => postCard(h, step)).join('')}${sent ? sentNotice(sent, h.id && `${h.id}/${last}`) : ''}</div>` : ''}
+      ${h?.output && !sent && !posts.length ? `<div class="output-text">${e(h.output)}</div>` : ''}
       ${concerns.length ? `<ul>${concerns.map(c => `<li><strong>${c.status === 'reproduced' ? 'Still reproducible' : 'Needs judgement'}</strong> · ${e(c.comment?.text)}</li>`).join('')}</ul>` : ''}
       ${h?.diff ? `<div class="space patch-title"><strong>${h.pushed ? 'Pushed fix' : h.stale ? 'Previous fix' : 'Proposed fix'}</strong><code>${e(h.commit?.slice(0,7))}</code></div>${diffHtml(h.diff)}` : ''}
-    </div><footer>${proof}<a class="primary" href="${url || edit}">${pr ? pending(h) ? e(label) : 'Inspect evidence' : h ? 'View this run' : 'View automation'}</a></footer>
+    </div><footer>${leads ? `<div class="asides">${dismissButton(r, h)}<a href="${url}">View this run</a></div><a class="primary" href="${leads.href}">${leads.label}</a>`
+      : `${proof}<a class="primary" href="${url || edit}">${pr ? pending(h) ? e(label) : 'Inspect evidence' : h ? 'View this run' : 'View automation'}</a>`}</footer>
     </section>`;
 }
 
 export function savedList(data, state) {
   const query = state.search.toLowerCase();
   const waiting = [], others = [];
-  for (const rule of data.rules.filter(filters[state.filter])) {
+  // One that was just acted on may no longer match the filter, and still has its result to show.
+  for (const rule of data.rules.filter(row => row.id === state.kept || filters[state.filter](row))) {
     if (query && ![rule.title, scope(rule,data), when(rule)].join(' ').toLowerCase().includes(query)) continue;
     (needs(rule) ? waiting : others).push(rule);
   }
   const rows = waiting.concat(others);
   if (!rows.length) return '<div class="list"><p class="empty">No matching automations.</p></div>';
   const selected = rows.find(r => r.id === state.selected) || rows[0];
-  return split(rows,selected,(r,active) => entry(r,active,data),preview(selected,data) + agenda(rows));
+  return split(rows,selected,(r,active) => entry(r,active,data),preview(selected,data,state.fixes) + agenda(rows));
 }
 
 export function overview(data, state) {
   const links = (data.rules.some(r => r.history.some(h => pending(h) && decision(h))) ?
-    '<a href="#automations/decisions">PR decisions</a>' : '') + '<a href="#automations/history">Run history</a>';
+    '<a href="#automations/decisions">PR decisions</a>' : '') + '<a href="#automations/history">Run history</a>' +
+    (takesZips() ? '<button class="link" data-act="import">Import</button>' : '') + (data.rules.some(shareable) ? '<button class="link" data-act="export">Export</button>' : '');
   return `<div class="stage overview">
     ${header(links + `<a href="#automations/describe" class="primary">${icon('plus')}New automation</a>`)}
     <div class="space tools"><nav aria-label="Filter automations">${Object.entries(filters).map(([name,f]) =>

@@ -41,7 +41,6 @@
 .skills-danger { color: var(--red-text); border-color: color-mix(in srgb, var(--red-text) 45%, var(--border)); }
 .skills-danger:not(:disabled):hover { background: color-mix(in srgb, var(--red-text) 12%, transparent); color: var(--red-text); }
 
-.skills-add { margin-bottom: 16px; }
 .skills-add-form { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 7px 7px 14px; border: 1px solid var(--control-border, var(--border)); border-radius: var(--card-radius, 12px); background: var(--panel); transition: border-color 160ms ease, background-color 160ms ease; }
 .skills-add-form:has(.skills-add-input:focus) { border-color: var(--green); }
 .skills-add-form:has(.skills-add-input:focus-visible:not([data-suppress-focus-ring])) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
@@ -59,11 +58,9 @@
 .skills-detected { color: var(--accent-text); font-weight: 500; }
 .skills-kbd { display: inline-block; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--heading); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 
-.skills-list { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.skills-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; }
 .skills-list > :empty, #skills-r-list-status:not(:has(.skills-status:not(:empty))) { display: none; }
-.skills-list .skills-status { margin: 0; }
-.skills-loading { margin: 0; padding: 26px; border: 1px solid var(--border); border-radius: var(--card-radius, 12px); background: var(--panel); }
-
+#skills-r-list-status .skills-status { margin: 0; overflow-wrap: anywhere; }
 
 .skills-modes { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .skills-modes { gap: 6px; margin-bottom: 10px; }
@@ -71,11 +68,11 @@
 .skills-filter-btn:not(:disabled):hover { color: var(--heading); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .skills-filter-btn:disabled { opacity: 0.6; cursor: default; }
 .skills-filter-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 15%, var(--panel)); border-color: var(--accent); color: var(--heading); font-weight: 600; }
-.skills-filter-count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-strong); }
-.skills-search { flex: 1 1 140px; min-width: 120px; padding: 6px 10px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; }
+.skills-filter-count { min-width: 2ch; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+.skills-search { min-width: 0; padding: 6px 10px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; }
 
-/* The top line, with Add a skill beside it. */
-.skills-top { display: flex; align-items: center; justify-content: space-between; gap: 12px 22px; flex-wrap: wrap; margin-bottom: 16px; }
+/* Only the summary wraps. Keep the button's line even on a read-only device. */
+.skills-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 44px; margin-bottom: 8px; }
 .skills-lede strong { color: var(--heading); font-weight: 600; }
 
 /* The harnesses you care about, then the hidden ones, dashed. */
@@ -88,19 +85,44 @@
 .skills-harness:disabled { cursor: default; }
 .skills-harness:disabled:not([aria-pressed="false"]) { opacity: 1; }
 
-/* What needs tidying and the one button that tidies it. A full tinted
-   border, not a stripe (DESIGN.md, Edge markers). */
-.skills-tidy { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 16px; padding: 8px 8px 8px 14px; border: 1px solid color-mix(in srgb, var(--orange) 46%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--orange) 8%, var(--panel)); }
-.skills-tidy p { margin: 0; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--text); }
-.skills-tidy strong { color: var(--heading); font-size: 13px; }
+/* Merv, the skills wizard, and the bubble he speaks in. The bubble takes a
+   full tint and border when something needs you, not a stripe (DESIGN.md,
+   Edge markers), and its tail is a turned square that shares both. */
+.skills-wizard { --skills-say-line: var(--border); --skills-say-fill: var(--panel); display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.skills-wizard.needs-you { --skills-say-line: color-mix(in srgb, var(--orange) 46%, var(--border)); --skills-say-fill: color-mix(in srgb, var(--orange) 8%, var(--panel)); }
+.skills-merv { position: relative; display: block; width: 124px; height: 124px; margin: -6px 2px 0 -14px; padding: 0; border: 0; background: none; }
+button.skills-merv:not(:disabled) { cursor: var(--orc-cursor-pointer, pointer); }
+.skills-merv img { display: block; width: 100%; height: 100%; transform-origin: 46% 100%; transition: transform 180ms cubic-bezier(.2, .8, .2, 1); }
+.skills-merv i { position: absolute; width: 11px; height: 11px; background: var(--yellow); clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
+.skills-merv i:nth-of-type(1) { top: 10px; right: 2px; }
+.skills-merv i:nth-of-type(2) { --skills-spark-wait: 250ms; top: 62%; right: 2px; width: 8px; height: 8px; }
+.skills-merv i:nth-of-type(3) { --skills-spark-wait: 520ms; top: -2px; right: 24px; width: 7px; height: 7px; }
+.skills-wizard-bubble { position: relative; display: flex; align-items: center; align-content: center; flex-wrap: wrap; gap: 10px 16px; min-width: 0; min-height: 84px; margin-top: 16px; padding: 14px 16px; border: 1px solid var(--skills-say-line); border-radius: 12px; background: var(--skills-say-fill); }
+.skills-wizard-bubble::before { content: ""; position: absolute; top: 34px; left: -6px; width: 10px; height: 10px; border: solid var(--skills-say-line); border-width: 0 0 1px 1px; background: var(--skills-say-fill); transform: rotate(45deg); }
+.skills-wizard-say { flex: 1 1 260px; min-width: 0; }
+.skills-wizard-lead { margin: 0; color: var(--heading); font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.skills-wizard-lead:focus { outline: none; }
+.skills-wizard-text { margin: 2px 0 0; color: var(--text); font-size: 13px; line-height: 1.5; }
+.skills-wizard-count { margin-left: auto; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+.skills-wizard-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.skills-wizard-acts.is-foot { flex: 1 1 100%; }
+.skills-wizard-acts .skills-link-btn { display: inline-flex; align-items: center; }
+.skills-wizard-trouble { margin: 6px 0 0; padding-left: 18px; color: var(--text); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.skills-wizard-trouble a { color: var(--accent-text); }
+.skills-answers { flex: 1 1 100%; display: grid; gap: 6px; min-width: 0; }
+.skills-answer { display: grid; gap: 2px; width: 100%; min-width: 0; padding: 9px 12px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer); transition: border-color 120ms ease, background-color 120ms ease; }
+.skills-answer:not(:disabled):hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+.skills-answer:disabled { opacity: .6; cursor: default; }
+.skills-answer-label { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; color: var(--heading); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.skills-answer-note { color: var(--muted-strong); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 
-/* All, Global and Project as one segmented control, then the search. */
-.skills-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.skills-filters { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); }
-.skills-filters .skills-filter-btn { border: 0; border-left: 1px solid var(--border); border-radius: 0; padding: 6px 12px; background: none; }
+/* Counts and the pressed label change without resizing the search field. */
+.skills-toolbar { display: grid; grid-template-columns: 260px minmax(0, 1fr); align-items: center; gap: 10px; }
+.skills-filters { display: grid; grid-template-columns: 0.75fr 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.skills-filters .skills-filter-btn { justify-content: center; border: 0; border-left: 1px solid var(--border); border-radius: 0; padding: 6px 4px; background: none; }
 .skills-filters .skills-filter-btn:first-child { border-left: 0; }
 .skills-filters .skills-filter-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 15%, var(--panel)); }
-.skills-toolbar .skills-search { flex: 1 1 200px; }
+#skills-view .skills-filters button:focus-visible { outline-offset: -2px; }
 
 /* The list: a section of skills that need tidying, then the rest. The whole
    row opens the skill, and its name is the link the keyboard reaches. */
@@ -295,37 +317,117 @@ button.skills-where:hover, .skills-where[aria-expanded="true"] { border-color: v
 }
 
 @keyframes skills-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes skills-merv-cast { from { transform: rotate(-3deg); } to { transform: rotate(4deg); } }
+@keyframes skills-merv-spark { 0%, 100% { opacity: 0; transform: scale(.4); } 50% { opacity: 1; transform: scale(1); } }
+@keyframes skills-merv-hop { 0%, 100% { transform: none; } 35% { transform: translateY(-9px) rotate(-3deg); } 70% { transform: translateY(0) scaleY(.96); } }
 @keyframes skills-flash { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
 
 .skills-entering :is(.skills-rows > .skills-row, .skills-page .skills-panel) { animation: skills-rise 360ms cubic-bezier(.2, .8, .3, 1) both; animation-delay: min(calc(var(--skills-i, 0) * 40ms), 600ms); }
+
+/* He moves only while he works, when he has something new to say and under
+   the pointer. The Basics theme keeps him still. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-fun-mode="basics"]) .is-working .skills-merv img { animation: skills-merv-cast 620ms ease-in-out infinite alternate; }
+  :root:not([data-fun-mode="basics"]) .skills-merv i { animation: skills-merv-spark 900ms ease-in-out var(--skills-spark-wait, 0ms) infinite; }
+  :root:not([data-fun-mode="basics"]) .is-arriving .skills-merv img { animation: skills-merv-hop 460ms ease-out; }
+  :root:not([data-fun-mode="basics"]) button.skills-merv:not(:disabled):hover img { transform: translateY(-3px) rotate(-2deg); }
+  :root:not([data-fun-mode="basics"]) button.skills-merv:not(:disabled):active img { transform: scale(.97); }
+}
 
 @container skills (max-width: 860px) {
   .skills-page { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container skills (max-width: 600px) {
-  .skills-tidy { grid-template-columns: minmax(0, 1fr); }
+  .skills-merv { width: 84px; height: 84px; margin: 0 0 0 -10px; }
+  .skills-wizard-bubble { min-height: 68px; margin-top: 8px; padding: 12px 14px; }
+  .skills-wizard-bubble::before { top: 28px; }
+  .skills-wizard-acts { flex: 1 1 100%; }
+  .skills-wizard-acts > .settings-btn-inline { flex: 1 1 auto; justify-content: center; }
   .skills-top h2, .skills-hero h2 { font-size: 20px; }
   .skills-hero, .skills-panel { padding: 13px; }
   .skills-crest.is-large { width: 64px; height: 64px; }
   .skills-search { min-height: 44px; font-size: 16px; }
   .skills-add-form { padding: 10px; }
-  .skills-add-input { flex-basis: 100%; min-height: 40px; font-size: 16px; }
+  .skills-add-input { flex-basis: 100%; min-height: 44px; font-size: 16px; }
   .skills-select::part(trigger) { min-height: 44px; font-size: 16px; }
   .skills-add-form .skills-select { flex: 1 1 100%; }
-  #skills-view .settings-btn-inline, .skills-filter-btn, .skills-harness { min-height: 44px; }
+  #skills-view .settings-btn-inline, .skills-filter-btn, .skills-harness, .skills-more, .skills-menu-item, button.skills-where { min-height: 44px; }
   .skills-link-btn { min-height: 44px; padding-inline: 10px; }
   /* A row stacks: the name and description, then its state and its fix. */
   .skills-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; padding-left: 12px; }
   .skills-row-skill { grid-column: 1 / -1; }
   .skills-state { text-align: left; white-space: normal; overflow-wrap: anywhere; }
   .skills-row-act orc-switch::part(control) { min-block-size: 44px; }
-  .skills-toolbar .skills-filters { flex: 1 1 100%; }
-  .skills-filters .skills-filter-btn { flex: 1 1 0; justify-content: center; }
+  .skills-toolbar { grid-template-columns: minmax(0, 1fr); }
+  /* The chip may be at either end of a line. Anchor its menu to the row. */
+  .skills-row .skills-headline { position: relative; }
+  .skills-where-wrap { position: static; }
+  .skills-menu { width: min(290px, 100%); max-height: 60vh; overflow-y: auto; overflow-wrap: anywhere; }
+}
+
+@container skills (max-width: 350px) {
+  /* Don't squeeze the state to a letter per line beside Fix, Ignore and the switch. */
+  .skills-row:has(.skills-row-btn) :is(.skills-state, .skills-row-act) { grid-column: 1 / -1; }
+}
+
+/* Landscape phones and tablets can have the same panel width as a desktop.
+   Give each control its own space, including the short Show/Hide links. */
+@media (pointer: coarse) {
+  :is(#skills-view, .skills-dialog) button, .skills-link-btn, .skills-settings-check, .skills-choice-item, .skills-link-row,
+  .skills-field input, #skills-view orc-select::part(trigger) { min-height: 44px; }
+  .skills-link-btn, .skills-harness, .skills-crumb a, button.skills-where { min-width: 44px; }
+  .skills-search, .skills-add-input { min-height: 44px; font-size: 16px; }
+  .skills-row-act orc-switch::part(control) { min-block-size: 44px; }
+  .skills-crumb a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (max-width: 600px) {
   .skills-dialog .settings-btn-inline { min-height: 44px; }
+}
+
+/* A landscape keyboard can leave only a line below search. Keep the section
+   label for screen readers and put the first name or empty message there,
+   ahead of the read-only notice. Leave an open Add form in place. */
+@media (max-height: 500px) and (pointer: coarse) {
+  :root[data-phone-keyboard] .skills-list { gap: 4px; }
+  :root[data-phone-keyboard] #skills-r-add:has(> .skills-note) { order: 1; }
+  :root[data-phone-keyboard] .skills-empty:has(#skills-filtered-title) {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 0; border: 0; background: none;
+  }
+  :root[data-phone-keyboard] #skills-filtered-title { font-size: 14px; line-height: 1.4; }
+  :root[data-phone-keyboard] #skills-filtered-title + .skills-note { margin: 0; }
+  :root[data-phone-keyboard] #skills-filtered-title ~ .skills-empty-actions { margin: 0 0 0 auto; }
+  :root[data-phone-keyboard] .skills-section:first-child .skills-section-head {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0;
+  }
+  :root[data-phone-keyboard] .skills-section:first-child .skills-row:first-child {
+    border-top: 0; padding-top: 0; align-items: start;
+  }
+  :root[data-phone-keyboard] .skills-section:first-child .skills-row:first-child .skills-state { align-content: center; min-height: 44px; }
+
+  /* A landscape keyboard can leave just 56px for Settings. Reserve the
+     right column for results so typing and clearing never move the controls.
+     The gap keeps Merv's raised hat clear of the filters. */
+  :root[data-short-keyboard] .skills-list {
+    grid-template-columns: 57% minmax(0, 1fr); gap: 18px 12px; align-items: start;
+  }
+  :root[data-short-keyboard] .skills-toolbar { grid-template-columns: 220px minmax(0, 1fr); }
+  @container skills (max-width: 620px) {
+    :root[data-short-keyboard] .skills-list { grid-template-columns: 40% minmax(0, 1fr); }
+    :root[data-short-keyboard] .skills-toolbar { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    :root[data-short-keyboard] .skills-search { grid-row: 1; }
+  }
+  :root[data-short-keyboard] .skills-list > :not(.skills-toolbar) { grid-column: 1 / -1; }
+  /* Use the query rather than focus: blur mustn't move a link under a tap. */
+  :root[data-short-keyboard] .skills-list:has(.skills-search:not(:placeholder-shown), #skills-filter-all[aria-pressed="false"]) #skills-r-roster {
+    grid-area: 1 / 2; container: skills / inline-size;
+  }
+  :root[data-short-keyboard] .skills-row { row-gap: 14px; }
+  :root[data-short-keyboard] .skills-row-skill { grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; }
+  :root[data-short-keyboard] .skills-row-name { min-width: 44px; line-height: 44px; }
+  :root[data-short-keyboard] .skills-empty:has(#skills-filtered-title) { flex-wrap: nowrap; }
+  :root[data-short-keyboard] #skills-filtered-title + .skills-note { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

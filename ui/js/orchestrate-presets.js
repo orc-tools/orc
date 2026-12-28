@@ -62,7 +62,7 @@ const html = () => `
       <div class="orch-presets-list" role="group" aria-label="Swarm profiles" data-orch-presets-list></div>
       <div class="orch-presets-actions">
         <button type="button" class="orch-presets-add" data-orch-presets-add>${PLUS}<span>New profile</span></button>
-        <button type="button" class="orch-presets-more" data-orch-presets-more aria-label="Profile actions" title="Profile actions" aria-haspopup="menu">${MORE}</button>
+        <button type="button" class="orch-presets-more" data-orch-presets-more aria-label="Profile actions" title="Profile actions" aria-haspopup="menu" aria-controls="orch-preset-menu" aria-expanded="false">${MORE}</button>
       </div>
       <div class="orch-presets-side" hidden>
         <p class="settings-note" data-orch-presets-status role="status" aria-live="polite"></p>
@@ -106,6 +106,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   slot.innerHTML = html();
   const part = name => slot.querySelector(`[data-orch-presets-${name}]`);
   const list = part('list');
+  let tabMarkup = '';
   const nameInput = () => part('name');
   let undoTo = null;
   // The id of the preset whose tab is a text field.
@@ -177,11 +178,11 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       ...chosen?.image ? [{ value: 'image', label: 'Uploaded image', picture: iconHtml(chosen) }] : [],
     ];
     const checked = chosen?.image ? 'image' : chosen?.agent ? `agent:${chosen.agent}` : '';
+    part('icons').querySelector('legend').textContent = `Icon for ${preset.name}`;
     const key = JSON.stringify([preset.id, checked, choices.map(choice => [choice.value, choice.label, choice.picture.length])]);
     if (key === iconKey) return;
     iconKey = key;
     const group = part('icon-list'), focused = group.contains(document.activeElement);
-    part('icons').querySelector('legend').textContent = `Icon for ${preset.name}`;
     group.innerHTML = choices.map(choice => `<label class="orch-preset-icon${choice.text ? ' has-text' : ''}" title="${esc(choice.label)}">
       <input type="radio" name="orch-preset-icon" value="${esc(choice.value)}" aria-label="${esc(choice.label)}"${choice.value === checked ? ' checked' : ''}>
       <span class="orch-preset-icon-picture" aria-hidden="true">${choice.picture}</span>${choice.text ? `<span aria-hidden="true">${esc(choice.text)}</span>` : ''}
@@ -240,9 +241,13 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     const active = draft || preset;
     // A tab being typed in is left alone, so a repaint cannot take the text.
     if (!nameInput()) {
-      const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('[data-preset]')?.dataset.preset : null;
-      list.innerHTML = presets.map((entry, index) => tabHtml(entry, index, active, statuses.get(entry.id))).join('');
-      if (focusedId) tab(focusedId)?.focus();
+      // A refresh between pointerdown and release must not take away the pressed tab.
+      const markup = presets.map((entry, index) => tabHtml(entry, index, active, statuses.get(entry.id))).join('');
+      if (markup !== tabMarkup) {
+        const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('[data-preset]')?.dataset.preset : null;
+        list.innerHTML = tabMarkup = markup;
+        if (focusedId) tab(focusedId)?.focus({ preventScroll: true });
+      }
     }
     paintIcons(preset);
     const several = saved.presets.length > 1;
@@ -287,7 +292,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
 
   function rename(id) {
     renaming = id;
-    list.innerHTML = '';
+    list.innerHTML = tabMarkup = '';
     paint();
     nameInput().focus();
     nameInput().select();
@@ -361,12 +366,15 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
   }
 
   const menu = slot.querySelector('#orch-preset-menu');
+  const more = part('more');
   let menuId = null;
 
   function closeMenu({ refocus = false } = {}) {
     if (!menuId) return;
+    const origin = more.ariaExpanded === 'true' ? more : tab(menuId);
     hideContextMenu(menu);
-    if (refocus) tab(menuId)?.focus();
+    more.ariaExpanded = 'false';
+    if (refocus) origin?.focus({ preventScroll: true });
     menuId = null;
   }
 
@@ -378,11 +386,13 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     const targetPreset = saved.presets.find(entry => entry.id === id) || current();
     if (!targetPreset) return;
     menuId = targetPreset.id;
+    more.ariaExpanded = String(anchor === more);
     const full = saved.presets.length >= max;
-    const iconsOpen = !part('icons').hidden;
+    const iconsOpen = !part('icons').hidden && targetPreset.id === shown();
     menu.setAttribute('aria-label', 'Actions for ' + targetPreset.name);
     const index = saved.presets.indexOf(targetPreset);
     menu.innerHTML = `
+      <div class="orch-menu-profile" aria-hidden="true">${esc(targetPreset.name)}</div>
       <button type="button" role="menuitem" tabindex="-1" data-action="rename">Rename</button>
       <button type="button" role="menuitem" tabindex="-1" data-action="icon">${iconsOpen ? 'Hide icon picker' : 'Change icon'}</button>
       <button type="button" role="menuitem" tabindex="-1" data-action="export">Export</button>
@@ -392,15 +402,28 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       ${saved.presets.length > 1 ? `<div role="separator"></div>
         <button type="button" role="menuitem" tabindex="-1" data-action="delete" class="is-danger">Delete</button>` : ''}`;
     placeContextMenu(menu, anchor, x, y);
+    // If the menu had to move up, leave the button free for a second tap.
+    if (anchor === more) {
+      const button = more.getBoundingClientRect(), box = menu.getBoundingClientRect();
+      if (box.top < button.bottom && button.left >= box.width + 8) {
+        menu.style.left = `${button.left - box.width - 4}px`;
+      }
+    }
   }
 
   bindContextMenu(menu, closeMenu, { signal });
-  part('more').addEventListener('click', () => {
+  // The shared menu dismisses on outside pointerdown, before the button's click.
+  let togglingClosed = false;
+  window.addEventListener('pointerdown', event => {
+    togglingClosed = more.ariaExpanded === 'true' && more.contains(event.target);
+  }, { capture: true, signal });
+  more.addEventListener('click', event => {
+    if (togglingClosed && event.detail) return;
     const preset = current();
     if (!preset) return;
     if (!menu.hidden) { closeMenu(); return; }
-    const rect = part('more').getBoundingClientRect();
-    openMenu(preset.id, rect.right, rect.bottom + 4, part('more'));
+    const rect = more.getBoundingClientRect();
+    openMenu(preset.id, rect.right, rect.bottom + 4, more);
   }, { signal });
   list.addEventListener('contextmenu', event => {
     const anchor = event.target.closest('[data-preset]');
@@ -427,7 +450,11 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (!preset) return;
     if (action === 'earlier' || action === 'later') movePreset(preset.id, action === 'earlier' ? -1 : 1);
     if (action === 'rename') rename(preset.id);
-    if (action === 'icon') { part('icons').hidden = !part('icons').hidden; }
+    if (action === 'icon') {
+      const hide = !part('icons').hidden && preset.id === shown();
+      if (preset.id !== shown()) show(preset.id);
+      part('icons').hidden = hide;
+    }
     if (action === 'export') exportPreset(preset);
     if (action === 'delete') deletePreset(preset);
   }, { signal });
@@ -481,6 +508,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
         if (anchor !== held && anchor !== held.nextElementSibling) {
           const before = placesOf(list.querySelectorAll('[data-preset]'));
           list.insertBefore(held, anchor);
+          tabMarkup = '';
           glideAll(before, held);
         }
       }
@@ -524,7 +552,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (!id || id === shown()) return;
     setStatus('');
     show(id);
-    tab(id)?.focus();
+    tab(id)?.focus({ preventScroll: true });
   }, { signal });
   list.addEventListener('dblclick', event => {
     const id = event.target.closest('[data-preset]')?.dataset.preset;

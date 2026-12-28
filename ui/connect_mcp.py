@@ -15,6 +15,10 @@ class Mcp:
         self.root = root
         self.provider = provider
         self.mcp = None
+        self.error = None
+
+    def running(self):
+        return self.mcp is not None and self.mcp.poll() is None
 
     def mcp_command(self, public_origin, *args):
         cli = (self.provider() or {}).get("command")
@@ -37,8 +41,17 @@ class Mcp:
         return code
 
     def start(self, public_origin):
-        if self.mcp and self.mcp.poll() is None:
+        """Run the listener, keeping why it could not start for the settings page."""
+        if self.running():
             return
+        try:
+            self._launch(public_origin)
+        except (ValueError, OSError) as exc:
+            self.error = str(exc)
+            raise
+        self.error = None
+
+    def _launch(self, public_origin):
         address = ("127.0.0.1", 4174)
         # Close the dead child's stdin before replacing its process handle.
         if self.mcp is not None:

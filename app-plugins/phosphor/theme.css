@@ -75,6 +75,15 @@
 :root[data-phosphor] :is(#head h2, .nc-title, #sidebar-runs-heading), :root[data-phosphor] #empty::before {
   text-shadow: var(--phosphor-glow);
 }
+:root[data-phosphor] .nc-orb-art {
+  background: radial-gradient(var(--accent-soft), var(--panel) 66%);
+  border: 2px solid var(--accent); box-shadow: var(--phosphor-glow);
+}
+:root[data-phosphor] .nc-orb-art img { top: 41%; width: 90%; }
+:root[data-phosphor] .nc-orb-art::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--phosphor-lines);
+}
+:root[data-phosphor] .nc-orb-art i { border-radius: 0; box-shadow: var(--phosphor-glow); }
 :root[data-phosphor] #tabbar {
   border-bottom: 1px dashed color-mix(in srgb, var(--accent) 44%, var(--border));
 }

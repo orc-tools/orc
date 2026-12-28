@@ -19,6 +19,7 @@ advertising and browsing go through macOS's `dns-sd`.
 stdlib-only, like the rest of ui/.
 """
 
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -62,6 +63,7 @@ CODE_PEER_UNTRUSTED = "peer_untrusted"
 # Tell older peers that this Mac refuses relayed phones. Each Mac approves its own devices.
 PHONE_CAPABILITY = "phoneVia"
 DRAFT_ATTACHMENTS_CAPABILITY = "draftAttachments"
+DATA_KEY_CAPABILITY = "dataKey"
 
 
 class LinkError(Exception):
@@ -194,6 +196,7 @@ def _is_peer_record(value):
 def _fold_legacy(data):
     """state.json written while a laptop held one link kept it as `peer`,
     with `lastSeen` beside it."""
+    data.pop("localOnly", None)
     peers = [peer for peer in data.get("peers") or [] if _is_peer_record(peer)]
     legacy, seen = data.pop("peer", None), data.pop("lastSeen", None)
     if _is_peer_record(legacy) and not any(peer["fingerprint"] == legacy["fingerprint"] for peer in peers):
@@ -265,6 +268,9 @@ class PeerHandle:
     def peer(self):
         return self.link.peer(self.fingerprint)
 
+    def own_name(self):
+        return self.link.own_name()
+
     @property
     def online(self):
         return self.link.is_online(self.fingerprint)
@@ -284,8 +290,8 @@ class PeerHandle:
     def open_tunnel(self, port=None, timeout=5):
         return self.link.open_tunnel(port, timeout, fingerprint=self.fingerprint)
 
-    def orc_request(self, method, path, body=None, timeout=15):
-        return self.link.orc_request(method, path, body, timeout, fingerprint=self.fingerprint)
+    def orc_request(self, method, path, body=None, timeout=15, headers=None):
+        return self.link.orc_request(method, path, body, timeout, fingerprint=self.fingerprint, headers=headers)
 
     def heartbeat(self):
         return self.link.heartbeat(self.fingerprint)
@@ -331,12 +337,15 @@ class Link:
     def __init__(self, directory, orc_port, version=lambda: None, tunnel_ports=lambda: (),
                  on_forget=lambda reason, peer: 0, openssl=None, link_port=LINK_PORT, dns_sd="dns-sd",
                  checkout=lambda: None, remote_url=lambda: None, on_nudge=lambda: None,
-                 processes=list_processes, appearance=lambda: None):
+                 processes=list_processes, appearance=lambda: None, headless=lambda: False,
+                 mcp_enabled=lambda: False):
         self.dir = directory
         self.orc_port = orc_port
         self.link_port = link_port
         self.version = version
         self.appearance = appearance
+        self.headless = headless
+        self.mcp_enabled = mcp_enabled
         self.checkout = checkout
         self.remote_url = remote_url
         self.tunnel_ports = tunnel_ports
@@ -454,6 +463,10 @@ class Link:
 
     def turned_off(self):
         return self.state().get("enabled") is False
+
+    def own_name(self):
+        """What this laptop is called in Orc: the name its owner gave it, if any."""
+        return self.state().get("alias") or self.self_name()
 
     def self_name(self):
         return self.state().get("selfName") or socket.gethostname().split(".")[0]
@@ -621,7 +634,10 @@ class Link:
         unless `show_own` is off. A LinkError's `reached` says a laptop
         answered at all, as opposed to none being there."""
         last, reached, cert_rejected = None, False, False
-        for host in hosts:
+        pending = list(hosts)
+        retried = False
+        while pending:
+            host = pending.pop(0)
             if not host:
                 continue
             try:
@@ -639,6 +655,11 @@ class Link:
                 last = exc
                 if pinned and show_own and _peer_rejected_cert(exc):
                     cert_rejected = True
+                elif pinned and not retried and isinstance(exc, ssl.SSLEOFError):
+                    # The handshake ended before any request bytes were sent.
+                    # Redial once with the same pin before marking the peer offline.
+                    pending.insert(0, host)
+                    retried = True
                 continue
             seen = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
             if pinned and seen != pinned["fingerprint"]:
@@ -699,8 +720,11 @@ class Link:
     # ---------- pairing (the laptop typing the code) ----------
 
     def request_code(self, host, port, my_name):
-        sock, _ = self._dial([host], port, None, 5)
-        return self._call(sock, "POST", "/pair/request", {"name": clean_name(my_name)})
+        """Have the Orc at an address show a code. Returns what that Orc is called."""
+        name = clean_name(my_name)
+        other = self._call(self._dial([host], port, None, 5)[0], "GET", "/hello").get("name")
+        self._call(self._dial([host], port, None, 5)[0], "POST", "/pair/request", {"name": name})
+        return clean_name(other or host)
 
     def confirm(self, host, port, code, my_name, peer_name):
         my_name, peer_name = clean_name(my_name), clean_name(peer_name)
@@ -1020,8 +1044,9 @@ class Link:
                 # A linked laptop on an older Orc opens this one's own phone
                 # address from its phone badge.
                 "remoteUrl": self.remote_url() if linked else None,
-                **({"appearance": self.appearance()} if linked else {}),
-                PHONE_CAPABILITY: False, DRAFT_ATTACHMENTS_CAPABILITY: True}
+                **({"appearance": self.appearance(), "headless": self.headless(), "splitRuns": True,
+                    "mcpOperations": self.mcp_enabled()} if linked else {}),
+                PHONE_CAPABILITY: False, DRAFT_ATTACHMENTS_CAPABILITY: True, DATA_KEY_CAPABILITY: True}
 
     def open_tunnel(self, port=None, timeout=5, fingerprint=None):
         """A pinned TLS socket already CONNECTed to `port` on a linked laptop's loopback."""
@@ -1034,8 +1059,8 @@ class Link:
         try:
             sock, _ = self._dial(self._peer_hosts(peer), peer["port"], peer, timeout)
         except LinkError as exc:
-            # Until the next heartbeat, the switched window answers from its
-            # cache instead of waiting out a dial per request.
+            # Until the next heartbeat, the switched window counts it as asleep
+            # instead of waiting out a dial per request.
             if exc.status == 503:
                 self.set_live(peer["fingerprint"], online=False)
             raise
@@ -1073,8 +1098,10 @@ class Link:
         sock.close()
         raise LinkError(503, "That laptop's link ended.")
 
-    def orc_request(self, method, path, body=None, timeout=15, fingerprint=None):
-        """(status, parsed JSON) for a request to a linked laptop's own Orc."""
+    @contextlib.contextmanager
+    def orc_response(self, method, path, body=None, timeout=15, fingerprint=None, headers=None):
+        """The open response to a request to a linked laptop's own Orc. `timeout`
+        covers each read, so a caller can stream a reply that takes far longer."""
         peer = self.peer(fingerprint)
         sock = self.open_tunnel(timeout=min(timeout, 5), fingerprint=fingerprint)
         sock.settimeout(timeout)
@@ -1082,17 +1109,21 @@ class Link:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         conn.sock = sock
         payload = None if body is None else json.dumps(body).encode()
-        headers = {"Host": "127.0.0.1:%d" % port, "Origin": "http://127.0.0.1:%d" % port}
+        headers = {**(headers or {}), "Host": "127.0.0.1:%d" % port, "Origin": "http://127.0.0.1:%d" % port}
         if payload is not None:
             headers["Content-Type"] = "application/json"
         try:
             conn.request(method, path, payload, headers)
-            response = conn.getresponse()
-            raw = response.read()
+            yield conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
             raise LinkError(503, "The other laptop stopped answering: %s" % exc)
         finally:
             conn.close()
+
+    def orc_request(self, method, path, body=None, timeout=15, fingerprint=None, headers=None):
+        """(status, parsed JSON) for a request to a linked laptop's own Orc."""
+        with self.orc_response(method, path, body, timeout, fingerprint, headers) as response:
+            raw = response.read()
         try:
             return response.status, json.loads(raw or b"{}")
         except ValueError:
@@ -1101,6 +1132,29 @@ class Link:
     def _ask_hello(self, peer):
         sock, _ = self._dial(self._peer_hosts(peer), peer["port"], peer, 3)
         return self._call(sock, "GET", "/hello", timeout=3)
+
+    def data_key_payload(self, caller_fp):
+        """Share this computer's local encryption key with a verified linked peer over mTLS."""
+        peer = self.peer(caller_fp)
+        if not peer:
+            raise LinkError(403, "Not linked.")
+        import orc_crypto
+        key = orc_crypto.read_key()
+        if key is None:
+            return {"configured": False}
+        return {
+            "configured": True,
+            "keyId": orc_crypto.key_id(key),
+            "recoveryKey": orc_crypto.format_recovery_key(key),
+        }
+
+    def fetch_data_key(self, peer_id_or_fp=None):
+        """Request the encryption key from a linked peer over its pinned mTLS channel."""
+        peer = self.peer(peer_id_or_fp)
+        if not peer:
+            raise LinkError(404, "That computer is not linked.")
+        sock, _ = self._dial(self._peer_hosts(peer), peer["port"], peer, 5)
+        return self._call(sock, "GET", "/data-key", timeout=5)
 
     def _ask_standing(self, peer):
         """Whether a laptop that refused this laptop's certificate still holds
@@ -1158,7 +1212,8 @@ class Link:
                 and isinstance(appearance["theme"], str)
                 and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", appearance["theme"])):
             appearance = None
-        self.update_peer(theirs, lastSeen=time.time(), appearance=appearance)
+        self.update_peer(theirs, lastSeen=time.time(), appearance=appearance,
+                         headless=hello.get("headless") is True)
         return hello
 
     def unlink(self, fingerprint=None):
@@ -1187,6 +1242,8 @@ class Link:
             if decline and theirs not in (data.get("declined") or []):
                 data["declined"] = [*(data.get("declined") or []), theirs]
             self._prune_hidden_laptops(data)
+            if "sourceOrder" in data:
+                data["sourceOrder"] = [key for key in data["sourceOrder"] if key != peer_id(theirs)]
             self._save(data)
         self._live.pop(theirs, None)
         self._hang_up(theirs)
@@ -1212,17 +1269,20 @@ class Link:
         else:
             data.pop("hiddenLaptops", None)
 
-    def set_local_only(self, enabled):
-        if not isinstance(enabled, bool):
-            raise ValueError
-        self._update(localOnly=enabled)
-
-    def set_display(self, target=None, alias=None, mode=None, hidden=None):
+    def set_display(self, target=None, alias=None, mode=None, hidden=None, source_order=None):
         """Viewer-local names and sidebar preferences never enter discovery,
         pairing or the network advert."""
         with self._lock:
             data = self.state()
-            if mode is not None:
+            if source_order is not None:
+                valid = self._valid_laptop_ids(data)
+                if (not isinstance(source_order, list) or len(source_order) > len(valid) + 128
+                        or any(not isinstance(key, str) or (key not in valid and not re.fullmatch(
+                            r"plugin:[a-zA-Z0-9_.-]{1,128}", key)) for key in source_order)
+                        or len(set(source_order)) != len(source_order)):
+                    raise ValueError
+                data["sourceOrder"] = source_order
+            elif mode is not None:
                 if mode not in ("combined", "separate"):
                     raise ValueError
                 data["runList"] = mode
@@ -1286,6 +1346,9 @@ class Link:
                 try:
                     self.identity()
                     self.server = _LinkServer(("0.0.0.0", self.link_port), self)
+                except FileNotFoundError:
+                    self.error = "cannot link computers without openssl. Install it and try again."
+                    return
                 except (OSError, subprocess.SubprocessError) as exc:
                     self.error = "could not listen on port %d: %s" % (self.link_port, getattr(exc, "strerror", None) or exc)
                     self.server = None
@@ -1317,6 +1380,18 @@ class Link:
             self._tunnels.setdefault(fingerprint, set()).add(upstream)
             return True
 
+    def tunnel_peer(self, address):
+        """Identify the linked caller by the admitted socket, never an HTTP header."""
+        with self._lock:
+            for fingerprint, sockets in self._tunnels.items():
+                for upstream in sockets:
+                    try:
+                        if upstream.getsockname() == address:
+                            return self.peer(fingerprint)
+                    except OSError:
+                        continue
+        return None
+
     def release(self, fingerprint, upstream):
         with self._lock:
             self._tunnels.get(fingerprint, set()).discard(upstream)
@@ -1343,7 +1418,8 @@ class Link:
         elif self.dns_sd == "dns-sd" and shutil.which("avahi-publish-service"):
             command = ["avahi-publish-service", "--no-fail", "--", self.self_name(), SERVICE]
         else:
-            self.error = "Install a DNS-SD service to advertise this computer on the LAN."
+            self.error = ("Other computers can't find this one by themselves. Link it by its address, "
+                          "or install Avahi's tools here.")
             return
         try:
             self._advert = subprocess.Popen(
@@ -1410,9 +1486,12 @@ class Link:
         return [entry for entry in parse(output) if entry["fp"] != own]
 
     def public_peer(self, peer):
+        hello = self.hello_of(peer["fingerprint"]) or {}
         return {"id": peer_id(peer["fingerprint"]), "name": peer["name"],
+                **({"splitRuns": True} if hello.get("splitRuns") is True else {}),
                 **({"alias": peer["alias"]} if peer.get("alias") else {}),
                 **({"appearance": peer["appearance"]} if peer.get("appearance") else {}),
+                **({"headless": True} if peer.get("headless") else {}),
                 "online": self.is_online(peer["fingerprint"]), "host": peer.get("host"),
                 "lastSeen": peer.get("lastSeen"), "pairedAt": peer.get("pairedAt"),
                 "via": peer.get("via") or VIA_CODE}
@@ -1423,8 +1502,9 @@ class Link:
         return {
             "enabled": self.enabled(), "running": self.server is not None, "error": self.error,
             "selfName": self.self_name(), "selfId": self.existing_peer_id(), "linkPort": self.link_port,
+            "selfHeadless": self.headless(),
             "selfAlias": state.get("alias"), "runList": state.get("runList", "combined"),
-            "hiddenLaptops": self._hidden_laptops(state), "localOnly": state.get("localOnly") is True,
+            "hiddenLaptops": self._hidden_laptops(state), "sourceOrder": state.get("sourceOrder", []),
             "peers": peers, "peer": peers[0] if peers else None,
             "incoming": self.incoming(),
         }
@@ -1498,6 +1578,16 @@ class _LinkHandler(BaseHTTPRequestHandler):
             caller = self._caller_fp()
             self.server.link.remember_peer_address(caller, self.client_address[0])
             return self._reply(200, self.server.link.hello(caller))
+        if self.path == "/data-key":
+            caller = self._caller_fp()
+            if not caller or not self.server.link.peer(caller):
+                return self._reply(403, {"error": "Not linked."})
+            try:
+                return self._reply(200, self.server.link.data_key_payload(caller))
+            except LinkError as exc:
+                return self._reply(exc.status, {"error": str(exc)})
+            except Exception:
+                return self._reply(503, {"error": "Could not read the encryption key on this computer."})
         standing = re.fullmatch(r"/standing/([0-9a-f]{64})", self.path)
         if standing:
             return self._reply(200, self.server.link.standing(standing[1]))

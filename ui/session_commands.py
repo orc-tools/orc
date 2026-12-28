@@ -121,6 +121,56 @@ def _clear_stale_handoff_codex_thread(run_dir: str, launch: dict) -> None:
         session_identity.remember_launch_identity(disk_meta, run_dir)
 
 
+def _rescue_checkpoint_superseded(rescue: dict, handoff: dict | None, last: dict | None = None) -> bool:
+    """Prefer recorded order when a rescue and a rotation share a first turn."""
+    if not isinstance(handoff, dict) or not handoff.get("path"):
+        return False
+    if isinstance(last, dict) and last.get("token"):
+        if (last.get("state") == "handoff" and last["token"] == handoff.get("token")
+                and last.get("handoff") == handoff["path"]):
+            return True
+        if last.get("state") == "superseded" and last["token"] == rescue.get("token"):
+            return False
+    # Older runs may lack a matching history entry.
+    rescue_turn = rescue.get("firstTurn")
+    handoff_turn = handoff.get("firstTurn")
+    if (isinstance(handoff_turn, int) and not isinstance(handoff_turn, bool)
+            and isinstance(rescue_turn, int) and not isinstance(rescue_turn, bool)):
+        return handoff_turn > rescue_turn
+    rescue_at = compaction_handoff._parse_ts(rescue.get("startedAt"))
+    handoff_at = compaction_handoff._parse_ts(handoff.get("createdAt"))
+    return bool(rescue_at is not None and handoff_at is not None and handoff_at > rescue_at)
+
+
+def _fresh_checkpoints(root: Path, meta: dict):
+    """Validate the newest checkpoint before running a shell command."""
+    rescue = meta.get("sessionRescue") or {}
+    checkpoint = rescue.get("checkpoint")
+    handoff = meta.get("compactionHandoff")
+    history = meta.get("sessionHistory")
+    last = history[-1] if isinstance(history, list) and history else None
+    rotated = _rescue_checkpoint_superseded(rescue, handoff, last)
+    if checkpoint and not rotated:
+        candidate = (root / str(checkpoint)).resolve()
+        if not candidate.is_relative_to(root / "rescues") or not candidate.is_file():
+            raise run_rescue.RescueError("The rescue checkpoint is unavailable.")
+        run_rescue.validate_checkpoint(candidate)
+        return candidate, None
+    if isinstance(handoff, dict) and handoff.get("path"):
+        candidate = (root / str(handoff["path"])).resolve()
+        if candidate.is_relative_to(root / compaction_handoff.HANDOFFS_DIR) and candidate.is_file():
+            try:
+                record = compaction_handoff.validate_handoff(candidate)
+            except compaction_handoff.HandoffError:
+                pass
+            else:
+                if record.get("runId") == root.name and record.get("token") == handoff.get("token"):
+                    return None, candidate
+    if rotated:
+        raise run_rescue.RescueError("The latest handoff checkpoint is missing or invalid.")
+    return None, None
+
+
 def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_exit=None,
             phase: str | None = None) -> Delivery:
     run_dir = os.path.normpath(os.fspath(run_dir))
@@ -129,7 +179,7 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
     launch = headless_session.read_launch(run_dir)
     rescue = meta.get("sessionRescue") or {}
     if rescue.get("state") in ("stopping", "preparing", "failed"):
-        return Delivery("definitely_unsent", (409, "session rescue needs attention in Run Control before sending"))
+        return Delivery("definitely_unsent", (409, "session rescue needs attention in Run settings before sending"))
     if not headless_session.is_headless(meta) or not launch:
         return Delivery("definitely_unsent", (500, "this run has no headless session to send to"))
     cwd = next((os.path.expanduser(path)
@@ -137,10 +187,20 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                 if isinstance(path, str) and os.path.isdir(os.path.expanduser(path))), None)
     if cwd is None:
         return Delivery("definitely_unsent", (500, "the run's checkout directory is unavailable"))
+    if "turnStart" in meta:
+        import turn_versions
+        try:
+            turn_versions.validate_checkout(meta, cwd)
+        except turn_versions.Unavailable as exc:
+            return Delivery("definitely_unsent", (409, str(exc)))
     agent = launch["agent"]
     module = harnesses.get(agent)
     if agent not in harnesses.CORE_AGENTS and module is None:
+        if harnesses.takes_whole_runs(agent):
+            return Delivery("definitely_unsent", (409, "Orc no longer runs turns on %s. Pick Claude or Codex in "
+                                                       "this chat’s model menu to carry on." % harnesses.label(agent)))
         return Delivery("definitely_unsent", (409, harnesses.refusal(agent)))
+    shell_started = starting_agent = False
     try:
         if agent == "claude":
             session_id = meta.get("sessionId")
@@ -202,6 +262,12 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
             run_dir=run_dir)
         env = headless_session.child_env(os.environ, {"ORC_RUN_ID": run_id, **account_env,
                                                       **power_mode.turn_env(run_id)})
+        # Validate the saved checkout before a shell command can change it.
+        rescue_checkpoint = handoff_checkpoint = None
+        if not resume:
+            rescue_checkpoint, handoff_checkpoint = _fresh_checkpoints(Path(run_dir).resolve(), meta)
+        interrupted = interrupted_messages(run_dir)
+        carried = {"interrupted": interrupted} if interrupted else {}
         shell = SHELL_COMMAND.fullmatch(text.strip())
         turn_base = None
         if shell:
@@ -212,53 +278,33 @@ def _submit(run_dir: str | os.PathLike[str], text: str, *, user_turn: bool, on_e
                 raise headless_session.HeadlessBusy()
             if user_turn:
                 turn_base = run_diff.capture_turn_base(run_dir, meta)
+            shell_started = True
             text = run_shell(shell.group(1), cwd, env)
-        rescue_checkpoint = None
-        handoff_checkpoint = None
-        if not resume and rescue.get("checkpoint"):
-            candidate = (Path(run_dir) / str(rescue["checkpoint"])).resolve()
-            if not candidate.is_relative_to(Path(run_dir).resolve() / "rescues") or not candidate.is_file():
-                raise run_rescue.RescueError("The rescue checkpoint is unavailable.")
-            run_rescue.validate_checkpoint(candidate)
-            rescue_checkpoint = candidate
-        elif not resume and isinstance(meta.get("compactionHandoff"), dict) and meta["compactionHandoff"].get("path"):
-            candidate = (Path(run_dir) / str(meta["compactionHandoff"]["path"])).resolve()
-            if candidate.is_relative_to(Path(run_dir).resolve() / compaction_handoff.HANDOFFS_DIR) and candidate.is_file():
-                try:
-                    compaction_handoff.validate_handoff(candidate)
-                    handoff_checkpoint = candidate
-                except compaction_handoff.HandoffError:
-                    handoff_checkpoint = None
-        interrupted = interrupted_messages(run_dir)
-        carried = {"interrupted": interrupted} if interrupted else {}
         if module is not None:
             text = module.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint, run_dir=run_dir, **carried)
         else:
             text = harness_context.turn_prompt(meta, text, rescue_checkpoint=rescue_checkpoint,
                                                handoff_checkpoint=handoff_checkpoint,
                                                run_dir=run_dir, fresh_session=not resume, **carried)
-    except headless_session.HeadlessBusy:
-        return Delivery("definitely_unsent", (409, "the agent is still working, so the text was not sent"), busy=True)
-    except run_rescue.RescueError as exc:
-        return Delivery("definitely_unsent", (409, str(exc)))
-    except (headless_session.HeadlessError, OSError, ValueError) as exc:
-        return Delivery("definitely_unsent", (500, "could not start the agent's next turn: " + str(exc)))
-    try:
         warm = (agent == "claude" and claude_warm_worker.eligible_meta(meta, fork_from=fork_from))
+        starting_agent = True
         harness_context.start_project_turn(meta, run_dir, agent=agent, argv=argv, prompt=text, cwd=cwd, env=env,
                                            turn_base=turn_base, user_turn=user_turn, on_exit=on_exit,
                                            warm=warm, session_id=session_id, account=account)
     except headless_session.HeadlessBusy:
-        if shell:
+        if shell_started:
             # The command already ran; a busy retry would run it again.
             return Delivery("uncertain", (409, "the command ran, but the agent started working before it could see the output"))
         return Delivery("definitely_unsent", (409, "the agent is still working, so the text was not sent"), busy=True)
-    except (headless_session.HeadlessError, OSError) as exc:
+    except run_rescue.RescueError as exc:
+        return Delivery("uncertain" if shell_started or starting_agent else "definitely_unsent", (409, str(exc)))
+    except (headless_session.HeadlessError, OSError, ValueError) as exc:
         # A spawned process may read its prompt before state recording fails,
         # so only the runner's pre-spawn error codes allow a safe retry, and
         # never once a command has run.
-        certainty = ("definitely_unsent" if not shell and isinstance(exc, headless_session.HeadlessError)
-                     and exc.code in ("no_cwd", "spawn_failed") else "uncertain")
+        pre_spawn = (not starting_agent or isinstance(exc, headless_session.HeadlessError)
+                     and exc.code in ("no_cwd", "spawn_failed", "state_failed"))
+        certainty = "definitely_unsent" if pre_spawn and not shell_started else "uncertain"
         return Delivery(certainty, (500, "could not start the agent's next turn: " + str(exc)))
     return Delivery("accepted")
 

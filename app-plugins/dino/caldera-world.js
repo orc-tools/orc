@@ -3,7 +3,7 @@
 // that needs its reader burns a signal fire, and a merge sets off the volcano
 // and raises a stone by the ledge. caldera-engine.js draws what this decides.
 import { clamp, mix, smooth } from '../../ui/yeet/stage.js';
-import { createMergeGroup, createTags, growth, STANDING } from '../../ui/yeet/world.js';
+import { createMergeGroup, daylight, growth, STANDING } from '../../ui/yeet/world.js';
 import { standRex } from './caldera.js';
 import { createEngine, cut, FURTHEST, MIDDLE } from './caldera-engine.js';
 import { CRATER, FOOT, TALL } from './caldera-paint.wgsl.js';
@@ -16,7 +16,7 @@ import { PARTS } from './caldera-streams.js';
 const ERUPTION_S = 11, ASH_S = 17;
 // An ember with no run behind it by now leads nowhere.
 const PENDING_S = 40;
-const TAGS = 4, FIRES = 24;
+const FIRES = 24;
 // How much bigger than painted a volcano can grow.
 const GROWS = .25;
 // The rex's canvas is this much of the painting, from the bottom up.
@@ -24,23 +24,21 @@ const STAGE = .56;
 
 // `touch(canvas, world)` passes on the reader's hand.
 export async function growCaldera(gpu, touch) {
-  const { canvas, layer } = gpu, root = document.documentElement;
-  const dark = matchMedia('(prefers-color-scheme: dark)');
-  const daylight = () => ((root.dataset.theme || (dark.matches ? 'dark' : 'light')) === 'light' ? 1 : 0);
+  const { canvas } = gpu, root = document.documentElement;
   const engine = await createEngine(gpu, daylight());
   const box = document.createElement('div'), stage = document.createElement('div');
   box.className = 'dino-ledge';
   stage.className = 'dino-stage dino-live';
   box.append(stage);
   canvas.after(box);
-  const rex = standRex(stage), sparks = createSparks(), stones = createStones(), tags = createTags(layer), glide = createGlide();
+  const rex = standRex(stage), sparks = createSparks(), stones = createStones(), glide = createGlide();
   dress();
 
-  // A river is {run, spot, open, over, fire, named, since} and what
-  // caldera-rivers.js moves. Its name shows until `named`, and one with no run
-  // belongs to the prompt that was just sent.
+  // A river is {run, spot, open, over, fire, noticed, since} and what
+  // caldera-rivers.js moves. The rex looks at its fire until `noticed`, and one
+  // with no run belongs to the prompt that was just sent.
   let now = 100, rivers = [], slopes = [], due = [], flights = [], flight = null, drops = [], owed = 0;
-  let merges = createMergeGroup(), coming = 0, nextRise = 0, risen = null, risenUntil = 0, size = 0;
+  let merges = createMergeGroup(), coming = 0, nextRise = 0, size = 0;
   let erupted = -Infinity, quake = 0, flash = 0, hands = null, bar = { x: .5, y: 0, w: 0, h: 0 }, notes = [];
   let hand = null, pointer = null, pointed = -Infinity, changing = false;
   const mood = { look: null, awe: 0, hopped: -Infinity };
@@ -48,7 +46,7 @@ export async function growCaldera(gpu, touch) {
   const after = (seconds, what) => due.push({ at: now + seconds, what });
   const used = () => rivers.filter(river => !river.over).map(river => river.spot);
   const riverOf = run => rivers.find(river => river.run?.id === run.id && !river.over);
-  const name = (river, seconds) => { river.named = now + seconds; };
+  const notice = (river, seconds) => { river.noticed = now + seconds; };
   const crater = () => CRATER.map((c, i) => FOOT[i] + (c - FOOT[i]) * engine.grown);
 
   // The page's own colour, which the sky of the painting fades into.
@@ -73,10 +71,6 @@ export async function growCaldera(gpu, touch) {
     const zoom = mix(1, FURTHEST, back) / engine.zoom, [px, py] = engine.project([x, y]);
     return [.5 + (px - .5) * zoom, 1 - (1 - py) * zoom];
   }
-  function boxOf(x, y, w, h) {
-    const [left, top] = engine.project([x - w / 2, y - h]), [right, bottom] = engine.project([x + w / 2, y]);
-    return { x: left, y: top, w: right - left, h: bottom - top };
-  }
   function stageBox() {
     const tall = engine.scale[1] * TALL / canvas.height * STAGE;
     return { x: .5 - engine.zoom / 2, y: 1 - tall, w: engine.zoom, h: tall };
@@ -89,7 +83,8 @@ export async function growCaldera(gpu, touch) {
   // How much of a place a reader misses with the picture gone `back` this far:
   // all of it behind a note or the prompt, half behind the rex.
   function hidden(spot, back = needed()) {
-    const far = Math.max(back, Math.min(1, reachOf(spot))), [x, y] = place([spot.x, spot.y - 34], far), [, foot] = place([spot.x, spot.y], far);
+    // Keep the centre of the full signal fire clear even before it lights.
+    const far = Math.max(back, Math.min(1, reachOf(spot))), [x, y] = place([spot.x, spot.y - 45], far), [, foot] = place([spot.x, spot.y], far);
     if (y < bar.y + bar.h + .02 && x > bar.x - .02 && x < bar.x + bar.w + .02) return 1;
     if (notes.some(note => inside(x, y, note, .004) || inside(x, foot, note))) return 1;
     return spot.x > 1345 && spot.x < 1795 && spot.y > 440 && spot.y < 825 ? .55 : 0;
@@ -114,7 +109,7 @@ export async function growCaldera(gpu, touch) {
       spot = pick(used(), many, hidden);
       framed = -1;
     }
-    const river = { run, spot, open: true, over: false, fire: full && run?.state === 'waiting' ? 1 : 0, named: 0, since: now,
+    const river = { run, spot, open: true, over: false, fire: full && run?.state === 'waiting' ? 1 : 0, noticed: 0, since: now,
       reach: full ? PLACES[spot].total + 60 : 0, drained: 0, heat: full ? 1 : 0, fresh: full ? 1 : 0 };
     rivers.push(river);
     return river;
@@ -135,21 +130,21 @@ export async function growCaldera(gpu, touch) {
     quake = Math.max(quake, .3);
     for (let i = 0; i < 26; i++) sparks.throw(to, 130, 1.1, { size: 5 });
     sparks.puff(to, { size: 46, sort: 2 });
-    if (river.run) name(river, 5);
+    if (river.run) notice(river, 5);
   }
   function started(run, many) {
     const sent = rivers.find(river => !river.run && !river.over);
     if (sent) {
       sent.run = run;
-      if (sent.open) name(sent, 5);
+      if (sent.open) notice(sent, 5);
       return;
     }
     const river = flow(run, many);
     // The volcano throws the first few, and the rest just open.
     if (flights.length < 4) throwEmber(crater(), river, 1.3, 190);
   }
-  // Merges close together share one eruption and one name, and each raises a
-  // stone of its own.
+  // Merges close together share one eruption, and each raises a stone of its
+  // own.
   function merged(runs) {
     if (merges.join(runs, now)) {
       after(.9, () => {
@@ -164,10 +159,7 @@ export async function growCaldera(gpu, touch) {
     for (const run of fresh) {
       after(nextRise - now, () => {
         coming--;
-        // With no stone in sight the name goes to the volcano.
-        const [x, y] = crater();
-        risen = stones.raise(run, now)?.place || { x, y: y + 4, tall: 0, wide: 40 };
-        risenUntil = now + 6.5;
+        stones.raise(run, now);
       });
       nextRise += gap;
     }
@@ -194,25 +186,6 @@ export async function growCaldera(gpu, touch) {
     }
   }
 
-  // --- What the hand is over.
-  function pointedAt() {
-    if (!pointer) return null;
-    const aspect = canvas.width / canvas.height, apart = ([x, y]) => Math.hypot((x - pointer.x) * aspect, y - pointer.y);
-    let best = null, least = .042;
-    for (const river of rivers) {
-      if (!river.run || river.over) continue;
-      const { points, x, y } = PLACES[river.spot];
-      const near = [[x, y], ...(river.fire > .1 ? [[x, y - 30], [x, y - 62]] : [])];
-      for (let i = 2; i < Math.min(points.length, 14); i += 2) near.push([points[i], points[i + 1]]);
-      const d = Math.min(...near.map(point => apart(engine.project(point))));
-      if (d < least) [best, least] = [{ river }, d];
-    }
-    for (const { run, stone } of stones.names) {
-      const { x, y, wide, tall } = stone.place;
-      if (stone.high > .5 && inside(pointer.x, pointer.y, boxOf(x, y, wide, tall))) return { run, stone };
-    }
-    return best;
-  }
   // Lava runs from the hand by whichever way is down.
   function pourFrom(dt) {
     owed = hand ? owed + dt * 60 : 0;
@@ -324,12 +297,11 @@ export async function growCaldera(gpu, touch) {
     }) || moving;
     sparks.frame(dt, engine, [cx, cy]);
 
-    const calling = rivers.find(river => river.fire > .3 && river.named > now), stand = stageBox();
+    const calling = rivers.find(river => river.fire > .3 && river.noticed > now), stand = stageBox();
     const look = pointer && now - pointed < 4 ? [pointer.x, pointer.y] : ember ? engine.project(ember)
       : e > .05 ? engine.project([cx, cy - 150]) : calling ? engine.project([PLACES[calling.spot].x, PLACES[calling.spot].y - 40]) : null;
     mood.look = look && { x: (look[0] - stand.x) / stand.w, y: (look[1] - stand.y) / stand.h };
     mood.awe = e;
-    showNames();
     hands?.tick(performance.now());
     return moving || Boolean(flight || hand || hangs) || quake > .02 || rex.petted() || now - mood.hopped < 1.6;
   }
@@ -354,30 +326,10 @@ export async function growCaldera(gpu, touch) {
     }
     if (Math.random() < .06) sparks.ember([x, y - tall * .5], 9, 2.2);
   }
-  function showNames() {
-    const over = pointedAt(), list = [];
-    const put = ([x, y], own, tag) => {
-      const [px, py] = engine.project([x, y]);
-      list.push({ x: px, y: py, own, ...tag });
-    };
-    const named = rivers.filter(river => river.run && !river.over && river.named > now).sort((a, b) => b.named - a.named).slice(0, TAGS);
-    if (over?.river && !named.includes(over.river)) named.push(over.river);
-    for (const { run, spot, fire } of named) {
-      const { x, y } = PLACES[spot], waiting = run.state === 'waiting', tall = fire > .1 ? 104 : 16;
-      put([x, y - tall / 2], boxOf(x, y + 8, 44, tall), { key: 'run ' + run.id, text: (waiting ? 'Needs you: ' : '') + run.title, kind: waiting ? 'waiting' : '', below: true });
-    }
-    const fresh = risen && risenUntil > now, place = fresh ? risen : over?.stone?.place;
-    if (place) {
-      const what = fresh ? merges.name : { text: 'Merged: ' + over.run.title };
-      // Under a stone behind the rex, whose name would lie across it.
-      put([place.x, place.y - place.tall], boxOf(place.x, place.y, place.wide, place.tall + 6), { key: 'merged', kind: 'merged', below: place.x > 1800, ...what });
-    }
-    tags.show(list, [bar, ...notes, ...hit().map(({ x, y, w, h }) => ({ x: x - w, y: y - h, w: w * 2, h: h * 2 }))]);
-  }
 
   return {
     // What a test asks about.
-    engine, stones, places: PLACES, get rivers() { return rivers; },
+    engine, stones, places: PLACES, get rivers() { return rivers; }, get look() { return mood.look; },
     resize: engine.resize,
     room(places) {
       ({ bar, notes } = places);
@@ -394,7 +346,7 @@ export async function growCaldera(gpu, touch) {
       slopes = [];
       flights = [];
       drops = [];
-      flight = risen = null;
+      flight = null;
       sparks.clear();
       merges = createMergeGroup();
       coming = quake = flash = 0;
@@ -422,7 +374,7 @@ export async function growCaldera(gpu, touch) {
       follow(runs);
       for (const run of urgent(told('started').map(event => event.run))) started(run, runs.length);
       settle(runs);
-      for (const river of told('waiting').map(event => riverOf(event.run)).filter(Boolean)) name(reroute(river), 6);
+      for (const river of told('waiting').map(event => riverOf(event.run)).filter(Boolean)) notice(reroute(river), 6);
       for (const event of told('merged')) merged(event.runs);
       stones.catchUp(reading, coming);
       // It grows once the smoke has cleared.
@@ -442,7 +394,7 @@ export async function growCaldera(gpu, touch) {
       return moving;
     },
     async save() {
-      const open = rivers.filter(river => !river.over).map(river => ({ ...river, open: true, named: 0 }));
+      const open = rivers.filter(river => !river.over).map(river => ({ ...river, open: true, noticed: 0 }));
       return { now, rivers: open, stones: stones.save() };
     },
     // The reader's hand, in fractions of the view. null takes it away.
@@ -462,7 +414,6 @@ export async function growCaldera(gpu, touch) {
     },
     destroy() {
       hands?.stop();
-      tags.show([]);
       rex.dispose();
       box.remove();
     },

@@ -1,0 +1,53 @@
+/* Welcome (js/welcome.js), loaded when it opens. Its account marks and states are
+   settings.css's, and the filled next step is shell-dialogs.css's. */
+#welcome-view { flex: 1; min-height: 0; overflow-y: auto; padding: 32px 22px 60px; }
+.welcome-wrap { max-width: 640px; margin: 0 auto; display: grid; gap: 20px; }
+.welcome-head h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.25; font-weight: 600; color: var(--heading); }
+.welcome-head h2:focus { outline: none; }
+.welcome-head p { margin: 0; color: var(--muted-strong); }
+.welcome-steps { margin: 0; padding: 0; list-style: none; counter-reset: welcome; display: grid; gap: 14px; }
+.welcome-step { counter-increment: welcome; display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.welcome-step > h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--heading); }
+.welcome-step > h3::before { content: counter(welcome) "."; width: 14px; color: var(--muted-strong); }
+.welcome-step > h3 > svg { display: none; color: var(--green-text); }
+.welcome-step[data-done] > h3::before { content: none; }
+.welcome-step[data-done] > h3 > svg { display: block; }
+.welcome-step > p { margin: 0; overflow-wrap: anywhere; }
+/* The hint, a retry notice or an existing Gemini login share the same line. */
+#welcome-step-ai > p { min-height: 22px; }
+.welcome-step > [data-accounts-status]:empty, [data-accounts-status]:not(:empty) + #welcome-account-hint { display: none; }
+.welcome-account[data-provider="gemini"] { grid-template-rows: minmax(22px, auto); padding: 0 0 10px; border: 0; }
+/* Leave room for the action while checking. Longer notes and install help still grow the row. */
+.welcome-accounts { margin: 0; padding: 0; list-style: none; }
+.welcome-account { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; grid-template-rows: minmax(44px, auto); align-items: center; gap: 6px 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+.welcome-account:focus { outline: none; }
+.welcome-account:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.welcome-account:last-child { padding-bottom: 2px; }
+.welcome-account .agent-account-mark svg { width: 18px; height: 18px; }
+.welcome-account h4 { margin: 0; font-size: 14px; font-weight: 600; color: var(--heading); }
+.welcome-account p { margin: 0; overflow-wrap: anywhere; }
+.welcome-account-next { display: flex; align-items: center; justify-content: flex-end; gap: 12px; white-space: nowrap; }
+.welcome-account > :nth-child(n + 4) { grid-column: 2 / -1; }
+/* One weight, filled or not, so a button keeps its size when it becomes the next step. */
+#welcome-view .settings-btn-inline { padding: 8px 16px; font-size: 13px; font-weight: 400; }
+#welcome-view .settings-btn-inline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#welcome-continue { justify-self: start; min-width: 9em; }
+.welcome-project { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.welcome-connect > summary { padding-block: 12px; min-height: 44px; font-size: 13px; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
+.welcome-connect > summary:hover { color: var(--heading); }
+@media (max-width: 600px) {
+  .welcome-account { grid-template-rows: minmax(60px, auto); column-gap: 8px; }
+  .welcome-account-next { flex-direction: column; align-items: flex-end; gap: 6px; }
+}
+@media (max-width: 480px) {
+  #welcome-view { padding: 16px 14px 32px; }
+  .welcome-wrap { gap: 14px; }
+  .welcome-head p { max-width: 32ch; text-wrap: balance; }
+  .welcome-step { padding: 12px; }
+  .welcome-account { padding-block: 8px; }
+  #welcome-view .welcome-project .settings-btn-inline { flex: 1 1 11em; padding-inline: 8px; }
+}
+@media (max-width: 340px) {
+  #welcome-view, .welcome-step { padding-inline: 8px; }
+}
+@media (pointer: coarse) { #welcome-view .settings-btn-inline { min-height: 44px; } }

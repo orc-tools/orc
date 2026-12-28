@@ -5,9 +5,10 @@ work this run found but left for later, often several items joined by `;`.
 Chat offers each item as a run to start once the run is done, so a follow-up
 is not lost in a body nobody reopens after merge.
 """
-import glob
 import os
 import re
+
+import stat_cache
 
 LIMIT = 5
 MAX_CHARS = 600
@@ -29,7 +30,13 @@ def bodies(run_dir):
     """The run's PR bodies, the single body first, then grouped deliveries.
     A root `pr-body-<anything>.md` is a stray draft, never a body."""
     paths = [os.path.join(run_dir, "pr-body.md")]
-    paths += sorted(glob.glob(os.path.join(run_dir, "delivery", "*", "pr-body.md")))
+    delivery = os.path.join(run_dir, "delivery")
+    try:
+        groups = os.listdir(delivery)
+    except OSError:
+        groups = []
+    paths += sorted(os.path.join(delivery, group, "pr-body.md")
+                    for group in groups if not group.startswith("."))
     return [path for path in paths if os.path.isfile(path)]
 
 
@@ -60,8 +67,9 @@ def split_items(text):
     return result
 
 
-def from_markdown(text):
-    found, fence = [], None
+def prose_lines(text):
+    """The body's lines, without its comments and fenced code."""
+    fence = None
     for line in _COMMENT.sub("", text).splitlines():
         opening = _FENCE.match(line)
         if opening:
@@ -71,27 +79,41 @@ def from_markdown(text):
             elif marker[0] == fence[0] and len(marker) >= len(fence):
                 fence = None
             continue
-        match = None if fence else _LINE.match(line)
+        if not fence:
+            yield line
+
+
+def from_markdown(text):
+    found = []
+    for line in prose_lines(text):
+        match = _LINE.match(line)
         if match:
             found += split_items(match.group(2))
     return found
 
 
+def _unique(items):
+    seen, result = set(), []
+    for item in items:
+        item = item[:MAX_CHARS].rstrip()
+        if item.casefold() in seen:
+            continue
+        seen.add(item.casefold())
+        result.append(item)
+        if len(result) == LIMIT:
+            break
+    return result
+
+
+def _body_suggestions(path):
+    with open(path, encoding="utf-8") as handle:
+        return _unique(from_markdown(handle.read()))
+
+
+# Keep only the few suggestions Chat can show, even for a long PR body.
+_SUGGESTIONS = stat_cache.FileCache(_body_suggestions, limit=256)
+
+
 def suggestions(run_dir):
     """Follow-up items from the run's PR bodies, deduplicated and capped."""
-    seen, result = set(), []
-    for path in bodies(run_dir):
-        try:
-            with open(path, encoding="utf-8") as handle:
-                text = handle.read()
-        except (OSError, UnicodeDecodeError):
-            continue
-        for item in from_markdown(text):
-            item = item[:MAX_CHARS].rstrip()
-            if item.casefold() in seen:
-                continue
-            seen.add(item.casefold())
-            result.append(item)
-            if len(result) == LIMIT:
-                return result
-    return result
+    return _unique(item for path in bodies(run_dir) for item in _SUGGESTIONS.get(path, ()))

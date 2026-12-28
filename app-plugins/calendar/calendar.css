@@ -246,13 +246,6 @@ button.cal-dayhead-btn:hover .cal-dom { background: color-mix(in srgb, var(--hea
 .cal-prep-btn { display: inline-flex; align-items: center; gap: 8px; }
 .cal-prep-btn[aria-disabled="true"] { opacity: .7; cursor: progress; }
 .cal-prep-status { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; line-height: 1.5; }
-.cal-spinner {
-  flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent); border-top-color: var(--accent);
-  animation: cal-spin .9s linear infinite;
-}
-@keyframes cal-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .cal-spinner { animation: none; } }
 .cal-prep-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 13px; }
 .cal-prep .cal-error { margin: 0; }
 .cal-card.md { padding: 0; font-size: 13px; line-height: 1.55; background: none; border: 0; border-radius: 0; overflow-wrap: anywhere; }

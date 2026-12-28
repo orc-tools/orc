@@ -16,7 +16,7 @@ export const focusModeOn = () => root.hasAttribute('data-focus-mode');
 function paintFocusMode(on) {
   root.toggleAttribute('data-focus-mode', on);
   if (on) previewBasicsAccent(savedBasicsAccent());
-  holdFunMode(on ? FOCUS_THEME : null);
+  holdFunMode('focus', on ? FOCUS_THEME : null);
   document.dispatchEvent(new CustomEvent('orc:focus-mode', { detail: { on } }));
 }
 
@@ -32,7 +32,7 @@ export function setFocusMode(on) {
 }
 
 // The boot script set the attribute; hold the theme so nothing repaints over it.
-if (focusModeOn()) holdFunMode(FOCUS_THEME);
+if (focusModeOn()) holdFunMode('focus', FOCUS_THEME);
 document.getElementById('focus-mode-exit')?.addEventListener('click', () => setFocusMode(false));
 window.addEventListener('storage', event => {
   if (event.key === FOCUS_KEY) {

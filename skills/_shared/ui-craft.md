@@ -53,3 +53,20 @@ showing it to the user. Fix and re-capture once if any point fails:
    tokens match adjacent UI.
 4. **Visual weight:** new controls stay as quiet as their neighbors.
 5. **Honest medium:** the picture fairly represents the real build.
+
+## 6. Past corrections, before Ship
+
+A build tries these on the screen it changed, in the browser pass it already
+makes, three minutes at most:
+
+1. A button goes once its job is done, and nothing shows before it has
+   something to say.
+2. What should be there is there without a reload.
+3. It lines up with its neighbours.
+4. Labels, icons, dates and order say what they are.
+5. What opens folds from its whole header, and a reload keeps what was ticked,
+   closed or sized.
+6. The obvious next action is on the same screen, by mouse and keyboard.
+
+Fix what fails, then record it: `orc-check pass past-corrections --run-dir
+"$RUN_DIR" --label "Past corrections" --detail "7 checked, 1 fixed: <what>"`.

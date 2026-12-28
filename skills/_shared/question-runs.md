@@ -1,13 +1,10 @@
 # Shared informational question runs
 
-Apply this contract before project setup, Clarification, Plan, any branch or
-worktree, phase dispatch, or external write.
+Classify before setup, dispatch or writes.
 
 ## Classification
 
-Classify a request as informational only when read-only evidence can answer the
-whole request (explaining, summarizing, comparing, locating, inspecting,
-reporting). A question mark alone does not qualify.
+Only classify as informational when read-only evidence answers the entire request.
 
 Any requested repository, configuration, branch, run-state, document, ticket,
 comment, message, deployment, or other external mutation selects the change
@@ -16,8 +13,7 @@ Exception: an Orc setting the request asks to save with `orc-setting`
 (such as `orc-setting dev-server` or `orc-setting deploy-command`) stays informational. Save it before
 publishing and say what was saved; if it refuses because one is saved, say
 what you would change and ask.
-When intent is genuinely uncertain, use normal Clarification; never use the
-informational path to avoid lifecycle safeguards. Source resolution may read
+Use Clarification for uncertain intent. Source resolution may read
 Linear, Sentry, Notion, Git, and repository evidence; defer every side effect
 until classification finishes and preserve entry mode for provenance.
 
@@ -45,6 +41,11 @@ never on claude.ai.
 
 When the question asks whether a run, ticket, or plan is done, shape the answer
 as the asks table in [asks-table.md](asks-table.md).
+
+When recommending one change you can perform, state its scope and effect, then offer these replies, even alongside manual instructions and in follow-ups. Chat turns each quoted reply into a button. Skip completed work, unresolved choices and dedicated approval gates.
+
+- When asked for one idea: `Say "Do it for me" or "Suggest another idea".` Each request for another idea gets a different one under the same constraints, with both replies again and no changes.
+- Otherwise: `Say "Do it for me".`
 
 The terminal stop gives the whole answer in the reply itself: the same content
 as `answer.md`, not a summary of it. Do not link `answer.md` or print its

@@ -5,7 +5,12 @@
 import {
   vaultBuildEndedLine, vaultBuildSource, vaultKeepDraft, vaultLink, vaultMode, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPageUrl, vaultQueue, vaultReadDraft, vaultToolLabel, vaultTrustsLink,
   VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer,
+  VAULT_COMPOSE_PRESS, vaultCompose,
 } from './vault-helpers.js';
+import { liveEventsConnected, onLiveEvent, startLiveEvents } from '/js/live-events.js';
+// Orc's own screens open a window through desktop-windows.js, which needs
+// Orc's shell around it.
+import { desktopWindowBridge } from '/js/shortcuts.js';
 
 const slug = document.body.dataset.vault;
 const root = document.getElementById('vault-app');
@@ -26,6 +31,10 @@ let generation = 0;
 let shownAway = '';
 let boxShown = false;
 let pageToldAs = '';
+// The live data as last read, undefined until it changes.
+let live;
+let liveRequest = 0;
+let composing = false;
 // When this app itself last saw a tap or key, and when each page window said
 // it had loaded, for vaultPageGesture.
 let ownInputAt = -Infinity;
@@ -88,7 +97,10 @@ async function load() {
 function schedule() {
   clearTimeout(pollTimer);
   if (document.hidden) return;
-  pollTimer = setTimeout(load, building() ? BUILD_POLL_MS : IDLE_POLL_MS);
+  pollTimer = setTimeout(() => {
+    load();
+    if (!liveEventsConnected()) readLive();
+  }, building() ? BUILD_POLL_MS : IDLE_POLL_MS);
 }
 
 // A poll that left before a change did must not put the older answer back.
@@ -154,7 +166,7 @@ function saidHtml() {
   if (askedLink) {
     body += `<div class="vault-app-link" role="group" aria-labelledby="vault-app-link-text">
       <p id="vault-app-link-text">Open <strong translate="no" title="${esc(askedLink.href)}">${esc(askedLink.label.length > LINK_LABEL_MAX ? `${askedLink.label.slice(0, LINK_LABEL_MAX - 1)}…` : askedLink.label)}</strong> from this page?</p>
-      <label><input type="checkbox" id="vault-app-link-always"> Always open links to <span translate="no">${esc(askedLink.host)}</span></label>
+      ${askedLink.own ? '' : `<label><input type="checkbox" id="vault-app-link-always"> Always open links to <span translate="no">${esc(askedLink.host)}</span></label>`}
       <span class="vault-app-buttons">
         <button type="button" data-link="drop">Not now</button>
         <button type="button" class="is-primary" data-link="open">Open</button>
@@ -379,6 +391,45 @@ function tellPages() {
   for (const target of pageWindows()) tellPage(target);
 }
 
+// The live data Orc keeps for this page (page-script.js's orcVault.live). The
+// page opened with it, so it is read again only when Orc says it changed.
+async function readLive() {
+  const turn = ++liveRequest;
+  const result = await call('/live');
+  if (turn !== liveRequest || !result.ok) return;
+  live = result.data.live ?? null;
+  for (const target of pageWindows()) tellLive(target);
+}
+
+function tellLive(target) {
+  if (live !== undefined) try { target.postMessage({ orcVaultLive: live }, '*'); } catch {}
+}
+
+// A page's live item opens New conversation, on the same fresh press an ask needs.
+async function composeFromPage(asked, source, pressed) {
+  const reply = error => { try { source.postMessage(vaultPageAnswer(asked.id, error), '*'); } catch {} };
+  if (!pressed) {
+    reply(VAULT_COMPOSE_PRESS);
+    return;
+  }
+  // One press opens one window, however often the page asks.
+  if (composing) {
+    reply('Orc is still opening the last one. Try again in a moment.');
+    return;
+  }
+  composing = true;
+  const { error, blocked } = await vaultCompose(asked.compose, {
+    post: id => call('/compose', { id }),
+    openNative: desktopWindowBridge() ? url => desktopWindowBridge().postMessage({ action: 'open', url: new URL(url, location.origin).href }) : null,
+  });
+  setTimeout(() => { composing = false; }, 1000);
+  if (blocked) {
+    askedLink = { href: new URL(blocked, location.origin).href, label: 'New conversation', own: true };
+    render();
+  }
+  reply(error);
+}
+
 // As on Orc's Vaults screen: the page's script could send an ask with nobody
 // there, so one goes through only while a tap or key of the user's is fresh,
 // and every ask is answered.
@@ -388,13 +439,19 @@ async function answerPage(asked, source) {
     pageShownAt.set(source, now);
     tellMode(source);
     tellPage(source);
+    tellLive(source);
+    return;
+  }
+  const pressed = vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - ownInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) });
+  if (asked.compose !== undefined) {
+    composeFromPage(asked, source, pressed);
     return;
   }
   const reply = (error = '') => {
     if (error) tellPage(source, error);
     if (asked.id !== undefined) try { source.postMessage(vaultPageAnswer(asked.id, error), '*'); } catch {}
   };
-  if (!vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - ownInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) })) {
+  if (!pressed) {
     reply('Orc builds what this page sends only straight after you tap a button or press a key in it. Try it again.');
     return;
   }
@@ -474,5 +531,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(pollTimer);
   else load();
 });
+onLiveEvent('vault-live', event => { if (event.slug === slug) readLive(); });
+// What was sent while the stream was down is gone, so ask once it is back.
+onLiveEvent('state', ({ reopened }) => { if (reopened) readLive(); });
+startLiveEvents();
 
 load();

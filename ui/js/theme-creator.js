@@ -1,6 +1,6 @@
 // The theme creator (#new-theme): three steps over the whole window that say
 // what a theme should look like and include, then start the run that builds it.
-import { $, esc, holdInert, toast } from './core.js';
+import { $, esc, holdInert, repeatPressGuard, toast } from './core.js';
 import { fetchConfigData } from './config-data.js';
 import { launchAttempts } from './launch-attempts.js';
 import { agentAccountsMap } from './launch-options.js';
@@ -98,8 +98,8 @@ const viewHtml = () => `<header class="tc-top">
       <h2 id="tc-include-title" tabindex="-1">What should it include?</h2>
       <p class="tc-lead">Colours, type and an icon always come with it. These two take the run longer.</p>
       ${includeHtml({ field: 'sendOffs', title: 'Send-offs', label: 'Include send-offs', picture: 'send-offs',
-    text: 'Full-screen scenes with orcs dressed for your theme, played when you merge or open a PR if send-offs are on in Settings. Shown: Lantern Festival’s merge.',
-    alt: 'Two orcs in a river boat hold up a lantern as a koi leaps over them' })}
+    text: 'Full-screen scenes with orcs dressed for your theme, played when you merge or open a PR if send-offs are on in Settings. Shown: Alpenglow’s merge.',
+    alt: 'An orc waves from a red steam train crossing a viaduct under a full moon' })}
       ${includeHtml({ field: 'scene', title: 'Agent scene on the new prompt screen', label: 'Add an agent scene', picture: 'agent-scene',
     text: 'A scene under the prompt box that grows as agents start work and reacts to what they do, like the Bricks workshop shown here.',
     alt: 'A brick-built workshop where small orcs work at benches' })}
@@ -228,6 +228,7 @@ export function showThemeCreator({ cameFrom, openChat }) {
     if (draft.step === LAST) { drawSummary(); mountModels(); }
     syncButtons();
   };
+  const focusStep = () => steps[draft.step].querySelector('h2').focus({ preventScroll: true });
   const go = step => {
     closeRepeat?.();
     say();
@@ -235,7 +236,7 @@ export function showThemeCreator({ cameFrom, openChat }) {
     save();
     drawStep();
     q('[data-tc-body]').scrollTop = 0;
-    steps[step].querySelector('h2').focus({ preventScroll: true });
+    focusStep();
   };
   const close = () => { location.hash = cameFrom || 'settings/visuals'; };
 
@@ -320,9 +321,13 @@ export function showThemeCreator({ cameFrom, openChat }) {
     }
   };
 
+  const repeatedStep = repeatPressGuard(view, signal);
   view.addEventListener('click', event => {
     const target = event.target.closest('button, orc-button');
     if (!target || target.hasAttribute('disabled')) return;
+    // Next becomes Build in place. A double-click belongs to the step it
+    // started on. Don't launch or leave Enter pointing at the new button.
+    if ((target === next || target === back) && repeatedStep(event)) return focusStep();
     if (target.matches('[data-tc-close]')) close();
     else if (target.matches('[data-tc-back]')) go(draft.step - 1);
     else if (target.matches('[data-tc-next]')) { if (draft.step === LAST) build(); else go(draft.step + 1); }

@@ -1,8 +1,8 @@
-// Servers › Logs: every dev server Orc knows about on the left, grouped by
+// Server logs: every dev server Orc knows about on the left, grouped by
 // project, and the picked one's output on the right, following new lines as
-// they arrive. A server's logs come from the Servers snapshot; the text from
+// they arrive. A server's logs come from /api/servers; the text from
 // /api/servers/log, which takes only the source's id.
-import { $, announce, esc, toast } from './core.js';
+import { $, announce, esc, showMainView, toast } from './core.js';
 import { revealInFinder, revealInFileManagerLabel } from './finder.js';
 
 const LIST_POLL_MS = 5000;
@@ -19,13 +19,10 @@ const STATE_WORDS = { running: 'Running', failed: 'Failed to start', stopped: 'S
 const PROCESS_NAMES = { web: 'rails', mcp: 'MCP', http: 'MCP', hmr: 'hot reload' };
 const processName = label => PROCESS_NAMES[label] || label;
 
-// The logs the Servers snapshot names, one source per log, as
-// { id, group, title, sub, port, state, runId }. A project the user hid on
-// Servers stays out, as it does there.
+// The old dashboard's hidden projects still have reachable logs.
 export function serverLogSources(snapshot) {
   const sources = [];
   for (const project of snapshot?.projects || []) {
-    if (project.hidden) continue;
     const { main } = project;
     const mainLogs = Array.isArray(main?.logs) ? main.logs : [];
     for (const log of mainLogs) {
@@ -81,11 +78,10 @@ export function logsSummary(sources) {
 }
 // END TESTABLE: server log sources
 
-export const serverLogsHref = id => `#servers/logs/${encodeURIComponent(id)}`;
-export const runLogsHref = runId => `#servers/logs/run/${encodeURIComponent(runId)}`;
+const serverLogsHref = id => `#servers/logs/${encodeURIComponent(id)}`;
 
 let active = false;
-// True once the first Servers snapshot has arrived, so the page does not call
+// True once the first snapshot has arrived, so the page does not call
 // itself empty while it is still loading.
 let loaded = false;
 let sources = [];
@@ -93,6 +89,7 @@ let wanted = null;
 let current = null;
 let offset = null;
 let lineCount = 0;
+let pausedAt = 0;
 let following = true;
 let query = '';
 let listTimer = 0;
@@ -155,24 +152,33 @@ function paneHead() {
 function setStatus() {
   const status = $('server-logs-status');
   if (!status) return;
-  const dot = `<orc-status-dot tone="${following && current?.state === 'running' ? 'green' : 'muted'}"></orc-status-dot>`;
+  const footer = status.parentElement;
+  footer.hidden = !current || !!$('server-logs-text').dataset.message;
+  if (footer.hidden) return;
+  footer.querySelector('orc-status-dot').setAttribute('tone', following && current.state === 'running' ? 'green' : 'muted');
+  $('server-logs-latest').hidden = following || offset === null;
   const lines = `${lineCount.toLocaleString()} line${lineCount === 1 ? '' : 's'}`;
-  const words = !current ? '' : offset === null ? 'Reading…'
-    : following ? `Following new output · ${lines}` : `Paused while you read · ${lines}`;
-  status.innerHTML = current ? `${dot}${esc(words)}` : '';
+  const added = lineCount - pausedAt;
+  const words = offset === null ? 'Reading…'
+    : following ? `Following new output · ${lines}`
+    : added ? `Paused · ${added.toLocaleString()} new line${added === 1 ? '' : 's'} · ${lineCount.toLocaleString()} total`
+    : `Paused while you read · ${lines}`;
+  if (status.textContent !== words) status.textContent = words;
 }
 
 const atBottom = pre => pre.scrollHeight - pre.scrollTop - pre.clientHeight <= BOTTOM_SLACK;
 
 function setFollowing(on) {
+  if (following && !on) pausedAt = lineCount;
   following = on;
   const toggle = $('server-logs-follow');
   if (toggle && toggle.checked !== on) toggle.checked = on;
   setStatus();
+  if (on) $('server-logs-text').scrollTop = $('server-logs-text').scrollHeight;
 }
 
 function countLines(text) {
-  let count = 0;
+  let count = text && !text.endsWith('\n') ? 1 : 0;
   for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) count++;
   return count;
 }
@@ -184,13 +190,16 @@ function showText(text, reset) {
   if (reset) {
     pre.textContent = text;
     lineCount = countLines(text);
+    pausedAt = lineCount;
   } else if (text) {
+    // A line split across polls already counted when its first part arrived.
+    if (pre.lastChild && !pre.lastChild.data.endsWith('\n')) lineCount--;
     pre.append(text);
     lineCount += countLines(text);
   }
   if (following && lineCount > KEEP_LINES) {
     const all = pre.textContent.split('\n');
-    pre.textContent = all.slice(-KEEP_LINES - 1).join('\n');
+    pre.textContent = all.slice(lineCount - KEEP_LINES).join('\n');
     lineCount = KEEP_LINES;
   }
   if (!pre.textContent) pre.dataset.empty = 'true'; else delete pre.dataset.empty;
@@ -214,6 +223,7 @@ async function readLog() {
       $('server-logs-text').dataset.empty = 'true';
       $('server-logs-text').dataset.message = body.error || 'Could not read this log.';
       offset = null;
+      setStatus();
     } else {
       delete $('server-logs-text').dataset.message;
       offset = body.offset;
@@ -279,16 +289,13 @@ async function refreshList() {
 function build(view) {
   const section = document.createElement('div');
   section.id = 'server-logs';
-  section.className = 'servers-wrap server-logs-wrap';
   section.innerHTML = `<header class="servers-header"><div>
-      <p class="server-logs-crumb"><a href="#servers">Servers</a> <span aria-hidden="true">›</span> Logs</p>
       <h2 id="server-logs-heading" tabindex="-1">Server logs</h2><p id="server-logs-summary" class="servers-note"></p></div>
-    <div class="servers-header-actions"><label class="servers-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="server-logs-search" type="search" placeholder="Search servers…" aria-label="Search servers" autocomplete="off" spellcheck="false"></label></div></header>
+    <label class="servers-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="server-logs-search" type="search" placeholder="Search servers…" aria-label="Search servers" autocomplete="off" spellcheck="false"></label></header>
     <p id="server-logs-error" class="servers-note" role="status"></p>
-    <section id="server-logs-none" class="servers-section servers-empty-state" aria-labelledby="server-logs-none-title" hidden>
-      <div class="servers-empty-lead"><div><h3 id="server-logs-none-title">No server logs yet</h3>
-        <p>A dev server's output is kept here from the moment it starts, so you can still read it after it stops. Start one from Servers and it joins this list.</p></div>
-        <a class="settings-btn-inline servers-primary" href="#servers">Open Servers</a></div>
+    <section id="server-logs-none" aria-labelledby="server-logs-none-title" hidden>
+      <h3 id="server-logs-none-title">No server logs yet</h3>
+      <p>Start a dev server from a run or <a href="#settings/projects">project settings</a>. Orc keeps its output here so you can still read it after it stops.</p>
     </section>
     <div id="server-logs-grid" class="server-logs-grid">
       <nav id="server-logs-list" class="server-logs-list" aria-label="Servers with logs"></nav>
@@ -298,7 +305,10 @@ function build(view) {
             <button type="button" id="server-logs-copy" class="settings-btn-inline">Copy</button>
             <button type="button" id="server-logs-reveal" class="settings-btn-inline">${esc(revealInFileManagerLabel())}</button></div></div>
         <pre id="server-logs-text" class="server-logs-text" tabindex="0" aria-label="Server output" data-empty="true"></pre>
-        <div id="server-logs-status" class="server-logs-status" role="status"></div>
+        <div class="server-logs-status" hidden>
+          <orc-status-dot tone="muted"></orc-status-dot><span id="server-logs-status" role="status"></span>
+          <button type="button" id="server-logs-latest" class="settings-btn-inline" hidden>Jump to latest</button>
+        </div>
       </section></div>`;
   view.append(section);
   $('server-logs-list').addEventListener('click', event => {
@@ -317,7 +327,10 @@ function build(view) {
   });
   $('server-logs-follow').addEventListener('change', event => {
     setFollowing(!!event.detail?.checked);
-    if (following) $('server-logs-text').scrollTop = $('server-logs-text').scrollHeight;
+  });
+  $('server-logs-latest').addEventListener('click', () => {
+    setFollowing(true);
+    $('server-logs-text').focus({ preventScroll: true });
   });
   $('server-logs-text').addEventListener('scroll', event => {
     const bottom = atBottom(event.target);
@@ -337,11 +350,12 @@ function build(view) {
   });
 }
 
-// `rest` is what follows `servers/logs/` in the address: a source id, or
-// `run/<run id>`, or nothing.
-export function showServerLogs(view, rest) {
+export function showServerLogs(hash) {
+  showMainView('servers-view');
+  const view = $('servers-view');
   if (!$('server-logs')) build(view);
-  $('server-logs').hidden = false;
+  // A source id, `run/<run id>`, or nothing.
+  const rest = hash.slice('servers/logs/'.length);
   try {
     wanted = rest ? decodeURIComponent(rest) : null;
   } catch {
@@ -367,13 +381,19 @@ export function hideServerLogs() {
   clearTimeout(logTimer);
   listRequest?.abort();
   listRequest = null;
-  readToken++;
-  current = null;
-  offset = null;
-  const section = $('server-logs');
-  if (section) section.hidden = true;
+  $('servers-view').hidden = true;
+  // A server started since this visit won't be in the old list. Let the
+  // fresh snapshot resolve the next link before falling back to another log.
+  sources = [];
+  loaded = false;
+  query = $('server-logs-search').value = '';
+  pick(null);
 }
 
+window.addEventListener('pagehide', hideServerLogs);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && location.hash.startsWith('#servers/logs')) showServerLogs(location.hash.slice(1));
+});
 document.addEventListener('visibilitychange', () => {
   if (!active) return;
   clearTimeout(listTimer);

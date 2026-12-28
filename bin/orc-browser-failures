@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Check and maintain the list of browser specs known to fail or flake on main.
+"""Check and maintain the list of tests known to fail or flake on main.
+
+It holds browser specs and Python test files. An entry can name the systems it
+applies to, and is ignored on every other one.
 
 Usage:
   orc-browser-failures [list] [--json] [--file PATH] [--records PATH]
   orc-browser-failures check [--json] [--file PATH] [--records PATH] [--] <target>...
   orc-browser-failures check-report <report.json> [--changed-base REF] [--failed-run] [--json]
+  orc-browser-failures check-log <test_file.py> <log> [--changed-base REF]
   orc-browser-failures add <spec> --kind <fail|flake> --reason <text> [--test <title> ...]
+                       [--platform <darwin|linux|win32> ...]
   orc-browser-failures remove <spec> [--file PATH]
   orc-browser-failures sync [--dry-run] [--json] [--file PATH] [--records PATH]
 
@@ -31,16 +36,38 @@ EXIT_USAGE = 2
 SCHEMA_VERSION = 1
 CLEAR_STREAK = 3
 KINDS = ("fail", "flake")
+PLATFORMS = ("darwin", "linux", "win32")
 DEFAULT_REL_FILE = "tests/known-browser-failures.json"
 DEFAULT_ABOUT = (
-    "Browser specs known to fail or flake on main; bin/orc-browser-failures and "
-    "bin/test check failures against this list instead of rerunning Playwright at "
-    "the base commit."
+    "Browser specs and Python tests known to fail or flake on main; "
+    "bin/orc-browser-failures and bin/test check failures against this list instead "
+    "of rerunning them at the base commit. An entry with platforms applies only on "
+    "those systems."
 )
 # How tests/e2e/fixtures.js starts the reason it gives for these skips.
 NO_WEBKIT = "WebKit is not installed"
 LINE_COL_SUFFIX = re.compile(r"(?::\d+){1,2}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PYTHON_TEST = re.compile(r"tests/test_\w+\.py")
+# "FAIL: test_name (module.Class.test_name) (subtest)", where an older Python
+# leaves the method out of the brackets.
+PYTHON_FAILURE = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([\w.]+)\)")
+PYTHON_COUNT = re.compile(r"\b(failures|errors|unexpected successes)=(\d+)")
+
+
+def this_platform() -> str:
+    """This system as sys.platform names it; ORC_TEST_PLATFORM (uname) wins, as in bin/test."""
+    return (os.environ.get("ORC_TEST_PLATFORM") or sys.platform).lower()
+
+
+def applies(entry: dict, platform: str) -> bool:
+    return platform in entry.get("platforms", (platform,))
+
+
+def overlap(one: dict, other: dict) -> bool:
+    """Whether two entries for one spec could both apply on some system."""
+    return one["spec"] == other["spec"] and bool(
+        set(one.get("platforms", PLATFORMS)) & set(other.get("platforms", PLATFORMS)))
 
 
 class UsageError(Exception):
@@ -102,7 +129,7 @@ def normalize_spec_path(raw: str, root: Path | None = None) -> str:
     text = raw.strip().replace("\\", "/")
     text = LINE_COL_SUFFIX.sub("", text).strip()
     if not text:
-        raise UsageError("empty browser spec path")
+        raise UsageError("empty test path")
     if root is not None and text.startswith("/"):
         try:
             rel = Path(text).resolve().relative_to(root.resolve())
@@ -114,8 +141,10 @@ def normalize_spec_path(raw: str, root: Path | None = None) -> str:
     text = re.sub(r"/+", "/", text)
     if "/" not in text and text.endswith(".spec.js"):
         text = f"tests/e2e/{text}"
+    if PYTHON_TEST.fullmatch(text):
+        return text
     if not text.endswith(".spec.js") or text.startswith("/") or ".." in text.split("/"):
-        raise UsageError(f"invalid browser spec path: {raw}")
+        raise UsageError(f"not a browser spec or a tests/test_*.py file: {raw}")
     return text
 
 
@@ -166,6 +195,11 @@ def validate_entry(raw: object, index: int) -> dict:
         cleaned = sorted(dict.fromkeys(t.strip() for t in tests))
         if cleaned:
             entry["tests"] = cleaned
+    if "platforms" in raw:
+        platforms = raw["platforms"]
+        if not isinstance(platforms, list) or not platforms or any(p not in PLATFORMS for p in platforms):
+            raise UsageError(f"{label}.platforms must be a non-empty list of {', '.join(PLATFORMS)}")
+        entry["platforms"] = sorted(set(platforms))
     return entry
 
 
@@ -183,13 +217,11 @@ def load_list_file(path: Path, required: bool) -> dict:
     specs_raw = data.get("specs")
     if not isinstance(specs_raw, list):
         raise UsageError(f"{path}: specs must be a list")
-    seen: set[str] = set()
-    specs = []
+    specs: list[dict] = []
     for index, item in enumerate(specs_raw):
         entry = validate_entry(item, index)
-        if entry["spec"] in seen:
+        if any(overlap(entry, other) for other in specs):
             raise UsageError(f"{path}: duplicate spec {entry['spec']}")
-        seen.add(entry["spec"])
         specs.append(entry)
     specs.sort(key=lambda item: item["spec"])
     about = data.get("about") if isinstance(data.get("about"), str) and data["about"].strip() else DEFAULT_ABOUT
@@ -206,7 +238,7 @@ def write_list_file(path: Path, data: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=".known-browser-failures.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
         os.replace(tmp_name, path)
     except Exception:
@@ -218,14 +250,16 @@ def write_list_file(path: Path, data: dict) -> None:
 
 
 def main_commits(root: Path) -> set[str]:
+    # Main here and main on GitHub move separately, and a branch may start at either.
+    commits: set[str] = set()
     for ref in ("refs/remotes/origin/main", "refs/heads/main"):
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-list", "--max-count=300", ref],
             text=True, capture_output=True, env=git_env(),
         )
         if proc.returncode == 0:
-            return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-    return set()
+            commits.update(proc.stdout.split())
+    return commits
 
 
 def read_clean_main_history(root: Path, records_path: Path | None) -> tuple[dict[str, dict], dict[str, int]]:
@@ -312,8 +346,10 @@ def read_clean_main_history(root: Path, records_path: Path | None) -> tuple[dict
 
 def merged_entries(tracked: list[dict], observed: dict[str, dict]) -> dict[str, dict]:
     by_spec: dict[str, dict] = {}
+    platform = this_platform()
     for entry in tracked:
-        by_spec[entry["spec"]] = {**entry, "source": "tracked"}
+        if applies(entry, platform):
+            by_spec[entry["spec"]] = {**entry, "source": "tracked"}
     for spec, entry in observed.items():
         if spec not in by_spec:
             by_spec[spec] = dict(entry)
@@ -379,23 +415,21 @@ def changed_specs_since(root: Path, base_ref: str | None) -> set[str]:
     )
     compare = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else resolved_ref
     diff = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", compare, "--", "tests/e2e"],
+        ["git", "-C", str(root), "diff", "--name-only", compare, "--", "tests"],
         text=True, capture_output=True, env=git_env(),
     )
     others = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "--", "tests/e2e"],
+        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "--", "tests"],
         text=True, capture_output=True, env=git_env(),
     )
     specs: set[str] = set()
     for out in (diff.stdout if diff.returncode == 0 else "",
                 others.stdout if others.returncode == 0 else ""):
         for line in out.splitlines():
-            line = line.strip()
-            if line.endswith(".spec.js"):
-                try:
-                    specs.add(normalize_spec_path(line, root=root))
-                except UsageError:
-                    pass
+            try:
+                specs.add(normalize_spec_path(line, root=root))
+            except UsageError:
+                pass
     return specs
 
 
@@ -412,6 +446,7 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
 
     total_tests = 0
     all_specs: set[str] = set()
+    exercised: set[str] = set()
     bad_specs: set[str] = set()
     failed_tests: list[dict] = []
     flaky_tests: list[dict] = []
@@ -439,9 +474,12 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
             except UsageError:
                 return None
 
-    def walk_suite(suite: dict, ancestors: list[str], inherited_file: str | None) -> None:
+    # A case that several specs share is written in a file of its own, which is no
+    # spec. It belongs to the outermost suite, the spec that ran it.
+    def walk_suite(suite: dict, ancestors: list[str], ran_by: str | None) -> None:
         nonlocal total_tests, no_webkit
-        suite_file = suite.get("file") if isinstance(suite.get("file"), str) else inherited_file
+        suite_file = suite.get("file") if isinstance(suite.get("file"), str) else None
+        ran_by = ran_by or resolve_spec(suite_file)
         title = suite.get("title") if isinstance(suite.get("title"), str) else ""
         next_ancestors = list(ancestors)
         if title and title != suite_file and not title.endswith(".spec.js"):
@@ -450,7 +488,8 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
         for spec_obj in suite.get("specs") or []:
             if not isinstance(spec_obj, dict):
                 continue
-            spec_path = resolve_spec(spec_obj.get("file") if isinstance(spec_obj.get("file"), str) else suite_file)
+            own_file = spec_obj.get("file") if isinstance(spec_obj.get("file"), str) else None
+            spec_path = resolve_spec(own_file) or ran_by
             if not spec_path:
                 continue
             all_specs.add(spec_path)
@@ -465,6 +504,8 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
                     continue
                 total_tests += 1
                 status = test_obj.get("status")
+                if status == "expected":
+                    exercised.add(spec_path)
                 results = test_obj.get("results") or []
                 for result in results:
                     if not isinstance(result, dict):
@@ -502,18 +543,20 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
 
         for child in suite.get("suites") or []:
             if isinstance(child, dict):
-                walk_suite(child, next_ancestors, suite_file)
+                walk_suite(child, next_ancestors, ran_by)
 
     for top_suite in report.get("suites") or []:
         if isinstance(top_suite, dict):
             walk_suite(top_suite, [], None)
 
     errors = report.get("errors") if isinstance(report.get("errors"), list) else []
-    passed_specs = sorted(all_specs - bad_specs - no_webkit_specs)
+    incomplete = all_specs if errors else no_webkit_specs | (all_specs - exercised - bad_specs)
+    passed_specs = sorted(all_specs - bad_specs - incomplete)
     workers = max(parallel_slots) + 1 if parallel_slots else config.get("workers")
     return {
         "totalTests": total_tests,
         "passedSpecs": passed_specs,
+        "incompleteSpecs": sorted(incomplete),
         "failedTests": failed_tests,
         "flakyTests": flaky_tests,
         "withoutWebKit": no_webkit,
@@ -523,21 +566,76 @@ def parse_playwright_report(report_path: Path, root: Path) -> dict:
     }
 
 
+def parse_unittest_log(log_path: Path) -> tuple[list[str], bool]:
+    """The titles a unittest log says failed, and whether they are all of them.
+
+    A process that crashed, or whose own output looks like a failure, does not
+    add up to the totals on its last line, so nothing in it can be waived.
+    """
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as error:
+        raise UsageError(f"cannot read {log_path}: {error}") from error
+    titles = []
+    verdict = ""
+    for line in lines:
+        match = PYTHON_FAILURE.match(line)
+        if match:
+            name, owner = match.groups()
+            suite = owner.removesuffix(f".{name}").rpartition(".")[2]
+            titles.append(f"{suite} › {name}")
+        elif line.startswith(("FAILED (", "OK")):
+            verdict = line
+        elif line.startswith("SPOT CHECK failed"):
+            # bin/test ran the file again below, and that try is the one it judges.
+            titles, verdict = [], ""
+    counts = {name: int(count) for name, count in PYTHON_COUNT.findall(verdict)}
+    whole = (bool(titles) and not counts.get("unexpected successes")
+             and counts.get("failures", 0) + counts.get("errors", 0) == len(titles))
+    return list(dict.fromkeys(titles)), whole
+
+
+def cmd_check_log(args: argparse.Namespace, root: Path) -> int:
+    list_path, required = resolve_list_path(root, args.file)
+    entries = merged_entries(load_list_file(list_path, required=required)["specs"], {})
+    spec = normalize_spec_path(args.spec, root=root)
+    titles, whole = parse_unittest_log(Path(args.log))
+    modified = spec in changed_specs_since(root, args.changed_base)
+    unlisted = 0
+    for title in titles:
+        verdict, entry = match_failure(entries, spec, [title])
+        if verdict == "known" and entry and not modified:
+            print(f"KNOWN MAIN FAILURE {spec} › {title} ({entry['kind']}: {entry['reason']})")
+        else:
+            unlisted += 1
+            print(f"UNLISTED FAILURE {spec} › {title} "
+                  f"({'test file modified against base' if modified else 'unlisted on main'})")
+    if not whole:
+        print(f"RUNNER FAILURE {spec} did not end with a count of the failures it printed")
+    return EXIT_OK if whole and not unlisted else EXIT_UNLISTED
+
+
 def cmd_list(args: argparse.Namespace, root: Path, common: Path | None) -> int:
     list_path, required = resolve_list_path(root, args.file)
     records_path = resolve_records_path(common, args.records, args.no_records)
     tracked = load_list_file(list_path, required=required)
     observed, _ = read_clean_main_history(root, records_path)
     entries = list(merged_entries(tracked["specs"], observed).values())
+    platform = this_platform()
+    elsewhere = [{**item, "source": "tracked"} for item in tracked["specs"] if not applies(item, platform)]
+    if args.all_platforms:
+        entries = sorted([*entries, *elsewhere], key=lambda item: item["spec"])
     if args.json:
         print(json.dumps({"schema": SCHEMA_VERSION, "file": str(list_path), "specs": entries}, indent=2))
         return EXIT_OK
     if not entries:
-        print("No known main browser failures.")
-        return EXIT_OK
+        print(f"No known main failures on {platform}.")
     for entry in entries:
         scope = f" [{', '.join(entry['tests'])}]" if entry.get("tests") else ""
-        print(f"{entry['spec']}{scope} ({entry['kind']}, {entry['source']}, {entry['recordedAt']}): {entry['reason']}")
+        systems = f", {'/'.join(entry['platforms'])} only" if entry.get("platforms") else ""
+        print(f"{entry['spec']}{scope} ({entry['kind']}, {entry['source']}, {entry['recordedAt']}{systems}): {entry['reason']}")
+    if elsewhere and not args.all_platforms:
+        print(f"{len(elsewhere)} more for other systems (--all-platforms lists them)")
     return EXIT_OK
 
 
@@ -632,6 +730,7 @@ def cmd_check_report(args: argparse.Namespace, root: Path, common: Path | None) 
         "schema": SCHEMA_VERSION,
         "totalTests": parsed["totalTests"],
         "passedSpecs": parsed["passedSpecs"],
+        "incompleteSpecs": parsed["incompleteSpecs"],
         "failedTests": [{"spec": f["spec"], "title": f["title"]} for f in parsed["failedTests"]],
         "flakyTests": [{"spec": f["spec"], "title": f["title"]} for f in parsed["flakyTests"]],
         "knownFailures": known_failures,
@@ -676,8 +775,10 @@ def cmd_add(args: argparse.Namespace, root: Path) -> int:
     }
     if args.tests:
         raw_entry["tests"] = args.tests
+    if args.platforms:
+        raw_entry["platforms"] = args.platforms
     entry = validate_entry(raw_entry, 0)
-    kept = [item for item in data["specs"] if item["spec"] != spec]
+    kept = [item for item in data["specs"] if not overlap(item, entry)]
     kept.append(entry)
     data["specs"] = sorted(kept, key=lambda item: item["spec"])
     write_list_file(list_path, data)
@@ -710,18 +811,25 @@ def cmd_sync(args: argparse.Namespace, root: Path, common: Path | None) -> int:
     data = load_list_file(list_path, required=required and list_path.exists())
     observed, streaks = read_clean_main_history(root, records_path)
 
-    existing = {item["spec"]: item for item in data["specs"]}
+    # The records are this machine's, so they say nothing about an entry for
+    # another system, and what they add holds for this one alone.
+    platform = this_platform()
     added: list[str] = []
     removed: list[str] = []
     next_specs: list[dict] = []
 
-    for spec, item in existing.items():
-        if not (root / spec).is_file() or (spec not in observed and streaks.get(spec, 0) >= CLEAR_STREAK):
+    for item in data["specs"]:
+        spec = item["spec"]
+        cleared = applies(item, platform) and spec not in observed and streaks.get(spec, 0) >= CLEAR_STREAK
+        rest = [name for name in item.get("platforms", ()) if name != platform]
+        if cleared and rest:
+            item = {**item, "platforms": rest}
+        elif cleared or not (root / spec).is_file():
             removed.append(spec)
             continue
         next_specs.append(item)
 
-    kept_names = {item["spec"] for item in next_specs}
+    kept_names = {item["spec"] for item in next_specs if applies(item, platform)}
     for spec, obs in sorted(observed.items()):
         if spec in kept_names:
             continue
@@ -733,6 +841,8 @@ def cmd_sync(args: argparse.Namespace, root: Path, common: Path | None) -> int:
         }
         if obs.get("tests"):
             new_entry["tests"] = obs["tests"]
+        if platform in PLATFORMS:
+            new_entry["platforms"] = [platform]
         next_specs.append(validate_entry(new_entry, 0))
         added.append(spec)
 
@@ -770,8 +880,9 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument("--no-records", action="store_true", help="ignore clean-main test-records.jsonl")
         target.add_argument("--json", action="store_true", help="print JSON output")
 
-    p_list = sub.add_parser("list", help="list known main browser failures and flakes")
+    p_list = sub.add_parser("list", help="list known main failures and flakes")
     add_shared_read_flags(p_list)
+    p_list.add_argument("--all-platforms", action="store_true", help="include entries for other systems")
 
     p_check = sub.add_parser("check", help="check whether failing specs/tests are known on main")
     add_shared_read_flags(p_check)
@@ -787,15 +898,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--summary-out", help="also write compact JSON summary to PATH")
     p_report.add_argument("report", help="Playwright JSON report path")
 
-    p_add = sub.add_parser("add", help="record a known main browser failure or flake")
+    p_log = sub.add_parser("check-log", help="check a Python test file's unittest log against known main failures")
+    p_log.add_argument("--file", help=f"known-failures JSON path (default {DEFAULT_REL_FILE})")
+    p_log.add_argument("--changed-base", help="git base ref; a test file in the diff is never waived")
+    p_log.add_argument("spec", help="test file path (e.g. tests/test_foo.py)")
+    p_log.add_argument("log", help="what python3 -m unittest printed")
+
+    p_add = sub.add_parser("add", help="record a known main failure or flake")
     p_add.add_argument("--file", help=f"known-failures JSON path (default {DEFAULT_REL_FILE})")
     p_add.add_argument("--kind", choices=KINDS, required=True, help="fail or flake")
     p_add.add_argument("--reason", required=True, help="why the spec fails or flakes on main")
     p_add.add_argument("--test", dest="tests", action="append", help="specific failing test title (repeatable)")
+    p_add.add_argument("--platform", dest="platforms", action="append", choices=PLATFORMS,
+                       help="system it fails on (repeatable; every system when omitted)")
     p_add.add_argument("--recorded-at", help="YYYY-MM-DD date (defaults to today UTC)")
     p_add.add_argument("--allow-missing", action="store_true", help="allow recording a spec path not on disk")
     p_add.add_argument("--json", action="store_true", help="print JSON output")
-    p_add.add_argument("spec", help="browser spec path (e.g. tests/e2e/foo.spec.js)")
+    p_add.add_argument("spec", help="spec or test file path (e.g. tests/e2e/foo.spec.js or tests/test_foo.py)")
 
     p_remove = sub.add_parser("remove", help="remove a spec from the known failures list")
     p_remove.add_argument("--file", help=f"known-failures JSON path (default {DEFAULT_REL_FILE})")
@@ -811,7 +930,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def normalize_argv(argv: list[str]) -> list[str]:
-    known_commands = {"list", "check", "check-report", "add", "remove", "sync"}
+    known_commands = {"list", "check", "check-report", "check-log", "add", "remove", "sync"}
     idx = 0
     while idx < len(argv):
         tok = argv[idx]
@@ -845,6 +964,8 @@ def main(argv: list[str]) -> int:
             return cmd_check(args, root, common)
         if cmd == "check-report":
             return cmd_check_report(args, root, common)
+        if cmd == "check-log":
+            return cmd_check_log(args, root)
         if cmd == "add":
             return cmd_add(args, root)
         if cmd == "remove":

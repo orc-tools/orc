@@ -44,7 +44,7 @@ function mcpTableHtml(rows, name) {
   const fits = row => mcpRecord(row) && Object.keys(row).length === columns.length
     && columns.every(key => Object.hasOwn(row, key) && mcpScalar(row[key]));
   if (!rows.every(fits)) return '';
-  return `<div class="mcp-data-scroll"><table class="mcp-data-table">
+  return `<div class="mcp-data-scroll" tabindex="0" role="region" aria-label="Result table"><table class="mcp-data-table">
     <caption${name ? '' : ' class="sr-only"'}>${mcpEsc(name || 'Result rows')}</caption>
     <thead><tr>${columns.map(key => `<th scope="col">${mcpEsc(key)}</th>`).join('')}</tr></thead>
     <tbody>${rows.map(row => `<tr>${columns.map(key => `<td>${mcpScalarHtml(row[key])}</td>`).join('')}</tr>`).join('')}</tbody>

@@ -51,10 +51,6 @@ export function isModuleImportError(error) {
   return MODULE_IMPORT_ERROR_RE.test(String(error.message || ''));
 }
 
-export function isUiBuildStale() {
-  return uiBuildStale;
-}
-
 export function observeServerBuild(headers, { isApp = false, revealDelayMs = 5000 } = {}) {
   const instance = window.ORC_INSTANCE;
   const build = readHeader(headers, 'X-Orc-Build');

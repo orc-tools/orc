@@ -94,8 +94,9 @@ def effective_args(args, cwd, config_dir=None, managed_dirs=MANAGED_DIRS):
 
 
 # Orc's own run helpers, as {helper: subcommands}. Each one writes only the
-# run's folder under ~/.orc/runs, the run's worktree or a local gate, and
-# sends nothing off this machine. An empty tuple allows any arguments, so only
+# run's folder under ~/.orc/runs, the run's worktree or a local gate.
+# Review and init also send the scoped change to the run's existing provider
+# for a separate, tool-free review. An empty tuple allows any arguments, so only
 # a helper that never runs a supplied command, pushes, posts or merges takes
 # one. Delivery helpers (orc-pr, orc-merge-main, orc-pr-replies, orc-pr-review,
 # orc-bring-to-main, orc-record-delivery) are never listed: auto mode keeps
@@ -113,6 +114,7 @@ LOCAL_HELPERS = {
     "orc-handoff": ("status", "checkpoint"),
     "orc-lanes": ("status", "validate"),
     "orc-local-review": ("init", "scope", "publish", "close"),
+    "orc-locate-ui": (),
     "orc-manual-step": (),
     "orc-phase-handoff": ("start", "claim", "complete"),
     "orc-plan-lint": (),
@@ -120,17 +122,21 @@ LOCAL_HELPERS = {
     "orc-pr-body-lint": (),
     "orc-publish-diagram": (),
     "orc-publish-question": (),
-    "orc-qa-steps": ("publish",),
+    "orc-qa-steps": ("list", "link", "publish"),
     "orc-record-model": (),
-    # Read-only inspection of other local runs; mutating subcommands stay judged.
-    "orc-run": ("list", "show"),
-    # Changes only chat_settings.SETTINGS, on this machine, with Undo.
-    "orc-setting": ("list", "set"),
+    "orc-remind": (),
+    # Read-only inspection and tool-free questions; mutating subcommands stay judged.
+    "orc-run": ("machines", "list", "show", "ask"),
+    # Only everyday settings and validated choices for the run's project, with Undo.
+    "orc-setting": ("list", "set", "project-choice"),
     "orc-ship-hold": (),
     # Reads git; --stamp writes only the run's shots/manifest.json.
     "orc-scratch": (),
     "orc-shots-stale": (),
     "orc-split-children": (),
+    # Runs only the commands the repository declares in .orc-merge.json, as
+    # orc-sync-main does.
+    "orc-regenerate": (),
     "orc-sync-main": (),
     "orc-test-select": (),
     "orc-ticket-evidence": ("validate",),
@@ -194,8 +200,7 @@ def helper_rules(root, config_dir=None, path=None):
               if _orc_on_path(call.split(" ", 1)[0], path)]
     release = Path(root).resolve()
     policy = catalog_policy(release)
-    helpers = {"orc-remember": release / "app-plugins" / "campaigns" / "orc-remember"}
-    helpers.update(getattr(policy, "local_helpers", lambda _root: {})(release))
+    helpers = getattr(policy, "local_helpers", lambda _root: {})(release)
     rules += ["Bash(%s *)" % name for name, target in helpers.items()
               if _helper_on_absolute_path(name, path) == target]
     return rules
@@ -221,10 +226,11 @@ def auto_mode_settings(args, root, runs_dir=None, config_dir=None):
                 "Orc Run Helpers: Running exactly these Orc helper commands, from %s or by "
                 "name, on this session's Orc run is a Local Operation: %s. Other subcommands "
                 "of the same helpers are not covered. They write the run's folder, its git worktree and "
-                "local Orc gates. `orc-delivery-authority review` validates local build evidence and opens "
-                "the Ship gate without contacting GitHub; it records a hand-off that Orc's own watchers "
-                "deliver only when Orc holds the user's server-recorded Ship choice, which is the user's "
-                "approval of that delivery. "
+                "local Orc gates. Review and init automatically send the review requirements, guidance, "
+                "diff and code excerpts (including local edits) to the run's selected provider and account "
+                "in a separate read-only session. "
+                "`orc-delivery-authority review` validates local build evidence and opens "
+                "the local Ship review gate without contacting GitHub or delivering anything on its own. "
                 "Does NOT cover %s, `orc-check run`, git push, gh pr or any other delivery, "
                 "which keep their usual review." % (bin_dir, names, ", ".join(DELIVERY_HELPERS)))],
         },

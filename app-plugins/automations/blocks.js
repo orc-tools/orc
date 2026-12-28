@@ -38,6 +38,8 @@ export function bindBlocks(root, {list, item, grip, tray, fixed = () => 0, scrol
   function lift(event) {
     held.on = true;
     const rect = held.source.getBoundingClientRect();
+    // A menu would cover the place its entry goes.
+    held.source.closest('orc-menu')?.close();
     held.dx = event.clientX - rect.left;
     held.dy = event.clientY - rect.top;
     const ghost = held.ghost = document.createElement('div');

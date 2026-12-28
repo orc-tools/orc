@@ -1,41 +1,45 @@
 # _shared/plain-language.md — plain-language contract for all Orc phases
 
-Every Orc skill applies this ISO 24495-1-inspired floor to user-facing prose:
-chat responses, `plan.mdx`, reports, `recap/recap.mdx`, `present/present.mdx`,
-and generated documents (PR bodies, tech docs). It does not apply to code or
-commit messages.
-
-This internal guidance adapts selected ASD-STE100 mechanics and does not claim ISO 24495-1 or ASD-STE100 compliance. Artifact-specific shape and evidence rules still win.
+Every Orc skill applies this ISO 24495-1-inspired guidance to chat responses,
+`plan.mdx`, reports, `recap/recap.mdx`, `present/present.mdx` and generated documents.
+It excludes code and commits and does not claim ISO 24495-1 or ASD-STE100 compliance.
+Artifact-specific shape and evidence rules still win.
 
 ## Reader outcomes
 
-**Relevant.** Write for the phase's reader and task; cut context another artifact owns.
+**Relevant.** Write for the phase's reader and task. Leave out context another artifact owns.
 
-**Findable.** Lead with outcome, required action, or verdict. Use clear headings and lists/tables only when they speed up scanning.
+**Findable.** Lead with the result. Use headings, lists or tables where helpful.
 
-**Understandable.** Prefer familiar words and focused paragraphs. Preserve exact quotes, literals, technical terms, file/API/tool names, commands, paths, URLs, code, commit types, artifact labels, and error strings; define unfamiliar terms.
+**Understandable.** Use familiar words and focused paragraphs. Preserve exact quotes, literals, technical terms, file/API/tool names, commands, paths, URLs, code, commit types, artifact labels and error strings. Define unfamiliar terms.
 
-**Usable.** State what changed, why it matters, and what the reader does next. Put conditions and caveats beside the action they affect. Distinguish success, failure, and skipped work.
+**Usable.** Explain the effect. Distinguish success, failure and skipped work. Put conditions and caveats beside the action they affect.
+
+### When work finishes
+
+Open answers, PR descriptions and no-diff summaries with what changed, who will notice and when. For internal changes, say what stays the same. In Chat recommend one specific action or say none is needed. Separate approval, queue, PR, merge and deployment. Only call verified changes live. Preserve gates, unresolved failures and pending steps.
+
+For experiments give attempts, finalists, baseline and measured differences. Identify rehearsals and inconclusive tests. If nothing improved, say what stayed live and recommend keeping it. Say when the reader can ignore the result.
 
 ## Attention support
 
-Shape required detail without diagnosing ADHD or altering evidence, approval, consent, or lifecycle authority. At an Orc stop, put the reader's action before supporting evidence. A rendered artifact does not narrate itself (neither restating its phase nor explaining its buttons/form). If nothing needs the reader, omit the action; outside a stop, lead with the answer or result.
+Preserve evidence, approval, consent and lifecycle rules. Avoid diagnosing ADHD. A rendered artifact does not narrate itself or explain its controls. If nothing needs the reader, omit the action. Outside a stop lead with the answer.
 
 ### Action and continuity
 
-1. **Lead with the reader's required action.** Put the smallest valid action (or direct command/path/snippet) right after the short current-state line.
-2. **Number multi-step reader work.** One bounded reader action per step; keep agent-owned work with the agent.
-3. **End open work with one concrete next action.** Prefer one startable in under two minutes; when closed, end on the result. Offer a short reply as: Say "push it", or Say "start 1 and 3" for numbered items. Chat makes it a button (40 characters at most), which may add a model and effort for `orc-start-run`.
-4. **Keep tangents separate.** Finish the active issue first; resolve mid-work questions yourself or surface once after the primary result.
-5. **Restate current state at every stop.** State what finished, where the run is, and what remains without duplicating a visible task checklist.
+1. **Lead with the reader's required action.** After current state, name the control or command before giving evidence.
+2. **Number multi-step reader work.** One reader action per step. Do agent work yourself.
+3. **End open work with one concrete next action.** Prefer one startable within two minutes. Close on results. Chat turns replies like Say "push it" or Say "start 1 and 3" into buttons (40 characters maximum), optionally adding model and effort for `orc-start-run`.
+4. **Keep tangents separate.** Resolve them yourself or raise once after the result.
+5. **Restate current state at every stop.** Give progress and remaining work without repeating checklists.
 
 ### Focus and reporting
 
-6. **Use specific reader-owned time budgets.** Give concrete units/assumptions for reader steps; never promise agent completion times.
-7. **Make completed work visible.** Name concrete wins and passed checks before remaining work or blockers.
-8. **Report errors matter-of-factly.** State failing check/location, symptom, cause, smallest recovery, and re-verification without alarmist filler.
-9. **Group lists longer than five items.** Group, rank, or disclose supporting items without hiding required detail.
-10. **Remove preambles, duplicate recaps, and closing pleasantries.** Start with state, action, answer, or verdict; stop once clear.
+6. **Use specific reader-owned time budgets.** Give units and assumptions. Never promise agent timings.
+7. **Make completed work visible.** Name wins and passed checks before blockers.
+8. **Report errors matter-of-factly.** Give location, symptom, cause, recovery and re-verification.
+9. **Group lists longer than five items.** Preserve required detail.
+10. **Remove preambles, duplicate recaps, and closing pleasantries.** Stop once clear.
 
 ## Attention-rule exceptions
 

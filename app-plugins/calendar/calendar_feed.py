@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 MAX_STEPS = 50_000
+# The most guests an event names. It still counts them all.
+GUESTS_LIMIT = 50
 DESCRIPTION_LIMIT = 4000
 
 WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
@@ -516,10 +518,19 @@ def _fields(component, owner):
         "organizer": organizer,
         "response": response,
         "attendees": len(attendees),
+        "guests": list(_guests(attendees, owner))[:GUESTS_LIMIT],
         "url": (url.value.strip() or None) if url is not None else None,
         # "Show as: Free" in Google and Outlook. An event without it keeps you busy.
         "free": transparency is not None and transparency.value.strip().upper() == "TRANSPARENT",
     }
+
+
+def _guests(attendees, owner):
+    """The other people invited. A room is no guest, and neither is whose calendar this is."""
+    for attendee in attendees:
+        email, name = _strip_mailto(attendee.params.get("EMAIL") or attendee.value), attendee.params.get("CN", "").strip()
+        if email.lower() != owner and attendee.params.get("CUTYPE", "").strip().upper() not in ("ROOM", "RESOURCE"):
+            yield {"name": "" if name.lower() == email.lower() else name, "email": email}
 
 
 def _strip_mailto(value):

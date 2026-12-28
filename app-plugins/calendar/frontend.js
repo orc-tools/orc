@@ -887,7 +887,7 @@ function prepHtml(view) {
       <div class="cal-prep-foot">${prepButton('Try again')}${runId ? runLink(runId, 'Open prep run') : ''}</div>`;
   }
   if (view.state === 'working' || view.state === 'sent') {
-    return `${heading}<p class="cal-prep-status"><span class="cal-spinner" aria-hidden="true"></span>Reading Notion, Slack and Wispr for this meeting…</p>
+    return `${heading}<p class="cal-prep-status"><span class="status-spinner" aria-hidden="true"></span>Reading Notion, Slack and Wispr for this meeting…</p>
       ${runId ? `<div class="cal-prep-foot">${runLink(runId, 'Open prep run')}</div>` : ''}`;
   }
   const card = view.card;
@@ -1245,12 +1245,6 @@ function initialView() {
 }
 
 export function showCalendar() {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  for (const id of ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'run-times']) {
-    const el = $(id);
-    if (el) el.hidden = true;
-  }
   const section = $('calendar-view');
   if (!view) view = initialView();
   if (!anchor) anchor = startOfDay(new Date());

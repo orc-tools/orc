@@ -286,7 +286,7 @@
 }
 
 /* Keep in step with MCP_STACKED in ui/js/mcp-tab.js. On a phone the tab is
-   one scrolling page; only a long list scrolls inside it. */
+   one scrolling page, with long lists and wide results scrolling inside it. */
 @media (max-width: 760px) {
   #content-shell:has(> #content > .mcp) > #content:has(> .mcp) { display: block; overflow: auto; }
   .mcp { display: block; }
@@ -304,6 +304,10 @@
   .mcp-data-fields > div { grid-template-columns: minmax(0, 1fr); }
   .mcp-data-fields dt { padding-bottom: 0; background: transparent; }
   .mcp-data-fields dd { padding-top: 2px; }
+  /* Size columns to short values, but leave room beside a long one. */
+  .mcp-data-table { width: max-content; min-width: 100%; }
+  .mcp-data-table :is(th, td, caption:not(.sr-only)) { max-width: 48vw; padding-inline: 8px; }
+  .mcp-data-table caption:not(.sr-only) { position: sticky; left: 0; width: fit-content; }
   :is(.mcp-messages, .mcp-raw, .mcp-recent)::part(summary) { min-height: 44px; }
   .mcp :is(.mcp-modes button, .mcp-sections button, .mcp-item, .mcp-recent button, summary),
   .mcp orc-button::part(button), .mcp-copy::part(button), .mcp-search button { min-height: 44px; }

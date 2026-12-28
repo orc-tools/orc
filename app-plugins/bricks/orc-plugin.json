@@ -1,5 +1,5 @@
 {
-  "apiVersion": 3,
+  "apiVersion": 4,
   "id": "bricks",
   "name": "Bricks",
   "version": "1.0.0",
@@ -10,12 +10,14 @@
     "theme": {
       "id": "bricks",
       "label": "Bricks",
+      "added": "2026-12-19",
       "description": "Build it one brick at a time",
       "css": "theme.css",
       "icon": "dock-icon.png",
       "favicon": "icon.png",
       "gary": "gary.png",
       "sheila": "sheila.png",
+      "townlet": "townlet/world.js",
       "scene": "scene.bundle.js"
     }
   },

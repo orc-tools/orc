@@ -21,12 +21,12 @@ import {
   splitFrontMatter,
   stateGlyph,
   stateWord,
-  tidyLine,
   uniqueLines,
 } from './skills-model.js';
 import { crestSvg } from './skills-crest.js';
 import { ICON_ATTRS, SKILLS_HASH, harnessChipsHtml, skillListHtml, skillTagsHtml } from './skills-list.js';
 import { shortcutKeyLabel } from './shortcuts.js';
+import { wizardHtml } from './skills-wizard-view.js';
 
 export const TRASH_PATH = '~/.orc/skills-manager/.trash';
 
@@ -68,15 +68,19 @@ export function addHintHtml(text) {
 function topRegion(state) {
   const line = headline(state.snapshot);
   const open = addOpen(state);
+  const unavailable = !state.snapshot && state.listError;
+  const summary = state.snapshot ? `<strong>${esc(line.count)}</strong>${esc(line.rest)}`
+    : unavailable ? 'Skills unavailable' : 'Loading skills across your harnesses…';
   return `<div class="skills-top">
     <h2 id="skills-title" tabindex="-1">Skills</h2>
-    <p class="skills-lede">${state.snapshot ? `<strong>${esc(line.count)}</strong>${esc(line.rest)}` : ''}</p>
-    ${canManage(state) ? `<button type="button" class="settings-btn-inline" id="skills-add-open" data-act="add-toggle" aria-expanded="${open}" aria-controls="skills-r-add">Add a skill</button>` : ''}
+    <p class="skills-lede" role="status">${summary}</p>
+    ${!unavailable && canManage(state) ? `<button type="button" class="settings-btn-inline" id="skills-add-open" data-act="add-toggle" aria-expanded="${open}" aria-controls="skills-r-add">Add a skill</button>` : ''}
   </div>`;
 }
 
 function listStatusRegion(state) {
-  return `${state.snapshot && state.listError ? `<p class="skills-status is-error" role="status">${esc(state.listError)}</p>` : ''}${statusHtml(state, 'list')}`;
+  const error = state.listError ? `<p class="skills-status is-error" role="status">${esc(state.listError)} <button type="button" class="skills-link-btn" data-act="retry">Retry</button></p>` : '';
+  return error + statusHtml(state, 'list');
 }
 
 // The add bar opens from Add a skill, and on its own when a link is pasted
@@ -94,7 +98,7 @@ function addRegion(state) {
   const projects = state.snapshot.projects || [];
   const adding = state.busyKey === 'install';
   const disabled = adding ? 'disabled' : '';
-  const form = value => `<section class="skills-add" aria-labelledby="skills-add-title">
+  const form = value => `<section aria-labelledby="skills-add-title">
     <form class="skills-add-form" data-form="install">
       <label class="skills-add-label" id="skills-add-title" for="skills-quickadd-input">${LINK_ICON}<span>Add a skill</span></label>
       <input id="skills-quickadd-input" class="skills-add-input" name="source" type="text" autocomplete="off" spellcheck="false"
@@ -121,18 +125,10 @@ function careRegion(state) {
   return harnessChipsHtml(state.snapshot.targets, { manage: canManage(state), busyKey: state.busyKey });
 }
 
-// One box and one button: what needs tidying and what Sync all does about it.
-function tidyRegion(state) {
-  const { snapshot } = state;
-  if (!snapshot) return '';
-  const line = tidyLine(snapshot.summary, { allowNetwork: snapshot.allowNetwork !== false });
-  if (!line.lead) return '';
-  const manage = canManage(state);
-  const syncing = state.busyKey === 'sync-all';
-  return `<section class="skills-tidy" aria-label="Sync all">
-    <p><strong>${esc(line.lead)}</strong> ${manage ? esc(line.text) : 'Open Orc on this computer to sync them.'}</p>
-    ${manage ? `<button type="button" class="settings-btn-inline skills-primary" id="skills-sync-all-btn" data-act="sync-all" ${state.busyKey ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync all'}</button>` : ''}
-  </section>`;
+function wizardRegion(state) {
+  return wizardHtml({
+    snapshot: state.snapshot, wizard: state.wizard, manage: canManage(state), busyKey: state.busyKey, ago: stampInSentence,
+  });
 }
 
 const FILTERS = [
@@ -141,32 +137,23 @@ const FILTERS = [
   { id: 'project', label: 'Project' },
 ];
 
-function toolbarRegion(state) {
-  const all = state.snapshot?.skills || [];
-  if (!all.length) return { html: '' };
-  const counts = Object.fromEntries(FILTERS.map(f => [f.id, filterSkills(all, { filter: f.id }).length]));
-  const bar = value => `<div class="skills-toolbar">
-    <div class="skills-filters" role="group" aria-label="Show">
-      ${FILTERS.map(f => `<button type="button" class="skills-filter-btn" data-act="filter" data-filter="${f.id}" aria-pressed="${state.filterMode === f.id}">${esc(f.label)}<span class="skills-filter-count">${counts[f.id]}</span></button>`).join('')}
-    </div>
-    <input id="skills-search-input" class="skills-search" type="search" autocomplete="off" spellcheck="false"
-      placeholder="Find a skill…" aria-label="Find a skill" value="${esc(value)}">
-  </div>`;
-  return { html: bar(state.searchQuery), key: bar('') };
+function filtersRegion(state) {
+  return FILTERS.map(({ id, label }) => {
+    const count = state.snapshot ? filterSkills(state.snapshot.skills, { filter: id }).length : '';
+    return `<button type="button" class="skills-filter-btn" id="skills-filter-${id}" data-act="filter" data-filter="${id}" aria-pressed="${state.filterMode === id}">${label}<span class="skills-filter-count">${count}</span></button>`;
+  }).join('');
 }
 
 function rosterRegion(state) {
   const { snapshot } = state;
-  if (!snapshot) {
-    return `<p class="skills-note skills-loading${state.listError ? ' is-error' : ''}" role="status">${esc(state.listError || 'Loading skills across your harnesses…')}</p>`;
-  }
+  if (!snapshot) return '';
   const all = snapshot.skills || [];
   const manage = canManage(state);
   if (!all.length) {
     return `<section class="skills-empty" aria-labelledby="skills-empty-title">
       <h3 id="skills-empty-title">No skills yet</h3>
-      <p class="skills-note">Paste a GitHub skill link, a <code class="skills-mono" translate="no">skills.sh</code> URL or <code class="skills-mono" translate="no">owner/repo</code>, or write one from scratch. Orc keeps one copy and links it into every harness you care about.</p>
-      ${manage ? `<div class="skills-empty-actions">
+      ${manage ? `<p class="skills-note">Paste a GitHub skill link, a <code class="skills-mono" translate="no">skills.sh</code> URL or <code class="skills-mono" translate="no">owner/repo</code>, or write one from scratch. Orc keeps one copy and links it into every harness you care about.</p>
+      <div class="skills-empty-actions">
         <button type="button" class="settings-btn-inline skills-primary" data-act="focus-add">Paste a link</button>
         <button type="button" class="settings-btn-inline" data-act="new-open">Write a new skill</button>
       </div>` : ''}
@@ -212,26 +199,36 @@ function footRegion(state) {
   </div>`;
 }
 
+// The controls precede everything whose height depends on the snapshot. Keep
+// the search field mounted even as the counts change under a user's fingers.
 export const LIST_SKELETON = `<div id="skills-r-top"></div>
-  <div id="skills-r-add"></div>
   <div class="skills-list">
-    <div id="skills-r-care"></div>
+    <div id="skills-r-toolbar" class="skills-toolbar">
+      <div id="skills-r-filters" class="skills-filters" role="group" aria-label="Show"></div>
+      <input id="skills-search-input" class="skills-search" type="search" autocomplete="off" spellcheck="false"
+        placeholder="Find a skill…" aria-label="Find a skill">
+    </div>
+    <div id="skills-r-add"></div>
     <div id="skills-r-list-status"></div>
-    <div id="skills-r-tidy"></div>
-    <div id="skills-r-toolbar"></div>
+    <div id="skills-r-wizard"></div>
+    <div id="skills-r-care"></div>
     <div id="skills-r-roster"></div>
     <div id="skills-r-foot"></div>
   </div>
   <div id="skills-r-defaults"></div>`;
 
 export function listRegions(state) {
+  // A search should lead straight to its matches. Merv's offer and the
+  // harnesses apply to every skill, but never hide a fix already in progress.
+  const filtered = state.filterMode !== 'all' || state.searchQuery.trim();
+  const showWizard = state.wizard.phase !== 'idle' || (!filtered && state.snapshot?.skills.length);
   return [
     { id: 'skills-r-top', html: topRegion(state) },
+    { id: 'skills-r-filters', html: filtersRegion(state) },
     { id: 'skills-r-add', ...addRegion(state) },
-    { id: 'skills-r-care', html: careRegion(state) },
     { id: 'skills-r-list-status', html: listStatusRegion(state) },
-    { id: 'skills-r-tidy', html: tidyRegion(state) },
-    { id: 'skills-r-toolbar', ...toolbarRegion(state) },
+    { id: 'skills-r-wizard', html: showWizard ? wizardRegion(state) : '' },
+    { id: 'skills-r-care', html: filtered ? '' : careRegion(state) },
     { id: 'skills-r-roster', html: rosterRegion(state) },
     { id: 'skills-r-foot', html: footRegion(state) },
     { id: 'skills-r-defaults', html: state.snapshot && state.defaultsOpen && canManage(state) ? settingsCardHtml(state) : '' },

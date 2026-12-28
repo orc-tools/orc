@@ -1,174 +1,144 @@
-/* MCP client screen (#mcp-client): a header and a strip of tabs over the open
-   tab's pane, which fills the rest of the window: the Projects page, a
-   project's server list, or the shared MCP inspector (ui/mcp-tab.css). */
+/* MCP client screen (#mcp-client): one list of every place down the side,
+   and the place it names beside it: a project's or environment's servers, or
+   the shared MCP inspector (ui/mcp-tab.css) on an open one. client-view.js
+   measures the screen and says how wide it is (data-width), and which of the
+   two shows (data-shows) when they take turns. */
 
-#mcp-client-view { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
-#mcp-client-view[hidden] { display: none; }
-#mcp-client-view :is(h1, h2, p) { margin: 0; }
-
-.mcpc-head {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
-  padding: 16px 22px 14px; border-bottom: 1px solid var(--border);
+#mcp-client-view {
+  flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr); overflow: hidden; background: var(--bg);
 }
-.mcpc-title-row { display: grid; gap: 2px; min-width: 0; }
-.mcpc-title { font-size: 18px; font-weight: 600; color: var(--heading); }
-.mcpc-title:focus { outline: none; }
-.mcpc-sub { font-size: 13px; color: var(--muted-strong); }
-.mcpc-head-actions { margin-left: auto; display: flex; gap: 8px; }
-.mcpc-head-actions:empty { display: none; }
+#mcp-client-view[hidden] { display: none; }
+#mcp-client-view:not([data-shows="both"]) { grid-template-columns: minmax(0, 1fr); }
+#mcp-client-view[data-shows="list"] > .mcpc-main, #mcp-client-view[data-shows="place"] > .mcpc-places { display: none; }
+#mcp-client-view :is(h1, h2, h3, p) { margin: 0; }
 
-/* The list scrolls sideways. Its padding, pulled back by the margin, keeps a
-   tab's focus ring inside the scroll clip. */
-.mcpc-tabs { display: flex; align-items: center; gap: 6px; padding: 6px 22px; border-bottom: 1px solid var(--border); }
-.mcpc-tablist { display: flex; gap: 4px; min-width: 0; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: none; }
-.mcpc-tab {
-  flex: none; display: flex; align-items: center; max-width: 220px; border-radius: var(--tab-radius, 6px);
-  color: var(--muted-strong); font-size: 13px;
-  /* Holding a tab opens its menu, so the hold must not select its name. */
+/* The list. Each project sits under Global, whose servers it gets, and each
+   open server under its place. */
+.mcpc-places { min-height: 0; overflow: auto; padding: 0 8px 16px; border-right: 1px solid var(--border); background: var(--panel); }
+[data-shows="list"] > .mcpc-places { border-right: 0; }
+.mcpc-places-title { padding: 14px 8px 13px; font-size: 15px; font-weight: 600; line-height: 29px; color: var(--heading); }
+.mcpc-places ul { margin: 0; padding: 0; list-style: none; }
+.mcpc-places .mcpc-nest { margin-left: 16px; padding-left: 7px; border-left: 1px solid var(--border); }
+.mcpc-place, .mcpc-place-action {
+  box-sizing: border-box; display: flex; align-items: center; width: 100%; min-height: 30px; border-radius: 6px;
+  font-size: 13px; line-height: 20px;
+}
+.mcpc-place {
+  font-weight: 500; color: var(--heading);
+  /* Holding a row opens its menu, so the hold must not select its name. */
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
 }
-.mcpc-tab:hover { background: var(--chip); color: var(--text); }
-.mcpc-tab[data-current="true"] {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
-  color: var(--accent-text); font-weight: 600;
+.mcpc-place[data-kind="server"] { font-weight: 400; color: var(--text); }
+:is(.mcpc-place, .mcpc-place-action):hover { background: color-mix(in srgb, var(--heading) 6%, transparent); }
+.mcpc-place[data-current] { background: color-mix(in srgb, var(--heading) 11%, transparent); font-weight: 600; color: var(--heading); }
+.mcpc-place-link, .mcpc-place-action { gap: 8px; padding: 5px 8px; }
+.mcpc-place-link { flex: 1; min-width: 0; display: flex; align-items: center; border-radius: inherit; color: inherit; text-decoration: none; }
+.mcpc-place-action {
+  border: 0; background: none; color: var(--muted-strong); font-family: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
 }
-.mcpc-tab-pick {
-  min-width: 0; padding: 6px 10px; border: 0; border-radius: inherit; background: none; color: inherit;
-  font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: var(--orc-cursor-pointer, pointer);
+.mcpc-place-action b { margin-left: 4px; font-size: 12px; font-weight: 400; }
+:is(.mcpc-place-link, .mcpc-place-action) > svg { flex: none; width: 16px; height: 16px; color: var(--muted-strong); }
+.mcpc-place-action[aria-expanded="true"] > .mcpc-chevron { rotate: 90deg; }
+:is(.mcpc-place-link, .mcpc-place-action):focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px; }
+.mcpc-place-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcpc-place-count { flex: none; margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.mcpc-place-close {
+  flex: none; display: none; place-items: center; width: 20px; height: 20px; margin-right: 5px; padding: 0;
+  border: 0; border-radius: 4px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
 }
-.mcpc-tab-pick:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -1px; }
-.mcpc-tab-close {
-  flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin: 0 5px 0 -5px; padding: 0;
-  border: 0; border-radius: 4px; background: none; color: inherit; opacity: .65; cursor: var(--orc-cursor-pointer, pointer);
+.mcpc-place:is(:hover, :focus-within, [data-current]) > .mcpc-place-close { display: grid; }
+.mcpc-place-close:hover { background: color-mix(in srgb, currentColor 16%, transparent); color: var(--heading); }
+.mcpc-place-close svg { width: 12px; height: 12px; }
+#mcp-client-view .mcpc-rename { width: 100%; padding: 4px 7px; border-radius: 6px; font-weight: 400; line-height: 20px; }
+.mcpc-hidden-project { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; font-size: 13px; color: var(--muted-strong); }
+.mcpc-hidden-project .mcpc-link { margin-left: auto; font-size: 12px; }
+.mcpc-places-note { padding: 5px 8px; font-size: 12px; line-height: 1.45; color: var(--muted-strong); }
+.mcpc-places orc-callout { display: block; margin: 8px; }
+.mcpc-throwaway { margin-top: 22px; }
+.mcpc-throwaway[hidden] { display: none; }
+.mcpc-throwaway h2 { padding: 0 8px; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--muted-strong); }
+.mcpc-try { display: flex; align-items: center; gap: 6px; margin: 6px 8px 4px; }
+.mcpc-try[hidden] { display: none; }
+#mcp-client-view .mcpc-try input { padding: 5px 9px; line-height: 17px; }
+.mcpc-places .mcpc-field-error { padding: 0 8px 4px; }
+
+/* The place's header: its name, what it is, and what can be done there. */
+.mcpc-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.mcpc-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 16px;
+  padding: 14px 22px 13px; border-bottom: 1px solid var(--border);
 }
-.mcpc-tab-close:hover { background: color-mix(in srgb, currentColor 16%, transparent); opacity: 1; }
-.mcpc-tab-close svg { width: 12px; height: 12px; }
-#mcp-client-view .mcpc-tab-rename { flex: none; width: 18ch; margin: 2px; padding: 3px 8px; font-weight: 400; }
+.mcpc-head-name { display: flex; align-items: center; min-width: 0; line-height: 29px; }
+.mcpc-back { flex: none; margin: -2px 6px -2px -8px; }
+.mcpc-back[hidden], .mcpc-title[hidden] { display: none; }
+.mcpc-crumb { display: flex; align-items: center; min-width: 0; }
+.mcpc-crumb a {
+  min-width: 0; border-radius: 4px; font-size: 18px; font-weight: 500; color: var(--accent-text); text-decoration: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mcpc-crumb a:hover { text-decoration: underline; }
+.mcpc-crumb a:focus-visible, .mcpc-server-name:focus-visible, .mcpc-candidates button:focus-visible {
+  outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px;
+}
+.mcpc-crumb svg { flex: none; margin: 0 6px; color: var(--muted-strong); }
+.mcpc-title { flex: 0 1 auto; min-width: 0; font-size: 18px; font-weight: 600; color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcpc-title:focus { outline: none; }
+.mcpc-title-edit:not(:empty) { flex: 1; min-width: 0; max-width: 320px; }
+/* Its text sits on the title's baseline, a little above the row's middle. */
+.mcpc-where { flex: 1 9999 auto; min-width: 0; margin-left: 10px; padding-top: 3px; line-height: 26px; font-size: 12.5px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcpc-where:empty { display: none; }
+.mcpc-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 29px; }
+.mcpc-more { margin: -1px -7px -1px -2px; }
+.mcpc-head-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; color: var(--muted-strong); }
+.mcpc-head-facts[hidden] { display: none; }
+.mcpc-env-folder {
+  min-width: 0; padding: 2px 6px; border-radius: 6px; background: var(--code); color: var(--text);
+  font-family: var(--orc-font-mono); font-size: 11.5px; overflow-wrap: anywhere;
+}
 
 .mcpc-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .mcpc-panel > [hidden] { display: none; }
 .mcpc-inspector { flex: 1; min-height: 0; display: flex; }
 .mcpc-inspector > .mcp { flex: 1; }
-/* The project's list picks the server, so the inspector shows that one. */
-.mcpc-inspector .mcp-server:not([aria-current="true"]) { display: none; }
-.mcpc-crumb { padding: 6px 16px; border-bottom: 1px solid var(--border); }
-.mcpc-crumb orc-button svg { width: 14px; height: 14px; margin-right: 2px; }
+/* With the list beside it, the inspector's own list gives its width to the form. */
+#mcp-client-view:not([data-width="wide"]) .mcp { grid-template-columns: 248px minmax(0, 1fr); }
 
-.mcpc-home, .mcpc-list { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
-.mcpc-list > * { max-width: 1080px; }
+.mcpc-list { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
+.mcpc-table > * { max-width: 1080px; }
+/* The list's top padding, and the room a server reached by keyboard keeps
+   under the table's stuck headings. */
+.mcpc-list { --mcpc-list-top: 18px; --mcpc-head-room: 64px; scroll-padding-top: var(--mcpc-head-room); }
 .mcpc-note { font-size: 13px; color: var(--muted-strong); }
 
-/* The Projects page's first step: a URL to try, over the panels. */
-.mcpc-start {
-  display: grid; gap: 8px; max-width: 1400px; margin-bottom: 16px; padding: 14px 16px 16px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
-}
-.mcpc-start[hidden] { display: none; }
-.mcpc-start > * { max-width: 720px; }
-.mcpc-start h2 { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--heading); }
-.mcpc-start .mcpc-quick-add { margin-top: 4px; }
-
-/* The Projects page: its projects and its throwaway environments, each a
-   bordered panel of rows with its own button, side by side until the page is
-   too narrow for both. */
-.mcpc-home { container-type: inline-size; }
-.mcpc-home-panels { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); align-items: stretch; gap: 16px; max-width: 1400px; }
-.mcpc-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
-.mcpc-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); }
-.mcpc-card-head h2 { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--heading); }
-.mcpc-card-head:has(#mcpc-environments-title) { justify-content: space-between; padding-inline: 16px; }
-.mcpc-card-head:has(#mcpc-projects-title) orc-button { margin-left: auto; }
-#mcp-client-view .mcpc-card-body { padding: 12px 16px; }
-#mcp-client-view .mcpc-card-body:has(+ :is(.mcpc-environment-list, .mcpc-nothing)) { padding-bottom: 0; }
-/* Where the first project or environment will appear. */
-#mcp-client-view .mcpc-nothing {
-  margin: 12px 16px 14px; padding: 11px 14px; border: 1px dashed var(--border); border-radius: 8px;
-  font-size: 12.5px; line-height: 1.5; color: var(--muted-strong);
-}
-#mcp-client-view .mcpc-card-body:has(+ .mcpc-nothing) { padding-top: 10px; }
-#mcp-client-view .mcpc-card-body + .mcpc-nothing { margin: 8px 16px 12px; padding: 8px 12px; }
-.mcpc-projects + .mcpc-nothing { margin-top: 0; }
-
-.mcpc-projects, .mcpc-environment-list { display: grid; margin: 0; padding: 0; list-style: none; }
-.mcpc-project { position: relative; display: flex; min-width: 0; }
-.mcpc-projects > .mcpc-project { border-bottom: 1px solid var(--border); }
-.mcpc-projects:last-child > .mcpc-project:last-child { border-bottom: 0; }
-/* What it is, how many servers, which agents have them, then Archive and the
-   chevron. Archive is the row's own button, laid over the last column. */
-.mcpc-project-open {
-  flex: 1; display: grid; grid-template-columns: minmax(0, 23fr) 82px minmax(0, 34fr) 52px; align-items: center; gap: 4px 14px;
-  min-width: 0; padding: 11px 12px 11px 16px; border: 0; background: none; color: var(--text);
-  font: inherit; text-align: left; cursor: var(--orc-cursor-pointer, pointer);
-}
-.mcpc-project-open:hover { background: color-mix(in srgb, var(--chip) 45%, transparent); }
-.mcpc-project-open:focus-visible, .mcpc-server-name:focus-visible, .mcpc-candidates button:focus-visible,
-.mcpc-hidden-projects > summary:focus-visible {
-  outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px;
-}
-.mcpc-project > orc-icon-button { position: absolute; top: 50%; right: 32px; translate: 0 -50%; }
-.mcpc-project-id { display: grid; min-width: 0; }
+/* A folder to add, or a server to pick, as a dialog lists it. */
 .mcpc-project-name { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--heading); overflow-wrap: anywhere; }
 .mcpc-project-where { font-size: 12px; line-height: 1.45; color: var(--muted-strong); overflow-wrap: anywhere; }
 .mcpc-project-count { font-size: 12.5px; color: var(--text); white-space: nowrap; }
-.mcpc-project-agents { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.mcpc-chevron { flex: none; justify-self: end; color: var(--muted); }
-/* An agent's brand mark, sized to the chip's text. */
+/* An agent's brand mark, sized to its column heading. */
 .mcpc-agent-mark { display: inline-flex; width: 13px; height: 13px; vertical-align: -2px; }
-.mcpc-agent-own { margin-left: 5px; }
 .mcpc-agent-mark svg { width: 100%; height: 100%; }
-/* An agent's server count, set apart from its name. */
-.mcpc-count-chip b {
-  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 16px; height: 16px; margin: 0 -6px 0 2px; padding: 0 4.5px;
-  border-radius: 999px; background: var(--bg); color: var(--heading); font-size: 11px; font-weight: 700; vertical-align: 1px;
-}
 
-/* An environment is a dashed box, since closing it deletes it. */
-.mcpc-environment-list { gap: 8px; padding: 12px 16px 14px; }
-.mcpc-project[data-kind="environment"] { border: 1px dashed var(--border); border-radius: 8px; overflow: hidden; }
-.mcpc-project[data-kind="environment"] .mcpc-project-open { grid-template-columns: minmax(0, 1fr) auto auto 20px; gap: 4px 8px; padding: 10px 8px 10px 14px; }
-.mcpc-project[data-kind="environment"] .mcpc-project-agents:empty { display: none; }
-
-.mcpc-hidden-projects { padding: 9px 12px 10px 16px; font-size: 13px; }
-.mcpc-hidden-projects > summary {
-  display: flex; align-items: center; gap: 6px; border-radius: 6px; list-style: none;
-  color: var(--muted-strong); font-weight: 600; cursor: var(--orc-cursor-pointer, pointer);
-}
-.mcpc-hidden-projects > summary::-webkit-details-marker { display: none; }
-.mcpc-hidden-projects > summary b { font-weight: 600; color: var(--muted); }
-.mcpc-hidden-projects > summary .mcpc-chevron { width: 14px; height: 14px; color: inherit; }
-.mcpc-hidden-projects[open] > summary .mcpc-chevron { rotate: 90deg; }
-.mcpc-hidden-projects ul { display: grid; gap: 2px; margin: 6px 0 0; padding: 0 0 0 20px; list-style: none; }
-.mcpc-hidden-projects li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.mcpc-hidden-projects orc-button { margin-left: auto; }
-
-@container (max-width: 900px) {
-  .mcpc-home-panels { grid-template-columns: minmax(0, 1fr); }
-}
-/* A narrow panel keeps the name beside the chevron and drops the facts under it. */
-@container (max-width: 560px) {
-  .mcpc-projects .mcpc-project-open { grid-template-columns: minmax(0, 1fr) 52px; }
-  .mcpc-projects .mcpc-project-count { grid-column: 1; grid-row: 2; }
-  .mcpc-projects .mcpc-project-agents { grid-column: 1; grid-row: 3; }
-  .mcpc-projects .mcpc-project-agents:empty { display: none; }
-  .mcpc-projects .mcpc-chevron { grid-column: 2; grid-row: 1 / span 3; }
-}
-
-/* A tab's servers: one grid for the headings and every row, so each agent's
+/* A place's servers: one grid for the headings and every row, so each agent's
    column lines up down the table. --mcpc-agents is how many agent columns
    there are; a throwaway environment's table has none, and no data-agents.
-   A narrow pane scrolls the table sideways before a name column would
-   squeeze under 140px. */
+   A narrow pane scrolls the whole list sideways before a name column would
+   squeeze under 140px. The list is the only scroller, so the headings can stick
+   to its top: a table that scrolled on its own would hold them instead. */
 .mcpc-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted-strong); }
 .mcpc-summary p { flex: 1 1 auto; }
 .mcpc-summary b { font-weight: 600; color: var(--heading); }
 .mcpc-summary-bad { font-weight: 600; color: var(--red-text, var(--red)); }
-.mcpc-servers { display: grid; margin-top: 12px; border-top: 1px solid var(--border); overflow-x: auto; }
+.mcpc-servers { display: grid; margin-top: 12px; border-top: 1px solid var(--border); min-width: min-content; }
 .mcpc-row {
-  display: grid; align-items: center; gap: 4px 14px; padding: 10px 4px; border-bottom: 1px solid var(--border);
-  grid-template-columns: minmax(140px, 1fr) minmax(200px, 286px) repeat(var(--mcpc-agents, 1), minmax(84px, 96px)) 104px;
+  display: grid; align-items: center; gap: 4px 12px; padding: 10px 4px; border-bottom: 1px solid var(--border);
+  grid-template-columns: minmax(140px, 1fr) minmax(160px, 286px) repeat(var(--mcpc-agents, 1), minmax(64px, 96px)) 88px;
 }
-.mcpc-servers:not([data-agents]) .mcpc-row { grid-template-columns: minmax(140px, 1fr) minmax(200px, 286px) 104px; }
-.mcpc-servers-head { align-items: start; padding-block: 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.mcpc-servers:not([data-agents]) .mcpc-row { grid-template-columns: minmax(140px, 6fr) minmax(160px, 5fr) 40px; }
+.mcpc-servers-head {
+  align-items: start; padding-block: 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted-strong);
+  /* Sticky counts the list's padding, so the row reaches up through it to sit flush with the list's top edge. */
+  position: sticky; top: calc(-1 * var(--mcpc-list-top)); z-index: 1; background: var(--bg);
+}
 .mcpc-agent-head { display: grid; justify-items: center; gap: 3px; min-width: 0; width: 100%; text-align: center; }
 .mcpc-agent-who { display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; min-width: 0; color: var(--heading); }
 .mcpc-agent-who > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -177,11 +147,8 @@
 .mcpc-server-main { display: grid; gap: 2px; min-width: 0; }
 .mcpc-server-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .mcpc-server-name { max-width: 100%; font-size: 14px; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
-button.mcpc-server-name {
-  padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 14px; font-weight: 600;
-  color: var(--accent-text); text-align: left; cursor: var(--orc-cursor-pointer, pointer);
-}
-button.mcpc-server-name:hover { text-decoration: underline; }
+a.mcpc-server-name { border-radius: 4px; color: var(--accent-text); text-decoration: none; }
+a.mcpc-server-name:hover { text-decoration: underline; }
 .mcpc-tag {
   padding: 1px 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--chip);
   font-size: 11px; line-height: 1.5; color: var(--muted-strong); white-space: nowrap;
@@ -193,7 +160,7 @@ button.mcpc-server-name:hover { text-decoration: underline; }
 .mcpc-server-status { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 10px; min-width: 0; }
 .mcpc-state { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--heading); }
 .mcpc-server-status[data-state="failed"] .mcpc-state { font-weight: 600; color: var(--red-text, var(--red)); }
-.mcpc-state .status-spinner { width: 8px; height: 8px; border-width: 1.5px; }
+.mcpc-state .status-spinner { width: 8px; height: 8px; }
 .mcpc-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
 .mcpc-dot[data-dot="off"] { background: none; border: 1.5px solid var(--muted); }
 .mcpc-dot[data-dot="fail"] { background: var(--red); }
@@ -223,8 +190,11 @@ button.mcpc-cell:hover { border-color: var(--accent); color: var(--accent-text);
 button.mcpc-cell:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 
 .mcpc-server-actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; align-items: center; gap: 8px; }
-.mcpc-inherited { padding-top: 16px; font-size: 13px; color: var(--muted-strong); }
-.mcpc-inherited code { font-family: var(--orc-font-mono); font-size: 12px; color: var(--text); }
+/* The heading over the servers a project gets from Global. */
+.mcpc-group { border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted-strong); }
+.mcpc-group > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 20px 4px 9px; }
+.mcpc-group h3 { font-size: 13px; font-weight: 600; color: var(--heading); }
+.mcpc-group .mcpc-link { margin-left: auto; }
 .mcpc-list-hint { padding-top: 4px; font-size: 12px; color: var(--muted-strong); }
 .mcpc-servers + .mcpc-list-hint { padding-top: 12px; }
 
@@ -239,7 +209,10 @@ button.mcpc-cell:focus-visible { outline: 2px solid var(--focus, var(--accent));
 .mcpc-candidates .mcpc-project-where { grid-column: 1; }
 .mcpc-candidates .mcpc-project-count { grid-column: 2; grid-row: 1 / span 2; align-self: center; margin: 0; color: var(--muted-strong); }
 
-.mcpc-empty, .mcpc-project-empty { flex: 1; display: grid; place-items: center; padding: 32px 16px; overflow: auto; }
+.mcpc-empty { flex: 1; display: grid; place-items: center; padding: 32px 16px; overflow: auto; }
+/* It fills the page until Global's servers sit under it. */
+.mcpc-project-empty:not(:empty) { display: grid; place-items: center; min-height: 100%; }
+.mcpc-project-empty:not(:empty, :has(+ .mcpc-table:empty)) { min-height: 0; padding: 14px 0 24px; }
 .mcpc-empty-card { display: grid; justify-items: center; gap: 10px; max-width: 520px; text-align: center; }
 .mcpc-empty-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--chip); color: var(--accent); }
 .mcpc-empty-icon svg { width: 22px; height: 22px; }
@@ -247,11 +220,9 @@ button.mcpc-cell:focus-visible { outline: 2px solid var(--focus, var(--accent));
 .mcpc-empty-card p { font-size: 13px; color: var(--muted-strong); }
 .mcpc-quick-add { display: flex; gap: 8px; width: 100%; margin-top: 6px; }
 .mcpc-empty-card .mcpc-field-error { justify-self: stretch; text-align: left; }
-/* The servers Global already gives an empty project, set apart from adding one. */
-.mcpc-empty-card .mcpc-empty-global { margin-top: 12px; }
 .mcpc-link {
   padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-weight: 600;
-  color: var(--accent-text); cursor: var(--orc-cursor-pointer, pointer);
+  color: var(--accent-text); text-decoration: none; cursor: var(--orc-cursor-pointer, pointer);
 }
 .mcpc-link:hover { text-decoration: underline; }
 .mcpc-link:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
@@ -298,30 +269,10 @@ button.mcpc-cell:focus-visible { outline: 2px solid var(--focus, var(--accent));
 .mcpc-editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .mcpc-remove { margin-right: auto; }
 
-/* A throwaway environment's tab: a bar that says what it is, over its
-   servers' tools with the agent chat beside them. */
-.mcpc-env-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 22px;
-  border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--muted-strong);
-}
-.mcpc-env-bar[hidden] { display: none; }
-.mcpc-env-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
-.mcpc-env-kind { font-weight: 600; color: var(--heading); }
-.mcpc-env-folder {
-  min-width: 0; padding: 2px 6px; border-radius: 6px; background: var(--code); color: var(--text);
-  font-family: var(--orc-font-mono); font-size: 11.5px; overflow-wrap: anywhere;
-}
-.mcpc-env-actions { margin-left: auto; display: flex; gap: 6px; }
-
-/* The servers fill the left column under the bar, and the chat the right. */
-.mcpc-panel[data-kind="environment"] {
-  display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); grid-template-rows: auto auto minmax(0, 1fr);
-}
-.mcpc-panel[data-kind="environment"] > .mcpc-env-bar { grid-column: 1 / -1; grid-row: 1; }
-.mcpc-panel[data-kind="environment"] > :is(.mcpc-list, .mcpc-empty) { grid-column: 1; grid-row: 2 / 4; }
-.mcpc-panel[data-kind="environment"] > .mcpc-crumb { grid-column: 1; grid-row: 2; }
-.mcpc-panel[data-kind="environment"] > .mcpc-inspector { grid-column: 1; grid-row: 3; min-height: 0; }
-.mcpc-env-chat { grid-column: 2; grid-row: 2 / 4; min-width: 0; min-height: 0; display: flex; border-left: 1px solid var(--border); }
+/* A throwaway environment: its servers fill the left column, and its agent
+   chat the right. */
+.mcpc-panel[data-kind="environment"] { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); grid-template-rows: minmax(0, 1fr); }
+.mcpc-env-chat { grid-column: 2; min-width: 0; min-height: 0; display: flex; border-left: 1px solid var(--border); }
 .mcpc-empty-card > orc-button { margin-top: 4px; }
 
 .mcpc-chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -365,12 +316,23 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
 .mcpc-chat-error[hidden] { display: none; }
 
 @media (max-width: 760px) {
-  #mcp-client-view { overflow: auto; }
-  .mcpc-head { padding: 14px 16px 12px; }
-  .mcpc-tabs { padding: 6px 16px; }
-  .mcpc-tab-pick { min-height: 44px; }
-  .mcpc-tab-close { width: 44px; height: 44px; margin: 0; }
-  .mcpc-head, .mcpc-head-actions, .mcpc-card-head, .mcpc-sync-foot { flex-wrap: wrap; }
+  #mcp-client-view { display: block; overflow: auto; }
+  .mcpc-places { box-sizing: border-box; min-height: 100%; overflow: visible; padding: 0 12px 24px; }
+  .mcpc-place, .mcpc-place-action, .mcpc-hidden-project { min-height: 44px; font-size: 15px; }
+  .mcpc-place-link { align-self: stretch; }
+  /* A phone has no hover, so every open server shows its close button. */
+  .mcpc-place > .mcpc-place-close { display: grid; width: 44px; height: 44px; margin-right: 0; }
+  .mcpc-hidden-project .mcpc-link { min-height: 44px; font-size: 14px; }
+  .mcpc-head { position: relative; grid-template-columns: minmax(0, 1fr); padding: 12px 16px; }
+  /* What a place is goes under its name, and its menu beside the name. */
+  .mcpc-head-name:has(> .mcpc-where:not(:empty)) { flex-wrap: wrap; }
+  .mcpc-head-name:has(> .mcpc-where:not(:empty)) > .mcpc-title { flex: 1 1 0; }
+  .mcpc-where { flex: 1 0 100%; margin: 0; }
+  .mcpc-head:has(.mcpc-more) .mcpc-head-name { padding-right: 40px; }
+  .mcpc-head-actions { flex-wrap: wrap; justify-content: flex-start; }
+  .mcpc-head-actions:empty { display: none; }
+  .mcpc-more { position: absolute; top: 10px; right: 8px; margin: 0; }
+  .mcpc-sync-foot { flex-wrap: wrap; }
   .mcpc-header-row { grid-template-columns: minmax(0, 1fr) auto; }
   .mcpc-header-row input:first-child { grid-column: 1 / -1; }
   #mcp-client-view input:is([type="url"], [type="text"], [type="password"]) { min-height: 44px; font-size: 16px; }
@@ -378,10 +340,10 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
   #mcp-client-view orc-icon-button::part(button) { min-width: 44px; min-height: 44px; }
   .mcpc-panel { flex: none; }
   .mcpc-inspector { display: block; flex: none; }
-  .mcpc-home, .mcpc-list { flex: none; padding: 14px 16px 24px; overflow: visible; }
-  .mcpc-project-open { min-height: 44px; }
+  .mcpc-list { flex: none; padding: 14px 16px 24px; overflow: visible; }
   /* A phone has no room for columns: each server stacks, its agent cells
      sit in a strip under it with each agent's mark, and the headings go. */
+  .mcpc-servers { min-width: 0; }
   .mcpc-servers .mcpc-row { display: flex; flex-wrap: wrap; gap: 8px 12px; }
   .mcpc-servers .mcpc-servers-head { display: none; }
   .mcpc-agent-cell[data-none] { display: none; }
@@ -393,17 +355,15 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
   .mcpc-server-actions { margin-left: auto; }
   .mcpc-server-actions:empty { display: none; }
   .mcpc-server-address { white-space: normal; overflow-wrap: anywhere; }
-  button.mcpc-server-name { min-height: 44px; }
+  a.mcpc-server-name { display: inline-flex; align-items: center; min-height: 44px; }
   .mcpc-candidates button { min-height: 44px; }
   .mcpc-quick-add { flex-direction: column; }
-  .mcpc-env-bar { padding: 8px 16px; }
-  .mcpc-env-actions { margin-left: 0; flex-wrap: wrap; }
   .mcpc-panel[data-kind="environment"] { display: flex; }
   .mcpc-env-chat { min-height: 60dvh; border-left: 0; border-top: 1px solid var(--border); }
   .mcpc-chat-scroll { max-height: 60dvh; }
 }
 
-/* Dry-run sync preview modal for Global tab */
+/* Global's dry-run sync preview */
 .mcpc-sync-preview { display: grid; gap: 12px; }
 .mcpc-sync-head h2 { margin: 0; font-size: 16px; color: var(--heading); }
 .mcpc-sync-control { display: grid; gap: 4px; font-size: 12.5px; color: var(--heading); }

@@ -39,7 +39,7 @@ export function isStyleLoaded(href) {
   return loaded.has(key);
 }
 
-export function loadStyle(href) {
+export function loadStyle(href, { retryOnError = false } = {}) {
   const key = normalizeHref(href);
   if (!key || typeof document === 'undefined' || !document.head) return Promise.resolve();
   const map = readLazyMap();
@@ -52,47 +52,39 @@ export function loadStyle(href) {
   const existing = document.head.querySelector(
     `link[rel="stylesheet"][data-orc-lazy-css="${key}"], link[rel="stylesheet"][href="${mapped}"], link[rel="stylesheet"][href="${key}"]`
   );
-  if (existing) {
-    if (existing.sheet) {
-      loaded.add(key);
-      return Promise.resolve();
-    }
-    const waitExisting = new Promise(resolve => {
-      const done = () => {
-        pending.delete(key);
-        loaded.add(key);
-        resolve();
-      };
-      existing.addEventListener('load', done, { once: true });
-      existing.addEventListener('error', done, { once: true });
-    });
-    pending.set(key, waitExisting);
-    return waitExisting;
-  }
-
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = mapped;
-  link.dataset.orcLazyCss = key;
-
+  const link = existing || document.createElement('link');
   const promise = new Promise(resolve => {
     let settled = false;
-    const done = () => {
+    const done = event => {
       if (settled) return;
+      // WebKit can fire load but leave this sheet out of the cascade until
+      // another pending sheet arrives. Don't show the screen in between.
+      if (event?.type !== 'error' && link.isConnected && link.sheet && ![...document.styleSheets].includes(link.sheet)) {
+        requestAnimationFrame(done);
+        return;
+      }
       settled = true;
       pending.delete(key);
-      loaded.add(key);
+      // Existing views repaint on completion even when CSS fails. Required
+      // styles can instead be retried on the next user action.
+      if (retryOnError && event?.type === 'error') link.remove();
+      else loaded.add(key);
       resolve();
     };
+    if (link.sheet) return done();
     link.addEventListener('load', done, { once: true });
     link.addEventListener('error', done, { once: true });
+    if (existing) return;
+    link.rel = 'stylesheet';
+    link.href = mapped;
+    link.dataset.orcLazyCss = key;
     const anchor = document.head.querySelector('meta[name="orc-lazy-css-anchor"]')
       || document.head.querySelector('link[data-app-plugin-style], link[href*="theme.css"]');
     if (anchor?.parentNode) anchor.parentNode.insertBefore(link, anchor);
     else document.head.appendChild(link);
     if (link.sheet) done();
   });
-  pending.set(key, promise);
+  if (!loaded.has(key)) pending.set(key, promise);
   return promise;
 }
 
@@ -101,4 +93,32 @@ export function loadStyles(hrefs) {
   if (!list.length) return Promise.resolve();
   if (list.every(isStyleLoaded)) return Promise.resolve();
   return Promise.all(list.map(loadStyle));
+}
+
+// Puts another build's sheets in place of the page's own, without a reload:
+// `core` is its core.css, `lazy` its map of sheets loaded on demand. Each old
+// sheet stays until the new one has loaded, so the page is never unstyled.
+export async function swapStyles({ core, lazy }) {
+  const node = document.getElementById('orc-lazy-css');
+  if (!node) return;
+  const swap = (link, href) => new Promise(resolve => {
+    if (link.getAttribute('href') === href) { resolve(); return; }
+    const next = link.cloneNode();
+    next.href = href;
+    const done = event => {
+      if (event.type === 'load') link.remove(); else next.remove();
+      resolve();
+    };
+    next.addEventListener('load', done, { once: true });
+    next.addEventListener('error', done, { once: true });
+    link.after(next);
+  });
+  const links = [...document.head.querySelectorAll('link[rel="stylesheet"]')];
+  const coreLink = links.find(link => /\/dist\/core\.css(?:\?|$)/.test(link.getAttribute('href')));
+  lazyMap = lazy;
+  node.textContent = JSON.stringify(lazy);
+  await Promise.all([
+    coreLink && swap(coreLink, core),
+    ...links.map(link => lazy[link.dataset.orcLazyCss] && swap(link, lazy[link.dataset.orcLazyCss])),
+  ]);
 }

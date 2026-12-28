@@ -53,9 +53,9 @@ function orbitSkyLayer({ piece }) {
 
 // Project home's own sky, laid in #new-view under the composer and the notes:
 // stars that twinkle, shooting stars, a satellite crossing and the ringed
-// planet with its moons, low in the bottom right. theme.css shows it only at
-// night and wider than a phone. defineFunMode lays it again whenever
-// buildNewConversation rewrites the view.
+// planet with its moons, low in the bottom right. By day theme.css replaces
+// the moving layers with the printed planet. Phones skip the whole scene.
+// defineFunMode lays it again whenever buildNewConversation rewrites the view.
 const HOME_ID = 'orbit-home';
 const PLANET_R = 92;                       // the globe's radius, px
 const RING_OPEN = 15.7 * Math.PI / 180;    // how far the rings open towards us

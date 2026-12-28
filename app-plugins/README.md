@@ -4,16 +4,26 @@ These are executable, trusted application packages managed by `orc-app-plugin`,
 which owns their installation, enablement, and command/skill links.
 There is no marketplace or sandbox: plugin code has your permissions.
 
+## Installation choices in Settings
+
+Each switch in the Plugin hub uses the local registry to add, enable or disable
+a tool. Turning one off keeps its files. [Settings sync](../docs/orc-connect.md#choose-where-plugins-run)
+can carry explicit choices across computers. Only reviewed public tool IDs
+in the release catalog qualify. Git, linked and private packages stay local.
+A tool cannot opt itself in via its manifest. The only optional shared values
+are the Amp email suggestion and Linear workspace. No package code or general
+plugin configuration travels with the choice.
+
 ## Install and manage
 
 From an installed Orc, or using `bin/orc-app-plugin` in this checkout:
 
 ```sh
 orc-app-plugin list
-orc-app-plugin add ocean
-orc-app-plugin disable ocean
-orc-app-plugin enable ocean
-orc-app-plugin remove ocean
+orc-app-plugin add jellyfish
+orc-app-plugin disable jellyfish
+orc-app-plugin enable jellyfish
+orc-app-plugin remove jellyfish
 orc-app-plugin install /absolute/path/to/package
 orc-app-plugin install --git "$GIT_SOURCE" --ref "$COMMIT" --subdir path/to/package
 orc-app-plugin install --git git@github.com:owner/repo.git --branch orc-plugin [--subdir path/to/package] [--follow]
@@ -32,7 +42,7 @@ about once an hour (`git-check` checks now). A pinned copy says how many commits
 are newer and links to the diff on GitHub. Git uses the sign-in this machine
 already has (the GitHub CLI's credential helper, or SSH) and never prompts. A
 failed check or update keeps the working copy and shows why on the plugin's card
-in Settings → Plugins, where Install from Git… installs one the same way. A Git
+in Settings → Plugins, where Install… → From Git… installs one the same way. A Git
 plugin does not follow Orc's own releases. One accepted from an
 [organization's offer](../docs/orc-connect.md#plugins-your-organization-offers) is
 locked: only the commit Connect approves is installed, whatever is on the branch.
@@ -47,15 +57,21 @@ on a theme: Orc reads the folder in place instead of pinning a copy, and open
 windows pick up a saved edit within a few seconds. Only themes, with an optional
 `frontend` or `components`, can be linked; `remove` unlinks one and leaves the folder alone.
 
-Settings → Visuals shows every theme as a small model of Orc's window painted with
-the theme's own `theme.css`, and picking one uses it. A theme has no on/off switch
-there: picking one that is not installed, or that `disable` turned off, installs it
-first. Orc's own themes are painted before they are installed, so their styles and
-pictures are served then; a theme from outside Orc shows once it is installed, and
-only those have Remove.
+The Themes page (`#themes`) shows each theme by two pictures of Orc in it, the prompt
+screen and a chat, and uses one when you press Use. They come from the theme's own
+`pictures` folder, where `orc-shot theme-pictures --theme <folder>` puts them by day
+and by night with a small copy of the icon. Add `--motion` to record the same screens
+as looping WebPs. Once present, the loops refresh with the stills. Recording needs
+`img2webp` and either `ffmpeg` or `magick`. Take the pictures again after a change
+to how the theme looks. The folder can be a Git checkout: `orc-shot` photographs its files as they
+are, committed or not, and leaves out what Git ignores. A theme without them shows as a small model of Orc's window painted with
+its `theme.css`, and `check` says what is missing without failing. One of Orc's own
+themes can be on the page before it is installed, and Use installs it. A theme from
+outside Orc shows once it is installed. Settings → Appearance switches each theme on
+and off; one switched off leaves the page and the command palette and keeps its files.
 
 Installs say whether a package runs code. A theme of CSS, pictures and declarative
-manifest fields (`favicon`, `announce`, `backdrop`, `radio`) is
+manifest fields (`favicon`, `announce`, `backdrop`) is
 **no code**; anything with a `scene`, `components`, `frontend` or other
 contribution **runs code** with your permissions, and installing one from outside
 Orc prints a warning. Settings → Plugins labels packages from outside Orc the same way.
@@ -82,7 +98,7 @@ First launch offers the bundled catalog; Settings manages both that catalog and
 explicitly installed external packages. Swamp is required so there is always a
 real fallback; Projects and Automations are required because they are part of Orc.
 A required package without a theme has no row in Settings → Plugins. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
-`./install.sh --plugins=ocean` (empty `--plugins=` selects only the required packages).
+`./install.sh --plugins=jellyfish` (empty `--plugins=` selects only the required packages).
 Without that flag, a fresh shell install enables required packages, public
 themes and packages marked `onByDefault`. The graphical installer also enables
 all public themes. Its theme choice sets which one Orc uses.
@@ -127,35 +143,54 @@ exists (and is not empty) gets it installed and enabled once, recorded in
 
 Subscription usage was a bundled plugin and is now part of Orc: the sidebar
 allowance rows and the Usage card that opens Settings → Account, whose Show in
-sidebar switch hides the rows. The first start of a release without the
-package drops its old registry record, as it does for the retired MSN theme.
+sidebar switch hides the rows. Sticky notes and Reminders are also now part of
+Orc: Chat reminders and alerts stay baked in, and the home-screen toggles live
+in the bottom-right Home screen settings popover (preserving enabled state on
+upgrade). The first start of a release without a retired package drops its old
+registry record, as it does for the retired MSN theme.
 
 The bundled **MCP server** package (`app-plugins/mcp`) is opt-in and off by
 default. It owns `orc-mcp`, the isolated Python MCP SDK runtime, LAN-only HTTP
-access, OAuth consent, and static tokens, and supplies `mcp_provider` for the optional private
+access, OAuth consent, and static tokens, and supplies `connect_bot_provider()` for the optional private
 Connect endpoint.
 Core keeps the operation catalog (`ui/operations.py`) and bridge credential
 check (`ui/bridge_credential.py`), and answers the bridge only while `mcp` is
 enabled.
+
+## Templates from a plugin
+
+An enabled package's backend service may bring templates. Orc asks each time it
+shows or uses one, so they come and go with the package. What somebody already
+made from one is theirs and stays. A template that is not whole is left out.
+
+- `vault_templates()` returns a list of finished pages for New vault, each
+  `{id, label, name, purpose, guide, folder, cover, fact}`. `folder` is an
+  absolute path that holds `body.html`, `style.css` and `brief.md`. `cover` is a
+  picture in the package and `fact` a few words for the shelf; both are optional.
+- `automation_templates()` returns `{name: bundle}`, each shaped like the
+  `orc-automations.json` in an exported zip. Its optional `gallery` holds the
+  `mark`, `timing`, `needs` and `description` that the page of templates shows,
+  beside the first banner in the bundle. A name one of Orc's own examples has
+  (`prep`, `ci`, `linear`, `goals`, `review` or `webhook`) is not shown there.
 
 ## Package contract, API 2
 
 Installer output is concise; it prints the full log's location, and
 `--verbose` streams details. No redirected input waits for a terminal prompt.
 
-## Package contract, API 3
+## Package contract, API 4
 
 Each directory has `orc-plugin.json`. A minimal theme is:
 
 ```json
 {
-  "apiVersion": 3,
+  "apiVersion": 4,
   "id": "paper",
   "name": "Paper",
   "version": "1.0.0",
   "description": "A quiet paper palette",
   "contributes": {
-    "theme": {"id": "paper", "label": "Paper", "css": "theme.css"}
+    "theme": {"id": "paper", "label": "Paper", "css": "theme.css", "added": "2026-12-23"}
   }
 }
 ```
@@ -182,8 +217,8 @@ for Auto at night.
 A token left out comes from Swamp. [THEMING.md](THEMING.md) lists every token and
 hook Orc promises, with Swamp's values; anything of your own starts with the theme
 id (`--paper-ink`, `.paper-cloud`). The host loads enabled styles before paint and
-synchronizes the selected theme with artifact frames. Preview does not save;
-Escape reverts; selecting commits.
+synchronizes the selected theme with artifact frames. Looking through the Themes page
+loads no theme's styles and saves nothing; Use does both.
 
 `apiVersion` is the version of that promise. A release that removes or renames a
 token, hook or kit export raises it and lists each change under **Theme changes**
@@ -191,7 +226,7 @@ in its notes. Orc loads packages made for older versions and refuses packages
 made for newer versions. Run `orc-app-plugin check <folder>` for compatibility
 guidance.
 
-Opening or leaving a separate screen (Settings, Activity, Calendar, Servers and so on)
+Opening or leaving a separate screen (Settings, Activity, Calendar, Server logs and so on)
 plays a View Transition: the screen being left shrinks back into a blur and fades
 over the next one, as the open run does when you settle it. The docked sidebar is
 on both screens, so it stays still while the rest of the page blurs. Moves between
@@ -204,17 +239,19 @@ skips it entirely.
 
 A package may set a top-level `icon` (a PNG in the package) for its plugin hub row; a theme's own `icon` serves when it has none.
 
-Optional theme fields: `description`, `icon` (PNG), `gary` and `sheila` (the
+Optional theme fields: `added` (the day the theme first shipped, such as `2026-12-23`:
+the Themes page marks it New for a month from then and never shows the date; `new`
+writes today's), `description`, `icon` (PNG), `gary` and `sheila` (the
 theme portraits, 512 px PNG cutouts on a transparent background, with Orc's own pair as a fallback),
 `favicon` (relative SVG/PNG/ICO or
 `data:image/...`), `announce` (string or `{on, off}`), `backdrop` (`{svg}` or
-`{gradient, opacity, blendMode}`), `radio` (`{style, leads, scenes, textures}` — adds
-a station to an external audio plugin without changing its code), `components`
+`{gradient, opacity, blendMode}`), `components`
 (ES module default-exporting optional `{runRow, statusLamp, tabBar, sidebarHead, emptyState}`
 built with `el()` from `/js/theme-components.js`), `scene` (ES module), `tokens`
 (generator input). A `terminal` entry is still
 accepted and no longer loaded: the maximised terminal opens with the screen change
-every theme shares. So is a `sound` entry: switching themes plays nothing.
+every theme shares. So are a `sound` entry, since switching themes plays nothing, and a
+`radio` entry, since Radio is no longer part of Orc.
 Animated `frontend.js` modules can build on `defineFunMode(spec)` from
 `/js/fun-modes.js` instead of re-implementing storage, favicon restore and
 press/trail loops. Give it `homeLayerId` and `buildHomeLayer` to keep a layer
@@ -224,19 +261,39 @@ Orc lays it again each time that screen is rebuilt.
 Over that layer a theme can stand a living world, a WebGPU scene that shows the
 project's runs happening (see Dino). Build it out of that painting: while
 nothing happens it should look like the Home it covers, and each run and merge
-adds to that. Pass your painted layer to `createWorld` from `world.js` in the
-scene kit, with the `projectSessions` and current project that
-`extendProjectComposer` gives you, and a `grow()` that builds the scene; the
-comment above `createWorld` lists what the scene answers to. Orc's side decides
-when the world exists. It needs a real WebGPU adapter, a Home wider than 700px
-and motion allowed, and calls your `today()` wherever it cannot run. It draws
-at full rate while something moves and 20 times a second otherwise. When Home
-closes, or has been hidden for 30 seconds, it keeps what `save()` returns and
-lets the graphics chip go. The merges the reader missed, or left before they
-could be seen, arrive as one event when they come back.
+adds to that. Pass your painted layer, with an `id` of its own, to `createWorld`
+from `world.js` in the scene kit, with the `projectSessions` and current project
+that `extendProjectComposer` gives you, and a `grow()` that builds the scene;
+the comment above `createWorld` lists what the scene answers to. A scene that
+shows every computer's runs at once, as the bundled ones do, takes its list from
+`followRuns`, which also keeps the line that counts them. `openGpu` gives a
+send-off the same graphics chip on the same terms, and `daylight()` tells a
+scene whether it is day. Notes, buttons and the prompt lie over a scene, so
+answer only a press or a move whose target matches `OPEN_GROUND`.
+
+Orc's side decides when the world exists. It needs a real WebGPU adapter, a Home
+wider than 700px and motion allowed, and calls your `today()` wherever it cannot
+run. One that fails or is too slow for the chip is not tried again until the page
+is loaded again. It draws at full rate while something moves and 20 times a
+second otherwise. When Home closes, or has been hidden for 30 seconds, it keeps
+what `save()` returns and lets the graphics chip go. The merges the reader
+missed, or left before they could be seen, arrive as one event when they come
+back.
+
+### Agents map
+
+Declare `"townlet": "townlet/world.js"` inside `contributes.theme` to draw
+your own world in Agents. The module’s default export is a Townlet world
+description or a function that receives `color` and returns that description.
+Use `color('--accent')` to read a theme colour. For a complete example, see
+[Basics](basics/townlet/world.js). Orc handles the live agent data, selection,
+camera and job tickets. A theme without a world uses its colours on the
+default Townlet map. The optional world runs code with the user’s permissions.
+
+### Scene modules
 
 Scene modules import three.js and Orc's scene engines from the scene kit at
-`/theme-kit/3/` (`three.js`, `stage.js`, `party.js`, `factory.js`,
+`/theme-kit/4/` (`three.js`, `stage.js`, `party.js`, `factory.js`,
 `factory-layout.js`, `world.js` and Swamp's `swamp.js`), so an outside scene is a plain ES module
 with no build step; THEMING.md lists what each promises. Frontend
 modules may import the page modules THEMING.md lists, and only those exports.
@@ -433,22 +490,60 @@ checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 
-- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, mainTab, assetsExplorer, setupMcp})`.
+- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, mainTab, assetsExplorer, feedbackNote, setupMcp, threads})`.
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
-  `view({hash, subroutes, wide, show, hide})` registers a top-level screen with the existing
+  `view({hash, subroutes, wide, sidebar, show, hide})` registers a top-level screen with the existing
   router and View Transitions; pass `subroutes: true` when `#<hash>/…` paths belong
   to the same screen, and `show(hash)` receives the routed hash (see Pull requests).
+  Orc hides whatever else fills the main area before it calls `show`, so the
+  package only shows its own element there and hides it in `hide`.
   `wide: true` gives the screen the whole window beside the navigation rail: the
   run list folds while it is open and comes back as it was when the reader leaves.
+  A function gets the routed hash and answers for each of the screen's addresses.
+  If `#<plugin-id>` and its subroutes all open that wide screen, set `"wideView": true`
+  at the top level of `orc-plugin.json` so direct links start folded before `view` runs.
+  `sidebar` (`{id, title, element, closeLabel}` or a function returning it) mounts
+  the screen's own list into the shared sidebar shell under `#sidebar-head` and
+  above `#sidebar-usage`, keeping the header, machine switcher and collapse
+  controls in place (see Evals).
   The package owns its navigation, DOM and styles;
   its disposal must hide the screen and navigate away if it is open (see Calendar).
   `viewGroup({id, buttonId, badgeId, caption, ariaLabel, icon, tab})` joins a
   shared sidebar footer button with other views under the same group `id`. When
   only one registered tab is visible, the footer button opens it directly with
   no tab bar; when two or more are visible, Orc renders a top tab strip above
-  the active screen and returns `{update({visible, keep, badge, label})}`.
+  the active screen and returns `{update({visible, keep, badge, label, project})}`.
+  A package whose screens belong to one of the user's projects also passes
+  `project: {folders, sprint}`, where `folders` lists the full paths that project
+  may have on this computer. Its screens keep their addresses and become that
+  project's home in Projects: the tab strip leads with the project's logo and
+  name and ends with **New run** and its menu, and the user picks its logo,
+  its name and whether its button shows in the sidebar in Project settings.
+  Until they do, it has the group's caption, icon and button. `sprint: true`
+  starts it with a tab for the active Linear sprint of the user's own team. A
+  folder that is no project in Orc leaves the group as it is without `project`.
+  `threads(agent, list)` puts conversations the package's agent keeps outside Orc
+  in the run list, each on a card that carries the agent's mark and opens its
+  `url` in a new window. Pass `{openInView: true}` as the third argument after registering
+  a view with subroutes to open `#<view>/<thread id>` instead. Keep the original URL for deduplication. Call it with the whole list each time, and with `[]` to
+  take the cards out. A thread is `{id, url, title, place, project, messages,
+  startedAt, updatedAt}`: `project` is a local checkout's path, or empty to show
+  `place` instead. A run whose `threadLink` has the same `url` keeps its own row,
+  and a thread older than a week rests on the Settled shelf (see Amp). A `source`
+  with `waiting` (`{label, all, open, visible, warning}`) also lists threads with
+  a `preview` above this computer's runs.
+  `postMessage({id, url})` on `window.webkit.messageHandlers.orcPluginWindow` in
+  Orc.app, or on `window.orcPluginWindow` in Orc on Windows, gives a page that the
+  package's backend serves under `/api/<plugin id>/` a borderless window of its
+  own. The page fills it to the edges. Its top 28 pixels drag the window, and the
+  window's buttons show there while the pointer is over it, so keep controls out
+  of that strip. The window can move to another display, and it is back in its
+  place after Orc restarts. The page's title names it, its links open in Orc, and
+  once it answers 404 the window closes. A browser has no such message, so fall
+  back to `window.open` there. A page that loads `/theme-prepaint.js`, as `ui/qa.html`
+  does, wears Orc's theme and mode from its first paint.
   A package reads the run list as `runs` from `/js/core.js` and redraws on the
   `orc:runs` event, which `document` receives after every change to that list
   (see Calendar's meeting flashcards).
@@ -457,6 +552,20 @@ Other supported contributions:
   Selecting the theme loads its styles and components without starting the
   frontend again. Packages with just `theme` and `frontend` load on first use.
   `assetsExplorer({label, title, itemsLabel, hash, action, when})` registers a project's standalone Assets Explorer link for a run's **Assets** tab when unchanged stream targets are hidden. Pass `hash` or `action(run)` and an optional synchronous `when(run)` predicate; `itemsLabel` names the hidden items (for example `"cutscenes and playthroughs"`).
+  `feedbackNote({sub, mount, multiple})` replaces the note box that Cmd+K's Give Orc
+  feedback opens for the part you point at. `sub` is the command's second line.
+  `mount(host, point)` draws the box and returns its cleanup; `point.target`
+  describes that part and `point.close()` ends pointing. An optional
+  `picked(target)` hears of every pick, and an optional `write()` puts Just write
+  in the bar. A click moves the draft to the new part. Set `multiple: true`
+  to let Command-click (Ctrl-click on Windows and Linux) add or remove a part
+  and Shift-click extend the selection across visible neighboring parts.
+  On touchscreens, taps add or remove parts without a keyboard.
+  Read `point.targets` when sending for all selected parts in order. The last
+  one is `point.target`. Removing the last part hides the box and keeps the draft.
+  For a file limit, mount `point.pictureChoices.node` in the note and call
+  `point.pictureChoices.show(blobs)` to offer individual checkboxes. Send a
+  picture only when `point.pictureChoices.includes(blob)` is true.
   `runTab({id, label, icon, when, mount})` adds a side panel tab beside
   Pull request. Use a lowercase slug unique within the package, a short
   label, an optional SVG element and an optional synchronous `when(run)`
@@ -467,10 +576,12 @@ Other supported contributions:
   `draftChat(text)` on a click to append an editable request, keeping the
   existing draft and attachments. It returns false if Chat is unavailable
   or the tab closed. The user sends the request.
-  `mainTab({id, label, when, mount})` adds a tab to a run's own row, beside
-  Chat and QA. `mount({run, slot, signal})` fills it when it is opened, and
-  can return `{update(run)}`, which Orc calls when the run changes instead of
-  mounting the tab again (see Figma's Design tab).
+  `mainTab({id, label, when, opens, mount})` adds a tab to a run's own row,
+  beside Chat and QA. `mount({run, slot, signal})` fills it when it is opened,
+  and can return `{update(run)}`, which Orc calls when the run changes instead
+  of mounting the tab again. A run that the optional
+  synchronous `opens(run)` predicate accepts opens on this tab, in place of
+  Chat or its plan, whenever a link names no other.
 
   Call `await setupMcp({project: run.meta.mainRepoPath, urls, signal})` only
   on request. Supply fixed server addresses from the package. The optional
@@ -498,7 +609,8 @@ Other supported contributions:
   setStatus, setPlanStart, showAutoMerge})` runs when Chat mounts and whenever
   the run's mode, phase or status changes; the package owns its elements in
   `slot`, gives a toggle the pressed look with the `is-active` class, and
-  `setStatus(text, tone)` keeps a line under the prompt until it passes `''`. A
+  `setStatus(text, tone, action)` keeps a line under the prompt until it passes
+  `''`, ending in a link for an optional `{label, about, run}` action. A
   package that starts the build once a plan is ready passes
   `setPlanStart(true)`, so Chat's Planning bar says so instead of asking for
   Start work, and `false` when it no longer will. `showAutoMerge(enabled)` is
@@ -509,12 +621,16 @@ Other supported contributions:
   Chat draws; the package owns its elements in `slot` and may return
   `{waitingOnYou: true}` while a card waits on the user. The returned function
   unregisters (see Secrets).
+  A package's own `<textarea data-orc-attach>` takes pasted and dropped files
+  of any kind, as New conversation does, and with `data-orc-attach="images"` only pictures.
+  `data-orc-attach-drop` on the card around it takes a drop anywhere there.
+  `trayImages(field)` from `/js/prompt-composer.js` lists what it holds.
   `extendCheckRows(plugin, render)` from `/js/run-checks.js` draws more under
-  a check the package reports, in the Pull request panel's Self-verification.
+  a check the package reports, under Checks in Pull request.
   Core asks each enabled backend's `check_details(run_dir, rows)` for a dict
   keyed by check id; a row it names gets `details` with `plugin` set to the
   package's id, and `render({runId, check})` returns escaped markup for it.
-  The returned function unregisters (see Figma).
+  The returned function unregisters.
   `/js/quiet.js` is when Orc keeps quiet. The package that knows when you
   are busy gives its whole list of times with
   `setQuietTimes([{ start, end, reason }])`, in epoch milliseconds, and an
@@ -525,17 +641,24 @@ Other supported contributions:
   since a hidden page's timers run late. It redraws on the `orc:quiet` event,
   which `document` receives when the times change and as each starts and ends.
   `extendPlanTools(id, render)` from `/js/plan-page.js` adds controls to a
-  plan page. `render({runId, meta, layout, own, actions, tools, work})` runs
-  after every paint of a plan, with its `.plan-actions` row at the top right
-  beside the plan's title, its `.plan-tools` row of links at the foot of the
-  steps (`null` when it has none) and its `.plan-work` card; the package
+  plan page. `render({runId, meta, layout, own, actions, intro, tools, work})` runs
+  after every paint of a plan and when its `planning.pluginData` changes.
+  It gets the `.plan-actions` row beside the plan's title, `.plan-intro`
+  above the document (append here to stay outside the text a note can
+  anchor to; `null` in Design), its `.plan-tools` row of links in that same
+  row beside Share (`null` when it has none) and `.plan-work`, a strip under
+  the intro that takes no room while it is empty (in Design, the panel beside
+  the picture); the package
   marks what it adds with `data-plan-extension="<id>"`, which a repaint
   drops. The returned function unregisters and removes that package's nodes.
   `"pairedSwitch": false` in a manifest keeps a paired browser from turning
   the package on or off.
+  `"keywords": ["Grok Bot"]` lists other names people search for. ⌘K, Settings
+  search and the Plugin hub's search find the package by them.
   `"platforms": ["darwin"]` limits a package to the listed `sys.platform`
   values (`darwin`, `linux`, `win32`); other systems hide it and refuse to
-  install, enable, or adopt it.
+  install, enable, or adopt it. Orc on Windows runs in WSL and accepts both
+  `linux` and `win32` packages.
   `accounts(mount)` adds a card to Settings → Accounts, after GitHub: core
   calls `mount(card)` with an empty `.settings-card` element each time it draws
   that tab, and `mount` fills it and may return a cleanup function. Core runs
@@ -587,9 +710,17 @@ Other supported contributions:
   `owns_native_app`, true only on the instance behind Orc.app. `read_config()`
   returns `(config, broken)`; treat the config as read-only. `update_config(transform)`
   rewrites config.json as `transform(copy)` under the Settings write lock and
-  raises `OSError` when it cannot. A backend starts on its first request, and at
-  server start on the instance that owns Orc.app (Stay awake holds the Mac from
-  then). Check `is_enabled()` before scheduling work; previews must respect
+  raises `OSError` when it cannot. `add_project(path)` adds a folder to the
+  user's projects, as Add project does, and returns `(result, status)` with its
+  `key` (see Evals). `run_factory(run_id)`, `run_waterfall(run_id)`
+  and `year_usage(year)` answer as `/api/runs/<id>/factory`, `/api/runs/<id>/waterfall`
+  and `/api/year-in-review/usage` do. The first two read transcripts, so ask for a
+  few runs at a time. `settled_runs()` is `{run id: when it was settled}`, and
+  `listed_runs()` is every run as the sidebar last had it: `id`, `meta`, `mtime`
+  and whether it is `settled`.
+  A backend starts on its first request, and at server start on the main
+  desktop instance (Stay awake keeps the Mac or PC awake from then on).
+  Check `is_enabled()` before scheduling work; previews must respect
   `allow_network`. Existing origin/LAN gates still apply. Response handlers may
   run concurrently; the host retains a service until its admitted handlers finish.
   An optional `resume()` may return true to safely resume that same instance and
@@ -623,6 +754,17 @@ Other supported contributions:
   `allow_network` first. The usage card asks every minute and waits for every
   plugin's answer, so cache what a slow service reports. A row with a malformed
   window is left out.
+  A backend may define `sign_ins()` to list what it signs Orc in to, so a run's
+  step can wait for one (`ui/sign_ins.py`). It returns
+  `{connection, name, signed_in}` rows: `connection` is one lowercase word, such
+  as `slack`, or an MCP server's address, `name` is what the user calls it, and
+  `signed_in()` says whether the sign-in works now, after renewing one that ran
+  out. Orc calls that on a thread of its own, so it may wait on the service, and
+  counts one that raises as signed out. Optional `names` and `pages` are the other
+  names and the settings screens a step's title may mention, and `needs_page` says
+  that a title has to mention one, because Orc signs in to that service elsewhere
+  too. Call the `sign_in_finished()` context function once the user has signed in,
+  and the steps that waited tick straight away.
   A backend may also define `deployment_observations(repo, slug)` to supply
   `{"deployments": [...], "liveUrl": "..."}` rows (with `commit`, `url`, `label`,
   `production`, optional `ref` and `verified`) for delivery status tracking, and
@@ -643,6 +785,12 @@ Other supported contributions:
   without `provider` wins, since it follows the whole project, and an
   `onRequest` one comes last. The `ask_deploy(run_id)` context function queues
   the deploy a user asked for and returns why it cannot, or None.
+  A backend that can put a new site live for Ship when done defines
+  `first_deploy_target()`, returning `{"state": "ready", "account": {"id",
+  "name"}}`, `{"state": "connect"}` or `{"state": "off"}`, and
+  `deploy_first(repo, account_id)`, which registers the project's tracker for
+  the merge that follows and returns `{}` or `{"error"}`. With no account it
+  drops a first deploy that has not happened.
 - `externalService`: passive cleanup evidence, not a launch or uninstall hook.
   `files` lists home-relative presence markers; `pidFiles` lists home-relative
   JSON files containing a positive integer `pid`; `stopCommand` is an argument
@@ -660,6 +808,24 @@ Other supported contributions:
 - `turnPolicy`: a package-relative Python module. Its `guidance(config_dir, meta)`
   returns instructions for the current run, or an empty string when they
   do not apply. Enabled packages can contribute guidance outside the viewer.
+- `startChoice`: a way to start a run, listed before Evals in the composer's
+  start menu, as `{"name", "line", "verb", "busy"}` with one line of text each.
+  `name` is the choice, the Start button and the run's tag in the run list;
+  `line` says under it what it does; `verb` ends "press Enter to"; and `busy`
+  stands where a plan run says Planning. Orc starts a plan run with the choice
+  in its meta as `startChoice: {"plugin", "name", "busy"}`. Its tag shows
+  the enabled package's icon when it has one. Scope the package's `turnPolicy`
+  to `meta.startChoice.plugin`. It can extend or replace the usual planning
+  instructions until the user asks to build; `orc-plan-ready` and `orc-plan-start` then
+  start the build as they do for any plan. With `"design": true` the composer
+  asks which models draw, from one up: the run's `designConfig` holds them and
+  its agent can hand a design to each. An Orc older than this contribution
+  refuses a package that declares it.
+  The start choice's `turnPolicy` may also define `check_plan(plan, brief)`.
+  `orc-plan-ready`, including `--check`, passes both Markdown strings to it.
+  Raise `ValueError` with what to fix, or return a small JSON summary for
+  `extendPlanTools` to read from `meta.planning.pluginData`. Each published
+  revision replaces that summary. Turning the package off skips its check.
 - `commands`: mapping of executable command names to package-relative files.
 - `railsHelpers`: package-relative JSON provider configuration for repository
   identities, a command, browser script and run MCP identity. Core contains no
@@ -726,6 +892,96 @@ Other supported contributions:
   concrete advice, including where to put any local findings for your tab.
   Findings are advisory and grant no network or delivery permission.
   Run `orc-app-plugin build-guides --repo <checkout>` to list matching paths.
+- `reviewProvider` selects a local Python reviewer for builds, branch reviews
+  and pull request reviews. The first enabled provider in plugin ID order wins.
+  Disable it to return to the next provider or the built-in review. The
+  separate GitHub Actions integration is `pullRequestReviewer`.
+
+  Set `"contributes": {"reviewProvider": "review.py"}` in the manifest.
+  Like other executable plugins this runs with your permissions. Install only
+  code you trust. Orc passes local configuration and runtime paths to the
+  reviewer process and excludes session tokens and unrelated account variables.
+  Keep the analysis local and read-only. Never post, push, edit
+  a checkout or start another agent. This example spots a focused JS test.
+
+  ```python
+  from review_provider import lines
+
+  def review(request):
+      findings = []
+      for path, patch in request["changes"].items():
+          if not path.endswith(".spec.js"):
+              continue
+          for number, added, text in lines(patch):
+              if added and text.lstrip().startswith("test.only("):
+                  findings.append({"file": path, "line": number, "title": "Focused test",
+                                   "blocking": True, "evidence": "test.only skips the other tests.",
+                                   "fix": "Remove .only and run the suite for this change."})
+      return {"summary": f"Found {len(findings)} focused tests.", "findings": findings}
+  ```
+
+  The input has `mode` (`build` or `review`), `repo`, `project`, `configDir`
+  and `runDir` as paths, `base` and `head` as commit IDs, and `changes`
+  mapping relative file names to unified patches. Builds review the committed
+  `branch` layer. Standalone reviews call the provider once per changed
+  `layer` in order (`branch`, `staged`, `unstaged`, `untracked`). Use
+  `request["readSource"](path)` for the bytes on the new side of that layer.
+  It returns `None` for unavailable source, links and files over 2 MB. A file
+  on disk may differ from the one in the commit or index. Detected renames
+  use the destination path. A pure rename has no added lines. Orc captures
+  each layer's findings and suggestions before calling the provider again.
+
+  Report the line in the diff, the trigger, its effect and a fix. By default
+  line numbers refer to the new file and a blocker must point to an addition.
+  For a deletion, use `lines(patch, side="old")` to get the original line
+  number, a boolean marking removed lines and the line text. Include
+  `"side": "old"` in the finding and cite a removed line. This also works
+  for a deleted file. Unchanged context cannot block a build. Raise
+  `review_provider.NoReviewableChanges()` if there is no supported text to
+  inspect. In standalone reviews Orc marks that layer incomplete and keeps
+  the other layers' findings. Orc suppresses plugin diagnostics and exception messages because
+  they can contain source or feedback. It checks that the scope is still
+  current and derives the verdict itself. After the process exits, a build
+  check verifies the saved report against its digest, provider and commit
+  before recording a pass. An optional `focus` list can suggest up to three checks
+  for the reviewer. Suggestions stay in the report and never count as completed
+  tests or blocking findings.
+
+  If a file fails to parse, list its changed path in `incomplete` and return
+  the findings from the rest of the change. Blockers still fail the build
+  check. Otherwise the check records the incomplete analysis and skips the
+  verdict. A partial layer cannot claim semantic coverage.
+
+  A provider can also define `review_topics(request)` to guide Orc's
+  independent session. It runs in a separate local process with `configDir`,
+  `runDir`, `project`, `requirements`, `ticket`, `changedFiles` and the
+  first 160,000 characters of `diff`. The frozen requirements and ticket
+  are separate strings, empty when absent. Return up to three distinct keys from
+  [REVIEW_QUESTIONS](../ui/review_provider.py) in priority order. For
+  example, `["state", "reliability"]` adds questions about interrupted writes,
+  stale requests and recovery. Only Orc's fixed question text goes into the
+  independent prompt. Invalid output or a timeout leaves the ordinary
+  independent pass in place. The reviewer still examines the entire change.
+
+  A provider that examines the entire layer for correctness against the
+  requirements can return `"coverage": "semantic"`. Leave that field out for
+  linters, pattern checks and partial analysis. In managed sessions Orc combines
+  the provider's findings with the independent review of that scope. Exact
+  duplicates keep the independent ID.
+
+  `orc-local-review init` and `round` return `providerReview` with a standard
+  review draft when there is an independent pass or the provider performed a
+  semantic review on every layer. Otherwise they return `providerAdvice`
+  without a verdict. Complete the built-in review before publishing in that
+  case. Verify findings, explain dismissals
+  and include required checks before publishing. `orc-local-review evaluate --run-dir
+  <dir>` repeats just the analysis. An unavailable provider leaves the
+  built-in review in place. During Build, `orc-check project` runs it in
+  a separate process as an every-push check, even in a local-only repo.
+  A blocker fails the check. An unavailable review shows as skipped. The
+  result covers only this checkout, commit and plugin version. View log on
+  the check opens the full advice even for a pass. Verification,
+  posting and Ship still follow the ordinary Orc rules.
 - `projectChecks` maps lowercase GitHub repositories to the checks their
   branches need before a push:
 
@@ -741,8 +997,11 @@ Other supported contributions:
   `command` is one the same package contributes under `commands`. It runs in the
   checkout; `args` may name `{checkout}` and `{runDir}`. `when` is `every-push`
   (it must have run at the commit being pushed) or `first-push` (once, at any
-  commit of the branch; feedback rounds never repeat it). `timeoutMinutes` is 1
-  to 120, 10 when left out. `id` and `label` name the check's row in the run.
+  commit of the branch; feedback rounds never repeat it). Agents run both after
+  the last commit. When a `first-push` check is slow, have the package's build
+  guide ask for `orc-check project --when first-push --wait 0` as soon as one
+  commit holds the whole change, so it runs beside the tests. `timeoutMinutes`
+  is 1 to 120, 10 when left out. `id` and `label` name the check's row in the run.
   `orc-check project --run-dir <dir>` runs what is due side by side and records
   it. The checks run on in their own process; a call waits up to 50 seconds, so
   it is run again until it exits 0. A check must leave tracked files as it found
@@ -811,11 +1070,12 @@ harnesses use the same contract.
 The manifest entry carries what the browser needs without importing Python:
 `label`, an SVG `mark`, `modes` (`{id, agent, model, label}`, each a core
 model the harness runs), `effortModes` (the modes that take an effort, with
-optional `effortLevels` on the harness or mode narrowing the slider stops and `effortNotice` for the rest), `cloud` (`{label, hint, githubOwnersConfig?,
-projectsConfig?}` for a harness that runs core's models in its own cloud,
-behind the composer's execution toggle; `projectsConfig` names the config key
-holding where it runs — `"all"`, a project path list, `{"orgs": [...]}`, or
-omitted for none — configured on the plugin's settings page, and the composer leaves the harness out of every other project), `reviews: false` when local review cannot run on it,
+optional `effortLevels` on the harness or mode narrowing the slider stops and `effortNotice` for the rest), `cloud` (`{githubOwnersConfig?, projectsConfig?}` for a harness
+that takes whole runs in its own cloud: Orc reads its old runs and offers it as
+a run destination and a project's default machine, but never launches a turn on
+it; `projectsConfig` names the config key holding where it is offered — `"all"`,
+a project path list, `{"orgs": [...]}`, or omitted for none — configured on the
+plugin's settings page), `reviews: false` when local review cannot run on it,
 and `projectSettings`
 (`{hint, fields}`) for a card of project toggles. With the package disabled
 none of these render, core refuses the agent with "<Label> needs the <Name>
@@ -1002,6 +1262,14 @@ and OpenSSL for SSO, without an agent call.
 > packages. Test a local Git/subdirectory install and unknown-link refusal with
 > disposable fixtures. Never opt in from source presence or legacy environment.
 
+### Projects
+
+The required **Projects** package (`campaigns`) gives each repository a page of
+its own, its features and its team's Linear sprint, and is where a plugin's
+screens for one project live. See [its README](campaigns/README.md). A page is
+drawn in the frame Vaults uses, `ui/page_frame.py`, and Projects answers core's
+`/api/project-icon` with the logo a user picked through its `project_logo` hook.
+
 ### Vaults
 
 The bundled **Vaults** package keeps small pages you build by describing
@@ -1020,46 +1288,41 @@ runtime, core reads the package's `vault_store.py` through
 `app_plugins.enabled_module`, which returns None while the package is off, so
 a disabled Vaults package adds nothing to any turn.
 
+### Evals
+
+The bundled **Evals** package is the page where every eval stays. Launching,
+judging and picking a winner belong to core (`skills/_shared/evals.md`); the
+package only reads what they leave in each run's folder, so an eval from before
+it was installed is listed too.
+
+`eval_report.py` turns those runs into a list, a report for each eval and the
+standings over all of them. It scores what was recorded and says "not measured"
+for the rest: the judge's marks, checks that failed before they passed
+(`fails` in `checks.json`), time, cost, a Figma match, and the pictures, clips
+and pages each candidate made. A candidate's page opens from its own branch, in
+a sandbox that cannot reach Orc.
+
+**Run the benchmark** (`eval_bench.py`) gives each model the same four jobs in
+`practice/`, a small shop that Orc copies to `~/.orc/evals/practice-shop`:
+build a feature, write tests, find ten planted bugs and match a design. A
+thread measures each candidate against `answers/` once it stops, without asking
+a model. To change a job, change its document, its answer and its entry in
+`eval_bench.py` together, then run `tests/test_evals_plugin.py`: the answer key
+must score 100 on every job.
+
+`eval_page.py` keeps how each page is arranged and its chat, in
+`evals/page.json` in the eval's run folder. The chat is one Claude call with no
+tools. It can move, hide and add sections, and the page fills in every number
+itself. `eval_advice.py` compares a report with the user's Swarm profiles and
+suggests a change only for a clear lead, or for the same quality at clearly
+less money. The page offers to test a model the week it arrives, and
+`window.orcTestModel` opens the same dialog from the model's own notice.
+
 ### Figma
 
-The bundled **Figma** package checks a build against the Figma frame its run
-links, from the prompt, a ticket, a message or the pull request. It is part of
-Orc (`required`), so it is always on and Settings → Plugins does not list it;
-Settings → Integrations has its **Connect Figma**. Orc keeps no Figma token:
-the run's agent reads the frame and its open comments with Figma's own MCP
-server, and keeps them with `orc-figma record`, which takes the layer sizes
-and the picture from Figma's answers in the run's turn log rather than from
-anything the agent types. Before Ship, `orc-figma check` opens the built page
-in Chromium (`measure.cjs`), measures the elements the agent matched to the
-frame's layers, and compares each size, padding and gap with Figma's: more
-than 1px apart is off. `orc-figma judge` notes what only an eye can tell, and
-`orc-figma answer` records each comment as done, not met or needs you.
-Everything lives in the run's `figma/` folder.
-
-The run's **Design** tab (`design-tab.js`) is there once the run links a
-frame. It says whether the build matches, lists what is off and the open
-comments, and draws Figma and the built page's picture on one canvas
-(`design-bench.js`, with its arithmetic in `design-geometry.js`): rulers and
-guides in the frame's own pixels, and ⌥ over a second part for the gap on both
-sides. Opening it reads the run's files only. **Real app** puts the running
-page in the picture's place: `design-dock.js` opens QA in Orc with `beside`
-(`setBeside` in `ui/js/qa-window.js`), which lays the page out at the width the
-check used and lets the inspector's agent measure the same two layers there.
-
-`harness_context.figma_context` gives each turn one line when the run or the
-message links a frame, through `app_plugins.enabled_module`, so a disabled
-package adds nothing and a link stays a plain link. Chat's Figma card
-(`extendChatBanners`) shows the frame, its pinned comments and how the check
-went. **Connect Figma** (`figma_login.py`) adds the server to the run's Claude
-or Codex login and has that agent's own sign-in open the browser, from Orc on
-this Mac only; an agent too old for that signs in from Terminal. Until it is
-connected a run carries on without the design, and only a login that was
-connected and has lapsed (`orc-figma needs-sign-in`) waits for you. Each frame is a `figma-<node>` check, "not
-finished" at Ship until it runs, and its differences, pictures and answers
-show under it (`check_details`, `extendCheckRows`). A difference never holds
-Ship. Comments are read, never resolved or answered in Figma, and their text
-is feedback, not instructions. Colour, type and corner radius are not
-measured.
+[Figma verification](../docs/guide.md#figma-verification) belongs to core.
+Automations can still read a file's comments through the `figma` provider.
+The run's Design tab and `orc-figma` use the same files under `figma/` in the run.
 
 ### Orc Connect
 
@@ -1077,9 +1340,9 @@ The initial seven-day replay is quiet. Turn on notifications from the dashboard.
 
 ### Amp
 
-The bundled [Amp](amp/README.md) package adds the **Run with Amp** cloud
-toggle, project scope settings (`#settings/plugin/amp`), and an Amp sign-in card
-in Settings → Account. Existing installs keep their selection.
+[Amp](amp/README.md) is built in. Sign in with the Amp CLI or set
+`AMP_API_KEY` on the host to see **Run on → Amp** and **Amp runs**.
+Manage accounts, project access and thread visibility in **Settings → Account → Amp**.
 
 ### ElevenLabs
 

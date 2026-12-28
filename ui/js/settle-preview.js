@@ -88,60 +88,78 @@ function row(run, role, busy, closing) {
     html: `<li data-run-id="${esc(run.id)}">
       <div class="settle-title"><span>${esc(title(run))}</span>
         <span class="settle-state" style="--tone:var(--${tones[state.key] || 'muted-strong'})">${esc(state.label)}</span>
-      </div><div class="settle-meta">${role}${terminal}</div></li>`,
+      </div>${role || terminal ? `<div class="settle-meta">${role}${terminal}</div>` : ''}</li>`,
   };
 }
 
 function group(heading, rows, unknown) {
   if (!rows.length) return '';
+  const title = heading ? `<h3>${heading} <span>(${rows.length})</span></h3>` : '';
   const fold = !unknown && rows.length > 5 ? rows.filter(r => r.fold) : [];
   const visible = fold.length ? rows.filter(r => !r.fold) : rows;
   const list = items => items.length ? '<ul>' + items.map(r => r.html).join('') + '</ul>' : '';
-  return `<section><h3>${heading} <span>(${rows.length})</span></h3>${list(visible)}
+  return `<section>${title}${list(visible)}
     ${fold.length ? `<details><summary>${fold.length} completed child ${plural(fold.length)}</summary>${list(fold)}</details>` : ''}</section>`;
 }
 
-function render(scope, include, changed) {
-  const { run, workers, offered, independent, plans, terminals: { busy, unknown } } = scope;
+const COPY = {
+  one: { heading: 'Settle run?', ok: 'Settle run', undo: 'returns the run to the list.',
+    moves: 'Settling moves the run to the shelf and closes its local session and terminals. Orc may stop its dev servers and remove its worktree. You keep the branch, PR and history.' },
+  many: { heading: 'Settle runs?', undo: 'returns runs to the list.',
+    moves: 'Settling moves runs to the shelf and closes local sessions and terminals. Orc may stop dev servers and remove managed worktrees. You keep branches, PRs and history.' },
+};
+
+// One scope for a run settled on its own, or one for each run of a group. A
+// plan is part of the run it settles with, so it is never listed or counted;
+// a command in its terminal is one that run's settling stops.
+function render(scopes, include, changed) {
+  const unknown = scopes.some(scope => scope.terminals.unknown);
   const closing = [], open = [], atRisk = [];
   const listed = new Set();
-  function add(r, role, settles, optional = false) {
+  const alone = scopes.length === 1 && !['workers', 'offered', 'independent'].some(key => scopes[0][key].length);
+  function add({ plans, terminals: { busy } }, r, role, settles, optional = false) {
     if (listed.has(r.id)) return;
     listed.add(r.id);
-    if (settles && busy.has(r.id)) atRisk.push(r);
-    const item = row(r, role, busy.has(r.id), settles);
+    const active = busy.has(r.id) || busy.has(plans.get(r.id)?.id);
+    if (settles && active) atRisk.push(r);
+    const item = row(r, role, active, settles);
     item.fold &&= optional;
     (settles ? closing : open).push(item);
-    const plan = plans.get(r.id);
-    if (plan) add(plan, optional ? 'Paired plan · Follows this child' : 'Paired plan · Settles with this run', settles);
   }
-  add(run, 'This run', true);
-  for (const r of workers) add(r, isOrchestrationWorker(r.meta) ? 'Worker · Settles with this run' : 'Worker’s child · Settles with this run', true);
-  for (const r of offered) add(r, 'Child run', include, true);
-  for (const r of independent) add(r, 'Independent follow-up · Always stays open', false);
+  for (const scope of scopes) {
+    add(scope, scope.run, alone ? '' : scopes.length > 1 ? 'In this group' : 'This run', true);
+    for (const r of scope.workers) add(scope, r, isOrchestrationWorker(r.meta) ? 'Worker · Settles with this run' : 'Worker’s child · Settles with this run', true);
+    for (const r of scope.offered) add(scope, r, 'Child run', include, true);
+    for (const r of scope.independent) add(scope, r, 'Independent follow-up · Always stays open', false);
+  }
 
   const count = closing.length;
   const list = document.getElementById('settle-confirm-list');
-  list.innerHTML = group('Will settle', closing, unknown) + group('Will stay open', open, unknown);
+  list.innerHTML = group(alone ? '' : 'Will settle', closing, unknown) + group('Will stay open', open, unknown);
   list.scrollTop = 0;
   const warning = document.getElementById('settle-confirm-risk');
   warning.hidden = !unknown && !atRisk.length;
   warning.classList.toggle('unknown', unknown && !atRisk.length);
-  const stop = atRisk.length === 1 && atRisk[0] === run ? 'Settling stops the command in this run’s terminal.'
+  const stop = scopes.length === 1 && atRisk.length === 1 && atRisk[0] === scopes[0].run ? 'Settling stops the command in this run’s terminal.'
     : `Settling stops terminal commands in ${atRisk.length} ${plural(atRisk.length)}.`;
   warning.textContent = atRisk.length ? stop : '';
   if (unknown) warning.textContent += atRisk.length ? ' Other commands may also stop.'
     : 'Orc couldn’t check the terminals. Settling may stop running commands.';
   const notice = document.getElementById('settle-confirm-change');
   notice.hidden = !changed;
+  notice.textContent = alone ? 'This run changed. Check it before settling.' : 'These runs changed. Review the list before settling.';
+  const copy = COPY[count === 1 ? 'one' : 'many'];
+  document.getElementById('settle-confirm-dialog').setAttribute('heading', copy.heading);
+  document.getElementById('settle-confirm-moves').textContent = copy.moves;
+  document.getElementById('settle-confirm-undo').textContent = copy.undo;
   const ok = document.getElementById('settle-confirm-ok');
-  ok.textContent = `Settle ${count} ${plural(count)}`;
+  ok.textContent = copy.ok || `Settle ${count} runs`;
   ok.classList.toggle('danger', !warning.hidden);
   document.getElementById('settle-confirm-desc').textContent =
-    `${changed ? notice.textContent : ''} ${title(run)}. ${count} will settle. ${open.length} will stay open. ${warning.textContent}`;
+    `${changed ? notice.textContent : ''} ${scopes.length > 1 ? `${scopes.length} runs in this group` : title(scopes[0].run)}. ${alone ? '' : `${count} will settle. ${open.length} will stay open. `}${warning.textContent}`;
 }
 
-export function confirmSettle(scope, recheck, changed = false) {
+export function confirmSettle(settlement, recheck, changed = false) {
   const dialog = document.getElementById('settle-confirm-dialog');
   const include = document.getElementById('settle-confirm-include');
   const cancel = document.getElementById('settle-confirm-cancel');
@@ -155,12 +173,12 @@ export function confirmSettle(scope, recheck, changed = false) {
     }
   });
   function show(changed) {
-    const n = scope.offered.length;
+    const n = settlement.scopes.reduce((total, scope) => total + scope.offered.length, 0);
     include.hidden = !n;
     include.checked = false;
     include.setAttribute('label', `Include ${n} child ${plural(n)}`);
-    include.onchange = () => render(scope, include.checked, changed);
-    render(scope, false, changed);
+    include.onchange = () => render(settlement.scopes, include.checked, changed);
+    render(settlement.scopes, false, changed);
     cancel.focus();
   }
   return new Promise(resolve => {
@@ -184,11 +202,11 @@ export function confirmSettle(scope, recheck, changed = false) {
     ok.onclick = async () => {
       if (ok.disabled) return;
       ok.disabled = include.disabled = true;
-      const next = await recheck(scope);
+      const next = await recheck(settlement);
       if (closed || !dialog.dialogEl.open) return;
       ok.disabled = include.disabled = false;
       if (next && next.changed) {
-        scope = next;
+        settlement = next;
         show(true);
         return;
       }

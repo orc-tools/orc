@@ -3,7 +3,7 @@
   "id": "feedback-recording",
   "name": "Feedback recording",
   "version": "1.0.0",
-  "description": "Talk through changes while you test a game or website. Review the recording with its transcript, clips and screenshots.",
+  "description": "Talk through a test or save the last few minutes of a window with instant replay. Review clips, ask questions and suggest runs.",
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",
@@ -16,6 +16,15 @@
       "note": "Records the window in front, from any app, while the Feedback recording plugin is on in Orc.app.",
       "keys": [
         "Ctrl+Shift+R"
+      ],
+      "scope": "global"
+    },
+    {
+      "id": "feedback-replay",
+      "label": "Save instant replay",
+      "note": "Saves the recent video of the window in front, only for apps you choose in Feedback → Instant replay.",
+      "keys": [
+        "Ctrl+Shift+8"
       ],
       "scope": "global"
     }

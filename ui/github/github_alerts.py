@@ -282,21 +282,39 @@ class Alerts:
                     if not zerohands_review.covered_by_approval(verdict, item.actor, item.at)]
             chat = personal.combined(said) if said else None
             extra = (event.actor, verdict.get("risk"))
+        ask = self.review_ask(event, snapshot or self.snapshot)
         lead = chat or event
         digest = next(digest for item, digest in fresh if item.key == lead.key)
         run = self.ctx["github_chat_alert"](lead.pr, lead.kind, lead.message, lead.url, digest, lead.at,
                                             *extra, comment=personal.comment(said),
                                             feedback=personal.feedback(said),
                                             approval=not chat or any(item.approval for item in said),
-                                            card=bool(chat))
+                                            card=bool(chat), asked=bool(ask))
         # A comment that brought a settled run back, or news that the run's
         # own pop-up brings with its buttons, leads to that run.
         title, link = ((run["title"], "#" + quote(run["runId"], safe="")) if run else
                        (event.pr.removeprefix("https://github.com/").replace("/pull/", "#"), event.url))
         options = {"detail": "\u201c" + event.snippet + "\u201d"} if event.snippet else {}
-        if run and run.get("prompted"):
+        if ask:
+            options["ask"] = ask
+        elif run and run.get("prompted"):
             options["quiet"] = True
         self.ctx["notify_plugin"](title, event.message, link, **options)
+
+    def review_ask(self, event, snapshot):
+        """The ask for a person's review that comes with the reviewer's pass
+        of your PR, or None. Its own words say it passed, so the buttons need
+        not wait for its run to end and be read."""
+        if not (event.bot and event.category == "reviews" and zerohands_review.is_reviewer(event.actor)
+                and zerohands_review.says_pass(event.snippet)):
+            return None
+        row = next((row for row in snapshot.records.values() if row and row.get("url") == event.pr), None)
+        # Words about an older commit say nothing of the one it is at. A commit
+        # can be pushed long after it was made, so its time only counts when
+        # GitHub no longer says which one was reviewed.
+        current = row and (event.commit == row.get("headOid") if event.commit
+                           else event.at >= (row.get("lastCommitAt") or ""))
+        return self.ctx["github_review_ask"](row) if current else None
 
     def verified(self, event, payload):
         if not self.available():
@@ -349,7 +367,7 @@ class Alerts:
     def connect(self, expected, secret):
         cli = self.cli()
         if "https://" + cli.hostname() + PATH != expected:
-            raise ValueError("This Mac's Connect URL changed. Update the GitHub App and reconnect.")
+            raise ValueError("The Connect URL changed. Update the GitHub App and reconnect.")
         self.disconnect()
         receiver = Receiver(cli, secret, self.verified, lambda: setattr(self, "signature_error", True))
         if receiver.url != expected:
@@ -373,7 +391,7 @@ class Alerts:
                 ready = True
                 saved = prefs.get("endpoint")
                 if prefs.get("enabled") == "1" and saved and saved != endpoint:
-                    error = "This Mac's Connect URL changed. Update the app and reconnect."
+                    error = "The Connect URL changed. Update the app and reconnect."
             except (ValueError, OSError) as exc:
                 error = str(exc)
         return {"available": active, "login": login, "preferences": {k: prefs.get(k) != "off" for k in CATEGORIES} if active else {},

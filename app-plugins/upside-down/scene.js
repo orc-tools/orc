@@ -25,14 +25,12 @@ const NEON = 0xff2d3f;
 const BARK = 0x0b0f18;
 const BULBS = [0xff3b4a, 0xffc857, 0x4fd08a, 0x5aa9ff];
 const SPORE_SPAN = 9;
-const JEANS = 0x3f68b0;
 const HAT = 0xd9482c;
 const MUSTARD = 0xf2b53a;
 const PAPER = '#f3e8c9';
 const PEN = '#27305e';
 const RED_PEN = '#c8102e';
 const fract = x => x - Math.floor(x);
-const AHEAD = new Vector3(1, 0, 0);
 // The gate's tree: an old trunk, broad enough to hold it, close enough to
 // read and well clear of the kid and the word.
 const HOST = { x: -4.6, z: -8.6, height: 7.4, girth: 1.8 };

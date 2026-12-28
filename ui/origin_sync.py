@@ -356,10 +356,6 @@ def all_pending_pushes(runs, repository):
     return batches
 
 
-def has_pending_pushes(runs, repository):
-    return bool(all_pending_pushes(runs, repository))
-
-
 def batch_limit_reached(runs, repository, branch, *, now_ts=None):
     max_runs = max_batch_push_runs()
     if max_runs <= 1:

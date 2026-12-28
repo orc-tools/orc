@@ -32,7 +32,7 @@ class Service:
             handler.json_error(404, "Auto-QA is turned off.", False)
             return True
         if not handler._secret_entry_local():
-            handler.json_error(403, "Auto-QA opens only in Orc on this Mac.", False)
+            handler.json_error(403, "Auto-QA opens only on the computer running Orc.", False)
             return True
         try:
             self._route(handler, method, path)

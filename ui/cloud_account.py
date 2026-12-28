@@ -1,51 +1,36 @@
-"""GitHub sign-in through the user's Worker, and the
-settings that follow a GitHub account from computer to computer.
+"""Settings that follow an account from computer to computer, and the GitHub
+sign-in from before Orc Connect.
 
-A computer signs in once: the Worker sends the browser to GitHub and back to
-this orc-ui on loopback with a single-use ticket, which is redeemed here with
-the nonce held in memory for a machine token. The token has its own Keychain
-item; while this computer is signed in, usage stats, vault sync and the
-assistant use it through cloud_worker.credentials(). The user's own Worker
-token (orc-cloud configure) is never touched.
+connect_account.Sync runs the settings sync. It carries an explicit allowlist
+of ~/.orc/config.json keys. Nothing else in the file, and nothing from the
+Keychain, is ever sent.
 
-A phone signs in the same way through its own origin's /pair/github/done,
-using this computer's token, and is admitted only as this computer's own
-GitHub sign-in.
-
-Settings sync carries an explicit allowlist of ~/.orc/config.json keys.
-Nothing else in the file, and nothing from the Keychain, is ever sent.
+A computer that signed in with GitHub before Orc Connect keeps that sign-in:
+`cloudAccount` in config.json, with its machine token in a Keychain item of its
+own. It vouches for linked laptops here, and usage stats, vault sync and
+version claims use it through cloud_worker.credentials(). Nothing signs in that
+way any more. The user's own Worker token (orc-cloud configure) is never touched.
 
 stdlib-only, like the rest of ui/.
 """
 import contextlib
-import hashlib
 import json
 import os
 import re
-import secrets
 import socket
 import tempfile
 import threading
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import keychain_secrets
 import cloud_worker
 import orchestrate_rules
-import project_settings
 
 CONFIG_KEY = cloud_worker.ACCOUNT_KEY
 STATUS_FILE = "cloud-settings.json"
 MACHINE_SECRET = cloud_worker.MACHINE_SECRET
-PENDING_TTL = 10 * 60
-# GET /pair asks this on every load, and a locked Keychain can take the
-# security CLI's whole timeout to answer.
-READY_TTL = 30
-BEGIN_WINDOW = 60
-BEGINS_PER_CLIENT = 5
 PUSH_DELAY = 3
-MAX_PENDING = 32
 MAX_SETTINGS_CHARS = 256 * 1024
 TOP_KEYS = ("branch", "shipAction", "prPushAction")
 UI_KEYS = ("sounds", "eventSounds", "archiveSettledAssetsDays", "prPoll", "projectOrder",
@@ -59,14 +44,12 @@ KNOWS_IMPLEMENTER = "knowsImplementer"
 # synced, so each computer keeps its own: the power mode (`ui.powerMode`) and
 # each project's `runsAtOnce`. An Orc that synced older keys left `orchestrate`,
 # `orchestrateProfiles` and `ui.powerMode` in the document; with_unknown carries
-# them through untouched, and nothing applies them here. Swarm profiles opt in
-# explicitly under `swarmProfiles` so an older cloud copy never overwrites them.
-RETURN_VIEWS = ("settings/account", "welcome")
+# them through untouched, and nothing applies them here. Swarm profiles travel
+# under a key of their own, `swarmProfiles`, so that older copy never replaces them.
 # A leaked token must not be able to hand another computer a command to run,
 # so repo keys that carry one stay on the computer that set them.
 RUNS_COMMANDS = re.compile(r"script|command|install|setup|server|hook|generated|token|secret|password|credential|connect|__proto__", re.I)
 LOCAL_REPO_KEYS = ("runsAtOnce",)
-LOGIN = re.compile(r"[A-Za-z0-9-]{1,39}")
 MISSING = object()
 
 
@@ -82,17 +65,8 @@ class LinksRefused(LinksUnsupported):
     """The account itself may not link computers, so it vouches for none."""
 
 
-class Busy(CloudError):
-    """A phone sign-in refused before anything reached the Worker: this client
-    began too many in the last minute, or every pending slot is taken."""
-
-
 def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def _digest(text):
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _copy(value):
@@ -140,9 +114,6 @@ def settings_document(config, *, base=None, from_sync=False):
         entry = {name: item for name, item in value.items()
                  if name != "defaultMachine" and not _stays_here(name)
                  and isinstance(item, (str, bool, int, float))}
-        machine = project_settings.default_machine(value)
-        if machine:
-            entry["defaultMachine"] = machine
         # An empty shared entry clears the last setting. Only an absent project
         # should remove the other computer's local commands and run limit.
         if entry or (from_sync and not value) or key in _section(base, "repos"):
@@ -387,10 +358,8 @@ def merge_swarm(base_doc, local_doc, remote_doc):
 
 
 def _without_base(state):
-    """A sync state that keeps its last outcome but no Worker's history."""
-    drop = ("revision", "base", "url", "swarmSynced", "swarmBase",
-            "swarmHasRemote", "swarmLocalBackup", "swarmImagesDropped")
-    return {key: value for key, value in state.items() if key not in drop}
+    """A sync state that keeps its last outcome but no account's history."""
+    return {key: state[key] for key in ("ok", "at", "error", "summary") if key in state}
 
 
 def machine_name():
@@ -400,7 +369,7 @@ def machine_name():
 
 class Cloud:
     status_file = STATUS_FILE
-    seed_missing_swarm = False
+
     def __init__(self, config_dir, update_config, keychain=keychain_secrets,
                  call=cloud_worker.request, applied=None):
         self.config_dir = Path(config_dir)
@@ -410,47 +379,19 @@ class Cloud:
         self.local = threading.local()
         self.lock = threading.Lock()
         self.sync_lock = threading.Lock()
-        # Held by sync, by every local sign-out and by a sign-in's Keychain
-        # and config writes, so none of them interleave: no sync pushes after
-        # the local sign-out drops cloudAccount, and a 401 cannot undo half of
-        # a re-sign-in.
+        # Held by sync and by every local sign-out, so no sync pushes after the
+        # sign-out drops the account.
         self.account_lock = threading.RLock()
-        self.machine_pending = None
-        self.device_pending = {}
-        self.ready_cache = (None, 0.0)
-        self.begins = {}
         self.timer = None
-        self.last_error = None
 
     # ---------- state ----------
 
     def config(self):
         return cloud_worker.read_config(self.config_dir)
 
-    def url(self):
-        return cloud_worker.url(self.config_dir)
-
     def account(self):
         value = self.config().get(CONFIG_KEY)
         return value if isinstance(value, dict) and isinstance(value.get("login"), str) else None
-
-    def ready(self):
-        """Signed in with a token to sign phones in with."""
-        with self.lock:
-            value, until = self.ready_cache
-            if until > time.time():
-                return value
-        try:
-            value = bool(self._base() and self._token())
-        except CloudError:
-            value = False
-        with self.lock:
-            self.ready_cache = (value, time.time() + READY_TTL)
-        return value
-
-    def _forget_caches(self):
-        with self.lock:
-            self.ready_cache = (None, 0.0)
 
     def _write(self, transform):
         """update_config for Cloud's own writes, which schedule no push."""
@@ -482,18 +423,14 @@ class Cloud:
         account = self.account()
         sync = self._sync_state()
         return {
-            "configured": self.url() is not None, "url": self.url(),
-            "signedIn": account is not None, "login": (account or {}).get("login"),
-            "machineId": (account or {}).get("machineId"),
             "lastSync": {key: sync.get(key) for key in ("ok", "at", "error", "revision", "summary")} if sync else None,
             "swarmProfiles": {
                 "synced": bool(account and sync.get("swarmSynced")),
-                "hasRemote": bool(account and sync.get("swarmHasRemote")),
-                "accountLogin": (account or {}).get("login"),
                 "offline": bool(account and sync.get("at") and sync.get("ok") is False),
             },
-            "error": self.last_error,
         }
+
+    # ---------- the GitHub sign-in from before Orc Connect ----------
 
     def _token(self):
         token = None
@@ -520,10 +457,6 @@ class Cloud:
         except cloud_worker.WorkerError as exc:
             raise CloudError(str(exc)) from exc
 
-    def _remember(self, error):
-        self.last_error = error
-        return error
-
     def _bearer(self, method, path, payload=None):
         """A Worker call with this computer's token. A 401 signs this
         computer out here too, but only while the token it sent is still the
@@ -545,172 +478,19 @@ class Cloud:
                 if current != token:
                     raise
                 self._sign_out_here()
-            raise CloudError(self._remember(
-                "This computer was signed out of GitHub elsewhere. Sign in again to keep syncing.")) from exc
-
-    # ---------- this computer ----------
-
-    def begin_machine(self, return_url, worker_url=None, view=RETURN_VIEWS[0]):
-        base = (worker_url or "").strip().rstrip("/") or self.url()
-        if not base or not cloud_worker.URL.fullmatch(base):
-            raise CloudError("Use your Worker's https:// address.")
-        nonce = secrets.token_urlsafe(32)
-        try:
-            answer = self._request(base, "", "POST", "/v1/auth/github/begin", {
-                "purpose": "machine", "returnUrl": return_url, "nonce": nonce, "machineName": machine_name()})
-        except CloudError as exc:
-            raise CloudError(self._remember(str(exc))) from exc
-        if not isinstance(answer, dict) or not str(answer.get("authorizeUrl", "")).startswith("https://github.com/"):
-            raise CloudError(self._remember("The Worker sent an unreadable answer."))
-        with self.lock:
-            self.machine_pending = (nonce, base, time.time() + PENDING_TTL,
-                                    view if view in RETURN_VIEWS else RETURN_VIEWS[0])
-        self.last_error = None
-        return answer["authorizeUrl"]
-
-    def return_view(self):
-        """The view the pending computer sign-in began from."""
-        with self.lock:
-            return self.machine_pending[3] if self.machine_pending else RETURN_VIEWS[0]
-
-    def finish_machine(self, ticket):
-        if not isinstance(ticket, str) or not ticket:
-            raise CloudError(self._remember("GitHub did not finish the sign-in."))
-        with self.lock:
-            pending = self.machine_pending
-        if not pending or pending[2] < time.time():
-            raise CloudError(self._remember("This sign-in expired. Start it again from Settings."))
-        nonce, base = pending[:2]
-        # An unreadable Keychain stops here, before the Worker mints a machine.
-        self.keychain.read(MACHINE_SECRET)
-        answer = self._request(base, "", "POST", "/v1/auth/ticket/redeem",
-                               {"ticket": ticket, "nonce": nonce, "purpose": "machine"})
-        with self.lock:
-            if self.machine_pending is pending:
-                self.machine_pending = None
-        login, machine, token = (answer.get(key) if isinstance(answer, dict) else None
-                                 for key in ("login", "machineId", "machineToken"))
-        if not (isinstance(login, str) and LOGIN.fullmatch(login) and isinstance(machine, str)
-                and isinstance(token, str) and len(token) >= 32):
-            raise CloudError(self._remember("The Worker sent an unreadable answer."))
-        # sync is called after the lock is released: it takes sync_lock first.
-        failure = None
-        with self.account_lock:
-            account = self.account()
-            try:
-                old_base = self._base()
-            except CloudError:
-                old_base = None
-
-            def signed_in(config):
-                config[CONFIG_KEY] = {"login": login, "machineId": machine, "url": base}
-                return config
-            try:
-                previous = self.keychain.read(MACHINE_SECRET)
-            except (OSError, keychain_secrets.SecretError) as exc:
-                failure = exc
-            else:
-                try:
-                    self.keychain.save(MACHINE_SECRET, token)
-                    self.keychain.remember(str(self.config_dir), MACHINE_SECRET)
-                    self._write(signed_in)
-                except Exception as exc:
-                    # A write can land and still raise; config.json then names
-                    # the new machine and the Keychain must keep its token.
-                    if (self.account() or {}).get("machineId") != machine:
-                        self._roll_back_sign_in(account and previous)
-                        failure = exc
-            self._forget_caches()
-        if failure:
-            with contextlib.suppress(CloudError, OSError):
-                self._request(base, token, "DELETE", "/v1/machines/" + machine)
-            raise failure
-        self.last_error = None
-        old_machine = (account or {}).get("machineId")
-        if old_machine and old_machine != machine and previous and old_base:
-            with contextlib.suppress(CloudError, OSError):
-                self._request(old_base, previous, "DELETE", "/v1/machines/" + old_machine)
-        self.sync()
-        return login
-
-    def _roll_back_sign_in(self, previous):
-        """Gives the machine token item back to the sign-in still on disk,
-        or empties it when there is none."""
-        with contextlib.suppress(OSError, keychain_secrets.SecretError):
-            if previous:
-                self.keychain.save(MACHINE_SECRET, previous)
-            else:
-                self.keychain.delete(MACHINE_SECRET)
-                self.keychain.forget(str(self.config_dir), MACHINE_SECRET)
-
-    def sign_out(self):
-        """Signs this computer out here whatever the Worker or the Keychain
-        answers; a revoke that did not reach the Worker comes back as a
-        warning."""
-        account = self.account()
-        if not account:
-            return dict(self.status(), warning=None)
-        warning = None
-        if account.get("machineId"):
-            try:
-                self._request(self._base(), self._token(), "DELETE", "/v1/machines/" + account["machineId"])
-            except (CloudError, keychain_secrets.SecretError, OSError) as exc:
-                if "HTTP 401" not in str(exc) and "HTTP 404" not in str(exc):
-                    warning = ("Signed out here, but the Worker could not revoke this computer (%s). "
-                               "Sign it out from Connected devices on another computer." % exc)
-        with self.account_lock:
-            self._sign_out_here()
-        self.last_error = None
-        return dict(self.status(), warning=warning)
+            raise CloudError("This computer was signed out of GitHub elsewhere.") from exc
 
     def _sign_out_here(self):
-        """The local half of sign-out: forget the account, its sync base and
-        its token, and restore this computer's previous local Swarm profiles.
-        A token left behind by a Keychain failure is never sent again:
-        credentials(), _token() and _base() all need the account. Call it under
-        account_lock."""
-        if not self.account():
-            return
-        sync = self._sync_state()
-        backup = sync.get("swarmLocalBackup") if isinstance(sync.get("swarmLocalBackup"), dict) else None
-
+        """Forget the account and its token. A token left behind by a Keychain
+        failure is never sent again: credentials(), _token() and _base() all
+        need the account. Call it under account_lock."""
         def signed_out(config):
             config.pop(CONFIG_KEY, None)
-            if backup is not None:
-                if backup.get("present"):
-                    config[orchestrate_rules.CONFIG_KEY] = _copy(backup.get("value"))
-                else:
-                    config.pop(orchestrate_rules.CONFIG_KEY, None)
             return config
         self._write(signed_out)
-        self._forget_caches()
-        with contextlib.suppress(OSError):
-            self._save_sync_state(_without_base(sync))
         with contextlib.suppress(OSError, keychain_secrets.SecretError):
             self.keychain.delete(MACHINE_SECRET)
             self.keychain.forget(str(self.config_dir), MACHINE_SECRET)
-
-    def machines(self):
-        answer = self._bearer("GET", "/v1/machines")
-        rows = answer.get("machines") if isinstance(answer, dict) else None
-        if not isinstance(rows, list):
-            raise CloudError("The Worker sent an unreadable answer.")
-        own = (self.account() or {}).get("machineId") or answer.get("current")
-        return [{**row, "kind": "computer", "thisDevice": row.get("id") == own,
-                 # The Worker counts in milliseconds; device sessions in seconds.
-                 "lastSeenAt": (row.get("lastSeenAt") or 0) / 1000 or None,
-                 "createdAt": (row.get("createdAt") or 0) / 1000 or None}
-                for row in rows if isinstance(row, dict)]
-
-    def revoke_machine(self, machine_id):
-        if machine_id == (self.account() or {}).get("machineId"):
-            return self.sign_out()
-        if not isinstance(machine_id, str) or not re.fullmatch(r"[a-f0-9]{32}", machine_id):
-            raise CloudError("Unknown computer.")
-        self._bearer("DELETE", "/v1/machines/" + machine_id)
-        return self.status()
-
-    # ---------- linked laptops ----------
 
     def _links(self, method, path, payload=None):
         try:
@@ -738,74 +518,9 @@ class Cloud:
                 for row in rows
                 if isinstance(row, dict) and isinstance(row.get("cert"), str) and row.get("machineId") != own]
 
-    # ---------- phones ----------
-
-    def _room(self, now):
-        self.device_pending = {key: value for key, value in self.device_pending.items() if value[1] > now}
-        if len(self.device_pending) >= MAX_PENDING:
-            raise Busy("Too many sign-ins are waiting. Try again in a few minutes, or enter a pairing code.")
-
-    def begin_device(self, origin, return_to, client=""):
-        """The GitHub address for a phone, and the nonce its pending cookie
-        holds. The ticket only redeems with that nonce, so a sign-in started
-        in one browser cannot finish in another. Anyone on the network can
-        ask, so each client gets a few a minute and a full table refuses new
-        ones rather than dropping a sign-in under way."""
-        now = time.time()
-        with self.lock:
-            self.begins = {key: [at for at in times if at > now - BEGIN_WINDOW]
-                           for key, times in self.begins.items()}
-            self.begins = {key: times for key, times in self.begins.items() if times}
-            if len(self.begins.get(client, ())) >= BEGINS_PER_CLIENT:
-                raise Busy("Too many sign-ins from this device. Wait a minute, or enter a pairing code.")
-            self._room(now)
-            self.begins.setdefault(client, []).append(now)
-            nonce = secrets.token_urlsafe(32)
-            self.device_pending[_digest(nonce)] = (return_to, now + PENDING_TTL)
-        try:
-            answer = self._bearer("POST", "/v1/auth/github/begin", {
-                "purpose": "device", "returnUrl": origin.rstrip("/") + "/pair/github/done", "nonce": nonce})
-            url = answer.get("authorizeUrl") if isinstance(answer, dict) else None
-            if not isinstance(url, str) or not url.startswith("https://github.com/"):
-                raise CloudError("The Worker sent an unreadable answer.")
-        except BaseException:
-            with self.lock:
-                self.device_pending.pop(_digest(nonce), None)
-            raise
-        return nonce, url
-
-    def finish_device(self, nonce, ticket):
-        """(login, return_to) once the ticket proves this computer's own
-        GitHub login, and only while this computer stays signed in as it."""
-        with self.lock:
-            pending = self.device_pending.pop(_digest(nonce), None) if isinstance(nonce, str) and nonce else None
-        if not pending or pending[1] < time.time():
-            raise CloudError("This sign-in expired or began in another browser. Start it again.")
-        if not isinstance(ticket, str) or not ticket:
-            raise CloudError("GitHub did not finish the sign-in.")
-        owner = (self.account() or {}).get("login")
-        if not owner:
-            raise CloudError("Sign this computer in with GitHub first.")
-        answer = self._bearer("POST", "/v1/auth/ticket/redeem",
-                              {"ticket": ticket, "nonce": nonce, "purpose": "device"})
-        if (self.account() or {}).get("login") != owner:
-            raise CloudError("This computer signed out of GitHub. Sign it in again, or enter a pairing code.")
-        login = answer.get("login") if isinstance(answer, dict) else None
-        if not isinstance(login, str) or login.lower() != owner.lower():
-            raise CloudError("%s is not the GitHub account that owns this Orc." % (login or "That account"))
-        return login, pending[0]
-
     # ---------- settings ----------
 
-    def _backup_swarm_local(self, record, config):
-        if "swarmLocalBackup" in record:
-            return
-        if isinstance(config, dict) and orchestrate_rules.CONFIG_KEY in config:
-            record["swarmLocalBackup"] = {"present": True, "value": _copy(config[orchestrate_rules.CONFIG_KEY])}
-        else:
-            record["swarmLocalBackup"] = {"present": False}
-
-    def _merge_once(self, record, *, seed_swarm=False):
+    def _merge_once(self, record):
         remote = self._bearer("GET", "/v1/settings")
         remote = remote if isinstance(remote, dict) else {}
         revision, body = remote.get("revision"), remote.get("body")
@@ -814,7 +529,7 @@ class Cloud:
         local_config = self.config()
         # A lower revision means a fresh Worker database with no shared history.
         last = record.get("revision")
-        known = body is not None and type(last) is int and revision >= last and record.get("url") == self.url()
+        known = body is not None and type(last) is int and revision >= last
         base = record.get("base") if known else None
         local = settings_document(local_config, base=base)
         merged = local if body is None else merge(base, local, body)
@@ -824,18 +539,19 @@ class Cloud:
         if remote_swarm is not None:
             remote_swarm, restored = _restore_implementers(body[SWARM_KEY], remote_swarm, local_swarm)
         synced = bool(record.get("swarmSynced"))
-        if self.seed_missing_swarm and not synced and remote_swarm is None:
-            seed_swarm = True
+        # The first computer to sync gives the account its starting profiles.
+        seed_swarm = not synced and remote_swarm is None
         swarm_pulled = False
         push_swarm = False
         next_swarm = None
         if seed_swarm:
-            self._backup_swarm_local(record, local_config)
             record["swarmSynced"] = True
             next_swarm = local_swarm
             push_swarm = True
         elif not synced and remote_swarm is not None:
-            self._backup_swarm_local(record, local_config)
+            # The account's profiles replace this computer's own. Nothing reads
+            # this copy back: it is there to recover them by hand.
+            record["swarmLocalBackup"] = local_config.get(orchestrate_rules.CONFIG_KEY)
             record["swarmSynced"] = True
             next_swarm = remote_swarm
             swarm_pulled = next_swarm != local_swarm
@@ -852,13 +568,12 @@ class Cloud:
             next_swarm = merge_swarm(base_for_merge, compare_local, remote_swarm)
             swarm_pulled = next_swarm != compare_local
             push_swarm = restored or next_swarm != remote_swarm
-        record["swarmHasRemote"] = bool(remote_swarm is not None or push_swarm)
         pulled = merged != local or swarm_pulled
         removed = [path for path in _flat(local) if path not in _flat(merged)]
         if pulled:
             self._apply(merged, removed, swarm_presets=next_swarm["presets"] if swarm_pulled else None)
         if body is not None:
-            record.update(revision=revision, base=body, url=self.url())
+            record.update(revision=revision, base=body)
         pushed = with_unknown(merged, body)
         images_dropped = bool(record.get("swarmImagesDropped")) if not push_swarm else False
         if next_swarm is not None:
@@ -878,9 +593,8 @@ class Cloud:
             return "pulled" if pulled else "current"
         saved = self._bearer("PUT", "/v1/settings", {"revision": revision, "body": pushed})
         saved = saved.get("revision") if isinstance(saved, dict) else None
-        record.update(revision=saved if type(saved) is int else revision + 1, base=pushed, url=self.url())
+        record.update(revision=saved if type(saved) is int else revision + 1, base=pushed)
         if next_swarm is not None:
-            record["swarmHasRemote"] = True
             record["swarmBase"] = fitted
         return "merged" if pulled else "pushed"
 
@@ -897,37 +611,6 @@ class Cloud:
         self._write(transform)
         if self.applied and "after" in seen:
             self.applied(seen["before"], seen["after"])
-
-    def sync_swarm_profiles(self):
-        """Explicitly publishes this computer's current Swarm profiles as the
-        account's starting set, backing up this computer's prior local copy."""
-        if not self.account():
-            raise CloudError("Sign this computer in with GitHub first.")
-        with self.sync_lock, self.account_lock:
-            if not self.account():
-                raise CloudError("Sign this computer in with GitHub first.")
-            record = dict(self._sync_state(), at=_now_iso())
-            try:
-                try:
-                    summary = self._merge_once(record, seed_swarm=True)
-                except CloudError as exc:
-                    if "HTTP 409" not in str(exc):
-                        raise
-                    summary = self._merge_once(record, seed_swarm=True)
-            except (CloudError, keychain_secrets.SecretError, OSError) as exc:
-                record.update(ok=False, error=str(exc))
-                if not self.account():
-                    record = _without_base(record)
-                with contextlib.suppress(OSError):
-                    self._save_sync_state(record)
-                raise
-            else:
-                record.update(ok=True, error=None, summary=summary)
-                if not self.account():
-                    record = _without_base(record)
-                with contextlib.suppress(OSError):
-                    self._save_sync_state(record)
-                return record
 
     def sync(self):
         """Merges the remote document with this computer's settings key by

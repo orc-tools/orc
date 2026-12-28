@@ -1,4 +1,4 @@
-// The Keyboard shortcuts card in Settings. Clicking a shortcut records the
+// The Keyboard shortcuts row in Settings. Clicking a shortcut records the
 // next key combination pressed; the registry in shortcuts.js decides what is
 // allowed.
 import { esc } from './core.js';
@@ -6,6 +6,7 @@ import {
   SHORTCUT_COMMANDS, SHORTCUT_GROUPS, resetShortcuts, setShortcutOverride, setShortcutRecording, shortcutCommand,
   shortcutFromEvent, shortcutIsCustom, shortcutKeyLabel, shortcutProblem, platformKeys, shownShortcutKeys,
 } from './shortcuts.js';
+import { setSettingsFoldValue, settingsFoldHtml } from './settings-sections.js';
 
 let shortcutRecorder = null; // { id, button } while a row waits for keys
 let shortcutSettingsChanged = () => {};
@@ -18,39 +19,51 @@ function shortcutKeysHtml(id) {
 
 const shortcutKeysText = keys => keys.map(shortcutKeyLabel).join(' or ') || 'no shortcut';
 
+// The whole row is the button. A command's note is its tooltip, and is read
+// out with its keys.
 function shortcutRowHtml(command) {
-  const id = esc(command.id), label = esc(command.label);
-  const description = `shortcut-keys-${id}` + (command.note ? ` shortcut-note-${id}` : '');
+  const id = esc(command.id), label = esc(command.label), note = esc(command.note || '');
+  const description = `shortcut-keys-${id}` + (note ? ` shortcut-note-${id}` : '');
   return `<li class="shortcut-row" data-shortcut-id="${id}" data-settings-anchor="shortcut-${id}">
-    <span class="shortcut-text"><span class="shortcut-name">${label}</span>
-      <orc-chip class="shortcut-custom" variant="accent" hidden>Custom</orc-chip>
-    </span>
-    <button type="button" class="settings-btn-inline shortcut-change" data-shortcut-change aria-pressed="false" aria-label="Change shortcut for ${label}" aria-describedby="${description}"><span class="shortcut-keys" id="shortcut-keys-${id}"></span></button>
-    ${command.note ? `<span class="settings-hint" id="shortcut-note-${id}">${esc(command.note)}</span>` : ''}
+    <button type="button" class="shortcut-change" data-shortcut-change aria-pressed="false" aria-label="Change shortcut for ${label}" aria-describedby="${description}"${note ? ` title="${note}"` : ''}><span class="shortcut-name">${label}</span><orc-chip class="shortcut-custom" id="shortcut-custom-${id}" variant="accent" hidden>Custom</orc-chip><span class="shortcut-keys" id="shortcut-keys-${id}"></span></button>
+    ${note ? `<span class="sr-only" id="shortcut-note-${id}">${note}</span>` : ''}
   </li>`;
 }
 
 function shortcutGroupHtml([name, commands], index) {
-  return `<div class="settings-subblock shortcut-group">
+  return `<div class="shortcut-group">
     <h3 class="settings-subblock-title" id="shortcut-group-${index}">${esc(name)}</h3>
     <ul class="shortcut-list" role="list" aria-labelledby="shortcut-group-${index}">${commands.map(shortcutRowHtml).join('')}</ul>
   </div>`;
 }
 
+// Two columns that each keep their own groups, filled so they end close
+// together: CSS columns report wrong positions in WebKit.
+function shortcutColumns() {
+  const columns = [{ size: 0, groups: [] }, { size: 0, groups: [] }];
+  Object.entries(SHORTCUT_GROUPS).forEach((group, index) => {
+    const column = columns[1].size < columns[0].size ? columns[1] : columns[0];
+    column.size += group[1].length + 1;
+    column.groups.push(shortcutGroupHtml(group, index));
+  });
+  return columns.map(column => `<div class="shortcut-column">${column.groups.join('')}</div>`).join('');
+}
+
+function shortcutValue() {
+  const changed = SHORTCUT_COMMANDS.filter(command => shortcutIsCustom(command.id)).length;
+  return `${SHORTCUT_COMMANDS.length} shortcuts${changed ? `, ${changed} changed` : ''}`;
+}
+
 export function shortcutSettingsHtml({ tipsOn = true } = {}) {
-  return `<div class="settings-card" id="shortcuts-card" data-settings-anchor="shortcuts" data-section-icon="keyboard">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Keyboard shortcuts</legend>
-      <p class="settings-hint">Select a shortcut, then press the new keys. Changes apply here and in Orc.app straight away.</p>
-      <div class="shortcut-groups">${Object.entries(SHORTCUT_GROUPS).map(shortcutGroupHtml).join('')}</div>
-      <div class="shortcut-actions">
-        <button type="button" id="shortcuts-reset-all" class="settings-btn-inline">Reset all shortcuts</button>
+  return settingsFoldHtml('shortcuts', 'Keyboard shortcuts', shortcutValue(), `
+      <p class="settings-hint">Select a shortcut, then press the new keys.</p>
+      <div class="shortcut-groups">${shortcutColumns()}</div>
+      <orc-switch class="settings-check shortcut-tips-switch" id="set-shortcut-tips" name="set-shortcut-tips" label="Suggest a shortcut now and then" aria-describedby="hint-shortcut-tips" ${tipsOn ? 'checked' : ''}></orc-switch>
+      <p class="settings-hint" id="hint-shortcut-tips">At most one a day.</p>
+      <div class="settings-tail shortcut-actions">
+        <orc-button id="shortcuts-reset-all" variant="ghost" size="compact">Reset all</orc-button>
         <p id="shortcuts-status" class="settings-note" role="status" aria-live="polite"></p>
-      </div>
-      <orc-switch class="settings-check shortcut-tips-switch" id="set-shortcut-tips" name="set-shortcut-tips" label="Show “Did you know” tips" aria-describedby="hint-shortcut-tips" ${tipsOn ? 'checked' : ''}></orc-switch>
-      <p class="settings-hint" id="hint-shortcut-tips">Suggests a shortcut when you do something by mouse that has one. At most one a day; a dismissed tip never comes back.</p>
-    </fieldset>
-  </div>`;
+      </div>`, { attrs: ' id="shortcuts-card"' });
 }
 
 function shortcutRow(id) {
@@ -62,8 +75,15 @@ function renderShortcutRow(id) {
   if (!row) return;
   const recording = shortcutRecorder?.id === id;
   row.querySelector('.shortcut-keys').innerHTML = recording ? 'Press keys…' : shortcutKeysHtml(id);
-  row.querySelector('[data-shortcut-change]').setAttribute('aria-pressed', String(recording));
-  row.querySelector('.shortcut-custom').hidden = !shortcutIsCustom(id);
+  const custom = shortcutIsCustom(id);
+  const button = row.querySelector('[data-shortcut-change]');
+  button.setAttribute('aria-pressed', String(recording));
+  // A description is read even from a hidden element, so the chip joins it
+  // only while it shows.
+  const described = button.getAttribute('aria-describedby').split(' ').filter(ref => ref !== `shortcut-custom-${id}`);
+  if (custom) described.push(`shortcut-custom-${id}`);
+  button.setAttribute('aria-describedby', described.join(' '));
+  row.querySelector('.shortcut-custom').hidden = !custom;
 }
 
 function shortcutStatus(text, { button, error = false } = {}) {
@@ -102,6 +122,7 @@ function startShortcutRecording(id, button) {
 
 function finishShortcutChange(id, message) {
   stopShortcutRecording();
+  setSettingsFoldValue('shortcuts', shortcutValue());
   shortcutStatus(message);
   shortcutSettingsChanged();
 }
@@ -149,10 +170,10 @@ export function mountShortcutSettings({ onChange = () => {} } = {}) {
   // Blurring on mouse down would collapse the message and move the next
   // control out from under the pointer before its click arrives.
   card.addEventListener('mousedown', event => {
-    if (shortcutRecorder && event.button === 0 && event.target.closest('button, orc-switch')) event.preventDefault();
+    if (shortcutRecorder && event.button === 0 && event.target.closest('button, orc-button, orc-switch')) event.preventDefault();
   });
   card.addEventListener('click', event => {
-    const button = event.target.closest('button');
+    const button = event.target.closest('button, orc-button');
     const id = button?.closest('.shortcut-row')?.dataset.shortcutId;
     if (button?.matches('[data-shortcut-change]')) {
       if (shortcutRecorder?.id === id) {
@@ -163,6 +184,7 @@ export function mountShortcutSettings({ onChange = () => {} } = {}) {
       stopShortcutRecording();
       resetShortcuts();
       for (const command of SHORTCUT_COMMANDS) renderShortcutRow(command.id);
+      setSettingsFoldValue('shortcuts', shortcutValue());
       button.focus();
       shortcutStatus('Every shortcut is back to its default.', { button });
       shortcutSettingsChanged();

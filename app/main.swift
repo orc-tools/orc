@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CryptoKit
+import ServiceManagement
 import Speech
 import WebKit
 
@@ -91,6 +92,24 @@ struct SpeechPipeline {
     }
 }
 
+struct DictationTranscript {
+    private var segments: [(range: CMTimeRange, text: String)] = []
+
+    // Speech can start another sentence before it finalizes the previous one.
+    // Both provisional and final results revise only the audio they cover.
+    mutating func update(range: CMTimeRange, text: String) {
+        segments.removeAll {
+            $0.range.start == range.start || !$0.range.intersection(range).isEmpty
+        }
+        let index = segments.firstIndex { $0.range.start > range.start } ?? segments.endIndex
+        segments.insert((range, text), at: index)
+    }
+
+    var text: String {
+        segments.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 @available(macOS 26.0, *)
 @MainActor
 final class DesktopDictation: DesktopMicrophoneHandling {
@@ -103,14 +122,13 @@ final class DesktopDictation: DesktopMicrophoneHandling {
         var task: Task<Void, Never>?
         var limit: Task<Void, Never>?
         var interruption: NSObjectProtocol?
-        var finalized = ""
-        var volatile = ""
+        var transcript = DictationTranscript()
         var stopping = false
         var cancelled = false
 
         init(id: String) { self.id = id }
 
-        var text: String { (finalized + volatile).trimmingCharacters(in: .whitespacesAndNewlines) }
+        var text: String { transcript.text }
     }
 
     private struct Failure: LocalizedError {
@@ -153,11 +171,17 @@ final class DesktopDictation: DesktopMicrophoneHandling {
         emit(current, state: "preparing")
         current.task = Task {
             do {
-                // The progressive preset reports volatile guesses while the user speaks, so words reach the draft live.
+                // Keep the live draft, but let Speech use its full context for dictated instructions.
+                let live = SpeechTranscriber.Preset.progressiveTranscription
+                let preset = SpeechTranscriber.Preset(
+                    transcriptionOptions: live.transcriptionOptions,
+                    reportingOptions: live.reportingOptions.subtracting([.fastResults]),
+                    attributeOptions: live.attributeOptions
+                )
                 let speech: SpeechPipeline
                 do {
                     speech = try await SpeechPipeline.prepare(
-                        localeID: localeID, preset: .progressiveTranscription,
+                        localeID: localeID, preset: preset,
                         authorize: {
                             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                                 throw Failure("Allow Orc to use the microphone in System Settings > Privacy & Security > Microphone.")
@@ -184,13 +208,7 @@ final class DesktopDictation: DesktopMicrophoneHandling {
                 current.analyzer = analyzer
                 current.results = Task {
                     for try await result in transcriber.results {
-                        let text = String(result.text.characters)
-                        if result.isFinal {
-                            current.finalized += text
-                            current.volatile = ""
-                        } else {
-                            current.volatile = text
-                        }
+                        current.transcript.update(range: result.range, text: String(result.text.characters))
                         if !current.stopping { emit(current, state: "partial", text: current.text) }
                     }
                 }
@@ -225,7 +243,7 @@ final class DesktopDictation: DesktopMicrophoneHandling {
 
     private static func message(for failure: SpeechPipeline.Failure, localeID: String) -> String {
         switch failure {
-        case .unavailable: return "On-device dictation is unavailable on this Mac."
+        case .unavailable: return "On-device dictation is unavailable on this device."
         case .unsupportedLocale: return "Dictation does not support your current language (\(localeID))."
         case .downloadFailed: return "The speech model could not be downloaded. Check your connection and try again."
         }
@@ -498,17 +516,24 @@ func windowFrameOnScreen(_ frame: CGRect, visibleFrames: [CGRect]) -> CGRect {
     )
 }
 
+/// The room for windows on each display, the one in use first.
+func visibleScreenFrames() -> [CGRect] {
+    let screens = (NSScreen.main.map { [$0] } ?? []) + NSScreen.screens.filter { $0 != NSScreen.main }
+    return screens.map(\.visibleFrame)
+}
+
 /// Opens a window where it was last left, or centred when nothing is saved,
 /// and keeps it saving its frame under `autosaveName` from then on.
 /// `beforeSaving` places it first when it should not sit on the saved frame.
-func restoreWindowFrame(_ window: NSWindow, autosaveName: String, beforeSaving: (() -> Void)? = nil) {
+/// Orc's own windows save theirs in a list instead, so they pass `saving: false`.
+func restoreWindowFrame(_ window: NSWindow, autosaveName: String, saving: Bool = true, beforeSaving: (() -> Void)? = nil) {
     window.center()
     if window.setFrameUsingName(autosaveName) {
-        let screens = (NSScreen.main.map { [$0] } ?? []) + NSScreen.screens.filter { $0 != NSScreen.main }
-        let frame = windowFrameOnScreen(window.frame, visibleFrames: screens.map(\.visibleFrame))
+        let frame = windowFrameOnScreen(window.frame, visibleFrames: visibleScreenFrames())
         if frame != window.frame { window.setFrame(frame, display: false) }
     }
     beforeSaving?()
+    guard saving else { return }
     // Only one window at a time can hold a name; later ones open at the
     // saved frame without saving their own.
     window.setFrameAutosaveName(autosaveName)
@@ -530,19 +555,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let floatingPanelEventName = "orc-floating-panel"
     // Main or QA window -> app: the zoom badge's buttons (ui/js/zoom-badge.js).
     static let zoomMessageName = "orcZoom"
+    // Main window -> app: a picture of the part of Orc the feedback points at.
+    static let pagePictureMessageName = "orcPagePicture"
     static let zoomEventName = "orc-zoom"
     static let zoomDefaultsKey = "OrcPageZoom"
-    // The main window's frame in UserDefaults, kept across launches.
+    // Where Orc kept its one window's frame before it kept a list of windows
+    // (OrcWindows); read once, so an update opens where that window was.
     static let mainWindowAutosaveName = "OrcMainWindow"
 
     private let existingInstance: NSRunningApplication?
     private var duplicateExitWorkItem: DispatchWorkItem?
-    var window: NSWindow!
-    var webView: WKWebView!
+    // Every Orc window, last used first. It is never empty after launch: the
+    // last window stays loaded until the app quits. `window` and `webView` are the one in use,
+    // which is what a menu command or a link from outside acts on.
+    var orcWindows: [OrcWindow] = []
+    var windowsOpened = 0
+    var windowsSettled: DispatchWorkItem?
+    var currentWindow: OrcWindow? { orcWindows.first }
+    var window: NSWindow! { currentWindow?.window }
+    var webView: WKWebView! { currentWindow?.webView }
     // How big Orc's pages are drawn, the same in every window.
     private(set) var zoomLevel = storedZoomLevel(UserDefaults.standard.object(forKey: AppDelegate.zoomDefaultsKey))
-    private var themeColorObservation: NSKeyValueObservation?
     private var dictation: DesktopMicrophoneHandling?
+    // The window whose microphone button is on.
+    private weak var dictationWindow: OrcWindow?
     private var feedbackRecorder: FeedbackRecorder?
     // Add project's folder picker, while it is showing; one at a time.
     private var folderPanel: NSOpenPanel?
@@ -550,15 +586,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // ui/js/shortcuts.js sends, with the keys they were built with.
     private var shortcutMenuItems: [String: NSMenuItem] = [:]
     private var shortcutMenuDefaults: [String: (key: String, modifiers: NSEvent.ModifierFlags)] = [:]
-    var loadRetryCount = 0
     let maxLoadRetries = 15
-    // fragment to land on once the UI loads — kept across the retry loop so
-    // an orc:// link that launches the app doesn't lose its run
-    var pendingFragment: String?
-    // webView.url reports the provisional URL as soon as a load starts, so on
-    // a cold launch it already says 127.0.0.1 before any document exists.
-    // Only a finished load may take the location.hash path in navigate().
-    var uiLoaded = false
+    // A linked computer's address goes when it is unlinked. After this many
+    // tries its window shows this Mac's Orc instead of an error.
+    let maxLinkedRetries = 5
     // What `orc-ui start` printed when it failed (no Python 3.11, a viewer
     // that died on import), shown in place of an empty window until ⌘R.
     var daemonStartFailure: String?
@@ -572,12 +603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // repoints `current`, so after an install that path resolves to the *new*
     // binary and would always compare equal to itself.
     private let launchBinaryDigest: Data? = AppDelegate.binaryDigest(Bundle.main.executableURL)
-    private var updateAccessory: NSTitlebarAccessoryViewController?
+    private var updateReady = false
     // One QA window per run id; see the QA window section.
     var qaWindows: [String: QAWindowController] = [:]
-    var embeddedQASession: QAWindowController?
-    // Generic floating panels owned by enabled plugins (keyed by panel id).
+    // App plugins' own windows, by plugin id.
+    var pluginWindows: [String: PluginWindowController] = [:]
+    // Generic floating panels owned by enabled plugins (keyed by panel id), and
+    // the window whose page showed each one.
     var floatingPanels: [String: PluginFloatingPanel] = [:]
+    let floatingPanelWindows = NSMapTable<NSString, OrcWindow>.strongToWeakObjects()
     // Downloads in flight, by WKDownload, and the files they saved this
     // session: Show in Finder reveals only those.
     private var pendingDownloads: [ObjectIdentifier: PendingDownload] = [:]
@@ -604,25 +638,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only the instance that owns the window may call a recording cut short.
         FeedbackStorage.markInterruptedSessions()
         feedbackRecorder = FeedbackRecorder { [weak self] payload in
-            self?.sendPageEvent(FeedbackRecorder.eventName, payload)
-            if payload["type"] as? String == "saved" || payload["type"] as? String == "open-call-dialog" || payload["type"] as? String == "open-setup" {
-                self?.showWindow()
+            guard let self else { return }
+            // Something to look at opens in one window. The recording's state
+            // shows in them all.
+            if let type = payload["type"] as? String, ["saved", "open-call-dialog", "open-setup"].contains(type) {
+                self.sendPageEvent(FeedbackRecorder.eventName, payload, to: self.localWindow?.webView)
+                self.showWindow(self.localWindow)
+                return
+            }
+            for target in self.orcWindows {
+                self.sendPageEvent(FeedbackRecorder.eventName, payload, to: target.webView)
             }
         }
-        buildWindow()
+        reopenPluginWindows()
+        openWindowsAtLaunch()
 
         sseClient = SSEClient(baseURL: baseURL, appDelegate: self)
         sseClient.start()
         startHiddenPoll()
     }
 
-    private func isLocalOrcPage(_ url: URL?) -> Bool {
+    func isLocalOrcPage(_ url: URL?) -> Bool {
         url?.scheme == baseURL.scheme && url?.host == baseURL.host && url?.port == port
     }
 
-    private func notifyWindowQuiet() {
-        guard uiLoaded, isLocalOrcPage(webView?.url) else { return }
-        webView?.evaluateJavaScript("window.orcSilenceUntilVisible && window.orcSilenceUntilVisible()", completionHandler: nil)
+    func notifyWindowQuiet(_ target: OrcWindow) {
+        guard target.uiLoaded, isLocalOrcPage(target.webView.url) else { return }
+        target.webView.evaluateJavaScript("window.orcSilenceUntilVisible && window.orcSilenceUntilVisible()", completionHandler: nil)
     }
 
     // The page's run poll plays the ready and attention sounds. While the
@@ -638,23 +680,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pollWhileHidden() {
-        guard uiLoaded, let window,
-              window.isVisible, !window.isMiniaturized,
-              !window.occlusionState.contains(.visible),
-              isLocalOrcPage(webView?.url)
+        guard let playing = soundWindow, playing.uiLoaded,
+              !playing.window.occlusionState.contains(.visible)
         else { return }
-        webView.evaluateJavaScript("window.orcBackgroundPoll && window.orcBackgroundPoll()", completionHandler: nil)
+        playing.webView.evaluateJavaScript("window.orcBackgroundPoll && window.orcBackgroundPoll()", completionHandler: nil)
     }
 
     // System Settings is where the swipe setting changes, so coming back to
     // the app is when the page's copy of it can be stale.
     func applicationDidBecomeActive(_ notification: Notification) {
-        webView?.evaluateJavaScript(Self.swipeFallbackScript, completionHandler: nil)
+        for target in orcWindows {
+            target.webView.evaluateJavaScript(Self.swipeFallbackScript, completionHandler: nil)
+        }
         restartDaemonIfGone()
     }
 
     func applicationDidHide(_ notification: Notification) {
-        notifyWindowQuiet()
+        orcWindows.forEach(notifyWindowQuiet)
     }
 
     // WebKit's own back/forward swipe (allowsBackForwardNavigationGestures)
@@ -669,20 +711,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if existingInstance == nil { saveWindows() }
         dictation?.shutdown()
         feedbackRecorder?.shutdown()
         closeQAWindowsForTermination()
     }
 
     private func sendDictationEvent(_ payload: [String: Any]) {
-        sendPageEvent("orc-dictation", payload)
+        sendPageEvent("orc-dictation", payload, to: dictationWindow?.webView)
+    }
+
+    // Feedback on Orc: a picture of the part of the page the user pointed at,
+    // answered by the page's `orc-page-picture` event. The page hides its own
+    // outline before it asks.
+    private func sendPagePicture(id: String, rect: CGRect, to webView: WKWebView) {
+        takePagePicture(of: webView, rect: rect, scale: webView.pageZoom) { [weak self, weak webView] image, error in
+            var answer = ["id": id]
+            if let image, let png = snapshotPNG(image) {
+                answer["dataUrl"] = "data:image/png;base64," + png.base64EncodedString()
+            } else {
+                answer["error"] = error ?? "The page could not be captured."
+            }
+            self?.sendPageEvent("orc-page-picture", answer, to: webView)
+        }
     }
 
     // Add project's Browse…: the system folder picker as a sheet, answering
     // window.orcFolderPicked with the folder (~/… under home) or null.
-    private func pickProjectFolder() {
+    private func pickProjectFolder(for target: OrcWindow) {
         // A page that reloaded while the picker is up stays unblocked.
-        guard folderPanel == nil, let window else { return sendFolderPicked(nil) }
+        guard folderPanel == nil else { return sendFolderPicked(nil, to: target) }
+        let window = target.window
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -707,14 +766,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     picked = path
                 }
             }
-            self.sendFolderPicked(picked)
+            self.sendFolderPicked(picked, to: target)
         }
     }
 
-    private func sendFolderPicked(_ path: String?) {
-        guard let webView, let url = webView.url, url.scheme == baseURL.scheme,
-              url.host == baseURL.host, url.port == port,
-              ["/", "/index.html"].contains(url.path) else { return }
+    private func sendFolderPicked(_ path: String?, to target: OrcWindow) {
+        let webView = target.webView
+        guard let url = webView.url, isLocalOrcPage(url), ["/", "/index.html"].contains(url.path) else { return }
         webView.callAsyncJavaScript(
             "window.orcFolderPicked && window.orcFolderPicked(path)",
             arguments: ["path": path ?? NSNull()],
@@ -724,11 +782,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// Fires a window event on Orc's page, or on `qaWindow`'s when one is given.
-    private func sendPageEvent(_ name: String, _ payload: [String: Any], to qaWindow: QAWindowController? = nil) {
-        guard let webView = qaWindow?.webView ?? webView, let url = webView.url, url.scheme == baseURL.scheme,
-              url.host == baseURL.host, url.port == port,
-              qaWindow.map({ url.path == $0.pageURL.path }) ?? ["/", "/index.html"].contains(url.path),
+    /// Fires a window event on a page of this Mac's Orc: a window's, or a QA window's.
+    private func sendPageEvent(_ name: String, _ payload: [String: Any], to webView: WKWebView?) {
+        guard let webView, let url = webView.url, isLocalOrcPage(url),
+              qaWindow(for: webView).map({ url.path == $0.pageURL.path }) ?? ["/", "/index.html"].contains(url.path),
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('\(name)', {detail: \(json)}))", completionHandler: nil)
@@ -795,7 +852,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // away, whether it crashed or `orc-ui stop` ended it, starts it again.
     // Once it answers, the event stream's reconnect reloads the page.
     func restartDaemonIfGone() {
-        guard existingInstance == nil, webView != nil, !daemonStarting else { return }
+        guard existingInstance == nil, currentWindow != nil, !daemonStarting else { return }
         var probe = URLRequest(url: baseURL)
         probe.timeoutInterval = 1.0
         URLSession.shared.dataTask(with: probe) { [weak self] _, response, _ in
@@ -804,9 +861,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, !self.daemonStarting else { return }
                 self.ensureDaemonRunning()
                 // The error page has no event stream to reload it.
-                if self.webView.url?.host != "127.0.0.1" {
-                    self.loadRetryCount = 0
-                    self.loadBaseURL()
+                for target in self.orcWindows where target.webView.url?.host != "127.0.0.1" {
+                    target.loadRetryCount = 0
+                    self.loadHome(in: target)
                 }
             }
         }.resume()
@@ -847,7 +904,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard response == nil else { return }
                     let text = collected.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     self.daemonStartFailure = text.isEmpty ? "orc-ui start exited with status \(status)." : text
-                    self.showLoadError()
+                    self.orcWindows.forEach(self.showLoadError)
                 }
             }.resume()
         }
@@ -919,9 +976,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Window / WebView
 
-    func buildWindow() {
+    /// A new Orc window on `url`, not yet on screen. One given no frame takes
+    /// the place Orc's window had before there could be several.
+    func makeWindow(at url: URL, frame: CGRect?) -> OrcWindow {
         let contentRect = NSRect(x: 0, y: 0, width: 1280, height: 860)
-        window = NSWindow(
+        let window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -930,10 +989,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Orc"
         window.titlebarAppearsTransparent = true
         window.delegate = self
-        // Opens where it was left, so a restart for an update keeps its place.
-        restoreWindowFrame(window, autosaveName: Self.mainWindowAutosaveName)
+        // The list owns the window; AppKit releasing it on close as well would
+        // free it twice.
+        window.isReleasedWhenClosed = false
+        // Orc reopens its own windows (saveWindows).
+        window.isRestorable = false
+        // Shared by every Orc window, so they join as tabs of one another and
+        // of nothing else.
+        window.tabbingIdentifier = "OrcWindow"
+        if let frame {
+            window.setFrame(windowFrameOnScreen(frame, visibleFrames: visibleScreenFrames()), display: false)
+        } else {
+            restoreWindowFrame(window, autosaveName: Self.mainWindowAutosaveName, saving: false)
+        }
 
-        let config = WKWebViewConfiguration()
+        let config = WKWebViewConfiguration.keyboardReachable()
         // index.html reads this UA marker to skip the browser→app link handoff
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(self, name: "orcDictation")
@@ -945,6 +1015,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.userContentController.add(self, name: AppDelegate.floatingPanelMessageName)
         config.userContentController.add(self, name: AppDelegate.zoomMessageName)
         config.userContentController.add(self, name: qaMessageName)
+        config.userContentController.add(self, name: AppDelegate.windowMessageName)
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "orcComputer")
+        config.userContentController.add(self, name: AppDelegate.pagePictureMessageName)
+        config.userContentController.add(self, name: pluginWindowMessageName)
         // Run transitions play tones without a click in the Orc home view.
         config.mediaTypesRequiringUserActionForPlayback = .video
         config.userContentController.add(
@@ -961,22 +1035,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
-        webView = PathDropWebView(frame: contentRect, configuration: config)
-        webView.pageZoom = zoomLevel
-        webView.allowWebInspector()
-        webView.navigationDelegate = self
+        let webView = makeOrcWebView(configuration: config)
         webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
-        themeColorObservation = webView.observe(\.themeColor, options: [.initial, .new]) { [weak self] webView, _ in
-            self?.tintTitlebar(webView.themeColor)
-        }
-        window.contentView = webView
+        attachPage(webView, to: window)
 
-        loadBaseURL()
-        window.makeKeyAndOrderFront(nil)
+        windowsOpened += 1
+        let target = OrcWindow(number: windowsOpened, window: window, webView: webView, home: orcHome(of: url))
+        target.pendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
+        orcWindows.insert(target, at: 0)
+        observePage(in: target)
+        if updateReady { showUpdateAffordance(in: target) }
+        loadHome(in: target)
+        return target
     }
 
-    func tintTitlebar(_ color: NSColor?) {
+    func makeOrcWebView(configuration: WKWebViewConfiguration) -> WKWebView {
+        let webView = PathDropWebView(frame: .zero, configuration: configuration)
+        webView.autoresizingMask = [.width, .height]
+        webView.allowWebInspector()
+        webView.navigationDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        return webView
+    }
+
+    // Load or wake the page behind the old one. WebKit treats a detached
+    // view as hidden, so Orc doesn't poll and the page may have no pixels.
+    func attachPage(_ webView: WKWebView, to window: NSWindow) {
+        let container = window.contentView!
+        webView.frame = container.bounds
+        webView.pageZoom = zoomLevel
+        container.addSubview(webView, positioned: .below, relativeTo: nil)
+    }
+
+    func observePage(in target: OrcWindow) {
+        let webView = target.webView
+        let window = target.window
+        target.observations = [
+            webView.observe(\.themeColor, options: [.initial, .new]) { [weak self, weak window] webView, _ in
+                if let window { self?.tintTitlebar(of: window, webView.themeColor) }
+            },
+            webView.observe(\.url, options: [.initial, .new]) { [weak self, weak target] webView, _ in
+                guard let self, let target, let page = webView.url.flatMap({ orcPageURL($0.absoluteString) }) else { return }
+                target.shown = page
+                self.windowsChanged()
+            },
+        ]
+    }
+
+    // didFinish can lag the usable page by seconds. Wait for Orc's cover
+    // instead. Even a retained page needs a paint between two frames after
+    // WebKit has discarded its backing store, or the window flashes white.
+    func revealWhenPainted(_ webView: WKWebView, in target: OrcWindow, retained: Bool = false) {
+        guard let opening = target.opening, opening.view === webView else { return }
+        let args: [String: Any] = [
+            "owner": opening.id, "from": opening.from, "retained": retained,
+            "run": opening.run?.id ?? "", "ticket": opening.run?.ticket ?? "",
+        ]
+        webView.callAsyncJavaScript("""
+            if (document.readyState === 'loading') {
+                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+            }
+            if (run) {
+                if (typeof window.orcOpenCombinedRun !== 'function') return retained ? 'reload' : 'cancel';
+                if (!await window.orcOpenCombinedRun(owner, run, from, retained ? ticket : null)) return 'cancel';
+            }
+            await window.orcLaptopArrival?.ready;
+            if (!document.hidden) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return 'show';
+            """, arguments: args, in: nil, in: .page) { [weak self, weak target, weak webView] result in
+            guard let self, let target, let webView, target.opening?.view === webView else { return }
+            guard case .success(let action) = result else { return target.cancelComputerSwitch() }
+            if action as? String == "reload", retained, let run = target.opening?.run {
+                webView.load(URLRequest(url: run.url))
+                return
+            }
+            guard action as? String == "show" else { return target.cancelComputerSwitch() }
+            self.showComputer(in: target)
+        }
+    }
+
+    @MainActor
+    func showComputer(in target: OrcWindow) {
+        guard let opening = target.opening,
+              let page = opening.view.url.flatMap({ orcPageURL($0.absoluteString) }),
+              orcHome(of: page) == opening.home, target.embeddedQASession == nil
+        else { return target.cancelComputerSwitch() }
+        if let run = opening.run, page.fragment?.components(separatedBy: "/").first != run.id {
+            return target.cancelComputerSwitch()
+        }
+        target.opening = nil
+        if dictationWindow === target { dictation?.cancel() }
+        closeUsagePanel(for: target)
+        notifyWindowQuiet(target)
+        let old = target.webView
+        old.uiDelegate = nil
+        target.parked.append((opening.from, old))
+        if target.parked.count > 2 { target.parked.removeFirst() }
+
+        let next = opening.view
+        target.webView = next
+        target.home = opening.home
+        target.pageTitle = ""
+        target.computer = ""
+        next.uiDelegate = self
+        observePage(in: target)
+        old.removeFromSuperview()
+        target.window.makeFirstResponder(next)
+        opening.reply(true, nil)
+        target.send("orc-computer", ["from": opening.from])
+        sendWindowState(to: target)
+    }
+
+    func tintTitlebar(of window: NSWindow, _ color: NSColor?) {
         window.backgroundColor = color ?? .windowBackgroundColor
         // Only the titlebar view takes the appearance: on the window it would
         // flip the page's prefers-color-scheme, which the System theme follows.
@@ -989,10 +1159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         titlebar?.appearance = NSAppearance(named: luminance < 0.5 ? .darkAqua : .aqua)
     }
 
-    func loadBaseURL() {
-        let urlString = pendingFragment.map { "\(baseURLString)#\($0)" } ?? baseURLString
-        uiLoaded = false
-        webView.load(URLRequest(url: URL(string: urlString) ?? baseURL))
+    func loadHome(in target: OrcWindow) {
+        let home = target.home.absoluteString
+        let urlString = target.pendingFragment.map { "\(home)#\($0)" } ?? home
+        target.uiLoaded = false
+        target.webView.load(URLRequest(url: URL(string: urlString) ?? target.home))
     }
 
     @objc func showOrc(_ sender: Any?) {
@@ -1005,18 +1176,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // already up makes `orc-ui start` a quick no-op.
     @objc func reloadUI(_ sender: Any?) {
         ensureDaemonRunning()
-        reloadPage()
+        if let currentWindow { reloadPage(in: currentWindow) }
     }
 
-    func reloadPage() {
-        loadRetryCount = 0
-        // Reload the current URL so the #hash (open run + tab) survives ⌘R;
-        // loadBaseURL() drops the fragment and snaps back to the first run.
-        // Fall back to base only from the error page, which has no live hash.
-        if webView.url?.host == "127.0.0.1" {
-            webView.reload()
+    func reloadPage(in target: OrcWindow) {
+        target.loadRetryCount = 0
+        // Reload the current URL so the #hash (open run + tab) survives ⌘R.
+        // The error page has no live hash, so there it goes home.
+        if target.webView.url?.host == "127.0.0.1" {
+            target.webView.reload()
         } else {
-            loadBaseURL()
+            loadHome(in: target)
         }
     }
 
@@ -1028,11 +1198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // its size, and the open run and tab all survive.
     func daemonDidRestart() {
         DispatchQueue.main.async {
-            self.reloadPage()
+            self.orcWindows.forEach(self.reloadPage)
+            for pluginWindow in self.pluginWindows.values { pluginWindow.reload() }
             guard let launched = self.launchBinaryDigest,
                   let promoted = Self.binaryDigest(Self.promotedBinaryURL),
                   launched != promoted else { return }
-            self.showUpdateAffordance()
+            self.updateReady = true
+            self.orcWindows.forEach(self.showUpdateAffordance)
         }
     }
 
@@ -1048,8 +1220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // The installer replaces changed binaries after promotion. Keep a manual
     // restart available if its process handoff could not complete.
-    private func showUpdateAffordance() {
-        guard updateAccessory == nil, window != nil else { return }
+    private func showUpdateAffordance(in target: OrcWindow) {
+        guard target.updateAccessory == nil else { return }
         let button = NSButton(
             title: "Orc updated · Restart",
             target: self,
@@ -1066,8 +1238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         accessory.view = button
-        window.addTitlebarAccessoryViewController(accessory)
-        updateAccessory = accessory
+        target.window.addTitlebarAccessoryViewController(accessory)
+        target.updateAccessory = accessory
     }
 
     // The single-instance guard at the entry point terminates any Orc that
@@ -1087,11 +1259,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func closeCurrentTab(_ sender: Any?) {
         guard let targetWindow = NSApp.keyWindow else { return }
-        guard targetWindow === window else {
+        guard let target = orcWindows.first(where: { $0.window === targetWindow }) else {
             targetWindow.performClose(sender)
             return
         }
-        webView.evaluateJavaScript("window.orcCloseTerminalTab ? window.orcCloseTerminalTab() : false") { result, _ in
+        target.webView.evaluateJavaScript("window.orcCloseTerminalTab ? window.orcCloseTerminalTab() : false") { result, _ in
             if result as? Bool != true { targetWindow.performClose(sender) }
         }
     }
@@ -1111,14 +1283,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let level = zoomLevelAfter(action, from: zoomLevel) else { return }
         zoomLevel = level
         UserDefaults.standard.set(Double(level), forKey: Self.zoomDefaultsKey)
-        webView.pageZoom = level
-        embeddedQASession?.setZoom(level)
+        for target in orcWindows {
+            target.webView.pageZoom = level
+            target.opening?.view.pageZoom = level
+            target.embeddedQASession?.setZoom(level)
+        }
         for qaWindow in qaWindows.values { qaWindow.setZoom(level) }
+        for pluginWindow in pluginWindows.values { pluginWindow.webView.pageZoom = level }
         sendPageEvent(Self.zoomEventName, [
             "level": Double(level),
             "canZoomIn": zoomLevelAfter("in", from: level) != level,
             "canZoomOut": zoomLevelAfter("out", from: level) != level,
-        ], to: qaWindows.values.first { $0.window === NSApp.keyWindow })
+        ], to: qaWindows.values.first { $0.window === NSApp.keyWindow }?.webView ?? webView)
     }
 
     @objc func findInArtifact(_ sender: Any?) {
@@ -1232,7 +1408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Shown only once a start has truly failed, with the reason it gave.
-    func showLoadError() {
+    func showLoadError(in target: OrcWindow) {
         let failure = daemonStartFailure ?? "Orc's server did not answer at \(baseURLString)."
         let body = """
         <h1>Orc couldn&rsquo;t start</h1>
@@ -1250,7 +1426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         @media (prefers-color-scheme: dark) { body { color: #ddd; background: #1d1d1b; } }
         </style></head><body><main>\(body)</main></body></html>
         """
-        webView.loadHTMLString(html, baseURL: nil)
+        target.webView.loadHTMLString(html, baseURL: nil)
     }
 
     static func escapeHTML(_ text: String) -> String {
@@ -1260,9 +1436,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
-    func showWindow() {
+    func showWindow(_ target: OrcWindow? = nil) {
+        guard let target = target ?? currentWindow else { return }
+        makeCurrent(target)
         NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        target.window.makeKeyAndOrderFront(nil)
+    }
+
+    func makeCurrent(_ target: OrcWindow) {
+        guard let at = orcWindows.firstIndex(where: { $0 === target }), at > 0 else { return }
+        orcWindows.remove(at: at)
+        orcWindows.insert(target, at: 0)
     }
 
     func navigate(
@@ -1270,22 +1454,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         foreground: Bool = true
     ) {
         DispatchQueue.main.async {
+            guard let target = self.localWindow else { return }
             if foreground {
-                self.showWindow()
+                self.showWindow(target)
             }
             // Only touch location.hash when the UI is actually loaded — after
-            // showLoadError() the webview holds the error page instead.
-            let uiHost = self.webView.url?.host == "127.0.0.1"
-            if self.uiLoaded && uiHost {
+            // showLoadError() the webview holds the error page instead. The
+            // fragment names something of this Mac's, so a window on a linked
+            // computer comes back here for it.
+            let here = self.isLocalOrcPage(target.webView.url)
+            if target.uiLoaded && here {
                 let escaped = fragment.replacingOccurrences(of: "'", with: "\\'")
-                self.webView.evaluateJavaScript("location.hash = '#\(escaped)'", completionHandler: nil)
+                target.webView.evaluateJavaScript("location.hash = '#\(escaped)'", completionHandler: nil)
             } else {
-                self.pendingFragment = fragment.isEmpty ? nil : fragment
+                target.pendingFragment = fragment.isEmpty ? nil : fragment
                 // A load already in flight lands on the fragment in didFinish;
                 // reissuing it would cancel that navigation and retry.
-                guard !uiHost else { return }
-                self.loadRetryCount = 0
-                self.loadBaseURL()
+                guard !here else { return }
+                target.home = baseURL
+                target.loadRetryCount = 0
+                self.loadHome(in: target)
             }
         }
     }
@@ -1300,7 +1488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     })();
     """
 
-    private func handleImageContextAction(_ action: String, url: URL, suggestedFilename: String) {
+    private func handleImageContextAction(_ action: String, url: URL, suggestedFilename: String, in window: NSWindow) {
         let filename = sanitizedImageFilename(suggestedFilename, url: url)
         switch action {
         case "openOriginal":
@@ -1314,7 +1502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             copyContextImage(url: url, filename: filename)
         case "saveImage":
             guard url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == port else { return }
-            saveContextImageAs(url: url, filename: filename)
+            saveContextImageAs(url: url, filename: filename, in: window)
         default:
             break
         }
@@ -1342,7 +1530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteboard.setString(url.absoluteString, forType: .string)
     }
 
-    private func saveContextImageAs(url: URL, filename: String) {
+    private func saveContextImageAs(url: URL, filename: String, in window: NSWindow) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = filename
         panel.canCreateDirectories = true
@@ -1352,7 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 do {
                     try data.write(to: destination, options: .atomic)
                 } catch {
-                    self?.showImageSaveError(error)
+                    self?.showImageSaveError(error, in: window)
                 }
             }
         }
@@ -1370,12 +1558,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.resume()
     }
 
-    private func showImageSaveError(_ error: Error) {
+    private func showImageSaveError(_ error: Error, in window: NSWindow) {
         let alert = NSAlert(error: error)
         alert.beginSheetModal(for: window, completionHandler: nil)
     }
 
     // MARK: Menu
+
+    // No saved choice yet means the first close offers both actions.
+    var quitOnLastClose: Bool? {
+        get { UserDefaults.standard.object(forKey: "OrcQuitOnLastClose") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "OrcQuitOnLastClose") }
+    }
+
+    @objc private func toggleQuitOnLastClose(_ sender: NSMenuItem) {
+        quitOnLastClose = !(quitOnLastClose ?? false)
+    }
+
+    @objc private func toggleOpenAtLogin(_ sender: NSMenuItem) {
+        guard #available(macOS 13, *) else {
+            let alert = NSAlert()
+            alert.messageText = "Open Orc at login"
+            alert.informativeText = "Control-click Orc in the Dock and choose Options → Open at Login."
+            alert.runModal()
+            return
+        }
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default:
+                try service.register()
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t change Open at Login"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
 
     func buildMainMenu() {
         let mainMenu = NSMenu()
@@ -1391,6 +1614,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let projectSettings = appMenu.addItem(withTitle: "Project Settings…", action: #selector(AppDelegate.openProjectSettings(_:)), keyEquivalent: ",")
         projectSettings.keyEquivalentModifierMask = [.command, .shift]
         appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Open at Login", action: #selector(toggleOpenAtLogin(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Quit When Last Window Closes", action: #selector(toggleQuitOnLastClose(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Hide Orc", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Quit Orc", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -1401,6 +1627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenu = NSMenu(title: "File")
         fileMenuItem.submenu = fileMenu
         fileMenu.addItem(withTitle: "New Conversation", action: #selector(AppDelegate.openNewConversation(_:)), keyEquivalent: "n")
+        let newWindow = fileMenu.addItem(withTitle: "New Window", action: #selector(AppDelegate.newWindow(_:)), keyEquivalent: "n")
+        newWindow.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Switch Project…", action: #selector(AppDelegate.switchProject(_:)), keyEquivalent: "p")
         fileMenu.addItem(withTitle: "Choose Model…", action: #selector(AppDelegate.openModelPicker(_:)), keyEquivalent: "m")
         let fastMode = fileMenu.addItem(withTitle: "Toggle Fast Mode", action: #selector(AppDelegate.toggleFastMode(_:)), keyEquivalent: "f")
@@ -1452,6 +1680,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: "Close", action: #selector(AppDelegate.closeCurrentTab(_:)), keyEquivalent: "w")
         windowMenu.addItem(withTitle: "Show Orc", action: #selector(AppDelegate.showOrc(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Next Window", action: #selector(AppDelegate.focusNextWindow(_:)), keyEquivalent: "`")
+        // AppKit adds the tab items here itself: Merge All Windows joins them,
+        // and Move Tab to New Window splits one out.
         NSApp.windowsMenu = windowMenu
 
         NSApp.mainMenu = mainMenu
@@ -1460,6 +1691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "settings": appMenu.item(withTitle: "Settings…"),
             "projectSettings": appMenu.item(withTitle: "Project Settings…"),
             "newConversation": fileMenu.item(withTitle: "New Conversation"),
+            "newWindow": newWindow,
+            "nextWindow": windowMenu.item(withTitle: "Next Window"),
             "switchProject": fileMenu.item(withTitle: "Switch Project…"),
             "modelPicker": fileMenu.item(withTitle: "Choose Model…"),
             "fastMode": fastMode,
@@ -1519,12 +1752,14 @@ extension AppDelegate: WKScriptMessageHandler {
     ) {
         guard let body = message.body as? [String: Any] else { return }
         if message.name == "orcDictation" {
-            let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
-                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            guard let target = orcWindow(sending: message, fromOrcItself: true) else { return }
+            if body["action"] as? String == "start" {
+                // One microphone: starting here stops the window that had it.
+                if dictationWindow !== target { dictation?.cancel() }
+                dictationWindow = target
+            }
             if #available(macOS 26.0, *) {
-                if body["action"] as? String == "start", !window.isVisible, let id = body["id"] as? String {
+                if body["action"] as? String == "start", !target.window.isVisible, let id = body["id"] as? String {
                     sendDictationEvent(["id": id, "state": "cancelled"])
                     return
                 }
@@ -1538,39 +1773,48 @@ extension AppDelegate: WKScriptMessageHandler {
             return
         }
         if message.name == FeedbackRecorder.messageName {
-            let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
-                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            guard orcWindow(sending: message, fromOrcItself: true) != nil else { return }
             feedbackRecorder?.receive(body, fromBadge: false)
             return
         }
         if message.name == AppDelegate.shortcutsMessageName {
-            let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port else { return }
+            guard orcWindow(sending: message) != nil else { return }
             applyMenuShortcuts(body)
             return
         }
         if message.name == AppDelegate.dockBadgeMessageName {
-            let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port else { return }
+            guard orcWindow(sending: message) != nil else { return }
             NSApp.dockTile.badgeLabel = dockBadgeLabel(body["badge"])
             return
         }
         if message.name == AppDelegate.pickFolderMessageName {
+            guard let target = orcWindow(sending: message, fromOrcItself: true) else { return }
+            pickProjectFolder(for: target)
+            return
+        }
+        if message.name == AppDelegate.pagePictureMessageName {
+            guard let target = orcWindow(sending: message, fromOrcItself: true), let id = body["id"] as? String,
+                  let x = body["x"] as? Double, let y = body["y"] as? Double,
+                  let width = body["width"] as? Double, let height = body["height"] as? Double else { return }
+            sendPagePicture(id: id, rect: CGRect(x: x, y: y, width: width, height: height), to: target.webView)
+            return
+        }
+        if message.name == AppDelegate.windowMessageName {
+            // A window on a linked computer has the same window commands, and
+            // its page answers from that computer's own loopback port.
             let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
-                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
-            pickProjectFolder()
+            guard message.frameInfo.isMainFrame, let target = orcWindow(for: message.webView),
+                  isOrcOrigin(origin) else { return }
+            if body["action"] as? String == "watch" {
+                guard let url = message.frameInfo.request.url, orcPageURL(url.absoluteString) != nil else { return }
+            }
+            receiveWindowMessage(body, from: target)
             return
         }
         if message.name == AppDelegate.zoomMessageName {
             let origin = message.frameInfo.securityOrigin
             guard message.frameInfo.isMainFrame,
-                  message.webView === webView || qaWindows.values.contains(where: { $0.webView === message.webView }),
+                  orcWindow(for: message.webView) != nil || qaWindow(for: message.webView) != nil,
                   origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
                   let action = body["action"] as? String else { return }
             changeZoom(action)
@@ -1580,22 +1824,32 @@ extension AppDelegate: WKScriptMessageHandler {
             receiveQAMessage(message, body: body)
             return
         }
+        if message.name == pluginWindowMessageName {
+            guard orcWindow(sending: message, fromOrcItself: true) != nil,
+                  let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            openPluginWindow(id: id, url: url)
+            return
+        }
         if message.name == AppDelegate.downloadsMessageName {
             receiveDownloadMessage(message, body: body)
             return
         }
         if message.name == AppDelegate.floatingPanelMessageName {
-            let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, message.webView === webView,
-                  origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
-                  let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return }
+            guard let target = orcWindow(sending: message, fromOrcItself: true) else { return }
             MainActor.assumeIsolated {
+                if let id = body["id"] as? String {
+                    let owner = floatingPanelWindows.object(forKey: id as NSString)
+                    if body["action"] as? String == "show" {
+                        if id == "orc-usage", let owner { closeUsagePanel(for: owner) }
+                        floatingPanelWindows.setObject(target, forKey: id as NSString)
+                    } else if id == "orc-usage", owner !== target { return }
+                }
                 handleFloatingPanelMessage(body)
             }
             return
         }
         guard message.name == AppDelegate.imageContextMessageName,
-              message.webView === webView
+              let target = orcWindow(for: message.webView)
         else { return }
         let origin = message.frameInfo.securityOrigin
         guard origin.protocol == baseURL.scheme,
@@ -1607,7 +1861,23 @@ extension AppDelegate: WKScriptMessageHandler {
         else { return }
 
         let filename = body["filename"] as? String ?? ""
-        handleImageContextAction(action, url: url, suggestedFilename: filename)
+        handleImageContextAction(action, url: url, suggestedFilename: filename, in: target.window)
+    }
+
+    /// This Mac's Orc or a linked computer's, by where the message came from.
+    private func isOrcOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        orcPageURL("\(origin.protocol)://\(origin.host):\(origin.port)/") != nil
+    }
+
+    /// The Orc window that sent a message, when its own page on this Mac's Orc
+    /// did. `fromOrcItself` also turns away Orc's other pages, such as a run's.
+    private func orcWindow(sending message: WKScriptMessage, fromOrcItself: Bool = false) -> OrcWindow? {
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, let target = orcWindow(for: message.webView),
+              origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port else { return nil }
+        guard fromOrcItself else { return target }
+        guard let path = message.frameInfo.request.url?.path, ["/", "/index.html"].contains(path) else { return nil }
+        return target
     }
 }
 
@@ -1615,28 +1885,73 @@ extension AppDelegate: WKScriptMessageHandler {
 
 extension AppDelegate: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        dictation?.cancel()
-        notifyWindowQuiet()
+        guard let target = orcWindows.first(where: { $0.window === sender }) else { return true }
+        guard !target.closing, sender.attachedSheet == nil else { return false }
+        target.cancelComputerSwitch()
+        if orcWindows.count == 1, quitOnLastClose == nil {
+            let alert = NSAlert()
+            alert.messageText = "Keep Orc running when you close the last window?"
+            alert.informativeText = "Click the Dock icon to bring the window back. Orc remembers your choice. You can change it in the Orc menu."
+            alert.addButton(withTitle: "Keep Running")
+            alert.addButton(withTitle: "Quit Orc")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: sender) { [weak self] response in
+                guard let self, response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+                self.quitOnLastClose = response == .alertSecondButtonReturn
+                // AppKit still has the sheet attached during this callback.
+                DispatchQueue.main.async { _ = self.windowShouldClose(sender) }
+            }
+            return false
+        }
+        if dictationWindow === target { dictation?.cancel() }
+        if orcWindows.count > 1 || quitOnLastClose == true {
+            closeForGood(target)
+            return false
+        }
+        notifyWindowQuiet(target)
         sender.orderOut(nil)
         return false
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
-        notifyWindowQuiet()
+        orcWindows.filter { $0.window === notification.object as? NSWindow }.forEach(notifyWindowQuiet)
+        windowsChanged()
     }
+
+    func windowDidDeminiaturize(_ notification: Notification) { windowsChanged() }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let target = orcWindows.first(where: { $0.window === notification.object as? NSWindow }) else { return }
+        makeCurrent(target)
+        windowsChanged()
+    }
+
+    func windowDidMove(_ notification: Notification) { windowsChanged() }
+
+    func windowDidResize(_ notification: Notification) { windowsChanged() }
 }
 
 // MARK: - WKNavigationDelegate
 
 extension AppDelegate: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === self.webView {
+        // A reload (including after install), a transfer or an ordinary
+        // navigation starts a new set of pages. Never resurrect an older UI.
+        if let target = orcWindow(for: webView) {
+            closeUsagePanel(for: target)
+            target.forgetComputers()
+        }
+        if let dictationWindow, webView === dictationWindow.webView {
             dictation?.cancel()
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { webView.reload() }
+        if orcWindow(for: webView) != nil { webView.reload(); return }
+        for target in orcWindows {
+            if target.opening?.view === webView { target.cancelComputerSwitch() }
+            target.parked.removeAll { $0.view === webView }
+        }
     }
 
     func webView(
@@ -1644,6 +1959,18 @@ extension AppDelegate: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        // An inactive computer cannot open windows or start a download. A
+        // parked page trying to reload is no longer a usable destination.
+        if orcWindow(for: webView) == nil {
+            if navigationAction.targetFrame == nil || navigationAction.shouldPerformDownload {
+                return decisionHandler(.cancel)
+            }
+            if navigationAction.targetFrame?.isMainFrame == true,
+               let target = orcWindows.first(where: { $0.parked.contains { $0.view === webView } }) {
+                target.parked.removeAll { $0.view === webView }
+                return decisionHandler(.cancel)
+            }
+        }
         // A target=_blank click inside the artifact iframe reaches navigation
         // policy first. Cancel after routing so the UI-delegate fallback cannot
         // turn one activation into a second open.
@@ -1665,6 +1992,12 @@ extension AppDelegate: WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
+        if navigationResponse.isForMainFrame, let target = orcWindows.first(where: { $0.opening?.view === webView }),
+           (navigationResponse.response as? HTTPURLResponse)?.statusCode != 200 || !navigationResponse.canShowMIMEType {
+            decisionHandler(.cancel)
+            target.cancelComputerSwitch()
+            return
+        }
         decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
     }
 
@@ -1685,29 +2018,56 @@ extension AppDelegate: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let target = orcWindows.first(where: { $0.opening?.view === webView }) {
+            target.cancelComputerSwitch()
+            return
+        }
+        guard let target = orcWindow(for: webView) else { return }
         // A start that already failed will not come up by waiting.
-        guard daemonStartFailure == nil else { showLoadError(); return }
+        guard daemonStartFailure == nil else { showLoadError(in: target); return }
+        // The next try opens what this one was going to.
+        if target.pendingFragment == nil {
+            target.pendingFragment = target.shown.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedFragment }
+        }
+        if target.home != baseURL, target.loadRetryCount >= maxLinkedRetries {
+            target.home = baseURL
+            target.pendingFragment = nil
+            target.loadRetryCount = 0
+        }
         // A start still running counts no tries: a slow server is not a
         // failure while its process lives. With none running, nothing is
         // bringing the server up, so start it.
         if !daemonStarting {
-            guard loadRetryCount < maxLoadRetries else { showLoadError(); return }
-            loadRetryCount += 1
+            guard target.loadRetryCount < maxLoadRetries else { showLoadError(in: target); return }
+            target.loadRetryCount += 1
             ensureDaemonRunning()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.loadBaseURL()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak target] in
+            guard let self, let target else { return }
+            self.loadHome(in: target)
         }
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        orcWindows.first(where: { $0.opening?.view === webView })?.cancelComputerSwitch()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard let target = orcWindows.first(where: { $0.opening?.view === webView }) else { return }
+        revealWhenPainted(webView, in: target)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loadRetryCount = 0
-        uiLoaded = true
-        if let window, !window.isVisible || window.isMiniaturized {
-            notifyWindowQuiet()
-        }
-        if let fragment = pendingFragment {
-            pendingFragment = nil
+        guard let target = orcWindow(for: webView) else { return }
+        target.loadRetryCount = 0
+        target.uiLoaded = true
+        // A window that switched computers stays on that one from then on.
+        if let page = webView.url.flatMap({ orcPageURL($0.absoluteString) }) { target.home = orcHome(of: page) }
+        if !target.isOpen { notifyWindowQuiet(target) }
+        nameSoundWindow()
+        sendWindowState(to: target)
+        if let fragment = target.pendingFragment {
+            target.pendingFragment = nil
             let escaped = fragment.replacingOccurrences(of: "'", with: "\\'")
             webView.evaluateJavaScript("location.hash = '#\(escaped)'", completionHandler: nil)
         }
@@ -1789,7 +2149,7 @@ extension AppDelegate: WKDownloadDelegate {
             announceDownload(["state": "failed", "name": filename, "message": message], from: download.webView)
             completionHandler(nil)
         }
-        if download.webView === webView, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+        if orcWindow(for: download.webView) != nil, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             reject(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
             return
         }
@@ -1825,25 +2185,32 @@ extension AppDelegate: WKDownloadDelegate {
         )
     }
 
-    /// The main window records a saved file in the bell's list and shows the
-    /// notice when it asked; a QA window that asked shows the notice itself.
+    /// The window that asked for a file shows the notice. One on this Mac's Orc
+    /// keeps the record in its bell too; when a linked computer's window or a QA
+    /// window asked, the window in use on this Mac's Orc keeps it quietly.
     private func announceDownload(_ payload: [String: Any], from source: WKWebView?) {
-        var main = payload
-        main["toast"] = source == nil || source === webView
-        sendPageEvent("orc-download", main)
-        guard let source, source !== webView,
-              let qaWindow = qaWindows.values.first(where: { $0.webView === source }),
+        let asked = orcWindow(for: source)
+        let here = asked.flatMap { showsThisMac($0) ? $0 : nil }
+        var record = payload
+        record["toast"] = source == nil || here != nil
+        sendPageEvent("orc-download", record, to: (here ?? localWindow)?.webView)
+        if let asked, here == nil {
+            record["toast"] = true
+            asked.send("orc-download", record)
+        }
+        guard let qaWindow = qaWindow(for: source),
               let script = downloadEventScript(payload) else { return }
         qaWindow.webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
-    /// Show in Finder, from the main window or a QA window's page, for a file
-    /// a download saved this session.
+    /// Show in Finder, from any Orc window or a QA window's page, for a file a
+    /// download saved this session. A linked computer's page answers from its
+    /// own loopback port, and the file is on this Mac all the same.
     func receiveDownloadMessage(_ message: WKScriptMessage, body: [String: Any]) {
         let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame,
-              origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
-              message.webView === webView || qaWindows.values.contains(where: { $0.webView === message.webView }),
+        let fromQA = qaWindow(for: message.webView) != nil && origin.port == port
+        guard message.frameInfo.isMainFrame, isOrcOrigin(origin),
+              orcWindow(for: message.webView) != nil || fromQA,
               body["action"] as? String == "reveal",
               let path = body["path"] as? String, savedDownloads.contains(path) else { return }
         guard FileManager.default.fileExists(atPath: path) else {
@@ -1956,8 +2323,8 @@ extension AppDelegate: WKUIDelegate {
         guard let window = webView.window else {
             return finish(alert.runModal() == .alertFirstButtonReturn)
         }
-        // ⌘W only orders the window out (see windowShouldClose), so the window
-        // outlives it — a sheet attached to a hidden window would never end,
+        // ⌘W can leave the last window loaded behind the Dock icon.
+        // A sheet attached to a hidden window would never end,
         // and the page's JavaScript would block behind a dialog nobody can see.
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         alert.beginSheetModal(for: window) { response in
@@ -2373,6 +2740,41 @@ func qaSnapshotPixelSize(width: Int, height: Int, maximumSide: Int = 2000) -> (w
     return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
 }
 
+/// A picture of what a web view shows, or of `rect` in it. `rect` is in the
+/// page's CSS px from the top left, which `scale` (the page's zoom) turns into
+/// the view's own; the part outside the view is left out.
+func takePagePicture(of webView: WKWebView, rect: CGRect?, scale: CGFloat,
+                     _ completion: @escaping (NSImage?, String?) -> Void) {
+    var configuration: WKSnapshotConfiguration?
+    if let rect {
+        let shown = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).intersection(webView.bounds)
+        guard !shown.isNull, shown.width >= 1, shown.height >= 1 else {
+            completion(nil, "The element is outside the browser's view.")
+            return
+        }
+        configuration = WKSnapshotConfiguration()
+        configuration?.rect = shown
+    }
+    webView.takeSnapshot(with: configuration) { image, error in completion(image, error?.localizedDescription) }
+}
+
+func snapshotPNG(_ image: NSImage, maximumSide: Int = 2000) -> Data? {
+    guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    let size = qaSnapshotPixelSize(width: source.width, height: source.height, maximumSide: maximumSide)
+    var output = source
+    if size.width != source.width || size.height != source.height {
+        guard let context = CGContext(
+            data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        guard let scaled = context.makeImage() else { return nil }
+        output = scaled
+    }
+    return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
+}
+
 // MARK: Element inspector
 
 // The QA page's element inspector has an agent in the pane: a script the
@@ -2541,13 +2943,18 @@ func qaShouldRouteEmbedded(body: [String: Any], activeRunId: String?) -> Bool {
 extension AppDelegate {
     /// Every orcQa message: main frame on Orc's own origin, from the main web
     /// view or a QA window's page. The pane never registers the handler.
+    func qaWindow(for webView: WKWebView?) -> QAWindowController? {
+        webView.flatMap { sender in qaWindows.values.first { $0.webView === sender } }
+    }
+
     func receiveQAMessage(_ message: WKScriptMessage, body: [String: Any]) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame,
               origin.protocol == baseURL.scheme, origin.host == baseURL.host, origin.port == port,
               let action = body["action"] as? String else { return }
-        let qaWindow = qaWindows.values.first { $0.webView === message.webView }
-        guard message.webView === webView || qaWindow != nil else { return }
+        let qaWindow = qaWindow(for: message.webView)
+        let host = orcWindow(for: message.webView)
+        guard host != nil || qaWindow != nil else { return }
         switch action {
         case "open":
             guard let runId = body["runId"] as? String else { return }
@@ -2563,21 +2970,21 @@ extension AppDelegate {
             guard let current = qaWindow, let runId = body["runId"] as? String else { return }
             swapQAWindow(current, to: runId)
         case "embed-close":
-            guard message.webView === webView,
-                  qaShouldRouteEmbedded(body: body, activeRunId: embeddedQASession?.runId) else { return }
-            closeEmbeddedQASession()
+            guard let host,
+                  qaShouldRouteEmbedded(body: body, activeRunId: host.embeddedQASession?.runId) else { return }
+            closeEmbeddedQASession(in: host)
         default:
-            // Embedded QA pane commands come only from the main webView with the active runId.
-            if message.webView === webView, body["embedded"] as? Bool == true {
+            // Embedded QA pane commands come only from the Orc window it is docked in, with the active runId.
+            if let host, body["embedded"] as? Bool == true {
                 guard let runId = body["runId"] as? String, isValidQARunID(runId) else { return }
-                if embeddedQASession?.runId != runId {
+                if host.embeddedQASession?.runId != runId {
                     // Only an explicit visible viewport or navigate starts a new embedded session;
                     // delayed hide/state callbacks for an old run never replace the active one.
                     guard action == "viewport" || action == "navigate",
                           (action != "viewport" || body["visible"] as? Bool == true) else { return }
-                    openEmbeddedQASession(runId: runId)
+                    openEmbeddedQASession(runId: runId, in: host)
                 }
-                embeddedQASession?.receive(action: action, body: body)
+                host.embeddedQASession?.receive(action: action, body: body)
                 return
             }
             // The pane's actions come only from that QA window's own page.
@@ -2585,25 +2992,25 @@ extension AppDelegate {
         }
     }
 
-    func openEmbeddedQASession(runId: String) {
+    func openEmbeddedQASession(runId: String, in host: OrcWindow) {
         guard let pageURL = qaPageURL(runId: runId, serverPort: port) else { return }
-        if embeddedQASession?.runId == runId { return }
-        closeEmbeddedQASession()
+        if host.embeddedQASession?.runId == runId { return }
+        closeEmbeddedQASession(in: host)
         let controller = QAWindowController(
             embeddedRunId: runId,
             pageURL: pageURL,
-            hostWindow: window,
-            hostWebView: webView,
+            hostWindow: host.window,
+            hostWebView: host.webView,
             app: self
-        ) { [weak self] closed in
-            if self?.embeddedQASession === closed { self?.embeddedQASession = nil }
+        ) { [weak host] closed in
+            if host?.embeddedQASession === closed { host?.embeddedQASession = nil }
         }
-        embeddedQASession = controller
+        host.embeddedQASession = controller
     }
 
-    func closeEmbeddedQASession(group: DispatchGroup? = nil) {
-        guard let session = embeddedQASession else { return }
-        embeddedQASession = nil
+    func closeEmbeddedQASession(in host: OrcWindow, group: DispatchGroup? = nil) {
+        guard let session = host.embeddedQASession else { return }
+        host.embeddedQASession = nil
         session.tearDown(group: group)
     }
 
@@ -2644,31 +3051,49 @@ extension AppDelegate {
     }
 
     func openRunInMainWindow(hash: String) {
-        showWindow()
-        guard uiLoaded, webView.url?.host == "127.0.0.1", let script = qaHashScript(hash) else {
+        guard let target = localWindow else { return }
+        showWindow(target)
+        guard target.uiLoaded, isLocalOrcPage(target.webView.url), let script = qaHashScript(hash) else {
             // The error page or a load in flight: navigate() keeps the
             // fragment, but only one its script splicing cannot break out of.
             let fragment = hash.hasPrefix("#") ? String(hash.dropFirst()) : hash
             if isSafePendingFragment(fragment) { navigate(toFragment: fragment) }
             return
         }
-        window.makeFirstResponder(webView)
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        target.window.makeFirstResponder(target.webView)
+        target.webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     func openInMainWindow(_ url: URL) {
-        showWindow()
-        webView.load(URLRequest(url: url))
+        guard let target = localWindow else { return }
+        showWindow(target)
+        target.webView.load(URLRequest(url: url))
+    }
+
+    /// Where a link goes from a window whose page never leaves.
+    func follow(_ destination: QALinkDestination) {
+        switch destination {
+        case .stay: break
+        case .external(let url): openExternalURL(url, serverPort: port)
+        case .mainHash(let hash): openRunInMainWindow(hash: hash)
+        case .mainLoad(let url): openInMainWindow(url)
+        case .qaWindow(let runId): openQAWindow(runId: runId)
+        }
     }
 
     // ⌘R reloads the key QA window's pane, or its page when no pane shows;
     // in the main window with a visible embedded QA pane, it reloads that pane.
+    // A plugin's window reloads its own page.
     @objc func reloadKeyWindow(_ sender: Any?) {
+        if let key = NSApp.keyWindow, let pluginWindow = pluginWindows.values.first(where: { $0.window === key }) {
+            pluginWindow.reload()
+            return
+        }
         if let key = NSApp.keyWindow, let qaWindow = qaWindows.values.first(where: { $0.window === key }) {
             qaWindow.reloadFromMenu()
             return
         }
-        if NSApp.keyWindow === window, let embedded = embeddedQASession, embedded.hasVisiblePane {
+        if NSApp.keyWindow === window, let embedded = currentWindow?.embeddedQASession, embedded.hasVisiblePane {
             embedded.reloadFromMenu()
             return
         }
@@ -2679,7 +3104,7 @@ extension AppDelegate {
         if let key = NSApp.keyWindow, let qaWindow = qaWindows.values.first(where: { $0.window === key }) {
             return qaWindow
         }
-        if NSApp.keyWindow === window, let embedded = embeddedQASession, embedded.hasVisiblePane {
+        if NSApp.keyWindow === window, let embedded = currentWindow?.embeddedQASession, embedded.hasVisiblePane {
             return embedded
         }
         return nil
@@ -2695,17 +3120,31 @@ extension AppDelegate {
         // The app exits right after this, so give the chat closes a moment
         // to leave; the server is local and answers fast.
         let closing = DispatchGroup()
-        closeEmbeddedQASession(group: closing)
+        for host in orcWindows { closeEmbeddedQASession(in: host, group: closing) }
         for qaWindow in qaWindows.values { qaWindow.tearDown(group: closing) }
         _ = closing.wait(timeout: .now() + 0.5)
         qaWindows.removeAll()
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: qaMessageName)
+        for host in orcWindows {
+            host.webView.configuration.userContentController.removeScriptMessageHandler(forName: qaMessageName)
+        }
     }
 }
 
 extension AppDelegate: NSMenuItemValidation {
     // Every other item stays enabled, as it was before this existed.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleQuitOnLastClose(_:)) {
+            menuItem.state = quitOnLastClose == true ? .on : .off
+        }
+        if menuItem.action == #selector(toggleOpenAtLogin(_:)) {
+            if #available(macOS 13, *) {
+                let status = SMAppService.mainApp.status
+                menuItem.title = status == .requiresApproval ? "Approve Open at Login…" : "Open at Login"
+                menuItem.state = status == .requiresApproval ? .mixed : (status == .enabled ? .on : .off)
+            } else {
+                menuItem.title = "Open at Login…"
+            }
+        }
         if menuItem.action == #selector(inspectElementInKeyWindow(_:)) { return keyQAWindow != nil }
         if menuItem.action == #selector(zoomIn(_:)) { return zoomLevelAfter("in", from: zoomLevel) != zoomLevel }
         if menuItem.action == #selector(zoomOut(_:)) { return zoomLevelAfter("out", from: zoomLevel) != zoomLevel }
@@ -3007,8 +3446,10 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         window.isReleasedWhenClosed = false
         window.title = "QA"
         window.contentMinSize = NSSize(width: 900, height: 600)
+        // A QA window belongs to its run, so it never joins Orc's own windows.
+        window.tabbingMode = .disallowed
 
-        let config = WKWebViewConfiguration()
+        let config = WKWebViewConfiguration.keyboardReachable()
         config.applicationNameForUserAgent = "OrcApp"
         config.userContentController.add(app, name: qaMessageName)
         config.userContentController.add(app, name: AppDelegate.downloadsMessageName)
@@ -3220,7 +3661,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     private func ensurePane() -> QAPaneWebView {
         if let pane { return pane }
-        let config = WKWebViewConfiguration()
+        let config = WKWebViewConfiguration.keyboardReachable()
         // Cookies persist with the app, so a sign-in survives the window.
         // No OrcApp user agent and no Orc handlers: the page in here is just a
         // page, and must not reach the app.
@@ -3445,7 +3886,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
     private func snapshot(requestId: String, type: String = "snapshot", rect: CGRect? = nil, maximumSide: Int = 2000) {
         capturePane(rect: rect) { [weak self] image, error in
             guard let self else { return }
-            guard let image, let png = Self.snapshotPNG(image, maximumSide: maximumSide) else {
+            guard let image, let png = snapshotPNG(image, maximumSide: maximumSide) else {
                 self.send(["type": type, "requestId": requestId,
                            "error": error ?? "The page could not be captured."])
                 return
@@ -3482,43 +3923,14 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             completion(nil, "No page is showing in the browser.")
             return
         }
-        var configuration: WKSnapshotConfiguration?
-        if let rect {
-            // The rect is in the page's CSS px.
-            let scale = inspectorOverlay.scale
-            let shown = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).intersection(pane.bounds)
-            guard !shown.isNull, shown.width >= 1, shown.height >= 1 else {
-                completion(nil, "The element is outside the browser's view.")
-                return
-            }
-            configuration = WKSnapshotConfiguration()
-            configuration?.rect = shown
-        }
-        pane.takeSnapshot(with: configuration) { [weak self, weak pane] image, error in
+        takePagePicture(of: pane, rect: rect, scale: inspectorOverlay.scale) { [weak self, weak pane] image, error in
             guard let self, !self.closed else { return }
             guard let pane, pane === self.visiblePane else {
                 completion(nil, "The browser tab changed before the page could be captured.")
                 return
             }
-            completion(image, error?.localizedDescription)
+            completion(image, error)
         }
-    }
-
-    private static func snapshotPNG(_ image: NSImage, maximumSide: Int = 2000) -> Data? {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let size = qaSnapshotPixelSize(width: source.width, height: source.height, maximumSide: maximumSide)
-        var output = source
-        if size.width != source.width || size.height != source.height {
-            guard let context = CGContext(
-                data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
-                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            context.interpolationQuality = .high
-            context.draw(source, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
-            guard let scaled = context.makeImage() else { return nil }
-            output = scaled
-        }
-        return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
     }
 
     // MARK: Closing
@@ -3583,16 +3995,6 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     // MARK: Navigation
 
-    private func follow(_ destination: QALinkDestination) {
-        switch destination {
-        case .stay: break
-        case .external(let url): openExternalURL(url, serverPort: port)
-        case .mainHash(let hash): app.openRunInMainWindow(hash: hash)
-        case .mainLoad(let url): app.openInMainWindow(url)
-        case .qaWindow(let runId): app.openQAWindow(runId: runId)
-        }
-    }
-
     /// A new-window request from the visible pane stays in that pane.
     private func loadInPane(_ url: URL?, from source: WKWebView) {
         guard source === visiblePane, let url, qaPaneURL(url.absoluteString) != nil else { return }
@@ -3635,7 +4037,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
             decisionHandler(.allow)
             return
         }
-        follow(destination)
+        app.follow(destination)
         decisionHandler(.cancel)
     }
 
@@ -3697,7 +4099,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         if webView is QAPaneWebView {
             loadInPane(navigationAction.request.url, from: webView)
         } else if let url = navigationAction.request.url {
-            follow(qaLinkDestination(url, runId: runId, serverPort: port))
+            app.follow(qaLinkDestination(url, runId: runId, serverPort: port))
         }
         return nil
     }
@@ -3771,8 +4173,19 @@ enum DroppedPaths {
     }
 }
 
-/// The run page's web view. A folder dropped on it types its path into the
-/// composer or terminal under the pointer instead of reaching the page.
+extension WKWebViewConfiguration {
+    /// A configuration whose page takes Tab to every button, menu and link, as
+    /// a browser does on Windows. WebKit otherwise stops only at text fields
+    /// unless Keyboard navigation is on in System Settings, which it is not on
+    /// a new Mac. Every web view in Orc.app starts from this one. macOS before
+    /// 12.3 has no way to ask, so there Tab still follows System Settings.
+    static func keyboardReachable() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        if #available(macOS 12.3, *) { config.preferences.tabFocusesLinks = true }
+        return config
+    }
+}
+
 extension WKWebView {
     /// Puts Inspect Element on the right-click menu and lists the view under
     /// Safari's Develop menu. macOS 13.3 hides both unless the app opts in.
@@ -3858,6 +4271,8 @@ private extension NSObject {
     }
 }
 
+/// The run page's web view. A folder dropped on it types its path into the
+/// composer or terminal under the pointer instead of reaching the page.
 final class PathDropWebView: WKWebView {
     /// The drag being tracked and its paths, so moves within one drag do not
     /// stat the files again.
@@ -3963,6 +4378,211 @@ enum ImageClipboard {
         } catch {
             return nil
         }
+    }
+}
+
+// MARK: - Plugin windows
+
+// Main window -> app: {id, url}, an app plugin's page in a window of its own
+// that can move to another display.
+let pluginWindowMessageName = "orcPluginWindow"
+
+/// Only a page that the plugin's own backend serves gets a window.
+func pluginWindowURL(id: String, url raw: String, serverPort: Int) -> URL? {
+    guard id.range(of: "^[a-z0-9][a-z0-9-]*$", options: .regularExpression) == id.startIndex..<id.endIndex,
+          let url = URL(string: raw), url.scheme == "http", url.host == "127.0.0.1", url.port == serverPort,
+          url.standardized.path.hasPrefix("/api/\(id)/") else { return nil }
+    return url
+}
+
+extension AppDelegate {
+    private static let pluginWindowsDefaultsKey = "OrcPluginWindows"
+
+    func openPluginWindow(id: String, url: String) {
+        guard let window = pluginWindow(id: id, url: url)?.window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The ones left open come back at the next launch, as Orc's own windows do.
+    func reopenPluginWindows() {
+        let left = UserDefaults.standard.dictionary(forKey: Self.pluginWindowsDefaultsKey) as? [String: String] ?? [:]
+        for (id, url) in left { pluginWindow(id: id, url: url)?.window.orderFront(nil) }
+    }
+
+    /// The plugin's window, made now when it is not open yet.
+    private func pluginWindow(id: String, url: String) -> PluginWindowController? {
+        if let open = pluginWindows[id] { return open }
+        guard let pageURL = pluginWindowURL(id: id, url: url, serverPort: port) else { return nil }
+        let made = PluginWindowController(id: id, pageURL: pageURL, app: self) { [weak self] in
+            self?.pluginWindows[id] = nil
+            self?.savePluginWindows()
+        }
+        pluginWindows[id] = made
+        savePluginWindows()
+        return made
+    }
+
+    private func savePluginWindows() {
+        UserDefaults.standard.set(pluginWindows.mapValues(\.pageURL.absoluteString), forKey: Self.pluginWindowsDefaultsKey)
+    }
+}
+
+private final class PluginWindowDragStrip: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+/// The page fills the window to its edges. Along the top it still drags the
+/// window, and the window's buttons show there while the pointer is over it.
+final class PluginWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    let pageURL: URL
+    let window: NSWindow
+    let webView: WKWebView
+    private unowned let app: AppDelegate
+    private let onClose: () -> Void
+    private var observations: [NSKeyValueObservation] = []
+    private var pointerInside = false
+
+    init(id: String, pageURL: URL, app: AppDelegate, onClose: @escaping () -> Void) {
+        self.pageURL = pageURL
+        self.app = app
+        self.onClose = onClose
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let content = NSRect(x: 0, y: 0, width: min(1440, visible.width), height: min(900, visible.height))
+        window = NSWindow(
+            contentRect: content,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        // The controller owns the window, as QAWindowController does.
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 480, height: 360)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        // Not a tab of the window it was opened from, whatever System Settings prefers.
+        window.tabbingMode = .disallowed
+        let config = WKWebViewConfiguration.keyboardReachable()
+        config.applicationNameForUserAgent = "OrcApp"
+        webView = WKWebView(frame: content, configuration: config)
+        webView.pageZoom = app.zoomLevel
+        webView.allowWebInspector()
+        super.init()
+
+        window.contentView = webView
+        // Reserve the same top 28 points as plugin-window.js on Windows.
+        let strip = PluginWindowDragStrip()
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        webView.addSubview(strip)
+        NSLayoutConstraint.activate([
+            strip.topAnchor.constraint(equalTo: webView.topAnchor),
+            strip.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+            strip.heightAnchor.constraint(equalToConstant: 28),
+        ])
+        window.delegate = self
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        observations = [
+            webView.observe(\.title, options: [.new]) { [weak self] webView, _ in
+                MainActor.assumeIsolated { self?.window.title = webView.title ?? "" }
+            },
+            webView.observe(\.themeColor, options: [.initial, .new]) { [weak self] webView, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.app.tintTitlebar(of: self.window, webView.themeColor)
+                }
+            },
+        ]
+        webView.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
+        ))
+        restoreWindowFrame(window, autosaveName: "OrcPluginWindow-\(id)")
+        pointerInside = window.frame.contains(NSEvent.mouseLocation)
+        showButtons()
+        reload()
+    }
+
+    func reload() {
+        if webView.url?.path == pageURL.path { webView.reload() } else { webView.load(URLRequest(url: pageURL)) }
+    }
+
+    // An NSTrackingArea sends these by their Objective-C names.
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
+        pointerInside = true
+        showButtons()
+    }
+
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) {
+        pointerInside = false
+        showButtons()
+    }
+
+    // Full screen has a title bar of its own, which comes down with the menu bar.
+    func windowWillEnterFullScreen(_ notification: Notification) { showButtons(always: true) }
+    func windowDidExitFullScreen(_ notification: Notification) { showButtons() }
+
+    private func showButtons(always: Bool = false) {
+        let shown = always || pointerInside || window.styleMask.contains(.fullScreen)
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(kind)?.animator().alphaValue = shown ? 1 : 0
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        observations.removeAll()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        onClose()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        reload()
+    }
+
+    // A plugin that is gone or switched off has no page left to show.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let gone = (navigationResponse.response as? HTTPURLResponse)?.statusCode == 404
+        decisionHandler(gone ? .cancel : .allow)
+        // After this returns: closing lets go of the web view that asked.
+        if gone { DispatchQueue.main.async { self.window.close() } }
+    }
+
+    // The page stays, and its links go where Orc's own would.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let opensWindow = navigationAction.targetFrame == nil
+        guard opensWindow || navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url,
+              opensWindow || url.host != pageURL.host || url.port != pageURL.port || url.path != pageURL.path else {
+            decisionHandler(.allow)
+            return
+        }
+        app.follow(qaLinkDestination(url, runId: "", serverPort: port))
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url { app.follow(qaLinkDestination(url, runId: "", serverPort: port)) }
+        return nil
     }
 }
 
@@ -4077,7 +4697,7 @@ final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationD
         panel.hasShadow = false
         panel.isReleasedWhenClosed = false
 
-        let config = WKWebViewConfiguration()
+        let config = WKWebViewConfiguration.keyboardReachable()
         config.applicationNameForUserAgent = "OrcApp"
         webView = FloatingPanelWebView(frame: frame, configuration: config)
         super.init()
@@ -4162,7 +4782,7 @@ final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationD
         if save { saveOriginAndAnchor(clamped) }
     }
 
-    func show() {
+    func show(watchIndex: Int? = nil) {
         guard let url = panelURL else { return }
         if !loaded || webView.url == nil {
             loaded = true
@@ -4176,7 +4796,13 @@ final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationD
                 frame.origin = NSPoint(x: x, y: y)
             } else {
                 let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-                frame.origin = NSPoint(x: area.maxX - frame.width - 24, y: area.minY + 24)
+                if let watchIndex {
+                    anchorBottom = false
+                    let inset = 24 + CGFloat(watchIndex % 8) * 28
+                    frame.origin = NSPoint(x: area.maxX - frame.width - inset, y: area.maxY - frame.height - inset)
+                } else {
+                    frame.origin = NSPoint(x: area.maxX - frame.width - 24, y: area.minY + 24)
+                }
             }
             panel.setFrame(clampedFrame(frame), display: true)
         }
@@ -4251,6 +4877,11 @@ final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationD
         send(["type": "anchor", "right": anchorRight, "bottom": anchorBottom])
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if id == "orc-usage" { onMessage(["action": "event", "id": id, "type": "dock"]) }
+        if id.hasPrefix("orc-watch:") { onMessage(["action": "close", "id": id]) }
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loaded = false }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loaded = false
@@ -4258,8 +4889,20 @@ final class PluginFloatingPanel: NSObject, WKScriptMessageHandler, WKNavigationD
 }
 
 extension AppDelegate {
+    // Usage is a live view of one dashboard. Dock it before parking that
+    // dashboard, discarding its window or handing the panel to another one.
     @MainActor
-    fileprivate func handleFloatingPanelMessage(_ body: [String: Any]) {
+    func closeUsagePanel(for target: OrcWindow) {
+        let id = "orc-usage"
+        guard floatingPanelWindows.object(forKey: id as NSString) === target,
+              let panel = floatingPanels.removeValue(forKey: id) else { return }
+        panel.close()
+        floatingPanelWindows.removeObject(forKey: id as NSString)
+        target.send(Self.floatingPanelEventName, ["id": id, "type": "dock"])
+    }
+
+    @MainActor
+    func handleFloatingPanelMessage(_ body: [String: Any]) {
         guard let action = body["action"] as? String else { return }
         switch action {
         case "show":
@@ -4276,14 +4919,16 @@ extension AppDelegate {
             let panel = PluginFloatingPanel(id: id, path: path, width: width, height: height) { [weak self] message in
                 self?.handleFloatingPanelMessage(message)
             }
+            let index = id.hasPrefix("orc-watch:") ? floatingPanels.keys.filter { $0.hasPrefix("orc-watch:") }.count : nil
             floatingPanels[id] = panel
-            panel.show()
+            panel.show(watchIndex: index)
         case "hide":
             guard let id = body["id"] as? String else { return }
             floatingPanels[id]?.hide()
         case "close":
             guard let id = body["id"] as? String else { return }
             floatingPanels.removeValue(forKey: id)?.close()
+            floatingPanelWindows.removeObject(forKey: id as NSString)
         case "resize":
             guard let id = body["id"] as? String, let panel = floatingPanels[id] else { return }
             let width = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? 120)
@@ -4308,7 +4953,8 @@ extension AppDelegate {
                   url.scheme == "http" || url.scheme == "https" else { return }
             openExternalURL(url, serverPort: port)
         case "event":
-            sendPageEvent(AppDelegate.floatingPanelEventName, body)
+            let owner = (body["id"] as? String).flatMap { floatingPanelWindows.object(forKey: $0 as NSString) }
+            sendPageEvent(AppDelegate.floatingPanelEventName, body, to: (owner ?? localWindow)?.webView)
         default:
             break
         }

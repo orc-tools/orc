@@ -1,4 +1,4 @@
-"""Notes between group members or local runs of the same project.
+"""Notes between group members, local project runs and watched runs.
 
 A plan can open one run per repository. Those runs (and a run with the
 siblings it opened) are a group, and members send each other notes: an `ask`
@@ -9,7 +9,9 @@ delivers undelivered notes into the receiving run's session.
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
+import hashlib
 import html
 import json
 import os
@@ -21,6 +23,7 @@ from datetime import datetime, timezone
 import cloud_worker
 import run_lifecycle
 import run_relationships
+import stat_cache
 
 MAX_NOTES = 2000
 MAX_TEXT = 4000
@@ -56,12 +59,14 @@ def store_path(config_dir):
 def _load(config_dir):
     """The notes list. Raises RunNotesError when the file exists but is corrupt."""
     try:
-        with open(store_path(config_dir), encoding="utf-8") as handle:
-            data = json.load(handle)
+        return _parse_notes(stat_cache.read_json(store_path(config_dir)))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
         raise RunNotesError("run notes store is unreadable") from exc
+
+
+def _parse_notes(data):
     notes = data.get("notes") if isinstance(data, dict) else None
     if not isinstance(notes, list):
         raise RunNotesError("run notes store is malformed")
@@ -105,6 +110,14 @@ def _locked(config_dir):
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def forget_linked(config_dir, prefix):
+    """Unlink removes both inbox and sent copies for this computer only."""
+    if os.path.exists(store_path(config_dir)):
+        with _locked(config_dir) as notes:
+            notes[:] = [note for note in notes
+                        if not any(str(note.get(key)).startswith(prefix) for key in ("fromRunId", "toRunId"))]
+
+
 def _find(notes, note_id):
     note = next((item for item in notes if item.get("id") == note_id), None)
     if note is None:
@@ -112,7 +125,7 @@ def _find(notes, note_id):
     return note
 
 
-def _clean_text(text):
+def clean_text(text):
     text = text.strip() if isinstance(text, str) else ""
     if not text:
         raise ValueError("note text is empty")
@@ -184,7 +197,7 @@ def _describe(members):
     return "; ".join(lines) or "none"
 
 
-def _local_run(read, machine, run_id):
+def local_meta(read, machine, run_id):
     if not run_relationships.valid_run_id(run_id):
         raise ValueError("invalid run ID. Use the full run ID outside a group")
     meta = read(run_id)
@@ -192,10 +205,17 @@ def _local_run(read, machine, run_id):
         raise ValueError("run %r not found. Use the full run ID outside a group" % run_id)
     if not machine or meta.get("machineId") != machine:
         raise ValueError("both runs must be on this machine")
-    project = run_relationships._canonical_project(meta.get("mainRepoPath") or meta.get("repoPath"))
+    return meta
+
+
+def local_project(run_id, meta, *, config_dir=None):
+    path = meta.get("mainRepoPath") or meta.get("repoPath")
+    if config_dir and not path and meta.get("outcome") == "question":
+        path = run_relationships.question_project_context(run_relationships.read_store(config_dir), run_id)
+    project = run_relationships._canonical_project(path)
     if not project or meta.get("noProject"):
         raise ValueError("run %s has no project" % run_id)
-    return project, meta
+    return project
 
 
 def _direct_peer(config_dir, sender, target):
@@ -204,9 +224,9 @@ def _direct_peer(config_dir, sender, target):
         raise ValueError("a run cannot send a note to itself")
     read = _meta_reader(config_dir)
     machine = cloud_worker.machine_id(config_dir)
-    project, _ = _local_run(read, machine, sender)
-    destination, meta = _local_run(read, machine, target)
-    if project != destination:
+    project = local_project(sender, local_meta(read, machine, sender))
+    meta = local_meta(read, machine, target)
+    if project != local_project(target, meta):
         raise ValueError("runs outside a group must belong to the same project")
     if meta.get("status") == "cancelled":
         raise ValueError("run %s was cancelled" % target)
@@ -253,24 +273,45 @@ def resolve_peer(config_dir, run_id, target, run_meta=None):
 def add(config_dir, from_run, to_run, kind, text):
     if kind not in KINDS:
         raise ValueError("kind must be ask or tell")
-    text = _clean_text(text)
+    text = clean_text(text)
     group = group_members(config_dir, from_run)
     if from_run == to_run or not to_run or not any(m["runId"] == to_run for m in group["members"]):
         _direct_peer(config_dir, from_run, to_run)
+    return _append(config_dir, from_run, to_run, kind, text)
+
+
+def watch_note(config_dir, sender, recipient, text, event_id, *, sent=False):
+    """Only the server's verified watch pair can use a computer-qualified sender.
+    A lost callback response must not put a second copy in the inbox."""
+    return _append(config_dir, sender, recipient, "tell", clean_text(text), event_id, sent=sent)
+
+
+def _append(config_dir, from_run, to_run, kind, text, event_id=None, *, sent=False):
     with _locked(config_dir) as notes:
-        taken = {note.get("id") for note in notes}
-        note_id = "n-" + secrets.token_hex(4)
-        while note_id in taken:
+        if event_id:
+            for existing in notes:
+                if existing.get("eventId") == event_id:
+                    return dict(existing)
+            # Both computers derive the same note ID without trusting a supplied ID.
+            note_id = "n-" + hashlib.sha256(event_id.encode()).hexdigest()[:32]
+        else:
+            taken = {note.get("id") for note in notes}
             note_id = "n-" + secrets.token_hex(4)
+            while note_id in taken:
+                note_id = "n-" + secrets.token_hex(4)
         note = {"id": note_id, "fromRunId": from_run, "toRunId": to_run, "kind": kind,
                 "text": text, "at": iso(utc_now()), "delivered": False, "deliveredAt": None,
                 "waitingUntil": None, "readAt": None, "answer": None}
+        if sent:
+            note.update(delivered=True, deliveredAt=note["at"])
+        if event_id:
+            note["eventId"] = event_id
         notes.append(note)
         return dict(note)
 
 
 def answer(config_dir, note_id, by_run, text):
-    text = _clean_text(text)
+    text = clean_text(text)
     with _locked(config_dir) as notes:
         note = _find(notes, note_id)
         if note.get("toRunId") != by_run:
@@ -325,18 +366,38 @@ def mark_delivered(config_dir, note_id, which):
     return _update(config_dir, note_id, change)
 
 
-def undelivered(config_dir, now=None):
-    now = now or utc_now()
+def _index_notes(path):
+    notes = _parse_notes(stat_cache.read_json(path))
     pending = []
-    for note in read_notes(config_dir):
+    for note in notes:
         if not note.get("delivered"):
-            pending.append((note, "note"))
+            pending.append((note, "note", None))
         reply = note.get("answer")
         if isinstance(reply, dict) and not reply.get("delivered") and not note.get("readAt"):
-            until = parse_iso(note.get("waitingUntil"))
-            if until is None or until <= now:
-                pending.append((note, "answer"))
-    return pending
+            pending.append((note, "answer", parse_iso(note.get("waitingUntil"))))
+    return latest_by_run(notes), pending
+
+
+_SUMMARY = stat_cache.FileCache(_index_notes, limit=1)
+
+
+def _summary(config_dir):
+    try:
+        return _SUMMARY.read(store_path(config_dir))
+    except (OSError, ValueError, RunNotesError):
+        return {}, ()
+
+
+def latest_for_sidebar(config_dir):
+    """Read-only. The sidebar can skip comparing a mapping it already has."""
+    return _summary(config_dir)[0]
+
+
+def undelivered(config_dir, now=None):
+    # The wait can expire without another write.
+    now = now or utc_now()
+    return [(copy.deepcopy(note), kind) for note, kind, until in _summary(config_dir)[1]
+            if until is None or until <= now]
 
 
 def _clip(text, limit):
@@ -386,6 +447,8 @@ def marker(note, which, sender_label, tail_line=None):
             note_id, note["kind"], _attr(note["fromRunId"]), _attr(sender_label))
         if note["kind"] == "ask":
             tail = 'Answer it with: orc-note answer %s "<your answer>"' % note_id
+        elif note.get("eventId"):
+            tail = "This is an FYI from a watched run. No reply is needed."
         else:
             tail = "No answer is needed; reply with orc-note tell if useful."
     if not tail_line:

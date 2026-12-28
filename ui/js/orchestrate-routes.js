@@ -1,6 +1,7 @@
 // Orchestrate's routes as the browser reads them: the jobs, how a saved route
 // maps onto a model the composer offers, and the sentences that say what the
 // routes do.
+import { defaultsToFast } from './harnesses.js';
 import { fastLabel, knownAgentLabel, launchFastChoice } from './launch-options.js';
 
 // rules.py's JOBS, in the order a run meets them. `tone` is the palette token
@@ -70,18 +71,20 @@ export function spanWithin(levels, span) {
 }
 
 export function routeSpeed(rack, model, fast) {
-  return rack.fast && launchFastChoice({ agent: rack.agent, model: model.id, fast });
+  return rack.fast && launchFastChoice({ agent: rack.agent, model: model.id, fast: fast ?? defaultsToFast(rack.agent) });
 }
 
 function speedOf(rack, model, fast) {
+  // Leave inherited speeds out of the profile so the computer's default can change.
+  if (fast === undefined) return {};
   const speed = routeSpeed(rack, model, fast);
-  return speed ? { fast: speed } : {};
+  return speed || (fast === false && defaultsToFast(rack.agent)) ? { fast: speed } : {};
 }
 
 // The route to save for a model, with the effort range left out when it caps
 // nothing. Its keys come in the order rules.py saves them, so an unchanged
 // route compares equal as JSON.
-export function routeTo(rack, model, span = null, fast = false) {
+export function routeTo(rack, model, span = null, fast) {
   const held = spanWithin(model.levels, span);
   const offered = EFFORTS.filter(level => model.levels.includes(level));
   const whole = held && held[0] === offered[0] && held[1] === offered.at(-1);
@@ -89,7 +92,7 @@ export function routeTo(rack, model, span = null, fast = false) {
 }
 
 // The planner and the lead work at one effort, so their range is a single level.
-export function leadRoute(rack, model, { effort = null, fast = false } = {}) {
+export function leadRoute(rack, model, { effort = null, fast } = {}) {
   const route = routeTo(rack, model);
   return { ...route, ...effort && model.levels.includes(effort) && { effort: [effort, effort] }, ...speedOf(rack, model, fast) };
 }
@@ -102,7 +105,7 @@ function leadRouteOf(routes) {
 export function leadPick(routes) {
   const route = leadRouteOf(routes);
   return route ? { agent: route.provider, model: route.model, ...route.effort && { effort: route.effort[1] },
-    ...route.fast && { fast: route.fast } } : null;
+    ...route.fast !== undefined && { fast: route.fast } } : null;
 }
 
 export function effortWords(span) {
@@ -135,15 +138,6 @@ export function summary(racks, routes = {}, jobs = routedJobs([{ routes }])) {
 
 export function routedJobs(presets) {
   return JOBS.filter(job => presets.some(preset => preset.routes?.[job.id]));
-}
-
-// Routes are compared as the card words them, so a difference its lines
-// cannot show, such as the saved effort of a model no longer on offer, is not
-// counted as one. Two jobs both left to the lead are the same route.
-export function sameRoute(racks, a, b) {
-  if (!a || !b) return !a && !b;
-  const worded = route => [route.provider, ...Object.values(routeParts(racks, route))].join('\n');
-  return worded(a) === worded(b);
 }
 
 export function hasTaskRoutes(routes = {}) {
@@ -306,8 +300,9 @@ export function cleanRoute(value) {
   const effort = typeof value.effort === 'string' ? [value.effort, value.effort] : value.effort;
   const levels = Array.isArray(effort) && effort.length === 2 && effort.every(level => rank(level) >= 0)
     ? [...effort].sort((a, b) => rank(a) - rank(b)) : null;
-  const fast = value.fast === true || (value.fast === 'ultrafast' && provider === 'codex' && model === 'gpt-6.2-sol') ? value.fast : null;
-  return { provider, model, ...levels && { effort: levels }, ...fast && { fast } };
+  const { fast } = value;
+  const keepFast = fast === true || (provider === 'codex' && (fast === false || (fast === 'ultrafast' && model === 'gpt-6.2-sol')));
+  return { provider, model, ...levels && { effort: levels }, ...keepFast && { fast } };
 }
 
 // The name, routes and icon a shared preset's text carries. Text around the

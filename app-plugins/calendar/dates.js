@@ -16,23 +16,6 @@ export function parseLocalDate(value) {
   return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
 }
 
-export const timeValue = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-
-// A day and an HH:MM wall time as one local instant, or null.
-export function atTime(day, time) {
-  const match = /^(\d{2}):(\d{2})$/.exec(String(time || ''));
-  return day && match ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(match[1]), Number(match[2])) : null;
-}
-
 export function timeRange(start, end) {
   return `${timeFmt.format(start)} – ${timeFmt.format(end)}`;
-}
-
-export function localZone() {
-  try {
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    return /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/.test(zone) ? zone : '';
-  } catch {
-    return '';
-  }
 }

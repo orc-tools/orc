@@ -1,13 +1,17 @@
+import { mountPluginPreference } from './connect-status.js';
 import { registerMainTab } from './plugin-main-tabs.js';
 import { registerRunTab } from './plugin-run-tabs.js';
+import { clearPluginThreads, setPluginThreads } from './plugin-threads.js';
 import { clearPluginViewGroups, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
-import { afterFirstPaint, foldSidebarForPage } from './core.js';
+import { afterFirstPaint, foldSidebarForPage, setSidebarView, showMainView } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
 import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
 
 const active = new Map();
+const destinations = new Map();
+export const launchDestination = id => destinations.get(id);
 const commands = new Map();
 const statuses = new Map();
 const accountCards = new Map();
@@ -19,13 +23,18 @@ const settingsSlots = new Map();
 const wideSettings = new Set();
 const views = new Map();
 const assetsExplorers = new Map();
-const notesProviders = new Map();
+const feedbackNotes = new Map();
 const planToolRenderers = new Set();
 const planToolListeners = new Set();
-let notesHost = null;
-let mountedNotes = null;
-let pendingRevealNoteId = null;
 export const pluginCommands = () => [...commands.values()].flatMap(read => read());
+// The note box a package puts on Give Orc feedback, or undefined for the form.
+export const pluginFeedbackNote = () => [...feedbackNotes.values()][0];
+// The same once the page's packages have started, for a press that beats them.
+// One that is slow to start holds the press up only this long.
+const FEEDBACK_NOTE_WAIT_MS = 3000;
+export const startedFeedbackNote = () => Promise.race([
+  startup, new Promise(resolve => { setTimeout(resolve, FEEDBACK_NOTE_WAIT_MS); }),
+]).then(pluginFeedbackNote);
 export const pluginStatuses = () => [...statuses.values()];
 export const planToolExtensions = () => planToolRenderers;
 export function onPlanToolsChanged(fn) {
@@ -66,59 +75,51 @@ export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS
     && settingsMount(plugin.id, state));
 // Setup stays reachable from the hub even before a tool is ready for the palette.
 export const pluginSetup = id => settingsCards.get(id)?.setup;
+export const pluginSignIn = id => settingsCards.get(id)?.signedIn;
 export const configurablePlugins = (state = globalThis.ORC_APP_PLUGINS) =>
   (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state) && !pluginSetup(plugin.id)?.needed);
 
-function syncNotesMount() {
-  const entry = [...notesProviders.values()][0] || null;
-  if (!entry || !notesHost) {
-    mountedNotes?.dispose?.();
-    mountedNotes = null;
-    return;
-  }
-  if (!mountedNotes) {
-    mountedNotes = entry(notesHost);
-    if (notesHost.view && !notesHost.view.hidden) mountedNotes?.show?.();
-    if (pendingRevealNoteId) {
-      const id = pendingRevealNoteId;
-      pendingRevealNoteId = null;
-      mountedNotes?.reveal?.(id);
-    }
-  }
-}
-
-export function mountNotesHost(host) {
-  notesHost = host;
-  mountedNotes?.dispose?.();
-  mountedNotes = null;
-  syncNotesMount();
-}
-
-export function showPluginNotes() { mountedNotes?.show?.(); }
-export function hidePluginNotes() { mountedNotes?.hide?.(); }
-export async function revealPluginNote(id) {
-  if (!mountedNotes) {
-    pendingRevealNoteId = id;
-    return null;
-  }
-  pendingRevealNoteId = null;
-  return mountedNotes.reveal(id);
-}
-export function flashPluginNote(id) { return mountedNotes ? mountedNotes.flash(id) : false; }
-export function pluginNoteTicket(id) { return mountedNotes ? mountedNotes.ticket(id) : null; }
-export function holdPluginNotes(ids) { return mountedNotes?.hold?.(ids) || { restore() {} }; }
-
 const matchesView = (view, hash) => view.hash === hash || Boolean(view.subroutes && String(hash || '').startsWith(view.hash + '/'));
+const resolveSidebar = view => (typeof view?.sidebar === 'function' ? view.sidebar() : view?.sidebar) || null;
+let activeSidebarPluginId = null;
+
+function applySidebarView(ownerId, view) {
+  const spec = resolveSidebar(view);
+  if (spec) {
+    activeSidebarPluginId = ownerId;
+    setSidebarView(spec);
+  } else {
+    activeSidebarPluginId = null;
+    setSidebarView(null);
+  }
+}
+
+export function pluginViewHasSidebar(hash) {
+  const view = [...views.values()].find(item => matchesView(item, hash));
+  return Boolean(resolveSidebar(view));
+}
 
 export function hidePluginViews(hash) {
-  for (const view of views.values()) if (!matchesView(view, hash)) view.hide();
+  let matching = null;
+  for (const [id, view] of views) {
+    if (matchesView(view, hash)) matching = [id, view];
+    else view.hide();
+  }
+  applySidebarView(matching?.[0] || null, matching?.[1] || null);
   syncPluginViewGroups(hash);
-  foldSidebarForPage([...views.values()].some(view => view.wide && matchesView(view, hash)));
+  // Welcome is for a computer with no runs, so its empty list folds away too.
+  // Ready to ship and the gallery need the width for their pictures.
+  // Keep the initial fold until the plugin can register its view or fail to start.
+  foldSidebarForPage(hash === 'welcome' || /^(ready|run-gallery)(\/|$)/.test(hash)
+    || (!startupSettled && hash === window.ORC_WIDE_START)
+    || [...views.values()].some(view => matchesView(view, hash) && (typeof view.wide === 'function' ? view.wide(hash) : view.wide)));
 }
 
 export function showPluginView(hash) {
   const view = [...views.values()].find(item => matchesView(item, hash));
   if (!view) return false;
+  // The router has already hidden every other plugin's.
+  showMainView();
   view.show(hash);
   return true;
 }
@@ -249,14 +250,27 @@ function pluginContext(plugin, running) {
       return client.module.setupMcp(options, client.plugin.base, client.controller.signal);
     },
     commands: read => commands.set(plugin.id, read),
-    accounts: mount => { if (!controller.signal.aborted) accountCards.set(plugin.id, mount); },
-    settings: (mount, { wide = false, paired = false, setup } = {}) => {
+    rememberPreference: mountPluginPreference,
+    accounts(mount) {
       if (controller.signal.aborted) return;
-      settingsCards.set(plugin.id, { mount, setup });
+      if (mount) accountCards.set(plugin.id, mount);
+      else accountCards.delete(plugin.id);
+      if (active.has(plugin.id)) syncAccountSlots();
+    },
+    settings: (mount, { wide = false, paired = false, setup, signedIn } = {}) => {
+      if (controller.signal.aborted) return;
+      settingsCards.set(plugin.id, { mount, setup, signedIn });
       if (paired) pairedSettings.add(plugin.id);
       if (wide) wideSettings.add(plugin.id);
     },
-    view: value => { if (!controller.signal.aborted) views.set(plugin.id, value); },
+    view(value) {
+      if (controller.signal.aborted) return;
+      if (value) views.set(plugin.id, value);
+      else {
+        views.delete(plugin.id);
+        if (activeSidebarPluginId === plugin.id) applySidebarView(null, null);
+      }
+    },
     viewGroup: spec => registerViewGroup(plugin.id, spec, controller.signal),
     assetsExplorer: spec => {
       if (controller.signal.aborted) return;
@@ -280,10 +294,26 @@ function pluginContext(plugin, running) {
         when: spec.when || null,
       });
     },
-    notes: factory => {
-      if (controller.signal.aborted) return;
-      notesProviders.set(plugin.id, factory);
-      syncNotesMount();
+    // `spec` is { sub, mount(host, point) }: see js/feedback-point.js.
+    feedbackNote: spec => {
+      if (typeof spec?.mount !== 'function') throw new Error('Invalid feedback note');
+      if (!controller.signal.aborted) feedbackNotes.set(plugin.id, spec);
+    },
+    destination(spec, lifetime = controller.signal) {
+      if (controller.signal.aborted || lifetime.aborted) return;
+      const item = { ...spec, id: 'plugin:' + plugin.id, name: plugin.name };
+      const changed = () => document.dispatchEvent(new CustomEvent('orc:destinations'));
+      destinations.set(plugin.id, item);
+      lifetime.addEventListener('abort', () => {
+        if (destinations.get(plugin.id) !== item) return;
+        destinations.delete(plugin.id);
+        changed();
+      }, { once: true });
+      changed();
+    },
+    threads: (agent, list, { openInView = false, source } = {}) => {
+      const view = openInView && views.get(plugin.id);
+      if (!controller.signal.aborted) setPluginThreads(plugin.id, agent, list, view?.subroutes ? view.hash : '', source);
     },
     status: value => {
       if (controller.signal.aborted) return;
@@ -306,15 +336,10 @@ async function stopPlugin(id, running) {
   pairedSettings.delete(id);
   wideSettings.delete(id);
   views.delete(id);
+  if (activeSidebarPluginId === id) applySidebarView(null, null);
   assetsExplorers.delete(id);
-  if (notesProviders.delete(id)) syncNotesMount();
-}
-
-// A theme's CSS and components load on first use. Only a frontend dedicated
-// to that theme waits with them. A mixed package can add tabs in any theme.
-function themeOnly(plugin) {
-  return plugin.contributes?.theme && Object.keys(plugin.contributes)
-    .every(key => key === 'theme' || key === 'frontend');
+  feedbackNotes.delete(id);
+  setPluginThreads(id, '', []);
 }
 
 async function activateFrontend(running, module) {
@@ -347,7 +372,7 @@ async function activateTheme(running) {
       if (required?.theme) await loadTheme(required);
     }
     if (!current()) return;
-    const frontend = themeOnly(plugin) && plugin.contributes.frontend ? import(plugin.base + plugin.contributes.frontend) : null;
+    const frontend = themeOnlyPlugin(plugin) && plugin.contributes.frontend ? import(plugin.base + plugin.contributes.frontend) : null;
     const components = theme.components ? import(plugin.base + theme.components) : null;
     frontend?.catch(() => {});
     components?.catch(() => {});
@@ -384,6 +409,8 @@ async function activateTheme(running) {
     await stopPlugin(plugin.id, running);
     plugin.error = String(error);
     plugin.state = 'error';
+    // Its package is sound as far as the server knows, so it can be tried again.
+    plugin.loadFailed = true;
     window.dispatchEvent(new Event('orc-plugins-changed'));
     throw error;
   }
@@ -391,8 +418,16 @@ async function activateTheme(running) {
 
 let startupThemesReady = false;
 let startupSettled = false;
-let startupDone;
-const startup = new Promise(resolve => { startupDone = resolve; });
+let resolveStartup;
+const startup = new Promise(resolve => { resolveStartup = resolve; });
+
+function finishStartup() {
+  if (startupSettled) return;
+  startupThemesReady = true;
+  startupSettled = true;
+  document.documentElement.dataset.pluginsReady = '';
+  resolveStartup();
+}
 
 // previewFunMode asks before it paints: null paints at once, a promise once
 // the theme has loaded. A theme asked for before the plugins first start
@@ -409,14 +444,16 @@ setThemeLoader(themeLoader);
 // Any other hash (such as #prs, #vaults, #mcp-client, #calendar, #radio) may
 // belong to a plugin view, so non-theme plugins activate immediately for it.
 const CORE_BOOT_ROUTES = new Set([
-  '', 'new', 'new-theme', 'settings', 'stats', 'activity', 'servers', 'changelog',
-  'gallery', 'welcome', 'bots', 'skills',
+  '', 'new', 'new-theme', 'themes', 'settings', 'stats', 'activity', 'servers', 'changelog',
+  'gallery', 'run-gallery', 'welcome', 'bots', 'skills',
 ]);
 function isCoreBootHash(rawHash = typeof location === 'object' ? location.hash : '') {
   const hash = String(rawHash || '').replace(/^#/, '');
   if (!hash) return true;
   const head = hash.split('/', 1)[0];
   if (CORE_BOOT_ROUTES.has(head)) return true;
+  // A plugin's own address can go deeper than its view (#mcp-client/global).
+  if (window.ORC_APP_PLUGINS?.plugins?.some(plugin => plugin.id === head)) return false;
   if (hash.includes('/') || /-\d{8}-\d{4}$/.test(head)) return true;
   return false;
 }
@@ -456,7 +493,7 @@ export function applyAppPlugins(state, { deferNonThemes = null, settleStartup = 
       if (running.theme) active.set(running.plugin.id, running);
     }
     const appPlugins = startingPlugins.filter(({ plugin, theme }) =>
-      !theme || (plugin.contributes.frontend && !themeOnly(plugin)));
+      !theme || (plugin.contributes.frontend && !themeOnlyPlugin(plugin)));
     let wantedSaved = saved;
     try { wantedSaved = localStorage.getItem('orcFunMode') || saved; } catch {}
     // A pick still loading is what the page is about to paint.
@@ -503,11 +540,7 @@ export function applyAppPlugins(state, { deferNonThemes = null, settleStartup = 
     }
     syncAccountSlots();
     mountPluginSettingsCards(document.getElementById('settings-body'));
-    if (settleStartup) {
-      startupThemesReady = true;
-      startupSettled = true;
-      startupDone();
-    }
+    if (settleStartup) finishStartup();
     window.dispatchEvent(new Event('orc-plugin-status'));
     window.dispatchEvent(new Event('orc-plugins-changed'));
     if (pluginSkills(state) !== skillsBefore) window.dispatchEvent(new Event('orc-skills-changed'));
@@ -515,9 +548,13 @@ export function applyAppPlugins(state, { deferNonThemes = null, settleStartup = 
   return applying;
 }
 
-// Loads a listed theme's files without painting it.
-export function loadAppTheme(themeId) {
-  return themeLoader(themeId) || Promise.resolve();
+// Loads a listed theme's files without painting it. One that failed to load
+// before starts again from a fresh read of the plugins.
+export async function loadAppTheme(themeId) {
+  if (window.ORC_APP_PLUGINS.plugins.some(plugin => plugin.loadFailed && plugin.contributes.theme.id === themeId)) {
+    await refreshAppPlugins({ force: true });
+  }
+  await themeLoader(themeId);
 }
 
 // Opening Settings asks from several cards at once. Callers that ask while a
@@ -565,6 +602,7 @@ export function refreshAppPlugins({ force = false } = {}) {
 
 export const appThemeReady = () => startupThemesReady;
 export const appPluginsSettled = () => startupSettled;
+export const whenAppPluginsReady = () => startup;
 
 export async function mutatePlugins(state, action, extra = {}) {
   notePluginChange();
@@ -579,18 +617,26 @@ export async function mutatePlugins(state, action, extra = {}) {
   return result;
 }
 
+// A window on another computer's Orc still lists this computer's themes, so a
+// change to one carries this computer's revision.
+export const mutateTheme = (state, action, id) => mutatePlugins(
+  typeof state.hostRevision === 'number' ? { ...state, revision: state.hostRevision } : state, action, { id });
+
 // A plugin is on once it is installed and enabled. Everything else, a bundled
 // plugin never installed included, is off.
 export const pluginOn = plugin => Boolean(plugin.installed && plugin.enabled);
+export const isPrivatePlugin = plugin => Boolean(plugin.private || !plugin.bundled);
+// This Mac switches any package; a signed-in paired browser switches only
+// the ones that ship with Orc, which are reviewed with Orc.
+export const canSwitchPlugin = (plugin, state) => Boolean(!plugin.required && !plugin.setupPlugin
+  && (state.canManage ? plugin.installed || plugin.bundled : state.canSwitch && plugin.bundled && !plugin.linked));
+// A switch's action: off keeps the package and its data.
+export const switchAction = (plugin, on) => (!on ? 'disable' : plugin?.installed ? 'enable' : 'add');
 export async function startAppPlugins({ deferNonThemes } = {}) {
   const defer = deferNonThemes !== undefined
     ? (isCoreBootHash() ? deferNonThemes : null)
     : (isCoreBootHash() ? new Promise(resolve => afterFirstPaint(resolve, { timeout: 600 })) : null);
-  await applyAppPlugins(window.ORC_APP_PLUGINS, { deferNonThemes: defer, settleStartup: true }).finally(() => {
-    startupThemesReady = true;
-    startupSettled = true;
-    startupDone();
-  });
+  await applyAppPlugins(window.ORC_APP_PLUGINS, { deferNonThemes: defer, settleStartup: true }).finally(finishStartup);
   lastPollAt = Date.now();
   window.addEventListener('focus', () => refreshAppPlugins().catch(() => {}));
   document.addEventListener('visibilitychange', () => {
@@ -610,10 +656,11 @@ export async function startAppPlugins({ deferNonThemes } = {}) {
     const theme = paintedFunMode();
     clearInterval(timer);
     for (const running of active.values()) { running.controller.abort(); running.dispose?.(); }
-    mountedNotes = null;
+    if (activeSidebarPluginId) applySidebarView(null, null);
     clearThemeComponents();
     clearPluginViewGroups();
-    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, assetsExplorers, notesProviders]) registry.clear();
+    clearPluginThreads();
+    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, assetsExplorers, feedbackNotes]) registry.clear();
     // A reloading webview can keep drawing this document until the next one paints.
     previewFunMode(theme);
   });

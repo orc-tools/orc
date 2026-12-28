@@ -6,7 +6,9 @@ the Pull requests list's light rows let it keep a read whose PR has not
 changed since."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from datetime import datetime, timezone
+import html
 import json
 import os
 import re
@@ -16,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from run_lifecycle import SHIP_GATE_PHASES
 import github_cli
@@ -25,7 +27,7 @@ from linked_pr import PASTED_PULL_URL_RE
 from next_runs import bodies as pr_bodies
 import settings_backup
 import zerohands_review
-from stat_cache import keep_recent
+from stat_cache import FileCache, keep_recent, read_json
 
 CACHE_SECONDS = 30
 # A read kept because the Pull requests list shows its PR unchanged is read
@@ -34,7 +36,7 @@ CACHE_SECONDS = 30
 FULL_READ_SECONDS = 300
 CACHE_LIMIT = 64
 FIELDS = ",".join([
-    "number", "title", "state", "isDraft", "url", "author", "baseRefName",
+    "number", "title", "state", "isDraft", "isCrossRepository", "url", "author", "baseRefName",
     "headRefName", "additions", "deletions", "changedFiles", "updatedAt",
     "body", "labels", "reviewRequests", "reviews", "comments", "commits",
     "statusCheckRollup", "reviewDecision", "mergeable", "mergeStateStatus", "headRefOid",
@@ -43,6 +45,10 @@ PULL_URL_RE = re.compile(r"https://[^/\s]+/([^/\s]+/[^/\s]+)/pull/(\d+)/?")
 # A private repository's image only loads for a signed-in github.com session,
 # which Orc's page never has, so the server fetches it with gh's token.
 ASSET_URL_RE = re.compile(r"https://github\.com/user-attachments/assets/[0-9a-fA-F-]{36}")
+# An image committed to the PR's own repository, as GitHub links to it.
+REPO_IMAGE_RE = re.compile(
+    r"https://github\.com/([\w.-]+/[\w.-]+)/(?:blob|raw)/((?:[\w.@+~-]|%20|/)+\.(?:png|jpe?g|gif|webp))"
+    r"(?:\?raw=(?:true|1))?", re.I)
 ASSET_MAX_BYTES = 20 * 1024 * 1024
 ALLOWED_ASSET_TYPES = {
     "image/png": "image/png",
@@ -62,7 +68,17 @@ ACTIVE_ASSET_SNIFF_RE = re.compile(
     rb"^\s*(?:\xef\xbb\xbf)?(?:<!doctype\b|<html\b|<svg\b|<script\b|<\?xml\b)", re.I)
 # url -> (checked at, detail, read in full at, the light row the read matched)
 _cache: dict[str, tuple[Any, ...]] = {}
+_reading: dict[str, Future] = {}
 _lock = threading.Lock()
+
+
+def recent_detail(url):
+    """The panel's recent read, without fetching GitHub on a run scan or save."""
+    with _lock:
+        hit = _cache.get(url)
+        if hit and time.time() - hit[0] < FULL_READ_SECONDS:
+            return hit[1]
+    return None
 
 
 def safe_web_url(url: Any) -> str | None:
@@ -92,10 +108,7 @@ class PrManagerError(Exception):
         self.message = message
 
 
-def linked_urls(meta: dict[str, Any], read_start_prompt: Callable[[], str | None] | None = None) -> list[str]:
-    """Every PR the run is linked to: grouped delivery first, then the
-    recorded prUrl(s), then the PR a `source: "pr"` run was seeded from or a
-    local review is reviewing, then the PR a branchless run started from."""
+def _recorded_urls(meta):
     urls: list[str] = []
     delivery = meta.get("delivery")
     if isinstance(delivery, dict) and isinstance(delivery.get("groups"), list):
@@ -107,6 +120,14 @@ def linked_urls(meta: dict[str, Any], read_start_prompt: Callable[[], str | None
         recorded = meta.get("prUrls") if isinstance(meta.get("prUrls"), list) \
             else [meta.get("prUrl")]
         urls.extend(url for url in recorded if isinstance(url, str))
+    return urls
+
+
+def linked_urls(meta: dict[str, Any], read_start_prompt: Callable[[], str | None] | None = None) -> list[str]:
+    """Every PR the run is linked to: grouped delivery first, then the
+    recorded prUrl(s), then the PR a `source: "pr"` run was seeded from or a
+    local review is reviewing, then the PR a branchless run started from."""
+    urls = _recorded_urls(meta)
     if not urls and meta.get("source") == "pr" and isinstance(meta.get("sourceUrl"), str):
         urls.append(meta["sourceUrl"])
     review = meta.get("review")
@@ -237,6 +258,7 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
         "number": raw.get("number"),
         "title": raw.get("title") or "",
         "state": "draft" if state == "open" and raw.get("isDraft") else state,
+        "isCrossRepository": bool(raw.get("isCrossRepository")),
         "author": _login(raw.get("author")),
         "baseBranch": raw.get("baseRefName") or "",
         "headBranch": raw.get("headRefName") or "",
@@ -250,6 +272,7 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
         "mergeState": raw.get("mergeStateStatus") or "UNKNOWN",
         "headOid": raw.get("headRefOid") or "",
         "body": raw.get("body") or "",
+        "pictures": pictures(raw.get("body") or "", match.group(1) if match else ""),
         "labels": [label.get("name") for label in raw.get("labels") or []
                    if isinstance(label, dict) and label.get("name")],
         "reviewers": reviewers,
@@ -258,6 +281,64 @@ def normalize(raw: dict[str, Any], url: str) -> dict[str, Any]:
         "timeline": sorted((item for item in timeline if item["at"]),
                            key=lambda item: item["at"]),
     }
+
+
+PICTURES_MAX = 2
+# Every part is bounded and none can take what the next one may: whoever opened
+# the PR wrote this text, and a slow match here holds up all of Orc.
+PICTURE_RE = re.compile(r"!\[([^\]\n]{0,300})\]\( {0,3}<?([^\s()<>]{1,2000})>?(?:\s[^)\n]{0,300})?\)|<img\b([^<>]{0,2000})>", re.I)
+IMG_ATTRIBUTE_RE = re.compile(r"\b(src|alt)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.I)
+NOT_SHOWN_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)", re.S)
+
+
+def _asset_request_url(src: str, repository: str) -> str | None:
+    """Where one of the PR's images is read from, or None for anything that
+    is neither a GitHub attachment nor an image in the PR's repository."""
+    if ASSET_URL_RE.fullmatch(src or ""):
+        return src
+    match = REPO_IMAGE_RE.fullmatch(src or "")
+    if match and match.group(1).lower() == (repository or "").lower() and ".." not in match.group(2):
+        return "https://raw.githubusercontent.com/%s/%s" % match.groups()
+    return None
+
+
+def _table_heading(lines: list[str], row: int, column: int) -> str:
+    """The heading over one cell of a Markdown table, "" outside a table."""
+    while row > 0 and "|" in lines[row]:
+        if "-" in lines[row] and not lines[row].strip(" \t|:-"):
+            cells = lines[row - 1].strip().strip("|").split("|")
+            return cells[column].strip(" *_`#") if column < len(cells) else ""
+        row -= 1
+    return ""
+
+
+def pictures(body: str, repository: str) -> list[dict[str, str]]:
+    """The first pictures a PR's description shows, each with its alt text and
+    the heading over it when it sits in a table such as Before and After."""
+    found: list[dict[str, str]] = []
+    lines = NOT_SHOWN_RE.sub("", body or "").splitlines()
+    for row, line in enumerate(lines):
+        for match in PICTURE_RE.finditer(line):
+            alt, src = match.group(1) or "", match.group(2)
+            if not src:
+                attributes = {name.lower(): html.unescape(double or single)
+                              for name, double, single in IMG_ATTRIBUTE_RE.findall(match.group(3) or "")}
+                src, alt = attributes.get("src", "").strip(), attributes.get("alt", "")
+            if not _asset_request_url(src, repository) or any(item["src"] == src for item in found):
+                continue
+            column = line[:match.start()].strip().removeprefix("|").count("|")
+            found.append({"src": src, "alt": alt.strip(), "heading": _table_heading(lines, row, column)})
+            if len(found) == PICTURES_MAX:
+                return found
+    return found
+
+
+def approved(detail: dict[str, Any]) -> bool:
+    """Whether GitHub counts the PR approved, as pr-status.js prApproved says."""
+    if detail.get("reviewDecision"):
+        return detail["reviewDecision"] == "APPROVED"
+    outcomes = [reviewer.get("outcome") for reviewer in detail.get("reviewers") or []]
+    return "approved" in outcomes and "changes_requested" not in outcomes
 
 
 def _matching_row(raw: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -277,25 +358,48 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None,
     requests list's rows by PR key ({} when that list is old or off): while
     the row still matches the last full read and CI is not running, that
     read is kept without asking GitHub, for up to FULL_READ_SECONDS."""
-    if not PULL_URL_RE.fullmatch(url or ""):
+    match = PULL_URL_RE.fullmatch(url or "")
+    if not match:
         raise PullRequestError(400, "not a pull request URL")
     now = time.time() if now is None else now
     with _lock:
         hit = _cache.get(url)
         if hit and now - hit[0] < CACHE_SECONDS:
             return hit[1]
+        pending = _reading.get(url)
+        if pending is None:
+            flight = _reading[url] = Future()
+    if pending is not None:
+        return pending.result()
+    try:
+        entry = _read_detail(url, match, cwd, now, light_rows, hit)
+        with _lock:
+            # A relay or a manual refresh can retire this read while gh runs.
+            if _reading.get(url) is flight:
+                keep_recent(_cache, url, entry, CACHE_LIMIT)
+        flight.set_result(entry[1])
+        return entry[1]
+    except BaseException as error:
+        flight.set_exception(error)
+        raise
+    finally:
+        with _lock:
+            if _reading.get(url) is flight:
+                del _reading[url]
+
+
+def _read_detail(url, match, cwd, now, light_rows, hit):
     row = (light_rows() if light_rows else {}).get(key_for_url(url))
     read_at, matched = hit[2:4] if hit and len(hit) == 4 else (None, None)
     # GitHub works mergeability out after a push or a base move, neither of
     # which the list's row shows, so an UNKNOWN read is never kept that long.
     if row and row == matched and row.get("checkStatus") != "pending" and now - read_at < FULL_READ_SECONDS \
             and "UNKNOWN" not in (hit[1].get("mergeable"), hit[1].get("mergeState")):
-        with _lock:
-            keep_recent(_cache, url, (now, hit[1], read_at, matched), CACHE_LIMIT)
-        return hit[1]
+        return now, hit[1], read_at, matched
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     integrations.note("run-pr-panel")
     gh = settings_backup.gh_path() or "gh"
+    review_read = zerohands_review.read_ahead(match.group(1), match.group(2), now)
     try:
         result = subprocess.run(
             [gh, "pr", "view", url, "--json", FIELDS],
@@ -317,15 +421,14 @@ def fetch(url: str, cwd: str | None = None, now: float | None = None,
         detail = normalize(raw, url)
     except (ValueError, AttributeError, TypeError):
         raise PullRequestError(502, "gh returned an unreadable pull request") from None
+    review_read.join()
     try:
         detail["zerohands"] = zerohands_review.status(detail["repository"], detail["number"],
                                                       raw.get("reviews"), now, labels=detail["labels"],
                                                       head=detail["headOid"])
     except Exception:  # the Zerohands row is extra: never let it cost the panel its PR
         detail["zerohands"] = None
-    with _lock:
-        keep_recent(_cache, url, (now, detail, now, _matching_row(raw, row)), CACHE_LIMIT)
-    return detail
+    return now, detail, now, _matching_row(raw, row)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -350,14 +453,16 @@ def _gh_token() -> str:
     return token
 
 
-def fetch_asset(src: str, opener: Any = None) -> tuple[bytes, str]:
-    """One image or video attached to a PR body, read as the gh user. GitHub
+def fetch_asset(src: str, opener: Any = None, repository: str = "") -> tuple[bytes, str]:
+    """One image or video a PR body shows, read as the gh user: an attachment,
+    or an image in ``repository``, the PR's own. GitHub
     answers with a short-lived signed storage URL, which must be fetched
     without the token: the storage host refuses a request carrying both."""
-    if not ASSET_URL_RE.fullmatch(src or ""):
+    source = _asset_request_url(src, repository)
+    if not source:
         raise PullRequestError(400, "not a GitHub attachment URL")
     opener = opener or urllib.request.build_opener(_NoRedirect)
-    request = urllib.request.Request(src, headers={"Authorization": f"token {_gh_token()}"})
+    request = urllib.request.Request(source, headers={"Authorization": f"token {_gh_token()}"})
     try:
         response = opener.open(request, timeout=15)
     except urllib.error.HTTPError as error:
@@ -396,28 +501,67 @@ def forget(keys: set[str]) -> None:
     """Drop the cached reads of these PRs (keyed like key_for_url), so the
     panel's next read asks GitHub: a relay said they changed."""
     with _lock:
-        for url in [url for url in _cache if key_for_url(url) in keys]:
-            del _cache[url]
+        for url in _cache.keys() | _reading.keys():
+            if key_for_url(url) in keys:
+                _cache.pop(url, None)
+                _reading.pop(url, None)
+
+
+class _Run(NamedTuple):
+    project: str
+    title: str
+    branch: str | None
+    harness: str | None
+    status: str | None
+    review: dict | None
+    waiting: bool
+    links: tuple[str, ...]
+    recorded: bool
+
+
+def _pr_run(path):
+    """Keep just the PR fields. Only a local review needs its full launch and turn details."""
+    meta = read_json(path)
+    if not isinstance(meta, dict):
+        return None
+    project = meta.get("mainRepoPath") or meta.get("repoPath")
+    review = meta.get("route") == "local-review"
+    urls = linked_urls(meta)
+    return _Run(
+        project=project if isinstance(project, str) else "",
+        title=meta.get("title") or "",
+        branch=meta.get("branch") if isinstance(meta.get("branch"), str) else None,
+        harness=meta.get("harness") if isinstance(meta.get("harness"), str) else None,
+        status=meta.get("status"),
+        review=meta if review else None,
+        waiting=not review and not urls and meta.get("phase") in SHIP_GATE_PHASES and meta.get("status") == "awaiting-gate",
+        links=tuple(key for url in urls if (key := key_for_url(url))),
+        recorded=bool(urls and _recorded_urls(meta)))
+
+
+_PR_RUNS = FileCache(_pr_run, limit=16384)
+
+
+def pr_runs(runs_dir):
+    """One stat per run on a warm read. Always list the folder to see arrivals and removals."""
+    try:
+        with os.scandir(runs_dir) as entries:
+            visible = [entry for entry in entries if not entry.name.startswith(".")]
+    except OSError:
+        return
+    for entry in visible:
+        try:
+            key, run = _PR_RUNS.read_with_key(os.path.join(entry.path, "meta.json"))
+        except (OSError, ValueError):
+            continue
+        if run is not None:
+            yield entry, key[3] / 1e9, run
 
 
 def runs_linking(runs_dir: str | os.PathLike[str], keys: set[str]) -> list[str]:
     """The runs whose linked pull requests include any of ``keys``."""
-    found = []
-    try:
-        names = sorted(os.listdir(runs_dir))
-    except OSError:
-        return found
-    for name in names:
-        if name.startswith("."):
-            continue
-        try:
-            with open(os.path.join(runs_dir, name, "meta.json")) as handle:
-                meta = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if isinstance(meta, dict) and keys & {key_for_url(url) for url in linked_urls(meta)}:
-            found.append(name)
-    return found
+    return sorted(entry.name for entry, _, run in pr_runs(runs_dir)
+                  if run.links and not keys.isdisjoint(run.links))
 
 
 def iso(epoch: float | None) -> str | None:
@@ -437,6 +581,23 @@ def key_for_url(url: str | None) -> str | None:
 
 LINEAR_SETTINGS = "linearConflictChecks"
 LINEAR_WORKSPACE_RE = re.compile(r"[\w-]{1,64}")
+
+
+def save_linear_workspace(config, workspace):
+    """Keep the workspace under this plugin, and drop Pull requests' old copy."""
+    section = dict(config.get(LINEAR_SETTINGS) or {}) if isinstance(config.get(LINEAR_SETTINGS), dict) else {}
+    if workspace:
+        section['workspace'] = workspace
+    else:
+        section.pop('workspace', None)
+    if section:
+        config[LINEAR_SETTINGS] = section
+    else:
+        config.pop(LINEAR_SETTINGS, None)
+    old = config.get('prManager')
+    if isinstance(old, dict) and 'linearWorkspace' in old:
+        config['prManager'] = {key: value for key, value in old.items() if key != 'linearWorkspace'}
+    return config
 
 
 def configured_linear_workspace(config: Any) -> str | None:
@@ -531,53 +692,34 @@ def review_outcome(meta: dict[str, Any], outcomes: dict[str, str]) -> str | None
 RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-(\d+))?$")
 
 
-def run_started(entry: os.DirEntry[str], meta: dict[str, Any]) -> float | None:
+def run_started(name: str, mtime: float) -> float:
     """When a run started, from the local time in its id, else when its
     meta.json last changed."""
-    stamp = RUN_STAMP.search(entry.name)
+    stamp = RUN_STAMP.search(name)
     if stamp:
         try:
             return time.mktime(time.strptime(stamp[1], "%Y%m%d-%H%M"))
         except (ValueError, OverflowError):
             pass
-    try:
-        return os.stat(os.path.join(entry.path, "meta.json")).st_mtime
-    except OSError:
-        return None
+    return mtime
 
 
 def runs_ready_to_open(runs_dir: str | os.PathLike[str],
-                       accept_project: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+                       accept_project: Callable[[str], bool] | None = None, *, runs=None) -> list[dict[str, Any]]:
     """Orc runs here waiting at the Ship gate with a PR body written and no
     PR opened yet, newest first."""
     rows = []
-    try:
-        entries = list(os.scandir(runs_dir))
-    except OSError:
-        return rows
-    for entry in entries:
-        if entry.name.startswith("."):
-            continue
-        path = os.path.join(entry.path, "meta.json")
-        try:
-            mtime = os.stat(path).st_mtime
-            with open(path) as handle:
-                meta = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(meta, dict) or meta.get("phase") not in SHIP_GATE_PHASES or meta.get("status") != "awaiting-gate"
-                or meta.get("route") == "local-review" or linked_urls(meta)):
+    for entry, mtime, run in pr_runs(runs_dir) if runs is None else runs:
+        if not run.waiting:
             continue
         gate = next(iter(pr_bodies(entry.path)), None)
         if gate is None:
             continue
-        project = meta.get("mainRepoPath") or meta.get("repoPath") or ""
-        project_str = project if isinstance(project, str) else ""
-        if accept_project is not None and not accept_project(project_str):
+        if accept_project is not None and not accept_project(run.project):
             continue
-        rows.append({"runId": entry.name, "title": meta.get("title") or entry.name,
-                     "project": os.path.basename(project_str.rstrip("/")),
-                     "branch": meta.get("branch") if isinstance(meta.get("branch"), str) else None,
+        rows.append({"runId": entry.name, "title": run.title or entry.name,
+                     "project": os.path.basename(run.project.rstrip("/")), "projectPath": run.project,
+                     "branch": run.branch,
                      "gate": os.path.relpath(gate, entry.path).replace(os.sep, "/"),
                      "updatedAt": iso(mtime)})
     return sorted(rows, key=lambda row: row["updatedAt"], reverse=True)

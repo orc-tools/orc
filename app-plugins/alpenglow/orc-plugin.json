@@ -1,0 +1,25 @@
+{
+  "apiVersion": 4,
+  "id": "alpenglow",
+  "name": "Alpenglow",
+  "version": "1.0.0",
+  "icon": "icon.png",
+  "description": "A seat in the observation car of the Alpine express, from first light to moonrise.",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "alpenglow",
+      "label": "Alpenglow",
+      "added": "2026-12-26",
+      "description": "A scarlet sleeper, punched tickets and a lake high in the Alps.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "favicon": "icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "scene": "scene.js",
+      "townlet": "townlet/world.js",
+      "announce": { "on": "All aboard the Alpine express", "off": "Alpenglow off" }
+    }
+  }
+}

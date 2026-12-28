@@ -14,10 +14,11 @@ it when the user asks another run's agent to quiz them: that run starts the
 session as a context child (`mode: orc-plan-session` on its fork or
 follow-up), so the session's brief is that run's context plus the request.
 
-A plan run (`../orc-plan/SKILL.md`), which the composer's Start launches, is
-on this route too. It shares the run shape, the plan page, Start work and
-the boundaries below, writes the shorter plan its own skill gives, and
-publishes a round only when something blocks that plan.
+A plan run (`../orc-plan/SKILL.md`), which `/orc:plan` launches and a build
+can become (`plan-or-build.md`), is on this route too. It shares the run
+shape, the plan page, Start work and the boundaries below, writes the shorter
+plan its own skill gives, and publishes a round only when something blocks
+that plan.
 
 ## Run shape
 

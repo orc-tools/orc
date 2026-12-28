@@ -1,7 +1,7 @@
 import { esc } from './core.js';
 import { choiceItemHtml } from './push-split.js';
 import { confirmChange } from './confirm-change.js';
-import { loadStyle } from './lazy-css.js';
+import { isStyleLoaded, loadStyle } from './lazy-css.js';
 
 // Merging from a run's PR card (chat-pr-card.js). pr-status.js says whether
 // an approved PR is ready; the Pull requests plugin says whether it is yours,
@@ -14,6 +14,7 @@ const METHODS = {
   MERGE: ['Merge', 'Create a merge commit', base => `Keeps every commit and adds a merge commit to ${base}`],
   REBASE: ['Rebase and merge', 'Rebase and merge', base => `Replays each commit onto ${base}`],
 };
+const STYLES = '/chat-pr-merge.css';
 const OFFER_TTL_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const offers = new Map();
@@ -36,7 +37,7 @@ export function mergeOffer(url, head, repaint) {
     .then(response => (response.ok ? response.json() : null))
     .catch(() => null);
   // The line is only drawn with an offer, so its styles come with the first one.
-  Promise.all([read, loadStyle('/chat-pr-merge.css')])
+  Promise.all([read, loadStyle(STYLES)])
     .then(([pr]) => {
       if (offers.get(url) !== entry) return;
       entry.loading = false;
@@ -50,6 +51,14 @@ export function mergeOffer(url, head, repaint) {
       repaint?.();
     });
   return entry.merge;
+}
+
+// The comments to answer share the merge line's stylesheet, as few cards have
+// either. `repaint` runs once it is in.
+export function commentStylesReady(repaint) {
+  if (isStyleLoaded(STYLES)) return true;
+  loadStyle(STYLES).then(repaint);
+  return false;
 }
 
 export const mergeButtonShown = status => status.merge?.state === 'ready' && Boolean(status.mergeOffer?.available);
@@ -78,8 +87,9 @@ function splitHtml(status, pending) {
       line: allowed ? line(merge.base) : 'Turned off for this repository', checked: value === method, disabled: !allowed })
       .replace('<button ', `<button ${data} `);
   }).join('');
-  return `<orc-split-button class="merge-split" size="compact" label="Ways to merge" menu-label="More ways to merge"${pending ? ' disabled' : ''}>`
-    + `<button type="button" class="chat-pr-merge-go" data-chat-action="merge-pr" ${data} data-merge-method="${method}" data-head="${esc(merge.head)}" data-base="${esc(merge.base)}" data-from="${esc(merge.from || '')}" data-number="${esc(String(status.number || ''))}" data-focus-key="pr:${esc(status.key)}:merge"${pending ? ' aria-disabled="true"' : ''}>${METHODS[method][0]}</button>`
+  // With comments still to answer, answering them is the card's main button.
+  return `<orc-split-button class="merge-split${merge.asked ? ' is-quiet' : ''}" size="compact" label="Ways to merge" menu-label="More ways to merge"${pending ? ' disabled' : ''}>`
+    + `<button type="button" class="chat-pr-merge-go" data-chat-action="merge-pr" ${data} data-merge-method="${method}" data-head="${esc(merge.head)}" data-base="${esc(merge.base)}" data-from="${esc(merge.from || '')}" data-number="${esc(String(status.number || ''))}" data-asked="${esc(merge.asked || '')}" data-focus-key="pr:${esc(status.key)}:merge"${pending ? ' aria-disabled="true"' : ''}>${METHODS[method][0]}</button>`
     + `${items}</orc-split-button>`;
 }
 
@@ -89,10 +99,13 @@ export function mergeLineHtml(status) {
   if (!merge || !offer) return '';
   const { pending, error } = tries.get(status.url) || {};
   const ready = mergeButtonShown(status);
-  const say = pending ? 'Merging…' : ready ? 'Ready to merge' : 'Not ready to merge';
-  const why = pending ? '' : ready ? `into ${merge.base}` : merge.reason || offer.reason || '';
+  const say = pending ? 'Merging…' : ready && !merge.asked ? 'Ready to merge' : 'Approved, not ready to merge';
+  const why = pending ? '' : ready && !merge.asked ? `into ${merge.base}` : merge.reason || offer.reason || '';
+  const button = ready ? splitHtml(status, pending) : '';
   return `
-    <div class="chat-pr-merge"><span class="chat-pr-merge-say" role="status">${say}${why ? `<span class="chat-pr-detail"> · ${esc(why)}</span>` : ''}</span>${ready ? splitHtml(status, pending) : ''}${error ? `<p class="chat-pr-error" role="alert">${esc(error)}</p>` : ''}</div>`;
+    <div class="chat-pr-merge"><span class="chat-pr-merge-say" role="status">${say}${why ? `<span class="chat-pr-detail"> · ${esc(why)}</span>` : ''}</span>
+      ${button}
+      ${error ? `<p class="chat-pr-error" role="alert">${esc(error)}</p>` : ''}</div>`;
 }
 
 // A menu pick only renames the button. Returns the new words, or '' for a
@@ -128,11 +141,11 @@ export async function sendMerge(url, { head, method, base }) {
 }
 
 export async function mergePullRequest(button, repaint, reread) {
-  const { prUrl: url, mergeMethod: method, head, base, from, number } = button.dataset;
+  const { prUrl: url, mergeMethod: method, head, base, from, number, asked } = button.dataset;
   if (tries.get(url)?.pending) return;
   const label = METHODS[method][0];
   const confirmed = await confirmChange({ heading: `${label} PR #${number}?`,
-    text: mergeWarning(base, from), ok: label, danger: false });
+    text: `${asked ? `This PR still has ${asked}. ` : ''}${mergeWarning(base, from)}`, ok: label, danger: false });
   if (!confirmed) return;
   tries.set(url, { pending: true });
   repaint();

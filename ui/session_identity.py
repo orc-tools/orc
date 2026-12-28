@@ -6,6 +6,7 @@ import tempfile
 import harness_accounts
 import headless_session
 import run_chat
+import run_lifecycle
 import stat_cache
 
 _LAUNCH_IDENTITY_KEYS = ("sessionId", "codexThreadId")
@@ -87,6 +88,15 @@ def restore_launch_identity(meta, run_dir):
     meta = _restore_saved_identity(meta, run_dir)
     thread = headless_codex_thread(meta, run_dir)
     return {**meta, "codexThreadId": thread} if thread else meta
+
+
+def recovered_snapshot(raw, run_dir):
+    """``raw`` metadata as every reader sees it, recovered identity included.
+    The page and the server's ownership checks share it, so an identity Orc
+    recovered from the turn log never reads as a changed session."""
+    meta = run_lifecycle.Snapshot(raw)
+    meta.update(restore_launch_identity(meta, run_dir))
+    return meta
 
 
 def _restore_saved_identity(meta, run_dir):

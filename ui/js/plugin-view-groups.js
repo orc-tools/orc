@@ -4,6 +4,10 @@ import { $, esc } from './core.js';
 
 const groups = new Map();
 const LAST_TAB_PREFIX = 'orcViewGroupTab:';
+// Groups shown as one of the user's projects, by id: { caption, icon, button,
+// address, lead, tail, tabs }. Kept apart from `groups`, so either side can start first.
+const hosts = new Map();
+const PROJECTS_CHANGED = 'orc:project-groups';
 
 function cleanHash(hash) {
   return String(hash || '').replace(/^#/, '');
@@ -19,12 +23,12 @@ function orderedTabs(group) {
 }
 
 function insertFooterButton(button) {
-  if ($('servers-btn')) $('servers-btn').after(button);
-  else if ($('sidebar-more')) $('sidebar-more').before(button);
+  if ($('sidebar-more')) $('sidebar-more').before(button);
   else $('sidebar-footer')?.append(button);
 }
 
-function wireTabList(list) {
+/** Arrow keys along a bar of tabs, each a link to its screen. */
+export function wireTabList(list) {
   list.addEventListener('click', event => {
     const link = event.target.closest('a[role="tab"]');
     if (!link) return;
@@ -51,35 +55,42 @@ function wireTabList(list) {
 }
 
 function syncButton(group, visibleTabs) {
-  if (!visibleTabs.length) {
+  const host = hosts.get(group.id);
+  if (!visibleTabs.length || host?.button === false) {
     group.button?.remove();
     group.button = null;
     return;
   }
-  if (!group.button || !group.button.isConnected) {
-    const button = document.createElement('orc-icon-button');
-    button.id = group.buttonId;
-    button.dataset.caption = group.caption;
-    button.setAttribute('size', 'compact');
+  const caption = host?.caption || group.caption;
+  const icon = host?.icon || group.icon;
+  const placed = group.button?.isConnected;
+  if (!placed) {
+    group.button = document.createElement('orc-icon-button');
+    group.button.id = group.buttonId;
+    group.button.setAttribute('size', 'compact');
+  }
+  if (!placed || group.drawnIcon !== icon) {
     const badgeMarkup = group.badgeId
       ? `<span id="${esc(group.badgeId)}" class="footer-badge ${esc(group.badgeId)}" aria-hidden="true" hidden></span>`
       : '';
-    button.innerHTML = `${group.icon}${badgeMarkup}`;
-    insertFooterButton(button);
-    group.button = button;
+    group.button.innerHTML = `${icon}${badgeMarkup}`;
+    group.drawnIcon = icon;
   }
+  if (group.button.dataset.caption !== caption) group.button.dataset.caption = caption;
+  if (!placed) insertFooterButton(group.button);
   const targetTab = visibleTabs.length === 1
     ? visibleTabs[0]
     : (visibleTabs.find(tab => tab.id === group.lastTabId) || visibleTabs[0]);
   const href = `#${targetTab.hash}`;
   if (group.button.getAttribute('href') !== href) group.button.setAttribute('href', href);
 
-  const keep = visibleTabs.some(tab => tab.keep);
-  if (keep) {
-    if (!('keep' in group.button.dataset)) group.button.dataset.keep = '';
-  } else if ('keep' in group.button.dataset) {
-    delete group.button.dataset.keep;
+  // A project is on the rail because the user wants it there, so it stays in view.
+  for (const [mark, on] of [['data-keep', Boolean(host) || visibleTabs.some(tab => tab.keep)], ['data-project', Boolean(host)]]) {
+    if (group.button.hasAttribute(mark) !== on) group.button.toggleAttribute(mark, on);
   }
+
+  const address = host?.address || '';
+  if ((group.button.dataset.address || '') !== address) group.button.dataset.address = address;
 
   const badge = visibleTabs.reduce((sum, tab) => sum + (tab.badge > 0 ? tab.badge : 0), 0);
   const countEl = group.badgeId ? group.button.querySelector(`#${CSS.escape(group.badgeId)}`) : null;
@@ -88,7 +99,7 @@ function syncButton(group, visibleTabs) {
     if (countEl.textContent !== text) countEl.textContent = text;
     countEl.hidden = !badge;
   }
-  const label = badge ? `${group.caption}, ${badge} new` : group.caption;
+  const label = badge ? `${caption}, ${badge} new` : caption;
   if (group.button.getAttribute('label') !== label) group.button.setAttribute('label', label);
 }
 
@@ -111,9 +122,12 @@ function ensureBar(group) {
 }
 
 function syncBar(group, visibleTabs, activeTab) {
-  if (visibleTabs.length < 2 || !activeTab) {
+  // A project's bar also names the project, so one tab is enough to show it.
+  const host = hosts.get(group.id);
+  const wanted = visibleTabs.length >= (host ? 1 : 2);
+  if (!wanted || !activeTab) {
     if (group.bar) {
-      if (visibleTabs.length < 2) {
+      if (!wanted) {
         group.bar.remove();
         group.bar = null;
       } else {
@@ -124,11 +138,21 @@ function syncBar(group, visibleTabs, activeTab) {
   }
 
   const bar = ensureBar(group);
-  const list = bar.firstElementChild;
+  const list = bar.querySelector(':scope > .plugin-group-tabs');
+  bar.classList.toggle('is-project', Boolean(host));
+  for (const [end, place] of [['lead', 'prepend'], ['tail', 'append']]) {
+    if (group[end] !== host?.[end]) {
+      group[end]?.remove();
+      group[end] = host?.[end];
+    }
+    if (group[end] && group[end].parentElement !== bar) bar[place](group[end]);
+  }
+  const shown = [...visibleTabs, ...(host?.tabs || [])];
+  list.hidden = shown.length < 2;
   const existing = new Map([...list.children].map(node => [node.dataset.tabId, node]));
   const kept = new Set();
 
-  visibleTabs.forEach((tab, index) => {
+  shown.forEach((tab, index) => {
     let link = existing.get(tab.id);
     if (!link) {
       link = document.createElement('a');
@@ -182,6 +206,57 @@ function syncGroup(group) {
   syncBar(group, visibleTabs, activeTab);
 }
 
+const announceProjects = () => window.dispatchEvent(new Event(PROJECTS_CHANGED));
+
+// The project a group's tabs work on, from the tabs that name one.
+const groupProject = group => orderedTabs(group).map(tab => tab.project).find(project => project?.folders.length) || null;
+
+function readProject(value) {
+  const folders = (Array.isArray(value?.folders) ? value.folders : []).filter(folder => typeof folder === 'string' && folder);
+  return folders.length ? { folders, sprint: Boolean(value.sprint) } : null;
+}
+
+/**
+ * The groups whose tabs work on one of the user's projects, as
+ * {id, folders, sprint, caption, icon, hash, tabs}. `orc:project-groups` says they changed.
+ */
+export function projectViewGroups() {
+  return [...groups.values()].flatMap(group => {
+    const project = groupProject(group);
+    const tabs = orderedTabs(group).filter(tab => tab.project && tab.visible);
+    if (!project || !tabs.length) return [];
+    const home = tabs.find(tab => tab.id === group.lastTabId) || tabs[0];
+    return [{ id: group.id, ...project, caption: group.caption, icon: group.icon, hash: home.hash,
+      tabs: tabs.map(({ label, hash }) => ({ label, hash })) }];
+  });
+}
+
+/**
+ * Shows a group as one of the user's projects: `caption` and `icon` name it,
+ * `button` says whether it has a place in the sidebar, `address` is where the
+ * project's other screens are, which light that button too, the elements `lead`
+ * and `tail` sit at the two ends of its tab bar, and `tabs` ({id, label, hash})
+ * are those of the project's other screens to list after the group's own.
+ */
+export function hostViewGroup(id, spec) {
+  const host = { button: true, ...spec };
+  const sync = () => { if (groups.has(id)) syncGroup(groups.get(id)); };
+  hosts.set(id, host);
+  sync();
+  return {
+    update(patch) {
+      if (hosts.get(id) !== host || Object.entries(patch).every(([key, value]) => JSON.stringify(host[key]) === JSON.stringify(value))) return;
+      Object.assign(host, patch);
+      sync();
+    },
+    release() {
+      if (hosts.get(id) !== host) return;
+      hosts.delete(id);
+      sync();
+    },
+  };
+}
+
 /**
  * Registers a plugin screen inside a shared sidebar view group.
  */
@@ -222,9 +297,11 @@ export function registerViewGroup(pluginId, spec, signal) {
     visible: spec.tab.visible !== false,
     keep: Boolean(spec.tab.keep),
     badge: Math.max(0, Number(spec.tab.badge) || 0),
+    project: readProject(spec.project),
   };
   group.tabs.set(tab.id, tab);
   syncGroup(group);
+  if (tab.project) announceProjects();
 
   signal?.addEventListener('abort', () => {
     if (group.tabs.get(tab.id) !== tab) return;
@@ -236,16 +313,21 @@ export function registerViewGroup(pluginId, spec, signal) {
     } else {
       syncGroup(group);
     }
+    if (tab.project) announceProjects();
   }, { once: true });
 
   return {
     update(patch = {}) {
       if (signal?.aborted || group.tabs.get(tab.id) !== tab) return;
-      if ('visible' in patch) tab.visible = Boolean(patch.visible);
+      const told = () => JSON.stringify(tab.project && [tab.project, tab.visible, tab.label]);
+      const was = told();
       if ('keep' in patch) tab.keep = Boolean(patch.keep);
       if ('badge' in patch) tab.badge = Math.max(0, Number(patch.badge) || 0);
       if ('label' in patch && typeof patch.label === 'string' && patch.label.trim()) tab.label = patch.label.trim();
+      if ('project' in patch) tab.project = readProject(patch.project);
+      if ('visible' in patch) tab.visible = Boolean(patch.visible);
       syncGroup(group);
+      if (told() !== was) announceProjects();
     },
   };
 }
@@ -282,4 +364,5 @@ export function clearPluginViewGroups() {
     group.bar?.remove();
   }
   groups.clear();
+  hosts.clear();
 }

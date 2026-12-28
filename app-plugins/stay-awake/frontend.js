@@ -30,7 +30,7 @@ export function activate({ signal, base, commands }) {
     if (!available) return [];
     return [{
       label: enabled ? 'Turn off Stay awake' : 'Turn on Stay awake',
-      sub: enabled ? 'Let this Mac idle-sleep again' : 'Keep this Mac from idle-sleeping while Orc runs',
+      sub: enabled ? 'Let this device idle-sleep again' : 'Keep this device from idle-sleeping while Orc runs',
       keywords: ['stay awake', 'caffeinate', 'sleep', 'awake', 'coffee'],
       track: 'Toggle Stay awake',
       action: () => cup.toggle(),

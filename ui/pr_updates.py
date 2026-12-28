@@ -6,9 +6,15 @@ approving it, asking for changes or commenting, and its Slack post gaining a
 reaction. Each change becomes a card in the run's Chat and marks the run as
 needing attention until you open it. A person's comment also brings a settled
 run back to the list, once (``hear``). Kept in the run's ``pr-updates.json``.
+
+The people's comments no one has answered are kept beside the cards, as the PR
+stands and not as events (ui/pr_comments.py). They make one card a PR, which
+offers Address feedback for them all; a reviewer's own card then only tells.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 import re
@@ -16,6 +22,8 @@ import secrets
 import time
 from datetime import datetime, timezone
 
+import pr_comments
+import stat_cache
 import zerohands_review
 from iso_time import iso_epoch
 from keychain_secrets import _locked, _write_json
@@ -23,6 +31,8 @@ from run_pull_request import key_for_url
 
 UPDATES_FILE = "pr-updates.json"
 LOCK_FILE = ".pr-updates.lock"
+# What a review round asks, one question per comment, with who wrote it.
+QUESTIONS_FILE = "pr-review-questions.json"
 ITEMS_MAX = 50
 REVIEW_RANK = {"waiting": 0, "picked-up": 1, "approved": 2}
 # A GitHub login's picture, without a call: GitHub redirects it to the avatar.
@@ -36,6 +46,12 @@ REVIEWER_LIVE = ("queued", "reviewing")
 CLOSED_STATUSES = ("cancelled", "merged", "merged-to-parent")
 # The cards that bring review comments a round can address.
 FEEDBACK_KINDS = ("comment", "changes")
+# The card that holds a PR's unanswered comments. Its id lists theirs.
+OPEN_COMMENTS = "open-comments"
+OPEN_ID = "open:"
+# Resolving a thread can leave a PR's updatedAt alone, so comments that wait
+# are read again this often without any other sign of news.
+COMMENTS_STALE_SECONDS = 5 * 60
 # The cards a reviewer's own act on GitHub earns; Chat shows each reviewer's newest.
 REVIEWER_KINDS = ("picked-up", "comment", "changes", "approved")
 # The cards a review round's own push leaves in Chat: it pushed (and maybe
@@ -44,20 +60,34 @@ PUSH_KINDS = ("pushed", "replies-posted", "push-failed")
 # What a push card keeps: the short commit, how many replies posted, whether
 # the click left replies for Push comments, whether the review bot was asked
 # (``reviewer`` names it) or why not, and why a failed push failed.
-PUSH_FIELDS = ("commit", "replies", "repliesLeft", "already", "reviewer", "reviewError", "error")
+PUSH_FIELDS = ("commit", "replies", "repliesLeft", "already", "reviewer", "reviewError", "error", "merged")
 
 
 def _now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _read(run_dir):
-    try:
-        with open(os.path.join(run_dir, UPDATES_FILE)) as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
+def _load(path):
+    data = stat_cache.read_json(path)
     return data if isinstance(data, dict) else {}
+
+
+_UPDATES = stat_cache.FileCache(_load, limit=128)
+
+
+def _read(run_dir):
+    """Shared by Chat, the sidebar and the PR watcher. Copy any records handed out."""
+    return _UPDATES.get(os.path.join(run_dir, UPDATES_FILE), {})
+
+
+@contextmanager
+def _editing(run_dir):
+    with _locked(run_dir, LOCK_FILE):
+        try:
+            data = _load(os.path.join(run_dir, UPDATES_FILE))
+        except (OSError, ValueError):
+            data = {}
+        yield data
 
 
 def _people(logins):
@@ -96,6 +126,7 @@ def facts(row):
     result = {
         "url": row.get("url"),
         "number": row.get("number"),
+        "head": row.get("headOid"),
         "requested": sorted(_people(row.get("requestedReviewers"))),
         "approvedBy": sorted(row.get("approvedBy") or []),
         "changesBy": sorted(row.get("changesRequestedBy") or []),
@@ -157,10 +188,9 @@ def record(run_dir, rows, channel=None, now=None):
     a PR only sets the baseline, so a PR that was already reviewed when Orc
     first saw it does not flood the Chat."""
     now = now or _now()
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         saved = data.get("prs") if isinstance(data.get("prs"), dict) else {}
-        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+        items = _items(data)
         _heard(data)  # before this read replaces what it starts from
         prs, cards = {}, []
         for row in rows:
@@ -208,8 +238,7 @@ def hear(run_dir, pr_url, who, at, settled):
     comment that brought it back and any more before you open its Chat. Listed
     runs are noted too, or the slower reader would bring back a run settled
     in between."""
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         heard, key = _heard(data), _heard_key(pr_url, who)
         known = heard.get(key)
         if known and at <= known["at"]:
@@ -266,23 +295,28 @@ def _pass(pr, verdict):
 def note(run_dir, kind, url=None, now=None, push=None):
     """Add a card for something Orc did to the PR itself, such as updating its
     body or pushing a review round (``push`` holds what the push did, see
-    PUSH_FIELDS). It is your own click, so it never raises Needs attention."""
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
-        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+    PUSH_FIELDS). It is your own click, so it never raises Needs attention.
+    Replies posted one at a time for the same commit count up on one card."""
+    with _editing(run_dir) as data:
+        items = _items(data)
         number = re.search(r"/pull/(\d+)", url or "")
         card = {"kind": kind, "who": None, "bot": False, "at": now or _now(), "url": url,
                 "number": int(number[1]) if number else None, "id": secrets.token_hex(4)}
         if push:
             card["push"] = {key: push[key] for key in PUSH_FIELDS if push.get(key) not in (None, "", False, 0)}
+        last = items[-1] if items else {}
+        if kind == last.get("kind") == "replies-posted" and card.get("push") and last.get("push") \
+                and last.get("url") == url and last["push"].get("commit") == card["push"].get("commit"):
+            count = last["push"].get("replies", 0) + card["push"].get("replies", 0)
+            card.update(id=last["id"], push={**card["push"], "replies": count} if count else card["push"])
+            items = items[:-1]
         data["items"] = (items + [card])[-ITEMS_MAX:]
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return card
 
 
 def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None, bot=None, risk=None):
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         items = data.get("items") or []
         if any(item.get("id") == key for item in items):
             return
@@ -298,8 +332,7 @@ def acknowledge(run_dir):
     """The user has seen the run's cards. Returns whether anything was waiting."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return False
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         data.pop("unreadIds", None)
         data.pop("broughtBack", None)
         if not data.pop("attentionAt", None):
@@ -312,12 +345,128 @@ def record_reviewer_runs(run_dir, runs):
     """Save where the review bot's workflow run stands on each PR, keyed by PR
     URL (zerohands_review.progress). A None, which is gh not answering, keeps
     what was saved. Returns whether anything moved."""
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         if not _keep(data, "reviewerRuns", runs):
             return False
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return True
+
+
+def comments_due(run_dir, row, now):
+    """Whether to read the words of the comments waiting on ``row``'s PR: who
+    has said what has moved since the last read, or some still wait and that
+    read is old."""
+    ids = row.get("commentIds")
+    if ids is None:
+        return False
+    known = _saved(_read(run_dir), "comments").get(key_for_url(row["url"])) or {}
+    return known.get("seen") != ids or bool(known.get("open") and now - known.get("readAt", 0) >= COMMENTS_STALE_SECONDS)
+
+
+def record_comments(run_dir, row, comments, now):
+    """Save the comments just read for ``row``'s PR. Returns whether what
+    waits changed."""
+    key = key_for_url(row["url"])
+    with _editing(run_dir) as data:
+        before = _saved(data, "comments").get(key)
+        entry = {"seen": row["commentIds"], "readAt": now, "open": comments}
+        data["comments"] = {**_saved(data, "comments"), key: entry}
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return before is None or before.get("open") != comments or before.get("seen") != entry["seen"]
+
+
+def _open_cards(run_dir, data, meta):
+    """One card for each open PR with comments no one has answered: not by you,
+    by a round, or by a press of Address feedback."""
+    meta = meta or {}
+    if meta.get("status") in CLOSED_STATUSES or meta.get("prState") in ("closed", "merged"):
+        return []
+    saved = _saved(data, "comments")
+    prs = {key_for_url(pr.get("url")): pr for pr in (data.get("prs") or {}).values() if isinstance(pr, dict)}
+    if not any((saved.get(key) or {}).get("open") for key in prs):
+        return []
+    taken, marked = pr_comments.taken_ids(run_dir, meta), _saved(data, "taken")
+    cards = []
+    for key, pr in prs.items():
+        comments = [comment for comment in (saved.get(key) or {}).get("open") or []
+                    if comment["id"] not in marked and pr_comments.number_of(comment["id"]) not in taken]
+        if not comments:
+            continue
+        people = list(dict.fromkeys(comment["author"] for comment in comments))
+        cards.append({"id": OPEN_ID + ",".join(comment["id"] for comment in comments), "kind": OPEN_COMMENTS,
+                      "who": people[0] if len(people) == 1 else "%s and %s" % (", ".join(people[:-1]), people[-1]),
+                      "at": max(comment["at"] or "" for comment in comments), "prUrl": pr["url"], "url": pr["url"],
+                      "number": pr.get("number"), "comments": comments})
+    return cards
+
+
+def release_presses(run_dir, meta):
+    """Let comments wait again when the turn their press of Address feedback
+    started has ended and no round names them: it failed, or was called off.
+    ``meta`` carries the session's ``sessionIdleAt``."""
+    ended = iso_epoch(meta.get("sessionIdleAt"))
+    if ended is None or meta.get("status") == "running" or not _saved(_read(run_dir), "taken"):
+        return
+    with _editing(run_dir) as data:
+        marked, taken = _saved(data, "taken"), pr_comments.taken_ids(run_dir, meta)
+        kept = {comment: pressed for comment, pressed in marked.items()
+                if (iso_epoch(pressed) or ended) >= ended or pr_comments.number_of(comment) in taken}
+        if kept != marked:
+            data["taken"] = kept
+            _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+
+
+def merge_waits(run_dir, meta, row):
+    """Whether comments keep an approved PR from being put forward to merge:
+    some wait for an answer, or Orc has yet to read what was said."""
+    data, key = _read(run_dir), key_for_url(row["url"])
+    unread = bool(row.get("commentIds")) and (_saved(data, "comments").get(key) or {}).get("seen") != row["commentIds"]
+    return unread or any(key_for_url(card["url"]) == key for card in _open_cards(run_dir, data, meta))
+
+
+def head(run_dir, url):
+    """The commit the open PR was at when Orc last read it, or None."""
+    return next((pr.get("head") for pr in (_read(run_dir).get("prs") or {}).values()
+                 if isinstance(pr, dict) and key_for_url(pr.get("url")) == key_for_url(url)), None)
+
+
+def commented_since(run_dir, meta, url, moment):
+    """Whether a comment that came to the PR at or after ``moment`` (an ISO
+    time) waits for an answer."""
+    return any(key_for_url(card["url"]) == key_for_url(url) and (iso_epoch(card["at"]) or 0) >= (iso_epoch(moment) or 0)
+               for card in _open_cards(run_dir, _read(run_dir), meta))
+
+
+def round_open(meta):
+    """A feedback round is not finished: it waits on answers, a push or its
+    replies."""
+    feedback = meta.get("prFeedback")
+    return isinstance(feedback, dict) and (feedback.get("state") == "awaiting-answers" or carries(feedback))
+
+
+def carries(feedback):
+    """Whether a new pass joins this round instead of starting one: its fixes
+    wait for their push, or its replies to be posted, so the one push that
+    follows sends both passes."""
+    return feedback.get("state") == "awaiting-push" or (
+        feedback.get("state") == "pushed" and feedback.get("repliesFile") == pr_comments.REPLIES_FILE
+        and not feedback.get("repliesPostedAt"))
+
+
+def held(meta):
+    """No review round can start now: a turn is under way, or a round waits for
+    your answers. One that waits for its push takes people's comments along
+    (``carries``), and nothing else."""
+    feedback = meta.get("prFeedback")
+    return meta.get("status") == "running" or (
+        isinstance(feedback, dict) and feedback.get("state") == "awaiting-answers")
+
+
+def _answered_by_open_card(data, card):
+    """Whether a person's card leaves Address feedback to their PR's open
+    comments, as it does once Orc has read those."""
+    return (card.get("kind") in FEEDBACK_KINDS and not card.get("bot") and not zerohands_review.is_reviewer(card.get("who"))
+            and key_for_url(card.get("prUrl")) in _saved(data, "comments"))
 
 
 def _keep(data, field, by_url):
@@ -335,17 +484,16 @@ def verdicts(run_dir):
     """What Zerohands' newest finished review of each PR said, keyed like
     key_for_url: {"state", "head", "startedAt", "reviewedAt", "risk",
     "otherComments"}. The watch loop's list of PRs does not carry it."""
-    return _saved(_read(run_dir), "verdicts")
+    return deepcopy(_saved(_read(run_dir), "verdicts"))
 
 
 def record_verdicts(run_dir, judged):
     """Save the verdicts just read, by PR URL, and retire the card of a review
     that asked for nothing. Returns whether anything moved."""
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         if not _keep(data, "verdicts", judged):
             return False
-        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+        items = _items(data)
         _save_updates(run_dir, data, items, [], _now())
         return True
 
@@ -357,7 +505,7 @@ def verdict_pending(run_dir, url):
     started = (_saved(data, "reviewerRuns").get(key) or {}).get("startedAt")
     judged = (_saved(data, "verdicts").get(key) or {}).get("startedAt")
     return bool(started and started != judged
-                and any((iso_epoch(card.get("at")) or 0) >= (iso_epoch(started) or 0) for card in items(run_dir)
+                and any((iso_epoch(card.get("at")) or 0) >= (iso_epoch(started) or 0) for card in _items(data)
                         if card.get("kind") in FEEDBACK_KINDS and zerohands_review.is_reviewer(card.get("who"))
                         and not card.get("addressedAt") and not card.get("superseded")
                         and key_for_url(card.get("prUrl")) == key))
@@ -374,8 +522,7 @@ def record_next(run_dir, presses):
     was first found. Returns whether that changed."""
     if not presses and not next_presses(run_dir):
         return False
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
         same = lambda press: (press.get("kind"), press.get("url"), press.get("head"))  # noqa: E731
         found = {same(press): press.get("foundAt") for press in data.get("next") or []}
         presses = [{**press, "foundAt": found.get(same(press)) or _now()} for press in presses]
@@ -388,7 +535,7 @@ def record_next(run_dir, presses):
 
 def next_presses(run_dir):
     """The presses saved by record_next."""
-    return [press for press in _read(run_dir).get("next") or [] if isinstance(press, dict)]
+    return deepcopy([press for press in _read(run_dir).get("next") or [] if isinstance(press, dict)])
 
 
 def press_found_since(run_dir, url, moment):
@@ -457,10 +604,9 @@ def summary(run_dir, meta, now=None):
     each PR waits for (ui/pr_next.py)."""
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") == "closed":
         return None
-    saved = os.path.exists(os.path.join(run_dir, UPDATES_FILE))
-    if not saved and not meta.get("reviewRequest"):
+    data = _read(run_dir)
+    if not data and not meta.get("reviewRequest"):
         return None
-    data = _read(run_dir) if saved else {}
     prs = [pr for pr in (data.get("prs") or {}).values() if isinstance(pr, dict)]
     states = [pr.get("review") for pr in prs]
     reviewing = _with_reviewer(data, meta, prs, time.time() if now is None else now)
@@ -490,6 +636,8 @@ def summary(run_dir, meta, now=None):
                 if not people.get(name):
                     people[name] = pictures.get(name)
     result = {"state": state, "attention": bool(data.get("attentionAt"))}
+    if result["attention"]:
+        result["attentionAt"] = data["attentionAt"]
     if people and state in ("picked-up", "approved"):
         result["by"] = list(people)
         result["people"] = [{"name": name, **({"avatarUrl": url} if url else {})} for name, url in people.items()]
@@ -498,7 +646,7 @@ def summary(run_dir, meta, now=None):
         result["reviewingUntil"] = datetime.fromtimestamp(reviewing[1], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     waiting = _next(data, meta)
     if waiting:
-        result["next"] = waiting
+        result["next"] = deepcopy(waiting)
     return result
 
 
@@ -560,7 +708,7 @@ def _shown(cards):
     return shown
 
 
-def _addressable(cards, meta):
+def _addressable(cards, meta, data):
     """The ids of the shown cards that offer Address feedback: those that
     bring comments no round has started from. A closed or merged PR offers
     none."""
@@ -568,7 +716,8 @@ def _addressable(cards, meta):
     if meta.get("status") in CLOSED_STATUSES or meta.get("prState") in ("closed", "merged"):
         return set()
     return {card.get("id") for card in cards
-            if card.get("kind") in FEEDBACK_KINDS and not card.get("addressedAt")}
+            if card.get("kind") in FEEDBACK_KINDS and not card.get("addressedAt")
+            and not _answered_by_open_card(data, card)}
 
 
 def _failure_key(card):
@@ -606,23 +755,26 @@ def _push_failures(cards):
     return shown
 
 
+def _items(data):
+    return [card for card in data.get("items") or [] if isinstance(card, dict)]
+
+
 def items(run_dir):
     """Every saved card, oldest first, as recorded."""
-    return [card for card in _read(run_dir).get("items") or [] if isinstance(card, dict)]
+    return deepcopy(_items(_read(run_dir)))
 
 
 def view(run_dir, meta=None):
     """The run's cards as Chat shows them (see ``_shown`` and
     ``_push_failures``), oldest first."""
-    if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
-        return []
     data = _read(run_dir)
+    if not data:
+        return []
     risks = {pr.get("url"): pr["zerohands"].get("risk") for pr in (data.get("prs") or {}).values()
              if isinstance(pr, dict) and pr.get("zerohands")}
-    entries = _push_failures(_shown([card for card in data.get("items") or []
-                                     if isinstance(card, dict) and not card.get("superseded")]))
+    entries = _push_failures(_shown([card for card in _items(data) if not card.get("superseded")]))
     cards = [card for card, _ids in entries]
-    addressable = _addressable(cards, meta)
+    addressable = _addressable(cards, meta, data)
     result = []
     for card, ids in entries:
         item = {"id": card.get("id"), "kind": card.get("kind"), "at": card.get("at"),
@@ -644,22 +796,35 @@ def view(run_dir, meta=None):
         if card.get("id") in addressable:
             item["address"] = True
         if card.get("kind") in PUSH_KINDS and isinstance(card.get("push"), dict):
-            item["push"] = {key: value for key, value in card["push"].items() if key in PUSH_FIELDS}
+            item["push"] = {key: deepcopy(value) for key, value in card["push"].items() if key in PUSH_FIELDS}
         if card.get("kind") == "push-failed":
             item["dismiss"] = True
             if len(ids) > 1:
                 item["tries"] = len(ids)
         result.append(item)
-    return result
+    return result + [{**card, "text": "%s to answer" % _count(len(card["comments"]), "comment"), "source": "github",
+                      "address": True} for card in deepcopy(_open_cards(run_dir, data, meta))]
+
+
+def _count(number, noun):
+    return "%d %s%s" % (number, noun, "" if number == 1 else "s")
 
 
 def mark_addressed(run_dir, card_id, now=None):
     """A round was started from this card, so it stops offering Address
-    feedback. Returns whether the card was found."""
+    feedback. Open comments are marked by the ids the pressed card listed, so
+    one that came since still waits. Returns whether the card was found."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return False
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
+    with _editing(run_dir) as data:
+        if card_id.startswith(OPEN_ID):
+            known = {comment["id"] for entry in _saved(data, "comments").values() for comment in entry.get("open") or []}
+            ids = known.intersection(card_id[len(OPEN_ID):].split(","))
+            if not ids:
+                return False
+            data["taken"] = {**_saved(data, "taken"), **dict.fromkeys(ids, now or _now())}
+            _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+            return True
         items = data.get("items") or []
         card = next((item for item in items if isinstance(item, dict) and item.get("id") == card_id), None)
         if card is None or card.get("kind") not in FEEDBACK_KINDS:
@@ -669,14 +834,57 @@ def mark_addressed(run_dir, card_id, now=None):
         return True
 
 
+def mark_round(run_dir, asked_at, now=None):
+    """A review round opened its gate: the reviews it took stop offering
+    Address feedback, however the round was started. Those are the cards from
+    before ``asked_at``, when the turn that read the comments began, by a
+    reviewer and on a PR the round asks about; a review that landed since
+    keeps its button. A round whose questions are older than that turn was
+    marked when it asked. Returns the ids marked."""
+    asked = iso_epoch(asked_at)
+    if not asked or not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
+        return []
+    try:
+        path = os.path.join(run_dir, QUESTIONS_FILE)
+        if os.path.getmtime(path) < asked:
+            return []
+        with open(path) as handle:
+            comments = [question["comment"] for question in json.load(handle)["questions"]]
+        took = {(_login(comment["author"]), key_for_url(comment["url"])) for comment in comments}
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    with _editing(run_dir) as data:
+        marked = []
+        for card in data.get("items") or []:
+            if not isinstance(card, dict) or card.get("kind") not in FEEDBACK_KINDS or card.get("addressedAt"):
+                continue
+            key, at = key_for_url(card.get("prUrl") or card.get("url")), iso_epoch(card.get("at"))
+            if not key or (_login(card.get("who")), key) not in took or at is None or at > asked:
+                continue
+            # A pass that also left comments to answer keeps its button: the
+            # round may have taken its optional suggestions alone.
+            verdict = _saved(data, "verdicts").get(key) or {}
+            if zerohands_review.is_reviewer(card["who"]) and verdict.get("otherComments") \
+                    and verdict.get("state") in ("passed", "clear"):
+                continue
+            card["addressedAt"] = now or _now()
+            marked.append(card.get("id"))
+        if marked:
+            _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return marked
+
+
+def _login(name):
+    return re.sub(r"\[bot\]$", "", name or "").casefold()
+
+
 def dismiss(run_dir, card_id, now=None):
     """Hide a failed push from Chat, with the repeats folded into it. The cards
     stay saved. Returns whether a shown failed push had that id."""
     if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
         return False
-    with _locked(run_dir, LOCK_FILE):
-        data = _read(run_dir)
-        items = [item for item in data.get("items") or [] if isinstance(item, dict)]
+    with _editing(run_dir) as data:
+        items = _items(data)
         ids = next((ids for card, ids in _push_failures(items)
                     if card.get("kind") == "push-failed" and card.get("id") == card_id), None)
         if not ids:
@@ -685,5 +893,26 @@ def dismiss(run_dir, card_id, now=None):
         for item in items:
             if item.get("id") in ids:
                 item["dismissedAt"] = at
+        _write_json(os.path.join(run_dir, UPDATES_FILE), data)
+        return True
+
+
+def undismiss(run_dir, card_id):
+    """Take a dismiss back: the failed push and the repeats dismissed with it
+    show again. Returns whether it did, which is False once a later push worked."""
+    if not os.path.exists(os.path.join(run_dir, UPDATES_FILE)):
+        return False
+    with _editing(run_dir) as data:
+        items = _items(data)
+        card = next((item for item in items if item.get("id") == card_id
+                     and item.get("kind") == "push-failed" and item.get("dismissedAt")), None)
+        if not card:
+            return False
+        at = card["dismissedAt"]
+        for item in items:
+            if item.get("dismissedAt") == at and _failure_key(item) == _failure_key(card):
+                del item["dismissedAt"]
+        if not any(card_id in ids for _card, ids in _push_failures(items)):
+            return False
         _write_json(os.path.join(run_dir, UPDATES_FILE), data)
         return True

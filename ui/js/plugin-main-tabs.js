@@ -1,5 +1,5 @@
-// Tabs a package adds to a run's own row, beside Chat and QA. The package can
-// start after the run is first drawn, so a run that gains one is drawn again.
+// Tabs beside Chat and QA. Built-in tabs live for the page's lifetime. A
+// package can add or remove a tab after a run is drawn, so draw it again.
 import { reflectRunChange } from './panel-navigation.js';
 
 const contributions = new Map();
@@ -7,14 +7,14 @@ let mounted = null;
 
 const changed = () => window.dispatchEvent(new Event('orc-main-tabs-changed'));
 
-export function registerMainTab(plugin, { id, label, when, mount }, signal) {
-  if (signal.aborted) return;
+export function registerMainTab(plugin, { id, label, icon, when, opens, mount }, signal) {
+  if (signal?.aborted) return;
   const key = `__${plugin}-${id}__`;
   if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(id) || contributions.has(key)
       || typeof label !== 'string' || !label.trim() || typeof mount !== 'function'
-      || (when != null && typeof when !== 'function')) throw new Error('Invalid or duplicate main tab');
-  contributions.set(key, { key, label, when, mount });
-  signal.addEventListener('abort', () => {
+      || [when, opens].some(check => check != null && typeof check !== 'function')) throw new Error('Invalid or duplicate main tab');
+  contributions.set(key, { key, label, icon, when, opens, mount });
+  signal?.addEventListener('abort', () => {
     if (mounted?.key === key) unmountMainTab();
     contributions.delete(key);
     changed();
@@ -28,7 +28,18 @@ function available(tab, run) {
 }
 
 export const mainTabsFor = run => [...contributions.values()].filter(tab => available(tab, run))
-  .map(({ key, label }) => ({ key, label, plugin: true }));
+  .map(({ key, label, icon }) => ({ key, label, icon, plugin: true }));
+
+// The tab a run opens on in place of Chat or its plan, for a package that
+// says one of its runs does.
+export function openingMainTab(run) {
+  if (!run) return null;
+  for (const tab of contributions.values()) {
+    try { if (tab.opens?.(run) && available(tab, run)) return tab.key; }
+    catch (error) { console.warn('Could not check main tab', tab.key, error); }
+  }
+  return null;
+}
 
 export const isMainTab = key => contributions.has(key);
 
@@ -38,12 +49,11 @@ export function unmountMainTab() {
   old?.controller.abort();
 }
 
-export function mountMainTab(run, key, container) {
+export function mountMainTab(run, key, container, tab = contributions.get(key)) {
   unmountMainTab();
-  const tab = contributions.get(key);
   const controller = new AbortController();
   const slot = document.createElement('div');
-  slot.className = 'plugin-main-tab';
+  slot.className = tab.className || 'plugin-main-tab';
   const mine = mounted = { key, runId: run.id, controller, slot, run, update: null };
   container.replaceChildren(slot);
   Promise.resolve().then(() => {

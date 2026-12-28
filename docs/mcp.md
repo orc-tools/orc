@@ -11,6 +11,12 @@ While the plugin is off, `orc-mcp` is unlinked and Orc answers `/api/mcp/operati
 with `404`. Turning the plugin off preserves existing OAuth grants, static
 tokens, and client registrations so turning it back on resumes them.
 
+In **Settings → Plugins → MCP server**, choose **Grok Bot** for a chat example
+or **Claude Code** or **Codex** for a terminal example. In a new local session,
+type `/mcp` and look for `orc`. If it's missing, **Orc isn’t listed?** has the
+setup command for that client. Once connected, try **First question**:
+“Which Orc runs are waiting for my approval?”
+
 ## Set up stdio
 
 1. Turn on **MCP server** in **Settings → Plugins** (or run `orc-app-plugin add mcp`)
@@ -57,22 +63,45 @@ restrict scopes for stdio:
 }
 ```
 
-## Private network access
+## Network access
 
-Enable **Settings → Plugins → MCP server** on the host. Use **LAN only** to
-listen on the machine's private IPv4 LAN address at `http://<lan-ip>:4174/mcp`.
-This allows loopback and the local subnet, with a /24 fallback.
+With the plugin on and the computer signed in to **Orc Connect**, the server is
+reachable at `https://mcp-<id>.orc.tools/mcp` with nothing else to turn on. The
+address answers from the internet, but a client gets no access until you approve
+it on this computer. To keep the server off Connect, turn off **Orc Connect**
+under **MCP server → Network**, or **Private MCP** under **Account & devices**.
+They are the same setting, and an off survives signing out.
 
-For remote access, enable **Allow remote access to this machine** and **Private MCP**
-under **Account & devices**. Use the Connect address shown in the MCP plugin,
-`https://mcp-<id>.orc.tools/mcp`. This route has its own MCP authentication.
-A phone approval gives no MCP permissions. Choose one listener on port 4174.
+**Local network**, in the same place, starts off. It also listens on the
+machine's private IPv4 LAN address at `http://<lan-ip>:4174/mcp`, for clients
+that can't use Orc Connect. Use it only on a network you trust: HTTP carries
+tokens and operation data unencrypted. Both can run at once, and each keeps its
+own approvals and tokens.
+
+## Connect a bot with Orc Connect
+
+1. On the host, sign in to **Orc Connect** under **Settings → Account & devices**.
+   Choose **Connect this computer** if it isn't already online.
+2. Choose **Copy connection prompt** under **MCP server → Grok Bot** or
+   **Computers & phones → MCP clients**. Orc turns on the MCP server plugin
+   and Connect access if either is off.
+3. Paste the prompt into your bot, such as Grok Bot. Open its sign-in link within
+   five minutes. Keep the browser page open and compare its number with the one
+   where you copied the prompt. Check the return address, as the client supplies
+   its own name.
+4. Select only the requested permissions you need and choose **Approve**.
+   Read access includes conversations. To start runs, also allow write access.
+   Choose **Deny** for any unexpected request. **Revoke** ends that client's grants
+   on this computer, including refresh tokens.
+
+For manual setup, use the address shown under **MCP server → Network**. This
+route has its own MCP authentication. A phone approval gives no MCP permissions.
 [Orc Connect](orc-connect.md) explains upgrades and revocation.
 
-Both options require OAuth consent or a revocable token.
+LAN and Connect require OAuth consent or a revocable token. Outside the five-minute pairing window, OAuth uses an owner code.
 
 - **Owner consent:** Press **⌘K** (**Ctrl+K**) and choose **Show owner code**,
-  click **Show owner code** in plugin settings, or run
+  click **Show owner code** beside the client's address in plugin settings, or run
   `orc-mcp auth code --state-dir <dir>` to mint a one-time code good for five
   minutes, and approve only the scopes the client needs (`orc:read`,
   `orc:write`, `orc:deliver`, `orc:admin`).
@@ -83,8 +112,7 @@ Both options require OAuth consent or a revocable token.
   orc-mcp token create --name my-bot --scopes orc:read,orc:write --state-dir ~/.orc/mcp/lan
   ```
 
-  Orc stores only a hash and writes the token once to `~/.orc/mcp/lan/tokens/my-bot.token`
-  (or `~/.orc/mcp/connect/<host>/tokens/` for Connect). Use
+  Orc stores only a hash and writes the token once to `~/.orc/mcp/tokens/my-bot.token`. Use
   `orc-mcp token list` and `orc-mcp token revoke my-bot` with the same
   `--state-dir` to inspect or revoke tokens, or `orc-mcp auth revoke` to revoke
   all OAuth grants and static tokens.
@@ -93,6 +121,34 @@ For custom deployments behind your own reverse proxy or manual TLS listener,
 `orc-mcp http` accepts `--lan`, `--host`, `--port`, `--public-url`,
 `--ssl-certfile`, and `--ssl-keyfile`. Non-loopback manual binds without `--lan`
 require TLS (`--ssl-certfile`, `--ssl-keyfile`) and an `https://` `--public-url`.
+
+## Choose a linked computer
+
+Connect to one computer at its usual LAN or Orc Connect address. Keep it
+awake while using the connection. Enable the MCP server plugin on each
+computer you want to reach. Only the computer you connect to needs a network
+MCP listener.
+
+1. Call `computers.list` with `{}` and `orc:read` access. It returns the
+   connected computer (`self`) and its direct links with an ID, name and
+   `available` flag based on the latest link heartbeat.
+2. Pass the chosen ID to any other tool, for example
+   `runs.list({"computerId":"0123456789abcdef"})`. Use the same ID for
+   follow-up calls such as `runs.get`. Omitting it always selects `self`.
+
+If a plugin is disabled here, its tools require the ID of a linked computer
+that has it enabled. For a run still starting, pass its `launchId` and the
+same `computerId` to `launches.get` to check progress.
+
+The connection's existing permissions apply on each linked computer. Orc
+checks the operation on both ends and sends it over the authenticated link.
+The receiving computer uses its own projects, sessions and runs. It cannot
+forward the call to another computer.
+
+A sleeping computer, an older Orc without this feature or a disabled plugin
+makes that destination unavailable. Orc never queues the call or tries it
+on another computer. If a connection drops during a write, check the
+destination before repeating it.
 
 ## Operations and authority
 

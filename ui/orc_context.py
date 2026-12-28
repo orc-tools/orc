@@ -15,3 +15,12 @@ def wrap(context, text):
 
 def strip(text):
     return CONTEXT.sub("", text, count=1) if isinstance(text, str) else text
+
+
+def for_chat(text):
+    """Keep just the choices sent on this turn, never other hook context or later settings."""
+    block = CONTEXT.match(text)
+    if not block:
+        return text.strip(), None
+    setup = re.search(r"\n<project-setup>\n([^<>]{1,4096})\n</project-setup>\n", block[0])
+    return text[block.end():].strip(), setup[1].splitlines() if setup else None

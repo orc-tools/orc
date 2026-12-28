@@ -15,8 +15,8 @@ export const DEFAULT_LISTS = {
   now: { label: 'Do next', hint: 'Merges, fixes and follow-ups', shape: 'burst', icon: 'bolt', tone: 'fail' },
   stale: { label: 'Stale in Slack', hint: 'Posts waiting four days or longer', shape: 'hexagon', icon: 'active', tone: 'warn', slack: true },
   'team-reviews': { label: 'Team reviews', hint: 'Posts tagged for your team', shape: 'shield', icon: 'team', tone: 'gate', slack: true },
-  waiting: { label: 'Reviews to pick up', hint: 'Requests for you and open reviews', shape: 'ticket', icon: 'eye', tone: 'active' },
-  reviewed: { label: 'Waiting on authors', hint: 'Reviews waiting for a reply', shape: 'blob', icon: 'active', tone: 'neutral' },
+  waiting: { label: 'Reviews to pick up', hint: 'Requests for you and open reviews', shape: 'bubble', icon: 'megaphone', tone: 'active' },
+  reviewed: { label: 'Your reviews', hint: 'Every open PR you reviewed or are reviewing', shape: 'ticket', icon: 'eye', tone: 'active' },
   own: { label: 'Your pull requests', hint: 'Your open PRs and drafts', shape: 'squircle', icon: 'pr', tone: 'neutral' },
 };
 export const DEFAULT_ORDER = Object.keys(DEFAULT_LISTS);
@@ -249,8 +249,9 @@ export function teamsText(teams = []) {
   return teams.map(team => `${team.name}: ${team.members.join(', ')}`).join('\n');
 }
 
-// The columns a board's rows can show, in the order they show.
-export const BOARD_COLUMNS = { repo: 'Repository', author: 'Author', size: 'Change size', ticket: 'Ticket', checks: 'Checks' };
+// What a board's rows can show besides their reason, in the order it shows.
+// None is on until you tick it: a pull request's own page has them all.
+export const BOARD_COLUMNS = { repo: 'Full repository name', author: 'Author', size: 'Change size', ticket: 'Ticket', checks: 'Checks' };
 // pr_manager.py's TEAMS_MAX, TEAM_MEMBERS_MAX and TEAM_NAME_MAX.
 export const TEAMS_MAX = 20;
 const TEAM_MEMBERS_MAX = 100;
@@ -283,6 +284,13 @@ export function normalizeColumns(value) {
   return Object.keys(BOARD_COLUMNS).filter(id => picked.has(id));
 }
 
+// Boards shared while all five columns were the default carry them all without
+// `columnsPicked`, which means nobody chose them (settings in pr_manager.py).
+function sharedColumns(value) {
+  const columns = normalizeColumns(value.columns);
+  return columns.length === Object.keys(BOARD_COLUMNS).length && value.columnsPicked !== true ? [] : columns;
+}
+
 // A board shared through the clipboard is JSON tagged with BOARD_SHARE_TAG,
 // as Orchestrate shares a preset, so it can go through a chat message and be
 // pasted into another Orc. It carries the lists, teams and columns, not the
@@ -292,7 +300,7 @@ const BOARD_SHARE_VERSION = 1;
 const NOT_SHARED = 'That is not a shared board. Copy one with Export, then Import it';
 
 export function boardShareText({ lists = [], teams = [], columns = [] } = {}) {
-  return JSON.stringify({ [BOARD_SHARE_TAG]: BOARD_SHARE_VERSION, lists: normalizeLists(lists), teams: normalizeTeams(teams), columns: normalizeColumns(columns) });
+  return JSON.stringify({ [BOARD_SHARE_TAG]: BOARD_SHARE_VERSION, lists: normalizeLists(lists), teams: normalizeTeams(teams), columns: normalizeColumns(columns), columnsPicked: true });
 }
 
 // The lists, teams and columns a shared board's text carries. Text around
@@ -309,7 +317,7 @@ export function sharedBoard(text) {
   if (version > BOARD_SHARE_VERSION) throw new Error('That board was shared from a newer Orc. Update Orc to import it');
   const lists = normalizeLists(value.lists).slice(0, LISTS_MAX);
   if (!lists.length) throw new Error('That shared board has no lists');
-  return { lists, teams: normalizeTeams(value.teams), columns: normalizeColumns(value.columns) };
+  return { lists, teams: normalizeTeams(value.teams), columns: sharedColumns(value) };
 }
 
 // `name`, or "name 2" and onwards when a list already has it.

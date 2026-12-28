@@ -1,6 +1,9 @@
 import { LABELS, esc, externalizeLinks, fileUrl, highlightSeverity, keepRecent, resolveRelativeUrls, runState, runs, stateText, styleTldrs, versionedFileUrl } from './core.js';
+import { bindModelIcons } from './agent-marks.js';
+import { evalsPodiumHtml } from './evals-podium.js';
+import { countedRing } from './counted-ring.js';
 import { artifactHtml } from './markdown-render.js';
-import { EVALS_REPORT, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml } from './evals-state.js';
+import { EVALS_REPORT, evalsCancelOffer, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml, publishedLocalEval, siteRunLinks } from './evals-state.js';
 export { EVALS_REPORT, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml };
 
 export function evalsCandidatesHtml(meta, runList) {
@@ -36,7 +39,7 @@ export function evalsCandidatesHtml(meta, runList) {
 // in serve.py), so it has not settled.
 const GATE_NAMES = { clarification: 'Clarification', plan: 'Plan', planning: 'Plan' };
 const atOpenGate = meta => meta?.status === 'awaiting-gate' && Object.hasOwn(GATE_NAMES, meta.phase || '');
-const atShip = meta => meta?.status === 'awaiting-gate' && meta.phase === 'ship';
+const atShip = meta => meta?.status === 'awaiting-gate' && ['ship', 'ship-review'].includes(meta.phase);
 
 // What a reader can do from a candidate's row: open its gate, or pick it and
 // open its Ship. Pick delivers as the Ship bar's lead action does (a merge, or
@@ -72,43 +75,63 @@ function evalsShipLinkHtml(run, label) {
   return `<a class="evals-action is-quiet" href="${ship}" aria-label="${esc(`Open ${label}'s Ship`)}">Open Ship</a>`;
 }
 
-// Why a candidate that has not settled is still out, in words.
+const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] || '');
+
+// Why a candidate that has not settled is still out, said of one and of several.
 function unsettledReason(meta) {
-  if (atOpenGate(meta)) return `is waiting at its ${GATE_NAMES[meta.phase]} gate`;
-  return meta ? 'is still running' : 'has not started';
+  if (atOpenGate(meta)) return [`is waiting at its ${GATE_NAMES[meta.phase]} gate`, `are waiting at their ${GATE_NAMES[meta.phase]} gates`];
+  return meta ? ['is still running', 'are still running'] : ['has not started', 'have not started'];
 }
 
 // `runList` names where each unsettled candidate is. Judge now asks for the
 // report once two have settled and another has not; the report says which
 // it left out.
 export function evalsWaitingHtml(evals = {}, runList = []) {
-  const candidates = evals.candidates || [];
-  const total = candidates.length;
   const byIndex = new Map((evals.children || []).map(child => [child.index, child]));
-  const settledChild = child => Boolean(child?.settledAt || child?.state === 'failed');
-  const settled = candidates.filter(candidate => settledChild(byIndex.get(candidate.index))).length;
-  const out = candidates.filter(candidate => !settledChild(byIndex.get(candidate.index))).map(candidate => {
-    const id = byIndex.get(candidate.index)?.childRunId;
-    const run = id && runList.find(entry => entry.id === id);
-    return `${candidate.label || byIndex.get(candidate.index)?.label || 'A candidate'} ${unsettledReason(run?.meta)}`;
+  const candidates = (evals.candidates || []).map(candidate => {
+    const child = byIndex.get(candidate.index);
+    const { meta } = (child?.childRunId && runList.find(entry => entry.id === child.childRunId)) || {};
+    return { label: candidate.label || child?.label || 'A candidate', reason: unsettledReason(meta),
+      state: child?.state === 'failed' ? 'failed' : child?.settledAt ? 'done' : meta && !atOpenGate(meta) ? 'working' : 'waiting' };
   });
-  const early = evals.judgedEarly;
-  let title, detail;
-  if (evals.reportRequestedAt) {
-    title = 'Writing the comparison report';
-    detail = early ? `Judging the settled candidates now. It leaves out ${(early.leftOut || []).map(entry => entry.label).join(', ')}.`
-      : 'Every candidate has settled. The report appears here when it is ready.';
+  const out = candidates.filter(({ state }) => state === 'working' || state === 'waiting');
+  const settled = candidates.length - out.length;
+  let mark, title, detail;
+  const mix = evals.synthesis;
+  if (mix && !evals.reportRequestedAt && ['reviewing', 'ready'].includes(mix.state)) {
+    mark = '<span class="status-spinner" aria-hidden="true"></span>';
+    title = '<strong>Comparing the originals</strong>';
+    detail = 'The judge is choosing a starting point and which ideas to keep for the combined build.';
+  } else if (evals.reportRequestedAt) {
+    mark = '<span class="status-spinner" aria-hidden="true"></span>';
+    title = '<strong>Writing the comparison report</strong>';
+    detail = `${evals.judgedEarly ? `It leaves out ${listed((evals.judgedEarly.leftOut || []).map(entry => entry.label))}. ` : ''}It appears here when it is ready.`;
   } else {
-    title = 'Running candidates';
-    detail = `${settled} of ${total} settled.${out.length === 1 ? ` ${out[0]}.` : ' The comparison report appears here once all have.'}`;
+    mark = countedRing(state => candidates.filter(candidate => candidate.state === state).length);
+    title = `<strong>${settled} of ${candidates.length}</strong> candidates settled`;
+    detail = [...new Set(out.map(({ reason }) => reason[0]))].map(one => {
+      const those = out.filter(({ reason }) => reason[0] === one);
+      return `${listed(those.map(({ label }) => label))} ${those[0].reason[those.length > 1 ? 1 : 0]}.`;
+    }).join(' ') || 'The comparison report is next.';
   }
-  const judge = !evals.reportRequestedAt && settled >= 2 && out.length
-    ? `<orc-button class="evals-judge" variant="ghost" size="compact" data-evals-judge title="${esc(`Leaves out: ${out.join('; ')}`)}">Judge the ${settled} now</orc-button>` : '';
-  return `<div class="evals-waiting">
-    <div class="evals-waiting-text" role="status"><p class="evals-waiting-title"><span class="evals-spinner" aria-hidden="true"></span>${esc(title)}</p>
-    <p class="evals-note">${esc(detail)}</p></div>${judge}
-    <div class="evals-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-  </div>`;
+  if (mix?.state === 'waiting') detail += ' One combined build follows the originals.';
+  if (mix?.state === 'building' && !evals.reportRequestedAt) {
+    const lead = evals.candidates.find(row => row.index === mix.lead);
+    detail = [lead && `Combining ideas from the originals, starting with ${lead.label}.`, detail].filter(Boolean).join(' ');
+  }
+  if (mix?.state === 'skipped') detail = `Combined build skipped. ${mix.reason}`;
+  if (mix?.state === 'building' && evals.reportRequestedAt) {
+    title = '<strong>Comparing all candidates</strong>';
+    detail = 'The judge checks the same tests and criteria for every implementation.';
+  }
+  if (evals.reportRequestError && evals.reportRequestedAt) {
+    mark = '';
+    title = '<strong>Could not start the comparison</strong>';
+    detail = 'Ask for the report in Chat to try again.';
+  }
+  const judge = !mix && !evals.reportRequestedAt && settled >= 2 && out.length
+    ? `<orc-button class="evals-judge" variant="ghost" size="compact" data-evals-judge title="${esc(`Leaves out: ${out.map(({ label, reason }) => `${label} ${reason[0]}`).join('; ')}`)}">Judge the ${settled} now</orc-button>` : '';
+  return `<div class="wait-line evals-waiting">${mark}<div role="status"><p>${title}</p><p>${esc(detail)}</p></div>${judge}</div>`;
 }
 
 // A report's Diff size cell ("5 files, +2 / -9") as a file count and coloured
@@ -208,7 +231,7 @@ export function takeEvalsLead(root) {
 // One row per candidate: the report's row for it when there is one (matched
 // by its run link, else by a label no other candidate shares), then any
 // candidate the report left out, and any report row that names no candidate.
-function evalsBoardRows(scoreboard, evals, runList) {
+function evalsBoardRows(scoreboard, evals, runList, winner) {
   const children = evals.children || [];
   const candidates = new Map((evals.candidates || []).map(candidate => [candidate.index, candidate]));
   const labelOf = child => child.label || candidates.get(child.index)?.label || child.childRunId || 'A candidate';
@@ -225,26 +248,29 @@ function evalsBoardRows(scoreboard, evals, runList) {
     return { child, row };
   });
   for (const child of children) if (!taken.has(child.index)) rows.push({ child, row: null });
-  return rows.map(({ child, row }) => {
+  const entries = rows.map(({ child, row }) => {
+    const candidate = child && candidates.get(child.index);
+    const run = child?.childRunId ? runList.find(entry => entry.id === child.childRunId) : null;
     const cell = name => (row ? heads.indexOf(name) : -1);
     const score = row && cell('score') >= 0 ? evalsFigure('score', row.text[cell('score')]) : null;
     return {
       child, row,
       label: child ? labelOf(child) : row.label,
-      run: child?.childRunId ? runList.find(entry => entry.id === child.childRunId) : null,
-      ownPrompt: child ? candidates.get(child.index)?.prompt || '' : '',
+      run, model: candidate?.model || run?.meta?.launchModel, agent: candidate?.agent || run?.meta?.harness,
+      ownPrompt: candidate?.prompt || '',
       score,
+      isWinner: winner != null && child?.index === winner,
     };
   });
-}
-
-// The judge's winner first, since the verdict weighs more than the mean, then
-// by score in the report's order; a candidate with no score goes last.
-function rankEvalsRows(rows, winner) {
-  const order = new Map(rows.map((row, at) => [row, at]));
-  const isWinner = row => winner != null && row.child?.index === winner;
-  return rows.sort((a, b) => (isWinner(b) - isWinner(a))
-    || ((b.score ?? -1) - (a.score ?? -1)) || (order.get(a) - order.get(b)));
+  // The judge's winner leads even with a lower mean. A stable sort keeps report
+  // order within ties. A blank score has no place in the table.
+  entries.sort((a, b) => (b.isWinner - a.isWinner) || ((b.score ?? -1) - (a.score ?? -1)));
+  let place = 0;
+  entries.forEach((entry, at) => {
+    if (entry.score !== entries[at - 1]?.score) place = at + 1;
+    entry.place = entry.isWinner ? 1 : entry.score == null ? null : place;
+  });
+  return entries;
 }
 
 // The best (lowest) figure in a column, when two or more rows have one and
@@ -276,28 +302,24 @@ function evalsStateHtml(entry) {
 // other columns, with Outcome showing where each candidate is now. Pick as
 // winner sits on each row ready to ship, but the winner's own is in the
 // verdict above.
-export function evalsBoardHtml(scoreboard, evals, runList, verdict) {
-  const winner = verdict?.winner ?? null;
-  const rows = rankEvalsRows(evalsBoardRows(scoreboard, evals, runList), winner);
+export function evalsBoardHtml(scoreboard, evals, rows, verdict) {
   const heads = scoreboard?.heads || [];
   const lower = heads.map(head => head.toLowerCase());
   const columns = heads.map((head, at) => ({ head, name: lower[at], at }))
     .filter(column => !['candidate', 'score'].includes(column.name));
+  const common = verdict?.commonTests;
+  const checks = columns.find(column => column.name === 'checks');
+  if (common && checks) checks.head = 'Shared tests';
   if (!columns.some(column => column.name === 'outcome')) columns.unshift({ head: 'Outcome', name: 'outcome', at: -1 });
   const best = Object.fromEntries(LOWER_IS_BETTER.map(name => {
     const at = lower.indexOf(name);
     return [name, at < 0 ? null : bestOf(rows.map(entry => (entry.row ? evalsFigure(name, entry.row.text[at]) : null)))];
   }));
-  let rank = 0;
-  let last = null;
-  const body = rows.map((entry, at) => {
-    if (entry.score != null && entry.score !== last) rank = at + 1;
-    last = entry.score;
-    const isWinner = winner != null && entry.child?.index === winner;
-    const label = entry.label;
+  const body = rows.map(entry => {
+    const { isWinner, label } = entry;
     const name = entry.run ? `<a href="#${encodeURIComponent(entry.run.id)}">${esc(label)}</a>` : (entry.row ? entry.row.html[lower.indexOf('candidate')] : esc(label));
     const own = entry.ownPrompt ? `<span class="evals-detail evals-own-prompt" title="${esc(entry.ownPrompt)}">${esc(entry.ownPrompt)}</span>` : '';
-    const candidate = `<th scope="row"><span class="evals-rank">${entry.score == null ? '' : rank}</span>${name}`
+    const candidate = `<th scope="row"><span class="evals-rank">${entry.score == null ? '' : entry.place}</span>${name}`
       + `${isWinner ? '<span class="evals-winner-tag">Winner</span>' : ''}${own}</th>`;
     const score = entry.score == null
       ? `<td><span class="evals-unknown">${entry.row ? esc(entry.row.text[lower.indexOf('score')] || 'unknown') : 'Not judged'}</span></td>`
@@ -307,6 +329,11 @@ export function evalsBoardHtml(scoreboard, evals, runList, verdict) {
       if (column.name === 'outcome') {
         const now = evalsStateHtml(entry);
         return `<td class="evals-outcome">${now || (text ? entry.row.html[column.at] : '<span class="evals-unknown">—</span>')}</td>`;
+      }
+      if (common && column === checks) {
+        const result = common.find(item => item.index === entry.child?.index);
+        const summary = result?.ran && result.ran === result.total ? evalsChecksHtml(`${result.passed}/${result.ran}`) : null;
+        return `<td>${summary || '<span class="evals-unknown">Incomplete</span>'}</td>`;
       }
       if (!entry.row || column.at < 0) return '<td><span class="evals-unknown">—</span></td>';
       if (SPELLED_OUT_UNKNOWN.test(text)) return `<td><span class="evals-unknown">${esc(text)}</span></td>`;
@@ -324,17 +351,40 @@ export function evalsBoardHtml(scoreboard, evals, runList, verdict) {
     + `<tbody>${body}</tbody></table></div>`;
 }
 
-// The verdict: the winner as the heading, the judge's one reason, and Pick
-// as winner beside it, or Picked once it is.
-export function evalsVerdictHtml(verdict, evals, runList) {
-  const child = verdict.winner == null ? null : (evals.children || []).find(each => each.index === verdict.winner);
-  const label = child?.label || (evals.candidates || []).find(each => each.index === verdict.winner)?.label || child?.childRunId || 'A candidate';
-  const run = child?.childRunId && runList.find(entry => entry.id === child.childRunId);
-  const title = child ? `${label} wins` : 'No clear winner';
-  const actions = run ? `${evalsPickHtml(run, label, evals.pick, 'primary')}${atShip(run.meta) ? evalsShipLinkHtml(run, label) : ''}` : '';
-  return `<section class="evals-verdict" aria-labelledby="evals-verdict-title"><div>`
-    + `<h2 id="evals-verdict-title">${esc(title)}</h2><p>${esc(verdict.reason || '')}</p></div>`
-    + `${actions ? `<div class="evals-verdict-actions">${actions}</div>` : ''}</section>`;
+function winnerHeading(label) {
+  const split = label.indexOf(' · ');
+  const name = split < 0 ? esc(label)
+    : `<span class="evals-model-name">${esc(label.slice(0, split))}</span><span class="evals-separator"> · </span>${esc(label.slice(split + 3))}`;
+  return `${name} wins`;
+}
+
+export function evalsVerdictHtml(verdict, evals, rows, cancelOffer) {
+  const winner = rows.find(entry => entry.isWinner);
+  const { child, label, run } = winner || {};
+  const picked = child?.childRunId && evals.pick?.childRunId === child.childRunId;
+  let actions = run && !picked ? evalsPickHtml(run, label, evals.pick, 'primary') : '';
+  if (run && atShip(run.meta)) actions += evalsShipLinkHtml(run, label);
+  const count = cancelOffer?.others.length;
+  const keep = count && cancelOffer.winner.id !== child?.childRunId
+    ? `<p id="evals-keep">Orc will keep <strong>${esc(cancelOffer.winner.label)}</strong>.</p>` : '';
+  if (count) {
+    actions += `<orc-button class="danger" variant="ghost" size="compact" data-evals-cancel-others${keep ? ' aria-describedby="evals-keep"' : ''}>`
+      + `Cancel the other ${count === 1 ? 'candidate' : count}</orc-button>`;
+  }
+  const controls = actions ? `<div class="evals-verdict-actions">${actions}</div>` : '';
+  const reason = `<p>${esc(verdict.reason || '')}</p>${keep}`;
+  const title = `<h2 id="evals-verdict-title">${winner ? winnerHeading(label) : 'No clear winner'}</h2>`;
+  const section = '<section class="evals-verdict" aria-labelledby="evals-verdict-title">';
+  if (!winner) return `${section}<div>${title}${reason}</div>${controls}</section>`;
+
+  // Even without a Score column a named winner gets the top step.
+  const stands = rows.filter(entry => entry.child);
+  const status = picked ? `<span class="evals-picked">${TICK_ICON}Picked</span>` : '';
+  return `${section}<div class="evals-result">
+    <div class="evals-winner">${title}${status}</div>
+    ${evalsPodiumHtml(stands, winner)}
+    <div class="evals-reason">${reason}${controls}</div>
+  </div></section>`;
 }
 
 const DIMENSION_NAMES = { asked: 'Did what was asked', correctness: 'Correctness and proof', scope: 'Scope', quality: 'Code quality', ui: 'UI evidence' };
@@ -343,10 +393,9 @@ const evidenceOpen = new Map(); // parent run id -> "index:dimension"
 
 // The judge's 1 to 5 on each rubric dimension, in the board's order. Each
 // score is a button that opens the judge's line of evidence under its row.
-export function evalsScoresHtml(verdict, evals, runList, scoreboard, open = '') {
+export function evalsScoresHtml(verdict, ranked, open = '') {
   const judged = new Map((verdict.candidates || []).map(entry => [entry.index, entry.scores || {}]));
-  const rows = rankEvalsRows(evalsBoardRows(scoreboard, evals, runList), verdict.winner)
-    .filter(entry => entry.child && judged.has(entry.child.index));
+  const rows = ranked.filter(entry => entry.child && judged.has(entry.child.index));
   if (!rows.length) return '';
   const dims = Object.keys(DIMENSION_NAMES).filter(dim => rows.some(entry => judged.get(entry.child.index)[dim]));
   const numeric = dim => rows.map(entry => {
@@ -388,16 +437,21 @@ export function evalsScoresHtml(verdict, evals, runList, scoreboard, open = '') 
 function evalsLeadHtml(lead, run) {
   const evals = run.meta?.evals || {};
   const verdict = evals.verdict && typeof evals.verdict === 'object' ? evals.verdict : null;
+  const rows = evalsBoardRows(lead.scoreboard, evals, runs, verdict?.winner);
   const { title, summary } = lead.taken || {};
-  return `${title ? `<h1>${title}</h1>` : ''}${evals.prompt ? `<p class="evals-prompt">${esc(evals.prompt)}</p>` : ''}`
-    + `${verdict ? evalsVerdictHtml(verdict, evals, runs) : (summary ? `<p class="evals-summary">${summary}</p>` : '')}`
-    + evalsBoardHtml(lead.scoreboard, evals, runs, verdict)
-    + `${verdict ? evalsScoresHtml(verdict, evals, runs, lead.scoreboard, evidenceOpen.get(run.id)) : ''}`;
+  const heading = title ? `<h1>${title}</h1>` : '';
+  const top = publishedLocalEval(run.meta) ? `<div class="evals-heading">${heading}
+    <div class="evals-row-actions">${siteRunLinks(run.id, runs, 'evals-action')}
+      <orc-button variant="ghost" size="compact" data-evals-site="${esc(run.id)}">Make a site</orc-button></div></div>` : heading;
+  return `${top}${evals.prompt ? `<p class="evals-prompt">${esc(evals.prompt)}</p>` : ''}`
+    + `${verdict ? evalsVerdictHtml(verdict, evals, rows, evalsCancelOffer(run, runs)) : (summary ? `<p class="evals-summary">${summary}</p>` : '')}`
+    + evalsBoardHtml(lead.scoreboard, evals, rows, verdict)
+    + `${verdict ? evalsScoresHtml(verdict, rows, evidenceOpen.get(run.id)) : ''}`;
 }
 
 // What a repaint can focus again: the same score, pick, or link.
 function focusKey(element) {
-  for (const name of ['data-evals-score', 'data-evals-pick']) {
+  for (const name of ['data-evals-score', 'data-evals-pick', 'data-evals-cancel-others', 'data-evals-site']) {
     if (element.hasAttribute(name)) return `[${name}="${CSS.escape(element.getAttribute(name))}"]`;
   }
   return element.matches('a[href]') ? `a[href="${CSS.escape(element.getAttribute('href'))}"]` : '';
@@ -421,6 +475,7 @@ function paintEvalsLead(lead, run) {
   const below = scroller && lead.getBoundingClientRect().bottom < (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
   const height = lead.offsetHeight;
   lead.innerHTML = lead.dataset.html = html;
+  lead.syncIcons();
   if (below) scroller.scrollTop += lead.offsetHeight - height;
   // The heading and TL;DR come from the report, so their links get its treatment.
   resolveRelativeUrls(lead, run.id, EVALS_REPORT);
@@ -436,6 +491,7 @@ export function mountEvalsPage(run, host, onAction) {
   page.dataset.run = run.id;
   const [report, progress, candidates] = page.children;
   const lead = report.firstElementChild;
+  lead.syncIcons = bindModelIcons(lead);
   for (const part of [lead, progress, candidates]) part.addEventListener('click', onAction);
   lead.addEventListener('click', event => {
     const score = event.target.closest('[data-evals-score]');
@@ -639,14 +695,16 @@ export function evalsCompareHtml(parent, runList, choice, factsFor) {
   });
   if (!options.length) return '';
   const hasPatch = option => (option.run.files || []).some(file => file.path === 'diff.patch');
+  const winner = evals.children.find(child => child.index === evals.verdict?.winner);
   const selected = options.find(option => option.run.id === choice?.child)
+    || options.find(option => option.run.id === winner?.childRunId)
     || options.find(hasPatch) || options[0];
   const facts = factsFor(selected.run);
-  const view = choice?.view === 'shots' ? 'shots' : 'diff';
+  const view = choice?.view === 'diff' ? 'diff' : 'shots';
   const pick = `<orc-segmented class="evals-compare-pick" label="Candidate to compare" value="${esc(selected.run.id)}">${options.map(option =>
     `<button type="button" value="${esc(option.run.id)}"${hasPatch(option) ? '' : ' data-empty'}>${esc(option.label)}</button>`).join('')}</orc-segmented>`;
   const shotsLabel = facts.shots.length ? `Screenshots · ${facts.shots.length}` : 'Screenshots';
-  const tabs = `<orc-segmented class="evals-compare-view" label="Show" value="${view}"><button type="button" value="diff">Diff</button><button type="button" value="shots">${shotsLabel}</button></orc-segmented>`;
+  const tabs = `<orc-segmented class="evals-compare-view" label="Show" value="${view}"><button type="button" value="shots">${shotsLabel}</button><button type="button" value="diff">Diff</button></orc-segmented>`;
   const totals = facts.patch?.length ? evalsDiffHtml(`${facts.patch.length} files, +${facts.patch.reduce((sum, file) => sum + file.additions, 0)} / -${facts.patch.reduce((sum, file) => sum + file.deletions, 0)}`) : '';
   const checks = facts.checks ? evalsChecksHtml(`${facts.checks.passed}/${facts.checks.ran}`) : '';
   const summary = [totals, checks].filter(Boolean).join('<span aria-hidden="true">·</span>');

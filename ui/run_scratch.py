@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 import re
 import stat
-from contextlib import contextmanager, ExitStack
 
 import headless_session
+from safe_files import regular
 
 
 def private(path, create=False):
@@ -25,24 +25,6 @@ def folder(runs, name, create=False):
         raise ValueError("invalid run id")
     base = private(runs.parent / "scratch", create)
     return private(base / name, create)
-
-
-@contextmanager
-def regular(root, relative):
-    path = Path(relative)
-    if path.is_absolute() or not path.parts or ".." in path.parts:
-        raise ValueError("expected a relative file path")
-    with ExitStack() as stack:
-        parent = None
-        for part in (root, *path.parts[:-1]):
-            parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            stack.callback(os.close, parent)
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        handle = stack.enter_context(os.fdopen(fd, "rb"))
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("expected a regular file with no links")
-        yield parent, path.name, handle
 
 
 def stamp(info):

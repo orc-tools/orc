@@ -17,6 +17,7 @@ export const SHORTCUT_GROUPS = {
     { id: 'previous-laptop', label: 'Switch to the previous computer', keys: ['Mod+L'] },
     { id: 'next-run', label: 'Open the next run in the sidebar', keys: ['Mod+Alt+ArrowDown'] },
     { id: 'previous-run', label: 'Open the previous run in the sidebar', keys: ['Mod+Alt+ArrowUp'] },
+    { id: 'next-needs-you', label: 'Open the next run that needs you', note: 'The one that has waited longest comes first.', keys: ['Mod+Alt+ArrowRight'] },
   ],
   Workspace: [
     { id: 'settings', label: 'Open or close Settings', keys: ['Meta+,', 'Ctrl+,'], menu: 'settings' },
@@ -24,6 +25,7 @@ export const SHORTCUT_GROUPS = {
     { id: 'terminal', label: 'Show or hide the terminal', note: 'Outside a run it opens the project’s root.', keys: ['Meta+J', 'Ctrl+J'], menu: 'terminal' },
     { id: 'switch-project', label: 'Switch project', keys: ['Mod+P'], menu: 'switchProject' },
     { id: 'side-panel', label: 'Show or hide the side panel', note: 'Works when a run is open.', keys: ['Mod+B'], menu: 'sidePanel', scope: 'run' },
+    { id: 'give-feedback', label: 'Give Orc feedback', note: 'Point at part of Orc and say what is off. On a phone it opens the form.', keys: ['Shift+Mod+G'] },
   ],
   Chat: [
     { id: 'dictation', label: 'Start or stop dictation', keys: ['Mod+D'], menu: 'dictation' },
@@ -31,13 +33,21 @@ export const SHORTCUT_GROUPS = {
     { id: 'model-picker', label: 'Choose a model', keys: ['Mod+M'], menu: 'modelPicker' },
   ],
   Composer: [
-    { id: 'build-mode', label: 'Switch between Plan and Build', keys: ['Mod+B'], scope: 'composer' },
+    { id: 'build-mode', label: 'Open or close the Build menu', keys: ['Mod+B'], scope: 'composer' },
     { id: 'fast-mode', label: 'Turn Fast mode on or off', keys: ['Shift+Mod+F'], menu: 'fastMode' },
     { id: 'effort-down', label: 'Lower the effort', keys: ['Mod+['] },
     { id: 'effort-up', label: 'Raise the effort', keys: ['Mod+]'] },
-    { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in the new-run composer and a run’s Chat.', keys: ['Mod+S'] },
+    { id: 'auto-merge', label: 'Turn Ship when done on or off', note: 'Works in a run’s Chat. In the new-run composer it switches between Build and Build & ship.', keys: ['Mod+S'] },
   ],
 };
+
+// The desktop app opens Orc in several windows, on either platform. A browser
+// has its own, so there these shortcuts are not Orc's to offer.
+export const desktopWindowBridge = () => globalThis.window?.orcNativeWindow || globalThis.window?.webkit?.messageHandlers?.orcWindow || null;
+if (desktopWindowBridge()) SHORTCUT_GROUPS.Windows = [
+  { id: 'new-window', label: 'Open a new window', keys: ['Shift+Mod+N'], menu: 'newWindow' },
+  { id: 'next-window', label: 'Go to the next window', keys: ['Mod+`'], menu: 'nextWindow' },
+];
 
 const globalCommands = (globalThis.ORC_APP_PLUGINS?.plugins || []).flatMap(plugin => plugin.catalogShortcuts || []);
 if (globalCommands.length) SHORTCUT_GROUPS['Any app'] = globalCommands;
@@ -57,8 +67,8 @@ for (const [key, does] of [['C', 'copies'], ['V', 'pastes'], ['X', 'cuts'], ['A'
   SHORTCUT_RESERVED[`Meta+${key}`] = does;
   SHORTCUT_RESERVED[`Ctrl+${key}`] = does;
 }
-SHORTCUT_RESERVED['Shift+Meta+Z'] = 'redoes';
-for (let digit = 1; digit <= 9; digit++) SHORTCUT_RESERVED[`Meta+${digit}`] = 'picks a terminal tab or model';
+for (const redo of ['Shift+Meta+Z', 'Ctrl+Shift+Z', 'Ctrl+Y']) SHORTCUT_RESERVED[redo] = 'redoes';
+for (let digit = 1; digit <= 9; digit++) SHORTCUT_RESERVED[`Meta+${digit}`] = 'picks a terminal tab, model or computer';
 
 const SHORTCUT_CODE_KEYS = {
   Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']',
@@ -112,11 +122,12 @@ export function shortcutKeyLabel(text) {
     .filter(Boolean).join('+');
 }
 
-// A list that picks its rows by number, as the model picker and the
-// Orchestrate card do: ⌘1–⌘9 on a Mac, Ctrl+1–9 elsewhere. Returns the
+// A list that picks its rows by number, as the model picker, the Orchestrate
+// card and the computer menu do: ⌘1–⌘9 on a Mac, Ctrl+1–9 elsewhere. A Mac
+// takes Ctrl too, since a browser tab keeps ⌘1–⌘9 for itself. Returns the
 // zero-based row the event names, or -1.
 export function numberPickIndex(event) {
-  const held = SHORTCUT_IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const held = event.ctrlKey ? !event.metaKey : SHORTCUT_IS_MAC && event.metaKey;
   if (!held || event.altKey || event.shiftKey || !/^[1-9]$/.test(event.key)) return -1;
   return Number(event.key) - 1;
 }
@@ -165,13 +176,19 @@ export function shortcutCommand(id) {
   return SHORTCUT_COMMANDS.find(command => command.id === id) || null;
 }
 
+// Whether one press could reach both commands. Two that work in different
+// places, such as a run and the composer, may hold the same key.
+const shortcutsOverlap = (a, b) => !a?.scope || !b?.scope || a.scope === 'global' || b.scope === 'global' || a.scope === b.scope;
+
+// A default gives way to a key the user has already given to another command,
+// so a command added later never takes it.
 export function shortcutKeys(id) {
   const command = shortcutCommand(id);
   if (!command) return [];
   if (!(id in shortcutOverrides)) {
-    const defaults = command.keys.map(shortcutCanonical);
-    if (id === 'switch-computer') return defaults.filter(key => !Object.values(shortcutOverrides).includes(key));
-    return defaults;
+    const taken = Object.keys(shortcutOverrides).filter(other => shortcutsOverlap(command, shortcutCommand(other)))
+      .map(other => shortcutOverrides[other]);
+    return command.keys.map(shortcutCanonical).filter(key => !taken.includes(key));
   }
   return shortcutOverrides[id] === false ? [] : [shortcutOverrides[id]];
 }
@@ -248,8 +265,7 @@ export function shortcutProblem(id, text) {
   if (current?.scope === 'global' && !globalShortcutCode(combo.key)) {
     return 'Use a letter, number, Space or F1–F12 for a global shortcut.';
   }
-  const clash = SHORTCUT_COMMANDS.find(command => command.id !== id
-    && (!current?.scope || !command.scope || current.scope === 'global' || command.scope === 'global' || current.scope === command.scope)
+  const clash = SHORTCUT_COMMANDS.find(command => command.id !== id && shortcutsOverlap(current, command)
     && shortcutKeys(command.id).includes(canonical));
   return clash ? `${label} is already used by ${clash.label}.` : '';
 }

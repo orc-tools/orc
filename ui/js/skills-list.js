@@ -25,7 +25,7 @@ export function skillTagsHtml(skill, { scopeTag = false } = {}) {
     `<span class="skills-tag${badge.tone ? ` is-${badge.tone}` : ''}">${esc(badge.label)}</span>`,
     scopeTag && skill.scope === 'project' ? '<span class="skills-tag">Project</span>' : '',
     skill.targetMode === 'custom' ? '<span class="skills-tag">Custom targets</span>' : '',
-    source.locallyModified ? '<span class="skills-tag" title="SKILL.md has local edits in Orc; Sync all skips its update to protect your changes">Local edits</span>' : '',
+    source.locallyModified ? '<span class="skills-tag" title="SKILL.md has local edits in Orc; Merv asks before an update replaces them">Local edits</span>' : '',
     source.updateAvailable ? `<span class="skills-tag is-update" title="${esc(source.remoteSummary || 'Upstream update ready')}">Update ready</span>` : '',
   ].join('');
 }
@@ -100,7 +100,7 @@ function actionHtml(skill, { manage, busyKey, ignoredRow }) {
   const meta = tidyMeta(skill);
   if (!meta) return '';
   const busy = busyKey === `tidy:${skill.slug}`;
-  return `<button type="button" class="settings-btn-inline skills-row-btn" data-act="tidy" data-slug="${esc(skill.slug)}" data-kind="${esc(meta.kind)}" aria-label="${esc(`${meta.button} ${name}`)}" ${busy || busyKey === 'sync-all' ? 'disabled' : ''}>${busy ? 'Working…' : esc(meta.button)}</button><button type="button" class="skills-link-btn" data-act="ignore" data-slug="${esc(skill.slug)}" data-ignored="1" aria-label="${esc(`Ignore ${name}`)}" ${ignoring}>Ignore</button>`;
+  return `<button type="button" class="settings-btn-inline skills-row-btn" data-act="tidy" data-slug="${esc(skill.slug)}" data-kind="${esc(meta.kind)}" aria-label="${esc(`${meta.button} ${name}`)}" ${busy || busyKey === 'wizard' ? 'disabled' : ''}>${busy ? 'Working…' : esc(meta.button)}</button><button type="button" class="skills-link-btn" data-act="ignore" data-slug="${esc(skill.slug)}" data-ignored="1" aria-label="${esc(`Ignore ${name}`)}" ${ignoring}>Ignore</button>`;
 }
 
 // The whole row opens the skill, and its name is the link the keyboard

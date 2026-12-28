@@ -44,6 +44,9 @@
 ::-webkit-scrollbar-corner { background: transparent; }
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
 :hover, :focus-within { scrollbar-color: var(--muted) transparent; }
+/* The shell scrolls its panes, never the document. Changing this inherited
+   property on html when focus enters Chat restyles the whole run history. */
+:root[data-nav-position] { scrollbar-color: auto; }
 @media (hover: none) {
   ::-webkit-scrollbar-thumb { background-color: var(--muted); }
   * { scrollbar-color: var(--muted) transparent; }
@@ -57,7 +60,12 @@
 [hidden] { display: none !important; }
 /* Settings → Themes → Disable animations (ui/js/motion.js). A near-zero
    duration rather than none, so code waiting on animationend or
-   transitionend still hears it. */
+   transitionend still hears it. Don't give every other element a transition
+   on 'all': even one frame of stale visibility can prevent focus. Let any
+   explicit transition win over this default. */
+:where(:root[data-animations-off]) *, :where(:root[data-animations-off]) *::before, :where(:root[data-animations-off]) *::after {
+  transition-property: none;
+}
 :root[data-animations-off] *, :root[data-animations-off] *::before, :root[data-animations-off] *::after {
   animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
   transition-duration: .01ms !important; transition-delay: 0s !important; scroll-behavior: auto !important;
@@ -121,12 +129,17 @@ body {
   }
 }
 
-/* A busy button's turning ring before its label: Plan's Start work and Merge,
-   and the pull requests plugin's review steps. It lives here, in a core sheet,
-   because plan-page.css loads only when Plan opens. */
-.plan-start-ring {
-  display: inline-block; flex: none; width: 9px; height: 9px; margin-right: 7px; vertical-align: -1px;
-  border-radius: 999px; border: 1.5px solid currentColor; border-right-color: transparent;
-  animation: pending-spin 900ms linear infinite;
-}
-@media (prefers-reduced-motion: reduce) { .plan-start-ring { animation: none; } }
+/* A wait with a line under it: its mark, what Orc is doing, then the rest. */
+.wait-line { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; }
+.wait-line > .status-spinner { width: 20px; height: 20px; }
+.wait-line > div > p { margin: 0; padding: 0; color: var(--text); font-size: 14px; line-height: 20px; }
+.wait-line > div > p + p { margin-top: 2px; color: var(--muted-strong); font-size: 13px; }
+.wait-line strong { color: var(--heading); font-weight: 600; }
+/* A ring with a piece per job (counted-ring.js): green is done, the accent is
+   running, grey waits. */
+.counted-ring { display: grid; flex: none; }
+.counted-ring > svg { grid-area: 1 / 1; fill: none; stroke: color-mix(in srgb, var(--muted) 70%, var(--bg)); stroke-width: 3.2; stroke-linecap: round; }
+.counted-ring .is-done { stroke: var(--green); }
+.counted-ring .is-working { stroke: var(--accent); }
+.counted-ring .is-failed { stroke: var(--red); }
+@media (prefers-reduced-motion: no-preference) { .counted-ring > .is-live { animation: dot-pulse 1.8s ease-in-out infinite; } }

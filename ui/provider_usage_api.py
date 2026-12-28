@@ -1,8 +1,13 @@
 """Provider usage routes and saved per-account settings."""
+import hashlib
 import json
+import re
+import time
 from urllib.parse import parse_qs
 
 import manual_resets
+import peer_link
+import peer_view
 import provider_usage
 
 
@@ -37,7 +42,8 @@ def hidden_usage(config):
 class Service:
     def __init__(self, *, read_config, config_guard, write_config, plugin_usage, name_usage,
                  auto_reset, preview, may_mutate, claude_auto_reset=None,
-                 tickets=None, reminders_on=None, open_terminal=None):
+                 tickets=None, reminders_on=None, open_terminal=None, link=None):
+        self.link = link
         self.read_config = read_config
         self.config_guard = config_guard
         self.write_config = write_config
@@ -50,6 +56,7 @@ class Service:
         self.tickets = tickets
         self.reminders_on = reminders_on
         self.open_terminal = open_terminal
+        self._last_usage = None
 
     def save_plan_renewal_day(self, account, day):
         """Save or clear (None) one account's manual renewal day in config.json,
@@ -131,6 +138,67 @@ class Service:
         row = {"provider": provider, **({"account": folder} if folder else {})}
         self.name_usage([row])
         return row.get("name", "")
+
+    def _record_celebration(self, digest, attempt):
+        owner = hashlib.sha256(attempt.encode()).hexdigest()
+        with self.config_guard():
+            config, _, error = self.read_config()
+            if error:
+                raise OSError("config.json could not be read")
+            ui = config.get("ui") if isinstance(config.get("ui"), dict) else {}
+            claims = ui.get("resetCelebrations")
+            claims = dict(claims) if isinstance(claims, dict) else {}
+            if digest in claims:
+                return claims[digest] == owner
+            claims[digest] = owner
+            ui = {**ui, "resetCelebrations": dict(list(claims.items())[-100:])}
+            _, error = self.write_config({**config, "ui": ui})
+            if error:
+                raise OSError(error)
+            return True
+
+    def _claim_celebration(self, digest, attempt):
+        link = self.link
+        peers = link.peers() if link and not link.turned_off() else []
+        if not peers:
+            return self._record_celebration(digest, attempt)
+        # Choose from the whole group, including sleeping computers. Changing the
+        # owner on disconnect lets both sides win while they cannot see each other.
+        here = link.own_fingerprint()
+        owner = min([here, *(peer["fingerprint"] for peer in peers)])
+        if owner == here:
+            return self._record_celebration(digest, attempt)
+        if not link.is_online(owner):
+            raise OSError("Waiting for the linked computer")
+        try:
+            status, result = link.orc_request(
+                "POST", "/api/provider-usage/celebration", {"digest": digest, "attempt": attempt},
+                timeout=3, fingerprint=owner)
+        except peer_link.LinkError as error:
+            raise OSError("Waiting for the linked computer") from error
+        if status != 200 or not isinstance(result, dict) or not isinstance(result.get("play"), bool):
+            raise OSError("Could not check the other computer")
+        return result["play"]
+
+    def post_celebration(self, handler):
+        if self.preview():
+            return handler.send_body(b'{"play": true}', "application/json")
+        data = handler.read_json_object(2048) or {}
+        attempt = data.get("attempt")
+        if not isinstance(attempt, str) or not re.fullmatch("[0-9a-f]{32}", attempt):
+            return handler.json_error(400, "Invalid celebration attempt.")
+        try:
+            if set(data) == {"event", "attempt"} and isinstance(data["event"], str) and data["event"]:
+                digest = hashlib.sha256(data["event"].encode()).hexdigest()
+                play = self._claim_celebration(digest, attempt)
+            elif (set(data) == {"digest", "attempt"} and isinstance(data["digest"], str)
+                  and re.fullmatch("[0-9a-f]{64}", data["digest"])):
+                play = self._record_celebration(data["digest"], attempt)
+            else:
+                return handler.json_error(400, "Invalid celebration.")
+        except OSError:
+            return handler.json_error(503, "Could not check this celebration.")
+        return handler.send_body(json.dumps({"play": play}).encode(), "application/json")
 
     def post_manual_resets(self, handler):
         data = handler.read_json_object(1024)
@@ -246,6 +314,17 @@ class Service:
         if path != "/api/provider-usage":
             return False
         query = parse_qs(handler.path.partition("?")[2])
+        # Returning to this computer has no view proxy. Keep its last reply in
+        # memory for the sidebar, without extending the provider probe caches.
+        started = time.monotonic()
+        login = provider_usage.login_revision
+        saved = self._last_usage
+        if (not query and handler.headers.get(peer_view.ARRIVAL_HEADER) == "1"
+                and handler.headers.get(peer_view.REFRESH_HEADER) != "1" and saved
+                and saved[1] is login and started - saved[0] <= peer_view.SWR_MAX_AGE_S):
+            handler._respond(200, saved[2], "application/json",
+                             {peer_view.STALE_HEADER: "1", "Cache-Control": "no-store"})
+            return True
         config = self.read_config()[0]
         # Asked per request, not from the runtime's context, so a server
         # whose runs folder moved after start never asks plugins to go online.
@@ -265,7 +344,10 @@ class Service:
                  "codexAutoReset": reset.status() if reset else None,
                  "codexAutoResets": reset.statuses() if reset else {},
                  "claudeAutoResets": claude_reset.statuses() if claude_reset else {}}
-        handler.send_body(json.dumps(usage).encode(), "application/json")
+        body = json.dumps(usage).encode()
+        if not self._last_usage or started >= self._last_usage[0]:
+            self._last_usage = (started, login, body)
+        handler.send_body(body, "application/json")
         return True
 
     def post(self, handler, path):
@@ -279,6 +361,7 @@ class Service:
         return True
 
     POST = {
+        "/api/provider-usage/celebration": post_celebration,
         "/api/provider-usage/auto-reset": post_codex_auto_reset,
         "/api/provider-usage/redeem-reset": post_provider_reset,
         "/api/provider-usage/renewal-day": post_plan_renewal_day,

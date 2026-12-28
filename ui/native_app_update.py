@@ -101,7 +101,7 @@ def stop_viewer(release_root):
         pass
 
 
-def reconcile(runtime, restart=False):
+def reconcile(runtime, restart=False, foreground=False):
     promoted = (runtime / "current/Orc.app/Contents/MacOS/Orc").resolve(strict=True)
     expected = digest(promoted)
     repair_launch_services(promoted.parents[2])
@@ -145,8 +145,8 @@ def reconcile(runtime, restart=False):
     stop_viewer(promoted.parents[3])
     # Opening before exit would trigger Orc's single-instance guard and keep
     # the old binary. An automatic install passes -g so a merge never steals
-    # focus; a hand-run install brings the fresh app forward.
-    background = [] if restart else ["-g"]
+    # focus; a hand-run install or Update now brings the fresh app forward.
+    background = [] if restart or foreground else ["-g"]
     subprocess.run(["/usr/bin/open", *background, str(promoted.parents[2])], check=True)
     return len(stopped)
 
@@ -159,7 +159,7 @@ def main(argv=sys.argv, environ=os.environ, platform=sys.platform):
         return 0
     try:
         restart = argv[2:] == ["--restart"]
-        count = reconcile(runtime, restart=restart)
+        count = reconcile(runtime, restart=restart, foreground=argv[2:] == ["--foreground"])
         if count:
             print("restarted Orc.app to load the promoted release")
         elif restart:

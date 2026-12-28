@@ -1,6 +1,7 @@
 """HTTP routes and background update checker for Orc's Skills tab."""
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import skills_store
 PREFIX = "/api/skills-manager"
 BODY_LIMIT = 2 * skills_store.SKILL_MD_MAX_BYTES + 32 * 1024
 SKILL_FILE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)/files/(.+)")
-SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore|/ignore|/tidy|/keep)?")
+SKILL_ROUTE_RE = re.compile(r"/api/skills-manager/skills/([a-z0-9._-]+)(/sync|/update|/configure|/markdown|/delete|/restore|/ignore|/tidy|/keep|/answer)?")
 
 
 def _only(data: dict, *allowed: str) -> None:
@@ -113,13 +114,19 @@ class Service:
                 self._store_key = key
             return self._store
 
-    def run_update_check(self, *, slug: str | None = None) -> dict:
+    @contextlib.contextmanager
+    def _reading_sources(self):
+        """One check or update at a time, and no shutdown in the middle of it."""
         with self._check_lock:
             self._checking = True
             try:
-                return self.store().check_updates(slug=slug, allow_network=self.allow_network)
+                yield
             finally:
                 self._checking = False
+
+    def run_update_check(self, *, slug: str | None = None) -> dict:
+        with self._reading_sources():
+            return self.store().check_updates(slug=slug, allow_network=self.allow_network)
 
     def _decorate_snapshot(self, payload: dict, handler) -> dict:
         store = self.store()
@@ -134,7 +141,7 @@ class Service:
         if not (path == PREFIX or path.startswith(PREFIX + "/")) or method not in ("GET", "POST"):
             return False
         if method == "POST" and not _can_manage(handler):
-            handler.json_error(403, "Manage skills in Orc on this Mac.", False)
+            handler.json_error(403, "Manage skills on the computer running Orc.", False)
             return True
 
         try:
@@ -207,16 +214,12 @@ class Service:
         if path == PREFIX + "/sync-all":
             _only(data, "strategy", "revision")
             strategy = data.get("strategy") or "tidy"
-            with self._check_lock:
-                self._checking = True
-                try:
-                    result = store.sync_all(
-                        strategy=strategy,
-                        expected_revision=data.get("revision"),
-                        allow_network=self.allow_network,
-                    )
-                finally:
-                    self._checking = False
+            with self._reading_sources():
+                result = store.sync_all(
+                    strategy=strategy,
+                    expected_revision=data.get("revision"),
+                    allow_network=self.allow_network,
+                )
             return 200, self._decorate_snapshot(result, handler)
 
         if path == PREFIX + "/undo":
@@ -231,12 +234,8 @@ class Service:
 
         if path == PREFIX + "/update-all":
             _only(data)
-            with self._check_lock:
-                self._checking = True
-                try:
-                    result = store.update_all(allow_network=self.allow_network)
-                finally:
-                    self._checking = False
+            with self._reading_sources():
+                result = store.update_all(allow_network=self.allow_network)
             return 200, self._decorate_snapshot(result, handler)
 
         if path == PREFIX + "/settings":
@@ -267,16 +266,12 @@ class Service:
 
         if action == "/update":
             _only(data, "revision")
-            with self._check_lock:
-                self._checking = True
-                try:
-                    result = store.update_skill(
-                        slug,
-                        allow_network=self.allow_network,
-                        expected_revision=data.get("revision"),
-                    )
-                finally:
-                    self._checking = False
+            with self._reading_sources():
+                result = store.update_skill(
+                    slug,
+                    allow_network=self.allow_network,
+                    expected_revision=data.get("revision"),
+                )
             return 200, self._decorate_snapshot(result, handler)
 
         if action == "/configure":
@@ -324,17 +319,25 @@ class Service:
 
         if action == "/tidy":
             _only(data, "kind", "revision")
-            with self._check_lock:
-                self._checking = True
-                try:
-                    result = store.tidy_skill(
-                        slug,
-                        kind=data.get("kind"),
-                        allow_network=self.allow_network,
-                        expected_revision=data.get("revision"),
-                    )
-                finally:
-                    self._checking = False
+            with self._reading_sources():
+                result = store.tidy_skill(
+                    slug,
+                    kind=data.get("kind"),
+                    allow_network=self.allow_network,
+                    expected_revision=data.get("revision"),
+                )
+            return 200, self._decorate_snapshot(result, handler)
+
+        if action == "/answer":
+            _only(data, "answer", "digest", "revision")
+            with self._reading_sources():
+                result = store.answer_skill(
+                    slug,
+                    data.get("answer"),
+                    digest=data.get("digest"),
+                    allow_network=self.allow_network,
+                    expected_revision=data.get("revision"),
+                )
             return 200, self._decorate_snapshot(result, handler)
 
         if action == "/keep":

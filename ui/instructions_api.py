@@ -1,6 +1,7 @@
 """The Instructions routes. They answer Orc on the host Mac and a signed-in
 paired browser, which read and edit the host's files. An MCP client or bot is
 an agent and is refused, as is a browser that has not signed in."""
+import contextlib
 import json
 from pathlib import Path
 import threading
@@ -10,7 +11,7 @@ import instructions_store
 
 PREFIX = '/api/instructions'
 # JSON escaping can more than double a legal 256 KB text.
-BODY_LIMIT = 2 * instructions_store.MAX_BYTES + 32 * 1024
+BODY_LIMIT = 6 * instructions_store.MAX_BYTES + 32 * 1024
 InstructionsError = instructions_store.InstructionsError
 FORBIDDEN = 'Manage instructions from Orc on the host or a signed-in paired device.'
 
@@ -39,7 +40,8 @@ def _send(handler, status, payload):
 
 
 class Service:
-    def __init__(self, home=None, config_dir=None):
+    def __init__(self, home=None, config_dir=None, connection=lambda: None):
+        self.connection = connection
         self._home = home if home is not None else Path.home
         self._config_dir = config_dir
         self.busy = threading.Lock()
@@ -58,14 +60,28 @@ class Service:
             _send(handler, 403, {'error': FORBIDDEN, 'code': 'forbidden'})
             return True
         try:
-            if method == 'GET':
-                payload = self.get(handler, path)
-            else:
+            data = None
+            if method == 'POST':
                 data = handler.read_json_object(BODY_LIMIT)
                 if data is None:
                     raise instructions_store.invalid('Send a JSON object.')
-                with self.busy:
-                    payload = self.post(path, data)
+            connection = self.connection()
+            with self.busy, connection.lock if connection else contextlib.nullcontext():
+                store = connection.store() if connection else self.store()
+                if method == 'GET':
+                    payload = self.get(handler, path, store)
+                else:
+                    if connection and _is_signed_in(handler) and data.pop('scope', 'local') != connection.scope:
+                        raise InstructionsError(409, 'stale', 'The signed-in account changed. Reload Instructions.')
+                    payload = self.post(path, data, store)
+                    if connection and path in (PREFIX + '/main', PREFIX + '/adopt'):
+                        if connection.status().get('enabled'):
+                            with contextlib.suppress(OSError):
+                                connection.account.sync.schedule_push()
+                if connection and 'main' in payload:
+                    payload['scope'] = connection.scope
+                    if getattr(handler, '_host_owner', lambda: False)() and connection.status().get('review'):
+                        payload['needsReview'] = True
             status = 200
         except InstructionsError as error:
             status, payload = error.status, error.payload()
@@ -75,8 +91,7 @@ class Service:
         _send(handler, status, payload)
         return True
 
-    def get(self, handler, path):
-        store = self.store()
+    def get(self, handler, path, store):
         if path == PREFIX:
             return store.snapshot()
         if path == PREFIX + '/target':
@@ -87,8 +102,7 @@ class Service:
             return store.target_detail(identifier)
         raise instructions_store.not_found('Not found.')
 
-    def post(self, path, data):
-        store = self.store()
+    def post(self, path, data, store):
         if path == PREFIX + '/main':
             _only(data, 'text', 'baseDigest', 'revision')
             if 'baseDigest' not in data:

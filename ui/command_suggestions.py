@@ -14,11 +14,16 @@ import os
 from pathlib import Path
 import re
 
+import cloudflare_builds
+
 README_NAMES = ("README.md", "readme.md", "Readme.md", "README.markdown", "README")
 MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
 DEV_SCRIPTS = ("dev:serve", "dev", "start")
 DEPLOY_SCRIPTS = ("bin/deploy", "script/deploy", "scripts/deploy.sh",
                   "tools/deploy.sh", "deploy.sh")
+DEPLOY_TASKS = ("deploy", "deploy:prod", "deploy:production", "deploy:site")
+HOST_FILES = (("vercel.json", "Vercel"), ("netlify.toml", "Netlify"), ("fly.toml", "Fly.io"))
+WORKFLOW_DEPLOY = re.compile(r"deploy|wrangler|vercel|netlify|flyctl", re.I)
 # Prefer the most specific lockfile when a project keeps several.
 RUNNERS = (("bun.lock", "bun"), ("bun.lockb", "bun"),
            ("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"),
@@ -123,6 +128,69 @@ def dev_command(repo: Path) -> dict | None:
     return make_command(repo, "dev") or readme_dev(repo)
 
 
+def hosting(repo: Path) -> dict | None:
+    """The host a project's own config files name: ``{provider, config}``."""
+    wrangler = cloudflare_builds.find_wrangler(repo)
+    if wrangler:
+        return {"provider": "Cloudflare", "config": os.path.relpath(wrangler["path"], repo),
+                "worker": wrangler["name"], "missingDatabases": wrangler["missingDatabases"]}
+    return next(({"provider": provider, "config": name} for name, provider in HOST_FILES
+                 if (repo / name).is_file()), None)
+
+
+def deploys_from_github(repo: Path) -> bool:
+    """Whether one of the project's GitHub workflows looks like it deploys."""
+    for path in (repo / ".github/workflows").glob("*.y*ml"):
+        try:
+            if WORKFLOW_DEPLOY.search(path.read_text(errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def worker_commands(repo: Path, folder: Path) -> dict:
+    """Describe a Worker build without evaluating the project's publish script.
+
+    A root package may build several apps. Follow the build named by its
+    deploy script and leave the single upload to the plugin.
+    """
+    folders = list(dict.fromkeys((folder, repo)))
+    package = next((path for path in folders if (path / "package.json").is_file()), repo)
+    locks = next((path for path in folders for lock, _ in RUNNERS if (path / lock).is_file()), package)
+    manager = runner(locks)
+    scripts = package_scripts(package)
+    deploy = next((name for name in DEPLOY_TASKS if isinstance(scripts.get(name), str)), None)
+    build = next((name for name in ("build:" + folder.name, "build")
+                  if re.fullmatch(r"build(?::[\w.-]+)?", name)
+                  and isinstance(scripts.get(name), str) and scripts[name].strip()), None)
+    problem = None
+    if deploy:
+        steps = [step.strip() for step in scripts[deploy].split("&&")]
+        match = re.fullmatch(r"(npm|pnpm|yarn|bun) (?:run )?(build(?::[\w.-]+)?)", steps[0])
+        if match:
+            steps.pop(0)
+            build = match[2]
+            if match[1] != manager or not isinstance(scripts.get(build), str) or not scripts[build].strip():
+                problem = "Check the build task and package manager in package.json."
+        relative = folder.relative_to(package).as_posix()
+        if steps and steps[0] in ("cd " + relative, "cd ./" + relative):
+            steps.pop(0)
+            relative = "."
+        if (len(steps) != 1 or not re.fullmatch(r"(?:npx |pnpm exec |bunx |yarn )?wrangler deploy"
+                                               + (r" --cwd (?:\./)?" + re.escape(relative) if relative != "." else ""),
+                                               steps[0])
+                or "pre" + deploy in scripts or "post" + deploy in scripts):
+            problem = "Review the custom deploy steps in package.json before using the plugin."
+    if build and any(WORKFLOW_DEPLOY.search(str(scripts.get(prefix + build, "")))
+                     for prefix in ("", "pre", "post")):
+        problem = "The build may already publish. Check the build script first."
+    def command(task):
+        return f"{manager} run {task}" if task else None
+    return {"package": package, "locks": locks, "runner": manager, "script": build,
+            "build": command(build), "deploy": command(deploy), "problem": problem}
+
+
 def deploy_command(repo: Path, *, cloudflare_covered: bool = False) -> dict | None:
     """Suggest a merge command only if it would not duplicate a Cloudflare deploy.
 
@@ -131,7 +199,7 @@ def deploy_command(repo: Path, *, cloudflare_covered: bool = False) -> dict | No
     if cloudflare_covered:
         return None
     scripts = package_scripts(repo)
-    for script in ("deploy", "deploy:prod", "deploy:production"):
+    for script in DEPLOY_TASKS:
         if isinstance(scripts.get(script), str):
             return {"command": "%s run %s" % (runner(repo), script), "source": "package.json"}
     make = make_command(repo, "deploy")

@@ -16,7 +16,10 @@ the run's meta.json with a queued `deploy` record. orc-ui's watcher then calls
   and an exit-code file into the leading run's folder, so an orc-ui restart
   mid-deploy picks the result up again;
 - clears an earlier failed deploy of the same project once a later one
-  succeeds, since that deploy shipped its merge too.
+  succeeds, since that deploy shipped its merge too;
+- lets only the newest failed deploy of a project ask for the user: each
+  earlier one is dismissed and names it (`supersededBy`), and asks again if
+  that newest run is reopened or deleted.
 
 A failed deploy the user dismissed (a newer run will ship it anyway) stays
 failed, so its card keeps its log and Retry deploy, but it stops holding the
@@ -38,7 +41,9 @@ The record (`meta["deploy"]`):
   liveUrl, provider, site, detailsUrl
                what a plugin's deploy tracker says of the site it deploys
   coveredBy    the run whose deploy stands for this one
-  dismissedAt  when the user dismissed a failed deploy; retrying clears it
+  dismissedAt  when the user dismissed a failed deploy, or a newer one failed
+               too; retrying clears it
+  supersededBy the run whose newer failed deploy dismissed this one
 
 stdlib-only, like the rest of ui/.
 """
@@ -50,22 +55,30 @@ import functools
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import run_lifecycle
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import quote
 
 import fcntl
 import hashlib
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import collision_radar
+import command_suggestions
 import deploy_branches
+import live_check
 import merge_queue
 import project_settings
 
+# Fields that name another run, whose title `view` adds as `<field>Title`.
+RUN_LINKS = ("coveredBy", "supersededBy")
+SUPERSEDED_FIELDS = ("dismissedAt", "supersededBy")
 STATES = ("queued", "running", "deployed", "failed")
 PENDING_STATES = ("queued", "running")
 # What queued a deploy the user asked for themselves, rather than a merge.
@@ -120,6 +133,13 @@ def pending(meta):
 
 def failed(meta):
     return state(meta) == "failed"
+
+
+def orphaned(meta, read):
+    """A failed deploy left to a newer one whose run was since reopened or
+    deleted, so neither asks. ``read(run_id)`` gives a run's meta."""
+    newest = failed(meta) and record(meta).get("supersededBy")
+    return bool(newest) and not record(read(newest))
 
 
 def dismissed(meta):
@@ -179,7 +199,7 @@ def _normalize_tracker(entry):
     live = project_settings.live_url({"liveUrl": entry.get("liveUrl")})
     if live:
         out["liveUrl"] = live
-    for key in ("pluginId", "provider", "site", "releaseId", "workerId"):
+    for key in ("pluginId", "provider", "site", "releaseId", "workerId", "deployBranch"):
         name = _short_name(entry.get(key))
         if name:
             out[key] = name
@@ -325,14 +345,16 @@ def cloudflare_guidance(meta, config_dir=None):
     if "cloudflareRelease" in settings or provider.get("releaseId"):
         if command or not _matches_release(release, provider):
             return "Cloudflare delivery is blocked. Check the connection and reviewed procedure before retrying."
-        return ("The Cloudflare plugin runs the reviewed %s procedure after merges to main. "
+        return ("Orc runs the reviewed %s procedure after merges to main. "
                 "Check orc-cloudflare status for covered steps. Do not duplicate them." % provider["site"])
     if provider.get("provider") != "cloudflare" and (provider.get("branchFilter") or {}).get("provider") != "cloudflare":
         if not command or not re.search(r"wrangler|cloudflare|cloud/connect/deploy", command, re.I):
             return ""
     if command:
-        return ("The project's Deploy after merge command takes precedence over the Cloudflare plugin. "
+        return ("The project's Deploy after merge command takes precedence over the Cloudflare account. "
                 "Check its steps. Never duplicate a covered deploy or migration.")
+    if provider.get("deployBranch") and target_branch(meta) not in (None, provider["deployBranch"]):
+        return "Cloudflare publishes only the production branch. Do not deploy this branch."
     if provider.get("branchFilter"):
         branch = target_branch(meta)
         if branch and not deploy_branches.matches(provider["branchFilter"]["rules"], branch):
@@ -340,7 +362,7 @@ def cloudflare_guidance(meta, config_dir=None):
         return "Cloudflare builds matching Git pushes. Orc follows them. Do not schedule another deploy."
     if provider.get("onRequest"):
         return "Cloudflare deploys only when asked. No automatic deploy or migration is covered."
-    return "The Cloudflare plugin publishes after merge. Do not duplicate it. Check migrations separately."
+    return "Orc publishes after merge. Do not duplicate it. Check migrations separately."
 
 
 def _matches_release(release, provider):
@@ -390,6 +412,8 @@ def deploy_preview(meta, config_dir=None, *, branch=None):
         return "unknown"
     if not provider or provider.get("onRequest"):
         return "none"
+    if provider.get("deployBranch"):
+        return "configured" if (branch or target_branch(meta)) == provider["deployBranch"] else "none"
     policy = provider.get("branchFilter")
     if not policy:
         return "configured"
@@ -399,6 +423,37 @@ def deploy_preview(meta, config_dir=None, *, branch=None):
     if deploy_branches.matches(policy["rules"], clean_branch):
         return "configured"
     return "configured" if provider.get("fallback") else "none"
+
+
+def _comparison_project(meta):
+    site = meta.get("evalSite")
+    return isinstance(site, dict) and site.get("format") == "project"
+
+
+def unrouted(meta, config_dir=None):
+    """What a project that looks deployable, but that nothing deploys, says of
+    itself: ``{project, name, asks, provider, config, command}``. None when
+    something deploys it, it does not look deployable, or Orc cannot tell.
+    ``asks`` is False once the user chose Don't ask for this project."""
+    key = project_key(meta)
+    if not key or deploy_preview(meta, config_dir) != "none" or key in read_providers(config_dir):
+        return None
+    settings, _ = _config_entry_for_deploy(key, config_dir)
+    repo = Path(key)
+    if (project_settings.live_url(settings) or project_settings.deploy_environment(settings)
+            or (repo / ".vercel/project.json").is_file() or command_suggestions.deploys_from_github(repo)):
+        return None
+    host = command_suggestions.hosting(repo) or {}
+    command = (command_suggestions.deploy_command(repo) or {}).get("command")
+    if not host and not command and not _comparison_project(meta):
+        return None
+    setup = {"project": meta["mainRepoPath"], "name": repo.name, "asks": settings.get("deploySetup") is not False,
+             "provider": host.get("provider"), "config": host.get("config"), "command": command}
+    if host.get("worker"):
+        commands = command_suggestions.worker_commands(repo, (repo / host["config"]).parent)
+        setup.update(worker=host["worker"], build=commands["build"], command=commands["deploy"] or command,
+                     missingDatabases=host["missingDatabases"], problem=commands["problem"])
+    return setup
 
 
 def target_for(meta, config_dir=None, *, branch=None, asked=False):
@@ -425,6 +480,10 @@ def target_for(meta, config_dir=None, *, branch=None, asked=False):
             return None
     if not entry or (entry.get("onRequest") and not asked):
         return None
+    if entry.get("deployBranch"):
+        branch = branch or target_branch(meta)
+        if branch != entry["deployBranch"]:
+            return None
     policy = entry.get("branchFilter")
     if policy:
         branch = branch or target_branch(meta) or collision_radar.default_branch_head(key)[0]
@@ -439,7 +498,7 @@ def target_for(meta, config_dir=None, *, branch=None, asked=False):
     if entry.get("releaseId"):
         target["releaseId"] = entry["releaseId"]
         target["branch"] = settings["cloudflareRelease"]["branch"]
-    if policy and branch:
+    if (policy or entry.get("deployBranch")) and branch:
         target["branch"] = branch
     return target
 
@@ -517,6 +576,17 @@ def dismiss(meta, clock=time.time):
     return None
 
 
+def undismiss(meta):
+    """Take a dismiss back in place, so the failed deploy asks again. Returns
+    why it cannot, or None."""
+    if not failed(meta):
+        return "this run has no failed deploy"
+    if record(meta).get("supersededBy"):
+        return "a newer run is deploying this work"
+    meta["deploy"] = {key: value for key, value in record(meta).items() if key != "dismissedAt"}
+    return None
+
+
 def project_key(meta):
     repo = meta.get("mainRepoPath") if isinstance(meta, dict) else None
     if not isinstance(repo, str) or not repo.strip():
@@ -528,7 +598,7 @@ def target_branch(meta):
     """The branch the run merged into, when its meta names one."""
     transaction = meta.get("mergeMainTransaction")
     for value in ((transaction.get("targetBranch") if isinstance(transaction, dict) else None),
-                  (record(meta) or {}).get("branch"), meta.get("baseBranch"), meta.get("defaultBranch")):
+                  (record(meta) or {}).get("branch"), meta.get("mergeBranch"), meta.get("baseBranch"), meta.get("defaultBranch")):
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
@@ -754,10 +824,18 @@ def _file_update(runs_dir):
     return read, write
 
 
+def _supersede(current, newest, at):
+    """The failed record once `newest`'s deploy failed too. One the user
+    dismissed stays as they left it."""
+    if current.get("dismissedAt") and not current.get("supersededBy"):
+        return current
+    return {**current, "dismissedAt": current.get("dismissedAt") or at, "supersededBy": newest}
+
+
 class Runner:
     """Starts and finishes queued deploys, one per project at a time. orc-ui's
-    watcher calls `tick` with every run's id; only the instance that owns the
-    native app may run one."""
+    watcher calls `tick` with the ids of runs whose deploy is `pending` or
+    `orphaned`; only the instance that owns the native app may run one."""
 
     def __init__(self, runs_dir, config_dir=None, *, read=None, write=None, lock=None,
                  spawn=spawn_command, prepare=prepare_checkout, clock=time.time,
@@ -773,6 +851,8 @@ class Runner:
         self.clock = clock
         self.timeout = timeout
         self.children = {}
+        self.address_checks = {}
+        self.address_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="deploy-address")
 
     def _update(self, run_id, change):
         """Re-read the run's meta, apply `change(meta)` and write it when it
@@ -801,8 +881,32 @@ class Runner:
                 groups.setdefault(key, []).append((run_id, meta, current))
         for runs in groups.values():
             self._tick_project(runs)
+        active = {d.get("attemptId") for runs in groups.values() for _, _, d in runs if d["state"] == "running"}
+        for attempt in self.address_checks.keys() - active:
+            self.address_checks.pop(attempt).cancel()
+
+    def _ask_again(self, runs):
+        """The newest failed deploy left the project when its run was reopened
+        or deleted: the last one it stood for asks instead, for the others too."""
+        stood_for = {}
+        for run_id, meta, current in runs:
+            if orphaned(meta, self.read):
+                stood_for.setdefault(current["supersededBy"], []).append((str(current.get("finishedAt") or ""), run_id, current))
+        for waiting in stood_for.values():
+            heir = max(waiting, key=lambda item: item[:2])[1]
+            for _finished, run_id, current in waiting:
+                def change(meta, run_id=run_id, current=current):
+                    if record(meta) != current:
+                        return False
+                    if run_id == heir:
+                        meta["deploy"] = {key: value for key, value in current.items() if key not in SUPERSEDED_FIELDS}
+                    else:
+                        meta["deploy"] = {**current, "supersededBy": heir}
+                    return True
+                self._update(run_id, change)
 
     def _tick_project(self, runs):
+        self._ask_again(runs)
         leaders = {run_id for run_id, _meta, current in runs
                    if current["state"] == "running" and not current.get("coveredBy")}
         if leaders:
@@ -824,10 +928,9 @@ class Runner:
                             asked=any(item[2].get("via") in ASKED_VIAS for item in waiting))
         if any(item[2].get(key) != (target or {}).get(key)
                for item in waiting for key in ("releaseId", "workerId")):
-            for run_id, _meta, current in waiting:
-                self._finish_record(run_id, {"state": "failed", "finishedAt": iso_now(self.clock),
-                                             "error": "The Cloudflare procedure changed. Check ownership before retrying."},
-                                    expected=current)
+            self._fail_waiting(waiting, {"state": "failed", "finishedAt": iso_now(self.clock),
+                                         "error": "The Cloudflare procedure changed. Check ownership before retrying."},
+                               branch_hint)
             return
         if not target:
             # The command was cleared since: the user deploys by hand again.
@@ -863,19 +966,30 @@ class Runner:
                 base = {"state": "running", "command": command, "branch": branch, "commit": commit,
                         "startedAt": started, "attemptId": attempt}
                 base.update({key: target[key] for key in SITE_FIELDS if target.get(key)})
+                if any(_comparison_project(m) for _, m, _ in waiting):
+                    # Pin the approved target at launch. A later settings edit
+                    # must not send someone to a different, unchecked site.
+                    settings = project_settings.entry(repo, self.config_dir)
+                    base["liveUrl"] = (project_settings.live_url(settings) or target.get("liveUrl")
+                                       or project_settings.live_url({"liveUrl": _command_site_url(command)}))
                 child = self._spawn(leader_id, repo, base, argv=argv, run_env={
                     "ORC_DEPLOY_RUN_ID": leader_id, "ORC_DEPLOY_TITLE": _title(leader_meta),
                     "ORC_DEPLOY_VIA": str(queued.get("via") or "")})
         except DeployError as exc:
-            for run_id, _meta, waiting_record in waiting:
-                self._finish_record(run_id, {"state": "failed", "command": command, "branch": branch_hint,
-                                             "startedAt": started, "finishedAt": started, "error": str(exc),
-                                             **{key: target.get(key) for key in SITE_FIELDS}},
-                                    expected=waiting_record)
+            self._fail_waiting(waiting, {"state": "failed", "command": command, "branch": branch_hint,
+                                         "startedAt": started, "finishedAt": started, "error": str(exc),
+                                         **{key: target.get(key) for key in SITE_FIELDS}},
+                               branch_hint)
             return
         self._finish_record(leader_id, dict(base, pid=child.pid), expected=queued)
         for run_id, _meta, waiting_record in waiting[:-1]:
             self._finish_record(run_id, dict(base, coveredBy=leader_id), expected=waiting_record)
+
+    def _fail_waiting(self, waiting, fields, branch):
+        """Fail queued runs whose deploy never started. The last one leads."""
+        saved = [self._finish_record(run_id, fields, expected=current) for run_id, _meta, current in waiting]
+        if saved[-1]:
+            self._settle_earlier_failures(waiting[-1][0], fields["finishedAt"], branch, shipped=False)
 
     @contextlib.contextmanager
     def _merge_lock(self, repo):
@@ -971,6 +1085,24 @@ class Runner:
             code = _exit_code(run_dir, current)
             if code is None:
                 error = "The deploy stopped before it reported how it ended."
+        ok = code == 0 and error is None
+        verified = None
+        if ok and any(_comparison_project(m) for rid, m, d in runs
+                      if rid == leader_id or d.get("coveredBy") == leader_id):
+            verified = False
+            address = current.get("liveUrl")
+            if address:
+                # Keep ticking other projects while DNS or the site catches up.
+                attempt = current["attemptId"]
+                check = self.address_checks.get(attempt)
+                if check is None:
+                    self.address_checks[attempt] = self.address_pool.submit(
+                        live_check.check_live_url, "Comparison site", address)
+                    return
+                if not check.done():
+                    return
+                verified = check.exception() is None and check.result() is True
+                del self.address_checks[attempt]
         marker = marker_path(self.runs_dir, project_key(meta))
         saved = read_marker(marker) or {}
         if (saved.get("leader") == leader_id and saved.get("pid") == pid
@@ -980,8 +1112,8 @@ class Runner:
             except OSError:
                 pass
         finished = iso_now(self.clock)
-        ok = code == 0 and error is None
         fields = {"state": "deployed" if ok else "failed", "command": current.get("command"),
+                  "siteVerified": verified,
                   "branch": current.get("branch"), "commit": current.get("commit"),
                   "startedAt": current.get("startedAt"), "finishedAt": finished,
                   "exitCode": code, "error": error, **{key: current.get(key) for key in SITE_FIELDS}}
@@ -989,13 +1121,19 @@ class Runner:
         for run_id, _meta, other in runs:
             if run_id != leader_id and other.get("coveredBy") == leader_id and other["state"] == "running":
                 self._finish_record(run_id, dict(fields, coveredBy=leader_id), expected=other)
-        if ok and saved_result:
-            self._clear_earlier_failures(leader_id, current.get("startedAt"), current.get("branch"))
+        if saved_result:
+            # A failure also stands for the runs that shared it, which finished with it.
+            self._settle_earlier_failures(leader_id, current.get("startedAt") if ok else finished,
+                                          current.get("branch"), shipped=ok)
 
-    def _clear_earlier_failures(self, leader_id, started, branch):
-        """A deploy that succeeded shipped every earlier merge of its project,
-        so their failed deploys stop asking for attention."""
+    def _settle_earlier_failures(self, leader_id, until, branch, *, shipped):
+        """Stop the project's other failed deploys, finished by `until`, asking
+        for attention. A deploy that succeeded shipped their merges too. One
+        that failed asks for all of them, when its run is merged: only a merged
+        run's failed deploy asks for the user."""
         leader = self.read(leader_id)
+        if not shipped and (leader or {}).get("status") != "merged":
+            return
         key = project_key(leader)
         try:
             names = [name for name in os.listdir(self.runs_dir) if not name.startswith(".")]
@@ -1007,7 +1145,8 @@ class Runner:
             meta = self.read(run_id)
             current = record(meta)
             if (not current or current["state"] != "failed" or project_key(meta) != key
-                    or str(current.get("finishedAt") or "") > str(started or "")
+                    or (not shipped and meta.get("status") != "merged")
+                    or str(current.get("finishedAt") or "") > str(until or "")
                     or (target_branch(meta) or branch) != branch):
                 continue
 
@@ -1015,9 +1154,12 @@ class Runner:
                 now = record(fresh)
                 if not now or now["state"] != "failed":
                     return False
-                covered = {key: value for key, value in now.items() if key != "dismissedAt"}
-                fresh["deploy"] = {**covered, "state": "deployed", "coveredBy": leader_id}
-                return True
+                if shipped:
+                    covered = {key: value for key, value in now.items() if key not in SUPERSEDED_FIELDS}
+                    fresh["deploy"] = {**covered, "state": "deployed", "coveredBy": leader_id}
+                else:
+                    fresh["deploy"] = _supersede(now, leader_id, iso_now(self.clock))
+                return fresh["deploy"] != now
             self._update(run_id, change)
 
 
@@ -1098,6 +1240,34 @@ def _command_github_links(command, github_slug, repo, ref, *, immutable_ref=Fals
     ]
 
 
+def _command_site_url(command):
+    """Read one literal SITE_URL assignment without evaluating the deploy command."""
+    if not isinstance(command, str) or "SITE_URL=" not in command:
+        return ""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # A URL can include a fragment.
+    try:
+        words = list(lexer)
+    except ValueError:
+        return ""
+    prefix = True
+    url = None
+    for word in words:
+        if word.startswith("#"):
+            break
+        if not prefix or not re.match(r"^[A-Za-z_]\w*=", word):
+            prefix = word in ("&&", ";")
+            continue
+        if word.startswith("SITE_URL="):
+            if url is not None:
+                return ""
+            url = word.removeprefix("SITE_URL=")
+    if not url or re.search(r"[\s$`\\{}]", url):
+        return ""
+    return url
+
+
 def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, live_url=None, config_dir=None):
     """What the run's Chat card shows, or None when the run has no deploy."""
     current = record(meta)
@@ -1124,18 +1294,23 @@ def view(runs_dir, run_id, meta, titles=None, *, github_slug=None, repo=None, li
             if isinstance(merge_commit, str) and _HEX_COMMIT_RE.fullmatch(merge_commit.strip()):
                 out["commit"] = merge_commit.strip()[:7]
     out["log"] = log
-    resolved_live = live_url or current.get("liveUrl")
-    if current["state"] == "deployed" and resolved_live:
+    if current["state"] == "deployed":
+        resolved_live = live_url or current.get("liveUrl") or _command_site_url(current.get("command"))
+        if _comparison_project(meta):
+            out["siteVerified"] = current.get("siteVerified") is True
+            resolved_live = current.get("liveUrl") if out["siteVerified"] else None
         cleaned_live = project_settings.live_url({"liveUrl": resolved_live})
         if cleaned_live:
             out["liveUrl"] = cleaned_live
     if current["state"] == "failed":
         out["tail"] = current.get("error") or log_tail(log)
-    if isinstance(covered, str) and covered:
-        out["coveredBy"] = covered
-        title = (titles or {}).get(covered)
-        if title:
-            out["coveredByTitle"] = title
+    for key in RUN_LINKS:
+        other = current.get(key)
+        if isinstance(other, str) and other:
+            out[key] = other
+            title = (titles or {}).get(other)
+            if title:
+                out[key + "Title"] = title
     if isinstance(github_slug, str) and _GITHUB_SLUG_RE.fullmatch(github_slug):
         branch = out.get("branch") if isinstance(out.get("branch"), str) and out.get("branch").strip() else None
         commit = out.get("commit") if isinstance(out.get("commit"), str) and _HEX_COMMIT_RE.fullmatch(out.get("commit").strip()) else None

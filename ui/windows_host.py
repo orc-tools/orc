@@ -48,6 +48,15 @@ def powershell(script, value, *, run=None):
     return run(command, input=base64.b64encode(value), capture_output=True, timeout=30)
 
 
+def open_downloads():
+    powershell(
+        "$shell=New-Object -ComObject Shell.Application;"
+        "$folder=$shell.NameSpace('shell:Downloads');"
+        "if (!$folder -or !(Test-Path -LiteralPath $folder.Self.Path -PathType Container)) "
+        "{throw 'Downloads is unavailable'};"
+        "$shell.Explore($folder.Self.Path)", b"").check_returncode()
+
+
 def desktop_open(target, *, select=False):
     if not WSL:
         return subprocess.run(["open", *(["-R"] if select else []), target],
@@ -92,14 +101,21 @@ def protect(value, *, decrypt=False, run=None):
     return base64.b64decode(result.stdout.strip(), validate=True)
 
 
-def save_credential(path, value, *, run=None):
-    encrypted = protect(value.encode(), run=run)
+def save_credential(path, value, *, replace=True, run=None):
+    write_credential(path, protect(value.encode(), run=run), replace=replace)
+
+
+def write_credential(path, data, *, replace=True):
+    """Write the file, which a temporary file's own mode keeps to this user."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         try:
-            temp.write(encrypted)
+            temp.write(data)
             temp.close()
-            os.replace(temp.name, path)
+            if replace:
+                os.replace(temp.name, path)
+            else:
+                os.link(temp.name, path)  # FileExistsError when it is there
         finally:
             Path(temp.name).unlink(missing_ok=True)
 

@@ -5,6 +5,16 @@ const CONTROL_TASKS_MAX = 40;
 const controlTaskSnapshots = new Map();
 const finishedTaskStates = new Set(['completed', 'failed', 'cancelled']);
 
+// How a run's tasks stand, in a few words for the closed row: what is still
+// going first, then what failed. Empty before the first read and with no tasks.
+export function controlTasksSummary(runId, tasks = controlTaskSnapshots.get(runId)?.tasks || []) {
+  const count = state => tasks.filter(task => task.state === state).length;
+  const working = tasks.filter(task => !finishedTaskStates.has(task.state)).length;
+  const [number, word] = [[working, 'working'], [count('failed'), 'failed'], [count('completed'), 'done'], [count('cancelled'), 'stopped']]
+    .find(([found]) => found) || [0, ''];
+  return number ? `${number} task${number === 1 ? '' : 's'} ${word}` : '';
+}
+
 // A task is named by its child run's title, then the title it was delegated
 // with, then the first sentence of its prompt.
 export function controlTaskTitle(task, text) {
@@ -16,7 +26,7 @@ export function controlTaskTitle(task, text) {
 }
 
 export function controlTaskRowsHtml(runId, tasks, readOnly = false) {
-  if (!tasks.length) return '<p class="control-help">No automatic tasks yet.</p>';
+  if (!tasks.length) return '';
   return `<ul class="control-task-list">${tasks.map(task => {
     const selection = task.selection || {};
     const taskText = task.request?.text || task.text || task.taskId || 'Task';
@@ -44,19 +54,20 @@ export function controlTaskRowsHtml(runId, tasks, readOnly = false) {
 }
 
 function orchestrationStatus(snapshot) {
-  if (!snapshot) return 'Loading orchestration status…';
-  return snapshot.enabled ? 'Orchestration is on. The agent plans and delegates work across your available agents.' : 'Orchestration is off for this run.';
+  if (!snapshot) return '';
+  if (!snapshot.enabled) return 'Orchestration is off for this run.';
+  return snapshot.tasks.length ? 'The agent hands these on by itself.' : 'Orchestration is on. Tasks the agent hands on show here.';
 }
 
 export function controlTasksHtml(runId, snapshot = null, readOnly = false) {
-  return `<legend class="settings-label"><h5 id="control-tasks-title">Automatic tasks</h5></legend>
-    <p class="control-help" data-task-summary>${orchestrationStatus(snapshot)}</p>
+  return `<p class="control-help" data-task-summary>${orchestrationStatus(snapshot)}</p>
     <div data-task-rows>${controlTaskRowsHtml(runId, snapshot?.tasks || [], readOnly)}</div>
-    <div class="control-actions"><button type="button" data-task-refresh>Refresh tasks</button></div>
-    <p id="control-tasks-status" class="control-status-line" aria-live="polite">${snapshot ? '' : 'Loading tasks…'}</p>`;
+    <p id="control-tasks-status" class="control-status-line" aria-live="polite">${snapshot ? '' : 'Loading tasks…'}</p>
+    <button type="button" data-task-retry hidden>Retry</button>`;
 }
 
-export function bindControlTasks(run, container, readOnly = false) {
+// `onChange` runs after each read, so the closed row can say how they stand.
+export function bindControlTasks(run, container, readOnly = false, onChange = () => {}) {
   if (!container) return;
   const id = run.id;
   let snapshot = controlTaskSnapshots.get(id) || null;
@@ -76,6 +87,9 @@ export function bindControlTasks(run, container, readOnly = false) {
     line.textContent = message;
     line.className = `control-status-line${error ? ' control-error' : ''}`;
   };
+  // Retry shows beside a read's failure, and nothing else puts it there.
+  const retryButton = () => container.querySelector('[data-task-retry]');
+  const offerRetry = failed => { retryButton().hidden = !failed; };
   const request = async body => {
     const response = await fetch(`/runs/${encodeURIComponent(id)}/tasks`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -88,12 +102,13 @@ export function bindControlTasks(run, container, readOnly = false) {
     const response = await fetch(`/api/runs/${encodeURIComponent(id)}/tasks`, { cache: 'no-store' });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || 'Could not load tasks. Refresh to retry.');
+      throw new Error(data.error || 'Could not load tasks.');
     }
     const data = await response.json();
-    if (typeof data.enabled !== 'boolean' || !Array.isArray(data.tasks)) throw new Error('Could not read tasks. Refresh to retry.');
+    if (typeof data.enabled !== 'boolean' || !Array.isArray(data.tasks)) throw new Error('Could not read tasks.');
     snapshot = data;
     keepRecent(controlTaskSnapshots, id, data, CONTROL_TASKS_MAX);
+    if (container.isConnected) onChange();
   };
   const draw = () => {
     if (!container.isConnected) return;
@@ -103,17 +118,20 @@ export function bindControlTasks(run, container, readOnly = false) {
   const operate = async (message, action, success) => {
     if (busy) return;
     busy = true;
-    const active = document.activeElement;
-    const focusControl = container.contains(active) && active.hasAttribute('data-task-refresh');
-    container.querySelectorAll('button, input, select, textarea, fieldset').forEach(element => { element.disabled = true; });
+    container.querySelectorAll('button').forEach(element => { element.disabled = true; });
     status(message);
     let failure = '';
     try { await action(); } catch (error) { failure = error.message || 'Could not update tasks. Retry when ready.'; }
     busy = false;
     draw();
-    const focusTarget = focusControl ? container.querySelector('[data-task-refresh]') : null;
-    if (focusTarget && !focusTarget.disabled) focusTarget.focus({ preventScroll: true });
     status(failure || success, !!failure);
+  };
+  const read = async (message, focusRetry = false) => {
+    let failed = true;
+    await operate(message, async () => { await load(); failed = false; }, '');
+    if (!container.isConnected) return;
+    offerRetry(failed);
+    if (focusRetry) (failed ? retryButton() : container.closest('orc-accordion'))?.focus({ preventScroll: true });
   };
   const bindTaskStops = () => {
     container.querySelectorAll('[data-task-cancel]').forEach(button => button.addEventListener('click', () => {
@@ -126,7 +144,7 @@ export function bindControlTasks(run, container, readOnly = false) {
   };
   const bind = () => {
     bindTaskStops();
-    container.querySelector('[data-task-refresh]').addEventListener('click', () => operate('Refreshing tasks…', load, 'Tasks refreshed.'));
+    retryButton().addEventListener('click', () => read('Loading tasks…', true));
   };
   const scheduleRefresh = () => {
     if (disposed || !container.isConnected) return;
@@ -137,7 +155,12 @@ export function bindControlTasks(run, container, readOnly = false) {
         const previous = JSON.stringify(snapshot?.tasks);
         try {
           await load();
-          if (!disposed && container.isConnected) container.querySelector('[data-task-summary]').textContent = orchestrationStatus(snapshot);
+          if (!disposed && container.isConnected) {
+            container.querySelector('[data-task-summary]').textContent = orchestrationStatus(snapshot);
+            // A failed Stop keeps its words: only a read's own failure is over.
+            if (!retryButton().hidden) status('');
+            offerRetry(false);
+          }
           if (!disposed && container.isConnected && previous !== JSON.stringify(snapshot.tasks)) {
             const rows = container.querySelector('[data-task-rows]');
             const active = document.activeElement;
@@ -151,6 +174,7 @@ export function bindControlTasks(run, container, readOnly = false) {
           }
         } catch (error) {
           status(error.message || 'Could not refresh tasks.', true);
+          if (container.isConnected) offerRetry(true);
         } finally {
           busy = false;
         }
@@ -159,5 +183,5 @@ export function bindControlTasks(run, container, readOnly = false) {
     }, 3000);
   };
   draw();
-  operate('Loading tasks…', load, '').then(scheduleRefresh);
+  read(snapshot ? '' : 'Loading tasks…').then(scheduleRefresh);
 }

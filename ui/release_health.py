@@ -20,9 +20,11 @@ Python 3.9 runs this on a Mac with only Apple's Command Line Tools.
 """
 
 import argparse
+import errno
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -65,8 +67,7 @@ def server_from_fd(fd, handler, server_class=ThreadingHTTPServer):
     server = server_class(address, handler, bind_and_activate=False)
     server.socket.close()
     server.socket = listener
-    server.server_name = socket.getfqdn(address[0])
-    server.server_port = address[1]
+    server.server_name, server.server_port = address[:2]
     server.server_activate()
     return server
 
@@ -136,6 +137,18 @@ def stop(process):
             continue
 
 
+class ProbeHome(tempfile.TemporaryDirectory):
+    def cleanup(self):
+        try:
+            super().cleanup()
+        except OSError as error:
+            # A file can appear between scanning .orc and removing it. The
+            # server has stopped, so rescan once and surface any further error.
+            if error.errno != errno.ENOTEMPTY:
+                raise
+            shutil.rmtree(self.name)
+
+
 def boot_problem(release, **timing):
     """'' when the release's own server boots and serves in an empty home,
     else why not, with the end of its log."""
@@ -143,10 +156,13 @@ def boot_problem(release, **timing):
     serve = Path(release).absolute() / 'ui' / 'serve.py'
     if not serve.is_file():
         return 'the release has no ui/serve.py'
-    with tempfile.TemporaryDirectory(prefix='orc-release-health-') as home:
+    with ProbeHome(prefix='orc-release-health-') as home:
         log_path = Path(home) / 'serve.log'
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': home,
                'LANG': os.environ.get('LANG', 'en_US.UTF-8'),
+               # An empty home would start a real rate fetch on every install.
+               # Use the same loopback endpoint as the test server.
+               'ORC_EXCHANGE_RATE_URL': 'http://127.0.0.1:9/rate',
                # The release is immutable and shared; bytecode beside it
                # would change its bytes.
                'PYTHONDONTWRITEBYTECODE': '1'}

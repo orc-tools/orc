@@ -3,38 +3,25 @@
 import { applyUiConfig, refresh, setNewConvPendingProject, settingsCameFrom } from './activity.js';
 import { projectSettingsHash, settingsProjectForPath } from './settings-state.js';
 import { cachedConfigData, fetchConfigData, normPath } from './config-data.js';
-import { $, CONTROL_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, powerModeOf, queueBuildsOnlyOf, queueRunsAtOnceOf, runs, setSidebarProjectOrder } from './core.js';
+import { $, CONTROL_KEY, POWER_MODES, RUN_MODE_LABEL, announce, esc, externalAppHref, powerModeOf, queueBuildsOnlyOf, queueRunsAtOnceOf, runs, setSidebarProjectOrder } from './core.js';
 import { focusControl, projectIconHtml, renderList } from './filters.js';
-import { mountRecordingSettings } from './qa-director-settings.js';
-import { qaBrowserEnabled } from './qa-launch.js';
-import { qaOpensInPlaceByDefault, qaOwnWindow, setQaOwnWindow } from './qa-picker.js';
-import { PROACTIVE_PLANNING_DEFAULT, PR_REVIEW_DEFAULT, QA_CHAT_DEFAULT, QA_CHAT_EFFORTS, offersPermissionSwitch, permissionPreference, prReviewChoice, proactivePlanningChoice, qaChatChoice } from './launch-options.js';
-import { modelLabel } from './run-presentation.js';
-import { modelIsHidden, subscribeModelCatalog, syncModelCatalog } from './model-catalog.js';
+import { offersPermissionSwitch, permissionPreference } from './launch-options.js';
+import { syncModelCatalog } from './model-catalog.js';
 import { reducedMotion } from './motion.js';
 import { automuteDuringMeetings, meetingCalendarConnected, quietNow, setAutomuteDuringMeetings } from './quiet.js';
 import { ADD_SOUND, NO_SOUND, SOUND_EVENTS, allSounds, defaultEventSound, eventSound, eventSoundsToSave, playChoice, playSound, setCustomSounds, setSoundVolume, soundVolume } from './sound.js';
 import { setShortcutOverrides, shortcutOverridesForConfig, shortcutRecordingActive } from './shortcuts.js';
 import { mountPluginAccounts } from './app-plugins.js';
-import { cloudHarness, enabledHarnesses, harnessRunsIn, pluginEnabled } from './harnesses.js';
-import { createStandaloneSelection } from './launch-selection.js';
-import { ensureLaunchControls } from './secondary-screens.js';
-import { launchCatalogState, refreshLaunchCatalogs } from './launch-picker.js';
-import { launchLaptops } from './linked-runs.js';
-import {
-  decodeDefaultMachine, defaultMachineHintText, defaultMachineMatchesComputer,
-  defaultMachineSame, encodeDefaultMachine, projectDefaultMachine, writeProjectDefaultMachine,
-} from './default-machine.js';
+import { enabledHarnesses } from './harnesses.js';
 import { openUbuntuStorage } from './ubuntu-storage.js';
 import { openQueueModeModal } from './queue-mode-modal.js';
 import { devServerFieldsHtml, devServerValues, projectWorktreeServer, writeProjectWorktreeServer } from './dev-server-fields.js';
 import { linkSettingsHtml, wireLinkSettings } from './link.js';
-import { fastModeSettingsHtml } from './fast-mode-settings.js';
 import { mountPluginSettings, pluginSettingsHtml, renderPluginSettingsDetail, unmountPluginSettingsDetail } from './plugin-settings.js';
 import { mountSecretSettings, secretSettingsHtml } from './secrets.js';
 import { mountThemeGallery, motionVisualsCardHtml, themeGalleryCardHtml } from './theme-gallery.js';
 import { mountSidebarNavSettings, sidebarNavCardHtml } from './sidebar-nav-settings.js';
-import { mountSettingsSections, settingsRowHtml, settingsSectionGroupHtml, settingsSectionsHtml } from './settings-sections.js';
+import { followSettingsChoice, mountSettingsSections, paintSettingsChoice, setSettingsFoldValue, settingsChoiceHtml, settingsFoldHtml, settingsRowHtml, settingsSectionGroupHtml, settingsSectionsHtml } from './settings-sections.js';
 import { connectSettingsHtml, githubSettingsHtml, devicesSettingsHtml, mountConnect } from './cloud-account.js';
 import { connectOwner } from './connect-status.js';
 import { accountLoginsHtml, mountAccountLogins } from './account-logins.js';
@@ -46,15 +33,15 @@ import { attachPathComplete } from './path-complete.js';
 import { mountShortcutSettings, shortcutSettingsHtml } from './shortcut-settings.js';
 import { fileActionsSettingsHtml } from './files-panel.js';
 import { mountFileActionsSettings, unmountFileActionsSettings } from './files-browser-settings.js';
-import { mountStorageUsage, storageLimitOptionsHtml, storageUsageHtml, writeStorageLimit } from './storage-usage.js';
-import { mountT3codeImport, t3codeImportCardHtml } from './t3code-import.js';
+import { mountStorageUsage, storageLimitOptionsHtml, writeStorageLimit } from './storage-usage.js';
+import { mountT3codeImport, t3codeImportFoldHtml } from './t3code-import.js';
 import { deactivateInstructions, instructionsPanelHtml, mountInstructionsSettings } from './instructions.js';
 import { activateOrchestrate, deactivateOrchestrate, orchestratePanelHtml } from './orchestrate.js';
-import { activateIntegrations, deactivateIntegrations, integrationsPanelHtml, writeIntegrations } from './integrations.js';
+import { activateIntegrations, deactivateIntegrations, figmaCardHtml, integrationsPanelHtml, writeIntegrations } from './integrations.js';
 import {
   PERMISSION_OPTIONS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
   syncSettingsActions, SETTINGS_TABS_WITHOUT_CONFIG, settingsTabViewPanelsHtml, syncSettingsTabView,
-  setSettingsDeferredData, settingsDeferredData, settingsPanelHtml, settingsTabFromHash, settingsTabsHtml, setConnectAdmin,
+  setSettingsDeferredData, settingsAnchorFromHash, settingsDeferredData, settingsPanelHtml, settingsTabFromHash, settingsTabsHtml, setConnectAdmin,
   wireSettingsTabs, projBoolFields, RETIRED_PROJECT_KEYS, defaultShipAction, devServerSetupUnused,
   MERGE_INTO_CHOICES, PROJECT_SHIP_ACTIONS, projectMergeInto, projectMergeBranchRecent, projectShipOverride,
   ringDevServerSetup, shipActionLabel, shipDefaultCardHtml, SHIP_ACTION_SETTINGS_HASH,
@@ -71,11 +58,16 @@ import {
   settingsDirty, settingsPendingConfig, settingsRevision, settingsSaveQueued, settingsSaveTimer,
   settingsSaving, settingsSkeletonHtml, settingsStatusBarHtml, paintSettingsStatus, paintSettingsSaved,
   settingsViewActive, wireProjectDeleteRunLinks, writeProjectBoolean,
-  bindSettingsForm, costCurrencyCardHtml, pluginIdFromSettingsHash, writeCostCurrency,
+  bindSettingsForm, costCurrencyOptions, costCurrencyValue, pluginIdFromSettingsHash, writeCostCurrency,
 } from './settings.js';
 export { flushSettingsSave, hideChangelog, hideSettings, settingsDeferredData, showChangelog, showSettings } from './settings.js';
 
 document.addEventListener('orc:cloud-account', () => setConnectAdmin(connectOwner()));
+
+window.addEventListener('orc:project-renamed', () => {
+  if (settingsViewActive && !settingsDirty && !settingsSaving
+      && (settingsTabFromHash() === 'projects' || projectKeyFromSettingsHash() !== null)) loadSettings({ useCache: true });
+});
 
 export async function loadSettings({ useCache = false } = {}) {
   const activeProject = projectKeyFromSettingsHash();
@@ -95,9 +87,11 @@ export async function loadSettings({ useCache = false } = {}) {
   try {
     const data = await fetchConfigData({ fresh: !useCache, scope: 'full' });
     if (useCache && (revision !== settingsRevision || settingsDirty || settingsSaving)) return;
-    // A refresh must not replace a control while the user is editing it.
+    // A refresh must not replace a control while the user is editing it. The
+    // card or row a link landed on is no control, and gets its focus back below.
+    const anchor = settingsAnchorFromHash();
     if (warm && $('settings-body')?.contains(document.activeElement)
-        && !document.activeElement.matches('.settings-card[data-settings-anchor]') && !devServerSetupUnused()) return;
+        && !(anchor && document.activeElement.dataset.settingsAnchor === anchor) && !devServerSetupUnused()) return;
     const stripLastEdited = payload => (
       payload && Array.isArray(payload.projects)
         ? { ...payload, projects: payload.projects.map(({ lastEdited, ...rest }) => rest) }
@@ -154,7 +148,7 @@ export async function loadSettings({ useCache = false } = {}) {
 function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions = '') {
   // Historical missing keys remain on for existing projects. A newly added
   // project gets the same explicit profile as automatic first-run setup.
-  const entry = mergedRepoEntry(repos, p.key || p.path);
+  const entry = mergedRepoEntry(repos, p.configKey || p.key || p.path);
   if (p.added) {
     entry.worktree ??= true;
     entry.attribution ??= false;
@@ -240,7 +234,6 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
       <fieldset class="settings-fieldset proj-section" id="proj-section-workspace" data-section="workspace" data-section-icon="workspace">
         <legend class="settings-label" id="proj-section-heading-workspace" tabindex="-1">Runs &amp; workspace</legend>
         <div class="proj-rows">
-          ${projectDefaultMachineFieldHtml(p, entry)}
           <div class="proj-item proj-row">
             <div class="proj-row-left">
               <p class="proj-row-label" aria-hidden="true">Runs at once</p>
@@ -262,6 +255,20 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
                 <option value="on" ${wtVal === 'on' ? 'selected' : ''}>On</option>
                 <option value="off" ${wtVal === 'off' ? 'selected' : ''}>Off</option>
               </orc-select>
+            </div>
+          </div>
+          <div class="proj-item proj-row proj-main-server" id="proj-main-server" role="group" aria-labelledby="proj-main-label" ${projectWorktreeServer(entry) ? '' : 'hidden'}>
+            <div class="proj-row-left">
+              <p class="proj-row-label" id="proj-main-label">Main checkout server</p>
+              <p class="settings-hint settings-note" role="status">Checking…</p>
+            </div>
+            <div class="proj-main-actions">
+              <a class="proj-default-link" data-main-view target="_blank" rel="noopener" hidden>View app</a>
+              <a class="proj-default-link" data-main-logs hidden>Logs</a>
+              <orc-button type="button" variant="ghost" size="compact" data-main-action="start" hidden>Start</orc-button>
+              <orc-button type="button" variant="ghost" size="compact" data-main-action="restart" hidden>Restart</orc-button>
+              <orc-button type="button" variant="ghost" size="compact" data-main-action="stop" hidden>Stop</orc-button>
+              <orc-button type="button" variant="ghost" size="compact" data-main-retry hidden>Retry</orc-button>
             </div>
           </div>
           ${projectDevServerHtml(entry, wtVal === 'off')}
@@ -377,7 +384,7 @@ function projectLiveDeploymentSummary(liveUrl, deployEnvironment) {
 }
 
 function projectHeaderHtml(p) {
-  const name = projectName(p.path);
+  const name = projectName(p);
   const runTotal = Number(p.runCount) || 0;
   const runSummary = `${new Intl.NumberFormat().format(runTotal)} run${runTotal === 1 ? '' : 's'}`;
   return `<div class="project-detail-head">
@@ -392,145 +399,18 @@ function projectHeaderHtml(p) {
     </div>`;
 }
 
-// Default machine: pick this computer, a linked computer with the project,
-// or an enabled cloud harness hosted on this computer. Saved
-// defaults stay selectable even when currently offline or unavailable so
-// editing another setting never silently clears the choice.
-export function projectDefaultMachineOptions(project, entry, {
-  config = null, projects = [], laptops = [], catalogState = () => null,
-  selfId = null, selfName = '', cloud = null,
-} = {}) {
-  const saved = projectDefaultMachine(entry);
-  const current = Array.isArray(laptops) ? laptops.find(item => item.current) : null;
-  const resolvedSelfId = current?.peerId || selfId || 'self';
-  const resolvedSelfName = current?.name || selfName || 'This computer';
-  const options = [{ value: '', choice: null, label: 'Ask each time', selected: !saved }];
-  const addOption = (choice, label, { disabled = false } = {}) => {
-    const selected = Boolean(saved && defaultMachineSame(saved, choice));
-    options.push({ value: encodeDefaultMachine(choice), choice, label, selected, disabled });
-  };
-  const selfChoice = { kind: 'computer', id: resolvedSelfId, name: resolvedSelfName };
-  addOption(selfChoice, resolvedSelfName);
-  const projectLaunchKey = project?.launchKey || '';
-  const projectCheckoutKey = project?.checkoutKey || '';
-  let unavailable = '';
-  for (const computer of Array.isArray(laptops) ? laptops : []) {
-    if (computer.current) continue;
-    const catalog = catalogState(computer.id);
-    const hasCopy = Boolean(catalog?.rows?.some(row => (
-      typeof row === 'string'
-        ? Boolean(projectLaunchKey && row === projectLaunchKey)
-        : Boolean((projectLaunchKey && row?.launchKey === projectLaunchKey)
-          || (projectCheckoutKey && row?.checkoutKey === projectCheckoutKey))
-    )));
-    const computerId = computer.peerId || computer.id;
-    const isSaved = Boolean(saved && saved.kind === 'computer' && defaultMachineMatchesComputer(saved, computer, resolvedSelfId));
-    if (hasCopy) {
-      const suffix = computer.asleep ? ' (asleep)' : catalog?.offline ? ' (unavailable)' : '';
-      addOption({ kind: 'computer', id: computerId, name: computer.name }, `${computer.name}${suffix}`);
-      if (isSaved && computer.asleep) {
-        unavailable = `${computer.name} is asleep. Wake it up before starting runs there.`;
-      } else if (isSaved && catalog?.offline) {
-        unavailable = `${computer.name} is unreachable right now. Retry when it reconnects.`;
-      }
-    } else if (isSaved) {
-      const stateLabel = computer.asleep ? 'asleep' : catalog?.offline ? 'unavailable' : catalog?.rows ? 'missing copy' : 'checking…';
-      addOption({ kind: 'computer', id: computerId, name: computer.name }, `${computer.name} (${stateLabel})`);
-      unavailable = computer.asleep
-        ? `${computer.name} is asleep. Wake it up before starting runs there.`
-        : catalog?.offline
-          ? `${computer.name} is unreachable right now. Retry when it reconnects.`
-          : catalog?.rows
-            ? `This project’s copy is missing on ${computer.name}. Clone it there and retry.`
-            : '';
-    }
-  }
-  if (cloud && typeof cloud === 'object') {
-    const offered = typeof harnessRunsIn === 'function' ? harnessRunsIn(cloud, config, project, projects) : true;
-    const ownersKey = cloud.cloud?.githubOwnersConfig;
-    const owners = ownersKey && Array.isArray(config?.[ownersKey]) ? config[ownersKey] : null;
-    const owner = project?.githubOwner || '';
-    const ownerAllowed = !owners || (Boolean(owner) && owners.some(item => String(item).toLowerCase() === String(owner).toLowerCase()));
-    const cloudChoice = {
-      kind: 'cloud',
-      harness: cloud.id,
-      label: cloud.label || cloud.id,
-      hostId: resolvedSelfId,
-      hostName: resolvedSelfName,
-    };
-    const isSavedCloud = Boolean(saved && saved.kind === 'cloud' && saved.harness === cloud.id
-      && (!saved.hostId || saved.hostId === 'self' || saved.hostId === resolvedSelfId));
-    if (offered && ownerAllowed) {
-      addOption(cloudChoice, cloud.label || cloud.id);
-    } else if (isSavedCloud) {
-      addOption(cloudChoice, `${cloud.label || cloud.id} (unavailable)`);
-      unavailable = !offered
-        ? `${cloud.label || cloud.id} isn’t enabled for this project. Update its plugin settings and retry.`
-        : !owner
-          ? `This project has no GitHub remote, so ${cloud.label || cloud.id} can’t reach it.`
-          : `The ${cloud.label || cloud.id} GitHub app isn’t installed on ${owner}.`;
-    }
-  }
-  if (saved && !options.some(option => option.selected)) {
-    const fallbackLabel = saved.kind === 'cloud'
-      ? `${saved.label || saved.harness}${saved.hostName ? ` on ${saved.hostName}` : ''} (unavailable)`
-      : `${saved.name || saved.id} (unavailable)`;
-    addOption(saved, fallbackLabel);
-    if (saved.kind === 'cloud') {
-      unavailable = saved.hostId && saved.hostId !== 'self' && saved.hostId !== resolvedSelfId
-        ? `${saved.label || saved.harness} is hosted on ${saved.hostName || saved.hostId}, which isn’t available here right now.`
-        : `${saved.label || saved.harness} isn’t enabled on ${resolvedSelfName}. Enable it in Settings → Plugins and retry.`;
-    } else {
-      unavailable = `${saved.name || saved.id} isn’t linked right now. Relink it and retry.`;
-    }
-  }
-  return { options, selected: saved, unavailable, selfId: resolvedSelfId, selfName: resolvedSelfName };
-}
-
-function defaultMachineContext() {
-  const data = typeof settingsData !== 'undefined' ? settingsData : null;
-  return {
-    config: data?.config || null,
-    projects: data?.projects || [],
-    laptops: typeof launchLaptops !== 'undefined' ? launchLaptops : [],
-    catalogState: typeof launchCatalogState === 'function' ? launchCatalogState : () => null,
-    selfId: data?.selfId || null,
-    selfName: data?.selfName || '',
-    cloud: typeof cloudHarness === 'function' ? cloudHarness() : null,
-  };
-}
-
-export function projectDefaultMachineFieldHtml(project, entry) {
-  const ctx = defaultMachineContext();
-  const model = projectDefaultMachineOptions(project, entry, ctx);
-  const hint = defaultMachineHintText(model.selected, {
-    laptops: ctx.laptops, selfId: model.selfId, selfName: model.selfName, unavailable: model.unavailable,
-  });
-  const hintClass = model.selected || model.unavailable ? 'settings-hint' : 'settings-hint sr-only';
-  return `<div class="proj-item proj-row proj-default-machine" data-proj-default-machine-wrap>
-        <div class="proj-row-left">
-          <p class="proj-row-label" aria-hidden="true">Default machine</p>
-          <p class="${hintClass}" id="hint-proj-default-machine">${esc(hint)}</p>
-        </div>
-        <div class="proj-row-control">
-          <orc-select id="proj-default-machine" name="proj-default-machine" data-proj-default-machine label="Default machine" aria-describedby="hint-proj-default-machine">
-            ${model.options.map(option => `<option value="${esc(option.value)}" ${option.selected ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
-          </orc-select>
-        </div>
-      </div>`;
-}
-
-// The Live dev server switch and its fields, inside Runs & workspace. A dev
-// server only runs inside a worktree, so the block hides while worktrees are
-// Off. Field values stay in the page when the switch goes off, so turning it
-// straight back on restores them.
+// The Live dev server switch and its fields hide while worktrees are Off.
+// Keep the main checkout separate: even without a saved command a running
+// server can still be stopped.
 export function projectDevServerHtml(entry, worktreeOff = false) {
   const server = projectWorktreeServer(entry) || {};
   const on = Boolean(projectWorktreeServer(entry));
   return `<div class="proj-item proj-switch-row proj-dev-server" data-proj-dev-server ${worktreeOff ? 'hidden' : ''}>
         <orc-switch class="settings-check" id="proj-dev-server" name="proj-dev-server" data-proj-dev-server-on label="Live dev server" aria-describedby="proj-dev-server-status" ${on ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint proj-dev-server-status" id="proj-dev-server-status" role="status" aria-live="polite"></p>
-        <div class="proj-suggest" data-proj-suggest="dev" role="status" aria-live="polite" hidden></div>
+        <div class="proj-dev-check${on ? ' has-command' : ''}">
+          <p class="settings-hint" id="proj-dev-server-status" role="status">Checking project files for a dev server command…</p>
+          <div class="proj-suggest" data-proj-suggest="dev" role="status" hidden></div>
+        </div>
         ${devServerFieldsHtml(server, esc, on)}
       </div>`;
 }
@@ -563,13 +443,13 @@ async function loadProjectCommandSuggestions(project) {
   let detection;
   try {
     const res = await fetch(`/api/worktree-server?project=${encodeURIComponent(project.key || project.path)}`);
-    detection = res.ok ? await res.json() : { supported: false, reason: `detection failed (${res.status})` };
+    detection = res.ok ? await res.json() : { supported: false, reason: `HTTP ${res.status}` };
   } catch (e) {
     detection = { supported: false, reason: e.message };
   }
   if (!view.isConnected) return; // navigated away mid-fetch
   const toggle = $('proj-dev-server');
-  const stored = projectWorktreeServer(mergedRepoEntry(settingsData.config.repos || {}, project.key || project.path));
+  const stored = projectWorktreeServer(mergedRepoEntry(settingsData.config.repos || {}, project.configKey || project.key || project.path));
   const status = $('proj-dev-server-status');
   if (status) status.textContent = devServerStatusText(detection, stored);
   if (toggle && detection.excluded && !stored) toggle.setAttribute('disabled', '');
@@ -586,10 +466,101 @@ async function loadProjectCommandSuggestions(project) {
   keepDevServerSetupInView();
 }
 
+function wireProjectMainServer(key, configKey = key) {
+  const row = $('proj-main-server');
+  const status = row.querySelector('[role="status"]');
+  const view = row.querySelector('[data-main-view]');
+  const logs = row.querySelector('[data-main-logs]');
+  const start = row.querySelector('[data-main-action="start"]');
+  const restart = row.querySelector('[data-main-action="restart"]');
+  const stop = row.querySelector('[data-main-action="stop"]');
+  const retry = row.querySelector('[data-main-retry]');
+  const progress = { start: 'Starting…', restart: 'Restarting…', stop: 'Stopping…' };
+  const active = () => row.isConnected && settingsViewActive;
+  let main;
+  let revision = 0;
+
+  function paint(message = '') {
+    const { configured, server, pending, error } = main || {};
+    const log = main?.logs?.[0]?.id;
+    row.hidden = !configured && !server && !pending && !log && !message;
+    const failure = message || (!pending && error);
+    const running = server?.port ? `Running on port ${server.port}` : 'Running';
+    const text = failure || progress[pending] || (server ? running : 'Stopped');
+    if (status.textContent !== text) status.textContent = text;
+    status.classList.toggle('error', !!failure);
+    const href = externalAppHref(server?.url);
+    view.hidden = !href || !!pending;
+    if (href) view.href = href;
+    logs.hidden = !log;
+    if (log) logs.href = `#servers/logs/${encodeURIComponent(log)}`;
+    // A restart briefly has no server. Keep the same controls until it settles.
+    const up = pending ? pending !== 'start' : !!server;
+    start.hidden = !configured || up;
+    restart.hidden = !configured || !up;
+    stop.hidden = !up;
+    start.disabled = restart.disabled = !!pending || settingsDirty;
+    stop.disabled = !!pending;
+    retry.hidden = !!main;
+    retry.disabled = false;
+    keepDevServerSetupInView();
+  }
+
+  // A snapshot on entry and after setup changes. Only a pending operation
+  // needs another check, and only while this project's page is open.
+  async function load() {
+    if (!active()) return;
+    const request = ++revision;
+    try {
+      const res = await fetch('/api/servers', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!active() || request !== revision) return;
+      main = data.projects.find(project => project.key === key)?.main;
+      paint();
+      if (main?.pending) setTimeout(load, 1500);
+    } catch (error) {
+      if (!active() || request !== revision) return;
+      main = null;
+      paint(`Could not check the server: ${error.message}`);
+    }
+  }
+
+  retry.onclick = () => { retry.disabled = true; load(); };
+  row.addEventListener('click', async event => {
+    const button = event.target.closest('[data-main-action]');
+    if (!button || button.disabled || !main || main.pending) return;
+    const action = button.dataset.mainAction;
+    revision++; // A snapshot requested before this action is now stale.
+    main.pending = action;
+    paint();
+    try {
+      const res = await fetch('/api/servers/main', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: key, action }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      // A 202 accepts the request, not the outcome.
+      load();
+    } catch (error) {
+      main.pending = null;
+      if (active()) paint(error.message);
+    }
+  });
+  row.addEventListener('settings-saved', () => {
+    if (main?.pending) return;
+    const configured = !!projectWorktreeServer(mergedRepoEntry(settingsData.config.repos, configKey));
+    if (configured !== main?.configured) load();
+    else start.disabled = restart.disabled = false;
+  });
+  load();
+}
+
 function wireProjectDevServer(project, markDirty) {
   const view = document.querySelector('[data-project-settings-key]');
   const block = view?.querySelector('[data-proj-dev-server]');
   if (!block) return;
+  wireProjectMainServer(project.key || project.path, project.configKey);
   const toggle = $('proj-dev-server');
   const fields = block.querySelector('[data-proj-dev-server-fields]');
   toggle?.addEventListener('change', () => {
@@ -708,7 +679,7 @@ function archiveAssetOptions(days) {
   const counts = [1, 3, 7, 14, 30];
   if (Number.isInteger(days) && days > 0 && !counts.includes(days)) counts.push(days);
   return [['never', 'Never'], ...counts.sort((a, b) => a - b).map(n => [String(n),
-    n === 1 ? 'After 1 day' : `${n} days${n === 7 ? ' (default)' : ''}`])];
+    `After ${n} day${n === 1 ? '' : 's'}${n === 7 ? ' (default)' : ''}`])];
 }
 
 // `selected` in the markup, not a later `.value =`, as the Ship action select.
@@ -718,137 +689,82 @@ function archiveAssetOptionsHtml(days) {
     `<option value="${value}" ${chosen === value ? 'selected' : ''}>${label}</option>`).join('');
 }
 
-// Settings' "QA window" card (`ui.qaChat`, launch-options.js). Greg only runs
-// on Claude Code models.
-let qaChatCatalogUnsubscribe = null;
-
-// The agent then the model, as "Claude Sonnet 5.5".
-function qaChatModelName(id, catalogLabel) {
-  const named = modelLabel(id);
-  if (/^Claude\b/.test(named)) return named;
-  return `Claude ${catalogLabel || id}`;
-}
-
-// The Claude Code models Orc knows, less the ones hidden in the model picker.
-// The saved model, the one picked but not yet saved and the default are always
-// listed, so a model the catalogue no longer names is never swapped silently.
-function qaChatModelOptionsHtml(picked, saved, defaultModel) {
-  const catalog = (globalThis.ORC_DISCOVERED_MODELS?.claude || []).filter(row => typeof row?.id === 'string' && row.id);
-  const kept = id => id === saved || id === picked;
-  const listed = catalog.filter(row => kept(row.id) || !modelIsHidden('claude', row.id));
-  const missing = [defaultModel, saved, picked].filter((id, index, ids) =>
-    id && ids.indexOf(id) === index && !listed.some(row => row.id === id)
-    && (kept(id) || !modelIsHidden('claude', id)));
-  return [...missing.map(id => ({ id })), ...listed].map(row =>
-    `<option value="${esc(row.id)}" ${row.id === picked ? 'selected' : ''}>${esc(qaChatModelName(row.id, row.label))}</option>`).join('');
-}
-
-// A catalogue that lands after the form drew redraws the list and keeps an
-// unsaved pick.
-function syncQaChatModelOptions() {
-  const ui = settingsData.config?.ui;
-  for (const [id, saved, defaultModel] of [
-    ['set-qa-chat-model', qaChatChoice(ui).model, QA_CHAT_DEFAULT.model],
-    ['set-proactive-planning-model', proactivePlanningChoice(ui).model, PROACTIVE_PLANNING_DEFAULT.model],
-  ]) {
-    const select = $(id);
-    if (!select) continue;
-    const html = qaChatModelOptionsHtml(select.value, saved, defaultModel);
-    if (html === select.innerHTML) continue;
-    select.innerHTML = html;
-    select.syncCustomSelect?.();
-  }
-}
-
-function settingsChoiceHtml(id, label, value, options, noteHtml) {
-  return settingsRowHtml(label, `<orc-segmented id="set-${id}" label="${esc(label)}" aria-describedby="hint-${id} note-${id}" value="${esc(value)}">
-        ${options.map(option => `<button type="button" value="${esc(option.value)}">${esc(option.label)}</button>`).join('')}
-      </orc-segmented>
-      <ul class="settings-choice-hints settings-hint" id="hint-${id}" role="list">
-        ${options.map(option => `<li><span class="sr-only">${esc(option.label)}:</span> ${esc(option.hint)}</li>`).join('')}
-      </ul>`, { hint: noteHtml, hintId: `note-${id}` });
-}
-
-// What Review in Orc starts on (`ui.prReview`). A review can run on any agent,
-// so this is the review dialog's own picker and slider. It goes with the Pull
-// requests plugin. `prReviewPick` is a choice made here since the form drew:
-// saving anything else leaves the setting as it is.
-let prReviewSelection = null;
-let prReviewPick = null;
-
-function prReviewCardHtml() {
-  return `<div class="settings-card" data-settings-anchor="pr-review" data-section-icon="github" data-pr-review-card${pluginEnabled('pull-requests') ? '' : ' hidden'}>
-    <fieldset class="settings-fieldset" aria-describedby="hint-pr-review">
-      <legend class="settings-label">Pull request reviews</legend>
-      ${settingsRowHtml('Review model', '<orc-model-picker id="set-pr-review-model" floating></orc-model-picker>',
-        { hint: 'What Review in Orc starts on. You can pick another for one review.', hintId: 'hint-pr-review' })}
-      ${settingsRowHtml('Review effort', '<orc-effort-slider id="set-pr-review-effort"></orc-effort-slider>')}
-    </fieldset>
-    </div>`;
-}
-
-function paintPrReview() {
-  const picker = $('set-pr-review-model');
-  if (!picker || !prReviewSelection) return;
-  const state = prReviewSelection.snapshot();
-  picker.selection = state;
-  const effort = $('set-pr-review-effort');
-  effort.selection = state;
-  effort.closest('.settings-row').hidden = !state.takesEffort;
-}
-
-async function mountPrReview(markDirty) {
-  const picker = $('set-pr-review-model');
-  if (!picker) return;
-  prReviewSelection = prReviewPick = null;
-  const [selection] = await Promise.all([
-    createStandaloneSelection(prReviewChoice((settingsPendingConfig || settingsData.config).ui)),
-    ensureLaunchControls(),
-  ]);
-  if (!picker.isConnected) return;
-  prReviewSelection = selection;
-  const pick = (event, change) => {
-    change();
-    const { agent, model, effort } = selection.value;
-    prReviewPick = { agent, model, effort };
-    paintPrReview();
-    markDirty(event);
-  };
-  picker.addEventListener('change', event => {
-    const { agent, model } = picker.choice;
-    // The effort stays where it was set, when the new model has that level.
-    pick(event, () => selection.restore({ agent, ...(model ? { model } : {}), effort: selection.value.effort }));
-  });
-  $('set-pr-review-effort').addEventListener('change', event => {
-    const effort = event.currentTarget.value;
-    pick(event, () => selection.choose({ effort }));
-  });
-  paintPrReview();
-}
-
-// Both cards belong to the QA browser and go when it is switched off.
-function qaChatCardHtml(ui) {
-  const chosen = qaChatChoice(ui);
-  const hidden = qaBrowserEnabled() ? '' : ' hidden';
-  return `<div class="settings-card" data-settings-anchor="qa-window" data-section-icon="browser" data-qa-card${hidden}>
+function newRunsCardHtml(ui) {
+  const offersPermissions = offersPermissionSwitch(ui);
+  const queueRunsAtOnce = String(queueRunsAtOnceOf(ui));
+  const queueRunsAtOnceOptions = QUEUE_RUNS_AT_ONCE_OPTIONS.some(option => option.value === queueRunsAtOnce)
+    ? QUEUE_RUNS_AT_ONCE_OPTIONS
+    : [...QUEUE_RUNS_AT_ONCE_OPTIONS, { value: queueRunsAtOnce, label: `${queueRunsAtOnce} at a time` }];
+  return `<div class="settings-card" data-settings-anchor="composer">
     <fieldset class="settings-fieldset">
-      <legend class="settings-label">QA browser</legend>
-      ${settingsRowHtml('Chat model', `<orc-select id="set-qa-chat-model" name="set-qa-chat-model" label="Chat model" aria-describedby="hint-qa-chat">
-          ${qaChatModelOptionsHtml(chosen.model, chosen.model, QA_CHAT_DEFAULT.model)}
-        </orc-select>`, { hint: 'The model Greg answers on when you chat in the QA browser. You can pick another for one session from the chat itself.', hintId: 'hint-qa-chat' })}
-      ${settingsRowHtml('Chat effort', `<orc-segmented id="set-qa-chat-effort" label="Chat effort" aria-describedby="hint-qa-chat" value="${chosen.effort}">${QA_CHAT_EFFORTS.map(([value, label]) => `<button type="button" value="${value}">${label}</button>`).join('')}</orc-segmented>`)}
-      ${qaOpensInPlaceByDefault() ? `<orc-switch class="settings-check" id="set-qa-own-window" label="Open QA in its own window" aria-describedby="hint-qa-own-window" ${qaOwnWindow() ? 'checked' : ''}></orc-switch>
-      <p class="settings-hint" id="hint-qa-own-window">On this device QA opens in this tab, with Back to Orc at the top of its steps. Saved on this device only.</p>` : ''}
-    </fieldset>
-    </div>
-    <div class="settings-card" data-settings-anchor="auto-qa" data-section-icon="record" data-qa-card${hidden}>
-    <fieldset class="settings-fieldset" id="qa-recording">
-      <legend class="settings-label">Auto-QA</legend>
-      <div data-recording-fields></div>
-      <p class="settings-hint settings-foot" role="status">Loading recording settings…</p>
+      <legend class="settings-label">New runs</legend>
+      <div class="settings-group" data-settings-anchor="new-runs">
+        ${settingsChoiceHtml('started-run', 'When a run starts', startedRunOption(ui).value, STARTED_RUN_OPTIONS,
+          { hint: `<kbd>${STARTED_RUN_KEY}</kbd> does the other one, once.` })}
+      </div>
+      <div class="settings-group" data-settings-anchor="permissions">
+        ${settingsChoiceHtml('permission-default', 'Permissions', permissionPreference(ui.permissionDefault), PERMISSION_OPTIONS)}
+      </div>
+      <div class="settings-group" data-settings-anchor="run-mode">
+        ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES)}
+        <div class="settings-dependent" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
+          ${settingsRowHtml('Runs working at once', `<orc-select id="set-queue-runs-at-once" name="set-queue-runs-at-once" label="Runs working at once">
+              ${queueRunsAtOnceOptions.map(option => `<option value="${option.value}" ${queueRunsAtOnce === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
+            </orc-select>`)}
+          <orc-switch class="settings-check" id="set-queue-builds" name="set-queue-builds" label="Only queue build runs" aria-describedby="hint-queue-builds" ${queueBuildsOnlyOf(ui) ? 'checked' : ''}></orc-switch>
+          <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away.</p>
+        </div>
+      </div>
+      ${settingsFoldHtml('composer-switches', 'Permissions in the composer', offersPermissions ? 'On' : 'Off', `
+        <div class="settings-group" data-settings-anchor="permissions-switch">
+          <orc-switch class="settings-check" id="set-offer-permissions" name="set-offer-permissions" label="Permissions" aria-describedby="hint-offer-permissions" ${offersPermissions ? 'checked' : ''}></orc-switch>
+          <p class="settings-hint" id="hint-offer-permissions">So one run can differ from your default.</p>
+        </div>`)}
     </fieldset>
     </div>`;
 }
+
+function computerCardHtml(ui) {
+  const windows = Boolean(window.ORC_INSTANCE?.windows);
+  const archive = windows ? 'Archive settled runs’ big files' : 'Move settled runs’ big files to the Bin';
+  const checkout = Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates);
+  return `<div class="settings-card">
+    <fieldset class="settings-fieldset">
+      <legend class="settings-label">This computer</legend>
+      ${settingsFoldHtml('storage-usage', 'Storage', 'Measuring…', `
+        <div id="storage-usage"></div>
+        ${settingsRowHtml('Warn me at', `<orc-select id="set-storage-limit" name="set-storage-limit" label="Warn me at">
+            ${storageLimitOptionsHtml(ui.storageWarnGb)}
+          </orc-select>`)}
+        ${settingsRowHtml(archive, `<orc-select id="set-archive-assets" name="set-archive-assets" label="${archive}" aria-describedby="hint-archive-assets">
+            ${archiveAssetOptionsHtml(ui.archiveSettledAssetsDays)}
+          </orc-select>`, { hint: windows
+            ? 'Plans, decisions and chats stay. The rest goes to <code>~/.orc/archived-assets</code> in Ubuntu.'
+            : 'Plans, decisions and chats stay.', hintId: 'hint-archive-assets' })}
+        <div class="settings-tail">
+          <orc-button id="proj-export-btn" variant="ghost" size="compact">Export data…</orc-button>
+        </div>`)}
+      <div class="settings-group" data-settings-anchor="updates">
+        <orc-switch class="settings-check" id="set-auto-update" name="set-auto-update" label="Automatic updates" aria-describedby="hint-auto-update" ${ui.autoUpdate ?? checkout ? 'checked' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-auto-update">${checkout
+          ? 'Installs what is new on GitHub’s main once Orc has been out of focus for a minute.'
+          : 'Installs each release while no run is working.'}</p>
+      </div>
+      ${t3codeImportFoldHtml()}
+    </fieldset>
+    </div>`;
+}
+
+const interfaceCardHtml = ui => `<div class="settings-card">
+    <fieldset class="settings-fieldset">
+      <legend class="settings-label">Interface</legend>
+      <div class="settings-group" data-settings-anchor="costs">
+        ${settingsChoiceHtml('cost-currency', 'Show costs in', costCurrencyValue(ui), costCurrencyOptions())}
+      </div>
+      ${shortcutSettingsHtml({ tipsOn: ui.shortcutTips !== false })}
+      ${fileActionsSettingsHtml()}
+    </fieldset>
+    </div>`;
 
 // Alerts: one row per event, in the order a run reaches them, with its pop-up
 // switch and its sound side by side. A row whose event has no sound of its own
@@ -864,7 +780,10 @@ const ALERT_ROWS = [
 
 // These groups start on, so Settings saves a row only when switched off.
 const REVIEW_ALERT_ROWS = [
-  { key: 'reviewPrompts', label: 'Pull request needs you', hint: 'A review to answer, fixes to push, or a PR to ask about, nudge or merge, for a run you do not have open. The pop-up has the buttons, and nothing starts until you press one.', soundNote: 'No sound', on: 'default' },
+  { key: 'reviewPrompts', label: 'Next press comes to you', hint: 'A plan to start, a build to ship, a review to read, or a pull request that needs you, for a run you do not have open. The pop-up has the buttons, and nothing starts until you press one.', soundNote: 'No sound', on: 'default' },
+];
+const AMP_ALERT_ROWS = [
+  { key: 'amp', label: 'Amp is ready or needs you', hint: 'An Amp thread finished, replied, asked something or failed while you were elsewhere in Orc.', soundNote: 'No sound', on: 'default' },
 ];
 const VAULT_ALERT_ROWS = [
   { key: 'vaultReady', label: 'Vault is ready', hint: 'A vault’s page finished building, or its build failed.', soundNote: 'No sound', on: 'default' },
@@ -898,13 +817,15 @@ function alertsHtml(ui) {
         <span role="columnheader">When</span><span role="columnheader">Pop-up</span><span role="columnheader">Sound</span>
       </div>
       <div role="rowgroup" id="event-sound-rows">${rows(ALERT_ROWS)}</div>
-      ${[['reviews', 'Pull requests', REVIEW_ALERT_ROWS], ['vaults', 'Vaults', VAULT_ALERT_ROWS]].map(([id, name, list]) => `<div role="rowgroup" aria-labelledby="alert-group-${id}">
+      ${[['reviews', 'Pull requests', REVIEW_ALERT_ROWS], ['amp', 'Amp', AMP_ALERT_ROWS], ['vaults', 'Vaults', VAULT_ALERT_ROWS]].map(([id, name, list]) => `<div role="rowgroup" aria-labelledby="alert-group-${id}">
         <div class="settings-alert-group" role="row"><span role="rowheader" id="alert-group-${id}">${name}</span></div>
         ${rows(list)}
       </div>`).join('')}
     </div>
     <div class="settings-alert-foot">
       <div class="settings-automute">
+        <orc-switch class="settings-check" name="set-alert-linked" id="set-alert-linked" data-alert="linked" data-alert-default="on" label="Show alerts from linked computers" aria-describedby="hint-alert-linked" ${ui.eventAlerts?.linked !== false ? 'checked' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-alert-linked">Open an alert to switch to the computer it came from.</p>
         <orc-switch class="settings-check" name="set-alert-phone" id="set-alert-phone" data-alert="phone" label="Also send these alerts to signed-in iPhones" aria-describedby="hint-alert-phone" ${ui.eventAlerts?.phone === true ? 'checked' : ''}></orc-switch>
         <p class="settings-hint" id="hint-alert-phone">Choose which automation alerts each vault sends in its Automations settings.</p>
       </div>
@@ -967,20 +888,18 @@ function renderSoundQuietNote() {
   if (connected) hint.textContent = AUTOMUTE_HINT;
   else hint.innerHTML = `<a href="${calendarOn ? '#settings/plugin/calendar' : '#settings/plugins/plugin-calendar'}">Connect a calendar</a> so Orc knows when you're in a meeting.`;
 }
-function syncPluginCards() {
-  const review = $('settings-view')?.querySelector?.('[data-pr-review-card]');
-  if (review) review.hidden = !pluginEnabled('pull-requests');
-  for (const card of $('settings-view')?.querySelectorAll?.('[data-qa-card]') || []) card.hidden = !qaBrowserEnabled();
-}
 globalThis.document?.addEventListener?.('orc:quiet', renderSoundQuietNote);
-globalThis.window?.addEventListener?.('orc-plugins-changed', () => {
-  renderSoundQuietNote();
-  syncPluginCards();
-});
+globalThis.window?.addEventListener?.('orc-plugins-changed', renderSoundQuietNote);
 // A model upgrade moved a default this form shows. Unsaved edits stay, and
 // their save finds the newer config and reloads.
 globalThis.window?.addEventListener?.('orc-model-places-updated', () => {
-  if (settingsViewActive && settingsData && !settingsDirty && !settingsSaving) loadSettings({ useCache: true });
+  if (!settingsViewActive || !settingsData || settingsDirty || settingsSaving) return;
+  // The redraw drops the focused control, so its replacement takes the focus.
+  const focused = $('settings-body')?.contains(document.activeElement) ? document.activeElement : null;
+  const place = focused?.dataset.fold ? `.settings-fold[data-fold="${focused.dataset.fold}"]` : focused?.id && `#${CSS.escape(focused.id)}`;
+  loadSettings({ useCache: true }).then(() => {
+    if (place && document.activeElement === document.body) document.querySelector(place)?.focus({ preventScroll: true });
+  });
 });
 
 export function renderSettingsForm({ focusPlugin = null } = {}) {
@@ -1012,7 +931,6 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
   const busiest = busiestProjectRuns(orderedProjects);
   const now = Date.now();
   const ui = config.ui || {};
-  const planning = proactivePlanningChoice(ui);
   const branch = config.branch || {};
 
   setCustomSounds(settingsData.customSounds);
@@ -1020,93 +938,14 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
   const sounds = ui.sounds !== false;
   const volume = Math.round(soundVolume() * 100);
   const prefix = branch.prefix || '';
-  const queueRunsAtOnce = String(queueRunsAtOnceOf(ui));
-  const queueRunsAtOnceOptions = QUEUE_RUNS_AT_ONCE_OPTIONS.some(option => option.value === queueRunsAtOnce)
-    ? QUEUE_RUNS_AT_ONCE_OPTIONS
-    : [...QUEUE_RUNS_AT_ONCE_OPTIONS, { value: queueRunsAtOnce, label: `${queueRunsAtOnce} at a time` }];
 
   $('settings-body').innerHTML = `
     ${settingsTabsHtml(tab)}
-    ${settingsPanelHtml('general', tab, settingsSectionsHtml('General sections', `
-    ${settingsSectionGroupHtml('general-runs', 'Runs', `
+    ${settingsPanelHtml('general', tab, `<div class="settings-sections-main">
     ${sessionBackendCardHtml(ui, settingsData.headlessAvailable)}
-    <div class="settings-card" data-settings-anchor="composer" data-section-icon="compose">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Composer &amp; new runs</legend>
-      <div class="settings-group" data-settings-anchor="new-runs">
-        ${settingsChoiceHtml('started-run', 'When a run starts', startedRunOption(ui).value,
-          STARTED_RUN_OPTIONS, `<kbd>${STARTED_RUN_KEY}</kbd> uses the other option once.`)}
-      </div>
-      <div class="settings-subblock" data-settings-anchor="permissions">
-        ${settingsChoiceHtml('permission-default', 'Default permissions', permissionPreference(ui.permissionDefault),
-          PERMISSION_OPTIONS, 'With Auto, Claude Code uses auto mode and Codex uses full auto. Other agents still skip checks.')}
-        <orc-switch class="settings-check" id="set-offer-permissions" name="set-offer-permissions" label="Offer the permissions switch" aria-describedby="hint-offer-permissions" ${offersPermissionSwitch(ui) ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-offer-permissions">Shows a switch when you start a conversation, so one run can differ from the default. Hidden, every run uses the default, as runs started from tickets always do.</p>
-      </div>
-      ${fastModeSettingsHtml(ui)}
-      <div class="settings-subblock" data-settings-anchor="proactive-planning">
-        <orc-switch class="settings-check" id="set-proactive-planning" name="set-proactive-planning" label="Proactive planning" aria-describedby="hint-proactive-planning" ${ui.proactivePlanning === true ? 'checked' : ''}></orc-switch>
-        <p class="settings-hint" id="hint-proactive-planning">When a review leaves comments on a run’s PR, Orc plans the fixes in the background straight away, so Address feedback opens a ready plan. Planning itself changes nothing. Each plan uses the model below.</p>
-        ${settingsRowHtml('Planning model', `<orc-select id="set-proactive-planning-model" name="set-proactive-planning-model" label="Planning model" aria-describedby="hint-proactive-planning">
-            ${qaChatModelOptionsHtml(planning.model, planning.model, PROACTIVE_PLANNING_DEFAULT.model)}
-          </orc-select>`)}
-        ${settingsRowHtml('Planning effort', `<orc-segmented id="set-proactive-planning-effort" label="Planning effort" aria-describedby="hint-proactive-planning" value="${planning.effort}">${QA_CHAT_EFFORTS.map(([value, label]) => `<button type="button" value="${value}">${label}</button>`).join('')}</orc-segmented>`)}
-      </div>
-      <p class="settings-hint settings-foot">Saved on this computer only: your other computers keep their own answer.</p>
-    </fieldset>
-    </div>
-    <div class="settings-card" data-settings-anchor="performance" data-section-icon="gauge">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Performance</legend>
-      <div class="settings-group" data-settings-anchor="run-mode">
-        ${settingsChoiceHtml('power-mode', RUN_MODE_LABEL, powerModeOf(ui), POWER_MODES,
-          'Queue mode follows sidebar priority order and caps test and build workers.')}
-        <div class="settings-dependent" id="queue-builds" ${powerModeOf(ui) === 'low' ? '' : 'hidden'}>
-          ${settingsRowHtml('Runs working at once', `<orc-select id="set-queue-runs-at-once" name="set-queue-runs-at-once" label="Runs working at once">
-              ${queueRunsAtOnceOptions.map(option => `<option value="${option.value}" ${queueRunsAtOnce === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
-            </orc-select>`)}
-          <orc-switch class="settings-check" id="set-queue-builds" name="set-queue-builds" label="Only queue build runs" aria-describedby="hint-queue-builds" ${queueBuildsOnlyOf(ui) ? 'checked' : ''}></orc-switch>
-          <p class="settings-hint" id="hint-queue-builds">Plans, questions, reviews and flashcards start straight away. Builds take open slots in priority order, and each keeps its place until Ship.</p>
-        </div>
-        <p class="settings-hint settings-foot">Every mode runs only the tests a change touches. A change reaches each run from its next message. Saved on this computer only: your other computers keep their own mode.</p>
-      </div>
-    </fieldset>
-    </div>
-    ${prReviewCardHtml()}
-    ${qaChatCardHtml(ui)}`)}
-    ${settingsSectionGroupHtml('general-computer', 'This computer', `
-    <div class="settings-card" data-settings-anchor="storage-usage" data-section-icon="storage">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Storage</legend>
-      <div class="settings-block">
-        <div id="storage-usage" class="storage-usage" aria-live="polite">${storageUsageHtml({ folders: [] })}</div>
-        <p class="settings-hint">Measured once a day and when you open Settings. Orc warns you once each time the total passes the limit. It deletes nothing itself: Clean up moves old Orc versions nothing is using to the Bin.</p>
-      </div>
-      ${settingsRowHtml('Warn when Orc’s files pass', `<orc-select id="set-storage-limit" name="set-storage-limit" label="Warn when Orc’s files pass">
-          ${storageLimitOptionsHtml(ui.storageWarnGb)}
-        </orc-select>`)}
-      <div class="settings-subblock" data-settings-anchor="storage">
-        ${settingsRowHtml(window.ORC_INSTANCE?.windows ? 'Archive settled runs’ files' : 'Move settled runs’ files to the Bin', `<orc-select id="set-archive-assets" name="set-archive-assets" label="${window.ORC_INSTANCE?.windows ? 'Archive settled runs’ files' : 'Move settled runs’ files to the Bin'}" aria-describedby="hint-archive-assets">
-            ${archiveAssetOptionsHtml(ui.archiveSettledAssetsDays)}
-          </orc-select>`, { hint: `Screenshots stay at lower quality while their full-size copies, recordings and other large files move to ${window.ORC_INSTANCE?.windows ? '<code>~/.orc/archived-assets</code> in Ubuntu' : 'the Bin'}. Plans, PR bodies, decisions and chat history stay.`, hintId: 'hint-archive-assets' })}
-        ${settingsRowHtml('Export data', '<orc-button id="proj-export-btn" variant="ghost" size="compact" aria-describedby="hint-export-data">Export data…</orc-button>', { hint: 'Download a zip archive of run history and artifacts for the projects you choose.', hintId: 'hint-export-data' })}
-      </div>
-    </fieldset>
-    </div>
-    <div class="settings-card" data-settings-anchor="updates" data-section-icon="update">
-    <fieldset class="settings-fieldset">
-      <legend class="settings-label">Updates</legend>
-      <orc-switch class="settings-check" id="set-auto-update" name="set-auto-update" label="Automatic updates" aria-describedby="hint-auto-update" ${ui.autoUpdate ?? Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates) ? 'checked' : ''}></orc-switch>
-      <p class="settings-hint" id="hint-auto-update">${globalThis.ORC_INSTANCE?.checkoutUpdates
-        ? 'Orc checks GitHub’s main every minute and installs what is new once no Orc window has had focus for a minute. Saved on this computer only.'
-        : 'Orc installs each new release by itself while no run is working, then tells you what changed. Copies unpacked from a download can’t update themselves. Saved on this computer only.'}</p>
-    </fieldset>
-    </div>
-    ${t3codeImportCardHtml()}`)}
-    ${settingsSectionGroupHtml('general-interface', 'Interface', `
-    ${costCurrencyCardHtml(ui)}
-    ${shortcutSettingsHtml({ tipsOn: ui.shortcutTips !== false })}
-    ${fileActionsSettingsHtml()}`)}`), 'settings-sections settings-general')}
+    ${newRunsCardHtml(ui)}
+    ${computerCardHtml(ui)}
+    ${interfaceCardHtml(ui)}</div>`, 'settings-sections settings-column')}
     ${settingsPanelHtml('projects', tab, `
     <div class="settings-card" data-settings-anchor="projects">
     <fieldset class="settings-fieldset" id="settings-projects">
@@ -1165,6 +1004,10 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     ${accountLoginsHtml(ui)}
     ${settingsSectionGroupHtml('account-services', 'Services', `
     ${githubSettingsHtml(config)}
+    <div class="settings-card" id="cloudflare-card" data-settings-anchor="cloudflare" data-section-icon="agent:cloudflare">
+      <fieldset class="settings-fieldset"><legend class="settings-label">Cloudflare</legend></fieldset>
+    </div>
+    ${figmaCardHtml()}
     <div class="settings-plugin-accounts" data-plugin-accounts></div>
     ${secretSettingsHtml()}`)}
     ${settingsSectionGroupHtml('account-devices', 'Devices', `
@@ -1187,8 +1030,6 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     branchPrefix.addEventListener('input', paintBranchExample);
     paintBranchExample();
   }
-  qaChatCatalogUnsubscribe?.();
-  qaChatCatalogUnsubscribe = subscribeModelCatalog(syncQaChatModelOptions);
   syncModelCatalog();
   wireSettingsTabs();
   wireSettingsEvents();
@@ -1203,7 +1044,6 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
   mountConnect(document.querySelector('#settings-panel-account .settings-sections-main'));
   document.querySelectorAll('[data-plugin-accounts]').forEach(mountPluginAccounts);
   mountSecretSettings();
-  mountSettingsSections($('settings-panel-general'), id => `#settings/general/${encodeURIComponent(id)}`);
   mountSettingsSections($('settings-panel-appearance'), id => `#settings/appearance/${encodeURIComponent(id)}`);
   mountSettingsSections($('settings-panel-account'), id => `#settings/account/${encodeURIComponent(id)}`);
   syncSettingsTabView();
@@ -1222,7 +1062,9 @@ function wireSettingsEvents() {
   const applyProjectSearch = () => {
     if (!projectSearch) return;
     const rows = [...projectList.querySelectorAll('.proj-row')];
-    const { query, matches, visible } = projectSearchMatches(rows.map(row => ({ path: row.dataset.projectKey })), projectSearch.value);
+    const { query, matches, visible } = projectSearchMatches(rows.map(row => ({
+      path: row.dataset.projectKey, displayName: row.querySelector('.proj-name strong')?.textContent,
+    })), projectSearch.value);
     rows.forEach((row, i) => { row.hidden = !matches[i]; });
     $('proj-search-status').textContent = !query ? ''
       : visible ? `Showing ${visible} of ${rows.length} projects` : 'No projects match';
@@ -1230,7 +1072,7 @@ function wireSettingsEvents() {
   projectSearch?.addEventListener('input', applyProjectSearch);
   // Staged project paths, search filters and the per-browser volume must not schedule config persistence.
   body.querySelectorAll('input, select, orc-select, orc-checkbox, orc-switch, orc-input, textarea').forEach(el => {
-    if (el.closest('[data-github-alerts], [data-github-account]') || el.closest('.settings-volume') || el.closest('#proj-add') || el.closest('#proj-search-box') || (el.closest('#account-logins') && !el.closest('#sidebar-usage-card')) || el.closest('#link-card') || el.closest('#secrets-card') || el.closest('#file-actions-card') || el.closest('#theme-settings') || el.closest('#theme-gallery') || el.closest('#pair-custom') || el.closest('.settings-event-sound') || el.closest('#custom-sounds') || el.closest('#settings-panel-instructions') || el.closest('#settings-panel-orchestrate') || el.id === 'sound-file') return;
+    if (el.closest('[data-github-alerts], [data-github-account], #cloudflare-card') || el.closest('.settings-volume') || el.closest('#proj-add') || el.closest('#proj-search-box') || (el.closest('#account-logins') && !el.closest('#sidebar-usage-card, [data-settings-anchor="fast-mode"]')) || el.closest('#link-card') || el.closest('#secrets-card') || el.closest('#file-actions-card') || el.closest('#theme-settings') || el.closest('#theme-gallery') || el.closest('#pair-custom') || el.closest('.settings-event-sound') || el.closest('#custom-sounds') || el.closest('#settings-panel-instructions') || el.closest('#settings-panel-orchestrate') || el.id === 'sound-file') return;
     // A switch with no name acts at once, as a plugin's does.
     if (el.matches('orc-switch:not([name])')) return;
     el.addEventListener(settingsControlNeedsDebounce(el) ? 'input' : 'change', markDirty);
@@ -1243,12 +1085,21 @@ function wireSettingsEvents() {
     button.remove();
     folded[0]?.focus();
   });
+  followSettingsChoice('permission-default', PERMISSION_OPTIONS);
+  followSettingsChoice('cost-currency', costCurrencyOptions());
+  followSettingsChoice('power-mode', POWER_MODES);
+  $('set-offer-permissions')?.addEventListener('change', event =>
+    setSettingsFoldValue('composer-switches', event.currentTarget.checked ? 'On' : 'Off'));
+  $('set-offer-fast')?.addEventListener('change', event => {
+    $('set-default-fast').toggleAttribute('disabled', !event.currentTarget.checked);
+  });
   const powerModeControl = $('set-power-mode');
   powerModeControl?.addEventListener('change', event => {
     if (powerModeControl.value === 'low' && powerModeOf(settingsData?.config?.ui) !== 'low') {
       openQueueModeModal({
         onCancel: () => {
           powerModeControl.value = 'standard';
+          paintSettingsChoice('power-mode', POWER_MODES);
           powerModeControl.shadowRoot?.querySelector('[role="radio"][aria-checked="true"]')?.focus();
         },
       });
@@ -1257,14 +1108,9 @@ function wireSettingsEvents() {
     showQueueBuildsSwitch(powerModeControl.value);
     markDirty(event);
   });
-  mountPrReview(markDirty);
-  mountRecordingSettings($('qa-recording'));
   $('set-permission-default')?.addEventListener('change', markDirty);
   $('set-started-run')?.addEventListener('change', markDirty);
   $('set-cost-currency')?.addEventListener('change', markDirty);
-  $('set-qa-chat-effort')?.addEventListener('change', markDirty);
-  $('set-proactive-planning-effort')?.addEventListener('change', markDirty);
-  $('set-qa-own-window')?.addEventListener('change', event => setQaOwnWindow(event.target.checked));
 
   mountProjectLocation('settings-location', () => {
     if (settingsViewActive && !settingsDirty && !settingsSaving) loadSettings();
@@ -1278,6 +1124,12 @@ function wireSettingsEvents() {
   const addStatus = $('proj-add-status');
   const showAddedProject = async body => {
     if (!addInput.isConnected || !settingsViewActive) return;
+    if (body.computer) {
+      addInput.value = '';
+      addStatus.className = 'settings-note ok';
+      addStatus.textContent = `${body.cloned ? 'Cloned to' : 'Already on'} ${body.computer.name}. Pick it in Switch project.`;
+      return;
+    }
     setNewConvPendingProject(body.key);
     if (settingsDirty || settingsSaving) return;
     await loadSettings();
@@ -1783,63 +1635,6 @@ function wireProjectMergeBranch(markDirty) {
   }));
 }
 
-function wireProjectDefaultMachine(project) {
-  const select = $('proj-default-machine');
-  const hint = $('hint-proj-default-machine');
-  if (!select) return;
-  const syncOptions = () => {
-    if (!select.isConnected) return;
-    if (document.activeElement === select || select.hasAttribute?.('open')) return;
-    const saved = decodeDefaultMachine(select.value);
-    const entry = { ...(mergedRepoEntry(settingsData.config.repos || {}, project.key || project.path)) };
-    if (saved) entry.defaultMachine = saved;
-    else delete entry.defaultMachine;
-    const ctx = defaultMachineContext();
-    const model = projectDefaultMachineOptions(project, entry, ctx);
-    const html = model.options.map(option => `<option value="${esc(option.value)}" ${option.selected ? 'selected' : ''}>${esc(option.label)}</option>`).join('');
-    if (select.innerHTML !== html) {
-      select.innerHTML = html;
-      select.syncCustomSelect?.();
-    }
-    if (hint) {
-      hint.textContent = defaultMachineHintText(model.selected, {
-        laptops: ctx.laptops, selfId: model.selfId, selfName: model.selfName, unavailable: model.unavailable,
-      });
-      hint.classList.toggle('sr-only', !model.selected && !model.unavailable);
-    }
-  };
-  select.addEventListener('change', () => {
-    const choice = decodeDefaultMachine(select.value);
-    const ctx = defaultMachineContext();
-    const entry = { ...(mergedRepoEntry(settingsData.config.repos || {}, project.key || project.path)) };
-    if (choice) entry.defaultMachine = choice;
-    else delete entry.defaultMachine;
-    const model = projectDefaultMachineOptions(project, entry, ctx);
-    if (hint) {
-      hint.textContent = defaultMachineHintText(choice, {
-        laptops: ctx.laptops, selfId: model.selfId, selfName: model.selfName, unavailable: model.unavailable,
-      });
-      hint.classList.toggle('sr-only', !choice && !model.unavailable);
-    }
-  });
-  const onUpdate = event => {
-    if (!select.isConnected) {
-      document.removeEventListener('orc:launch-laptops', onUpdate);
-      document.removeEventListener('orc:launch-catalogs', onUpdate);
-      window.removeEventListener('orc-plugins-changed', onUpdate);
-      return;
-    }
-    if (event?.type === 'orc:launch-laptops' && typeof refreshLaunchCatalogs === 'function') {
-      refreshLaunchCatalogs();
-    }
-    syncOptions();
-  };
-  document.addEventListener('orc:launch-laptops', onUpdate);
-  document.addEventListener('orc:launch-catalogs', onUpdate);
-  window.addEventListener('orc-plugins-changed', onUpdate);
-  if (typeof refreshLaunchCatalogs === 'function') refreshLaunchCatalogs();
-}
-
 function wireProjectSummaries(view) {
   const shipSelect = $('proj-ship-action');
   const shipHint = $('hint-proj-ship-action');
@@ -1889,7 +1684,11 @@ function wireProjectSettingsEvents(project) {
   syncSettingsActions();
   body.onsubmit = event => { event.preventDefault(); flushSettingsSave(); };
   $('settings-retry-save').onclick = saveSettings;
-  const markDirty = event => scheduleSettingsSave({ debounce: settingsControlNeedsDebounce(event.currentTarget) });
+  const markDirty = event => {
+    scheduleSettingsSave({ debounce: settingsControlNeedsDebounce(event.currentTarget) });
+    // Start and Restart use the command on disk, not the one being typed.
+    view.querySelectorAll('[data-main-action="start"], [data-main-action="restart"]').forEach(button => { button.disabled = true; });
+  };
   // [data-settings-unsaved] fields feed a button instead of the config.
   body.querySelectorAll(':is(input, select, orc-select, orc-checkbox, orc-switch, orc-input, textarea):not([data-settings-unsaved])').forEach(control =>
     control.addEventListener(settingsControlNeedsDebounce(control) ? 'input' : 'change', markDirty));
@@ -1922,7 +1721,6 @@ function wireProjectSettingsEvents(project) {
   }
   // A project's sections have no address of their own, so each entry holds the page's.
   if (view) mountSettingsSections(view, () => projectSettingsHash(project.key || project.path));
-  wireProjectDefaultMachine(project);
   wireProjectDevServer(project, markDirty);
   $('project-delete-open').onclick = () => previewProjectDeletion(project);
   $('project-delete-confirm').onclick = confirmProjectDeletion;
@@ -1949,7 +1747,17 @@ export function buildConfigFromForm() {
   }
   // Only the answer that differs from the default is persisted — same rule as
   // writeProjectBoolean() applies to the project booleans.
-  for (const [id, key, fallback] of [['set-sounds', 'sounds', true], ['set-offer-fast', 'offerFastMode', true], ['set-offer-permissions', 'offerPermissionSwitch', false], ['set-show-usage', 'showUsage', true], ['set-five-hour-limits', 'showFiveHourLimits', true], ['set-queue-builds', 'queueBuildsOnly', true], ['set-auto-update', 'autoUpdate', Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates)], ['set-proactive-planning', 'proactivePlanning', false], ['set-shortcut-tips', 'shortcutTips', true]]) {
+  for (const [id, key, fallback] of [
+    ['set-sounds', 'sounds', true],
+    ['set-offer-fast', 'offerFastMode', true],
+    ['set-default-fast', 'defaultFastMode', false],
+    ['set-offer-permissions', 'offerPermissionSwitch', false],
+    ['set-show-usage', 'showUsage', true],
+    ['set-five-hour-limits', 'showFiveHourLimits', true],
+    ['set-queue-builds', 'queueBuildsOnly', true],
+    ['set-auto-update', 'autoUpdate', Boolean(globalThis.ORC_INSTANCE?.checkoutUpdates)],
+    ['set-shortcut-tips', 'shortcutTips', true],
+  ]) {
     const control = $(id);
     if (!control) continue;
     if (control.checked === fallback) delete cfg.ui[key];
@@ -1986,20 +1794,6 @@ export function buildConfigFromForm() {
     else delete cfg.ui.startedRun;
   }
   if ($('set-cost-currency')) writeCostCurrency(cfg, $('set-cost-currency').value);
-  if ($('set-qa-chat-model') && $('set-qa-chat-effort')) {
-    const qaChat = { model: $('set-qa-chat-model').value || QA_CHAT_DEFAULT.model, effort: $('set-qa-chat-effort').value || QA_CHAT_DEFAULT.effort };
-    if (qaChat.model === QA_CHAT_DEFAULT.model && qaChat.effort === QA_CHAT_DEFAULT.effort) delete cfg.ui.qaChat;
-    else cfg.ui.qaChat = qaChat;
-  }
-  if ($('set-pr-review-model') && prReviewPick) {
-    if (Object.entries(PR_REVIEW_DEFAULT).every(([key, value]) => prReviewPick[key] === value)) delete cfg.ui.prReview;
-    else cfg.ui.prReview = prReviewPick;
-  }
-  if ($('set-proactive-planning-model') && $('set-proactive-planning-effort')) {
-    const planning = { model: $('set-proactive-planning-model').value || PROACTIVE_PLANNING_DEFAULT.model, effort: $('set-proactive-planning-effort').value || PROACTIVE_PLANNING_DEFAULT.effort };
-    if (planning.model === PROACTIVE_PLANNING_DEFAULT.model && planning.effort === PROACTIVE_PLANNING_DEFAULT.effort) delete cfg.ui.proactivePlanningModel;
-    else cfg.ui.proactivePlanningModel = planning;
-  }
   if ($('set-power-mode')) {
     delete cfg.ui.highPower;
     const modeValue = $('queue-mode-dialog')?.open ? 'standard' : $('set-power-mode').value;
@@ -2064,7 +1858,8 @@ export function buildConfigFromForm() {
     if (!row && !p.added) return;
     // several keys can alias the same project (tilde form + absolute paths
     // from other machines/usernames) — merge them all into the canonical key
-    const aliases = Object.keys(cfg.repos).filter(k => normPath(k) === normPath(projectKey));
+    const configKey = p.configKey || projectKey;
+    const aliases = Object.keys(cfg.repos).filter(k => normPath(k) === normPath(configKey));
     const base = Object.assign({}, ...aliases.map(k => cfg.repos[k]));
     projBoolFields().forEach(f => delete base[f.key]);
     RETIRED_PROJECT_KEYS.forEach(key => delete base[key]);
@@ -2090,8 +1885,7 @@ export function buildConfigFromForm() {
       if (text && text !== settingsData.defaultPrBodyInstructions) base.prBodyInstructions = text;
       else delete base.prBodyInstructions;
     }
-    const defaultMachineField = row?.querySelector?.('[data-proj-default-machine]');
-    if (defaultMachineField) writeProjectDefaultMachine(base, decodeDefaultMachine(defaultMachineField.value));
+    delete base.defaultMachine;
     const runsAtOnceField = row?.querySelector?.('[data-proj-runs-at-once]');
     if (runsAtOnceField) writeProjectRunsAtOnce(base, runsAtOnceField.value);
     const genFieldset = row?.querySelector?.('[data-proj-generated-files]');
@@ -2122,7 +1916,7 @@ export function buildConfigFromForm() {
     aliases.forEach(k => delete cfg.repos[k]);
     // Saving a listed project is an explicit setup decision. setupVersion
     // keeps that decision durable even when every visible setting is default.
-    cfg.repos[projectKey] = base;
+    cfg.repos[configKey] = base;
   });
 
   return cfg;
@@ -2137,7 +1931,10 @@ function showQueueBuildsSwitch(mode) {
 export function syncSettingsPowerMode(body) {
   const mode = powerModeOf({ powerMode: body?.mode });
   const control = $('set-power-mode');
-  if (control) control.value = mode;
+  if (control) {
+    control.value = mode;
+    paintSettingsChoice('power-mode', POWER_MODES);
+  }
   const runsControl = $('set-queue-runs-at-once');
   const hasRunsAtOnce = Number.isInteger(body?.runsAtOnce) && body.runsAtOnce >= 1 && body.runsAtOnce <= 9;
   if (runsControl && hasRunsAtOnce) {
@@ -2194,6 +1991,7 @@ export async function saveSettings() {
       settingsData.projects.forEach(project => { delete project.added; });
       renderList();
       setSettingsDirty(settingsRevision !== saveRevision);
+      if (!settingsDirty) $('proj-main-server')?.dispatchEvent(new Event('settings-saved'));
       if (settingsDirty) paintSettingsStatus('Waiting to save…');
       // The answer saved; only the repository write failed.
       else if (body.attributionFailures?.length) paintSettingsStatus(`Saved — couldn't update ${body.attributionFailures.join(', ')}`, 'warn');

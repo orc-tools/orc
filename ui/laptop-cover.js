@@ -26,7 +26,12 @@ window.orcLaptopCover = (() => {
     if (event.key === 'Escape' && escape) escape();
     if (event.key === 'Tab' && cover.classList.contains('is-slow')) cancelButton.focus();
   };
+  const hold = onEscape => {
+    escape = onEscape || null;
+    window.addEventListener('keydown', keys, true);
+  };
   return {
+    hold,
     // `onEscape` runs on Escape and `onCancel` on the Cancel button, which
     // shows once the switch has taken a while since `since` (the click).
     // `sweptMs` is how far into its loop the loading sweep already is.
@@ -39,15 +44,13 @@ window.orcLaptopCover = (() => {
       }
       root.style.setProperty('--laptop-switch-phase', -(sweptMs || 0) + 'ms');
       document.getElementById('laptop-switch-name').textContent = name;
-      document.getElementById('laptop-switch-note').textContent = ticket.asleep === true
-        ? 'Asleep. Opening what it last sent…' : 'Opening…';
+      document.getElementById('laptop-switch-note').textContent = 'Opening…';
       cover.setAttribute('aria-label', 'Opening ' + name);
       cover.hidden = false;
-      escape = onEscape || null;
+      hold(onEscape);
       cancelButton.onclick = onCancel || null;
       clearTimeout(slow);
       slow = onCancel ? setTimeout(() => cover.classList.add('is-slow'), Math.max(0, SLOW_MS - (Date.now() - (since || Date.now())))) : null;
-      window.addEventListener('keydown', keys, true);
       return true;
     },
     clear() {
@@ -69,6 +72,14 @@ window.orcLaptopCover = (() => {
   // Start the destination reads while the module graph is still loading.
   // Consume each response once, and never reuse it for a later run change.
   if ((params.get('orc-transfer') || raw) && performance.getEntriesByType('navigation')[0]?.type !== 'reload') {
+    // A switched page cannot open until the badge names this computer.
+    // Queue its code now, before the plugins start their own requests.
+    for (const href of document.currentScript?.dataset.linkModules?.split(' ') || []) {
+      const link = document.createElement('link');
+      link.rel = 'modulepreload';
+      link.href = href;
+      document.head.append(link);
+    }
     const reads = new Map();
     const start = (path, headers = {}, signal) => {
       reads.set(path, fetch(path, {
@@ -101,13 +112,19 @@ window.orcLaptopCover = (() => {
   let ticket = null;
   try { ticket = JSON.parse(raw); } catch (error) {}
   const started = Date.now();
+  let revealed;
   const arrival = {
+    // Orc.app can show this page as soon as it is usable, without waiting
+    // for window.load (which includes images and plugin assets).
+    ready: new Promise(resolve => { revealed = resolve; }),
     from: ticket?.from,
+    quick: ticket?.quick === true,
     at: ticket && Number.isFinite(ticket.at) && ticket.at <= started && started - ticket.at < 60000 ? ticket.at : started,
     done() {
       if (window.orcLaptopArrival !== arrival) return;
       delete window.orcLaptopArrival;
       window.orcLaptopCover.clear();
+      revealed();
     },
   };
   // The page that was left stopped drawing when this one's first bytes
@@ -129,21 +146,6 @@ window.orcLaptopCover = (() => {
   document.documentElement.dataset.laptopSwitch = 'wait';
   // A page whose scripts never load still has to show. Once they do load,
   // laptop-switch.js takes over and stops this: a slow boot that is still
-  // making progress keeps its cover rather than showing half built. A page
-  // standing in for an asleep laptop (marked by ui/peer_view.py) loads from
-  // this laptop alone, so a few seconds without that hand-over means it failed
-  // to start, and a note says so.
-  if (window.ORC_LINK_VIEW_ASLEEP === true) {
-    arrival.unattended = setTimeout(() => {
-      if (window.orcLaptopArrival !== arrival) return;
-      arrival.done();
-      const note = document.getElementById('laptop-switch-failed');
-      note.textContent = 'Couldn’t open what ' + arrival.to + ' last sent.';
-      note.hidden = false;
-      note.onclick = () => { note.hidden = true; };
-      setTimeout(() => { note.hidden = true; }, 10000);
-    }, 5000);
-  } else {
-    arrival.unattended = setTimeout(arrival.done, 30000);
-  }
+  // making progress keeps its cover rather than showing half built.
+  arrival.unattended = setTimeout(arrival.done, 30000);
 })();

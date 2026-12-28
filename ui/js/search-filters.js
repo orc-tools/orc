@@ -1,5 +1,6 @@
-// Sidebar search structured filters: `project:` and `age:`.
+// Sidebar search structured filters: `project:`, `age:` and `model:`.
 // Pure parsing, matching, and suggestion helpers shared by filters.js and tests.
+import { modelLabel, recordedModel } from './run-presentation.js';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -63,8 +64,8 @@ const AGE_PRESETS = [
   { compact: '>30d', label: 'Older than 30 days', terms: 'more than greater than over at least 30 days 30d 1 month 1mo' },
 ];
 
-const NEXT_FILTER_RE = /\s+(?:project|age):/i;
-const FILTER_KEY_RE = /(?:^|\s)(project|age):/gi;
+const NEXT_FILTER_RE = /\s+(?:project|age|model):/i;
+const FILTER_KEY_RE = /(?:^|\s)(project|age|model):/gi;
 
 function opFromTokens(phrase, sym) {
   if (sym) return sym;
@@ -217,22 +218,18 @@ export function parseSearchQuery(raw) {
     tokens.push(token);
     searchFrom = Math.max(token.end, valueStart);
   }
-  let project = null;
-  let age = null;
-  for (const token of tokens) {
-    // Apply one project and one age filter per search (the first one).
-    if (token.kind === 'project' && !project) project = token;
-    else if (token.kind === 'age' && !age) age = token;
-  }
+  const filters = { project: null, age: null, model: null };
   let text = '';
   let cursor = 0;
   for (const token of tokens) {
+    // Only the first filter of each kind applies. Keep all of them out of free text.
+    filters[token.kind] ??= token;
     text += input.slice(cursor, token.start) + ' ';
     cursor = token.end;
   }
   text += input.slice(cursor);
   const normalizedText = text.replace(/\s+/g, ' ').trim().toLowerCase();
-  return { raw: input, project, age, tokens, text: normalizedText };
+  return { raw: input, ...filters, tokens, text: normalizedText };
 }
 
 export function activeFilterToken(raw, caretPos) {
@@ -240,7 +237,6 @@ export function activeFilterToken(raw, caretPos) {
   const caret = typeof caretPos === 'number' && caretPos >= 0 ? caretPos : input.length;
   const { tokens } = parseSearchQuery(input);
   for (const token of tokens) {
-    if (token.kind !== 'project' && token.kind !== 'age') continue;
     if (caret < token.valueStart || caret > (token.editEnd ?? token.end)) continue;
     // A closed quoted token followed by caret at the end does not reopen until edited.
     if (token.quoted && token.closed && caret === token.end) continue;
@@ -376,6 +372,31 @@ export function matchesProjectFilter(run, filterValue, { runProjectPath, runProj
   }
   if (exactLabels && exactLabels.has(needle)) return label === needle;
   return label.includes(needle);
+}
+
+// Type part of a name or id. The picker quotes the full name so choosing
+// "GPT 6" doesn't also match "GPT 6 Astra".
+export function matchingModel(run, value, exact = false) {
+  const model = recordedModel(run.meta || {});
+  const label = modelLabel(model);
+  if (!label || label === 'inherited') return null;
+  const key = label.toLowerCase();
+  const id = model.trim().toLowerCase();
+  const needle = value.toLowerCase();
+  if (exact ? key !== needle && id !== needle : !key.includes(needle) && !id.includes(needle)) return null;
+  return { key, id, label };
+}
+
+export function buildModelOptions(runs, rawFilter) {
+  const options = new Map();
+  for (const run of runs) {
+    const model = matchingModel(run, rawFilter);
+    if (!model || options.has(model.key)) continue;
+    options.set(model.key, {
+      kind: 'model', ...model, completion: JSON.stringify(model.label), announceText: model.label,
+    });
+  }
+  return [...options.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
 }
 
 export function buildAgeOptions(rawFilter) {

@@ -90,6 +90,15 @@ delivery (**Delivery consent** in `delivery-contract.md`) belong to control,
 which is the one that sees the integrated result. Control reviews their exact heads, accepts their
 work, integrates it into the parent, and runs affected final-head checks.
 
+When tasks depend on each other, such as a build, its test and its review,
+delegate them together, in order, and list the earlier `taskId` or `@handle` in
+`needs`. Orc starts each one when its needs complete, from their commits and
+with their reports, so do not wake up only to start the next. A failed need
+leaves its followers waiting and you are told: delegate the work again with
+`replaces` naming the failed task, or `task_cancel` it, which also cancels what
+waits for it. The failed task's `@handle` then names its replacement. Use the
+same `isolation` as the failed task, so its followers see the work. Needs do not change the limit of one review task per run.
+
 Retain each `taskId`. `task_status` reads and acknowledges a completed result.
 `mode=wait` supports a bounded wait; timeout leaves the child running. A worker
 with live descendants cannot publish successful completion. A quiet turn or a

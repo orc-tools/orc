@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Settle the generated files a Git rebase, merge, cherry-pick or revert stopped on.
+
+Run it in the checkout when Git reports conflicts. It clears the conflicted
+files the repository declares as generated in .orc-merge.json, builds them
+again and stages them. It never changes a file written by hand: while one
+still conflicts it names it, builds nothing and exits 1.
+
+Exit 0 when no conflict is left, 1 when one is or a build failed, 2 outside a
+Git checkout.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+import collision_radar  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", type=Path, default=Path("."), help="the checkout (default: the current folder)")
+    parser.add_argument("--json", action="store_true", dest="json_output", help="print one JSON object")
+    args = parser.parse_args(argv)
+
+    top = collision_radar.run_git(args.repo, "rev-parse", "--show-toplevel", readonly=True)
+    if top is None or top.returncode != 0:
+        print(f"orc-regenerate: not a Git checkout: {args.repo}", file=sys.stderr)
+        return 2
+    checkout = top.stdout.strip()
+    result = collision_radar.settle_generated_conflicts(checkout, config_dir=os.environ.get("ORC_CONFIG_DIR"))
+    state, operation = result["state"], result["operation"]
+    if args.json_output:
+        print(json.dumps(result, sort_keys=True))
+    elif state == "clean":
+        print("orc-regenerate: no conflicts to settle")
+    elif state == "settled":
+        print(f"orc-regenerate: rebuilt and staged {len(result['regeneratedFiles'])} generated files")
+        if operation:
+            print(f"Next: git {operation} --continue")
+    elif state == "conflicted":
+        print("orc-regenerate: these files are written by hand, so nothing was rebuilt:", file=sys.stderr)
+        for path in result["files"]:
+            print(f"  {path}", file=sys.stderr)
+        print("Resolve and stage them, then run orc-regenerate again.", file=sys.stderr)
+    else:
+        print(f"orc-regenerate: {result['error']}", file=sys.stderr)
+    return 0 if state in ("clean", "settled") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

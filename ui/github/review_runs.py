@@ -7,7 +7,6 @@ made, and one that never got as far as a run. `merge` puts the two together."""
 from __future__ import annotations
 
 import collections
-import json
 import os
 import sys
 import threading
@@ -16,70 +15,50 @@ import headless_session
 import local_review
 import pr_review_draft
 import stat_cache
-from run_pull_request import PrManagerError, iso, key_for_url, run_started
+from run_pull_request import PrManagerError, iso, key_for_url, pr_runs, run_started
 
-# Every review of a pull request names it here, so a run without these bytes
-# is passed over before its meta.json is parsed.
-PR_REVIEW_HINT = b'"prUrl"'
 STOPPED = "The review stopped before it finished. Its run says why."
 # A review in one of these is on its way, so another is not started beside it.
 UNDER_WAY = ("queued", "starting", "reviewing", "asking")
-# {runs_dir: {run id: (meta.json's file key, its meta when it is a review)}}. The
-# page asks every few seconds, and most of thousands of runs never change again.
-_METAS = {}
 
 
-def _review_metas(runs_dir):
-    """(entry, mtime, meta) for every review on this computer."""
-    known, seen = _METAS.get(runs_dir, {}), {}
-    try:
-        entries = [entry for entry in os.scandir(runs_dir) if not entry.name.startswith(".")]
-    except OSError:
-        entries = []
-    for entry in entries:
-        path = os.path.join(entry.path, "meta.json")
-        key = stat_cache.optional_file_key(path)
-        if key is None:
-            continue
-        cached = known.get(entry.name)
-        if cached is None or cached[0] != key:
-            try:
-                with open(path, "rb") as handle:
-                    raw = handle.read()
-                meta = json.loads(raw) if PR_REVIEW_HINT in raw else None
-            except (OSError, ValueError):
-                continue
-            cached = key, meta if local_review.is_review(meta) and meta.get("remote") is not True else None
-        seen[entry.name] = cached
-        if cached[1] is not None:
-            yield entry, key[3] / 1e9, cached[1]
-    _METAS[runs_dir] = seen
+def _review_record(path):
+    data = stat_cache.read_json(path)
+    # A review result may contain the entire report. Keep just its header.
+    return {key: data[key] for key in ("branch", "head", "publishedAt")
+            if isinstance(data, dict) and isinstance(data.get(key), str)}
 
 
-def _reviews(runs_dir):
-    """Each PR's newest review run as {key: (started, mtime, entry, meta)}."""
+_RECORDS = stat_cache.FileCache(_review_record, limit=4096)
+
+
+def _reviews(runs_dir, runs, wanted=lambda meta: True):
+    """Each PR's newest review run that is `wanted`, as {key: (started, mtime, entry, meta)}."""
     newest = {}
-    for entry, mtime, meta in _review_metas(runs_dir):
+    for entry, mtime, run in pr_runs(runs_dir) if runs is None else runs:
+        meta = run.review
+        if meta is None or meta.get("remote") is True:
+            continue
         review = meta.get("review") if isinstance(meta.get("review"), dict) else {}
         url = review.get("prUrl")
         key = key_for_url(url) if isinstance(url, str) else None
         # Only a flag review can be posted; its launch stub has no mode yet.
-        if not key or review.get("mode") not in (None, "flag"):
+        if not key or review.get("mode") not in (None, "flag") or not wanted(meta):
             continue
         # Two runs started in the same minute share a stamp, so the later write wins.
-        found = (run_started(entry, meta) or mtime, mtime, entry, meta)
+        found = (run_started(entry.name, mtime) or mtime, mtime, entry, meta)
         if key not in newest or found[:2] > newest[key][:2]:
             newest[key] = found
     return newest
 
 
-def review_runs_by_pr(runs_dir, settled=(), working=lambda run_id: False):
+def review_runs_by_pr(runs_dir, settled=(), working=lambda run_id: False, *, runs=None):
     """What each PR's newest review of someone else's code says now, keyed
     like key_for_url. A review you posted, closed, cancelled or settled is
     over, so its PR has none; an older run never stands in for it. `working`
     says whether a run has helpers still going, which it waits for between turns."""
     found = {}
-    for key, (started, _mtime, entry, meta) in _reviews(runs_dir).items():
+    for key, (started, _mtime, entry, meta) in _reviews(runs_dir, runs).items():
         if entry.name in settled or meta.get("status") in ("complete", "cancelled"):
             continue
         state = _state(entry.path, meta, working)
@@ -88,6 +67,20 @@ def review_runs_by_pr(runs_dir, settled=(), working=lambda run_id: False):
         # A later round starts long after its run did, and nothing records when.
         first = (meta["review"].get("round") or 1) == 1
         found[key] = {"runId": entry.name, "startedAt": iso(started) if first else None, **state}
+    return found
+
+
+def last_reviews(runs_dir, *, runs=None):
+    """Each PR's newest finished review, keyed like key_for_url, whatever
+    became of its run since: {runId, at, event, commit}. `event` is what you
+    posted to GitHub, None while nothing is, and `at` when you did, else when
+    the review finished. A later review that never finished does not hide it."""
+    found = {}
+    for key, (_started, _mtime, entry, meta) in _reviews(runs_dir, runs, local_review.published).items():
+        posted = meta["review"].get("posted")
+        posted = posted if isinstance(posted, dict) else {}
+        found[key] = {"runId": entry.name, "at": posted.get("at") or _published_at(entry.path),
+                      "event": posted.get("event"), "commit": _reviewed_commit(entry.path, meta)}
     return found
 
 
@@ -141,29 +134,18 @@ def _finished(run_dir, meta):
     return {**found, "state": "approve", "digest": draft["digest"]}
 
 
-def _recorded(run_dir, name, field):
-    """A text field of one of the review's own records, or None."""
-    try:
-        with open(os.path.join(run_dir, name)) as handle:
-            record = json.load(handle)
-    except (OSError, ValueError):
-        return None
-    value = record.get(field) if isinstance(record, dict) else None
-    return value if isinstance(value, str) else None
-
-
 def _published_at(run_dir):
-    return _recorded(run_dir, local_review.RESULT, "publishedAt")
+    return _RECORDS.get(os.path.join(run_dir, local_review.RESULT), {}).get("publishedAt")
 
 
 def _reviewed_commit(run_dir, meta):
     """The PR's commit this review read, from what Orc recorded as it started.
     The draft names one too, but its agent wrote that, and may have looked it up
     after a push. None when the review ran outside the PR's own checkout."""
-    scope = os.path.join("review", "scope.json")
-    if _recorded(run_dir, scope, "branch") != local_review.review_branch(meta["review"]["prUrl"]):
+    scope = _RECORDS.get(os.path.join(run_dir, "review", "scope.json"), {})
+    if scope.get("branch") != local_review.review_branch(meta["review"]["prUrl"]):
         return None
-    return _recorded(run_dir, scope, "head")
+    return scope.get("head")
 
 
 class ReviewQueue:

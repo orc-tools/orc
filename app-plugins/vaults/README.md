@@ -75,7 +75,7 @@ A page follows Orc's mode. Orc puts `data-orc-mode="light"` or
 it when you switch, whether you chose the mode or Orc follows your Mac's. The
 still on the Vaults list and the vault on its own follow it too. Each build is
 told to style the page for both, background included, in the page's own
-colours, and the three finished templates come with both.
+colours, and the four finished templates come with both.
 
 A page made before this keeps the one look it was built with. To give it the
 other, ask its chat once, such as "make this work in dark mode too". A page
@@ -157,6 +157,12 @@ after a click or key of yours in it: never in the 5 seconds after you
 clicked in Orc, or after the page last loaded. Pressing Send again then
 works. The page's frame blocks forms, so its box sends from the button and
 Enter rather than a form.
+
+An automation's **Vault board** block keeps a page current without a build. The
+page reads what it last wrote as `live`, hears each change through
+`onLive(fn)`, and `compose(id)` opens a new conversation filled in for one item
+after a click of yours. A page can read this but never write it, and it is
+never told the prompt.
 
 ## The cog
 
@@ -392,6 +398,7 @@ Agents never edit a vault's files or its page.
     log.jsonl             the last 200 builds
     history/              the page before each of its last 20 changes
     build/                the build in flight and its output
+    live.json             what an automation's Vault board last wrote for the page
     sync.json             what this Mac last synced of the vault
     sync-base/            the notes as both Macs last saw them, to merge against
   .state/sync.json      where sync has got to, and its last error

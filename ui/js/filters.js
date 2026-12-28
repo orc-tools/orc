@@ -1,4 +1,5 @@
-import { currentLaptopId, laptops, laptopLabel, linkedSidebar, laptopArrival, onLinkedLaptopsChecked, openLaptop, refForRunId, resolveTransferRunId, warmLaptop } from './linked-runs.js';
+import { currentLaptopId, isAsleep, laptops, laptopLabel, linkedSidebar, laptopArrival, onLinkedLaptopsChecked, openLaptop, refForRunId, resolveTransferRunId, restoreSidebarPreview, sidebarPreview, warmLaptop } from './linked-runs.js';
+import { openInNewWindow, wantsNewWindow } from './desktop-windows.js';
 // orc-ui: Saved filter views, the filter menu, search, and the run list.
 
 import { clearFailedRead, markRunRead, refresh, chatComposerReady, focusChatComposer, updateChatRun, orcRegisterOverlayCloser, prefetchChat, prefetchPlan } from './panel-navigation.js';
@@ -6,24 +7,30 @@ import { chatTabAvailable } from './chat-timeline.js';
 import { landingTab, openSameRunPlan } from './plan-reveal.js';
 import { matchingPrUrl, prBadgeHtml, prQuery, prReviewCardHtml, resolvePrUrls } from './pr-badge.js';
 import { bindHoverCard } from './hover-card.js';
-import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, highlightSearchMatch, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, needsYouLampHtml, CONTROL_KEY } from './core.js';
-import { harnessMark } from './agent-marks.js';
+import { focusPhonePrompt } from './phone-shell.js';
+import { loadStyle } from './lazy-css.js';
+import { $, CHAT_KEY, EDIT_ICON, GEAR_ICON, MORE_ICON, focusControl, PLANNING_PAGE, absoluteStamp, deliveryTagHtml, focusTagHtml, serversTaskTagHtml, announce, canonicalPhase, captureFocus, collapsedGroups, esc, focusRunDestination, followSidebarHash, highlightSearchMatch, holdInert, isOpenConversation, isSidebarDone, isMergeQueued, mergeWrappingUpUntil, needsAttention, isQuestionRun, labelMenuTrigger, lastActiveRunId, lastSearchSignature, nativeInput, powerMode, restoreFocus, returnSettleSwipe, slideRowAway, slideRowBack, reviewParent, reviewsForRun, runById, runCreated, runStarted, runs, runsLoaded, runStateTagHtml, searchControl, setFocusRunDestination, setLastActiveRunId, setLastSearchSignature, setSidebarGroupByState, setSidebarOpen, showToast, sidebarGroupBy, sidebarProjectOrder, sessionStatus, sessionStatusHtml, needsYouLampHtml, CONTROL_KEY, toastKept } from './core.js';
+import { harnessMark, modelAgent } from './agent-marks.js';
+import { activeThreadSource, pluginThreads, selectThreadSource, threadSources, threadStateLabel } from './plugin-threads.js';
 import { cachedConfigData, normPath } from './config-data.js';
+import { confirmChange } from './confirm-change.js';
 import { effortLabel } from './launch-options.js';
-import { reducedMotion } from './motion.js';
+import { glideSidebar, reducedMotion, sidebarTops } from './motion.js';
 import { knownHarnesses } from './harnesses.js';
 import { unpushedMainHtml, watchRepoSync } from './repo-sync.js';
-import { isDesignRun, externalReviewAuthor, groupCountsLabel, groupStepOf, groupWait, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isRequestedWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
+import { runListIndex, isDesignRun, externalReviewAuthor, groupCountsLabel, groupStepOf, groupWait, isExternalReview, isLocalReviewRun, isOrchestrationWorker, isRequestedWorker, isPlanGroupRoot, isPlanningRun, isPlanRevealPending, isPlanTabHidden, openManualSteps, pairedBuildOf, shownManualSteps, planStartingSince, presentRun, runNoteLabel, stateText } from './run-presentation.js';
+import { forgetUndo, offerUndo, rememberUndo } from './undo-history.js';
 import { waitForPaneClosed } from './session-close.js';
 import { JOB_VERBS, jobRole } from './orchestrate-routes.js';
-import { shortcutMatches } from './shortcuts.js';
-import { flushManualSteps } from './manual-steps-state.js';
+import { hintedLabel, shortcutHint, shortcutMatches } from './shortcuts.js';
+import { flushManualSteps, openStepsDue } from './manual-steps-state.js';
 import { paintedFunMode } from './fun-modes.js';
 import { mountRunRowSlot, mountSidebarHeadSlot, themeComponent } from './theme-components.js';
 import { SIDEBAR_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, retryContentSearch, whereHtml } from './run-content-search.js';
-import { activeFilterToken, buildAgeOptions, buildProjectOptions, matchesAgeFilter, matchesProjectFilter, parseSearchQuery, replaceFilterToken } from './search-filters.js';
+import { activeFilterToken, buildAgeOptions, buildModelOptions, buildProjectOptions, matchesAgeFilter, matchingModel, matchesProjectFilter, parseSearchQuery, replaceFilterToken } from './search-filters.js';
 import { checkTerminals, confirmSettle, settleScope } from './settle-preview.js';
 import { PHONE_MEDIA } from './layout-media.js';
+import { editBatch, hasRunBatch, sidebarBatches } from './sidebar-batches.js';
 // [{ id, name, conds: [{ key, op: 'is'|'not'|'any', value }] }] —
 // persisted so filters survive a refresh. Single-value operators keep string
 // values; set operators use string arrays.
@@ -40,7 +47,7 @@ if (globalThis.document?.addEventListener) {
   });
 }
 
-const NO_RUNS_HTML = '<p><strong>No runs yet</strong></p><p>Your first plan will show up here.</p>';
+const NO_RUNS_HTML = '<p><strong>No runs yet</strong></p><p>Your first run will show up here.</p>';
 const HIDDEN_LAPTOPS_EMPTY_HTML = '<p><strong>No runs shown</strong></p><p>Runs from hidden laptops are hidden.</p>';
 const WORKER_ROLE_LABELS = {
   research: 'Research', implementation: 'Implementation', review: 'Review',
@@ -353,6 +360,22 @@ function savePriorityOrder(next) {
   pushPriorityOrder({ runs: next });
   return true;
 }
+// Only while the order is still the one this move made: another window or a
+// laptop can have changed it since.
+let priorityMoves = 0;
+function changePriorityOrder(next) {
+  const previous = priorityRunIds;
+  if (!savePriorityOrder(next)) return false;
+  const holds = order => () => JSON.stringify(priorityRunIds) === JSON.stringify(order);
+  const put = (order, words) => () => {
+    if (!savePriorityOrder(order)) return false;
+    announce(words);
+    return true;
+  };
+  rememberUndo({ key: `priority:${++priorityMoves}`, stands: holds(next), canRedo: holds(previous),
+    undo: put(previous, 'The priority order is back as it was'), redo: put(next, 'The priority order is changed again') });
+  return true;
+}
 const priorityRunTitle = id => {
   const meta = runs.find(run => run.id === id)?.meta || {};
   return meta.title || meta.sourceRef || id;
@@ -364,12 +387,12 @@ export function priorityPosition(id) {
 export function movePriorityRoot(id, to) {
   const group = priorityGroups.get(priorityGroupOf.get(id));
   const next = group && movePriorityRun(priorityRunIds, group, id, to, runs.map(run => run.id));
-  if (!next || !savePriorityOrder(next)) return false;
+  if (!next || !changePriorityOrder(next)) return false;
   announce(`Moved ${priorityRunTitle(id)} to position ${to + 1} of ${group.length}`);
   return true;
 }
 export function clearPriorityRoot(id) {
-  if (!priorityRunIds.includes(id) || !savePriorityOrder(priorityRunIds.filter(other => other !== id))) return false;
+  if (!priorityRunIds.includes(id) || !changePriorityOrder(priorityRunIds.filter(other => other !== id))) return false;
   announce(`Removed ${priorityRunTitle(id)} from the priority order`);
   return true;
 }
@@ -409,10 +432,11 @@ function strandedReviewIds(byId, list = runs, marks = settledAt) {
       && !isSidebarDone(run.meta || {}, run.files || []);
   }).map(run => run.id));
 }
-function inheritedSettledReviewIds(stranded = strandedReviewIds(), byId = new Map(runs.map(run => [run.id, run])), marks = settledAt) {
+function inheritedSettledReviewIds(stranded = strandedReviewIds(), byId = runListIndex(runs).byId,
+                                   marks = settledAt, reviews = byId.values()) {
   const result = new Set();
-  for (const run of byId.values()) {
-    if (stranded.has(run.id)) continue;
+  for (const run of reviews) {
+    if (!isLocalReviewRun(run.meta) || stranded.has(run.id)) continue;
     let current = run;
     const seen = new Set([run.id]);
     while (isLocalReviewRun(current.meta)) {
@@ -429,12 +453,36 @@ function inheritedSettledReviewIds(stranded = strandedReviewIds(), byId = new Ma
   return result;
 }
 // Per-run sidebar warnings: runId -> { message, kind: 'steps' | 'action', awaitingCount }.
-// Open-step warnings stay until ticked off or settled; transient action errors
+// Open-step warnings stay until each step is ticked, skipped or closed, or the run is settled; transient action errors
 // (settle save, Start, Prioritise) clear when switching runs or retrying.
 const runWarnings = new Map();
 let renderedRunIds = new Set();
+let renderedSettleActions = new Map();
+let renderedLinkedTargets = new Map();
+let lastInheritedIds = new Set();
 let warningActiveRunId = null;
-const stepsWarningText = count => `Tick off ${count} step${count === 1 ? '' : 's'} in Chat to settle.`;
+
+export function runSettleAction(id) {
+  if (!id) return null;
+  if (renderedSettleActions.has(id)) return renderedSettleActions.get(id);
+  if (id.startsWith('@') || lastInheritedIds.has(id)) return null;
+  return isSettledByHand(id) ? 'unsettle' : 'settle';
+}
+
+export function settleLinkedRun(id, action) {
+  const target = renderedLinkedTargets.get(id);
+  if (target) {
+    visitLinkedRun(target.owner, target.originalId, '#' + encodeURIComponent(target.originalId), action);
+    return true;
+  }
+  const row = [...document.querySelectorAll('#list .run[data-owner]')].find(el => el.dataset.id === id);
+  if (row) {
+    visitLinkedRun(row.dataset.owner, row.dataset.original, '#' + encodeURIComponent(row.dataset.original), action);
+    return true;
+  }
+  return false;
+}
+const stepsWarningText = count => `Tick, skip or close ${count} step${count === 1 ? '' : 's'} in Chat to settle.`;
 const stepsCountFromReason = reason => {
   const match = typeof reason === 'string' && reason.match(/\b(\d+)\s+steps?\b/i);
   return match ? Number(match[1]) : 0;
@@ -450,7 +498,8 @@ export function setRunWarning(id, message, { kind = 'action', awaitingCount = fa
   renderList();
   // A run hidden on a collapsed shelf or by a filter has no visible card, so
   // fall back to an error toast instead of leaving an unseen warning behind.
-  if (!listRenderPending && !renderedRunIds.has(id)) {
+  // A swiped one brings its warning back with it.
+  if (!listRenderPending && !renderedRunIds.has(id) && !swipedAway.has(id)) {
     runWarnings.delete(id);
     return sidebarToastError(message);
   }
@@ -477,7 +526,8 @@ function clearTransientRunWarnings() {
 function syncRunWarnings(activeId) {
   if (warningActiveRunId !== null && activeId !== warningActiveRunId) clearTransientRunWarnings();
   warningActiveRunId = activeId;
-  const byId = new Map(runs.map(run => [run.id, run]));
+  if (!runWarnings.size) return;
+  const { byId } = runListIndex(runs);
   for (const [id, entry] of [...runWarnings]) {
     const run = byId.get(id);
     if (!run) { runWarnings.delete(id); continue; }
@@ -550,14 +600,17 @@ export function syncSettledRuns(expectedEtag = null) {
     return requestSettledState();
   }).catch(() => false);
 }
-async function toggleSettledRun(id, settled = !(id in settledAt), expectedPlan) {
-  clearRunWarning(id, { kind: 'action', render: true });
+function saveSettledRun(id, settled, expectedPlan) {
   return queueSettledRequest(async () => {
     await importSettledRuns();
     await requestSettledState({ runId: id, settled }, expectedPlan);
     runWarnings.delete(id);
     return true;
-  }).catch(error => {
+  });
+}
+async function toggleSettledRun(id, settled = !(id in settledAt), expectedPlan) {
+  clearRunWarning(id, { kind: 'action', render: true });
+  return saveSettledRun(id, settled, expectedPlan).catch(error => {
     if (error.cause === 'plan-changed') return 'plan-changed';
     if (error.reason) {
       const steps = openManualSteps(runs.find(run => run.id === id)?.meta);
@@ -567,9 +620,11 @@ async function toggleSettledRun(id, settled = !(id in settledAt), expectedPlan) 
     return setRunWarning(id, 'Could not save settled runs to the host. Try again when connected.');
   });
 }
-// A run with steps left for the user stays listed, and its Chat is where they are ticked.
-// Steps wait for Ship, so a refused early settle is what shows them in Chat.
+// A run with steps left for the user stays listed, and its Chat is where they are
+// ticked, skipped or closed. A run still building holds them back, so there a refused
+// settle is what shows them.
 function showStepsLeft(id, message, { awaitingCount = false } = {}) {
+  openStepsDue(id);
   location.hash = `${encodeURIComponent(id)}/${CHAT_KEY}`;
   const shown = setRunWarning(id, message, { kind: 'steps', awaitingCount });
   const run = runs.find(entry => entry.id === id);
@@ -577,39 +632,42 @@ function showStepsLeft(id, message, { awaitingCount = false } = {}) {
   return shown;
 }
 export const stepsWarningShown = id => runWarnings.get(id)?.kind === 'steps';
-// Settles made here, newest last, with the runs that settled with each, for ⌘Z.
-const settleUndoStack = [];
-let typedCount = 0;
-function forgetSettleUndo(id) {
-  for (let i = settleUndoStack.length - 1; i >= 0; i--) if (settleUndoStack[i].id === id) settleUndoStack.splice(i, 1);
-}
+// Settles made here, with the runs that settled with each, for ⌘Z.
+const settleKey = id => `settle:${id}`;
+const forgetSettleUndo = id => forgetUndo(settleKey(id));
 // A settle the host made for an action here, such as a Superseded by link, undoes with ⌘Z too.
-export function rememberSettle(id) {
-  forgetSettleUndo(id);
-  settleUndoStack.push({ id, children: [], typed: typedCount });
+// Doing it again is a settle like any other, so it asks what a settle asks.
+// `history` holds the runs that settled with it the last time.
+export function rememberSettle(id, children = []) {
+  const history = { children };
+  rememberUndo({ key: settleKey(id), stands: () => id in settledAt, undo: () => undoSettle(id, history.children),
+    canRedo: () => canSettle(id), redo: () => toggleSettle(id, { history }) });
 }
-async function undoLastSettle() {
-  while (settleUndoStack.length && !(settleUndoStack.at(-1).id in settledAt)) settleUndoStack.pop();
-  const entry = settleUndoStack.pop();
-  const run = entry && runs.find(r => r.id === entry.id);
-  if (!run) return;
+function rememberUnsettle(id) {
+  const history = { children: [] };
+  rememberUndo({ key: settleKey(id), stands: () => canSettle(id), undo: () => toggleSettle(id, { history }),
+    canRedo: () => id in settledAt, redo: () => undoSettle(id, history.children) });
+}
+const canSettle = id => !(id in settledAt) && runs.some(run => run.id === id && run.meta?.status !== 'cancelled');
+export async function undoSettle(id, children) {
+  const run = runs.find(r => r.id === id);
+  if (!run) return 'gone';
   const { playUnsettle } = await import('./settle-scenes.js');
   const unsettled = await playUnsettle(async () => {
     if (!await toggleSettledRun(run.id, false)) return false;
-    for (const also of entry.children) {
+    for (const also of children) {
       if (also.id in settledAt) await toggleSettledRun(also.id, false);
     }
     renderList();
     return true;
   }, () => { location.hash = encodeURIComponent(run.id); });
-  if (!unsettled) {
-    settleUndoStack.push(entry);
-    return;
-  }
+  if (!unsettled) return false;
   const title = (run.meta || {}).title || (run.meta || {}).sourceRef || run.id;
   announce(`Un-settled ${title}`);
   if (chatComposerReady()) focusChatComposer();
+  else if (settledExpanded && $('settled-drawer')) $('title').focus();
   else [...document.querySelectorAll('#list .run-link')].find(link => link.dataset.id === run.id)?.focus();
+  return true;
 }
 export const isSettledByHand = id => id in settledAt;
 export const settledByHand = () => settledAt;
@@ -621,6 +679,68 @@ export function groupedPlanBuild(plan, byId = null, marks = settledAt) {
   const build = pairedBuildOf(plan, runs, byId);
   if (build && (plan.id in marks || !(build.id in marks))) return build;
   return null;
+}
+// Runs swiped off the list. Each stays off it while the host settles the run,
+// and comes back when Orc has a question first or the host refuses.
+const swipedAway = new Map();
+// What undoes each slide, for the draw that takes its row off the list.
+let slidOut = [];
+function swipeAway(id) {
+  const swiped = swipedAway.get(id) || { at: Date.now() };
+  swipedAway.set(id, swiped);
+  swiped.gone ||= (async () => {
+    const row = listedRow(id);
+    listSwipes++;
+    if (row) slidOut.push(await slideRowAway(row));
+    listSwipes--;
+    drawGliding(id);
+    // A row the list keeps after all comes back as it left.
+    const kept = !listRenderPending && listedRow(id);
+    if (kept) slideRowBack(kept);
+  })();
+  return swiped.gone;
+}
+async function swipeBack(id) {
+  if (!swipedAway.has(id)) return;
+  await swipedAway.get(id).gone;
+  swipedAway.delete(id);
+  const kept = listedRow(id);
+  drawGliding(id);
+  const row = listedRow(id);
+  if (row && !kept) slideRowBack(row);
+}
+const sidebarRow = id => [...document.querySelectorAll('#list .run')].find(el => el.dataset.id === id) || null;
+// The run's row in the list itself, not on the Settled shelf.
+function listedRow(id) {
+  const row = sidebarRow(id);
+  return row?.closest('#settled-drawer') ? null : row;
+}
+// Draws the list with its rows gliding to their new places around run `id`.
+let glidingAround = null;
+function drawGliding(id) {
+  (glidingAround ||= new Set()).add(id);
+  return renderList();
+}
+// What this page already knows will hold a settle up: steps left, unfinished
+// work or child runs to ask about. Only the host can tell the rest.
+function settleHeldUp(id) {
+  const run = runs.find(r => r.id === id);
+  return !run || openManualSteps(run.meta) > 0 || presentRun(run).unfinished
+    || settleScope(run, runs, settledAt).offered.length > 0;
+}
+// A search lists settled runs too, and a build keeps its row while its plan is
+// the open page. Neither row has anywhere to go.
+function staysListed(id) {
+  const openId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
+  return Boolean(listedQuery) || pairedBuildOf(runs.find(run => run.id === openId), runs)?.id === id;
+}
+// One swiped run settles at a time, since each may have a question. The rows
+// leave without waiting for each other.
+let swipeQueue = Promise.resolve();
+async function settleSwiped(id, row) {
+  if (settleHeldUp(id) || staysListed(id)) await returnSettleSwipe(row);
+  else swipeAway(id);
+  swipeQueue = swipeQueue.then(() => toggleSettle(id, { swiped: true })).catch(() => swipeBack(id));
 }
 // A Your turn run whose branch never left where it started leaves no work
 // behind, so it settles unasked. When Orc can't tell, it still asks.
@@ -656,8 +776,8 @@ async function inspectSettlement(id, previous = null) {
     for (const [buildId, planId] of terminals.plans) {
       plans.set(buildId, runs.find(r => r.id === planId) || { id: planId, meta: {} });
     }
-    const changed = previous && (key !== previous.key || plans.size !== previous.plans.size
-      || [...plans].some(([id, plan]) => previous.plans.get(id)?.id !== plan.id)
+    // The plan is part of its run, so a different one is no news by itself.
+    const changed = previous && (key !== previous.key
       || (terminals.unknown && !previous.terminals.unknown)
       || [...terminals.busy].some(rid => !previous.terminals.busy.has(rid)));
     const confirm = (unfinished && !unchanged) || scope.offered.length || terminals.unknown || terminals.busy.size;
@@ -666,20 +786,54 @@ async function inspectSettlement(id, previous = null) {
   return null;
 }
 
+async function inspectSettlements(ids, previous = null) {
+  const scopes = (await Promise.all(ids.map(id =>
+    inspectSettlement(id, previous?.scopes.find(scope => scope.run.id === id))))).filter(Boolean);
+  if (!scopes.length) return null;
+  return { scopes, confirm: scopes.some(scope => scope.confirm),
+    changed: previous && (scopes.length !== previous.scopes.length || scopes.some(scope => scope.changed)) };
+}
+
+// Asks once, however many runs are settling together. With `previous`, the
+// choice the host turned down, it asks again only about what changed since.
 let checkingSettlement = false;
-async function chooseSettlement(id, changed = false) {
+async function chooseSettlement(ids, previous = null) {
   if (checkingSettlement) return null;
   checkingSettlement = true;
   try {
-    const scope = await inspectSettlement(id);
-    return scope && (scope.confirm || changed)
-      ? await confirmSettle(scope, previous => inspectSettlement(id, previous), changed) : scope;
+    const settlement = await inspectSettlements(ids, previous);
+    if (!settlement) return null;
+    if (previous ? !settlement.changed : !settlement.confirm) return { ...settlement, include: previous?.include };
+    await Promise.all(ids.map(swipeBack));
+    return await confirmSettle(settlement, shown => inspectSettlements(shown.scopes.map(scope => scope.run.id), shown), !!previous);
   } finally {
     checkingSettlement = false;
   }
 }
 
-async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
+// The plan the host must still find paired with `target`, or it refuses.
+const expectedPlan = (scope, target) => !target.meta?.remote && (scope.plans.get(target.id)?.id || '-');
+// The workers, and the children the user included, that follow a settled run.
+async function settleChildren(scope, include, save = toggleSettledRun) {
+  const children = [];
+  for (const child of [...scope.workers, ...(include ? scope.offered : [])]) {
+    const saved = await save(child.id, true, expectedPlan(scope, child));
+    if (saved === 'plan-changed') {
+      setRunWarning(child.id, 'This run changed while Orc was settling it. Settle it separately.');
+      break;
+    }
+    if (!saved) break;
+    forgetSettleUndo(child.id);
+    children.push({ id: child.id });
+    closeSettledSession(child);
+  }
+  return children;
+}
+const SETTLE_CHANGED = 'This run changed while Orc was settling it. Try again.';
+
+// `history` is the step of ⌘Z or ⇧⌘Z this is, which records nothing new.
+// With `swiped`, its row slides off the list to the left.
+async function settleRun(id, settled = true, { stepsTicked = false, history = null, swiped = false } = {}) {
   if (settled) await flushManualSteps(id);
   const listed = runs.find(r => r.id === id);
   if (!listed) return false;
@@ -689,75 +843,133 @@ async function settleRun(id, settled = true, { stepsTicked = false } = {}) {
   if (openSteps) {
     return showStepsLeft(run.id, stepsWarningText(openSteps));
   }
-  let choice = settled ? await chooseSettlement(id) : { workers: [], offered: [] };
-  if (!choice) return false;
-  const plan = settled && !run.meta?.parentRunId && runs.find(r => r.id === run.meta?.planRunId);
-  const planWasSettled = plan && isSettledByHand(plan.id);
-  const expectedPlan = target => settled && !target.meta?.remote && (choice.plans.get(target.id)?.id || '-');
-  let result = await toggleSettledRun(run.id, settled, expectedPlan(run));
+  let choice = settled ? await chooseSettlement([id]) : null;
+  if (settled && !choice) return false;
+  const save = () => toggleSettledRun(run.id, settled, settled && expectedPlan(choice.scopes[0], run));
+  let result = await save();
   if (result === 'plan-changed') {
-    choice = await chooseSettlement(id, true);
+    choice = await chooseSettlement([id], choice);
     if (!choice) return false;
-    result = await toggleSettledRun(run.id, settled, expectedPlan(run));
+    result = await save();
   }
-  if (result === 'plan-changed') return setRunWarning(id, 'The paired plan changed. Try settling again.');
+  if (result === 'plan-changed') return setRunWarning(id, SETTLE_CHANGED);
   if (!result) return false;
-  const { workers, offered, include } = choice;
   const settledNow = run.id in settledAt;
-  const children = [];
-  for (const child of settledNow ? [...workers, ...(include ? offered : [])] : []) {
-    const saved = await toggleSettledRun(child.id, true, expectedPlan(child));
-    if (saved === 'plan-changed') {
-      setRunWarning(child.id, 'The paired plan changed. Settle this run separately.');
-      break;
-    }
-    if (!saved) break;
-    forgetSettleUndo(child.id);
-    children.push({ id: child.id });
-    closeSettledSession(child);
-  }
-  forgetSettleUndo(run.id);
-  if (settledNow) settleUndoStack.push({ id: run.id, children, typed: typedCount });
+  const children = settledNow && choice ? await settleChildren(choice.scopes[0], choice.include) : [];
+  if (swiped && settledNow && !staysListed(run.id)) await swipeAway(run.id);
+  if (history) history.children = children;
+  else if (settledNow) rememberSettle(run.id, children);
+  else rememberUnsettle(run.id);
   announce(!settledNow ? `Un-settled ${title}`
     : children.length ? `Settled ${title} and ${children.length} child run${children.length === 1 ? '' : 's'}` : `Settled ${title}`);
   if (settledNow) closeSettledSession(run);
-  if (plan && !planWasSettled && isSettledByHand(plan.id)) closeSettledSession(plan);
+  const plan = settledNow && choice?.scopes[0].plans.get(run.id);
+  if (plan && isSettledByHand(plan.id)) closeSettledSession(plan);
   leavingRunId = settledNow ? run.id : null;
-  const allSettled = renderList();
+  const allSettled = swiped ? drawGliding(run.id) : renderList();
   leavingRunId = null;
   return { allSettled };
+}
+
+// Settles a group's runs in one go: one question, one ⌘Z. A run the host
+// refuses stays listed and is named, without opening its Chat over the rest.
+// `history` is the step of ⇧⌘Z this is, which records nothing new.
+export async function settleGroup({ key, title, runs: members }, history = null) {
+  const kept = [];
+  const keep = (run, reason) => { kept.push({ title: sidebarRunTitle(run), reason }); return false; };
+  await Promise.all(members.map(run => flushManualSteps(run.id)));
+  const ready = members.filter(({ id }) => {
+    const run = runs.find(r => r.id === id);
+    const steps = openManualSteps(run?.meta);
+    if (steps) keep(run, stepsWarningText(steps));
+    return run && !steps;
+  });
+  const choice = ready.length ? await chooseSettlement(ready.map(run => run.id)) : { scopes: [] };
+  if (!choice) return false;
+  const save = async (id, settled, plan) => {
+    const run = runs.find(r => r.id === id) || { id };
+    try {
+      await saveSettledRun(id, settled, plan);
+      return true;
+    } catch (error) {
+      return keep(run, error.cause === 'plan-changed' ? SETTLE_CHANGED
+        : error.reason || 'Could not save settled runs to the host.');
+    }
+  };
+  const settled = [];
+  const asked = [];
+  for (const scope of choice.scopes) {
+    const { run } = scope;
+    const plan = scope.plans.get(run.id);
+    if (!await save(run.id, true, expectedPlan(scope, run))) continue;
+    forgetSettleUndo(run.id);
+    asked.push(run.id);
+    settled.push(run.id, ...(await settleChildren(scope, choice.include, save)).map(child => child.id));
+    closeSettledSession(run);
+    if (plan && isSettledByHand(plan.id)) closeSettledSession(plan);
+  }
+  if (settled.length) {
+    if (history) Object.assign(history, { settled, asked });
+    else rememberGroupSettle(key, title, { settled, asked });
+    announce(`Settled ${settled.length} run${settled.length === 1 ? '' : 's'} in ${title}`);
+  }
+  const allSettled = renderList();
+  if (settled.includes(decodeURIComponent(location.hash.slice(1).split('/')[0]))) {
+    if (allSettled) setSidebarOpen(false);
+    location.hash = 'new';
+  } else if (settled.length) ($('settled-head') || searchControl()).focus();
+  toastKept('settled', kept);
+  return settled.length > 0;
+}
+
+// `settled` came back together; `asked` are the group's own runs, which redo
+// asks about again with their child runs under them.
+function rememberGroupSettle(key, title, history) {
+  rememberUndo({ key: `settle:group:${key}`, stands: () => history.settled.some(id => id in settledAt), undo: async () => {
+    for (const id of history.settled) {
+      if (id in settledAt && runs.some(run => run.id === id) && !await toggleSettledRun(id, false)) return false;
+    }
+    renderList();
+    announce(`Un-settled ${title}`);
+    return true;
+  }, canRedo: () => history.asked.some(canSettle),
+  redo: () => settleGroup({ key, title, runs: runs.filter(run => history.asked.includes(run.id) && canSettle(run.id)) }, history) });
 }
 
 // Settles a run, or puts a settled one back, from its row's button or from
 // elsewhere (the run menu, the command palette), then hands focus to where
 // the row went: the shelf when settled, back into the list when not.
-export async function toggleSettle(id, { unsettle = false, control = null } = {}) {
+export async function toggleSettle(id, { unsettle = false, control = null, history = null, swiped = false } = {}) {
   const open = id === decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-  const row = control?.closest('.run') || [...document.querySelectorAll('#list .run')].find(el => el.dataset.id === id) || null;
+  const row = control?.closest('.run') || sidebarRow(id);
   const startHash = location.hash;
-  const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { row: open ? null : row });
+  const settled = unsettle ? settleRun(id, false) : settleWithScene(id, { open, row, history, swiped });
   if (!await settled) {
-    // a refresh while the confirm was open replaced the button it hands focus back to
-    if (location.hash === startHash && (control || row?.querySelector('.run-options')?.offsetWidth)) {
-      const trigger = control?.isConnected ? control : [...document.querySelectorAll('.settle-run')].find(button => button.dataset.runId === id);
-      (trigger?.offsetWidth ? trigger : trigger?.closest('.run')?.querySelector('.run-options') || $('search'))?.focus();
+    // a refresh while the confirm was open replaced the row it hands focus back to
+    const currentRow = sidebarRow(id);
+    if (location.hash === startHash && (control || (row?.isConnected ? row : currentRow)?.querySelector('.run-options')?.offsetWidth)) {
+      const trigger = control?.isConnected ? control : currentRow?.querySelector('.run-options') || currentRow?.querySelector('.run-link');
+      (trigger?.offsetWidth ? trigger : currentRow?.querySelector('.run-options') || currentRow?.querySelector('.run-link') || $('settled-head') || searchControl())?.focus();
     }
     return false;
   }
-  if (location.hash !== startHash) return true;
-  const settledNow = id in settledAt;
-  const moved = [...document.querySelectorAll(settledNow ? '.unsettle-run' : '.settle-run:not(.unsettle-run)')]
-    .find(button => button.dataset.runId === id);
-  (moved || $('settled-head') || $('search')).focus();
+  // After a swipe, focus moves only if it went with the row, never out of a draft.
+  if (location.hash !== startHash || (swiped && document.activeElement !== document.body)) return true;
+  const movedRow = sidebarRow(id);
+  const moved = movedRow?.querySelector('.run-options') || movedRow?.querySelector('.run-link');
+  (moved || $('settled-head') || searchControl()).focus();
   return true;
 }
 
-export async function settleWithScene(id, { row = null, stepsTicked = false } = {}) {
+// The open run's page leaves with its row. Any other run's row leaves alone.
+export async function settleWithScene(id, { open = true, row = null, stepsTicked = false, history = null, swiped = false } = {}) {
   const startHash = location.hash;
   const viewingRun = runs.some(run => run.id === decodeURIComponent(startHash.slice(1).split('/')[0]));
   let allSettled = false;
   const settle = async () => {
-    const result = await settleRun(id, true, { stepsTicked });
+    const result = await settleRun(id, true, { stepsTicked, history, swiped });
+    if (result) swipedAway.delete(id);
+    else await swipeBack(id);
     allSettled = result?.allSettled;
     return Boolean(result);
   };
@@ -766,10 +978,12 @@ export async function settleWithScene(id, { row = null, stepsTicked = false } = 
     if (allSettled) setSidebarOpen(false);
     location.hash = 'new';
   };
-  const { playSettle, playSettleRow } = await import('./settle-scenes.js');
-  if (!row) return playSettle(settle, arrive);
-  const saved = await playSettleRow(settle, row);
-  if (saved && allSettled && viewingRun) arrive();
+  // The narrow-screen sidebar covers the page, so a swipe there plays no scene.
+  const plays = !swiped || (open && !document.body.classList.contains('sidebar-open'));
+  const { playSettle, playSettleRow } = plays ? await import('./settle-scenes.js') : {};
+  if (open && plays) return playSettle(settle, arrive, { rowGone: swiped });
+  const saved = await (plays ? playSettleRow(settle, row) : settle());
+  if (saved && (open || (allSettled && viewingRun))) arrive();
   return saved;
 }
 // session_action's answers when the session already ended, as for a merged or yeeted run.
@@ -849,26 +1063,17 @@ function saveActiveViewId() {
   } catch (e) {}
 }
 try { localStorage.removeItem('orcDateFilter'); } catch (e) {}
-function createAndActivateFilterView(name, groups) {
-  const view = { id: `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, name, groups };
-  filterViews.push(view);
-  activeViewId = view.id;
-  saveFilterViews();
-  saveActiveViewId();
-  return view;
-}
-function activateCustomFilter(groups, saveToFilters = false, name = '') {
-  const validGroups = (Array.isArray(groups) ? groups : []).map(validConds).filter(g => g.length);
-  const cleanName = String(name || '').trim();
-  if (!validGroups.length || (saveToFilters && !cleanName)) return false;
-  customFilterGroups = validGroups;
-  if (saveToFilters) {
-    createAndActivateFilterView(cleanName, validGroups);
+// Only a named filter joins the saved views. Otherwise it belongs to this tab.
+function activateCustomFilter(groups, name = '') {
+  if (name) {
+    activeViewId = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    filterViews.push({ id: activeViewId, name, groups });
+    saveFilterViews();
   } else {
+    customFilterGroups = groups;
     activeViewId = CUSTOM_VIEW_ID;
-    saveActiveViewId();
   }
-  return true;
+  saveActiveViewId();
 }
 function customFilterStartingGroups() {
   const active = filterViews.find(v => v.id === activeViewId) || null;
@@ -929,12 +1134,13 @@ export function runProjectPath(value) {
     ? meta.projectContext.trim()
     : String(meta.mainRepoPath || meta.repoPath || '').trim();
 }
-// Normalize the path as the key and use its last segment as the label. The
+// Normalize the path as the key. The owning computer supplies the label. The
 // sidebar and command palette share both identity and ordering.
 export function runProject(r) {
   const path = runProjectPath(r);
   if (!path) return { key: 'other', label: 'Other projects' };
-  return { key: normPath(path).toLowerCase(), label: path.split('/').filter(Boolean).pop() || 'Other projects' };
+  const label = (r.meta || r).projectDisplayName || path.split('/').filter(Boolean).pop() || 'Other projects';
+  return { key: normPath(path).toLowerCase(), label };
 }
 // ---- run row marks: project icon, harness, age ----
 // A project shows its favicon once /api/project-icon has served one. Until
@@ -943,7 +1149,19 @@ export function runProject(r) {
 // back from a restart, when the first answer may have been the restart's.
 const projectIconState = new Map();   // project path -> 'loading' | 'ok' | 'none'
 const projectIconLabels = new Map();  // project path -> the name its monogram spells
-const projectIconUrl = path => `/api/project-icon?project=${encodeURIComponent(path)}`;
+const projectIconImages = new Map();  // project path -> its favicon, held so a redrawn list never asks again
+const projectIconVersions = new Map(); // project path -> the logo picked for it, which changes the address with it
+export const projectIconUrl = path => `/api/project-icon?project=${encodeURIComponent(path)}${
+  projectIconVersions.get(path) ? `&v=${projectIconVersions.get(path)}` : ''}`;
+// The icon a project has by itself, whatever logo was picked for it.
+export const ownProjectIconUrl = path => `/api/project-icon?project=${encodeURIComponent(path)}&own=1`;
+// A logo picked in Projects takes over from the favicon wherever the project's
+// icon shows. `version` is 0 while the project wears its own.
+export function setProjectLogo(path, label, version) {
+  if ((projectIconVersions.get(path) || 0) === version) return;
+  projectIconVersions.set(path, version);
+  if (projectIconState.has(path)) loadProjectIcon(path, label);
+}
 // T3 Code's monogram palette: Tailwind 600 by day, 400 by night.
 const MONOGRAM_COLORS = [
   ['#4b5563', '#9ca3af'], ['#dc2626', '#f87171'], ['#ea580c', '#fb923c'], ['#d97706', '#fbbf24'],
@@ -974,12 +1192,32 @@ function loadProjectIcon(path, label) {
   const probe = new Image();
   probe.onload = () => {
     projectIconState.set(path, 'ok');
-    document.querySelectorAll('.project-icon[data-project]').forEach(el => {
-      if (el.dataset.project === path) el.outerHTML = projectIconHtml(path, label);
-    });
+    projectIconImages.set(path, probe);
+    // The command palette's rows are in its list's shadow root.
+    for (const root of [document, document.getElementById('cmdk-combobox')?.shadowRoot]) {
+      root?.querySelectorAll('.project-icon[data-project]').forEach(el => {
+        if (el.dataset.project === path) el.outerHTML = projectIconHtml(path, label);
+      });
+    }
   };
   probe.onerror = () => projectIconState.set(path, 'none');
   probe.src = projectIconUrl(path);
+}
+// A long list draws its icons with `ask` off and passes itself here, so only
+// the rows on screen ask. Dozens at once would hold up whatever the page
+// loads next, such as a project's preview.
+let iconsOnScreen;
+export function askIconsOnScreen(list) {
+  iconsOnScreen ||= new IntersectionObserver(entries => {
+    for (const { isIntersecting, target } of entries) {
+      const path = target.dataset.project;
+      if (isIntersecting && !projectIconState.has(path)) loadProjectIcon(path, projectIconLabels.get(path));
+    }
+  });
+  iconsOnScreen.disconnect();
+  for (const icon of list.querySelectorAll('.project-monogram[data-project]')) {
+    if (!projectIconState.has(icon.dataset.project)) iconsOnScreen.observe(icon);
+  }
 }
 // A favicon that loaded once can still fail in a new <img>, as while Orc
 // restarts. Its monogram stands in rather than an empty box. `error` does not
@@ -1002,15 +1240,30 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 const REVIEW_ICON = '<span class="project-icon review-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m21 21-4.6-4.6"/><path d="m7.8 11 2.2 2.2 4.2-4.4"/></svg></span>';
 // Someone else's PR: the arrow points in, at work that came from outside.
 const EXTERNAL_REVIEW_ICON = '<span class="project-icon review-icon external-review-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M22 6l-5 5"/><path d="M17 7v4h4"/></svg></span>';
-// A design run is told from a plan run at a glance: a pen and the word Design.
-const DESIGN_TAG = '<span class="design-run-tag" title="A design run: Orc designs it with you before anything is built."><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Design</span>';
+function sidebarPluginIcon(plugin, size) {
+  return plugin?.icon && plugin.base
+    ? `<img width="${size}" height="${size}" alt="" src="${esc(plugin.base + plugin.icon)}">`
+    : '';
+}
+// A design run is told from a plan run at a glance: a pen and the word Design,
+// or the package's start choice, kept when Start builds in this same run.
+function designTagHtml(meta) {
+  const choice = (isPlanningRun(meta) || meta.planBuildAt) && typeof meta.startChoice?.name === 'string' ? meta.startChoice.name : '';
+  if (!choice && !isDesignRun(meta)) return '';
+  const plugin = choice && globalThis.ORC_APP_PLUGINS?.plugins?.find(p => p.id === meta.startChoice.plugin
+    && (p.contributes?.startChoice || p.retiredStartChoice) && p.enabled && p.state === 'enabled' && !p.error);
+  const icon = sidebarPluginIcon(plugin, 14)
+    || '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const title = choice ? `Started with ${choice}.` : 'A design run: Orc designs it with you before anything is built.';
+  return `<span class="design-run-tag" title="${esc(title)}">${icon}${esc(choice || 'Design')}</span>`;
+}
 const EXTERNAL_REVIEW_TAG = '<span class="external-review-tag" title="A review of someone else\'s pull request. Its findings go to the author.">External</span>';
-export function projectIconHtml(path, label) {
+export function projectIconHtml(path, label, { ask = true } = {}) {
   if (!path) return '<span class="project-icon project-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>';
   projectIconLabels.set(path, label);
   const state = projectIconState.get(path);
   if (state === 'ok') return `<img class="project-icon" data-project="${esc(path)}" src="${esc(projectIconUrl(path))}" alt="">`;
-  if (state === undefined) loadProjectIcon(path, label);
+  if (state === undefined && ask) loadProjectIcon(path, label);
   return projectMonogramHtml(label, path);
 }
 // Rewriting a list's HTML makes every favicon a new <img>, which can sit blank
@@ -1186,42 +1439,57 @@ function looseHit(typed, word) {
 const searchFieldCache = new WeakMap();
 function searchFields(r) {
   const meta = r.meta || {};
-  const source = [r.originalId || r.id, meta.title, meta.sourceRef, meta.phase, meta.branch, runProjectPath(r),
-    typeof laptops === 'undefined' ? '' : laptops.find(item => r.owner ? item.id === r.owner : item.current)?.name];
+  const source = [r.originalId || r.id, meta.title, meta.sourceRef, meta.phase, meta.branch, runProjectPath(r), meta.projectDisplayName,
+    r.thread ? r.thread.place : typeof laptops === 'undefined' ? '' : laptops.find(item => r.owner ? item.id === r.owner : item.current)?.name];
   const cached = r.meta && searchFieldCache.get(r.meta);
   if (cached && cached.source.every((value, index) => value === source[index])) return cached;
   const fields = source.map(v => (v ? String(v).toLowerCase() : ''));
-  const words = fields.slice(0, 3).flatMap(v => v.split(/[^\p{L}\p{N}]+/u)).filter(Boolean);
-  const entry = { source, fields, words };
+  const entry = { source, fields };
   if (r.meta) searchFieldCache.set(r.meta, entry);
   return entry;
 }
-function hasEveryWord(fields, q) {
-  const words = q.split(/\s+/).filter(Boolean);
-  return words.length > 1 && words.every(word => fields.some(v => v && v.includes(word)));
+// Both search surfaces score one query against the whole list. Keep just
+// that query's words and parsed pull request while the list is visited.
+let lastSearch;
+function prepareSearch(q) {
+  if (lastSearch?.q !== q) {
+    lastSearch = {
+      q, words: q.split(/\s+/).filter(Boolean),
+      pr: q.includes('#') || q.startsWith('https://') ? prQuery(q) : null,
+    };
+  }
+  return lastSearch;
+}
+function includesQuery(fields, { q, words }) {
+  return fields.some(value => value.includes(q))
+    || (words.length > 1 && words.every(word => fields.some(value => value.includes(word))));
+}
+// Lower is better. The run's name beats a hit in its other fields and
+// either beats a loose match. A context-only ancestor has no score.
+function searchTier(r, q) {
+  const query = prepareSearch(q);
+  const entry = searchFields(r);
+  if (query.pr) {
+    if (!matchingPrUrl(resolvePrUrls(r.meta).urls, query.pr)) return Infinity;
+    return includesQuery(entry.fields.slice(0, 3), query) ? 0 : 1;
+  }
+  if (entry.query === query) return entry.tier;
+  entry.query = query;
+  const name = entry.fields.slice(0, 3);
+  if (includesQuery(name, query)) entry.tier = 0;
+  else if (includesQuery(entry.fields, query)) entry.tier = 1;
+  else {
+    entry.words ??= name.flatMap(v => v.split(/[^\p{L}\p{N}]+/u)).filter(Boolean);
+    entry.tier = query.words.length && query.words.every(t => entry.words.some(w => looseHit(t, w))) ? 2 : Infinity;
+  }
+  return entry.tier;
 }
 export function queryRank(r, q) {
-  if (q.includes('#') || q.startsWith('https://')) {
-    const query = prQuery(q);
-    if (query) return matchingPrUrl(resolvePrUrls(r.meta).urls, query) ? 0 : -1;
-  }
-  const { fields, words } = searchFields(r);
-  if (fields.some(v => v && v.includes(q)) || hasEveryWord(fields, q)) return 0;
-  const typed = q.split(/\s+/).filter(Boolean);
-  return typed.length && typed.every(t => words.some(w => looseHit(t, w))) ? 1 : -1;
+  const tier = searchTier(r, q);
+  return tier === Infinity ? -1 : tier === 2 ? 1 : 0;
 }
 function matchesQuery(r, q) {
   return queryRank(r, q) >= 0;
-}
-// Sidebar relevance, lower is better: the query in the run's own name, then
-// in another field it carries (branch, phase, project path), then as a loose
-// hit. An ancestor pulled in only for context never counts.
-function searchTier(r, q) {
-  const rank = queryRank(r, q);
-  if (rank < 0) return Infinity;
-  if (rank > 0) return 2;
-  const name = searchFields(r).fields.slice(0, 3);
-  return name.some(v => v && v.includes(q)) || hasEveryWord(name, q) ? 0 : 1;
 }
 // ---- settled shelf ----
 // It shares the state tag's class, so a theme's lettering for row tags reaches it.
@@ -1247,7 +1515,9 @@ function setSettledExpanded(open) {
   cancelPendingScrollRestore();
   settledExpanded = open;
   if (open) settledLimit = SETTLED_FIRST_PAGE;
-  try { localStorage.setItem(SETTLED_EXPANDED_KEY, open ? '1' : '0'); } catch (e) {}
+  if (!computerList) {
+    try { localStorage.setItem(SETTLED_EXPANDED_KEY, open ? '1' : '0'); } catch (e) {}
+  }
   clearTimeout(drawerMotionTimer);
   const still = reducedMotion();
   drawerMotion = still ? null : { dir: open ? 'open' : 'close', at: Date.now() };
@@ -1269,9 +1539,19 @@ let searchFilterPickerOpen = false;
 let searchFilterState = null;
 let searchFilterActiveIndex = 0;
 let searchFilterDismissed = null;
+let pendingSearchFilter = null;
 let searchFilterAnnounceTimer;
-// Typing draws the list once it pauses this long, not on every key.
-const SEARCH_DEBOUNCE_MS = 150;
+// A first edit or paste needs only one frame. During a burst, wait a
+// little longer than the last gap so each key needn't search every computer.
+let lastSearchEdit;
+function searchPause(event) {
+  const now = performance.now();
+  const gap = now - lastSearchEdit;
+  lastSearchEdit = now;
+  if (event?.isComposing) return 150;
+  if (!(gap < 220) || event?.data?.length > 1) return 16;
+  return Math.min(150, Math.max(60, gap + 32));
+}
 let searchRenderTimer;
 function cancelSearchPause() {
   if (searchRenderTimer === undefined) return;
@@ -1285,7 +1565,7 @@ function searchShownText() {
 // A search spans every run, so it leaves nothing to settle.
 export function settledRuns(shownIds, q, now, byId, inheritedIds, list = runs, marks = settledAt) {
   if (q) return [];
-  byId ??= new Map(runs.map(run => [run.id, run]));
+  byId ??= runListIndex(list).byId;
   inheritedIds ??= inheritedSettledReviewIds(undefined, byId);
   const filtered = list.filter(r => !reviewParent(r, list, byId) && !shownIds.has(r.id)
     && (r.id in marks || inheritedIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || [])));
@@ -1320,18 +1600,18 @@ function settledShelfHtml(settled, trees, renderRun, count) {
     <div id="settled-drawer" class="settled-drawer${moving}" data-part="settled-drawer">${heading}
     <div id="settled-body" role="group" aria-labelledby="settled-head">${page.map(row => renderRun(row, true, true)).join('')}${more > 0 ? `<button id="settled-more" class="settled-more" type="button" data-key="settled-more">Show ${Math.min(more, SETTLED_PAGE)} more</button>` : ''}</div></div>`;
 }
-function clearFilters({ clearSearch, cleared }) {
+function clearFilters({ clearSearch, cleared, focus }) {
   cancelPendingScrollRestore();
   if (clearSearch) {
     cancelSearchPause();
     $('search').value = '';
     searchFilterDismissed = null;
-    if (typeof closeSearchFilterPicker === 'function') closeSearchFilterPicker({ restoreList: false });
-    syncSearchClear();
+    if (typeof closeSearchFilterPicker === 'function') closeSearchFilterPicker();
+    syncSearchActions();
   } else { activeViewId = fallbackViewId(); saveActiveViewId(); updateFilterBtn(); }
   renderList();
   announce(`${cleared} cleared — ${$('count').textContent} runs shown`);
-  $('search').focus();
+  searchControl().focus(focus);
 }
 // Set when the last draw kept a row only because its run was open: one a
 // search or view would hide, or a started plan folded behind its work.
@@ -1343,6 +1623,7 @@ export function releaseOpenRunRow(openingId) {
   const leavingRun = !runs.some(run => run.id === openingId);
   const clearedWarnings = leavingRun && clearTransientRunWarnings();
   if (leavingRun) {
+    openingRunLink = false;
     followedRunId = revealPending = revealPendingInsets = null;
     cancelRevealAlign();
   }
@@ -1430,12 +1711,32 @@ function invalidateRowDomCache(id) {
 
 // The run whose row the list last scrolled to, and the one whose row it still
 // has to: on load the run opens before the list has drawn its row.
+let openingRunLink = true;
 let followedRunId = null;
 let revealPending = null;
 let revealPendingInsets = null;
 let glidingRunId = null;
 let revealAlignFrame = 0;
 let glidingScroller = null;
+// WebKit can lay out the list between removing “Checking usage…” and
+// inserting the provider rows. Keep room for that taller list until then.
+function arrivalListHeight(list) {
+  const usage = $('sidebar-usage');
+  return list.clientHeight + (usage && !usage.querySelector('.usage-row') ? usage.offsetHeight : 0);
+}
+// When there are no runs below the linked one, give the list room to scroll
+// it clear of usage. Retire only space already off screen, so neither usage
+// growing nor the reader scrolling back can move the row a second time.
+let arrivalSpace = 0;
+function trimArrivalSpace() {
+  if (!arrivalSpace || glidingRunId) return;
+  const list = $('list');
+  const spare = Math.floor(list.scrollHeight - arrivalListHeight(list) - list.scrollTop);
+  if (spare <= 0) return;
+  arrivalSpace = Math.max(0, arrivalSpace - spare);
+  if (arrivalSpace) list.style.setProperty('--arrival-space', `${arrivalSpace}px`);
+  else list.style.removeProperty('--arrival-space');
+}
 // The row the list last scrolled to, and the scroller it sits in. Until the
 // reader moves the list, a redraw keeps this row where it landed.
 let keptRow = null;
@@ -1446,6 +1747,7 @@ export function cancelRevealAlign() {
   if (glidingScroller) {
     glidingScroller.removeEventListener('wheel', yieldRevealToReader);
     glidingScroller = null;
+    trimArrivalSpace();
   }
 }
 const SEPARATE_SCROLL_KEY_PREFIX = 'orcSeparateSidebarScroll:';
@@ -1459,6 +1761,7 @@ let initialHoldTransferDone = !initialHoldActive;
 let initialHoldRunsReady = false;
 let initialHoldOwnerReady = !initialHoldActive;
 let initialHoldNeedsRender = false;
+let arrivingRows;
 let sidebarEditedDuringTransfer = false;
 
 function cancelPendingScrollRestore() {
@@ -1554,7 +1857,13 @@ function maybeReleaseInitialHold() {
 }
 
 if (initialHoldActive) {
-  initialHoldTimer = setTimeout(releaseInitialHold, INITIAL_HOLD_MS);
+  initialHoldTimer = setTimeout(() => {
+    // A busy WebKit page can still be loading the link module. Keep the
+    // transferred rows together until we know which computers are visible.
+    if (arrivingRows?.rows.length && !initialHoldOwnerReady) {
+      initialHoldTimer = setTimeout(releaseInitialHold, 2000);
+    } else releaseInitialHold();
+  }, INITIAL_HOLD_MS);
 }
 
 export function captureSidebarSwitchState() {
@@ -1644,6 +1953,7 @@ export function restoreSeparateSidebarState(laptopId) {
 // and those leave the glide running.
 function yieldRevealToReader(event) {
   if (event.type === 'wheel' && !event.deltaX && !event.deltaY) return;
+  openingRunLink = false;
   keptRow = null;
   cancelPendingScrollRestore();
   cancelRevealAlign();
@@ -1656,6 +1966,9 @@ for (const moved of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
 // leaves the list where the reader put it.
 export function followOpenRun(id) {
   if (id === followedRunId) return;
+  // Restore the computer list before looking for the row. A refresh of the
+  // same run leaves any thread list the reader switched to alone.
+  selectThreadSource(null);
   followedRunId = revealPending = id;
   revealPendingInsets = null;
   cancelRevealAlign();
@@ -1792,13 +2105,35 @@ function revealOpenRunRow(id = revealPending, insets = revealPendingInsets, { in
   if (!scroller.clientHeight) return;
   revealPending = revealPendingInsets = null;
   cancelRevealAlign();
+  // Usage arrives after plugins and can change height more than once. Aim
+  // for the initial midpoint, never the moving foot of the list. At the
+  // end of the list allow at most two extra rows of space below the link.
+  const usage = $('sidebar-usage');
+  const arrival = openingRunLink && !instant && !insets && scroller === list && !list.scrollTop
+    && globalThis.ORC_SHOW_USAGE && (usage?.hidden || !usage?.querySelector('.usage-row'));
+  openingRunLink = false;
+  if (arrival) {
+    const height = arrivalListHeight(list);
+    const start = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const range = Math.max(0, list.scrollHeight - height);
+    const room = height - row.offsetHeight;
+    const extra = 2 * row.offsetHeight;
+    // A list that fits reports its viewport height, not where its rows end.
+    const end = range ? start - range : room;
+    insets = { topInset: Math.max(room / 2, end - extra) };
+    if (start <= insets.topInset + 1) return;
+    if (end > insets.topInset) {
+      arrivalSpace = Math.ceil(end - insets.topInset);
+      list.style.setProperty('--arrival-space', `${arrivalSpace}px`);
+    }
+  }
   const { top, bottom, box } = rowRevealEdge(row, scroller, insets);
   // A pixel of slack, so a row that fits by a fraction counts as in view.
   const above = box.top < top - 1;
   const below = box.bottom > bottom + 1;
-  if (!above && !below) return;
+  if (!arrival && !above && !below) return;
   // The shortest way there, and a row taller than the list shows from its top.
-  const fromTop = above || box.height > bottom - top;
+  const fromTop = arrival || above || box.height > bottom - top;
   keptRow = { id, scroller };
   if (instant) {
     scroller.scrollTop = revealTargetScrollTop(row, scroller, fromTop, insets).target;
@@ -1876,8 +2211,23 @@ export function activateSidebarRun(id) {
       ? document.querySelector(`.run[data-id="${escapedId}"]`)
       : [...document.querySelectorAll('.run')].find(el => el.dataset.id === id));
   const destinationLink = destination && destination.querySelector('.run-link');
-  if (!destinationLink) return false;
+  if (!destinationLink || (typeof hasRunBatch === 'function' && hasRunBatch(id))) return false;
 
+  highlightSidebarRow(destination);
+  const group = destination.closest('.run-group');
+  const header = group?.querySelector('.run-group-head');
+  if (header) {
+    header.setAttribute('aria-expanded', 'true');
+    header.parentElement.querySelector('.run-group-body').hidden = false;
+    collapsedGroups[header.dataset.group] = false;
+    saveCollapsedGroups();
+  }
+  // The next full draw would otherwise read this run as newly opened and
+  // open its group again after the reader closed it.
+  if (typeof setLastActiveRunId === 'function') setLastActiveRunId(id);
+  return true;
+}
+function highlightSidebarRow(destination) {
   const activeRows = typeof document.querySelector === 'function'
     ? document.querySelectorAll('.run.active')
     : document.querySelectorAll('.run');
@@ -1892,24 +2242,15 @@ export function activateSidebarRun(id) {
     else link?.removeAttribute('aria-current');
     if (wasActive !== current) invalidateRowDomCache(row.dataset.id);
   });
-
-  const group = destination.closest('.run-group');
-  const header = group?.querySelector('.run-group-head');
-  if (header) {
-    header.setAttribute('aria-expanded', 'true');
-    header.parentElement.querySelector('.run-group-body').hidden = false;
-    collapsedGroups[header.dataset.group] = false;
-    saveCollapsedGroups();
-  }
-  // The next full draw would otherwise read this run as newly opened and
-  // open its group again after the reader closed it.
-  if (typeof setLastActiveRunId === 'function') setLastActiveRunId(id);
-  return true;
 }
+
 // A render between a press in the list and its release replaces the row or
 // button that was pressed, and the browser then drops the click, so a run
 // takes a second click to open. Renders wait for the release instead.
 let listPressHeld = false;
+let openingLinkedRow = false;
+// A new swipe can start while the previous row is still gliding back.
+let listSwipes = 0;
 let listRenderPending = false;
 function prefetchSidebarRow(row) {
   const id = row?.dataset?.opens || row?.dataset?.id;
@@ -1933,6 +2274,7 @@ function holdListForPress(event) {
   const release = () => {
     listPressHeld = false;
     window.removeEventListener('click', release, true);
+    closeIdleSearch();
   };
   const finish = released => {
     if (released.type !== 'blur' && released.pointerId !== event.pointerId) return;
@@ -1985,6 +2327,29 @@ function waitingStepRowHtml(r, last, withProject, owner) {
   </div>`;
 }
 
+// A package's own thread (plugin-threads.js) has no run behind it: its card
+// links to the package view when provided, otherwise to the external thread.
+const THREAD_OUT_ICON = '<svg class="thread-out" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>';
+const THREAD_REST_MS = 7 * 86400000;
+function threadRowHtml(r, withProject, textQuery, now) {
+  const { href, url, place, messages, state } = r.thread;
+  const stateLabel = threadStateLabel(state);
+  const needsYou = state === 'waiting' || state === 'approval';
+  const destination = href ? (href === location.hash ? ' aria-current="page"' : '') : ' target="_blank" rel="noopener"';
+  const [agent, mark] = harnessMark(r.meta.harness) || [r.meta.harness, esc(r.meta.harness)];
+  const path = runProjectPath(r);
+  const label = path ? runProject(r).label : place;
+  const where = label && (withProject || !path)
+    ? `${path ? projectIconHtml(path, label) : ''}<span class="run-project-name">${esc(label)}</span>` : '';
+  const age = runAgeHtml(r, now);
+  const meta = `<span class="sub-tags">${stateLabel ? `<span class="state-tag state-${state}" data-part="state-tag" data-state="${state}">${stateLabel}</span>` : ''}${messages ? `<span>${messages} ${messages === 1 ? 'message' : 'messages'}</span>` : ''}</span><span class="run-end">${age}${href ? '' : THREAD_OUT_ICON}</span>`;
+  return `<div class="run run-thread${needsYou ? ' needs-you' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="thread">
+    <div class="run-project" data-part="run-project"><span class="thread-tag" aria-hidden="true">${mark}</span>${where}</div>
+    <a class="run-link" href="${esc(href || url)}"${destination} data-id="${esc(r.id)}" title="${esc(href ? r.meta.title : `${r.meta.title} (opens in ${agent})`)}"><div class="name" data-part="run-title"><span class="sr-only">${esc(agent)} thread — </span>${highlightSearchMatch(r.meta.title, textQuery)}</div></a>
+    <div class="sub" data-part="run-meta">${meta}</div>
+  </div>`;
+}
+
 // A refresh drops the rows of closed groups from the DOM. Keep their
 // membership so a pending scroll badge can still open the right group.
 const closedGroupHeads = new Map();
@@ -2006,7 +2371,7 @@ export function sidebarRunUnread(run, rows, activeId, badges = presentRun(run).b
 }
 
 export function renderList({ trustRunRefs = false } = {}) {
-  if (listPressHeld || priorityDragId) {
+  if (listPressHeld || openingLinkedRow || priorityDragId || listSwipes) {
     listRenderPending = true;
     return;
   }
@@ -2017,13 +2382,27 @@ export function renderList({ trustRunRefs = false } = {}) {
     return;
   }
   listRenderPending = false;
-  const marks = cancelling.size ? { ...settledAt } : settledAt;
-  for (const [id, pending] of cancelling) marks[id] = pending.at;
+  const marks = cancelling.size || swipedAway.size ? { ...settledAt } : settledAt;
+  for (const [id, pending] of [...cancelling, ...swipedAway]) marks[id] = pending.at;
+  // The host settles a build's plan with it, so the plan's row must not take its place.
+  if (swipedAway.size) for (const run of runs) {
+    const swiped = swipedAway.get(pairedBuildOf(run, runs)?.id);
+    if (swiped) marks[run.id] = swiped.at;
+  }
   const sidebar = typeof linkedSidebar === 'function' ? linkedSidebar(runs, marks) : { runs, settledAt: marks };
-  return renderSidebarRows(sidebar, trustRunRefs);
+  const tops = glidingAround && !reducedMotion() && sidebarTops(glidingAround);
+  glidingAround = null;
+  const cleared = renderSidebarRows(sidebar, trustRunRefs);
+  slidOut.forEach(undo => undo());
+  slidOut = [];
+  if (tops) glideSidebar(tops, { duration: 200 });
+  return cleared;
 }
 
-function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
+function renderSidebarRows({ runs: computerRuns, settledAt, ownerOf, computers, notice }, trustRunRefs) {
+  const source = typeof activeThreadSource === 'function' && activeThreadSource();
+  const runs = source ? [] : computerRuns;
+  const separatePeer = ownerOf && !laptops.length;
   resolvePendingScrollRestoreRefs();
   if (pendingScrollRestore?.until && Date.now() > pendingScrollRestore.until) {
     pendingScrollRestore = null;
@@ -2032,18 +2411,43 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   const focus = captureFocus();
   const drawerScroll = $('settled-drawer') && $('settled-body')?.scrollTop;
   const activeView = filterViews.find(v => v.id === activeViewId) || null;
-  const conds = activeViewId === CUSTOM_VIEW_ID ? (customFilterGroups || []) : activeView ? activeView.groups : [];
+  const conds = source ? [] : activeViewId === CUSTOM_VIEW_ID ? (customFilterGroups || []) : activeView ? activeView.groups : [];
   // A run refresh still updates the rows while the next query waits for its pause.
   const rawQuery = searchRenderTimer === undefined ? ($('search').value || '') : listedRawQuery;
   const q = rawQuery.trim().toLowerCase();
-  const parsedQuery = q ? parseSearchQuery(rawQuery) : { raw: '', project: null, age: null, tokens: [], text: '' };
+  const parsedQuery = q ? parseSearchQuery(rawQuery) : { text: '' };
   const textQuery = parsedQuery.text;
+  // A run's own thread is on the run's row already, and so is one whose PR a run writes.
+  let threads = runsLoaded && typeof pluginThreads === 'function' ? source?.rows || (separatePeer ? [] : pluginThreads({ sharedOnly: true })) : [];
+  const groups = runsLoaded && typeof threadSources === 'function' ? threadSources().filter(list => list.onWaiting) : [];
+  if (threads.length || groups.length) {
+    const runThreads = new Set(computerRuns.map(({ meta }) => meta?.threadLink?.url
+      || (!['cancelled', 'failed'].includes(meta?.status) && meta?.ampThread?.url)).filter(Boolean));
+    threads = threads.filter(row => !runThreads.has(row.thread.url));
+    for (const list of groups) {
+      const seen = new Set(runThreads);
+      const rows = separatePeer ? [] : list.rows.filter(({ thread }) => {
+        if (!thread.needsReply || seen.has(thread.url)) return false;
+        seen.add(thread.url);
+        return true;
+      });
+      list.onWaiting(rows.map(row => row.id));
+    }
+  }
+  // Keep recent conversations in place when work stops. Older ones stay
+  // visible while running, waiting for input or ready for handover.
+  const rests = row => now - row.mtime * 1000 > THREAD_REST_MS
+    && (!row.thread.state || ['idle', 'replied', 'stopped', 'error'].includes(row.thread.state));
   const exactProjectLabels = parsedQuery.project
-    ? new Set(runs.map(run => runProject(run).label.toLowerCase())) : null;
+    ? new Set([...runs, ...threads].map(run => runProject(run).label.toLowerCase())) : null;
   const matchesStructured = run => {
     if (parsedQuery.project && !matchesProjectFilter(run, parsedQuery.project.value, {
       runProjectPath, runProject, exactLabels: exactProjectLabels,
     })) return false;
+    if (parsedQuery.model?.value) {
+      const { value, quoted, closed } = parsedQuery.model;
+      if (!matchingModel(run, value, quoted && closed)) return false;
+    }
     if (parsedQuery.age) {
       const ageDate = runAgeDate(run, now);
       const createdSec = typeof runCreated === 'function' ? runCreated(run) : NaN;
@@ -2052,39 +2456,39 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     }
     return true;
   };
-  const tagged = !q && (!!activeView || activeViewId === CUSTOM_VIEW_ID);
+  const tagged = !source && !q && (!!activeView || activeViewId === CUSTOM_VIEW_ID);
   const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
   const now = Date.now();
-  const byId = new Map(runs.map(run => [run.id, run]));
-  const stranded = strandedReviewIds(byId, runs, settledAt);
-  // A review lives in its run's Chat, and a plan paired with its build in
-  // the build's row (plan-pair.js), so neither lists a row of its own.
-  const pairedPlans = new Set(runs.filter(run => groupedPlanBuild(run, byId, settledAt)).map(run => run.id));
-  const rowless = run => pairedPlans.has(run.id) || (!stranded.has(run.id) && reviewParent(run, runs, byId));
-  const parentOf = run => stranded.has(run.id) ? undefined : (run.meta || {}).parentRunId;
-  const inheritedIds = inheritedSettledReviewIds(stranded, byId, settledAt);
-  const settledIds = new Set([...Object.keys(settledAt), ...inheritedIds]);
+  const { byId, reviews, reviewsByParent } = runListIndex(runs);
+  const stranded = strandedReviewIds(byId, reviews, settledAt);
+  const inheritedIds = inheritedSettledReviewIds(stranded, byId, settledAt, reviews);
+  lastInheritedIds = inheritedIds;
   // A former build may have taken the plan onto the shelf with it.
-  for (const id of settledIds) {
-    if (byId.get(id)?.meta?.planProgress?.addedWork) settledIds.delete(id);
+  const settledIds = {
+    has: id => (Object.prototype.hasOwnProperty.call(settledAt, id) || inheritedIds.has(id))
+      && !byId.get(id)?.meta?.planProgress?.addedWork,
+  };
+  // A review lives in its run's Chat, and a plan in the row of the build it
+  // is paired with, so neither lists a row of its own. Multi-step plans keep
+  // their own row above their remaining step(s) until every step settles.
+  const childRuns = new Map();
+  for (const run of runs) {
+    const pid = run.meta?.parentRunId;
+    if (!pid || stranded.has(run.id)) continue;
+    if (!childRuns.has(pid)) childRuns.set(pid, []);
+    childRuns.get(pid).push(run);
   }
+  const pairedPlans = new Map();
+  for (const run of runs) {
+    const build = groupedPlanBuild(run, byId, settledAt);
+    if (build) pairedPlans.set(run.id, build);
+  }
+  const rowFor = run => pairedPlans.get(run.id) || (!stranded.has(run.id) && reviewParent(run, runs, byId)) || run;
+  const rowless = run => rowFor(run) !== run;
+  const parentOf = run => stranded.has(run.id) ? undefined : (run.meta || {}).parentRunId;
   // A starting run's pane is not up yet, so session filters would read it as
   // offline and drop it until the agent adopts it, then bring it back.
   const filterMeta = r => (r.pending ? { ...r.meta, sessionAlive: true } : r.meta || {});
-  const childRuns = new Map();
-  const reviewsByParent = new Map();
-  runs.forEach(run => {
-    const pid = parentOf(run);
-    if (pid) {
-      if (!childRuns.has(pid)) childRuns.set(pid, []);
-      childRuns.get(pid).push(run);
-    }
-    const parent = reviewParent(run, runs, byId);
-    if (parent) {
-      if (!reviewsByParent.has(parent.id)) reviewsByParent.set(parent.id, []);
-      reviewsByParent.get(parent.id).push(run);
-    }
-  });
   // A worker the user asked for keeps its row while it is live, then folds
   // away with the workers the coordinator chose for itself.
   const foldsAway = run => isOrchestrationWorker(run.meta) && !(isRequestedWorker(run.meta)
@@ -2109,15 +2513,28 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   });
   // A run found inside whose title only matches loosely is listed with the
   // content matches, where it says what matched.
-  const insideResult = textQuery && typeof contentResult === 'function' ? contentResult(textQuery) : null;
+  const insideResult = !source && textQuery && typeof contentResult === 'function' ? contentResult(textQuery, computers) : null;
   const insideIds = new Set(insideResult ? insideResult.hits.map(hit => hit.id) : []);
-  const matched = q ? runs.filter(r => matchesStructured(r)
-    && (!textQuery || (insideIds.has(r.id) ? queryRank(r, textQuery) === 0 : matchesQuery(r, textQuery))))
-    : runs.filter(r => !settledIds.has(r.id) && !collapsedIds.has(r.id) && matchesConds(filterMeta(r), conds, r.id, r.files || []));
+  // The source already filtered the visible rows. Their labels alone
+  // cannot answer a project or model search. Stop relying on that match
+  // as soon as the reader edits the query or selects a different view.
+  let previewFilter;
+  const matched = runs.filter(r => {
+    if (r.previewPlacement && (q || !settledIds.has(r.id))) {
+      previewFilter ??= sidebarFilterKey(q);
+      if (r.previewPlacement.filter === previewFilter) return !r.previewPlacement.context;
+    }
+    return q ? matchesStructured(r)
+      && (!textQuery || (insideIds.has(r.id) ? queryRank(r, textQuery) === 0 : matchesQuery(r, textQuery)))
+      : !settledIds.has(r.id) && !collapsedIds.has(r.id) && matchesConds(filterMeta(r), conds, r.id, r.files || []);
+  });
+  const listedThreads = threads.filter(row => (q ? matchesStructured(row) && (!textQuery || matchesQuery(row, textQuery))
+    : !rests(row) && matchesConds(row.meta, conds, row.id)));
   // A search spans every run. Say so when it finds one the filter would hide.
-  const filterName = activeView ? activeView.name : activeViewId === CUSTOM_VIEW_ID ? 'Custom' : '';
+  const filterName = source ? '' : activeView ? activeView.name : activeViewId === CUSTOM_VIEW_ID ? 'Custom' : '';
   const beyondFilter = !!q && matched.some(r => settledIds.has(r.id) || foldedIds.has(r.id)
-    || isSidebarDone(r.meta || {}, r.files || []) || !matchesConds(filterMeta(r), conds, r.id, r.files || []));
+    || isSidebarDone(r.meta || {}, r.files || []) || !matchesConds(filterMeta(r), conds, r.id, r.files || []))
+    || !!q && listedThreads.some(row => rests(row) || !matchesConds(row.meta, conds, row.id));
   const scopeNote = $('search-scope');
   if (scopeNote) {
     // A live region: write only a change, or every redraw reads it out again.
@@ -2133,7 +2550,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   // leaving for the list behind. Settling ends a run's session, so a settled
   // child is listed without one.
   // A search that finds the open run only inside it lists it there instead.
-  const activeRun = activeId && activeId !== leavingRunId && !shown.some(r => r.id === activeId)
+  const activeRun = activeId && activeId !== leavingRunId && !swipedAway.has(activeId) && !shown.some(r => r.id === activeId)
     && !(q && insideIds.has(activeId))
     && runs.find(r => r.id === activeId
       && (q || !settledExpanded || !restsOnShelf(r))
@@ -2230,7 +2647,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   // A search that finds a paired plan, or the plan opened on one of its own
   // pages, lists the build it shows as.
   for (const plan of shown.filter(run => pairedPlans.has(run.id) && (q || run.id === activeId))) {
-    const build = groupedPlanBuild(plan, byId, settledAt);
+    const build = pairedPlans.get(plan.id);
     if (!shownIds.has(build.id)) {
       shown.push(build);
       shownIds.add(build.id);
@@ -2312,9 +2729,10 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     const settledShelvedWithParent = [];
     for (const r of runs) {
       if (shownIds.has(r.id) || collapsedIds.has(r.id) || rowless(r) || reviewParent(r, runs, byId)) continue;
-      if (!(settledIds.has(r.id) || isSidebarDone(r.meta || {}, r.files || []))) continue;
+      const marked = settledIds.has(r.id);
+      if (!marked && !isSidebarDone(r.meta || {}, r.files || [])) continue;
       shelvedIds.add(r.id);
-      if (!settledIds.has(r.id)) unsettledShelved.push(r);
+      if (!marked) unsettledShelved.push(r);
       else if (sidebarParentId(r)) settledShelvedWithParent.push(r);
     }
     for (const run of unsettledShelved) {
@@ -2357,12 +2775,19 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     applyExpandedForks(id => shelvedIds.has(id), run => shelvedIds.add(run.id), id => shelvedIds.delete(id));
     settledCount = shelvedIds.size;
   }
+  for (const thread of q ? [] : threads.filter(rests)) {
+    settledCount++;
+    if (!shelfDrawn) continue;
+    const below = settled.findIndex(run => (settledAt[run.id] ?? runActivity(run, now)) < thread.mtime * 1000);
+    settled.splice(below === -1 ? settled.length : below, 0, thread);
+  }
   const heldCount = shown.filter(run => heldOpen.has(run.id)).length;
-  const visibleCount = shown.length;
+  const visibleCount = shown.length + listedThreads.length;
   // Below the title matches, the runs found by what is inside them. A run
   // already listed by its title stays there, once, on top.
   if (q !== listedQuery) insideLimit = 0;
   const insideOptions = {
+    computers,
     known: { has: id => byId.has(id) && !rowless(byId.get(id)) && matchesStructured(byId.get(id)) },
     // A loose title match moves here when a later page finds it inside the run.
     exclude: { has: id => shownIds.has(id) && (insideIds.has(id) || !textQuery || queryRank(byId.get(id), textQuery) === 0) },
@@ -2374,24 +2799,41 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   const insideShown = !!insideResult && (retryInside || insideResult.status === 'loading' || !!insideResult.indexing || inside.count > 0);
   const insideEntries = inside.hits.map(hit => [byId.get(hit.id), 0, false, hit]);
   const insideMore = Math.max(0, inside.count - insideEntries.length);
-  const totalCount = runs.filter(run => !rowless(run)).length;
-  $('count').textContent = !runsLoaded ? '' : q || tagged ? `${visibleCount}/${totalCount}` : totalCount;
+  const totalCount = runs.filter(run => !rowless(run)).length + threads.length;
+  // The open run and ancestors kept for context aren't results. A matching
+  // review or paired plan counts for the row it shares with its host.
+  const contextRows = new Set(q || (tagged && activeViewId !== fallbackViewId()) ? shown : []);
+  if (contextRows.size) for (const run of matched) contextRows.delete(rowFor(run));
+  const resultCount = visibleCount - contextRows.size;
+  $('count').textContent = !runsLoaded || (!source && notice) ? '' : q || tagged ? `${resultCount}/${totalCount}` : totalCount;
   const railCount = $('runs-rail-count');
   if (railCount) {
-    const countText = runsLoaded && visibleCount > 0 ? String(visibleCount) : '';
+    const countText = runsLoaded && resultCount > 0 ? String(resultCount) : '';
     if (railCount.textContent !== countText) railCount.textContent = countText;
     railCount.hidden = !countText;
   }
   // A machine with no runs yet has nothing for a filter to hide.
-  const noRuns = runsLoaded && !q && !totalCount;
-  const noRunsHtml = typeof laptops !== 'undefined' && Array.isArray(laptops) && laptops.some(item => item.hidden) ? HIDDEN_LAPTOPS_EMPTY_HTML : NO_RUNS_HTML;
-  // search or filters active, nothing matches — explain the miss and offer recovery
-  const emptyMatch = runsLoaded && !visibleCount && (q || tagged) && !insideShown && !noRuns;
+  const noRuns = runsLoaded && !totalCount && (!q || (!source && notice));
+  const waitingForThreads = source && (source.more || source.loading || source.error || source.warning);
+  const noRunsHtml = source ? '<p>No ' + esc(source.label) + ' yet</p>' : notice ? `<p role="status">${esc(notice)}</p>`
+    : typeof laptops !== 'undefined' && Array.isArray(laptops) && laptops.some(item => item.hidden) ? HIDDEN_LAPTOPS_EMPTY_HTML : NO_RUNS_HTML;
   // With every run settled or done, no filter is hiding one: the list is clear.
-  // The open run's own rows are not work left in it.
-  const cleared = runsLoaded && !q && visibleCount === heldCount && settledCount + heldCount > 0
+  // The open run's own rows are not work left in it, and neither is a thread.
+  const cleared = runsLoaded && !q && shown.length === heldCount && settledCount + heldCount > 0
     && runs.every(restsOnShelf);
   const allSettled = cleared && !visibleCount;
+  let emptyStateHtml = '';
+  lastClearFiltersOpts = null;
+  if (!waitingForThreads && noRuns) emptyStateHtml = noRunsHtml;
+  else if (allSettled) emptyStateHtml = '<p>All settled</p>';
+  else if (runsLoaded && !waitingForThreads && !resultCount && (q || tagged) && !insideShown) {
+    emptyStateHtml = `<p>No runs match ${tagged ? 'these filters' : 'your search'}</p>`;
+    // Clearing a view goes back to Active, so on Active itself it would do nothing.
+    if (!tagged || activeViewId !== fallbackViewId()) {
+      lastClearFiltersOpts = { clearSearch: !tagged, cleared: tagged ? 'Filters' : 'Search' };
+      emptyStateHtml += `<button id="clear-filters" class="clear-filters" type="button" data-key="clear-filters">${tagged ? 'Clear filters' : 'Clear search'}</button>`;
+    }
+  }
   // Sorting compares each run many times, and reading its start time parses
   // ids. A plan and the builds it starts sort by when the plan began, so
   // Start work and the build's launch leave the row where it was.
@@ -2399,8 +2841,8 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     if (!times.has(run.id)) times.set(run.id, read(run));
     return times.get(run.id);
   };
-  const startedAt = memo(new Map(), run => runStarted(run, runs, byId));
-  const createdAt = memo(new Map(), runCreated);
+  const startedAt = memo(new Map(), run => run.thread?.started ?? runStarted(run, runs, byId));
+  const createdAt = memo(new Map(), run => run.thread?.started ?? runCreated(run));
   const creationDirection = !q && sidebarSortBy === 'oldest' ? -1 : 1;
   const compareRunCreation = (a, b) => creationDirection * (startedAt(b) - startedAt(a))
     // two steps of one plan share its start, so their own launches decide
@@ -2469,7 +2911,8 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   };
   // A tree is grouped by its root so a matching fork never becomes separated
   // from the parent that provides its stacked-branch context.
-  const trees = makeTrees(shown);
+  const trees = source ? makeTrees(listedThreads, (a, b) => b.mtime - a.mtime)
+    : makeTrees([...shown, ...listedThreads]);
   const treeTier = new Map(trees.map(tree => [tree, textQuery ? Math.min(...tree.map(([r]) => searchTier(r, textQuery))) : 0]));
   // While searching, the best-matching trees lead, grouped or not, and the
   // most recently active wins a tie: that is the run the searcher means.
@@ -2477,19 +2920,25 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     const treeActivity = new Map(trees.map(tree => [tree, Math.max(...tree.map(([r]) => runActivity(r, now) || 0))]));
     trees.sort((a, b) => (treeTier.get(a) - treeTier.get(b)) || (treeActivity.get(b) - treeActivity.get(a)));
   }
-  const groupBy = ownerOf && sidebarGroupBy === 'laptop' ? 'laptop'
+  const groupBy = source ? 'none' : ownerOf && !separatePeer && sidebarGroupBy === 'laptop' ? 'laptop'
     : typeof sidebarGroupBy !== 'undefined' && sidebarGroupBy === 'project' ? 'project' : 'none';
-  const groupKey = root => groupBy === 'laptop' ? ownerOf(root).id : (groupBy === 'project' ? runProject(root).key : '');
+  const projectGroup = root => {
+    const anchor = root.previewPlacement?.group;
+    if (!anchor || runProjectPath(root)) return runProject(root);
+    const known = byId.get(anchor);
+    return known && !known.previewPlacement ? runProject(known) : { key: 'preview:' + anchor, label: 'Loading project…' };
+  };
+  const groupKey = root => groupBy === 'laptop' ? ownerOf(root).id : (groupBy === 'project' ? projectGroup(root).key : '');
   const priorityRoot = new Map();
   priorityGroups = new Map();
   priorityGroupOf = new Map();
-  if (!q && sidebarSortBy === 'priority') {
+  if (!source && !q && sidebarSortBy === 'priority') {
     const rank = new Map(priorityRunIds.map((id, index) => [id, index]));
     const position = tree => rank.get(tree[0][0].id) ?? rank.size;
     trees.sort((a, b) => position(a) - position(b));
     trees.forEach(tree => {
       const root = tree[0][0];
-      if (root.owner) return;
+      if (root.owner || root.thread) return;
       const group = groupKey(root);
       if (!priorityGroups.has(group)) priorityGroups.set(group, []);
       priorityGroups.get(group).push(root.id);
@@ -2508,10 +2957,14 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   if (typeof lastActiveRunId !== 'undefined') setLastActiveRunId(activeId);
   syncRunWarnings(activeId);
   renderedRunIds = new Set();
+  renderedSettleActions = new Map();
+  renderedLinkedTargets = new Map();
   closedGroupHeads.clear();
   const rowSlotData = new Map();
+  const runlessRowHtml = (r, last, withProject) => (r.thread ? threadRowHtml(r, withProject, textQuery, now)
+    : waitingStepRowHtml(r, last, withProject, ownerOf?.(r)));
   const renderRun = ([r, depth, last, hit], withProject = groupBy !== 'project', shelved = false) => {
-    if (r.waitingStep) return waitingStepRowHtml(r, last, withProject, ownerOf?.(r));
+    if (r.waitingStep || r.thread) return runlessRowHtml(r, last, withProject);
     renderedRunIds.add(r.id);
     const meta = r.meta || {};
     const title = sidebarRunTitle(r);
@@ -2551,7 +3004,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     const project = withProject && !candidate && ownProject ? (groupRepos ? { key: 'group', label: `${meta.runGroup.repos} repositories` } : runProject(r)) : null;
     const projectIcon = project && (groupRepos ? projectMonogramHtml('Plan') : isExternalReview(meta) ? EXTERNAL_REVIEW_ICON : isLocalReviewRun(meta) ? REVIEW_ICON : projectIconHtml(runProjectPath(r), project.label));
     const externalTag = isExternalReview(meta) ? EXTERNAL_REVIEW_TAG : '';
-    const designTag = isDesignRun(meta) ? DESIGN_TAG : '';
+    const designTag = designTagHtml(meta);
     // The row is too narrow for both, and whose PR it is says more than the project.
     const reviewAuthor = externalReviewAuthor(meta);
     // dimmed because closing the toggle takes these rows away again
@@ -2560,11 +3013,14 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     // beneath it, says so where a live row gives its state. A search result
     // and a row a fork toggle shows are listed for another reason, and keep it.
     const settledInList = !q && !shelved && !revealed && settledIds.has(r.id);
-    // T3 Code's row actions: Settle on a live row, Un-settle on one settled
-    // by hand. A review settled with its parent has neither.
-    const actions = settledByHand
-      ? `<button class="settle-run unsettle-run" type="button" data-key="unsettle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Un-settle ${title}`)}" title="Un-settle"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>`
-      : `${shelved || settledInList ? '' : `<button class="settle-run" type="button" data-key="settle-${esc(r.id)}" data-run-id="${esc(r.id)}" aria-label="${esc(`Settle ${title}`)}" title="Moves this run to the Settled shelf and closes its session, terminals and worktree; keeps the branch, PR and history."><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</button>`}`;
+    // Settle / Unsettle live at the top of #run-menu; keep a non-interactive
+    // swipe cue on live local rows for the phone left-swipe gesture.
+    const settleAction = settledByHand ? 'unsettle' : (shelved || settledInList ? null : 'settle');
+    renderedSettleActions.set(r.id, settleAction);
+    if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, { owner: r.owner, originalId: r.originalId });
+    const swipeCue = !r.owner && settleAction === 'settle'
+      ? '<span class="settle-swipe-cue" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</span>'
+      : '';
     const priorityRootId = !shelved && priorityRoot.get(r.id);
     // The reader is on this run already; opening it reports it read.
     const unread = sidebarRunUnread(r, runs, activeId, badges, reviewing);
@@ -2583,7 +3039,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     // Named by its job, as the chat's handoff badge names it; the title is the hover.
     const waitLabel = wait && JOB_VERBS[jobRole(wait.role)][0];
     const owner = ownerOf?.(r);
-    const laptop = owner ? laptopLabel(owner) : '';
+    const laptop = owner && !separatePeer ? laptopLabel(owner) : '';
     const runHref = id => (r.owner ? owner.href : '') + '#' + encodeURIComponent(id);
     const href = runHref(r.originalId || r.id);
     const waitTag = wait && wait.runId
@@ -2602,8 +3058,8 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       questions: badges.questions || 0, attention: Boolean(badges.attention && !reviewing), unread,
       stale: Boolean(sidebar.stale), openSteps, warning, agent: meta.harness || '', href,
     });
-    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}${needsYou && !depth ? ' needs-you' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${r.owner ? ` data-owner="${esc(r.owner)}" data-original="${esc(r.originalId)}"` : ''}${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
-      <div class="run-actions" data-part="run-actions">${actions}${r.owner ? '' : `<button type="button" class="run-options" data-key="options-${esc(r.id)}" aria-label="Actions for ${esc(title)}" aria-haspopup="menu" aria-controls="run-menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>`}</div>
+    return `<div class="run${externalTag ? ' external-review' : ''}${depth ? ' fork-child' : ''}${workerRole ? ` worker-${workerRole}` : ''}${depth && planHosts.has(r.id) ? ' plan-child' : ''}${last ? ' fork-last' : ''}${revealed ? ' fork-revealed' : ''}${warning ? ' has-warning' : ''}${needsYou && !depth ? ' needs-you' : ''}${owner && !owner.current && isAsleep(owner) ? ' is-asleep' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="${esc(state.key)}"${settleAction ? ` data-settle-action="${settleAction}"` : ''}${r.owner ? ` data-owner="${esc(r.owner)}" data-original="${esc(r.originalId)}"` : ''}${unread ? ' data-unread' : ''}${priorityRootId ? ` data-priority-root="${esc(priorityRootId)}"${depth ? '' : ' draggable="true"'}` : ''}>
+      <div class="run-actions" data-part="run-actions">${swipeCue}<button type="button" class="run-options" data-key="options-${esc(r.id)}" aria-label="Actions for ${esc(title)}" aria-haspopup="menu" aria-controls="run-menu">${MORE_ICON}</button></div>
       ${project ? `<div class="run-project" data-part="run-project">${projectIcon}${externalTag}${designTag}<span class="run-project-name">${reviewAuthor ? `<span class="sr-only">by </span>${esc(reviewAuthor)}` : project.key === 'other' ? 'No project' : esc(project.label)}</span>${laptop}</div>` : externalTag ? `<div class="run-project" data-part="run-project">${EXTERNAL_REVIEW_ICON}${externalTag}<span class="run-project-name"><span class="sr-only">by </span>${esc(reviewAuthor)}</span>${laptop}</div>` : laptop ? `<div class="run-project" data-part="run-project">${laptop}</div>` : ''}
       <a class="run-link" href="${esc(href)}" data-id="${esc(r.id)}"${priorityRootId && !depth ? ' draggable="false"' : ''} title="${esc(workerRole ? `${childKind}: ${title}` : candidate ? `${candidate}: ${title}` : title)}"${r.id === activeId ? ' aria-current="page"' : ''}>
       <div class="name" data-part="run-title">${forkPrefix}${candidate ? `<span class="evals-candidate-tag">${highlightSearchMatch(candidate, textQuery)}</span>` : highlightSearchMatch(title, textQuery)}</div>
@@ -2614,10 +3070,10 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
         ${project ? '' : designTag}
         ${needsYou ? needsYouLampHtml(state) : sessionLamp}
         ${settledInList ? SETTLED_TAG : waitTag || runStateTagHtml(reviewTag ? { ...state, key: 'reviewing' } : state, mergeReadyLabel)}
-        ${groupRoot && !settledInList ? `<span class="run-group-counts">${esc(groupCountsLabel(meta.runGroup))}</span>` : ''}
-        ${groupStep ? `<span class="run-group-step">Step ${groupStep}</span>` : ''}
         ${badges.questions && !state.countsQuestions ? `<span class="waiting-tag question-tag">${badges.questions} ${badges.questions === 1 ? 'question' : 'questions'}</span>` : ''}
         ${openSteps && !state.countsSteps ? `<span class="steps-tag">${openSteps} ${openSteps === 1 ? 'step' : 'steps'} left</span>` : ''}
+        ${groupRoot && !settledInList ? `<span class="run-group-counts">${esc(groupCountsLabel(meta.runGroup))}</span>` : ''}
+        ${groupStep ? `<span class="run-group-step">Step ${groupStep}</span>` : ''}
         ${prBadgeHtml(meta, textQuery)}
         ${unread ? '<span class="unread-tag"><span class="dot" aria-hidden="true"></span>Unread</span>' : ''}
         ${forkTag}
@@ -2666,7 +3122,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   const insideMoreText = retryInside ? 'Retry' : insideMore ? moreText(insideMore) : '';
   const revealInside = async () => {
     if (retryInside) {
-      retryContentSearch(textQuery);
+      retryContentSearch(textQuery, computers);
       renderList();
       return;
     }
@@ -2693,7 +3149,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       const root = tree[0][0];
       const key = groupKey(root);
       if (!groups.has(key)) {
-        const label = groupBy === 'laptop' ? ownerOf(root).name : runProject(root).label;
+        const label = groupBy === 'laptop' ? ownerOf(root).name : projectGroup(root).label;
         groups.set(key, { key, label, path: groupBy === 'laptop' ? '' : runProjectPath(root), trees: [] });
       }
       groups.get(key).trees.push(tree);
@@ -2721,24 +3177,11 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
 
   if (!realDom) {
     const shelf = settledShelfHtml(settled, shelfTrees, renderRun, settledCount + heldCount);
-    const writeList = html => keepProjectIcons('#list', () => { listEl.innerHTML = html; });
-    if (noRuns) {
-      writeList(`<div id="filter-empty">${noRunsHtml}</div>${shelf}`);
-    } else if (allSettled) {
-      writeList(`<div id="filter-empty"><p>All settled</p></div>${shelf}`);
-    } else if (emptyMatch) {
-      const narrowing = tagged ? 'these filters' : 'your search';
-      const clearLabel = tagged ? 'Clear filters' : 'Clear search';
-      // Clearing a view goes back to Active, so on Active itself it would do nothing.
-      const clearable = !tagged || activeViewId !== fallbackViewId();
-      writeList(`<div id="filter-empty">
-        <p>No runs match ${narrowing}</p>
-        ${clearable ? `<button id="clear-filters" class="clear-filters" type="button" data-key="clear-filters">${clearLabel}</button>` : ''}
-      </div>${shelf}`);
-      if (clearable) $('clear-filters').onclick = () => clearFilters({
-        clearSearch: !tagged,
-        cleared: tagged ? 'Filters' : 'Search',
-      });
+    const writeList = html => keepProjectIcons('#list', () => {
+      listEl.innerHTML = (emptyStateHtml ? `<div id="filter-empty">${emptyStateHtml}</div>` : '') + html;
+    });
+    if (emptyStateHtml && !visibleCount) {
+      writeList(shelf);
     } else if (groupBy === 'none') {
       writeList(pageOf(trees).flat().map(entry => renderRun(entry)).join('') + searchMoreHtml() + insideHtml() + shelf);
     } else {
@@ -2761,6 +3204,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       saveCollapsedGroups();
       watchRepoSync(drawnGroups.map(group => group.path), renderList);
     }
+    if (lastClearFiltersOpts) $('clear-filters').onclick = () => clearFilters(lastClearFiltersOpts);
     if (typeof mountSidebarHeadSlot === 'function') {
       mountSidebarHeadSlot({ runCount: runs.length, lowPower: typeof powerMode !== 'undefined' && powerMode === 'low' });
     }
@@ -2779,10 +3223,6 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
       const id = el.dataset.runId;
       if (!expandedForkRuns.delete(id)) expandedForkRuns.add(id);
       renderList();
-    });
-    document.querySelectorAll('.settle-run').forEach(el => el.onclick = event => {
-      event.stopPropagation();
-      toggleSettle(el.dataset.runId, { unsettle: el.classList.contains('unsettle-run'), control: el });
     });
     const settledHead = $('settled-head');
     if (settledHead) settledHead.onclick = () => setSettledExpanded(!settledExpanded);
@@ -2851,8 +3291,8 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     const cacheKey = `${shelved ? 'shelf' : hit ? 'inside' : 'main'}:${r.id}`;
     liveRowKeys.add(cacheKey);
     const cached = rowDomCache.get(cacheKey);
-    if (r.waitingStep) {
-      const html = waitingStepRowHtml(r, last, withProject, ownerOf?.(r));
+    if (r.waitingStep || r.thread) {
+      const html = runlessRowHtml(r, last, withProject);
       if (cached && cached.html === html && cached.el) {
         return { cacheKey, r, el: cached.el, active: false };
       }
@@ -2879,6 +3319,9 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     if (trustRunRefs && cached && cached.el && cached.runRef === r && cached.parentRef === parentRun
         && cached.reviewRef === latestReview && cached.contextKey === contextKey && now < cached.nextAgeAt) {
       renderedRunIds.add(r.id);
+      const settleAction = settledByHand ? 'unsettle' : (shelved || settledInList ? null : 'settle');
+      renderedSettleActions.set(r.id, settleAction);
+      if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, { owner: r.owner, originalId: r.originalId });
       return { cacheKey, r, el: cached.el, active: isActive };
     }
 
@@ -2902,31 +3345,23 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     return slot;
   };
 
+  const batches = sidebarBatches({
+    rows: byId, settledIds, trees, activeId, now, titleOf: sidebarRunTitle, redraw: renderList,
+    groupKey, flat: !!q || sidebarSortBy === 'priority',
+  });
+  // Selection changes the visible row in a folded batch and the next link.
+  if (hasRunBatch(activeId)) listFollowsOpenRun = true;
+  const mainSlots = (section, withProject) => batches.slots(section,
+    item => resolveRow(item, withProject, false), closedGroupHeads);
   let mainRowSlots = null;
   let groupDescriptors = null;
-  let emptyStateHtml = '';
 
-  if (noRuns) {
-    lastClearFiltersOpts = null;
-    emptyStateHtml = noRunsHtml;
-    delete listEl.dataset.groupBy;
-  } else if (allSettled) {
-    lastClearFiltersOpts = null;
-    emptyStateHtml = '<p>All settled</p>';
-    delete listEl.dataset.groupBy;
-  } else if (emptyMatch) {
-    const narrowing = tagged ? 'these filters' : 'your search';
-    const clearLabel = tagged ? 'Clear filters' : 'Clear search';
-    const clearable = !tagged || activeViewId !== fallbackViewId();
-    lastClearFiltersOpts = clearable ? { clearSearch: !tagged, cleared: tagged ? 'Filters' : 'Search' } : null;
-    emptyStateHtml = `<p>No runs match ${narrowing}</p>${clearable ? `<button id="clear-filters" class="clear-filters" type="button" data-key="clear-filters">${clearLabel}</button>` : ''}`;
+  if ((waitingForThreads || emptyStateHtml) && !visibleCount) {
     delete listEl.dataset.groupBy;
   } else if (groupBy === 'none') {
-    lastClearFiltersOpts = null;
     delete listEl.dataset.groupBy;
-    mainRowSlots = pageOf(trees).flat().map(entry => resolveRow(entry, true, false));
+    mainRowSlots = mainSlots(pageOf(trees), true);
   } else {
-    lastClearFiltersOpts = null;
     listEl.dataset.groupBy = groupBy;
     const ordered = orderGroups();
     const drawnGroups = [];
@@ -2970,12 +3405,14 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
           for (const [run] of tree) closedGroupHeads.set(run.id, entry.head);
         }
       }
-      const slots = groupTrees.flat().map(item => resolveRow(item, false, false));
+      const slots = mainSlots(groupTrees, false);
       groupDescriptors.push({ entry, slots });
     }
     saveCollapsedGroups();
     watchRepoSync(drawnGroups.map(group => group.path), renderList);
   }
+
+  batches.finish();
 
   // Settled shelf slots (reuses the same batched parser when rows change).
   lastSettledTotal = settledCount;
@@ -2995,12 +3432,13 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
 
   const insideSlots = insideShown ? insideEntries.map(entry => resolveRow(entry, true, false)) : [];
 
-  const canAnchorList = !leavingRunId && !searchChanged && !queryChanged
+  const settling = leavingRunId || swipedAway.size;
+  const canAnchorList = !settling && !searchChanged && !queryChanged
     && lastListGroupBy === groupBy && lastListSortBy === sidebarSortBy;
   const listAnchor = canAnchorList ? captureScrollAnchor(listEl) : null;
   const drawerAnimating = Boolean(shelfDrawerEl?.classList.contains('is-opening')
     || shelfDrawerEl?.classList.contains('is-closing'));
-  const drawerAnchor = !leavingRunId && shelfActive && !drawerAnimating && shelfDrawerBodyEl?.isConnected
+  const drawerAnchor = !settling && shelfActive && !drawerAnimating && shelfDrawerBodyEl?.isConnected
     ? captureScrollAnchor(shelfDrawerBodyEl) : null;
   lastListGroupBy = groupBy;
   lastListSortBy = sidebarSortBy;
@@ -3039,6 +3477,9 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   }
 
   const syncReusedActive = slot => {
+    if (slot.heading) return slot.el;
+    if (slot.member || slot.el?.hasAttribute('data-in-batch')) slot.el.toggleAttribute('data-in-batch', !!slot.member);
+    slot.el?.toggleAttribute('data-search-context', contextRows.has(slot.r));
     if (slot.el && !slot.r.waitingStep && slot.el.classList.contains('active') !== slot.active) {
       slot.el.classList.toggle('active', slot.active);
     }
@@ -3053,7 +3494,8 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     }
     if (filterEmptyEl.innerHTML !== emptyStateHtml) filterEmptyEl.innerHTML = emptyStateHtml;
     desiredListChildren.push(filterEmptyEl);
-  } else if (groupDescriptors) {
+  }
+  if (groupDescriptors) {
     for (const desc of groupDescriptors) {
       reconcileChildren(desc.entry.body, desc.slots.map(syncReusedActive).filter(Boolean));
       desiredListChildren.push(desc.entry.section);
@@ -3142,7 +3584,29 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     }
   }
 
+  if (waitingForThreads) {
+    const footer = listEl.querySelector('.thread-page') || document.createElement('div');
+    footer.className = 'thread-page';
+    const plugin = source.retryLabel && globalThis.ORC_APP_PLUGINS?.plugins?.find(p => p.id === source.plugin);
+    const issue = source.error || source.warning;
+    const canLoadMore = source.more && !source.error && !source.loading;
+    let content = '';
+    if (source.loading) content = `<span role="status">${esc(source.loadingLabel || 'Loading more…')}</span>`;
+    else if (issue) content = `<span role="status">${esc(issue)}</span><button type="button" class="clear-filters">${sidebarPluginIcon(plugin, 18)}${esc(source.retryLabel || 'Retry')}</button>`;
+    if (canLoadMore) content += '<button type="button" class="search-more">Show more</button>';
+    if (footer.innerHTML !== content) footer.innerHTML = content;
+    desiredListChildren.push(footer);
+    if (canLoadMore) {
+      requestAnimationFrame(() => {
+        // A collapsed shelf can keep the list short for the entire history.
+        if (activeThreadSource() === source && (q || (!settledCount && nearEndOfList()))) source.loadMore();
+      });
+    }
+  }
   reconcileChildren(listEl, desiredListChildren);
+  // The scrim blocks the pointer. Keep Tab and assistive technology out of
+  // the same covered rows, including ones inserted by a refresh.
+  holdInert('settled-drawer', shelfActive ? desiredListChildren.filter(el => el !== shelfScrimEl && el !== shelfDrawerEl) : []);
   let skipRevealThisPass = false;
   if (pendingScrollRestore) {
     if (pendingScrollRestore.until === null) pendingScrollRestore.until = Date.now() + LATE_ANCHOR_MS;
@@ -3160,8 +3624,12 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
     }
     restoreScrollAnchor(shelfDrawerBodyEl, drawerAnchor);
     restoreScrollAnchor(listEl, listAnchor);
-    // New search words list new results, so they start from the top.
-    if (queryChanged && listEl.scrollTop > 0) listEl.scrollTop = 0;
+    // New search words list new results, so they start from the top. A row still
+    // held after its run opened must let go, or it pulls the list back down.
+    if (queryChanged) {
+      cancelRevealAlign();
+      if (listEl.scrollTop > 0) listEl.scrollTop = 0;
+    }
   }
 
   for (const [key, entry] of rowDomCache) {
@@ -3181,7 +3649,7 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
   if (!focusedBefore || !focusedBefore.isConnected || document.activeElement !== focusedBefore) {
     restoreFocus(focus);
   }
-  if (typeof syncSearchFilterPicker === 'function' && searchFilterPickerOpen && searchFilterState?.kind === 'project') {
+  if (typeof syncSearchFilterPicker === 'function' && searchFilterPickerOpen && searchFilterState?.kind !== 'age') {
     syncSearchFilterPicker({ announceChange: false, preserveActive: true });
   }
   revealOpenRunRow(revealPending, revealPendingInsets, { instant: skipRevealThisPass });
@@ -3190,37 +3658,42 @@ function renderSidebarRows({ runs, settledAt, ownerOf }, trustRunRefs) {
 let searchAnnounceTimer;
 // Content matches arrive after the title matches drawn from memory.
 onContentResults(term => { if (term === contentQuery(parseSearchQuery($('search').value).text)) renderList(); });
-// ⌘Z takes back the last Settle. A text field keeps it for its own undo once
-// something has been typed since that Settle; until then it has nothing newer
-// to undo, and a Settle from a run's chat lands in the new-run composer.
-document.addEventListener('input', event => { if (event.isTrusted) typedCount++; }, true);
-document.addEventListener('keydown', event => {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'z') return;
-  if (event.defaultPrevented || !settleUndoStack.length) return;
-  const target = event.composedPath()[0];
-  if ((target?.isContentEditable || target?.closest?.('input, textarea, select'))
-    && settleUndoStack.findLast(entry => entry.id in settledAt)?.typed !== typedCount) return;
-  event.preventDefault();
-  undoLastSettle();
-});
-
 // A top-level row drags its whole tree, and the drop lands above or below the
 // tree under the pointer. Only a tree in the dragged run's own group accepts it.
-function priorityDropAt(event) {
-  const target = event.target.closest?.('.run[data-priority-root]');
+function priorityDropAt(element, clientY) {
+  const target = element?.closest?.('.run[data-priority-root]');
   if (!priorityDragId || !target) return null;
   const rootId = target.dataset.priorityRoot;
   if (!priorityGroupOf.has(priorityDragId) || priorityGroupOf.get(rootId) !== priorityGroupOf.get(priorityDragId)) return null;
   const rows = [...$('list').querySelectorAll('.run[data-priority-root]')].filter(row => row.dataset.priorityRoot === rootId);
   const top = rows[0].getBoundingClientRect().top;
   const bottom = rows.at(-1).getBoundingClientRect().bottom;
-  const after = event.clientY > (top + bottom) / 2;
+  const after = clientY > (top + bottom) / 2;
   return { rootId, after, row: after ? rows.at(-1) : rows[0] };
 }
 function clearPriorityDrop() {
   $('list').querySelectorAll('.run.drop-before, .run.drop-after').forEach(row => row.classList.remove('drop-before', 'drop-after'));
 }
-function endPriorityDrag() {
+export const canDragPriority = row => row?.getAttribute('draggable') === 'true' && priorityGroupOf.has(row.dataset.id);
+export function startPriorityDrag(row) {
+  priorityDragId = row.dataset.id;
+  row.classList.add('dragging');
+}
+export function markPriorityDrop(element, clientY) {
+  const drop = priorityDropAt(element, clientY);
+  if (priorityDragId) clearPriorityDrop();
+  drop?.row.classList.add(drop.after ? 'drop-after' : 'drop-before');
+  return drop;
+}
+export function dropPriorityDrag(element, clientY) {
+  const drop = priorityDropAt(element, clientY);
+  const id = priorityDragId;
+  const without = drop && priorityGroups.get(priorityGroupOf.get(id)).filter(other => other !== id);
+  endPriorityDrag();
+  if (drop && drop.rootId !== id) movePriorityRoot(id, without.indexOf(drop.rootId) + (drop.after ? 1 : 0));
+  return drop;
+}
+export function endPriorityDrag() {
   priorityDragId = null;
   clearPriorityDrop();
   $('list').querySelectorAll('.run.dragging').forEach(row => row.classList.remove('dragging'));
@@ -3231,6 +3704,7 @@ function endPriorityDrag() {
 // the list, and every render draws a new one.
 const gutterSize = new ResizeObserver(entries => {
   for (const { target } of entries) target.style.setProperty('--list-gutter', `${target.offsetWidth - target.clientWidth}px`);
+  trimArrivalSpace();
   // The sidebar opening from collapsed gives the list its first layout.
   if (revealPending) revealOpenRunRow(revealPending);
 });
@@ -3381,13 +3855,65 @@ function openLinkedRow(row, event, settle) {
   event.preventDefault();
   const destination = event.target.closest('.run-plan-link, [data-task-wait]');
   const hash = destination?.hash || '#' + encodeURIComponent(row.dataset.original);
-  openLaptop(row.dataset.owner, hash, {
-    settle, id: row.dataset.original,
-    list: captureSidebarSwitchState(),
+  const { owner, original } = row.dataset;
+  if (destination || settle || !laptops.length || isAsleep(laptops.find(item => item.id === owner))) {
+    return visitLinkedRun(owner, original, hash, settle);
+  }
+  if (openingLinkedRow) return;
+  const controller = new AbortController();
+  const previous = document.activeElement;
+  openingLinkedRow = true;
+  highlightSidebarRow(row);
+  // Keep the old frame visible, but never let typing reach the previous run.
+  holdInert('combined-run', [document.body]);
+  const done = () => {
+    if (!openingLinkedRow) return;
+    openingLinkedRow = false;
+    clearTimeout(timeout);
+    window.removeEventListener('pagehide', done);
+    window.removeEventListener('keydown', escape, true);
+    holdInert('combined-run');
+    renderList();
+    if (previous?.isConnected) previous.focus({ preventScroll: true });
+  };
+  const cancel = () => {
+    controller.abort();
+    done();
+  };
+  const escape = event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    cancel();
+  };
+  const timeout = setTimeout(() => {
+    cancel();
+    showToast('Couldn’t open that run. Check the computer and try again.');
+  }, 15000);
+  window.addEventListener('keydown', escape, true);
+  window.addEventListener('pagehide', done);
+  visitLinkedRun(owner, original, hash, null, controller.signal).then(navigating => {
+    if (!navigating && !controller.signal.aborted) done();
   });
 }
 
+function visitLinkedRun(owner, id, hash, settle, signal) {
+  const list = captureSidebarSwitchState();
+  if (signal) list.preview = sidebarPreview(owner, rowDomCache.values(), settledAt, list.group === 'project');
+  return openLaptop(owner, hash || '#' + encodeURIComponent(id), { settle, id, list }, undefined, signal);
+}
+
+window.addEventListener('hashchange', () => {
+  for (const link of document.querySelectorAll('.run-thread .run-link[href^="#"]')) {
+    if (link.hash === location.hash) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+});
+
 function openSidebarRow(row, event) {
+  if (row.classList?.contains('run-thread')) {
+    if (row.querySelector('.run-link')?.hash) setSidebarOpen(false);
+    return;
+  }
   if (row.dataset.owner) return openLinkedRow(row, event);
   const planLink = event?.target?.closest?.('.run-plan-link, [data-task-wait]');
   if (planLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
@@ -3416,7 +3942,7 @@ function openSidebarRow(row, event) {
     markSidebarRunRead(opens, { redraw: true });
     return;
   }
-  location.hash = encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : '');
+  followSidebarHash('#' + encodeURIComponent(opens) + (keepControl ? `/${CONTROL_KEY}` : ''), event);
   markSidebarRunRead(opens, { redraw: true });
 }
 
@@ -3427,10 +3953,17 @@ for (const type of ['pointerenter', 'focusin']) {
   }, true);
 }
 
+$('list').addEventListener('orc:settle-swipe-start', () => { listSwipes++; });
+$('list').addEventListener('orc:settle-swipe', async ({ detail: { id, row } }) => {
+  if (id) await settleSwiped(id, row);
+  listSwipes--;
+  if (listRenderPending && !listPressHeld) renderList();
+});
+
 $('list').addEventListener('click', async event => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
-  if (target.closest('.run-options')) return;
+  if (target.closest('.run-options, .batch-options')) return;
   if (target.closest('.pr-tag, a.pushed-tag')) {
     event.stopPropagation();
     return;
@@ -3443,12 +3976,19 @@ $('list').addEventListener('click', async event => {
     renderList();
     return;
   }
-  const settleBtn = target.closest('.settle-run');
-  if (settleBtn) {
-    event.stopPropagation();
-    const linked = settleBtn.closest('.run[data-owner]');
-    if (linked) return openLinkedRow(linked, event, settleBtn.classList.contains('unsettle-run') ? 'undo' : 'settle');
-    toggleSettle(settleBtn.dataset.runId, { unsettle: settleBtn.classList.contains('unsettle-run'), control: settleBtn });
+  const batch = target.closest('[data-batch-toggle], [data-decision]');
+  if (batch) {
+    const { batchToggle, decision } = batch.dataset;
+    if (decision) {
+      setFocusRunDestination(true);
+      setSidebarOpen(false);
+      followSidebarHash('#' + encodeURIComponent(decision) + '/' + batch.dataset.page, event);
+      markSidebarRunRead(decision, { redraw: true });
+    } else {
+      collapsedGroups[batchToggle] = batch.getAttribute('aria-expanded') === 'true';
+      saveCollapsedGroups();
+      renderList();
+    }
     return;
   }
   const groupHead = target.closest('.run-group-head');
@@ -3473,15 +4013,21 @@ $('list').addEventListener('click', async event => {
     const firstNew = $('settled-body').querySelectorAll('.run-link').length;
     settledLimit = firstNew + SETTLED_PAGE;
     renderList();
-    $('settled-body')?.querySelectorAll('.run-link')?.[firstNew]?.focus();
+    focusRunLink($('settled-body')?.querySelectorAll('.run-link')?.[firstNew]);
     announce(`${Math.min(lastSettledTotal, settledLimit)} of ${lastSettledTotal} settled runs shown`);
+    return;
+  }
+  if (target.closest('.thread-page button')) {
+    const source = activeThreadSource();
+    if (target.closest('.clear-filters')) source?.retry();
+    else source?.loadMore();
     return;
   }
   if (target.closest('#search-more')) {
     const firstNew = searchDrawn;
     searchLimit = firstNew + SEARCH_PAGE;
     renderList();
-    $('list').querySelectorAll('.run-link')[firstNew]?.focus();
+    focusRunLink($('list').querySelectorAll('.run-link')[firstNew]);
     announce(`${searchDrawn} of ${searchMatched} matching runs shown`);
     return;
   }
@@ -3491,6 +4037,12 @@ $('list').addEventListener('click', async event => {
   }
   const row = target.closest('.run');
   if (!row) return;
+  const link = target.closest('a[href]') || row.querySelector('.run-link');
+  if (link && wantsNewWindow(event)) {
+    event.preventDefault();
+    openInNewWindow(link.href);
+    return;
+  }
   openSidebarRow(row, event);
 });
 
@@ -3503,33 +4055,25 @@ $('list').addEventListener('keydown', event => {
   setSettledExpanded(false);
   $('settled-head')?.focus();
 });
+// The browser's own drag, which a finger starts by holding a run down.
+// row-drag.js moves runs for a mouse.
 $('list').addEventListener('dragstart', event => {
-  const row = event.target.closest?.('.run[draggable="true"]');
-  if (!row || !priorityGroupOf.has(row.dataset.id)) return;
-  priorityDragId = row.dataset.id;
+  const row = event.target.closest?.('.run');
+  if (!canDragPriority(row)) return;
+  startPriorityDrag(row);
   event.dataTransfer.effectAllowed = 'move';
-  event.dataTransfer.setData('text/plain', priorityDragId);
-  row.classList.add('dragging');
+  event.dataTransfer.setData('text/plain', row.dataset.id);
 });
 $('list').addEventListener('dragover', event => {
-  const drop = priorityDropAt(event);
-  if (priorityDragId) clearPriorityDrop();
-  if (!drop) return;
+  if (!markPriorityDrop(event.target, event.clientY)) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = 'move';
-  drop.row.classList.add(drop.after ? 'drop-after' : 'drop-before');
 });
 $('list').addEventListener('dragleave', event => {
   if (priorityDragId && !$('list').contains(event.relatedTarget)) clearPriorityDrop();
 });
 $('list').addEventListener('drop', event => {
-  const drop = priorityDropAt(event);
-  if (!drop) return;
-  event.preventDefault();
-  const id = priorityDragId;
-  const without = priorityGroups.get(priorityGroupOf.get(id)).filter(other => other !== id);
-  endPriorityDrag();
-  if (drop.rootId !== id) movePriorityRoot(id, without.indexOf(drop.rootId) + (drop.after ? 1 : 0));
+  if (dropPriorityDrag(event.target, event.clientY)) event.preventDefault();
 });
 $('list').addEventListener('dragend', endPriorityDrag);
 
@@ -3541,15 +4085,20 @@ function flushSearchRender() {
   cancelSearchPause();
   renderList();
 }
-// The rows' links in `scope`, top to bottom, leaving out rows a closed group
-// hides. The list's own rows leave out the Settled shelf's.
-function listRunLinks(scope) {
-  const inList = scope === $('list');
-  return [...scope.querySelectorAll('.run .run-link')]
-    .filter(link => !link.closest('[hidden]') && !(inList && link.closest('#settled-body')));
+// Keyboard navigation follows the visible list, never the one under the scrim.
+function listRunLinks() {
+  const scope = $('settled-drawer') || $('list');
+  return [...scope.querySelectorAll('.run .run-link')].filter(link => !link.closest('[hidden]'));
+}
+function focusRunLink(link) {
+  if (!link) return;
+  // Native focus centers even a slightly clipped title. Move only far enough
+  // to see the whole row, including its project and status.
+  link.focus({ preventScroll: true });
+  revealOpenRunRow(link.closest('.run').dataset.id, null, { instant: true });
 }
 
-// ---- search filter picker (`project:` and `age:`) ----
+// ---- search filter picker ----
 function searchInnerInput() {
   const host = $('search');
   return host?.shadowRoot?.querySelector?.('input') || null;
@@ -3559,6 +4108,14 @@ function searchCaretPos() {
   const value = $('search')?.value || '';
   if (input && typeof input.selectionStart === 'number') return input.selectionStart;
   return value.length;
+}
+function setSearchCaret(caret) {
+  const input = searchInnerInput();
+  if (!input) return $('search').focus();
+  input.focus();
+  input.setSelectionRange(caret, caret);
+  // WebKit moves the caret without scrolling an appended filter into sight.
+  if (caret === input.value.length) input.scrollLeft = input.scrollWidth;
 }
 function setSearchActiveDescendant(input, optionEl) {
   if (!input) return;
@@ -3584,6 +4141,12 @@ function closeSearchFilterPicker({ restoreList = true } = {}) {
   const list = $('list');
   clearTimeout(searchFilterAnnounceTimer);
   const wasOpen = searchFilterPickerOpen;
+  // Dismissing an untouched shortcut should leave the original search intact.
+  if (pendingSearchFilter && $('search').value === pendingSearchFilter.preview) {
+    $('search').value = pendingSearchFilter.before;
+    syncSearchActions();
+  }
+  pendingSearchFilter = null;
   searchFilterPickerOpen = false;
   searchFilterState = null;
   searchFilterActiveIndex = 0;
@@ -3625,8 +4188,11 @@ function renderSearchFilterPicker({ kind, token, options, announceChange = false
   const scopeNote = $('search-scope');
   if (!picker || !headEl || !listEl || !emptyEl) return;
 
-  const heading = kind === 'age' ? 'Age' : 'Projects';
-  const emptyText = kind === 'age' ? 'No matching age filters' : 'No matching projects';
+  const [heading, emptyText] = {
+    project: ['Projects', 'No matching projects'],
+    age: ['Age', 'No matching age filters'],
+    model: ['Models', token.value ? 'No matching models' : 'No models recorded for these runs'],
+  }[kind];
   const prevKey = preserveActive && searchFilterState?.options?.[searchFilterActiveIndex]?.key;
 
   headEl.textContent = heading;
@@ -3635,7 +4201,8 @@ function renderSearchFilterPicker({ kind, token, options, announceChange = false
     const keptIdx = prevKey ? options.findIndex(opt => opt.key === prevKey) : -1;
     searchFilterActiveIndex = keptIdx >= 0 ? keptIdx : 0;
     const html = options.map((opt, index) => {
-      const icon = kind === 'project' ? projectIconHtml(opt.path, opt.label) : '';
+      const icon = kind === 'project' ? projectIconHtml(opt.path, opt.label)
+        : kind === 'model' ? `<span class="harness-mark" aria-hidden="true">${harnessMark(modelAgent(opt.id))?.[1] || ''}</span>` : '';
       const sub = opt.sub ? `<span class="search-filter-sub">${esc(opt.sub)}</span>` : '';
       return `<div class="search-filter-option" role="option" id="search-filter-opt-${index}" data-kind="${esc(kind)}" data-index="${index}" aria-selected="${index === searchFilterActiveIndex}">${icon}<span class="search-filter-label">${esc(opt.label)}</span>${sub}</div>`;
     }).join('');
@@ -3692,8 +4259,8 @@ function syncSearchFilterPicker({ announceChange = false, preserveActive = false
     return false;
   }
   if (searchFilterDismissed && searchFilterDismissed !== dismissKey) searchFilterDismissed = null;
-  const options = token.kind === 'project'
-    ? buildProjectOptions(runs, token.value, { runProjectPath, runProject })
+  const options = token.kind === 'project' ? buildProjectOptions(runs, token.value, { runProjectPath, runProject })
+    : token.kind === 'model' ? buildModelOptions(linkedSidebar(runs, settledAt).runs, token.value)
     : buildAgeOptions(token.value);
   const changed = !searchFilterPickerOpen
     || searchFilterState?.kind !== token.kind
@@ -3716,26 +4283,22 @@ function applySearchFilterOption(index) {
   const { value, caret } = replaceFilterToken(searchEl.value || '', searchFilterState.token, opt.completion);
   searchEl.value = value;
   searchFilterDismissed = null;
-  syncSearchClear();
+  syncSearchActions();
   cancelSearchPause();
   closeSearchFilterPicker({ restoreList: true });
   renderList();
   announce(`${opt.announceText} selected`);
-  const inner = searchInnerInput();
-  if (inner) {
-    inner.focus();
-    try { inner.setSelectionRange(caret, caret); } catch {}
-  } else {
-    searchEl.focus?.();
-  }
+  setSearchCaret(caret);
   return true;
 }
 
 const searchFilterListEl = $('search-filter-list');
 if (searchFilterListEl) {
-  // Keep focus in #search while clicking or tapping a choice.
+  // Keep focus in #search and don't let a results refresh replace the pressed option.
+  // Cancel mousedown, not pointerdown: touch WebKit would drop the click too.
   searchFilterListEl.addEventListener('pointerdown', e => {
-    if (e.target.closest?.('.search-filter-option')) e.preventDefault();
+    if (!e.target.closest?.('.search-filter-option')) return;
+    holdListForPress(e);
   });
   searchFilterListEl.addEventListener('mousedown', e => {
     if (e.target.closest?.('.search-filter-option')) e.preventDefault();
@@ -3756,26 +4319,116 @@ if (searchFilterListEl) {
   });
 }
 
-// ---- search input (pure free text + project:/age: filters) ----
+// ---- search input (free text and structured filters) ----
 // The shell owns the clear ×: Chromium (Chrome, Edge) draws the native one only
 // while the field is focused or hovered, and Firefox never draws it.
 const searchChrome = document.createElement('style');
 searchChrome.textContent = `
   input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
-  input { padding-inline-end: var(--search-end, 36px); }
+  input { padding-inline: var(--search-start, 14px) var(--search-end, 36px); }
 `;
 $('search').shadowRoot.append(searchChrome);
+// Search rests as a button in #sidebar-head. Opening it swaps the New run
+// row below into the full-width search field; closed, the field stays out of
+// the Tab order and New run stays reachable.
+function setSearchOpen(open) {
+  if (searchWrap.hasAttribute('data-search-open') === open) return;
+  searchWrap.toggleAttribute('data-search-open', open);
+  $('search-open').setAttribute('aria-expanded', String(open));
+  // The choices follow a press on a shortcut, so fetch their styles now.
+  if (open) loadStyle('/search-filter-picker.css');
+  if (open) {
+    $('search').removeAttribute('aria-hidden');
+    $('new-btn').setAttribute('aria-hidden', 'true');
+  } else {
+    $('search').setAttribute('aria-hidden', 'true');
+    $('new-btn').removeAttribute('aria-hidden');
+  }
+  searchInnerInput().tabIndex = open ? 0 : -1;
+  $('new-btn').tabIndex = open ? -1 : 0;
+}
+export function openSearch({ select = false } = {}) {
+  setSearchOpen(true);
+  focusPhonePrompt($('search'));
+  if (select) searchInnerInput().select();   // <orc-input> forwards focus but not select
+}
+function closeSearch({ pointer = false } = {}) {
+  setSearchOpen(false);
+  // Only a key press shows the focus ring on the icon it lands on.
+  const focus = { focusVisible: !pointer };
+  if ($('search').value) clearSearch(focus);
+  else searchControl().focus(focus);
+}
+const inSearchControls = node => Boolean(node && (searchWrap.contains(node) || $('filter-menu').contains(node)));
+// An empty search closes once focus or a press leaves the search controls. A
+// run held under the pointer waits for its release, so the list never moves mid-press.
+function closeIdleSearch() {
+  if (!$('search').value && !listPressHeld && !inSearchControls(document.activeElement)) setSearchOpen(false);
+}
+const searchWrap = $('search-wrap');
+searchInnerInput().tabIndex = -1;
+$('search').addEventListener('focus', () => setSearchOpen(true));
+$('search-open').addEventListener('mousedown', e => { if (searchWrap.hasAttribute('data-search-open')) e.preventDefault(); });
+$('search-open').addEventListener('click', e => {
+  if (searchWrap.hasAttribute('data-search-open')) closeSearch({ pointer: e.detail > 0 });
+  else openSearch();
+});
+// WebKit gives a pressed button or link no focus, so a press on the search
+// controls blurs the field without leaving search.
+let searchBarPressed = false;
+document.addEventListener('pointerdown', e => {
+  searchBarPressed = inSearchControls(e.target) || $('search-open').contains(e.target);
+  if (!searchBarPressed) setTimeout(closeIdleSearch);
+}, true);
+document.addEventListener('keydown', () => { searchBarPressed = false; }, true);
+document.addEventListener('focusin', closeIdleSearch);
+searchWrap.addEventListener('focusout', () => { if (!searchBarPressed) setTimeout(closeIdleSearch); });
+function labelSearchBar() {
+  const search = hintedLabel('Search runs', shortcutHint('search'));
+  $('search-open').setAttribute('aria-label', search);
+  $('search-open').title = search;
+  const key = shortcutHint('new-conversation');
+  $('new-btn').title = hintedLabel('New run', key);
+  $('new-btn-key').textContent = key || '';
+  $('new-btn-key').hidden = !key;
+}
+labelSearchBar();
+window.addEventListener('orc:shortcuts-changed', labelSearchBar);
 setSearchComboboxExpanded(false);
-function syncSearchClear() { $('search-clear').hidden = !$('search').value; }
-const clearSearch = () => clearFilters({ clearSearch: true, cleared: 'Search' });
+const searchRefine = $('search-refine');
+function syncSearchActions() {
+  const value = $('search').value;
+  if (value) setSearchOpen(true);
+  const query = parseSearchQuery(value);
+  for (const button of searchRefine.querySelectorAll('button')) button.hidden = Boolean(query[button.dataset.filter]);
+  searchRefine.hidden = Boolean(activeThreadSource() || !searchRefine.querySelector('button:not([hidden])')
+    || query.tokens.some(token => token.quoted && !token.closed));
+}
+searchRefine.addEventListener('mousedown', e => e.preventDefault());
+searchRefine.addEventListener('click', e => {
+  const kind = e.target.closest('button')?.dataset.filter;
+  if (!kind) return;
+  const search = $('search');
+  const before = search.value;
+  const preview = `${before}${before && !/\s$/.test(before) ? ' ' : ''}${kind}:`;
+  pendingSearchFilter = { before, preview };
+  searchFilterDismissed = null;
+  search.value = preview;
+  setSearchCaret(preview.length);
+  search.dispatchEvent(new Event('input'));
+});
+const clearSearch = focus => clearFilters({ clearSearch: true, cleared: 'Search', focus });
 // The list waits for a pause in typing; clearing the field draws at once.
-$('search').oninput = () => {
+$('search').oninput = event => {
   cancelPendingScrollRestore();
-  syncSearchClear();
+  syncSearchActions();
   cancelSearchPause();
   const pickerOpen = syncSearchFilterPicker({ announceChange: true });
-  if ($('search').value.trim()) searchRenderTimer = setTimeout(flushSearchRender, SEARCH_DEBOUNCE_MS);
-  else renderList();
+  if ($('search').value.trim()) searchRenderTimer = setTimeout(flushSearchRender, searchPause(event));
+  else {
+    lastSearchEdit = undefined;
+    renderList();
+  }
   clearTimeout(searchAnnounceTimer);
   if (!pickerOpen) searchAnnounceTimer = setTimeout(() => announce(searchShownText()), 500);
 };
@@ -3790,9 +4443,10 @@ $('search').addEventListener('blur', () => {
   closeSearchFilterPicker({ restoreList: true });
   renderList();
 });
-$('search-clear').addEventListener('click', clearSearch);
-// Escape clears the same way in every browser; on an empty field it falls
-// through so the phone sidebar can still close.
+$('search-clear').addEventListener('mousedown', e => e.preventDefault());
+$('search-clear').addEventListener('click', e => closeSearch({ pointer: e.detail > 0 }));
+// Escape clears the same way in every browser, then closes an empty search. The
+// next one falls through so the phone sidebar can still close.
 $('search').addEventListener('keydown', e => {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   if (searchFilterPickerOpen) {
@@ -3820,32 +4474,38 @@ $('search').addEventListener('keydown', e => {
   // Down moves into the results, and Enter opens the top one.
   if (e.key === 'ArrowDown' || e.key === 'Enter') {
     flushSearchRender();
-    const first = listRunLinks($('list'))[0];
+    const first = listRunLinks().find(link => !link.closest('[data-search-context]'));
     if (!first) return;
     e.preventDefault();
     if (e.key === 'Enter') first.click();
-    else first.focus();
+    else focusRunLink(first);
     return;
   }
-  if (e.key !== 'Escape' || !$('search').value) return;
+  if (e.key !== 'Escape') return;
   e.preventDefault();
   e.stopPropagation();
-  clearSearch();
+  if ($('search').value) clearSearch();
+  else closeSearch();
 });
 // Up and Down move from row to row past each row's own buttons; Up from the
 // first row goes back to the search field. Enter on a row's link opens it.
 $('list').addEventListener('keydown', e => {
   if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.target.id === 'settled-head' && e.key === 'ArrowDown' && settledExpanded) {
+    e.preventDefault();
+    focusRunLink(listRunLinks()[0]);
+    return;
+  }
   const row = e.target.closest?.('.run');
   if (!row) return;
   const drawer = row.closest('#settled-body');
-  const links = listRunLinks(drawer || $('list'));
+  const links = listRunLinks();
   const at = links.indexOf(row.querySelector('.run-link'));
   if (at === -1) return;
   e.preventDefault();
   const next = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
-  if (next) next.focus();
-  else if (e.key === 'ArrowUp' && !drawer) $('search').focus();
+  if (next) focusRunLink(next);
+  else if (e.key === 'ArrowUp') (drawer ? $('settled-head') : $('search')).focus();
 });
 // The next or previous run as listed, from anywhere. Without the open run in
 // the list, next starts at the top and previous at the bottom.
@@ -3858,15 +4518,17 @@ document.addEventListener('keydown', e => {
 export function openAdjacentRun(down) {
   flushSearchRender();
   const activeId = decodeURIComponent(location.hash.slice(1).split('/')[0] || '');
-  const activeRow = [...$('list').querySelectorAll('.run')].find(row => row.dataset.id === activeId);
-  const links = listRunLinks(activeRow?.closest('#settled-body') || $('list'));
+  const source = activeThreadSource();
+  const activeRow = [...$('list').querySelectorAll('.run')].find(row =>
+    source ? row.querySelector('.run-link')?.hash === location.hash : row.dataset.id === activeId);
+  const links = listRunLinks()
+    .filter(link => source || !link.closest('.run-thread'));
   const at = links.findIndex(link => link.closest('.run') === activeRow);
   const next = at === -1 ? links.at(down ? 0 : -1) : links[at + (down ? 1 : -1)];
   if (!next) return false;
   next.click();
   return true;
 }
-$('search-box').addEventListener('click', e => { if (e.target === e.currentTarget) $('search').focus(); });
 function setSidebarGroupBy(value) {
   cancelPendingScrollRestore();
   setSidebarGroupByState(Object.hasOwn(GROUP_LABELS, value) ? value : 'none');
@@ -3985,6 +4647,7 @@ function renderFilterMenu() {
     + '<div class="menu-sep"></div>'
     + '<div class="menu-label" id="filter-groupby-label">Group by</div>'
     + '<div role="group" aria-labelledby="filter-groupby-label">' + Object.keys(GROUP_LABELS).filter(key => key !== 'laptop' || laptops.length).map(groupByItemHtml).join('') + '</div>'
+    + '<button type="button" role="menuitem" data-group-runs="1">Group runs…</button>'
     + '<div class="menu-sep"></div>'
     + '<div class="menu-label" id="filter-sortby-label">Sort by</div>'
     + '<div role="group" aria-labelledby="filter-sortby-label">'
@@ -4021,15 +4684,30 @@ export function selectProjectFilter(projectKey) {
   announce(`Project filter applied — ${$('count').textContent} runs shown`);
 }
 function deleteFilterView(id) {
-  const idx = filterViews.findIndex(v => v.id === id);
-  if (idx === -1) return;
-  const [removed] = filterViews.splice(idx, 1);
-  saveFilterViews();
-  if (activeViewId === id) { activeViewId = fallbackViewId(); saveActiveViewId(); }
-  updateFilterBtn();
-  renderFilterMenu();
-  renderList();
-  announce(`Deleted view ${removed.name}`);
+  const index = filterViews.findIndex(view => view.id === id);
+  if (index === -1) return;
+  const view = filterViews[index];
+  const wasActive = activeViewId === id;
+  const listed = () => filterViews.some(other => other.id === id);
+  const change = edit => () => {
+    edit();
+    saveFilterViews();
+    saveActiveViewId();
+    updateFilterBtn();
+    renderFilterMenu();
+    renderList();
+  };
+  const remove = change(() => {
+    filterViews.splice(filterViews.findIndex(other => other.id === id), 1);
+    if (activeViewId === id) activeViewId = fallbackViewId();
+  });
+  remove();
+  offerUndo({ key: `view:${id}`, title: `Deleted the view “${view.name}”`, back: `The view “${view.name}” is back`,
+    stands: () => !listed(), canRedo: listed, redo: remove,
+    undo: change(() => {
+      filterViews.splice(Math.min(index, filterViews.length), 0, view);
+      if (wasActive) activeViewId = id;
+    }) });
 }
 filterMenu.addEventListener('open', renderFilterMenu);
 
@@ -4085,6 +4763,7 @@ filterMenu.addEventListener('close', () => hideMenuNote(menuItems.querySelector(
 filterMenu.addEventListener('click', e => {
   const btn = e.target.closest('button');
   if (!btn) return;
+  if (btn.dataset.groupRuns) { editBatch(); return; }
   if (btn.dataset.group) { setSidebarGroupBy(btn.dataset.group); return; }
   if (btn.dataset.sort) { setSidebarSortBy(btn.dataset.sort); return; }
   if (btn.dataset.custom) { openViewDialog(CUSTOM_VIEW_ID); return; }
@@ -4116,7 +4795,7 @@ new MutationObserver(records => {
 
 // ---- configure view dialog ----
 const viewDialog = $('view-dialog');
-let viewDialogEditingId = null;   // null = new saved view; CUSTOM_VIEW_ID = transient filter
+const viewName = $('view-name-input');
 function defaultCond() { return { key: 'status', op: 'is', value: FILTER_VALUES.status()[0] }; }
 function condRowHtml(cond) {
   const key = cond.key, op = cond.op;
@@ -4180,18 +4859,20 @@ $('view-groups').addEventListener('change', e => {
   if (e.target.dataset.role === 'op') {
     const row = e.target.closest('.view-cond-row');
     const valueSelect = row.querySelector('[data-role="value"]');
-    const firstSelected = valueSelect.selectedOptions[0]?.value || valueSelect.options[0]?.value;
-    valueSelect.multiple = e.target.value === 'any';
-    if (!valueSelect.multiple && firstSelected !== undefined) valueSelect.value = firstSelected;
-    valueSelect.syncCustomSelect?.();
+    const multiple = e.target.value === 'any';
+    if (multiple === valueSelect.multiple) return;
+    // Changing mode rebuilds orc-select from its original options. Carry the
+    // live choice across, or the first of several when returning to one.
+    const firstSelected = valueSelect.selectedOptions[0]?.value ?? valueSelect.options[0]?.value;
+    valueSelect.multiple = multiple;
+    if (firstSelected !== undefined) valueSelect.value = firstSelected;
     return;
   }
   if (e.target.dataset.role !== 'field') return;
   const key = e.target.value;
   const valueSelect = e.target.closest('.view-cond-row').querySelector('[data-role="value"]');
   valueSelect.innerHTML = (FILTER_VALUES[key] ? FILTER_VALUES[key]() : [])
-    .map(v => `<option value="${esc(v)}"${key === 'model' ? ' translate="no"' : ''}>${esc(filterValueLabel(key, v))}</option>`).join('');
-  if (valueSelect.multiple && valueSelect.options[0]) valueSelect.options[0].selected = true;
+    .map((v, i) => `<option value="${esc(v)}"${i === 0 ? ' selected' : ''}${key === 'model' ? ' translate="no"' : ''}>${esc(filterValueLabel(key, v))}</option>`).join('');
   valueSelect.syncCustomSelect?.();
 });
 $('view-groups').addEventListener('click', e => {
@@ -4212,111 +4893,114 @@ $('view-groups').addEventListener('click', e => {
 });
 $('view-add-group').onclick = () => renderGroups([...readGroups(), [defaultCond()]]);
 // the length cap and autofill opt-out live on the real field inside the element
-nativeInput($('view-name-input'), { maxlength: '40', autocomplete: 'off' });
-function clearViewNameError() {
-  nativeInput($('view-name-input'), { 'aria-invalid': null });
-  $('view-name-error').hidden = true;
-}
-function showViewNameError() {
-  nativeInput($('view-name-input'), { 'aria-invalid': 'true' });
-  $('view-name-error').hidden = false;
-  $('view-name-input').focus();
-  announce('Enter a view name');
-}
-function openViewDialog(id) {
-  viewDialogEditingId = id;
-  const isCustom = id === CUSTOM_VIEW_ID;
-  const view = id && !isCustom ? filterViews.find(v => v.id === id) : null;
-  // <orc-dialog> renders its own heading from the attribute — there is no
-  // light-DOM title node to write to.
-  viewDialog.setAttribute('heading', isCustom ? 'Custom filter' : view ? 'Edit view' : 'New view');
-  $('view-name-input').value = view ? view.name : '';
-  $('view-save-choice').hidden = !isCustom;
-  $('view-save-choice-input').checked = false;
-  $('view-save-choice-input').setAttribute('aria-expanded', 'false');
-  $('view-name-field').hidden = isCustom;
-  nativeInput($('view-name-input'), { required: null });
-  $('view-save').textContent = isCustom ? 'Apply' : 'Save';
-  clearViewNameError();
-  const groups = isCustom ? customFilterStartingGroups() : view && view.groups;
-  renderGroups(groups && groups.length ? groups : [[defaultCond()]]);
-  $('view-delete').hidden = !view || isCustom;
-  viewDialog.show();
-  if (isCustom) focusControl($('view-groups').querySelector('orc-select'));
-  else $('view-name-input').focus();
-}
-$('view-save-choice-input').addEventListener('change', e => {
-  $('view-name-field').hidden = !e.target.checked;
-  e.target.setAttribute('aria-expanded', String(e.target.checked));
-  nativeInput($('view-name-input'), { required: e.target.checked ? '' : null });
-  clearViewNameError();
-  if (e.target.checked) $('view-name-input').focus();
-});
-$('view-name-input').addEventListener('input', clearViewNameError);
-$('view-name-input').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); $('view-save').click(); }
+nativeInput(viewName, { maxlength: '40', autocomplete: 'off' });
+viewName.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('view-save').click(); }
 });
 $('view-cancel').onclick = () => viewDialog.close();
-const viewDeleteDialog = $('view-delete-dialog');
-let viewDeleteTarget = null;
-function confirmDeleteFilterView(id) {
-  const view = filterViews.find(v => v.id === id);
-  if (!view) return;
-  viewDeleteTarget = id;
-  $('view-delete-name').textContent = view.name;
-  viewDeleteDialog.show();
-}
-$('view-delete-cancel').onclick = () => viewDeleteDialog.close();
-$('view-delete-confirm').onclick = () => {
-  const id = viewDeleteTarget;
-  viewDeleteDialog.close();
-  if (id) deleteFilterView(id);
-};
-$('view-delete').onclick = () => {
-  if (!viewDialogEditingId) return;
-  const id = viewDialogEditingId;
-  viewDialog.close();
-  confirmDeleteFilterView(id);
-};
-$('view-save').onclick = () => {
-  const name = $('view-name-input').value.trim();
-  const groups = readGroups().map(validConds).filter(g => g.length);
-  if (viewDialogEditingId === CUSTOM_VIEW_ID) {
-    const persist = $('view-save-choice-input').checked;
-    if (!activateCustomFilter(groups, persist, name)) {
-      if (persist && !name) showViewNameError();
+function openViewDialog(id) {
+  const view = id === CUSTOM_VIEW_ID ? null : filterViews.find(v => v.id === id);
+  if (id !== CUSTOM_VIEW_ID && !view) return;
+  viewDialog.setAttribute('heading', view ? 'Edit view' : 'Custom filter');
+  renderGroups(view ? view.groups : customFilterStartingGroups());
+  viewName.setAttribute('label', view ? 'View name' : 'Save as a view (optional)');
+  viewName.value = view ? view.name : '';
+  nativeInput(viewName, { required: view ? '' : null });
+  const save = $('view-save');
+  const updateName = () => {
+    nativeInput(viewName, { 'aria-invalid': null });
+    $('view-name-error').hidden = true;
+    save.textContent = view ? 'Save' : viewName.value.trim() ? 'Save and apply' : 'Apply';
+  };
+  viewName.oninput = updateName;
+  updateName();
+  $('view-delete').hidden = !view;
+  $('view-delete').onclick = async () => {
+    viewDialog.close();
+    if (await confirmChange({ heading: 'Delete view?', text: `Remove “${view.name}” from filters? Your runs will stay.`, ok: 'Delete view' })) {
+      deleteFilterView(id);
+    }
+  };
+  save.onclick = () => {
+    const name = viewName.value.trim();
+    if (view && !name) {
+      nativeInput(viewName, { 'aria-invalid': 'true' });
+      $('view-name-error').hidden = false;
+      viewName.focus();
       return;
     }
+    const groups = readGroups().map(validConds).filter(g => g.length);
+    if (!groups.length) return;
+    if (view) {
+      view.name = name;
+      view.groups = groups;
+      saveFilterViews();
+    } else activateCustomFilter(groups, name);
     viewDialog.close();
     updateFilterBtn();
-    renderList();
-    announce(`${persist ? `Saved view ${name}` : 'Custom filter applied'} — ${$('count').textContent} runs shown`);
-    return;
-  }
-  if (!name) return showViewNameError();
-  if (!groups.length) return;   // ≥1 condition is enforced by the UI — nothing to guard here
-  if (viewDialogEditingId) {
-    const view = filterViews.find(v => v.id === viewDialogEditingId);
-    if (view) { view.name = name; view.groups = groups; }
-    saveFilterViews();
-  } else {
-    createAndActivateFilterView(name, groups);
-  }
-  viewDialog.close();
-  if (!viewDialogEditingId || viewDialogEditingId === activeViewId) renderList();
-  updateFilterBtn();
-  announce(`Saved view ${name}`);
-};
+    if (!view || id === activeViewId) renderList();
+    const message = name ? `Saved view ${name}` : 'Custom filter applied';
+    announce(view ? message : `${message} — ${$('count').textContent} runs shown`);
+  };
+  viewDialog.show();
+  if (view) viewName.focus();
+  else focusControl($('view-groups').querySelector('orc-select'));
+}
 
 
 document.addEventListener('orc:linked-runs', () => renderList());
+document.addEventListener('orc:plugin-threads', () => renderList());
+
+function nearEndOfList() {
+  const list = $('list');
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 160;
+}
+$('list').addEventListener('scroll', () => {
+  trimArrivalSpace();
+  const source = activeThreadSource();
+  if (source?.more && nearEndOfList()) source.loadMore();
+}, { passive: true });
+
+// A source owns its query and scroll. The machine's filter, groups and
+// Settled drawer remain untouched while its rows are out of view.
+let computerList;
+document.addEventListener('orc:thread-source', () => {
+  const source = activeThreadSource();
+  if (source && !computerList) computerList = captureSidebarSwitchState();
+  clearTimeout(drawerMotionTimer);
+  drawerMotion = null;
+  settledExpanded = !source && !!computerList?.settledExpanded;
+  settledLimit = source ? SETTLED_FIRST_PAGE : computerList?.settledLimit || SETTLED_FIRST_PAGE;
+  cancelSearchPause();
+  cancelPendingScrollRestore();
+  closeSearchFilterPicker({ restoreList: false });
+  $('search').value = source ? '' : computerList?.query || '';
+  $('filter-menu').hidden = Boolean(source);
+  syncSearchActions();
+  closeIdleSearch();
+  if (!source) {
+    armPendingScrollRestore(computerList);
+    computerList = null;
+  }
+  renderList();
+  if (source) $('list').scrollTop = 0;
+});
 if (typeof onLinkedLaptopsChecked === 'function') {
   onLinkedLaptopsChecked(() => {
     initialHoldOwnerReady = true;
+    if (arrivingRows) {
+      restoreSidebarPreview(arrivingRows.rows, false, arrivingRows.filter);
+      arrivingRows = null;
+      if (!initialHoldActive) renderList();
+    }
     maybeReleaseInitialHold();
   });
 }
-function restoreTransferredList(list) {
+function sidebarFilterKey(query) {
+  return JSON.stringify([query, activeViewId, activeViewId === CUSTOM_VIEW_ID ? customFilterGroups : null]);
+}
+
+export function restoreTransferredList(list, returning = false) {
   if (Object.hasOwn(GROUP_LABELS, list.group)) setSidebarGroupByState(list.group);
   if (Object.hasOwn(SORT_LABELS, list.sort)) sidebarSortBy = list.sort;
   if (list.view !== CUSTOM_VIEW_ID && filterViews.some(view => view.id === list.view)) activeViewId = list.view;
@@ -4326,7 +5010,8 @@ function restoreTransferredList(list) {
   } else activeViewId = null;
   const nextQuery = typeof list.query === 'string' ? list.query : '';
   $('search').value = nextQuery;
-  syncSearchClear();
+  syncSearchActions();
+  closeIdleSearch();
   listedRawQuery = nextQuery;
   listedQuery = nextQuery.trim().toLowerCase();
   if (typeof setLastSearchSignature === 'function') {
@@ -4354,6 +5039,11 @@ function restoreTransferredList(list) {
     preserveCollapsed: hasCollapsedGroups,
   });
   updateFilterBtn();
+  if (Array.isArray(list.preview)) {
+    const filter = sidebarFilterKey(listedQuery);
+    if (initialHoldOwnerReady) restoreSidebarPreview(list.preview, returning, filter);
+    else arrivingRows = { rows: list.preview, filter };
+  }
 }
 
 laptopArrival?.then(payload => {

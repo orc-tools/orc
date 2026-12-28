@@ -2,6 +2,7 @@
 """Finish a plan run: check its plan, mark it complete and open its gate.
 
     orc-plan-ready --run-dir <run-dir> [--title "<title>"] [--check]
+    orc-plan-ready --run-dir <run-dir> --plan-first asked|look|runs|undo
 
 A plan run (skills/orc-plan/SKILL.md) writes planning/planning.mdx and stops
 for the user to read it. This is the one command that makes that stop. It
@@ -12,6 +13,14 @@ misses a part, runs long or names too many hand-offs, and prints each reason.
 Otherwise it sets planning.state to "complete" and opens the planning gate,
 so the plan page offers Start work. When the plan has a saved Claude artifact
 that updates with each revision (ui/plan_exports.py), it starts that update. `--check` only checks.
+
+An ordinary plan may first compare designs: `--design start` opens that step
+(skills/orc-plan/design.md), and the ordinary plan written around the picked
+design closes it.
+
+A build becomes a plan run with `--plan-first <reason>`, before it has a
+branch, when the user asks for a plan or has a choice to make
+(skills/_shared/plan-or-build.md).
 """
 
 import argparse
@@ -27,23 +36,46 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
 import design_plan  # noqa: E402
 import plan_check  # noqa: E402
+import run_relationships  # noqa: E402
 
 from run_lifecycle import Snapshot, write_meta
 
 SOURCE = "planning/planning.mdx"
 QUESTIONS = "planning-questions.json"
-ROUTE = "planning-session"
+ROUTE = run_relationships.PLANNING_ROUTE
 
 
-def brief_problems(run_dir):
-    """Why the plan's build brief is not ready, or nothing when it is."""
+def check_brief(run_dir, plan, choice):
+    """Return the brief's problems and the start choice's summary for this revision."""
     try:
         brief = (run_dir / plan_check.BRIEF).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return ["Write the build brief in `%s` (skills/orc-plan/brief.md)." % plan_check.BRIEF]
+        return ["Write the build brief in `%s` (skills/orc-plan/brief.md)." % plan_check.BRIEF], None
     except (OSError, UnicodeDecodeError) as exc:
-        return ["The build brief cannot be read: %s" % exc]
-    return plan_check.brief_check(brief)
+        return ["The build brief cannot be read: %s" % exc], None
+    problems = plan_check.brief_check(brief)
+    plugin = choice.get("plugin") if isinstance(choice, dict) else None
+    if plugin:
+        import app_plugins
+        try:
+            return problems, app_plugins.Registry().check_plan(plugin, plan, brief)
+        except Exception as exc:
+            problems.append(f"{plugin}: {exc}")
+    return problems, None
+
+
+def start_design(meta_path, meta, planning, check=False):
+    """Let an ordinary plan stop to compare designs before it is written."""
+    if meta.get("phase") != "planning":
+        raise ValueError("Only a run that is still planning can compare designs")
+    if meta.get("startChoice"):
+        raise ValueError("This plan follows its own start choice")
+    if meta.get("designMode") is not True and not check:
+        meta = Snapshot(meta)
+        meta["designMode"] = True
+        meta["planning"] = {**planning, "designStep": True}
+        write_meta(meta_path, meta, caller="orc-plan-ready")
+    print(json.dumps({"ok": True, "round": planning.get("designRound", 0) + 1}))
 
 
 def main():
@@ -54,12 +86,24 @@ def main():
                         help="check the plan and change nothing")
     parser.add_argument("--prototype", metavar="SHA256", help="include this orc-worktree prototype save result")
     design = parser.add_mutually_exclusive_group()
-    design.add_argument("--design", choices=("preview", "compare", "plan"),
-                        help="publish planning/design.json as a visual round")
+    design.add_argument("--design", choices=("start", "preview", "compare", "plan"),
+                        help="start comparing designs in this plan, or publish planning/design.json as a visual round")
     design.add_argument("--use-design", metavar="ROUND:OPTION",
                         help="prepare a visual plan from a published option, e.g. 1:A")
+    design.add_argument("--plan-first", choices=run_relationships.PLAN_STOPS,
+                        help="make a build with no branch yet a plan run, and say why it stops")
     args = parser.parse_args()
     run_dir = Path(args.run_dir).expanduser().resolve()
+    if args.plan_first:
+        if args.check or args.title or args.prototype:
+            parser.error("--plan-first changes the run and takes no other option")
+        try:
+            run_relationships.stop_with_plan(run_dir, args.plan_first)
+        except (OSError, ValueError) as exc:
+            print("orc-plan-ready: %s" % exc, file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "planFirst": args.plan_first}))
+        return 0
     meta_path = run_dir / "meta.json"
     try:
         meta = json.loads(meta_path.read_text())
@@ -73,17 +117,30 @@ def main():
         print("orc-plan-ready: %s is closed" % run_dir.name, file=sys.stderr)
         return 2
     planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
-    record = None
+    record = current = settled_round = draft = None
+    designing = meta.get("designMode") is True
     try:
-        if meta.get("designMode") is True:
+        if args.design == "start":
+            start_design(meta_path, meta, planning, args.check)
+            return 0
+        if designing:
+            if planning.get("designStep") and (args.use_design or args.design == "plan"):
+                raise ValueError("Write the whole plan with the picked design under ## Mockup, "
+                                 "then run orc-plan-ready without a design flag")
             if args.design or args.use_design:
                 record = design_plan.prepare(run_dir, planning, args.design, args.use_design)
-                text = design_plan.document(record)
-            elif planning.get("designStage") in ("compare", "plan"):
-                text = (run_dir / SOURCE).read_text(encoding="utf-8")
-                design_plan.check_current(run_dir, planning, text)
+                draft = design_plan.draft_text(run_dir, record)
+                text = design_plan.document(record, draft)
             else:
-                raise ValueError("Design requires --design or --use-design")
+                text = (run_dir / SOURCE).read_text(encoding="utf-8")
+                if planning.get("designStep") and not design_plan.is_round(text):
+                    settled_round = design_plan.settle(run_dir, planning, text)
+                    designing = False
+                elif planning.get("designStage") in ("compare", "plan"):
+                    current = design_plan.check_current(run_dir, planning, text)
+                    draft = design_plan.draft_text(run_dir, current)
+                else:
+                    raise ValueError("Design requires --design or --use-design")
         elif args.design or args.use_design:
             raise ValueError("This is not a Design run")
         else:
@@ -91,9 +148,11 @@ def main():
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print("orc-plan-ready: %s" % exc, file=sys.stderr)
         return 1
-    problems = plan_check.check(text, run_dir)
-    if meta.get("designMode") is not True:
-        problems += brief_problems(run_dir)
+    problems = design_plan.check_document(run_dir, text, record or current, draft)
+    plugin_data = None
+    if not designing:
+        brief_errors, plugin_data = check_brief(run_dir, text, meta.get("startChoice"))
+        problems += brief_errors
     if args.prototype:
         import plan_prototype
         try:
@@ -115,11 +174,22 @@ def main():
     preview = args.design == "preview"
     meta["planning"] = {**planning, "state": "preview" if preview else "complete",
                         "round": planning.get("round", 0)}
+    meta["planning"].pop("pluginData", None)
+    if plugin_data is not None:
+        meta["planning"]["pluginData"] = plugin_data
     # A new revision gets only the experiment the planner explicitly attached.
     meta["planning"].pop("prototype", None)
     if args.prototype:
         meta["planning"]["prototype"] = args.prototype
+    if settled_round is not None:
+        # The comparison is over: from here on this is an ordinary plan.
+        meta.pop("designMode")
+        for key in ("designStep", "designStage", "designDraft", "designTarget"):
+            meta["planning"].pop(key, None)
+        if settled_round:
+            meta["planning"]["designRound"] = settled_round
     if record:
+        design_plan.remember_draft(meta["planning"], record)
         meta["planning"].update(
             designStage=record["stage"],
             designRound=planning.get("designRound", 0) if preview else record["round"],

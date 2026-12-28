@@ -8,6 +8,7 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -138,14 +139,10 @@ def shell_index(value: Any) -> int | None:
 
 def shell_indexes(run_id, *, strict=False):
     if _HOST_DIR:
-        reply = _rpc({"op": "list", "owner": run_id}, start=False)
-        if reply and reply.get("ok") and isinstance(reply.get("indexes"), list):
+        reply = _rpc({"op": "list", "owner": run_id}, if_absent={"ok": True, "indexes": []})
+        if isinstance(reply, dict) and reply.get("ok") and isinstance(reply.get("indexes"), list):
             return reply["indexes"]
-        # No host is normal until the first terminal opens. A failed reply
-        # from an existing host cannot tell us whether its shells are idle.
-        if strict and (reply is not None or os.path.exists(host_socket_path())):
-            return None
-        return []
+        return None if strict else []
     with _SHELL_LOCK:
         return sorted(index for (owner, index), shell in _SHELLS.items()
                       if owner == run_id and isinstance(index, int) and shell.proc.poll() is None)
@@ -364,9 +361,12 @@ def _try_connect(path: str) -> socket.socket | None:
         sock.connect(path)
         sock.settimeout(None)
         return sock
-    except OSError:
+    except OSError as error:
         sock.close()
-        return None
+        # A restart can leave the socket file behind with no listener.
+        if isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+            return None
+        raise
 
 
 def _connect_host(start: bool = False) -> socket.socket | None:
@@ -400,13 +400,13 @@ def _connect_host(start: bool = False) -> socket.socket | None:
 
 
 def _rpc(request: dict[str, Any], *, start: bool = False, data: bytes | None = None,
-         expect_data: bool = False):
+         expect_data: bool = False, if_absent=None):
     attempts = 2 if start else 1
     for attempt in range(attempts):
-        sock = _connect_host(start=start)
-        if sock is None:
-            return (None, b"") if expect_data else None
         try:
+            sock = _connect_host(start=start)
+            if sock is None:
+                return (if_absent, b"") if expect_data else if_absent
             with sock:
                 shell_host.send_json_frame(sock, request)
                 if data is not None:
@@ -505,6 +505,8 @@ class Shell:
         # herdr's tab state and the thread that follows it, for a herdr client.
         self.tabs = None
         self.feed = None
+        # herdr and the QA sandbox clean up on SIGTERM. A login shell ignores it.
+        self.stop_signal = signal.SIGTERM if argv else signal.SIGHUP
         environment = dict(os.environ if environ is None else environ,
                            TERM="xterm-256color", COLORTERM="truecolor", **(env or {}))
         self.master, slave = os.openpty()
@@ -597,7 +599,7 @@ class Shell:
                 return
             self.closed = True
         try:
-            stop_process(self.proc)
+            stop_process(self.proc, self.stop_signal)
         finally:
             with self.lock:
                 self._close_master()
@@ -755,7 +757,10 @@ def copy_to_mac(text):
 
 
 def _bridge_remote(ws, shell, cols=80, rows=24, on_copy=None):
-    host_sock = _connect_host(start=False)
+    try:
+        host_sock = _connect_host(start=False)
+    except OSError:
+        host_sock = None
     if host_sock is None:
         ws.send_json({"type": "exit"})
         ws.close()

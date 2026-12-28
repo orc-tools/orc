@@ -24,36 +24,15 @@ that opened.
 
 import argparse
 import json
-import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+
+import orc_client  # noqa: E402
+
 ROUTE = "planning-session"
-
-
-def port():
-    return int(os.environ.get("ORC_UI_PORT") or 4173)
-
-
-def post(run_id, payload):
-    url = "http://127.0.0.1:%d/runs/%s/planning-start" % (
-        port(), urllib.parse.quote(run_id, safe=""))
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as exc:
-        try:
-            detail = json.loads(exc.read()).get("error") or str(exc)
-        except (ValueError, AttributeError):
-            detail = str(exc)
-        raise ValueError(detail) from exc
-    except urllib.error.URLError as exc:
-        raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
 
 
 def payload(args):
@@ -112,7 +91,8 @@ def main(argv=None):
         print("orc-plan-start: the plan has no step %d" % args.step, file=sys.stderr)
         return 2
     try:
-        reply = post(run_dir.name, payload(args))
+        reply = orc_client.ask("/runs/%s/planning-start" % urllib.parse.quote(run_dir.name, safe=""),
+                               payload(args), timeout=120)
     except ValueError as exc:
         print("orc-plan-start: the build did not start: %s" % exc, file=sys.stderr)
         return 1
@@ -120,8 +100,7 @@ def main(argv=None):
     if not child:
         print("orc-plan-start: the build did not start: Orc named no run", file=sys.stderr)
         return 1
-    out = {"ok": True, "childRunId": child,
-           "link": "http://127.0.0.1:%d/#%s" % (port(), child)}
+    out = {"ok": True, "childRunId": child, "link": orc_client.link(child)}
     if args.candidate:
         out["link"] += "/evals-report.md"
     # Start work on the whole plan carries this run on into the build: its
@@ -133,7 +112,7 @@ def main(argv=None):
     others = reply.get("childRunIds") if isinstance(reply.get("childRunIds"), list) else []
     if len(others) > 1 or (args.each and others):
         out["childRunIds"] = others
-        out["links"] = ["http://127.0.0.1:%d/#%s" % (port(), run) for run in others]
+        out["links"] = [orc_client.link(run) for run in others]
     if reply.get("waitingSteps"):
         out["waitingSteps"] = reply["waitingSteps"]
     if reply.get("errors"):

@@ -200,6 +200,13 @@ function mountScreen(card, signal) {
 }
 
 export function activate({ signal, settings }) {
-  settings?.(card => mountScreen(card, signal));
+  settings?.(card => mountScreen(card, signal), {
+    async signedIn(signal) {
+      const response = await fetch('/api/slack', { signal, cache: 'no-store' });
+      if (!response.ok) return undefined;
+      const status = await response.json();
+      return status.signIn?.signedIn;
+    },
+  });
   return () => {};
 }

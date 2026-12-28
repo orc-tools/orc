@@ -1,55 +1,66 @@
-// The next press on another run's pull request, brought to whichever run is
-// open. When a review is planned, a pop-up offers Fix everything and Address
-// feedback; when that round's fixes are ready, one offers their push. Then one
-// for each step ui/pr_next.py finds waiting: asking for a review, nudging a
-// post no one has picked up, and merging. Nothing here starts by itself: each
-// button is the person's own press, sent the way the run's own Chat sends it.
+// The next press on another run, brought to whichever run is open. A plan to
+// start, a build to ship and a review to read come from run-prompts.js. The
+// rest are for the run's pull request. When a review lands, or people's
+// comments wait, a pop-up offers Fix everything and Address feedback, with the
+// comments' words; when that round's fixes are ready, one offers their push.
+// Then one for each step ui/pr_next.py finds waiting: asking for a review,
+// with a button for each place Pull requests settings has to ask,
+// nudging a post no one has picked up, and merging. The alert that Zerohands
+// passed your PR brings its ask at once, run or no run. Nothing here starts by
+// itself: each button is the person's own press, sent the way the run's own
+// page sends it.
 //
 // A pop-up stays until it is pressed or closed, its run is opened, or the work
 // is done somewhere else. What was closed is kept in this browser, and every
 // open window follows it. What was already waiting the first time a browser
 // opens Orc stays quiet. Settings > Sounds > Alerts turns the pop-ups off.
-import { pullRequestKey, runs, runsLoaded, stampInSentence, toast } from './core.js';
+import { esc, pullRequestKey, runs, runsLoaded, stampInSentence, toast } from './core.js';
 import { answerReview, isReadOnlyChat, pushToPr } from './chat.js';
 import { mergeChoice, mergeOffer, mergeWarning, mergedHere, sendMerge } from './chat-pr-merge.js';
-import { postNudge, postReviewAsk, slackMarkdown, slackMessageBox, slackPostFor } from './chat-slack-ask.js';
+import { askMessage, postNudge, postReviewAsk, slackMarkdown, slackMessageBox, slackOffer, slackPostFor } from './chat-slack-ask.js';
 import { isSettledByHand, syncSettledRuns } from './filters.js';
-import { proactivePlanning } from './launch-options.js';
 import { peopleText } from './pr-badge.js';
 import { PR_COMMENTS_TAB } from './pr-review-state.js';
 import { outcomesText, pushText, roundEntry } from './pr-round-card.js';
 import { pushPick } from './push-split.js';
-import { PR_ADDRESS_CHOICES, PR_ADDRESS_FIX_ALL, agentWorking, prAddressBlocker, prHasUnpushedCommits, prPushButton, prPushPending, proactivePlanText, shotsStaleText } from './run-presentation.js';
+import { commentPlace } from './review-comment.js';
+import { PR_ADDRESS_CHOICES, PR_ADDRESS_FIX_ALL, agentWorking, attentionDeferred, prAddressBlocker, prHasUnpushedCommits, prPushButton, prPushPending, prRoundBlocker, shotsStaleText } from './run-presentation.js';
+import { carryNote, countReady, forgetGates, forgetNote, gateFacts, gateOf, gatePopup, rereadGates } from './run-prompts.js';
 import { trackUsage } from './usage-tracking.js';
 
-// A plan takes a minute or so. Past this the buttons come without it.
-export const PLAN_WAIT_MS = 2 * 60_000;
 // Zerohands' own review waits this long for Orc to read whether it was a pass,
 // which asks for nothing.
 const VERDICT_WAIT_MS = 60_000;
 // A double press on Merge must not also press the confirmation that takes its place.
 const CONFIRM_SETTLE_MS = 500;
-const CLOSED_MAX = 200;
+const CLOSED_MAX = 1000;
 const CLOSED_STORE = `orcReviewPrompts:${window.ORC_INSTANCE?.runsDir || ''}`;
 
+// Where the asks that came with alerts stay, so a reload brings them back.
+const ASKS_STORE = `orcReviewAsks:${window.ORC_INSTANCE?.runsDir || ''}`;
+
 const showing = new Map();   // key -> the pop-up on screen
+const alerted = new Map();   // key -> the ask an alert brought, until its PR moves on
 const firstSeen = new Map(); // review key -> when this page first saw it
-const due = new Set();       // reviews whose wait is over, whatever their plan does next
+const due = new Set();       // reviews whose wait is over
 const roundsRead = new WeakSet();
 let closed = savedClosed();  // null until this browser has a record
+let gatesSeen = Boolean(saved()?.gates); // whether it has one of the runs that stopped at a gate
 let settledKnown = false;
 let waitTimer = 0;
 
+function saved() {
+  try { return JSON.parse(localStorage.getItem(CLOSED_STORE)); } catch { return null; }
+}
+
 function savedClosed() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CLOSED_STORE));
-    return Array.isArray(saved?.closed) ? new Set(saved.closed) : null;
-  } catch { return null; }
+  const list = saved()?.closed;
+  return Array.isArray(list) ? new Set(list) : null;
 }
 
 function remember(keys) {
   closed = new Set([...(closed || []), ...(savedClosed() || []), ...keys].slice(-CLOSED_MAX));
-  try { localStorage.setItem(CLOSED_STORE, JSON.stringify({ closed: [...closed] })); } catch { /* This page still knows. */ }
+  try { localStorage.setItem(CLOSED_STORE, JSON.stringify({ closed: [...closed], gates: gatesSeen })); } catch { /* This page still knows. */ }
 }
 
 const prName = number => (number ? `#${number}` : 'the PR');
@@ -60,46 +71,121 @@ function openRunId() {
   try { return decodeURIComponent(id); } catch { return id; }
 }
 
-// What a review round on `run` has waiting for a press: its fixes to push, or
-// else each review no round has answered, the newest first.
+// What closing a pop-up closes: each comment it brought, so it stays closed
+// when one of them is answered elsewhere, and comes back for a new one.
+const closes = ({ key, run, review }) => (review?.comments
+  ? review.id.slice('open:'.length).split(',').map(id => `review:${run.id}:open:${id}`) : [key]);
+// Marks a build looked at on Ready to ship, so its pop-up does not come back.
+export const markSeen = run => {
+  const keys = gateOf(run).flatMap(closes);
+  if (keys.some(key => !closed?.has(key))) remember(keys);
+};
+const isClosed = prompt => closes(prompt).every(key => closed.has(key));
+
+const reviewPrompt = run => review => ({ key: `review:${run.id}:${review.id}`, run, review });
+
+// People's comments on the run's PRs that wait for an answer. Theirs is the
+// one round that can start while fixes wait for their push, and joins them.
+function commentsOf(run) {
+  const meta = run.meta || {};
+  if (isReadOnlyChat(run) || prAddressBlocker(meta)) return [];
+  return (meta.prReview?.waiting || []).filter(review => review.comments).map(reviewPrompt(run));
+}
+
+// What else a review round on `run` has waiting for a press: its fixes to
+// push, or each review no round has answered, the newest first.
 function roundOf(run) {
   const meta = run.meta || {};
   if (isReadOnlyChat(run)) return [];
   if (prPushPending(meta)) {
     return agentWorking(meta) ? [] : [{ key: `push:${run.id}:${meta.prFeedback.commit || meta.prFeedback.round || ''}`, run }];
   }
-  if (prAddressBlocker(meta)) return [];
-  return (meta.prReview?.waiting || []).map(review => ({ key: `review:${run.id}:${review.id}`, run, review }));
+  if (prRoundBlocker(meta)) return [];
+  return (meta.prReview?.waiting || []).filter(review => !review.comments).map(reviewPrompt(run));
 }
+
+const askKey = ({ url, head }, run) => `ask:${run.id || url}:${head}`;
+const nextKey = (next, run) => (next.kind === 'ask' ? askKey(next, run) : `${next.kind}:${run.id}:${next.kind === 'nudge' ? next.since : next.head}`);
+// Work under way, or not on the PR yet, would change what is asked about or merged.
+const moving = meta => agentWorking(meta) || prHasUnpushedCommits(meta);
 
 // The next step of each of the run's PRs, which its agent has no part in.
 function nextOf(run) {
   const meta = run.meta || {};
   if (meta.remote === true) return [];
-  // Work under way, or not on the PR yet, would change what is asked about or merged.
-  const moving = agentWorking(meta) || prHasUnpushedCommits(meta);
-  const done = ({ kind, url }) => (kind === 'ask' ? slackPostFor(url, meta.slackReviewPosts) : mergedHere(url));
-  return (meta.prReview?.next || []).filter(next => !done(next) && (!moving || next.kind === 'nudge'))
-    .map(next => ({ key: `${next.kind}:${run.id}:${next.kind === 'nudge' ? next.since : next.head}`, run, next }));
+  const done = ({ kind, url, asks }) => (kind === 'ask' ? !asks?.length || slackPostFor(url, meta.slackReviewPosts) : mergedHere(url));
+  return (meta.prReview?.next || []).filter(next => !done(next) && (next.kind === 'nudge' || !moving(meta)))
+    .map(next => ({ key: nextKey(next, run), run, next }));
 }
 
-// The ones to show: a run's round alone, until it is dealt with.
+function savedAsks() {
+  try {
+    const asks = JSON.parse(localStorage.getItem(ASKS_STORE));
+    return Array.isArray(asks) ? asks.filter(({ next }) => next?.url && next.asks?.length) : [];
+  } catch { return []; }
+}
+
+function saveAsks() {
+  const asks = [...alerted.values()].map(({ run, next, quote }) => ({ runId: run.id, next, quote }));
+  try { localStorage.setItem(ASKS_STORE, JSON.stringify(asks)); } catch { /* This page still knows. */ }
+}
+
+const runOrNone = id => runs.find(item => item.id === id) || { id: id || '', meta: {} };
+
+// The asks that came with an alert. Each goes once its PR no longer waits to be
+// asked about at that commit: it was asked, approved, merged or pushed to.
+function alertedAsks() {
+  const open = [];
+  for (const [key, entry] of alerted) {
+    const run = entry.run = runs.find(item => item.id === entry.run.id) || entry.run;
+    const meta = run.meta || {};
+    const { next } = entry;
+    const offer = slackOffer(next.url, sync);
+    // The plugin's list can be older than the alert, so it counts once it has caught up.
+    const ready = offer?.state === 'ready';
+    const waits = ready && offer.waitsAt === next.head;
+    if (waits) Object.assign(entry, { listed: true, next: { ...next, asks: offer.asks } });
+    if (closed.has(key) || mergedHere(next.url) || slackPostFor(next.url, meta.slackReviewPosts)
+      || (ready && !waits && (entry.listed || offer.readAt > next.at))) {
+      alerted.delete(key);
+      saveAsks();
+    } else if (!moving(meta) && (ready || !entry.restored)) open.push({ key, run, next: entry.next });
+  }
+  return open;
+}
+
+// An alert that Zerohands passed your PR. Taken here, it needs no pop-up of its
+// own, and one whose ask you have seen or closed already stays in the bell.
+function takeAlert(event) {
+  const { quote, runId, ...next } = event.detail;
+  const run = runOrNone(runId);
+  const key = askKey(next, run);
+  if (window.ORC_REVIEW_PROMPTS === false) return;
+  event.preventDefault();
+  if (closed?.has(key)) return;
+  alerted.set(key, { run, next, quote });
+  saveAsks();
+  sync();
+}
+
+// The ones to show: what people said first, then a run's round, then what it
+// stopped for, then what is next, each until it is dealt with. Fixes wait
+// behind comments, since one push then sends both.
 function stillOpen(run) {
-  const open = prompts => prompts.filter(({ key }) => !closed.has(key));
-  const round = open(roundOf(run));
-  return round.length ? round : open(nextOf(run));
+  const open = prompts => prompts.filter(prompt => !isClosed(prompt));
+  const comments = open(commentsOf(run));
+  const round = comments.length && prPushPending(run.meta || {}) ? [] : open(roundOf(run));
+  if (comments.length || round.length) return [...comments, ...round];
+  const gate = open(gateOf(run));
+  return gate.length ? gate : open(nextOf(run));
 }
 
-// When a pop-up is due. Most are at once; a review waits for its plan, so its
-// buttons act straight away, and Zerohands' own for its verdict, but only for
-// so long.
+// When a pop-up is due. Most are at once; Zerohands' own review waits for its
+// verdict, but only for so long.
 function dueAt({ key, review }, now) {
   if (!review || due.has(key)) return now;
   if (!firstSeen.has(key)) firstSeen.set(key, now);
-  const { state, startedAt } = review.plan || {};
-  const planning = proactivePlanning().on && state !== 'ready' && state !== 'failed';
-  const at = Math.max(now, planning ? (Date.parse(startedAt) || firstSeen.get(key)) + PLAN_WAIT_MS : 0,
-    review.verdictPending ? firstSeen.get(key) + VERDICT_WAIT_MS : 0);
+  const at = review.verdictPending ? Math.max(now, firstSeen.get(key) + VERDICT_WAIT_MS) : now;
   if (at <= now) due.add(key);
   return at;
 }
@@ -124,28 +210,36 @@ function mergeTerms(next) {
 }
 
 // Whether a pop-up has all it says.
-function readyToShow({ run, review, next }) {
+function readyToShow(prompt) {
+  const { run, review, next } = prompt;
+  if (prompt.gate) return Boolean(prompt.facts = gateFacts(prompt, sync));
   if (next) return next.kind !== 'merge' || Boolean(mergeTerms(next));
   return Boolean(review) || roundRead(run);
 }
 
 // ---------- what a pop-up says ----------
+// The start of each comment, and where it is, for the pop-up that asks about them.
+function commentsBox(review) {
+  const box = document.createElement('div');
+  box.className = 'toast-comments';
+  const alone = review.count === 1;
+  box.innerHTML = review.comments.map(comment => {
+    const by = [alone ? '' : esc(comment.author), comment.path ? `<code>${esc(commentPlace(comment))}</code>` : ''].filter(Boolean).join(' on ');
+    return `<p>${by ? `<span class="toast-comment-by">${by}</span>` : ''}${esc(comment.body)}</p>`;
+  }).join('') + (review.count > review.comments.length ? `<p class="toast-comment-by">and ${review.count - review.comments.length} more</p>` : '');
+  return box;
+}
+
 function reviewPopup(shown) {
-  const { run, review } = shown;
+  const { review } = shown;
   const pr = prName(review.number);
-  const did = review.kind === 'changes' ? 'requested changes' : `left a ${review.bot ? 'review' : 'comment'}`;
-  const plan = review.plan?.state === 'planning' ? 'Orc is still planning the answers' : proactivePlanText(review.plan);
+  if (review.comments) shown.said ??= commentsBox(review);
+  const did = review.count > 1 ? `left ${review.count} comments` : review.kind === 'changes' ? 'requested changes' : `left a ${review.bot ? 'review' : 'comment'}`;
   const fixAll = PR_ADDRESS_CHOICES.find(choice => choice.value === PR_ADDRESS_FIX_ALL);
   const ask = PR_ADDRESS_CHOICES.find(choice => choice !== fixAll);
   const answer = choice => ({ label: choice.label, busy: 'Starting…', send: () => answerReview(shown.run, shown.review, choice, 'Pop-up'),
-    done: ({ page, error }) => {
-      if (error) {
-        toast(`Orc planned the answers on ${pr} but could not send them`, { tone: 'error', kind: 'prose', detail: error,
-          actions: [{ label: 'Open the plan', onClick: () => { location.hash = runHash(run, page); } }] });
-      } else if (page) location.hash = runHash(run, page);
-      else toast(choice === fixAll ? `Orc is fixing the review on ${pr}` : `Orc is planning the answers on ${pr}`, { tone: 'success' });
-    } });
-  return { title: `${review.who} ${did} on ${pr}`, detail: plan && `${plan[0].toUpperCase()}${plan.slice(1)}.`,
+    done: () => toast(choice === fixAll ? `Orc is fixing the review on ${pr}` : `Orc is planning the answers on ${pr}`, { tone: 'success' }) });
+  return { title: `${review.who} ${did} on ${pr}`, content: shown.said,
     actions: [answer(fixAll), answer(ask)] };
 }
 
@@ -154,33 +248,46 @@ function pushPopup(shown) {
   const pr = prName(pushNumber(run));
   const entry = roundEntry(run);
   const did = outcomesText(entry.round?.threads || []);
-  return { title: `Fixes ready to push to ${pr}`,
+  const fixes = runHash(run, PR_COMMENTS_TAB);
+  return { title: `Fixes ready to push to ${pr}`, opens: fixes,
     detail: [did && `${did}.`, `${pushText(run, entry)}.`, shotsStaleText(run.meta)].filter(Boolean).join(' '),
     actions: [
-      { label: prPushButton(run.meta, pushPick(run.id)).label, busy: 'Pushing…',
-        send: () => pushToPr(shown.run, pushPick(run.id), 'Pop-up'),
+      { label: prPushButton(run.meta, pushPick(run)).label, busy: 'Pushing…',
+        send: () => pushToPr(shown.run, pushPick(run), 'Pop-up'),
         done: ({ asked, notice }) => toast(asked ? `Orc is pushing to ${pr}` : `Pushed to ${pr}`,
           { tone: notice ? 'error' : 'success', kind: 'prose', detail: notice }) },
-      { label: 'See fixes', open: runHash(run, PR_COMMENTS_TAB) },
+      { label: 'See fixes', open: fixes },
     ] };
 }
 
 const seePr = next => ({ label: 'See PR', href: next.url });
 
+// What a button adds around the words in the box, so nothing posts unseen.
+const asksWith = ask => {
+  const words = askMessage(ask, '…').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim();
+  return words === '…' ? '' : `“${words.length > 60 ? `${words.slice(0, 59)}…` : words}” `;
+};
+
+// One button for each place to ask, so choosing who is the only press.
 function askPopup(shown) {
-  const { next } = shown;
+  const { next, run } = shown;
   const pr = prName(next.number);
+  const quote = alerted.get(shown.key)?.quote;
   shown.message ??= slackMessageBox(next);
-  return { title: `${pr} passed Zerohands`, tone: 'success', content: shown.message, detail: `Posts to #${next.channel} as you.`,
+  const [only, ...others] = next.asks;
+  const place = word => ask => `${asksWith(ask)}${word} #${ask.channel}`;
+  return { title: `${run.id ? pr : pullRequestKey(next.url).split('/').pop()} passed Zerohands`, tone: 'success', content: shown.message,
+    ...(quote ? { description: quote } : run.id ? {} : { description: pullRequestKey(next.url).split('#')[0] }),
+    detail: others.length ? `Posts as you: ${next.asks.map(place('in')).join(' or ')}.` : `Posts ${place('to')(only)} as you.`,
     actions: [
-      { label: 'Ask for review', busy: 'Posting…',
+      ...next.asks.map(ask => ({ label: ask.label, sends: `${ask.channel} ${ask.message}`, busy: 'Posting…',
         send: async () => {
-          const text = slackMarkdown(shown.message);
-          if (!text) return { error: 'Write a message to post.' };
+          const words = slackMarkdown(shown.message);
+          if (!words) return { error: 'Write a message to post.' };
           trackUsage('chat.slack-ask-post', 'Pop-up › Post review ask to Slack');
-          return postReviewAsk(next.url, next.channel, text);
+          return postReviewAsk(next.url, ask.channel, askMessage(ask, words));
         },
-        done: () => toast(`Asked for review of ${pr} in #${next.channel}`, { tone: 'success' }) },
+        done: () => toast(`Asked for review of ${pr} in #${ask.channel}`, { tone: 'success' }) })),
       seePr(next),
     ] };
 }
@@ -216,7 +323,7 @@ function mergePopup(shown) {
   const pr = prName(next.number);
   const base = offer.into || next.base;
   if (shown.confirming) {
-    return { title: `${label} ${pr}?`, detail: mergeWarning(base, base === next.base ? '' : next.base),
+    return { title: `${label} ${pr}?`, opens: null, detail: mergeWarning(base, base === next.base ? '' : next.base),
       actions: [
         { label, busy: 'Merging…',
           send: async () => {
@@ -235,25 +342,44 @@ function mergePopup(shown) {
 }
 
 const NEXT_POPUPS = { ask: askPopup, nudge: nudgePopup, merge: mergePopup };
-const popupFor = shown => (shown.next ? NEXT_POPUPS[shown.next.kind] : shown.review ? reviewPopup : pushPopup)(shown);
+const popupFor = shown => (shown.gate ? gatePopup : shown.next ? NEXT_POPUPS[shown.next.kind] : shown.review ? reviewPopup : pushPopup)(shown, draw);
+
+// What a press on the words opens: `opens`, or the run. The PR itself stands
+// in for a run that is not here, or is already open.
+function wordsOpen({ run, next }, opens = runHash(run)) {
+  if (!opens || (run.id && run.id !== openRunId())) return opens ? { open: opens } : null;
+  return next ? { href: next.url } : null;
+}
 
 // ---------- on screen ----------
 function draw(shown) {
-  const { title, tone = 'info', content = null, detail, actions: presses } = popupFor(shown);
-  // Once the work has gone, only why Orc refused is left, with nothing to press again.
-  const actions = shown.gone ? [{ label: 'Open run', open: runHash(shown.run) }] : presses;
+  const { title, tone = 'info', kind = 'prose', content = null, detail, field = null, toggle = null, description = shown.run.meta.title || shown.run.id, opens, actions: presses } = popupFor(shown);
+  // Once the work has gone, or may have been done, only why is left, with nothing to press again.
+  const over = shown.gone || shown.unsure;
+  const actions = shown.actions = over ? [shown.run.id ? { label: 'Open run', open: runHash(shown.run) } : seePr(shown.next)] : presses;
+  // A first button that now sends something else ignores a press meant for the
+  // last one, and so does any that asks somewhere else. Words just typed turn it on purpose.
+  const [lead] = actions;
+  const sends = [lead.label, ...actions.filter(action => action.sends).map(action => `${action.label} ${action.sends}`)].join('\n');
+  if (shown.sends && shown.sends !== sends && !lead.open && !lead.words) shown.turnedAt = Date.now();
+  shown.sends = sends;
+  const words = shown.pressed ? null : wordsOpen(shown, over ? undefined : opens);
+  // act() closes the card itself, so a press it ignores leaves it up.
+  const button = (action, current) => ({ href: action.href, dismiss: false, onClick: (_toast, event) => act(shown, current(), event) });
   const options = {
-    description: shown.run.meta.title || shown.run.id, content: shown.gone ? null : content, detail: shown.error || detail,
-    tone: shown.error ? 'error' : shown.pressed ? 'loading' : tone, kind: 'prose', duration: Infinity,
-    actions: actions.map(action => ({
+    description, open: words && button(words, () => words), content: over ? null : content, field: over ? null : field, detail: shown.error || detail,
+    toggle: over ? null : toggle && { ...toggle, disabled: Boolean(shown.pressed) },
+    tone: shown.error ? 'error' : shown.pressed ? 'loading' : tone, kind, duration: Infinity,
+    actions: actions.map((action, index) => ({
       label: shown.pressed === action.label ? action.busy : action.label, disabled: Boolean(shown.pressed),
-      href: action.href, dismiss: Boolean(action.open), onClick: (_toast, event) => act(shown, action, event),
+      ...button(action, () => shown.actions[index]),
     })),
   };
-  if (content) content.contentEditable = String(!shown.pressed);
-  const signature = JSON.stringify([title, options, shown.pressed]);
-  if (shown.toast && shown.signature === signature) return;
-  shown.signature = signature;
+  if (content?.dataset.slackEditor) content.contentEditable = String(!shown.pressed);
+  if (field) field.contentEditable = shown.pressed ? 'false' : 'plaintext-only';
+  const signature = JSON.stringify([title, options, words, shown.pressed]);
+  if (shown.toast && shown.signature === signature && shown.drawn === content) return;
+  Object.assign(shown, { signature, drawn: content });
   if (shown.toast) shown.toast.update({ title, ...options });
   else shown.toast = toast(title, { ...options, onDismiss: () => closedByHand(shown) });
 }
@@ -266,7 +392,12 @@ function act(shown, action, event) {
   // See PR takes Cancel's place, and is a link.
   if (settling) event.preventDefault();
   if (settling || action.href) return;
-  if (action.open) { location.hash = action.open; return; }
+  if (action.open) {
+    carryNote(shown);
+    location.hash = action.open;
+    shown.toast.dismiss();
+    return;
+  }
   if (!turns) { press(shown, action); return; }
   shown.confirming = action.confirm;
   shown.error = '';
@@ -278,14 +409,18 @@ function closedByHand(shown) {
   shown.toast = null;
   if (shown.pressed || showing.get(shown.key) !== shown) return;
   showing.delete(shown.key);
-  remember([shown.key]);
+  if (shown.gate) forgetNote(shown.slot);
+  remember(closes(shown));
   // What this one was holding back comes now.
   sync();
 }
 
-function leave(shown) {
+function leave(shown, follow) {
+  if (shown.run.id === openRunId()) carryNote(shown);
   showing.delete(shown.key);
-  shown.toast?.dismiss();
+  if (!shown.toast) return;
+  if (follow) follow(shown.toast);
+  else shown.toast.dismiss();
 }
 
 // Sends one press. Its button says so at once, and the others stop until Orc
@@ -294,48 +429,73 @@ async function press(shown, action) {
   shown.pressed = action.label;
   shown.error = '';
   draw(shown);
-  const result = await action.send();
+  const result = await action.send().catch(error => ({ error: error.message }));
   shown.pressed = '';
-  if (result.error && !result.page) {
-    shown.error = result.error;
+  if (result.cancelled || result.error) {
+    shown.error = result.error || '';
+    shown.unsure = Boolean(result.unsure);
     shown.confirming = false;
     // The run may have moved on while the press was out.
     sync();
     return;
   }
-  leave(shown);
-  remember([shown.key]);
-  action.done(result);
+  leave(shown, action.follow);
+  remember(closes(shown));
+  action.done?.(result);
+  // Two builds ready is one now, and its buttons say so.
+  sync();
 }
 
 function sync() {
   if (!runsLoaded || !settledKnown) return;
   const on = window.ORC_REVIEW_PROMPTS !== false;
-  if (!closed) remember(runs.flatMap(run => [...roundOf(run), ...nextOf(run)]).map(({ key }) => key));
-  const waiting = on ? runs.flatMap(stillOpen) : [];
+  if (!closed || !gatesSeen) {
+    const quiet = [...(closed ? [] : runs.flatMap(run => [...commentsOf(run), ...roundOf(run), ...nextOf(run)])),
+      ...(gatesSeen ? [] : runs.filter(run => !isSettledByHand(run.id)).flatMap(gateOf))];
+    gatesSeen = true;
+    remember(quiet.flatMap(closes));
+  }
+  // An alert's ask is the newest news. Its run finds the same one a little later.
+  const waiting = on ? [...alertedAsks(), ...runs.flatMap(stillOpen)] : [];
+  forgetGates(new Set(waiting.map(prompt => prompt.slot)));
   const now = Date.now();
   const wanted = new Map();
   let next = Infinity;
   // The newest run is first in the list and last to pop up, which puts it in front.
   for (const prompt of waiting.reverse()) {
-    if (isSettledByHand(prompt.run.id)) continue;
+    if (isSettledByHand(prompt.run.id) || attentionDeferred(prompt.run.meta)) continue;
     const at = dueAt(prompt, now);
+    // Ready to ship lists these itself. The ones not looked at come back after it.
+    if (prompt.gate === 'ship' && openRunId() === 'ready') continue;
     if (at > now) next = Math.min(next, at);
-    else if (prompt.run.id !== openRunId()) {
+    else if (prompt.run.id !== openRunId() || alerted.has(prompt.key)) {
       if (readyToShow(prompt)) wanted.set(prompt.key, prompt);
-    } else if (document.hasFocus()) remember([prompt.key]);
+    } else if (document.hasFocus()) remember(closes(prompt));
   }
+  countReady([...wanted.values()].filter(({ gate }) => gate === 'ship').length);
   for (const [key, shown] of showing) {
     if (wanted.has(key) || shown.pressed) continue;
+    // Refused because the run has something newer, which now takes its place.
+    const newer = shown.gate && [...wanted.values()].find(prompt => prompt.slot === shown.slot);
+    if (newer) {
+      showing.delete(key);
+      shown.unsure = false;
+      shown.turnedAt = now;
+      showing.set(newer.key, shown);
+      continue;
+    }
     // Why Orc refused stays to be read, though the work may since have gone.
     const { id } = shown.run;
-    if (!on || !shown.error || closed.has(key) || id === openRunId() || isSettledByHand(id)) leave(shown);
+    if (!on || !shown.error || isClosed(shown) || [id, 'ready'].includes(openRunId()) || isSettledByHand(id) || attentionDeferred(shown.run.meta)) leave(shown);
     else {
       shown.gone = true;
       draw(shown);
     }
   }
+  // A press still out keeps its card, and what is newer takes it over once Orc answers.
+  const pressed = new Map([...showing.values()].filter(shown => shown.gate && shown.pressed).map(shown => [shown.slot, shown.key]));
   for (const [key, prompt] of wanted) {
+    if ((pressed.get(prompt.slot) ?? key) !== key) continue;
     const shown = showing.get(key) || { pressed: '', error: '', toast: null };
     showing.set(key, Object.assign(shown, prompt, { gone: false }));
     if (!shown.pressed) draw(shown);
@@ -345,11 +505,19 @@ function sync() {
 }
 
 export function startReviewPrompts() {
-  for (const name of ['orc:runs', 'orc:settled-changed']) document.addEventListener(name, sync);
-  for (const name of ['hashchange', 'focus', 'orc-config-changed']) window.addEventListener(name, sync);
+  // They wait for the plugin's word that their PR still does.
+  for (const { runId, next, quote } of savedAsks()) {
+    const run = { id: runId || '', meta: {} };
+    alerted.set(askKey(next, run), { run, next, quote, restored: true });
+  }
+  for (const name of ['orc:runs', 'orc:settled-changed', 'orc:run-changed']) document.addEventListener(name, sync);
+  document.addEventListener('orc:review-ask', takeAlert);
+  for (const name of ['focus', 'orc-config-changed', 'orc-ship-choice-changed']) window.addEventListener(name, rereadGates);
+  for (const name of ['hashchange', 'focus', 'orc-config-changed', 'orc-ship-choice-changed']) window.addEventListener(name, sync);
   window.addEventListener('storage', event => {
     if (event.key !== CLOSED_STORE) return;
     closed = savedClosed() || closed;
+    gatesSeen ||= Boolean(saved()?.gates);
     sync();
   });
   // A run settled from another device must not pop up before its mark is read.

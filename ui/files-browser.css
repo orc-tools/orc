@@ -1,14 +1,18 @@
+  #run-panel-files { container-type: inline-size; }
   #run-files-bar {
     display: flex; align-items: center; gap: 6px; min-height: 49px; padding: 6px 8px 6px 14px;
     box-sizing: border-box; border-bottom: 1px solid var(--border); background: var(--panel);
   }
+  #run-files-location { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; }
   #run-files-crumb {
-    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     direction: rtl; text-align: left; font-size: 12px; color: var(--muted-strong);
   }
+  #run-files-copy { flex: none; }
+  #run-files-copy:not([state])::part(button) { width: 28px; height: 28px; padding: 0; }
   #run-files-search { flex: 1 1 140px; min-width: 0; }
   #run-files-search[hidden], #run-files-search-toggle[hidden] { display: none; }
-  #run-files-bar.searching #run-files-crumb { display: none; }
+  #run-files-bar.searching #run-files-location { display: none; }
   #run-files-preview[hidden] { display: none; }
   .file-markdown { border: 0; border-radius: 0; padding: 20px 20px 48px; min-height: 0; }
   .file-markdown:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -17,7 +21,8 @@
   #run-panel-files.showing-file #run-files-search,
   #run-panel-files.showing-file #run-files-search-toggle,
   #run-panel-files.showing-file #run-files-refresh { display: none; }
-  #run-panel-files.showing-file #run-files-crumb { flex: 1 1 auto; color: var(--heading); }
+  #run-panel-files.showing-file #run-files-crumb { display: flex; direction: ltr; font-family: var(--orc-font-mono); }
+  #run-files-crumb .diff-dir { direction: rtl; }
   .files-tree { list-style: none; margin: 0; padding: 0; }
   #run-files-body > .files-tree { padding: 4px 0 12px; }
   .files-row {
@@ -60,28 +65,56 @@
 
 #run-files-body { flex: 1; min-height: 0; overflow: auto; }
 #run-files-action { max-width: 150px; min-width: 85px; }
-@media (max-width: 520px) {
+/* The docked panel can be as narrow as a phone even on a wide screen. */
+@container (max-width: 520px) {
   #run-files-bar { flex-wrap: wrap; }
-  #run-files-crumb { flex-basis: 0; }
   #run-files-bar::after { content: ''; flex-basis: 100%; order: 0; }
+  #run-files-bar orc-icon-button:not(#run-files-remote) { order: 1; }
   #run-files-action { order: 1; flex: 1 1 0; max-width: none; }
   #run-files-open-go { order: 2; }
   #run-files-action[hidden] + #run-files-open-go { flex: 1; }
 }
 
+/* Give the editor actions' space to search until the keyboard closes. An empty
+   search blurs before the tap lands, so restoring them on blur moves the file. */
+:root[data-phone-keyboard] #run-files-bar::after,
+:root[data-phone-keyboard] #run-files-bar orc-icon-button:not(#run-files-remote),
+:root[data-phone-keyboard] #run-files-action,
+:root[data-phone-keyboard] #run-files-open-go { display: none; }
+
 @media (max-width: 720px) { #run-files-bar { padding-inline: 16px; } }
-@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 700px), (pointer: coarse) {
   #run-files-bar { flex-shrink: 0; }
-  #run-files-bar orc-icon-button::part(button), #run-files-open-go::part(button),
+  #run-files-bar orc-icon-button::part(button), #run-files-open-go::part(button), #run-files-copy::part(button),
   #run-files-action::part(trigger), #run-files-search::part(input) { min-width: 44px; min-height: 44px; }
+  #run-files-search::part(field) { height: auto; }
   #run-files-search::part(input) { font-size: 16px; }
   .files-row {
     min-height: 44px; padding-inline: min(25%, calc(16px + var(--files-depth, 0) * 14px)) 16px;
     font-size: 14px;
   }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .files-row > span:not(.files-chevron-space):not(.files-dir), .files-row .files-dir {
     white-space: normal; overflow-wrap: anywhere; direction: ltr;
   }
   .files-row:has(.files-dir) { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 2px 6px; padding-block: 6px; }
   .files-row .files-dir { grid-column: 2; margin: 0; padding: 0; }
+}
+
+/* A phone keyboard in landscape can leave just 101px. Share one row between the
+   tabs, search (or Back) and Close so a whole match fits in the next. */
+@media (max-width: 700px) and (orientation: landscape),
+       (max-height: 500px) and (pointer: coarse) and (orientation: landscape) {
+  :root[data-phone-keyboard] #run-diff:not([hidden]):has(#run-panel-files:not([hidden])) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+    background: var(--panel);
+  }
+  :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-panel-head,
+  :root[data-phone-keyboard] #run-panel-files:not([hidden]) { display: contents; }
+  :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-panel-tabs { margin: 0 0 0 5px; }
+  :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-diff-close { align-self: center; margin-right: 8px; }
+  :root[data-phone-keyboard] #run-files-bar { grid-area: 1 / 2; padding: 2px 6px; border: 0; }
+  :root[data-phone-keyboard] #run-files-body { grid-column: 1 / -1; border-top: 1px solid var(--border); background: var(--bg); }
+  :root[data-phone-keyboard] #run-files-body > .files-tree { padding-block: 2px; }
 }

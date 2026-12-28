@@ -1,5 +1,4 @@
 import collections
-import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -11,7 +10,10 @@ import threading
 
 import headless_session
 import headless_transcript
+import model_defaults
 import model_prices
+import sqlite_cache
+import swarm_board
 import token_usage
 
 # Antigravity's own record of each conversation. It keeps growing while the
@@ -186,113 +188,7 @@ _RAW_TAILER = _JsonlTailCache(_RAW_CACHE_MAX)
 _BOARD_TAILER = _JsonlTailCache(_BOARD_CACHE_MAX)
 
 
-class _ConversationChildrenCache:
-    """Reuses one read-only SQLite connection to conversation_summaries.db and
-    invalidates cached child lookups via PRAGMA data_version."""
-
-    def __init__(self, max_entries=128):
-        self._max = max_entries
-        self._lock = threading.Lock()
-        self._conn = None
-        self._file_id = None
-        self._data_version = None
-        self._has_summaries = False
-        self._has_parents = False
-        self._rows = collections.OrderedDict()
-
-    def _close_locked(self):
-        if self._conn is not None:
-            with contextlib.suppress(sqlite3.Error):
-                self._conn.close()
-        self._conn = None
-        self._file_id = None
-        self._data_version = None
-        self._has_summaries = False
-        self._has_parents = False
-        self._rows.clear()
-
-    def _refresh_tables_locked(self):
-        tables = {row[0] for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        self._has_summaries = 'conversation_summaries' in tables
-        self._has_parents = 'conversation_parents' in tables
-
-    def get(self, db_path, parent_id):
-        try:
-            st = os.stat(db_path)
-        except OSError:
-            with self._lock:
-                self._close_locked()
-            return []
-        file_id = (str(db_path), st.st_dev, st.st_ino)
-        with self._lock:
-            try:
-                if self._conn is None or self._file_id != file_id:
-                    self._close_locked()
-                    self._conn = sqlite3.connect(
-                        db_path.as_uri() + '?mode=ro', uri=True, timeout=0.1, check_same_thread=False)
-                    self._file_id = file_id
-                    self._refresh_tables_locked()
-                version = self._conn.execute("PRAGMA data_version").fetchone()[0]
-                if version != self._data_version:
-                    self._rows.clear()
-                    self._data_version = version
-                    self._refresh_tables_locked()
-                if not self._has_summaries:
-                    return []
-                cached = self._rows.get(parent_id)
-                if cached is not None:
-                    self._rows.move_to_end(parent_id)
-                    return [dict(row) for row in cached]
-                if self._has_parents:
-                    query = """
-                        WITH RECURSIVE children(id) AS (
-                            SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
-                            UNION
-                            SELECT conversation_id FROM conversation_parents WHERE parent_id = ?
-                            UNION
-                            SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
-                            UNION
-                            SELECT p.conversation_id FROM conversation_parents p JOIN children c ON p.parent_id = c.id
-                            LIMIT 128
-                        )
-                        SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
-                        FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
-                        WHERE s.conversation_id != ?
-                    """
-                    raw_rows = self._conn.execute(query, (parent_id, parent_id, parent_id)).fetchall()
-                else:
-                    query = """
-                        WITH RECURSIVE children(id) AS (
-                            SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?
-                            UNION
-                            SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
-                            LIMIT 128
-                        )
-                        SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
-                        FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
-                        WHERE s.conversation_id != ?
-                    """
-                    raw_rows = self._conn.execute(query, (parent_id, parent_id)).fetchall()
-                result = [{
-                    'id': row[0],
-                    'agentName': row[1] or '',
-                    'title': row[2] or '',
-                    'status': row[3] or '',
-                    'notFullyIdle': bool(row[4]),
-                    'killed': bool(row[5]),
-                    'updatedAt': _iso_stamp(row[6]),
-                } for row in raw_rows if isinstance(row[0], str) and CONVERSATION.fullmatch(row[0])]
-                self._rows[parent_id] = result
-                self._rows.move_to_end(parent_id)
-                while len(self._rows) > self._max:
-                    self._rows.popitem(last=False)
-                return [dict(row) for row in result]
-            except (OSError, sqlite3.Error):
-                self._close_locked()
-                return []
-
-
-_CHILDREN_DB = _ConversationChildrenCache()
+_CHILDREN_DB = sqlite_cache.ReadCache()
 
 
 def split_model(raw):
@@ -597,6 +493,269 @@ def _read_swarm_board(swarm_dir):
     return _BOARD_TAILER.read(swarm_dir / 'board.jsonl')
 
 
+def _read_swarm_plan(swarm_dir):
+    if swarm_dir is None:
+        return None
+    path = swarm_dir / 'plan.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='replace'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_narrator_view(members):
+    if not isinstance(members, dict):
+        return None
+    for name, member in members.items():
+        if not isinstance(member, dict):
+            continue
+        if _swarm_role(name, member) != 'narrator' and not str(name).startswith('narrator'):
+            continue
+        cid = member.get('conversation_id')
+        if not (isinstance(cid, str) and CONVERSATION.fullmatch(cid)):
+            continue
+        try:
+            root = BRAIN.resolve()
+            path = (BRAIN / cid / 'swarm_view' / 'view.json').resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding='utf-8', errors='replace'))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _run_conversation_id(run_dir):
+    path = raw_transcript(run_dir)
+    try:
+        records = [json.loads(line) for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines() if line.strip()]
+    except (OSError, ValueError):
+        records = []
+    cid = _conversation_id(records)
+    if cid:
+        return cid
+    headless_dir = Path(run_dir) / '.headless'
+    if headless_dir.is_dir():
+        for turn_log in sorted(headless_dir.glob('turn-*.jsonl'), reverse=True):
+            cid = _turn_conversation(str(turn_log))
+            if cid:
+                return cid
+    return None
+
+
+def native_swarm_media_roots(run_dir):
+    """Allowed brain roots for flagged screenshots from a native Gemini swarm."""
+    cid = _run_conversation_id(run_dir)
+    if not cid:
+        return []
+    roots = []
+    try:
+        brain_root = BRAIN.resolve()
+    except OSError:
+        return []
+    parent_dir = (BRAIN / cid).resolve()
+    if parent_dir.is_relative_to(brain_root) and parent_dir.is_dir():
+        roots.append(parent_dir)
+    roster = _read_swarm_roster(_brain_swarm_dir(cid))
+    for member in (roster or {}).get('members', {}).values():
+        if not isinstance(member, dict):
+            continue
+        mcid = member.get('conversation_id')
+        if isinstance(mcid, str) and CONVERSATION.fullmatch(mcid):
+            mdir = (BRAIN / mcid).resolve()
+            if mdir.is_relative_to(brain_root) and mdir.is_dir() and mdir not in roots:
+                roots.append(mdir)
+    return roots
+
+
+def native_swarm_snapshot(run_dir, coordinator_meta=None, *, now=None):
+    """Build an Orc Swarm board + Overview snapshot from Antigravity's native swarm files."""
+    cid = _run_conversation_id(run_dir)
+    if not cid:
+        return None
+    swarm_dir = _brain_swarm_dir(cid)
+    roster = _read_swarm_roster(swarm_dir)
+    if not roster or not roster.get('members'):
+        return None
+
+    meta = coordinator_meta if isinstance(coordinator_meta, dict) else {}
+    board_raw = _read_swarm_board(swarm_dir)
+    raw_members = roster['members']
+    db_rows = {row['id']: row for row in conversation_children(cid)}
+
+    coord_state = 'working' if meta.get('status') == 'running' else (
+        'done' if meta.get('status') in ('complete', 'settled', 'merged') else 'waiting'
+    )
+    members = [{
+        'id': 'coordinator',
+        'handle': 'coordinator',
+        'name': 'Coordinator',
+        'role': 'coordinator',
+        'isCoordinator': True,
+        'agent': 'gemini',
+        'model': model_defaults.recorded(meta),
+        'effort': meta.get('launchEffort'),
+        'state': coord_state,
+        'runId': meta.get('runId'),
+        'task': roster.get('title') or meta.get('title') or '',
+        'files': [],
+    }]
+    counts = {'working': 0, 'waiting': 0, 'done': 0, 'failed': 0}
+
+    for name, m in raw_members.items():
+        if not isinstance(m, dict) or name == 'coordinator' or _swarm_role(name, m) == 'coordinator' or m.get('conversation_id') == cid:
+            continue
+        mcid = m.get('conversation_id')
+        mcid = mcid if isinstance(mcid, str) and CONVERSATION.fullmatch(mcid) else None
+        db_row = db_rows.get(mcid) if mcid else None
+        records = _read_brain_records(brain_log(mcid)) if mcid else []
+        is_killed = bool(m.get('killed') or (db_row and db_row.get('killed')))
+        turn_state = _swarm_turn_ended(records) if records else None
+        if is_killed:
+            bucket, raw_state = 'failed', 'interrupted'
+        elif turn_state == 'error':
+            bucket, raw_state = 'failed', 'error'
+        elif turn_state == 'idle':
+            bucket, raw_state = 'done', 'completed'
+        elif not records and (m.get('wake_mode') in ('mentions', 'anything') or (db_row and db_row.get('status') == 'CASCADE_RUN_STATUS_IDLE' and not db_row.get('notFullyIdle'))):
+            bucket, raw_state = 'waiting', 'waiting'
+        else:
+            bucket, raw_state = 'working', 'running'
+        counts[bucket] += 1
+        model_id, effort = split_model(m.get('model'))
+        handle = swarm_board.normalize_handle(name) or name
+        members.append({
+            'id': mcid or ('swarm:' + handle),
+            'handle': handle,
+            'name': '@' + handle,
+            'role': _swarm_role(name, m),
+            'isCoordinator': False,
+            'agent': 'gemini',
+            'model': model_id or '',
+            'effort': effort,
+            'state': bucket,
+            'rawState': raw_state,
+            'title': '',
+            'task': '',
+            'files': [],
+            **({'conversationId': mcid} if mcid else {}),
+            **({'updatedAt': db_row.get('updatedAt')} if db_row and db_row.get('updatedAt') else {}),
+        })
+
+    member_by_handle = {m['handle']: m for m in members if not m['isCoordinator']}
+    posts = []
+    for idx, msg in enumerate(board_raw, 1):
+        if not isinstance(msg, dict) or msg.get('control'):
+            continue
+        text = msg.get('text')
+        if not isinstance(text, str) or not text.strip():
+            continue
+        author = swarm_board.normalize_handle(str(msg.get('agent') or '')) or 'coordinator'
+        seq = msg.get('seq') if type(msg.get('seq')) is int else idx
+        created_at = _board_time_iso(msg.get('time'))
+        mentions = swarm_board.extract_mentions(text)
+        kind = 'blocker' if '[stall]' in text.lower() or '[blocked]' in text.lower() else (
+            'handoff' if '[done]' in text.lower() else 'message'
+        )
+        post = {
+            'id': f'native-{seq}',
+            'seq': seq,
+            'author': author,
+            'kind': kind,
+            'text': text.strip(),
+            'mentions': mentions,
+            **({'createdAt': created_at} if created_at else {}),
+        }
+        posts.append(post)
+        for target in mentions:
+            if target in member_by_handle and not member_by_handle[target]['task'] and author == 'coordinator':
+                member_by_handle[target]['task'] = swarm_board.fit_text(_strip_mention_prefix(text), 240)
+
+    plan_raw = _read_swarm_plan(swarm_dir)
+    view_raw = _read_narrator_view(raw_members)
+    plan_for_overview = None
+    native_attention = None
+    if view_raw or plan_raw:
+        src = view_raw or plan_raw
+        goal = src.get('goal') if isinstance(src.get('goal'), dict) else None
+        if not goal and isinstance((view_raw or {}).get('headline'), str):
+            goal = {'title': roster.get('title') or meta.get('title') or 'Swarm', 'line': view_raw['headline']}
+        if not goal and roster.get('title'):
+            goal = {'title': roster['title'], 'line': ''}
+        phase_obj = (view_raw or {}).get('phase')
+        phase_label = phase_obj.get('label') if isinstance(phase_obj, dict) else (phase_obj if isinstance(phase_obj, str) else None)
+        threads_in = (view_raw or {}).get('threads') or (plan_raw or {}).get('threads') or ()
+        workstreams = {w.get('id'): w for w in ((view_raw or {}).get('workstreams') or ()) if isinstance(w, dict) and w.get('id')}
+        mapped_threads = []
+        for t in threads_in:
+            if not isinstance(t, dict) or not t.get('title'):
+                continue
+            owners = []
+            steps_done = 0
+            steps_total = 0
+            for ws_id in t.get('workstreams') or ():
+                ws = workstreams.get(ws_id) or {}
+                for o in ws.get('owners') or ():
+                    h = swarm_board.normalize_handle(str(o))
+                    if h and h not in owners:
+                        owners.append(h)
+                prog = ws.get('progress')
+                if isinstance(prog, dict) and type(prog.get('total')) is int and prog['total'] > 0:
+                    steps_done += int(prog.get('done') or 0)
+                    steps_total += int(prog['total'])
+            for o in t.get('tasks') or t.get('owners') or ():
+                h = swarm_board.normalize_handle(str(o))
+                if h and h not in owners:
+                    owners.append(h)
+            mapped_threads.append({
+                'id': t.get('id') or t['title'],
+                'title': t['title'],
+                'goal': t.get('goal') or '',
+                'now': t.get('now') or '',
+                'owners': owners,
+                **({'stepsDone': steps_done, 'stepsTotal': steps_total} if steps_total > 0 else {}),
+            })
+        plan_for_overview = {
+            'goal': goal,
+            'phase': phase_label,
+            'threads': mapped_threads,
+            **({'reel': view_raw['reel']} if isinstance((view_raw or {}).get('reel'), dict) else {}),
+        }
+        if isinstance((view_raw or {}).get('attention'), list):
+            native_attention = view_raw['attention']
+
+    overview = swarm_board.build_overview(
+        run_dir,
+        members,
+        posts,
+        [],
+        coordinator_meta=meta,
+        plan=plan_for_overview,
+        now=now,
+        native_attention=native_attention,
+    )
+    latest = ''
+    if posts:
+        last = posts[-1]
+        prefix = 'Coordinator' if last['author'] == 'coordinator' else '@' + last['author']
+        latest = swarm_board.fit_text(f"{prefix}: {last['text']}", 160)
+    return {
+        'profile': 'Antigravity Swarm',
+        'nativeSwarm': True,
+        'title': roster.get('title') or meta.get('title') or '',
+        'progress': counts,
+        'members': members,
+        'posts': posts,
+        'blockers': [],
+        'handoffs': [],
+        'latest': latest,
+        'overview': overview,
+    }
+
+
 def _swarm_role(name, member):
     raw = _object(member).get('role')
     if isinstance(raw, str) and raw.strip() and raw.strip() != 'worker':
@@ -673,7 +832,44 @@ def conversation_children(parent_id):
     if not isinstance(parent_id, str) or not CONVERSATION.fullmatch(parent_id):
         return []
     db = BRAIN.parent / 'conversation_summaries.db'
-    return _CHILDREN_DB.get(db, parent_id)
+    try:
+        rows = _CHILDREN_DB.read(db, parent_id, lambda conn: _read_children(conn, parent_id))
+        return [dict(row) for row in rows]
+    except (OSError, sqlite3.Error):
+        return []
+
+
+def _read_children(conn, parent_id):
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'conversation_summaries' not in tables:
+        return []
+    # Older databases record a single parent in the summary itself.
+    other_parents = 'conversation_parents' in tables
+    direct = 'UNION SELECT conversation_id FROM conversation_parents WHERE parent_id = :parent' if other_parents else ''
+    nested = ('UNION SELECT p.conversation_id FROM conversation_parents p JOIN children c ON p.parent_id = c.id'
+              if other_parents else '')
+    rows = conn.execute(f"""
+        WITH RECURSIVE children(id) AS (
+            SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = :parent
+            {direct}
+            UNION
+            SELECT s.conversation_id FROM conversation_summaries s JOIN children c ON s.parent_conversation_id = c.id
+            {nested}
+            LIMIT 128
+        )
+        SELECT s.conversation_id, s.agent_name, s.title, s.status, s.not_fully_idle, s.killed, s.last_modified_time
+        FROM conversation_summaries s JOIN children c ON s.conversation_id = c.id
+        WHERE s.conversation_id != :parent
+    """, {"parent": parent_id})
+    return [{
+        'id': row[0],
+        'agentName': row[1] or '',
+        'title': row[2] or '',
+        'status': row[3] or '',
+        'notFullyIdle': bool(row[4]),
+        'killed': bool(row[5]),
+        'updatedAt': _iso_stamp(row[6]),
+    } for row in rows if isinstance(row[0], str) and CONVERSATION.fullmatch(row[0])]
 
 
 def _planner_tokens(record):

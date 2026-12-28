@@ -2,6 +2,7 @@
 """Install and manage trusted Orc application plugins (not harness plugins)."""
 
 import argparse
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -64,6 +65,7 @@ def scaffold_theme(folder, registry, *, identifier=None, name=None, description=
                 'description': blurb,
                 'css': 'theme.css',
                 'favicon': 'favicon.svg',
+                'added': date.today().isoformat(),
                 'announce': {
                     'on': '%s mode on' % label,
                     'off': '%s mode off' % label,
@@ -151,6 +153,7 @@ def scaffold_theme(folder, registry, *, identifier=None, name=None, description=
             'orc-app-plugin check ' + str(target),
             'orc-app-plugin link ' + str(target),
             'orc-shot agent --theme ' + str(target),
+            'orc-shot theme-pictures --theme ' + str(target),
         ],
     }
 
@@ -202,7 +205,25 @@ def main():
     setup = commands.add_parser('setup')
     setup.add_argument('--plugins', default='', help='comma-separated optional bundled ids; empty means required only')
     setup.add_argument('--include-themes', action='store_true', help='include all public themes on first install')
+    sync = commands.add_parser('sync', help='manage the local desktop’s shared plugin list')
+    actions = sync.add_subparsers(dest='operation', required=True)
+    for name in ('preview', 'status', 'pause', 'retry'):
+        actions.add_parser(name)
+    enable = actions.add_parser('enable')
+    enable.add_argument('--members', nargs='+', required=True, help='verified enrollment codes from preview, in the same order everywhere')
+    enable.add_argument('--only', action='append', default=[], help='keep this installed plugin only here')
+    resolve = actions.add_parser('resolve')
+    resolve.add_argument('key')
+    resolve.add_argument('choice', choices=('shared', 'local'))
     args = parser.parse_args()
+    if args.action == 'sync':
+        if args.home != Path.home() or args.expected_revision is not None:
+            parser.error('sync manages only the running local desktop')
+        import orc_client
+        data = {k: v for k, v in vars(args).items() if k in ('members', 'only', 'key', 'choice')}
+        data['action'] = args.operation
+        print(json.dumps(orc_client.call('orc-app-plugin', '/api/connect/plugin-list', data), indent=2))
+        return
     if args.action == 'check':
         report = theme_surface.check_package(args.path)
         if args.json:

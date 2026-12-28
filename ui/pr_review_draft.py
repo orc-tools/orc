@@ -7,11 +7,14 @@ A flag-mode `/orc-review` of someone else's PR (skills/orc-review,
      "pr": "https://github.com/<owner>/<repo>/pull/<n>",
      "author": "tyrell", "authorName": "Tyrell Wellick",
      "commit": "<reviewed head sha>",
+     "purpose": "Stops a customer converting E Coin more than 30 times an hour.",
      "verdict": "Not safe to merge.",
      "recommended": "REQUEST_CHANGES" | "COMMENT" | "APPROVE",
      "suggestedNote": "Couple of things, see comments",
      "comments": [{"id": "limit-reset", "header": "Limit resets on deploy",
                    "finding": "The bucket lives in process memory ...",
+                   "fix": "Keep the count in Redis.",
+                   "proof": {"kind": "ran" | "read", "text": "30 conversions, a restart, ..."},
                    "path": "app/limits/ecoin.rb", "line": 42,
                    "diffHunk": "...", "url": "https://github.com/...",
                    "body": "Orc's drafted line comment",
@@ -30,6 +33,11 @@ lines it is on, as GitHub will: the note and each kept comment with Edit,
 dropped ones with Put back, and the same post buttons. Nothing reaches GitHub until one of those is pressed, which runs
 `bin/orc-pr-review post` (`post`): one review, as the user, from `gh`. A
 failed post leaves the draft as it was.
+
+`purpose`, `fix` and `proof` are for the reader only: the cards say what the PR
+is for, and each comment's problem, proposed fix and proof. They never enter a
+comment's `body` or the posted review. A draft from before them has none, and
+shows as it did.
 
 The overall `note` is the user's own and starts empty, so a review posts
 without one unless they add it. Orc's drafted note is `suggestedNote`: the card
@@ -147,6 +155,20 @@ def _finding(value, cid):
     return "" if finding == cid else finding
 
 
+PROOF_KINDS = ("ran", "read")
+
+
+def _proof(value):
+    """How Orc knows: it "ran" something, or only "read" the code."""
+    if not isinstance(value, dict) or value.get("kind") not in PROOF_KINDS:
+        return None
+    text = _text(value.get("text"))
+    # "Orc ran it" with nothing to show for it is not proof.
+    if value["kind"] == "ran" and not text:
+        return None
+    return {"kind": value["kind"], "text": text}
+
+
 def _comment(raw, index):
     if not isinstance(raw, dict):
         raise DraftError("comment %d is not an object" % (index + 1))
@@ -163,6 +185,8 @@ def _comment(raw, index):
         "source": QA_SOURCE if raw.get("source") == QA_SOURCE else "orc",
         "header": _text(raw.get("header")) or "Finding %d" % (index + 1),
         "finding": _finding(raw.get("finding"), cid),
+        "fix": _text(raw.get("fix")),
+        "proof": _proof(raw.get("proof")),
         "path": _text(raw.get("path")),
         "line": line,
         "diffHunk": "\n".join(str(raw.get("diffHunk") or "").rstrip().splitlines()[-HUNK_LINES:]),
@@ -209,6 +233,7 @@ def load(run_dir):
         "author": _text(raw.get("author")),
         "authorName": _text(raw.get("authorName")),
         "commit": _text(raw.get("commit")),
+        "purpose": " ".join(_text(raw.get("purpose")).split()),
         "verdict": _text(raw.get("verdict")),
         "recommended": recommended,
         "note": _text(raw.get("note")),
@@ -222,6 +247,29 @@ def load(run_dir):
         "posted": posted,
         "lastError": raw.get("lastError") if isinstance(raw.get("lastError"), dict) else None,
     }
+
+
+def unexplained(draft):
+    """What a draft Orc just wrote still leaves the reader asking, as one
+    message a line: `orc-pr-review check` sends these back to the review."""
+    problems = []
+    if not draft["purpose"]:
+        problems.append("`purpose` is missing: say in one line what the PR is for")
+    raw = {item.get("id"): item for item in draft["raw"].get("comments") or [] if isinstance(item, dict)}
+    for comment in draft["comments"]:
+        if comment["source"] == QA_SOURCE:
+            continue
+        if not comment["fix"]:
+            problems.append("%s has no `fix`: the smallest change that solves it" % comment["id"])
+        if comment["proof"]:
+            continue
+        proof = raw[comment["id"]].get("proof")
+        if isinstance(proof, dict) and proof.get("kind") == "ran":
+            problems.append("%s says Orc ran it: `proof.text` must say what ran and what came out"
+                            % comment["id"])
+        else:
+            problems.append("%s has no `proof`: `kind` is \"ran\" or \"read\"" % comment["id"])
+    return problems
 
 
 def applies(meta):
@@ -269,6 +317,7 @@ def question_schema(draft):
             "prompt": "What should happen to it",
             "comment": {"author": "Your QA" if qa else "Orc", "path": comment["path"], "line": comment["line"],
                         "url": comment["url"], "body": comment["finding"] or comment["header"],
+                        "fix": comment["fix"], "proof": comment["proof"],
                         "diffHunk": comment["diffHunk"]},
             "draft": {"label": "Comment on this line" if comment["line"] else "Comment",
                       "body": comment["body"],
@@ -502,12 +551,12 @@ def card_model(run_dir, meta):
         "digest": draft["digest"], "pr": draft["pr"], "round": draft["round"],
         "number": int(PR_URL.fullmatch(draft["pr"]).group(3)),
         "author": draft["author"], "authorName": draft["authorName"],
-        "verdict": draft["verdict"], "recommended": draft["recommended"],
+        "purpose": draft["purpose"], "verdict": draft["verdict"], "recommended": draft["recommended"],
         "note": draft["note"], "noteImages": draft["noteImages"],
         "suggestedNote": draft["suggestedNote"], "state": draft["state"], "posted": draft["posted"],
         "lastError": draft["lastError"],
         "comments": [{key: comment[key] for key in
-                      ("id", "header", "finding", "path", "line", "diffHunk", "url", "body", "images", "kept")}
+                      ("id", "header", "finding", "fix", "proof", "path", "line", "diffHunk", "url", "body", "images", "kept")}
                      for comment in draft["comments"]],
     }
 

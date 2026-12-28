@@ -131,7 +131,8 @@ def act(key, server: dict, data: dict, *, client_info: dict | None = None,
     the server has no live connection under ``key``. A JSON-RPC error is a 200
     with `ok: false`: it is the server's answer, and the inspector shows it
     like a result. A transport failure is a 502 carrying `auth` and the
-    server's sign-in `challenge` when it wants one."""
+    server's sign-in `challenge` when it wants one, and `unanswered` when a
+    tool may have run all the same."""
     SESSIONS.sweep()
     action = data.get("action")
     if action not in ACTIONS:
@@ -155,7 +156,7 @@ def act(key, server: dict, data: dict, *, client_info: dict | None = None,
     except BadRequest as exc:
         return 400, {"error": str(exc)}
     started = time.monotonic()
-    conn = None
+    conn, called = None, False
     try:
         conn = SESSIONS.connect(key, server["url"], server.get("headers") or {},
                                 fresh=action == "connect" and data.get("fresh") is True,
@@ -168,8 +169,9 @@ def act(key, server: dict, data: dict, *, client_info: dict | None = None,
             if data["what"] == "tools":
                 _remember_tools(key, reply["items"])
         elif action == "call":
+            headers, called = _tool_headers(key, conn, name, arguments), True
             reply = conn.request("tools/call", {"name": name, "arguments": arguments, "_meta": dict(LOGS)},
-                                 timeout=CALL_TIMEOUT, headers=_tool_headers(key, conn, name, arguments))
+                                 timeout=CALL_TIMEOUT, headers=headers)
         elif action == "read":
             reply = conn.request("resources/read", {"uri": uri, "_meta": dict(LOGS)}, timeout=LIST_TIMEOUT)
         else:
@@ -181,4 +183,4 @@ def act(key, server: dict, data: dict, *, client_info: dict | None = None,
                      "ms": (time.monotonic() - started) * 1000, "connection": connection(conn)}
     except mcp_client.TransportError as exc:
         return 502, {"error": str(exc), "auth": exc.auth, "challenge": exc.challenge, "timeout": exc.timeout,
-                     "connection": connection(conn)}
+                     "unanswered": called and exc.unanswered, "connection": connection(conn)}

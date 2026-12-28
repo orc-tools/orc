@@ -2,10 +2,10 @@
 
 Each linked laptop gets a loopback-only listener that forwards every request
 through the link to that laptop's own Orc, rewriting Host and Origin so that
-Orc treats the page as its own. While that laptop sleeps the listener answers
-with this laptop's own page and code and the last data it saw, read-only, and
-holds messages, question answers and new runs in a
-queue that replays when the laptop is back.
+Orc treats the page as its own. While that laptop sleeps the listener shows
+none of it: its page is ui/asleep.html, which opens the laptop once it wakes.
+A window that was already open still has its messages, question answers and new
+runs held in a queue, which replays when the laptop is back.
 
 `/api/link/` stays on this laptop: it describes the links from the viewer's
 side, so the switch and the queues work from any window.
@@ -21,7 +21,6 @@ import gzip
 import hashlib
 import html
 import http.client
-import http.cookies
 import json
 import os
 import re
@@ -60,8 +59,8 @@ RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 HOST_THEME_ACTIONS = frozenset(("add", "enable", "disable", "remove"))
 HOST_THEME_ETAG_SEP = "-ht-"
 INBOX_HEADER = "X-Orc-Inbox-Unread"
-# Saved with a run-list part and sent again offline, so an asleep laptop
-# answers with a matching live and settled pair.
+# Saved with a run-list part and sent again from the cache, so a page that
+# opens on saved rows gets a matching live and settled pair.
 SIDEBAR_HEADERS = (INBOX_HEADER, "ETag", "X-Orc-Settled-Etag", "X-Orc-Sidebar-Settled-Etag")
 REPLAYED_HEADERS = (*SIDEBAR_HEADERS, "X-Orc-Live-Events", "X-Orc-Power-Mode",
                     "X-Orc-Queue-Builds-Only", "X-Orc-Queue-Runs-At-Once", "X-Orc-Priority-Runs")
@@ -70,15 +69,21 @@ HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriz
                "trailer", "transfer-encoding", "upgrade", "content-length"}
 GENERATED_HEADERS = {"server", "date"}
 STATIC = re.compile(r"^/(?:js|dist|vendor|theme-kit|assets|fonts|pwa)/|^/[\w.-]+\.(?:js|css|wav|woff2?|png|webmanifest)$")
-# While the other laptop sleeps, its page runs this laptop's code. The saved
-# copy holds only the files that loaded before, from whatever Orc it ran then,
-# and a page mixing two versions' modules fails to start. Plugin files are
-# named by a digest that changes with each version, so the plugin list that
-# names them comes from here too. Only data comes from the saved copy.
-OWN_CODE_OFFLINE = re.compile(STATIC.pattern + r"|^/app-plugin-assets/|^/api/app-plugins$"
-                              r"|^/(?:sounds|gallery-backdrops)/")
+# Code always comes from an Orc, never from the cache: a page that mixes two
+# versions' modules fails to start. Plugin files are named by a digest that
+# changes with each version, so the plugin list that names them counts as code.
+CODE = re.compile(STATIC.pattern + r"|^/app-plugin-assets/|^/api/app-plugins$"
+                  r"|^/(?:sounds|gallery-backdrops)/")
+# What an asleep laptop still answers from the cache. The launch pickers grey
+# out its projects by name, and its subscriptions run down whether or not it is
+# awake. Its runs, chats and files wait for it.
+KEPT_OFFLINE = frozenset(("/api/launch-projects", "/api/provider-usage"))
+ASLEEP_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "asleep.html")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASLEEP_ART = os.path.join(_REPO_ROOT, "assets", "persona", "asleep.webp")
+ASLEEP_FONT = os.path.join(_REPO_ROOT, "ui", "fonts", "inter-latin-wght-normal.woff2")
 NEVER_CACHE = re.compile(
-    r"^/api/(?:link|events|live-events|lan|connect)\b|/terminal\b|^/api/runs/[^/]+/(?:streams/|media$)"
+    r"^/api/(?:link|linked-alerts|home/draft|events|live-events|lan|connect)\b|/terminal\b|^/api/runs/[^/]+/(?:streams/|media$)"
 )
 QUEUEABLE = (
     (re.compile(r"^/runs/([^/]+)/chat-send$"), "orc", "Message to %s"),
@@ -97,20 +102,22 @@ VIEW_HEADER = "X-Orc-Link-View"
 # answers a run file itself rather than redirect to its files origin, a
 # loopback port this laptop cannot reach.
 LINKED_HEADER = "X-Orc-Via-Link"
-# Set on a phone's request relayed through a view. The Orc that answers it
-# then grants only what a phone may do, so a phone signed in to one laptop
-# reaches a linked one without that laptop's terminals or settings. It can
-# only take rights away, so it needs no proof.
+# Set on a request a send queue held: "<send id>.<digest of the request>". The
+# queue asks again when an answer is lost, so the laptop that takes it keeps
+# the answer under that id and gives the same one the next time.
+SEND_HEADER = "X-Orc-Link-Send"
+INTERRUPTED_RECEIPT = ("Orc closed while this arrived. Check whether it got through "
+                       "before you send it again.")
+# An older Orc sets this on a phone's request it relays to a linked laptop.
+# This one refuses those: each Mac approves its own phones.
 PHONE_HEADER = "X-Orc-Via-Phone"
-PHONE_QA_APP = ("This run is on a linked laptop, and its app is on that laptop's localhost. "
-                "Open QA from that laptop's own phone address.")
 
 
 QA_PAGE = re.compile(r"/qa/[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 class UnreadInboxes:
-    """Only a window's unread bit crosses the link. Expire closed windows
+    """Track local unread indicators separately from the alert feed. Expire closed windows
     after missed link polls, allowing for background timer throttling."""
 
     def __init__(self):
@@ -133,9 +140,9 @@ class UnreadInboxes:
             return bool(self._windows)
 
 
-def sidebar_read(port, part, etag, phone, query, swr=False):
+def sidebar_read(port, part, etag, query, swr=False):
     """Read just the sidebar resources through the same cache as a switched window."""
-    headers = {PHONE_HEADER: "1"} if phone else {}
+    headers = {}
     if part in ("live", "settled"):
         path = "/api/runs"
         headers["X-Orc-Runs-Part"] = part
@@ -144,17 +151,41 @@ def sidebar_read(port, part, etag, phone, query, swr=False):
         path = "/api/run-search?" + urlencode({k: params[k][0] for k in ("q", "limit", "offset") if k in params})
     elif part == "marks":
         path = "/api/sidebar-settled"
+    elif part == "home":
+        params = parse_qs(query)
+        path = "/api/home/history?" + urlencode({k: params[k] for k in ("checkout", "star") if k in params}, doseq=True)
+    elif part == "home-image":
+        params = parse_qs(query)
+        keys = ("checkout", "run", "path", "mtime", "size")
+        path = "/api/home/image?" + urlencode({k: params[k][0] for k in keys if k in params})
     elif part == "projects":
         path = "/api/launch-projects" + ("?details=1" if parse_qs(query).get("details") == ["1"] else "")
+    elif part == "activity":
+        path = "/api/runs?part=activity"
+    elif part in ("timings", "costs", "check-timings"):
+        path = "/api/" + part
+    elif part == "year-in-review":
+        year = parse_qs(query).get("year", [""])[0]
+        if not re.fullmatch(r"[0-9]{4}", year):
+            raise peer_link.LinkError(400, "Invalid year.")
+        path = "/api/year-in-review/usage?year=" + year
+    elif part == "usage":
+        path = "/api/provider-usage"
+    elif part == "alerts":
+        path = "/api/linked-alerts"
     else:
         raise ValueError
     if etag:
         headers["If-None-Match"] = etag
-    if swr and part in ("live", "settled", "marks"):
+    if swr and part == "usage":
+        # The sidebar, like a switched window, follows a preview with one live read.
+        headers[ARRIVAL_HEADER] = "1"
+    elif swr and part in ("live", "settled", "marks"):
         headers[SWR_HEADER] = "1"
     else:
         headers[REFRESH_HEADER] = "1"
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    # A usage check waits for that laptop's agent CLIs, as its own page does.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=90 if part == "year-in-review" else 25 if part == "usage" else 8)
     try:
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
@@ -162,7 +193,8 @@ def sidebar_read(port, part, etag, phone, query, swr=False):
             raise peer_link.LinkError(503, "Could not read this laptop’s runs.")
         extra = {key: response.getheader(key) for key in (*SIDEBAR_HEADERS, "X-Orc-Link-Offline", STALE_HEADER)
                  if response.getheader(key)}
-        return response.status, response.read(), extra
+        body = response.read(staged_images.MAX_BYTES + 1) if part == "home-image" else response.read()
+        return response.status, body, extra
     except (OSError, http.client.HTTPException) as exc:
         raise peer_link.LinkError(503, "Could not reach this laptop.") from exc
     finally:
@@ -171,8 +203,14 @@ def sidebar_read(port, part, etag, phone, query, swr=False):
 
 # Use the staged attachment routes on both computers. Sending the file through
 # the window proxy would buffer it and reject videos larger than BODY_LIMIT.
+class AttachmentRefused(ValueError):
+    def __init__(self, status):
+        super().__init__("Attachment request failed")
+        self.status = status
+
+
 @contextlib.contextmanager
-def _attachment_request(view, local_port, phone, method, path, body=None, headers=None,
+def _attachment_request(view, local_port, method, path, body=None, headers=None,
                         *, require_success=True):
     port = local_port
     if view:
@@ -190,12 +228,10 @@ def _attachment_request(view, local_port, phone, method, path, body=None, header
         fields = {"Origin": "http://127.0.0.1:%d" % port, **(headers or {}), "Connection": "close"}
         if view:
             fields[LINKED_HEADER] = "1"
-        if phone:
-            fields[PHONE_HEADER] = "1"
         conn.request(method, path, body, fields)
         with conn.getresponse() as response:
             if require_success and response.status != 200:
-                raise ValueError("Attachment request failed")
+                raise AttachmentRefused(response.status)
             yield response
 
 
@@ -209,23 +245,21 @@ _DRAFT_MEDIA = {ext: (mime, limit)
 def _staged_name(path):
     if (not isinstance(path, str) or not os.path.isabs(path)
             or os.path.basename(os.path.dirname(path)) != "attachments"
-            or not re.fullmatch(r"[a-zA-Z0-9_-]+\.[a-z0-9]+", os.path.basename(path))):
+            or not re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.[a-z0-9]+)?", os.path.basename(path))):
         raise ValueError("Invalid staged attachment")
     return os.path.basename(path)
 
 
 def _copy_attachment(source, destination, path):
     name = _staged_name(path)
-    stem, _, extension = name.rpartition(".")
-    if extension not in _DRAFT_MEDIA:
-        raise ValueError("Invalid attachment name")
+    stem, dot, extension = name.partition(".")
     with source("GET", "/api/attachments/" + name) as response:
-        mime, limit = _DRAFT_MEDIA[extension]
+        mime, limit = _DRAFT_MEDIA.get(extension, (staged_images.FILE_TYPE, staged_images.MAX_FILE_BYTES))
         size = response.length
         if not size or size > limit:
             raise ValueError("Invalid attachment size")
         # Strip the previous upload's unique suffix before the receiver adds its own.
-        filename = re.sub(r"-[0-9a-f]+-[0-9a-f]{10}$", "", stem) + "." + extension
+        filename = re.sub(r"-[0-9a-f]+-[0-9a-f]{10}$", "", stem) + dot + extension
         headers = {"Content-Type": mime, "Content-Length": str(size), "X-Orc-Filename": filename}
         with destination("POST", "/api/attachments", response, headers) as saved:
             result = json.loads(saved.read(16384))
@@ -241,15 +275,15 @@ def _discard_copy(destination, reference):
             pass
 
 
-def attachment_requests(computer, local_port, phone, linked_window):
+def attachment_requests(computer, local_port, linked_window):
     view = None if computer == "self" else linked_window(computer)
-    return functools.partial(_attachment_request, view, local_port, phone)
+    return functools.partial(_attachment_request, view, local_port)
 
 
-def linked_json(view, local_port, phone, path, data):
+def linked_json(view, local_port, path, data):
     """JSON over the same live tunnel used by switched views and uploads."""
     try:
-        with _attachment_request(view, local_port, phone, "POST", path, json.dumps(data).encode(),
+        with _attachment_request(view, local_port, "POST", path, json.dumps(data).encode(),
                                  {"Content-Type": "application/json"}, require_success=False) as response:
             status, raw = response.status, response.read()
     except (OSError, http.client.HTTPException) as exc:
@@ -266,6 +300,10 @@ def copy_attachments(source, destination, files, rollback):
         try:
             reference = _copy_attachment(source, destination, path)
         except (OSError, http.client.HTTPException, ValueError, peer_link.LinkError) as exc:
+            # An Orc from before files could be attached takes only media.
+            if getattr(exc, "status", None) == 415 and staged_images.attachment_label(path) == "File":
+                raise peer_link.LinkError(409, "Update Orc on the other computer to send it files that aren't "
+                                          "images, videos or audio. Your draft is here.") from exc
             raise peer_link.LinkError(502, "Couldn't copy attachment %d of %d. Try again."
                                       % (index, len(files))) from exc
         rollback.callback(_discard_copy, destination, reference)
@@ -273,11 +311,11 @@ def copy_attachments(source, destination, files, rollback):
     return copies
 
 
-def transfer_draft(data, device, shown, local_port, phone, linked_window):
+def transfer_draft(data, shown, local_port, linked_window):
     draft = data.get("payload", {}).get("draft") if "take" not in data else None
     files = draft.get("attachments") if isinstance(draft, dict) else None
     if not files:
-        return window_transfers.exchange(data, device, shown)
+        return window_transfers.exchange(data, shown)
     if shown == data["target"] or not isinstance(files, list):
         raise peer_link.LinkError(400, "Invalid draft attachments.")
 
@@ -288,13 +326,13 @@ def transfer_draft(data, device, shown, local_port, phone, linked_window):
                 peer_link.DRAFT_ATTACHMENTS_CAPABILITY):
             raise peer_link.LinkError(409, "Update Orc on the other computer to switch with attachments. "
                                       "Your draft is here.")
-        return functools.partial(_attachment_request, view, local_port, phone)
+        return functools.partial(_attachment_request, view, local_port)
 
     source, destination = requests_for(shown), requests_for(data["target"])
     with contextlib.ExitStack() as rollback:
         copies = copy_attachments(source, destination, files, rollback)
         draft["attachments"] = copies
-        ticket = window_transfers.exchange(data, device, shown)
+        ticket = window_transfers.exchange(data, shown)
         rollback.pop_all()
         return {**ticket, "copied": len(copies)}
 
@@ -306,20 +344,20 @@ class WindowTransfers:
         self.lock = threading.Lock()
         self.pending = {}
 
-    def exchange(self, data, device, shown):
+    def exchange(self, data, shown):
         with self.lock:
             now = time.monotonic()
             self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
             if "take" in data:
                 key = data["take"]
                 entry = self.pending.get(key)
-                if not entry or entry[1:3] != (device, shown):
+                if not entry or entry[1] != shown:
                     raise peer_link.LinkError(409, "This laptop switch expired. Go back and try again.")
-                return self.pending.pop(key)[3]
+                return self.pending.pop(key)[2]
             if len(self.pending) >= 40:
                 raise peer_link.LinkError(429, "Too many pending laptop switches. Try again in a minute.")
             key = secrets.token_urlsafe(24)
-            self.pending[key] = (now + 60, device, data["target"], data["payload"])
+            self.pending[key] = (now + 60, data["target"], data["payload"])
             return {"key": key}
 
 
@@ -494,11 +532,12 @@ def _mark_view(page):
     return page.replace(b"</head>", b"<script>window.ORC_LINK_VIEW = true;</script></head>", 1)
 
 
-def _mark_asleep_view(page):
-    """This laptop's own page standing in for a sleeping one. The cover reads
-    the mark: a page served from here starts in a second or two, or not at all."""
-    return page.replace(b"</head>", b"<script>window.ORC_LINK_VIEW = true; window.ORC_LINK_VIEW_ASLEEP = true;"
-                                    b"</script></head>", 1)
+def _asleep_page(name, own_name, home, mode):
+    """The page of a laptop that is asleep, in this laptop's light or dark mode."""
+    with open(ASLEEP_PAGE, encoding="utf-8") as stream:
+        page = stream.read()
+    values = {"name": name, "own-name": own_name, "home": home, "mode": mode if mode in ("light", "dark") else ""}
+    return re.sub(r"\{\{([a-z-]+)\}\}", lambda found: html.escape(values[found[1]], quote=True), page).encode()
 
 
 def _write_atomic(path, data):
@@ -514,7 +553,7 @@ def _write_atomic(path, data):
 
 
 class Cache:
-    """The last successful GET for each path, for read-only offline viewing."""
+    """The last successful GET for each path, so a switched page opens quickly."""
 
     def __init__(self, directory, mem_limit=MEM_CACHE_LIMIT):
         self.dir = directory
@@ -527,7 +566,6 @@ class Cache:
         self._mem = collections.OrderedDict()
         self._mem_bytes = 0
         self._mem_limit = mem_limit
-        self._has_data = None
 
     def _file(self, path):
         return os.path.join(self.dir, hashlib.sha256(path.encode()).hexdigest() + ".json")
@@ -544,8 +582,6 @@ class Cache:
                 while self._mem_bytes > self._mem_limit and self._mem:
                     _, evicted = self._mem.popitem(last=False)
                     self._mem_bytes -= len(evicted[1])
-            if path.startswith("/api/runs"):
-                self._has_data = True
 
     def _put_disk(self, path, content_type, body, headers=None):
         saved_at = time.time()
@@ -565,18 +601,6 @@ class Cache:
             return None
         self._put_mem(path, entry)
         return entry
-
-    def has_data(self):
-        with self._lock:
-            if self._has_data is not None:
-                return self._has_data
-            if any(key.startswith("/api/runs") for key in self._mem):
-                self._has_data = True
-                return True
-        found = any(os.path.exists(self._file(key)) for key in ("/api/runs#part=live", "/api/runs"))
-        with self._lock:
-            self._has_data = found
-        return found
 
     def _wait_for_path(self, path):
         with self._cv:
@@ -675,7 +699,6 @@ class Cache:
                 self._cv.wait()
             self._mem.clear()
             self._mem_bytes = 0
-            self._has_data = False
         try:
             names = os.listdir(self.dir)
         except OSError:
@@ -734,7 +757,7 @@ class Queue:
                     or body.get("launchAction", "start") != "start"):
                 return None
         target, label = matched
-        item = {"id": secrets.token_hex(6), "method": method, "path": path, "body": body,
+        item = {"id": secrets.token_hex(6), "sendId": secrets.token_hex(16), "method": method, "path": path, "body": body,
                 "target": target, "label": label, "createdAt": time.time(),
                 "state": "waiting", "error": None}
         with self._lock:
@@ -752,6 +775,9 @@ class Queue:
                     if key is None:
                         raise peer_link.LinkError(409, "This item has no text to edit.")
                     item["body"][key] = text
+                    if item["state"] == "failed":
+                        item["sendId"] = secrets.token_hex(16)  # its last answer is final
+                        item.pop("uncertain", None)
                     item["state"], item["error"] = "waiting", None
                     self._save(items)
                     return item
@@ -775,7 +801,8 @@ class Queue:
             return count
 
     def flush(self, send):
-        """Send waiting items in order with `send(method, path, body) -> status, data`.
+        """Send waiting items in order with
+        `send(method, path, body, headers=headers) -> status, data`.
         Stops at the first item the laptop can't take yet; a refusal marks the
         item failed and moves on, so one bad item doesn't block the rest."""
         sent = 0
@@ -783,8 +810,10 @@ class Queue:
             for item in self.items():
                 if item["state"] != "waiting" or not self.match(item["method"], item["path"]):
                     continue
+                digest = hashlib.sha256(json.dumps([item["path"], item["body"]], sort_keys=True).encode()).hexdigest()
                 try:
-                    status, data = send(item["method"], item["path"], item["body"])
+                    status, data = send(item["method"], item["path"], item["body"], headers={
+                        SEND_HEADER: "%s.%s" % (item.get("sendId") or item["id"], digest)})
                 except peer_link.LinkError:
                     break
                 if status >= 500:
@@ -798,13 +827,23 @@ class Queue:
                         if other["id"] == item["id"]:
                             other["state"] = "failed"
                             other["error"] = (data or {}).get("error") or "Refused (%d)." % status
+                            if (data or {}).get("code") == "uncertain":
+                                other["uncertain"] = True
                 self._save(items)
         return sent
 
     def public(self):
-        return [{key: item.get(key) for key in ("id", "label", "target", "path", "createdAt", "state", "error")}
-                | {"text": next((item["body"][k] for k in TEXT_KEYS if isinstance(item["body"].get(k), str)), None)}
-                for item in self.items() if self.match(item["method"], item["path"])]
+        rows = []
+        for item in self.items():
+            if not self.match(item["method"], item["path"]):
+                continue
+            row = {key: item.get(key) for key in ("id", "label", "target", "path", "createdAt", "state", "error")}
+            row["text"] = next((item["body"][k] for k in TEXT_KEYS if isinstance(item["body"].get(k), str)), None)
+            # Older peers and already saved queues have only the warning.
+            if item.get("uncertain") or item.get("error") == INTERRUPTED_RECEIPT:
+                row["uncertain"] = True
+            rows.append(row)
+        return rows
 
 
 def _unused(sock):
@@ -1005,8 +1044,7 @@ class PortForwards:
 
 class ViewProxy:
     def __init__(self, link, local_port, view_port, cache, queue, forwards, same_version=lambda: False,
-                 view_id="1", is_combined=lambda: False, host_theme=lambda: None, host_plugins=lambda: None,
-                 is_local_only=lambda: False):
+                 view_id="1", is_combined=lambda: False, host_theme=lambda: None, host_plugins=lambda: None):
         self.link = link
         self.view_id = view_id
         self.local_port = local_port
@@ -1016,7 +1054,6 @@ class ViewProxy:
         self.forwards = forwards
         self.same_version = same_version
         self.is_combined = is_combined
-        self.is_local_only = is_local_only
         self.host_theme = host_theme
         self.host_plugins = host_plugins
         self.pool = TunnelPool(link)
@@ -1047,25 +1084,30 @@ class ViewProxy:
         return False
 
     def warm(self, run_id=None):
-        """Dial tunnels ahead and prefetch key shell/run reads in Combined mode."""
+        """Prepare a computer switch, and a specific chat only for a Combined row."""
         self.pool.warm()
-        if not self.is_combined() or not self.link.online:
+        if not self.link.online:
             return
         self._maybe_revalidate("/", SHELL_FRESH_S)
-        self._maybe_revalidate("/api/runs#part=live", PREFETCH_FRESH_S,
-                               request_path="/api/runs", extra_headers={"X-Orc-Runs-Part": "live"})
-        if isinstance(run_id, str) and RUN_ID_RE.fullmatch(run_id):
+        self.warm_live()
+        if isinstance(run_id, str) and RUN_ID_RE.fullmatch(run_id) and self.is_combined():
             self._maybe_revalidate("/api/runs/%s/chat" % quote(run_id, safe=""), PREFETCH_FRESH_S)
 
+    def warm_live(self):
+        self._maybe_revalidate("/api/runs#part=live", PREFETCH_FRESH_S,
+                               request_path="/api/runs", extra_headers={"X-Orc-Runs-Part": "live"})
+
+    def _recent(self, key, max_age):
+        cached = self.cache.get(key)
+        if not cached or time.time() - cached[2] > max_age:
+            return None
+        if key == "/" and cached[3].get(SHELL_COMMIT_HEADER) != self.peer_commit():
+            return None
+        return cached
+
     def _maybe_revalidate(self, cache_key, fresh_s, request_path=None, extra_headers=None):
-        cached = self.cache.get(cache_key)
-        if cached is not None:
-            saved_at = cached[2]
-            saved_headers = cached[3]
-            if time.time() - saved_at <= fresh_s:
-                if cache_key != "/" or saved_headers.get(SHELL_COMMIT_HEADER) == self.peer_commit():
-                    return
-        self.revalidate_async(cache_key, request_path=request_path, extra_headers=extra_headers)
+        if not self._recent(cache_key, fresh_s):
+            self.revalidate_async(cache_key, request_path=request_path, extra_headers=extra_headers)
 
     def revalidate_async(self, cache_key, request_path=None, extra_headers=None):
         """Refresh one cached GET entry from the peer in the background."""
@@ -1144,15 +1186,13 @@ class ViewProxy:
                 self._revalidating.pop(cache_key).set()
 
     def arrival_cache(self, key, max_age):
-        """Join a hover prefetch only when there is no usable copy yet."""
+        """Join a prefetch only when there is no usable copy yet."""
         with self._revalidate_lock:
             pending = self._revalidating.get(key)
-        cached = self.cache.get(key)
-        if pending and (not cached or time.time() - cached[2] > max_age
-                        or (key == "/" and cached[3].get(SHELL_COMMIT_HEADER) != self.peer_commit())):
-            # A stuck preload must not stall the foreground request.
-            if pending.wait(timeout=PREFETCH_JOIN_S):
-                cached = self.cache.get(key)
+        cached = self._recent(key, max_age)
+        # A stuck preload must not stall the foreground request.
+        if not cached and pending and pending.wait(timeout=PREFETCH_JOIN_S):
+            cached = self._recent(key, max_age)
         return cached
 
     def sync(self, want):
@@ -1184,19 +1224,18 @@ class Views:
     saved pages and send queue under `directory/peers/<id>/`."""
 
     def __init__(self, link, local_port, first_port, directory, same_version=lambda handle: False,
-                 is_combined=lambda: False, host_theme=lambda: None, host_plugins=lambda: None,
-                 is_local_only=lambda: False):
+                 is_combined=lambda: False, host_theme=lambda: None, host_plugins=lambda: None):
         self.link = link
         self.local_port = local_port
         self.first_port = first_port
         self.dir = directory
         self.same_version = same_version
         self.is_combined = is_combined
-        self.is_local_only = is_local_only
         self.host_theme = host_theme
         self.host_plugins = host_plugins
         self._views = {}
         self._lock = threading.Lock()
+        self._swept = False
 
     def _dir(self, fingerprint):
         return os.path.join(self.dir, "peers", peer_link.peer_id(fingerprint))
@@ -1219,6 +1258,15 @@ class Views:
                 os.makedirs(home, mode=0o700, exist_ok=True)
                 os.replace(old, new)
 
+    def _sweep_unlinked(self, peers):
+        """Finish an unlink that Orc closed in the middle of. Its queue would
+        send old messages if the two laptops linked again."""
+        home = os.path.join(self.dir, "peers")
+        kept = {peer_link.peer_id(peer["fingerprint"]) for peer in peers}
+        if os.path.isdir(home):
+            for name in set(os.listdir(home)) - kept:
+                shutil.rmtree(os.path.join(home, name), ignore_errors=True)
+
     def _make(self, peer, taken):
         handle = self.link.of(peer["fingerprint"])
         port = peer.get("viewPort")
@@ -1229,12 +1277,15 @@ class Views:
                          Queue(os.path.join(home, "queue.json")), PortForwards(handle),
                          same_version=functools.partial(self.same_version, handle), view_id=handle.id,
                          is_combined=self.is_combined, host_theme=self.host_theme,
-                         host_plugins=self.host_plugins, is_local_only=self.is_local_only)
+                         host_plugins=self.host_plugins)
 
     def sync(self):
         """Open a window for every linked laptop and close the others."""
         peers = self.link.peers()
         with self._lock:
+            if not self._swept:
+                self._sweep_unlinked(peers)
+                self._swept = True
             self._adopt_single_link_files(peers)
             wanted = {peer["fingerprint"] for peer in peers}
             for fingerprint in [found for found in self._views if found not in wanted]:
@@ -1303,107 +1354,6 @@ def _copy_body(handler, response):
     handler.wfile.flush()
 
 
-def _without_cookies(header, names):
-    kept = [part.strip() for part in header.split(";")
-            if part.strip() and part.strip().partition("=")[0] not in names]
-    return "; ".join(kept)
-
-
-def _is_sandboxed_response(response):
-    csp = response.getheader("Content-Security-Policy") or ""
-    return any(part.strip() == "sandbox" or part.strip().startswith("sandbox ")
-               for part in csp.split(";"))
-
-
-def _is_active_content_type(content_type):
-    ctype = (content_type or "").split(";", 1)[0].strip().lower()
-    return ctype in ("text/html", "image/svg+xml", "application/xhtml+xml",
-                     "text/xml", "application/xml") or ctype.endswith("+xml")
-
-
-def relay_from_phone(handler, view, public_origin, keep_out=(), private_cookies=(), *,
-                     upstream_path=None, sandbox_redirect=None, extra_headers=None,
-                     require_sandbox_for_active=False):
-    """Answer a phone's request with a linked laptop's, through that laptop's
-    view, so the phone gets the forwarding, saved copy and send queue a
-    desktop window gets. `public_origin` is the phone's address, mapped to the
-    view's own origin on the way in and back on the way out. Headers named in
-    `keep_out` and the cookies in `private_cookies` stay on this laptop."""
-    own = view.base_url().rstrip("/")
-    try:
-        length = int(handler.headers.get("Content-Length") or 0)
-    except ValueError:
-        length = 0
-    if length > BODY_LIMIT:
-        handler.close_connection = True
-        return _send_json(handler, 413, {"error": "Request too large."})
-    body = handler.rfile.read(length) if length > 0 else b""
-    if handler.headers.get("Upgrade"):
-        return _send_json(handler, 403, {"error": "Open a linked laptop's terminals on that laptop."})
-    dropped = {name.lower() for name in keep_out} | {"host", PHONE_HEADER.lower(), "x-forwarded-for"}
-    headers = []
-    for name, value in handler.headers.items():
-        lower = name.lower()
-        if lower in HOP_HEADERS or lower in dropped:
-            continue
-        if lower == "cookie":
-            value = _without_cookies(value, set(private_cookies))
-            if not value:
-                continue
-        if public_origin and lower in ("origin", "referer") and value.startswith(public_origin):
-            value = own + value[len(public_origin):]
-        headers.append((name, value))
-    headers += [("Host", "127.0.0.1:%d" % view.view_port), (PHONE_HEADER, "1"),
-                ("Content-Length", str(len(body)))]
-    conn = http.client.HTTPConnection("127.0.0.1", view.view_port, timeout=300)
-    try:
-        conn.putrequest(handler.command, upstream_path or handler.path,
-                        skip_host=True, skip_accept_encoding=True)
-        for name, value in headers:
-            conn.putheader(name, value)
-        conn.endheaders(body or None)
-        response = conn.getresponse()
-    except (OSError, http.client.HTTPException) as exc:
-        conn.close()
-        return _send_json(handler, 502, {"error": "Couldn't reach the linked laptop: %s" % exc})
-    try:
-        if sandbox_redirect and response.status == 200 and _is_sandboxed_response(response):
-            handler.send_response(307)
-            handler.send_header("Location", sandbox_redirect)
-            handler.send_header("Cache-Control", "no-store")
-            handler.send_header("Vary", "Sec-Fetch-Dest, Sec-Fetch-Site")
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-            return
-        if (require_sandbox_for_active and response.status in (200, 206)
-                and _is_active_content_type(response.getheader("Content-Type"))
-                and not _is_sandboxed_response(response)):
-            handler.send_response(404)
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-            return
-        overridden = {k.lower() for k in (extra_headers or {})}
-        handler.send_response(response.status, response.reason)
-        for name, value in response.getheaders():
-            lower = name.lower()
-            if lower in HOP_HEADERS or lower in GENERATED_HEADERS or lower in overridden:
-                continue
-            if public_origin and lower == "location" and value.startswith(own):
-                value = public_origin + value[len(own):]
-            handler.send_header(name, value)
-        for name, value in (extra_headers or {}).items():
-            handler.send_header(name, value)
-        if handler.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-        else:
-            _copy_body(handler, response)
-    except OSError:
-        handler.close_connection = True
-    finally:
-        conn.close()
-
-
 def _send_json(handler, status, data):
     body = json.dumps(data).encode()
     handler.send_response(status)
@@ -1415,11 +1365,9 @@ def _send_json(handler, status, data):
         handler.wfile.write(body)
 
 
-LOCAL_ONLY_HINT = "Turn off Hide other computers in the computer menu to open another computer."
-
-
 class _ViewHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def log_message(self, *args):
         pass
@@ -1452,21 +1400,10 @@ class _ViewHandler(BaseHTTPRequestHandler):
         except peer_link.LinkError as exc:
             self.close_connection = True
             return self._json(exc.status, {"error": str(exc)})
-        if self.headers.get(PHONE_HEADER):
-            name = (self.view.link.peer() or {}).get("name") or "the other laptop"
-            return self._json(409, {"error": "Confirm %s in Account & devices and open it directly in Orc Connect." % name})
-        if path == "/api/link" or path.startswith("/api/link/"):
+        # Plugins opt in to desktop-local actions with a separate namespace.
+        # Keep the path intact so a switched page cannot reach arbitrary local APIs.
+        if path == "/api/link" or path.startswith(("/api/link/", "/api/client-plugin/")):
             return self._relay_local(body, view=True)
-        # The desktop can reopen an old view URL even without a switch ticket.
-        if self.view.is_local_only():
-            if self.command == "GET" and (path == "/" or self.headers.get("Sec-Fetch-Dest") == "document"):
-                self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{self.view.local_port}/?orc-local-only=1#new")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            return self._json(409, {"error": LOCAL_ONLY_HINT})
         combined = self.view.is_combined()
         if combined:
             if path == "/api/theme" and self.command in ("GET", "HEAD", "POST"):
@@ -1495,10 +1432,6 @@ class _ViewHandler(BaseHTTPRequestHandler):
             )
         else:
             transform = None
-        if self._loads_code(path) and self._page_code() == "here":
-            # A page opened while the other laptop slept keeps running this
-            # laptop's code after it wakes, so its modules and plugins match.
-            return self._relay_local(body)
         if self.command in ("GET", "HEAD") and STATIC.match(path) and self.view.same_version():
             return self._relay_local(body)
         if self.command in ("GET", "HEAD") and path.startswith("/app-plugin-assets/") and self.view.same_version():
@@ -1509,7 +1442,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
         # loads dozens of files, so wait for the heartbeat to see it back.
         if not self.view.link.online:
             return self._offline(path, body)
-        if combined and self.command == "GET" and self._maybe_serve_combined_cache(path):
+        if self.command == "GET" and self._maybe_serve_cache(path, combined, transform):
             return
         preview = re.fullmatch(r"/runs/([^/]+)/preview", path)
         if preview and self.command == "GET":
@@ -1549,40 +1482,57 @@ class _ViewHandler(BaseHTTPRequestHandler):
         ))
 
     def _arrival_read(self):
-        if self.headers.get(ARRIVAL_HEADER) != "1" or self.headers.get(PHONE_HEADER):
+        if self.headers.get(ARRIVAL_HEADER) != "1":
             return False
+        if self.path == "/api/provider-usage":
+            return True
         if self.path == "/api/runs":
             return self.headers.get("X-Orc-Runs-Part") == "live"
         chat = re.fullmatch(r"/api/runs/([^/]+)/chat", self.path)
         return bool(chat and RUN_ID_RE.fullmatch(chat[1]))
 
-    def _maybe_serve_combined_cache(self, path):
-        """Serve cached shell or fresh/SWR API reads immediately in Combined mode."""
-        # WebKit adds no-cache to fetch(no-store). Only the two initial
-        # reads opt into the peer cache independently of the HTTP cache.
+    def _cacheable_shell(self, combined):
+        # Only switch tickets share the ordinary page. A trial, for example,
+        # has its own HTML and must never replace the installed page.
+        query = parse_qs(urlsplit(self.path).query)
+        return query.keys() <= {"orc-switch", "orc-transfer", "orc-sidebar"} and (combined or "orc-switch" in query)
+
+    def _maybe_serve_cache(self, path, combined, transform):
         arrival = self._arrival_read()
+        usage_preview = arrival and path == "/api/provider-usage"
+        # Combined polls the sidebar. Separate asks for the same live rows
+        # when the menu opens, so prepare the page alongside that one read.
+        if (not arrival and path == "/api/runs" and self.headers.get("X-Orc-Runs-Part") == "live"
+                and (self.headers.get(SWR_HEADER) == "1" or self.headers.get(REFRESH_HEADER) == "1")):
+            self.view._maybe_revalidate("/", SHELL_MAX_AGE_S / 2 if combined else SHELL_FRESH_S)
+        if not combined and path != "/" and not (arrival and path in ("/api/runs", "/api/provider-usage")):
+            return False
+        # WebKit adds no-cache to fetch(no-store). Only the initial
+        # reads opt into the peer cache independently of the HTTP cache.
         cc = (self.headers.get("Cache-Control") or "").lower()
         pragma = (self.headers.get("Pragma") or "").lower()
         if self.headers.get(REFRESH_HEADER) == "1" or (not arrival and ("no-cache" in cc or "no-cache" in pragma)):
             return False
         if path == "/":
-            cached = self.view.arrival_cache("/", SHELL_MAX_AGE_S)
+            if not self._cacheable_shell(combined):
+                return False
+            cached = self.view.arrival_cache("/", SHELL_MAX_AGE_S if combined else SHELL_FRESH_S)
             if not cached:
+                # The previous-computer shortcut can skip both pickers. Start
+                # its list now instead of waiting for the page to reach JS.
+                if not combined:
+                    self.view.warm_live()
                 return False
-            content_type, data, saved_at, saved = cached
-            if saved.get(SHELL_COMMIT_HEADER) != self.view.peer_commit():
-                return False
-            age = time.time() - saved_at
-            stale = age > SHELL_FRESH_S
+            content_type, data, saved_at, _ = cached
+            stale = time.time() - saved_at > SHELL_FRESH_S
             if stale:
-                if age > SHELL_MAX_AGE_S:
-                    return False
                 self.view.revalidate_async("/")
-            rendered = self._host_shell_transform(data)
+            rendered = transform(data)
             self.send_response(200)
-            self.send_header("Set-Cookie", "%s=there; Path=/; HttpOnly; SameSite=Strict" % self._code_cookie())
             self.send_header("Content-Type", content_type or "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header(CACHE_HEADER, "stale" if stale else "hit")
             if stale:
                 self.send_header(STALE_HEADER, "1")
@@ -1591,21 +1541,23 @@ class _ViewHandler(BaseHTTPRequestHandler):
             self.wfile.write(rendered)
             self.wfile.flush()
             return True
-        if NEVER_CACHE.search(path) or OWN_CODE_OFFLINE.match(path):
+        if NEVER_CACHE.search(path) or CODE.match(path):
             return False
         want_swr = arrival or self.headers.get(SWR_HEADER) == "1"
         cache_key = self._cache_key()
-        cached = (self.view.arrival_cache(cache_key, SWR_MAX_AGE_S) if arrival
+        max_age = SWR_MAX_AGE_S if combined or usage_preview else PREFETCH_FRESH_S
+        cached = (self.view.arrival_cache(cache_key, max_age) if arrival
                   else self.view.cache.get(cache_key))
         if not cached:
             return False
         content_type, data, saved_at, saved = cached
         age = time.time() - saved_at
         is_fresh = age <= ONLINE_CACHE_FRESH_S
-        if not is_fresh and not (want_swr and age <= SWR_MAX_AGE_S):
+        if not is_fresh and not (want_swr and age <= max_age):
             return False
-        stale = not is_fresh
-        # The arriving page follows up itself, using the chat cursor.
+        # Even a recent usage preview needs a live read before enabling resets.
+        stale = usage_preview or not is_fresh
+        # The arriving page follows up itself.
         if stale and not arrival:
             extra = {}
             part = self.headers.get("X-Orc-Runs-Part")
@@ -1701,7 +1653,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
                    if merge_plugins else None)
         for name, value in self.headers.items():
             lower = name.lower()
-            if lower in HOP_HEADERS or lower == "host":
+            if lower in HOP_HEADERS or lower in ("host", VIEW_HEADER.lower()):
                 continue
             if lower == "if-none-match" and host_fp is not None:
                 stripped = _split_etag(value, host_fp)
@@ -1717,25 +1669,6 @@ class _ViewHandler(BaseHTTPRequestHandler):
 
     def _own_origin(self):
         return "http://127.0.0.1:%d" % self.view.view_port
-
-    def _loads_code(self, path):
-        return path != "/" and self.command in ("GET", "HEAD") and OWN_CODE_OFFLINE.match(path) is not None
-
-    # Each page records whose code it runs, in a cookie named for this window's
-    # port, since cookies are shared by every port on 127.0.0.1. Its later
-    # script, style and plugin requests then come from the same Orc after the
-    # other laptop falls asleep or wakes.
-    def _code_cookie(self):
-        return "orc-view-code-%d" % self.view.view_port
-
-    def _page_code(self):
-        cookie = http.cookies.SimpleCookie()
-        try:
-            cookie.load(self.headers.get("Cookie") or "")
-        except http.cookies.CookieError:
-            return None
-        found = cookie.get(self._code_cookie())
-        return found.value if found else None
 
     def _forward(self, sock, port, body, cache=False, transform=None, extra=(), retry=False,
                  pool=None, pool_generation=None, fallback_statuses=()):
@@ -1790,17 +1723,14 @@ class _ViewHandler(BaseHTTPRequestHandler):
         return self.path + "#part=" + part if part else self.path
 
     def _cache_limit(self):
-        # A busy machine's settled part runs to several MB, and an offline
-        # live part names a settled ETag that only the saved settled part can
+        # A busy machine's settled part runs to several MB, and a saved live
+        # part names a settled ETag that only the saved settled part can
         # answer, so run-list parts are saved up to the body limit.
         return BODY_LIMIT if self.headers.get("X-Orc-Runs-Part") else CACHE_LIMIT
 
-    def _begin_response(self, response, port, transform, drop_encoding=False, override_etag=None):
+    def _begin_response(self, response, port, drop_encoding=False, override_etag=None):
         source = "http://127.0.0.1:%d" % port
         self.send_response(response.status, response.reason)
-        if transform is not None:
-            self.send_header("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (
-                self._code_cookie(), "here" if transform is _mark_asleep_view else "there"))
         for name, value in response.getheaders():
             lower = name.lower()
             if lower in HOP_HEADERS or lower in GENERATED_HEADERS or (drop_encoding and lower == "content-encoding"):
@@ -1824,13 +1754,13 @@ class _ViewHandler(BaseHTTPRequestHandler):
                          and response.status in (200, 304) and cacheable_encoding)
         host_fp = (_host_theme_fingerprint(self.view.host_theme(), self.view.host_plugins())
                    if merge_plugins else None)
-        cache_shell = (combined and cache and self.command == "GET" and req_path == "/"
-                       and response.status == 200 and cacheable_encoding and transform is not None
-                       and transform is not _mark_asleep_view)
+        cache_shell = (cache and self.command == "GET" and req_path == "/" and self._cacheable_shell(combined)
+                       and response.status == 200 and cacheable_encoding and transform is not None)
         should_cache = (transform is None and cache and cacheable_encoding
                         and self.command == "GET" and response.status == 200
+                        and response.getheader(STALE_HEADER) != "1"
                         and not NEVER_CACHE.search(req_path)
-                        and not OWN_CODE_OFFLINE.match(req_path)
+                        and not CODE.match(req_path)
                         and (response.length or 0) <= self._cache_limit()
                         and response.length is not None)
         whole = transform is not None or should_cache or merge_plugins
@@ -1838,7 +1768,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
         if no_body:
             override_etag = (_tag_etag(response.getheader("ETag"), host_fp)
                              if merge_plugins and response.status == 304 else None)
-            self._begin_response(response, port, transform, override_etag=override_etag)
+            self._begin_response(response, port, override_etag=override_etag)
             self.send_header("Content-Length", "0")
             self.end_headers()
             response.read()
@@ -1886,7 +1816,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
                     if cache_shell and raw_data:
                         raw_shell = raw_data
                     data = transform(raw_data)
-            self._begin_response(response, port, transform, drop_encoding=drop_encoding, override_etag=override_etag)
+            self._begin_response(response, port, drop_encoding=drop_encoding, override_etag=override_etag)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -1906,10 +1836,10 @@ class _ViewHandler(BaseHTTPRequestHandler):
                     max_bytes=self._cache_limit(),
                 )
             return
-        self._begin_response(response, port, transform)
+        self._begin_response(response, port)
         _copy_body(self, response)
 
-    def _relay_local(self, body, view=False, transform=None, fallback_statuses=()):
+    def _relay_local(self, body, view=False, fallback_statuses=()):
         try:
             sock = socket.create_connection(("127.0.0.1", self.view.local_port), timeout=10)
         except OSError:
@@ -1917,11 +1847,13 @@ class _ViewHandler(BaseHTTPRequestHandler):
                 return False
             self._json(502, {"error": "The local Orc stopped answering."})
             return True
-        if view and urlsplit(self.path).path in ("/api/link/transfer", "/api/link/launch"):
-            # The local connection is quick, but a video can take longer to copy.
+        path = urlsplit(self.path).path
+        if view and (path.startswith("/api/client-plugin/") or path in (
+                "/api/link/transfer", "/api/link/launch", "/api/link/clone", "/api/link/clone-options")):
+            # The local connection is quick, but a video or a repository can take longer to copy.
             sock.settimeout(300)
         extra = [(VIEW_HEADER, self.view.view_id)] if view else []
-        return self._forward(sock, self.view.local_port, body, transform=transform, extra=extra,
+        return self._forward(sock, self.view.local_port, body, extra=extra,
                              fallback_statuses=fallback_statuses)
 
     def _upgrade(self, body):
@@ -1960,10 +1892,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
 
     def _qa_app(self, run_id):
         """GET /runs/<id>/qa-app?url=: where this laptop reaches an app the
-        run's QA window shows, as {"url"}, through its own tunnelled port.
-        That port is on this laptop's loopback, so a phone can't use it."""
-        if self.headers.get(PHONE_HEADER):
-            return self._json(409, {"error": PHONE_QA_APP})
+        run's QA window shows, as {"url"}, through its own tunnelled port."""
         url = (parse_qs(urlsplit(self.path).query).get("url") or [""])[0]
         found = self._tunnelled("/api/link/qa-target/%s?url=%s" % (quote(run_id, safe=""), quote(url, safe="")),
                                 "That app isn't running for this run's QA.")
@@ -1989,8 +1918,9 @@ class _ViewHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _offline(self, path, body):
-        """The other laptop is asleep: last-known pages, read-only, plus the queue."""
-        name = (self.view.link.peer() or {}).get("name") or "The other laptop"
+        """The other laptop is asleep: a page that says so, and the send queue."""
+        peer = self.view.link.peer() or {}
+        name = peer.get("alias") or peer.get("name") or "The other laptop"
         if self.command == "POST":
             try:
                 data = json.loads(body or b"{}")
@@ -2003,28 +1933,42 @@ class _ViewHandler(BaseHTTPRequestHandler):
             return self._json(503, {"error": "%s is asleep, so this can't be done right now." % name,
                                     "offline": True})
         if self.command in ("GET", "HEAD"):
-            if path == "/":
-                return self._relay_local(body, transform=_mark_asleep_view if self.command == "GET" else None)
-            if self._loads_code(path):
-                if self._page_code() == "there" and not self.view.same_version():
-                    # A page from the other laptop's Orc, open when it fell
-                    # asleep: this laptop's files would not fit it.
-                    return self._json(503, {"error": "%s is asleep." % name, "offline": True})
-                return self._relay_local(body)
-            cached = self.view.cache.get(self._cache_key())
+            if path == "/" or QA_PAGE.fullmatch(path):
+                page = _asleep_page(name, self.view.link.own_name(), "http://127.0.0.1:%d/" % self.view.local_port,
+                                    (self.view.host_theme() or {}).get("mode"))
+                return self._send_saved(200, "text/html; charset=utf-8", page, {
+                    "Cache-Control": "no-store", "X-Frame-Options": "DENY",
+                    "Content-Security-Policy": "frame-ancestors 'none'"})
+            if path == "/assets/persona/asleep.webp":
+                try:
+                    with open(ASLEEP_ART, "rb") as stream:
+                        data = stream.read()
+                except OSError:
+                    return self._send_saved(404, "text/plain; charset=utf-8", b"Not found", {"Cache-Control": "no-store"})
+                return self._send_saved(200, "image/webp", data, {"Cache-Control": "no-store"})
+            if path == "/fonts/inter-latin-wght-normal.woff2":
+                try:
+                    with open(ASLEEP_FONT, "rb") as stream:
+                        data = stream.read()
+                except OSError:
+                    return self._send_saved(404, "text/plain; charset=utf-8", b"Not found", {"Cache-Control": "no-store"})
+                return self._send_saved(200, "font/woff2", data, {"Cache-Control": "public, max-age=31536000, immutable"})
+            cached = self.view.cache.get(self._cache_key()) if path in KEPT_OFFLINE else None
             if cached:
                 content_type, data, saved_at, saved = cached
                 unchanged = (saved.get("ETag") is not None
                              and self.headers.get("If-None-Match") == saved["ETag"])
-                self.send_response(304 if unchanged else 200)
-                self.send_header("Content-Type", content_type)
-                for name, value in saved.items():
-                    self.send_header(name, value)
-                self.send_header("Content-Length", "0" if unchanged else str(len(data)))
-                self.send_header("X-Orc-Link-Offline", "1")
-                self.send_header("X-Orc-Link-Saved-At", str(int(saved_at)))
-                self.end_headers()
-                if self.command != "HEAD" and not unchanged:
-                    self.wfile.write(data)
-                return
-        return self._json(503, {"error": "%s is asleep. Showing what it last sent." % name, "offline": True})
+                return self._send_saved(304 if unchanged else 200, content_type, b"" if unchanged else data,
+                                        {**saved, "X-Orc-Link-Saved-At": str(int(saved_at))})
+        return self._json(503, {"error": "%s is asleep." % name, "offline": True})
+
+    def _send_saved(self, status, content_type, data, headers):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Orc-Link-Offline", "1")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)

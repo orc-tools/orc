@@ -1,4 +1,5 @@
 import { iconButtonTooltip } from './control-tooltip.js';
+import { placeDictationProgress } from './prompt-composer.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 
 const dictationBindings = new WeakMap();
@@ -7,7 +8,7 @@ let activeDictation = null;
 const DICTATION_MICROPHONE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>';
 
 function dictationBridge() {
-  return window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
+  return window.orcAndroidDictation || window.orcWindowsDictation || window.webkit?.messageHandlers?.orcDictation;
 }
 
 function browserSpeechRecognition() {
@@ -60,7 +61,7 @@ export function browserTranscriber() {
 }
 
 function browserDictationBridge() {
-  let recognition, heard = '', done = false, stopping = false, graceTimer;
+  let recognition, heard = '', final = false, done = false, stopping = false, graceTimer;
   let emit = () => {};
   // Hands the words heard so far to the draft exactly once, whichever comes
   // first: the browser ending, an error, the grace period, or a second press.
@@ -69,7 +70,7 @@ function browserDictationBridge() {
     done = true;
     clearTimeout(graceTimer);
     emit('transcribing');
-    emit('complete', { text: heard, ...(endedByBrowser && heard && { endedByBrowser: true }) });
+    emit('complete', { text: heard, unconfirmed: !final, ...(endedByBrowser && heard && { endedByBrowser: true }) });
   };
   return { browser: true, postMessage({ action, id, locale }) {
     if (action === 'cancel') {
@@ -94,9 +95,12 @@ function browserDictationBridge() {
     const transcribe = browserTranscriber();
     emit = (state, extra = {}) => receiveDictationEvent({ id, state, ...extra });
     recognition.onstart = () => { if (!done) emit('recording'); };
+    recognition.onspeechstart = () => { if (!done) emit('level', { level: 0.7 }); };
+    recognition.onspeechend = () => { if (!done) emit('level', { level: 0 }); };
     recognition.onresult = event => {
       if (done) return;
       heard = transcribe(event.results);
+      final = Array.from(event.results).every(result => result.isFinal);
       emit('partial', { text: heard });
     };
     recognition.onerror = event => {
@@ -121,9 +125,14 @@ function liveDraft(session) {
 // Orc tidies the address in place (#run to #run/chat) without a hashchange,
 // so the draft's owner, not the address, decides whether the draft moved.
 function ownsDictationDraft(session) {
-  const { area, owner } = session.binding;
-  return area.isConnected && !area.disabled && !area.readOnly && area.getClientRects().length > 0
+  const { area, owner, visible } = session.binding;
+  return area.isConnected && !area.disabled && !area.readOnly && visible()
     && owner() === session.owner && area.value === liveDraft(session);
+}
+
+// Preserve a typing session, but don't summon a software keyboard for a mic tap.
+function focusForDictation(area) {
+  if (!matchMedia('(pointer: coarse)').matches) area.focus();
 }
 
 function writeDictation(session, text) {
@@ -137,14 +146,16 @@ function writeDictation(session, text) {
   area.setRangeText(inserted ?? selected, start, start + (session.inserted ?? selected).length, 'end');
   session.inserted = inserted;
   area.dispatchEvent(new Event('input', { bubbles: true }));
+  // An unfocused textarea doesn't follow the insertion point on its own.
+  if (area !== document.activeElement && area.selectionEnd === area.value.length) area.scrollTop = area.scrollHeight;
 }
 
-function releaseDictation(session, message = '', completed = false) {
+function releaseDictation(session, message = '', result = null) {
   if (activeDictation !== session) return;
   activeDictation = null;
   session.observer.disconnect();
-  session.binding.paint('idle', message);
-  session.resolveFinish?.(completed);
+  session.binding.paint('idle', message, result, Boolean(session.finishPromise));
+  session.resolveFinish?.(Boolean(result));
 }
 
 export function cancelDictation(area, message = '') {
@@ -169,14 +180,6 @@ export function finishDictation(area) {
   return session.finishPromise;
 }
 
-// Send finishes a recording and goes ahead only once its transcript is in the
-// draft; a recording that has not started yet is dropped so the typed draft sends.
-export function settleDictation(area) {
-  if (canFinishDictation(area)) return finishDictation(area);
-  cancelDictation(area);
-  return Promise.resolve(true);
-}
-
 // In a browser, a press while dictation is still starting (Safari may be
 // asking for permission) cancels it, and a second press while it finishes takes
 // the words heard so far. On the Mac those presses wait for the speech model.
@@ -198,17 +201,20 @@ function receiveDictationEvent(detail) {
   if (!session || detail?.id !== session.id) return;
   if (!ownsDictationDraft(session)) return cancelDictation(null, 'Dictation cancelled because the draft changed.');
   const { binding } = session;
-  if (detail.state === 'partial') {
+  if (detail.state === 'level') {
+    if (session.phase === 'recording') binding.speech?.(detail);
+  } else if (detail.state === 'partial') {
     if (!['recording', 'transcribing'].includes(session.phase)) return;
     writeDictation(session, typeof detail.text === 'string' ? detail.text.trim() : '');
+    if (session.phase === 'recording') binding.speech?.(detail);
   } else if (detail.state === 'complete') {
     if (session.phase !== 'transcribing') return;
     const text = typeof detail.text === 'string' ? detail.text.trim() : '';
     writeDictation(session, text);
     if (!text) return releaseDictation(session, 'No speech detected. Try again.');
     releaseDictation(session, detail.endedByBrowser
-      ? 'The browser stopped listening. Press the microphone to keep dictating.' : '', true);
-    binding.area.focus();
+      ? 'The browser stopped listening. Press the microphone to keep dictating.' : '', detail);
+    focusForDictation(binding.area);
   } else if (detail.state === 'cancelled') {
     releaseDictation(session);
   } else if (detail.state === 'error') {
@@ -230,12 +236,12 @@ window.addEventListener('pagehide', () => cancelDictation());
 
 // ⌘D finishes the recording in progress, else dictates into the focused composer, else the one on screen.
 function shortcutBinding() {
-  if (activeDictation && activeDictation.binding.area.getClientRects().length) return activeDictation.binding;
+  if (activeDictation?.binding.visible()) return activeDictation.binding;
   const focused = dictationBindings.get(document.activeElement);
   if (focused) return focused;
   for (const area of document.querySelectorAll('textarea')) {
     const binding = dictationBindings.get(area);
-    if (binding && area.getClientRects().length && !area.disabled && !area.readOnly) return binding;
+    if (binding?.visible() && !area.disabled && !area.readOnly) return binding;
   }
   return null;
 }
@@ -265,7 +271,7 @@ export function toggleDictationArea(area) {
   dictationBindings.get(area)?.toggle();
 }
 
-export function bindDictation(area, { owner = () => location.hash, changed = () => {}, ui = null } = {}) {
+export function bindDictation(area, { owner = () => location.hash, changed = () => {}, visible = () => area.getClientRects().length, speech, projectName, ui = null } = {}) {
   if ((!dictationBridge() && !browserSpeechRecognition() && !needsHttps()) || dictationBindings.has(area)) return;
   const surface = area.closest('.newconv-prompt');
   const actions = surface?.querySelector('.nc-actions, .chat-actions');
@@ -300,13 +306,9 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     surface.insertBefore(panel, surface.querySelector('footer'));
     actions.prepend(button);
     iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
-    const info = surface.querySelector('.chat-composer-info');
-    const modelLabel = info?.querySelector(':scope > :not(.chat-status)');
-    if (modelLabel) modelLabel.after(progress);
-    else if (info) info.prepend(progress);
-    else actions.prepend(progress);
+    placeDictationProgress(surface, actions, progress);
   }
-  const binding = { area, owner, paint(phase, message) {
+  const binding = { area, owner, visible, speech, paint(phase, message, result, requested) {
     const recording = phase === 'recording';
     const label = phase === 'idle' ? 'Dictate prompt' : 'Finish dictation';
     button.setAttribute('label', label);
@@ -319,6 +321,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     panel.hidden = working || !message;
     status.textContent = working ? '' : message;
     changed();
+    speech?.({ state: phase, message, result, requested });
   } };
   dictationBindings.set(area, binding);
   binding.paint('idle', '');
@@ -327,13 +330,14 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     button.disabled = area.disabled || area.readOnly;
   });
   availability.observe(area, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
-  area.addEventListener('input', () => {
+  const onInput = () => {
     if (activeDictation?.binding === binding && area.value === liveDraft(activeDictation)) return;
     cancelDictation(area, 'Dictation cancelled because the draft changed.');
-  });
+  };
+  area.addEventListener('input', onInput);
   binding.toggle = () => {
     if (area.disabled || area.readOnly) return;
-    area.focus();
+    focusForDictation(area);
     if (activeDictation?.binding === binding) {
       stopDictation(activeDictation);
       return;
@@ -352,7 +356,8 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
       owner: owner(), draftText: area.value,
       start: area.selectionStart, end: area.selectionEnd, inserted: null, phase: 'preparing',
       bridge: dictationBridge() || browserDictationBridge(),
-      transcribingMessage: dictationBridge() ? (window.orcWindowsDictation ? 'Transcribing on this PC…' : 'Transcribing on your Mac…') : 'Transcribing in your browser…',
+      transcribingMessage: window.orcAndroidDictation || document.documentElement.classList.contains('orc-ios-app')
+        ? 'Finishing dictation…' : dictationBridge() ? 'Transcribing on this device…' : 'Transcribing in your browser…',
       observer: new MutationObserver(() => {
         if (activeDictation === session && !ownsDictationDraft(session)) cancelDictation(area, 'Dictation cancelled.');
       }),
@@ -361,7 +366,12 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     session.observer.observe(document.body, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['hidden', 'class', 'style', 'disabled', 'readonly'] });
     binding.paint('preparing', 'Preparing dictation…');
-    try { session.bridge.postMessage({ action: 'start', id: session.id, locale: navigator.language }); }
+    const message = { action: 'start', id: session.id, locale: navigator.language };
+    if (document.documentElement.classList.contains('orc-ios-app') && !session.bridge.browser) {
+      const name = projectName?.()?.trim();
+      if (name && name.length <= 48 && !/[/\\\r\n]/.test(name)) message.projectName = name;
+    }
+    try { session.bridge.postMessage(message); }
     catch (_) { cancelDictation(area, 'Dictation is unavailable. Reload Orc and try again.'); }
   };
   button.addEventListener('click', binding.toggle);
@@ -369,6 +379,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     cancelDictation(area);
     availability.disconnect();
     dictationBindings.delete(area);
+    area.removeEventListener('input', onInput);
     button.removeEventListener('click', binding.toggle);
   };
 }

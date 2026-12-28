@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Find code and reproducible states for an observed UI problem in this run."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
+
+import agent_browser
+import qa_reports
+import run_chat
+import run_relationships
+import run_streams
+from safe_files import read_bytes, read_json
+import staged_images
+import visual_feedback
+import visual_matches
+import visual_search
+
+
+def image_labels(sources, data):
+    """If the agent has no labels, try Orc's existing local OCR once."""
+    try:
+        text = qa_reports.read_image(data)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return visual_search.recognized_labels(sources, text)
+
+
+def locate(run, *, image=None, labels=(), area=""):
+    meta = read_json(run, "meta.json")
+    if not isinstance(meta, dict) or meta.get("noProject") or meta.get("route") == "orchestration-worker":
+        raise ValueError("No project is available for this run.")
+    project = run_streams.stream_checkout_dir(meta)
+    if not project and meta.get("outcome") == "question":
+        config = os.environ.get("ORC_CONFIG_DIR") or run.parent.parent
+        project = run_relationships.question_project_context(run_relationships.read_store(config), run.name)
+    if not isinstance(project, str) or not Path(project).expanduser().is_dir():
+        raise ValueError("No project is available for this run.")
+    repo = Path(project).expanduser()
+    messages = list(visual_feedback.recent_messages(run))
+    current = messages[0] if messages else ""
+    prior = messages[1] if len(messages) > 1 else ""
+    images = visual_feedback.IMAGE.findall(current)
+    if not images and visual_feedback.points_back(current):
+        images = visual_feedback.previous_images(messages[1:])
+    if not image and len(images) == 1:
+        image = images[0]
+    if image and image not in images:
+        # During a steer, the saved prompt supplies background only.
+        current, prior = "", current
+    prompt = run_chat.split_attachments(current)[0][:320]
+    previous = run_chat.split_attachments(prior)[0][:240]
+    sources, recent = visual_search.checkout(repo, meta.get("buildBaseCommit"))
+    result, screen, viewport = {}, "", None
+    if image:
+        root = visual_feedback.attachment_root(run, image)
+        # The shared staging directory contains other conversations' uploads.
+        # Only read one that this run actually referenced.
+        if root and root != run / "attachments" and not any(
+                image in visual_feedback.IMAGE.findall(message) for message in messages):
+            root = None
+        data = read_bytes(root, Path(image).name, staged_images.MAX_BYTES) if root else None
+        if data and staged_images.image_type(data):
+            gallery = visual_search.git(repo, "ls-files", "-z").split("\0")
+            result = visual_matches.find_matches(data, run, repo, gallery)
+            if sources and not labels:
+                labels = image_labels(sources, data)
+                result["usedLocalOCR"] = bool(labels)
+            if result["pictures"]:
+                top = result["pictures"][0]
+                viewport = top.get("viewport")
+                screen = " ".join(top.get(k, "") for k in ("label", "view", "path"))
+        else:
+            result["imageUnavailable"] = True
+    if not sources:
+        result["sourceUnavailable"] = True
+    result.update(visual_search.rank(sources, labels=labels, area=area[:180], prompt=prompt,
+                                     previous=previous, screen=screen, recent=recent, viewport=viewport))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_id")
+    parser.add_argument("--image", help="path of the uploaded picture to compare")
+    parser.add_argument("--label", action="append", default=[], help="a visible UI label (repeatable)")
+    parser.add_argument("--area", default="", help="short description of the control, location and symptom")
+    args = parser.parse_args()
+    if os.environ.get("ORC_RUN_ID") and os.environ["ORC_RUN_ID"] != args.run_id:
+        parser.error("Use the active run.")
+    try:
+        run = agent_browser.run_directory(args.run_id)
+        result = locate(run, image=args.image, labels=args.label, area=args.area)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

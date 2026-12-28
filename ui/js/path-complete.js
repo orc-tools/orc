@@ -3,12 +3,13 @@
 // it never also closes the Add project dialog. With a `repos` source the same
 // list also answers a bare name: folders by that name where the user keeps
 // projects come first, then GitHub repos, which `repos.search` finds and
-// `repos.pick` takes.
+// `repos.pick` takes. The folders are this computer's, so `enabled` turns the
+// list off while the field names one on another.
 import { nativeInput } from './core.js';
 
 let listCount = 0;
 
-export function attachPathComplete(orcInput, { after = orcInput, repos = null, onPath = null } = {}) {
+export function attachPathComplete(orcInput, { after = orcInput, repos = null, onPath = null, enabled = () => true } = {}) {
   const field = orcInput?.input;
   if (!field) return;
   const list = document.createElement('ul');
@@ -49,6 +50,8 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
     clearTimeout(timer);
     updateList(() => {
       items = [];
+      // WebKit remembers the scroll position across hiding and replacing the list.
+      if (!list.hidden) list.scrollTop = 0;
       list.replaceChildren();
       list.hidden = true;
       setActive(-1);
@@ -101,7 +104,7 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
   const suggest = async () => {
     const prefix = orcInput.value;
     const mine = ++request;
-    if (!field.matches(':focus')) return close();
+    if (!field.matches(':focus') || !enabled()) return close();
     if (!isPath(prefix)) {
       const name = prefix.trim();
       // "~" is the start of a path, and one letter matches too many repos.
@@ -159,8 +162,9 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
     }, options);
     const endPointer = end => {
       if (end.pointerId !== event.pointerId) return;
-      // A release without activation (such as a drag) produces no click.
-      if (end.type === 'pointerup') fallback = setTimeout(finish, 0);
+      // iOS can run a timer before the tap's mouse events blur the field
+      // and click. Allow for the double-tap delay in the no-click fallback.
+      if (end.type === 'pointerup') fallback = setTimeout(finish, end.pointerType === 'touch' ? 400 : 0);
       else finish();
     };
     window.addEventListener('pointerup', endPointer, options);
@@ -192,8 +196,9 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
       close();
     }
   });
-  // pointerdown would blur the field and close the list before the click lands.
-  list.addEventListener('pointerdown', e => e.preventDefault());
+  // iOS still sends mousedown after a cancelled pointerdown. Stop the blur
+  // there so a tap reaches click and a swipe can scroll the list normally.
+  list.addEventListener('mousedown', e => e.preventDefault());
   list.addEventListener('click', e => {
     const option = e.target.closest('[role="option"]');
     if (!option) return;

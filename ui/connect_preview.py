@@ -17,15 +17,12 @@ HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "content-length",
 })
-PRIVATE_COOKIES = frozenset({"orc_lan", "orc_phone_laptop", "__Host-orc", "__Host-preview"})
+PRIVATE_COOKIES = frozenset({"__Host-orc", "__Host-preview"})
 DOMAIN_ATTR_RE = re.compile(r";\s*domain=([^;]+)", re.IGNORECASE)
 _CHUNK_SIZE_RE = re.compile(rb"^[0-9a-fA-F]+$")
 _CONTENT_LENGTH_RE = re.compile(r"^[0-9]+$")
 _CHUNK_LINE_LIMIT = 65536
 BODY_LIMIT = 64 * 1024 * 1024
-IDLE_TIMEOUT = 30 * 60
-SWEEP_INTERVAL = 15.0
-DOWN_THRESHOLD = 2
 WS_IDLE_TIMEOUT = 3600.0
 
 

@@ -4,28 +4,36 @@ import { resolvePrUrls } from './pr-badge.js';
 import { cachedConfigData, normPath } from './config-data.js';
 // orc-ui: Command palette (Cmd/Ctrl+K).
 
-import { ncChooseLaunchProject, ncCurrentProject, ncFetchProjects, ncProjectName, ncProjects, ncSwitchProject, refresh, syncSettingsPowerMode } from './activity.js';
-import { hasLinkedLaunchLaptops, launchCatalogState, launchProjectGroups, refreshLaunchCatalogs } from './launch-picker.js';
-import {
-  defaultMachineForPath, defaultMachineIsLocal, defaultMachineLabel, defaultMachineTargetId,
-  defaultMachineMatchesComputer, normalizeDefaultMachine, sortSwitchProjectRows,
-} from './default-machine.js';
+import { ncChooseLaunchProject, ncCurrentProject, ncHasProject, ncFetchProjects, ncProjectName, ncProjects, ncSwitchProject, refresh, route, syncSettingsPowerMode } from './activity.js';
+import { hasLinkedLaunchLaptops, launchCatalogState, launchComputer, launchProjectGroups, localCloneRepo } from './launch-picker.js';
+import { latestProjectCopy, sortSwitchProjectRows } from './default-machine.js';
 import { githubRepoName, projectRepos, repoQuery, repoSize } from './project-repos.js';
+import { showProjectPreview, showRunPicture } from './project-preview.js';
 import { openQueueModeModal } from './queue-mode-modal.js';
 import { STATUS_VALUES, forkIntoComposer } from './control.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, esc, fileUrl, isReadOnlyRun, isShipReady, powerMode, runs, previewThemeMode, setPowerMode, setThemeMode, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
-import { clearMergeQueue, openAddProject, openLinkPr, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
-import { openAdjacentRun, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
+import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, esc, fileUrl, isOtherComputerWindow, isReadOnlyRun, isShipReady, powerMode, relativeStamp, runs, previewThemeMode, setFocusRunDestination, setPowerMode, setThemeMode, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
+import { clearMergeQueue, openAddProject, openLinkPr, openNewProject, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
+import { openNextForYou } from './next-for-you.js';
+import { askIconsOnScreen, groupedPlanBuild, openAdjacentRun, projectIconHtml, projectMonogramHtml, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
+import { canJoinWindows, canSplitTab, focusNextWindow, hasDesktopWindows, joinWindows, openInNewWindow, openNewWindow, splitTab } from './desktop-windows.js';
 import { runAction, runActionCopy, runActionItems } from './run-actions.js';
 import { renderedRunTabs } from './artifact.js';
-import { buildSettingsIndex, openSettingItem, searchSettingsIndex } from './settings-search.js';
+import {
+  SETTINGS_SEARCH_ICON_MAP, buildSettingsIndex, openSettingItem, renderSettingPreviewHtml,
+  searchHitIconHtml, searchPreviewCardHtml, searchPreviewHtml, searchSettingsIndex, settingsHighlightHtml,
+} from './settings-search.js';
 import { PALETTE_INSIDE_ROWS, contentQuery, contentResult, insideHeading, insideHits, nextInsideHits, moreText, onContentResults, whereText } from './run-content-search.js';
 import { animationsOff, onReducedMotionChange, setAnimationsOff, systemReducedMotion } from './motion.js';
+import { setSendOffsEnabled } from './send-offs-state.js';
+import { setAutomuteDuringMeetings } from './quiet.js';
+import { showSidebarUsage } from './provider-usage.js';
+import { setSettingsFoldValue } from './settings-sections.js';
+import { saveUiSetting } from './ui-setting.js';
 import { openYearInReview, skillsCommands } from './secondary-screens.js';
-import { openFeedback } from './feedback.js';
+import { feedbackPoints, giveFeedback } from './feedback.js';
 import { focusSettingsHeading } from './settings.js';
-import { launchLaptops, laptops, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode, thisComputerOnly } from './linked-runs.js';
+import { launchLaptops, laptops, runLink, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode } from './linked-runs.js';
 import { requestSettingsSpotlight, settingsProjectForPath } from './settings-state.js';
 import { syncInstructionsFromCommand } from './instructions.js';
 import { TICKET_STATUS_LABELS } from './tickets.js';
@@ -33,15 +41,41 @@ import { currentMuteSoundRow, saveSoundsEnabled } from './sound-mute.js';
 import { trackUsage } from './usage-tracking.js';
 import { cloudAccountStatus } from './connect-status.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
-import { configurablePlugins, pluginCommands } from './app-plugins.js';
+import { configurablePlugins, pluginCommands, pluginFeedbackNote } from './app-plugins.js';
 import { focusModeOn, setFocusMode } from './focus-mode.js';
 import { requestPluginGitInstall } from './plugin-settings.js';
 import { downloadPrivatePlugin, formatBytes, revealInFinder } from './finder.js';
 import {
-  basicsAccents, chooseFunMode, defaultTheme, isCustomAccent, paintedFunMode, pendingFunMode, pickableFunModes, previewBasicsAccent, previewFunMode, savedBasicsAccent,
+  basicsAccents, chooseFunMode, defaultTheme, heldFunMode, isCustomAccent, paintedFunMode, pickableFunModes, previewBasicsAccent, savedBasicsAccent,
   savedCustomAccent, savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
 import { fileManagerName, showInFileManagerLabel } from './platform.js';
+import { themeListed, themeName, themeReady } from './theme-preview.js';
+
+const paletteIcons = {
+  ...SETTINGS_SEARCH_ICON_MAP,
+  search: '<circle cx="10.5" cy="10.5" r="7"/><path d="m20 20-4.5-4.5"/>',
+  filter: '<path d="M3 6h18M6 12h12M10 18h4"/>',
+  compose: '<path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l1-4 8-8 3 3-8 8-4 1Z"/>',
+  queue: '<path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/>',
+  clear: '<path d="M4 5h16M4 12h7M4 19h5M15 13l6 6m0-6-6 6"/>',
+  run: '<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8M8 13h5"/>',
+  'new-window': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M12 12v5m-2.5-2.5h5"/>',
+  watch: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  rename: '<path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/>',
+  settle: '<path d="M3 4h18v4H3zM5 8v12h14V8m-9 4h4"/>',
+  'group-runs': '<path d="m2 7 10-5 10 5-10 5-10-5Zm0 5 10 5 10-5M2 17l10 5 10-5"/>',
+  pause: '<path d="M7 4h3v16H7zM14 4h3v16h-3z"/>',
+  'pause-until-idle': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  resume: '<path d="m6 4 14 8-14 8Z"/>',
+  link: '<path d="m10 14 4-4m-6 1-3 3a4 4 0 0 0 5 6l4-4m2-3 3-3a4 4 0 0 0-5-6l-4 4"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/>',
+  cancel: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+  delete: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
+  terminal: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/>',
+  back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
+};
+
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
 // page instead of handing it back to the app (the handoff below).
 const STAY_IN_BROWSER_PARAM = 'stay';
@@ -62,25 +96,28 @@ function openCurrentPageInBrowser() {
 // Tiers: 'root' (commands) -> searchable sub-tiers, including Search runs.
 // <orc-combobox> owns the input, the listbox, filtering display and the
 // aria-activedescendant navigation; this module keeps the tier model, the
-// option data and what each row does. rows is the flat, index-addressable list
-// the element's option ids point back into.
-(() => {
+// option data and what each row does. Option ids point back into the flat list
+// of rows, even when a refresh inserts another command.
+export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, resultsReady }) {
   const dialog = $('cmdk'), combo = $('cmdk-combobox'), crumb = $('cmdk-crumb');
+  const preview = $('cmdk-preview');
   let tier = 'root';
-  // The tier the palette was opened at. Escape returns here and then closes,
-  // so the project switcher does not dump the user in a ⌘K root list they never saw.
+  const detailedTier = () => tier === 'root' || tier === 'runs' || paneTier();
+  // These load what they preview beside the list, so a narrow screen skips it.
+  const paneTier = () => tier === 'switch-project' || tier === 'favourite';
+  // Never back past the tier the caller opened, e.g. a direct project switcher.
   let floorTier = 'root';
+  const parents = [];
   let query = '';
   let insideLimit = 0;
   let rows = [];
   // A row with an `optionKey` keeps its option id when rows arrive around it, so a
   // late group (Search runs' content matches) leaves the selection where it was.
   const optionIdOf = (row, index) => (row.optionKey ? `key:${row.optionKey}` : String(index));
-  const rowByOptionId = id => rows.find((row, index) => optionIdOf(row, index) === String(id));
+  const rowsById = new Map();
+  const rowByOptionId = id => rowsById.get(String(id));
   let openGeneration = 0;
 
-  // The palette predates the shared combobox's field chrome. Keep the shared
-  // behavior, but restore the palette-specific treatment without editing DS.
   // Only Orc's source checkout carries the installer, and only this Mac can open it.
   let installerAvailable = false;
   // The checkout's private plugins, which an exported installer can carry and
@@ -143,9 +180,9 @@ function openCurrentPageInBrowser() {
   }
   // The demo is offered only from Orc's source checkout, on this Mac, to its owner.
   let demo = { available: false, running: false };
-  // Whether MCP network access can mint an owner code from this browser:
-  // 'on' when LAN or Connect HTTP is running, 'off' when the plugin or
-  // network access is off, 'host-only' on a paired remote browser, and null
+  // Whether the MCP server can mint an owner code from this browser:
+  // 'on' when it runs over Orc Connect or the local network, 'off' when
+  // neither runs or the plugin is off, 'host-only' on a paired remote browser, and null
   // before /api/mcp-server answers.
   let privateOrigin = null;
   async function loadPrivateOrigin() {
@@ -166,7 +203,7 @@ function openCurrentPageInBrowser() {
       if (!res.ok) { mcpAccess = null; return; }
       const status = await res.json();
       if (status?.eligible === false) { mcpAccess = 'host-only'; return; }
-      const running = Boolean((status?.mode === 'connect' && status?.connect?.running) || status?.lan?.running);
+      const running = Boolean(status?.connect?.running || status?.lan?.running);
       mcpAccess = running ? 'on' : 'off';
     } catch {
       mcpAccess = null;
@@ -268,7 +305,7 @@ function openCurrentPageInBrowser() {
     themeHint.id = 'installer-export-theme-hint';
     themeHint.className = 'settings-hint';
     themeHint.style.margin = '0';
-    themeHint.textContent = "Picked on the installer's Theme step. Leave it on Swamp for the usual installer.";
+    themeHint.textContent = 'Already picked when they install. Leave it on Swamp for the usual installer.';
     themeField.append(picker, themeHint);
     body.append(themeField);
     const list = document.createElement('div');
@@ -375,37 +412,28 @@ function openCurrentPageInBrowser() {
   }
 
   let switchComputer = 'all';
+  let checkoutPicker = null;
   let projectSelectionMoved = false;
-  let copiesState = null;
+  let switchResultsKey = '';
   let computersBar = null;
   let computersKey = '';
+  let scroller;
+  function revealSelection() {
+    const row = combo.activeOption;
+    // When a wrapped path fills more than a screen, show its name first.
+    if (row) row.scrollIntoView({ block: row.offsetHeight > scroller.clientHeight ? 'start' : 'nearest' });
+  }
+  function selectComputer(value) {
+    if (switchComputer === value) return;
+    switchComputer = value;
+    render(true);
+  }
   function installPaletteChrome() {
     const root = combo.shadowRoot;
     if (!root || root.querySelector('[data-orc-palette-chrome]')) return;
     const style = document.createElement('style');
     style.dataset.orcPaletteChrome = '';
     style.textContent = `
-      .combobox {
-        display: flex;
-        flex-direction: column;
-        gap: 0;
-        flex: 1 1 auto;
-        min-block-size: 0;
-      }
-      input {
-        flex: 0 0 auto;
-        min-block-size: 0;
-        padding: 16px;
-        border: 0;
-        border-block-end: 1px solid var(--orc-border, #3b4540);
-        border-radius: 0;
-        background: transparent;
-        font-size: 15px;
-      }
-      input:focus-visible {
-        border-block-end-color: var(--focus, var(--orc-green, #9dc76b));
-        outline: none;
-      }
       .computers {
         display: flex;
         flex-wrap: wrap;
@@ -442,47 +470,66 @@ function openCurrentPageInBrowser() {
       @media (pointer: coarse) {
         .computers button { min-height: 44px; padding-block: 12px; }
       }
+      .palette-choices {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-block-size: 0;
+      }
+      .palette-body {
+        display: flex;
+        flex: 1 1 auto;
+        block-size: var(--cmdk-body-height);
+        min-block-size: 0;
+        overflow: hidden;
+      }
+      :host([loading]) .palette-body { display: none; }
+      .results, .palette-choices { scroll-padding-block: 6px; }
       .results {
         flex: 1 1 auto;
         min-block-size: 0;
         max-block-size: none;
-        padding: 6px;
+        padding: 10px 8px 12px;
         border: 0;
         border-radius: 0;
         background: transparent;
       }
       .group + .group {
-        margin-block-start: 4px;
+        margin-block-start: 10px;
         border-block-start: 0;
       }
+      .group-label:empty { display: none; }
       .group-label {
-        padding: 6px 8px 4px;
-        font-weight: 600;
+        padding: 2px 10px 6px;
+        font-size: 10.5px;
+        font-weight: 650;
+        letter-spacing: .09em;
+        color: var(--muted-strong);
       }
-      /* Every row is one line at a set height. A line height of normal follows
-         the font, so a theme with its own font would change the row height and
-         move the rows under the pointer in the theme picker. */
+      /* Keep the short pickers steady when a preview changes the page font. */
       .option {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 10px;
         box-sizing: border-box;
-        block-size: 30px;
-        padding: 6px 9px;
+        block-size: 36px;
+        padding: 6px 10px;
+        border: 1px solid transparent;
         border-radius: 8px;
-        font-size: 13.5px;
+        font-size: 13px;
         overflow-wrap: normal;
       }
+      .group-label:not(:empty) + .option { scroll-margin-block-start: 27px; }
       .option[aria-selected="true"] {
-        background: var(--orc-chip, #29312c);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        border-color: color-mix(in srgb, var(--accent) 45%, transparent);
         box-shadow: none;
       }
       .option[aria-disabled="true"] {
         cursor: default;
         opacity: 1;
       }
-      /* The label keeps its words; a long description gives way to it. */
       .option-label {
         flex-shrink: 0;
         max-inline-size: 70%;
@@ -491,7 +538,7 @@ function openCurrentPageInBrowser() {
         text-overflow: ellipsis;
         white-space: nowrap;
         font-size: inherit;
-        font-weight: 400;
+        font-weight: 500;
         line-height: 18px;
       }
       .option-description {
@@ -505,11 +552,166 @@ function openCurrentPageInBrowser() {
       .option[aria-disabled="true"] .option-description {
         font-style: italic;
       }
+      /* Lay out the label and description the combobox already owns. */
+      :host([detailed]) .option {
+        display: grid;
+        grid-template-columns: 26px minmax(0, 1fr) auto;
+        grid-template-rows: auto auto;
+        align-content: center;
+        gap: 0 10px;
+        block-size: auto;
+        min-block-size: 46px;
+        padding: 4px 10px 4px 12px;
+      }
+      :host([detailed]) .option + .option { margin-block-start: 2px; }
+      :host([detailed]) .option-label {
+        grid-area: 1 / 2;
+        max-inline-size: none;
+        font-weight: 600;
+        line-height: 17px;
+      }
+      :host([detailed]) .option-label:last-child { grid-row: 1 / -1; }
+      :host([detailed]) .option:not([aria-disabled="true"]) .option-label { color: var(--heading); }
+      :host([detailed]) .option-description {
+        grid-area: 2 / 2;
+        color: var(--muted-strong);
+        font-size: 11.5px;
+        line-height: 16px;
+      }
+      /* Add favourite: the run's title on the left, its picture on the right. */
+      :host([favourites]) .option { grid-template-columns: minmax(0, 1fr) 80px; padding-block: 5px; }
+      :host([favourites]) .option-label {
+        grid-area: 1 / 1; align-self: end;
+        display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+        white-space: normal; overflow-wrap: anywhere;
+      }
+      :host([favourites]) .option-description { grid-area: 2 / 1; align-self: start; }
+      :host([favourites]) .option[aria-selected="true"]::after { display: none; }
+      :host([favourites]) .option:not(:has(.run-picture)) { grid-template-columns: minmax(0, 1fr); }
+      .run-picture {
+        grid-area: 1 / 2 / -1; position: relative; overflow: hidden;
+        inline-size: 80px; aspect-ratio: 16 / 10; border-radius: 6px; background: var(--chip);
+      }
+      .run-picture > * { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
+      .settings-search-hit-icon {
+        grid-area: 1 / 1 / -1;
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        width: 26px; height: 26px;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+        background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+        color: var(--muted-strong);
+      }
+      .settings-search-hit-icon svg { width: 14px; height: 14px; }
+      .settings-search-hit-icon img { width: 20px; height: 20px; }
+      .settings-search-hit-icon img.project-icon { width: 16px; height: 16px; object-fit: contain; border-radius: 3px; }
+      .project-monogram { font: 700 10px/1 var(--orc-font-mono); letter-spacing: -.04em; }
+      [aria-selected="true"] .settings-search-hit-icon {
+        background: color-mix(in srgb, var(--accent) 16%, transparent);
+        border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+        color: var(--accent);
+      }
+      mark {
+        background: color-mix(in srgb, var(--green) 22%, transparent);
+        color: var(--green-text);
+        border-radius: 2px;
+        font-weight: 700;
+      }
+      /* The key is a hint, not part of the option's accessible name. */
+      .option.keyed::after, :host([detailed]) .option[aria-selected="true"]::after,
+      :host([switch-project]) .option::after {
+        grid-area: 1 / 3 / -1;
+        content: var(--cmdk-key, "↵") / "";
+        font: 500 11px/16px var(--orc-font-mono);
+        color: var(--muted-strong);
+        background: var(--chip);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 1px 5px;
+        white-space: nowrap;
+      }
+      /* Keep long project paths wrapped the same way as the highlight moves. */
+      :host([switch-project]) .option:not([aria-selected="true"])::after { visibility: hidden; }
+      :host([detailed]) .option[aria-selected="true"]::after {
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+        color: var(--accent-text);
+      }
+      :host([basics-accent]) .option { justify-content: flex-start; }
+      :host([basics-accent]) .option-description { margin-inline-start: auto; }
+      .option.swatch::before {
+        content: ""; flex: 0 0 12px; block-size: 12px;
+        border-radius: 50%; background: var(--cmdk-swatch);
+      }
+      .option.chevron .option-description {
+        display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; max-inline-size: 55%;
+      }
+      .option.chevron .option-description::after {
+        content: ""; flex: none; width: 5px; height: 5px; margin-inline-end: 2px;
+        border-inline-end: 1.5px solid currentColor; border-block-start: 1.5px solid currentColor;
+        transform: rotate(45deg);
+      }
       :host([switch-project]) .option[aria-disabled="true"] {
         color: var(--muted-strong);
       }
       :host([switch-project]) .option[aria-disabled="true"] .option-description {
         font-style: normal;
+      }
+      /* Project actions must keep the destination visible. */
+      :host([checkout]) .option {
+        block-size: auto;
+        min-block-size: 30px;
+        flex-wrap: wrap;
+        gap: 2px 12px;
+        padding: 5px 9px;
+        font-size: 13px;
+      }
+      :host([switch-project]) :is(.option-label, .option-description), :host([checkout]) .option > span {
+        max-inline-size: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      :host([checkout]) .option > span { line-height: 20px; }
+      :host([checkout]) .group-label { display: none; }
+      :host([checkout]) .option-label { font: 400 12.5px/20px var(--orc-font-mono); }
+      :host([checkout]) label {
+        padding: 14px var(--cmdk-inset);
+        border-block-end: 1px solid var(--border);
+        font-size: 15px;
+        font-weight: 400;
+        overflow-wrap: anywhere;
+      }
+      /* Keep the combobox's focused, read-only input for arrow keys and
+         aria-activedescendant. Its label names the repo instead of a query. */
+      :host([checkout]) .palette-field {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        min-height: 0;
+        padding: 0;
+        clip-path: inset(50%);
+      }
+      :host([checkout]) .palette-field:focus-within ~ .palette-choices .option[aria-selected="true"] {
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
+      }
+      @media (max-width: 720px), (pointer: coarse) {
+        .option, :host([checkout]) .option, .computers button { min-block-size: 44px; }
+      }
+      @media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+        .scroll-together { overflow-y: auto; overscroll-behavior: contain; }
+        .scroll-together .palette-body { flex: none; overflow: visible; }
+        :host([detailed]) .option-label, :host([detailed]) .option-description {
+          white-space: normal; overflow-wrap: anywhere;
+        }
+        :host([detailed]) .option::after, :host([detailed]) .option[aria-selected="true"]::after { display: none; }
+      }
+      @media (max-width: 500px) {
+        :host([checkout]) .option-description {
+          flex-basis: 100%;
+        }
       }
       .status {
         position: absolute;
@@ -524,6 +726,7 @@ function openCurrentPageInBrowser() {
       }
       .results[hidden] + .status {
         position: static;
+        align-self: center;
         flex: 1 1 auto;
         width: auto;
         height: auto;
@@ -534,9 +737,6 @@ function openCurrentPageInBrowser() {
         white-space: normal;
         text-align: center;
       }
-      @media (forced-colors: active) {
-        input:focus-visible { border-block-end-color: Highlight; }
-      }
     `;
     root.append(style);
     const resultsEl = root.querySelector('.results');
@@ -546,12 +746,6 @@ function openCurrentPageInBrowser() {
       computersBar.setAttribute('role', 'radiogroup');
       computersBar.setAttribute('aria-label', 'Show projects on');
       computersBar.hidden = true;
-      const selectComputer = value => {
-        if (switchComputer === value) return;
-        switchComputer = value;
-        searchSwitchRepos();
-        render(true);
-      };
       computersBar.addEventListener('click', event => {
         const button = event.target.closest('button[role="radio"]');
         if (button) selectComputer(button.dataset.computer);
@@ -570,7 +764,40 @@ function openCurrentPageInBrowser() {
         selectComputer(buttons[next].dataset.computer);
         buttons[next].focus();
       });
-      resultsEl.parentNode.insertBefore(computersBar, resultsEl);
+      const choices = document.createElement('div');
+      choices.className = 'palette-choices';
+      const body = document.createElement('div');
+      body.className = 'palette-body';
+      const slot = document.createElement('slot');
+      slot.name = 'preview';
+      resultsEl.before(choices);
+      choices.append(computersBar, body);
+      body.append(resultsEl, combo.status, slot);
+
+      // The combobox treats a swipe as hover and cancels pointerdown to
+      // keep focus. WebKit then drops the tap's click. Keep the touch
+      // gesture native and prevent only the mouse focus change instead.
+      for (const type of ['pointermove', 'pointerdown']) {
+        resultsEl.addEventListener(type, event => {
+          if (event.pointerType === 'touch') event.stopPropagation();
+        }, true);
+      }
+      resultsEl.addEventListener('mousedown', event => {
+        if (event.target.closest('.option')) event.preventDefault();
+      });
+
+      // Keep the computer filters pinned unless the keyboard would leave
+      // less than two touch targets for results. Then scroll both together.
+      scroller = resultsEl;
+      const resize = new ResizeObserver(() => {
+        if (!dialog.open) return;
+        const together = narrow?.matches && !computersBar.hidden && choices.clientHeight - computersBar.offsetHeight < 88;
+        choices.classList.toggle('scroll-together', together);
+        scroller = together ? choices : resultsEl;
+        if (root.activeElement === combo.input) revealSelection();
+      });
+      resize.observe(choices);
+      resize.observe(computersBar);
     }
   }
   installPaletteChrome();
@@ -580,7 +807,19 @@ function openCurrentPageInBrowser() {
 
   // The folder name is the row's tooltip, and a query still matches it.
   function runRow(r, { project = false } = {}) {
-    return { optionKey: `run:${r.id}`, label: runLabel(r), track: 'Open run', sub: runSummary(r, { project }), title: r.id, action: () => { location.hash = encodeURIComponent(r.id); closePalette(); } };
+    return {
+      optionKey: `run:${r.id}`, run: r, glyph: 'run', label: runLabel(r), track: 'Open run', sub: runSummary(r, { project }), title: r.id,
+      action: () => {
+        closePalette();
+        // A paired plan redirects before it paints a heading. Send the one-shot
+        // focus request to the build, or keep the current tab if already there.
+        const id = (groupedPlanBuild(r) || r).id;
+        if (currentRun()?.id === id) return $('title').focus();
+        setFocusRunDestination(true);
+        location.hash = encodeURIComponent(id);
+      },
+      menu: [{ label: 'Watch', track: 'Watch run', action: () => { closePalette(); runAction(r.id, 'watch'); } }],
+    };
   }
 
   // ---- current-run tier: commands scoped to whatever run the hash names ----
@@ -708,19 +947,19 @@ function openCurrentPageInBrowser() {
     reflectRunChange(runId);
   }
   function linkRunRow(run) {
-    return { label: 'Link run…', action: () => resetTier('link-type') };
+    return { label: 'Link run…', glyph: 'link', hint: 'Connect this run to another run or ticket', action: () => resetTier('link-type') };
   }
   function forkRunRow(run) {
-    return { label: 'Fork run…', action: () => { closePalette(); forkIntoComposer(run.id); } };
+    return { label: 'Fork run…', glyph: 'branch', hint: 'Start a new conversation from this run', action: () => { closePalette(); forkIntoComposer(run.id); } };
   }
   const ARTIFACT_TAB_KEYS = ['plan.html', 'pr-body.md', 'recap/recap.html', 'present/present.html'];
   // Clipboard rows share one shape: copy the value + announce, or render
   // disabled-with-reason while the run has no value yet (pre-plan runs have
   // no branch; imported runs may lack a recorded path).
   function copyRow(label, value, missingSub) {
-    if (!value) return { label, disabled: true, sub: missingSub };
+    if (!value) return { label, glyph: 'copy', disabled: true, sub: missingSub };
     return {
-      label,
+      label, glyph: 'copy',
       action: () => {
         closePalette();
         navigator.clipboard.writeText(value).then(
@@ -731,7 +970,7 @@ function openCurrentPageInBrowser() {
   let promptGeneration = 0;
   function viewPromptRow(run) {
     return {
-      label: 'View prompt',
+      label: 'View prompt', glyph: 'instructions',
       action: async () => {
         closePalette();
         const generation = ++promptGeneration;
@@ -757,7 +996,7 @@ function openCurrentPageInBrowser() {
   }
   function copyPromptRow(run) {
     return {
-      label: 'Copy prompt',
+      label: 'Copy prompt', glyph: 'copy',
       action: async () => {
         closePalette();
         try {
@@ -772,74 +1011,60 @@ function openCurrentPageInBrowser() {
       },
     };
   }
-  let pairingGeneration = 0;
-  let pairingCode = '';
-  let shownCodeKind = 'pairing';
-  const isCodeTier = value => value === 'pairing' || value === 'owner-code';
-  function codeViewCurrent(expectedTier, generation) {
-    return dialog.open && tier === expectedTier && generation === pairingGeneration;
-  }
-  function openCodeView(nextTier, kind, title, statusText) {
-    shownCodeKind = kind;
-    const panel = $('cmdk-pairing');
-    if (panel.dataset) {
-      if (kind === 'owner') panel.dataset.kind = 'owner';
-      else delete panel.dataset.kind;
-    }
-    if ($('cmdk-pairing-title')) $('cmdk-pairing-title').textContent = title;
-    $('cmdk-pairing-code').setAttribute?.('aria-label', title);
-    resetTier(nextTier);
-    $('cmdk-pairing-code').textContent = '';
-    $('cmdk-pairing-status').textContent = statusText;
-    $('cmdk-pairing-copy').disabled = true;
-    $('cmdk-pairing-copy').textContent = 'Copy code';
+  let ownerCodeGeneration = 0;
+  let ownerCode = '';
+  function ownerCodeShown(generation) {
+    return dialog.open && tier === 'owner-code' && generation === ownerCodeGeneration;
   }
   async function showOwnerCode() {
-    const generation = ++pairingGeneration;
-    pairingCode = '';
-    openCodeView('owner-code', 'owner', 'Owner code', 'Creating owner code…');
+    const generation = ++ownerCodeGeneration;
+    ownerCode = '';
+    resetTier('owner-code');
+    $('cmdk-owner-code').textContent = '';
+    $('cmdk-owner-status').textContent = 'Creating owner code…';
+    $('cmdk-owner-copy').disabled = true;
+    $('cmdk-owner-copy').textContent = 'Copy code';
     try {
       const response = await fetch('/api/mcp-server/owner-code', { method: 'POST' });
       let data = {};
       try { data = await response.json(); } catch {}
-      if (!codeViewCurrent('owner-code', generation)) return;
+      if (!ownerCodeShown(generation)) return;
       if (response.status === 404) {
-        $('cmdk-pairing-status').textContent = 'Turn on the MCP server plugin and its Network access to create an owner code.';
+        $('cmdk-owner-status').textContent = 'Turn on the MCP server plugin to create an owner code.';
         return;
       }
       if (response.status === 403) {
-        $('cmdk-pairing-status').textContent = 'Owner codes can only be created in Orc on the computer running Orc.';
+        $('cmdk-owner-status').textContent = 'Owner codes can only be created in Orc on the computer running Orc.';
         return;
       }
       if (!response.ok) {
-        $('cmdk-pairing-status').textContent = data.error || 'Could not create an owner code. Go back and try again.';
+        $('cmdk-owner-status').textContent = data.error || 'Could not create an owner code. Go back and try again.';
         return;
       }
       const code = typeof data.code === 'string' ? data.code.trim() : '';
       if (!code) throw new Error('code unavailable');
-      pairingCode = code;
-      $('cmdk-pairing-code').textContent = code;
-      $('cmdk-pairing-status').textContent = 'Use once within five minutes to approve MCP access.';
-      $('cmdk-pairing-copy').disabled = false;
-      $('cmdk-pairing-copy').focus();
+      ownerCode = code;
+      $('cmdk-owner-code').textContent = code;
+      $('cmdk-owner-status').textContent = 'Use once within five minutes to approve MCP access.';
+      $('cmdk-owner-copy').disabled = false;
+      $('cmdk-owner-copy').focus();
     } catch {
-      if (codeViewCurrent('owner-code', generation)) {
-        $('cmdk-pairing-status').textContent = 'Could not create an owner code. Go back and try again.';
+      if (ownerCodeShown(generation)) {
+        $('cmdk-owner-status').textContent = 'Could not create an owner code. Go back and try again.';
       }
     }
   }
-  $('cmdk-pairing-back').addEventListener('click', () => pop());
-  $('cmdk-pairing-copy').addEventListener('click', async () => {
-    const generation = pairingGeneration;
-    const expectedTier = shownCodeKind === 'owner' ? 'owner-code' : 'pairing';
+  $('cmdk-owner-back').addEventListener('click', () => pop());
+  $('cmdk-owner-copy').addEventListener('click', async () => {
+    const generation = ownerCodeGeneration;
     try {
-      await navigator.clipboard.writeText(pairingCode);
-      if (!codeViewCurrent(expectedTier, generation)) return;
-      $('cmdk-pairing-copy').textContent = 'Copied';
-      $('cmdk-pairing-status').textContent = shownCodeKind === 'owner' ? 'Owner code copied.' : 'Pairing code copied.';
+      await navigator.clipboard.writeText(ownerCode);
+      if (!ownerCodeShown(generation)) return;
+      $('cmdk-owner-copy').textContent = 'Copied';
+      $('cmdk-owner-status').textContent = 'Owner code copied.';
     } catch {
-      if (codeViewCurrent(expectedTier, generation)) {
-        $('cmdk-pairing-status').textContent = 'Copy failed. Select the code above to copy it manually.';
+      if (ownerCodeShown(generation)) {
+        $('cmdk-owner-status').textContent = 'Copy failed. Select the code above to copy it manually.';
       }
     }
   });
@@ -854,7 +1079,7 @@ function openCurrentPageInBrowser() {
     const id = run.id;
     const prFrame = document.querySelector?.('#run-pr-footer:not([hidden]) iframe.pr-delivery');
     const chatFrame = document.querySelector?.('.chat-delivery iframe');
-    const frame = prFrame?.getAttribute('src') === `/runs/${encodeURIComponent(id)}/pr-delivery`
+    const frame = prFrame?.getClientRects().length && prFrame.getAttribute('src') === `/runs/${encodeURIComponent(id)}/pr-delivery`
       ? prFrame
       : chatFrame?.getAttribute('src') === `/runs/${encodeURIComponent(id)}/chat-delivery`
         ? chatFrame : null;
@@ -890,8 +1115,16 @@ function openCurrentPageInBrowser() {
     // The run menu's actions (run-actions.js), so right-click and ⌘K offer the
     // same ones. Its copy rows and danger actions come below, beside the palette's own.
     const shared = runActionItems(id).filter(item => !item.separator && !runActionCopy(id, item.key));
+    const hints = {
+      rename: 'Change the title in the sidebar',
+      'group-runs': 'Keep related runs together in the sidebar',
+      pause: 'Resume this run when you’re ready',
+      'pause-until-idle': 'Resume automatically',
+    };
     const sharedRow = item => ({
       label: item.paletteLabel || item.label,
+      glyph: item.key,
+      hint: !item.sub && hints[item.key],
       sub: item.sub || undefined,
       disabled: item.disabled || undefined,
       keywords: [item.label],
@@ -899,11 +1132,11 @@ function openCurrentPageInBrowser() {
       action: () => { closePalette(); runAction(id, item.key); },
     });
     const rows = [...gameScenes([run]), ...shipRows(run), ...shared.filter(item => !item.danger).map(sharedRow), forkRunRow(run)];
-    rows.push({ label: 'Link PR…', action: () => { closePalette(); openLinkPr(id); } });
+    rows.push({ label: 'Link PR…', glyph: 'link', hint: 'Attach an existing pull request', action: () => { closePalette(); openLinkPr(id); } });
     if (urls.length) rows.push({
-      label: 'Open PR ↗', action: () => { closePalette(); window.open(urls[0], '_blank', 'noopener'); },
+      label: 'Open PR ↗', glyph: 'branch', action: () => { closePalette(); window.open(urls[0], '_blank', 'noopener'); },
     });
-    rows.push({ label: 'Change status…', action: () => resetTier('status') });
+    rows.push({ label: 'Change status…', glyph: 'gauge', action: () => resetTier('status') });
     rows.push(linkRunRow(run));
     rows.push(...shared.filter(item => item.danger).map(sharedRow));
     rows.push(copyRow('Copy run id', id));
@@ -914,7 +1147,7 @@ function openCurrentPageInBrowser() {
     rows.push(copyRow('Copy branch', meta.branch, 'no branch yet'));
     rows.push(copyRow('Copy path', meta.repoPath || meta.mainRepoPath, 'no path recorded'));
     if (privateOrigin && !meta.remote) rows.push(copyRow('Copy private phone link', `${privateOrigin}/#${encodeURIComponent(id)}`));
-    rows.push(copyRow('Copy run link', `${location.origin}/#${encodeURIComponent(id)}`));
+    rows.push(copyRow('Copy run link', runLink(id)));
     if (urls.length) rows.push(copyRow('Copy PR URL', urls[0]));
     // The tabs the run's strip shows while it is open; otherwise its main pages.
     const strip = renderedRunTabs();
@@ -922,18 +1155,18 @@ function openCurrentPageInBrowser() {
       ? strip.tabs.filter(t => t.key !== strip.current)
       : tabsFor(run).filter(t => ARTIFACT_TAB_KEYS.includes(t.key));
     tabs.forEach(t => rows.push({
-      label: `Open ${t.label}`, track: 'Open run tab', action: () => { location.hash = `${encodeURIComponent(id)}/${t.key}`; closePalette(); },
+      label: `Open ${t.label}`, glyph: 'instructions', track: 'Open run tab', action: () => { location.hash = `${encodeURIComponent(id)}/${t.key}`; closePalette(); },
     }));
-    rows.push({ label: 'Open in terminal', action: () => { closePalette(); postOpenTerminal(id); } });
+    rows.push({ glyph: 'terminal', label: 'Open in terminal', action: () => { closePalette(); postOpenTerminal(id); } });
     const scriptBlock = isReadOnlyRun(meta) ? 'run is read-only' : '';
     (Array.isArray(meta.projectScripts) ? meta.projectScripts : []).forEach(script => rows.push(scriptBlock
       ? { label: `Run script: ${script.name}`, disabled: true, sub: scriptBlock }
       : { label: `Run script: ${script.name}`, track: 'Run script', sub: script.command, action: () => { closePalette(); postProjectScript(id, script); } }));
-    return rows;
+    return rows.map(row => ({ ...row, forRun: run }));
   }
   // <a download> as Settings' export does: a server error becomes a failed
-  // download rather than a navigation off the SPA, and the app shows its
-  // Save panel for it.
+  // download rather than a navigation off the SPA, and the app says when the
+  // zip has landed.
   function backupRuns() {
     const a = document.createElement('a');
     a.href = '/api/backup-runs';
@@ -966,11 +1199,23 @@ function openCurrentPageInBrowser() {
     if (projects.length === 1) return projects[0].action();
     resetTier(clear ? 'clear-merge-queue' : 'merge-queue');
   }
+  function projectSample(path) {
+    const folder = normPath(path);
+    // Keep the parent folder in view when several projects share a long prefix.
+    const sub = folder.length > 48 ? `…/${folder.split('/').slice(-2).join('/')}` : folder;
+    return { label: ncProjectName(path), sub };
+  }
+  function queuePreview() {
+    const path = currentRun()?.meta?.mainRepoPath;
+    return path ? listPreview('Current project', [projectSample(path)])
+      : listPreview('Projects with runs', queueProjectRows().slice(0, 4).map(row => projectSample(row.sub)));
+  }
   function pluginSettingsRow(plugin) {
     const words = String(plugin.name || '').trim().split(/\s+/).filter(Boolean);
     const targetHash = `settings/plugin/${encodeURIComponent(plugin.id)}`;
     return {
       label: `Open ${plugin.name} settings`,
+      glyph: 'plugins', previewId: `plugin-${plugin.id}`,
       sub: plugin.contributes?.theme ? 'Theme settings' : 'Plugin settings',
       track: 'Open plugin settings',
       keywords: [
@@ -979,20 +1224,34 @@ function openCurrentPageInBrowser() {
         `open ${plugin.id.replace(/-/g, ' ')} settings`,
         ...words.map(word => `open ${word} settings`),
         ...(plugin.id === 'mcp' ? ['mcp owner code'] : []),
+        ...(plugin.keywords || []),
       ],
       action: () => openSettingsPage(targetHash),
     };
   }
+  function windowRows() {
+    if (!hasDesktopWindows()) return [];
+    const row = (label, act, more = {}) => ({ label, keywords: ['window', 'windows', 'tab', 'split'], ...more, action: () => { closePalette(); act(); } });
+    return [
+      row('New window', openNewWindow, { shortcut: 'new-window', sub: 'Another Orc beside this one' }),
+      ...launchLaptops.filter(item => !item.current && !item.asleep && item.href).map(item => row(
+        `Open ${item.name} in a new window`, () => openInNewWindow(item.href),
+        { track: 'Open a computer in a new window', keywords: ['window', 'computer', 'laptop', 'linked', 'split', item.name] })),
+      ...(canJoinWindows() ? [row('Join all windows', joinWindows, { sub: 'Every Orc window becomes a tab of this one', keywords: ['merge windows', 'combine', 'tabs', 'window'] })] : []),
+      ...(canSplitTab() ? [row('Move this tab to its own window', splitTab, { keywords: ['split', 'separate', 'window', 'tab'] })] : []),
+      ...(canJoinWindows() || canSplitTab() ? [row('Go to the next window', focusNextWindow, { shortcut: 'next-window' })] : []),
+    ];
+  }
   function phoneRows() {
     if (window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW) return [];
     return [{
-      label: 'Connect a phone', sub: 'Open Account & devices',
+      label: 'Connect a phone', glyph: 'devices', previewId: 'account-connect', sub: 'Open Account & devices',
       keywords: ['phone', 'iphone', 'qr code', 'pair', 'remote access'],
       action: () => { closePalette(); location.hash = cloudAccountStatus()?.signedIn ? 'settings/account/connect-phone' : 'settings/account/connect'; },
     }];
   }
   const MCP_OWNER_KEYWORDS = ['owner code', 'one-time owner code', 'one-time', 'mcp', 'mcp server', 'bot', 'your bot', 'consent', 'oauth', 'authorize'];
-  const NEEDS_MCP_NETWORK = "Needs MCP server's Network access";
+  const NEEDS_MCP_NETWORK = 'Needs Orc Connect or local network access';
   const MCP_HOST_ONLY = 'Only on the computer running Orc';
   function mcpPlugin() {
     return (globalThis.ORC_APP_PLUGINS?.plugins || []).find(plugin => plugin.id === 'mcp') || null;
@@ -1018,23 +1277,24 @@ function openCurrentPageInBrowser() {
     const pluginOn = mcpPluginOn(mcpPlugin());
     return [{
       ...ownerRow, disabled: true, sub: NEEDS_MCP_NETWORK,
-      title: 'Turn on Network access in MCP server settings to create an owner code.',
+      title: 'Turn on Orc Connect or Local network in MCP server settings to create an owner code.',
     }, {
       label: 'Open MCP server settings',
-      sub: pluginOn ? 'Turn on Network access' : 'Turn on the MCP server plugin',
+      sub: pluginOn ? 'Choose how clients reach Orc' : 'Turn on the MCP server plugin',
       track: 'Open plugin settings',
-      keywords: [...MCP_OWNER_KEYWORDS, 'open mcp server settings', 'network access'],
+      keywords: [...MCP_OWNER_KEYWORDS, 'open mcp server settings', 'network access', ...(mcpPlugin()?.keywords || [])],
       action: () => openSettingsPage(mcpSettingsHash()),
     }];
   }
-  // A Settings page already on screen gets its heading focused; going to the
-  // hash it already holds would do nothing.
-  function openSettingsPage(hash) {
+  // Going to the hash the window already holds does nothing, so a page that is
+  // on screen is asked itself: `again` runs instead.
+  function openPage(hash, again) {
     const alreadyOpen = location.hash.replace(/^#/, '') === hash;
     closePalette();
-    if (alreadyOpen) focusSettingsHeading();
+    if (alreadyOpen) again();
     else location.hash = hash;
   }
+  const openSettingsPage = hash => openPage(hash, focusSettingsHeading);
   const settingsPageRow = (row, hash) => ({ ...row, action: () => openSettingsPage(hash) });
   // Commands that also have a keyboard shortcut. Each goes through the same
   // entry point as its key and Orc.app's menu, and its row shows the key.
@@ -1050,17 +1310,18 @@ function openCurrentPageInBrowser() {
       { label: 'Show or hide the terminal', shortcut: 'terminal', needs: 'orcToggleTerminal', keywords: ['terminal', 'shell', 'console'], action: call('orcToggleTerminal') },
       { label: 'Show or hide the side panel', shortcut: 'side-panel', needs: 'orcToggleDiff', sub: 'The run’s diff and pull request', keywords: ['side panel', 'diff', 'changes', 'pull request'], action: call('orcToggleDiff', { sidePanelOnly: true }) },
       { label: 'Choose a model', shortcut: 'model-picker', needs: 'orcOpenModelPicker', keywords: ['model', 'model picker'], action: call('orcOpenModelPicker') },
-      { label: 'Switch between Plan and Build', shortcut: 'build-mode', needs: 'orcToggleBuildMode', keywords: ['plan', 'build', 'build mode', 'plan first', 'build now', 'toggle mode'], action: inComposer('orcToggleBuildMode', 'Plan / Build mode') },
-      { label: 'Turn Fast mode on or off', shortcut: 'fast-mode', needs: 'orcRunFastModeShortcut', keywords: ['fast mode', 'toggle fast'], action: inComposer('orcRunFastModeShortcut', 'Fast mode') },
+      { label: 'Open or close the Build menu', shortcut: 'build-mode', needs: 'orcToggleStartMenu', keywords: ['plan', 'build', 'build mode', 'plan first', 'build now', 'build & ship', 'evals', 'start menu', 'toggle mode'], action: inComposer('orcToggleStartMenu', 'The Build menu') },
+      { label: 'Turn Fast mode on or off', sub: 'For this conversation', shortcut: 'fast-mode', needs: 'orcRunFastModeShortcut', keywords: ['fast mode', 'toggle fast'], action: inComposer('orcRunFastModeShortcut', 'Fast mode') },
       { label: 'Raise the effort', shortcut: 'effort-up', needs: 'orcStepEffort', keywords: ['effort', 'more effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', 1) },
       { label: 'Lower the effort', shortcut: 'effort-down', needs: 'orcStepEffort', keywords: ['effort', 'less effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', -1) },
       ...(currentRun() ? [{ label: 'Stop the agent', shortcut: 'stop-agent', needs: 'orcStopChat', sub: 'Stops this run’s turn and keeps your draft', keywords: ['stop', 'interrupt', 'halt'], action: call('orcStopChat') }] : []),
       { label: 'Start or stop dictation', shortcut: 'dictation', needs: 'orcToggleDictation', keywords: ['dictation', 'voice', 'speak', 'microphone'], action: call('orcToggleDictation') },
       { label: 'Open project settings', shortcut: 'project-settings', needs: 'orcOpenProjectSettings', keywords: ['project settings', 'repo settings'], action: call('orcOpenProjectSettings') },
+      { label: 'Open the next run that needs you', shortcut: 'next-needs-you', keywords: ['needs you', 'waiting', 'attention', 'next'], action: () => { closePalette(); openNextForYou(); } },
       { label: 'Open next run', shortcut: 'next-run', keywords: ['next run'], action: () => { closePalette(); openAdjacentRun(true); } },
       { label: 'Open previous run', shortcut: 'previous-run', keywords: ['previous run'], action: () => { closePalette(); openAdjacentRun(false); } },
       {
-        label: 'Keyboard shortcuts', sub: 'See and change every shortcut in Settings', keywords: ['shortcuts', 'keys', 'hotkeys', 'keybindings'],
+        label: 'Keyboard shortcuts', glyph: 'keyboard', previewId: 'general-shortcuts', sub: 'See and change every shortcut in Settings', keywords: ['shortcuts', 'keys', 'hotkeys', 'keybindings'],
         action: () => { requestSettingsSpotlight('shortcuts'); openSettingsPage('settings/general/shortcuts'); },
       },
     ];
@@ -1163,9 +1424,6 @@ function openCurrentPageInBrowser() {
       action: () => resetTier('open-github'),
     };
   }
-  function themeKeywords(mode) {
-    return mode.name === 'bricks' ? ['lego'] : [];
-  }
 
   let gameChoice = null;
   function chooseGame(run, launch) {
@@ -1181,11 +1439,11 @@ function openCurrentPageInBrowser() {
     });
   }
   function gameRuns() {
-    return thisComputerOnly ? runs : linkedSidebar(runs, {}).runs;
+    return laptops.length ? linkedSidebar(runs, {}).runs : runs;
   }
   let gameHosts = new Map();
   function separateGameHosts() {
-    return thisComputerOnly || laptops.length ? [] : launchLaptops.filter(host => !host.current && !host.hidden);
+    return laptops.length ? [] : launchLaptops.filter(host => !host.current && !host.hidden);
   }
   function openGamePicker() {
     const hosts = new Map();
@@ -1193,10 +1451,10 @@ function openCurrentPageInBrowser() {
     for (const host of separateGameHosts()) {
       const entry = { rows: [], message: host.asleep || !host.href ? 'Host offline' : 'Loading games…' };
       hosts.set(host.id, entry);
-      if (!host.href) continue;
+      if (host.asleep || !host.href) continue;
       readLinkedGames(host.id).then(rows => {
         entry.rows = rows;
-        entry.message = host.asleep ? 'Host offline' : '';
+        entry.message = '';
       }).catch(() => { entry.message = 'Host unavailable'; }).finally(() => {
         if (gameHosts === hosts && dialog.open && tier === 'games') render();
       });
@@ -1215,7 +1473,7 @@ function openCurrentPageInBrowser() {
   function gameScenes(source) {
     return source.flatMap(run => {
       const owner = run.owner && launchLaptops.find(item => item.id === run.owner);
-      const offline = run.hostOffline || (owner && (owner.asleep || !owner.href));
+      const offline = owner && (owner.asleep || !owner.href);
       return (run.meta?.gameLaunches || []).map(launch => ({
         label: launch.title, sub: [runLabel(run), owner?.name, offline && 'Host offline'].filter(Boolean).join(' · '),
         keywords: [runLabel(run), 'play', 'watch bot'], track: 'Choose game scene', disabled: offline,
@@ -1248,17 +1506,29 @@ function openCurrentPageInBrowser() {
     // Two project rows, two different actions: 'Filter by project…' narrows the
     // sidebar roster, 'Switch project…' changes which project home describes.
     const cmds = [
-      { label: 'Search runs', shortcut: 'search', action: () => resetTier('runs') },
-      { label: 'Filter by project…', action: () => resetTier('project') },
-      { label: 'Switch project…', shortcut: 'switch-project', action: () => openSwitchProjectTier() },
+      {
+        label: 'Search runs', glyph: 'search', shortcut: 'search', hint: 'Find runs by title or search inside them',
+        previewList: () => listPreview('Recent runs', runs.slice(0, 4).map(r => ({ label: runLabel(r), sub: runSummary(r, { project: true }) }))),
+        action: () => resetTier('runs'),
+      },
+      {
+        label: 'Filter by project…', glyph: 'filter', hint: 'Show one project’s runs in the sidebar',
+        previewList: () => listPreview('Projects with runs', projectRows().slice(1, 6)),
+        action: () => resetTier('project'),
+      },
+      {
+        label: 'Switch project…', glyph: 'projects', shortcut: 'switch-project', hint: 'Choose where to start a conversation',
+        previewList: () => listPreview('Projects', knownProjects().filter(p => p.path).slice(0, 4).map(p => projectSample(p.path))),
+        action: () => openSwitchProjectTier(),
+      },
     ];
     if (separateGameHosts().length || gameRuns().some(run => run.meta?.gameLaunches?.length)) cmds.push({
       label: 'Play or watch a game…', keywords: ['watch bot', 'scene'], action: openGamePicker,
     });
-    cmds.push({ label: 'New conversation', shortcut: 'new-conversation', action: () => { location.hash = 'new'; closePalette(); } });
-    cmds.push({ label: 'Open merge queue', action: () => openQueueCommand() });
-    cmds.push({ label: 'Clear merge queue', action: () => openQueueCommand(true) });
-    cmds.push(openGithubRow());
+    cmds.push({ label: 'New conversation', glyph: 'compose', shortcut: 'new-conversation', hint: 'Open the composer to start a run', action: () => { location.hash = 'new'; closePalette(); } });
+    cmds.push({ label: 'Open merge queue', glyph: 'queue', hint: 'See which branches are waiting to merge', previewList: queuePreview, action: () => openQueueCommand() });
+    cmds.push({ label: 'Clear merge queue', glyph: 'clear', hint: 'Remove queued merges for a project', previewList: queuePreview, action: () => openQueueCommand(true) });
+    cmds.push({ ...openGithubRow(), glyph: 'branch' });
     const focusOn = focusModeOn();
     cmds.push({
       label: focusOn ? 'Turn off Focus mode' : 'Turn on Focus mode',
@@ -1267,10 +1537,25 @@ function openCurrentPageInBrowser() {
       track: 'Focus mode',
       action: () => { closePalette(); setFocusMode(!focusOn); },
     });
-    cmds.push({ label: 'Toggle dark mode…', sub: 'Preview each mode as you move', keywords: ['light mode'], action: openThemeModeTier });
+    cmds.push({ label: 'Toggle dark mode…', glyph: 'sunMoon', previewId: 'appearance-color-scheme', sub: 'Preview each mode as you move', keywords: ['light mode'], action: openThemeModeTier });
+    const ui = cachedConfigData()?.config?.ui || {};
+    const offered = ui.offerFastMode !== false;
+    for (const [id, label, on, keywords] of [
+      ['set-offer-fast', 'Offer Fast mode', offered, ['fast mode']],
+      ['set-default-fast', 'Use Fast mode by default', ui.defaultFastMode === true, ['default fast mode', 'fast mode default']],
+    ]) {
+      const disabled = !offered && id === 'set-default-fast';
+      cmds.push({
+        label, glyph: 'bolt', previewId: 'account-fast-mode', keywords, disabled,
+        sub: disabled ? 'Turn on Offer Fast mode first' : `Codex · ${on ? 'On' : 'Off'}`,
+        actionLabel: on ? 'Turn off' : 'Turn on',
+        action: () => changeSetting(id, !on),
+      });
+    }
     const animationsAreOff = animationsOff();
     cmds.push({
       label: animationsAreOff ? 'Toggle animations on' : 'Toggle animations off',
+      glyph: 'motion', previewId: 'appearance-motion',
       sub: animationsAreOff ? 'Animations are off' : systemReducedMotion()
         ? 'Orc setting is on · System Reduce Motion is active'
         : 'Animations are on',
@@ -1280,62 +1565,65 @@ function openCurrentPageInBrowser() {
     });
     const muteRow = currentMuteSoundRow();
     cmds.push({
-      ...muteRow,
+      ...muteRow, glyph: 'volume', previewId: 'sounds-sound-effects',
       keywords: ['sound', 'sounds', 'audio', 'quiet', 'silence', 'unmute', 'sound effects'],
       track: 'Mute sound',
       action: () => { closePalette(); muteSoundCommand(muteRow.label === 'Mute sound'); },
     });
-    const installed = pickableFunModes();
-    // Focus mode holds Basics, so a theme pick leaves it first to show the pick.
-    const leavingFocus = row => (focusOn && row.action ? { ...row, action: () => { setFocusMode(false); row.action(); } } : row);
-    if (installed.length) cmds.push(leavingFocus({ label: 'Toggle theme…', sub: 'Preview each fun mode as you move', action: openFunThemeTier }));
-    cmds.push({ label: 'Browse themes', sub: 'Install and manage themes in Settings', action: () => { location.hash = 'settings/visuals'; closePalette(); } });
-    cmds.push(leavingFocus(defaultThemeRow()));
-    for (const mode of installed) cmds.push(leavingFocus({
-      label: `Use ${mode.label} theme`, sub: mode.blurb, keywords: themeKeywords(mode),
-      action: mode.name === 'basics' ? openBasicsAccentTier : () => { chooseFunMode(mode.name, paintedFunMode()); closePalette(); },
-    }));
+    const openThemes = id => openPage(id ? `themes/${id}` : 'themes', route);
+    cmds.push({ label: 'Themes', glyph: 'appearance', previewId: 'appearance-themes', sub: 'See each one full screen and pick', keywords: ['toggle theme', 'browse themes', 'random theme', 'appearance', 'skin'], action: () => openThemes() });
+    cmds.push({ ...defaultThemeRow(), glyph: 'appearance', previewId: `theme-${defaultTheme()}` });
+    if (paintedFunMode() === 'basics' && !focusOn) cmds.push({ label: 'Basics accent…', glyph: 'appearance', sub: 'Pick the colour Basics uses', action: openBasicsAccentTier });
+    // Every theme on that page is found by its name. The ones never added stay
+    // out of the list while nothing is typed.
+    for (const plugin of (globalThis.ORC_APP_PLUGINS?.plugins || []).filter(themeListed)) {
+      if (!query && !themeReady(plugin)) continue;
+      const { id, description } = plugin.contributes.theme;
+      cmds.push({ label: `${themeName(plugin)} theme`, glyph: 'appearance', previewId: `theme-${id}`, sub: description, keywords: id === 'bricks' ? ['lego'] : [], track: 'Theme', action: () => openThemes(id) });
+    }
     cmds.push({
-      label: 'Give feedback…', sub: 'Send a note or screenshots to Orc’s maker', track: 'Give feedback',
-      keywords: ['feedback', 'bug', 'report', 'suggestion', 'idea', 'contact'],
-      action: () => { closePalette(); openFeedback(); },
+      label: 'Give Orc feedback', shortcut: 'give-feedback', track: 'Give feedback',
+      sub: feedbackPoints() ? pluginFeedbackNote()?.sub || 'Point at what’s off and tell Orc’s creator' : 'Send a note or screenshots to Orc’s creator',
+      keywords: ['give feedback', 'bug', 'report', 'suggestion', 'idea', 'contact', 'point'],
+      action: () => { closePalette(); giveFeedback(); },
     });
     for (const command of [...skillsCommands(), ...pluginCommands()]) cmds.push({ ...command, action: () => { closePalette(); command.action(); } });
+    cmds.push({ label: 'Ready to ship', sub: 'Every finished build, with its before and after pictures and its merge button', keywords: ['review', 'merge', 'before', 'after'], action: () => { location.hash = 'ready'; closePalette(); } });
+    cmds.push({ label: 'Gallery', sub: 'A wall of pictures from your past runs', keywords: ['pictures', 'screenshots', 'past runs', 'favourites', 'browse'], action: () => { location.hash = 'run-gallery'; closePalette(); } });
     cmds.push({ label: 'View activity', sub: 'When you worked, where runs ended up and how long they took', action: () => { location.hash = 'stats'; closePalette(); } });
     cmds.push({ label: 'Year in review', sub: 'Your day, week, month or year in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview(); } });
     cmds.push({ label: 'Day in review', sub: 'Today in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('day'); } });
     cmds.push({ label: 'Week in review', sub: 'This week in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('week'); } });
     cmds.push({ label: 'Month in review', sub: 'This month in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('month'); } });
-    cmds.push({ label: 'Open servers', sub: 'Dev servers for each project', action: () => { location.hash = 'servers'; closePalette(); } });
-    cmds.push({ label: 'View server logs', sub: 'Live output of each dev server', keywords: ['logs', 'output', 'rails', 'mcp'], action: () => { location.hash = 'servers/logs'; closePalette(); } });
+    cmds.push({ label: 'View server logs', sub: 'Live output of each dev server', keywords: ['servers', 'logs', 'output', 'rails', 'mcp'], action: () => { location.hash = 'servers/logs'; closePalette(); } });
     if (offersOpenPageInBrowser()) cmds.push({
       label: 'Open this page in your browser', sub: 'Pick up right where you are, in a browser tab',
       keywords: ['open in browser', 'browser tab', 'external'],
       action: () => { closePalette(); openCurrentPageInBrowser(); },
     });
+    cmds.push(...windowRows());
     cmds.push(...phoneRows());
     cmds.push(...mcpOwnerRows());
-    cmds.push({ label: 'Settings', shortcut: 'settings', action: () => { location.hash = 'settings'; closePalette(); } });
+    cmds.push({ label: 'Settings', glyph: 'general', shortcut: 'settings', hint: 'Manage preferences, projects and plugins', action: () => { location.hash = 'settings'; closePalette(); } });
     cmds.push(settingsPageRow({
-      label: 'Open instructions',
+      label: 'Open instructions', glyph: 'instructions', previewId: 'instructions-main',
       sub: 'Your CLAUDE.md, AGENTS.md and GEMINI.md across every account',
     }, 'settings/instructions'));
     cmds.push({
-      label: 'Sync instructions',
+      label: 'Sync instructions', glyph: 'instructions', previewId: 'instructions-accounts',
       sub: 'Write the main copy into every account that is missing it or out of date',
       action: () => { closePalette(); syncInstructionsFromCommand(); },
     });
     cmds.push(settingsPageRow({
-      label: 'Open Swarm',
+      label: 'Open Swarm', glyph: 'orchestrate', previewId: 'orchestrate-tab',
       sub: 'Profiles for the model picker, and which model does each job when a run delegates',
       keywords: ['Swarm', 'profiles', 'routes', 'presets', 'orchestrate'],
     }, 'settings/orchestrate'));
     cmds.push(...shortcutCommandRows());
     cmds.push({ label: 'Open changelog', sub: 'What changed in each Orc release', keywords: ['release notes', 'what’s new', 'version'], action: () => { location.hash = 'changelog'; closePalette(); } });
     cmds.push({ label: 'Add plugin…', sub: 'Install from a Git link', keywords: ['install plugin', 'plugin from git'], action: () => { closePalette(); requestPluginGitInstall(); } });
-    cmds.push({ label: 'Browse plugins', sub: 'Manage plugins in Settings', action: () => { location.hash = 'settings/plugins'; closePalette(); } });
-    // With Phone access or MCP Network access off, the matching settings row
-    // already sits beside the greyed command.
+    cmds.push({ label: 'Browse plugins', glyph: 'plugins', previewId: 'plugins-hub', sub: 'Manage plugins in Settings', action: () => { location.hash = 'settings/plugins'; closePalette(); } });
+    // While the MCP server cannot be reached, its settings row already sits beside the greyed command.
     for (const plugin of configurablePlugins()) {
       if (plugin.id !== 'mcp' || mcpAccess !== 'off') {
         cmds.push(pluginSettingsRow(plugin));
@@ -1345,6 +1633,7 @@ function openCurrentPageInBrowser() {
     const nextMode = POWER_MODES.find(mode => mode.value === (queueModeOn ? 'standard' : 'low'));
     cmds.push({
       label: queueModeOn ? 'Turn off Queue mode' : 'Turn on Queue mode…',
+      glyph: 'gauge', previewId: 'general-performance',
       track: 'Power mode',
       keywords: ['Toggle Queue mode', 'Run mode: Queue mode', 'Run mode: Standard', 'Low power', 'Power mode'],
       sub: queueModeOn ? 'Switch to Standard mode' : 'Choose which runs to queue',
@@ -1388,13 +1677,16 @@ function openCurrentPageInBrowser() {
     }));
   }
   function defaultThemeRow() {
-    // Under Focus mode's Basics, the theme to leave is the saved one.
-    const on = focusModeOn() ? savedFunMode() : paintedFunMode();
+    // Focus mode and the Themes page hold another theme painted, so the theme
+    // to leave is the saved one.
+    const on = heldFunMode() ? savedFunMode() : paintedFunMode();
     if (on === defaultTheme()) return { label: 'Use default theme', sub: 'Already using the default', disabled: true };
     const label = pickableFunModes().find(mode => mode.name === on)?.label || on;
     return {
       label: 'Use default theme', sub: `Leave ${label}`,
       action: () => {
+        // Focus mode paints Basics over it, so it ends first.
+        if (focusModeOn()) setFocusMode(false);
         chooseFunMode(defaultTheme(), on);
         syncOpenArtifactThemes();
         closePalette();
@@ -1402,63 +1694,15 @@ function openCurrentPageInBrowser() {
       },
     };
   }
-  // Moving the highlight paints that theme on the real page behind the
-  // palette; only Enter or a click saves it. funThemeStart is the mode painted
-  // when the tier opened, and anything else that leaves the tier puts it back.
-  let funThemeStart = null;
-  let funThemePreviewing = false;
-  let funThemePainted = null;
-  let funThemeModePreview = null;
+  // Moving the highlight paints that accent on the real page behind the
+  // palette; only Enter or a click saves it, and anything else that leaves the
+  // tier puts the saved one back.
+  let accentPreviewing = false;
+  // Light or dark while the left and right arrows preview it in that tier.
+  let accentModePreview = null;
   // The mode tier previews dark, light and system the same way. A null
   // themeModePainted means no mode preview is running.
   let themeModePainted = null;
-  const shadowStyle = (host, css) => {
-    if (!host.shadowRoot) return;
-    const style = document.createElement('style');
-    style.textContent = css;
-    host.shadowRoot.append(style);
-    return style;
-  };
-  // The modal backdrop dims the page, which misrepresents the colours being
-  // previewed, so drop it while the preview runs.
-  shadowStyle(dialog, ':host([theme-preview]) dialog::backdrop { background: transparent; }');
-  // The component fills the highlighted row with --chip, which several themes
-  // set to the panel's own colour. The accent stands out from every panel.
-  shadowStyle(combo, `.option[aria-selected="true"] {
-    background: color-mix(in srgb, var(--accent) 24%, transparent);
-    box-shadow: none;
-  }
-  :host([basics-accent]) [part="option"] {
-    align-items: center;
-    justify-content: flex-start;
-    gap: 9px;
-  }
-  :host([basics-accent]) .option-description { margin-inline-start: auto; }
-  :host([basics-accent]) [part="option"]::before {
-    content: var(--cmdk-swatch-content, none);
-    flex: 0 0 12px;
-    block-size: 12px;
-    border-radius: 50%;
-    background: var(--cmdk-swatch);
-  }`);
-  const swatchStyle = shadowStyle(combo, '');
-  const chevronStyle = shadowStyle(combo, '');
-  function paintChevronHints() {
-    if (!chevronStyle) return;
-    const ids = rows.flatMap((row, index) => (
-      row.chevron ? [JSON.stringify(optionIdOf(row, index))] : []
-    ));
-    if (!ids.length) { chevronStyle.textContent = ''; return; }
-    const descs = `.option:is(${ids.map(id => `[data-option-id=${id}]`).join(', ')}) .option-description`;
-    chevronStyle.textContent = `${descs} {
-    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; max-inline-size: 55%;
-  }
-  ${descs}::after {
-    content: ""; flex: none; width: 5px; height: 5px; margin-inline-end: 2px;
-    border-inline-end: 1.5px solid currentColor; border-block-start: 1.5px solid currentColor;
-    transform: rotate(45deg);
-  }`;
-  }
   function paintComputersBar() {
     if (!computersBar) return;
     const show = tier === 'switch-project' && hasLinkedLaunchLaptops();
@@ -1491,57 +1735,74 @@ function openCurrentPageInBrowser() {
       button.tabIndex = checked ? 0 : -1;
     }
   }
-  // <orc-combobox> options have a label and a description only, so a row's
-  // keyboard shortcut is drawn after them, in a column of its own, from here.
-  // Its empty alt text keeps the key out of the option's name: "Search runs",
-  // not "Search runs /".
-  const keyStyle = shadowStyle(combo, '');
-  function paintShortcutHints() {
-    if (!keyStyle) return;
-    const hinted = rows.flatMap((row, index) => {
-      const hint = row.shortcut ? shortcutHint(row.shortcut) : '';
-      return hint ? [{ id: JSON.stringify(optionIdOf(row, index)), hint: JSON.stringify(hint) }] : [];
-    });
-    if (!hinted.length) { keyStyle.textContent = ''; return; }
-    const options = `.option:is(${hinted.map(({ id }) => `[data-option-id=${id}]`).join(', ')})`;
-    keyStyle.textContent = `${options}::after {
-    content: var(--cmdk-key); flex: none; margin-inline-start: auto; align-self: center;
-    font-family: var(--orc-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 16px; font-weight: 500;
-    color: var(--muted-strong); background: var(--chip); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; white-space: nowrap;
+  // A project and a theme show their own icon, the one their preview has. Only a
+  // project's row has a `repo`, and one on another computer shows its initials.
+  function ownIcon(row) {
+    if ('repo' in row) return row.path ? projectIconHtml(row.path, row.label, { ask: false }) : projectMonogramHtml(row.label);
+    if (!row.previewId?.startsWith('theme-')) return '';
+    const url = paletteSettings().find(item => item.id === row.previewId)?.preview.iconUrl;
+    return url && `<img src="${esc(url)}" alt="">`;
   }
-  @supports (content: "a" / "") { ${options}::after { content: var(--cmdk-key) / ""; } }
-  ${hinted.map(({ id, hint }) => `[data-option-id=${id}] { --cmdk-key: ${hint}; }`).join('\n  ')}`;
-  }
-  // <orc-combobox> has no tooltip field and redraws its options on its own
-  // filtering, so a row's `title` is put back on its option after each draw.
-  let optionTitles = new Map();
-  function applyOptionTitles() {
-    for (const node of combo.shadowRoot?.querySelectorAll('[data-option-id]') || []) {
-      const title = optionTitles.get(node.dataset.optionId);
-      if (title) node.title = title;
-      else node.removeAttribute('title');
+  const rowIcon = row => searchHitIconHtml(row.setting?.icon || paletteIcons[row.glyph]
+    || (tier === 'switch-project' ? paletteIcons.projects : row.shortcut ? paletteIcons.keyboard : paletteIcons.bolt), ownIcon(row));
+
+  // A long history has hundreds of pictures. Load only the ones in view.
+  const picturesOnScreen = combo.results && new IntersectionObserver(entries => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      picturesOnScreen.unobserve(target);
+      rowByOptionId(target.parentElement?.dataset.optionId)?.picture()
+        .then(picture => { if (picture) target.append(picture); }).catch(() => {});
     }
+  });
+
+  // The combobox replaces its groups when it filters. Decorate just the new
+  // options, never the nodes we add or the moving selection.
+  function decorateOptions() {
+    picturesOnScreen.disconnect();
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const node of combo.results.querySelectorAll('[data-option-id]')) {
+      const row = rowByOptionId(node.dataset.optionId);
+      if (!row) continue;
+      if (row.title) node.title = row.title;
+      if (row.chevron) node.classList.add('chevron');
+      if (row.swatch) {
+        node.classList.add('swatch');
+        node.style.setProperty('--cmdk-swatch', row.swatch);
+      }
+      const key = row.shortcut && shortcutHint(row.shortcut);
+      if (key) {
+        node.classList.add('keyed');
+        node.style.setProperty('--cmdk-key', JSON.stringify(key));
+      }
+      if (!detailedTier()) continue;
+      if (tier === 'favourite') {
+        node.insertAdjacentHTML('beforeend', `<span class="run-picture"></span>`);
+        if (row.picture) picturesOnScreen.observe(node.lastElementChild);
+      } else node.insertAdjacentHTML('afterbegin', rowIcon(row));
+      if (row.hint) {
+        node.setAttribute('aria-label', row.label);
+        node.setAttribute('aria-description', row.hint);
+      }
+      if (row.back || !terms.length) continue;
+      const label = node.querySelector('.option-label');
+      const lower = label.textContent.toLowerCase();
+      const ranges = row.titleRanges || terms.flatMap(term => {
+        const start = lower.indexOf(term);
+        return start < 0 ? [] : [[start, start + term.length]];
+      });
+      if (ranges.length) label.innerHTML = settingsHighlightHtml(label.textContent, ranges);
+    }
+    if (tier === 'switch-project') askIconsOnScreen(combo.results);
   }
-  if (combo.shadowRoot && typeof MutationObserver === 'function') {
-    new MutationObserver(applyOptionTitles).observe(combo.shadowRoot, { childList: true, subtree: true });
-  }
-  function setFunThemePreviewing(on) {
-    funThemePreviewing = on;
-    if (!on && funThemeModePreview !== null) {
-      funThemeModePreview = null;
+  if (combo.results) new MutationObserver(decorateOptions).observe(combo.results, { childList: true });
+  function setAccentPreviewing(on) {
+    accentPreviewing = on;
+    if (!on && accentModePreview !== null) {
+      accentModePreview = null;
       previewThemeMode();
     }
     dialog.toggleAttribute('theme-preview', on);
-    dialog.toggleAttribute('theme-picker', on);
-    nameThemeInBanner();
-  }
-  // The shell's own banner for a painted theme that brings none, so the
-  // picker's banner slot is never an empty strip.
-  function nameThemeInBanner() {
-    const layout = $('cmdk-layout');
-    const label = funThemePreviewing && pickableFunModes().find(mode => mode.name === funThemePainted)?.label;
-    if (label) layout.dataset.themeBanner = `${label.toLowerCase()} mode`;
-    else delete layout.dataset.themeBanner;
   }
   function setThemeModePreviewing(on) {
     themeModePainted = on ? themeMode : null;
@@ -1563,43 +1824,22 @@ function openCurrentPageInBrowser() {
     paintThemeMode(themeMode);
     setThemeModePreviewing(false);
   }
-  function startFunThemePreview() {
-    funThemeStart = paintedFunMode();
-    funThemePainted = funThemeStart;
-    setFunThemePreviewing(true);
-  }
-  function openFunThemeTier() {
-    startFunThemePreview();
-    resetTier('fun-theme');
-    const startRow = rows.findIndex(row => 'funMode' in row && row.funMode === funThemeStart);
-    if (startRow >= 0) combo.setActive?.(startRow, true);
-  }
-  function paintFunTheme(name) {
-    if (!funThemePreviewing || name === funThemePainted) return;
-    funThemePainted = name;
-    nameThemeInBanner();
-    previewFunMode(name);
-    syncOpenArtifactThemes();
-  }
-  function endFunThemePreview() {
-    if (!funThemePreviewing) return;
-    if (tier === 'basics-accent') previewBasicsAccent(savedBasicsAccent());
-    paintFunTheme(funThemeStart);
-    setFunThemePreviewing(false);
-  }
   function openBasicsAccentTier() {
-    if (!funThemePreviewing) startFunThemePreview();
-    paintFunTheme('basics');
+    setAccentPreviewing(true);
     resetTier('basics-accent');
     const startRow = rows.findIndex(row => row.active);
     if (startRow >= 0) combo.setActive?.(startRow, true);
   }
+  function endAccentPreview() {
+    if (!accentPreviewing) return;
+    previewBasicsAccent(savedBasicsAccent());
+    setAccentPreviewing(false);
+  }
   function basicsAccentRows() {
     const saved = savedBasicsAccent();
     const pick = accent => {
-      setFunThemePreviewing(false);
-      if (funThemeStart === 'basics') setBasicsAccent(accent);
-      else setBasicsAccent(accent, 'basics');
+      setAccentPreviewing(false);
+      setBasicsAccent(accent);
       syncOpenArtifactThemes();
       closePalette();
     };
@@ -1626,63 +1866,203 @@ function openCurrentPageInBrowser() {
       },
     }];
   }
-  function funThemeRows() {
-    return pickableFunModes().map(funTheme => ({
-      label: funTheme.label,
-      sub: funTheme.blurb || undefined,
-      keywords: themeKeywords(funTheme),
-      track: 'Toggle theme',
-      funMode: funTheme.name,
-      active: funTheme.name === funThemeStart,
-      action: funTheme.name === 'basics' ? openBasicsAccentTier : () => {
-        setFunThemePreviewing(false);
-        chooseFunMode(funTheme.name, funThemeStart);
-        syncOpenArtifactThemes();
-        closePalette();
-      },
-    }));
+  function listPreview(legend, entries) {
+    if (!entries.length) return '';
+    return searchPreviewCardHtml(legend, entries.map(entry => `<div class="cmdk-sample">
+      <div class="ss-entity-title">${esc(entry.label)}</div>
+      ${entry.sub ? `<div class="ss-mini-hint">${esc(entry.sub)}</div>` : ''}
+    </div>`).join(''));
   }
+  function previewAction(option, label) {
+    return `<button type="button" class="settings-search-open-link" data-command="${esc(option.dataset.optionId)}">${esc(label)}</button>`;
+  }
+  let savingSetting = false;
+  let settingError = '';
+  async function changeSetting(id, on) {
+    if (savingSetting) return;
+    settingError = '';
+    savingSetting = true;
+    preview.querySelectorAll('[data-setting]').forEach(el => el.setAttribute('disabled', ''));
+    try {
+      if (id === 'set-animations-off') setAnimationsOff(on);
+      else if (id === 'set-send-offs') setSendOffsEnabled(on);
+      else if (id === 'set-automute') setAutomuteDuringMeetings(on);
+      else if (id === 'set-sounds') await saveSoundsEnabled(on);
+      else {
+        await saveUiSetting(ui => {
+          // As in Settings, a value equal to its default is left out.
+          if (id === 'set-offer-fast') return { offerFastMode: on ? undefined : false };
+          if (id === 'set-default-fast') return { defaultFastMode: on || undefined };
+          if (id === 'set-offer-permissions') return { offerPermissionSwitch: on || undefined };
+          if (id === 'set-show-usage') return { showUsage: on ? undefined : false };
+          if (id === 'set-five-hour-limits') return { showFiveHourLimits: on ? undefined : false };
+          if (id === 'set-alert-phone') {
+            const alerts = { ...ui.eventAlerts };
+            if (on) alerts.phone = true;
+            else delete alerts.phone;
+            return { eventAlerts: Object.keys(alerts).length ? alerts : undefined };
+          }
+          if (!id.startsWith('set-show-usage-')) throw new Error('Unknown setting');
+          const provider = id.slice('set-show-usage-'.length);
+          const hidden = new Set(Array.isArray(ui.hiddenUsage) ? ui.hiddenUsage : []);
+          if (on) hidden.delete(provider);
+          else hidden.add(provider);
+          return { hiddenUsage: hidden.size ? [...hidden].sort() : undefined };
+        });
+        // The form can be mounted behind the palette. Its next save reads
+        // the controls, so update them without triggering a second save.
+        const control = $(id);
+        if (control) control.checked = on;
+        if (id === 'set-offer-fast') $('set-default-fast')?.toggleAttribute('disabled', !on);
+        if (id === 'set-offer-permissions') setSettingsFoldValue('composer-switches', on ? 'On' : 'Off');
+        if (id === 'set-show-usage') {
+          showSidebarUsage(on);
+          document.querySelectorAll('#set-five-hour-limits, [data-usage-shown]').forEach(el => el.toggleAttribute('disabled', !on));
+        }
+      }
+    } catch (error) {
+      if (dialog.open && tier === 'root') settingError = `Could not save setting: ${error.message}`;
+      else toast('Could not save setting', { tone: 'error', description: error.message });
+    } finally {
+      savingSetting = false;
+      settingsIndex = null;
+      if (dialog.open && tier === 'root') {
+        render();
+        followPreviewHighlight();
+      }
+    }
+  }
+  // Native input from a slotted switch is not a new search query.
+  preview.addEventListener('input', event => event.stopPropagation());
+  preview.addEventListener('change', event => {
+    const control = event.target;
+    if (!control.dataset.setting) return;
+    event.stopPropagation();
+    focusPaletteInput();
+    changeSetting(control.dataset.setting, control.checked);
+  });
+  function selectionPreview(row, option) {
+    if (row.back) {
+      const message = rows.length === 1 && query.trim() ? 'Try another title, project or run ID.' : 'Return to commands, settings and runs.';
+      return `<div class="settings-search-preview-empty">${message}</div>`;
+    }
+    const group = option.parentElement.getAttribute('aria-label') || 'Search runs';
+    const target = row.run || row.forRun;
+    let path = [group, row.label];
+    let description = row.hint || row.sub || '';
+    let label = row.actionLabel || row.label;
+    let canvas = row.previewList?.();
+    let interactive = false;
+    if (target) {
+      const project = runProject(target).label;
+      if (row.run) {
+        path = ['Runs', project];
+        label = 'Open run';
+        description = row.optionKey.startsWith('inside:') ? row.sub : '';
+      }
+      canvas = searchPreviewCardHtml(project, `<div class="cmdk-run">
+        <strong>${esc(runLabel(target))}</strong>
+        <div class="ss-mini-hint">${esc(runSummary(target))}</div>
+        ${target.meta?.branch ? `<div>Branch <code>${esc(target.meta.branch)}</code></div>` : ''}
+        <div>Run ID <code>${esc(target.id)}</code></div>
+      </div>`);
+    } else if (!canvas) {
+      const id = row.previewId || (row.shortcut && `shortcut-${row.shortcut}`);
+      const item = row.setting || (id && paletteSettings().find(entry => entry.id === id));
+      if (row.setting) {
+        path = ['Settings', item.sectionLabel, item.title];
+        description = item.jumpNote;
+        label = item.openLabel;
+      }
+      if (item) canvas = renderSettingPreviewHtml(item, query, (id, name, checked, disabled) => {
+        interactive = true;
+        const tag = id === 'set-default-fast' ? 'orc-checkbox' : 'orc-switch';
+        return `<${tag} data-setting="${esc(id)}" label="${esc(name)}" ${checked ? 'checked' : ''} ${disabled || savingSetting ? 'disabled' : ''}></${tag}>`;
+      });
+    }
+    const action = previewAction(option, label);
+    if (canvas) return searchPreviewHtml({ path, canvas, description, action, interactive });
+    // An action without a view to preview needs just its explanation and button.
+    return `<div class="cmdk-command">
+      ${rowIcon(row)}${esc(description)}${action}
+      ${row.menu ? '<span>Right-click the command for more options</span>' : ''}
+    </div>`;
+  }
+  preview.addEventListener('click', event => {
+    const button = event.target.closest('button[data-command]');
+    if (button) runAt(button.dataset.command);
+  });
+
   // <orc-combobox> moves its highlight without an event, but always mirrors
   // it into the input's aria-activedescendant.
+  let previewedRow, cancelProjectPreview;
+  const projectPreviews = new Map();
+  let previewScrolled = false;
+  preview.addEventListener('scroll', () => { previewScrolled = preview.scrollTop > 0; });
+  const narrow = window.matchMedia?.('(max-width: 720px), (max-height: 500px) and (pointer: coarse)');
+  function clearProjectPreview() {
+    if (!cancelProjectPreview) return;
+    cancelProjectPreview();
+    cancelProjectPreview = null;
+    previewedRow = null;
+    preview.replaceChildren();
+  }
+  narrow?.addEventListener('change', () => {
+    if (dialog.open && paneTier()) {
+      clearProjectPreview();
+      previewedRow = null;
+      followPreviewHighlight();
+    }
+  });
   function followPreviewHighlight() {
-    if (tier !== 'fun-theme' && tier !== 'theme' && tier !== 'basics-accent') return;
     const input = combo.shadowRoot?.querySelector('input');
     const optionId = input?.getAttribute('aria-activedescendant');
     const option = optionId ? combo.shadowRoot.getElementById(optionId) : null;
     const row = option ? rowByOptionId(option.dataset.optionId) : null;
     if (tier === 'theme') paintThemeMode(row?.themeMode || themeMode);
-    else if (tier === 'basics-accent' && funThemePreviewing) {
-      paintFunTheme('basics');
-      previewBasicsAccent(row?.basicsAccent || savedBasicsAccent());
-    } else paintFunTheme(row && 'funMode' in row ? row.funMode : funThemeStart);
+    else if (accentPreviewing) previewBasicsAccent(row?.basicsAccent || savedBasicsAccent());
+    else if (detailedTier() && row !== previewedRow) {
+      // Refreshing the catalog or GitHub hits can rebuild the same option.
+      if (cancelProjectPreview && row?.optionKey === previewedRow.optionKey
+        && row.path === previewedRow.path && row.label === previewedRow.label && row.sub === previewedRow.sub) return;
+      clearProjectPreview();
+      previewedRow = row;
+      if (paneTier() && (narrow?.matches || !dialog.open)) {
+        preview.replaceChildren();
+      } else if (row?.picture) {
+        cancelProjectPreview = showRunPicture(preview, row, previewAction(option, row.added ? 'Show favourite' : 'Add favourite'));
+      } else if (tier === 'switch-project' && row?.path) {
+        const action = previewAction(option, row.currentHome ? 'Close' : 'Switch project');
+        cancelProjectPreview = showProjectPreview(preview, row, action, projectPreviews);
+      } else {
+        preview.innerHTML = row ? selectionPreview(row, option) : '';
+      }
+      // Writing scrollTop after replacing the pane forces layout on every hover.
+      if (previewScrolled) preview.scrollTop = 0;
+    }
   }
   onReducedMotionChange(() => {
+    settingsIndex = null;
     if (dialog.open && tier === 'root') render();
   });
-  document.addEventListener('orc:launch-catalogs', () => {
+  function updateSwitchProjects() {
     if (!dialog.open) return;
     if (tier === 'switch-project') render();
-    else if (tier === 'switch-project-copies') paintCopiesView();
-  });
-  document.addEventListener('orc:launch-laptops', () => {
-    if (!dialog.open) return;
-    if (tier === 'switch-project') render();
-    else if (tier === 'switch-project-copies') paintCopiesView();
-  });
+  }
+  window.addEventListener('orc:project-renamed', () => { if (dialog.open) render(); });
+  document.addEventListener('orc:launch-catalogs', updateSwitchProjects);
+  document.addEventListener('orc:launch-laptops', updateSwitchProjects);
   window.addEventListener('orc-plugins-changed', () => {
-    if (dialog.open && (tier === 'root' || tier === 'fun-theme')) render();
+    if (dialog.open && tier === 'root') render();
   });
-  // Another window switching modes repaints this page under the preview. The
-  // mode handlers run first, then the picker takes the new saved mode as its
-  // starting point and repaints the highlighted row over it.
+  // Another window saving an accent repaints this page under the preview. Its
+  // paint runs first, then the highlighted accent goes back over it. A window
+  // that leaves Basics takes the accents with it, so the tier closes.
   window.addEventListener('storage', () => {
-    if (!funThemePreviewing) return;
+    if (!accentPreviewing) return;
     setTimeout(() => {
-      if (!funThemePreviewing) return;
-      funThemeStart = savedFunMode();
-      // A theme still loading is about to paint, so the highlight repaints over it.
-      funThemePainted = pendingFunMode() || paintedFunMode();
-      nameThemeInBanner();
+      if (!accentPreviewing) return;
+      if (savedFunMode() !== 'basics') { resetTier('root'); return; }
       render();
       followPreviewHighlight();
     });
@@ -1734,8 +2114,18 @@ function openCurrentPageInBrowser() {
     const currentPath = home
       ? normPath(ncCurrentProject()).toLowerCase()
       : project && !exactProjectName(project.label) ? project.key : '';
-    const onNoProject = home ? !ncCurrentProject() : project?.key === 'other';
-    return { home, currentPath, onNoProject };
+    const onNoProject = home ? !ncHasProject() : project?.key === 'other';
+    const pinned = home && window.orcComposerTarget?.();
+    const current = launchLaptops.find(item => item.current);
+    const preferred = !pinned && linkedSwitchEnabled() && launchComputer(ncProjects());
+    const computer = pinned || (home && preferred && launchLaptops.find(item => item.id === preferred.id)) || current;
+    const linked = linkedSwitchEnabled();
+    const localActions = !linked || isShowingLocalActions();
+    const canUnplace = linked
+      ? (home || localActions) && (pinned || !onNoProject || !ncProjects().length)
+      : pinned || (ncProjects().length ? !onNoProject : !switchFailed);
+    const noProject = canUnplace ? noProjectRow(linked && home ? computer : pinned) : null;
+    return { home, currentPath, noProject, localActions, pinned, computer, current, preferred };
   };
   const isCurrentCopy = (copy, currentPath) => Boolean(
     copy.computer.current && currentPath && copy.project.path && normPath(copy.project.path).toLowerCase() === currentPath
@@ -1755,208 +2145,113 @@ function openCurrentPageInBrowser() {
     const filter = activeSwitchFilter();
     return !filter || Boolean(filter.current);
   };
-  function resolveGroupDefaultMachine(group, config) {
-    const localCopy = group.copies.find(copy => copy.computer.current);
-    if (localCopy?.project?.path) {
-      const localChoice = defaultMachineForPath(config, localCopy.project.path, normPath);
-      if (localChoice) return localChoice;
-    }
-    for (const copy of group.copies) {
-      const remoteChoice = normalizeDefaultMachine(copy.project?.defaultMachine);
-      if (remoteChoice) return remoteChoice;
-    }
-    return null;
+  function noProjectRow(computer) {
+    return {
+      label: 'No project',
+      glyph: 'compose',
+      optionKey: 'no-project',
+      track: 'Switch to project',
+      sub: computer ? `Run on ${computer.name}` : 'Works in a folder of its own, with no branch',
+      action() {
+        closePalette();
+        if (computer) ncChooseLaunchProject({ computer, noProject: true, manual: true });
+        else ncSwitchProject('');
+      },
+    };
   }
-  function switchProjectRows() {
-    const { currentPath, onNoProject } = currentSwitch();
-    const configData = cachedConfigData();
-    const config = configData?.config || null;
-    const selfId = configData?.selfId || null;
+  function switchProjectRows({ currentPath, noProject, pinned } = currentSwitch()) {
     const projects = ncProjects();
     const rows = projects.flatMap(project => {
       const name = ncProjectName(project.path);
-      const isCurrent = normPath(project.path).toLowerCase() === currentPath;
+      const isCurrent = (!pinned || pinned.current) && normPath(project.path).toLowerCase() === currentPath;
       if (isCurrent) {
         if (exactProjectName(name)) return currentHomeRow(project);
         return query.trim() ? [] : { ...currentHomeRow(project), disabled: true };
       }
-      const saved = defaultMachineForPath(config, project.path, normPath);
-      const choice = thisComputerOnly && saved && !defaultMachineIsLocal(saved, selfId) ? null : saved;
-      const isLocal = !choice || defaultMachineIsLocal(choice, selfId);
-      const label = choice ? defaultMachineLabel(choice, launchLaptops, selfId) : '';
-      const sub = choice ? (isLocal ? label : `${label} · Unavailable`) : project.path;
       return {
         label: name,
         optionKey: 'local:' + project.path,
         track: 'Switch to project',
-        sub,
+        sub: pinned && !pinned.current ? `Run on ${pinned.name}` : project.path,
+        path: project.path,
+        repo: project.githubRepo,
+        keywords: project.githubRepo ? [project.githubRepo] : [],
         lastRun: project.lastRun,
         notranslate: true,
-        title: choice ? `${label} · ${project.path}` : project.path,
+        title: project.path,
         action: () => {
           closePalette();
-          ncSwitchProject(project.path, project.checkoutKey || project.launchKey, choice ? { defaultMachine: choice, focusFallback: true } : undefined);
+          const key = project.checkoutKey || project.launchKey;
+          if (!pinned) ncSwitchProject(project.path, key);
+          else if (pinned.current) ncChooseLaunchProject({ computer: pinned, project, key, manual: true });
+          else ncChooseLaunchProject({ computer: pinned, origin: { ...project, name }, manual: true });
         },
       };
     });
     const sorted = sortSwitchProjectRows(rows);
     // Last, as in the project list: a run with no repository, for a one-off
     // chore, working in a folder of its own.
-    if (projects.length && !onNoProject) sorted.push({
-      label: 'No project',
-      optionKey: 'no-project',
-      track: 'Switch to project',
-      sub: 'Works in a folder of its own, with no branch',
-      action: () => { closePalette(); ncSwitchProject(''); },
-    });
+    if (noProject) sorted.push(noProject);
     return sorted;
   }
-  function localCloneTarget(group, current) {
-    const repo = group.repo;
-    if (!current?.name || !repo || githubRepoName(repo) !== repo) return null;
-    const slug = repo.toLowerCase();
-    if (group.copies.some(({ computer, project }) => computer.current
-      || (project.githubRepo && project.githubRepo.toLowerCase() !== slug))) return null;
-    const key = group.copies[0].project.launchKey;
-    if (knownProjects().some(project => (key && project.launchKey === key)
-      || project.githubRepo?.toLowerCase() === slug)) return null;
-    return current.name;
-  }
-  function linkedSwitchProjectRows() {
-    const { currentPath } = currentSwitch();
-    const configData = cachedConfigData();
-    const config = configData?.config || null;
-    const current = launchLaptops.find(item => item.current);
-    const selfId = current?.peerId || configData?.selfId || null;
+  function linkedSwitchProjectRows({ currentPath, current, pinned, preferred }) {
     const filter = activeSwitchFilter();
     const showingAll = !filter;
     const local = ncProjects().map(project => ({ ...project, name: ncProjectName(project.path) }));
     const groups = launchProjectGroups(local, current);
     const result = [];
     for (const group of groups) {
-      const copies = filter ? group.copies.filter(copy => copy.computer.id === filter.id) : group.copies;
-      if (!copies.length) continue;
-      const lastRun = Math.max(...copies.map(copy => copy.project.lastRun || 0));
-      const groupDefault = showingAll ? resolveGroupDefaultMachine(group, config) : null;
-      const exactCopy = copies.find(copy => exactProjectName(copy.project.name));
-      const name = filter && query.trim() ? copies[0].project.name : exactCopy?.project.name || group.name;
-      if (exactCopy && isCurrentCopy(exactCopy, currentPath)) {
-        result.push(currentHomeRow(exactCopy.project));
-        // Keep an explicit route to other copies or a saved remote destination.
-        if (groupDefault ? groupDefault.kind === 'computer' && defaultMachineIsLocal(groupDefault, selfId)
-          : copies.length === 1) continue;
-      }
-      const cloneTarget = showingAll && exactCopy ? localCloneTarget(group, current) : null;
-      if (showingAll && groupDefault) {
-        const destLabel = defaultMachineLabel(groupDefault, launchLaptops, selfId);
-        const localCopy = group.copies.find(copy => copy.computer.current);
-        const targetCopy = group.copies.find(copy => defaultMachineMatchesComputer(groupDefault, copy.computer, selfId));
-        const targetComputer = targetCopy?.computer || launchLaptops.find(item => defaultMachineMatchesComputer(groupDefault, item, selfId)) || null;
-        const catalog = targetComputer && !targetComputer.current ? launchCatalogState(targetComputer.id) : null;
-        const isCurrentLocal = Boolean(targetCopy && groupDefault.kind === 'computer' && isCurrentCopy(targetCopy, currentPath));
-        let suffix = '';
-        if (!targetComputer) {
-          suffix = 'Unavailable';
-        } else if (targetComputer.asleep) {
-          suffix = 'Asleep';
-        } else if (catalog?.offline || (!targetComputer.current && !targetComputer.href)) {
-          suffix = 'Unavailable';
-        } else if (!targetCopy) {
-          if (!targetComputer.current && !catalog?.rows) {
-            suffix = 'Loading…';
-          } else {
-            suffix = 'Missing copy';
-          }
-        } else if (targetCopy.unavailable) {
-          suffix = 'Unavailable';
-        }
-        const sub = isCurrentLocal ? 'Current' : suffix ? `${destLabel} · ${suffix}` : destLabel;
-        result.push({
-          optionKey: 'default:' + group.key,
-          label: name,
-          sub,
-          disabled: isCurrentLocal,
-          lastRun,
-          notranslate: true,
-          track: 'Switch to project',
-          keywords: [group.repo, destLabel, ...group.copies.flatMap(copy => [copy.computer.name, copy.project.githubRepo, copy.project.path])].filter(Boolean),
-          title: group.repo || destLabel,
-          repo: group.repo || '', cloneTarget,
-          path: targetCopy?.project?.path || localCopy?.project.path || '',
-          action: () => {
-            closePalette();
-            // The composer asks for another computer when this one can't be used.
-            if (suffix && localCopy) {
-              const { path, checkoutKey, launchKey } = localCopy.project;
-              ncSwitchProject(path, checkoutKey || launchKey, { defaultMachine: groupDefault, focusFallback: true });
-              return;
-            }
-            if (suffix) {
-              ncChooseLaunchProject({
-                project: targetCopy?.project,
-                computer: targetComputer || { id: defaultMachineTargetId(groupDefault), name: destLabel, asleep: true },
-                origin: { name, launchKey: group.copies[0].project.launchKey, cloneRepo: localCloneTarget(group, current) ? group.repo : '' },
-                defaultMachine: groupDefault,
-                focusFallback: true,
-              });
-              return;
-            }
-            ncChooseLaunchProject({
-              computer: targetCopy.computer,
-              project: targetCopy.project,
-              key: targetCopy.project.checkoutKey || targetCopy.project.launchKey,
-              defaultMachine: groupDefault,
-            });
-          },
-        });
+      const { copies } = group;
+      // The filter narrows search results. It never changes where a run starts.
+      const matches = filter ? copies.filter(item => item.computer.id === filter.id) : copies;
+      if (!matches.length) continue;
+      // History can pick a computer, never one of several folders on it.
+      const computer = pinned || (latestProjectCopy(copies, preferred?.id) || copies[0]).computer;
+      const onTarget = copies.filter(item => item.computer.id === computer.id);
+      const copy = onTarget[0] || matches[0];
+      const resolve = onTarget.length !== 1;
+      const lastRun = Math.max(...copies.map(item => item.project.lastRun || 0));
+      const exactCopy = matches.find(item => exactProjectName(item.project.name));
+      const name = exactCopy?.project.name || matches[0].project.name;
+      if (!resolve && exactCopy && isCurrentCopy(copy, currentPath)) {
+        result.push({ ...currentHomeRow(copy.project), label: name });
         continue;
       }
-      if (showingAll && copies.length > 1) {
-        const names = copies.map(copy => copy.computer.name).join(', ');
-        result.push({
-          optionKey: 'group:' + group.key,
-          lastRun,
-          label: name,
-          sub: names,
-          chevron: true,
-          notranslate: true,
-          track: 'Choose computer',
-          keywords: [group.repo, ...copies.flatMap(copy => [copy.computer.name, copy.project.githubRepo, copy.project.path])].filter(Boolean),
-          title: group.repo || names,
-          repo: group.repo, cloneTarget,
-          action: () => openCopiesTier(group),
-        });
-        continue;
-      }
-      const copy = copies[0];
-      const isCurrent = isCurrentCopy(copy, currentPath);
-      const reason = copyUnavailableReason(copy, isCurrent);
-      const detail = copy.computer.current
-        ? (copy.project.path || copy.project.githubRepo || '')
-        : (copy.project.githubRepo || copy.project.path || '');
-      const sub = showingAll
-        ? (reason ? (isCurrent ? 'Current' : `${copy.computer.name} · ${reason}`) : copy.computer.name)
-        : (reason || detail);
+      const cloneTarget = !pinned && showingAll && exactCopy && localCloneRepo(group.repo, copy.project.launchKey, copies, knownProjects())
+        ? current?.name : null;
+      const isCurrent = !resolve && isCurrentCopy(copy, currentPath);
+      const reason = onTarget.length ? copyUnavailableReason(copy, isCurrent) : '';
+      const path = copy.computer.current ? copy.project.path : '';
+      const detail = path || copy.project.githubRepo || '';
+      let sub = computer.name;
+      if (!onTarget.length) sub = `Run on ${computer.name}`;
+      else if (isCurrent) sub = 'Current';
+      else if (reason) sub = `${computer.name} · ${reason}`;
+      else if (resolve) sub = `Choose folder on ${computer.name}…`;
+      else if (!pinned && filter?.id === computer.id) sub = detail;
       result.push({
-        optionKey: `copy:${copy.computer.id}:${group.key}`,
+        // Preserve a local highlight when the first linked list arrives.
+        optionKey: path && !resolve ? 'local:' + path : `copy:${computer.id}:${group.key}`,
         lastRun,
         label: name,
         sub,
         disabled: Boolean(reason && !exactCopy),
         notranslate: true,
         track: 'Switch to project',
-        keywords: [group.repo, copy.project.githubRepo, copy.computer.name, copy.project.path].filter(Boolean),
-        title: copy.project.githubRepo || copy.project.path || copy.computer.name,
+        keywords: [group.repo, ...matches.flatMap(item => [item.project.name, item.project.githubRepo, item.computer.name, item.computer.current && item.project.path])].filter(Boolean),
+        title: copy.project.githubRepo || detail || computer.name,
         repo: copy.project.githubRepo || group.repo || '', cloneTarget,
-        path: copy.project.path || '',
+        missingOnTarget: !onTarget.length,
+        path,
         action: () => {
           closePalette();
           if (reason) {
-            toast(`${name} on ${copy.computer.name} · ${reason}. Your draft is here.`, { tone: 'error' });
+            toast(`${name} on ${computer.name} · ${reason}. Your draft is here.`, { tone: 'error' });
             return;
           }
+          if (resolve) return ncChooseLaunchProject({ computer, origin: copy.project, manual: true, chooseFolder: onTarget.length > 1 });
           ncChooseLaunchProject({
-            computer: copy.computer,
+            computer, manual: Boolean(pinned),
             project: copy.project,
             key: copy.project.checkoutKey || copy.project.launchKey,
           });
@@ -1985,134 +2280,24 @@ function openCurrentPageInBrowser() {
     }
     return statusRows;
   }
-  function copiesElements() {
-    return {
-      section: $('cmdk-copies'),
-      project: $('cmdk-copies-project'),
-      list: $('cmdk-copies-list'),
-    };
-  }
-  function setActiveCopyRow(list, target) {
-    for (const row of list.querySelectorAll('.cmdk-copy-row')) {
-      row.setAttribute('aria-selected', String(row === target));
-    }
-  }
-  function liveCopiesGroup(saved) {
-    if (!saved) return null;
-    const current = launchLaptops.find(item => item.current);
-    const local = ncProjects().map(project => ({ ...project, name: ncProjectName(project.path) }));
-    const fresh = launchProjectGroups(local, current).find(group => group.key === saved.key);
-    return fresh || saved;
-  }
-  function paintCopiesView({ focus = false } = {}) {
-    const { section, project, list } = copiesElements();
-    if (!section || !project || !list || !copiesState) return;
-    const group = liveCopiesGroup(copiesState.group);
-    copiesState.group = group;
-    const { currentPath } = currentSwitch();
-    project.textContent = group.name;
-    const focused = document.activeElement;
-    const focusedKey = focused && list.contains(focused) ? focused.dataset.copyComputer || (focused.hasAttribute('data-copy-back') ? '__back__' : null) : null;
-    list.textContent = '';
-    const buttons = [];
-    for (const copy of group.copies) {
-      const isCurrent = isCurrentCopy(copy, currentPath);
-      const reason = copyUnavailableReason(copy, isCurrent);
-      const detail = reason || (copy.computer.current
-        ? (copy.project.path || copy.project.githubRepo || '')
-        : (copy.project.githubRepo || copy.project.path || ''));
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'cmdk-copy-row';
-      button.setAttribute('role', 'option');
-      button.dataset.copyComputer = copy.computer.id;
-      button.setAttribute('aria-disabled', String(Boolean(reason)));
-      if (reason) button.disabled = true;
-      const name = document.createElement('span');
-      name.setAttribute('translate', 'no');
-      name.textContent = copy.computer.name;
-      button.append(name);
-      if (detail) {
-        const small = document.createElement('small');
-        small.textContent = detail;
-        button.append(small);
-      }
-      button.addEventListener('click', () => {
-        if (button.disabled) return;
-        closePalette();
-        ncChooseLaunchProject({
-          computer: copy.computer,
-          project: copy.project,
-          key: copy.project.checkoutKey || copy.project.launchKey,
-        });
-      });
-      list.append(button);
-      buttons.push(button);
-    }
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.className = 'cmdk-copy-row';
-    back.setAttribute('role', 'option');
-    back.setAttribute('data-copy-back', '');
-    const backLabel = document.createElement('span');
-    backLabel.textContent = 'Back';
-    back.append(backLabel);
-    back.addEventListener('click', pop);
-    list.append(back);
-    buttons.push(back);
-    const enabled = buttons.filter(btn => !btn.disabled);
-    const restore = focusedKey && enabled.find(btn => (
-      focusedKey === '__back__' ? btn.hasAttribute('data-copy-back') : btn.dataset.copyComputer === focusedKey
-    ));
-    const initial = restore || enabled[0] || back;
-    setActiveCopyRow(list, initial);
-    if (focus || restore) initial.focus();
-  }
-  function openCopiesTier(group) {
-    clearTimeout(repoTimer);
-    repoSearch = null;
-    copiesState = { group, query, filter: switchComputer };
-    tier = 'switch-project-copies';
-    render(true);
-    paintCopiesView({ focus: true });
-  }
-  {
-    const { list } = copiesElements();
-    if (list) {
-      list.addEventListener('focusin', event => {
-        const row = event.target.closest('.cmdk-copy-row:not(:disabled)');
-        if (row) setActiveCopyRow(list, row);
-      });
-      list.addEventListener('pointermove', event => {
-        const row = event.target.closest('.cmdk-copy-row:not(:disabled)');
-        if (row) setActiveCopyRow(list, row);
-      });
-      list.addEventListener('keydown', event => {
-        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-        const enabled = [...list.querySelectorAll('.cmdk-copy-row:not(:disabled)')];
-        if (!enabled.length) return;
-        event.preventDefault();
-        const current = enabled.indexOf(document.activeElement);
-        let next = 0;
-        if (event.key === 'ArrowDown') next = current < 0 ? 0 : Math.min(enabled.length - 1, current + 1);
-        else if (event.key === 'ArrowUp') next = current < 0 ? enabled.length - 1 : Math.max(0, current - 1);
-        else if (event.key === 'End') next = enabled.length - 1;
-        enabled[next].focus();
-      });
-    }
-  }
   // Kept out of the query filter: a search that finds no project is exactly
   // when adding one is wanted. What was typed, a path or a name to search for,
   // is carried into the dialog.
-  function addProjectRow(q, github) {
+  function addProjectRow(q, github, pinned) {
     const text = q.trim();
     const path = /^[~/.]/.test(text);
     return {
       optionKey: 'add-project',
+      glyph: 'new-window',
       label: !text ? 'Add project…' : path ? `Add project ${text}` : `Add project “${text}”…`,
       track: 'Add project',
-      sub: path || !text ? 'Register a folder on this machine' : github ? 'Search for a folder or repo' : 'Search for a project by that name',
-      action: () => { closePalette(); openAddProject(text); },
+      sub: path ? 'Register a folder on this machine' : pinned ? `Run on ${pinned.name}`
+        : !text ? 'Register a folder on this machine' : github ? 'Search for a folder or repo' : 'Search for a project by that name',
+      action() {
+        closePalette();
+        if (pinned && !path && window.orcComposerAdd) window.orcComposerAdd(pinned, text);
+        else openAddProject(text);
+      },
     };
   }
   let repoSearch = null;
@@ -2120,7 +2305,7 @@ function openCurrentPageInBrowser() {
   function searchSwitchRepos() {
     clearTimeout(repoTimer);
     repoSearch = null;
-    const name = tier === 'switch-project' && (!linkedSwitchEnabled() || isShowingLocalActions()) && repoQuery(query);
+    const name = tier === 'switch-project' && repoQuery(query);
     if (!name) return;
     const search = repoSearch = {};
     repoTimer = setTimeout(async () => {
@@ -2131,17 +2316,37 @@ function openCurrentPageInBrowser() {
     }, 120);
   }
 
-  function githubProjectOption(repo, github) {
+  function githubAction(repo, computer) {
+    const name = computer?.name || 'this computer';
+    const remote = computer && !computer.current;
+    const catalog = remote && launchCatalogState(computer.id);
+    const projects = remote ? catalog?.rows : ncProjects();
+    const uncertain = remote
+      ? computer.asleep || !computer.href || !projects || catalog.offline || catalog.legacy || catalog.pending
+      : switchRequest || switchFailed;
+    if (uncertain) return `Check on ${name}…`;
+    const matches = projects.filter(project => githubSlugOf(project).toLowerCase() === repo.name.toLowerCase());
+    if (matches.length > 1) return `Choose folder on ${name}…`;
+    if (matches.length) return `Use on ${name}`;
+    if (!remote && repo.project) return `Check on ${name}…`;
+    return `Clone to ${name}…`;
+  }
+  function githubProjectOption(repo, github, { home, computer }) {
     const size = repoSize(repo);
+    const composer = home && window.orcPickComposerRepo;
+    const action = composer && githubAction(repo, computer);
     return {
-      optionKey: 'repo:' + repo.name,
+      optionKey: 'repo:' + repo.name.toLowerCase(),
+      glyph: 'branch',
+      path: repo.project,
       label: repo.name,
       track: repo.project ? 'Switch to project' : 'Add project',
       notranslate: true,
-      sub: repo.project || [repo.private && 'Private', size && `About ${size}`].filter(Boolean).join(' · '),
+      sub: (!composer && repo.project) || [repo.private && 'Private', size && `About ${size}`, action].filter(Boolean).join(' · '),
       action() {
         closePalette();
-        if (repo.project) ncSwitchProject(repo.project);
+        if (composer) composer(repo, github, computer);
+        else if (repo.project) ncSwitchProject(repo.project);
         else openAddProject(repo.name, repo, github);
       },
     };
@@ -2162,81 +2367,128 @@ function openCurrentPageInBrowser() {
         track: 'Add project',
         action() {
           closePalette();
-          openAddProject(repo.name, repo, github, null, (body, picked) => {
-            ncSwitchProject(body.key, undefined, { explicit: picked === repo });
-          });
+          const { home, current } = currentSwitch();
+          if (home && current && window.orcComposerAdd) window.orcComposerAdd(current, repo.name, repo, github);
+          else openAddProject(repo.name, repo, github);
         },
       }];
     });
   }
 
-  function switchProjectGroups(local, above) {
-    if (linkedSwitchEnabled()) {
-      const localActions = isShowingLocalActions();
-      const { onNoProject } = currentSwitch();
-      const status = linkedStatusRows();
-      const actions = [];
-      if (localActions) {
-        if (ncProjects().length && !onNoProject && (!query.trim() || 'no project'.includes(query.trim().toLowerCase()))) {
-          actions.push({
-            label: 'No project',
-            optionKey: 'no-project',
-            track: 'Switch to project',
-            sub: 'Works in a folder of its own, with no branch',
-            action: () => { closePalette(); ncSwitchProject(''); },
-          });
-        }
-        actions.push(addProjectRow(query, repoSearch?.github));
-      }
-      const github = localActions ? repoSearch?.github : null;
-      const current = normPath(ncCurrentProject()).toLowerCase();
-      const existingRepos = new Set(local.map(row => row.repo?.toLowerCase()).filter(Boolean));
-      const existingPaths = new Set(local.map(row => row.path ? normPath(row.path).toLowerCase() : '').filter(Boolean));
-      const remote = (github?.repos || []).filter(repo => {
-        if (repo.name && existingRepos.has(repo.name.toLowerCase())) return false;
-        if (!repo.project) return true;
-        const projPath = normPath(repo.project).toLowerCase();
-        return projPath !== current && !existingPaths.has(projPath);
-      }).map(repo => githubProjectOption(repo, github));
-      const mainRows = [...withLocalCloneOptions(local, github), ...status];
-      const groups = [];
-      if (mainRows.length) groups.push({ rows: mainRows });
-      if (remote.length) groups.push({ label: 'GitHub', rows: remote });
-      if (actions.length) groups.push({ rows: actions });
-      if (above.length) groups.push({ rows: above });
-      return groups;
-    }
+  function switchProjectGroups(local, above, context) {
+    const { home, pinned, noProject, localActions } = context;
+    const linked = linkedSwitchEnabled();
     const github = repoSearch?.github;
-    const current = normPath(ncCurrentProject()).toLowerCase();
-    const remote = (github?.repos || []).filter(repo => !repo.project ||
-      (normPath(repo.project).toLowerCase() !== current && !local.some(row => row.sub === repo.project))
-    ).map(repo => githubProjectOption(repo, github));
-    const add = addProjectRow(query, github);
-    if (!remote.length) return [{ rows: [...above, ...local, add] }];
-    // With no local match, the placeholder gives way to the first real match.
-    if (!local.length) add.optionKey = 'add-another';
-    return [
-      ...(local.length ? [{ rows: local }] : []),
-      { label: 'GitHub', rows: remote },
-      { rows: [add, ...above] },
-    ];
+    const repos = new Map();
+    // A full reference identifies a repo even if this computer cannot search
+    // GitHub. The destination will check its own access before offering a clone.
+    const slug = home && githubRepoName(query);
+    if (slug) repos.set(slug.toLowerCase(), { name: slug });
+    for (const repo of github?.repos || []) {
+      if (repo.name && (!slug || repo.name.toLowerCase() === slug.toLowerCase())) repos.set(repo.name.toLowerCase(), repo);
+    }
+    // A visible copy already offers the action unless it's on another
+    // computer and the GitHub result can act directly on the pinned target.
+    const projects = [];
+    for (const row of local) {
+      const key = row.repo?.toLowerCase();
+      // An explicit owner/name must never activate a longer prefix match.
+      // For a local list of individual paths, let the composer resolve the
+      // slug, including the case of more than one matching folder.
+      if (slug && (!linked || key !== slug.toLowerCase())) continue;
+      if (row.missingOnTarget && repos.has(key)) {
+        // Keep an exact project's position and selection when its target
+        // action arrives. Other GitHub hits go under the GitHub heading.
+        if (row.projectRank == null) continue;
+        const option = githubProjectOption(repos.get(key), github, context);
+        projects.push({ ...option, optionKey: row.optionKey, projectRank: row.projectRank });
+      } else projects.push(row);
+      repos.delete(key);
+    }
+    if (!home) {
+      const paths = new Set(projects.filter(row => row.path).map(row => normPath(row.path).toLowerCase()));
+      paths.add(normPath(ncCurrentProject()).toLowerCase());
+      for (const [key, repo] of repos) {
+        if (repo.project && paths.has(normPath(repo.project).toLowerCase())) repos.delete(key);
+      }
+    }
+    const remote = [...repos.values()].map(repo => githubProjectOption(repo, github, context));
+    const mainRows = linked ? [...withLocalCloneOptions(projects, github), ...linkedStatusRows()] : projects;
+    const actions = [];
+    if (linked && noProject && noProject.label.toLowerCase().includes(query.trim().toLowerCase())) {
+      actions.push(noProject);
+    }
+    if (localActions) {
+      const add = addProjectRow(query, github, pinned);
+      // With no local match, the placeholder gives way to the first real match.
+      if (remote.length && !projects.length) add.optionKey = 'add-another';
+      actions.push(add);
+    }
+    const groups = [];
+    if (mainRows.length) groups.push({ rows: mainRows });
+    if (remote.length) groups.push({ label: 'GitHub', rows: remote });
+    if (actions.length) groups.push({ rows: actions });
+    if (above.length) groups.push({ rows: above });
+    return groups;
   }
 
-  // The cached list renders straight away so the tier is usable on the first
-  // keystroke; the refetch only ever adds a project added in Settings since.
-  function fetchSwitchProjects() {
-    refreshLaunchCatalogs();
-    ncFetchProjects().then(() => {
-      if (!dialog.open) return;
-      if (tier === 'switch-project') render();
-      else if (tier === 'switch-project-copies') paintCopiesView();
-    }, () => {});
+  function checkoutRows({ computer, matches, choose }) {
+    // Compare calendar dates so a clock change doesn't move a run to yesterday.
+    const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+    const today = day(new Date());
+    return [...matches].sort((a, b) => (b.lastRun || 0) - (a.lastRun || 0)).map((project, index) => {
+      const days = today - day(new Date(project.lastRun * 1000));
+      const lastUsed = days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+      const label = project.folderLabel || (computer.current && project.path) || project.name;
+      return {
+        label,
+        track: 'Choose project folder',
+        sub: project.lastRun > 0 ? `Last used ${lastUsed}` : 'No runs yet',
+        optionKey: 'folder:' + (project.checkoutKey || index),
+        action() { closePalette(); choose(project); },
+      };
+    });
   }
-  function openSwitchProjectTier() {
+
+  let favouritePicker = null;
+  function favouriteRow(run) {
+    const { added, picture, choose } = favouritePicker;
+    const mergedAt = new Date(run.meta.mergedAt);
+    return {
+      optionKey: `favourite:${run.id}`,
+      label: runLabel(run),
+      sub: [added(run) && 'Favourite', !Number.isNaN(+mergedAt) && relativeStamp(mergedAt)].filter(Boolean).join(' · '),
+      title: run.id,
+      track: 'Add favourite',
+      added: added(run),
+      picture: () => picture(run),
+      async action() {
+        const generation = openGeneration;
+        const show = await choose(run);
+        if (!dialog.open || generation !== openGeneration) return;
+        if (!show) return toast('This run has no picture to add', { tone: 'error' });
+        // Closing hands focus back to the button that opened this.
+        dialog.addEventListener('close', show, { once: true });
+        closePalette();
+      },
+    };
+  }
+
+  // A cold open starts this same request alongside the palette download.
+  let switchRequest = null;
+  let switchFailed = false;
+  function openSwitchProjectTier(request = loadSwitchProjects(), initialQuery = '') {
     switchComputer = 'all';
-    copiesState = null;
-    resetTier('switch-project');
-    fetchSwitchProjects();
+    switchFailed = false;
+    switchRequest = request;
+    const cached = ncProjects();
+    resetTier('switch-project', initialQuery);
+    request.then(projects => {
+      if (switchRequest !== request) return;
+      switchRequest = null;
+      switchFailed = !projects && !cached.length;
+      if (combo.loading || projects !== cached) updateSwitchProjects();
+    });
   }
   // A selectable sibling of Escape: sub-tiers lead with this so back is
   // reachable by mouse/arrow, not only the keyboard shortcut. `back:true` keeps
@@ -2244,7 +2496,7 @@ function openCurrentPageInBrowser() {
   // and out of the result count so a filtered-to-empty tier still reads "No
   // results". The footer already documents the esc shortcut, so no `sub` hint.
   function backRow() {
-    return { optionKey: 'back', label: 'Back', back: true, action: pop };
+    return { optionKey: 'back', label: 'Back', glyph: 'back', back: true, action: pop };
   }
   // Runs listed in the palette read as project sections — a row otherwise
   // carries only its run id, so which project it belongs to is invisible here.
@@ -2346,15 +2598,25 @@ function openCurrentPageInBrowser() {
     } catch {}
   }
   // Settings found by name, through the index Settings' own search uses. The
-  // index is built once per opening: it reads the saved config and the page.
+  // index lasts until the palette closes or a fresh config arrives.
   const SETTING_ROWS = 5;
   const ROOT_RUN_ROWS = 5;
   let settingsIndex = null;
-  function settingRows(q) {
+  let indexedConfig;
+  function paletteSettings() {
+    const data = cachedConfigData();
+    if (settingsIndex && indexedConfig === data?.config) return settingsIndex;
+    try {
+      settingsIndex = buildSettingsIndex(data ? { settingsData: data } : {});
+      indexedConfig = data?.config;
+      return settingsIndex;
+    } catch {
+      return [];
+    }
+  }
+  function settingRows(q, preferredId) {
     if (q.length < 2) return [];
     try {
-      const data = cachedConfigData();
-      settingsIndex ||= buildSettingsIndex(data ? { settingsData: data } : {});
       // Only a setting each typed word names: the start of a word in its title
       // or its keywords. Fuzzy and typo matches are for the Settings page; here
       // "set" bringing up "Search runs" is noise. A card made once per project,
@@ -2362,13 +2624,19 @@ function openCurrentPageInBrowser() {
       // ("ship action" on every project), so it needs its own name.
       const perEntry = /^(project|plugin|theme|shortcut)-/;
       const starts = (text, word) => String(text || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(word));
-      const named = ({ item }) => q.split(/\s+/).filter(Boolean).every(word => starts(item.title, word)
-        || (!perEntry.test(item.id) && (item.keywords || []).some(k => starts(k, word))));
-      return searchSettingsIndex(settingsIndex, q).flatHits.filter(named).slice(0, SETTING_ROWS).map(({ item }) => ({
+      // The Themes page and each theme on it have commands of their own.
+      const named = ({ item }) => !item.href?.startsWith('#themes')
+        && q.split(/\s+/).filter(Boolean).every(word => starts(item.title, word)
+          || (!perEntry.test(item.id) && (item.keywords || []).some(k => starts(k, word))));
+      const hits = searchSettingsIndex(paletteSettings(), q).flatHits.filter(named);
+      if (preferredId) {
+        const index = hits.findIndex(({ item }) => item.id === preferredId);
+        if (index > 0) hits.unshift(...hits.splice(index, 1));
+      }
+      return hits.slice(0, SETTING_ROWS).map(({ item, titleRanges }) => ({
         optionKey: `setting:${item.id}`,
+        setting: item, titleRanges,
         label: item.title,
-        // The section alone: an option's description shares the label's line,
-        // and a long one squeezes the label out.
         sub: item.sectionLabel ? `Settings › ${item.sectionLabel}` : 'Settings',
         track: 'Open setting',
         action: () => { closePalette(); openSettingItem(item); },
@@ -2377,7 +2645,7 @@ function openCurrentPageInBrowser() {
       return [];
     }
   }
-  function buildGroups() {
+  function buildGroups(switchContext) {
     const q = query.trim().toLowerCase();
     // A match at the start of the label, then at the start of a word, beats one
     // inside a word: typing "view" means View activity, not Year in review.
@@ -2417,12 +2685,18 @@ function openCurrentPageInBrowser() {
     if (tier === 'runs') {
       // With a query, Back follows the results, so the best match is the one
       // selected and Enter opens it.
-      if (q) return [...projectGroups(titledRuns(q), q, runRow, RUN_ROWS), ...insideGroups(q), { label: null, rows: above }];
-      return [{ label: null, rows: above }, ...projectGroups(runs, q, runRow, RUN_ROWS)];
+      const results = projectGroups(q ? titledRuns(q) : runs, q, runRow, RUN_ROWS);
+      if (q) results.push(...insideGroups(q));
+      const back = { label: results.length ? null : q ? 'No matching runs' : 'No runs yet', rows: above };
+      return q ? [...results, back] : [back, ...results];
     }
+    if (tier === 'favourite') return [...projectGroups(favouritePicker.runs, q, favouriteRow, RUN_ROWS), { rows: above }];
     if (tier === 'games') return subTier(gamePickerRows());
     if (tier === 'game-actions' && gameChoice) return subTier(gameActions());
     if (tier === 'project') return subTier(projectRows());
+    if (tier === 'checkout') return [{
+      label: `Folders on ${checkoutPicker.computer.name}`, rows: checkoutRows(checkoutPicker),
+    }];
     if (tier === 'merge-queue' || tier === 'clear-merge-queue') {
       const projects = queueProjectRows(tier === 'clear-merge-queue');
       return subTier(projects.length ? projects : [{ label: 'No projects with runs yet', disabled: true }]);
@@ -2432,14 +2706,15 @@ function openCurrentPageInBrowser() {
       return subTier(projects.length ? projects : [{ label: 'No projects have a GitHub origin remote', disabled: true }]);
     }
     if (tier === 'switch-project') {
-      const source = linkedSwitchEnabled() ? linkedSwitchProjectRows() : switchProjectRows();
+      const context = switchContext || currentSwitch();
+      const source = linkedSwitchEnabled() ? linkedSwitchProjectRows(context) : switchProjectRows(context);
       if (q) {
         for (const row of source) {
           if (row.optionKey === 'no-project' || !exactProjectName(row.label)) continue;
           row.projectRank = row.currentHome ? -2 : -1;
         }
       }
-      return switchProjectGroups(filterRows(source), above);
+      return switchProjectGroups(filterRows(source), above, context);
     }
     if (tier === 'theme') return subTier(themeRows());
     if (tier === 'private-plugin') {
@@ -2448,7 +2723,6 @@ function openCurrentPageInBrowser() {
         action: () => { closePalette(); downloadPrivatePlugin(plugin); },
       })));
     }
-    if (tier === 'fun-theme') return subTier(funThemeRows());
     if (tier === 'basics-accent') return subTier(basicsAccentRows());
     if (tier === 'status') {
       const run = currentRun();
@@ -2471,12 +2745,18 @@ function openCurrentPageInBrowser() {
       return [{ label: null, rows: above }, ...groups];
     }
     // root: labelled groups, all filtered and ranked by the same query. The
-    // active run's own group goes first — it's what "current run" commands
-    // like Link PR need to stay reachable one keystroke away. Runs stay out of
-    // root, even while typing; they only appear under Search runs.
+    // active run's own group keeps commands like Link PR one keystroke away.
     const activeRun = currentRun();
     const groups = [];
     const commands = rootCommandRows();
+    // A late plugin or availability check can shift every command below it.
+    // Keep the highlighted command, even if two plugins use the same label.
+    const occurrences = new Map();
+    for (const command of commands) {
+      const count = (occurrences.get(command.label) || 0) + 1;
+      occurrences.set(command.label, count);
+      command.optionKey = `command:${count}:${command.label}`;
+    }
     // With nothing typed, the few commands used last lead, by the same names.
     if (!q) {
       const used = recent.slice(0, RECENT_ROWS).map(key => commands.find(row => recentKey(row) === key)).filter(Boolean);
@@ -2484,96 +2764,171 @@ function openCurrentPageInBrowser() {
     }
     if (activeRun) groups.push({ label: 'Current run', rows: filterRows(currentRunRows(activeRun)) });
     groups.push({ label: 'Commands', rows: filterRows(commands) });
-    groups.push({ label: 'Settings', rows: settingRows(q) });
+    const preferredSetting = q === 'plugins' ? 'plugins-hub' : null;
+    const settings = { label: 'Settings', rows: settingRows(q, preferredSetting) };
+    if (preferredSetting && settings.rows[0]?.setting.id === preferredSetting) groups.unshift(settings);
+    else groups.push(settings);
     // Typing at the root also finds a few runs by title, short of Search runs.
     if (q) groups.push({ label: 'Runs', rows: runs.map(r => ({ r, rank: queryRank(r, q) })).filter(x => x.rank >= 0)
       .sort((a, b) => a.rank - b.rank).slice(0, ROOT_RUN_ROWS).map(({ r }) => runRow(r, { project: true })) });
     return groups.filter(g => g.rows.length);
   }
+  function paintProjectActions(context) {
+    const none = $('cmdk-no-project');
+    const create = $('cmdk-new-project');
+    none.hidden = !context?.noProject;
+    none.title = context?.noProject?.sub || '';
+    none.onclick = context?.noProject?.action || null;
+    const remotePin = context?.pinned && !context.pinned.current;
+    create.hidden = !context?.localActions || remotePin || isOtherComputerWindow();
+    const visible = !none.hidden || !create.hidden;
+    $('cmdk-project-actions').hidden = !visible;
+    $('cmdk-hints').toggleAttribute('data-project-actions', visible);
+  }
+  $('cmdk-new-project').addEventListener('click', () => {
+    closePalette();
+    openNewProject(query.trim());
+  });
+
   function render(resetSelection = false) {
-    const pairing = isCodeTier(tier);
-    const pickingCopies = tier === 'switch-project-copies';
+    const showingCode = tier === 'owner-code';
     const pickingAccent = tier === 'basics-accent';
+    const detailed = detailedTier();
+    dialog.toggleAttribute('compact', !detailed);
+    combo.toggleAttribute('detailed', detailed);
     if (pickingAccent) combo.setAttribute('basics-accent', '');
     else combo.removeAttribute('basics-accent');
     if (tier === 'switch-project') combo.setAttribute('switch-project', '');
     else combo.removeAttribute('switch-project');
-    combo.hidden = pairing || pickingCopies;
-    const copiesSection = $('cmdk-copies');
-    if (copiesSection) copiesSection.hidden = !pickingCopies;
-    $('cmdk-pairing').hidden = !pairing;
-    $('cmdk-footer').textContent = pairing ? 'esc back' : '↑↓ navigate · ↵ select · esc back';
-    $('cmdk-preview-hint').hidden = tier !== 'fun-theme' && !pickingAccent;
+    combo.toggleAttribute('favourites', tier === 'favourite');
+    combo.hidden = showingCode;
+    $('cmdk-owner').hidden = !showingCode;
+    $('cmdk-escape').textContent = tier === floorTier ? 'Close' : 'Back';
+    if (resetSelection) settingError = '';
+    const error = tier === 'switch-project' && switchFailed ? 'Could not load projects. Reopen to retry.' : settingError;
+    $('cmdk-error').textContent = error;
+    $('cmdk-error').hidden = !error;
+    $('cmdk-hints').toggleAttribute('data-error', Boolean(error));
+    $('cmdk-scope').hidden = tier !== 'root' || Boolean(error);
+    $('cmdk-preview-hint').hidden = !pickingAccent;
     paintComputersBar();
-    if (pairing) { crumb.hidden = true; return; }
-    if (pickingCopies) {
+    const switchContext = tier === 'switch-project' ? currentSwitch() : null;
+    paintProjectActions(switchContext);
+    if (showingCode) { crumb.hidden = true; return; }
+    if (resetSelection) projectSelectionMoved = false;
+    // A missing first list is different from a search with no matches. Enter
+    // must not open Add project while the user's project is still on its way.
+    if (tier === 'switch-project' && switchRequest && !ncProjects().length
+      && isShowingLocalActions() && !launchLaptops.some(item => launchCatalogState(item.id)?.rows?.length)) {
+      combo.loading = true;
       crumb.hidden = false;
-      crumb.textContent = 'Choose computer';
+      showPaletteSearch(true);
       return;
     }
-    const groups = buildGroups();
+    const groups = buildGroups(switchContext);
     // The combobox preserves option IDs across updates; a new query or tier
     // starts at its first result instead of retaining a previous hover.
     // Follow a late exact match or newer project until the user picks a row.
-    if (resetSelection) projectSelectionMoved = false;
     const exactArrived = groups[0]?.rows[0]?.projectRank != null && rows[0]?.projectRank == null;
     const newestArrived = tier === 'switch-project' && !query.trim()
       && groups[0]?.rows.find(row => !row.disabled)?.optionKey !== rows.find(row => !row.disabled)?.optionKey;
-    if (resetSelection || (!projectSelectionMoved && (exactArrived || newestArrived))) combo.options = [];
+    const selectFirstRun = tier === 'runs' && (resetSelection || !rows.some(row => row.run));
+    const resetOptions = resetSelection || (!projectSelectionMoved && (exactArrived || newestArrived));
+    if (resetOptions) combo.options = [];
     // A Back row is an escape hatch, not the thing Enter should do — the
     // element makes the first enabled option active, so Back sorts last.
     rows = groups.flatMap(g => g.rows).sort((a, b) => (a.back ? 1 : 0) - (b.back ? 1 : 0));
-    // The combobox exposes each native option's ID but has no swatch field.
-    if (swatchStyle) swatchStyle.textContent = pickingAccent
-      ? rows.flatMap((row, index) => row.basicsAccent
-        ? [`[data-option-id="${index}"] { --cmdk-swatch-content: ""; --cmdk-swatch: ${row.swatch}; }`]
-        : []).join('\n')
-      : '';
-    paintShortcutHints();
-    paintChevronHints();
+    rowsById.clear();
+    rows.forEach((row, index) => rowsById.set(optionIdOf(row, index), row));
+    if (tier === 'switch-project') {
+      $('cmdk-count').textContent = '';
+      // Refresh the actions above, but keep unchanged options under the pointer.
+      // Replacing a pressed row on a laptop poll costs the user their click.
+      const key = JSON.stringify(groups, ['rows', 'optionKey', 'label', 'sub', 'disabled', 'title', 'path', 'glyph']);
+      if (!resetOptions && !combo.loading && key === switchResultsKey) {
+        showPaletteSearch(true);
+        return;
+      }
+      switchResultsKey = key;
+    } else if (detailed) {
+      const count = tier === 'runs' ? rows.filter(row => row.run).length
+        : tier === 'favourite' ? rows.filter(row => row.picture).length
+        : rows.filter(row => !row.optionKey?.startsWith('recent:')).length;
+      const truncated = groups.some(g => g.key === 'more') || rowsById.has('key:inside-more');
+      $('cmdk-count').textContent = !count && rowsById.has('key:inside-status') ? 'Searching…'
+        : tier === 'favourite' && !query.trim() ? ''
+        : tier === 'runs' && (!query.trim() || truncated) ? `${count} shown`
+        : query.trim() ? (count === 1 ? '1 match' : `${count} matches`) : `${count} commands`;
+    }
     // buildGroups() already filtered against the current tier and query, which
     // knows more than a substring match over one row can. Carrying the query as
     // a keyword tells the element's own filter that the row already matched, so
     // this filter stays the authoritative one.
+    // A project may appear in a large linked list. Index the rows once
+    // instead of scanning the whole list for each comparison, ID and title.
+    const order = new Map(rows.map((row, index) => [row, index]));
+    // Replacing the options scrolls the highlight into view. If the user
+    // scrolled away from it, a background refresh shouldn't pull them back.
+    const previous = combo.activeOption;
+    let keepTop;
+    if (previous) {
+      const row = previous.getBoundingClientRect(), list = scroller.getBoundingClientRect();
+      if (row.bottom <= list.top || row.top >= list.bottom) keepTop = scroller.scrollTop;
+    }
     combo.options = groups.map((g, gi) => ({
       id: `cmdk-group-${gi}`,
       label: g.label || '',
-      options: [...g.rows].sort((a, b) => rows.indexOf(a) - rows.indexOf(b)).map(row => ({
-        id: optionIdOf(row, rows.indexOf(row)),
+      options: [...g.rows].sort((a, b) => order.get(a) - order.get(b)).map(row => ({
+        id: optionIdOf(row, order.get(row)),
         label: row.active ? `${row.label} ✓` : row.label,
-        description: [row.sub, row.active && !row.basicsAccent ? '(current)' : ''].filter(Boolean).join(' · ') || undefined,
+        description: [row.sub || row.hint, row.active && !row.basicsAccent ? '(current)' : ''].filter(Boolean).join(' · ') || undefined,
         keywords: query ? [query] : undefined,
         disabled: row.disabled || undefined,
       })),
     }));
-    optionTitles = new Map(rows.filter(row => row.title).map(row => [optionIdOf(row, rows.indexOf(row)), row.title]));
-    applyOptionTitles();
+    if (keepTop != null && previous.dataset.optionId === combo.activeOption?.dataset.optionId) scroller.scrollTop = keepTop;
+    // Back leads the unfiltered list and can be the only choice while we
+    // search inside runs. Preview the first real match when it arrives.
+    if (selectFirstRun && rows[0]?.run) combo.setActive?.(groups[0].rows[0]?.back ? 1 : 0, false);
+    if (combo.loading) {
+      combo.loading = false;
+      resultsReady(tier === 'switch-project' && switchFailed);
+    }
     crumb.hidden = tier === 'root';
-    crumb.textContent = tier === 'games' ? 'Choose a game scene' : tier === 'game-actions' ? gameChoice.launch.title : tier === 'runs' ? 'Search runs' : tier === 'project' ? 'Filter by project'
+    if (tier === 'checkout') {
+      const { computer, origin } = checkoutPicker;
+      crumb.textContent = `Choose folder on ${computer.name}`;
+      combo.setAttribute('label', githubSlugOf(origin) || origin.name);
+      combo.setAttribute('placeholder', '');
+      combo.setAttribute('aria-label', `Folders on ${computer.name}`);
+      return;
+    }
+    if (tier === 'root' || tier === 'switch-project') {
+      showPaletteSearch(tier === 'switch-project');
+      return;
+    }
+    crumb.textContent = tier === 'favourite' ? 'Add favourite' : tier === 'games' ? 'Choose a game scene' : tier === 'game-actions' ? gameChoice.launch.title : tier === 'runs' ? 'Search runs' : tier === 'project' ? 'Filter by project'
       : tier === 'merge-queue' ? 'Open merge queue — Choose project'
       : tier === 'clear-merge-queue' ? 'Clear merge queue — Choose project'
       : tier === 'open-github' ? 'Open on GitHub — Choose project'
-      : tier === 'switch-project' ? 'Switch project'
       : tier === 'theme' ? 'Toggle dark mode'
       : tier === 'private-plugin' ? 'Download private plugin'
-      : tier === 'fun-theme' ? 'Toggle theme'
-      : tier === 'basics-accent' ? 'Toggle theme › Basics accent'
+      : tier === 'basics-accent' ? 'Basics accent'
       : tier === 'status' ? 'Change status' : tier === 'link-type' ? 'Link run…'
       : tier === 'link-ticket' ? 'Link run — Ticket'
       : tier === 'link-target' ? `Link run — ${LINK_TYPE_LABELS[linkFlowType] || ''}` : '';
-    combo.setAttribute('placeholder', tier === 'runs' ? 'Search runs…' : tier === 'project' ? 'Search projects…'
+    combo.setAttribute('placeholder', tier === 'runs' || tier === 'favourite' ? 'Search runs…' : tier === 'project' ? 'Search projects…'
       : tier === 'merge-queue' || tier === 'clear-merge-queue' || tier === 'open-github' ? 'Search projects…'
-      : tier === 'switch-project' ? (linkedSwitchEnabled() ? 'Search projects…' : 'Search projects to switch to…')
       : tier === 'basics-accent' ? 'Filter colours…'
-      : tier === 'theme' || tier === 'fun-theme' ? 'Filter themes…' : tier === 'status' ? 'Filter statuses…'
+      : tier === 'theme' ? 'Filter themes…' : tier === 'status' ? 'Filter statuses…'
       : tier === 'link-type' ? 'Choose a link type…' : tier === 'link-target' ? 'Search runs to link…'
       : tier === 'link-ticket' ? 'Search tickets…'
-      : tier === 'private-plugin' ? 'Search private plugins…'
-      : 'Type a command or search…');
+      : tier === 'private-plugin' ? 'Search plugins…'
+      : 'Search actions…');
     combo.setAttribute('aria-label', tier === 'project' ? 'Search projects to filter by'
+      : tier === 'favourite' ? 'Search merged runs to add a favourite'
       : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects for merge queue'
       : tier === 'open-github' ? 'Search projects to open on GitHub'
-      : tier === 'switch-project' ? 'Search projects to switch to'
       : tier === 'basics-accent' ? 'Filter Basics accent colours'
       : 'Search runs or commands');
   }
@@ -2584,18 +2939,33 @@ function openCurrentPageInBrowser() {
     if (!row || row.disabled || !row.action) return;
     trackUsage('palette.command', `Palette › ${row.track || row.label}`, { tier });
     if (tier === 'root' && rootCommandRows().some(command => recentKey(command) === recentKey(row))) rememberCommand(row);
+    // Remember the command, not its index: running it can change the recent order.
+    const parent = { tier, query, label: row.label, optionKey: row.optionKey };
     row.action();
+    if (!row.back && tier !== parent.tier) parents.push(parent);
   }
   function resetTier(next, initialQuery = '') {
-    if (isCodeTier(tier) && next !== tier) { pairingGeneration++; pairingCode = ''; }
-    if (next !== 'basics-accent' && next !== 'fun-theme' && (tier === 'fun-theme' || tier === 'basics-accent')) endFunThemePreview();
-    if (tier === 'theme' && next !== 'theme') endThemeModePreview();
-    if (next === 'switch-project' && tier !== 'switch-project-copies') {
-      switchComputer = 'all';
-      copiesState = null;
+    clearProjectPreview();
+    projectPreviews.clear();
+    if (next === floorTier) parents.length = 0;
+    dialog.toggleAttribute('checkout', next === 'checkout');
+    if (combo.input) combo.input.readOnly = next === 'checkout';
+    if (next === 'checkout') combo.setAttribute('checkout', '');
+    else {
+      checkoutPicker = null;
+      combo.removeAttribute('checkout');
+      combo.removeAttribute('label');
     }
+    if (tier === 'owner-code' && next !== tier) { ownerCodeGeneration++; ownerCode = ''; }
+    if (tier === 'basics-accent' && next !== 'basics-accent') endAccentPreview();
+    if (tier === 'theme' && next !== 'theme') endThemeModePreview();
     insideLimit = 0;
     tier = next; query = initialQuery; combo.value = initialQuery;
+    // Back is below every project. Keep it beside the query on phones when
+    // the switcher was opened from commands, and Cancel on a direct open.
+    const back = tier === 'switch-project' && tier !== floorTier;
+    $('cmdk-cancel').textContent = back ? 'Back' : 'Cancel';
+    $('cmdk-cancel').onclick = back ? pop : closePalette;
     searchSwitchRepos();
     render(true);
     focusPaletteInput();
@@ -2603,8 +2973,8 @@ function openCurrentPageInBrowser() {
   function focusPaletteInput() {
     requestAnimationFrame(() => {
       if (!dialog.open) return;
-      if (isCodeTier(tier)) {
-        ($('cmdk-pairing-copy').disabled ? $('cmdk-pairing-back') : $('cmdk-pairing-copy')).focus();
+      if (tier === 'owner-code') {
+        ($('cmdk-owner-copy').disabled ? $('cmdk-owner-back') : $('cmdk-owner-copy')).focus();
       } else {
         combo.focus();
       }
@@ -2613,23 +2983,15 @@ function openCurrentPageInBrowser() {
   // Escape returns to the parent tier, or closes at the floor. Backspace
   // only goes back when the input is already empty.
   function pop() {
-    if (tier === 'switch-project-copies') {
-      const saved = copiesState;
-      copiesState = null;
-      tier = 'switch-project';
-      query = saved?.query ?? '';
-      switchComputer = saved?.filter ?? 'all';
-      combo.value = query;
-      searchSwitchRepos();
-      render();
-      focusPaletteInput();
-    } else if (tier === 'basics-accent') {
-      endFunThemePreview();
-      openFunThemeTier();
-    } else if (tier !== floorTier) resetTier(floorTier);
-    else closePalette();
+    if (tier === floorTier) return closePalette();
+    const parent = parents.pop();
+    resetTier(parent?.tier ?? floorTier, parent?.query);
+    if (!parent) return;
+    const index = rows.findIndex(row => row.label === parent.label && row.optionKey === parent.optionKey);
+    if (index >= 0) combo.setActive?.(index, true);
+    if (query) combo.input?.select?.();
   }
-  const openPaletteAt = (initialTier) => {
+  const openPaletteAt = (initialTier, projects) => {
     const preopened = dialog.dataset?.loadingPalette === '1';
     if (dialog.dataset) delete dialog.dataset.loadingPalette;
     const initialQuery = preopened ? (combo.value || '') : '';
@@ -2638,7 +3000,11 @@ function openCurrentPageInBrowser() {
     if (!dialog.open) dialog.show();
     floorTier = initialTier;
     settingsIndex = null;
+    if (initialTier === 'switch-project') {
+      return openSwitchProjectTier(projects, initialQuery);
+    }
     resetTier(initialTier, initialQuery);
+    if (initialTier === 'checkout' || initialTier === 'favourite') return;
     (async () => {
       try {
         await Promise.all([refresh({ force: true }), ncFetchProjects().catch(() => {}), loadInstallerAvailability(), loadDemoAvailability(), loadMcpAccess(), loadPrivateOrigin()]);
@@ -2646,27 +3012,40 @@ function openCurrentPageInBrowser() {
         // The palette's local commands remain useful while the viewer is
         // disconnected. refresh() owns connection-state reporting.
       }
-      if (!dialog.open || generation !== openGeneration) return;
+      if (!dialog.open || generation !== openGeneration || tier === 'switch-project') return;
       render();
-      if (!isCodeTier(tier)) focusPaletteInput();
+      if (tier !== 'owner-code') focusPaletteInput();
     })();
   };
   const openPalette = () => { openPaletteAt('root'); };
   const closePalette = () => {
     closeRowMenu();
-    endFunThemePreview();
+    endAccentPreview();
     endThemeModePreview();
     openGeneration++;
-    pairingGeneration++;
-    pairingCode = '';
-    copiesState = null;
+    ownerCodeGeneration++;
+    ownerCode = '';
     if (dialog.dataset) delete dialog.dataset.loadingPalette;
-    if (dialog.open) dialog.close();
+    // Not close(), which leaves `open` set for another frame: ⌘K straight after
+    // Escape would find the palette open and only close it again.
+    dialog.open = false;
   };
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    clearProjectPreview();
+    projectPreviews.clear();
     clearTimeout(repoTimer);
     repoSearch = null;
-    if (!dialog.open && (funThemePreviewing || themeModePainted !== null)) closePalette();
+    if (tier === 'checkout' || tier === 'switch-project') {
+      checkoutPicker = null;
+      switchRequest = null;
+      switchResultsKey = '';
+      // Avoid laying out the old list under the next dialog's initial focus.
+      combo.options = [];
+      rows = [];
+      rowsById.clear();
+    }
+    if (accentPreviewing || themeModePainted !== null) closePalette();
   });
   orcRegisterOverlayCloser('cmdk', closePalette);
   // Stable entry point shared by browser shortcuts and Orc.app's native menu.
@@ -2686,9 +3065,30 @@ function openCurrentPageInBrowser() {
   // the field, and its floor stays wherever the user opened it. A dialog shown
   // by secondary-screens.js while this module loaded is not open yet in that
   // sense: openPaletteAt takes it over, keeping what was typed meanwhile.
-  window.orcOpenSwitchProjectPalette = () => {
-    if (dialog.open && dialog.dataset?.loadingPalette !== '1') openSwitchProjectTier();
-    else { openPaletteAt('switch-project'); fetchSwitchProjects(); }
+  window.orcOpenSwitchProjectPalette = projects => {
+    if (dialog.open && dialog.dataset?.loadingPalette !== '1') {
+      if (floorTier === 'checkout') floorTier = 'switch-project';
+      else if (tier === floorTier && tier !== 'switch-project') parents.push({ tier, query });
+      openSwitchProjectTier();
+    } else openPaletteAt('switch-project', projects);
+  };
+  // Home's picker for a favourite: runs on the left, their pictures beside them.
+  window.orcOpenFavouritePalette = picker => {
+    favouritePicker = picker;
+    openPaletteAt('favourite');
+  };
+  window.orcOpenCheckoutPalette = picker => {
+    const open = () => {
+      if (picker.current && !picker.current()) return;
+      checkoutPicker = picker;
+      openPaletteAt('checkout');
+    };
+    // A fast catalog can answer during the project palette's close animation.
+    if (dialog.open && dialog.dataset?.loadingPalette !== '1') {
+      if (tier === 'switch-project') dialog.addEventListener('close', open, { once: true });
+      return;
+    }
+    open();
   };
   // Arrows, Home, End, Enter and the aria-activedescendant that follows them
   // belong to <orc-combobox>; Backspace-to-pop is this palette's own tier idiom.
@@ -2697,18 +3097,40 @@ function openCurrentPageInBrowser() {
   // selection where it was.
   if (typeof onContentResults === 'function') onContentResults(term => { if (dialog.open && tier === 'runs' && term === contentQuery(query)) render(); });
   combo.addEventListener('keydown', event => {
-    if (tier === 'switch-project' && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
-      projectSelectionMoved = true;
-    }
-  }, true);
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.composedPath()[0] !== combo.input) return;
+    if (tier === 'switch-project') projectSelectionMoved = true;
+    if (combo.activeOption?.offsetHeight > scroller.clientHeight) revealSelection();
+  });
   let pointerPosition = null;
+  let hoverTimer;
+  combo.addEventListener('keydown', () => clearTimeout(hoverTimer), true);
+  combo.addEventListener('pointerdown', () => clearTimeout(hoverTimer), true);
+  // WebKit can send its first mouse move at the last tap when a key scrolls
+  // the list. That pointer is already parked, just like a stationary mouse.
+  combo.addEventListener('pointerup', event => {
+    if (event.pointerType === 'touch') pointerPosition = { x: event.clientX, y: event.clientY };
+  });
   document.addEventListener('pointermove', event => {
+    if (event.pointerType === 'touch') return;
+    const headingRight = pointerPosition && event.clientX > pointerPosition.x;
     const moved = pointerPosition
       ? event.clientX !== pointerPosition.x || event.clientY !== pointerPosition.y
       : true;
     pointerPosition = { x: event.clientX, y: event.clientY };
     // Replacing results beneath a parked pointer must not change selection.
     if (!moved && event.composedPath().includes(combo)) event.stopPropagation();
+    // A diagonal trip to a switch crosses other results. Only highlight one
+    // of them if the pointer stops there instead of reaching the preview.
+    if (hoverTimer) clearTimeout(hoverTimer);
+    if (headingRight && dialog.open && tier === 'root' && !narrow?.matches) {
+      const option = event.composedPath().find(node => node.dataset?.optionId);
+      if (option && option !== combo.activeOption && preview.querySelector('[data-setting]')) {
+        event.stopPropagation();
+        hoverTimer = setTimeout(() => {
+          if (option.isConnected && option.getAttribute('aria-disabled') !== 'true') combo.setActive(Number(option.dataset.index), false);
+        }, 150);
+      }
+    }
     if (moved && tier === 'switch-project' && event.composedPath().some(node => node.dataset?.optionId)) {
       projectSelectionMoved = true;
     }
@@ -2747,12 +3169,12 @@ function openCurrentPageInBrowser() {
   });
   bindContextMenu(rowMenu, closeRowMenu);
   combo.addEventListener('keydown', e => {
-    if (funThemePreviewing && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+    if (accentPreviewing && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
       && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
-      funThemeModePreview = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-      previewThemeMode(funThemeModePreview);
-      trackUsage('palette.command', 'Palette › Preview light/dark mode', { tier, mode: funThemeModePreview });
+      accentModePreview = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      previewThemeMode(accentModePreview);
+      trackUsage('palette.command', 'Palette › Preview light/dark mode', { tier, mode: accentModePreview });
       return;
     }
     if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
@@ -2771,7 +3193,7 @@ function openCurrentPageInBrowser() {
   combo.addEventListener('cancel', () => { pop(); });
   // Fires even with an input/textarea focused — modifier-based, not a bare key.
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && dialog.open && (isCodeTier(tier) || tier === 'switch-project-copies')) {
+    if (e.key === 'Escape' && dialog.open && (tier === 'owner-code')) {
       e.preventDefault(); pop(); return;
     }
     const palette = shortcutMatches('command-palette', e);
@@ -2780,4 +3202,4 @@ function openCurrentPageInBrowser() {
     if (palette) window.orcOpenCommandPalette();
     else window.orcOpenSwitchProjectPalette();
   });
-})();
+}

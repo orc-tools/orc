@@ -1,5 +1,5 @@
 // orc-ui: showing a file Orc saved on this computer, and saying how big it is, and
-// zipping one of the source checkout's private plugins into Downloads.
+// zipping a private plugin into Downloads.
 
 import { toast } from './core.js';
 import { formatBytes } from './download-notice.js';
@@ -36,10 +36,21 @@ export async function localImageAction(action, url) {
   }
 }
 
-// Settings → Plugins and the command palette both zip one plugin at a time.
+// The source checkout's private plugins, [{id, name}]: none away from this Mac.
+export async function checkoutPlugins(signal) {
+  try {
+    const res = await fetch('/api/installer', { cache: 'no-store', signal });
+    const body = res.ok ? await res.json() : {};
+    return Array.isArray(body.privatePlugins) ? body.privatePlugins : [];
+  } catch {
+    return [];
+  }
+}
+
+// Settings → Plugins, its Themes list and the command palette each zip one plugin at a time.
 export async function downloadPrivatePlugin(plugin) {
   const failed = `${plugin.name} did not download`;
-  const zipping = toast(`Zipping ${plugin.name}…`, { tone: 'loading', description: 'From Orc\'s source checkout into Downloads' });
+  const zipping = toast(`Zipping ${plugin.name}…`, { tone: 'loading', description: 'Into Downloads' });
   try {
     const res = await fetch('/api/private-plugins/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: plugin.id }),

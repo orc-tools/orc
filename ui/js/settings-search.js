@@ -1,19 +1,18 @@
 // orc-ui: Settings fuzzy search (⌘F / Ctrl+F and Settings header trigger)
 // with instant in-memory matching, typo tolerance, and live visual previews.
 
-import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { defaultCostCurrency, validCostCurrency } from './currency.js';
 import { $, announce, esc, powerModeOf, POWER_MODES, RUN_MODE_LABEL, themeMode } from './core.js';
-import { canOpenPluginSettings, hubPlugin } from './app-plugins.js';
+import { canOpenPluginSettings, hubPlugin, pluginOn } from './app-plugins.js';
 import { pluginEnabled } from './harnesses.js';
 import { qaBrowserEnabled } from './qa-launch.js';
 import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation.js';
 import { effortLabel, offersPermissionSwitch, permissionPreference, prReviewChoice, QA_CHAT_EFFORTS, qaChatChoice } from './launch-options.js';
 import { connectOwner } from './connect-status.js';
 import { paintedFunMode, savedFunMode } from './fun-modes.js';
-import { animationsOff } from './motion.js';
+import { animationsOff, reducedMotion } from './motion.js';
 import { sendOffsEnabled } from './send-offs-state.js';
-import { automuteDuringMeetings, quietNow } from './quiet.js';
+import { automuteDuringMeetings, meetingCalendarConnected, quietNow } from './quiet.js';
 import {
   CONNECT_ADMIN_TAB, PERMISSION_OPTIONS, SETTINGS_TABS, STARTED_RUN_KEY, STARTED_RUN_OPTIONS, startedRunOption,
   branchExample,
@@ -27,15 +26,15 @@ import {
   requestSettingsSpotlight,
   revealSettingsAnchor,
   settingsData,
-  settingsViewActive,
   shipActionLabel,
 } from './settings.js';
 import { isPluginUsage, usageHidden, usageName, usageSnapshot } from './provider-usage.js';
 import { SHORTCUT_GROUPS, shortcutIsCustom, shownShortcutKeys, shortcutKeyLabel } from './shortcuts.js';
 import { NO_SOUND, SOUND_EVENTS, allSounds, eventSound, soundVolume } from './sound.js';
 import { secretStoreName } from './platform.js';
+import { themeDescription, themeListed, themeName, themePictures } from './theme-preview.js';
 
-const SETTINGS_SEARCH_ICON_MAP = {
+export const SETTINGS_SEARCH_ICON_MAP = {
   general: SETTINGS_TABS.find(tab => tab.id === 'general')?.icon || '',
   projects: SETTINGS_TABS.find(tab => tab.id === 'projects')?.icon || '',
   appearance: SETTINGS_TABS.find(tab => tab.id === 'appearance')?.icon || '',
@@ -504,13 +503,23 @@ export function buildSettingsIndex(overrides = {}) {
   const showUsage = ui.showUsage !== false;
   // Each plugin reporting an allowance has its own switch, such as Show Amp.
   const usagePlugins = (usageSnapshot().providers || []).filter(isPluginUsage)
-    .map(row => ({ label: `Show ${usageName(row)}`, shown: !usageHidden(row) }));
+    .map(row => ({ provider: row.provider, label: `Show ${usageName(row)}`, shown: !usageHidden(row) }));
   const reduceMotion = overrides.animationsOff ?? animationsOff();
   const sendOffs = overrides.sendOffs ?? sendOffsEnabled();
   const currentThemeMode = overrides.themeMode ?? themeMode ?? 'system';
   const activeThemeId = overrides.activeThemeId ?? (savedFunMode() || paintedFunMode() || 'swamp');
   const activeThemePlugin = themePlugins.find(p => p.contributes.theme.id === activeThemeId);
-  const activeThemeName = activeThemePlugin?.contributes?.theme?.label || activeThemePlugin?.name || activeThemeId;
+  const activeThemeName = activeThemePlugin ? themeName(activeThemePlugin) : activeThemeId;
+  const themesPreview = {
+    kind: 'themes-gallery',
+    legend: 'Themes',
+    activeName: activeThemeName,
+    themes: themePlugins.slice(0, 4).map(p => ({
+      name: themeName(p),
+      inUse: p.contributes.theme.id === activeThemeId,
+      installed: Boolean(p.installed && p.enabled),
+    })),
+  };
 
   const shortcutGroups = Object.entries(SHORTCUT_GROUPS).map(([group, commands]) => ({
     kind: 'shortcuts',
@@ -534,36 +543,11 @@ export function buildSettingsIndex(overrides = {}) {
   const customSoundCount = allSounds().filter(s => s.custom).length;
 
   const shipOverrides = projects
-    .map(p => ({ name: projectName(p.path), key: p.key || p.path, action: projectShipSummary(mergedRepoEntry(repos, p.key || p.path), shipDefault) }))
+    .map(p => ({ name: projectName(p), key: p.key || p.path, action: projectShipSummary(mergedRepoEntry(repos, p.configKey || p.key || p.path), shipDefault) }))
     .filter(row => row.action);
 
   const items = [
     // ---- General ----
-    {
-      id: 'general-fast-mode',
-      section: 'general',
-      sectionLabel: 'General',
-      title: 'Fast mode',
-      snippet: 'Show Codex’s Fast mode switch in the composer for quicker responses',
-      pill: offerFast ? 'On' : 'Off',
-      pillTone: offerFast ? 'green' : 'muted',
-      keywords: ['fast', 'speed', 'ultrafast', 'quick', 'billing', 'rate', 'composer', 'model', 'codex', 'offer fast mode'],
-      controlsText: 'Offer Codex Fast mode',
-      icon: SETTINGS_SEARCH_ICON_MAP.bolt,
-      href: '#settings/general/fast-mode',
-      anchor: 'fast-mode',
-      tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Fast mode card.',
-      openLabel: 'Open in General →',
-      preview: {
-        kind: 'switch-card',
-        legend: 'Fast mode',
-        lit: offerFast,
-        switchLabel: 'Offer Codex Fast mode',
-        checked: offerFast,
-        hint: 'Shows Codex’s Fast switch when you start a conversation. Claude never offers Fast mode. Saved on this computer only.',
-      },
-    },
     {
       id: 'general-permissions',
       section: 'general',
@@ -573,12 +557,12 @@ export function buildSettingsIndex(overrides = {}) {
       pill: permission.label,
       pillTone: 'accent',
       keywords: ['permissions', 'bypass', 'skip checks', 'auto', 'approve', 'safety', 'confirm', 'yolo', 'trust', 'sandbox'],
-      controlsText: 'Default Skip checks Auto Offer the permissions switch',
+      controlsText: 'Permissions Default Skip checks Auto Permissions in the composer Offer the permissions switch',
       icon: SETTINGS_SEARCH_ICON_MAP.shield,
       href: '#settings/general/permissions',
       anchor: 'permissions',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Permissions card.',
+      jumpNote: 'Jumps straight to General and highlights Permissions.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'permissions',
@@ -602,7 +586,7 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/general/new-runs',
       anchor: 'new-runs',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the New runs card.',
+      jumpNote: 'Jumps straight to General and highlights When a run starts.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'segmented-card',
@@ -610,7 +594,7 @@ export function buildSettingsIndex(overrides = {}) {
         fieldLabel: 'When a run starts',
         options: STARTED_RUN_OPTIONS,
         value: startedRun.value,
-        hint: `${startedRun.hint} ${STARTED_RUN_KEY} uses the other option once.`,
+        hint: `${startedRun.hint} ${STARTED_RUN_KEY} does the other one, once.`,
       },
     },
     {
@@ -627,7 +611,7 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/general/costs',
       anchor: 'costs',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Costs card.',
+      jumpNote: 'Jumps straight to General and highlights Show costs in.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'segmented-card',
@@ -638,28 +622,28 @@ export function buildSettingsIndex(overrides = {}) {
           { value: 'gbp', label: 'Pounds (£)' },
         ],
         value: costIn,
-        hint: 'Every cost Orc shows is worked out in US dollars at API prices. Pounds convert with a rate Orc fetches once a day.',
+        hint: 'Costs are at API prices. Pounds use a rate Orc fetches once a day.',
       },
     },
     {
       id: 'general-performance',
       section: 'general',
       sectionLabel: 'General',
-      title: 'Performance',
-      snippet: 'Run mode (Standard or Queue mode) and how many runs work at once',
+      title: RUN_MODE_LABEL,
+      snippet: 'Standard or Queue mode, and how many runs work at once',
       pill: runModeLabel,
       pillTone: runMode === 'low' ? 'accent' : 'green',
       keywords: ['performance', 'run mode', 'queue mode', 'only queue build runs', 'runs working at once', 'batches', 'concurrency', 'queue size', 'at a time', 'standard', 'low power', 'parallel', 'battery', 'workers', 'cpu', 'slow'],
       controlsText: `${RUN_MODE_LABEL} Standard Queue mode Runs working at once Only queue build runs`,
       icon: SETTINGS_SEARCH_ICON_MAP.gauge,
-      href: '#settings/general/performance',
-      anchor: 'performance',
+      href: '#settings/general/run-mode',
+      anchor: 'run-mode',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Performance card.',
+      jumpNote: 'Jumps straight to General and highlights Run mode.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'performance',
-        legend: 'Performance',
+        legend: RUN_MODE_LABEL,
         runMode,
       },
     },
@@ -671,13 +655,13 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'The space Orc uses and when it warns, settled runs’ cleanup, and data export',
       pill: archiveLabel,
       pillTone: 'muted',
-      keywords: ['storage', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'disk', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
-      controlsText: `Space Orc uses Warn when Orc’s files pass Clean up Move settled runs files to the Bin ${archiveLabel} Export data`,
+      keywords: ['storage', 'bin', 'trash', 'archive', 'cleanup', 'clean up', 'auto clean', 'free up', 'disk', 'space', 'size', 'full', 'gb', 'warn', 'limit', 'old versions', 'releases', 'logs', 'screenshots', 'settled', 'export', 'backup', 'zip'],
+      controlsText: `Space Orc uses Warn me at Auto clean Move settled runs’ big files to the Bin ${archiveLabel} Export data`,
       icon: SETTINGS_SEARCH_ICON_MAP.gauge,
       href: '#settings/general/storage-usage',
       anchor: 'storage-usage',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Storage card.',
+      jumpNote: 'Opens Storage in General.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'storage',
@@ -685,80 +669,6 @@ export function buildSettingsIndex(overrides = {}) {
         archiveLabel,
       },
     },
-    ...(pluginEnabled('pull-requests') ? [{
-      id: 'general-pr-review',
-      section: 'general',
-      sectionLabel: 'General',
-      title: 'Pull request reviews',
-      snippet: 'The model and effort Review in Orc starts on',
-      pill: prReviewModelText,
-      pillTone: 'accent',
-      keywords: ['pull request', 'pr', 'review', 'reviewer', 'review in orc', 'code review', 'default reviewer', 'model', 'effort'],
-      controlsText: `Review model ${prReviewModelText} Review effort ${prReviewEffortLabel}`,
-      icon: SETTINGS_SEARCH_ICON_MAP.general,
-      href: '#settings/general/pr-review',
-      anchor: 'pr-review',
-      tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Pull request reviews card.',
-      openLabel: 'Open in General →',
-      preview: {
-        kind: 'default-model',
-        legend: 'Pull request reviews',
-        label: 'Review model',
-        model: prReviewModelText,
-        efforts: [[prReview.effort, prReviewEffortLabel]],
-        effort: prReview.effort,
-        hint: 'What Review in Orc starts on.',
-      },
-    }] : []),
-    ...(qaBrowserEnabled() ? [{
-      id: 'general-qa-window',
-      section: 'general',
-      sectionLabel: 'General',
-      title: 'QA window',
-      snippet: 'The model and effort Greg answers on when you chat in a QA window',
-      pill: qaChatEffortLabel,
-      pillTone: 'accent',
-      keywords: ['qa window', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
-      controlsText: `Chat model ${qaChatModelText} ${QA_CHAT_EFFORTS.map(([, label]) => label).join(' ')}`,
-      icon: SETTINGS_SEARCH_ICON_MAP.general,
-      href: '#settings/general/qa-window',
-      anchor: 'qa-window',
-      tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the QA window card.',
-      openLabel: 'Open in General →',
-      preview: {
-        kind: 'default-model',
-        legend: 'QA window',
-        label: 'Chat model',
-        model: qaChatModelText,
-        efforts: QA_CHAT_EFFORTS,
-        effort: qaChatEffort,
-        hint: 'The model Greg answers on when you chat in a QA window.',
-      },
-    }, {
-      id: 'general-auto-qa',
-      section: 'general',
-      sectionLabel: 'General',
-      title: 'Auto-QA',
-      snippet: 'What the QA browser records in the background, and how it is attached to a pull request',
-      pill: '',
-      pillTone: 'muted',
-      keywords: ['auto-qa', 'qa director', 'walkthrough', 'recording', 'record', 'break-it', 'qa', 'captions', 'gif', 'mp4', 'pull request'],
-      controlsText: 'Record pull request reviews in the background Record my runs at Ship in the background Run Break-It after full walkthroughs Show the pointer and captions in recordings Recording size Desktop Phone PR attachment GIF MP4',
-      icon: SETTINGS_SEARCH_ICON_MAP.general,
-      href: '#settings/general/auto-qa',
-      anchor: 'auto-qa',
-      tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Auto-QA card.',
-      openLabel: 'Open in General →',
-      preview: {
-        kind: 'tab-summary',
-        legend: 'Auto-QA',
-        hint: 'Records walkthroughs of pull requests and your own runs in the background.',
-        button: 'Open Auto-QA',
-      },
-    }] : []),
     {
       id: 'general-shortcuts',
       section: 'general',
@@ -773,7 +683,7 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/general/shortcuts',
       anchor: 'shortcuts',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the Keyboard shortcuts card.',
+      jumpNote: 'Opens Keyboard shortcuts in General.',
       openLabel: 'Open in General →',
       preview: shortcutGroups[0],
     },
@@ -786,12 +696,12 @@ export function buildSettingsIndex(overrides = {}) {
       pill: '',
       pillTone: 'muted',
       keywords: ['file actions', 'files browser', 'files', 'editor', 'editors', 'open in', 'neovim', 'vscode', 'cursor', 'zed', 'textedit', 'custom script', 'filepath'],
-      controlsText: 'File actions Script placeholders Add an action Save actions Discard changes',
+      controlsText: 'File actions Script placeholders Add an app or a script Make default Save actions Discard changes',
       icon: SETTINGS_SEARCH_ICON_MAP.general,
       href: '#settings/general/file-actions',
       anchor: 'file-actions',
       tab: 'general',
-      jumpNote: 'Jumps straight to General and highlights the File actions card.',
+      jumpNote: 'Opens File actions in General.',
       openLabel: 'Open in General →',
       preview: {
         kind: 'tab-summary',
@@ -822,7 +732,7 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'projects-list',
         legend: 'Projects',
         projects: projects.slice(0, 4).map(p => ({
-          name: projectName(p.path),
+          name: projectName(p),
           path: p.path,
           runCount: Number(p.runCount) || 0,
         })),
@@ -929,27 +839,34 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'appearance',
       sectionLabel: 'Appearance',
       title: 'Themes',
-      snippet: 'Preview, install, and switch visual themes or generate your own',
+      snippet: 'See each theme full screen and pick one, or make your own',
       pill: activeThemeName,
       pillTone: 'green',
       keywords: ['theme', 'themes', 'visuals', 'skin', 'style', 'look', 'colors', 'colours', 'palette', 'appearance', 'gallery', 'fun mode', 'generate theme'],
-      controlsText: themePlugins.map(p => p.contributes.theme.label || p.name).join(' '),
+      controlsText: themePlugins.map(themeName).join(' '),
+      icon: SETTINGS_SEARCH_ICON_MAP.appearance,
+      href: '#themes',
+      tab: 'appearance',
+      jumpNote: 'Opens the Themes page on the theme you use.',
+      openLabel: 'Open Themes →',
+      preview: themesPreview,
+    },
+    {
+      id: 'appearance-theme-list',
+      section: 'appearance',
+      sectionLabel: 'Appearance',
+      title: 'Switch themes on and off',
+      snippet: 'Choose which themes the Themes page and the command palette list',
+      pill: `${themePlugins.filter(pluginOn).length} on`,
+      pillTone: 'muted',
+      keywords: ['theme', 'themes', 'hide theme', 'show theme', 'remove theme', 'install theme', 'refresh themes', 'disable'],
       icon: SETTINGS_SEARCH_ICON_MAP.appearance,
       href: '#settings/appearance/themes',
       anchor: 'themes',
       tab: 'appearance',
-      jumpNote: 'Jumps straight to Appearance and highlights the theme gallery.',
+      jumpNote: 'Jumps straight to Appearance and highlights Themes.',
       openLabel: 'Open in Appearance →',
-      preview: {
-        kind: 'themes-gallery',
-        legend: 'Themes',
-        activeName: activeThemeName,
-        themes: themePlugins.slice(0, 4).map(p => ({
-          name: p.contributes.theme.label || p.name,
-          inUse: p.contributes.theme.id === activeThemeId,
-          installed: Boolean(p.installed && p.enabled),
-        })),
-      },
+      preview: themesPreview,
     },
 
     // ---- Sounds ----
@@ -996,6 +913,7 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'automute',
         legend: 'Sound effects',
+        connected: allPlugins.some(plugin => plugin.id === 'calendar' && pluginOn(plugin)) && meetingCalendarConnected(),
         enabled: automute,
         quietMeeting: quiet?.reason === 'meeting',
       },
@@ -1027,13 +945,13 @@ export function buildSettingsIndex(overrides = {}) {
     {
       id: 'sounds-notifications',
       section: 'sounds', sectionLabel: 'Sounds', title: 'Notifications',
-      snippet: 'Choose which run, review and vault events show a pop-up in Orc or reach signed-in iPhones',
+      snippet: 'Choose alerts for runs, reviews and vaults, linked computers and signed-in iPhones',
       pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
-      keywords: ['notification', 'pop-up', 'alerts', 'push', 'vaults', 'iphone', 'review', 'pull request', 'fix everything', 'address feedback'],
+      keywords: ['notification', 'pop-up', 'alerts', 'push', 'linked computers', 'machines', 'devices', 'vaults', 'iphone', 'review', 'pull request', 'fix everything', 'address feedback'],
       controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Review planned or fixes ready Vault is ready Vault proposal waiting Pop-up',
       href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
       jumpNote: 'Jumps to Alerts in Sounds.', openLabel: 'Open in Sounds →',
-      preview: { kind: 'switch-card', legend: 'Alerts', switchLabel: 'Also send these alerts to signed-in iPhones',
+      preview: { kind: 'switch-card', legend: 'Alerts', control: 'set-alert-phone', switchLabel: 'Also send these alerts to signed-in iPhones',
         checked: ui.eventAlerts?.phone === true, lit: ui.eventAlerts?.phone === true,
         hint: 'Choose which automation alerts each vault sends in its Automations settings.' },
     },
@@ -1048,8 +966,8 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Add, sync, update and remove agent skills across Carbon, Codex, .agents, every Claude login and your projects',
       pill: '',
       pillTone: 'muted',
-      keywords: ['skills', 'skill', 'skills manager', 'agent skills', 'SKILL.md', 'remove skill', 'delete skill', 'install skill', 'sync skills', 'update skills', 'harness', 'claude skills', 'codex skills', 'orc-skills'],
-      controlsText: 'Add a skill Sync all Check updates Remove Default global harnesses',
+      keywords: ['skills', 'skill', 'skills manager', 'agent skills', 'SKILL.md', 'remove skill', 'delete skill', 'install skill', 'sync skills', 'update skills', 'fix skills', 'merv', 'skills wizard', 'harness', 'claude skills', 'codex skills', 'orc-skills'],
+      controlsText: 'Add a skill Fix my skills Check updates Remove Default global harnesses',
       icon: SETTINGS_SEARCH_ICON_MAP.skills,
       href: '#settings/skills',
       anchor: null,
@@ -1059,7 +977,7 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'tab-summary',
         legend: 'Skills',
-        hint: 'One copy of each skill, linked into every harness. Paste a link to add one; each row has Sync, Update and a bin that removes it at once, with Undo.',
+        hint: 'One copy of each skill, linked into every harness. Merv fixes and updates them all in one press; each row has Sync, Update and a bin that removes it at once, with Undo.',
         button: 'Open Skills',
       },
     },
@@ -1146,29 +1064,6 @@ export function buildSettingsIndex(overrides = {}) {
         button: 'Open Integrations',
       },
     },
-    {
-      id: 'integrations-figma',
-      section: 'integrations',
-      sectionLabel: 'Integrations',
-      title: 'Figma',
-      snippet: 'Connect Figma so a run that links a frame reads the design and shows it beside the build',
-      pill: '',
-      pillTone: 'muted',
-      keywords: ['figma', 'design', 'connect', 'sign in', 'login', 'frame', 'comments', 'mockup', 'integrations', 'integration'],
-      controlsText: 'Connect Figma Connected Not connected',
-      icon: SETTINGS_SEARCH_ICON_MAP.integrations,
-      href: '#settings/integrations/figma',
-      anchor: 'figma',
-      tab: 'integrations',
-      jumpNote: 'Jumps straight to Integrations and highlights the Figma card.',
-      openLabel: 'Open in Integrations →',
-      preview: {
-        kind: 'tab-summary',
-        legend: 'Figma',
-        hint: 'Connect each agent login once. Its runs then read the Figma frames they link.',
-        button: 'Open Integrations',
-      },
-    },
 
     // ---- Account & devices ----
     {
@@ -1217,6 +1112,67 @@ export function buildSettingsIndex(overrides = {}) {
         status: 'GitHub CLI',
         hint: 'The CLI handles repositories and pull requests.',
         actions: ['GitHub CLI'],
+      },
+    },
+    {
+      id: 'account-cloudflare',
+      section: 'account',
+      sectionLabel: 'Account & devices',
+      title: 'Cloudflare',
+      snippet: 'Connect Cloudflare, follow builds and choose which sites deploy after a merge',
+      keywords: ['cloudflare', 'workers', 'deploy', 'builds', 'sites', 'oauth', 'sign in'],
+      controlsText: 'Connect Cloudflare Disconnect Deploy after merge',
+      icon: SETTINGS_SEARCH_ICON_MAP.account,
+      href: '#settings/account/cloudflare',
+      anchor: 'cloudflare',
+      tab: 'account',
+      jumpNote: 'Opens the Cloudflare card in Account & devices.',
+      openLabel: 'Open in Account & devices →',
+      preview: { kind: 'status-card', legend: 'Cloudflare', status: 'Sites and builds',
+        hint: 'Follow builds in Chat and choose which sites deploy after a merge.', actions: ['Connect Cloudflare'] },
+    },
+    {
+      id: 'account-figma',
+      section: 'account',
+      sectionLabel: 'Account & devices',
+      title: 'Figma',
+      snippet: 'Compare a linked frame with the build and review open comments before Ship',
+      keywords: ['figma', 'design', 'final pass', 'oauth', 'sign in', 'login', 'claude code', 'codex', 'frame', 'comments', 'mockup', 'services', 'integrations'],
+      controlsText: 'Connect Figma Connect again Connected Not connected',
+      icon: SETTINGS_SEARCH_ICON_MAP.account,
+      href: '#settings/account/figma',
+      anchor: 'figma',
+      tab: 'account',
+      jumpNote: 'Opens the Figma card under Services in Account & devices.',
+      openLabel: 'Open in Account & devices →',
+      preview: { kind: 'status-card', legend: 'Figma', status: 'Claude Code and Codex',
+        hint: 'Approve Figma in your browser once for each login you use.', actions: ['Connect Figma'] },
+    },
+    {
+      id: 'account-fast-mode',
+      section: 'account',
+      sectionLabel: 'Account & devices',
+      title: 'Codex Fast mode',
+      snippet: 'Offer Fast mode or use it by default for new Codex runs',
+      pill: !offerFast ? 'Off' : ui.defaultFastMode === true ? 'Default' : 'Offered',
+      pillTone: offerFast ? 'green' : 'muted',
+      keywords: ['fast', 'speed', 'ultrafast', 'quick', 'billing', 'rate', 'composer', 'model', 'codex', 'offer fast mode', 'use fast mode by default'],
+      controlsText: 'Offer Fast mode Use Fast mode by default',
+      icon: SETTINGS_SEARCH_ICON_MAP.bolt,
+      href: '#settings/account/fast-mode',
+      anchor: 'fast-mode',
+      tab: 'account',
+      jumpNote: 'Highlights Fast mode under Codex in Account & devices.',
+      openLabel: 'Open in Account & devices →',
+      preview: {
+        kind: 'switch-card',
+        legend: 'Codex',
+        lit: offerFast,
+        control: 'set-offer-fast',
+        switchLabel: 'Offer Fast mode',
+        checked: offerFast,
+        byDefault: ui.defaultFastMode === true,
+        hint: 'Codex replies faster and uses more of your plan.',
       },
     },
     {
@@ -1296,11 +1252,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'account',
       sectionLabel: 'Account & devices',
       title: 'Orc Connect',
-      snippet: 'Sign in, sync settings and Swarm profiles, or connect a phone',
+      snippet: 'Sign in, sync settings, instructions and Swarm profiles, or connect a phone',
       pill: '',
       pillTone: 'muted',
       keywords: ['devices', 'connected devices', 'sessions', 'sign out', 'revoke', 'phone', 'browser', 'computer', 'machine', 'pair'],
-      controlsText: 'Orc Connect Computers and phones Connect this computer Computer code Add computer Remote access Localhost previews Private MCP Phone notifications Public plan links Sync now Share usage details',
+      controlsText: 'Orc Connect Computers and phones Connect this computer Computer code Add computer Remote access Localhost previews Private MCP Phone notifications Public plan links Settings sync Sync the main copy of agent instructions Sync now Share usage details',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
       href: '#settings/account/connect',
       anchor: 'connect',
@@ -1347,7 +1303,7 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Link Orcs on your other laptops over Wi-Fi to switch windows between them',
       pill: '',
       pillTone: 'muted',
-      keywords: ['run list', 'combined', 'separate', 'alias', 'rename', 'linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync'],
+      keywords: ['run list', 'combined', 'separate', 'alias', 'rename', 'linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync', 'headless', 'server', 'address'],
       controlsText: 'Link with my other computers Find Orcs on this Wi-Fi',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
       href: '#settings/account/linked-laptops',
@@ -1416,16 +1372,90 @@ export function buildSettingsIndex(overrides = {}) {
     },
 
     // ---- Plugins ----
+    ...(pluginEnabled('pull-requests') ? [{
+      id: 'plugin-settings-pr-review',
+      section: 'plugins',
+      sectionLabel: 'Plugins',
+      title: 'Review in Orc',
+      snippet: 'The model and effort Review in Orc starts on',
+      pill: prReviewModelText,
+      pillTone: 'accent',
+      keywords: ['pull request reviews', 'pull request', 'pr', 'review', 'reviewer', 'code review', 'default reviewer', 'model', 'effort'],
+      controlsText: `Review model ${prReviewModelText} Review effort ${prReviewEffortLabel}`,
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/plugin/pull-requests/pr-review',
+      anchor: 'pr-review',
+      tab: 'plugins',
+      jumpNote: 'Opens the Pull requests plugin’s settings.',
+      openLabel: 'Open Pull requests →',
+      preview: {
+        kind: 'default-model',
+        legend: 'Review in Orc',
+        label: 'Review model',
+        model: prReviewModelText,
+        efforts: [[prReview.effort, prReviewEffortLabel]],
+        effort: prReview.effort,
+        hint: 'What Review in Orc starts on.',
+      },
+    }] : []),
+    ...(qaBrowserEnabled() ? [{
+      id: 'plugin-settings-qa-window',
+      section: 'plugins',
+      sectionLabel: 'Plugins',
+      title: 'Chat with Greg',
+      snippet: 'The model and effort Greg answers on in the QA browser',
+      pill: qaChatEffortLabel,
+      pillTone: 'accent',
+      keywords: ['qa window', 'qa', 'greg', 'chat model', 'chat', 'model', 'effort', 'claude', 'sonnet', 'test', 'pull request'],
+      controlsText: `Chat model ${qaChatModelText} ${QA_CHAT_EFFORTS.map(([, label]) => label).join(' ')}`,
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/plugin/qa-browser/qa-window',
+      anchor: 'qa-window',
+      tab: 'plugins',
+      jumpNote: 'Opens the QA browser plugin’s settings.',
+      openLabel: 'Open QA browser →',
+      preview: {
+        kind: 'default-model',
+        legend: 'Chat with Greg',
+        label: 'Chat model',
+        model: qaChatModelText,
+        efforts: QA_CHAT_EFFORTS,
+        effort: qaChatEffort,
+        hint: 'You can pick another for one session from the chat itself.',
+      },
+    }, {
+      id: 'plugin-settings-auto-qa',
+      section: 'plugins',
+      sectionLabel: 'Plugins',
+      title: 'Auto-QA',
+      snippet: 'What the QA browser records in the background, and how it is attached to a pull request',
+      pill: '',
+      pillTone: 'muted',
+      keywords: ['auto-qa', 'qa director', 'walkthrough', 'recording', 'record', 'break-it', 'qa', 'captions', 'gif', 'mp4', 'pull request'],
+      controlsText: 'Record pull request reviews in the background Record my runs at Ship in the background Run Break-It after full walkthroughs Show the pointer and captions in recordings Recording size Desktop Phone PR attachment GIF MP4',
+      icon: SETTINGS_SEARCH_ICON_MAP.general,
+      href: '#settings/plugin/qa-browser/auto-qa',
+      anchor: 'auto-qa',
+      tab: 'plugins',
+      jumpNote: 'Opens the QA browser plugin’s settings.',
+      openLabel: 'Open QA browser →',
+      preview: {
+        kind: 'tab-summary',
+        legend: 'Auto-QA',
+        hint: 'Records walkthroughs of pull requests and your own runs in the background.',
+        button: 'Open Auto-QA',
+      },
+    }] : []),
     {
       id: 'plugins-hub',
       section: 'plugins',
       sectionLabel: 'Plugins',
       title: 'Plugin hub',
-      snippet: 'Install, enable, or disable Orc tools and local packages',
+      snippet: 'Turn Orc’s tools on or off, here or on all your computers',
       pill: toolPlugins.length ? `${toolPlugins.filter(p => p.installed && p.enabled).length} on` : '',
       pillTone: 'green',
-      keywords: ['plugins', 'plugin hub', 'extensions', 'addons', 'packages', 'install', 'tools', 'enable', 'disable'],
-      controlsText: 'Search plugins Refresh plugins Install from zip Install from Git drag a plugin zip',
+      keywords: ['plugins', 'plugin hub', 'extensions', 'addons', 'packages', 'install', 'tools', 'enable', 'disable', 'this machine', 'everywhere', 'settings sync'],
+      controlsText: 'Same plugins on all my computers All computers Only this computer Set on each computer Search plugins Refresh plugins Install from zip Install from Git drag a plugin zip',
       icon: SETTINGS_SEARCH_ICON_MAP.plugins,
       href: '#settings/plugins/plugin-hub',
       anchor: 'plugin-hub',
@@ -1473,8 +1503,8 @@ export function buildSettingsIndex(overrides = {}) {
   // ---- Individual Projects ----
   for (const project of projects) {
     const key = project.key || project.path;
-    const name = projectName(project.path);
-    const entry = mergedRepoEntry(repos, key);
+    const name = projectName(project);
+    const entry = mergedRepoEntry(repos, project.configKey || key);
     const shipOverride = projectShipSummary(entry, shipDefault);
     const worktree = entry.worktree === false ? 'Off' : entry.worktree === true ? 'On' : 'Default (on)';
     const attribution = entry.attribution !== false;
@@ -1529,7 +1559,7 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: plugin.description || (isOn ? 'Enabled plugin' : 'Available plugin'),
       pill: plugin.required ? 'Built in' : isOn ? 'Enabled' : 'Off',
       pillTone: isOn ? 'green' : 'muted',
-      keywords: ['plugin', 'plugins', plugin.id, plugin.id.replace(/-/g, ' '), plugin.name],
+      keywords: ['plugin', 'plugins', plugin.id, plugin.id.replace(/-/g, ' '), plugin.name, ...(plugin.keywords || [])],
       controlsText: `${plugin.name} ${plugin.description || ''}`,
       icon,
       href,
@@ -1556,40 +1586,54 @@ export function buildSettingsIndex(overrides = {}) {
   // ---- Individual Themes ----
   for (const plugin of themePlugins) {
     const theme = plugin.contributes.theme;
-    const name = theme.label || plugin.name;
+    const name = themeName(plugin);
+    const description = themeDescription(plugin);
     const icon = plugin.icon || theme.icon;
     const inUse = theme.id === activeThemeId;
     const installed = Boolean(plugin.installed && plugin.enabled);
+    const showable = installed || plugin.bundled;
+    // A theme switched off is not on the Themes page, so it opens the list that
+    // switches it on.
+    const listed = themeListed(plugin);
+    const pill = inUse ? 'In use' : installed ? 'Installed' : listed ? 'Available' : 'Off';
     const hasSound = Boolean(theme.sound || plugin.bundled);
     const snippet = hasSound
-      ? `Theme colours, scene and custom sound pack${plugin.description ? ` — ${plugin.description}` : ''}`
-      : (plugin.description || 'Visual theme for Orc');
+      ? `Theme colours, scene and custom sound pack${description ? ` — ${description}` : ''}`
+      : (description || 'Visual theme for Orc');
     items.push({
       id: `theme-${theme.id}`,
       section: 'appearance',
       sectionLabel: 'Appearance',
       title: name,
       snippet,
-      pill: inUse ? 'In use' : installed ? 'Installed' : 'Available',
+      pill,
       pillTone: inUse ? 'green' : installed ? 'accent' : 'muted',
       keywords: ['theme', 'themes', 'visuals', 'appearance', 'skin', 'look', 'colours', 'colors', 'scene', 'sound', 'sound pack', theme.id, name],
-      controlsText: `${name} ${plugin.description || ''}`,
+      controlsText: `${name} ${description}`,
       icon: SETTINGS_SEARCH_ICON_MAP.appearance,
-      href: `#settings/appearance/${encodeURIComponent(theme.id)}`,
-      anchor: theme.id,
+      ...(listed ? {
+        href: `#themes/${encodeURIComponent(theme.id)}`,
+        jumpNote: `Opens the Themes page on ${name}.`,
+        openLabel: 'Open Themes →',
+      } : {
+        href: '#settings/appearance/themes',
+        anchor: 'themes',
+        jumpNote: `${name} is off. Opens the list that switches it on.`,
+        openLabel: 'Open in Appearance →',
+      }),
       tab: 'appearance',
       hiddenWhenEmpty: true,
-      jumpNote: `Jumps straight to Appearance and highlights the ${name} theme card.`,
-      openLabel: 'Open in Appearance →',
       preview: {
         kind: 'theme-card',
         legend: name,
         themeId: theme.id,
         name,
-        description: plugin.description || 'Theme colours, scene and custom sound pack.',
+        description: description || 'Theme colours, scene and custom sound pack.',
         inUse,
         installed,
-        iconUrl: icon && plugin.base && (installed || plugin.bundled) ? plugin.base + icon : '',
+        pill,
+        iconUrl: icon && plugin.base && showable ? plugin.base + icon : '',
+        picture: showable && themePictures(plugin, document.documentElement.dataset.theme)[0],
       },
     });
   }
@@ -1605,15 +1649,25 @@ function settingsSearchRowMatchesQuery(text, query) {
   return tokens.some(token => settingsFuzzyMatch(text, token));
 }
 
-export function renderSettingPreviewHtml(item, query = '') {
-  const p = item?.preview;
-  if (!p) return '';
-  const card = (legend, body, { lampTone = 'signal' } = {}) => `
+function card(legend, body, { lampTone = 'signal' } = {}) {
+  return `
     <div class="ss-mini-card">
       <div class="ss-mini-legend"><span class="ss-mini-lamp ss-mini-lamp-${lampTone}"></span>${esc(legend)}</div>
       ${body}
     </div>`;
+}
+export { card as searchPreviewCardHtml };
 
+export function renderSettingPreviewHtml(item, query = '', toggle) {
+  const p = item?.preview;
+  if (!p) return '';
+
+  // Settings search shows a miniature. The command palette supplies live controls.
+  const previewSwitch = toggle || ((id, label, checked) => `
+    <div class="ss-fake-switch${checked ? ' on' : ''}">
+      <span>${esc(label)}</span>
+      <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
+    </div>`);
   const segments = (options, value) => `<div class="ss-fake-segmented">${options.map(opt =>
     `<span class="ss-fake-seg${opt.value === value ? ' active' : ''}">${esc(opt.label)}</span>`).join('')}</div>`;
 
@@ -1642,10 +1696,7 @@ export function renderSettingPreviewHtml(item, query = '') {
   if (p.kind === 'sound-effects') {
     const level = Math.max(0, Math.min(100, Number(p.volume) || 0));
     return card(p.legend, `
-      <div class="ss-fake-switch${p.enabled ? ' on' : ''}">
-        <span>Sound effects</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
+      ${previewSwitch('set-sounds', 'Sound effects', p.enabled)}
       <div class="ss-fake-volume">
         <span class="ss-fake-volume-label">Volume</span>
         <span class="ss-fake-fader" style="--ss-level: ${(level / 100).toFixed(2)}"></span>
@@ -1657,27 +1708,20 @@ export function renderSettingPreviewHtml(item, query = '') {
   }
 
   if (p.kind === 'automute') {
+    const unavailable = toggle && !p.connected;
     return card(p.legend, `
-      <div class="ss-fake-switch${p.enabled ? ' on' : ''}">
-        <span>Automute during meetings</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
-      <p class="ss-mini-hint">${p.quietMeeting
+      ${previewSwitch('set-automute', 'Automute during meetings', p.enabled && !unavailable, unavailable)}
+      <p class="ss-mini-hint">${unavailable ? 'Connect a calendar so Orc knows when you’re in a meeting.' : p.quietMeeting
         ? 'Muted now: a meeting is on. Point at the orc in the top left to unmute.'
-        : 'No sound while a meeting on your calendar is on.'}</p>`, { lampTone: p.enabled ? 'on' : 'idle' });
+        : 'No sound while a meeting on your calendar is on.'}</p>`, { lampTone: p.enabled && !unavailable ? 'on' : 'idle' });
   }
 
   if (p.kind === 'motion') {
+    const held = toggle && reducedMotion();
     return card(p.legend, `
-      <div class="ss-fake-switch${p.reduceMotion ? ' on' : ''}">
-        <span>Reduce animations</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
-      <div class="ss-fake-switch${p.sendOffs ? ' on' : ''}">
-        <span>Send-offs</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
-      <p class="ss-mini-hint">Saved in this browser only. Controls animations and silent send-offs.</p>`, { lampTone: p.sendOffs ? 'on' : 'idle' });
+      ${previewSwitch('set-animations-off', 'Reduce animations', p.reduceMotion)}
+      ${previewSwitch('set-send-offs', 'Send-offs', p.sendOffs && !held, held)}
+      <p class="ss-mini-hint">${held ? 'Send-offs stay off while motion is reduced.' : 'Saved in this browser only. Controls animations and silent send-offs.'}</p>`, { lampTone: p.sendOffs && !held ? 'on' : 'idle' });
   }
 
   if (p.kind === 'tab-summary') {
@@ -1688,11 +1732,9 @@ export function renderSettingPreviewHtml(item, query = '') {
 
   if (p.kind === 'switch-card') {
     return card(p.legend, `
-      <div class="ss-fake-switch${p.checked ? ' on' : ''}">
-        <span>${esc(p.switchLabel)}</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
-      <p class="ss-mini-hint">${esc(p.hint)}</p>`, { lampTone: p.lit ? 'on' : 'idle' });
+      ${previewSwitch(p.control, p.switchLabel, p.checked)}
+      <p class="ss-mini-hint">${esc(p.hint)}</p>
+      ${toggle && p.control === 'set-offer-fast' ? toggle('set-default-fast', 'Use Fast mode by default', p.byDefault, !p.checked) : ''}`, { lampTone: p.lit ? 'on' : 'idle' });
   }
 
   if (p.kind === 'segmented-card') {
@@ -1706,10 +1748,7 @@ export function renderSettingPreviewHtml(item, query = '') {
     return card(p.legend, `
       <div class="ss-mini-field-label">Default</div>
       ${segments(PERMISSION_OPTIONS, p.value)}
-      <div class="ss-fake-switch${p.offerSwitch ? ' on' : ''}">
-        <span>Offer the permissions switch</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>
+      ${previewSwitch('set-offer-permissions', 'Permissions switch in the composer', p.offerSwitch)}
       <p class="ss-mini-hint">${esc(p.hint)}</p>`);
   }
 
@@ -1722,7 +1761,7 @@ export function renderSettingPreviewHtml(item, query = '') {
 
   if (p.kind === 'storage') {
     return card(p.legend, `
-      <div class="ss-mini-field-label">Settled runs’ files</div>
+      <div class="ss-mini-field-label">Settled runs’ big files</div>
       <span class="ss-fake-select set"><span>${esc(p.archiveLabel)}</span><span aria-hidden="true">▾</span></span>
       <p class="ss-mini-hint">Controls when large run files move to the Bin.</p>`);
   }
@@ -1813,6 +1852,7 @@ export function renderSettingPreviewHtml(item, query = '') {
           </div>`).join('')
       : '<p class="ss-mini-hint">Manage installed and bundled plugins.</p>';
     return card(p.legend, `
+      <p class="ss-mini-hint">One switch each, and one for all your computers</p>
       <div class="ss-kv-list">${rowsHtml}</div>
       <div class="ss-mini-custom">
         <span>${p.total} plugin${p.total === 1 ? '' : 's'} available</span>
@@ -1834,7 +1874,7 @@ export function renderSettingPreviewHtml(item, query = '') {
       </div>
       <p class="ss-mini-hint">${esc(p.description)}</p>
       <div class="ss-mini-custom">
-        <span>${p.configurable ? 'Has dedicated plugin settings' : 'Toggle on or off in Plugin hub'}</span>
+        <span>${p.configurable ? 'Has dedicated plugin settings' : 'Turn it on or off in Plugin hub'}</span>
         <span class="ss-fake-btn">${p.configurable ? 'Configure' : 'Plugin hub'}</span>
       </div>`, { lampTone: p.enabled ? 'on' : 'idle' });
   }
@@ -1863,32 +1903,28 @@ export function renderSettingPreviewHtml(item, query = '') {
 
   if (p.kind === 'theme-card') {
     return card(p.legend, `
+      ${p.picture ? `<img class="ss-theme-picture" src="${esc(p.picture)}" alt="">` : ''}
       <div class="ss-entity-head">
         ${p.iconUrl ? `<img class="ss-entity-icon" src="${esc(p.iconUrl)}" alt="" width="34" height="34">` : ''}
         <div class="ss-entity-meta">
           <div class="ss-entity-title">${esc(p.name)}</div>
           <div class="ss-entity-badges">
-            <span class="ss-pill ${p.inUse ? 'ss-pill-green' : p.installed ? 'ss-pill-accent' : 'ss-pill-muted'}">${p.inUse ? 'In use' : p.installed ? 'Installed' : 'Available'}</span>
+            <span class="ss-pill ${p.inUse ? 'ss-pill-green' : p.installed ? 'ss-pill-accent' : 'ss-pill-muted'}">${esc(p.pill)}</span>
           </div>
         </div>
       </div>
       <p class="ss-mini-hint">${esc(p.description)}</p>
       <div class="ss-mini-custom">
         <span>Theme colours, scene &amp; sound pack</span>
-        <span class="ss-fake-btn">${p.inUse ? 'Active' : p.installed ? 'Use theme' : 'Install'}</span>
+        <span class="ss-fake-btn">${p.inUse ? 'Active' : `Use ${esc(p.name)}`}</span>
       </div>`, { lampTone: p.inUse ? 'on' : 'signal' });
   }
 
   if (p.kind === 'usage') {
-    const previewSwitch = (label, enabled) => `
-      <div class="ss-fake-switch${enabled ? ' on' : ''}">
-        <span>${label}</span>
-        <span class="ss-switch-track"><span class="ss-switch-thumb"></span></span>
-      </div>`;
     return card(p.legend, `
-      ${previewSwitch('Show usage in sidebar', p.showInSidebar)}
-      ${previewSwitch('Show 5-hour limits', p.showFiveHourLimits)}
-      ${p.plugins.map(plugin => previewSwitch(esc(plugin.label), plugin.shown)).join('')}
+      ${previewSwitch('set-show-usage', 'Show usage in sidebar', p.showInSidebar)}
+      ${previewSwitch('set-five-hour-limits', 'Show 5-hour limits', p.showFiveHourLimits, !p.showInSidebar)}
+      ${p.plugins.map(plugin => previewSwitch(`set-show-usage-${plugin.provider}`, plugin.label, plugin.shown, !p.showInSidebar)).join('')}
       <p class="ss-mini-hint">Each login's card shows what it has left: weekly and 5-hour allowances across Claude, Codex, and Gemini.</p>`, { lampTone: p.showInSidebar ? 'on' : 'idle' });
   }
 
@@ -1909,30 +1945,61 @@ const settingsSearchClear = $('settings-search-clear');
 const settingsSearchResults = $('settings-search-results');
 const settingsSearchPreview = $('settings-search-preview');
 
-let settingsSearchItems = [];
+// The command palette can load this shared code before the dialog's own
+// import settles. Until then, leave its loading message and live query alone.
+let settingsSearchItems;
 let settingsSearchResult = { query: '', groups: [], flatHits: [], totalMatches: 0, totalIndexed: 0 };
 let settingsSearchActiveIndex = 0;
-let settingsSearchRestoreFocus = null;
 let settingsSearchPointerPos = null;
 
-// Add backdrop blur + dark scrim to the <orc-dialog> shadow root, matching #cmdk's shadowStyle pattern.
-if (settingsSearchDialog?.shadowRoot) {
+// Both searches leave the page behind the results. The palette's theme
+// pickers are the exception: the page itself is the preview there.
+for (const dialog of [settingsSearchDialog, $('cmdk')]) {
+  if (!dialog?.shadowRoot) continue;
   const style = document.createElement('style');
   style.textContent = `
-    dialog::backdrop {
+    :host(:not([theme-preview])) dialog::backdrop {
       background: rgba(11, 13, 15, 0.66);
       backdrop-filter: blur(4px);
       -webkit-backdrop-filter: blur(4px);
     }
+    :host([theme-preview]) dialog::backdrop { background: transparent; }
     dialog {
       box-shadow: var(--float-shadow), 0 0 0 1px color-mix(in srgb, var(--green) 16%, transparent);
     }
   `;
-  settingsSearchDialog.shadowRoot.append(style);
+  dialog.shadowRoot.append(style);
+}
+
+export function searchHitIconHtml(icon, picture) {
+  return `<span class="settings-search-hit-icon" aria-hidden="true">
+    ${picture || `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`}
+  </span>`;
+}
+
+export function searchPreviewFooterHtml(description, action) {
+  return `<div class="settings-search-preview-foot">
+    <span class="settings-search-preview-desc">${esc(description)}</span>
+    ${action}
+  </div>`;
+}
+
+export function searchPreviewHtml({ path, canvas, description, action, interactive = false }) {
+  return `
+    <div class="settings-search-preview-head">
+      <div class="settings-search-preview-path">
+        ${path.slice(0, -1).map(part => `<span>${esc(part)}</span><span aria-hidden="true">›</span>`).join('')}
+        <strong>${esc(path.at(-1))}</strong>
+      </div>
+      <span class="settings-search-preview-tag">Live preview</span>
+    </div>
+    <div class="settings-search-preview-canvas"${interactive ? '' : ' aria-hidden="true"'}>${canvas}</div>
+    ${searchPreviewFooterHtml(description, action)}`;
 }
 
 function settingsSearchRenderPreview() {
   if (!settingsSearchPreview) return;
+  settingsSearchPreview.scrollTop = 0;
   const hit = settingsSearchResult.flatHits[settingsSearchActiveIndex];
   if (!hit) {
     settingsSearchPreview.innerHTML = `
@@ -1942,24 +2009,12 @@ function settingsSearchRenderPreview() {
     return;
   }
   const { item } = hit;
-  settingsSearchPreview.innerHTML = `
-    <div class="settings-search-preview-head">
-      <div class="settings-search-preview-path">
-        <span>Settings</span>
-        <span aria-hidden="true">›</span>
-        <span>${esc(item.sectionLabel)}</span>
-        <span aria-hidden="true">›</span>
-        <strong>${esc(item.title)}</strong>
-      </div>
-      <span class="settings-search-preview-tag">Live preview</span>
-    </div>
-    <div class="settings-search-preview-canvas" aria-hidden="true">
-      ${renderSettingPreviewHtml(item, settingsSearchResult.query)}
-    </div>
-    <div class="settings-search-preview-foot">
-      <span class="settings-search-preview-desc">${esc(item.jumpNote)}</span>
-      <a class="settings-search-open-link" href="${esc(item.href)}" data-settings-search-open="${esc(item.id)}">${esc(item.openLabel)}</a>
-    </div>`;
+  settingsSearchPreview.innerHTML = searchPreviewHtml({
+    path: ['Settings', item.sectionLabel, item.title],
+    canvas: renderSettingPreviewHtml(item, settingsSearchResult.query),
+    description: item.jumpNote,
+    action: `<a class="settings-search-open-link" href="${esc(item.href)}" data-settings-search-open="${esc(item.id)}">${esc(item.openLabel)}</a>`,
+  });
 }
 
 function settingsSearchSyncActive({ scroll = false } = {}) {
@@ -2002,10 +2057,6 @@ function settingsSearchRenderResults() {
     return;
   }
 
-  if (settingsSearchActiveIndex < 0 || settingsSearchActiveIndex >= flatHits.length) {
-    settingsSearchActiveIndex = 0;
-  }
-
   let flatIdx = 0;
   settingsSearchResults.innerHTML = groups.map(group => `
     <div class="settings-search-group" role="group" aria-label="${esc(group.label)}">
@@ -2018,9 +2069,7 @@ function settingsSearchRenderResults() {
           ? `<span class="settings-search-pill settings-search-pill-${esc(item.pillTone || 'muted')}">${esc(item.pill)}</span>`
           : '';
         return `<a class="settings-search-hit${active ? ' active' : ''}" id="settings-search-opt-${idx}" role="option" aria-selected="${active}" tabindex="-1" href="${esc(item.href)}" data-hit-index="${idx}">
-          <span class="settings-search-hit-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${item.icon}</svg>
-          </span>
+          ${searchHitIconHtml(item.icon)}
           <span class="settings-search-hit-main">
             <span class="settings-search-hit-title"><span>${settingsHighlightHtml(item.title, hit.titleRanges)}</span>${pillHtml}</span>
             <span class="settings-search-hit-snippet">${settingsHighlightHtml(item.snippet, hit.snippetRanges)}</span>
@@ -2032,16 +2081,27 @@ function settingsSearchRenderResults() {
   settingsSearchSyncActive();
 }
 
-function settingsSearchUpdateQuery(value) {
+function settingsSearchUpdateQuery(value, { refresh = false } = {}) {
+  // Typing starts at the top. A plugin refresh can reorder the results
+  // between ArrowDown and Enter, so keep the same setting in the same spot.
+  const active = refresh && settingsSearchResult.flatHits[settingsSearchActiveIndex];
+  const activeTop = () => settingsSearchResults.querySelector('.settings-search-hit.active').getBoundingClientRect().top;
+  const top = active && activeTop();
+  const previewTop = active && settingsSearchPreview?.scrollTop;
   settingsSearchResult = searchSettingsIndex(settingsSearchItems, value);
-  settingsSearchActiveIndex = settingsSearchResult.flatHits.length ? 0 : -1;
+  const index = active ? settingsSearchResult.flatHits.findIndex(hit => hit.item.id === active.item.id) : -1;
+  settingsSearchActiveIndex = Math.max(0, index);
   settingsSearchRenderResults();
+  if (index < 0) settingsSearchResults.scrollTop = 0;
+  else {
+    settingsSearchResults.scrollTop += activeTop() - top;
+    if (settingsSearchPreview) settingsSearchPreview.scrollTop = previewTop;
+  }
 }
 
 function settingsSearchJumpTo(item) {
   if (!item) return;
-  settingsSearchRestoreFocus = null;
-  closeSettingsSearch({ restoreFocus: false });
+  settingsSearchDialog.open = false;
   openSettingItem(item);
 }
 
@@ -2058,57 +2118,25 @@ export function openSettingItem(item) {
   announce(`Opened ${item.title}`);
 }
 
-export function closeSettingsSearch({ restoreFocus = true } = {}) {
-  if (!settingsSearchDialog?.open) return;
-  settingsSearchDialog.close();
-  if (restoreFocus && settingsSearchRestoreFocus?.isConnected) {
-    settingsSearchRestoreFocus.focus?.();
-  }
-  settingsSearchRestoreFocus = null;
-}
-
-export function openSettingsSearch({ fromShortcut = false } = {}) {
-  if (!settingsSearchDialog || !settingsSearchInput) return false;
-  if (fromShortcut && (!settingsViewActive || $('settings-view')?.hidden)) return false;
-  if (fromShortcut && document.querySelector('orc-dialog[open]:not(#settings-search), #lightbox.open')) return false;
-
-  if (settingsSearchDialog.open) {
-    settingsSearchInput.focus();
-    settingsSearchInput.select();
-    return true;
-  }
-
-  settingsSearchRestoreFocus = document.activeElement;
+export function showSettingsResults(entered = false) {
   settingsSearchItems = buildSettingsIndex();
-  settingsSearchInput.value = '';
   settingsSearchPointerPos = null;
-  settingsSearchUpdateQuery('');
-  settingsSearchDialog.show();
-  requestAnimationFrame(() => {
-    if (settingsSearchDialog.open) settingsSearchInput.focus();
-  });
-  return true;
+  settingsSearchUpdateQuery(settingsSearchInput.value);
+  if (entered) settingsSearchJumpTo(settingsSearchResult.flatHits[settingsSearchActiveIndex]?.item);
 }
-
-orcRegisterOverlayCloser('settings-search', () => closeSettingsSearch({ restoreFocus: false }));
 
 settingsSearchInput?.addEventListener('input', () => {
-  settingsSearchUpdateQuery(settingsSearchInput.value);
+  if (settingsSearchItems) settingsSearchUpdateQuery(settingsSearchInput.value);
 });
 
 settingsSearchInput?.addEventListener('keydown', event => {
+  if (event.isComposing) return;
   const count = settingsSearchResult.flatHits.length;
-  if (event.key === 'ArrowDown' || (event.ctrlKey && event.key === 'n')) {
-    if (!count) return;
+  const ctrlMove = event.ctrlKey && (event.key === 'n' || event.key === 'p');
+  if (count && (ctrlMove || event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault();
-    settingsSearchActiveIndex = (settingsSearchActiveIndex + 1) % count;
-    settingsSearchSyncActive({ scroll: true });
-    return;
-  }
-  if (event.key === 'ArrowUp' || (event.ctrlKey && event.key === 'p')) {
-    if (!count) return;
-    event.preventDefault();
-    settingsSearchActiveIndex = (settingsSearchActiveIndex - 1 + count) % count;
+    const step = event.key === 'ArrowDown' || event.key === 'n' ? 1 : -1;
+    settingsSearchActiveIndex = (settingsSearchActiveIndex + step + count) % count;
     settingsSearchSyncActive({ scroll: true });
     return;
   }
@@ -2129,15 +2157,9 @@ settingsSearchInput?.addEventListener('keydown', event => {
     if (!hit) return;
     event.preventDefault();
     settingsSearchJumpTo(hit.item);
-    return;
-  }
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    closeSettingsSearch();
   }
 });
 
-$('settings-search-cancel')?.addEventListener('click', () => closeSettingsSearch());
 settingsSearchClear?.addEventListener('click', () => {
   settingsSearchInput.value = '';
   settingsSearchUpdateQuery('');
@@ -2184,21 +2206,8 @@ settingsSearchPreview?.addEventListener('click', event => {
   if (hit) settingsSearchJumpTo(hit.item);
 });
 
-settingsSearchDialog?.addEventListener('cancel', event => {
-  event.preventDefault();
-  closeSettingsSearch();
-});
-
-settingsSearchDialog?.addEventListener('close', () => {
-  if (settingsSearchRestoreFocus?.isConnected) {
-    const target = settingsSearchRestoreFocus;
-    settingsSearchRestoreFocus = null;
-    target.focus?.();
-  }
-});
-
 window.addEventListener('orc-plugins-changed', () => {
-  if (!settingsSearchDialog?.open) return;
+  if (!settingsSearchDialog?.open || !settingsSearchItems) return;
   settingsSearchItems = buildSettingsIndex();
-  settingsSearchUpdateQuery(settingsSearchInput.value);
+  settingsSearchUpdateQuery(settingsSearchInput.value, { refresh: true });
 });

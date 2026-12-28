@@ -17,12 +17,12 @@ import math
 import os
 import re
 import shlex
-import tempfile
 import threading
 import time
 
 import run_chat
 import run_checks
+from activity_cache import RunStore, run_names, transcript_stamp as _stamp
 
 # A worker's checks are its parent's to show.
 LEFT_OUT_ROUTES = frozenset({"orchestration-worker"})
@@ -30,7 +30,6 @@ STORE_NAME = "check-timings.json"
 STORE_VERSION = 3
 SETTLE_AGE_SECONDS = 120.0
 BUDGET_SECONDS = 2.0
-RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-\d+)?$")
 TIMED = frozenset({"pass", "fail"})
 _RUN_RE = re.compile(r"(?:^|[\s;&|(`'\"/])orc-check\s+run\s+")
 _VALUE_OPTIONS = frozenset({"--label", "--cwd", "--stall-timeout", "--timeout", "--heartbeat-path",
@@ -50,7 +49,7 @@ MATCH_BEFORE = 5.0
 MATCH_AFTER = 600.0
 
 _LOCK = threading.Lock()
-_STORE_CACHE = {"path": None, "key": None, "runs": None}
+_STORE = RunStore(STORE_VERSION)
 
 
 def _seconds(stamp):
@@ -289,57 +288,6 @@ def rows(run_id, project, items, measured, chains=()):
     return found
 
 
-def _stamp(path):
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return [str(path), stat.st_mtime_ns, stat.st_size]
-
-
-def _file_key(path):
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-
-
-def _run_stamp(run_id):
-    stamp = RUN_STAMP.search(run_id)
-    return stamp.group(1) if stamp else ""
-
-
-def _load(path):
-    key = _file_key(path)
-    if _STORE_CACHE["path"] == path and _STORE_CACHE["key"] == key and _STORE_CACHE["runs"] is not None:
-        return _STORE_CACHE["runs"]
-    try:
-        with open(path, encoding="utf-8") as handle:
-            stored = json.load(handle)
-    except (OSError, ValueError):
-        runs = {}
-    else:
-        parsed = stored.get("runs") if isinstance(stored, dict) and stored.get("version") == STORE_VERSION else None
-        runs = parsed if isinstance(parsed, dict) else {}
-    _STORE_CACHE.update(path=path, key=key, runs=runs)
-    return runs
-
-
-def _save(path, runs):
-    temporary = None
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, temporary = tempfile.mkstemp(prefix=".check-timings-", dir=os.path.dirname(path))
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"version": STORE_VERSION, "runs": runs}, handle)
-        os.replace(temporary, path)
-        _STORE_CACHE.update(path=path, key=_file_key(path), runs=runs)
-    except (OSError, TypeError, ValueError):
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
-
-
 def _current(entry, checks_stamp, checks_age=None):
     """Whether a stored entry still holds. A grown transcript matters only
     while a finished check still lacks a time it could give, and a settled
@@ -386,13 +334,13 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
     store = os.path.join(usage_dir, STORE_NAME)
     now_wall = now()
     with _LOCK:
-        stored = _load(store)
+        stored = _STORE.load(store)
         kept, found, pending, changed = {}, [], 0, False
         deadline = clock() + budget
         try:
-            names = sorted(os.listdir(runs_dir), key=lambda name: (_run_stamp(name), name), reverse=True)
+            names = run_names(runs_dir)
         except OSError:
-            names = []
+            return {"checks": [], "pending": 0}
         for run_id in names:
             run_dir = os.path.join(runs_dir, run_id)
             checks_path = os.path.join(run_dir, run_checks.CHECKS_FILE)
@@ -434,6 +382,6 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
             kept[run_id] = entry
             found.extend(entry["rows"])
         if changed or len(kept) != len(stored):
-            _save(store, kept)
+            _STORE.save(store, kept)
     found.sort(key=lambda row: (row["at"] or "", row["runId"], row["id"]))
     return {"checks": found, "pending": pending}

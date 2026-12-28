@@ -1,32 +1,37 @@
 import { $, announce, toast } from '/js/core.js';
-import { extendProjectComposer, ncSwitchProject } from '/js/activity.js';
-import { activateMemory, readMemory } from './memory.js';
-import { chooseView, wholeDate } from './features.js';
-import { projectHomeFeatures } from './home.js';
+import { ncSwitchProject } from '/js/activity.js';
+import { onLiveEvent } from '/js/live-events.js';
+import { chooseView, projectAt, projectHref, wholeDate } from './features.js';
 import { renderMermaidInto } from './diagram.js';
-import { icon, repoLabel } from './library.js';
-import { memories, renderCampaignsScreen } from './views.js';
+import { icon, libraryResults } from './library.js';
+import { openNav } from './project-nav.js';
+import { openScreen } from './project-screen.js';
+import { openSettings, renameProject } from './project-settings.js';
+import { renderCampaignsScreen } from './views.js';
 
-const SIBLING_VIEWS = [
-  'empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view',
-  'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view',
-  'bots-view', 'welcome-view', 'run-times',
-];
+const FEATURE_ID = /^[a-z0-9][a-z0-9-]*$/;
 const VALID_TABS = new Set(['overview', 'context', 'diagram', 'automations', 'runs']);
+const PROJECT_TABS = new Set(['page', 'features', 'sprint']);
 const IDLE_POLL_MS = 12000;
 const BUSY_POLL_MS = 1600;
 
-export async function activate({ signal, base, commands, settings, view: registerView }) {
-  const memory = await activateMemory({ base, settings }, () => refreshMemory());
-  const style = document.createElement('link');
-  style.rel = 'stylesheet';
-  style.href = base + 'campaigns.css';
-  document.head.append(style);
+export function activate({ signal, base, commands, view: registerView }) {
+  const styles = ['campaigns.css', 'project-page.css'].map(name => {
+    const style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.href = base + name;
+    document.head.append(style);
+    return style;
+  });
 
   const section = document.createElement('section');
   section.id = 'campaigns-view';
   section.setAttribute('aria-label', 'Projects');
   section.hidden = true;
+  // Redrawn whole on each reading. A project's own screen sits beside it.
+  const content = document.createElement('div');
+  content.className = 'pj-content';
+  section.append(content);
   if ($('servers-view')) $('servers-view').after(section);
   else $('settings-view')?.before(section);
 
@@ -41,14 +46,15 @@ export async function activate({ signal, base, commands, settings, view: registe
   // Regroup after plugins load or the rail grows. Reacting to button moves
   // can loop on short windows: grouping Projects adds a divider that pushes
   // it into More, then losing the divider lets it back out.
-  const TOOLS = ['vaults-btn', 'servers-btn', 'prs-btn', 'postgres-btn', 'calendar-btn'];
+  const TOOLS = ['vaults-btn', 'prs-btn', 'postgres-btn', 'calendar-btn'];
   const ordered = () => { try { return Boolean(localStorage.getItem('orcSidebarFooterOrder')); } catch { return true; } };
   const joinTools = () => {
     if (ordered() || 'overflowed' in button.dataset || document.documentElement.hasAttribute('data-footer-dragging')) return;
     let before = button.previousElementSibling;
     while (before?.classList.contains('rail-group-sep')) before = before.previousElementSibling;
     if (TOOLS.includes(before?.id)) return;
-    $(TOOLS.find(id => $(id)))?.after(button);
+    const anchor = TOOLS.map($).find(Boolean) || $('evals-btn') || $('stats-btn');
+    if (anchor !== before) anchor?.after(button);
   };
   if ($('sidebar-more')) $('sidebar-more').before(button);
   else footer?.append(button);
@@ -69,15 +75,19 @@ export async function activate({ signal, base, commands, settings, view: registe
   let listReq = 0;
   let detailReq = 0;
 
-  let memoryRequest = 0;
   let libraryScroll = 0;
   let preferences = {};
   try { preferences = JSON.parse(localStorage.getItem('orc.projects.library')) || {}; } catch {}
   const state = {
     sort: ['name', 'deadline'].includes(preferences.sort) ? preferences.sort : 'recent',
     showHidden: true,
-    memoryRepo: '', memory: null, history: false,
+    projectSearch: '',
+    runRepo: '', history: false,
     selectedSlug: '',
+    selectedProject: '',
+    projectTab: '',
+    dating: '',
+    doneOpen: false,
     tab: 'overview',
     error: '',
     chatDraft: '',
@@ -115,50 +125,6 @@ export async function activate({ signal, base, commands, settings, view: registe
     try { localStorage.setItem('orc.projects.library', JSON.stringify({ sort: state.sort })); } catch {}
   }
 
-  async function refreshMemory() {
-    const seq = ++memoryRequest;
-    const repos = detail?.campaign.repos || [];
-    const repo = repos.includes(state.memoryRepo) ? state.memoryRepo : repos[0] || '';
-    if (state.memoryRepo !== repo) state.memory = null;
-    state.memoryRepo = repo;
-    if (!repo || state.tab !== 'overview') return;
-    const data = await readMemory(repo, signal, 'summary');
-    if (!active || seq !== memoryRequest || !detail) return;
-    state.memory = data;
-    const block = section.querySelector('.pj-memory');
-    if (block) {
-      const focused = block.contains(document.activeElement);
-      block.innerHTML = memories(detail.campaign, repo, data);
-      if (focused) block.querySelector('button')?.focus({ preventScroll: true });
-    }
-  }
-
-  async function showRunMemory() {
-    const select = section.querySelector('#cmp-run-repo, #cmp-import-repo');
-    const note = section.querySelector('.pj-recall');
-    if (!note || !select) return;
-    const repo = select.value;
-    if (!repo) {
-      note.textContent = 'Choose a project to use its memory.';
-      return;
-    }
-    note.textContent = '';
-    const info = await readMemory(repo, signal, 'summary');
-    if (!note.isConnected || select.value !== repo) return;
-    const pinned = Number(info.pinned) || 0;
-    const pinnedText = pinned === 1
-      ? '1 pinned memory always goes to the agent'
-      : `${pinned} pinned memories always go to the agent`;
-    note.textContent = info.error ? 'Memory status unavailable.' :
-      info.off ? 'Memory is off for every project.' :
-      !info.enabled ? 'Memory is off for this project.' :
-      !info.recall ? 'Memory is paused for new runs in this project.' :
-      pinned && info.total > pinned ? `${pinnedText}, plus up to three relevant ones.` :
-      pinned ? `${pinnedText}.` :
-      info.total ? 'Up to three relevant memories from this project go to the agent.' :
-      'No memories saved for this project yet.';
-  }
-
   async function api(path = '', body = null) {
     const opts = {
       signal,
@@ -171,8 +137,59 @@ export async function activate({ signal, base, commands, settings, view: registe
     };
     const res = await fetch('/api/campaigns' + path, opts);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status}).`);
+    if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status}).`), { code: data.code });
     return data;
+  }
+
+  // ---- A project's own screen ----
+
+  const ask = (path, body) => api('/projects/' + path, body);
+  let navRead = false;
+  const nav = openNav({ signal, ask, run: row => startRun(row.path), act: projectAct, changed: followProject });
+  const screen = openScreen({ section, signal, ask });
+  const readProjects = () => nav.reload().catch(() => {}).finally(() => {
+    navRead = true;
+    followProject();
+  });
+  const firstRead = readProjects();
+  const startRun = path => ncSwitchProject(path, null, { explicit: true });
+  const projectRow = () => nav.find(state.selectedProject) || projectAt(listData, state.selectedProject);
+  // Only its page and its sprint are drawn beside `content`.
+  const besideContent = () => Boolean(state.selectedProject) && !content.isConnected;
+
+  function projectAct(action, row) {
+    if (action === 'settings') openSettings(row, { ask, find: () => nav.find(row.path), saved: readProjects });
+    else if (action === 'new-feature') newFeature('blank');
+    else if (action === 'undo' || action === 'clear') screen[action]();
+    else location.hash = projectHref(row.path, action);
+  }
+
+  // A project has the name and logo of the plugin that brings its screens in the list too.
+  function named(data) {
+    for (const row of data.overview || []) {
+      const { name, logo, group } = nav.find(row.path) || {};
+      if (group) Object.assign(row, { name, logo, group });
+    }
+    return data;
+  }
+
+  // The projects were read again, or a plugin brought or took a project's screens.
+  function followProject() {
+    if (!active) return;
+    if (!state.selectedProject) {
+      if (navRead && !state.selectedSlug) refresh(true);
+      return;
+    }
+    const row = projectRow();
+    if (state.placed !== placeOf(row)) show(location.hash);
+    else if (row) screen.refresh(row);
+  }
+  // A project's tab as its address and what Orc knows of the project say it.
+  // A plugin's own screens are a project's home when it brings them.
+  function placeOf(row) {
+    if (!navRead) return 'reading';
+    if (!row?.id) return 'features';
+    return state.projectTab || (row.group ? 'group' : 'page');
   }
 
   function renderDiagrams() {
@@ -185,7 +202,7 @@ export async function activate({ signal, base, commands, settings, view: registe
   }
 
   function render({ preserveScroll = true } = {}) {
-    if (!active) return;
+    if (!active || besideContent()) return;
     const chatStream = section.querySelector('#cmp-chat-stream');
     const prevScroll = preserveScroll && chatStream ? chatStream.scrollTop : null;
     const atBottom = chatStream
@@ -196,13 +213,13 @@ export async function activate({ signal, base, commands, settings, view: registe
     const drawerScroll = section.querySelector('.cmp-drawer-body')?.scrollTop || 0;
     const focus = document.activeElement;
     const key = section.contains(focus) && (focus.id ? '#' + CSS.escape(focus.id) :
-      ['action', 'openProject', 'showProject', 'selectLinear'].map(k => {
+      ['action', 'openProject', 'showProject', 'selectLinear', 'setDue', 'bringBack', 'newFeature'].map(k => {
         if (focus.dataset[k] == null) return '';
         const attr = k.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
         return `[data-${attr}="${CSS.escape(focus.dataset[k])}"]`;
-      }).find(Boolean));
-    section.innerHTML = renderCampaignsScreen(listData, detail, state);
-    section.querySelector('.pj-scroll').scrollTop = preserveScroll ? scroll : (state.selectedSlug ? 0 : libraryScroll);
+      }).find(Boolean) || (focus.matches('a[href^="#campaigns"]') && `a[href="${CSS.escape(focus.getAttribute('href'))}"]`));
+    content.innerHTML = renderCampaignsScreen(listData, detail, state);
+    section.querySelector('.pj-scroll').scrollTop = preserveScroll ? scroll : (state.selectedSlug || state.selectedProject ? 0 : libraryScroll);
     const drawer = section.querySelector('.cmp-drawer-body');
     if (drawer) drawer.scrollTop = drawerScroll;
     if (key && section.querySelector(key) && !section.querySelector(key).closest('[inert]')) {
@@ -211,7 +228,6 @@ export async function activate({ signal, base, commands, settings, view: registe
       drawer.querySelector('input, textarea, button')?.focus({ preventScroll: true });
     }
     renderDiagrams();
-    showRunMemory();
 
     const nextStream = section.querySelector('#cmp-chat-stream');
     if (nextStream) {
@@ -257,12 +273,10 @@ export async function activate({ signal, base, commands, settings, view: registe
       if (quiet && !chatChanged && (JSON.stringify(next) === JSON.stringify(detail) ||
           section.querySelector('.cmp-drawer, .cmp-auto-form, #cmp-dec-title') ||
           section.contains(document.activeElement))) {
-        refreshMemory();
         schedulePoll();
         return;
       }
       detail = next;
-      refreshMemory();
       state.error = '';
       if (!state.chatModel) state.chatModel = next.campaign.defaultModel || '';
       if (!state.chatEffort) state.chatEffort = next.campaign.defaultEffort || '';
@@ -273,7 +287,6 @@ export async function activate({ signal, base, commands, settings, view: registe
       if (!quiet) {
         state.error = err.message;
         detail = null;
-        memoryRequest++;
         render();
       }
     }
@@ -282,16 +295,23 @@ export async function activate({ signal, base, commands, settings, view: registe
   async function loadList({ quiet = false } = {}) {
     const id = ++listReq;
     try {
-      const next = await api('');
+      const [next] = await Promise.all([api(''), firstRead]);
       if (!active || id !== listReq) return;
+      named(next);
+      // Leave the screen alone while a drawer or menu is open or the user is typing.
+      // The old list is kept, so the next poll still sees what changed.
+      if (quiet && !state.selectedSlug && (state.importOpen || section.querySelector('orc-menu[open], .pf-due-set :focus, #pj-search:focus'))) {
+        schedulePoll();
+        return;
+      }
       const changed = JSON.stringify([next.campaigns, next.overview]) !== JSON.stringify([listData?.campaigns, listData?.overview]);
       listData = next;
       state.error = '';
-      if (!state.selectedSlug && (!quiet || (changed && !state.importOpen && !section.querySelector('orc-menu[open]')))) render();
+      if (!state.selectedSlug && (!quiet || changed)) render();
       schedulePoll();
     } catch (err) {
       if (!active || id !== listReq) return;
-      if (!quiet) {
+      if (!quiet && !state.selectedSlug) {
         state.error = err.message;
         render();
       }
@@ -307,7 +327,6 @@ export async function activate({ signal, base, commands, settings, view: registe
     if (!active || next.campaign.slug !== state.selectedSlug) return;
     detailReq++;
     detail = next;
-    refreshMemory();
     state.error = '';
     if (listData?.campaigns) {
       const idx = listData.campaigns.findIndex(c => c.slug === next.campaign.slug);
@@ -332,31 +351,25 @@ export async function activate({ signal, base, commands, settings, view: registe
   function parseHash(hash) {
     const raw = String(hash || location.hash || '').replace(/^#/, '');
     const parts = raw.split('/').filter(Boolean);
-    const slug = parts[1] ? decodeURIComponent(parts[1]) : '';
+    const id = parts[1] ? decodeURIComponent(parts[1]) : '';
+    const slug = FEATURE_ID.test(id) ? id : '';
     const tab = parts[2] && VALID_TABS.has(parts[2]) ? parts[2] : 'overview';
-    return { slug, tab };
+    return { slug, project: slug ? '' : id, tab, projectTab: !slug && PROJECT_TABS.has(parts[2]) ? parts[2] : '' };
   }
 
   function show(hash) {
-    window.orcCloseContentFind?.();
-    document.querySelectorAll('.run.active').forEach(el => el.classList.remove('active'));
-    for (const id of SIBLING_VIEWS) {
-      const el = $(id);
-      if (el) el.hidden = true;
-    }
     section.hidden = false;
     active = true;
-    const { slug, tab } = parseHash(hash);
+    const { slug, project, tab, projectTab } = parseHash(hash);
     clearTimeout(pollTimer);
     listReq++;
     detailReq++;
-    memoryRequest++;
-    if (slug !== state.selectedSlug) {
-      if (!state.selectedSlug) libraryScroll = section.querySelector('.pj-scroll')?.scrollTop || 0;
-      Object.assign(state, { memory: null, memoryRepo: '', history: false, launchingRun: false,
+    if (slug !== state.selectedSlug || project !== state.selectedProject) {
+      if (!state.selectedSlug && !state.selectedProject) libraryScroll = section.querySelector('.pj-scroll')?.scrollTop || 0;
+      Object.assign(state, { runRepo: '', history: false, launchingRun: false,
         chatDraft: '', newRunPrompt: '', chatModel: '', chatEffort: '', addingAutomation: false, error: '' });
       if (slug) state.importOpen = false;
-      state.selectedSlug = slug;
+      Object.assign(state, { selectedSlug: slug, selectedProject: project, dating: '', doneOpen: false });
       detail = null;
       state.editingContext = false;
       state.contextDraft = null;
@@ -366,7 +379,14 @@ export async function activate({ signal, base, commands, settings, view: registe
       state.openDraftId = '';
       state.draftBody = null;
     }
-    state.tab = tab;
+    Object.assign(state, { tab, projectTab });
+    const row = project ? projectRow() : null;
+    state.placed = project ? placeOf(row) : '';
+    if (state.placed === 'group') return location.replace('#' + row.group.hash);
+    if (row) screen.show(row, state.placed);
+    else screen.hide();
+    if (['page', 'sprint'].includes(state.placed)) return content.remove();
+    if (!content.isConnected) section.append(content);
     render({ preserveScroll: false });
     refresh(false);
     if (state.importOpen && state.importMode !== 'blank' && !state.linearProjects.length && !state.linearLoading) {
@@ -374,14 +394,67 @@ export async function activate({ signal, base, commands, settings, view: registe
     }
   }
 
-  // Open the drawer that makes a feature, from the Projects screen or project home.
-  function newFeature(mode, project = null) {
+  // Open the drawer that makes a feature: in place on a project's page, and on the
+  // Projects screen from everywhere else.
+  function newFeature(mode) {
+    if (!state.importOpen) state.importRepo = null;
     Object.assign(state, { importOpen: true, importMode: mode, importSearch: '', selectedLinearIds: new Set() });
-    if (project !== null) state.importRepo = Object.keys(listData?.projects || {}).find(real =>
-      (listData.overview || []).some(row => row.path === project && row.real === real)) ?? project;
-    if (location.hash !== '#campaigns') location.hash = 'campaigns';
-    else if (active) render();
+    if (active && !state.selectedSlug && !besideContent()) render();
+    else location.hash = active && state.selectedProject ? projectHref(state.selectedProject, 'features') : 'campaigns';
     if (mode !== 'blank' && !state.linearProjects.length && !state.linearLoading) loadLinearProjects();
+  }
+
+  window.addEventListener('orc:project-renamed', () => {
+    readProjects();
+    if (active && !besideContent()) refresh();
+  }, { signal });
+  // A page that was built or taken away, and a choice made in another window.
+  signal.addEventListener('abort', onLiveEvent('project-page', readProjects), { once: true });
+
+  function openRename(project) {
+    const dialog = document.createElement('orc-dialog');
+    dialog.id = 'project-rename-dialog';
+    dialog.setAttribute('heading', 'Rename project');
+    dialog.innerHTML = `<form id="project-rename-form">
+      <input id="project-rename-name" type="text" aria-label="Project name" aria-describedby="project-rename-status"
+        maxlength="100" autocomplete="off" required>
+      <p id="project-rename-status" role="status">Only the name in Orc changes. The folder and GitHub repository keep their names.</p>
+    </form>
+    <div id="project-rename-actions" slot="footer">
+      <orc-button variant="ghost" size="compact">Cancel</orc-button>
+      <orc-button variant="primary" size="compact">Rename</orc-button>
+    </div>`;
+    document.body.append(dialog);
+    const form = dialog.querySelector('form');
+    const input = dialog.querySelector('input');
+    const status = dialog.querySelector('p');
+    const [cancel, save] = dialog.querySelectorAll('orc-button');
+    input.value = project.name;
+    cancel.onclick = () => dialog.close();
+    save.onclick = () => form.requestSubmit();
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const name = input.value.trim();
+      if (name === project.name) return dialog.close();
+      try {
+        input.disabled = save.disabled = true;
+        await renameProject(project.path, name);
+        dialog.close();
+        await readProjects();
+        await loadList();
+        section.querySelector(`[data-project="${CSS.escape(project.path)}"] orc-menu`)?.focus();
+      } catch (error) {
+        status.dataset.error = '';
+        status.textContent = error.message;
+        input.disabled = save.disabled = false;
+        input.focus();
+      }
+    };
+    dialog.show();
+    input.focus();
+    input.select();
   }
 
   async function setHidden(project, hidden) {
@@ -389,17 +462,16 @@ export async function activate({ signal, base, commands, settings, view: registe
     if (hidden) state.showHidden = true;
     render();
     announce(hidden ? 'Project hidden. It stays in the Hidden list below.' : 'Project shown again.');
-    // The switcher on project home reads the same list.
+    // The switcher on the prompt screen reads the same list.
     window.dispatchEvent(new CustomEvent('orc:projects-hidden'));
   }
 
   function hide() {
     active = false;
-    memoryRequest++;
-    memory.close();
     clearTimeout(pollTimer);
     section.hidden = true;
-    section.replaceChildren();
+    screen.hide();
+    content.replaceChildren();
   }
 
   async function submitChat() {
@@ -429,15 +501,47 @@ export async function activate({ signal, base, commands, settings, view: registe
       section.querySelector(`.pf-view [data-view="${view.dataset.view}"]`)?.focus();
       return;
     }
-    const row = target.closest('[data-open-project], [data-hide-project], [data-show-project], [data-project-memory]');
+    const rename = target.closest('[data-rename-project]');
+    if (rename) {
+      const project = listData.overview.find(item => item.path === rename.dataset.renameProject);
+      if (project) openRename(project);
+      return;
+    }
+    const own = target.closest('[data-project-run], [data-project-act]');
+    if (own) {
+      const project = projectRow();
+      if (own.dataset.projectAct) projectAct(own.dataset.projectAct, project);
+      else startRun(project.path);
+      return;
+    }
+    const row = target.closest('[data-open-project], [data-hide-project], [data-show-project]');
     if (row) {
-      const { openProject, hideProject, showProject, projectMemory, projectName } = row.dataset;
+      const { openProject, hideProject, showProject } = row.dataset;
       try {
-        if (openProject) ncSwitchProject(openProject, null, { explicit: true });
-        else if (projectMemory) memory.open(projectMemory, projectName);
+        if (openProject) startRun(openProject);
         else await setHidden(hideProject || showProject, Boolean(hideProject));
       } catch (err) {
         toast(err.message, { kind: 'error' });
+      }
+      return;
+    }
+
+    const featureBtn = target.closest('[data-new-feature], [data-set-due], [data-bring-back]');
+    if (featureBtn) {
+      const { newFeature: mode, setDue, bringBack } = featureBtn.dataset;
+      if (mode) newFeature(mode);
+      else if (setDue) {
+        state.dating = setDue;
+        render();
+        section.querySelector('[data-due-for]')?.focus();
+      } else {
+        try {
+          await api(`/${encodeURIComponent(bringBack)}/done`, { done: false });
+          announce('Feature brought back.');
+        } catch (err) {
+          toast(err.message, { kind: 'error' });
+        }
+        await loadList();
       }
       return;
     }
@@ -498,14 +602,11 @@ export async function activate({ signal, base, commands, settings, view: registe
         state.importOpen = false;
         if (next) applyDetail(next);
         else render();
-      } else if (action === 'memories') {
-        memory.open(state.memoryRepo, repoLabel(detail.campaign, state.memoryRepo));
       } else if (action === 'link-repository') {
         const repo = section.querySelector('#pj-link-repo').value;
         const next = await api(`/${encodeURIComponent(slug)}/repository`, { repo });
         if (slug !== state.selectedSlug) return;
-        state.memoryRepo = repo;
-        state.memory = null;
+        state.runRepo = repo;
         applyDetail(next);
         setHash(slug);
       } else if (action === 'close-import') {
@@ -756,14 +857,18 @@ export async function activate({ signal, base, commands, settings, view: registe
       }
       return;
     }
-    if (target.id === 'cmp-blank-due') state.blankDue = target.value;
-    if (target.id === 'pj-repository') {
-      state.memoryRepo = target.value;
-      state.memory = null;
-      refreshMemory();
-      render();
+    if (target.dataset.dueFor) {
+      if (!wholeDate(target.value)) return;
+      state.dating = '';
+      try {
+        await api(`/${encodeURIComponent(target.dataset.dueFor)}/deadline`, { date: target.value });
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
+      await loadList();
       return;
     }
+    if (target.id === 'cmp-blank-due') state.blankDue = target.value;
     if (target.id === 'cmp-chat-model') state.chatModel = target.value;
     if (target.id === 'cmp-chat-effort') state.chatEffort = target.value;
     if (target.id === 'cmp-diagram-select') {
@@ -772,7 +877,7 @@ export async function activate({ signal, base, commands, settings, view: registe
       render();
       return;
     }
-    if (target.id === 'cmp-run-repo' || target.id === 'cmp-import-repo') showRunMemory();
+    if (target.id === 'cmp-run-repo') state.runRepo = target.value;
     if (target.id === 'cmp-import-repo') state.importRepo = target.value;
     if (target.id === 'cmp-seed-context') state.seedContext = target.checked;
     if (target.id === 'cmp-enable-presets') state.enablePresets = target.checked;
@@ -801,7 +906,10 @@ export async function activate({ signal, base, commands, settings, view: registe
     else if (target.id === 'cmp-blank-name') state.blankName = target.value;
     else if (target.id === 'cmp-blank-brief') state.blankBrief = target.value;
     else if (target.id === 'cmp-run-prompt') state.newRunPrompt = target.value;
-    else if (target.id === 'cmp-import-search') {
+    else if (target.id === 'pj-search') {
+      state.projectSearch = target.value;
+      section.querySelector('.pf-results').innerHTML = libraryResults(listData, state);
+    } else if (target.id === 'cmp-import-search') {
       state.importSearch = target.value;
       const list = section.querySelector('.cmp-import-list');
       if (list) {
@@ -817,12 +925,17 @@ export async function activate({ signal, base, commands, settings, view: registe
   });
 
   section.addEventListener('toggle', event => {
-    if (event.target.matches?.('.pf-hidden')) state.showHidden = event.target.open;
+    if (event.target.matches?.('.pf-hidden') && !state.projectSearch.trim()) state.showHidden = event.target.open;
+    if (event.target.matches?.('.pf-done')) state.doneOpen = event.target.open;
   }, true);
 
   section.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
-      if (state.openDraftId) {
+      if (event.target.id === 'pj-search' && !event.isComposing) {
+        event.preventDefault();
+        event.target.value = '';
+        event.target.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (state.openDraftId) {
         state.openDraftId = '';
         render();
       } else if (state.importOpen) {
@@ -838,16 +951,16 @@ export async function activate({ signal, base, commands, settings, view: registe
   });
 
   commands(() => [
+    ...nav.rows().map(({ name, path }) => ({ label: `Project: ${name}`, sub: path, action: () => { location.hash = projectHref(path); } })),
     { label: 'Open Projects', sub: 'Every repository with its features, deadlines and runs', action: () => { location.hash = 'campaigns'; } },
     { label: 'New feature', sub: 'A named piece of work inside a project', action: () => newFeature('blank') },
     { label: 'Import feature from Linear', sub: 'Make a feature from one or more Linear projects', action: () => newFeature('linear') },
   ]);
-  const disposeHome = extendProjectComposer(projectHomeFeatures({ api, newFeature }));
 
-  registerView({ hash: 'campaigns', subroutes: true, show, hide });
+  registerView({ hash: 'campaigns', subroutes: true, wide: hash => !parseHash(hash).slug, show, hide });
 
   document.addEventListener('visibilitychange', () => {
-    if (!active || document.hidden) return;
+    if (!active || document.hidden || besideContent()) return;
     refresh(true);
   }, { signal });
 
@@ -866,9 +979,7 @@ export async function activate({ signal, base, commands, settings, view: registe
     modeObserver.disconnect();
     section.remove();
     button.remove();
-    memory.dispose();
-    disposeHome();
-    style.remove();
+    for (const style of styles) style.remove();
     if (location.hash === '#campaigns' || location.hash.startsWith('#campaigns/')) {
       location.hash = 'new';
     }

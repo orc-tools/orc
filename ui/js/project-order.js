@@ -4,7 +4,7 @@
 import { normPath } from './config-data.js';
 import { $, announce, esc, setSidebarProjectOrder } from './core.js';
 import { focusControl, keepProjectIcons, projectIconHtml, renderList } from './filters.js';
-import { projectName, projectOrderFromConfigPayload, setSettingsDeferredData, settingsData } from './settings-state.js';
+import { projectName, projectOrderFromConfigPayload, syncSettingsUi } from './settings-state.js';
 
 const ICON_UP = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M204.24,116.24a6,6,0,0,1-8.48,0L134,54.49V216a6,6,0,0,1-12,0V54.49L60.24,116.24a6,6,0,0,1-8.48-8.48l72-72a6,6,0,0,1,8.48,0l72,72A6,6,0,0,1,204.24,116.24Z"/></svg>';
 const ICON_DOWN = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M204.24,148.24l-72,72a6,6,0,0,1-8.48,0l-72-72a6,6,0,0,1,8.48-8.48L122,201.51V40a6,6,0,0,1,12,0V201.51l61.76-61.75a6,6,0,0,1,8.48,8.48Z"/></svg>';
@@ -32,7 +32,7 @@ export function moveProjectKey(keys, key, to) {
 
 function rowHtml(project, index, count) {
   const key = projectKey(project);
-  const name = projectName(project.path);
+  const name = projectName(project);
   return `<li class="project-order-row" data-key="${esc(key)}" draggable="true">
     <span class="project-order-grip" title="Drag to reorder">${ICON_GRIP}</span>
     ${projectIconHtml(project.path, name)}
@@ -69,28 +69,6 @@ async function load() {
   if (dialog.open) render();
 }
 
-// Settings keeps its own copy of the config and the file's mtime. Carry
-// updated sidebar order keys into it, or its next autosave would be refused
-// as stale or revert this save. Settings' own project list stays sorted by
-// activity and is not reordered here.
-export function syncSettingsUi(uiPatch, configMtime) {
-  // A refresh held back while Themes showed predates this save.
-  setSettingsDeferredData(null);
-  if (!settingsData) return;
-  settingsData.config = settingsData.config || {};
-  const nextUi = { ...(settingsData.config.ui || {}) };
-  for (const [key, value] of Object.entries(uiPatch)) {
-    if (value === undefined) delete nextUi[key];
-    else nextUi[key] = value;
-  }
-  settingsData.config.ui = nextUi;
-  settingsData.configMtime = configMtime;
-}
-
-function syncSettings(config, configMtime) {
-  syncSettingsUi({ projectOrder: config.ui.projectOrder }, configMtime);
-}
-
 async function save() {
   if (!state) return;
   if (saving) { saveQueued = true; return; }
@@ -112,9 +90,10 @@ async function save() {
       status.textContent = 'Could not save the order. Move a project again to retry.';
     } else {
       const body = await res.json();
+      // Settings' own project list stays sorted by activity.
+      syncSettingsUi({ projectOrder: config.ui.projectOrder }, { baseMtime: state.configMtime, configMtime: body.configMtime });
       state.config = config;
       state.configMtime = body.configMtime;
-      syncSettings(config, body.configMtime);
       setSidebarProjectOrder(projectOrderFromConfigPayload(state));
       renderList();
       status.textContent = '';
@@ -135,7 +114,7 @@ function move(key, to) {
   state.projects = next.map(other => byKey.get(other));
   render();
   save();
-  announce(`${projectName(byKey.get(key).path)} moved to position ${to + 1} of ${next.length}`);
+  announce(`${projectName(byKey.get(key))} moved to position ${to + 1} of ${next.length}`);
   return true;
 }
 

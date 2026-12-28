@@ -22,7 +22,26 @@ import subprocess
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[1]
+OWN_ROOT = Path(__file__).resolve().parents[1]
+
+
+def repo_root():
+    if (OWN_ROOT / ".git").exists():
+        return OWN_ROOT
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode == 0:
+        candidate = Path(result.stdout.strip())
+        if (candidate / "app-plugins" / "swamp" / "tokens.json").is_file() and (
+            candidate / "DESIGN.md"
+        ).is_file():
+            return candidate
+    return OWN_ROOT
+
+
+ROOT = repo_root()
 SOURCE = ROOT / "app-plugins" / "swamp" / "tokens.json"
 CANONICAL = ROOT / "skills" / "_shared" / "orc-theme.md"
 TARGETS = {

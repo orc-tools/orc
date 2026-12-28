@@ -9,23 +9,27 @@ import { cachedConfigData } from './config-data.js';
 import { projectName, projectSettingsHref, settingsData } from './settings-state.js';
 import { markdownHtml } from './markdown-render.js';
 import { waitForPaneClosed } from './session-close.js';
-import { bindControlTasks } from './control-tasks.js';
+import { bindControlTasks, controlTasksSummary } from './control-tasks.js';
 import { reducedMotion } from './motion.js';
 import { MENTION_PAD, runMentionsIn } from './run-refs.js';
-import { canCancelRun, modelLabel, runPauseActions, tasksRunning } from './run-presentation.js';
-import { canRescueRun } from './run-rescue-state.js';
+import { canCancelRun, modelLabel, runPauseActions, runPauseDetail, tasksRunning } from './run-presentation.js';
+import { canRescueRun, failedFirstLaunch, rescueFailed } from './run-rescue-state.js';
+import { setSettingsFoldValue, settingsFoldHtml } from './settings-sections.js';
+import { holdInView, isHeld, showSpotlight } from './spotlight.js';
 import { loadStyles } from './lazy-css.js';
+import { readWaterfall } from './waterfall-model.js';
+
+const WATERFALL_GRACE_MS = 400;
+let controlWaterfall = null;
 let controlRenderGen = 0;
 function waterfallSectionHtml(run) {
   return `<section class="control-group" id="control-group-waterfall" aria-labelledby="control-waterfall-title">
   <fieldset class="settings-fieldset control-section wf" data-waterfall-run="${esc(run.id)}">
     <legend class="settings-label"><h4 id="control-waterfall-title" tabindex="-1">Waterfall</h4></legend>
-    <div class="wf-head">
-      <p class="wf-sub">What this run did, step by step, by the time the agent spent working.</p>
-      <ul class="wf-legend" data-wf-legend></ul>
-    </div>
-    <p class="control-status-line" data-wf-status role="status"></p>
-    <div data-wf-body></div>
+    <p class="wf-totals" data-wf-totals></p>
+    <p class="control-status-line" data-wf-status role="status"><span class="status-spinner" aria-hidden="true"></span>Reading the run’s steps…</p>
+    <div data-wf-body aria-busy="true"></div>
+    ${settingsFoldHtml(`control-crew:${run.id}`, 'Who did the work', '', '<div data-wf-crew-body></div>', { attrs: ' data-wf-crew-fold heading-level="5" hidden' })}
   </fieldset>
   </section>`;
 }
@@ -40,6 +44,28 @@ let controlJump = null;
 // and the list stays open through it.
 let controlMenuOpen = null;
 let controlJumpSettle = 0;
+// A section another page asked for, opened by the next draw of that run.
+let controlRequest = null;
+export const requestControlSection = (runId, section) => { controlRequest = { run: runId, section }; };
+// The rows opened and closed on a run's page, kept across its redraws. `asked`
+// says the run itself wanted the row open, as a failure does: a new one opens
+// the row again, the same one leaves it as the reader put it.
+const controlFolds = new Map();
+const CONTROL_FOLDS_MAX = 40;
+function controlFoldState(runId, key, asked = false) {
+  const folds = controlFolds.get(runId) || {};
+  const saved = folds[key];
+  const state = { open: asked && !saved?.asked ? true : Boolean(saved?.open), asked };
+  keepRecent(controlFolds, runId, { ...folds, [key]: state }, CONTROL_FOLDS_MAX);
+  return state;
+}
+const controlFoldId = (runId, key) => `control-${key}:${runId}`;
+function controlFoldHtml(runId, key, label, value, body, { asked = false, hint = '', className = '' } = {}) {
+  return settingsFoldHtml(controlFoldId(runId, key), label, value, body, {
+    open: controlFoldState(runId, key, asked).open, hint, className,
+    attrs: ` id="control-group-${key}" data-control-fold="${key}" heading-level="5"`,
+  });
+}
 
 // TESTABLE: control-center state helpers
 export function parentAgent(meta) {
@@ -85,13 +111,13 @@ export function worktreeAppHealth(wt) {
 const WORKTREE_APP_ADAPTERS = new Set(['generic', 'devd']);
 export function worktreeAppState(wt, health) {
   wt = wt || {};
-  if (!wt.enabled) return { label: 'No worktree', start: false, stop: false };
+  if (!wt.enabled) return { label: 'No worktree.', start: false, stop: false };
   const startable = WORKTREE_APP_ADAPTERS.has(wt.adapter);
-  if (health === 'up') return { label: 'App running', start: false, stop: startable };
-  if (health === 'error') return { label: 'App is returning errors', start: false, stop: startable };
-  if (health === 'down') return { label: 'App stopped', start: startable, stop: false };
-  return startable ? { label: 'No app running', start: true, stop: false }
-    : { label: 'No app for this worktree', start: false, stop: false };
+  if (health === 'up') return { label: 'Running.', start: false, stop: startable };
+  if (health === 'error') return { label: 'Returning errors.', start: false, stop: startable };
+  if (health === 'down') return { label: 'Stopped.', start: startable, stop: false };
+  return startable ? { label: 'Not running.', start: true, stop: false }
+    : { label: 'No app for this worktree.', start: false, stop: false };
 }
 // A path is shown as its folder over its last part, which says which tree it
 // is: the folder gives way from the left when the column is narrow, and the
@@ -106,22 +132,23 @@ export function controlPathParts(value) {
 }
 // END TESTABLE: control-center state helpers
 
-// The menu's keys, in the order their sections sit on the page. The waterfall
-// leads; its group is drawn by waterfall.js.
+// The menu's keys, in the order what they name sits on the page. Waterfall,
+// This run and Cancel or delete are cards; the rest are rows of Details.
 const CONTROL_ICON_ATTRS = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const CONTROL_SECTIONS = [
   ['waterfall', 'Waterfall', '<path d="M8 6h10"/><path d="M6 12h9"/><path d="M11 18h7"/>'],
-  ['runtime', 'Runtime', '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>'],
-  ['lifecycle', 'Lifecycle', '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>'],
-  ['danger', 'Danger Zone', '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'],
-  ['details', 'Run Details', '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'],
-  ['delegation', 'Delegate Work', '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>'],
-  ['provenance', 'Provenance', '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'],
+  ['run', 'This run', '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>'],
+  ['branch', 'Branch & folders', '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'],
+  ['history', 'Delivery history', '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'],
+  ['links', 'Linked runs', '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'],
+  ['models', 'Models & tasks', '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>'],
   ['decisions', 'Decisions', '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>'],
+  ['advanced', 'Advanced', '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>'],
+  ['danger', 'Cancel or delete', '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>'],
 ];
 // A key's icon and name: a link in the menu's list, and the drop-down's button
 // naming the section on screen when the menu is folded into one line.
-const controlSectionKey = ([, label, icon]) => `<svg ${CONTROL_ICON_ATTRS}>${icon}</svg><span>${label}</span>`;
+const controlSectionKey = ([, label, icon]) => `<svg ${CONTROL_ICON_ATTRS}>${icon}</svg><span>${esc(label)}</span>`;
 
 function controlCopyRow(label, value) {
   const present = value !== undefined && value !== null && String(value).trim();
@@ -160,23 +187,74 @@ const controlModelGroupHtml = (label, rows) =>
 export function controlModelsHtml(meta) {
   const { model, source } = parentModel(meta);
   const groups = [controlModelGroupHtml('Parent agent', controlModelRowHtml(agentLabel(parentAgent(meta)), model, source))];
-  const phases = Object.entries(meta.subagentModels || {});
-  phases.forEach(([phase, entries]) => {
+  Object.entries(meta.subagentModels || {}).forEach(([phase, entries]) => {
     const list = (Array.isArray(entries) ? entries : [entries]).filter(Boolean);
     groups.push(controlModelGroupHtml(phase, list.map(entry =>
       controlModelRowHtml(entry.role || 'subagent', entry.model, entry.source || 'unknown source')).join('')));
   });
   return '<table class="control-table"><thead><tr><th scope="col">Role</th><th scope="col">Model</th></tr></thead>'
-    + `${groups.join('')}</table>`
-    + (phases.length ? '' : '<p class="control-help">No subagent models were recorded for this run.</p>');
+    + `${groups.join('')}</table>`;
 }
 // END TESTABLE: provenance models
 
+const operationBusy = operation => ['requested', 'running'].includes(operation?.state);
+// Said while the work is under way or has failed. The page itself shows what a
+// finished one did.
 function controlOperationText(operation, noun) {
-  if (!operation || !operation.state) return '';
-  const state = String(operation.state).replace(/-/g, ' ');
-  const error = operation.error ? ` — ${operation.error}` : '';
-  return `${noun}: ${state}${error}`;
+  if (!operation?.state || !(operationBusy(operation) || operation.error)) return '';
+  return `${noun}: ${String(operation.state).replace(/-/g, ' ')}${operation.error ? `. ${operation.error}` : ''}`;
+}
+
+// A row of a card: what it does on the left, its buttons on the right, and
+// under them anything it has to report.
+function controlRowHtml(name, hint, actions, { hintId = '', foot = '' } = {}) {
+  return `<div class="control-row">
+      <div class="control-row-text">${name ? `<p class="control-row-name">${esc(name)}</p>` : ''}<p class="control-help"${hintId ? ` id="${hintId}"` : ''}>${esc(hint)}</p></div>
+      ${actions ? `<div class="control-actions">${actions}</div>` : ''}
+      ${foot}
+    </div>`;
+}
+// The row is the button, so what looks like one inside it is only drawn.
+const controlFoldButton = label => `<span class="control-fold-button">${label}</span>`;
+
+const PAUSE_CHOICES = { pause: 'Until I resume it', 'pause-until-idle': 'Until other runs are idle' };
+function controlPauseHtml(run) {
+  const meta = run.meta || {}, actions = runPauseActions(meta);
+  if (!actions.length) return '';
+  const buttons = actions.map(({ key, label }) =>
+    `<orc-button data-run-pause="${key}" variant="ghost" size="compact">${meta.runPause ? label : PAUSE_CHOICES[key]}</orc-button>`).join('');
+  if (meta.runPause) return controlRowHtml(meta.runPause === 'queued' ? 'Queued' : 'Paused', runPauseDetail(meta.runPause), buttons);
+  return controlFoldHtml(run.id, 'pause', 'Pause', controlFoldButton('Pause…'), `<div class="control-actions">${buttons}</div>`,
+    { hint: 'Until you resume it, or until your other runs are idle.', className: 'control-act' });
+}
+
+// The run's app with the project's own scripts under it. A run with neither
+// has no row, unless its worktree could not be made: that is said here.
+function controlAppHtml(run, health, readOnly, busy) {
+  const wt = run.meta?.worktree || {}, scripts = scriptsRowHtml(run.meta || {}, readOnly);
+  const app = worktreeAppState(wt, health);
+  const about = wt.operation?.action === 'cleanup' ? null : wt.operation;
+  const report = controlOperationText(about, wt.enabled ? 'App' : 'Worktree');
+  if (!wt.enabled && !scripts && !report) return '';
+  const name = wt.enabled ? 'App' : report ? 'Worktree' : 'Project scripts';
+  return controlRowHtml(name, wt.enabled || report ? app.label : 'Each runs in a new terminal tab.', [
+    wt.url ? `<a class="control-action-link" href="${esc(externalAppHref(wt.url, run.id) || wt.url)}" target="_blank" rel="noopener">View app ↗</a>` : '',
+    app.start ? `<orc-button data-worktree-action="start" ${readOnly || busy ? 'disabled' : ''} variant="ghost" size="compact">Start app</orc-button>` : '',
+    app.stop ? `<orc-button data-worktree-action="stop" ${readOnly || busy ? 'disabled' : ''} variant="ghost" size="compact">Stop app</orc-button>` : '',
+  ].join(''), {
+    foot: `<p id="control-worktree-status" class="control-status-line${about?.error ? ' control-error' : ''}" aria-live="polite">${esc(report)}</p>${scripts}`,
+  });
+}
+
+// The state's name and its detail, which often starts with the name.
+const stateWords = ({ label, detail }) => (!detail ? label : detail.startsWith(label) ? detail : `${label}: ${detail}`).replace(/\.$/, '');
+
+const modelsValueHtml = run => esc([modelLabel(parentModel(run.meta || {}).model).replace(/^Claude /, '') || 'Unrecorded', controlTasksSummary(run.id)].filter(Boolean).join(', '));
+
+function advancedValueHtml(meta, sessionFailed, cleanupFailed) {
+  if (sessionFailed || cleanupFailed) return `<span class="control-error">${sessionFailed ? 'The session failed' : 'The clean-up failed'}</span>`;
+  const holds = [resumeId(meta) && 'resume by hand', 'set the status', meta.worktree?.enabled && 'clean up'].filter(Boolean).join(', ');
+  return holds[0].toUpperCase() + holds.slice(1);
 }
 
 // One row for an outgoing (removable) or incoming/derived (read-only) link.
@@ -194,59 +272,61 @@ function controlLinkRowHtml(link, labelMap, removable, locked) {
     : '';
   return `<li class="control-link-row"><span class="control-link-type">${esc(label)}</span>${targetHtml}${removeHtml}</li>`;
 }
+const controlLinks = links => (Array.isArray(links) ? links : []).filter(link => link && link.runId && link.type);
 function controlLinksHtml(run) {
-  const meta = run.meta || {};
-  const outgoing = (Array.isArray(meta.links) ? meta.links : []).filter(l => l && l.runId && l.type);
-  const incoming = (Array.isArray(meta.linkedBy) ? meta.linkedBy : []).filter(l => l && l.runId && l.type);
-  let html = '';
-  if (!outgoing.length && !incoming.length) {
-    html += '<p class="control-help">No linked runs yet.</p>';
-  } else {
-    if (outgoing.length) html += `<ul class="control-link-list">${outgoing.map(l => controlLinkRowHtml(l, LINK_TYPE_LABELS, true, false)).join('')}</ul>`;
-    if (incoming.length) html += `<p class="control-help">Linked from other runs (read-only — managed from the other run)</p><ul class="control-link-list">${incoming.map(l => controlLinkRowHtml(l, LINK_TYPE_INVERSE_LABELS, false, false)).join('')}</ul>`;
-  }
-  html += '<div class="control-actions"><orc-button data-control-link-add variant="ghost" size="compact">Link run…</orc-button></div>';
-  return html;
+  const outgoing = controlLinks(run.meta?.links), incoming = controlLinks(run.meta?.linkedBy);
+  return (outgoing.length ? `<ul class="control-link-list">${outgoing.map(l => controlLinkRowHtml(l, LINK_TYPE_LABELS, true, false)).join('')}</ul>` : '')
+    + (incoming.length ? `<p class="control-help">Linked from other runs. Remove these from the other run.</p><ul class="control-link-list">${incoming.map(l => controlLinkRowHtml(l, LINK_TYPE_INVERSE_LABELS, false, false)).join('')}</ul>` : '')
+    + '<div class="control-actions"><orc-button data-control-link-add variant="ghost" size="compact">Link a run…</orc-button></div>';
 }
 // TESTABLE: a run's tickets on the Control tab.
 // Which tickets a run is on lives in the ticket store, not the polled run
 // payload, so this is the one thing on the tab that has to be filled in after
 // the render. A run on no ticket says nothing extra rather than carrying an
 // empty row.
+const controlTicketName = ticket => String(ticket.id || '').toUpperCase();
+const controlRunTickets = (runId, all) => (all || []).filter(ticket => (ticket.runIds || []).includes(runId));
+// What the closed row says: the run's tickets and how many runs it links to.
+export function controlLinksValue(tickets, count) {
+  return [...tickets.map(controlTicketName), count ? `${count} run${count === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'None';
+}
 export function controlTicketsHtml(runId, all) {
-  const own = (all || []).filter(ticket => (ticket.runIds || []).includes(runId));
+  const own = controlRunTickets(runId, all);
   if (!own.length) return '';
   return `${own.length === 1 ? 'On ticket' : 'On tickets'}: ` + own.map(ticket => {
     const href = '#tickets/' + encodeURIComponent(ticket.id);
     // A ticket is named by its identifier: `orc-1` written down, ORC-1 read.
-    return `<a href="${href}">${esc(String(ticket.id || '').toUpperCase())}</a>`;
+    return `<a href="${href}">${esc(controlTicketName(ticket))}</a>`;
   }).join(', ');
 }
 // END TESTABLE: a run's tickets on the Control tab.
+// The tickets last read for each run, so a redraw keeps the row's words.
+const controlTickets = new Map();
+const linksValueHtml = run => esc(controlLinksValue(controlRunTickets(run.id, controlTickets.get(run.id)),
+  controlLinks(run.meta?.links).length + controlLinks(run.meta?.linkedBy).length));
 async function fillControlTickets(run) {
-  const line = $('control-ticket-line');
-  if (!line) return;
-  let html = '';
   try {
     const response = await fetch('/api/tickets');
     if (!response.ok) return;
-    const data = await response.json();
-    html = controlTicketsHtml(run.id, data.tickets);
-  } catch (error) {
-    // Nothing here is actionable, and the links below it still are — a run
-    // whose ticket cannot be fetched reads as a run on no ticket.
+    keepRecent(controlTickets, run.id, (await response.json()).tickets, CONTROL_FOLDS_MAX);
+  } catch {
+    // The links are still usable, so a run whose tickets cannot be read is
+    // drawn as a run on none.
     return;
   }
-  if (!html) return;
-  line.innerHTML = html;
-  line.hidden = false;
+  const line = $('control-ticket-line');
+  if (!line) return;
+  line.innerHTML = controlTicketsHtml(run.id, controlTickets.get(run.id));
+  line.hidden = !line.innerHTML;
+  setSettingsFoldValue(controlFoldId(run.id, 'links'), linksValueHtml(run));
 }
 
 const DELIVERY_HISTORY_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 // TESTABLE: delivery history table on Run Control
+const deliveryRounds = meta => (Array.isArray(meta?.deliveryHistory) ? meta.deliveryHistory.filter(e => e && typeof e === 'object') : []);
 export function controlDeliveryHistoryHtml(meta) {
-  const entries = Array.isArray(meta?.deliveryHistory) ? meta.deliveryHistory.filter(e => e && typeof e === 'object') : [];
+  const entries = deliveryRounds(meta);
   if (!entries.length) return '';
   const rows = entries.map((entry, index) => {
     const round = Number.isInteger(entry.round) && entry.round > 0 ? entry.round : index + 1;
@@ -263,12 +343,8 @@ export function controlDeliveryHistoryHtml(meta) {
     return `<tr><th scope="row" class="control-table-role">Round ${round}${branch ? `<span class="control-table-sub" translate="no">${esc(branch)}</span>` : ''}</th>`
       + `<td class="control-table-cell"><span class="control-history-links">${primaryParts.join(' · ')}</span>${mergedText ? `<span class="control-table-sub">${esc(mergedText)}</span>` : ''}</td></tr>`;
   }).join('');
-  return `<fieldset class="settings-fieldset control-section" id="control-delivery-history">`
-    + `<legend class="settings-label"><h5 id="control-delivery-history-title">Delivery history</h5></legend>`
-    + `<p class="control-help">Earlier merged deliveries kept on record for this run.</p>`
-    + `<table class="control-table"><thead><tr><th scope="col">Round</th><th scope="col">Merge / PR</th></tr></thead>`
-    + `<tbody>${rows}</tbody></table>`
-    + `</fieldset>`;
+  return `<table class="control-table"><thead><tr><th scope="col">Round</th><th scope="col">Merge / PR</th></tr></thead>`
+    + `<tbody>${rows}</tbody></table>`;
 }
 
 export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + CONTROL_KEY)) {
@@ -277,40 +353,42 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
   const answered = isQuestionRun(run);
   const strandedKeys = strandedQuestionKeys(run);
   const readOnlyReason = isMergedToParent(meta) ? 'This child was merged into its parent and is now a read-only historical record.'
+    : meta.continuation || meta.continuationImport || meta.continuationStart ? 'This copy is read-only. See Chat for the linked build.'
     : isLocalReviewClosed(meta) ? 'This closed review is a read-only record.'
     : answered ? 'This answered run is read-only. You can only open its verified live session.'
     : strandedKeys.length ? `This answered run is read-only because its metadata still carries ${strandedKeys.join(', ')}, which a published answer never keeps. Repair it with bin/orc-publish-question --run-dir <run-dir> --repair, then reload.`
     : Object.prototype.hasOwnProperty.call(meta, 'outcome') ? 'This answered run is read-only because its artifacts do not match the answer shape. Check it against the question-run contract.'
     : '';
   const sessionOperation = meta.sessionOperation;
-  const sessionBusy = sessionOperation && ['requested', 'running'].includes(sessionOperation.state);
-  const sessionOperationText = controlOperationText(sessionOperation, 'Session');
+  const sessionBusy = operationBusy(sessionOperation);
   const sessionWarning = controlSessionWarnings.get(run.id) || '';
-  const resumable = !!resumeId(meta);
+  const sessionFailed = !!(sessionWarning || sessionOperation?.error);
   const parent = parentAgent(meta);
-  const operationText = controlOperationText(wt.operation, 'Worktree');
-  const worktreeBusy = wt.operation && ['requested', 'running'].includes(wt.operation.state);
-  const worktreeHealth = worktreeAppHealth(wt);
+  const worktreeBusy = operationBusy(wt.operation);
   const statusLocked = readOnly || meta.status === 'cancelled' || statusSetLocked(meta);
-  const statusValues = STATUS_VALUES;
-  const decisionsStatus = controlDecisionsStatus(run);
-  const decisionsHtml = controlDecisionsHtml(run);
+  const cleaning = wt.operation?.action === 'cleanup';
+  const cleanupFailed = cleaning && !!wt.operation.error;
 
-  // The page is redrawn on every poll that changes the run, and a waterfall
-  // already on screen should not draw itself in again.
-  const waterfallShown = c.querySelector('[data-waterfall-run]')?.dataset.waterfallRun === run.id;
-  const pauseActions = runPauseActions(meta);
+  // A run poll replaces the cards but keeps the chart, its focus and any
+  // read already in progress. Only a fresh visit needs to start a first read.
+  const previous = c.querySelector('[data-waterfall-run]');
+  const waterfallShown = previous?.dataset.waterfallRun === run.id;
+  const focused = waterfallShown && previous.contains(document.activeElement) ? document.activeElement : null;
   const state = runState(meta, run.files || [], Date.now(), { pending: !!run.pending });
   const model = modelLabel(parentModel(meta).model);
-  const worktreeLamp = worktreeHealth === 'up' ? 'on' : worktreeHealth === 'error' ? 'warn' : worktreeHealth === 'down' || !wt.enabled ? 'off' : '';
-  const worktreeApp = worktreeAppState(wt, worktreeHealth);
-  const sessionFailed = !!(sessionWarning || sessionOperation?.error);
+  const worktreeHealth = worktreeAppHealth(wt);
+  const runLamp = canRescueRun(meta) && rescueFailed(meta) ? 'error' : worktreeHealth === 'error' ? 'warn' : worktreeHealth === 'up' ? 'on' : '';
+  const detailsLamp = sessionFailed || cleanupFailed ? 'error' : tasksRunning(meta) ? 'on' : '';
+  const sections = CONTROL_SECTIONS.filter(([key]) => key !== 'history' || deliveryRounds(meta).length);
   const link = `#${encodeURIComponent(run.id)}/${CONTROL_KEY}`;
   const projectPath = runProjectPath(run);
   const projectHref = projectSettingsHref(projectPath, (settingsData || cachedConfigData())?.projects);
   const menuOpen = controlMenuOpen === run.id;
   const renderGen = ++controlRenderGen;
-  const rescueSlotHtml = canRescueRun(meta) ? '<div data-run-rescue-slot></div>' : '';
+  const row = (key, label, value, body, options) => controlFoldHtml(run.id, key, label, value, body, options);
+  const oldPage = waterfallShown ? c.querySelector('.cc-page') : null;
+  // A poll replaces the node the section link was holding in view.
+  const heldSection = oldPage && controlJump && isHeld($(`control-group-${controlJump.section}`)) ? controlJump.section : null;
   c.innerHTML = `<article class="control-center" aria-labelledby="control-title" data-run-state="${esc(state.key)}" style="--cp-state: ${esc(state.color)}"${waterfallShown ? '' : ' data-fresh'}>
     <div class="cc-frame">
     <nav class="cc-menu" aria-label="Run settings sections">
@@ -323,7 +401,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
         : `<a class="cc-project" href="${esc(projectHref)}" aria-label="Project settings for ${esc(projectName(projectPath))}">Project settings</a>`}
       <div class="cc-jump"${menuOpen ? ' data-open' : ''}>
         <button type="button" class="cc-jump-button" aria-expanded="${menuOpen}" aria-controls="control-section-list"><span class="cc-jump-current">${controlSectionKey(CONTROL_SECTIONS[0])}</span><svg class="cc-jump-caret" ${CONTROL_ICON_ATTRS}><path d="m6 9 6 6 6-6"/></svg></button>
-        <ul class="cc-list" id="control-section-list">${CONTROL_SECTIONS.map((entry, index) =>
+        <ul class="cc-list" id="control-section-list">${sections.map((entry, index) =>
           `<li><a class="cp-key" href="${link}" data-control-section-link="${entry[0]}"${index ? '' : ' aria-current="location"'}>${controlSectionKey(entry)}</a></li>`).join('')}</ul>
       </div>
     </nav>
@@ -331,148 +409,99 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
     ${readOnlyReason ? `<p class="control-readonly" role="status">${esc(readOnlyReason)}</p>` : ''}
     ${waterfallSectionHtml(run)}
     <div class="control-groups">
-    <div class="control-column">
-    <section class="control-group" id="control-group-runtime" aria-labelledby="control-runtime-title">
-      <h4 id="control-runtime-title" tabindex="-1">Runtime</h4>
-      <div class="control-modules">
-    ${rescueSlotHtml}
-    ${resumable ? `<fieldset class="settings-fieldset control-section"${sessionFailed ? ' data-lamp="error"' : ''}>
-      <legend class="settings-label"><h5>Session</h5></legend>
-      <orc-accordion class="control-advanced" id="control-session-title" label="Advanced" heading-level="6"${sessionFailed ? ' open' : ''}>
-        <p class="control-help">Messages and answers reach ${esc(agentLabel(parent))} on their own. Use these only to nudge the run or to take its conversation elsewhere.</p>
-        <dl class="control-copy-list">${controlCopyRow('Resume ID', resumeId(meta))}</dl>
-        <div class="control-actions">
-          ${!answered ? `<orc-button data-session-action="reopen" ${readOnly || sessionBusy ? 'disabled' : ''} variant="ghost" size="compact">Resume headlessly</orc-button>` : ''}
-          <orc-copy-button variant="ghost" size="compact" value="${esc(terminalResumeCommand(meta))}" aria-label="Copy the command that resumes this conversation in ${esc(agentLabel(parent))}">Resume in ${esc(agentLabel(parent))}</orc-copy-button>
-        </div>
-        <p id="control-session-status" class="control-status-line${sessionFailed ? ' control-error' : ''}" aria-live="polite">${esc(sessionWarning || sessionOperationText)}</p>
-      </orc-accordion>
-    </fieldset>` : ''}
-    <fieldset class="settings-fieldset control-section"${worktreeLamp ? ` data-lamp="${worktreeLamp}"` : ''}>
-      <legend class="settings-label"><h5 id="control-worktree-title">Worktree</h5></legend>
-      <p class="control-state">${worktreeApp.label}</p>
-      ${wt.enabled ? `<dl class="control-copy-list">${controlCopyRow('Adapter', wt.adapter || 'unknown')}${wt.path && wt.path !== meta.repoPath ? controlCopyRow('Path', wt.path) : ''}</dl>` : '<p class="control-help">This run does not use an Orc-managed worktree.</p>'}
-      <div class="control-actions">
-        ${wt.url ? `<a class="control-action-link" href="${esc(externalAppHref(wt.url, run.id) || wt.url)}" target="_blank" rel="noopener">View App ↗</a>` : ''}
-        ${worktreeApp.start ? `<orc-button data-worktree-action="start" ${readOnly || worktreeBusy ? 'disabled' : ''} variant="ghost" size="compact">Start App</orc-button>` : ''}
-        ${worktreeApp.stop ? `<orc-button data-worktree-action="stop" ${readOnly || worktreeBusy ? 'disabled' : ''} variant="ghost" size="compact">Stop App</orc-button>` : ''}
-        <orc-button data-worktree-action="cleanup" ${readOnly || worktreeBusy || statusSetLocked(meta) || !wt.managedByOrc ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Cleanup…</orc-button>
-      </div>
-      <p id="control-worktree-status" class="control-status-line${wt.operation?.error ? ' control-error' : ''}" aria-live="polite">${esc(operationText)}</p>
-    </fieldset>
-    ${scriptsSectionHtml(meta, readOnly)}
-      </div>
-    </section>
-    <section class="control-group" id="control-group-danger" aria-labelledby="control-danger-group-title">
-      <h4 id="control-danger-group-title" tabindex="-1">Danger Zone</h4>
-    <fieldset class="settings-fieldset control-section cp-danger">
-      <legend class="settings-label"><h5 id="control-danger-title">Cancel or Delete</h5></legend>
-      <p class="control-help">Destructive actions always ask for confirmation.</p>
-      <div class="control-danger">
-        <orc-button data-control-cancel ${!canCancelRun(meta) ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Cancel Run…</orc-button>
-        <orc-button data-control-delete ${readOnly ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Delete Run…</orc-button>
-      </div>
+    <section class="control-group" id="control-group-run" aria-labelledby="control-run-title">
+    <fieldset class="settings-fieldset control-section control-rows"${runLamp ? ` data-lamp="${runLamp}"` : ''}>
+      <legend class="settings-label"><h4 id="control-run-title" tabindex="-1">This run</h4></legend>
+      ${canRescueRun(meta) ? row('switch', 'Switch model or account', controlFoldButton('Switch…'), '<div data-run-rescue-slot></div>', {
+        asked: failedFirstLaunch(meta) || rescueFailed(meta), className: 'control-act',
+        hint: failedFirstLaunch(meta) ? 'This run never started. Start it on another agent or account.' : 'Out of usage or stuck? Carry on in a fresh session.',
+      }) : ''}
+      ${controlPauseHtml(run)}
+      ${controlRowHtml('Fork', 'Start a new run whose agent can read this one.',
+        '<orc-button data-control-fork variant="ghost" size="compact" aria-describedby="control-fork-help">Fork…</orc-button>', { hintId: 'control-fork-help' })}
+      ${controlAppHtml(run, worktreeHealth, readOnly, worktreeBusy)}
     </fieldset>
     </section>
-    </div>
-    <div class="control-column">
-    <section class="control-group" id="control-group-details" aria-labelledby="control-details-title">
-      <h4 id="control-details-title" tabindex="-1">Run Details</h4>
-      <div class="control-modules">
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-identity-title">Identity</h5></legend>
-      <p class="control-help">Exact values, ready to copy.</p>
-      <dl class="control-copy-list control-copy-list-flat">
-        ${controlCopyRow('Main repository', meta.mainRepoPath || meta.repoPath)}
-        ${controlCopyRow('Working path', meta.repoPath)}
+    <fieldset class="settings-fieldset control-section control-rows control-details"${detailsLamp ? ` data-lamp="${detailsLamp}"` : ''}>
+      <legend class="settings-label"><h4 id="control-details-title">Details</h4></legend>
+      ${row('branch', 'Branch & folders', meta.branch ? `<span class="control-fold-code" translate="no">${esc(meta.branch)}</span>` : 'No branch', `<dl class="control-copy-list">
         ${controlCopyRow('Branch', meta.branch)}
+        ${controlCopyRow('Working folder', meta.repoPath)}
+        ${controlCopyRow('Main repository', meta.mainRepoPath || meta.repoPath)}
         ${controlCopyRow('Run ID', run.id)}
-      </dl>
-    </fieldset>
-    ${controlDeliveryHistoryHtml(meta)}
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-links-title" tabindex="-1">Linked runs</h5></legend>
-      <p class="control-help">All relationship types are informational. They never change lifecycle state, gates, or delivery.</p>
-      <p id="control-ticket-line" class="control-help" hidden></p>
-      ${controlLinksHtml(run)}
-      <p id="control-links-status" class="control-status-line" aria-live="polite"></p>
-    </fieldset>
-      </div>
-    </section>
-    <section class="control-group" id="control-group-lifecycle" aria-labelledby="control-lifecycle-title">
-      <h4 id="control-lifecycle-title" tabindex="-1">Lifecycle</h4>
-      <div class="control-modules">
-        ${pauseActions.length ? `<fieldset class="settings-fieldset control-section">
-          <legend class="settings-label"><h5>Run scheduling</h5></legend>
-          <div class="control-actions">${pauseActions.map(({ key, label }) => `<orc-button data-run-pause="${key}" variant="ghost" size="compact">${label}</orc-button>`).join('')}</div>
-        </fieldset>` : ''}
-        <fieldset class="settings-fieldset control-section control-status" ${statusLocked ? 'disabled' : ''}>
-          <legend class="settings-label"><h5 id="control-status-title">Status</h5></legend>
-          ${controlStatusNowHtml(state)}
-          <p class="control-status-manual" id="control-status-manual">Set by hand</p>
-          <div class="control-status-options" role="radiogroup" aria-labelledby="control-status-manual">${statusValues.map(status => `<label><input type="radio" name="run-status" value="${status}"${meta.status === status ? ' checked' : ''}> ${status[0].toUpperCase() + status.slice(1)}</label>`).join('')}</div>
+        ${wt.enabled && wt.path && wt.path !== meta.repoPath ? controlCopyRow('Worktree', wt.path) : ''}
+        ${wt.enabled ? controlCopyRow('Worktree adapter', wt.adapter || 'unknown') : ''}
+      </dl>`)}
+      ${deliveryRounds(meta).length ? row('history', 'Delivery history', `${deliveryRounds(meta).length} round${deliveryRounds(meta).length === 1 ? '' : 's'}`, controlDeliveryHistoryHtml(meta)) : ''}
+      ${row('links', 'Linked runs', linksValueHtml(run), `<p class="control-help">A link is for finding a related run. It never changes this one.</p>
+        <p id="control-ticket-line" class="control-help" hidden></p>
+        ${controlLinksHtml(run)}
+        <p id="control-links-status" class="control-status-line" aria-live="polite"></p>`)}
+      ${row('models', 'Models & tasks', modelsValueHtml(run), `${controlModelsHtml(meta)}<div data-control-tasks></div>`)}
+      ${row('decisions', 'Decisions', decisionsValue(run), `<p class="control-help">Every choice this run makes without stopping to ask shows here.</p>
+        <p id="control-decisions-status" class="control-status-line" aria-live="polite">${controlDecisionsStatus(run)}</p>
+        <div id="control-decisions-result">${controlDecisionsHtml(run)}</div>`)}
+      ${row('advanced', 'Advanced', advancedValueHtml(meta, sessionFailed, cleanupFailed), `
+        ${resumeId(meta) ? `${controlRowHtml('Resume by hand', 'Messages reach the agent on their own.', `
+          ${!answered ? `<orc-button data-session-action="reopen" ${readOnly || sessionBusy ? 'disabled' : ''} variant="ghost" size="compact">Resume headlessly</orc-button>` : ''}
+          <orc-copy-button variant="ghost" size="compact" value="${esc(terminalResumeCommand(meta))}" aria-label="Copy the command that resumes this conversation in ${esc(agentLabel(parent))}">Copy command</orc-copy-button>`, {
+          foot: `<p id="control-session-status" class="control-status-line${sessionFailed ? ' control-error' : ''}" aria-live="polite">${esc(sessionWarning || controlOperationText(sessionOperation, 'Session'))}</p>`,
+        })}<dl class="control-copy-list">${controlCopyRow('Resume ID', resumeId(meta))}</dl>` : ''}
+        <fieldset class="control-row control-status" ${statusLocked ? 'disabled' : ''}>
+          <div class="control-row-text"><p class="control-row-name" id="control-status-title">Set the status</p><p class="control-help">Orc shows this run as ${esc(stateWords(state))}.</p></div>
+          <div class="control-status-options" role="radiogroup" aria-labelledby="control-status-title">${STATUS_VALUES.map(status => `<label><input type="radio" name="run-status" value="${status}"${meta.status === status ? ' checked' : ''}> ${status[0].toUpperCase() + status.slice(1)}</label>`).join('')}</div>
           <p id="control-status-result" class="control-status-line" aria-live="polite">${meta.status === 'cancelled' ? 'Cancelled runs cannot change status.' : statusLocked && !readOnly ? 'Status is managed by the run while its session is working.' : ''}</p>
         </fieldset>
-      </div>
-    </section>
-    </div>
-    <div class="control-column control-column-pair">
-    <section class="control-group" id="control-group-delegation" aria-labelledby="control-delegation-title">
-      <h4 id="control-delegation-title" tabindex="-1">Delegate Work</h4>
-      <div class="control-modules">
-    <fieldset class="settings-fieldset control-section" data-control-tasks${tasksRunning(meta) ? ' data-lamp="on"' : ''}></fieldset>
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-fork-title">Fork</h5></legend>
-      <p class="control-help" id="control-fork-help">Opens a new run’s prompt with this run mentioned, so its agent can read this run’s context. Say what to do next, then send.</p>
-      <div class="control-actions"><orc-button data-control-fork variant="ghost" size="compact" aria-describedby="control-fork-help">Fork into New Run</orc-button></div>
+        ${wt.enabled ? controlRowHtml('Clean up the worktree', wt.managedByOrc ? 'Removes the folder and keeps the branch.' : 'Orc did not make this worktree, so it leaves it alone.',
+          `<orc-button data-worktree-action="cleanup" ${readOnly || worktreeBusy || statusSetLocked(meta) || !wt.managedByOrc ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Clean up…</orc-button>`,
+          { foot: `<p id="control-cleanup-status" class="control-status-line${cleanupFailed ? ' control-error' : ''}" aria-live="polite">${cleaning ? esc(controlOperationText(wt.operation, 'Clean-up')) : ''}</p>` }) : ''}`,
+        { asked: sessionFailed || cleanupFailed })}
     </fieldset>
-      </div>
-    </section>
-    <section class="control-group" id="control-group-provenance" aria-labelledby="control-provenance-title">
-      <h4 id="control-provenance-title" tabindex="-1">Provenance</h4>
-      <div class="control-modules">
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-models-title">Models</h5></legend>
-      ${controlModelsHtml(meta)}
-    </fieldset>
-      </div>
-    </section>
-    </div>
-    <section class="control-group control-span" id="control-group-decisions" aria-labelledby="control-decisions-title">
-    <fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h4 id="control-decisions-title" tabindex="-1">Decisions</h4></legend>
-      <p class="control-help">Every choice this run made without stopping to ask.</p>
-      <p id="control-decisions-status" class="control-status-line" aria-live="polite">${decisionsStatus}</p>
-      <div id="control-decisions-result">${decisionsHtml}</div>
+    <section class="control-group" id="control-group-danger" aria-labelledby="control-danger-title">
+    <fieldset class="settings-fieldset control-section control-rows cp-danger">
+      <legend class="settings-label"><h4 id="control-danger-title" tabindex="-1">Cancel or delete</h4></legend>
+      ${controlRowHtml('', 'Both ask you to confirm first.', `
+        <orc-button data-control-cancel ${!canCancelRun(meta) ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Cancel run…</orc-button>
+        <orc-button data-control-delete ${readOnly ? 'disabled' : ''} class="danger" variant="ghost" size="compact">Delete run…</orc-button>`)}
     </fieldset>
     </section>
     </div>
     </div>
     </div>
   </article>`;
-  // Restore the pre-render scroll position before binding: bindControlCenter
-  // may itself scroll to a requested section, and that request must win.
-  // Doing this the other way round overwrites that scroll with the stale
-  // saved position (0 on first visit).
-  c.scrollTop = scrollTop;
-  bindControlCenter(run, renderGen);
-  const wfHost = c.querySelector('[data-waterfall-run]');
-  if (wfHost) {
-    Promise.all([import('./waterfall.js'), loadStyles(['/waterfall.css'])]).then(([mod]) => {
-      if (renderGen === controlRenderGen && wfHost.isConnected) {
-        mod.mountWaterfall(run, wfHost, { fresh: !waterfallShown });
-      }
-    }).catch(() => {});
+  const page = c.querySelector('.cc-page');
+  page.querySelector('.control-groups').hidden = !oldPage || oldPage.querySelector('.control-groups').hidden;
+  if (oldPage) {
+    page.querySelector('[data-waterfall-run]').replaceWith(previous);
+    page.style.minHeight = oldPage.style.minHeight;
+    focused?.focus({ preventScroll: true });
+  } else {
+    controlWaterfall = { showBy: performance.now() + WATERFALL_GRACE_MS };
   }
-}
+  // Restore before binding: a requested section must win over saved scroll.
+  c.scrollTop = scrollTop;
+  const waterfall = controlWaterfall;
+  waterfall.update = bindControlCenter(run, renderGen, scrollTop, heldSection);
+  if (waterfallShown) return waterfall.refresh?.();
 
-// The Status module opens on the run's state as the header and sidebar give
-// it. A gate or Ship stop matches none of the raw values below, which are a
-// manual override.
-const controlStatusNowHtml = state => `<div class="control-status-now" data-state="${esc(state.key)}" style="--control-status-color: ${esc(state.color)}">
-            <p class="control-status-now-label"><span class="control-status-dot" aria-hidden="true"></span>${esc(state.label)}</p>
-            ${state.detail && state.detail !== state.label ? `<p class="control-help">${esc(state.detail)}</p>` : ''}
-          </div>`;
+  const root = page.querySelector('[data-waterfall-run]');
+  const firstRead = readWaterfall(run.id);
+  Promise.all([import('./waterfall.js'), loadStyles(['/waterfall.css'])]).then(([mod]) => {
+    if (!root.isConnected) return;
+    // The shared loader also resolves on error, and even a failed link can
+    // have a sheet. Check that the chart's own rules reached this fieldset.
+    if (!getComputedStyle(root).getPropertyValue('--wf-line')) throw new Error('Missing waterfall styles');
+    waterfall.refresh = mod.mountWaterfall(run, root, { firstRead, update: draw => waterfall.update(draw) });
+  }).catch(() => {
+    if (!root.isConnected) return;
+    waterfall.update(() => {
+      const status = root.querySelector('[data-wf-status]');
+      status.textContent = 'The waterfall could not load. Reload to try again.';
+      status.classList.add('control-error');
+      root.querySelector('[data-wf-body]').setAttribute('aria-busy', 'false');
+    });
+  });
+}
 
 export function setControlStatus(id, message, tone = '') {
   const el = $(id);
@@ -517,16 +546,17 @@ export async function requestWorktreeApp(id, action) {
 }
 
 async function postWorktreeAction(id, action, busyMsg) {
+  const line = action === 'cleanup' ? 'control-cleanup-status' : 'control-worktree-status';
   announce(busyMsg);
-  setControlStatus('control-worktree-status', busyMsg);
+  setControlStatus(line, busyMsg);
   const result = await requestWorktreeApp(id, action);
   if (!result.ok) {
     const detail = result.error;
     announce(detail);
-    setControlStatus('control-worktree-status', `${detail} Check the worktree state and try again.`, 'error');
+    setControlStatus(line, `${detail} Check the worktree state and try again.`, 'error');
     return;
   }
-  setControlStatus('control-worktree-status', `${action === 'cleanup' ? 'Cleanup' : action === 'start' ? 'Start' : 'Stop'} requested.`, 'ok');
+  setControlStatus(line, `${action === 'cleanup' ? 'Cleanup' : action === 'start' ? 'Start' : 'Stop'} requested.`, 'ok');
   await controlRefresh(id);
 }
 
@@ -579,19 +609,29 @@ const decisionsPath = run => DECISION_FILES.find(p => (run.files || []).some(f =
 
 // Status and table are separate: only the short status line is a live region,
 // so a screen reader announces "Loading decisions…" instead of re-reading the
-// whole audit table every time the section renders.
+// whole audit table every time the section renders. A run already read keeps
+// its table while the file is read again.
 function controlDecisionsStatus(run) {
-  if (!decisionsPath(run)) return 'No decisions recorded yet.';
-  const state = controlDecisionsCache.get(run.id)?.state;
-  if (state === 'loaded') return '';
-  if (state === 'unavailable') return 'Decisions unavailable for this run.';
-  // no cache yet: bindControlCenter auto-loads it, so default to the loading state
-  return 'Loading decisions…';
+  if (!decisionsPath(run)) return '';
+  const entry = controlDecisionsCache.get(run.id);
+  if (entry?.text !== undefined) return '';
+  return entry?.state === 'unavailable' ? 'Decisions unavailable for this run.' : 'Loading decisions…';
 }
 
 function controlDecisionsHtml(run) {
+  const text = controlDecisionsCache.get(run.id)?.text;
+  return text !== undefined && decisionsPath(run) ? decisionsMarkupFor(run, text) : '';
+}
+
+// What the closed row says. A markdown table spends two lines on its head.
+function decisionsValue(run) {
+  const path = decisionsPath(run);
+  if (!path) return 'None';
   const entry = controlDecisionsCache.get(run.id);
-  return entry?.state === 'loaded' && decisionsPath(run) ? decisionsMarkupFor(run, entry.text) : '';
+  if (entry?.text === undefined) return entry?.state === 'unavailable' ? 'Unavailable' : 'Loading…';
+  const lines = entry.text.split('\n').filter(line => line.trim());
+  const count = path === 'decisions.md' ? Math.max(lines.filter(line => line.trimStart().startsWith('|')).length - 2, 0) : lines.length;
+  return count ? String(count) : 'None';
 }
 
 // decisions.md opens with its own "# Decisions" heading and the same standing
@@ -614,7 +654,8 @@ function decisionsMarkupFor(run, text) {
 async function loadControlDecisions(run) {
   const path = decisionsPath(run);
   if (!path) return;
-  keepRecent(controlDecisionsCache, run.id, { state: 'loading' }, CONTROL_DECISIONS_MAX);
+  const before = controlDecisionsCache.get(run.id);
+  keepRecent(controlDecisionsCache, run.id, { ...before, state: 'loading' }, CONTROL_DECISIONS_MAX);
   let res = null;
   try { res = await fetch(fileUrl(run.id, path), { cache: 'no-store' }); } catch {}
   const entry = res?.ok ? { state: 'loaded', text: await res.text() } : { state: 'unavailable' };
@@ -622,10 +663,15 @@ async function loadControlDecisions(run) {
   if (decodeURIComponent(location.hash.slice(1).split('/')[0] || '') !== run.id || !location.hash.endsWith('/' + CONTROL_KEY)) return;
   const status = $('control-decisions-status');
   if (status) status.textContent = controlDecisionsStatus(run);
+  setSettingsFoldValue(controlFoldId(run.id, 'decisions'), decisionsValue(run));
   const current = $('control-decisions-result');
-  if (current) {
+  if (current && !(entry.text !== undefined && entry.text === before?.text)) {
     current.innerHTML = controlDecisionsHtml(run);
     externalizeLinks(current);
+    // A long table grows below the row. Its top hasn't moved, but a jump
+    // that stopped at the foot of the page now has room to finish.
+    const row = $('control-group-decisions');
+    if (isHeld(row)) row.scrollIntoView({ block: 'start' });
   }
 }
 
@@ -645,7 +691,7 @@ async function postSessionAction(id, action, button) {
     if (action === 'open') {
       controlSessionWarnings.set(id, message);
       setControlStatus(status, message, 'error');
-      await controlRefresh(id, 'control-session-title');
+      await controlRefresh(id, 'control-group-advanced');
       return;
     }
     button.disabled = false;
@@ -657,23 +703,41 @@ async function postSessionAction(id, action, button) {
     return;
   }
   setControlStatus(status, action === 'close' ? 'Stopped.' : action === 'reopen' ? 'Resumed.' : 'Opened.', 'ok');
-  if (action !== 'open') await controlRefresh(id, 'control-session-title');
+  if (action !== 'open') await controlRefresh(id, 'control-group-advanced');
 }
 
-function bindControlCenter(run, renderGen) {
+function bindControlCenter(run, renderGen, scrollTop, heldSection) {
   const c = $('content'), id = run.id, meta = run.meta || {};
   c.querySelectorAll('[data-run-pause]').forEach(button => {
-    button.addEventListener('click', () => changeRunPause(id, button.dataset.runPause));
+    button.addEventListener('click', () => {
+      if (controlFolds.get(id)?.pause) controlFolds.get(id).pause.open = false;
+      changeRunPause(id, button.dataset.runPause);
+    });
   });
+  c.querySelectorAll('[data-control-fold]').forEach(fold => fold.addEventListener('toggle', () => {
+    const state = controlFolds.get(id)?.[fold.dataset.controlFold];
+    if (state) state.open = fold.open;
+  }));
+  // Closing a row near the foot of the page would shorten it under the reader
+  // and move what is left. The page keeps the height the view needs, and gives
+  // it back as they scroll up.
+  const page = c.querySelector('.cc-page');
+  const cards = page.querySelector('.control-groups');
+  const holdHeight = () => {
+    page.style.minHeight = c.scrollTop ? `${page.offsetHeight - (c.scrollHeight - c.scrollTop - c.clientHeight)}px` : '';
+  };
+  page.addEventListener('click', holdHeight, { capture: true });
+  page.addEventListener('keydown', holdHeight, { capture: true });
   const rescueSlot = c.querySelector('[data-run-rescue-slot]');
   if (rescueSlot) {
     import('./run-rescue.js').then(mod => {
       if (renderGen !== controlRenderGen || !rescueSlot.isConnected) return;
-      rescueSlot.outerHTML = mod.rescueSectionHtml(run);
-      mod.bindRunRescue(run, c, () => controlRefresh(id, 'control-rescue-title'));
+      rescueSlot.innerHTML = mod.rescueSectionHtml(run);
+      mod.bindRunRescue(run, c, () => controlRefresh(id, 'control-group-switch'));
     }).catch(() => {});
   }
-  bindControlTasks(run, c.querySelector('[data-control-tasks]'), isReadOnlyRun(meta) || isDone(meta) || ['cancelled', 'merging'].includes(meta.status) || meta.route === 'local-review');
+  bindControlTasks(run, c.querySelector('[data-control-tasks]'), isReadOnlyRun(meta) || isDone(meta) || ['cancelled', 'merging'].includes(meta.status) || meta.route === 'local-review',
+    () => setSettingsFoldValue(controlFoldId(id, 'models'), modelsValueHtml(run)));
   const sectionLinks = [...c.querySelectorAll('[data-control-section-link]')];
   const groups = sectionLinks.map(link => $(`control-group-${link.dataset.controlSectionLink}`)).filter(Boolean);
   // Folded into one line, the menu is a drop-down whose button names the
@@ -696,18 +760,20 @@ function bindControlCenter(run, renderGen) {
     }
   });
   // The lit key is read from where the page is, against the line a jump lands
-  // a section's top on. Groups sit side by side in columns, so several can be
-  // on the line at once, and the first of them in page order keeps the key.
-  // Between groups it is the last one to have reached the line. The last
-  // section is too short to reach it, so the end of the page lights its key
-  // instead; a page short enough to show whole has no end to reach.
+  // a section's top on. Cards sit side by side, so several can be on the line
+  // at once, and the first of them in page order keeps the key. Between them it
+  // is the last one to have reached the line. The last section is too short to
+  // reach it, so the end of the page lights its key instead; a page short
+  // enough to show whole has no end to reach.
   const jumpLine = () => c.getBoundingClientRect().top + parseFloat(getComputedStyle(groups[0]).scrollMarginTop) + 8;
   const onLine = (group, line) => {
     const box = group?.getBoundingClientRect();
     return !!box && box.top <= line && box.bottom > line;
   };
   const sectionAtScroll = () => {
-    if (c.scrollTop > 0 && c.scrollTop + c.clientHeight >= c.scrollHeight - 2) return groups.at(-1);
+    if (cards.hidden) return groups[0];
+    // Space held below the cards isn't the end the reader scrolled to.
+    if (c.scrollTop > 0 && atFoot() && cards.getBoundingClientRect().bottom >= page.getBoundingClientRect().bottom - 1) return groups.at(-1);
     const line = jumpLine();
     const crossing = groups.find(group => onLine(group, line));
     if (crossing) return crossing;
@@ -722,12 +788,45 @@ function bindControlCenter(run, renderGen) {
   // of the page, or beside an earlier section that is on the line too. It
   // stays lit while the jump scrolls, and afterwards for as long as its
   // section is still on the line.
-  const settleJump = () => {
-    clearTimeout(controlJumpSettle);
-    controlJumpSettle = setTimeout(() => { if (controlJump) controlJump.moving = false; }, 150);
-  };
   const syncCurrentSection = () => setCurrentSection(controlJump?.run === id
     ? controlJump.section : sectionAtScroll()?.id.replace('control-group-', ''));
+  const atFoot = () => c.scrollTop + c.clientHeight >= c.scrollHeight - 2;
+  const jumpOnLine = () => onLine($(`control-group-${controlJump.section}`), jumpLine());
+  const settleJump = () => {
+    clearTimeout(controlJumpSettle);
+    controlJumpSettle = setTimeout(() => {
+      if (!controlJump || !sectionLinks[0]?.isConnected) return;
+      controlJump.moving = false;
+      // A jump ends on its section or at the foot of the page. Anywhere else,
+      // the reader scrolled away before it was done.
+      if (jumpOnLine() || atFoot()) return;
+      // Unless what the page was still loading came in below the section, which
+      // leaves it short of the line: it lands again.
+      const target = $(`control-group-${controlJump.section}`);
+      if (isHeld(target)) return jumpTo(controlJump.section, target, 'auto');
+      controlJump = null;
+      syncCurrentSection();
+    }, 150);
+  };
+  // Let a quick read lay out the chart and its following cards together.
+  // A slow read never blocks a jump or keeps the controls waiting for it.
+  const showCards = () => {
+    if (!cards.hidden || !page.isConnected) return;
+    cards.hidden = false;
+    if (!controlJump) c.scrollTop = scrollTop;
+    syncCurrentSection();
+  };
+  if (cards.hidden) setTimeout(showCards, controlWaterfall.showBy - performance.now());
+  const jumpTo = (section, target, behavior) => {
+    if (section !== 'waterfall') showCards();
+    controlJump = { run: id, section, moving: true };
+    settleJump();
+    setCurrentSection(section);
+    // Don't start a smooth scroll toward a position the chart can change
+    // mid-flight. Chromium can apply another frame even after a second jump.
+    const waiting = page.querySelector('[data-wf-body][aria-busy="true"]');
+    target.scrollIntoView({ block: 'start', behavior: waiting ? 'auto' : behavior });
+  };
   // A page opened afresh starts at its top with the drop-down closed; only a
   // poll's redraw keeps the jump and the open list it had.
   if (c.querySelector('.control-center').hasAttribute('data-fresh')) {
@@ -737,14 +836,14 @@ function bindControlCenter(run, renderGen) {
   sectionLinks.forEach(link => link.addEventListener('click', event => {
     event.preventDefault();
     const section = link.dataset.controlSectionLink;
-    const target = $(`control-group-${section}`);
+    const target = openControlSection(section);
     if (!target) return;
-    controlJump = { run: id, section, moving: true };
-    settleJump();
     setMenuOpen(false);
-    setCurrentSection(section);
-    target.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    target.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
+    jumpTo(section, target, reducedMotion() ? 'auto' : 'smooth');
+    (target.querySelector(':scope > fieldset > legend [tabindex="-1"]') || target).focus({ preventScroll: true });
+    // A page that shows whole has nowhere to scroll, so the outline is what
+    // says where the key went.
+    showSpotlight(target);
   }));
   // The page is redrawn on every poll, so the listener is replaced with it.
   // #content outlives this page and scrolls for every other tab too.
@@ -752,8 +851,9 @@ function bindControlCenter(run, renderGen) {
   controlScrollWatch = new AbortController();
   c.addEventListener('scroll', () => {
     if (!sectionLinks[0]?.isConnected) return;
+    if (page.style.minHeight) holdHeight();
     if (controlJump?.moving) return settleJump();
-    if (controlJump && !onLine($(`control-group-${controlJump.section}`), jumpLine())) controlJump = null;
+    if (controlJump && !jumpOnLine()) controlJump = null;
     syncCurrentSection();
   }, { passive: true, signal: controlScrollWatch.signal });
   jumpButton?.addEventListener('click', () => setMenuOpen(!jump.hasAttribute('data-open')));
@@ -770,6 +870,17 @@ function bindControlCenter(run, renderGen) {
     if (jump?.isConnected && jump.hasAttribute('data-open') && !jump.contains(event.target)) setMenuOpen(false);
   }, { signal: controlScrollWatch.signal });
   if (groups.length) syncCurrentSection();
+  // Lands on the section another page asked for. The waterfall above it is
+  // still loading then, so it is held in view until the page has settled.
+  const asked = controlRequest?.run === id ? controlRequest.section : heldSection;
+  controlRequest = null;
+  const askedTarget = asked && openControlSection(asked);
+  const place = node => jumpTo(asked, node, 'auto');
+  if (askedTarget) {
+    place(askedTarget);
+    if (asked !== heldSection) showSpotlight(askedTarget);
+    holdInView(askedTarget, { scroller: c, watch: [page], place });
+  } else if (controlJump?.moving) settleJump();
   // the copy cells are <orc-copy-button>: clipboard write, outcome label and
   // announcement all belong to the element now.
   const cachedDecisions = controlDecisionsCache.get(run.id)?.state;
@@ -810,6 +921,43 @@ function bindControlCenter(run, renderGen) {
     if (typeof window.orcOpenLinkRunPalette === 'function') window.orcOpenLinkRunPalette();
   });
   fillControlTickets(run);
+  // A late answer or a growing live chart must not push the controls out
+  // from under the reader. Use their current position, never saved scroll.
+  return draw => {
+    if (cards.hidden) {
+      draw();
+      return showCards();
+    }
+    const before = cards.getBoundingClientRect().top;
+    const readingCards = before <= jumpLine() || cards.contains(document.activeElement);
+    const hadChart = page.querySelector('.wf-chart');
+    draw();
+    const delta = cards.getBoundingClientRect().top - before;
+    if (!delta) return;
+    if (controlJump?.run === id) {
+      if (controlJump.section === 'waterfall') return;
+      const target = $(`control-group-${controlJump.section}`);
+      if (target && (isHeld(target) || controlJump.moving || !jumpOnLine())) return jumpTo(controlJump.section, target, 'auto');
+    }
+    if (!readingCards && (hadChart || !page.querySelector('.wf-chart'))) return;
+    // A short page may have ended inside the viewport. Keep just that
+    // existing space below the cards; holdHeight gives it back on scroll.
+    if (c.scrollTop + delta > c.scrollHeight - c.clientHeight) {
+      page.style.minHeight = `${c.getBoundingClientRect().bottom - page.getBoundingClientRect().top + delta}px`;
+    }
+    c.scrollTop += delta;
+  };
+}
+
+// Opens the row a section is, with no motion so its place can be measured.
+function openControlSection(section) {
+  const target = $(`control-group-${section}`);
+  if (target?.matches('[data-control-fold]') && !target.open) {
+    target.toggleAttribute('no-motion', true);
+    target.open = true;
+    target.toggleAttribute('no-motion', false);
+  }
+  return target;
 }
 
 async function postLinkRemove(id, type, targetRunId, button) {
@@ -821,7 +969,7 @@ async function postLinkRemove(id, type, targetRunId, button) {
     return setControlStatus('control-links-status', result.error, 'error');
   }
   announce('Link removed.');
-  await controlRefresh(id, 'control-links-title');
+  await controlRefresh(id, 'control-group-links');
 }
 
 const SCRIPT_ICON_PATHS = {
@@ -833,17 +981,11 @@ const SCRIPT_ICON_PATHS = {
   debug: '<path d="M146,92a10,10,0,1,1,10,10A10,10,0,0,1,146,92ZM100,82a10,10,0,1,0,10,10A10,10,0,0,0,100,82Zm146,46a6,6,0,0,1-6,6H214v10a85.88,85.88,0,0,1-3.45,24.08L234.4,178.5a6,6,0,0,1-4.8,11l-23.23-10.15a86,86,0,0,1-156.74,0L26.4,189.5a6,6,0,1,1-4.8-11l23.85-10.42A85.88,85.88,0,0,1,42,144V134H16a6,6,0,0,1,0-12H42V112a85.88,85.88,0,0,1,3.45-24.08L21.6,77.5a6,6,0,0,1,4.8-11L49.63,76.65a86,86,0,0,1,156.74,0L229.6,66.5a6,6,0,1,1,4.8,11L210.55,87.92A85.88,85.88,0,0,1,214,112v10h26A6,6,0,0,1,246,128ZM54,122H202V112a74,74,0,0,0-148,0Zm68,95.74V134H54v10A74.09,74.09,0,0,0,122,217.74ZM202,134H134v83.74A74.09,74.09,0,0,0,202,144Z"/>',
 };
 
-// Run Control → Runtime → Scripts: the project's configured scripts[]. The
-// section is absent, not empty, for a project that configures none.
-export function scriptsSectionHtml(meta, readOnly) {
+// The project's configured scripts[], or nothing for a project with none.
+export function scriptsRowHtml(meta, readOnly) {
   const scripts = Array.isArray(meta.projectScripts) ? meta.projectScripts : [];
   if (!scripts.length) return '';
-  const blocked = readOnly;
-  const buttons = scripts.map(script => `<orc-button data-script-id="${esc(script.id)}" title="${esc(script.command)}" ${blocked ? 'disabled' : ''} variant="ghost" size="compact"><svg class="control-script-icon" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">${SCRIPT_ICON_PATHS[script.icon] || SCRIPT_ICON_PATHS.play}</svg>${esc(script.name)}</orc-button>`).join('');
-  return `<fieldset class="settings-fieldset control-section">
-      <legend class="settings-label"><h5 id="control-scripts-title">Scripts</h5></legend>
-      <p class="control-help">Each runs in a new terminal tab at this run’s checkout.</p>
-      <div class="control-actions">${buttons}</div>
-      <p id="control-scripts-status" class="control-status-line" aria-live="polite"></p>
-    </fieldset>`;
+  const buttons = scripts.map(script => `<orc-button data-script-id="${esc(script.id)}" title="${esc(script.command)}" ${readOnly ? 'disabled' : ''} variant="ghost" size="compact"><svg class="control-script-icon" width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">${SCRIPT_ICON_PATHS[script.icon] || SCRIPT_ICON_PATHS.play}</svg>${esc(script.name)}</orc-button>`).join('');
+  return `<div class="control-actions control-scripts" role="group" aria-label="Project scripts">${buttons}</div>
+      <p id="control-scripts-status" class="control-status-line" aria-live="polite"></p>`;
 }

@@ -3,6 +3,7 @@ import {
   PlaneGeometry, PMREMGenerator, PointLight, Scene, ShadowMaterial, WebGLRenderer,
 } from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { softwareRenderer } from '../js/webgl.js';
 
 export const clamp = t => Math.max(0, Math.min(1, t));
 export const range = (t, a, b) => clamp((t - a) / (b - a));
@@ -45,8 +46,7 @@ let software;
 function rendersInSoftware() {
   if (software !== undefined) return software;
   const gl = document.createElement('canvas').getContext('webgl2');
-  const info = gl?.getExtension('WEBGL_debug_renderer_info');
-  software = /swiftshader|llvmpipe|softpipe|software/i.test(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '');
+  software = softwareRenderer(gl);
   gl?.getExtension('WEBGL_lose_context')?.loseContext();
   return software;
 }

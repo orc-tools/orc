@@ -1,16 +1,16 @@
 #automations-view { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; font-size: 14px; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #automations-view [hidden] { display: none; }
 #automations-view > .stage { margin: 0 auto; max-width: 1060px; padding: 26px 30px 52px; }
-#automations-view :is(h1, h2, h3, p, ul, dl, dd, pre) { margin: 0; }
+#automations-view :is(h1, h2, h3, p, ul, dl, dd, pre):where(:not(.nc-banner *)) { margin: 0; }
 #automations-view :is(h1, h2, h3, strong) { color: var(--heading); font-weight: 600; }
 #automations-view h1 { font-size: 24px; line-height: 1.25; font-weight: 700; }
 #automations-view h2 { font-size: 17px; line-height: 1.3; }
-#automations-view h3 { font-size: 15px; line-height: 1.3; }
-#automations-view svg { width: 16px; height: 16px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+#automations-view h3:where(:not(.nc-banner *)) { font-size: 15px; line-height: 1.3; }
+#automations-view svg:where(:not(.nc-banner *)) { width: 16px; height: 16px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 #automations-view :is(button, summary) { cursor: pointer; }
 #automations-view a.primary { text-decoration: none; }
-#automations-view :is(:where(a.primary), button:where(:not(.toast-action))) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 12px; color: var(--heading); background: var(--chip); border: 1px solid var(--border); }
-#automations-view button:where(:not(.toast-action)):hover { border-color: var(--accent); }
+#automations-view :is(:where(a.primary), button:where(:not(.toast-action, orc-menu *))) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 12px; color: var(--heading); background: var(--chip); border: 1px solid var(--border); }
+#automations-view button:where(:not(.toast-action, orc-menu *)):hover { border-color: var(--accent); }
 #automations-view .primary { font-size: 13px; padding: 7px 14px; background: var(--accent); border-color: var(--accent); color: var(--bg); }
 #automations-view a.primary:hover { color: var(--bg); }
 #automations-view .primary:hover { color: var(--bg); background: color-mix(in srgb, var(--accent) 86%, var(--heading)); }
@@ -38,14 +38,17 @@
 #automations-view > .overview h2 { font-size: 18px; }
 #automations-view > .overview h3 { font-size: 16px; }
 #automations-view > .overview a:where(:not(.primary)) { font-size: 13px; color: var(--accent-text); text-decoration: none; }
+#automations-view > .overview button.link { font-size: 13px; color: var(--accent-text); text-decoration: none; }
+#automations-view > .overview button.link:hover { text-decoration: underline; }
 #automations-view > .overview a:hover { text-decoration: underline; text-underline-offset: 3px; }
 #automations-view > .overview a.primary:hover { text-decoration: none; }
-#automations-view > .overview button { padding: 0; background: none; border: 0; font: inherit; color: inherit; text-align: left; }
+#automations-view > .overview button:where(:not(.toast-action, .primary)) { padding: 0; background: none; border: 0; font: inherit; color: inherit; text-align: left; }
 #automations-view > .overview :is(.space, .links, .cluster, .row, .source, footer, nav, .timing, .tag) { display: flex; align-items: center; gap: 12px; min-width: 0; }
 #automations-view > .overview :is(.space, footer, .timing) { justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; }
 #automations-view > .overview .top { margin-bottom: 20px; }
 #automations-view > .overview .art { display: block; width: 36px; height: 36px; flex: none; }
 #automations-view > .overview .links { gap: 18px; }
+#automations-view > .overview .starts { display: contents; }
 #automations-view > .overview .mobile-links { display: none; }
 #automations-view > .overview .secondary { display: inline-flex; align-items: center; gap: 6px; color: var(--heading); background: var(--chip); padding: 7px 14px; border: 1px solid var(--border); border-radius: 8px; }
 #automations-view > .overview .back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 14px; }
@@ -99,8 +102,8 @@
 #automations-view > .overview .tag { font-size: 12px; font-weight: 600; line-height: 1.4; padding: 3px 10px; border-radius: 12px; gap: 6px; border: 1px solid var(--border); background: var(--chip); }
 #automations-view > .overview .tag.needs { background: color-mix(in srgb,var(--orange) 12%,transparent); border-color: color-mix(in srgb,var(--orange) 40%,transparent); }
 #automations-view > .overview :is(.sample,.evidence) { border-top: 1px solid var(--border); margin-inline: 22px; padding: 20px 0 22px; line-height: 1.55; }
-#automations-view > .overview :is(.sample,.evidence) :is(p,ul,pre):not(.toast *) { margin-top: 14px; }
-#automations-view > .overview .sent { margin-top: 14px; }
+#automations-view > .overview :is(.sample,.evidence) :is(p,ul,pre):not(.toast *, .post-card *, .nc-banner *) { margin-top: 14px; }
+#automations-view > .overview .sent { display: grid; gap: 14px; margin-top: 14px; }
 #automations-view > .overview .sent .still { box-shadow: none; background: var(--bg); }
 #automations-view > .overview ul { padding-left: 19px; }
 #automations-view > .overview li + li { margin-top: 6px; }
@@ -124,6 +127,22 @@
 #automations-view > .overview .patch-title + pre { margin-top: 8px; }
 #automations-view > .overview pre span { display: block; padding: 2px 6px 2px calc(6px + 4ch); text-indent: -4ch; }
 #automations-view > .overview footer { padding: 16px 22px; border-top: 1px solid var(--border); font-size: 13px; }
+#automations-view > .overview footer .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+#automations-view > .overview footer .asides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+#automations-view > .overview footer [aria-disabled=true] { cursor: default; background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent-text); }
+#automations-view > .overview footer .secondary { font-size: 13px; }
+#automations-view > .overview .trouble { overflow-wrap: anywhere; }
+#automations-view > .overview .trouble .space > div { flex: 1; }
+#automations-view > .overview .trouble .good svg { width: 16px; height: 16px; vertical-align: -2px; }
+#automations-view > .overview .trouble .hint { font-size: 13px; color: var(--muted-strong); }
+#automations-view > .overview .trouble details { margin-top: 12px; font-size: 13px; }
+#automations-view > .overview .trouble summary { display: flex; align-items: center; gap: 6px; width: fit-content; list-style: none; color: var(--muted-strong); }
+#automations-view > .overview .trouble summary::-webkit-details-marker { display: none; }
+#automations-view > .overview .trouble .fold { display: inline-flex; transform: rotate(-90deg); }
+#automations-view > .overview .trouble [open] .fold { transform: none; }
+#automations-view > .overview .suggestion { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+#automations-view > .overview .suggestion :is(h4, h5) { margin: 0; font-size: 14px; font-weight: 600; color: var(--heading); }
+#automations-view > .overview .suggestion h5 { margin-top: 14px; font-size: 13px; }
 #automations-view > .overview .upcoming { margin-top: 24px; }
 #automations-view > .overview .upcoming .space { margin-bottom: 8px; }
 #automations-view > .overview .item { display: flex; width: 100%; justify-content: start; gap: 16px; padding: 14px 0; border-radius: 0; }
@@ -147,8 +166,17 @@
 #automations-view:where([data-under~="600"]) > .overview .top { gap: 8px; margin-bottom: 14px; }
 #automations-view:where([data-under~="600"]) > .overview .cluster { gap: 8px; }
 #automations-view:where([data-under~="600"]) > .overview .art { width: 28px; height: 28px; }
+/* Import sits beside the title. The two ways to start share the next line, even without Import. */
+#automations-view:where([data-under~="600"]) > .chooser .links { display: contents; }
+#automations-view:where([data-under~="600"]) > .chooser .starts { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+#automations-view:where([data-under~="600"]) > .chooser .starts a { flex: 1 0 auto; justify-content: center; }
+@media (max-width: 700px), (pointer: coarse) {
+  #automations-view > .overview :is(.links a, .mobile-links a, .link, .back, footer :is(.primary, .secondary, .asides a)) {
+    display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; overflow-wrap: normal;
+  }
+}
 #automations-view:where([data-under~="600"]) > .overview:not(.chooser) .links a:not(.primary) { display: none; }
-#automations-view:where([data-under~="600"]) > .overview .mobile-links { display: flex; justify-content: space-between; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
+#automations-view:where([data-under~="600"]) > .overview .mobile-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
 #automations-view:where([data-under~="600"]) > .overview .secondary { font-size: 12px; padding-inline: 8px; }
 #automations-view:where([data-under~="600"]) > .overview .search { width: 100%; }
 #automations-view:where([data-under~="600"]) > .overview .search input[type=search] { font-size: 16px; }
@@ -175,7 +203,7 @@
 #automations-view > .editor .back svg { width: 15px; height: 15px; }
 #automations-view > .editor h1 { font-weight: 600; }
 #automations-view > .editor .buttons { gap: 8px; flex-wrap: wrap; }
-#automations-view > .editor .buttons button { padding: 6px 14px; font-size: 13px; }
+#automations-view > .editor .buttons > button { padding: 6px 14px; font-size: 13px; }
 #automations-view > .editor .on { gap: 8px; font-size: 13px; padding-right: 10px; cursor: pointer; }
 #automations-view > .editor .on input { appearance: none; cursor: pointer; margin: 0; width: 36px; height: 20px; padding: 2px; background: var(--muted); border-radius: 12px; }
 #automations-view > .editor .on input::before { display: block; content: ""; width: 16px; height: 16px; background: var(--panel); border-radius: 50%; }
@@ -209,13 +237,13 @@
 #automations-view > .editor .filters label:hover { color: var(--accent-text); }
 #automations-view > .editor .filters input:checked + span { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
 #automations-view > .editor .filters input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-#automations-view > .editor :is(.history:has(#automation-ran:checked) .event:not(.ran), .history:has(#automation-skipped:checked) .event:not(.skipped), .history:has(#automation-failed:checked) .event:not(.failed)) { display: none; }
+#automations-view > .editor :is(.history:has(#automation-ran:checked) .event:not(.ran), .history:has(#automation-skipped:checked) .event:not(.skipped), .history:has(#automation-failed:checked) .event:not(.failed), .history:has(#automation-held:checked) .event:not(.held)) { display: none; }
 #automations-view > .editor .events { padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 #automations-view > .editor .event:not(:last-child) { border-bottom: 1px solid var(--border); }
-#automations-view > .editor :is(.history:has(#automation-skipped:checked) .skipped, .history:has(#automation-failed:checked) .failed) { border-bottom: none; }
+#automations-view > .editor :is(.history:has(#automation-skipped:checked) .skipped, .history:has(#automation-failed:checked) .failed, .history:has(#automation-held:checked) .held) { border-bottom: none; }
 #automations-view > .editor .event-head { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px 10px; padding: 13px 0; }
-#automations-view > .editor :is(.event:first-child .event-head, .history:has(#automation-skipped:checked) .skipped .event-head, .history:has(#automation-failed:checked) .failed .event-head) { padding-top: 3px; }
-#automations-view > .editor :is(.event:last-child:not([open]) .event-head, .history:has(#automation-skipped:checked) .skipped:not([open]) .event-head, .history:has(#automation-failed:checked) .failed:not([open]) .event-head) { padding-bottom: 3px; }
+#automations-view > .editor :is(.event:first-child .event-head, .history:has(#automation-skipped:checked) .skipped .event-head, .history:has(#automation-failed:checked) .failed .event-head, .history:has(#automation-held:checked) .held .event-head) { padding-top: 3px; }
+#automations-view > .editor :is(.event:last-child:not([open]) .event-head, .history:has(#automation-skipped:checked) .skipped:not([open]) .event-head, .history:has(#automation-failed:checked) .failed:not([open]) .event-head, .history:has(#automation-held:checked) .held:not([open]) .event-head) { padding-bottom: 3px; }
 #automations-view > .editor .event-head strong { font-size: 14px; }
 #automations-view > .editor .event-head small { grid-column: 1/-1; font-size: 12px; }
 #automations-view > .editor .result { gap: 5px; font-size: 12px; font-weight: 500; }
@@ -242,7 +270,7 @@
 #automations-view > .editor .bar { gap: 6px; }
 #automations-view > .editor .buttons { justify-content: space-between; width: 100%; }
 #automations-view > .editor .buttons .on { margin-right: auto; }
-#automations-view > .editor .buttons button { padding-inline: 10px; }
+#automations-view > .editor .buttons > button { padding-inline: 10px; }
 #automations-view > .editor .next { align-items: flex-start; margin-top: 12px; }
 #automations-view > .editor .next svg { margin-top: 2px; }
 #automations-view > .editor .fields { margin-inline: 12px; }
@@ -309,8 +337,6 @@
 #automations-view .editor .trace pre { white-space: pre-wrap; }
 #automations-view .editor .filters input { margin: 0; padding: 0; }
 #automations-view .editor .buttons { max-width: 100%; }
-#automations-view .editor .manage { margin-top: 18px; font-size: 13px; }
-#automations-view .editor .manage summary { color: var(--muted-strong); }
 #automations-view .editor .preview-result { font-size: 13px; }
 #automations-view .editor .preview-result:empty { display: none; }
 #automations-view :is(.editor, .decisions) .link { font-size: 13px; color: var(--accent-text); }
@@ -329,8 +355,6 @@
 }
 #automations-view .preview-result pre, #automations-view .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-#automations-view .editor .sample .preview-result { margin: 0; color: var(--muted-strong); }
-#automations-view .editor .sample .preview-result[data-error] { color: var(--red-text); }
 #automations-view .sample .preview-result:not(:empty) + .preview-hint { display: none; }
 #automations-view .editor .preview-result pre { padding: 12px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); max-height: 320px; overflow: auto; }
 #automations-view .panel :is(#repo-hint, #payload-hint) { margin-top: -7px; }
@@ -403,49 +427,90 @@
 #automations-chat .hint { color: var(--muted-strong); font-size: 12px; }
 #automations-chat .send { margin-left: auto; width: 28px; height: 28px; padding: 0; border-radius: 50%; }
 @media (max-width: 600px) {
-  #automations-chat { right: 8px; left: 8px; bottom: 8px; width: auto; max-height: calc(100dvh - 16px); }
+  #automations-chat { right: max(8px, env(safe-area-inset-right)); left: max(8px, env(safe-area-inset-left)); width: auto; }
 }
-@media (pointer: coarse) { #automations-chat button:not(.chips button) { min-height: 44px; } #automations-chat .send { width: 44px; } }
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  #automations-chat { right: 12px; max-width: calc(var(--automations-width) - 24px); }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #automations-chat {
+    bottom: calc(100% - var(--phone-height, 100%) - var(--phone-top, 0px) + var(--orc-safe-bottom, 0px) + 8px);
+    max-height: min(640px, var(--phone-space), calc(100dvh - 16px)); overflow-y: auto; overscroll-behavior: contain;
+  }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  #automations-chat .chat-head { padding: 0 4px 0 12px; }
+  #automations-chat .thread { padding-block: 12px 4px; overscroll-behavior: contain; }
+  #automations-chat .thread > * { flex: none; }
+  #automations-chat .composer { margin: 12px 8px 8px; padding: 6px 8px; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+  #automations-chat textarea { font-size: 16px; min-width: 0; }
+  #automations-chat .row { gap: 6px; }
+  #automations-chat :is(button, a.link) { min-height: 44px; }
+  #automations-chat orc-model-picker::part(trigger) { min-height: 44px; }
+  #automations-chat a.link { display: flex; align-items: center; }
+  #automations-chat :is(.close, .send) { flex: none; width: 44px; }
+}
 
-/* The builder: blocks to add, the automation as a stack, and the picked block
-   beside what it puts out. */
+/* The builder: the automation as a stack that steps are added to in place, and
+   the picked step beside what it puts out. */
 #automations-view > .builder { max-width: 1240px; padding-inline: 24px; }
-#automations-view .builder .name { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-#automations-view .builder .rename { max-width: 420px; margin-top: 10px; }
-#automations-view .builder .rename label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; }
+#automations-view .builder .name { flex: 1; min-width: 0; }
+#automations-view .builder h1 button { padding: 0; border: 0; border-bottom: 1px dashed transparent; border-radius: 0; background: none; font: inherit; text-align: left; }
+#automations-view .builder h1 button:is(:hover, :focus-visible) { border-color: var(--muted-strong); }
+#automations-view .builder .rename { display: block; max-width: 560px; padding: 0; border: 0; border-bottom: 1px dashed var(--accent); border-radius: 0; background: none; font-size: 24px; font-weight: 600; line-height: 1.25; }
+#automations-view .builder .rename[hidden] { display: none; }
+#automations-view .builder .more-menu::part(trigger) { box-sizing: border-box; width: 32px; height: 32px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--chip); color: var(--heading); }
+#automations-view .builder .about { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-height: 30px; margin: 6px 0 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+#automations-view .builder .about .next { margin: 0; }
 #automations-view .solid { fill: currentColor; stroke: none; }
 /* WebKit paints a plain tick box in the Mac's own accent colour, whatever the theme. */
 #automations-view .builder input[type=checkbox]:not([role=switch]) { accent-color: var(--accent); }
-#automations-view .builder .identity { grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); gap: 16px; margin: 16px 0 0; padding: 0; border: 0; }
-#automations-view .builder :is(ol, ul) { list-style: none; margin: 0; padding: 0; }
-#automations-view .builder .runs { display: flex; align-items: center; gap: 2px; margin: 16px 0 18px; padding-block: 8px; border-block: 1px solid var(--border); overflow-x: auto; }
-#automations-view .builder .runs small { margin-right: 8px; white-space: nowrap; }
-#automations-view .builder :is(.runs, .views) button { padding: 4px 9px; gap: 5px; background: none; border: 0; border-radius: var(--tab-radius, 6px); color: var(--muted-strong); white-space: nowrap; }
-#automations-view .builder :is(.runs, .views) button:hover { color: var(--accent-text); }
-#automations-view .builder :is(.runs, .views) button:is([aria-pressed=true], [aria-expanded=true]) { color: var(--accent-text); font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, transparent); }
-#automations-view .builder .runs svg { width: 13px; height: 13px; stroke-width: 2.4; }
-#automations-view .builder .runs .ran svg { color: var(--green); }
-#automations-view .builder .runs .failed svg { color: var(--red-text); }
-#automations-view .builder .runs .all-runs { margin-left: auto; }
+#automations-view .builder .identity { grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); gap: 16px; margin: 16px 0 20px; padding: 0; border: 0; }
+#automations-view .builder :is(ol, ul):where(:not(.post-words *)) { list-style: none; margin: 0; padding: 0; }
+#automations-view .builder .runs { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+#automations-view .builder .runs orc-select { width: auto; }
+#automations-view .builder .runs orc-select::part(trigger) { min-height: 30px; font-size: 13px; }
+#automations-view .builder .views button { padding: 4px 9px; gap: 5px; background: none; border: 0; border-radius: var(--tab-radius, 6px); color: var(--muted-strong); white-space: nowrap; }
+#automations-view .builder .views button:hover { color: var(--accent-text); }
+#automations-view .builder .views button[aria-pressed=true] { color: var(--accent-text); font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, transparent); }
 
-#automations-view .builder .bench { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 20px; }
-#automations-view .builder .bench.still-bench { grid-template-columns: minmax(0, 1fr); }
-#automations-view .builder .shelf { position: sticky; top: 12px; align-self: start; display: grid; gap: 14px; }
-#automations-view .builder .shelf section { display: grid; gap: 5px; }
-#automations-view .builder .shelf h3 { font-size: 12px; color: var(--muted-strong); }
-#automations-view .builder .shelf button { justify-content: start; gap: 7px; padding: 4px 8px 4px 5px; background: var(--panel); text-align: left; white-space: nowrap; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-#automations-view .builder .shelf small { line-height: 1.45; }
+/* Adding a step: a + in the gap above a step, a button under the last, and the list either one opens. */
+#automations-view .builder .add-here { position: absolute; z-index: 2; left: 0; right: 0; bottom: 100%; display: flex; align-items: center; height: 16px; }
+#automations-view .builder .add-here button { position: relative; width: 22px; height: 22px; min-height: 0; margin-left: 14px; padding: 0; border-color: var(--accent); border-radius: 50%; background: var(--panel); color: var(--accent-text); opacity: 0; }
+#automations-view .builder .add-here:is(:hover, :focus-within) button, #automations-view .builder .add-here button[aria-expanded=true] { opacity: 1; }
+#automations-view .builder .add-here svg { width: 12px; height: 12px; stroke-width: 2.2; }
+#automations-view[data-dragging] .add-here { visibility: hidden; }
+#automations-view .builder .add-step { width: 100%; min-height: 38px; border-style: dashed; border-color: var(--control-border); border-radius: 10px; background: none; font-size: 13px; font-weight: 600; }
+#automations-view .builder .add-step svg { width: 13px; height: 13px; stroke-width: 2.2; }
+#automations-view .builder .add-step[aria-expanded=true] { border-color: var(--accent); color: var(--accent-text); }
+#automations-view .builder .shelf { scroll-margin: 12px; padding: 10px 12px 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+#automations-view .builder .add-step + .shelf { margin-top: 8px; }
+#automations-view .builder .search { position: relative; display: flex; align-items: center; }
+#automations-view .builder .search svg { position: absolute; left: 10px; width: 14px; height: 14px; color: var(--muted-strong); pointer-events: none; }
+#automations-view .builder .search input { padding: 6px 10px 6px 31px; border-color: var(--control-border); font-size: 13px; }
+#automations-view .builder .shelf h3 { padding: 10px 0 4px; font-size: 12px; color: var(--muted-strong); }
+#automations-view .builder .shelf .none { padding: 12px 0; color: var(--muted-strong); font-size: 13px; }
+#automations-view .builder .kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr)); gap: 2px 8px; padding-bottom: 8px; }
+#automations-view .builder .kinds:first-child { padding-top: 8px; }
+#automations-view .builder h3 + .kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#automations-view .builder .kinds button { justify-content: start; gap: 8px; min-width: 0; padding: 4px 6px 4px 4px; border-color: transparent; background: none; color: var(--text); font-size: 13px; text-align: left; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+#automations-view .builder .kinds button:hover { border-color: var(--accent); background: var(--bg); }
+#automations-view .builder .shelf section { border-top: 1px solid var(--border); }
+#automations-view .builder .group { justify-content: start; gap: 8px; width: 100%; min-height: 38px; padding: 0; border: 0; border-radius: 0; background: none; font-size: 13px; text-align: left; }
+#automations-view .builder .group:hover { color: var(--accent-text); }
+#automations-view .builder .group .fold { display: inline-flex; margin-left: auto; color: var(--muted-strong); }
+#automations-view .builder .group[aria-expanded=true] .fold { transform: rotate(180deg); }
 :is(#automations-view .builder, .automations-held) .cell { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-:is(#automations-view .shelf button, .automations-held [data-new]) .cell { width: 22px; height: 22px; border-radius: 6px; }
-#automations-view .builder .shelf .cell svg { width: 14px; height: 14px; }
+:is(#automations-view .kinds, .automations-held [data-new]) .cell { width: 24px; height: 24px; }
+#automations-view .builder .kinds .cell svg { width: 14px; height: 14px; }
 
-#automations-view .builder .flow { display: grid; grid-template-columns: minmax(276px, .74fr) minmax(0, 1fr); grid-template-rows: repeat(var(--rows), max-content) 1fr; column-gap: 20px; align-items: start; }
+#automations-view .builder .flow { display: grid; grid-template-columns: minmax(0, .67fr) minmax(388px, 1fr); grid-template-rows: repeat(var(--rows), max-content) 1fr; column-gap: 40px; align-items: start; }
 #automations-view .builder .flow > * { grid-column: 1; min-width: 0; }
 #automations-view .builder .flow > .panel { grid-column: 2; grid-row: 1/-1; position: sticky; top: 12px; }
 #automations-view .builder .block { position: relative; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 #automations-view .builder .block[data-held] { display: none; }
-#automations-view .builder :is(.block, .landing):not(:first-child) { margin-top: 14px; }
-#automations-view .builder .block:not(:first-child)::before { content: ""; position: absolute; left: 25px; top: -15px; width: 1px; height: 14px; background: var(--border); }
+#automations-view .builder .flow > :is(.block, .adding, .landing):not(:first-child) { margin-top: 16px; }
+#automations-view .builder .block:not(:first-child)::before { content: ""; position: absolute; left: 25px; top: -17px; width: 1px; height: 16px; background: var(--border); }
 #automations-view .builder .block.picked { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
 :is(#automations-view .builder, .automations-held) .block-head { display: flex; align-items: center; gap: 4px; padding: 10px 6px 10px 11px; user-select: none; -webkit-user-select: none; }
 #automations-view .builder .block:has(.grip) .block-head { cursor: grab; }
@@ -456,18 +521,16 @@
 :is(#automations-view .builder, .automations-held) .block-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#automations-view .builder, .automations-held) .grip { position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 20px; height: 28px; color: var(--muted-strong); cursor: grab; touch-action: none; }
 :is(#automations-view .builder, .automations-held) .grip svg { width: 14px; height: 14px; }
+/* Dots and crosses show under the pointer and for the keyboard; a finger always has them. */
+@media (hover: hover) { #automations-view .builder :is(.block, .part):not(:hover, :focus-within) :is(.grip, .part-off) { opacity: 0; } }
 #automations-view .builder .made { padding: 0 12px 11px 49px; font-size: 13px; line-height: 1.45; }
 #automations-view .builder .made:empty { display: none; }
-#automations-view .builder .made:has(.toast) { padding-left: 12px; }
-#automations-view .builder .made ul { display: grid; gap: 4px; }
-#automations-view .builder .made li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-#automations-view .builder .made :is(.quiet, .rest) { color: var(--muted-strong); }
 #automations-view .builder .made .line { display: flex; gap: 6px; }
 #automations-view .builder .made .line svg { width: 13px; height: 13px; margin-top: 3px; stroke-width: 2.4; color: var(--green); }
+#automations-view .builder .made .line:not(.bad) span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#automations-view .builder .made .line.quiet { color: var(--muted-strong); }
 #automations-view .builder .made .line.bad { color: var(--red-text); }
-#automations-view .builder .made .line.bad svg { color: inherit; }
-#automations-view .builder .made .line + ul { margin-top: 6px; }
-#automations-view .builder .made pre { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg); white-space: pre-wrap; }
+#automations-view .builder .made .line:is(.bad, .quiet) svg { color: inherit; }
 #automations-view .builder .lost-line { padding: 0 12px 11px 49px; color: var(--red-text); font-size: 12px; }
 #automations-view .builder .landing { border: 2px dashed var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
 #automations-view[data-dragging], #automations-view[data-dragging] * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
@@ -481,7 +544,8 @@
 #automations-view .builder .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; font-size: 13px; }
 #automations-view .builder .panel-top { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
 #automations-view .builder .panel h2 { font-size: 16px; }
-#automations-view .builder .panel > label:not(.check), #automations-view .builder .panel .pair > label, #automations-view .builder .looks > label { display: grid; gap: 5px; font-weight: 500; }
+#automations-view .builder .panel-top .link:not(:hover) { text-decoration: none; }
+#automations-view .builder .panel > label:not(.check), #automations-view .builder .panel .pair > label, #automations-view .builder :is(.looks, .opened) > label { display: grid; gap: 5px; font-weight: 500; }
 #automations-view .builder .panel orc-select::part(trigger) { font-size: 13px; min-height: 34px; }
 #automations-view .builder .panel :is(input:not([type=checkbox], [type=radio]), textarea) { font-size: 13px; font-weight: 400; }
 #automations-view .builder .panel > label > textarea { min-height: 90px; line-height: 1.55; resize: vertical; }
@@ -494,20 +558,19 @@
 #automations-view .builder .trace .sent { display: grid; gap: 10px; margin-top: 12px; }
 #automations-view .builder .trace .sent .still { box-shadow: none; background: var(--bg); }
 #automations-view .builder .trace .sent button { cursor: pointer; }
-#automations-view .builder .manage p { margin-top: 8px; }
-#automations-view .builder .manage summary { display: flex; align-items: center; gap: 5px; width: fit-content; }
+#automations-view .builder .trace .sent + .link { margin-top: 10px; }
 #automations-view .builder .check { display: flex; align-items: center; gap: 7px; }
 #automations-view .builder .stage-box { padding: 8px 14px 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 #automations-view .builder .stage-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
 #automations-view .builder .stage-top > button { padding: 4px 10px; }
 #automations-view .builder .views { display: flex; margin-left: -6px; }
 #automations-view .builder .stage-view { display: grid; justify-items: center; gap: 10px; padding-top: 14px; }
+#automations-view .builder .stage-view:first-child { padding-top: 6px; }
 #automations-view .builder .stage-box .output-text { padding-bottom: 0; }
 
 /* The preview is the toast itself, held still. */
-#automations-view :is(.toast-icon, .tone) svg { fill: currentColor; stroke: none; }
+#automations-view .toast-icon svg:not([fill="none"]) { fill: currentColor; stroke: none; }
 #automations-view .still { position: relative; width: min(356px, 100%); opacity: 1; transform: none; transition: none; touch-action: auto; font-variant-numeric: normal; }
-#automations-view .made .still { box-shadow: none; }
 #automations-view .still .toast-description { margin-top: 2px; }
 #automations-view .still .toast-detail { margin-top: 4px; }
 #automations-view .still .toast-close svg { width: 13px; height: 13px; }
@@ -517,96 +580,275 @@
 #automations-view .phone-note p { white-space: pre-line; }
 #automations-view .phone-note img { width: 36px; height: 36px; border-radius: 8px; }
 #automations-view .phone-note .space, #automations-view .bell-note .space { display: flex; justify-content: space-between; gap: 10px; }
+#automations-view .phone-note .space small { flex: none; }
 #automations-view .stage-hint { max-width: 300px; text-align: center; }
 #automations-view .bell-note { width: min(356px, 100%); font-size: 13px; line-height: 1.45; }
 #automations-view .bell-note .toast-parts > p { margin-top: 3px; font-size: inherit; color: var(--text); }
 #automations-view .bell-note .toast-parts > p:first-child { font-weight: 600; color: var(--heading); }
 
-#automations-view .builder .part { display: grid; grid-template-columns: 74px minmax(0, 1fr) 24px; gap: 6px; align-items: start; }
+#automations-view .builder .parts { padding-right: 30px; }
+#automations-view .builder .part { position: relative; display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; align-items: start; }
 #automations-view .builder :is(.part, .landing) + :is(.part, .landing) { margin-top: 8px; }
 #automations-view .builder .parts .landing { height: 38px; border-radius: 8px; }
 #automations-view .builder .part[data-held] { display: none; }
 :is(#automations-view .builder, .automations-held) .part-row { display: flex; align-items: center; gap: 2px; height: 36px; cursor: grab; user-select: none; -webkit-user-select: none; }
-#automations-view .builder .part.first .part-row { padding-left: 22px; cursor: default; }
+#automations-view .builder .part-row .grip { position: absolute; left: -22px; }
+#automations-view .builder .part.first .part-row { cursor: default; }
 .automations-held .part-name { font-size: 13px; font-weight: 500; }
 #automations-view .builder .part-name { font-weight: 500; }
 #automations-view .builder .part-body { display: grid; gap: 6px; min-width: 0; }
-#automations-view .builder .part-body .pair { gap: 6px; }
-#automations-view .builder .part-off { width: 24px; height: 36px; padding: 0; background: none; border: 0; color: var(--muted-strong); }
+#automations-view .builder .part-off { position: absolute; right: -30px; top: 0; width: 24px; height: 36px; padding: 0; background: none; border: 0; color: var(--muted-strong); }
 #automations-view .builder .part-off:hover { color: var(--red-text); }
 #automations-view .builder .part-off svg { width: 14px; height: 14px; }
-#automations-view .builder :is(.add-parts, .give) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-#automations-view .builder .add-parts { padding-left: 80px; margin-top: -4px; }
-#automations-view .builder .add-parts button { padding: 4px 10px 4px 7px; border-style: dashed; background: none; cursor: grab; }
-#automations-view .builder .add-parts svg { width: 13px; height: 13px; }
+#automations-view .builder .add-part { justify-self: start; margin: -6px 0 0 70px; }
+#automations-view .builder .add-part::part(trigger) { min-height: 30px; padding: 4px 11px 4px 9px; border: 1px dashed var(--control-border); border-radius: 8px; background: none; color: var(--heading); font-size: 12px; }
+#automations-view .builder .add-part svg { width: 13px; height: 13px; margin-right: 5px; stroke-width: 2.2; }
+/* One line that says how something is set, and opens to change it. */
+#automations-view .builder .opens { min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
+#automations-view .builder .opens > summary { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; }
+#automations-view .builder .opens > summary .fold { margin-left: auto; transform: none; }
+#automations-view .builder .opens[open] > summary .fold { transform: rotate(180deg); }
+#automations-view .builder .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-strong); }
+#automations-view .builder .said b { margin-right: 8px; color: var(--heading); font-weight: 500; }
+#automations-view .builder .said mark i { display: none; }
+#automations-view .builder .opened { display: grid; gap: 6px; padding: 4px 10px 10px; }
+#automations-view .builder .last-part { display: grid; gap: 12px; padding: 16px 30px 0 0; border-top: 1px solid var(--border); }
+#automations-view .builder .give { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#automations-view .builder .give[hidden] { display: none; }
 #automations-view .builder .give small { margin-right: 2px; }
 #automations-view .builder .give button { padding: 2px 8px; border: 0; border-radius: 6px; font-size: 12px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 #automations-view .builder .give button:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 #automations-view .builder .labelled { display: grid; gap: 5px; font-weight: 500; }
+/* What goes into a tool of an MCP server, each input with what that server says of it. */
+#automations-view .builder .labelled small { margin-left: 3px; font-weight: 400; }
+#automations-view .builder [data-inputs] { display: grid; gap: 14px; }
+#automations-view .builder :is([data-inputs], [data-tool-note]):empty { display: none; }
+#automations-view .builder .more .labelled + .labelled { margin-top: 12px; }
 
 /* The words are drawn under a clear text box, so a field from an earlier block
    reads as a chip while the box stays a plain one. Both must wrap alike. */
 #automations-view .builder .fill { display: grid; min-width: 0; border-radius: 8px; background: var(--bg); font-weight: 400; }
 #automations-view .builder .fill > :is(.ink, textarea) { grid-area: 1/1; box-sizing: border-box; width: 100%; min-width: 0; min-height: 0; margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13px; line-height: 20px; letter-spacing: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
-#automations-view .builder .labelled .fill > :is(.ink, textarea) { min-height: 76px; }
+#automations-view .builder :is(.labelled:not(.small), .part-body.tall) .fill > :is(.ink, textarea) { min-height: 76px; }
 #automations-view .builder .fill .ink { border-color: transparent; color: var(--heading); }
 #automations-view .builder .fill textarea { resize: none; overflow: hidden; background: none; color: transparent; -webkit-text-fill-color: transparent; }
 #automations-view .builder .fill textarea::placeholder { -webkit-text-fill-color: var(--placeholder); }
-#automations-view .builder .fill mark { border-radius: 4px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-#automations-view .builder .fill mark.lost { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
+#automations-view .builder :is(.fill, .said) mark { border-radius: 4px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+#automations-view .builder :is(.fill, .said) mark.lost { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
 #automations-view .builder .fill mark i { opacity: 0; font-style: normal; }
 @media (forced-colors: active) {
   #automations-view .builder .fill .ink { visibility: hidden; }
   #automations-view .builder .fill textarea { color: CanvasText; -webkit-text-fill-color: CanvasText; }
 }
-#automations-view .builder .looks { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
-#automations-view .builder .looks fieldset { display: flex; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
-#automations-view .builder .looks legend { padding: 0; margin-bottom: 5px; font-weight: 500; }
-#automations-view .builder .tone { position: relative; cursor: pointer; }
-#automations-view .builder .tone input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-#automations-view .builder .tone span { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 8px; color: var(--accent); }
-#automations-view .builder .tone.success span { color: var(--green); }
-#automations-view .builder .tone.error span { color: var(--red); }
-#automations-view .builder .tone input:checked + span { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-#automations-view .builder .tone input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+#automations-view .builder .looks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 
-#automations-view:where(:not([data-under~="1080"])) .builder .bench { grid-template-columns: 168px minmax(0, 1fr); gap: 28px; }
-#automations-view:where(:not([data-under~="1080"])) .builder .flow { column-gap: 28px; }
-/* Narrower, the panel keeps the toast's real 356px and the rest gives way. */
-#automations-view:where([data-under~="900"]) .builder .bench { grid-template-columns: 134px minmax(0, 1fr); gap: 14px; }
-#automations-view:where([data-under~="900"]) .builder .flow { grid-template-columns: minmax(0, 1fr) 388px; column-gap: 14px; }
-#automations-view:where([data-under~="900"]) .builder .part-body .pair { grid-template-columns: minmax(0, 1fr); }
-#automations-view:where([data-under~="800"]) .builder .bench { grid-template-columns: minmax(0, 1fr); }
-#automations-view:where([data-under~="800"]) .builder .shelf { order: 1; position: static; }
-#automations-view:where([data-under~="800"]) .builder .shelf section { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-#automations-view:where([data-under~="800"]) .builder .shelf h3 { width: 56px; }
-#automations-view:where([data-under~="660"]) > .builder { padding-inline: 12px; }
-#automations-view:where([data-under~="660"]) .builder .flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
-#automations-view:where([data-under~="660"]) .builder .flow > .panel { grid-column: 1; grid-row: auto; position: static; padding: 14px 0 4px; }
-#automations-view:where([data-under~="660"]) .builder .shelf h3 { width: 100%; }
-/* The picked block is right above, so its name isn't said twice. */
-#automations-view:where([data-under~="660"]) .builder .panel-top h2 { display: none; }
-#automations-view:where([data-under~="660"]) .builder .panel-top:not(:has(.link)) { display: none; }
-#automations-view:where([data-under~="660"]) .builder .panel-top { justify-content: end; min-height: 0; margin-bottom: -6px; }
-#automations-view:where([data-under~="660"]) .builder .shelf { margin-top: 14px; padding-top: 18px; border-top: 1px solid var(--border); }
+/* Narrower, the panel opens under its step, which is right above, so its name isn't said twice. */
+#automations-view:where([data-under~="760"]) .builder .flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+#automations-view:where([data-under~="760"]) .builder .flow > .panel { grid-column: 1; grid-row: auto; position: static; padding: 14px 0 4px; }
+#automations-view:where([data-under~="760"]) .builder .panel-top h2 { display: none; }
+#automations-view:where([data-under~="760"]) .builder .panel-top:not(:has(.link)) { display: none; }
+#automations-view:where([data-under~="760"]) .builder .panel-top { justify-content: end; min-height: 0; margin-bottom: -6px; }
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  #automations-view:where([data-under~="600"]) .builder .buttons { width: 100%; justify-content: space-between; }
+  #automations-view:where([data-under~="600"]) .builder .identity { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  #automations-view .builder :is(.back, .on, .buttons > button, .add-step) { min-height: 44px; }
+  #automations-view .builder .identity orc-select::part(trigger) { min-height: 44px; }
+  #automations-view .builder .identity input[type=text] { min-height: 44px; font-size: 16px; }
+  #automations-view .builder .panel .fill > :is(.ink, textarea) { font-size: 16px; line-height: 22px; }
+}
 @media (max-width: 540px) {
-  #automations-view > .builder .fill > :is(.ink, textarea) { font-size: 16px; line-height: 22px; }
   #automations-view > .builder .pair { grid-template-columns: minmax(0, 1fr); }
   #automations-view .builder .identity { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  #automations-view .builder .looks { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  #automations-view .builder .looks fieldset { grid-column: 1/-1; }
+  #automations-view > .builder { padding-inline: 12px; }
+  #automations-view .builder .rename { font-size: 20px; }
+  #automations-view .builder .looks { grid-template-columns: minmax(0, 1fr); }
 }
 /* A finger's size for everything that is pressed. The parts' words line up with their grip and cross. */
 @media (max-width: 540px), (pointer: coarse) {
   #automations-view .builder .panel orc-select::part(trigger) { min-height: 44px; }
-  #automations-view .builder .back { min-height: 44px; }
   #automations-view .builder .panel .check { min-height: 44px; }
   :is(#automations-view .builder, .automations-held) .grip { width: 32px; height: 44px; }
+  #automations-view .builder .flow > :is(.block, .adding, .landing):not(:first-child) { margin-top: 28px; }
+  #automations-view .builder .block:not(:first-child)::before { top: -29px; height: 28px; }
+  #automations-view .builder .add-here { height: 28px; }
+  #automations-view .builder .add-here button { opacity: 1; }
+  #automations-view .builder .add-here button::after { content: ""; position: absolute; inset: -11px; }
+  #automations-view .builder :is(.kinds button, .group, .opens > summary) { min-height: 44px; }
+  #automations-view .builder .more-menu::part(trigger) { width: 44px; height: 44px; }
+  #automations-view .builder :is(.add-part, .runs orc-select)::part(trigger) { min-height: 44px; }
+  #automations-view .builder .give button { min-height: 36px; padding-inline: 12px; }
+  #automations-view .builder .parts { padding-right: 0; }
   #automations-view .builder .part { grid-template-columns: 88px minmax(0, 1fr) 44px; gap: 2px; }
   #automations-view .builder .part-row { height: 44px; }
+  #automations-view .builder .part-row .grip { position: static; }
   #automations-view .builder .part.first .part-row { padding-left: 34px; }
-  #automations-view .builder .part-off { width: 44px; height: 44px; }
+  #automations-view .builder .part-off { position: static; width: 44px; height: 44px; }
+  #automations-view .builder .add-part { margin-left: 90px; }
+  #automations-view .builder .last-part { padding-right: 0; }
   #automations-view .builder .fill > :is(.ink, textarea) { min-height: 44px; padding-block: 10px; }
-  #automations-view .builder .add-parts { padding-left: 90px; }
-  #automations-view .builder .tone span { width: 44px; height: 44px; }
 }
+
+/* A service's own mark keeps its own colours. */
+:is(#automations-view, .automations-held) svg[data-solid] { fill: currentColor; stroke: none; }
+:is(#automations-view .builder, .automations-held) .cell:has([data-solid]) svg { width: 15px; height: 15px; }
+#automations-view .builder .kinds .cell:has([data-solid]) svg { width: 13px; height: 13px; }
+
+/* A post as it will read where it goes. */
+#automations-view .builder .stage-view:has(.in-slack, .in-app) { justify-items: stretch; }
+#automations-view :is(.in-slack, .in-app) { display: grid; gap: 10px; }
+#automations-view .in-app { font-size: 14px; }
+#automations-view .ticket { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+/* A card has a box of its own around the words. */
+#automations-view .post-card .ticket { padding: 0; border: 0; background: none; }
+#automations-view .post-card .ticket > .post-sets { margin-top: 2px; }
+#automations-view .room { font-weight: 600; color: var(--heading); }
+#automations-view .slack-note { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; font-size: 14px; }
+#automations-view .slack-note .face { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: var(--chip); color: var(--heading); font-size: 12px; font-weight: 600; }
+#automations-view .slack-note .who { display: flex; align-items: baseline; gap: 8px; }
+#automations-view .slack-note .toast-message { margin-top: 4px; }
+#automations-view .replies { display: flex; align-items: center; gap: 10px; }
+#automations-view .replies::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+/* A post while it waits for a press and once it has gone: in its panel, in All runs and in the list. */
+#automations-view .held > .dot { width: 7px; height: 7px; }
+#automations-view .line.held { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+#automations-view :is(.line, .result).held { color: var(--gate); }
+#automations-view .post-card { position: relative; z-index: 1; display: grid; gap: 8px; }
+#automations-view .post-card .line:not(.held) { display: flex; gap: 6px; }
+#automations-view .post-card .line:not(.held) svg { width: 13px; height: 13px; margin-top: 4px; stroke-width: 2.4; }
+#automations-view .post-card .line svg:where(:not(.bad *, .quiet *)) { color: var(--green); }
+#automations-view .post-card .line.bad { color: var(--red-text); }
+#automations-view .post-card .line.quiet { color: var(--muted-strong); }
+#automations-view .post-card .toast-message { margin-top: 0; font-size: 13px; }
+#automations-view .post-card .toast-message:not([contenteditable]) { cursor: default; }
+#automations-view .post-card .in-app .toast-message { font-size: 14px; }
+#automations-view .post-card .slack-note .toast-message { margin-top: 4px; font-size: 14px; }
+#automations-view .post-card .toast-actions { align-items: center; margin: 0; }
+#automations-view .post-card .toast-actions small { margin-left: 2px; }
+
+/* What to do first when a block's service isn't connected. */
+:is(#automations-view .builder, .share-dialog) .connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+
+/* A banner above the prompt (banner.js). Every colour is a theme's own, and a
+   theme can dress it further with the --banner-* tokens. */
+.nc-top, .nc-banner-still { container: banner / inline-size; }
+.nc-top { width: 100%; max-width: 820px; margin-inline: auto; }
+#new-view[data-evals] .nc-top { display: none; }
+.nc-top:not(:empty) + .nc-startbar { padding-top: 40px; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) { .nc-top:not(:empty) + .nc-startbar { padding-top: 28px; } }
+#automations-view .nc-banner-still { width: 100%; }
+.nc-banner {
+  position: relative; isolation: isolate; margin-top: 36px; padding: 26px 28px 24px;
+  border: 1px solid var(--banner-border, color-mix(in srgb, var(--orange) 45%, transparent)); border-radius: var(--banner-radius, var(--composer-radius));
+  background: var(--banner-bg, color-mix(in srgb, var(--orange) 15%, var(--panel)));
+}
+.nc-banner + .nc-banner { margin-top: 12px; }
+.nc-banner-art { position: absolute; z-index: -1; inset: 0; overflow: hidden; border-radius: calc(var(--banner-radius, var(--composer-radius)) - 1px); }
+.nc-banner-art svg { position: absolute; right: 0; bottom: 0; width: min(384px, 100% - 436px); height: 64px; }
+.nc-banner-art .far { stop-color: var(--banner-wave, var(--accent)); }
+.nc-banner-art .near { stop-color: color-mix(in srgb, var(--banner-wave, var(--accent)) 76%, var(--panel)); }
+.nc-banner-ring { position: absolute; z-index: -1; right: 34px; top: -24px; width: 206px; height: 206px; }
+.nc-banner-ring .rope { stroke: var(--heading); stroke-width: 4; stroke-linecap: round; }
+.nc-banner-ring :is(.ring, .bands) { stroke: var(--banner-ring, light-dark(color-mix(in srgb, var(--orange) 40%, #ff8a3c), var(--orange))); stroke-width: 48; }
+.nc-banner-ring .bands { stroke: var(--banner-band, light-dark(var(--panel), var(--heading))); stroke-dasharray: 30 76.814; stroke-dashoffset: -38.4; }
+.nc-banner-ring .shine { stroke: #fff; stroke-opacity: .2; stroke-width: 7; stroke-linecap: round; stroke-dasharray: 118 400; stroke-dashoffset: -262; }
+.nc-banner-ring .shade { stroke: #000; stroke-opacity: .16; stroke-width: 10; }
+.nc-banner-words { max-width: 520px; }
+.nc-banner:not(:has(.nc-banner-ring)) .nc-banner-words { max-width: none; }
+.nc-banner h3 { margin: 0; color: var(--heading); font-size: 24px; font-weight: 600; line-height: 1.25; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; }
+.nc-banner :is(p, blockquote) { margin: 6px 0 0; color: var(--text); font-size: 15px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.nc-banner blockquote { padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.nc-banner .nc-banner-hours { margin-top: 2px; color: var(--muted-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
+.nc-banner a { color: var(--heading); text-underline-offset: 3px; }
+.nc-banner a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.nc-banner-do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
+.nc-banner-do orc-button[variant=ghost]::part(button) { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.nc-banner-tick { display: inline-flex; align-items: center; gap: 6px; padding-right: 6px; color: var(--heading); font-size: 13px; }
+.nc-banner-tick svg { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--green-text); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* Everything it asked for is done: one line, until its hours are over. */
+.nc-banner.is-done { padding: 10px 12px 10px 18px; }
+.nc-banner.is-done .nc-banner-words { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; max-width: none; }
+.nc-banner.is-done h3 { font-size: 14px; letter-spacing: 0; }
+.nc-banner.is-done .nc-banner-do { flex: 1; margin: 0; }
+.nc-banner.is-done .nc-banner-hide { margin-left: auto; }
+@container banner (max-width: 700px) {
+  .nc-banner { padding: 20px 18px 18px; }
+  .nc-banner-art { display: none; }
+  .nc-banner-ring { right: 12px; top: -22px; width: 96px; height: 96px; }
+  .nc-banner h3 { font-size: 20px; }
+  .nc-banner:has(.nc-banner-ring) h3 { max-width: 13ch; }
+}
+/* The lifebuoy hangs from the top edge, so a banner with few words is still tall enough for it. */
+@container banner (min-width: 700.02px) {
+  .nc-banner:has(.nc-banner-ring) { box-sizing: border-box; display: flex; align-items: center; min-height: 184px; }
+}
+/* On a phone it starts a row of its own, so its label lines up with the words above. */
+@container banner (max-width: 430px) { .nc-banner:not(.is-done) .nc-banner-hide { margin-left: -13px; } }
+
+/* The Set header window (slack-header.js). */
+.slack-header-dialog { --orc-dialog-max-width: 560px; }
+.slack-header, .slack-header-compare { display: grid; gap: 16px; }
+.slack-header { color: var(--text); font-size: 14px; line-height: 1.5; }
+.slack-header p { margin: 0; }
+.slack-header strong { color: var(--heading); font-weight: 600; }
+.slack-header a { color: var(--accent-text); text-underline-offset: 3px; }
+.slack-header a:focus-visible, .slack-header-hours input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.slack-header code { padding: 1px 4px; border-radius: 4px; background: var(--code); font: 400 12.5px/1.5 var(--orc-font-mono, monospace); }
+.slack-header-hours { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.slack-header-hours label { display: inline-flex; align-items: center; gap: 8px; }
+.slack-header-hours input { box-sizing: border-box; width: 68px; padding: 7px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--heading); font: 400 13px/1.25 var(--orc-font-sans); font-variant-numeric: tabular-nums; }
+.slack-header-hours input[aria-invalid=true] { border-color: var(--red); }
+.slack-header-box h3 { margin: 0 0 6px; color: var(--heading); font-size: 13px; font-weight: 600; }
+.slack-header-lines { display: grid; gap: 2px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.slack-header-lines p { padding: 3px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+.slack-header-lines .gone { background: color-mix(in srgb, var(--red) 13%, transparent); }
+.slack-header-lines .new { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--heading); }
+.slack-header-lines .who { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 20%, transparent); color: color-mix(in srgb, var(--accent-text) 40%, var(--heading)); }
+.slack-header-lines .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.slack-header-small { color: var(--muted-strong); font-size: 13px; }
+.slack-header-note { margin: 16px 0 0; color: var(--heading); font-size: 14px; }
+.slack-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (pointer: coarse) { .slack-header-hours input { min-height: 44px; font-size: 16px; } }
+
+/* Giving automations to somebody (share.js) and taking them in (offer.js). */
+.share-dialog { --orc-dialog-max-width: 560px; }
+.share { display: grid; gap: 16px; color: var(--text); font-size: 14px; line-height: 1.5; }
+.share :is(p, ul) { margin: 0; }
+.share strong { color: var(--heading); font-weight: 600; overflow-wrap: anywhere; }
+.share :is(small, .share-small) { color: var(--muted-strong); font-size: 13px; }
+.share a { color: var(--accent-text); text-underline-offset: 3px; }
+.share :is(a, summary, input, pre):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.share-rows { display: grid; gap: 8px; padding: 0; list-style: none; }
+.share-rows li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.share-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.share-group legend { padding: 0 0 6px; color: var(--heading); font-weight: 600; }
+.share-group > [data-rules], .share-needs { display: grid; gap: 8px; }
+.share-needs:empty { display: none; }
+.share-tick { display: flex; gap: 9px; align-items: start; cursor: pointer; }
+.share-tick:has(:disabled) { cursor: default; }
+.share-tick input { flex: none; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+.share-tick span { min-width: 0; overflow-wrap: anywhere; }
+.share-tick small { display: block; }
+.share-questions { display: grid; gap: 14px; }
+.share-question { display: grid; gap: 5px; }
+.share-question label { color: var(--heading); font-weight: 500; }
+.share-question input { box-sizing: border-box; width: 100%; padding: 8px 11px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--heading); font: 400 14px/1.4 var(--orc-font-sans); }
+.share-clean { display: grid; justify-items: start; gap: 10px; padding-left: 24px; }
+.share-page { box-sizing: border-box; width: 100%; height: 320px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.share-still { color: var(--red-text); }
+.share-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.share-look { max-height: 140px; padding-left: 20px; overflow: auto; overflow-wrap: anywhere; }
+.share-words summary { display: flex; align-items: center; gap: 6px; width: fit-content; color: var(--accent-text); cursor: pointer; list-style: none; }
+.share-words summary::-webkit-details-marker { display: none; }
+.share-words .fold { display: inline-flex; transform: rotate(-90deg); }
+.share-words[open] .fold { transform: none; }
+.share-words .fold svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.share-words ul { display: grid; gap: 8px; max-height: 260px; margin-top: 10px; padding: 12px; overflow: auto; list-style: none; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 13px; }
+.share-words li { white-space: pre-line; overflow-wrap: anywhere; }
+.share-words h4 { margin: 12px 0 0; color: var(--heading); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.share-words pre { box-sizing: border-box; max-height: 260px; margin: 8px 0 0; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: 400 12px/1.5 var(--orc-font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.share-note { margin: 16px 0 0; color: var(--heading); font-size: 14px; }
+.share-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (pointer: coarse) { .share-question input { min-height: 44px; font-size: 16px; } .share-tick { min-height: 44px; } }

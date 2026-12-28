@@ -3,12 +3,15 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 import local_review
+import review_provider
 
 
 def main():
@@ -23,14 +26,36 @@ def main():
     init.add_argument("--ticket-file", type=Path, help="the ticket the PR implements")
     init.add_argument("--title")
     init.add_argument("--pr", help="the GitHub pull request URL under review")
-    for name in ("scope", "publish", "close", "round"):
+    for name in ("scope", "publish", "close", "round", "evaluate", "topics"):
         command = commands.add_parser(name)
         command.add_argument("--run-dir", type=Path, required=True)
+        if name == "evaluate":
+            command.add_argument("--build", action="store_true")
+            command.add_argument("--provider")
+        if name == "topics":
+            command.add_argument("--provider", required=True)
         if name == "publish":
             command.add_argument("--input", type=Path, required=True)
         if name == "close":
             command.add_argument("--digest")
     args = parser.parse_args()
+    if args.command in ("evaluate", "topics"):
+        # Direct CLI invocations must give plugins the same environment as managed checks.
+        env = review_provider.reviewer_environment()
+        os.environ.clear()
+        os.environ.update(env)
+        # Only the CLI writes to these non-inheritable copies. Children and exit handlers
+        # keep the sink for the lifetime of this dedicated reviewer process.
+        with os.fdopen(os.dup(1), "w", encoding=sys.stdout.encoding, errors=sys.stdout.errors) as output, \
+                os.fdopen(os.dup(2), "w", encoding=sys.stderr.encoding, errors=sys.stderr.errors) as errors, \
+                open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+            return execute(args, output, errors)
+    return execute(args, sys.stdout, sys.stderr)
+
+
+def execute(args, output, errors):
     try:
         if args.command == "init":
             run_dir = args.run_dir or Path.home() / ".orc/runs" / (
@@ -41,22 +66,30 @@ def main():
             result = local_review.initialize(
                 run_dir, args.repo, args.harness, args.base, requirements, args.title,
                 ticket, args.pr)
-            result = {"runDir": str(run_dir.resolve()), "meta": result}
+            result = review_provider.at_start(run_dir, {"runDir": str(run_dir.resolve()), "meta": result})
+        elif args.command == "topics":
+            result = review_provider.rank_topics(args.run_dir, args.provider, json.load(sys.stdin))
+        elif args.command == "evaluate":
+            if args.build:
+                return review_provider.build_check(args.run_dir, args.provider, output)
+            result = review_provider.evaluate(args.run_dir, expected=args.provider)
         elif args.command == "scope":
             meta = local_review.active_meta(args.run_dir)
             result, _patches, _new = local_review.scope(meta["repoPath"], meta["review"]["baseRef"])
         elif args.command == "publish":
             result = local_review.publish(args.run_dir, json.loads(args.input.read_text()))
         elif args.command == "round":
-            result = local_review.start_round(args.run_dir)
+            result = review_provider.at_start(args.run_dir, dict(local_review.start_round(args.run_dir)))
         else:
             result = local_review.close(args.run_dir, args.digest)
     except (local_review.ReviewError, OSError, ValueError) as exc:
-        print("orc-local-review: " + str(exc), file=sys.stderr)
+        print("orc-local-review: " + str(exc), file=errors)
         return 1
-    print(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2), file=output)
     return 0
 
 
 if __name__ == "__main__":
+    # A review that is stopped also stops the reviewer it started, which runs in a session of its own.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     sys.exit(main())

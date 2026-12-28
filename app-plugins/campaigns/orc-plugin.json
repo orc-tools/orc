@@ -2,8 +2,8 @@
   "apiVersion": 3,
   "id": "campaigns",
   "name": "Projects",
-  "version": "3.0.0",
-  "description": "Part of Orc. Lists every repository you work in with its features, deadlines and runs, and keeps project memory: preferences saved locally from chat corrections, with pinned ones plus up to three relevant ones sent to the agent per run.",
+  "version": "4.0.0",
+  "description": "Part of Orc. Gives every repository you work in a page of its own, designed by an agent you pick, with its features, deadlines, runs and your team's Linear sprint.",
   "required": true,
   "icon": "icon.png",
   "contributes": {
@@ -12,10 +12,11 @@
     "turnPolicy": "turn_policy.py",
     "commands": {
       "orc-campaign": "orc-campaign",
-      "orc-remember": "orc-remember"
+      "orc-project": "orc-project"
     },
     "skills": [
-      "skills/campaigns"
+      "skills/campaigns",
+      "skills/project-pages"
     ]
   }
 }

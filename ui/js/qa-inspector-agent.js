@@ -12,9 +12,14 @@
 // exists only in this world. The showcase and tests, which show the app in a
 // plain frame, set `__orcInspectorFrame` before running this file, and then
 // both go through postMessage with the QA window above the frame.
+//
+// js/measure-gaps.js and js/element-facts.js run just before this file, and
+// their functions are its globals.
 (() => {
   'use strict';
   if (globalThis.__orcInspector) return;
+  // eslint-disable-next-line no-undef
+  const facts = { clipText, nameOf, rulesFor, shortName, tagOf, uniqueSelector };
 
   const viaParent = globalThis.__orcInspectorFrame === true && window.parent !== window;
   const send = message => {
@@ -44,21 +49,19 @@
   }
 
   const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
-  const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
-  const tagOf = element => element.localName || element.nodeName.toLowerCase();
 
   // One element as the tree shows it: its tag, attributes, short text and how
   // many elements it holds.
   function summary(element) {
     const attrs = [];
-    for (const attr of Array.from(element.attributes || []).slice(0, 12)) attrs.push([attr.name, clip(attr.value, 120)]);
+    for (const attr of Array.from(element.attributes || []).slice(0, 12)) attrs.push([attr.name, facts.clipText(attr.value, 120)]);
     const children = element.children ? element.children.length : 0;
     let text = null;
     if (!children) {
       const own = (element.textContent || '').replace(/\s+/g, ' ').trim();
-      if (own) text = clip(own, 80);
+      if (own) text = facts.clipText(own, 80);
     }
-    return { node: idOf(element), tag: tagOf(element), attrs, text, childCount: children, empty: VOID.has(tagOf(element)) };
+    return { node: idOf(element), tag: facts.tagOf(element), attrs, text, childCount: children, empty: VOID.has(facts.tagOf(element)) };
   }
 
   const childSummaries = element => Array.from(element.children || [], summary);
@@ -67,52 +70,6 @@
     const chain = [];
     for (let at = element; at && at.nodeType === 1; at = at.parentElement) chain.unshift(at);
     return chain;
-  }
-
-  // The short name a label or the path bar shows: tag, id and up to three classes.
-  function shortName(element) {
-    let name = tagOf(element);
-    if (element.id) name += '#' + element.id;
-    const classes = Array.from(element.classList || []).slice(0, 3);
-    if (classes.length) name += '.' + classes.join('.');
-    return name;
-  }
-
-  // A selector that finds this element and no other, as short as the page allows.
-  function uniqueSelector(element) {
-    const unique = selector => {
-      try { return document.querySelectorAll(selector).length === 1 && document.querySelector(selector) === element; } catch { return false; }
-    };
-    if (element.id && unique('#' + CSS.escape(element.id))) return '#' + CSS.escape(element.id);
-    for (const attr of ['data-testid', 'data-test', 'data-qa', 'data-action', 'name', 'aria-label']) {
-      const value = element.getAttribute?.(attr);
-      if (value && value.length <= 80) {
-        const selector = `${tagOf(element)}[${attr}="${CSS.escape(value)}"]`;
-        if (unique(selector)) return selector;
-      }
-    }
-    const parts = [];
-    for (let at = element; at && at.nodeType === 1 && at !== document.documentElement; at = at.parentElement) {
-      let part = tagOf(at);
-      if (at.id && unique('#' + CSS.escape(at.id))) {
-        parts.unshift('#' + CSS.escape(at.id));
-        break;
-      }
-      const classes = Array.from(at.classList || []).slice(0, 3).map(name => '.' + CSS.escape(name)).join('');
-      part += classes;
-      // The classes alone may already single it out; a position only when not.
-      const plain = [part, ...parts].join(' > ');
-      if (unique(plain)) return plain;
-      const parent = at.parentElement;
-      if (parent) {
-        const same = Array.from(parent.children).filter(child => child.localName === at.localName);
-        if (same.length > 1) part += `:nth-of-type(${same.indexOf(at) + 1})`;
-      }
-      parts.unshift(part);
-      const selector = parts.join(' > ');
-      if (unique(selector)) return selector;
-    }
-    return parts.join(' > ') || tagOf(element);
   }
 
   // ---------- colours, names and roles ----------
@@ -185,27 +142,7 @@
   function roleOf(element) {
     const explicit = element.getAttribute('role');
     if (explicit) return explicit.split(/\s+/)[0];
-    return ROLES[tagOf(element)]?.(element) || null;
-  }
-
-  function nameOf(element) {
-    const label = element.getAttribute('aria-label');
-    if (label?.trim()) return clip(label.trim(), 80);
-    const labelledBy = element.getAttribute('aria-labelledby');
-    if (labelledBy) {
-      const text = labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' ').replace(/\s+/g, ' ').trim();
-      if (text) return clip(text, 80);
-    }
-    if (element.id && element.labels?.length) {
-      const text = Array.from(element.labels, node => node.textContent).join(' ').replace(/\s+/g, ' ').trim();
-      if (text) return clip(text, 80);
-    }
-    for (const attr of ['alt', 'title', 'placeholder']) {
-      const value = element.getAttribute(attr);
-      if (value?.trim()) return clip(value.trim(), 80);
-    }
-    const text = (element.innerText ?? element.textContent ?? '').replace(/\s+/g, ' ').trim();
-    return text ? clip(text, 80) : null;
+    return ROLES[facts.tagOf(element)]?.(element) || null;
   }
 
   function focusable(element) {
@@ -239,126 +176,16 @@
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
     const family = style.fontFamily.split(',')[0].replace(/["']/g, '').trim();
     return {
-      node: idOf(element), name: shortName(element),
+      node: idOf(element), name: facts.shortName(element),
       width: round(rect.width), height: round(rect.height),
       color: color ? hex(color) : null, background: hex(back), gradient: backs.length > 1,
       font: `${weight} ${round(size)}px ${family}`,
       contrast: ratio, contrastPasses: ratio == null ? null : ratio >= (large ? 3 : 4.5),
-      label: nameOf(element), role: roleOf(element), focusable: focusable(element),
+      label: facts.nameOf(element), role: roleOf(element), focusable: focusable(element),
     };
   }
 
   // ---------- styles ----------
-
-  // Specificity as [ids, classes, types] of one simple selector list item.
-  function specificity(selector) {
-    let text = selector.replace(/:(?:not|is|has)\(([^)]*)\)/g, ' $1 ').replace(/:where\([^)]*\)/g, '');
-    const count = regex => { const found = text.match(regex); text = text.replace(regex, ' '); return found ? found.length : 0; };
-    const ids_ = count(/#[\w-]+/g);
-    const classes = count(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+(?:\([^)]*\))?/g);
-    const types = count(/::?[\w-]+|(?:^|[\s>+~(])[a-zA-Z][\w-]*/g);
-    return [ids_, classes, types];
-  }
-  const compareSpec = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-
-  function splitTop(text, separator) {
-    const parts = [];
-    let depth = 0, quote = null, start = 0;
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index];
-      if (quote) { if (char === quote && text[index - 1] !== '\\') quote = null; continue; }
-      if (char === '"' || char === "'") quote = char;
-      else if (char === '(' || char === '[') depth++;
-      else if (char === ')' || char === ']') depth--;
-      else if (char === separator && depth === 0) { parts.push(text.slice(start, index)); start = index + 1; }
-    }
-    parts.push(text.slice(start));
-    return parts.map(part => part.trim()).filter(Boolean);
-  }
-
-  function declarations(style) {
-    return splitTop(style.cssText || '', ';').map(item => {
-      const colon = item.indexOf(':');
-      if (colon < 1) return null;
-      let value = item.slice(colon + 1).trim();
-      const important = /!\s*important$/i.test(value);
-      if (important) value = value.replace(/!\s*important$/i, '').trim();
-      return { name: item.slice(0, colon).trim().toLowerCase(), value, important };
-    }).filter(Boolean);
-  }
-
-  const sourceName = sheet => {
-    if (!sheet.href) return 'page <style>';
-    try { return new URL(sheet.href).pathname.split('/').filter(Boolean).pop() || sheet.href; } catch { return sheet.href; }
-  };
-
-  // The rules that apply to an element, most specific first, each declaration
-  // marked when a stronger one wins over it. Another site's stylesheet cannot
-  // be read, so it only counts towards Computed.
-  function rulesFor(element) {
-    const found = [];
-    let order = 0;
-    let unreadable = 0;
-    const visit = (rules, source) => {
-      for (const rule of rules) {
-        order++;
-        if (rule instanceof CSSStyleRule) {
-          let matching = null;
-          for (const selector of splitTop(rule.selectorText || '', ',')) {
-            try {
-              if (element.matches(selector)) {
-                const spec = specificity(selector);
-                if (!matching || compareSpec(spec, matching.spec) > 0) matching = { selector, spec };
-              }
-            } catch {}
-          }
-          if (matching) {
-            const decls = declarations(rule.style);
-            if (decls.length) found.push({ selector: matching.selector, source, spec: matching.spec, order, decls });
-          }
-          if (rule.cssRules?.length) visit(rule.cssRules, source);
-        } else if (rule.cssRules) {
-          if (rule.media && !matchMedia(rule.media.mediaText || 'all').matches) continue;
-          if (typeof CSSSupportsRule !== 'undefined' && rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
-          visit(rule.cssRules, source);
-        }
-      }
-    };
-    for (const sheet of Array.from(document.styleSheets)) {
-      if (sheet.disabled) continue;
-      if (sheet.media?.mediaText && !matchMedia(sheet.media.mediaText).matches) continue;
-      let rules;
-      try { rules = sheet.cssRules; } catch { unreadable++; continue; }
-      visit(rules, sourceName(sheet));
-    }
-    for (const sheet of Array.from(document.adoptedStyleSheets || [])) {
-      try { visit(sheet.cssRules, 'adopted'); } catch {}
-    }
-    found.sort((a, b) => compareSpec(b.spec, a.spec) || b.order - a.order);
-    const inline = element.getAttribute('style') ? declarations(element.style) : [];
-    const list = [{ selector: 'element.style', source: null, inline: true, decls: inline }, ...found];
-    // The winner of each property: important beats normal, then inline, then
-    // specificity, then the later rule.
-    const winner = new Map();
-    const rank = (rule, decl) => [decl.important ? 1 : 0, rule.inline ? 1 : 0, ...(rule.spec || [0, 0, 0]), rule.order || 1e9];
-    const better = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
-    for (const rule of list) {
-      for (const decl of rule.decls) {
-        const current = winner.get(decl.name);
-        if (!current || better(rank(rule, decl), current.rank)) winner.set(decl.name, { decl, rank: rank(rule, decl) });
-      }
-    }
-    return {
-      rules: list.filter(rule => rule.inline || rule.decls.length).slice(0, 40).map(rule => ({
-        selector: clip(rule.selector, 160), source: rule.source, inline: Boolean(rule.inline),
-        decls: rule.decls.slice(0, 60).map(decl => ({
-          name: decl.name, value: clip(decl.value, 200), important: decl.important,
-          overridden: winner.get(decl.name)?.decl !== decl,
-        })),
-      })),
-      unreadable,
-    };
-  }
 
   const COMPUTED = [
     'display', 'position', 'box-sizing', 'width', 'height', 'margin', 'padding', 'border', 'border-radius',
@@ -368,7 +195,7 @@
   ];
   function computedFor(element) {
     const style = getComputedStyle(element);
-    return COMPUTED.map(name => ({ name, value: clip(style.getPropertyValue(name) || '', 200) }))
+    return COMPUTED.map(name => ({ name, value: facts.clipText(style.getPropertyValue(name) || '', 200) }))
       .filter(item => item.value !== '');
   }
 
@@ -388,10 +215,10 @@
     const chain = ancestors(element);
     const children = {};
     for (const at of chain) children[idOf(at)] = childSummaries(at);
-    const styles = rulesFor(element);
+    const styles = facts.rulesFor(element);
     return {
-      node: idOf(element), selector: uniqueSelector(element), tip: tip(element),
-      root: summary(document.documentElement), path: chain.map(at => ({ node: idOf(at), name: shortName(at) })),
+      node: idOf(element), selector: facts.uniqueSelector(element), tip: tip(element),
+      root: summary(document.documentElement), path: chain.map(at => ({ node: idOf(at), name: facts.shortName(at) })),
       children, rules: styles.rules, unreadable: styles.unreadable, computed: computedFor(element), box: boxModel(element),
     };
   }
@@ -438,7 +265,6 @@
   function measure(from, to) {
     const box = element => { const rect = element.getBoundingClientRect(); return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
     const relation = to.contains(from) ? 'inside' : from.contains(to) ? 'around' : null;
-    // js/measure-gaps.js runs just before this file.
     // eslint-disable-next-line no-undef
     return gapLines(box(from), box(to), relation).map(line => ({
       kind: 'line', x1: round(line.x1), y1: round(line.y1), x2: round(line.x2), y2: round(line.y2), label: String(Math.round(line.value)),
@@ -487,7 +313,7 @@
       if (JSON.stringify(placeIn(root, at)) !== JSON.stringify(box)) break;
       layer = layerIds.get(at) || null;
     }
-    return { layer, name: nameOf(element) || shortName(element), box };
+    return { layer, name: facts.nameOf(element) || facts.shortName(element), box };
   }
 
   function postDesign() {
@@ -674,8 +500,8 @@
       state.marked = element;
       refresh();
       send({
-        event: 'annotate', node: idOf(element), selector: uniqueSelector(element), label: nameOf(element),
-        name: shortName(element), rect: rectOf(element.getBoundingClientRect()),
+        event: 'annotate', node: idOf(element), selector: facts.uniqueSelector(element), label: facts.nameOf(element),
+        name: facts.shortName(element), rect: rectOf(element.getBoundingClientRect()),
         page: location.pathname + location.search + location.hash,
       });
     }

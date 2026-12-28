@@ -1,17 +1,17 @@
-import { $, esc, GEAR_ICON, revealRailKey } from './core.js';
-import { downloadPrivatePlugin, formatBytes } from './finder.js';
-import { applyAppPlugins, canOpenPluginSettings, pluginSetup, hubPlugin, mutatePlugins, pluginOn, notePluginChange, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, themeOnlyPlugin } from './app-plugins.js';
+import { isZipFile } from './plugin-drop.js';
+import { checkPluginZip } from './plugin-zip.js';
+import { $, esc, revealRailKey } from './core.js';
+import { checkoutPlugins, downloadPrivatePlugin } from './finder.js';
+import { canOpenPluginSettings, canSwitchPlugin, isPrivatePlugin, pluginSetup, pluginSignIn, hubPlugin, mutatePlugins, pluginOn, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, switchAction, themeOnlyPlugin } from './app-plugins.js';
 import { offeredBy, pluginOffers, reviewPluginOffer } from './connect-offers.js';
-import { cloudAccountStatus, loadCloud } from './connect-status.js';
+import { confirmChange } from './confirm-change.js';
+import { cloudAccountStatus, loadCloud, connectApi, publishCloud } from './connect-status.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
 
 const mounts = new WeakMap();
 // The hub lists tools, a plugin that also ships a theme included. Themes live
 // in Appearance, drawn by ui/js/theme-gallery.js.
 export const pluginSettingsHtml = () => '<section class="settings-card app-plugin-hub" id="app-plugin-settings" data-settings-anchor="plugin-hub" aria-labelledby="app-plugin-title"><h3 id="app-plugin-title" class="settings-label">Plugin hub</h3><p role="status">Loading plugins…</p></section>';
-
-export { mutatePlugins, pluginOn } from './app-plugins.js';
-export const isPrivatePlugin = plugin => Boolean(plugin.private || !plugin.bundled);
 
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const INSTALL_ICON = `<svg ${ICON_ATTRS}><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg>`;
@@ -27,6 +27,7 @@ export const HUB_ICONS = {
   search: '<svg class="app-plugin-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   lock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18Z"/></svg>',
+  check: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   tileTools: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-6 6 6 6 0 0 1-6-6V7Z"/><path d="M12 17v4"/></svg>',
   tileThemes: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5c0-2.2-4-4-9-4Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>',
 };
@@ -42,19 +43,21 @@ export function pluginIconHtml(plugin) {
 export const iconButtonHtml = (action, label, nameId, cls = 'settings-btn-inline') =>
   `<button type="button" class="${cls} app-plugin-icon-btn" data-action="${action}" aria-label="${label}" title="${label}" aria-describedby="${nameId}">${ACTION_ICONS[action]}</button>`;
 
-// Every tool turns on and off with one switch. Turning on a bundled plugin
-// never installed installs it; turning one off disables it and keeps its data.
-// This Mac switches any package; a signed-in paired browser switches only
-// the ones that ship with Orc, which are reviewed with Orc.
-export const canSwitchPlugin = (plugin, state) => Boolean(!plugin.required && !plugin.setupPlugin
-  && (state.canManage ? plugin.installed || plugin.bundled : state.canSwitch && plugin.bundled && !plugin.linked));
+// A package installed from outside Orc exports the copy Orc runs. Orc's own
+// private ones export from the source checkout (`checkout`, from checkoutPlugins).
+// A linked folder is already the person's to share.
+export const canExportPlugin = (plugin, state, checkout) => Boolean(state.canManage && !plugin.linked
+  && (plugin.bundled ? checkout.some(item => item.id === plugin.id) : plugin.installed));
+export const exportButtonHtml = (plugin, name = plugin.name) =>
+  `<button type="button" class="settings-btn-inline app-plugin-icon-btn" data-private-zip="${esc(plugin.id)}" aria-label="Export ${esc(name)}" title="Export ${esc(name)} as a zip into Downloads">${ACTION_ICONS.export}</button>`;
 
+// Turning on a bundled plugin never installed installs it; turning one off
+// disables it and keeps its data.
 export const pluginSwitchHtml = (plugin, label = `Enable ${plugin.name}`) =>
   `<orc-switch class="app-plugin-switch" data-plugin-switch aria-label="${esc(label)}"${pluginOn(plugin) ? ' checked' : ''}></orc-switch>`;
-// The switch's action: off keeps the package and its data.
-export const switchAction = (plugin, on) => (!on ? 'disable' : plugin?.installed ? 'enable' : 'add');
 
-// Settings → Themes files packages under two headings, Private above Public.
+// The plugin hub and the list of themes file packages under two headings,
+// Private above Public.
 // `noun` names what the Private group holds.
 export const pluginGroupHtml = (group, headingId, noun, body) => {
   const [title, subtitle, icon] = group === 'private'
@@ -90,62 +93,6 @@ export function trustChipHtml(plugin) {
   return plugin.trust === 'no-code'
     ? '<orc-chip class="app-plugin-trust" variant="green" title="Styles and pictures only: it cannot run anything.">No code</orc-chip>'
     : '<orc-chip class="app-plugin-trust" variant="yellow" title="Its scene, frontend or backend runs with your permissions. Keep only packages you trust.">Runs code</orc-chip>';
-}
-
-// A plugin zip dropped on the hub, or picked with Install from zip…. Orc
-// checks it and shows what it adds; nothing installs until Install. Only Orc
-// on this Mac offers either: a paired browser cannot install code.
-const ZIP_MAX_BYTES = 50 * 1024 * 1024;
-const ZIP_TOO_BIG = "This zip can't be installed: the zip is over 50 MB.";
-const isZipFile = file => /\.zip$/i.test(file?.name || '');
-
-async function sendPluginZip(action, file, revision) {
-  const query = new URLSearchParams({ action, name: file.name });
-  if (revision !== undefined) query.set('revision', String(revision));
-  const response = await fetch(`/api/app-plugins/zip?${query}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || `Orc could not ${action} the zip (${response.status}).`);
-  return body;
-}
-
-// The confirm screen's body for one checked zip. A refused zip shows what
-// could be read of it, then why it can't be installed.
-function pluginZipPreviewHtml(preview) {
-  const name = preview.name || preview.filename;
-  const versions = preview.previousVersion && preview.version && preview.previousVersion !== preview.version
-    ? `v${esc(preview.previousVersion)} → v${esc(preview.version)}` : preview.version ? `v${esc(preview.version)}` : '';
-  const icon = preview.icon
-    ? `<img class="plugin-zip-icon" src="${esc(preview.icon)}" alt="" width="48" height="48">`
-    : `<span class="plugin-zip-icon plugin-zip-letter" aria-hidden="true">${esc((name || '?').charAt(0).toUpperCase())}</span>`;
-  const origin = [preview.id ? `<code>${esc(preview.id)}</code>` : '', `from ${esc(preview.filename)}`, formatBytes(preview.size)]
-    .filter(Boolean).join(' · ');
-  const adds = (preview.adds || []).map(row => `<li>${esc(row.text)}${row.code?.length
-    ? ` ${row.code.map(item => `<code>${esc(item)}</code>`).join(', ')}` : ''}</li>`).join('');
-  const needs = (preview.requires || []).map(need => `<li>${esc(need.name)} <span class="${need.on ? 'plugin-zip-on' : 'plugin-zip-off'}">· ${
-    need.on ? 'on' : need.installed ? 'off' : 'not added'}</span></li>`).join('');
-  const ready = Boolean(preview.canInstall);
-  return `<div class="plugin-zip-who">${icon}<div class="plugin-zip-ident">
-      <p class="plugin-zip-name"><span data-plugin-zip-name>${esc(name)}</span>${versions ? ` <span class="plugin-zip-version">${versions}</span>` : ''}</p>
-      <p class="plugin-zip-origin">${origin}</p></div></div>
-    ${preview.description ? `<p class="plugin-zip-desc">${esc(preview.description)}</p>` : ''}
-    ${ready && adds ? `<h4 class="plugin-zip-heading">What it adds</h4><ul class="plugin-zip-list">${adds}</ul>` : ''}
-    ${ready && needs ? `<h4 class="plugin-zip-heading">Needs</h4><ul class="plugin-zip-list">${needs}</ul>` : ''}
-    ${ready && preview.trust === 'runs-code' ? '<p class="plugin-zip-warn">This plugin runs its own code with your permissions on this computer. Install it only if you trust where the zip came from.</p>' : ''}
-    <p class="plugin-zip-error" role="alert" data-plugin-zip-error${preview.error ? '' : ' hidden'}>${esc(preview.error || '')}</p>`;
-}
-
-function pluginZipDialog() {
-  let dialog = document.getElementById('plugin-zip-dialog');
-  if (!dialog) {
-    dialog = document.createElement('orc-dialog');
-    dialog.id = 'plugin-zip-dialog';
-    dialog.className = 'plugin-zip-dialog';
-    dialog.setAttribute('heading', 'Install a plugin');
-    document.body.append(dialog);
-  }
-  return dialog;
 }
 
 // A plugin installed from Git remembers its repository, branch and commit. The
@@ -320,8 +267,8 @@ const pluginGitFormHtml = () => `<form class="plugin-git" data-plugin-git-form n
   </form>`;
 
 const PLUGIN_TABS = [
-  { id: 'public', label: 'Public', subtitle: 'Bundled with Orc', icon: HUB_ICONS.globe },
-  { id: 'private', label: 'Private', subtitle: 'Your own and locally installed plugins', icon: HUB_ICONS.lock },
+  { id: 'public', label: 'Public', icon: HUB_ICONS.globe },
+  { id: 'private', label: 'Private', icon: HUB_ICONS.lock },
 ];
 
 function setupHtml(plugin, state) {
@@ -344,46 +291,136 @@ function setupHtml(plugin, state) {
   return `<p class="settings-note">${name} is on. Manage sign-in on the host computer.</p>`;
 }
 
-function pluginRowHtml(plugin, state, zippable, refused) {
+const summaries = new Map([
+  ['calendar', 'See meetings from your calendars alongside your runs.'],
+  ['datadog', 'Match errors from Rails and Sidekiq releases to Orc runs.'],
+  ['elevenlabs', 'Check Codex MCP access and your remaining API credits.'],
+  ['evals', 'See every eval you have run, its scores and who won.'],
+  ['feedback-recording', 'Record a test session with a transcript, clips and screenshots.'],
+  ['linear-conflict-checks', 'Flag changes that overlap with work on other Linear tickets.'],
+  ['mcp-client', 'Connect to MCP servers and try their tools, resources and prompts.'],
+  ['postgres', 'Browse local Postgres databases and run SQL queries.'],
+  ['pull-requests', 'Review pull requests, manage your queue and track review requests.'],
+  ['qa-browser', 'Open a browser to test runs and pull requests or run QA steps.'],
+  ['rex', 'Open Orc terminal tabs in the Rex app on this computer.'],
+  ['slack', 'Read review channels and request reviews from a pull request.'],
+  ['stay-awake', 'Keep this computer awake while Orc runs.'],
+  ['vaults', 'Keep notes and prepare for meetings with help from your agents.'],
+]);
+
+const connectHref = () => cloudAccountStatus()?.signedIn ? '#settings/account/connect-sync' : '#settings/account/connect';
+// Set while the top switch has sent someone to Connect, so coming back lands on it.
+let returnToShare = false;
+
+// Whether this account keeps one list for all its computers. It does while it
+// holds any shared choice; with none, each computer keeps its own.
+function sharing() {
+  const account = cloudAccountStatus();
+  const sync = account?.pluginSync;
+  if (sync && sync.supported !== false) return { sync, on: Object.keys(sync.scopes).length > 0 };
+  return { sync: null, on: false, unavailable: Boolean(sync || account?.unavailable) };
+}
+const away = (scope, sync) => Boolean(scope?.id && scope.id !== sync.machine);
+// Where a shareable plugin runs while the account keeps a list. One the list
+// leaves out is set on each computer.
+const placeOf = (plugin, sync) => {
+  const scope = sync.scopes[plugin.id];
+  if (!scope) return 'each';
+  return !scope.id ? 'all' : away(scope, sync) ? 'other' : 'here';
+};
+const PLACES = [
+  ['all', 'All computers', 'The switch changes every computer.'],
+  ['here', 'Only this computer', 'On here, off on the others.'],
+  ['each', 'Set on each computer', 'The switch changes this one only.'],
+];
+// The choice a menu was drawn with, to tell when another computer has changed it.
+const scopeKey = (id, sync) => JSON.stringify(sync?.scopes[id] ?? null);
+function placeMenuHtml(plugin, sync) {
+  const place = placeOf(plugin, sync);
+  const places = place === 'other' ? [['other', `Only on ${sync.scopes[plugin.id].name}`, 'Off on this computer.'], ...PLACES] : PLACES;
+  const label = places.find(([value]) => value === place)[1];
+  const name = esc(plugin.name);
+  return `<orc-menu class="app-plugin-place" label="Where ${name} runs" trigger-label="${esc(label)}: where ${name} runs" data-plugin-place="${place}" data-scope="${esc(scopeKey(plugin.id, sync))}">
+    <span slot="trigger">${esc(label)}</span>${places.map(([value, title, hint]) => `
+    <button type="button" role="menuitemradio" aria-checked="${value === place}" data-place="${value}">${HUB_ICONS.check}<span><b>${esc(title)}</b><small>${hint}</small></span></button>`).join('')}
+  </orc-menu>`;
+}
+// Connect carries only Orc's own tools (TOOLS in ui/connect_plugins.py). Every
+// other plugin has a switch for this computer alone.
+const canShare = (plugin, state, sync) => Boolean(sync?.tools?.includes(plugin.id) && state.canManage && canSwitchPlugin(plugin, state)
+  && !isPrivatePlugin(plugin) && !plugin.linked && !plugin.gitSource && !plugin.error);
+const listed = new Intl.ListFormat('en', { type: 'conjunction' });
+const nameList = plugins => listed.format(plugins.map(plugin => plugin.name));
+
+const scopeActionHtml = (value, label) => `<button type="button" class="settings-btn-inline" data-scope-action="${value}">${label}</button>`;
+// Changes Connect has not taken yet. One is told under its row; several, or
+// ones that cleared the list, in one line under the top switch.
+const waitingToSync = sync => (sync?.pending || []).filter(key => sync.tools?.includes(key));
+const waitsUnderRow = (waiting, shared) => shared && waiting.length === 1;
+
+// What a shared plugin's row has to add to its switch.
+function scopeNotesHtml(plugin, sync) {
+  const scope = sync.scopes[plugin.id];
+  const waiting = waitingToSync(sync);
+  const issue = sync.issues?.[plugin.id];
+  const other = away(scope, sync);
+  const wanted = scope !== 'none' && !other;
+  const value = scope?.id ? 'here' : scope;
+  return `${waitsUnderRow(waiting, true) && waiting[0] === plugin.id ? `<p class="settings-note" role="status">Waiting to sync. ${scopeActionHtml('retry', 'Retry')}</p>` : ''}
+  ${issue ? `<p class="settings-note error" role="alert">${esc(issue)}</p>` : ''}
+  ${scope && pluginOn(plugin) !== wanted ? `<p class="settings-note">${pluginOn(plugin) ? 'On' : 'Off'} on this computer. ${other ? '' : scopeActionHtml(value, issue?.startsWith('Approve') ? 'Approve' : 'Apply here')}</p>` : ''}`;
+}
+
+function pluginRowHtml(plugin, state, zippable, refused, signIn) {
   const nameId = `app-plugin-name-${esc(plugin.id)}`;
   const isPrivate = isPrivatePlugin(plugin);
-  const tier = isPrivate ? 'private' : 'public';
   const manageable = canSwitchPlugin(plugin, state);
-  const settingsLabel = `${plugin.name} settings`;
+  const { sync, on: shared } = sharing();
+  const followsAccount = shared && canShare(plugin, state, sync);
+  const connect = manageable && !isPrivate && pluginOn(plugin) && signIn[plugin.id] === false;
+  const settingsLabel = connect ? `Connect ${plugin.name}` : `${plugin.name} settings`;
+  const href = `#settings/plugin/${encodeURIComponent(plugin.id)}`;
   const buttons = [
-    manageable ? pluginSwitchHtml(plugin) : '',
-    canOpenPluginSettings(plugin, state) ? `<a class="settings-btn-inline app-plugin-icon-btn app-plugin-cog" href="#settings/plugin/${encodeURIComponent(plugin.id)}" aria-label="${esc(settingsLabel)}" title="${esc(settingsLabel)}">${GEAR_ICON}</a>` : '',
     // Only a package installed by hand can really be deleted; Orc keeps its own.
     state.canManage && manageable && plugin.installed && !plugin.bundled ? iconButtonHtml('remove', 'Remove', nameId, 'settings-btn-inline app-plugin-remove') : '',
     state.canManage && ['stopping', 'error'].includes(plugin.state) ? iconButtonHtml('apply', 'Apply again', nameId) : '',
-    // Export zips a plugin from Orc's own private folder. A plugin installed
-    // from Git already lives in its repository, so it has nothing to export.
-    !plugin.gitSource && zippable.some(item => item.id === plugin.id) ? `<button type="button" class="settings-btn-inline app-plugin-icon-btn" data-private-zip="${esc(plugin.id)}" aria-label="Export ${esc(plugin.name)}" title="Export ${esc(plugin.name)} as a zip into Downloads">${ACTION_ICONS.export}</button>` : '',
+    canExportPlugin(plugin, state, zippable) ? exportButtonHtml(plugin) : '',
+    canOpenPluginSettings(plugin, state) ? `<a class="app-plugin-cog${connect ? ' settings-btn-inline' : ''}" href="${href}" aria-label="${esc(settingsLabel)}" title="${esc(settingsLabel)}">${connect ? 'Connect' : 'Settings'}</a>` : '',
+    manageable ? pluginSwitchHtml(plugin) : '',
   ].join('');
   const source = plugin.required ? 'Built in' : plugin.bundled && !plugin.private ? 'Bundled with Orc'
     : plugin.linked ? 'Linked folder' : plugin.gitSource ? 'From Git' : 'Private package';
-  const needs = (plugin.requires || []).map(id => state.plugins.find(other => other.id === id)?.name || id).join(', ');
-  // The switch already says on or off; other states (stopping, error) still show.
-  const stateLabel = manageable && ['enabled', 'disabled'].includes(plugin.state) ? ''
-    : `<span class="app-plugin-state">${esc(plugin.state[0].toUpperCase() + plugin.state.slice(1))}</span> · `;
-  const details = `${plugin.required ? 'Required · ' : ''}${source}${plugin.version ? ` · v${esc(plugin.version)}` : ''}${needs ? ` · Needs ${esc(needs)}` : ''}`;
-  return `<article class="app-plugin-row${isPrivate ? ' app-plugin-row-private' : ''}" data-app-plugin="${esc(plugin.id)}" data-settings-anchor="plugin-${esc(plugin.id)}" data-plugin-tier="${tier}" aria-labelledby="${nameId}">
-    <div class="app-plugin-head">
-      ${pluginIconHtml(plugin)}
-      <div class="app-plugin-title"><h3 id="${nameId}">${esc(plugin.name)}</h3>
-        <div class="app-plugin-sub">${trustChipHtml(plugin)}<p class="app-plugin-meta">${stateLabel}${details}</p></div></div>
-      ${buttons ? `<div class="app-plugin-side">${buttons}</div>` : ''}
+  const version = plugin.version ? `v${esc(plugin.version)}` : '';
+  const needs = (plugin.requires || []).map(id => state.plugins.find(other => other.id === id) || { name: id }).filter(other => !pluginOn(other));
+  // The switch already says on or off, and one of Orc's own plugins needs no
+  // word on where it came from. A state such as Stopping always shows.
+  const quiet = manageable && !isPrivate && !plugin.linked;
+  const details = [
+    manageable && ['enabled', 'disabled', 'available'].includes(plugin.state) ? ''
+      : `<span class="app-plugin-state">${esc(plugin.state[0].toUpperCase() + plugin.state.slice(1))}</span>`,
+    quiet ? '' : source,
+    quiet ? '' : version,
+    needs.length ? `Needs ${esc(nameList(needs))}` : '',
+    shared && manageable && !followsAccount && !plugin.error ? 'Stays on this computer' : '',
+  ].filter(Boolean).join(' · ');
+  const description = esc(summaries.get(plugin.id) || plugin.description);
+  return `<li class="app-plugin-row" data-app-plugin="${esc(plugin.id)}" data-settings-anchor="plugin-${esc(plugin.id)}" data-plugin-tier="${isPrivate ? 'private' : 'public'}"${pluginOn(plugin) ? '' : ' data-off'} aria-labelledby="${nameId}">
+    ${pluginIconHtml(plugin)}
+    <div class="app-plugin-title">
+      <div class="app-plugin-sub"><h3 id="${nameId}"${version ? ` title="${esc(plugin.name)} ${version}"` : ''}>${esc(plugin.name)}</h3>${followsAccount ? placeMenuHtml(plugin, sync) : ''}${trustChipHtml(plugin)}${details ? `<p class="app-plugin-meta">${details}</p>` : ''}</div>
+      <p class="app-plugin-desc" title="${description}">${description}</p>
     </div>
+    <div class="app-plugin-side">${buttons}</div>
     <div class="app-plugin-main">
       ${refused?.id === plugin.id ? `<p class="settings-note error" role="alert" data-plugin-refused>${esc(refused.text)}</p>` : ''}
-      <p class="settings-hint app-plugin-desc">${esc(plugin.description)}</p>
+      ${followsAccount ? scopeNotesHtml(plugin, sync) : ''}
       ${setupHtml(plugin, state)}
       ${plugin.gitSource ? gitSourceHtml(plugin, state.canManage) : ''}
       ${plugin.linked ? `<p class="settings-note app-plugin-linked">Orc reads <code>${esc(plugin.linked)}</code> directly, so saved edits show within a few seconds.</p>` : ''}
       ${plugin.message ? `<p class="settings-note">${esc(plugin.message)}</p>` : ''}
       ${plugin.error ? `<orc-accordion label="Error details"><pre>${esc(plugin.error)}</pre></orc-accordion>` : ''}
     </div>
-  </article>`;
+  </li>`;
 }
 
 // What this person's organization offers and isn't installed here, whether or
@@ -405,7 +442,6 @@ export async function mountPluginSettings(focusPlugin = null) {
   const { signal } = controller;
   let state;
   let query = '';
-  let filter = 'all';
   let activeTab = 'public';
   let hasTabs = false;
   let lastCounts = { public: 0, private: 0 };
@@ -417,11 +453,20 @@ export async function mountPluginSettings(focusPlugin = null) {
   // under the list can be a screen away from the switch that flipped back.
   let refused = null;
   let shownOffers = '';
+  let shownFrame = '';
+  let shareError = '';
+  // Plugins that are on come first. Each keeps the place it had when the page
+  // opened, so a pressed row never moves from under the pointer.
+  const placedOn = new Map();
   let wasPluginsTab = settingsTabFromHash() === 'plugins';
   const shownPlugins = () => state.plugins.filter(hubPlugin);
   const pluginIdFromAnchor = anchor => (anchor?.startsWith('plugin-') ? anchor.slice('plugin-'.length) : anchor);
   const tabOf = plugin => (isPrivatePlugin(plugin) ? 'private' : 'public');
   const tabMeta = tab => PLUGIN_TABS.find(item => item.id === tab) || PLUGIN_TABS[0];
+  const inPlace = list => {
+    for (const plugin of list) if (!placedOn.has(plugin.id)) placedOn.set(plugin.id, pluginOn(plugin));
+    return [...list].sort((a, b) => placedOn.get(b.id) - placedOn.get(a.id));
+  };
 
   const updateCountStatus = () => {
     const status = card.querySelector('[data-plugin-count]');
@@ -455,106 +500,132 @@ export async function mountPluginSettings(focusPlugin = null) {
     for (const panel of card.querySelectorAll('[data-plugin-panel]')) {
       panel.hidden = panel.dataset.pluginPanel !== activeTab;
     }
-    const sub = card.querySelector('[data-plugin-tab-sub]');
-    if (sub) sub.textContent = tabMeta(activeTab).subtitle;
+    showSharing();
     updateCountStatus();
   };
 
   const emptyHtml = (tab, otherShown) => {
     const trimmed = query.trim();
-    const otherTab = tab === 'public' ? 'private' : 'public';
+    if (!trimmed) return `<p class="settings-note">No ${tab} plugins yet.</p>`;
     if (hasTabs && otherShown > 0) {
-      const message = trimmed ? `No ${tab} plugins match “${esc(trimmed)}”.`
-        : filter === 'on' ? `No ${tab} plugins are on.` : `Every ${tab} plugin is on.`;
-      return `<p class="settings-note">${message}</p><button type="button" class="settings-btn-inline app-plugin-tab-jump" data-plugin-tab-jump="${otherTab}">Show ${otherShown} in ${tabMeta(otherTab).label}</button>`;
+      const otherTab = tab === 'public' ? 'private' : 'public';
+      return `<p class="settings-note">No ${tab} plugins match “${esc(trimmed)}”.</p><button type="button" class="settings-btn-inline app-plugin-tab-jump" data-plugin-tab-jump="${otherTab}">Show ${otherShown} in ${tabMeta(otherTab).label}</button>`;
     }
-    const message = trimmed ? `Nothing matches “${esc(trimmed)}”. Try another name or word.`
-      : filter === 'on' ? 'No plugins are on yet.' : 'Every plugin is on.';
-    return `<p class="settings-note">${message}</p>`;
+    return `<p class="settings-note">Nothing matches “${esc(trimmed)}”. Try another name or word. Themes live in <a href="#settings/appearance">Appearance</a>.</p>`;
   };
 
   const applyFilter = () => {
     const needle = query.trim().toLocaleLowerCase();
-    const rows = [...card.querySelectorAll('.app-plugin-row')];
     const counts = { public: 0, private: 0 };
-    rows.forEach(row => {
+    lastTotal = 0;
+    for (const row of card.querySelectorAll('.app-plugin-row')) {
       const plugin = state.plugins.find(candidate => candidate.id === row.dataset.appPlugin);
-      const text = `${plugin.name} ${plugin.description}`.toLocaleLowerCase();
-      const shown = (!needle || text.includes(needle))
-        && (filter === 'all' || (filter === 'on') === pluginOn(plugin));
-      row.hidden = !shown;
-      if (shown) counts[row.dataset.pluginTier === 'private' ? 'private' : 'public']++;
-    });
+      const text = `${plugin.name} ${plugin.description} ${(plugin.keywords || []).join(' ')} ${summaries.get(plugin.id) || ''}`.toLocaleLowerCase();
+      // People often type a two-word name like Grok Bot as one word.
+      row.hidden = !text.includes(needle) && !text.split(/[^\p{L}\p{N}]+/u)
+        .some((word, i, words) => i > 0 && (words[i - 1] + word).startsWith(needle));
+      if (!row.hidden) counts[row.dataset.pluginTier]++;
+      lastTotal++;
+    }
     lastCounts = counts;
-    lastTotal = rows.length;
-    if (hasTabs) {
-      for (const tab of ['public', 'private']) {
-        const countEl = card.querySelector(`[data-plugin-tab-count="${tab}"]`);
-        if (countEl) countEl.textContent = String(counts[tab]);
-        const panel = card.querySelector(`[data-plugin-panel="${tab}"]`);
-        if (!panel) continue;
-        const otherShown = counts[tab === 'public' ? 'private' : 'public'];
-        panel.querySelector('.app-plugin-list').hidden = counts[tab] === 0;
-        const empty = panel.querySelector('[data-app-plugin-empty]');
-        empty.hidden = counts[tab] > 0;
-        empty.innerHTML = counts[tab] === 0 ? emptyHtml(tab, otherShown) : '';
-      }
-    } else {
-      card.querySelector('.app-plugin-list').hidden = counts.public === 0;
-      const empty = card.querySelector('[data-app-plugin-empty]');
-      empty.hidden = counts.public > 0;
-      empty.innerHTML = counts.public === 0 ? emptyHtml('public', 0) : '';
+    for (const panel of card.querySelectorAll('[data-plugin-panel]')) {
+      const tab = panel.dataset.pluginPanel;
+      const shown = counts[tab];
+      if (hasTabs) card.querySelector(`[data-plugin-tab-count="${tab}"]`).textContent = String(shown);
+      const list = panel.querySelector('.app-plugin-list');
+      list.hidden = shown === 0;
+      // Two columns read down the first, then the second (app-plugins.css).
+      list.style.setProperty('--rows', Math.ceil(shown / 2));
+      const empty = panel.querySelector('[data-app-plugin-empty]');
+      empty.hidden = shown > 0;
+      empty.innerHTML = shown ? '' : emptyHtml(tab, counts[tab === 'public' ? 'private' : 'public']);
     }
     updateCountStatus();
   };
 
-  const tabsHtml = () => `<div class="app-plugin-tabs-bar" data-plugin-tabs-bar>
-    <div class="cp-rail app-plugin-tabs" role="tablist" aria-label="Plugin collections" data-plugin-tabs>${PLUGIN_TABS.map(tab => {
-      const selected = tab.id === activeTab;
-      return `<button type="button" class="cp-key app-plugin-tab app-plugin-tab-${tab.id}" id="${id(`tab-${tab.id}`)}" role="tab" data-plugin-tab="${tab.id}" aria-controls="${id(`panel-${tab.id}`)}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">${tab.icon}<span>${tab.label}</span><span class="app-plugin-tab-count" data-plugin-tab-count="${tab.id}"></span></button>`;
-    }).join('')}</div>
-    <p class="settings-hint app-plugin-tab-sub" data-plugin-tab-sub>${tabMeta(activeTab).subtitle}</p>
-  </div>`;
+  const tabsHtml = () => `<div class="cp-rail app-plugin-tabs" role="tablist" aria-label="Plugin collections" data-plugin-tabs>${PLUGIN_TABS.map(tab => {
+    const selected = tab.id === activeTab;
+    return `<button type="button" class="cp-key app-plugin-tab app-plugin-tab-${tab.id}" id="${id(`tab-${tab.id}`)}" role="tab" data-plugin-tab="${tab.id}" aria-controls="${id(`panel-${tab.id}`)}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">${tab.icon}<span>${tab.label}</span><span class="app-plugin-tab-count" data-plugin-tab-count="${tab.id}"></span></button>`;
+  }).join('')}</div>`;
 
-  const panelHtml = (tab, list) => `<div class="app-plugin-panel" id="${id(`panel-${tab}`)}" role="tabpanel" data-plugin-panel="${tab}" aria-labelledby="${id(`tab-${tab}`)}"${tab === activeTab ? '' : ' hidden'}>
-    <div class="app-plugin-list">${list.map(plugin => pluginRowHtml(plugin, state, zippable, refused)).join('')}</div>
+  const signIn = {};
+  const panelHtml = (tab, list) => `<div class="app-plugin-panel" data-plugin-panel="${tab}"${hasTabs ? ` id="${id(`panel-${tab}`)}" role="tabpanel" aria-labelledby="${id(`tab-${tab}`)}"${tab === activeTab ? '' : ' hidden'}` : ''}>
+    <ul class="app-plugin-list" aria-label="${tabMeta(tab).label} plugins">${inPlace(list).map(plugin => pluginRowHtml(plugin, state, zippable, refused, signIn)).join('')}</ul>
     <div class="app-plugin-empty" data-app-plugin-empty hidden></div>
   </div>`;
 
   const dropHtml = () => (state.canManage ? `<div class="app-plugin-drop" aria-hidden="true"><div><strong>Drop to check this plugin</strong><span>Orc shows what it adds before anything installs</span></div></div>` : '');
 
+  // The top switch and the line it has to say.
+  function showSharing() {
+    const control = card.querySelector('[data-plugin-share]');
+    if (!control) return;
+    const { sync, on, unavailable } = sharing();
+    control.checked = on;
+    control.toggleAttribute('disabled', Boolean(unavailable));
+    card.querySelector('[data-plugin-share-hint]').textContent = unavailable ? 'Plugin sync is unavailable. Check Orc Connect and refresh plugins.'
+      : !on ? 'Off, so each switch below changes this computer only.'
+      : activeTab === 'private' ? 'On, but private plugins stay on this computer.'
+      : state.plugins.some(plugin => canShare(plugin, state, sync) && placeOf(plugin, sync) !== 'all') ? 'On, except where a plugin below says otherwise.'
+      : 'On, so each switch below changes all of them.';
+    const waiting = waitingToSync(sync);
+    card.querySelector('[data-plugin-share-note]').innerHTML = `${shareError ? `<p class="settings-note error" role="alert">${esc(shareError)}</p>` : ''}${
+      waiting.length && !waitsUnderRow(waiting, on)
+        ? `<p class="settings-note" role="status">${waiting.length} change${waiting.length === 1 ? '' : 's'} waiting to sync. ${scopeActionHtml('retry', 'Retry')}</p>` : ''}`;
+  }
+
+  const PLACE = '[data-plugin-place]';
+  const SHARE = 'Same plugins on all my computers';
+  const manageHtml = () => `<orc-menu class="app-plugin-install" label="Install a plugin" size="compact" no-chevron data-plugin-install>
+      <span slot="trigger">Install…</span>
+      <button type="button" role="menuitem" data-plugin-zip-pick>From a zip…</button>
+      <button type="button" role="menuitem" data-plugin-git-open>From Git…</button>
+      <button type="button" role="menuitem" data-action="refresh">Refresh plugins</button>
+      <p class="app-plugin-menu-note" role="none">Or drop a zip anywhere in Orc. Plugins run with your permissions.</p>
+    </orc-menu>
+    <div class="app-plugin-share">
+      <div><strong>${SHARE}</strong><p class="settings-hint" id="${id('share-hint')}" data-plugin-share-hint></p></div>
+      <orc-switch class="app-plugin-switch" data-plugin-share aria-label="${SHARE}" aria-describedby="${id('share-hint')}"></orc-switch>
+    </div>`;
+  const pairedHtml = () => `<button type="button" class="settings-btn-inline" data-action="refresh">Refresh plugins</button>
+    <p class="settings-hint app-plugin-share">${state.canSwitch ? 'Plugins on the host computer. Turn a plugin off to hide it; its data is kept.'
+      : 'Plugins on the host computer. To turn plugins on or off, open Orc on that computer.'}</p>`;
+  // Everything but the lists is drawn once, so a late reply or a pressed
+  // switch leaves the search and an open menu alone.
+  const frameHtml = () => `<fieldset class="settings-fieldset"><legend id="${id('title')}" class="settings-label">Plugin hub</legend>
+      <div class="app-plugin-offers" data-plugin-offers></div>
+      <div class="app-plugin-tools">
+        ${hasTabs ? tabsHtml() : ''}
+        <div class="app-plugin-search-box">${HUB_ICONS.search}<input type="search" id="${id('search')}" class="app-plugin-search" data-plugin-search placeholder="Search plugins" aria-label="Search plugins" aria-controls="${id('list')}" aria-describedby="${id('count')}" autocomplete="off" spellcheck="false"></div>
+        ${state.canManage ? manageHtml() : pairedHtml()}
+      </div>
+      <div class="app-plugin-share-note" data-plugin-share-note></div>
+      <p class="app-plugin-count-sr" id="${id('count')}" data-plugin-count role="status" aria-live="polite"></p>
+      <div class="app-plugin-panels" id="${id('list')}"></div>
+      <p class="settings-note app-plugin-message" role="status" data-plugin-message></p></fieldset>`;
+
+  // Set while a redraw waits for an open menu to close.
+  let redrawDue = false;
   const render = () => {
+    redrawDue = false;
     const all = shownPlugins();
     const privatePlugins = all.filter(isPrivatePlugin);
     const publicPlugins = all.filter(plugin => !isPrivatePlugin(plugin));
     hasTabs = privatePlugins.length > 0;
     if (!hasTabs) activeTab = 'public';
     else if (!publicPlugins.length) activeTab = 'private';
-    const bodyHtml = hasTabs
-      ? `<p class="settings-note app-plugin-count app-plugin-count-sr" id="${id('count')}" data-plugin-count role="status" aria-live="polite"></p>
-        ${tabsHtml()}
-        <div class="app-plugin-panels" id="${id('list')}">
-          ${panelHtml('public', publicPlugins)}
-          ${panelHtml('private', privatePlugins)}
-          ${dropHtml()}
-        </div>`
-      : `<p class="settings-note app-plugin-count" id="${id('count')}" data-plugin-count role="status" aria-live="polite"></p>
-        <div class="app-plugin-list" id="${id('list')}">${publicPlugins.map(plugin => pluginRowHtml(plugin, state, zippable, refused)).join('')}${dropHtml()}</div>
-        <div class="app-plugin-empty" data-app-plugin-empty hidden></div>`;
-    card.innerHTML = `<fieldset class="settings-fieldset"><legend id="${id('title')}" class="settings-label">Plugin hub</legend>
-      <p class="settings-hint">${state.canManage
-        ? 'Tools for this Orc. Themes live in <a href="#settings/appearance">Appearance</a>. Turn a plugin off to hide it; its data is kept. Trusted plugin code has your permissions.'
-        : state.canSwitch ? 'Plugins on the host computer. Turn a plugin off to hide it; its data is kept.'
-        : 'Plugins on the host computer. To turn plugins on or off, open Orc on that computer.'}</p>
-      <div class="app-plugin-offers" data-plugin-offers>${shownOffers = pluginOffersHtml()}</div>
-      <div class="app-plugin-tools">
-        <div class="app-plugin-search-box">${HUB_ICONS.search}<input type="search" id="${id('search')}" class="app-plugin-search" data-plugin-search placeholder="Search plugins…" aria-label="Search plugins" aria-controls="${id('list')}" aria-describedby="${id('count')}" autocomplete="off" spellcheck="false"></div>
-        <orc-segmented id="${id('filter')}" data-plugin-filter label="Show plugins" value="${filter}"><button type="button" value="all">All</button><button type="button" value="on">On</button><button type="button" value="off">Off</button></orc-segmented>
-      </div>
-      ${bodyHtml}
-      <div class="app-plugin-foot"><button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-action="refresh">${ACTION_ICONS.apply}<span>Refresh plugins</span></button>${state.canManage
-        ? `<button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-plugin-zip-pick>${INSTALL_ICON}<span>Install from zip…</span></button><button type="button" class="settings-btn-inline app-plugin-refresh-btn" data-plugin-git-open>${INSTALL_ICON}<span>Install from Git…</span></button><span class="settings-hint app-plugin-zip-hint">or drag a plugin zip onto this list</span>` : ''}<p class="settings-note" role="status" data-plugin-message></p></div></fieldset>`;
-    card.querySelector('[data-plugin-search]').value = query;
+    const frame = JSON.stringify([state.canManage, state.canSwitch, hasTabs]);
+    if (frame !== shownFrame || !card.querySelector('.app-plugin-panels')) {
+      card.innerHTML = frameHtml();
+      card.querySelector('[data-plugin-search]').value = query;
+      shownFrame = frame;
+      shownOffers = '';
+    }
+    showOffers();
+    // A change in progress turned these off (perform).
+    for (const button of card.querySelectorAll('.app-plugin-tools button')) button.disabled = false;
+    card.querySelector('.app-plugin-panels').innerHTML = `${panelHtml('public', publicPlugins)}${hasTabs ? panelHtml('private', privatePlugins) : ''}${dropHtml()}`;
+    showSharing();
     applyFilter();
   };
   const renderLoadError = message => {
@@ -564,17 +635,29 @@ export async function mountPluginSettings(focusPlugin = null) {
   };
   // A re-render nobody asked for (a late reply) rebuilds the hub's markup, so
   // focus would fall to the page: find the same control again and put it back.
+  // The switch comes first: Remove must never be one stray press away.
+  const focusRow = row => {
+    const target = row?.querySelector('orc-switch') || row?.querySelector('button:not(.app-plugin-remove)');
+    target?.focus({ preventScroll: true });
+    return !!target;
+  };
+  // An open menu would close under the pointer, so the redraw waits for it.
   const renderKeepingFocus = () => {
+    redrawDue = Boolean(card.querySelector('[data-plugin-place][open]'));
+    if (redrawDue) return;
     const focused = card.contains(document.activeElement) ? document.activeElement : null;
     const row = focused?.closest('[data-app-plugin]')?.dataset.appPlugin;
-    const control = !focused ? null
-      : focused.id ? `#${CSS.escape(focused.id)}`
-      : focused.dataset.pluginTab ? `[data-plugin-tab="${CSS.escape(focused.dataset.pluginTab)}"]`
-      : ['.app-plugin-cog', 'orc-switch', '[data-private-zip]'].find(selector => focused.matches(selector));
+    const inRow = ['.app-plugin-cog', 'orc-switch', '[data-private-zip]', '[data-scope-action]', '[data-plugin-place]'].find(selector => focused?.matches(selector));
+    const inNote = focused?.closest('[data-plugin-share-note]');
     render();
-    if (!control) return;
-    const scope = row ? card.querySelector(`[data-app-plugin="${CSS.escape(row)}"]`) : card;
-    scope?.querySelector(control)?.focus({ preventScroll: true });
+    // The search, the tabs and the top switch are not redrawn.
+    if (!focused || focused.isConnected) return;
+    if (inNote) { focusHub('[data-plugin-share-note] [data-scope-action]', '[data-plugin-share]'); return; }
+    if (!row) return;
+    const scope = card.querySelector(`[data-app-plugin="${CSS.escape(row)}"]`);
+    const again = inRow && scope?.querySelector(inRow);
+    if (again) again.focus({ preventScroll: true });
+    else focusRow(scope);
   };
   card.addEventListener('error', event => {
     if (!event.target.matches?.('img.app-plugin-icon')) return;
@@ -583,16 +666,28 @@ export async function mountPluginSettings(focusPlugin = null) {
   }, { capture: true, signal });
   card.addEventListener('change', event => {
     event.stopPropagation();
-    if (event.target.matches?.('[data-plugin-switch]')) {
-      const pluginId = event.target.closest('[data-app-plugin]')?.dataset.appPlugin;
-      const plugin = state.plugins.find(candidate => candidate.id === pluginId);
-      perform(switchAction(plugin, event.target.checked), pluginId);
-      return;
-    }
-    if (!event.target.matches?.('[data-plugin-filter]')) return;
-    filter = event.target.value || 'all';
-    applyFilter();
+    if (event.target.matches?.('[data-plugin-share]')) { share(event.target.checked); return; }
+    if (!event.target.matches?.('[data-plugin-switch]')) return;
+    const pluginId = event.target.closest('[data-app-plugin]')?.dataset.appPlugin;
+    switchPlugin(state.plugins.find(candidate => candidate.id === pluginId), event.target.checked);
   }, { signal });
+  // The redraw that waited for a menu. A press that closed it is finished
+  // first, so what was pressed is still there to take the click, and a change
+  // that starts draws the rows itself.
+  let pressing = false;
+  const redrawIfDue = () => setTimeout(() => {
+    if (redrawDue && !pressing && !busy && !signal.aborted && card.isConnected) renderKeepingFocus();
+  });
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, () => {
+      pressing = type === 'pointerdown';
+      if (redrawDue && !pressing) redrawIfDue();
+    }, { capture: true, signal });
+  }
+  // `close` does not bubble.
+  card.addEventListener('close', event => {
+    if (redrawDue && event.target.matches?.('[data-plugin-place]')) redrawIfDue();
+  }, { capture: true, signal });
   card.addEventListener('input', event => {
     event.stopPropagation();
     if (!event.target.matches?.('[data-plugin-search]')) return;
@@ -624,104 +719,157 @@ export async function mountPluginSettings(focusPlugin = null) {
     location.hash = 'settings/plugin/' + encodeURIComponent(plugin.id);
     return true;
   }
-  const perform = async (action, pluginId, openSetup = false) => {
+  let busy = false;
+  // Asks first. A no puts the switches back and leaves focus where it was.
+  const agreed = async (question, refocus) => {
+    busy = true;
+    const ok = await confirmChange(question);
+    busy = false;
+    if (signal.aborted) return false;
+    if (!ok) { render(); refocus(); }
+    return ok;
+  };
+  // A switch reaches other computers only while its plugin runs on all of them.
+  // Otherwise it changes this one, and a plugin kept on one computer is from
+  // then on set on each, so the others stay as they are.
+  const switchPlugin = (plugin, on, options = {}) => {
+    const { sync, on: shared } = sharing();
+    const place = shared && canShare(plugin, state, sync) ? placeOf(plugin, sync) : 'each';
+    if (place === 'all') return choose(plugin, on ? 'everywhere' : 'none', options);
+    return perform(switchAction(plugin, on), plugin.id, { ...options, save: place === 'each' ? null : saveChoice(plugin, null) });
+  };
+  const saveChoice = (plugin, value) => {
+    const { userId } = cloudAccountStatus();
+    const choice = { userId, key: plugin.id, value, previous: sharing().sync.scopes[plugin.id] ?? null, revision: state.revision };
+    return () => connectApi('/plugin-choice', choice);
+  };
+  // Saves where one plugin runs: everywhere, none, here alone, or null to
+  // leave each computer its own.
+  const choose = async (plugin, value, options = {}) => {
+    if (busy) return;
+    const key = plugin.id;
+    const { sync } = sharing();
+    const save = saveChoice(plugin, value);
+    const previous = sync.scopes[key] ?? null;
+    // Where it may be on now and would not be after this.
+    const elsewhere = previous?.id ? away(previous, sync) && previous.name : previous !== 'none' && 'other synced computers';
+    if (value && value !== 'everywhere' && elsewhere && !await agreed({
+      heading: value === 'none' ? `Turn off ${plugin.name} everywhere?` : `Keep ${plugin.name} only here?`,
+      text: `${plugin.name} will turn off on ${elsewhere} at the next sync. Its data stays on each computer.`,
+      ok: value === 'none' ? 'Turn off' : previous?.id ? 'Move here' : 'Keep only here',
+    }, () => { if (!focusInRow(key, options.focus)) focusHub(options.focus); })) return;
+    await perform('scope', key, { ...options, save });
+  };
+  // The top switch. On makes this computer's list the account's. Off clears
+  // that list, and every computer keeps the plugins it has.
+  const share = async on => {
+    const { sync } = sharing();
+    if (busy || !sync) {
+      showSharing();
+      if (!sync) { returnToShare = true; location.hash = connectHref(); }
+      return;
+    }
+    const { userId } = cloudAccountStatus();
+    const revision = state.revision;
+    const plugins = state.plugins.filter(plugin => canShare(plugin, state, sync));
+    const choices = on
+      ? plugins.map(plugin => ({ key: plugin.id, value: pluginOn(plugin) ? 'everywhere' : 'none', previous: sync.scopes[plugin.id] ?? null }))
+      : Object.entries(sync.scopes).map(([key, previous]) => ({ key, value: null, previous }));
+    if (on) {
+      const ons = plugins.filter(pluginOn);
+      const offs = plugins.filter(plugin => !pluginOn(plugin));
+      const changes = [ons.length && `turn on ${nameList(ons)}`, offs.length && `turn off ${nameList(offs)}`].filter(Boolean).join('. They ');
+      if (!await agreed({
+        heading: 'Use this computer’s plugins on all of them?',
+        text: `At the next sync, your other computers ${changes}. Data and private plugins stay as they are.`,
+        ok: 'Share this list', danger: offs.length > 0,
+      }, () => focusHub('[data-plugin-share]'))) return;
+    }
+    await perform('scope', null, { save: () => connectApi('/plugin-choice', { userId, choices, revision }), focus: '[data-plugin-share]' });
+  };
+
+  const perform = async (action, pluginId, { openSetup = false, save = null, focus = '' } = {}) => {
+    if (busy) return;
+    busy = true;
     refused = null;
+    shareError = '';
+    const shared = sharing().on;
+    hubMessage('');
     for (const control of card.querySelectorAll('button')) control.disabled = true;
-    for (const control of card.querySelectorAll('orc-switch')) control.toggleAttribute('disabled', true);
+    for (const control of card.querySelectorAll('orc-switch, [data-plugin-place]')) control.toggleAttribute('disabled', true);
     try {
-      state = action === 'refresh' ? await refreshAppPlugins() : await mutatePlugins(state, action, { id: pluginId });
+      // The switch goes first: one Orc refuses then leaves the saved choice alone.
+      if (!['scope', 'refresh'].includes(action)) state = await mutatePlugins(state, action, { id: pluginId });
+      if (save) {
+        const userId = cloudAccountStatus()?.userId;
+        const result = await save();
+        if (userId === cloudAccountStatus()?.userId) publishCloud(result);
+      }
+      else if (action === 'refresh' && state.canManage) await loadCloud();
+      // Saving a choice syncs, which can change plugins here.
+      if (save || action === 'refresh') state = await refreshAppPlugins();
       if (signal.aborted) return;
       render();
+      checkSignIns();
       if ((openSetup || action === 'add' || action === 'enable') &&
           openPluginSetup(state.plugins.find(plugin => plugin.id === pluginId), action === 'add', openSetup)) return;
-      card.querySelector('[data-plugin-message]').textContent = 'Plugin state applied.';
-      // A filtered view can hide the row just changed, so focus stays in the hub.
+      if (pluginId && shared && !sharing().on) hubMessage('No plugin is shared now, so each computer keeps its own list.');
+      else if (!waitingToSync(sharing().sync).length) hubMessage('Plugin state applied.');
+      // Search can hide the row just changed, so focus stays in the hub.
       // The row is the one just clicked, so focusing it must not scroll the page.
-      const rowControl = shownRow(pluginId)?.querySelector('orc-switch, button');
-      if (rowControl) rowControl.focus({ preventScroll: true });
-      else card.querySelector(action === 'refresh' ? '[data-action="refresh"]' : '[data-plugin-search]')?.focus();
+      if (!focusInRow(pluginId, focus)) focusHub(focus);
     } catch (error) {
       if (signal.aborted) return;
       if (!state) { renderLoadError(error.message); return; }
-      const text = error.status === 409 ? 'Plugins changed elsewhere. Press Refresh plugins, then try again.' : error.message;
+      // Connect says why it refused a choice. What it was refused against has
+      // moved on, so read both again before the switches are drawn.
+      if (save) {
+        await loadCloud();
+        state = await refreshAppPlugins().catch(() => state);
+        if (signal.aborted) return;
+      }
+      const text = error.status === 409 && !save ? 'Plugins changed elsewhere. Choose Refresh plugins, then try again.' : error.message;
       if (pluginId) refused = { id: pluginId, text };
+      else if (save) shareError = text;
       render();
-      const row = shownRow(pluginId);
-      if (row) row.querySelector('orc-switch, button')?.focus({ preventScroll: true });
-      else hubMessage(text);
+      if (focusInRow(pluginId, focus)) return;
+      if (!shareError) hubMessage(text);
+      focusHub(focus);
+    } finally {
+      busy = false;
     }
   };
 
-  const hubMessage = text => {
+  // Back to a changed plugin's row: the menu that was pressed, else its switch.
+  function focusInRow(pluginId, focus) {
+    const row = shownRow(pluginId);
+    const menu = focus === PLACE && row?.querySelector(PLACE);
+    if (!menu) return focusRow(row);
+    menu.focus({ preventScroll: true });
+    return true;
+  }
+  // Focus on what was pressed: the first control named that is there, else where Refresh is, else the search.
+  function focusHub(...selectors) {
+    const target = selectors.filter(Boolean).map(selector => card.querySelector(selector)).find(Boolean)
+      || card.querySelector('[data-plugin-install]')?.shadowRoot?.querySelector('button')
+      || card.querySelector('.app-plugin-tools [data-action="refresh"], [data-plugin-search]');
+    target?.focus({ preventScroll: true });
+  }
+  function hubMessage(text) {
     const message = card.querySelector('[data-plugin-message]');
     if (message) message.textContent = text;
-  };
-  // Checks one zip, then shows the confirm screen. Install sends the same
-  // file again with the revision the hub holds at that moment.
-  const checkZip = async file => {
+  }
+  const checkZip = file => {
     hubMessage('');
-    const dialog = pluginZipDialog();
-    const fill = (body, footer) => {
-      dialog.innerHTML = `<div class="plugin-zip">${body}</div><div slot="footer" class="plugin-zip-actions">${footer}</div>`;
-      for (const button of dialog.querySelectorAll('[data-plugin-zip-close]')) button.onclick = () => dialog.close();
-    };
-    const closeOnly = '<orc-button variant="secondary" data-plugin-zip-close autofocus>Close</orc-button>';
-    const showPreview = preview => {
-      const update = Boolean(preview.previousVersion && preview.previousVersion !== preview.version);
-      fill(pluginZipPreviewHtml(preview), preview.canInstall
-        ? `<orc-button variant="secondary" data-plugin-zip-close>Cancel</orc-button><orc-button variant="primary" data-plugin-zip-install autofocus>${update ? 'Update and turn on' : 'Install and turn on'}</orc-button>`
-        : closeOnly);
-      const install = dialog.querySelector('[data-plugin-zip-install]');
-      if (install) install.onclick = () => installZip(file, preview, dialog, install);
-    };
-    if (file.size > ZIP_MAX_BYTES) {
-      showPreview({ filename: file.name, size: file.size, error: ZIP_TOO_BIG });
-      dialog.show();
-      return;
-    }
-    fill(`<p class="settings-note" role="status">Checking ${esc(file.name)}…</p>`, closeOnly);
-    dialog.show();
-    let preview;
-    try {
-      preview = await sendPluginZip('check', file);
-    } catch (error) {
-      preview = { filename: file.name, size: file.size, error: error.message };
-    }
-    if (signal.aborted || !dialog.open) return;
-    showPreview(preview);
-  };
-  const installZip = async (file, preview, dialog, button) => {
-    const error = dialog.querySelector('[data-plugin-zip-error]');
-    button.toggleAttribute('disabled', true);
-    button.textContent = 'Installing…';
-    try {
-      const previous = state;
-      notePluginChange();
-      const result = await sendPluginZip('install', file, state.revision);
-      await applyAppPlugins(result);
-      dialog.close();
+    checkPluginZip(file, (result, installed, firstInstall) => {
       if (signal.aborted) return;
-      const firstInstall = !previous.plugins.some(plugin => plugin.id === result.installedId && plugin.installed);
       state = result;
       render();
-      const installed = state.plugins.find(plugin => plugin.id === result.installedId);
       if (firstInstall && openPluginSetup(installed, true)) return;
-      const name = installed?.name || preview.name;
-      if (installed && themeOnlyPlugin(installed)) {
-        hubMessage(`Installed ${name}. Pick it in Appearance.`);
-        return;
-      }
       if (installed && hasTabs) selectTab(tabOf(installed));
-      hubMessage(result.message || `Installed ${name}.`);
+      hubMessage(result.message || `Installed ${installed?.name || result.installedId}.`);
       card.querySelector(`[data-app-plugin="${CSS.escape(result.installedId)}"]:not([hidden]) orc-switch`)?.focus();
-    } catch (failure) {
-      error.textContent = failure.message;
-      error.hidden = false;
-      button.toggleAttribute('disabled', false);
-      button.textContent = 'Try again';
-      // A refusal for a stale revision passes once the hub holds the new one.
-      try { state = await refreshAppPlugins(); if (!signal.aborted) render(); } catch { /* the hub keeps its last state */ }
-    }
+    });
   };
   // Install from Git: one form. A pasted address or page link is looked up on
   // the host, which fills in the branch, the folder and HTTPS or SSH. Errors
@@ -894,6 +1042,30 @@ export async function mountPluginSettings(focusPlugin = null) {
     takeFiles([...event.dataTransfer.files]);
   }, { signal });
   card.addEventListener('click', event => {
+    const scope = event.target.closest('[data-scope-action]');
+    if (scope) {
+      event.stopPropagation();
+      const key = scope.closest('[data-app-plugin]')?.dataset.appPlugin;
+      if (scope.dataset.scopeAction === 'retry') perform('refresh', key, { save: () => connectApi('/sync-now', {}), focus: '[data-plugin-share]' });
+      else choose(state.plugins.find(plugin => plugin.id === key), scope.dataset.scopeAction);
+      return;
+    }
+    const place = event.target.closest('button[data-place]');
+    if (place) {
+      event.stopPropagation();
+      const plugin = state.plugins.find(candidate => candidate.id === place.closest('[data-app-plugin]').dataset.appPlugin);
+      const { sync } = sharing();
+      if (place.closest(PLACE).dataset.scope !== scopeKey(plugin.id, sync)) {
+        refused = { id: plugin.id, text: 'This changed on another computer. Check where it runs and choose again.' };
+        renderKeepingFocus();
+        return;
+      }
+      if (place.getAttribute('aria-checked') === 'true') return;
+      // One kept on a single computer is on there, so all of them turn on.
+      const everywhere = sync.scopes[plugin.id]?.id || pluginOn(plugin) ? 'everywhere' : 'none';
+      choose(plugin, { all: everywhere, here: 'here', each: null }[place.dataset.place], { focus: PLACE });
+      return;
+    }
     const offer = event.target.closest('button[data-plugin-offer-open]');
     if (offer) {
       event.stopPropagation();
@@ -935,14 +1107,13 @@ export async function mountPluginSettings(focusPlugin = null) {
     const zip = event.target.closest('button[data-private-zip]');
     if (zip) {
       event.stopPropagation();
-      const plugin = zippable.find(item => item.id === zip.dataset.privateZip);
-      if (plugin) downloadPrivatePlugin(plugin);
+      downloadPrivatePlugin(state.plugins.find(item => item.id === zip.dataset.privateZip));
       return;
     }
     const setup = event.target.closest('button[data-setup-plugin]');
     if (setup && !setup.disabled) {
       const plugin = state.plugins.find(candidate => candidate.id === setup.dataset.setupPlugin);
-      if (plugin && canSwitchPlugin(plugin, state)) perform(switchAction(plugin, true), plugin.id, true);
+      if (plugin && canSwitchPlugin(plugin, state)) switchPlugin(plugin, true, { openSetup: true });
       return;
     }
     const button = event.target.closest('button[data-action]');
@@ -950,16 +1121,43 @@ export async function mountPluginSettings(focusPlugin = null) {
     event.stopPropagation();
     perform(button.dataset.action, button.closest('[data-app-plugin]')?.dataset.appPlugin);
   }, { signal });
-  const showOffers = () => {
+  function showOffers() {
     const list = card.querySelector('[data-plugin-offers]');
     const html = pluginOffersHtml();
     if (list && html !== shownOffers) list.innerHTML = shownOffers = html;
+  }
+  let reading = 0;
+  const checkSignIns = () => {
+    if (!state.canManage || settingsTabFromHash() !== 'plugins') return;
+    const request = ++reading;
+    for (const plugin of state.plugins.filter(pluginOn)) {
+      const key = plugin.id;
+      const check = pluginSignIn(key);
+      if (!check) continue;
+      check(signal).then(connected => {
+        if (request !== reading || signal.aborted || connected === signIn[key]) return;
+        signIn[key] = connected;
+        if (!busy && card.isConnected) renderKeepingFocus();
+      }).catch(() => {});
+    }
   };
-  document.addEventListener('orc:cloud-account', showOffers, { signal });
+  const returnToSwitch = () => {
+    if (!returnToShare || settingsTabFromHash() !== 'plugins') return;
+    returnToShare = false;
+    focusHub('[data-plugin-share]');
+  };
+  const accountKey = () => JSON.stringify([cloudAccountStatus()?.userId, cloudAccountStatus()?.pluginSync]);
+  let lastAccount = accountKey();
+  document.addEventListener('orc:cloud-account', () => {
+    showOffers();
+    if (lastAccount === accountKey()) return;
+    lastAccount = accountKey();
+    if (state && card.isConnected && !busy) renderKeepingFocus();
+  }, { signal });
   window.addEventListener('orc-plugins-changed', () => {
     if (!card.isConnected) { controller.abort(); return; }
     state = window.ORC_APP_PLUGINS;
-    render();
+    if (!busy) renderKeepingFocus();
     // Removing an offered plugin puts its offer back here.
     if (cloudAccountStatus()?.signedIn) loadCloud();
   }, { signal });
@@ -969,6 +1167,9 @@ export async function mountPluginSettings(focusPlugin = null) {
     const entered = onPlugins && !wasPluginsTab;
     wasPluginsTab = onPlugins;
     if (!onPlugins || !state) return;
+    if (entered && !busy) { placedOn.clear(); render(); }
+    checkSignIns();
+    returnToSwitch();
     if (takeGitInstallRequest()) return;
     const anchor = settingsAnchorFromHash();
     if (anchor) {
@@ -982,24 +1183,25 @@ export async function mountPluginSettings(focusPlugin = null) {
       selectTab('public');
     }
   }, { signal });
-  fetch('/api/installer', { cache: 'no-store', signal })
-    .then(res => (res.ok ? res.json() : {}))
-    .then(body => {
-      zippable = Array.isArray(body.privatePlugins) ? body.privatePlugins : [];
-      if (zippable.length && state && card.isConnected && card.querySelector('[data-plugin-search]')) renderKeepingFocus();
-    })
-    .catch(() => {});
+  checkoutPlugins(signal).then(found => {
+    zippable = found;
+    if (zippable.length && state && card.isConnected && card.querySelector('[data-plugin-search]')) renderKeepingFocus();
+  });
   try {
     state = await refreshAppPlugins();
+    if (state.canManage && settingsTabFromHash() === 'plugins') await loadCloud();
     if (signal.aborted || !card.isConnected) return;
     const anchor = settingsTabFromHash() === 'plugins' ? settingsAnchorFromHash() : null;
     const targetId = focusPlugin || pluginIdFromAnchor(anchor);
     const targetPlugin = targetId && shownPlugins().find(plugin => plugin.id === targetId);
     if (targetPlugin && isPrivatePlugin(targetPlugin)) activeTab = 'private';
     render();
+    checkSignIns();
+    returnToSwitch();
     if (focusPlugin) {
       const row = card.querySelector(`[data-app-plugin="${CSS.escape(focusPlugin)}"]`);
-      (row?.querySelector('.app-plugin-cog') || row?.querySelector('orc-switch, button'))?.focus();
+      if (row?.querySelector('.app-plugin-cog')) row.querySelector('.app-plugin-cog').focus();
+      else focusRow(row);
     } else if (anchor && !card.closest('[hidden]')) {
       revealSettingsAnchor();
     }
@@ -1017,6 +1219,10 @@ export function unmountPluginSettingsDetail() {
 }
 
 export async function renderPluginSettingsDetail(id) {
+  if (id === 'amp') {
+    location.replace('#settings/account/amp');
+    return;
+  }
   const controller = new AbortController();
   detailController = controller;
   const { signal } = controller;
@@ -1064,5 +1270,7 @@ export async function renderPluginSettingsDetail(id) {
   } catch (error) {
     if (!signal.aborted) card.querySelector('[data-plugin-detail-body]').innerHTML = `<p class="settings-note error" role="status">${esc(error.message)}</p>`;
   }
-  if (!signal.aborted) card.querySelector('h3').focus({ preventScroll: true });
+  // A link to one of the page's cards puts the focus there instead, when the
+  // plugin has its cards to show.
+  if (!signal.aborted && !(settingsAnchorFromHash() && card.querySelector('[data-plugin-settings]'))) card.querySelector('h3').focus({ preventScroll: true });
 }

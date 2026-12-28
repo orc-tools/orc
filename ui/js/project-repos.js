@@ -42,6 +42,7 @@ export async function readClone(response, progress) {
     const lines = (pending + decoder.decode(value, { stream: true })).split('\n');
     pending = lines.pop();
     for (const line of lines) {
+      if (!line.trim()) continue; // Sent while Git has nothing to say.
       const event = JSON.parse(line);
       if (event.result) return event;
       progress(event);

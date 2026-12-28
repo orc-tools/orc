@@ -310,6 +310,19 @@ export function forgetMcpScope(scopeId) {
   mcpScopes.delete(scopeId);
 }
 
+// Whether someone did more with a scope than look: a call, read or prompt
+// they sent, a hint for the suggested arguments, or arguments that differ from
+// the ones mcpDraftFor starts. Which tool is picked counts as looking.
+export function mcpScopeUsed(scopeId) {
+  const typed = ([id, draft]) => {
+    const [, starts = ''] = id.match(/^resources:uri:(.*)$/s) || [];
+    return draft.mode !== 'form' || Object.values(draft.fields).some(value => value !== '' && value !== undefined)
+      || (id.startsWith('resources:') && draft.uri !== starts);
+  };
+  return [...mcpScopes.get(scopeId)?.perServer.values() || []].some(state => state.results.size > 0 || state.busy.size > 0
+    || state.history.length > 0 || [...state.hints.values()].some(hint => String(hint || '').trim()) || [...state.drafts].some(typed));
+}
+
 // Starts scope `toId` as a copy of what `fromId` has open: the picked server
 // and, for each server, its section, picked items and typed arguments. The
 // copy connects for itself, so it has no results yet.
@@ -566,16 +579,8 @@ function mcpPick(memory, serverId) {
   memory.source?.onSelect?.(serverId);
 }
 
-// Moves a scope to another server: at once when it is on screen, else when
-// it is next mounted.
-export function pickMcpServer(scopeId, serverId) {
-  if (mcpMounted(scopeId)) return selectMcpServer(scopeId, serverId);
-  const memory = mcpScopes.get(scopeId);
-  if (memory) memory.serverId = serverId;
-}
-
 // Selects one of the mounted inspector's servers, connecting when it may.
-export function selectMcpServer(scopeId, serverId) {
+function selectMcpServer(scopeId, serverId) {
   if (!mcpMounted(scopeId)) return;
   mcpPick(mcpMemory(scopeId), serverId);
   mcpPaintAll();

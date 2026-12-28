@@ -146,7 +146,25 @@ def remote_url(root: str, relative: str = "") -> dict[str, str]:
 def _ignored(root: str, relatives: list[str]) -> set[str]:
     if not relatives:
         return set()
-    out = _git(root, ["check-ignore", "-z", "--stdin"], "\0".join(relatives) + "\0")
+    # For a modest batch Git scans the index once with arguments, not
+    # once per path on stdin. Fall back to NUL-delimited input for quoted
+    # names. Disable macOS Git's argv normalization to match scandir.
+    if 32 <= len(relatives) < 64 and os.path.exists(os.path.join(root, ".git")):
+        out = _git(root, ["-c", "core.quotePath=false", "-c", "core.precomposeUnicode=false",
+                          "check-ignore", "--", *relatives])
+        if out is not None and '"' not in out:
+            return set(filter(None, out.split("\n")))
+    args = ["check-ignore", "-z", "--stdin"]
+    paths = "\0".join(relatives) + "\0"
+    # Git otherwise compares every path with the index. Only names matching
+    # an ignore rule need the second check for a tracked-file exception.
+    if len(relatives) >= 64:
+        candidates = _git(root, [*args, "--no-index"], paths)
+        if candidates == "":
+            return set()
+        if candidates is not None:
+            paths = candidates
+    out = _git(root, args, paths)
     return set(filter(None, (out or "").split("\0")))
 
 
@@ -156,20 +174,22 @@ def list_directory(root: str, relative: str = "") -> dict[str, Any]:
         raise FilesError(404, "no such directory")
     base = os.path.relpath(full, os.path.realpath(root))
     base = "" if base == "." else base.replace(os.sep, "/")
+    prefix = f"{base}/" if base else ""
     try:
-        names = sorted(os.listdir(full), key=lambda name: name.lower())
+        with os.scandir(full) as scan:
+            paths = {prefix + entry.name: entry for entry in scan if entry.name not in HIDDEN_NAMES}
     except OSError:
         raise FilesError(403, "directory can't be read") from None
-    names = [name for name in names if name not in HIDDEN_NAMES]
-    paths = {name: f"{base}/{name}" if base else name for name in names}
-    ignored = _ignored(root, list(paths.values()))
+    ignored = _ignored(root, list(paths))
     entries = []
-    for name in names:
-        path = paths[name]
+    for path, entry in paths.items():
         if path in ignored:
             continue
-        kind = "directory" if os.path.isdir(os.path.join(full, name)) else "file"
-        entries.append({"name": name, "path": path, "kind": kind})
+        try:
+            is_dir = entry.is_dir()
+        except OSError:  # Treat an inaccessible link as a file, like os.path.isdir.
+            is_dir = False
+        entries.append({"name": entry.name, "path": path, "kind": "directory" if is_dir else "file"})
     entries.sort(key=lambda entry: (entry["kind"] != "directory", entry["name"].lower()))
     return {"path": base, "entries": entries[:MAX_ENTRIES],
             "truncated": len(entries) > MAX_ENTRIES}
@@ -186,9 +206,10 @@ def search(root: str, query: str) -> dict[str, Any]:
         candidates = _walk(root)
     matches = []
     truncated = False
+    first, *rest = words
     for path in candidates:
         lower = path.lower()
-        if not all(word in lower for word in words):
+        if first not in lower or (rest and not all(word in lower for word in rest)):
             continue
         if len(matches) == MAX_SEARCH_RESULTS:
             truncated = True

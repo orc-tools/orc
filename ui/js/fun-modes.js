@@ -23,7 +23,7 @@ function notifySyncArtifacts() {
   else if (typeof globalThis.syncOpenArtifactThemes === 'function') globalThis.syncOpenArtifactThemes();
 }
 
-const THEME_ALIASES = { hawkins: 'upside-down', leonida: 'grand-theft-orc' };
+const THEME_ALIASES = { hawkins: 'upside-down', leonida: 'grand-theft-orc', ocean: 'jellyfish' };
 
 export const availableThemes = () => (window.ORC_APP_PLUGINS?.plugins || [])
   .filter(plugin => plugin.enabled && !plugin.error && plugin.contributes?.theme)
@@ -97,7 +97,7 @@ function paintDeclarativeThemeOn(name) {
 
 // paint(on) repaints the page only; leave() paints off quietly and also
 // clears that mode's saved choice. set(on) is the mode's own switch, which
-// saves and announces; without it the theme picker cannot offer the mode.
+// saves and announces.
 // typing(at) draws the mode's typing effect; ui/js/typing-fx.js documents `at`.
 export function registerFunMode(name, { paint, leave, set, label, blurb, typing, announce }) {
   funModeRegistry.set(name, { paint, leave, set, label, blurb, typing, announce });
@@ -142,7 +142,7 @@ export function setThemeLoader(loader) { themeLoader = loader; }
 export const pendingFunMode = () => pendingName;
 
 // A theme's --orc-font-sans-nudge suits the first typeface in its
-// --orc-font-sans, such as Ocean's Seravek. Where that typeface is missing,
+// --orc-font-sans. Where that typeface is missing,
 // as Seravek and Avenir Next are on Windows, labels draw in a fallback whose
 // capitals already sit on the middle, so the nudge comes off.
 const GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
@@ -197,22 +197,24 @@ function paintFunMode(name) {
   window.dispatchEvent(new Event('orc-theme-painted'));
 }
 
-// A view mode such as Focus mode can hold one theme painted over the saved
-// one. Every paint below resolves to it, so the host's theme, another window
-// or a preview cannot paint over it, and nothing is saved; null lets go and
-// paints the saved theme again.
-let heldName = null;
-export const heldFunMode = () => heldName;
-export function holdFunMode(name) {
-  heldName = name ? normalize(name) : null;
-  return previewFunMode(heldName || savedFunMode());
+// A view such as Focus mode can hold one theme painted over the saved one.
+// Every paint below resolves to it, so the host's theme, another window or a
+// preview cannot paint over it, and nothing is saved. Each view holds under its
+// own name, and the last to take hold is the one painted. null lets go, and
+// paints what is beneath: another view's hold, or the saved theme.
+const holds = new Map();
+export const heldFunMode = () => [...holds.values()].at(-1) || null;
+export function holdFunMode(view, name) {
+  if (!holds.delete(view) && !name) return Promise.resolve();
+  if (name) holds.set(view, normalize(name));
+  return previewFunMode(savedFunMode());
 }
 
 // Preview must not publish a host or cross-window preference. A theme still
 // loading keeps the current one painted until it is ready, and only the
 // latest preview paints.
 export function previewFunMode(name) {
-  name = normalize(heldName || name);
+  name = normalize(heldFunMode() || name);
   const ticket = ++previewTicket;
   let loading = null;
   try { loading = themeLoader?.(name) || null; } catch {}
@@ -236,7 +238,7 @@ export function previewFunMode(name) {
 export function chooseFunMode(name, startName) {
   name = normalize(name);
   // While a theme is held the painted one says nothing about the saved one.
-  if (name === startName && !heldName) return previewFunMode(startName);
+  if (name === startName && !heldFunMode()) return previewFunMode(startName);
   const painted = previewFunMode(name);
   try { localStorage.setItem('orcFunMode', name); } catch {}
   funModeSaved();
@@ -367,7 +369,7 @@ export function defineFunMode({
 
   function set(on) {
     on = Boolean(on);
-    if (!heldName) render(on);
+    if (!heldFunMode()) render(on);
     try {
       if (on) localStorage.setItem(storageKey, 'on');
       else localStorage.removeItem(storageKey);

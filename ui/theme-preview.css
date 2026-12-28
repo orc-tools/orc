@@ -1,5 +1,5 @@
-/* A model of Orc's window for Settings → Themes (ui/js/theme-gallery.js). It
-   carries the shell's own ids and classes on a 720 by 450 page and loads the
+/* A model of Orc's window for a theme with no pictures (ui/js/theme-preview.js).
+   It carries the shell's own ids and classes on a 720 by 450 page and loads the
    real theme files after this one, so each theme restyles it as it does Orc.
    The sidebar is a child of <body> beside <main>, because themes scope what
    paints the window to that shape. */
@@ -29,16 +29,25 @@ body {
   background: var(--sidebar-bg, var(--sidebar-surface, var(--panel)));
   border-right: var(--sidebar-border-width, 1px) solid var(--sidebar-border-color, var(--border));
 }
-#sidebar-head h1 { display: flex; align-items: center; margin: 0 4px; font-size: 13px; }
+#sidebar-head { display: flex; align-items: center; gap: 4px; }
+#sidebar-head h1 { display: flex; align-items: center; margin: 0 auto 0 4px; font-size: 13px; }
+.tp-head-tools { display: flex; align-items: center; gap: 2px; }
+.tp-head-tools > i { display: grid; place-items: center; width: 22px; height: 22px; }
 /* Themes seat a hat, plates or bubbles on Gary from #logo's own corner, as in the shell. */
 #logo { position: relative; display: flex; align-items: center; gap: 6px; }
 #logo-icon { flex: none; width: 26px; height: 26px; }
 .logo-word { font-size: 13px; font-weight: 600; line-height: 1; letter-spacing: -0.01em; color: var(--heading); }
 .logo-slash { color: var(--green-text, var(--green)); }
-#search-box {
-  padding: 6px 12px; border: 1px solid var(--control-border, var(--border)); border-radius: 999px;
-  background: var(--bg); color: var(--muted-strong); font-size: 12px; font-weight: 500;
+/* The shell's header utilities above the full-width New run row. */
+#search-bar {
+  display: flex; align-items: center; height: 28px; padding: 0 9px; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: var(--orc-radius-md, 8px);
+  background: var(--chip); color: var(--heading); font-size: 12px;
 }
+#search-bar > b { font-weight: 500; }
+.tp-search::before, .tp-filter::before { content: ""; box-sizing: border-box; border: 1.5px solid var(--muted-strong); }
+.tp-search::before { width: 9px; height: 9px; border-radius: 50%; }
+.tp-filter::before { width: 10px; height: 7px; border-width: 1.5px 0; }
 #list { display: flex; flex-direction: column; gap: var(--run-row-gap, 2px); min-height: 0; }
 .run {
   position: relative; padding: var(--run-row-padding, 8px 9px);

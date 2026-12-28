@@ -55,7 +55,10 @@ function roundKey(run) {
   const feedback = run.meta.prFeedback || {};
   const file = (run.files || []).find(item => item.path === REPLIES_FILE);
   return JSON.stringify([run.id, feedback.round ?? null, feedback.commit ?? null, feedback.state,
-    feedback.repliesPostedAt ?? null, file?.size ?? null, file?.mtime ?? null]);
+    feedback.repliesPostedAt ?? null, file?.size ?? null, file?.mtime ?? null,
+    // A reply posted from the tab leaves one fewer waiting here. Its record
+    // can take the place of an earlier round's with the same card number.
+    Object.values(feedback.replies || {}).map(reply => reply?.id ?? null)]);
 }
 
 async function fetchRound(runId) {
@@ -67,7 +70,8 @@ async function fetchRound(runId) {
 
 // The round as the card and its pop-up both know it: what the agent did and
 // how the last press went. Read again when it changed; `read` settles once
-// that is in.
+// that is in. A changed round shows its last read until then, and `fresh` says
+// the new read landed, so the card paints again.
 export function roundEntry(run) {
   const key = roundKey(run);
   let entry = roundCards.get(run.id);
@@ -80,7 +84,7 @@ export function roundEntry(run) {
     const next = entry = { key, round: same ? previous.round : null, error: '', sent: same && previous.sent,
       pushing: same ? previous.pushing : null, landed: same ? previous.landed : null,
       refused: same && commit === (run.meta.prFeedback?.commit ?? null) ? previous.refused : '' };
-    next.read = fetchRound(run.id).then(round => { next.round = round; next.error = ''; }, error => { if (!next.round) next.error = error.message; })
+    next.read = fetchRound(run.id).then(round => { next.round = round; next.fresh = true; next.error = ''; }, error => { if (!next.round) next.error = error.message; })
       .then(() => { if (roundCards.get(run.id) === next) next.repaint?.(); });
   }
   rememberReviewCard(roundCards, run.id, entry);
@@ -100,7 +104,7 @@ export function syncPrRoundCard(host, run, isCurrent) {
 function actionFor(run) {
   const meta = run.meta;
   if (prPushPending(meta)) {
-    const choice = pushPick(run.id);
+    const choice = pushPick(run);
     const { label, postReplies, requestReview, choosable } = prPushButton(meta, choice);
     return { action: 'push', label, postReplies, requestReview, choosable, choice };
   }
@@ -193,13 +197,13 @@ function cardHtml(run, entry) {
     ${entry.refused ? `<p class="prr-post-error" role="alert">${esc(entry.refused)}</p>` : ''}
     <div class="prr-foot">${entry.pushing ? progressFoot(entry)
       : `${action === 'push' && choosable && !pushing ? pushSplitHtml({ label, choice })
-        : `<orc-button variant="primary" size="compact" data-chat-action="${action}"${pushing ? ' disabled' : ''}>${pushing ? (action === 'push' ? 'Pushing…' : 'Posting…') : label}</orc-button>`}<span>${detail}</span>`}${WRAP_GAP}${threadsLink(run, replies ? 'Read or edit replies in PR comments' : 'Read the threads in PR comments')}</div>
+        : `<orc-button variant="primary" size="compact" data-chat-action="${action}"${pushing ? ' disabled' : ''}>${pushing ? (action === 'push' ? 'Pushing…' : 'Posting…') : label}</orc-button>`}<span>${detail}</span>`}${WRAP_GAP}${threadsLink(run, action !== 'push' && replies > 1 ? 'Post them one at a time in PR comments' : replies ? 'Read or edit replies in PR comments' : 'Read the threads in PR comments')}</div>
   </div>`;
 }
 
 function paint(host, run, entry) {
-  const signature = JSON.stringify([entry.key, !!entry.round, entry.error, globalThis.ORC_PR_PUSH_ACTION ?? null,
-    pushPick(run.id) ?? null, run.meta.status, pushAsked(run, entry), entry.pushing, entry.landed, entry.refused, shotsStaleText(run.meta)]);
+  const signature = JSON.stringify([entry.key, !!entry.round, !!entry.fresh, entry.error, globalThis.ORC_PR_PUSH_ACTION ?? null,
+    pushPick(run) ?? null, run.meta.status, pushAsked(run, entry), entry.pushing, entry.landed, entry.refused, shotsStaleText(run.meta)]);
   if (host.dataset.signature === signature && !host.hidden) return;
   host.dataset.signature = signature;
   const scroller = host.closest('.chat-scroll');

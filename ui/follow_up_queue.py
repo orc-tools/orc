@@ -15,7 +15,7 @@ WARNING = "Delivery was not confirmed. Check the conversation before retrying."
 # restores that hold. A successful Send now releases only a scheduler hold.
 TRANSITIONS = {
     "ready": {"schedule": "scheduled", "pause": "paused", "auto-send": "sending-ready",
-              "send-now": "sending-ready", "steer": "ready"},
+              "send-now": "sending-ready"},
     "scheduled": {"schedule": "scheduled", "pause": "paused", "release": "ready",
                   "send-now": "sending-scheduled"},
     "paused": {"pause": "paused", "release": "ready", "release-to-scheduler": "scheduled"},
@@ -81,7 +81,7 @@ def write(path, state, event, *, caller):
         refuse("follow-up queue", path.parent.name, caller, before, "schedule held work")
     if after != target:
         refuse("follow-up queue", path.parent.name, caller, before, (event, after))
-    if not state.get("items") and not state.get("held"):
+    if not state.get("items") and not state.get("held") and not state.get("handed"):
         path.unlink(missing_ok=True)
         return
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".follow-ups.", suffix=".tmp")
@@ -95,22 +95,58 @@ def write(path, state, event, *, caller):
             os.unlink(temp)
 
 
-def restore(run_dir, items, *, caller):
-    """Put ``items`` back at the front of the run's queue, skipping any whose
-    id is already there: messages handed to a running turn that it never took."""
+def handed(state):
+    """The messages written to a running turn's stdin, each with its ``turn``.
+    They are neither queued nor known to have been taken, so they stay on disk
+    until the turn ends in case Orc is not there to see it."""
+    return [item for item in state.get("handed") or ()
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("turn"), int)]
+
+
+def _load(path):
+    try:
+        state = json.loads(path.read_bytes())
+    except (ValueError, FileNotFoundError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def hand_over(run_dir, item, turn, *, caller):
+    """Record that ``item`` is about to be written to ``turn``. The caller
+    holds the queue lock."""
+    path = Path(run_dir) / "follow-ups.json"
+    state = _load(path)
+    state["handed"] = [*handed(state), {**item, "turn": turn}]
+    write(path, state, "edit", caller=caller)
+
+
+def take_back(run_dir, item, *, caller):
+    """Undo ``hand_over``: the turn was gone. The caller holds the queue lock."""
+    path = Path(run_dir) / "follow-ups.json"
+    state = _load(path)
+    state["handed"] = [other for other in handed(state) if other["id"] != item["id"]]
+    write(path, state, "edit", caller=caller)
+
+
+def settle_handed(state, over, untaken):
+    """Drop the handed messages of turns that are ``over``, putting those whose
+    id is in ``untaken`` back at the front of the queue. True if any were."""
+    ended = [item for item in handed(state) if over(item["turn"])]
+    if not ended:
+        return False
+    left = [item for item in handed(state) if not over(item["turn"])]
+    state["items"] = [{key: value for key, value in item.items() if key != "turn"}
+                      for item in ended if item["id"] in untaken] + list(state.get("items") or [])
+    state.pop("handed")
+    if left:
+        state["handed"] = left
+    return True
+
+
+def end_turn(run_dir, turn, untaken, *, caller):
+    """Settle what was handed to ``turn``: ``untaken`` ids go back to the queue."""
     path = Path(run_dir) / "follow-ups.json"
     with lock(run_dir):
-        try:
-            state = json.loads(path.read_bytes())
-        except (ValueError, FileNotFoundError):
-            state = {}
-        if not isinstance(state, dict):
-            state = {}
-        queued = [item for item in state.get("items") or [] if isinstance(item, dict)]
-        present = {item.get("id") for item in queued}
-        back = [dict(item) for item in items if item.get("id") not in present]
-        if not back:
-            return False
-        state["items"] = back + queued
-        write(path, state, "edit", caller=caller)
-    return True
+        state = _load(path)
+        if settle_handed(state, lambda number: number == turn, untaken):
+            write(path, state, "edit", caller=caller)

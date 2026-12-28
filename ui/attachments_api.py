@@ -117,7 +117,7 @@ class Service:
 
     def _staged_attachment_sources(self, references, maximum):
         """`[(name, source_path)]` for composer uploads still in the staged jail
-        (images, videos, or audio), or `(None, error)` naming the first bad one."""
+        (of any kind), or `(None, error)` naming the first bad one."""
         if not isinstance(references, list) or len(references) > maximum \
                 or not all(isinstance(item, str) for item in references):
             return None, "attachments must be a list of at most %d attached files" % maximum
@@ -137,15 +137,15 @@ class Service:
         return sources, None
 
     def staged_attachment_paths(self, references, maximum):
-        """The paths of staged image, video, or audio uploads referenced in place."""
+        """The paths of staged uploads of any kind, referenced in place."""
         sources, error = self._staged_attachment_sources(references, maximum)
         if error:
             return None, error
         return [source for _name, source in sources], None
 
     def store_staged_attachments(self, references, target, maximum):
-        """Stream-copy composer uploads (image, video, or audio) from the staged
-        jail into the folder `target()` makes. Returns `(names, error)`."""
+        """Stream-copy composer uploads of any kind from the staged jail into
+        the folder `target()` makes. Returns `(names, error)`."""
         sources, error = self._staged_attachment_sources(references, maximum)
         if error:
             return None, error
@@ -177,12 +177,20 @@ class Service:
         declared = {"image/jpg": "image/jpeg", "image/x-png": "image/png",
                     "video/x-m4v": "video/mp4",
                     **staged_images.AUDIO_MIME_ALIASES}.get(declared, declared)
+        original = handler.headers.get("X-Orc-Filename", "")
+        media = (staged_images.TYPES, staged_images.VIDEO_TYPES, staged_images.AUDIO_TYPES)
+        if not any(declared in types for types in media):
+            # Every reader tells an attachment's kind from its extension, so a
+            # file named as a picture or a clip has to be one.
+            declared = staged_images.media_type_for(original) or staged_images.FILE_TYPE
         video = declared in staged_images.VIDEO_TYPES
         audio = declared in staged_images.AUDIO_TYPES
-        noun = "video" if video else "audio" if audio else "image"
+        image = declared in staged_images.TYPES
+        noun = "video" if video else "audio" if audio else "image" if image else "file"
         limit = (staged_images.MAX_VIDEO_BYTES if video
                  else staged_images.MAX_AUDIO_BYTES if audio
-                 else staged_images.MAX_BYTES)
+                 else staged_images.MAX_BYTES if image
+                 else staged_images.MAX_FILE_BYTES)
         try:
             length = int(handler.headers.get("Content-Length") or 0)
         except ValueError:
@@ -191,8 +199,6 @@ class Service:
             return handler.json_error(400, "empty %s" % noun)
         if length > limit:
             return handler.json_error(413, "%s exceeds %d MB limit" % (noun, limit // (1024 * 1024)))
-        if not video and not audio and declared not in staged_images.TYPES:
-            return handler.json_error(415, "unsupported attachment type")
         head = handler.rfile.read(min(length, 64))
         if video:
             # A browser names the container from the file's extension, so a
@@ -204,6 +210,8 @@ class Service:
             detected = staged_images.audio_type(head, allow_generic_mp4=(declared == "audio/mp4"))
             if detected is None:
                 return handler.json_error(415, "content is not a supported audio file")
+        elif not image:
+            detected = declared
         else:
             detected = staged_images.image_type(head)
             if detected != declared:
@@ -211,13 +219,12 @@ class Service:
         target_dir = resolve_dir()
         if target_dir is None:
             return handler.json_error(400, "unsafe attachment directory")
-        original = handler.headers.get("X-Orc-Filename", noun)
-        stem = os.path.splitext(original)[0]
+        stem, extension = os.path.splitext(original)
         stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-_")[:48] or noun
-        types_map = (staged_images.VIDEO_TYPES if video
-                     else staged_images.AUDIO_TYPES if audio
-                     else staged_images.TYPES)
-        extension = types_map[detected]
+        if noun == "file":
+            extension = extension.lower() if re.fullmatch(r"\.[A-Za-z0-9]{1,16}", extension) else ""
+        else:
+            extension = "." + next(types[detected] for types in media if detected in types)
         temporary = None
         try:
             fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=target_dir)
@@ -232,7 +239,7 @@ class Service:
             if written != length:
                 os.unlink(temporary)
                 return handler.json_error(400, "%s upload was cut off" % noun)
-            filename = "%s-%x-%s.%s" % (
+            filename = "%s-%x-%s%s" % (
                 stem, time.time_ns(), digest.hexdigest()[:10], extension)
             destination = os.path.join(target_dir, filename)
             os.chmod(temporary, 0o600)
@@ -270,14 +277,14 @@ class Service:
         if os.path.dirname(target) != directory:
             return None, (400, "Invalid attachment path.")
         if not os.path.isfile(target):
-            return None, (404, "Image file not found on disk.")
+            return None, (404, "File not found on disk.")
         return target, None
 
     def get_staged(self, handler, path):
         full = self.staged_attachment_path(path[len("/api/attachments/"):])
         if not full or not os.path.isfile(full):
             return handler.send_error(404)
-        return handler.send_file(full)
+        return handler.send_file(full, as_is=True)
 
     def post(self, handler, path):
         if path != "/api/attachments":
@@ -307,7 +314,7 @@ class Service:
         if error:
             handler.send_error(error[0])
         else:
-            handler.send_file(target)
+            handler.send_file(target, as_is=True)
         return True
 
     def delete_staged(self, handler, path):
@@ -319,7 +326,7 @@ class Service:
         try:
             os.unlink(full)
         except OSError:
-            return handler.json_error(500, "could not remove image")
+            return handler.json_error(500, "could not remove attachment")
         return handler.send_body(b"{}", "application/json")
 
     def delete_run(self, handler, run_id, filename):
@@ -345,5 +352,5 @@ class Service:
             try:
                 os.unlink(target)
             except OSError:
-                return handler.json_error(500, "could not remove image")
+                return handler.json_error(500, "could not remove attachment")
         return handler.send_body(b"{}", "application/json")

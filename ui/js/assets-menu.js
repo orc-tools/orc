@@ -8,6 +8,7 @@
 import { $, announce, downloadFile, esc, runById, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel, revealInFinder } from './finder.js';
+import { downloadBlob } from './media-export.js';
 
 const assetMenu = $('assets-menu');
 const renameDialog = $('asset-rename-dialog');
@@ -41,14 +42,22 @@ function assetHome(run, asset) {
 }
 
 // A document's actions are serve.py's `-doc` ones.
-async function postAsset(home, path, action, extra = {}) {
+async function postAsset(home, path, action, extra = {}, signal) {
   const response = await fetch(`/api/runs/${encodeURIComponent(home.runId)}/asset`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
     body: JSON.stringify({ action: home.doc ? `${action}-doc` : action, place: home.place, path, ...extra }),
   });
+  if (response.ok && action === 'export-clip') return response.blob();
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Orc is not answering');
   return result;
+}
+
+export async function exportVideoClip(runId, asset, version, { start, end }, signal) {
+  const home = assetHome({ id: runId }, asset);
+  const blob = await postAsset(home, asset.path, 'export-clip', { version, start, end }, signal);
+  const name = splitName(asset.path.split('/').pop())[0];
+  if (!signal.aborted) downloadBlob(blob, `${name}-${start}-${end}.mp4`);
 }
 
 const splitName = name => {

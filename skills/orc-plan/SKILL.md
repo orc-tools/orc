@@ -7,9 +7,10 @@ description: >
 
 # /orc:plan — a short plan before Build
 
-Apply `../_shared/plain-language.md`. A plan run is what the composer's Start
-launches. It writes one short plan, optionally saves a private prototype,
-and stops before Build. The user reads
+Apply `../_shared/plain-language.md`. A plan run is what `/orc:plan` launches,
+and what a build becomes when it stops for one of the reasons in
+`../_shared/plan-or-build.md`. It writes one short plan, optionally
+saves a private prototype, and stops before Build. The user reads
 the plan, comments on it, and starts the build from the plan page or by asking for
 it. It runs on the planning route, so `../_shared/planning-session.md` owns
 the plan page, Start work and the route's boundaries; read it only where a step below sends
@@ -19,6 +20,9 @@ you to it.
 
 Check the adopted run's meta. Only when `designMode` is true, follow [design.md](design.md)
 for the optional interview, visual rounds and feedback in place of the ordinary plan.
+An ordinary plan may turn it on itself. See **When to compare designs**.
+When it has `startChoice`, a plugin opened this run: follow the guide that plugin names in this
+turn's instructions in place of the ordinary plan, and write the ordinary plan when none does.
 Keep the same planning boundaries and explicit Start work requirement.
 
 `--launch-run <id>` adopts `~/.orc/runs/<id>`: its `route`, `phase=planning`,
@@ -90,6 +94,34 @@ checks and no decision record. Those go in the build brief.
 
 Beside the plan, write `planning/build-brief.md` for the model that builds
 it, from the research you already did, as [brief.md](brief.md) says.
+
+## When to compare designs
+
+People choose a look better from several than from one. When a visual change
+leaves the look open, show designs side by side and write the plan around the
+one the user picks. The turn's **Design choice** line says whose project this
+is. The user's own words come first: compare when they ask for options, and
+draw one mockup when they ask for one or say to just build it.
+
+The look is open when both hold:
+
+- The change is a new screen, page, component or flow, a redesign, or a layout
+  with several good answers. A fix, a copy change, a small adjustment, or an
+  addition whose place and style the screen around it settles is not open.
+- Nothing says how it should look: no Figma link, no mockup or picture to
+  match, no ticket or spec that describes the design, and no component or
+  pattern in the project's design system for this job.
+
+On the user's own project, compare whenever the look is open. A `DESIGN.md`
+there still fixes the colours, type and components, so the designs differ in
+layout and emphasis. On a shared project, compare only when it has no design
+to follow, such as a new product. When you decide against it for a visual
+change, say what settled the look in one bullet under `## What Orc assumed`.
+
+To compare, research first, run
+`orc-plan-ready --run-dir <run-dir> --design start`, then follow
+[design.md](design.md), which brings you back here for the plan. Otherwise
+draw one mockup as **Mockups** says.
 
 ## When to prototype
 

@@ -1,9 +1,8 @@
-// orc-ui: the crossing between linked laptops. Leaving shrinks this laptop's
-// page into the laptop drawn on a fullscreen cover and navigates under it.
-// The other laptop's page arrives already covered, painted by
-// ui/laptop-cover.js, and dives into the drawn screen once it has settled.
+// orc-ui: the crossing between linked laptops. An awake Separate switch
+// uses the cover only while the other page starts. Sleeping laptops and
+// older switches zoom out to the drawn laptop and back into its screen.
 
-import { $, announce, showToast } from './core.js';
+import { $, announce, holdInert, showToast } from './core.js';
 import { reducedMotion } from './motion.js';
 
 // TESTABLE: laptop switch
@@ -52,9 +51,9 @@ export function laptopDive(screen, windowSize) {
   return { origin: `${px(x)} ${px(y)}`, cover, page };
 }
 
-export function laptopArrivalSettled({ ready, fontsLoaded, imagesLoaded, coverMs, waitedMs }) {
+export function laptopArrivalSettled({ ready, quick, fontsLoaded, imagesLoaded, coverMs, waitedMs }) {
   if (waitedMs >= LAPTOP_ARRIVAL_CAP_MS) return true;
-  return ready && fontsLoaded && imagesLoaded && coverMs >= LAPTOP_COVER_MIN_MS;
+  return ready && (quick || (fontsLoaded && imagesLoaded && coverMs >= LAPTOP_COVER_MIN_MS));
 }
 
 // A computed colour as the #rrggbb a ticket carries, or null for a form the
@@ -74,6 +73,8 @@ const PULL_EASE = 'cubic-bezier(.45, 0, .15, 1)';
 // A navigation can end without replacing this page, which would leave the
 // cover up for good.
 const LEAVE_GIVE_UP_MS = 15000;
+// A retained page takes no navigation. Only a slow first visit needs a cover.
+const NATIVE_COVER_DELAY_MS = 500;
 const DIVE_MS = 320;
 const DIVE_EASE = 'cubic-bezier(.65, 0, .2, 1)';
 const POWER_ON_MS = 70;
@@ -128,16 +129,30 @@ async function transitionOver(transition, animateLayers) {
 let departure = null;
 
 // `putBadgeBack` redraws the badge if the switch is called off.
-export function leaveForLaptop({ from, name, asleep, href, putBadgeBack, seamless = false, hasCache = true }) {
+export async function leaveForLaptop({ id, from, name, href, run, signal, markLeaving, putBadgeBack, seamless = false, quick = false }) {
   if (departure || pageRoot.dataset.laptopSwitch) return;
+  // Window-only drafts live in this WebView's session storage. Keep using
+  // that same view for the trip back, even after visiting a third computer.
+  const bridge = window.webkit?.messageHandlers?.orcComputer;
+  const keepSession = bridge && window.orcUnsentText?.();
+  if (keepSession) bridge.postMessage({ keepSession: true });
   if (seamless) {
-    if (asleep && hasCache === false) {
-      putBadgeBack?.();
-      showToast(`Couldn’t reach ${name}. Try again when it’s awake.`);
-      return;
+    if (run && bridge && !keepSession) {
+      // Older apps decline run tickets. Only a refusal before taking the
+      // ticket can fall back to navigation. A cancelled ticket is spent.
+      const cancel = () => bridge.postMessage({ cancel: true });
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const result = await bridge.postMessage({ from, id, run, url: href });
+        if (signal?.aborted || result === true) return;
+        if (result !== false) throw new Error('Couldn’t confirm that run. Check both computers are connected and running the latest Orc, then try again.');
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+      }
     }
+    signal?.addEventListener('abort', () => window.stop(), { once: true });
     location.href = href;
-    return;
+    return 'navigating';
   }
   const cover = $('laptop-switch');
   // A switched window can run this script from a newer Orc than the laptop
@@ -147,31 +162,63 @@ export function leaveForLaptop({ from, name, asleep, href, putBadgeBack, seamles
     return;
   }
   const cameFrom = document.activeElement;
-  const ticket = { from, to: name, asleep: !!asleep, at: Date.now() };
+  const ticket = { from, to: name, quick, at: Date.now() };
+  const failure = `Couldn’t open ${name}. Try again.`;
   const timers = [];
-  const cancel = message => {
-    if (!departure) return;
-    const { transition } = departure;
+  let native = quick && bridge && !keepSession && window.orcLaptopCover.hold && !new URL(href).search;
+  const finish = () => {
     departure = null;
     timers.forEach(clearTimeout);
-    window.stop();
-    transition?.skipTransition();
+    holdInert('computer-switch');
     window.orcLaptopCover.clear();
-    putBadgeBack?.();
-    if (cameFrom?.isConnected) cameFrom.focus();
+    if (cameFrom?.isConnected) cameFrom.focus({ preventScroll: true });
+  };
+  const cancel = message => {
+    if (!departure) return;
+    if (native) bridge.postMessage({ cancel: true });
+    else {
+      window.stop();
+      departure.transition?.skipTransition();
+      putBadgeBack?.();
+    }
+    finish();
     if (message) showToast(message);
   };
   const onCancel = () => cancel();
   departure = { cancel };
-  const look = coverLook();
   const raiseCover = () => {
     window.orcLaptopCover.paint(ticket, { onEscape: onCancel, onCancel, since: ticket.at });
     cover.focus();
   };
   const waiting = () => { pageRoot.dataset.laptopSwitch = 'wait'; };
+  timers.push(setTimeout(() => cancel(failure), LEAVE_GIVE_UP_MS));
+  if (native) {
+    // Keep the old frame until the new one is ready, but never send a click
+    // or keystroke to the computer the user just left.
+    waiting();
+    holdInert('computer-switch', [document.body]);
+    window.orcLaptopCover.hold(onCancel);
+    const slow = setTimeout(() => {
+      holdInert('computer-switch');
+      raiseCover();
+    }, NATIVE_COVER_DELAY_MS);
+    timers.push(slow);
+    const switched = await bridge.postMessage({ from, id, url: laptopSwitchUrl(href, ticket) }).catch(() => false);
+    if (departure?.cancel !== cancel) return;
+    if (switched !== false) {
+      finish();
+      if (!switched) showToast(failure);
+      return;
+    }
+    // Orc.app declined the switch. Use a regular navigation and its cover.
+    clearTimeout(slow);
+    holdInert('computer-switch');
+    native = false;
+  }
+  markLeaving?.();
+  const look = coverLook();
   const navigate = () => { location.href = laptopSwitchUrl(href, { ...ticket, look }); };
-  timers.push(setTimeout(() => cancel(`Couldn’t open ${name}. Try again.`), LEAVE_GIVE_UP_MS));
-  if (withoutMotion()) {
+  if (quick || withoutMotion()) {
     raiseCover();
     waiting();
     navigate();
@@ -216,12 +263,9 @@ async function diveIn() {
   await transitionOver(transition, () => playDive(dive, { duration: DIVE_MS, easing: DIVE_EASE }));
 }
 
-// `ready` says whether the core shell, active theme, live runs, active view,
-// and link badge have landed; fonts and visible images settle alongside them.
+// `ready` covers the shell, active theme, live runs, view and link badge.
+// Only the zoom needs a snapshot with all the fonts and images in place.
 export async function arriveFromLaptop(ready) {
-  // A page that started after its cover gave up has opened after all.
-  const failed = $('laptop-switch-failed');
-  if (failed) failed.hidden = true;
   const arrival = window.orcLaptopArrival;
   if (!arrival) return;
   clearTimeout(arrival.unattended);
@@ -230,9 +274,9 @@ export async function arriveFromLaptop(ready) {
     const check = () => {
       const now = performance.now();
       const settled = !window.orcLaptopArrival || laptopArrivalSettled({
-        ready: ready(),
+        ready: ready(), quick: arrival.quick,
         coverMs: Date.now() - arrival.at, waitedMs: now - booted,
-        fontsLoaded: document.fonts.status === 'loaded', imagesLoaded: imagesOnScreenLoaded(),
+        fontsLoaded: document.fonts.status === 'loaded', imagesLoaded: arrival.quick || imagesOnScreenLoaded(),
       });
       if (settled) resolve();
       else setTimeout(check, SETTLE_CHECK_MS);
@@ -240,7 +284,7 @@ export async function arriveFromLaptop(ready) {
     check();
   });
   if (!window.orcLaptopArrival) return;
-  await diveIn();
+  if (!arrival.quick) await diveIn();
   arrival.done();
   announce(`Showing ${arrival.to}`);
 }

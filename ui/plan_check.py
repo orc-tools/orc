@@ -110,6 +110,75 @@ def _outline(text):
         (key, name, "\n".join(body).strip()) for key, name, body in sections]
 
 
+def _mockup_label(target):
+    path = target.split("?")[0].split("#")[0]
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _mockup_page(label, pages):
+    # A recapture can share the unnumbered page. Generated design pages
+    # belong only to their own image, so they never displace a shared page.
+    stems = {_mockup_label(item): item for item in reversed(pages)}
+    match = stems.get(label) or stems.get(re.sub(r"-\d+$", "", label))
+    if match:
+        return match
+    shared = [page for name, page in stems.items() if not re.fullmatch(r"design-[1-9]\d*-[a-f]", name)]
+    return shared[0] if len(shared) == 1 else None
+
+
+def _replace_mockup(body, mockup, target):
+    """Keep unrelated screens paired with their original Today picture and HTML."""
+    pictures = [m for m in _IMAGE.finditer(body) if m[2].startswith("../shots/after/")]
+    selected = next((m for m in pictures if m[2] == target), None)
+    if target and not selected:
+        raise ValueError("The screen to replace is missing from the plan draft.")
+    if not target and len(pictures) == 1:
+        selected = pictures[0]
+    if not selected:
+        # Older comparisons did not name a target. Keep all existing pairs
+        # together rather than attaching the choice to an arbitrary screen.
+        return "\n\n".join([*mockup, body])
+    pages = [m for m in _LINK.finditer(body)
+             if _local(m[2]) and m[2].split("?")[0].split("#")[0].endswith(".html")]
+    links = [m[2] for m in pages]
+
+    def page_for(picture):
+        return _mockup_page(_mockup_label(picture[2]), links)
+
+    href = page_for(selected)
+    page = next((m for m in pages if m[2] == href), None)
+    if not page and len(pages) == len(pictures):
+        page = pages[pictures.index(selected)]
+    # A numbered capture can share the original screen's HTML.
+    if page and any(page_for(m) == page[2] for m in pictures if m is not selected):
+        page = None
+    image, link = mockup
+    replacements = [(selected, image)] if page else [(selected, image + "\n\n" + link)]
+    if page:
+        replacements.append((page, link))
+    for match, value in sorted(replacements, key=lambda pair: pair[0].start(), reverse=True):
+        body = body[:match.start()] + value + body[match.end():]
+    return body
+
+
+def with_design(draft, decisions, mockup, target):
+    """Keep the plan around a design comparison, including its Work list."""
+    title, intro, sections = _outline(_FRONT_MATTER.sub("", draft))
+    parts = [title or "", intro]
+    has_mockup = any(key == "mockup" for key, _, _ in sections)
+    if target and not has_mockup:
+        raise ValueError("The screen to replace is missing from the plan draft.")
+    for key, name, body in sections:
+        if key == "mockup":
+            body = _replace_mockup(body, mockup, target)
+        parts.extend(["## " + name, body])
+        if key == "change":
+            parts.append(decisions)
+            if not has_mockup:
+                parts.extend(["## Mockup", "\n\n".join(mockup)])
+    return "\n\n".join(parts) + "\n"
+
+
 def _fences(text):
     """(text without fenced blocks, [(language, code)] for each fenced block).
     A block indented under a list item loses that indent."""
@@ -213,7 +282,7 @@ def _local(target):
     return not re.match(r"[a-z][a-z0-9+.-]*:|#|/", target, re.I)
 
 
-def check(text, run_dir=None):
+def check(text, run_dir=None, *, design_draft=None, decision_words=0):
     """Every reason the plan is not ready to read, in reading order. Empty
     when it is. `run_dir` is where its pictures and mockups must be."""
     text = _FRONT_MATTER.sub("", text)
@@ -243,7 +312,9 @@ def check(text, run_dir=None):
         problems.append("`## Work` lists one run. Leave it out: a plan with no Work list "
                         "is built by one run.")
     limit = WORD_LIMIT_WITH_STEPS if len(steps) > 1 else WORD_LIMIT
-    count = words(text)
+    # A generated selection has its own bounded decisions and picture.
+    # The saved plan retains its full word and screen allowance.
+    count = words(design_draft) if design_draft is not None else words(text) - decision_words
     if count > limit:
         problems.append("The plan is %d words. A plan fits on one screen: cut it to %d or fewer."
                         % (count, limit))
@@ -273,7 +344,7 @@ def check(text, run_dir=None):
                    for _text, target in _LINK.findall(body)):
             problems.append("`## Mockup` links to no mockup. Add a link to its "
                             "`mockups/<label>.html` file.")
-        if len(pictures) > MAX_PAIRS * 2:
+        if len(pictures) > MAX_PAIRS * 2 + int(design_draft is not None):
             problems.append("`## Mockup` shows %d pictures. Show at most %d pairs: the "
                             "screens that change most." % (len(pictures), MAX_PAIRS))
     if run_dir:
@@ -445,12 +516,8 @@ def mockups(text, run_dir):
             if "/shots/before/" in path.replace(os.sep, "/"):
                 today = path
                 continue
-            label = os.path.splitext(os.path.basename(path))[0]
-            # A redone mockup's picture is `<label>-2.png`; its page keeps
-            # `<label>.html`.
-            stems = {os.path.splitext(os.path.basename(item))[0]: item for item in reversed(pages)}
-            page = stems.get(label) or stems.get(re.sub(r"-\d+$", "", label))
+            label = _mockup_label(path)
             found.append({"label": label, "today": today, "picture": path,
-                          "html": page or (pages[0] if len(pages) == 1 else None)})
+                          "html": _mockup_page(label, pages)})
             today = None
     return found

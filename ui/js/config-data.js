@@ -51,15 +51,15 @@ export function normPath(p) {
 }
 
 // Saves keys under `ui` in config.json: `patch` maps each key to its new
-// value, or undefined to remove it. A save that lost a race with another
-// writer reads the file again and tries once more. Resolves to the saved
-// config and its new mtime.
-export async function saveUiConfig(patch) {
+// value, or undefined to remove it. For a change inside a list or object,
+// compute the patch from the file we actually write, including on a retry.
+export async function saveUiConfig(change) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const read = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
     if (!read.ok) throw new Error('Orc is not answering');
     const { config, configMtime } = await read.json();
     const ui = { ...(config?.ui || {}) };
+    const patch = typeof change === 'function' ? change(ui) : change;
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined) delete ui[key];
       else ui[key] = value;
@@ -72,7 +72,13 @@ export async function saveUiConfig(patch) {
     if (res.status === 409) continue;
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-    return { config: next, configMtime: body.configMtime };
+    // Keep the next palette opening current without replacing Settings' own
+    // copy, which may still have edits waiting to save.
+    if (cached) {
+      cached = { ...cached, config: next, configMtime: body.configMtime };
+      cachedEtag = null;
+    }
+    return { patch, config: next, configMtime: body.configMtime, baseMtime: configMtime };
   }
   throw new Error('Settings changed somewhere else. Try again.');
 }

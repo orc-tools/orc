@@ -4,7 +4,8 @@
   "id": "mcp",
   "name": "MCP server",
   "version": "1.0.0",
-  "description": "Connect Claude Code, Codex and other MCP clients to Orc with orc-mcp, or share it over your local network or Orc Connect.",
+  "description": "Use Orc from Grok Bot, Claude Code, Codex or another MCP client.",
+  "keywords": ["Grok Bot", "Grokbot", "Claude Code", "Codex"],
   "icon": "icon.png",
   "postInstall": ["orc-mcp", "setup", "--clients", "auto"],
   "contributes": {

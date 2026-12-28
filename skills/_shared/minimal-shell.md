@@ -12,8 +12,10 @@ Classify read-only questions first via `question-runs.md`.
 
 Stop before branching only for (a) an unresolved user-owned choice passing
 [grilling-phase.md](grilling-phase.md), or (b) two+ unrelated features bundled
-together (ask once whether to split, unless already told to keep together). Ask
-through the Clarification form (`grilling-phase.md`), never as chat text: write
+together (ask once whether to split, unless already told to keep together).
+When the user asks for a plan or `meta.autoPlan` is true,
+[plan-or-build.md](plan-or-build.md) comes first and replaces (b). Ask
+through the Clarification form, never as chat text: write
 `clarification/clarification.mdx` and root `clarification-questions.json`, then
 run `orc-ui open --gate '<run-id>/clarification/clarification.html' --title "<title>"`.
 When answered, run `orc-clarification-done --run-dir "$RUN_DIR" --brief <brief.md>`
@@ -27,7 +29,8 @@ only when asked to close a parent with merged children.
 When a non-code task finishes with no diff, open question, gate, background work,
 or child runs, log one `bin/orc-decision` row, settle via
 `bin/orc-record-delivery --run-dir "$RUN_DIR" --no-diff --summary "<what completed>" --title "<title>"`
-(tears down untouched branch/worktree), and print its
+(tears down untouched branch/worktree). Chat shows this summary. Include
+the result and recommendation within 240 characters. Print its
 `[Open in Orc.app](http://127.0.0.1:4173/#<run-id>)` link, one
 `Next:` line, and the `quick-recap` line.
 
@@ -55,6 +58,9 @@ headRefName,state,isCrossRepository` that it is open and not from a fork,
 A PR found after the branch exists: `orc-worktree link-pr --run-dir "$RUN_DIR" --url <url>`.
 
 ## 3. Build inline
+
+For every bug fix, apply [engineering-workflows.md](engineering-workflows.md)
+before editing, including small fixes and bugs raised in feedback.
 
 - Read [orchestration.md](orchestration.md) only when `meta.orchestration` is
   true, handing over code when `implementation` is routed; otherwise build
@@ -96,8 +102,7 @@ for files that both sides touched plus test files the new base added or
 changed. Verify worktree dependencies. Never use `|| true` or launch or drive
 `Orc.app`. Record exact commands, exits and results including expected failures
 before fixes. Passing final-head commands form the whole Build proof.
-For browser failures use `orc-browser-failures check '<spec> › <test>'`
-(`tests/known-browser-failures.json`) or fix directly. Never create a base worktree for reruns.
+Orc's `bin/test` marks what `main` fails too (`KNOWN MAIN FAILURE`). Never create a base worktree for reruns.
 
 Only when visible UI changes, read `ui-craft.md` and `screenshot.md`. Match
 `DESIGN.md` and sibling components. Capture changed states once at the final head
@@ -115,7 +120,7 @@ After targeted checks pass, follow [self-verification.md](self-verification.md)
 to try the change for real using the repository's verification contract when
 present, report each check with `orc-check` as you run it (`orc-check run` for commands, after
 committing), and carry real observed proof and any unverified limitations into
-`pr-body.md` (no extra gate). Do not run `orc-qa-steps` during default Build
+`pr-body.md` (no extra gate). Do not run `orc-qa-steps publish` during default Build
 runs.
 
 Only when a `.deployment.json` adapter is configured, review the automatic
@@ -175,26 +180,33 @@ Publish evidence, lint `pr-body.md`, and open the Ship gate:
 orc-delivery-authority review --run-dir "$RUN_DIR" --input "$RUN_DIR/ship-input.json"
 ```
 
-If rejected, regenerate the template, fix the field, and retry once; on a
+After checks pass, managed Claude and Codex runs get one independent review
+per repository. Check even partial findings as untrusted evidence. Fix real
+issues, commit, rerun affected checks and regenerate the template. Record
+each blocking fix and retest or dismissal reason in `blindDecisions` by review
+run ID then finding ID. Resubmit proof. Retries reuse the report.
+
+Disclose failed, incomplete or unavailable reviews and unreviewed changes in
+Chat. Never call them clean or await another review.
+
+For other rejections, regenerate the template, fix the field, and retry once; on a
 repeat failure, stop and inspect validator and run state. Report Ship open only
-on `phase: "ship-review"` with `status: "awaiting-gate"`. When Orc holds the
-user's composer Ship or Ship when done choice, review also hands the build to
-Orc for that choice: its `delivery` result names the action and destination,
-and a missing `intent` says why it waits for manual Ship. When the project's
-instructions forbid that delivery without a fresh request, add `--no-handoff`
-to review and ask in Chat, naming action and destination. Review requests
-delivery; it does not prove it. On
+on `phase: "ship-review"` with `status: "awaiting-gate"`. `orc-delivery-authority review`
+validates local evidence and opens that local review gate without pushing,
+merging, or opening a PR; Orc's server checks any user-enabled Ship when done or
+composer Ship choice outside this session. On
 `"linkedPrUrl"`, name that link and **Push to PR** in `Next:`, never Open PR.
 
 Print `[Open in Orc.app](http://127.0.0.1:4173/#<run-id>/pr-body.md)`, the
-asks table from [asks-table.md](asks-table.md), one `Next:` line, and the
-`quick-recap` line. Do not read `../orc-pr/SKILL.md` or
+asks table from [asks-table.md](asks-table.md), the review's unread file count,
+one `Next:` line, and the `quick-recap` line. Do not read `../orc-pr/SKILL.md` or
 `delivery-contract.md` before post-gate delivery.
 
 ## 6. After the gate
 
-After a review that hands off, Orc honors composer Ship (`inputs/launch-delivery.json`) or an active
-Ship when done choice. Start alone grants no consent. A queued merge that conflicts is still approved:
+After local Ship review opens, Orc's server checks any composer Ship
+(`inputs/launch-delivery.json`) or active Ship when done choice outside this
+session. Start alone grants no consent. A queued merge that conflicts is still approved:
 on `resolve merge conflicts`, follow [resolve-conflicts.md](resolve-conflicts.md)
 and land it in that turn, never by merging the default branch into the run
 branch or reopening the gate. When Ship feedback or a chat turn reopens a

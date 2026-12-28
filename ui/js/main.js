@@ -1,14 +1,14 @@
 // Top-level side effects depend on this import order.
 
-import { afterFirstPaint } from './core.js';
+import { afterFirstPaint, renderedArtifactKey, runById, setSidebarOpen } from './core.js';
 import './accordion.js';
-import './filters.js';
+import { renderList, restoreTransferredList } from './filters.js';
 import './dialogs.js';
 import './control.js';
 import './artifact.js';
 import './activity.js';
 import './app-shell.js';
-import { bindCommandPalette, bindDictationShortcut, bindDocChipMenu, bindMermaid, bindSettingsSearch, bindTerminal, bindTypingFx } from './secondary-screens.js';
+import { bindCommandPalette, bindDictationShortcut, bindDocChipMenu, bindFeedbackShortcut, bindMermaid, bindSettingsSearch, bindTerminal, bindTypingFx } from './secondary-screens.js';
 import './run-menu.js';
 import './project-order.js';
 import './sidebar-footer.js';
@@ -19,6 +19,7 @@ import './persona.js';
 import './diff-panel-state.js';
 import './swipe-nav.js';
 import './zoom-badge.js';
+import './desktop-windows.js';
 import './phone-shell.js';
 // Keep tiny shared helpers in main.js so lazy chunks do not split out <1 KB shared files.
 import './session-draft.js';
@@ -26,12 +27,13 @@ import './github-cli.js';
 import './theme-scenes.js';
 
 import * as sendOffsState from './send-offs-state.js';
-import { initialViewReady } from './activity.js';
+import { initialViewReady, ncFetchProjects, refresh, route } from './activity.js';
 import { startUsageTracking } from './usage-tracking.js';
 import { startHostTheme } from './host-theme.js';
 import { startChatSettings } from './chat-settings.js';
+import { startFigma } from './figma.js';
 import { appThemeReady, startAppPlugins } from './app-plugins.js';
-import { laptopArrival } from './linked-runs.js';
+import { currentLaptopId, laptops, laptopArrival, onLinkedLaptopsChecked, pollLaptop, takeLaptopTransfer } from './linked-runs.js';
 
 let linkMod = null;
 let linkLoading = null;
@@ -40,7 +42,10 @@ const loadLink = () => (linkMod ? Promise.resolve(linkMod) : (linkLoading ??= im
   mod => { linkMod = mod; linkFailed = false; return mod; },
   err => { linkLoading = null; linkFailed = true; throw err; },
 )));
-if (window.orcLaptopArrival || laptopArrival || window.ORC_LINK_VIEW) loadLink().catch(() => {});
+// When the shell already knows a linked computer, its rows belong in the
+// opening sidebar. Start discovery alongside local data and the module graph.
+const knownPeers = Object.keys(window.ORC_INSTANCE?.linkedRunPorts || {}).length > 0;
+if (knownPeers || window.orcLaptopArrival || laptopArrival || window.ORC_LINK_VIEW) loadLink().catch(() => {});
 else afterFirstPaint(() => { loadLink().catch(() => {}); });
 import { startOrchestrate } from './orchestrate.js';
 import { startModelUpgrades } from './model-upgrades.js';
@@ -49,9 +54,16 @@ import { startShipWhenDone } from './ship-when-done.js';
 import { startStorageWarning } from './storage-usage.js';
 import { arriveFromLaptop } from './laptop-switch.js';
 import { loadCloud } from './connect-status.js';
+import { startPluginDrops } from './plugin-drop.js';
 import { startImageMenu } from './image-menu.js';
 import { startMeetingMute } from './meeting-mute.js';
+import { startRailAbout } from './rail-about.js';
 import { installTextStageLinks } from './text-stage.js';
+import { SAMPLE_EARLY_RESET, configureEarlyReset, playEarlyResetCelebration } from './early-reset-celebration.js';
+import { playingScene } from './page-scene.js';
+import { reducedMotion } from './motion.js';
+
+configureEarlyReset({ reducedMotion });
 
 let sendOffsMod = null;
 let sendOffsLoading = null;
@@ -91,9 +103,13 @@ const hostScenes = {
   preloadSendOffs: (theme, opts) => (sendOffsMod
     ? sendOffsMod.preloadSendOffs(theme, opts)
     : loadSendOffs().then(mod => mod.preloadSendOffs(theme, opts)).catch(() => null)),
-  cancelSendOff: () => sendOffsMod?.cancelSendOff(),
+  cancelSendOff: () => {
+    sendOffsMod?.cancelSendOff();
+    playingScene()?.cancel();
+  },
   playYeet: options => lazyScene('playYeet', options),
   playPrOpened: options => lazyScene('playPrOpened', options),
+  playEarlyReset: (info = SAMPLE_EARLY_RESET, options) => playEarlyResetCelebration(info ?? SAMPLE_EARLY_RESET, options),
   mountScene: (stage, options) => {
     if (sendOffsMod) return sendOffsMod.mountScene(stage, options);
     let cancelled = false;
@@ -107,7 +123,8 @@ const hostScenes = {
 };
 window.orcSceneHost = hostScenes;
 bindSettingsSearch();
-bindCommandPalette();
+bindCommandPalette(ncFetchProjects);
+bindFeedbackShortcut();
 bindTerminal();
 bindDictationShortcut();
 bindDocChipMenu();
@@ -123,11 +140,15 @@ if (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW) {
     if (detail.owner) import('./cloud-account.js').then(mod => mod.initConnectAlerts());
   });
   afterFirstPaint(loadCloud);
+  afterFirstPaint(() => { import('./finish-notice.js').then(mod => mod.startFinishNotices()).catch(() => {}); });
   // A preview starts nothing, so it offers no review buttons either.
   if (!window.ORC_INSTANCE?.preview) afterFirstPaint(() => { import('./review-prompts.js').then(mod => mod.startReviewPrompts()).catch(() => {}); });
 }
 startImageMenu();
+startPluginDrops();
+startFigma();
 startMeetingMute();
+startRailAbout();
 installTextStageLinks();
 // Orchestrate's presets load beside the plugins; a model picker opened
 // before they arrive moves to its Presets tab when they do.
@@ -139,6 +160,40 @@ startStorageWarning();
 startHostTheme();
 startChatSettings();
 arriveFromLaptop(() => appThemeReady() && initialViewReady() && Boolean(linkMod?.linkChecked() || linkFailed));
+// Orc.app attaches the new page behind the previous one. A retained
+// page must redeem its own one-use ticket and route before it can take
+// keyboard input. A cold page has already started the same reads.
+if (window.webkit?.messageHandlers?.orcComputer) {
+  window.orcOpenCombinedRun = async (owner, id, from, ticket) => {
+    const payload = await (ticket ? takeLaptopTransfer(ticket) : laptopArrival);
+    if (!payload || payload.from !== from || payload.id !== id || payload.draft || payload.settle
+        || !Array.isArray(payload.list?.preview)) return false;
+    await loadLink();
+    await new Promise(onLinkedLaptopsChecked);
+    const matches = () => currentLaptopId() === owner
+      && laptops.some(item => item.current && item.id === owner && !item.asleep && !item.hidden);
+    if (!matches()) return false;
+    if (ticket) {
+      if (!runById(id)) await refresh({ force: true });
+      if (!matches() || !runById(id)) return false;
+      setSidebarOpen(false);
+      restoreTransferredList(payload.list, true);
+      for (const item of laptops) {
+        if (!item.current && !item.hidden && !item.asleep) pollLaptop(item, { refresh: true });
+      }
+      history.replaceState(null, '', '#' + encodeURIComponent(id));
+      route();
+      renderList();
+    }
+    const started = performance.now();
+    while (!initialViewReady() || !renderedArtifactKey?.startsWith(id + '/')) {
+      if (performance.now() - started > 8000 || location.hash.slice(1).split('/')[0] !== id) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return matches() && Boolean(runById(id)) && location.hash.slice(1).split('/')[0] === id;
+  };
+}
+
 // Avoid top-level await in main.js: app plugins imported by startAppPlugins()
 // re-import core modules via /dist/bridge/* -> /dist/main.js, which deadlocks
 // ES module evaluation if main.js is still suspended at top level.

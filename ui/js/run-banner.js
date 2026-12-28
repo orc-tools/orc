@@ -1,13 +1,14 @@
 // The banner joined to the top of Chat's reply box: what the run is waiting
 // for, and how its Swarm is getting on. Each part shows only when it applies.
 import { esc } from './core.js';
+import { countedRing } from './counted-ring.js';
+import { PHONE_MEDIA } from './layout-media.js';
 import { formatElapsed } from './chat-timeline.js';
-import { loadStyle } from './lazy-css.js';
-import { tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
-import { isSwarmRun } from './swarm-summary.js';
+import { isStyleLoaded, loadStyle } from './lazy-css.js';
+import { isOrchestrationWorker, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
+import { isSwarmRun, swarmCounts, swarmMemberState } from './swarm-summary.js';
 import { costTokens, costUsd, runTally } from './waterfall-model.js';
 
-const SWARM_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4a4 4 0 0 0 4-4V5h2M11 12a4 4 0 0 1 4 4v3h2"/></svg>';
 const chevron = (path, size, name = '') => `<svg class="${name}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="${path}"/></svg>`;
 
 const ROWS_SHOWN = 4;
@@ -85,31 +86,30 @@ export function backgroundPart({ meta, agent, checks = [], waitingOnYou = false 
 
 // Failed first, since it is the one state that may need the reader.
 const STATES = ['failed', 'working', 'waiting', 'stopped', 'done'];
-const BAR_STATES = ['done', 'working', 'waiting', 'stopped', 'failed'];
 const STATE_LABELS = { failed: 'Failed', working: 'Working', waiting: 'Waiting', stopped: 'Stopped' };
 const isLive = state => state === 'working' || state === 'waiting';
 
-// The board files a worker that someone stopped under failed.
-const workerState = member => (['cancelled', 'interrupted'].includes(member.rawState) ? 'stopped' : member.state);
-
 // The board as the banner reads it. A board without members has only counts.
-function swarmView(board) {
+function swarmView(board, hasUsage) {
   const blockers = new Map((board?.blockers || []).map(blocker => [blocker.handle, blocker]));
   const workers = (board?.members || []).filter(member => !member.isCoordinator).map(member => {
     const blocker = blockers.get(member.handle);
-    const state = workerState(member);
-    return { ...member, state, waitsFor: state === 'waiting' ? blocker?.files?.[0] || blocker?.blockedBy?.[0] || '' : '' };
+    const state = swarmMemberState(member);
+    return { ...member, state, waitsFor: state === 'waiting' ? blocker?.files?.[0] || blocker?.blockedBy?.join(' and ') || '' : '',
+      stuck: state === 'waiting' && Boolean(blocker?.stuck) };
   });
+  const counts = swarmCounts(board);
   const groups = STATES.map(state => {
     const members = workers.filter(worker => worker.state === state);
-    return { state, count: workers.length ? members.length : Number(board?.progress?.[state]) || 0,
+    return { state, count: Number(counts[state]) || 0,
       names: members.map(worker => worker.handle + (worker.waitsFor ? ` for ${worker.waitsFor}` : '')).join(', ') };
   }).filter(group => group.count);
   const count = state => groups.find(group => group.state === state)?.count || 0;
   const total = groups.reduce((sum, group) => sum + group.count, 0);
-  return { board, workers, groups, count, total,
-    settled: total > 0 && count('done') + count('stopped') === total,
-    active: !board || groups.some(group => isLive(group.state)) };
+  if (!total) return null;
+  return { board, workers, groups, count, total, hasUsage,
+    settled: count('done') + count('stopped') === total,
+    active: !hasUsage || groups.some(group => isLive(group.state)) };
 }
 
 const groupHtml = ({ state, count, names }, prefix = '') => `<span class="chat-swarm-group is-${state}"><span class="chat-swarm-count">${prefix}${count} ${state}</span>${names ? ` <span class="chat-swarm-names">${esc(names)}</span>` : ''}</span>`;
@@ -119,12 +119,13 @@ function swarmHeadHtml({ groups, total, count }, folded) {
   // Finished workers are named only when no other state needs the room.
   const counts = folded ? groups.map(group => groupHtml(
     group.state === 'done' && groups.length > 1 ? { ...group, names: '' } : group, allDone ? 'All ' : '')).join(' ')
-    : total ? `<span class="run-banner-count">${allDone ? `All ${total}` : `${count('done')} of ${total}`} done</span>` : '';
-  return `${SWARM_ICON}<strong>Swarm</strong> <span class="chat-swarm-groups">${counts}</span>`;
+    : `<span class="run-banner-count">${allDone ? `All ${total}` : `${count('done')} of ${total}`} done</span>`;
+  return `${countedRing(count)}<strong>Swarm</strong> <span class="chat-swarm-groups">${counts}</span>`;
 }
 
 // The run's own time, tokens and estimated cost, the main agent's included.
-function swarmFiguresHtml({ board, workers }) {
+function swarmFiguresHtml({ board, workers, hasUsage }) {
+  if (!hasUsage) return '';
   const figures = [];
   const starts = workers.map(worker => instant(worker.startedAt)).filter(at => at !== null);
   if (starts.length) {
@@ -141,27 +142,26 @@ function swarmFiguresHtml({ board, workers }) {
   return figures.join(' · ') + (partial ? ' (partial)' : '');
 }
 
-function workerRowHtml(worker) {
+function workerRowHtml(worker, hasUsage) {
   const { state, handle } = worker;
-  const text = (state === 'failed' && worker.error) || (worker.waitsFor && `For ${worker.waitsFor}`) || worker.title || worker.task || '';
-  const tokens = Number.isFinite(worker.tokens) ? `${costTokens(worker.tokens)}<span class="sr-only"> tokens</span>` : '–';
+  const text = (state === 'failed' && worker.error) || (worker.stuck && `Can’t start: ${worker.waitsFor} failed`) || (worker.waitsFor && `For ${worker.waitsFor}`) || worker.title || worker.task || '';
+  const tokens = !hasUsage ? '' : Number.isFinite(worker.tokens) ? `${costTokens(worker.tokens)}<span class="sr-only"> tokens</span>` : '–';
   const ended = instant(worker.endedAt);
-  const time = isLive(state) || ended !== null ? elapsedHtml(worker.startedAt, ended) : '';
-  const cells = `<span class="run-banner-state is-${state}">${STATE_LABELS[state] || esc(state)}</span> <span class="run-banner-name">${esc(handle)}</span> <span class="run-banner-task" title="${esc(text)}">${esc(text)}</span> <span class="run-banner-tokens">${tokens}</span> <span class="run-banner-time">${time}</span>`;
+  const time = hasUsage && (isLive(state) || ended !== null) ? elapsedHtml(worker.startedAt, ended) : '';
+  const spinner = state === 'working' ? '<span class="status-spinner" aria-hidden="true"></span>' : '';
+  const cells = `<span class="run-banner-state is-${state}">${spinner}${STATE_LABELS[state] || esc(state)}</span> <span class="run-banner-name">${esc(handle)}</span> <span class="run-banner-task" title="${esc(text)}">${esc(text)}</span> <span class="run-banner-tokens">${tokens}</span> <span class="run-banner-time">${time}</span>`;
   return `<li>${worker.runId
     ? `<a class="run-banner-row" href="#${encodeURIComponent(worker.runId)}" data-focus-key="worker:${esc(handle)}">${cells}</a>`
     : `<span class="run-banner-row">${cells}</span>`}</li>`;
 }
 
-function swarmBodyHtml({ workers, groups, count }, runId) {
+function swarmBodyHtml({ workers, groups, hasUsage }, runId) {
   const swarm = `#${encodeURIComponent(runId)}/__factory__`;
   const unfinished = STATES.filter(state => state !== 'done').flatMap(state => workers.filter(worker => worker.state === state));
   const more = unfinished.length - ROWS_SHOWN;
   const done = groups.find(group => group.state === 'done');
-  const blocks = BAR_STATES.flatMap(state => Array(count(state)).fill(`<i class="is-${state}"></i>`));
-  return `<div class="run-banner-bar" aria-hidden="true">${blocks.join('')}</div>
-    ${unfinished.length ? `<ul class="run-banner-rows">${unfinished.slice(0, ROWS_SHOWN).map(workerRowHtml).join('')}</ul>` : ''}
-    <div class="run-banner-foot">${more > 0 ? `<a href="${swarm}" data-focus-key="more">${more} more</a>` : ''}${done ? groupHtml(done) : ''}<a class="run-banner-open" href="${swarm}" data-focus-key="open">Open Swarm${chevron('m9 5 7 7-7 7', 12)}</a></div>`;
+  return `${unfinished.length ? `<ul class="run-banner-rows">${unfinished.slice(0, ROWS_SHOWN).map(worker => workerRowHtml(worker, hasUsage)).join('')}</ul>` : ''}
+    <div class="run-banner-foot">${more > 0 ? `<a href="${swarm}" data-focus-key="more">${more} more</a>` : ''}${done ? groupHtml(done) : ''}<a class="run-banner-open" href="${swarm}" data-focus-key="open">Open Agents${chevron('m9 5 7 7-7 7', 12)}</a></div>`;
 }
 
 // ---------- the banner on the page ----------
@@ -172,13 +172,33 @@ const PARTS_HTML = `<section class="run-banner-wait" aria-label="Background work
     <button type="button" class="chat-action" data-chat-action="stop-background" hidden></button>
   </section>
   <section class="run-banner-swarm" aria-label="Swarm" hidden>
-    <div class="run-banner-head"><button type="button" class="run-banner-fold" aria-expanded="false" aria-controls="run-banner-swarm-body"></button><span class="run-banner-figures"></span>${chevron('m5 9 7 7 7-7', 14, 'run-banner-chevron')}</div>
+    <div class="run-banner-head"><button type="button" class="run-banner-fold" aria-controls="run-banner-swarm-body"></button><span class="run-banner-figures"></span>${chevron('m5 9 7 7 7-7', 14, 'run-banner-chevron')}</div>
+    <div class="run-banner-reading" hidden></div>
     <div id="run-banner-swarm-body" hidden></div>
   </section>
   <p class="run-banner-tasks-waiting" role="status" hidden></p>`;
 
-const readFolded = () => { try { return localStorage.getItem(FOLDED_KEY) === '1'; } catch { return false; } };
-const saveFolded = folded => { try { localStorage.setItem(FOLDED_KEY, folded ? '1' : '0'); } catch {} };
+let temporaryFold;
+function readFolded() {
+  if (temporaryFold !== undefined) return temporaryFold;
+  try {
+    const saved = localStorage.getItem(FOLDED_KEY);
+    if (saved !== null) return saved === '1';
+  } catch { /* Without storage, use the available space. */ }
+  // On short phones the roster can leave only a line of conversation.
+  const viewport = window.visualViewport;
+  const height = viewport && Math.abs(viewport.scale - 1) < .01 ? viewport.height : innerHeight;
+  return matchMedia(PHONE_MEDIA).matches && height < 700;
+}
+function saveFolded(folded) {
+  try {
+    localStorage.setItem(FOLDED_KEY, folded ? '1' : '0');
+    temporaryFold = undefined;
+  } catch {
+    // Keep the button working for this visit when storage is unavailable.
+    temporaryFold = folded;
+  }
+}
 
 // Writes only a real change: the running times move on by themselves, and
 // writing them would redraw every row at each poll. Focus goes back to the
@@ -190,9 +210,23 @@ function write(element, html, fallback = null) {
   const focused = element !== document.activeElement && element.contains(document.activeElement)
     ? document.activeElement.dataset.focusKey : null;
   const scrolled = element.querySelector('.run-banner-rows')?.scrollTop || 0;
+  // WebKit can lay out the empty element during replacement and clamp
+  // Chat's scroll away from the latest message. Hold the old height until
+  // the new rows have been laid out, only when the contents really change.
+  const replacing = element.firstChild && html;
+  if (replacing) {
+    element.style.minHeight = `${element.offsetHeight}px`;
+    void element.offsetHeight;
+  }
   element.innerHTML = html;
+  if (replacing) {
+    void element.offsetHeight;
+    element.style.minHeight = '';
+  }
   const rows = element.querySelector('.run-banner-rows');
   if (rows && scrolled) rows.scrollTop = scrolled;
+  // A redrawn spinner carries on from where the last one had turned to.
+  for (const animation of element.getAnimations({ subtree: true })) animation.startTime = 0;
   if (focused) (element.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`) || fallback)?.focus({ preventScroll: true });
 }
 
@@ -207,27 +241,54 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
   slot.innerHTML = PARTS_HTML;
   const [wait, swarm, tasksLine] = slot.children;
   const fold = swarm.querySelector('.run-banner-fold');
+  const reading = swarm.querySelector('.run-banner-reading');
   const body = swarm.querySelector('#run-banner-swarm-body');
   const { runId } = session;
   // A finished Swarm always starts folded; opening it lasts for this visit.
   let openedSettled = false;
   let swarmShown = false;
-  let shown = false;
-  let styled = false;
+  let workerCount = 0;
+  let pending = 0;
+  let readFailed = false;
+  let reload = false;
+  let hasBackground = false;
+  let styled = isStyleLoaded('/run-banner.css');
   let loadedFor = null;
   let timer = 0;
   let request = null;
 
+  // Chat can draw the count at once. The board and its stylesheet load in
+  // parallel, so keep that count until both are ready to replace it.
+  const visibleBoard = () => styled ? session.swarmView : null;
   const drawSwarm = () => {
-    const view = swarmView(session.swarmBoard);
-    if (!view.settled) openedSettled = false;
-    const folded = view.settled ? !openedSettled : readFolded();
-    write(fold, swarmHeadHtml(view, folded));
-    fold.setAttribute('aria-expanded', String(!folded));
-    write(swarm.querySelector('.run-banner-figures'), swarmFiguresHtml(view));
+    const view = visibleBoard();
+    if (!view?.settled) openedSettled = false;
+    const folded = !view || (view.settled ? !openedSettled : readFolded());
+    // Chat counts finished workers too. Only expect a row with work still out.
+    const readingRow = !view && pending && !readFailed && !readFolded();
+    swarm.querySelector('.run-banner-chevron').toggleAttribute('hidden', !view);
+    if (view) {
+      fold.removeAttribute('aria-disabled');
+      fold.setAttribute('aria-expanded', String(!folded));
+      write(fold, swarmHeadHtml(view, folded));
+    } else {
+      fold.setAttribute('aria-disabled', 'true');
+      fold.removeAttribute('aria-expanded');
+      const status = workerCount ? 'Reading progress…' : 'Waiting for Chat…';
+      if (readingRow) writeText(reading, status);
+      const count = workerCount ? `${workerCount} worker${workerCount === 1 ? '' : 's'}` : readingRow ? '' : status;
+      const retry = readFailed ? " Can't read progress. Trying again." : '';
+      // Match the count's ring even before the board stylesheet loads.
+      const ring = workerCount ? countedRing(state => (state === 'waiting' ? workerCount : 0))
+        : '<span class="status-spinner" style="width:20px;height:20px" aria-hidden="true"></span>';
+      write(fold, `${ring}<strong>Swarm</strong> <span>${count}${retry}</span>`);
+    }
+    write(swarm.querySelector('.run-banner-figures'), view ? swarmFiguresHtml(view) : '');
+    body.classList.toggle('run-banner-single', !folded && view.workers.length === 1 && !view.count('done'));
     write(body, folded ? '' : swarmBodyHtml(view, runId), fold);
+    // Keep the reading row until its replacement is visible, as in write().
     body.hidden = folded;
-    return view;
+    reading.hidden = !readingRow;
   };
 
   const schedule = active => {
@@ -238,37 +299,77 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     }, active ? WORKING_POLL_MS : SETTLED_POLL_MS);
   };
 
-  const load = async () => {
-    clearTimeout(timer);
-    timer = 0;
-    request?.abort();
-    const mine = request = new AbortController();
+  const boardUrl = `/api/runs/${encodeURIComponent(runId)}/swarm/board`;
+  const readBoard = async (signal, usage) => {
     try {
-      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/swarm/board?usage=1`, { cache: 'no-store', signal: mine.signal });
-      if (response.ok) session.swarmBoard = await response.json();
-    } catch {}
-    if (request !== mine) return;
-    request = null;
-    if (!swarmShown) return;
-    schedule(drawSwarm().active);
-    onDraw();
+      const response = await fetch(boardUrl + (usage ? '?usage=1' : ''), { cache: 'no-store', signal });
+      const view = response.ok && swarmView(await response.json(), usage);
+      if (signal.aborted) return;
+      if (view) session.swarmView = view;
+      readFailed = !response.ok;
+    } catch (error) {
+      if (signal.aborted || error.name === 'AbortError') return;
+      readFailed = true;
+    }
+    if (swarmShown && styled) {
+      drawSwarm();
+      onDraw();
+    }
   };
 
+  const load = async () => {
+    if (request) {
+      reload = true;
+      return;
+    }
+    clearTimeout(timer);
+    timer = 0;
+    reload = false;
+    request = new AbortController();
+    const { signal } = request;
+    // Show progress before the slower read of worker transcripts.
+    if (!session.swarmView) await readBoard(signal, false);
+    if (!signal.aborted && swarmShown) await readBoard(signal, true);
+    if (signal.aborted) return;
+    request = null;
+    if (!swarmShown) return;
+    if (reload) load();
+    else schedule(session.swarmView?.active ?? true);
+  };
+
+  function fitSwarm() {
+    const view = visibleBoard();
+    if (swarmShown && !view?.settled && (view ? body : reading).hidden !== readFolded()) drawSwarm();
+  }
+  window.visualViewport?.addEventListener('resize', fitSwarm);
+  // Blurring a phone draft restores the tabs and can move the pressed
+  // control away before the click. Leave keyboard focus changes alone.
+  swarm.addEventListener('mousedown', event => {
+    if (event.button === 0 && document.activeElement?.id === 'chat-prompt'
+        && matchMedia(PHONE_MEDIA).matches && event.target.closest('button, a')) event.preventDefault();
+  });
   fold.addEventListener('click', () => {
+    const view = visibleBoard();
+    if (!view) return;
     const folding = fold.getAttribute('aria-expanded') === 'true';
-    if (swarmView(session.swarmBoard).settled) openedSettled = !folding;
+    if (view.settled) openedSettled = !folding;
     else saveFolded(folding);
     drawSwarm();
     onDraw();
   });
 
   const show = () => {
-    slot.hidden = !shown || !styled;
-    if (!shown || styled) return;
+    wait.hidden = !styled || !hasBackground;
+    tasksLine.hidden = !styled || !tasksLine.textContent;
+    slot.hidden = !swarmShown && wait.hidden && tasksLine.hidden;
+    if (swarmShown) drawSwarm();
+    // Start the stylesheet alongside Chat when a task is out.
+    if (styled || (!swarmShown && !hasBackground && !pending)) return;
     loadStyle('/run-banner.css').then(() => {
       if (styled) return;
       styled = true;
       show();
+      if (swarmShown) onDraw();
     });
   };
 
@@ -278,7 +379,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     update({ meta, swarmWorkers, background, idle }) {
       const stop = wait.querySelector('[data-chat-action]');
       if (!background?.stop && stop.matches(':focus-visible')) document.getElementById('chat-prompt')?.focus({ preventScroll: true });
-      wait.hidden = !background;
+      hasBackground = !!background;
       if (background) {
         wait.classList.toggle('is-leftover', background.leftover);
         writeText(wait.querySelector('strong'), background.title);
@@ -287,16 +388,19 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
         writeText(stop, background.stop);
         stop.hidden = !background.stop;
       }
-      const tasksText = idle && tasksRunning(meta) && meta.status === 'running' && !meta.pendingQuestion ? tasksWaitingText(meta) : '';
+      pending = tasksRunning(meta);
+      const tasksText = idle && pending && meta.status === 'running' && !meta.pendingQuestion ? tasksWaitingText(meta) : '';
       writeText(tasksLine, tasksText);
-      tasksLine.hidden = !tasksText;
-      swarmShown = isSwarmRun({ meta, swarmWorkers });
+      // A launched worker places the banner before Ship can paint. A task
+      // need not have a child, so only Chat can give the total (including 0).
+      const awaitingCount = swarmWorkers === undefined && meta.outcome !== 'question'
+        && meta.relationshipChildren?.some(child => child?.childRunId && isOrchestrationWorker(child));
+      swarmShown = awaitingCount || isSwarmRun({ meta, swarmWorkers });
       swarm.hidden = !swarmShown;
-      shown = !!background || !!tasksText || swarmShown;
+      workerCount = swarmWorkers;
       show();
-      if (!swarmShown) return;
-      drawSwarm();
-      const counts = `${swarmWorkers}:${tasksRunning(meta)}`;
+      if (!swarmShown || awaitingCount) return;
+      const counts = `${swarmWorkers}:${pending}`;
       if (loadedFor === counts && (timer || request)) return;
       loadedFor = counts;
       load();
@@ -304,6 +408,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     // A time in the banner still runs, so Chat's ticker must too.
     ticking: () => !slot.hidden && !!slot.querySelector('.chat-working-time'),
     dispose() {
+      window.visualViewport?.removeEventListener('resize', fitSwarm);
       swarmShown = false;
       clearTimeout(timer);
       request?.abort();

@@ -7,7 +7,7 @@ older prManager.linearWorkspace is still read and moves here on the first save.
 """
 import json
 
-from run_pull_request import LINEAR_SETTINGS, LINEAR_WORKSPACE_RE, configured_linear_workspace
+from run_pull_request import LINEAR_WORKSPACE_RE, configured_linear_workspace, save_linear_workspace as save
 
 ROUTE = '/api/linear-conflict-checks/settings'
 
@@ -42,23 +42,6 @@ class Service:
         body = {'workspace': configured_linear_workspace(config) or ''}
         handler.send_body(json.dumps(body).encode(), 'application/json')
         return True
-
-
-def save(config, workspace):
-    """Keep the workspace under this plugin, and drop Pull requests' old copy."""
-    section = dict(config.get(LINEAR_SETTINGS) or {}) if isinstance(config.get(LINEAR_SETTINGS), dict) else {}
-    if workspace:
-        section['workspace'] = workspace
-    else:
-        section.pop('workspace', None)
-    if section:
-        config[LINEAR_SETTINGS] = section
-    else:
-        config.pop(LINEAR_SETTINGS, None)
-    old = config.get('prManager')
-    if isinstance(old, dict) and 'linearWorkspace' in old:
-        config['prManager'] = {key: value for key, value in old.items() if key != 'linearWorkspace'}
-    return config
 
 
 def activate(context):

@@ -1,0 +1,14 @@
+{
+  "apiVersion": 3,
+  "id": "evals",
+  "name": "Evals",
+  "version": "1.0.0",
+  "description": "See every eval you have run with its pictures, its scores and who won. Test new models on a benchmark scored against an answer key, and ask about the results.",
+  "icon": "icon.png",
+  "adoptOnUpgrade": true,
+  "onByDefault": true,
+  "contributes": {
+    "frontend": "frontend.js",
+    "backend": "backend.py"
+  }
+}

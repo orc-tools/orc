@@ -1,19 +1,19 @@
 // The composer's `/` skill and `@` run pickers, and the pills that mark a
 // skill or a run named in the draft.
 import { esc, presentRun } from './core.js';
-import { COMMAND, findSkill, foldSkill } from './chat-skills-state.js';
+import { COMMAND, findSkill, foldSkill, pasteDraftRefs, sentDraftRefs } from './chat-skills-state.js';
 export { findSkill, skillRefsHtml } from './chat-skills-state.js';
 import { runSummary } from './filters.js';
 import { bindHoverCard, hideHoverCard, showHoverCard } from './hover-card.js';
-import { MENTION_PAD, RUN_REF, mentionAt, onRunsChange, padRunRefs, runCardHtml, runMentionsIn, runRefIn, searchRuns, unpadRunRefs } from './run-refs.js';
+import { MENTION_PAD, RUN_REF, knownRun, mentionAt, onRunsChange, runCardHtml, runMentionsIn, runRefIn, searchRuns } from './run-refs.js';
 import { codeRanges, matchesOutsideCode, replaceOutsideCode } from './user-markdown.js';
-import { draftLinearBadges, linearBadgesIn, linearCardHtml, sentLinearLinks } from './linear-issues.js';
+import { linearBadgesIn, linearCardHtml } from './linear-issues.js';
 
 const MIRRORED = ['boxSizing', 'font', 'letterSpacing', 'lineHeight', 'textIndent',
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth',
   'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'tabSize'];
 
-function caretBounds(area) {
+export function caretBounds(area, offset = area.selectionStart) {
   const style = getComputedStyle(area);
   const mirror = document.createElement('div');
   for (const property of MIRRORED) mirror.style[property] = style[property];
@@ -22,7 +22,7 @@ function caretBounds(area) {
     width: `${area.clientWidth + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth)}px`,
     whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
   });
-  mirror.textContent = area.value.slice(0, area.selectionStart);
+  mirror.textContent = area.value.slice(0, offset);
   const marker = document.createElement('span');
   marker.textContent = '\u200b';
   mirror.append(marker);
@@ -83,17 +83,18 @@ function draftRefs(text, lookup, mentioned) {
 // What is sent: each `@Title` becomes its run's id, which the agent can look up
 // and the transcript shows as the run's badge, and each Linear badge its link.
 function sentText(text, mentioned) {
-  return sentLinearLinks(unpadRunRefs(draftMentions(text, mentioned).reverse()
-    .reduce((sent, mention) => sent.slice(0, mention.index) + mention.run.id + sent.slice(mention.index + mention.text.length), text)));
+  return sentDraftRefs(draftMentions(text, mentioned).reverse()
+    .reduce((sent, mention) => sent.slice(0, mention.index) + mention.run.id + sent.slice(mention.index + mention.text.length), text));
 }
 
-function markCardHtml(mark, lookup) {
+function markCardHtml(mark, lookup, references) {
   if (mark.dataset.linear) {
     return linearCardHtml(linearBadgesIn(mark.textContent)[0]?.issue || { ref: mark.dataset.linear, title: '' });
   }
   if (mark.dataset.run) {
-    const run = runRefIn(mark.dataset.run)?.run;
-    return run ? runCardHtml(run) : '';
+    const run = knownRun(mark.dataset.run);
+    const hint = references?.hint(mark.dataset.run);
+    return run ? runCardHtml(run) + (hint ? `<p>${esc(hint)}</p>` : '') : '';
   }
   return skillCardHtml(lookup(mark.dataset.skill), mark.dataset.skill);
 }
@@ -101,7 +102,7 @@ function markCardHtml(mark, lookup) {
 // A textarea cannot style part of its text, so each command that names a real
 // skill, and each id of a run Orc knows, gets its pill painted on a mirror
 // layer underneath the draft.
-function bindSkillMark(area, surface, lookup, mentioned, signal) {
+function bindSkillMark(area, surface, lookup, mentioned, signal, references) {
   const layer = document.createElement('div');
   layer.className = 'chat-skill-mark';
   layer.setAttribute('aria-hidden', 'true');
@@ -111,6 +112,7 @@ function bindSkillMark(area, surface, lookup, mentioned, signal) {
   const paint = () => {
     const text = area.value;
     const refs = draftRefs(text, lookup, mentioned);
+    references?.prepare(refs);
     layer.hidden = !refs.length;
     if (layer.hidden) return;
     const style = getComputedStyle(area);
@@ -158,7 +160,7 @@ function bindSkillMark(area, surface, lookup, mentioned, signal) {
     unhover();
     if (!hit) return;
     hovered = hit;
-    showHoverCard(rect, markCardHtml(hit, lookup), area);
+    showHoverCard(rect, markCardHtml(hit, lookup, references), area);
   });
   area.addEventListener('pointerleave', unhover);
   area.addEventListener('keydown', unhover);
@@ -195,7 +197,7 @@ const RUN_TYPED = /(?:^|\s)@((?:[^\s@][^\n@]{0,99})?)$/;
 // only finds and marks runs, as a plan's boxes do; `surface` is the
 // positioned box that holds the pills and the popup when it is not the
 // composer's `.newconv-prompt`.
-export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = true, ownRun: own, surface: holder, registerKeydown = null } = {}) {
+export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = true, ownRun: own, surface: holder, registerKeydown = null, references } = {}) {
   const getUrl = typeof source === 'function' ? source : () => `/api/runs/${encodeURIComponent(source)}/skills`;
   // The run whose chat this is has nothing to gain from naming itself.
   const ownRun = own ?? (typeof source === 'string' ? source : '');
@@ -217,7 +219,7 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
   const mentioned = new Map();
   const live = new AbortController();
   const { signal } = live;
-  const paintMark = bindSkillMark(area, surface, name => (findsSkills ? findSkill(catalog, name) : null), mentioned, signal);
+  const paintMark = bindSkillMark(area, surface, name => (findsSkills ? findSkill(catalog, name) : null), mentioned, signal, references);
   // An open list of runs must not offer one that has just gone.
   onRunsChange(() => { if (!popup.hidden && picking === 'runs') render(); }, signal);
   area.setAttribute('role', 'combobox');
@@ -399,23 +401,7 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
     area.dispatchEvent(new Event('input', { bubbles: true }));
   };
   area.addEventListener('input', update);
-  // A pasted run id gets the padding a chosen one has, and a Linear issue link
-  // becomes its badge one step after the link itself, so Undo brings the link
-  // back. Quoted code is left as it was pasted.
-  area.addEventListener('paste', event => {
-    const pasted = event.clipboardData?.getData('text/plain') || '';
-    const quoted = pasted.includes('`');
-    const padded = quoted ? pasted : padRunRefs(pasted);
-    const badged = quoted ? padded : draftLinearBadges(padded);
-    if (event.defaultPrevented || badged === pasted) return;
-    event.preventDefault();
-    if (badged !== padded) {
-      const start = area.selectionStart;
-      document.execCommand('insertText', false, padded);
-      area.setSelectionRange(start, start + padded.length);
-    }
-    document.execCommand('insertText', false, badged);
-  });
+  area.addEventListener('paste', pasteDraftRefs, { signal });
   // A Linear badge goes as one piece, as a pill would.
   area.addEventListener('keydown', event => {
     const back = event.key === 'Backspace';
@@ -486,6 +472,14 @@ export function bindChatSkills(area, source, { onCatalog, skills: findsSkills = 
   invocation.dispose = () => live.abort();
   invocation.refresh = update;
   invocation.mentions = draft => sentText(draft, mentioned);
+  invocation.runRefs = draft => {
+    const refs = draftRefs(draft, () => null, mentioned).filter(ref => ref.run);
+    const padded = matchesOutsideCode(draft, new RegExp(`${MENTION_PAD}(?:@[^${MENTION_PAD}\\n]+|${RUN_REF.source})${MENTION_PAD}`, 'g'));
+    if (padded.some(match => !refs.some(ref => ref.index === match.index && ref.text === match[0]))) {
+      throw new Error('A referenced run is unavailable. Choose it again or remove its mention.');
+    }
+    return refs;
+  };
   invocation.skill = name => findSkill(catalog, name);
   // Fetches once for a transcript that names a skill; a failure waits for a typed `/` to retry.
   invocation.preload = () => { if (findsSkills && !catalog && !pending && !error) load(); };

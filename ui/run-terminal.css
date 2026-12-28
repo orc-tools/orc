@@ -33,8 +33,6 @@
 }
 .terminal-tab-rename:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .terminal-tab button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.terminal-tab-live { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
-.terminal-tab-live.off { background: var(--muted); }
 .terminal-pane { height: 100%; }
 .terminal-pane[hidden] { display: none; }
 /* Truncates from the left so the folder name stays; the page wraps the
@@ -96,6 +94,57 @@
   font-size: 13px; font-weight: 650; color: var(--heading);
 }
 #run-terminal-title[hidden] { display: none; }
+
+/* The strip scrolls, the tools stay put. Size the buttons themselves so
+   selecting a tab and closing it never share a hit area. */
+@media (max-width: 700px), (pointer: coarse) {
+  #run-terminal { container: terminal / inline-size; }
+  #run-terminal #run-terminal-bar { flex: none; gap: 2px; padding: 4px 8px; }
+  #run-terminal-tabs { min-width: 120px; overscroll-behavior-x: contain; }
+  .terminal-tab { max-width: 100%; }
+  .terminal-tab button, .terminal-tab-rename, #run-terminal-send, #run-terminal-bar orc-icon-button::part(button) {
+    min-width: 44px; min-height: 44px;
+  }
+  .terminal-tab button { justify-content: center; }
+  .terminal-tab-close { flex: none; opacity: 1; }
+  .terminal-tab-close svg { width: 16px; height: 16px; }
+  .terminal-tab-name { overflow: hidden; text-overflow: ellipsis; }
+  .terminal-tab-rename { max-width: calc(100% - 4px); }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  /* The stage, unlike the dock, sits outside the safe padding on body. */
+  #run-terminal.terminal-staged {
+    padding: var(--orc-safe-top, 0px) env(safe-area-inset-right) var(--orc-safe-bottom, 0px) env(safe-area-inset-left);
+  }
+}
+/* Allow for a narrow dock next to a tablet's sidebar too. Keep the stage
+   title above the controls and give a connection problem its own line. */
+@container terminal (max-width: 540px) {
+  #run-terminal #run-terminal-bar { flex-wrap: wrap; }
+  #run-terminal-title { flex: 0 0 100%; max-width: none; padding-inline: 8px; }
+  #run-terminal #run-terminal-tabs {
+    flex: 1 0 88px; min-width: 0; max-width: none; container: terminal-tabs / inline-size; scroll-snap-type: x mandatory;
+  }
+  /* Settle swipes on whole tabs. A close button on its own at the left
+     edge could easily be mistaken for the neighbouring tab's Close. */
+  .terminal-tab { flex-basis: 100%; scroll-snap-align: start; }
+  .terminal-tab .terminal-tab-select {
+    flex: 1; padding: 2px; white-space: normal; line-height: 1.25; flex-wrap: wrap; gap: 0 4px; align-content: center;
+  }
+  .terminal-tab-name { white-space: nowrap; }
+  #run-terminal-cwd { display: none; }
+  #run-terminal-status { order: 1; flex: 1 0 calc(100% - 46px); max-width: none; }
+  #run-terminal-reconnect { order: 1; }
+}
+/* Even at 320px, leave 88px for the active tab and its close alongside
+   four tools and Send output. Stack the words rather than add a tool row. */
+@container terminal (max-width: 400px) {
+  #run-terminal #run-terminal-bar { gap: 0; padding-inline: 4px; }
+  #run-terminal-send { width: 48px; padding: 0 2px; white-space: normal; line-height: 1.2; }
+}
+@container terminal-tabs (min-width: 178px) { .terminal-tab { flex-basis: calc((100% - 2px) / 2); } }
+@container terminal-tabs (min-width: 268px) { .terminal-tab { flex-basis: calc((100% - 4px) / 3); } }
+
 /* The maximised stage's sidebar with herdr: project roots, their runs and
    those runs' children, each a workspace of Orc's herdr session. */
 #run-terminal-tree {

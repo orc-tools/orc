@@ -1,8 +1,13 @@
 import { $, announce, esc, relativeStamp } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { selectingTextIn } from '/js/chat-card.js';
-import { ATTACH_ACCEPT, ATTACH_ICON, ATTACH_LABEL } from '/js/prompt-composer.js';
+import { ATTACH_ICON, ATTACH_LABEL } from '/js/prompt-composer.js';
+import { attachmentKind } from '/js/chat-timeline.js';
+import { fileChipHtml } from '/js/attachment-file.js';
 import { glideAll, glideFrom, placesOf } from '/js/motion.js';
+import { liveEventsConnected, onLiveEvent } from '/js/live-events.js';
+import { hasDesktopWindows, openInNewWindow } from '/js/desktop-windows.js';
+import { PHONE_MEDIA } from '/js/layout-media.js';
 
 let launchSetupLabelFn = null;
 let vaultPickersLoading = null;
@@ -24,10 +29,9 @@ import {
   VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildEndedLine, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLayout,
   vaultKeepDraft, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPageUrl, vaultPermalink, vaultPlaceFromPoint, vaultPlaceNudge, vaultPlural, vaultQueue, vaultReadDraft, VAULT_PLACE_HOMES,
   vaultMoveSlug, vaultSizeLabel, vaultToolLabel, vaultTrustsLink, VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer,
+  VAULT_COMPOSE_PRESS, vaultCompose,
 } from './vault-helpers.js';
 
-const SIBLING_VIEWS = ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
-  'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times'];
 const ICON = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const SIDEBAR_ICON = `<svg ${ICON}><rect x="3.5" y="4" width="17" height="15" rx="2"/><circle cx="12" cy="11.5" r="3.5"/><path d="M12 8v1.2M12 13.8V15M8.5 11.5h1.2M14.3 11.5h1.2M7 19v1.5M17 19v1.5"/></svg>`;
 const TRASH_PATH = '~/.orc/vaults/.trash';
@@ -38,15 +42,11 @@ const IDLE_POLL_MS = 15000;
 const FRAME_SWAP_MS = 4000;
 const ASK_MAX = 8000;
 // What one ask carries, and the most a file may hold: a run's own limits
-// (ATTACHMENTS_MAX in vault_store.py, MAX_BYTES and MAX_VIDEO_BYTES in
+// (ATTACHMENTS_MAX in vault_store.py, the MAX_ sizes in
 // ui/staged_images.py). The build reads each where Orc staged it.
 const ATTACHMENTS_MAX = 10;
-const PICTURE_MAX_BYTES = 10 * 1024 * 1024;
-const AUDIO_MAX_BYTES = 50 * 1024 * 1024;
-const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
-const isVideo = file => /^video\//.test(file?.type || '');
-const isAudio = file => /^audio\//.test(file?.type || '') || /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|aif|aiff)$/i.test(file?.name || '');
-const tooBig = file => file.size > (isVideo(file) ? VIDEO_MAX_BYTES : isAudio(file) ? AUDIO_MAX_BYTES : PICTURE_MAX_BYTES);
+const MAX_MB = { image: 10, audio: 50, file: 50, video: 200 };
+const tooBig = file => file.size > MAX_MB[attachmentKind(file.name)] * 1024 * 1024;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const COG_ICON = `<svg ${ICON}><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.800V21M3 12h2.2M18.800 12H21M5.600 5.600l1.600 1.600M16.800 16.800l1.600 1.600M5.600 18.400l1.600-1.600M16.800 7.200l1.600-1.600"/></svg>`;
 // What the frame may do: run the page's own script. It opens no window, so a
@@ -157,6 +157,10 @@ let layout = null;
 let drag = null;
 // A drag ends in a click on what was dragged, which must do nothing.
 let dragged = false;
+// The open vault's live data as last read, undefined until it changes.
+let live;
+let liveRequest = 0;
+let composing = false;
 // What the page was last told, so a poll that changed nothing tells it nothing.
 let pageToldAs = '';
 let modeToldAs = '';
@@ -189,6 +193,7 @@ function resetDetailState() {
   dockOpen = false;
   layout = null;
   pageToldAs = '';
+  live = undefined;
   for (const key of Object.keys(sectionStatus)) delete sectionStatus[key];
 }
 
@@ -247,7 +252,12 @@ const LIVE_WIDGET_POLL_MS = 60_000;
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!active || document.hidden) return;
-  if (detailSlug) pollTimer = setTimeout(() => loadDetail(detailSlug), isBuilding() ? BUILD_POLL_MS : IDLE_POLL_MS);
+  if (detailSlug) {
+    pollTimer = setTimeout(() => {
+      loadDetail(detailSlug);
+      if (!liveEventsConnected()) readLive();
+    }, isBuilding() ? BUILD_POLL_MS : IDLE_POLL_MS);
+  }
   else if ((listData?.vaults || []).some(vault => vault.building) || boardOf()?.manager.busy) pollTimer = setTimeout(loadList, BUILD_POLL_MS * 2);
   // Meetings, pull requests and the next 1:1 move with the clock: read them again now and then.
   else if (boardOf()?.widgets.some(widget => widget.kind === 'offered' || widget.kind === 'one-to-one')) pollTimer = setTimeout(loadList, LIVE_WIDGET_POLL_MS);
@@ -712,7 +722,7 @@ function cardLinkHtml(vault) {
     <span class="vault-card-preview" aria-hidden="true">${still}</span><span class="vault-card-grip" aria-hidden="true">${DOTS_ICON}</span>
     <span class="vault-card-text">
       <span class="vault-card-name">${esc(vault.name || vault.slug)}</span>
-      ${waitingTag(pending)}${vault.building ? '<span class="vault-card-fact is-building"><span class="vault-spin" aria-hidden="true"></span>Building now</span>' : ''}
+      ${waitingTag(pending)}${vault.building ? '<span class="vault-card-fact is-building"><span class="status-spinner" aria-hidden="true"></span>Building now</span>' : ''}
       ${updated ? `<span class="vault-card-fact">${esc(updated)}</span>` : ''}
       ${automations ? `<span class="vault-card-fact">${CYCLE_ICON}${esc(vaultPlural(automations, 'automation'))}</span>` : ''}
     </span>
@@ -779,7 +789,7 @@ function offeredRowHtml(widget, row, where, done) {
   const more = row.more ? `<span class="vault-w-row-meta">${esc(row.more)}</span>` : '';
   let action = '';
   const act = row.action;
-  if (act?.busy) action = `<span class="vault-w-busy"><span class="vault-spin" aria-hidden="true"></span>${esc(act.busy)}</span>`;
+  if (act?.busy) action = `<span class="vault-w-busy"><span class="status-spinner" aria-hidden="true"></span>${esc(act.busy)}</span>`;
   else if (act?.compose) action = `<button type="button" class="settings-btn-inline" data-vault-w-compose="${esc(widget.key)}" data-at="${esc(where)}" aria-label="${esc(`${act.label}: ${row.title}`)}">${esc(act.label)}</button>`;
   else if (act?.href) action = `<a class="settings-btn-inline${act.primary ? ' vault-primary' : ''}" href="${esc(act.href)}" aria-label="${esc(`${act.label}: ${row.title}`)}">${esc(act.label)}</a>`;
   // A row that is over keeps its length on the right, where an action would be.
@@ -871,7 +881,7 @@ function oneToOneBody(widget, id, busy) {
   const prep = meeting?.prep || {};
   let button = '';
   if (prep.state === 'ready' && prep.runId) button = `<a class="settings-btn-inline vault-primary" id="${id}-act" href="#${encodeURIComponent(prep.runId)}/__chat__">Open card</a>`;
-  else if (prep.state === 'working') button = '<span class="vault-w-busy"><span class="vault-spin" aria-hidden="true"></span>Prepping</span>';
+  else if (prep.state === 'working') button = '<span class="vault-w-busy"><span class="status-spinner" aria-hidden="true"></span>Prepping</span>';
   else if (prep.compose) button = `<button type="button" class="settings-btn-inline vault-primary" id="${id}-act" data-vault-w-compose="${esc(widget.key)}" data-at="meeting">Prep this 1:1</button>`;
   const title = meeting ? (person ? `1:1 with ${person}` : meeting.title || '1:1') : 'No 1:1 coming up';
   const meta = meeting ? [meetingWhen(meeting.start, meeting.end), last ? `last one ${last}` : ''].filter(Boolean).join(' · ')
@@ -931,7 +941,7 @@ function widgetHtml(widget) {
     action = sources.length ? `<span class="vault-w-src">From ${esc(sources.length > 1 ? `${sources.slice(0, -1).join(', ')} and ${sources[sources.length - 1]}` : sources[0])}</span>` : '';
   } else if (widget.kind === 'build') {
     state = ' is-building';
-    body = `<p class="vault-w-lead"><span class="vault-spin" aria-hidden="true"></span>Building now</p>
+    body = `<p class="vault-w-lead"><span class="status-spinner" aria-hidden="true"></span>Building now</p>
       <p class="vault-w-body">Rebuild comes back when this build is done.</p>`;
     action = '<button type="button" class="settings-btn-inline" disabled>Rebuild</button>';
   } else if (widget.kind === 'input') {
@@ -1019,6 +1029,9 @@ function layoutPickerHtml(current) {
   return `<div class="vault-seg" id="vault-layout" role="radiogroup" aria-label="Layout">${LAYOUTS.map(item => `<button type="button" role="radio" class="vault-seg-btn" id="vault-layout-${item.id}" data-vault-layout="${item.id}" aria-checked="${item.id === current}" tabindex="${item.id === current ? 0 : -1}"><svg viewBox="0 0 24 16" width="24" height="16" fill="currentColor" aria-hidden="true">${item.icon}</svg>${esc(item.label)}</button>`).join('')}</div>`;
 }
 
+const phone = matchMedia(PHONE_MEDIA);
+const touch = matchMedia('(pointer: coarse)');
+let narrowBoard = false;
 const EMPTY_IDEAS = [
   'A reading list with book covers, ratings and quick notes',
   'A travel journal of trips taken, favourite cafés and next stops',
@@ -1126,7 +1139,7 @@ function managerHtml(board) {
   while (last >= 0 && !(Array.isArray(history[last].changes) && history[last].changes.length)) last--;
   const undoIndex = canUndo && last >= 0 && !history[last].undone ? last : -1;
   const log = history.map((exchange, index) => exchangeHtml(exchange, board, index === undoIndex)).join('');
-  const working = busy ? `${managerAsking ? `<li class="vault-mgr-you">${esc(managerAsking)}</li>` : ''}<li class="vault-mgr-it is-busy" role="status"><span class="vault-spin" aria-hidden="true"></span>Changing the page…</li>` : '';
+  const working = busy ? `${managerAsking ? `<li class="vault-mgr-you">${esc(managerAsking)}</li>` : ''}<li class="vault-mgr-it is-busy" role="status"><span class="status-spinner" aria-hidden="true"></span>Changing the page…</li>` : '';
   const empty = !log && !working ? '<li class="vault-mgr-empty">Ask in plain words: put Wins first, make the goals wider, switch to Grouped. It says what it changed, and you can undo it.</li>' : '';
   return `<header class="vault-mgr-head">
       <div class="vault-mgr-title"><h3 id="vault-manager-title">Vault manager</h3>
@@ -1152,6 +1165,10 @@ const region = (name, html, tag = 'div', attributes = '') => `<${tag} data-vault
 function emptyDemoHtml(templates) {
   const ready = templates.filter(item => item.readyPage);
   const starters = templates.filter(item => !item.readyPage);
+  const ideaAttrs = `class="vault-w-input" id="vault-idea-prompt" maxlength="${ASK_MAX}" placeholder="Describe the page you want to build…" aria-label="Describe a vault page"`;
+  const idea = narrowBoard || phone.matches
+    ? `<textarea ${ideaAttrs} rows="3" enterkeyhint="next">${esc(emptyDemo.ideaText)}</textarea>`
+    : `<input type="text" ${ideaAttrs} value="${esc(emptyDemo.ideaText)}">`;
   const weekCount = emptyDemo.week.reduce((sum, count) => sum + count, 0);
   const yearCount = emptyDemo.yearBase + weekCount;
   const dialSrc = `${pluginBase}vault-dial.webp`;
@@ -1187,7 +1204,7 @@ function emptyDemoHtml(templates) {
             <span>Vaults live in chat and rebuild on their own</span>
           </div>
           <form class="vault-dial-row" data-vault-empty-build>
-            <input type="text" class="vault-w-input" id="vault-idea-prompt" maxlength="${ASK_MAX}" value="${esc(emptyDemo.ideaText)}" placeholder="Describe the page you want to build…" aria-label="Describe a vault page">
+            ${idea}
             <button type="button" class="settings-btn-inline vault-dial-btn-act" id="vault-empty-spin" data-vault-empty-spin>${SPIN_ICON}Spin idea</button>
             <button type="submit" class="settings-btn-inline vault-primary vault-dial-btn-act" id="vault-empty-build">Build this</button>
           </form>
@@ -1271,11 +1288,11 @@ function emptyDemoHtml(templates) {
           <span class="vault-empty-sec-meta">Finished fullscreen pages with built-in chat</span>
         </div>
         <ul class="vault-shelf vault-empty-shelf" aria-label="Finished vault templates on the shelf">${ready.map(template => {
-          const fact = SHELF_FACTS[template.id] || template.purpose;
-          const cover = `${pluginBase}cover-${template.id}.webp`;
+          const fact = template.fact || SHELF_FACTS[template.id] || template.purpose;
+          const cover = coverUrl(template);
           return `<li>
             <button type="button" class="vault-empty-shelf-btn" id="vault-quick-${esc(template.id)}" data-vault-new="${esc(template.id)}">
-              <span class="vault-alcove" aria-hidden="true"><img src="${esc(cover)}" alt=""></span>
+              <span class="vault-alcove" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="">` : ''}</span>
               <span class="vault-empty-shelf-text">
                 <span class="vault-empty-shelf-copy">
                   <span class="vault-empty-shelf-name">${esc(template.label)}</span>
@@ -1868,8 +1885,16 @@ function onPointerover(event) {
   if (!detailSlug && !widgetDrag && !widgetResize) pointAt(event.target.closest?.('.vault-w')?.dataset.vaultSlug || '');
 }
 
+// A finished template's picture, from the plugin that brings the template.
+function coverUrl({ id, plugin, cover }) {
+  const base = plugin ? globalThis.ORC_APP_PLUGINS?.plugins?.find(row => row.id === plugin)?.base : pluginBase;
+  const file = plugin ? cover : `cover-${id}.webp`;
+  return base && file ? base + encodeURIComponent(file) : '';
+}
+
 function readyTemplateHtml(template) {
-  return `<span class="vault-cover" data-cover="${esc(template.id)}" aria-hidden="true"></span>
+  const cover = coverUrl(template);
+  return `<span class="vault-cover"${cover ? ` style="background-image: url('${esc(cover)}')"` : ''} aria-hidden="true"></span>
     <span class="vault-template-text"><span class="vault-template-label">${esc(template.label)}</span>
       <span class="vault-template-about">${esc(template.purpose)}</span></span>`;
 }
@@ -1887,13 +1912,15 @@ function templatesHtml(templates, picked) {
 function newDialogHtml() {
   return `<dialog id="vault-new-dialog" class="vault-dialog" aria-labelledby="vault-new-title">
     <form method="dialog" data-vault-create data-orc-attach-drop>
-      <h3 id="vault-new-title">New vault</h3>
-      <p class="vault-note">Templates open with a finished page and built-in chat. You can change them as you go.</p>
-      <label class="vault-field">Name<input id="vault-new-name" name="name" type="text" maxlength="60" autocomplete="off" required></label>
-      <fieldset class="vault-templates" id="vault-new-templates"><legend>Start from</legend></fieldset>
-      <label class="vault-field"><span id="vault-prompt-label">What should this page be?</span><textarea id="vault-new-prompt" name="prompt" rows="4" maxlength="${ASK_MAX}" placeholder="Leave empty to make the vault and build its page later."></textarea></label>
-      <div class="vault-new-attach">${attachButtonHtml('vault-new-prompt')}<span class="vault-note">Paste, drop or attach pictures and videos for its first build.</span></div>
-      <div class="vault-new-builds" id="vault-new-builds"></div>
+      <div class="vault-new-fields">
+        <h3 id="vault-new-title">New vault</h3>
+        <p class="vault-note">Templates open with a finished page and built-in chat. You can change them as you go.</p>
+        <label class="vault-field">Name<input id="vault-new-name" name="name" type="text" maxlength="60" autocomplete="off" required></label>
+        <fieldset class="vault-templates" id="vault-new-templates"><legend>Start from</legend></fieldset>
+        <label class="vault-field"><span id="vault-prompt-label">What should this page be?</span><textarea id="vault-new-prompt" name="prompt" rows="4" maxlength="${ASK_MAX}" placeholder="Leave empty to make the vault and build its page later."></textarea></label>
+        <div class="vault-new-attach">${attachButtonHtml('vault-new-prompt')}<span class="vault-note">Paste, drop or attach files for its first build.</span></div>
+        <div class="vault-new-builds" id="vault-new-builds"></div>
+      </div>
       <p id="vault-new-status" class="vault-status" role="status" aria-live="polite"></p>
       <div class="vault-dialog-actions">
         <button type="button" class="settings-btn-inline" data-vault-new-cancel>Cancel</button>
@@ -1977,6 +2004,16 @@ function pickTemplate(id) {
   if (name && !nameTouched) name.value = template.name || '';
 }
 
+// The phone shell already follows the keyboard. On a tablet the shell stays
+// put, so fit just the modal to the part of the screen above the keyboard.
+function fitNewDialog() {
+  const dialog = $('vault-new-dialog');
+  const viewport = window.visualViewport;
+  if (!dialog?.open || !viewport || phone.matches || !touch.matches || Math.abs(viewport.scale - 1) >= 0.01) return;
+  dialog.style.setProperty('--vault-top', `${viewport.offsetTop}px`);
+  dialog.style.setProperty('--vault-height', `${viewport.height}px`);
+}
+
 function openNewDialog(templateId, starterPrompt = '') {
   const dialog = $('vault-new-dialog');
   if (!dialog) return;
@@ -2009,6 +2046,8 @@ function openNewDialog(templateId, starterPrompt = '') {
     }
   }
   if (!dialog.open) dialog.showModal();
+  fitNewDialog();
+  dialog.querySelector('.vault-new-fields').scrollTop = 0;
   const name = $('vault-new-name');
   name?.focus();
   name?.select();
@@ -2092,7 +2131,7 @@ const buildEndedLine = vaultBuildEndedLine;
 // files from there, as it takes a paste or a drop.
 function attachButtonHtml(box, disabled = false) {
   return `<button type="button" class="vault-chat-tool vault-attach" data-vault-attach="${box}" aria-label="${ATTACH_LABEL}" title="${ATTACH_LABEL}" ${disabled ? 'disabled' : ''}>${ATTACH_ICON}</button>
-    <input type="file" accept="${ATTACH_ACCEPT}" multiple hidden data-vault-file="${box}">`;
+    <input type="file" multiple hidden data-vault-file="${box}">`;
 }
 
 const attachedTo = box => (box && window.orcTextareaAttachments?.(box)) || [];
@@ -2103,7 +2142,7 @@ function attachTo(box, files) {
   const room = ATTACHMENTS_MAX - attachedTo(box).length;
   const big = files.filter(tooBig);
   const fits = files.filter(file => !tooBig(file)).slice(0, Math.max(0, room));
-  const limits = 'Pictures take up to 10 MB, audio up to 50 MB and videos up to 200 MB.';
+  const limits = 'Pictures take up to 10 MB, videos up to 200 MB and other files up to 50 MB.';
   const why = big.length
     ? `${big.length === 1 ? big[0].name || 'That file' : `${big.length} files`} ${big.length === 1 ? 'is' : 'are'} too large. ${limits}`
     : fits.length < files.length ? `One ask carries at most ${ATTACHMENTS_MAX} files.` : '';
@@ -2168,9 +2207,10 @@ function turnPicturesHtml(paths) {
   const url = path => (path.startsWith('/')
     ? `/api/attachments/${encodeURIComponent(path.split('/').pop())}`
     : `/api/vaults/${encodeURIComponent(detailSlug)}/page/${path.split('/').map(encodeURIComponent).join('/')}`);
-  return `<span class="vault-chat-pics">${paths.map(path => (/\.(mp4|mov|webm)$/i.test(path)
-    ? `<video src="${esc(url(path))}" controls preload="metadata" aria-label="Attached video"></video>`
-    : `<button type="button" class="vault-chat-pic" data-vault-picture="${esc(url(path))}" aria-label="Open the attached picture"><img src="${esc(url(path))}" alt="" loading="lazy"></button>`)).join('')}</span>`;
+  return `<span class="vault-chat-pics">${paths.map(path => ({
+    video: () => `<video src="${esc(url(path))}" controls preload="metadata" aria-label="Attached video"></video>`,
+    image: () => `<button type="button" class="vault-chat-pic" data-vault-picture="${esc(url(path))}" aria-label="Open the attached picture"><img src="${esc(url(path))}" alt="" loading="lazy"></button>`,
+  }[attachmentKind(path)] || (() => fileChipHtml(path, url(path))))()).join('')}</span>`;
 }
 
 function openPicture(src) {
@@ -2262,7 +2302,7 @@ function linkAskHtml() {
   const label = askedLink.label.length > LINK_LABEL_MAX ? `${askedLink.label.slice(0, LINK_LABEL_MAX - 1)}…` : askedLink.label;
   return `<div class="vault-link-ask" role="group" aria-labelledby="vault-link-text">
     <span id="vault-link-text">Open <strong translate="no" title="${esc(askedLink.href)}">${esc(label)}</strong> from this page?</span>
-    <label class="vault-link-always"><input type="checkbox" id="vault-link-always"> Always open links to <span translate="no">${esc(askedLink.host)}</span></label>
+    ${askedLink.own ? '' : `<label class="vault-link-always"><input type="checkbox" id="vault-link-always"> Always open links to <span translate="no">${esc(askedLink.host)}</span></label>`}
     <span class="vault-link-buttons">
       <button type="button" class="settings-btn-inline" id="vault-link-drop" data-vault-link-drop>Not now</button>
       <button type="button" class="settings-btn-inline vault-primary" id="vault-link-open" data-vault-link-open>Open</button>
@@ -2654,7 +2694,7 @@ function syncHtml() {
   const disabled = busy ? 'disabled' : '';
   if (!sync.available) {
     return `<h4 class="vault-subhead" id="vault-sync-title">Your other Macs</h4>
-      <p class="vault-note" id="vault-sync-off">To keep this vault the same on your other Macs, set up your Cloudflare Worker first: sign this Mac in with GitHub in Settings › Account, or connect your own Worker in the same settings.</p>`;
+      <p class="vault-note" id="vault-sync-off">To keep this vault the same on your other Macs, set up your Cloudflare Worker first: sign this device in with GitHub in Settings › Account, or connect your own Worker in the same settings.</p>`;
   }
   const line = sync.enabled ? syncLine(sync) : null;
   const large = sync.enabled ? sync.tooLarge || [] : [];
@@ -2662,7 +2702,7 @@ function syncHtml() {
     <label class="vault-switch"><input type="checkbox" role="switch" id="vault-sync" data-vault-sync aria-describedby="vault-sync-about" ${sync.enabled ? 'checked' : ''} ${disabled}><span>Keep this vault the same on my other Macs</span></label>
     <p class="vault-note" id="vault-sync-about">Through your Cloudflare Worker. Its soul, page brief, notes and page sync, and a Mac signed in to the same Worker gets the vault by itself. Automations, allowed tools and entries waiting stay on each Mac, and deleting the vault here deletes it on all of them.</p>
     ${line ? `<p class="vault-note${line.tone ? ' is-error' : ''}" id="vault-sync-line">${esc(line.text)}</p>` : ''}
-    ${large.length ? `<p class="vault-note" id="vault-sync-large">Kept on this Mac only, as too large to sync or named in a way the Worker refuses: ${large.map(path => `<code translate="no">${esc(path)}</code>`).join(', ')}.</p>` : ''}
+    ${large.length ? `<p class="vault-note" id="vault-sync-large">Kept on this device only, as too large to sync or named in a way the Worker refuses: ${large.map(path => `<code translate="no">${esc(path)}</code>`).join(', ')}.</p>` : ''}
     ${!sync.enabled && (sync.remote || syncJoin) ? `<div class="vault-inline vault-sync-join">
       <span class="vault-note">A vault called <code translate="no">${esc(detailSlug)}</code> already syncs from another Mac. Joining merges the two, note by note.</span>
       <button type="button" class="settings-btn-inline" id="vault-sync-join" data-vault-sync-join ${disabled}>Join it</button>
@@ -2945,6 +2985,47 @@ function tellPages() {
   for (const target of pageWindows()) tellPage(target);
 }
 
+// The live data Orc keeps for this page (page-script.js's orcVault.live). The
+// page opened with it, so it is read again only when Orc says it changed.
+async function readLive() {
+  const slug = detailSlug;
+  const turn = ++liveRequest;
+  const result = await request(`${vaultUrl(slug)}/live`);
+  if (turn !== liveRequest || slug !== detailSlug || !active || !result.ok) return;
+  live = result.data.live ?? null;
+  for (const target of pageWindows()) tellLive(target);
+}
+
+function tellLive(target) {
+  if (live !== undefined) try { target.postMessage({ orcVaultLive: live }, '*'); } catch {}
+}
+
+// A page's live item opens New conversation, on the same fresh press an ask needs.
+async function composeFromPage(asked, source, pressed) {
+  const reply = error => { try { source.postMessage(vaultPageAnswer(asked.id, error), '*'); } catch {} };
+  if (!pressed) {
+    reply(VAULT_COMPOSE_PRESS);
+    return;
+  }
+  // One press opens one window, however often the page asks.
+  if (composing) {
+    reply('Orc is still opening the last one. Try again in a moment.');
+    return;
+  }
+  composing = true;
+  const { error, blocked } = await vaultCompose(asked.compose, {
+    post: id => request(`${vaultUrl(detailSlug)}/compose`, { id }),
+    openNative: hasDesktopWindows() ? openInNewWindow : null,
+  });
+  setTimeout(() => { composing = false; }, 1000);
+  if (blocked && active) {
+    askedLink = { href: new URL(blocked, location.origin).href, label: 'New conversation', own: true };
+    render();
+    announce('Your browser stopped the new window. Press Open to go to New conversation.');
+  }
+  reply(error);
+}
+
 // A page's own box builds as Orc's does. Its script could send an ask with
 // nobody there, so one goes through only while a click or key of the
 // user's is fresh, and Orc names what is building above the page. Every ask
@@ -2955,13 +3036,19 @@ async function answerPage(asked, source) {
     pageShownAt.set(source, now);
     tellMode(source);
     tellPage(source);
+    tellLive(source);
+    return;
+  }
+  const pressed = vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - orcInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) });
+  if (asked.compose !== undefined) {
+    composeFromPage(asked, source, pressed);
     return;
   }
   const reply = (error = '') => {
     if (error) tellPage(source, error);
     if (asked.id !== undefined) try { source.postMessage(vaultPageAnswer(asked.id, error), '*'); } catch {}
   };
-  if (!vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - orcInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) })) {
+  if (!pressed) {
     reply('Orc builds what this page sends only straight after you press a button or a key in it. Try it again.');
     return;
   }
@@ -3560,6 +3647,11 @@ function boardKeydown(event) {
     } else moveWidgetBy(item, by);
     return true;
   }
+  if (target.matches('textarea#vault-idea-prompt') && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    target.form.requestSubmit();
+    return true;
+  }
   if (target.id === 'vault-manager-text' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     managerSend(managerDraft, true);
@@ -3788,12 +3880,6 @@ export function showVaults(hash = '#vaults') {
     path = path.slice(0, -'/proposals'.length);
     history.replaceState(history.state, '', '#' + path);
   }
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  for (const id of SIBLING_VIEWS) {
-    const el = $(id);
-    if (el) el.hidden = true;
-  }
   const view = $('vaults-view');
   if (!view) return;
   wire(view);
@@ -3885,7 +3971,8 @@ export async function activate({ signal, base, commands, view: registerView }) {
   button.setAttribute('label', 'Vaults');
   button.setAttribute('size', 'compact');
   button.innerHTML = SIDEBAR_ICON;
-  if ($('servers-btn')) $('servers-btn').after(button);
+  const anchor = $('calendar-btn') || $('evals-btn') || $('stats-btn');
+  if (anchor) anchor.after(button);
   else $('sidebar-footer')?.append(button);
 
   commands(() => [
@@ -3906,12 +3993,51 @@ export async function activate({ signal, base, commands, view: registerView }) {
 
   registerView({ hash: 'vaults', subroutes: true, show: showVaults, hide: hideVaults });
 
+  // Runs can take space from the idea without resizing the window. Leave
+  // 370px for the dial, buttons and padding, plus the longest idea at 16px
+  // on touch screens or 13.5px with a mouse.
+  const boardSize = new ResizeObserver(([{ contentRect }]) => {
+    if (!contentRect.width) return;
+    const narrow = contentRect.width < (touch.matches ? 920 : 840);
+    if (narrow === narrowBoard) return;
+    narrowBoard = narrow;
+    if ($('vault-idea-prompt')) render();
+  });
+  boardSize.observe(section);
+  signal.addEventListener('abort', () => boardSize.disconnect(), { once: true });
+  window.visualViewport?.addEventListener('resize', fitNewDialog, { signal });
+  window.visualViewport?.addEventListener('scroll', fitNewDialog, { signal });
+  // Focus can arrive before the keyboard shrinks the view. Scroll the board
+  // or the form locally, without panning the whole document in WebKit.
+  const revealField = new ResizeObserver(() => {
+    const field = document.activeElement;
+    if (!section.contains(field)) return;
+    const scroller = field.closest('.vault-new-fields, #vaults-view');
+    const room = scroller.getBoundingClientRect();
+    const row = field.closest('.vault-dial-row, .vault-field').getBoundingClientRect();
+    const box = row.height + 16 <= room.height ? row : field.getBoundingClientRect();
+    if (box.top < room.top + 8) scroller.scrollTop += box.top - room.top - 8;
+    else if (box.bottom > room.bottom - 8) scroller.scrollTop += box.bottom - room.bottom + 8;
+  });
+  section.addEventListener('focusin', ({ target }) => {
+    if (!(phone.matches || touch.matches) || !target.matches('#vault-idea-prompt, #vault-new-name, #vault-new-prompt')) return;
+    revealField.observe(target.closest('.vault-new-fields, #vaults-view'));
+    revealField.observe(target);
+  });
+  section.addEventListener('focusout', () => revealField.disconnect());
+  signal.addEventListener('abort', () => revealField.disconnect(), { once: true });
   document.addEventListener('visibilitychange', () => {
     if (!active || document.hidden) return;
     if (detailSlug) loadDetail(detailSlug);
     else loadList();
   }, { signal });
   window.addEventListener('message', onPageMessage, { signal });
+  const stopLive = [
+    onLiveEvent('vault-live', event => { if (active && detailSlug && event.slug === detailSlug) readLive(); }),
+    // What was sent while the stream was down is gone, so ask once it is back.
+    onLiveEvent('state', ({ reopened }) => { if (reopened && active && detailSlug) readLive(); }),
+  ];
+  signal.addEventListener('abort', () => stopLive.forEach(off => off()), { once: true });
   window.addEventListener('orc-model-places-updated', () => { if (active) (detailSlug ? loadDetail(detailSlug) : loadList()); }, { signal });
   window.addEventListener('pointermove', onPointermove, { signal });
   window.addEventListener('pointerup', onPointerup, { signal });

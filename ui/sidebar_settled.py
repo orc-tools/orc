@@ -220,6 +220,15 @@ def write_store(config_dir: str, settled: dict, companions: dict) -> None:
         _CACHE.pop(path, None)
 
 
+def forget_unsettled(config_dir: str, run_id: str) -> None:
+    """Drop the mark an un-settle left on this run, so the next automatic
+    settle takes it. A settled run keeps its time."""
+    with write_guard(config_dir):
+        settled, companions, _, exists, error = read_store(config_dir)
+        if exists and not error and run_id in settled and settled[run_id] is None:
+            write_store(config_dir, {key: at for key, at in settled.items() if key != run_id}, companions)
+
+
 def prune_dict(settled: dict, companions: dict, existing_ids: set[str]) -> tuple[dict, dict, bool]:
     pruned_settled = {rid: val for rid, val in settled.items() if rid in existing_ids}
     pruned_companions = {

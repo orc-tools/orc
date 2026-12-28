@@ -1,9 +1,19 @@
 """HTTP response coding and fixed-length file transfers for the UI server."""
 from collections import OrderedDict
 import gzip
+from http.server import ThreadingHTTPServer
 import os
 import re
+from socketserver import TCPServer
 import threading
+
+
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer reverse-resolves the address before it listens. Both UI
+        # origins use numeric loopback URLs and must start even with DNS down.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 COMPRESSIBLE = {"application/javascript", "text/javascript", "text/css", "text/html",

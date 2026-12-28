@@ -1,13 +1,13 @@
-// orc-ui: Run Control's waterfall, the first thing on the page: what the run
-// did, turn by turn and step by step, on one axis of working time, under a
-// list of who did it: the run's agent by model, its subagents and its
+// orc-ui: Run settings' waterfall, the first thing on the page: what the run
+// did, turn by turn and step by step, on one axis of working time, over a row
+// that opens on who did it: the run's agent by model, its subagents and its
 // Orchestrate workers. Pointing at a row sets it apart from the rest and
 // opens its time, tokens and estimated cost. The figures come from
 // waterfall-model.js; this file draws.
 
 import { $, announce, esc, keepRecent } from './core.js';
 import { modelLabel } from './run-presentation.js';
-import { ACTIVITIES, IDLE_NOTE_SECONDS, costTokens, costUsd, crewRows, defaultExpanded, isWorker, layout, rowDetail, rowInCrew, rowSeconds, rows, shareText, spanText, tokenTotal, workerTotals } from './waterfall-model.js';
+import { ACTIVITIES, costTokens, costUsd, crewRows, helpersText, isWorker, layout, openTurns, readWaterfall, rowDetail, rowInCrew, rowSeconds, rows, shareText, spanText, tokenTotal, workerTotals } from './waterfall-model.js';
 
 // A working run's last step grows as it goes.
 const LIVE_REFRESH_MS = 5000;
@@ -34,91 +34,121 @@ const modelName = model => modelLabel(model) || model || '';
 const modelTag = model => modelName(model).replace(/^Claude /, '');
 const OPEN_ICON = '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M4.5 2.5h5v5M9.5 2.5 3 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-export function waterfallSectionHtml(run) {
-  return `<section class="control-group" id="control-group-waterfall" aria-labelledby="control-waterfall-title">
-  <fieldset class="settings-fieldset control-section wf" data-waterfall-run="${esc(run.id)}">
-    <legend class="settings-label"><h4 id="control-waterfall-title" tabindex="-1">Waterfall</h4></legend>
-    <div class="wf-head">
-      <p class="wf-sub">What this run did, step by step, by the time the agent spent working.</p>
-      <ul class="wf-legend" data-wf-legend></ul>
-    </div>
-    <p class="control-status-line" data-wf-status role="status"></p>
-    <div data-wf-body></div>
-  </fieldset>
-  </section>`;
-}
-
 function statusText(entry) {
   const data = entry.data;
-  if (!data) return entry.state === 'failed' ? 'The waterfall could not be read. It tries again when you reopen Run settings.' : 'Reading the run’s steps…';
+  if (entry.failed) return data?.turns?.length
+    ? 'The waterfall could not be refreshed. These steps may be out of date.'
+    : 'The waterfall could not be read. Reopen Run settings to try again.';
   if (data.unavailable) return data.unavailable;
-  if (!data.turns.length) return data.more ? 'Reading the run’s steps…' : 'Nothing to chart yet. The waterfall fills in once the agent’s first turn starts.';
+  if (!data.turns.length) return 'Nothing to chart yet. The first turn will appear here.';
   return '';
 }
 
-function kpiHtml(label, value, foot) {
-  return `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-foot"><span>${esc(foot)}</span></div></div>`;
+// The run in one line: how long its agent worked, what that cost and in how
+// many turns. The rest of the totals are under Who did the work.
+function totalsHtml(data) {
+  return [[spanText(data.seconds), 'working'], [costUsd(data.cost, data.unpriced?.length), 'estimated'],
+    [String(data.turns.length), data.turns.length === 1 ? 'turn' : 'turns']]
+    .map(([figure, word]) => `<span><b>${esc(figure)}</b> ${word}</span>`).join(' ');
 }
 
-function kpisHtml(data) {
-  const tokens = data.tokens || {};
-  const steps = data.turns.reduce((sum, turn) => sum + turn.steps.length, 0);
-  const helpers = data.turns.flatMap(turn => turn.agents);
-  const workers = workerTotals(data);
-  const subagents = helpers.length - helpers.filter(isWorker).length;
-  const elapsed = (Date.parse(data.endedAt) - Date.parse(data.startedAt)) / 1000;
-  const cached = (tokens.cacheRead || 0) + (tokens.cache5m || 0) + (tokens.cache1h || 0);
-  // A worker is a run of its own, so its cost is named beside the run's.
-  const costFoot = data.unpriced?.length ? `No price for ${data.unpriced.join(', ')}`
-    : workers.cost > 0 ? `Plus ${costUsd(workers.cost)} for ${plural(workers.count, 'worker')}, each its own run`
-    : 'At API rates; plans do not bill per token';
-  const crewFoot = [plural(data.turns.length, 'turn'), subagents ? plural(subagents, 'subagent') : '', workers.count ? plural(workers.count, 'worker') : ''].filter(Boolean).join(' · ');
-  return `<div class="wf-kpis">
-    ${kpiHtml('Working time', spanText(data.seconds), data.live ? 'Still working' : `Over ${spanText(elapsed)} start to finish`)}
-    ${kpiHtml('Tokens', costTokens(tokenTotal(tokens)), `in ${costTokens(tokens.input)} · out ${costTokens(tokens.output)} · cache ${costTokens(cached)}`)}
-    ${kpiHtml('Estimated cost', costUsd(data.cost, data.unpriced?.length), costFoot)}
-    ${kpiHtml('Steps', String(steps), crewFoot)}
-  </div>`;
-}
+const withEffort = (model, effort) => [model, effort ? `${effort} effort` : ''].filter(Boolean).join(' · ');
 
-// Who did the work, on the chart's own columns so the figures line up with
-// the rows below. With more than one entry each is a button that keeps only
-// its rows lit.
-function crewHtml(data, entry) {
-  const crew = crewRows(data);
-  if (!crew.length) return '';
-  if (!crew.some(member => member.key === entry.crew)) entry.crew = null;
+// Who did the work. With more than one entry each is a button that keeps only
+// its rows of the chart lit.
+function crewHtml(data, entry, crew) {
   const pick = crew.length > 1;
   const body = crew.map(member => {
-    const model = [modelName(member.model), member.effort ? `${member.effort} effort` : ''].filter(Boolean).join(' · ');
-    const who = `<span class="wf-crew-name">${esc(member.title)}</span><span class="wf-crew-model">${esc(model || 'Model not recorded')}</span>`;
+    const who = `<span class="wf-crew-name">${esc(member.title)}</span><span class="wf-crew-model">${esc(withEffort(modelName(member.model), member.effort) || 'Model not recorded')}</span>`;
     return `<div class="wf-row wf-crew-row" role="row" data-kind="${member.kind}"${pick ? ` data-wf-crew="${esc(member.key)}"` : ''}>
       <span class="wf-label" role="cell"><span class="wf-crew-mark" data-kind="${member.kind}" aria-hidden="true"></span>${pick
         ? `<button type="button" class="wf-crew-who" aria-pressed="${entry.crew === member.key}">${who}</button>`
         : `<span class="wf-crew-who">${who}</span>`}</span>
-      <span class="wf-crew-share" role="cell"><span class="wf-meter" aria-hidden="true"><span style="width:${percent(member.share)}"></span></span><span class="wf-crew-percent">${esc(member.shareText)}</span></span>
       <span class="wf-num" role="cell">${member.seconds > 0 ? esc(spanText(member.seconds)) : '—'}</span>
-      <span class="wf-num wf-col-tokens" role="cell">${esc(costTokens(member.tokens))}</span>
+      <span class="wf-num" role="cell">${esc(costTokens(member.tokens))}</span>
       <span class="wf-num" role="cell">${esc(costUsd(member.cost, member.unpriced.length))}</span>
     </div>`;
   }).join('');
   return `<div class="wf-crew" role="table" aria-label="Who did this run’s work, with the model, time, tokens and estimated cost of each">
     <div class="wf-row wf-header" role="row">
-      <span role="columnheader">Who did the work</span>
-      <span class="wf-crew-share" role="columnheader">Share of ${crew[0].basis}</span>
+      <span role="columnheader">Agent</span>
       <span class="wf-num" role="columnheader">Time</span>
-      <span class="wf-num wf-col-tokens" role="columnheader">Tokens</span>
+      <span class="wf-num" role="columnheader">Tokens</span>
       <span class="wf-num" role="columnheader">Est. cost</span>
     </div>
-    <div class="wf-rows" role="rowgroup">${body}</div>
-  </div>`;
+    <div role="rowgroup">${body}</div>
+  </div>
+  ${totalsNotes(data).map(note => `<p class="control-help">${esc(note)}</p>`).join('')}`;
+}
+
+// The run's tokens and its time on the clock, then what the estimate counts.
+function totalsNotes(data) {
+  const tokens = data.tokens || {};
+  const cached = (tokens.cacheRead || 0) + (tokens.cache5m || 0) + (tokens.cache1h || 0);
+  const elapsed = (Date.parse(data.endedAt) - Date.parse(data.startedAt)) / 1000;
+  const steps = plural(data.turns.reduce((count, turn) => count + turn.steps.length, 0), 'step');
+  const workers = workerTotals(data);
+  // A worker is a run of its own, so its cost is named beside the run's.
+  return [
+    `${costTokens(tokenTotal(tokens))} tokens: ${costTokens(tokens.input)} in, ${costTokens(tokens.output)} out, ${costTokens(cached)} from cache. ${steps}${elapsed > 0 ? ` over ${spanText(elapsed)} from start to ${data.live ? 'now' : 'finish'}` : ''}.`,
+    [data.unpriced?.length ? `No price for ${data.unpriced.join(', ')}.` : 'Costs are at API rates; plans do not bill per token.',
+      workers.cost > 0 ? `${plural(workers.count, 'worker')} cost ${costUsd(workers.cost)} more, ${workers.count === 1 ? 'in its own run' : 'each in its own run'}.` : ''].filter(Boolean).join(' '),
+  ];
+}
+
+// The row under the chart is in the page already, so what it holds and
+// whether it is open outlast a redraw; only its words change.
+function paintCrew(data, entry) {
+  const fold = view.root.querySelector('[data-wf-crew-fold]');
+  const crew = data ? crewRows(data) : [];
+  fold.hidden = !crew.length;
+  if (!crew.length) return;
+  if (!crew.some(member => member.key === entry.crew)) entry.crew = null;
+  const [main] = crew;
+  fold.querySelector('.settings-fold-value').textContent = helpersText(data) || withEffort(modelName(main.model), main.effort) || main.title;
+  fold.querySelector('[data-wf-crew-body]').innerHTML = crewHtml(data, entry, crew);
+}
+
+// The old Servers floor's 30° diamonds. Each stack sits on the same pad;
+// cropping the SVG just above its roof puts the label there at any width.
+function stackHtml(key, fraction) {
+  // Keep six units for the lamp, even on a fraction of a second.
+  const h = 6 + Math.round(52 * fraction);
+  const roof = key === 'agent' ? 'fill="url(#wf-hatch)"' : 'class="wf-roof"';
+  return `<svg class="wf-stack" viewBox="0 ${62 - h} 100 ${54 + h}" aria-hidden="true" focusable="false">
+    <path class="wf-pad" d="M3 86l47-27 47 27-47 27Z"/>
+    <g class="wf-block">
+      <path class="wf-left" d="M12 86l38 22v-${h}l-38-22Z"/>
+      <path class="wf-right" d="M50 108l38-22v-${h}l-38 22Z"/>
+      <path ${roof} d="M12 86l38-22 38 22-38 22Z" transform="translate(0 -${h})"/>
+      <circle class="wf-lamp" cx="58" cy="${103.5 - h / 2}" r="2.5"/>
+    </g>
+  </svg>`;
 }
 
 function legendHtml(data, entry) {
-  return ACTIVITIES.filter(activity => data.spent?.[activity.key] > 0).map(activity =>
-    `<li><button type="button" class="wf-legend-item" data-wf-activity="${activity.key}" aria-pressed="${entry.activity === activity.key}">
-      <span class="wf-key" data-a="${activity.key}" aria-hidden="true"></span>${activity.label}
-      <span class="wf-legend-share">${shareText(data.spent[activity.key], data.seconds)}</span></button></li>`).join('');
+  const activities = ACTIVITIES.filter(({ key }) => data.spent?.[key] > 0);
+  if (activities.length < 2 || !activities.some(({ key }) => key === entry.activity)) entry.activity = null;
+  if (!activities.length) return '';
+  const longest = Math.max(...activities.map(({ key }) => data.spent[key]));
+  const stacks = activities.map(({ key, label }) => {
+    const seconds = data.spent[key];
+    const time = esc(spanText(seconds)), share = esc(shareText(seconds, data.seconds));
+    return `<button type="button" class="wf-legend-item" data-wf-activity="${key}" style="--wf-color:var(--wf-${key})"
+        aria-label="${label}, ${time}, ${share} of working time" ${activities.length === 1 ? 'disabled' : `aria-pressed="${entry.activity === key}"`}>
+      <span class="wf-tag">${label}<small><span class="wf-duration">${time} · </span>${share}</small></span>
+      ${stackHtml(key, seconds / longest)}
+    </button>`;
+  }).join('');
+  return `<div class="wf-legend" role="group" aria-label="Working time by activity">
+    <svg class="wf-floor" aria-hidden="true" focusable="false">
+      <defs>
+        <pattern id="wf-tiles" width="92" height="53" patternUnits="userSpaceOnUse"><path d="M0 26.5 46 0 92 26.5 46 53Z"/></pattern>
+        <pattern id="wf-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="var(--panel)"/><path d="M0 8 8 0"/></pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#wf-tiles)"/>
+    </svg>${stacks}
+  </div>`;
 }
 
 function barHtml(row, scale) {
@@ -154,33 +184,33 @@ function rowHtml(row, index, scale, entry, data) {
     <span class="wf-label" role="gridcell">${lead}<span class="wf-text" title="${esc(label)}">${esc(label)}</span>${failed}${model}${open}</span>
     <span class="wf-track" role="gridcell">${barHtml(row, scale)}</span>
     <span class="wf-num" role="gridcell">${esc(spanText(rowSeconds(row)))}</span>
-    <span class="wf-num wf-col-tokens" role="gridcell">${esc(costTokens(tokenTotal(item.tokens)))}</span>
     <span class="wf-num" role="gridcell">${esc(costUsd(item.cost, item.unpriced?.length))}</span>
   </div>`;
 }
 
-const idleHtml = turn => `<div class="wf-idle" role="row" aria-level="1"><span role="gridcell">Idle for ${esc(spanText(turn.idleBefore))}</span></div>`;
-
 // Tick lines and the waits between turns, painted behind every row's track
 // as one background so they line up without measuring anything.
 function trackBackground(scale) {
-  const line = position => `linear-gradient(to right, transparent calc(${percent(position)} - .5px), var(--wf-line) calc(${percent(position)} - .5px), var(--wf-line) calc(${percent(position)} + .5px), transparent calc(${percent(position)} + .5px))`;
+  // The first line sits at 0. A stop below zero makes WebKit tint the whole
+  // track, so a line's start never goes under it.
+  const line = position => {
+    const from = `max(0px, ${percent(position)} - .5px)`, to = `calc(${percent(position)} + .5px)`;
+    return `linear-gradient(to right, transparent ${from}, var(--wf-line) ${from}, var(--wf-line) ${to}, transparent ${to})`;
+  };
   const wait = ({ from, to }) => `linear-gradient(to right, transparent ${percent(from)}, var(--wf-wait) ${percent(from)}, var(--wf-wait) ${percent(to)}, transparent ${percent(to)})`;
   return [...scale.waits.map(wait), ...scale.ticks.map(tick => line(tick.position))].join(', ') || 'none';
 }
 
-function chartHtml(data, entry) {
+function chartHtml(data, entry, list) {
   const scale = layout(data);
-  const list = rows(data, entry.expanded);
   if (!list.some(row => row.key === entry.focusKey)) entry.focusKey = list[0]?.key;
-  const body = list.map((row, index) => (row.kind === 'turn' && row.turn.idleBefore >= IDLE_NOTE_SECONDS ? idleHtml(row.turn) : '') + rowHtml(row, index, scale, entry, data)).join('');
+  const body = list.map((row, index) => rowHtml(row, index, scale, entry, data)).join('');
   const ticks = scale.ticks.map(tick => `<span class="wf-tick" style="left:${percent(tick.position)}">${esc(tick.label)}</span>`).join('');
-  return `<div class="wf-chart" role="treegrid" aria-label="This run’s turns and steps, with the time, tokens and estimated cost of each"${entry.activity ? ` data-activity="${entry.activity}"` : ''} style="--wf-track:${trackBackground(scale)}">
+  return `<div class="wf-chart" role="treegrid" aria-label="This run’s turns and steps, with the time and estimated cost of each"${entry.activity ? ` data-activity="${entry.activity}"` : ''} style="--wf-track:${trackBackground(scale)}">
     <div class="wf-row wf-header" role="row">
-      <span role="columnheader">Step</span>
+      <span role="columnheader">Turn</span>
       <span class="wf-axis" role="columnheader"><span class="sr-only">Timeline</span><span aria-hidden="true">${ticks}</span></span>
       <span class="wf-num" role="columnheader">Time</span>
-      <span class="wf-num wf-col-tokens" role="columnheader">Tokens</span>
       <span class="wf-num" role="columnheader">Est. cost</span>
     </div>
     <div class="wf-rows" role="rowgroup">${body}</div>
@@ -212,6 +242,7 @@ function cardNodes(detail) {
     figure('Estimated cost', costUsd(detail.cost, detail.unpriced.length), detail.unpriced.length ? `No price for ${detail.unpriced.join(', ')}` : detail.costShare ? `${detail.costShare} of the run` : 'At API rates'),
   );
   nodes.push(figures);
+  if (detail.idleBefore) nodes.push(line('wf-card-cache', `Started after ${spanText(detail.idleBefore)} idle`));
   if (detail.cacheRead || detail.cacheWrite) nodes.push(line('wf-card-cache', `Cache: ${costTokens(detail.cacheRead)} read · ${costTokens(detail.cacheWrite)} written`));
   if (detail.spent.length) {
     const split = document.createElement('div');
@@ -285,30 +316,42 @@ function paintActive() {
   card.style.top = `${room < card.offsetHeight + 12 && above >= 0 ? above : below}px`;
 }
 
+// The chart's rows as they stand: the newest turn of a working run is open,
+// and so is each one the reader opened.
+const visibleRows = ({ data, picked }) => rows(data, openTurns(data.turns, data.live, picked));
+
 function paint({ animate = false } = {}) {
   if (!view) return;
   const { root, entry } = view;
   const data = entry.data;
   const ready = data && !data.unavailable && data.turns.length;
-  root.querySelector('[data-wf-status]').textContent = statusText(entry);
-  root.querySelector('[data-wf-legend]').innerHTML = ready ? legendHtml(data, entry) : '';
+  const status = root.querySelector('[data-wf-status]');
+  status.textContent = statusText(entry);
+  status.classList.toggle('control-error', entry.failed);
+  root.querySelector('[data-wf-totals]').innerHTML = ready ? totalsHtml(data) : '';
+  // A working run redraws every few seconds; whatever is being read keeps
+  // focus: an activity, a row, a worker row's link or one of the crew.
+  const held = root.contains(document.activeElement) ? document.activeElement : null;
+  const focused = held && { activity: held.dataset.wfActivity, key: held.closest('.wf-row[data-key]')?.dataset.key, link: held.matches('a'), crew: held.closest('[data-wf-crew]')?.dataset.wfCrew };
+  paintCrew(ready ? data : null, entry);
   const body = root.querySelector('[data-wf-body]');
-  body.setAttribute('aria-busy', String(!data && entry.state !== 'failed'));
+  body.setAttribute('aria-busy', 'false');
   if (!ready) {
     view.rows = [];
     body.innerHTML = '';
     return;
   }
-  entry.expanded ??= defaultExpanded(data.turns);
-  view.rows = rows(data, entry.expanded);
-  // A working run redraws every few seconds; whatever is being read keeps
-  // focus: a row, a worker row's link or one of the crew.
-  const held = body.contains(document.activeElement) ? document.activeElement : null;
-  const focused = held && { key: held.closest('.wf-row[data-key]')?.dataset.key, link: held.matches('a'), crew: held.closest('[data-wf-crew]')?.dataset.wfCrew };
-  body.innerHTML = kpisHtml(data) + crewHtml(data, entry) + chartHtml(data, entry);
+  view.rows = visibleRows(entry);
+  if (!view.rows.some(row => row.key === entry.focusKey)) entry.focusKey = view.rows[0].key;
+  body.innerHTML = legendHtml(data, entry) + chartHtml(data, entry, view.rows);
   body.querySelector('.wf-chart').toggleAttribute('data-enter', animate);
-  if (focused?.crew) [...body.querySelectorAll('[data-wf-crew]')].find(node => node.dataset.wfCrew === focused.crew)?.querySelector('button').focus();
-  else if (focused?.key) body.querySelector(`.wf-row[data-key="${focused.key}"]${focused.link ? ' .wf-open' : ''}`)?.focus();
+  if (focused?.activity) body.querySelector(`[data-wf-activity="${focused.activity}"]`)?.focus({ preventScroll: true });
+  else if (focused?.crew) [...root.querySelectorAll('[data-wf-crew]')].find(node => node.dataset.wfCrew === focused.crew)?.querySelector('button').focus({ preventScroll: true });
+  else if (focused?.key) {
+    // A step whose turn has since folded hands its focus to the turn.
+    const row = body.querySelector(`.wf-row[data-key="${focused.key}"]`) || body.querySelector(`.wf-row[data-key="${focused.key.replace(/[sa]\d+$/, '')}"]`);
+    ((focused.link && row?.querySelector('.wf-open')) || row)?.focus({ preventScroll: true });
+  }
   paintActive();
 }
 
@@ -320,9 +363,9 @@ function focusRow(key) {
 
 function toggleTurn(row, open = !row.open) {
   if (!row.expandable || row.open === open) return;
-  const { expanded } = view.entry;
-  if (open) expanded.add(row.turn.index); else expanded.delete(row.turn.index);
-  if (view.entry.pinned && !rows(view.entry.data, expanded).some(candidate => candidate.key === view.entry.pinned)) view.entry.pinned = null;
+  const { entry } = view;
+  entry.picked.set(row.turn.index, open);
+  if (entry.pinned && !visibleRows(entry).some(candidate => candidate.key === entry.pinned)) entry.pinned = null;
   paint();
   focusRow(row.key);
   announce(`Turn ${row.turn.index} ${open ? 'expanded' : 'collapsed'}`);
@@ -390,10 +433,11 @@ function bind(root) {
     paintActive();
   });
   root.addEventListener('click', event => {
-    const legend = event.target.closest('[data-wf-activity]');
+    const legend = event.target.closest('[data-wf-activity]:enabled');
     if (legend) {
       const { entry } = view;
       entry.activity = entry.activity === legend.dataset.wfActivity ? null : legend.dataset.wfActivity;
+      legend.setAttribute('data-moved', '');
       root.querySelectorAll('[data-wf-activity]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.wfActivity === entry.activity)));
       const chart = root.querySelector('.wf-chart');
       if (entry.activity) chart?.setAttribute('data-activity', entry.activity); else chart?.removeAttribute('data-activity');
@@ -412,38 +456,48 @@ function bind(root) {
     if (row) activate(row);
   });
   root.addEventListener('keydown', onKeydown);
+  root.querySelector('[data-wf-crew-fold]').addEventListener('toggle', event => { view.entry.crewOpen = event.target.open; });
 }
 
-async function load(current) {
-  const { runId, entry } = current;
-  entry.state = 'loading';
-  let data = null;
-  try {
-    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/waterfall`, { cache: 'no-store' });
-    if (response.ok) data = await response.json();
-  } catch {}
-  const changed = data && JSON.stringify(data) !== JSON.stringify(entry.data);
-  const first = !entry.data;
-  if (data) entry.data = data;
-  entry.state = data ? 'loaded' : 'failed';
-  // The page redraws on every poll. A view that was replaced leaves its
-  // answer in the cache for the next one and schedules nothing.
+async function load(current, request) {
+  if (current.loading) return;
+  clearTimeout(current.timer);
+  current.loading = true;
+  const data = await (request || readWaterfall(current.runId));
+  current.loading = false;
   if (view !== current || !current.root.isConnected) return;
-  if (changed || !data) paint({ animate: first && Boolean(data) });
+  // An empty first slice of a long transcript is still loading. Keep the
+  // waiting line (or the last good chart) until there is an answer to show.
+  const { entry } = current;
+  if (!data?.more || data.turns?.length) {
+    const first = !entry.data;
+    const changed = data && JSON.stringify(data) !== JSON.stringify(entry.data);
+    const failed = !data;
+    if (first || changed || failed !== entry.failed) {
+      if (data) entry.data = data;
+      entry.failed = failed;
+      current.update(() => paint({ animate: first && !failed }));
+    }
+  }
   // An idle run whose workers are still going is watched as a working one is.
   const wait = data?.more ? MORE_REFRESH_MS : data?.live || data?.watching ? LIVE_REFRESH_MS : 0;
   if (wait) current.timer = setTimeout(() => { if (view === current && current.root.isConnected) load(current); }, wait);
 }
 
-// `fresh` is false when the page is redrawing a waterfall already on screen,
-// so its bars do not grow in again.
-export function mountWaterfall(run, root, { fresh = true } = {}) {
+export function mountWaterfall(run, root, { firstRead, update }) {
   clearTimeout(view?.timer);
-  if (!root) { view = null; return; }
-  const entry = cache.get(run.id) || { state: 'idle', data: null, expanded: null, pinned: null, activity: null, crew: null, focusKey: null };
+  const entry = cache.get(run.id) || { failed: false, data: null, picked: new Map(), pinned: null, activity: null, crew: null, crewOpen: false, focusKey: null };
   keepRecent(cache, run.id, entry, WATERFALL_CACHE_MAX);
-  view = { runId: run.id, root, entry, rows: [], hovered: null, focused: null, timer: 0 };
+  const current = { runId: run.id, root, entry, update, rows: [], hovered: null, focused: null, timer: 0 };
+  view = current;
+  root.querySelector('[data-wf-crew-fold]').open = entry.crewOpen;
   bind(root);
-  paint({ animate: fresh && Boolean(entry.data) });
-  load(view);
+  if (entry.data) update(() => paint({ animate: true }));
+  load(current, firstRead);
+  return () => {
+    // Reattaching the chart on a run poll must not replay its animations.
+    root.querySelector('.wf-chart')?.removeAttribute('data-enter');
+    root.querySelectorAll('[data-moved]').forEach(button => button.removeAttribute('data-moved'));
+    load(current);
+  };
 }

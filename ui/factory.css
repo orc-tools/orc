@@ -1,7 +1,4 @@
-/* Factory tab (ui/js/factory.js): the flat floor fills the pane and the
-   roster of agents sits beside it on its own opaque panel. Themes restyle the
-   floor through their scene's factory skin and the chrome here through the
-   usual tokens; a skin sets --factory-stage-bg, the ground behind the floor. */
+/* Agents keeps its roster and tickets outside the theme's Townlet map. */
 
 #content:has(> .factory) { display: flex; padding: 0; overflow: hidden; }
 #content-shell:has(> #content > .factory) { display: flex; flex-direction: column; overflow: hidden; }
@@ -10,7 +7,7 @@
 }
 
 /* Raised over a fun theme's scenery layer (z-index 0), so nothing drifts
-   across the floor or the roster. */
+   across the map or the roster. */
 .factory {
   position: relative; z-index: 1; flex: 1; min-width: 0; min-height: 0;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(248px, 308px);
@@ -19,295 +16,60 @@
 }
 
 .factory-stage {
-  --factory-dim: 0;
   position: relative; min-width: 0; min-height: 0; overflow: hidden; isolation: isolate;
-  background: var(--factory-stage-bg,
-    radial-gradient(ellipse 75% 42% at 50% 30%, color-mix(in srgb, var(--accent) 14%, transparent) 0%, transparent 72%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--bg) 82%, var(--panel)) 0%,
-      color-mix(in srgb, var(--panel) 72%, var(--accent) 10%) 44%,
-      var(--bg) 100%));
+  background: var(--bg);
 }
-.factory-stage[data-main-state="done"]:not([data-needs-you]) { --factory-dim: 1; }
-.factory-stage::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0;
-  background-color: rgb(10 18 30 / calc(.46 * var(--factory-dim)));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--heading) 6%, transparent),
-    inset 0 0 42px color-mix(in srgb, var(--bg) 28%, transparent);
-}
-.factory-stage > .factory-floor { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .factory-stage-note {
-  position: absolute; inset: auto 0 0; margin: 0; padding: 16px 22px; z-index: 2;
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px;
+  margin: 0; padding: 16px 22px; z-index: 2;
   color: var(--muted-strong); font-size: 13px; text-align: center;
 }
-.factory-stage[data-state="ready"] .factory-stage-note { display: none; }
-.factory-stage[data-state="ready"] { cursor: grab; }
-.factory-stage.is-panning { cursor: grabbing; }
-.factory-stage[data-state="ready"].is-travelling { cursor: default; }
+.factory-stage-note .status-spinner { width: 32px; height: 32px; }
+.factory-stage:not([data-state="loading"]) .factory-stage-note { display: none; }
 .factory-view-controls {
   position: absolute; top: 14px; right: 14px; z-index: 3; display: flex; align-items: stretch; gap: 8px;
-  cursor: default;
+  cursor: default; max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: flex-end;
 }
-.factory-zoom[hidden], .factory-recenter[hidden] { display: none; }
-.factory-recenter, .factory-zoom, .factory-roster-toggle {
+.factory-roster-toggle {
   border: 1px solid color-mix(in srgb, var(--border) 78%, var(--heading) 16%); border-radius: 8px;
   background: var(--panel); color: var(--heading);
-}
-.factory-recenter {
-  padding: 5px 11px; font: inherit; font-size: 12px; font-weight: 600;
-  cursor: var(--orc-cursor-pointer, pointer);
-}
-.factory-recenter:hover, .factory-roster-toggle:hover { border-color: var(--accent); }
-.factory-zoom { display: flex; overflow: hidden; }
-.factory-zoom button {
-  display: grid; place-items: center; width: 30px; min-height: 28px; padding: 0; border: 0;
-  background: none; color: inherit; cursor: var(--orc-cursor-pointer, pointer);
-}
-.factory-zoom button + button { border-left: 1px solid var(--border); }
-.factory-zoom button:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.factory-zoom button[aria-disabled="true"] { color: var(--muted); background: none; cursor: default; }
-.factory-zoom svg { width: 12px; height: 12px; }
-.factory-roster-toggle {
   display: grid; place-items: center; width: 32px; min-height: 30px; padding: 0;
   cursor: var(--orc-cursor-pointer, pointer);
 }
 .factory-roster-toggle svg { width: 16px; height: 16px; }
 .factory[data-roster-hidden] { grid-template-columns: minmax(0, 1fr); }
 .factory[data-roster-hidden] .factory-roster { display: none; }
-:is(.factory-recenter, .factory-roster-toggle):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.factory-zoom button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-
-.factory-stage[data-view="chart"] { background: var(--bg); cursor: default; }
-.factory-stage[data-view="chart"]::after { display: none; }
-.factory-chart-viewport {
-  position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain;
-  scroll-padding: 56px 8px 8px; container: factory-viewport / inline-size;
+.factory-roster-toggle:hover, .factory-fallback button:hover { border-color: var(--accent); }
+.factory-roster-toggle:focus-visible, .factory-fallback button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.factory-fallback {
+  position: absolute; inset: 0; overflow: auto; padding: 56px 16px 16px;
+  font-size: 13px; text-align: center; color: var(--muted-strong);
 }
-.factory-chart-sheet {
-  display: grid; place-items: center; box-sizing: border-box; min-height: 100%;
-  width: calc(100% * var(--factory-chart-scale, 1)); margin-inline: auto;
-  zoom: var(--factory-chart-scale, 1); padding: 64px clamp(18px, 5%, 60px) 76px;
+.factory-fallback button {
+  padding: 8px 12px; background: var(--panel); color: var(--heading);
+  border: 1px solid var(--border); border-radius: 8px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.factory-chart {
-  width: min(100%, 832px); container: factory-chart / inline-size;
-  --wire: color-mix(in srgb, var(--heading) 35%, var(--border));
+.factory-list { display: grid; gap: 6px; margin: 0 auto; max-width: 360px; }
+.factory-list .is-selected { border-color: var(--accent); }
+.factory:not([data-roster-hidden], [data-swarm-layout="true"]) .factory-list { display: none; }
+.factory-stage > .townlet {
+  --townlet-size: 13px;
+  --townlet-font: var(--orc-font-sans);
+  --townlet-digits: var(--orc-font-mono);
+  position: absolute; inset: 0;
 }
-.factory-chart:has(.factory-chart-branch:only-child) { max-width: 430px; }
-.factory-chart-node {
-  display: block; position: relative; width: 100%; box-sizing: border-box;
-  padding: 12px 15px; margin: 0; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--panel); color: var(--heading); font: inherit; text-align: start;
-  cursor: var(--orc-cursor-pointer, pointer);
-}
-/* Wide enough for the whole run's tokens, time and cost on one line. */
-.factory-chart-node[data-agent-id="main"] {
-  width: min(310px, 100%); margin-inline: auto; padding: 14px 16px;
-  border-color: color-mix(in srgb, var(--accent) 47%, var(--border));
-}
-.factory-chart-node:is(:hover, .is-hot, .is-selected) { border-color: var(--accent); }
-a.factory-chart-node { text-decoration: none; }
-.factory-chart-node.is-selected { background: var(--accent-soft); }
-.factory-chart-node:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.factory-chart-name { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-.factory-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.factory-chart-head .factory-chart-name { min-width: 0; }
-.factory-chart-limit { display: block; margin-top: 8px; }
-.factory-chart-node[data-agent-id="main"] .factory-chart-name { font-size: 15px; }
-/* The advisor stands to the main agent's left on a dashed wire, so the
-   branches still hang from the middle. */
-.factory-chart-top {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;
-}
-.factory-chart-top > [data-agent-id="main"] { grid-column: 2; grid-row: 1; }
-.factory-chart-top > [data-agent-id="advisor"] {
-  grid-column: 1; grid-row: 1; justify-self: end; width: min(220px, calc(100% - 28px)); margin-inline-end: 28px;
-  border-style: dashed;
-}
-.factory-chart-top > [data-agent-id="advisor"]::after {
-  content: ''; position: absolute; left: calc(100% + 1px); top: 50%; width: 27px; pointer-events: none;
-  border-top: 1.5px dashed var(--wire);
-}
-.factory-chart-meta {
-  display: flex; align-items: baseline; gap: 12px; margin-top: 6px;
-  font-size: 11.5px; line-height: 1.4; color: var(--muted-strong);
-}
-.factory-chart-engine { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.factory-chart-meta .factory-stat { flex: none; margin-inline-start: auto; }
-/* What the agent has used so far, under its model and status, with the
-   estimated cost in heading ink at the right edge. */
-.factory-chart-figures {
-  display: flex; align-items: baseline; gap: 12px; margin-top: 3px;
-  font-size: 11.5px; line-height: 1.4; color: var(--muted-strong); font-variant-numeric: tabular-nums;
-}
-.factory-chart-figures > :first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.factory-chart-cost { flex: none; margin-inline-start: auto; color: var(--heading); font-weight: 600; }
-.factory-chart-branches {
-  --reach: clamp(28px, 5.5cqw, 48px); --fork: 12px;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(2 * var(--reach));
-  position: relative; padding-top: 19px;
-}
-.factory-chart-branches::before, .factory-chart-branches::after,
-.factory-chart-branch h3::before, .factory-chart-branch li::before, .factory-chart-branch li::after,
-.factory-chart-branch .factory-chart-node::after { content: ''; position: absolute; pointer-events: none; }
-.factory-chart-branches::before { top: 0; left: 50%; height: 19px; border-left: 1.5px solid var(--wire); }
-.factory-chart-branches::after {
-  top: 19px; left: calc(50% - var(--fork)); width: calc(2 * var(--fork)); border-top: 1.5px solid var(--wire);
-}
-.factory-chart-branch {
-  --rail: calc(100% + var(--reach) - var(--fork)); --edge: 100%; --arrow: calc(100% + 3px); --angle: -135deg;
-  min-width: 0;
-}
-.factory-chart-branch + .factory-chart-branch {
-  --rail: calc(var(--fork) - var(--reach)); --edge: var(--rail); --arrow: -8px; --angle: 45deg;
-}
-.factory-chart-branch h3 {
-  position: relative; margin: 0; padding: 15px 0 4px;
-  color: var(--muted-strong); font-size: 11.5px; font-weight: 600; line-height: 1.35;
-}
-.factory-chart-branch .factory-count { margin-inline-start: 4px; font-weight: 400; }
-.factory-chart-branch ul { margin: 0; padding: 0; list-style: none; }
-.factory-chart-branch li { position: relative; padding-block: 7px; }
-.factory-chart-branch h3::before, .factory-chart-branch li::before {
-  inset-block: 0; left: var(--rail); border-left: 1.5px solid var(--wire);
-}
-.factory-chart-branch li:last-child::before { bottom: 50%; }
-.factory-chart-branch li::after {
-  left: var(--edge); top: 50%; width: calc(var(--reach) - var(--fork)); border-top: 1.5px solid var(--wire);
-}
-.factory-chart-branch .factory-chart-node::after {
-  left: var(--arrow); top: 50%; width: 6px; height: 6px; box-sizing: border-box;
-  border: solid var(--wire); border-width: 1.5px 1.5px 0 0; transform: translateY(-50%) rotate(var(--angle));
-}
-@container factory-viewport (max-width: 680px) {
-  .factory-chart-sheet { padding: 62px 16px 22px; }
-  .factory-chart { max-width: 430px; }
-}
-@container factory-chart (max-width: 550px) {
-  .factory-chart-node[data-agent-id="main"] { width: 100%; }
-  .factory-chart-top { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
-  .factory-chart-top > [data-agent-id="main"] { grid-column: 1; }
-  .factory-chart-top > [data-agent-id="advisor"] { grid-column: 1; grid-row: 2; justify-self: stretch; width: auto; margin: 0 0 0 30px; }
-  .factory-chart-top > [data-agent-id="advisor"]::before {
-    content: ''; position: absolute; pointer-events: none;
-    left: -20px; top: -11px; bottom: -1px;
-    border-left: 1.5px solid var(--wire);
-  }
-  .factory-chart-top:last-child > [data-agent-id="advisor"]::before {
-    bottom: 50%; border-left-style: dashed;
-  }
-  .factory-chart-top > [data-agent-id="advisor"]::after {
-    left: -20px; width: 19px;
-  }
-  .factory-chart-branches { --reach: 19px; --fork: 0px; display: block; padding: 0 0 0 30px; }
-  .factory-chart-branches::before, .factory-chart-branches::after { display: none; }
-  .factory-chart-branches > .factory-chart-branch {
-    --rail: calc(0px - var(--reach)); --edge: var(--rail); --arrow: -8px; --angle: 45deg;
-  }
-  .factory-chart-branch h3 { padding-top: 20px; }
-  .factory-chart-branch li { padding-block: 5px; }
-  .factory-chart-branch:not(:last-child) li:last-child::before { bottom: 0; }
-}
-@media (forced-colors: active) {
-  .factory-chart { --wire: CanvasText; }
-  .factory-chart-node { border-color: ButtonBorder; }
-  .factory-chart-node.is-selected { outline: 2px solid Highlight; }
-  .factory-chart-meta .factory-stat::before { background: CanvasText; }
-}
-
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket) {
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket) {
   --factory-dot: var(--muted-strong);
   --factory-cloud: color-mix(in srgb, var(--cyan) 82%, #38bdf8);
   --factory-cloud-ink: color-mix(in srgb, var(--factory-cloud) 74%, var(--heading));
 }
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket):is([data-state="running"], [data-state="working"], [data-state="reading"]) { --factory-dot: var(--yellow); }
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket):is([data-state="done"], [data-state="ready"]) { --factory-dot: var(--green); }
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="failed"] { --factory-dot: var(--red); }
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="waiting"] { --factory-dot: var(--orange); }
-:is(.factory-label, .factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="queued"] { --factory-dot: var(--accent); }
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket):is([data-state="running"], [data-state="working"], [data-state="reading"]) { --factory-dot: var(--yellow); }
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket):is([data-state="done"], [data-state="ready"]) { --factory-dot: var(--green); }
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="failed"] { --factory-dot: var(--red); }
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="waiting"] { --factory-dot: var(--orange); }
+:is(.factory-main, .factory-agent, .factory-stat, .factory-ticket)[data-state="queued"] { --factory-dot: var(--accent); }
 
-.factory-labels { position: absolute; inset: 0; pointer-events: none; z-index: 1; user-select: none; -webkit-user-select: none; }
-.factory-label {
-  position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center;
-  max-width: 188px; padding: 3px 9px 4px;
-  border: 1px solid color-mix(in srgb, var(--border) 78%, var(--heading) 16%); border-radius: 9px;
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  backdrop-filter: blur(10px) saturate(1.15); -webkit-backdrop-filter: blur(10px) saturate(1.15);
-  color: var(--text); font-size: 11px; line-height: 1.32;
-  white-space: nowrap;
-  transition: border-color .15s ease;
-}
-.factory-label::after {
-  content: ''; position: absolute; left: 50%; bottom: -4px; width: 6px; height: 6px;
-  background: color-mix(in srgb, var(--panel) 92%, var(--bg));
-  border-right: 1px solid color-mix(in srgb, var(--border) 78%, var(--heading) 16%);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, var(--heading) 16%);
-  transform: translateX(-50%) rotate(45deg);
-}
-.factory-label[hidden] { display: none; }
-.factory-label[data-below]::after {
-  top: -4px;
-  bottom: auto;
-  transform: translateX(-50%) rotate(225deg);
-}
-.factory-label[data-occluded] { visibility: hidden; }
-
-.factory-label-name, .factory-label-meta, .factory-label-count {
-  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
-}
-.factory-label-head { display: flex; align-items: center; gap: 5px; max-width: 100%; }
-.factory-label-head .factory-label-name { min-width: 0; }
-.factory-label-effort { flex: none; color: var(--muted-strong); font-size: 11px; }
-.factory-label-cloud {
-  flex: none; display: inline-flex; align-items: center; gap: 3px;
-  padding: 0 5px; border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--factory-cloud) 45%, transparent);
-  background: color-mix(in srgb, var(--factory-cloud) 16%, var(--panel));
-  color: var(--factory-cloud-ink); font-size: 9.5px; font-weight: 600; line-height: 1.45;
-}
-.factory-label-cloud svg { width: 10px; height: 10px; flex: none; }
-.factory-label[data-cloud="true"] {
-  max-width: 214px;
-  border-color: color-mix(in srgb, var(--factory-cloud) 62%, var(--border));
-  background: linear-gradient(180deg,
-    color-mix(in srgb, var(--factory-cloud) 16%, var(--panel) 86%) 0%,
-    color-mix(in srgb, var(--panel) 90%, transparent) 100%);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--factory-cloud) 20%, transparent);
-}
-.factory-label[data-cloud="true"]::after {
-  border-right-color: color-mix(in srgb, var(--factory-cloud) 62%, var(--border));
-  border-bottom-color: color-mix(in srgb, var(--factory-cloud) 62%, var(--border));
-}
-.factory-label-name {
-  position: relative; padding-left: 11px;
-  color: var(--heading); font-weight: 600;
-}
-.factory-label-name::before {
-  content: ''; position: absolute; left: 0; top: 50%; width: 6px; height: 6px; border-radius: 999px;
-  transform: translateY(-50%);
-  background: var(--factory-dot);
-  box-shadow: 0 0 5px color-mix(in srgb, var(--factory-dot) 45%, transparent);
-}
-.factory-label-meta { color: var(--muted-strong); font-size: 11px; }
-.factory-label-meta.is-split { display: flex; }
-.factory-label-meta.is-split > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.factory-label-model { flex: 0 1 auto; }
-.factory-label-doing { flex: none; max-width: 100%; }
-.factory-label-count {
-  margin-top: 1px; padding: 0 6px; border-radius: 999px;
-  background: color-mix(in srgb, var(--green) 18%, transparent);
-  color: var(--green-text); font-size: 11px; font-weight: 600;
-}
-/* Room for the longest work in a monospace theme's face beside a short model. */
-.factory-label.is-main {
-  max-width: 236px; padding: 4px 11px 5px; font-size: 12px;
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-}
-.factory-label.is-main[data-persistent="true"] { max-width: 276px; }
-.factory-label.is-main[data-cloud="true"] {
-  max-width: 262px;
-  border-color: color-mix(in srgb, var(--factory-cloud) 66%, var(--border));
-}
-.factory-label-persistent, .factory-persistent-tag {
+.factory-persistent-tag {
   flex: none; display: inline-flex; align-items: center; gap: 4px;
   padding: 4px 8px; border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
@@ -315,39 +77,19 @@ a.factory-chart-node { text-decoration: none; }
   color: var(--accent-text); font-size: 11px; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-:is(.factory-label-persistent, .factory-persistent-tag)[data-tone="warn"] {
+.factory-persistent-tag[data-tone="warn"] {
   border-color: color-mix(in srgb, var(--yellow) 45%, transparent);
   background: color-mix(in srgb, var(--yellow) 16%, var(--panel));
   color: var(--yellow-text);
 }
-:is(.factory-label-persistent, .factory-persistent-tag)[data-tone="done"] {
+.factory-persistent-tag[data-tone="done"] {
   border-color: color-mix(in srgb, var(--green) 45%, transparent);
   background: color-mix(in srgb, var(--green) 16%, var(--panel));
   color: var(--green-text);
 }
-:is(.factory-label-persistent, .factory-persistent-tag) svg { width: 11px; height: 11px; flex: none; }
-.factory-labels.is-crowded .factory-label:not(.is-main, .is-advisor, .is-island, .is-hot) .factory-label-meta { display: none; }
-/* A decommissioned station keeps its label, quieter and with its lamp out,
-   until it is pointed at or picked. */
-.factory-label[data-retired]:not(.is-hot, .is-selected) { opacity: .74; }
-.factory-label[data-retired]:not(.is-hot, .is-selected) .factory-label-name { color: var(--muted-strong); font-weight: 500; }
-.factory-label[data-retired] .factory-label-name::before {
-  background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted-strong);
-}
-.factory-label:is(.is-hot, .is-selected) {
-  z-index: 2; border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 36%, transparent);
-}
-.factory-label:is(.is-hot, .is-selected)::after { border-color: var(--accent); }
-/* An evals candidate's island label travels to its Factory, like the island
-   under it. One that needs you is drawn in the gate's orange. */
-.factory-label.is-island { pointer-events: auto; cursor: var(--orc-cursor-pointer, pointer); }
-.factory-label-head .factory-agent-arrow { margin-left: 1px; }
-.factory-label.is-island[data-state="waiting"]:not(.is-hot) { border-color: color-mix(in srgb, var(--orc-gate) 55%, var(--border)); }
-.factory-label.is-island[data-state="waiting"]:not(.is-hot)::after { border-color: color-mix(in srgb, var(--orc-gate) 55%, var(--border)); }
-.factory-label.is-island[data-state="waiting"] .factory-label-meta { color: var(--orc-orange-text); font-weight: 600; }
+.factory-persistent-tag svg { width: 11px; height: 11px; flex: none; }
 
-/* The picked agent's job ticket, laid over the foot of the floor. */
+/* The picked agent's job ticket, laid over the foot of the map. */
 .factory-ticket {
   position: absolute; left: 14px; bottom: 14px; z-index: 3;
   cursor: auto;
@@ -701,7 +443,7 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
 @media (forced-colors: active) {
   .factory-main.is-hot, .factory-agent.is-hot { outline: 1px solid Highlight; outline-offset: -1px; }
   .factory-main.is-selected, .factory-agent.is-selected { outline: 2px solid Highlight; outline-offset: -2px; }
-  :is(.factory-cloud-badge, .factory-cloud-tag, .factory-label-cloud, .factory-label-persistent, .factory-persistent-tag) { border: 1px solid CanvasText; }
+  :is(.factory-cloud-badge, .factory-cloud-tag, .factory-persistent-tag) { border: 1px solid CanvasText; }
   .factory-limit-track { border: 1px solid CanvasText; }
   .factory-limit-fill { background: Highlight; }
 }
@@ -712,28 +454,35 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
     padding-top: 8px; border-left: 0; border-top: 1px solid var(--border);
   }
   .factory[data-roster-hidden] { grid-template-rows: minmax(0, 1fr); }
-  /* The roster sits under the floor here, so the icon's panel moves to the foot. */
+  /* The roster sits under the map here, so the icon's panel moves to the foot. */
   .factory-roster-toggle svg { transform: rotate(90deg); }
 }
 
 @media (max-width: 600px) {
   .factory-ticket { left: 8px; bottom: 8px; width: calc(100% - 16px); max-height: 62%; padding: 10px 12px 11px; }
+  /* Keep the selected building in view above a long job ticket. */
+  .factory-stage[data-state="ready"] { display: flex; flex-direction: column; background: var(--panel); }
+  .factory-stage[data-state="ready"] > .townlet { position: relative; order: -1; flex: 1; min-height: 0; }
+  .factory-stage[data-state="ready"] .factory-ticket {
+    position: static; flex: none; width: auto; margin: 0; border: 0; border-radius: 0;
+    box-shadow: none; background: var(--panel); backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
   .factory-ticket-brief { -webkit-line-clamp: 2; line-clamp: 2; }
-  .factory-label:not(.is-main) { max-width: 124px; padding: 2px 7px 3px; font-size: 11px; }
-  .factory-label[data-cloud="true"]:not(.is-main) { max-width: 152px; }
-  .factory-label.is-main { max-width: 174px; padding: 3px 9px 4px; font-size: 11px; }
-  .factory-label.is-main[data-persistent="true"] { max-width: 214px; }
-  .factory-label.is-main[data-cloud="true"] { max-width: 196px; }
-  .factory-label-name { padding-left: 9px; }
-  .factory-label-name::before { width: 5px; height: 5px; }
 }
 
+@media (max-width: 700px), (pointer: coarse) {
+  .factory-roster-toggle { min-width: 44px; min-height: 44px; }
+}
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .factory-zoom button, .factory-roster-toggle { min-width: 44px; min-height: 44px; }
   .factory-view-controls { top: 6px; right: 6px; gap: 4px; }
+  .factory-ticket-close { width: 44px; height: 44px; margin: -8px -8px 0 0; }
+  .factory-ticket-open, .factory-parent, .factory-fallback button { min-height: 44px; }
+  .factory-parent { display: flex; align-items: center; }
+  .factory-agent-open { position: relative; padding: 8px; margin: -8px -3px; }
+  .factory-agent-open::after { content: ""; position: absolute; inset: -9px; }
 }
 
-/* Swarm tab side panel (Board + Members + Add worker). Flat bordered surfaces
+/* Agents tab side panel (Board, Members and Graph). Flat bordered surfaces
    using Orc palette tokens only. */
 .factory[data-swarm-layout="true"] {
   grid-template-columns: minmax(0, 1fr) var(--swarm-side-width, clamp(360px, 48%, 660px));
@@ -790,37 +539,96 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-.swarm-panel-bar {
+.swarm-panel [hidden] { display: none; }
+.swarm-heading, .swarm-panel-bar, .swarm-tools, .swarm-filters,
+.swarm-options, .swarm-player, .swarm-legend {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  gap: 10px;
+  padding-inline: 16px;
 }
-.swarm-panel-tabs { display: flex; align-items: center; gap: 4px; }
+.swarm-heading { width: 100%; padding: 14px 0 6px; color: var(--heading); }
+.swarm-heading strong {
+  min-width: 0;
+  font: 600 15px/1.4 var(--orc-font-sans);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.swarm-connection, .swarm-player [data-live] {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+.swarm-connection[data-state="Live"]::before, .swarm-player [data-live]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+.swarm-connection[data-state="Retrying"] { color: var(--yellow-text); }
+.swarm-panel-bar { flex: none; flex-wrap: wrap; gap: 0 6px; border-bottom: 1px solid var(--border); }
+.swarm-panel-tabs { display: flex; gap: clamp(12px, 2vw, 20px); }
 .swarm-panel-tab {
-  padding: 5px 10px;
+  padding: 10px 0 8px;
   border: 0;
-  border-radius: var(--tab-radius, 6px);
+  border-bottom: 2px solid transparent;
   background: none;
   color: var(--muted-strong);
   font: 500 13px/1.4 var(--orc-font-sans);
   cursor: var(--orc-cursor-pointer, pointer);
 }
+.swarm-panel-tab span { font-size: 12px; font-weight: 400; color: var(--muted-strong); margin-left: 2px; }
+.swarm-panel-tab[aria-selected="true"] { color: var(--heading); border-bottom-color: currentColor; }
 .swarm-panel-tab:hover { color: var(--accent-text); }
-.swarm-panel-tab[aria-selected="true"] {
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  font-weight: 600;
+.swarm-panel button:focus-visible, .swarm-panel input:focus-visible, .swarm-post.is-revealed {
+  outline: var(--orc-focus-ring);
+  outline-offset: 2px;
 }
+.swarm-panel button:is(.swarm-link, [data-filters]), .swarm-player button {
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  padding: 0;
+  font: 500 13px var(--orc-font-sans);
+  cursor: var(--orc-cursor-pointer, pointer);
+}
+.swarm-tools { gap: 6px; padding-top: 12px; }
+.swarm-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font: 400 13px/1.55 var(--orc-font-sans);
+  background: color-mix(in srgb, var(--text) 6%, var(--panel));
+  color: var(--muted-strong);
+}
+.swarm-search input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--heading); font: inherit; }
+.swarm-panel button[data-filters] { width: 32px; height: 32px; display: grid; place-items: center; color: var(--muted-strong); }
+.swarm-panel button[data-filters]:is(.is-active, :hover, [aria-expanded="true"]) { color: var(--accent-text); background: var(--chip); border-radius: 6px; }
+.swarm-filters { flex-wrap: wrap; padding-top: 8px; font-size: 12px; }
+.swarm-filters orc-select { min-width: 0; flex: 1 1 110px; }
+.swarm-filters label, .swarm-options label { display: flex; gap: 5px; align-items: center; }
+.swarm-panel input { accent-color: var(--accent); }
+.swarm-panel [data-back] { align-self: flex-start; margin: 12px 16px 0; }
 .swarm-add-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin-left: auto;
-  padding: 5px 8px;
+  padding: 5px 0;
   border: 0;
   border-radius: var(--tab-radius, 6px);
   background: none;
@@ -830,6 +638,7 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
 }
 .swarm-add-btn svg { width: 14px; height: 14px; }
 .swarm-add-form {
+  flex: none;
   display: grid;
   gap: 8px;
   padding: 12px 18px;
@@ -849,19 +658,18 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
 }
 .swarm-add-actions { display: flex; gap: 8px; }
 .swarm-status {
-  padding: 7px 18px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 8px 16px 0;
 }
 .swarm-summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  font-size: 13px;
+  gap: 4px 6px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--muted-strong);
 }
-.swarm-summary-text strong { color: var(--heading); font-weight: 600; }
+.swarm-summary-text { display: inline-flex; align-items: center; gap: 6px; }
 .swarm-expand-btn {
   margin-left: auto;
   padding: 3px 0;
@@ -872,6 +680,7 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   font: 500 13px/1.4 var(--orc-font-sans);
   cursor: var(--orc-cursor-pointer, pointer);
 }
+.swarm-heading .swarm-expand-btn { flex: none; margin-left: 0; }
 .swarm-expand-btn:hover { text-decoration: underline; }
 .swarm-blockers {
   display: grid;
@@ -881,12 +690,13 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
 .swarm-blockers[hidden] { display: none; }
 .swarm-blocker-line {
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--gate);
+  color: var(--yellow-text);
   overflow-wrap: anywhere;
 }
 .swarm-blocker-line strong { font-weight: 600; }
+.swarm-overview-pane,
 .swarm-board-pane,
 .swarm-members-pane {
   display: flex;
@@ -894,20 +704,274 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   flex: 1;
   min-height: 0;
 }
-.swarm-board-pane[hidden],
-.swarm-members-pane[hidden] { display: none; }
+.swarm-overview-body {
+  flex: 1 1 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.swarm-ov-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.swarm-ov-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.swarm-ov-head h3 {
+  margin: 0;
+  font: 600 12px/1.4 var(--orc-font-sans);
+  color: var(--muted-strong);
+}
+.swarm-ov-meta {
+  font: 400 11px/1.4 var(--orc-font-mono);
+  color: var(--muted-strong);
+  font-variant-numeric: tabular-nums;
+}
+.swarm-ov-goal {
+  margin: 0;
+  font: 500 13px/1.5 var(--orc-font-sans);
+  color: var(--heading);
+  overflow-wrap: anywhere;
+}
+.swarm-ov-attention-list,
+.swarm-ov-threads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.swarm-ov-attention {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.swarm-ov-attention:is([data-kind="stalled"], [data-kind="failed"]) {
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.swarm-ov-attention:is([data-kind="blocked"], [data-kind="waiting"]) {
+  border-color: color-mix(in srgb, var(--yellow) 40%, var(--border));
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+}
+.swarm-ov-attention-copy {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.swarm-ov-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 600 11px/1.4 var(--orc-font-sans);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel));
+}
+.swarm-ov-tag:is([data-kind="stalled"], [data-kind="failed"]) {
+  color: var(--red-text);
+  background: color-mix(in srgb, var(--red) 13%, var(--panel));
+}
+.swarm-ov-tag:is([data-kind="blocked"], [data-kind="waiting"]) {
+  color: var(--yellow-text);
+  background: color-mix(in srgb, var(--yellow) 13%, var(--panel));
+}
+.swarm-ov-attention-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.swarm-ov-action,
+.swarm-ov-jump {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  border-radius: 4px;
+  color: var(--accent-text);
+  font: 500 12px/1.3 var(--orc-font-sans);
+  cursor: var(--orc-cursor-pointer, pointer);
+  white-space: nowrap;
+}
+.swarm-ov-action {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 6px;
+  background: var(--panel);
+}
+.swarm-ov-action:hover,
+.swarm-ov-jump:hover { text-decoration: underline; }
+.swarm-ov-thread {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.swarm-ov-thread-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.swarm-ov-thread-top strong {
+  font: 600 13px/1.35 var(--orc-font-sans);
+  color: var(--heading);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.swarm-ov-state {
+  flex: none;
+  font: 500 11px/1.3 var(--orc-font-mono);
+  color: var(--muted-strong);
+  font-variant-numeric: tabular-nums;
+}
+.swarm-ov-state:is([data-state="review"], [data-state="working"]) { color: var(--accent-text); }
+.swarm-ov-state:is([data-state="waiting"], [data-state="blocked"]) { color: var(--yellow-text); }
+.swarm-ov-state[data-state="done"] { color: var(--green-text); }
+.swarm-ov-state[data-state="failed"] { color: var(--red-text); }
+.swarm-ov-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--chip);
+  overflow: hidden;
+}
+.swarm-ov-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.swarm-ov-bar > span:is([data-state="waiting"], [data-state="blocked"]) { background: var(--yellow); }
+.swarm-ov-bar > span[data-state="done"] { background: var(--green); }
+.swarm-ov-bar > span[data-state="failed"] { background: var(--red); }
+.swarm-ov-now {
+  margin: 0;
+  font: 400 12.5px/1.45 var(--orc-font-sans);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.swarm-ov-thread-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.swarm-ov-owners {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font: 400 11px/1.4 var(--orc-font-mono);
+}
+.swarm-ov-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted-strong);
+}
+.swarm-reel-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.swarm-reel-shot {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+  text-align: left;
+  cursor: var(--orc-cursor-pointer, pointer);
+  color: var(--text);
+}
+.swarm-reel-shot[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.swarm-reel-thumb {
+  display: block;
+  height: 54px;
+  background: var(--code);
+  overflow: hidden;
+}
+.swarm-reel-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.swarm-reel-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.swarm-reel-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  font-size: 11px;
+}
+.swarm-reel-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-reel-seq {
+  flex: none;
+  font: 600 11px/1 var(--orc-font-mono);
+  color: var(--accent-text);
+}
+.swarm-reel-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-strong);
+}
+.swarm-reel-caption span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+/* Keep the composer and a readable slice of the feed in place. Long lists of
+   blockers and the extra filter rows scroll instead of pushing Post away. */
+.swarm-board-top { overflow: auto; min-height: 50px; }
 .swarm-log-wrap {
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 0;
+  min-height: min(100px, 22%);
 }
 .swarm-log {
-  flex: 1;
+  flex: 1 1 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 18px;
+  padding: 18px 16px;
+  overflow-anchor: none;
 }
 .swarm-jump-btn {
   position: absolute;
@@ -940,24 +1004,44 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   font-size: 13px;
   line-height: 1.5;
 }
+.factory:not([data-swarm-expanded]):has(.factory-stage[data-state="loading"]) .swarm-empty .status-spinner { display: none; }
 .swarm-empty svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--accent-text); }
 .swarm-post {
   display: grid;
-  gap: 4px;
-  padding: 16px 0 17px;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 10px 12px;
   font-size: 14px;
 }
-.swarm-post + .swarm-post {
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-}
-.swarm-post-head {
+.swarm-post + .swarm-post { margin-top: 23px; }
+.swarm-new {
+  grid-column: 1 / -1;
   display: flex;
+  gap: 10px;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 9px;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
 }
-.swarm-post-head strong { color: var(--heading); font-size: 14px; font-weight: 650; }
-.swarm-post-head time { margin-left: 0; font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.swarm-new::before, .swarm-new::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.swarm-post-head { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 7px; margin-bottom: 3px; }
+.swarm-post-head strong { color: var(--heading); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.swarm-post-head time { margin-left: auto; font: 400 11.5px var(--orc-font-mono); color: var(--muted-strong); white-space: nowrap; }
+.swarm-recipients { font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.swarm-bee { width: 32px; height: 28px; flex: none; margin-top: 1px; }
+.swarm-bee svg {
+  box-sizing: border-box;
+  width: 32px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 17%, var(--panel));
+}
+.swarm-bee-orange { color: var(--orange); }
+.swarm-bee-purple { color: var(--purple); }
+.swarm-bee-cyan { color: var(--cyan); }
+.swarm-bee-accent { color: var(--accent); }
+.swarm-bee-yellow { color: var(--yellow); }
+.swarm-post-text { font-size: 13px; }
 .swarm-post-kind {
   padding: 1px 6px;
   border-radius: 999px;
@@ -1016,11 +1100,12 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   cursor: var(--orc-cursor-pointer, pointer);
 }
 .swarm-mention:hover { text-decoration: underline; }
-:is(.swarm-panel-tab, .swarm-add-btn, .swarm-expand-btn, .swarm-jump-btn, .swarm-mention, .swarm-member-pick, .swarm-link, .swarm-stop-btn):focus-visible {
+:is(.swarm-panel-tab, .swarm-add-btn, .swarm-expand-btn, .swarm-jump-btn, .swarm-mention, .swarm-member-pick, .swarm-link, .swarm-stop-btn, .swarm-ov-action, .swarm-ov-jump, .swarm-reel-shot):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 .swarm-compose {
+  flex: none;
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -1070,10 +1155,11 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   border-radius: 4px;
   background: none;
   text-align: left;
+  font: 400 13px/1.35 var(--orc-font-sans);
   cursor: var(--orc-cursor-pointer, pointer);
 }
-.swarm-member-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.swarm-member-main strong { font-size: 13.5px; color: var(--heading); }
+.swarm-member-main { display: grid; gap: 3px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.swarm-member-main strong { font-size: 13px; font-weight: 650; color: var(--heading); }
 .swarm-member-main small { font-size: 12px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swarm-state-tag {
   display: inline-flex;
@@ -1089,16 +1175,63 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
   border-radius: 50%;
   background: var(--accent);
 }
-.swarm-state-tag[data-state="waiting"]::before { background: var(--muted); }
+.swarm-state-tag:is([data-state="waiting"], [data-state="stopped"])::before { background: var(--muted); }
 .swarm-state-tag[data-state="done"]::before { background: var(--green); }
 .swarm-state-tag[data-state="failed"]::before { background: var(--red); }
-.swarm-member-actions { display: flex; gap: 12px; margin-top: 6px; font-size: 12px; }
+.swarm-member-actions { display: flex; gap: 12px; margin: 6px 0 0 44px; font-size: 12px; }
 .swarm-link { color: var(--accent-text); text-decoration: none; border-radius: 3px; }
 .swarm-stop-btn { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--muted-strong); font: inherit; cursor: var(--orc-cursor-pointer, pointer); }
 .swarm-stop-btn:hover { color: var(--red-text); }
-.swarm-panel-status { margin: 0 18px 10px; font-size: 12px; color: var(--muted-strong); }
+.swarm-panel-status { margin: 0 18px 10px; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .swarm-panel-status.is-error { color: var(--red-text); }
-.factory[data-swarm-expanded] :is(.swarm-panel-bar, .swarm-status, .swarm-log, .swarm-members-list, .swarm-add-form) {
+.swarm-group { color: var(--muted-strong); padding-top: 16px; font-size: 12px; font-weight: 600; }
+.swarm-task { color: var(--text); font-size: 13px; }
+.swarm-graph-pane {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+.swarm-player { padding-top: 14px; gap: 4px; }
+.swarm-player button { display: grid; place-items: center; color: var(--text); width: 28px; height: 28px; }
+.swarm-player button:disabled { color: var(--muted); cursor: default; }
+.swarm-player button[data-play] { background: var(--accent-soft); border-radius: 6px; }
+.swarm-player button[data-live] { display: flex; color: var(--accent-text); width: auto; }
+.swarm-player input { min-width: 40px; flex: 1; margin: 0 10px; }
+.swarm-options { flex-wrap: wrap; padding-block: 10px; }
+.swarm-options strong { color: var(--heading); font-weight: 600; }
+.swarm-options label { margin-left: auto; }
+.swarm-options input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 22px;
+  height: 12px;
+  border-radius: 12px;
+  background: var(--muted);
+  padding: 2px;
+  margin: 0;
+}
+.swarm-options input:checked { background: var(--accent); }
+.swarm-options input::before { content: ""; display: block; width: 8px; height: 8px; background: var(--panel); border-radius: 50%; }
+.swarm-options input:checked::before { margin-left: auto; }
+.swarm-options orc-select { width: 68px; }
+.swarm-history { margin: 0 16px; }
+.swarm-diagram { width: 100%; max-width: 570px; display: block; margin: 5px auto 0; }
+.swarm-diagram text { font: 500 13px var(--orc-font-sans); fill: var(--heading); text-anchor: middle; }
+.swarm-node rect { fill: var(--bg); stroke: var(--muted); }
+.swarm-edge path { fill: none; stroke: var(--muted); }
+.swarm-edge text { font-size: 12px; fill: var(--muted-strong); }
+.swarm-node.is-selected rect, .swarm-edge.is-selected path { stroke: var(--accent); }
+#swarm-arrow { fill: var(--muted-strong); }
+#swarm-selected { fill: var(--accent); }
+.swarm-flight { fill: var(--accent-text); stroke: var(--panel); stroke-width: 1.5; }
+.swarm-legend { flex-wrap: wrap; gap: 6px 16px; padding-block: 6px 16px; }
+.swarm-legend span { display: flex; gap: 6px; align-items: center; }
+.swarm-caption:not(:empty) { padding: 16px; border-top: 1px solid var(--border); }
+.swarm-caption button { margin-top: 10px; }
+.factory[data-swarm-expanded] :is(.swarm-tools, .swarm-filters, .swarm-panel-bar, .swarm-status, .swarm-log, .swarm-members-list, .swarm-overview-body, .swarm-add-form) {
   padding-inline: max(18px, calc((100% - 760px) / 2));
 }
 .factory[data-swarm-expanded] .swarm-compose,
@@ -1109,7 +1242,7 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
 @media (max-width: 900px) {
   .factory[data-swarm-layout="true"] {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(200px, 2fr) minmax(260px, 3fr);
+    grid-template-rows: minmax(0, 2fr) minmax(min(75%, 360px), 3fr);
   }
   .swarm-side-host {
     border-left: 0;
@@ -1125,11 +1258,157 @@ a.factory-agent-name:hover .factory-agent-arrow { color: var(--accent-text); opa
     border-top: 0;
   }
 }
+/* A landscape phone has room beside the map, but not below it. Keep the
+   fixed split independent of the user's desktop divider preference. */
+@media (min-width: 540px) and (max-width: 900px) and (max-height: 600px) {
+  .factory[data-swarm-layout="true"]:not([data-swarm-expanded]) {
+    grid-template-columns: minmax(0, 1fr) 60%;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .factory[data-swarm-layout="true"] .swarm-side-host { border-top: 0; border-left: 1px solid var(--border); }
+  .factory[data-swarm-layout="true"] .factory-roster-toggle svg { transform: none; }
+}
 @media (max-width: 450px) {
-  .swarm-panel-bar { padding: 8px 10px; }
-  .swarm-status, .swarm-log, .swarm-members-list, .swarm-add-form { padding-inline: 12px; }
+  .swarm-panel-bar { padding-inline: 12px; }
+  .swarm-heading strong { font-size: 14px; }
+  .swarm-add-btn { font-size: 12px; }
+  .swarm-post { column-gap: 8px; }
+  .swarm-post-head time { font-size: 11px; }
+  .factory:not([data-swarm-expanded]) .swarm-diagram.is-compact { max-height: 216px; }
+  .swarm-diagram text { font-size: 15px; }
+  .swarm-log, .swarm-members-list, .swarm-overview-body, .swarm-add-form { padding-inline: 12px; }
   .swarm-compose, .swarm-panel-status { margin-inline: 10px; }
 }
+@media (max-width: 700px), (pointer: coarse) {
+  /* The run title is already in the header. Keep Live beside the
+     tabs on Board, and the map action below them on Members and Graph. */
+  .swarm-panel-tabs { order: -1; gap: 8px; }
+  .swarm-heading { order: 1; padding-block: 0; }
+  .swarm-heading:not(:has(.swarm-expand-btn)) { order: 0; width: auto; margin-left: auto; }
+  .swarm-heading:not(:has(.swarm-expand-btn)) strong { display: none; }
+  .swarm-heading:not(:has(.swarm-expand-btn)) ~ .swarm-add-btn { margin-left: 0; }
+  .swarm-add-btn { justify-content: center; }
+  .swarm-panel-tab { white-space: nowrap; }
+  /* Keep the tap targets still as the first snapshot fills in the counts
+     (up to 500 posts) and replaces Loading with the connection state. */
+  .swarm-panel-tab span {
+    display: inline-block; min-width: 2em; margin-left: 0;
+    text-align: start; font-variant-numeric: tabular-nums;
+  }
+  .swarm-connection { min-width: 4.25em; }
+  /* Inline mentions keep the line height of the surrounding prose. */
+  .swarm-panel :is(button:not(.swarm-mention, .swarm-reel-shot), .swarm-link, .swarm-filters label, .swarm-options label),
+  .swarm-panel orc-button::part(button), .swarm-panel orc-select::part(trigger) {
+    min-height: var(--swarm-control-height, 44px); min-width: 44px;
+  }
+  .swarm-panel a.swarm-link { display: inline-flex; align-items: center; }
+  /* The map action shares the search line even with Filters open. */
+  .swarm-board-top {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-rows: max-content;
+    padding: 6px 12px 0; gap: 6px;
+  }
+  .swarm-panel [data-back] { text-align: left; margin: 0; }
+  .factory .swarm-board-top :is(.swarm-tools, .swarm-filters) { padding: 0; }
+  .swarm-status, .swarm-summary { display: contents; }
+  .swarm-expand-btn { grid-area: 1 / 2; }
+  .swarm-filters, .swarm-summary-text, .swarm-blockers { grid-column: 1 / -1; }
+  .swarm-filters { gap: 0 8px; }
+  .swarm-filters orc-select::part(trigger) { padding-inline: 6px; gap: 4px; }
+  .swarm-filters [data-clear] { margin-left: auto; }
+  .swarm-blockers { margin-top: 0; }
+  .swarm-filters:not([hidden]) ~ .swarm-status :is(.swarm-summary-text, .swarm-blockers) { display: none; }
+  .swarm-search { padding-block: 0; }
+  .swarm-search:focus-within { outline: var(--orc-focus-ring); outline-offset: -2px; }
+  .swarm-panel .swarm-search input:focus-visible { outline: none; }
+  .swarm-search input, .swarm-field input, .swarm-field textarea, .swarm-compose textarea {
+    min-height: var(--swarm-control-height, 44px); font-size: 16px;
+  }
+  .swarm-log-wrap { margin-top: 6px; border-top: 1px solid var(--border); }
+  .swarm-log { padding-block: 8px; }
+  .swarm-post + .swarm-post { margin-top: 16px; }
+  .swarm-post-text { font-size: 14px; }
+  .swarm-compose { padding: 4px 4px 4px 10px; margin-block: 4px 8px; }
+  .swarm-compose textarea { padding-block: 10px; }
+  .swarm-member-actions { margin-block: 0 -6px; }
+  .swarm-member-actions:empty { display: none; }
+  .swarm-add-form { flex: 1; min-height: 0; overflow: auto; }
+  .swarm-add-form:not([hidden]) ~ [data-swarm-pane] { display: none; }
+  .swarm-player { gap: 2px; padding: 6px 8px 0; }
+  .swarm-player input { height: 44px; margin: 0 4px; }
+  .swarm-options { padding: 4px 10px; gap: 4px 8px; }
+  .swarm-options [data-position] { flex: 1; }
+  .swarm-graph-pane { min-height: 0; }
+  /* Orc fits the shell to the visual viewport while the keyboard is up. */
+  :root[data-phone-keyboard] .swarm-panel:has(.swarm-compose:focus-within) :is(.swarm-panel-bar, .swarm-board-top),
+  :root[data-phone-keyboard] .swarm-board-pane:has(.swarm-search:focus-within) .swarm-compose { display: none; }
+  :root[data-phone-keyboard] .swarm-log-wrap { margin-top: 0; min-height: 0; }
+}
+/* Keep the tablet map and make room for search results. Keep the tabs
+   folded until the keyboard closes: WebKit blurs Search before it sends
+   the click, so restoring them on blur moves Filters out from under the tap. */
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  :root[data-phone-keyboard] .swarm-panel:has(.swarm-board-pane:not([hidden]))
+    :is(.swarm-panel-bar, .swarm-summary-text, .swarm-blockers) { display: none; }
+}
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  :is(.swarm-panel-tab, .swarm-add-btn, .swarm-expand-btn, .swarm-jump-btn) { min-height: 44px; }
+  :root[data-phone-keyboard] .factory[data-swarm-layout="true"] {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  }
+  :root[data-phone-keyboard] .factory[data-swarm-layout="true"] .factory-stage { display: none; }
+  /* A landscape keyboard can leave just 101px, including the run header.
+     Use one row for the active editor and the rest for the scrollable log. */
+  :root[data-short-keyboard] .factory:has(.swarm-board-pane[data-editor]:not([hidden])) {
+    position: fixed; inset: var(--phone-top) 0 auto; height: var(--phone-height);
+    z-index: calc(var(--z-sticky) + 1);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  :root[data-short-keyboard] .swarm-panel:has(.swarm-board-pane[data-editor]:not([hidden])) .swarm-panel-bar,
+  :root[data-short-keyboard] .swarm-board-pane[data-editor="message"] .swarm-board-top,
+  :root[data-short-keyboard] .swarm-board-pane[data-editor="search"] :is(.swarm-status, .swarm-compose) { display: none; }
+  :root[data-short-keyboard] .swarm-board-top { display: flex; padding-block: 3px; }
+  :root[data-short-keyboard] .swarm-tools { flex: 1; min-width: 0; }
+  :root[data-short-keyboard] .swarm-filters { flex: 0 0 min(60%, 380px); flex-wrap: nowrap; }
+  :root[data-short-keyboard] .swarm-log { padding-block: 2px; }
+  :root[data-short-keyboard] .swarm-empty { padding: 0; align-items: center; }
+  :root[data-short-keyboard] .swarm-compose { margin-block: 2px; padding-block: 2px; outline-offset: -1px; }
+}
+@media (max-width: 450px), (max-height: 500px) and (pointer: coarse) {
+  .swarm-add-btn span { display: none; }
+  .swarm-add-btn svg { width: 18px; height: 18px; }
+  .swarm-panel-bar, .factory[data-swarm-expanded] .swarm-panel-bar { padding-inline: 8px 0; column-gap: 2px; }
+  .swarm-heading:not(:has(.swarm-expand-btn)) { padding-inline: 4px; }
+  .swarm-panel-tabs { gap: 6px; }
+  .swarm-panel-tab { font-size: 12px; }
+  .swarm-panel-tab span { font-size: 11px; min-width: 1.5em; }
+  .swarm-connection { font-size: 11px; min-width: 3.6em; }
+}
+@media (max-width: 360px) {
+  .swarm-panel-bar, .factory[data-swarm-expanded] .swarm-panel-bar { padding-inline: 2px 0; column-gap: 0; }
+  .swarm-heading:not(:has(.swarm-expand-btn)) { padding-inline: 0; }
+  .swarm-panel-tabs { gap: 2px; }
+  .swarm-panel-tab { font-size: 11px; }
+  .swarm-panel-tab span { font-size: 11px; min-width: 2em; }
+  .swarm-panel-tab[data-swarm-tab="members"] span { min-width: 1.3em; }
+  .swarm-connection { font-size: 11px; gap: 3px; min-width: 3.9em; }
+}
+/* A second row of run tabs can leave just 223px beside the map. Keep
+   both rows of tools tappable and one line of results above the draft. */
+@media (min-width: 540px) and (max-height: 400px) and (pointer: coarse) {
+  .swarm-board-top { padding-top: 2px; row-gap: 2px; }
+  .swarm-filters { flex-wrap: nowrap; }
+  .swarm-log-wrap { margin-top: 2px; min-height: 16%; }
+  .swarm-log { padding-block: 2px; }
+  .swarm-compose { margin-block: 2px; padding-block: 2px; }
+  /* A long draft scrolls until the keyboard replaces the filter rows. */
+  :root:not([data-phone-keyboard]) .swarm-board-pane:has(.swarm-filters:not([hidden])) .swarm-compose textarea {
+    max-height: 44px;
+  }
+}
+/* A short mouse window keeps the full run header, unlike a landscape phone. */
+@media (max-width: 700px) and (max-height: 400px) and (not (pointer: coarse)) {
+  .swarm-panel { --swarm-control-height: 32px; }
+  .swarm-panel-tab, .swarm-compose textarea { padding-block: 4px; }
+  .swarm-board-top { padding-top: 4px; row-gap: 4px; }
+  .swarm-log-wrap { margin-top: 2px; min-height: 24px; }
+  .swarm-compose { margin-block: 2px 4px; padding-block: 2px; }
 }

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Give a project its page in Orc, and choose how the project shows there.
+
+  orc-project guide
+  orc-project show [--project <folder>] [--json]
+  orc-project publish <page> [--project <folder>] [--note <one line>]
+  orc-project set [--project <folder>] [--logo <file.png>|own] [--sidebar on|off]
+                  [--sprint on|off] [--team <Linear key>]
+
+A project's page is its home in Orc, under Projects. The guide says what one is
+made of and what it can do. <page> is an HTML file, or a folder laid out as the
+guide says. --project is the project's folder, and is the one you are in when
+left out. Undo, in the page's menu in Orc, brings back the page a new one
+replaced.
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+from urllib.parse import quote
+
+# Orc refuses packages that hold bytecode caches.
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1] / "ui"))
+import campaign_store  # noqa: E402
+import features  # noqa: E402
+import project_pages  # noqa: E402
+
+CONFIG_DIR = pathlib.Path(os.environ.get("ORC_HOME", "~/.orc")).expanduser()
+PAGE = "http://127.0.0.1:4173/#campaigns/%s"
+LEFT_SHOWN = 20
+
+
+def listed() -> dict[str, str]:
+    """The projects in Orc's settings: {full path: the path Settings files it under}."""
+    try:
+        repos = json.loads((CONFIG_DIR / "config.json").read_text(encoding="utf-8")).get("repos")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {features.real(path): path for path in repos} if isinstance(repos, dict) else {}
+
+
+def project_folder(given, known) -> str:
+    """The project `given` is in: the nearest folder Orc lists, or the
+    repository's own checkout, which for a worktree is the one it came from."""
+    folder = features.real(given or os.getcwd())
+    if not os.path.isdir(folder):
+        raise campaign_store.invalid("There is no folder at %s." % folder)
+    near = next((str(place) for place in (pathlib.Path(folder), *pathlib.Path(folder).parents) if str(place) in known), None)
+    if near:
+        return near
+    git = subprocess.run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    common = pathlib.Path(git.stdout.strip())
+    return features.real(common.parent) if git.returncode == 0 and common.name == ".git" else folder
+
+
+def logo(value) -> bytes | None:
+    if value == "own":
+        return None
+    try:
+        return pathlib.Path(value).expanduser().read_bytes()
+    except OSError as error:
+        raise campaign_store.invalid("There is no logo at %s: %s." % (value, error.strerror)) from None
+
+
+def report(store, project, known) -> dict:
+    record, folder = store.record(project), store.folder(project)
+    address = known.get(project) or project_pages.portable(project)
+    return {"project": project, "listed": project in known, "address": PAGE % quote(address, safe=""),
+            "page": str(folder / project_pages.PAGE / project_pages.INDEX) if store.version(project) else None,
+            "brief": str(folder / project_pages.BRIEF) if (folder / project_pages.BRIEF).is_file() else None,
+            "logo": store.logo(project), **{key: record[key] for key in ("sidebar", "sprint", "team")}}
+
+
+def told(found) -> str:
+    choice = {None: "not chosen", True: "on", False: "off"}
+    lines = [found["project"],
+             "Page: %s" % (found["page"] or "none yet"),
+             "Logo: %s" % (found["logo"] or "the project's own icon"),
+             "In the sidebar: %s" % choice[found["sidebar"]],
+             "Linear sprint: %s%s" % (choice[found["sprint"]], ", team %s" % found["team"] if found["team"] else ""),
+             "In Orc: %s" % found["address"]]
+    if found["brief"]:
+        lines.insert(2, "Brief: %s" % found["brief"])
+    if found.get("leftOut"):
+        lines.append("Left out, as a page is index.html, data.json, and pictures and clips of up to %d MB: %s"
+                     % (project_pages.FILE_MAX_BYTES // 1024 // 1024, ", ".join(found["leftOut"][:LEFT_SHOWN])))
+    if not found["listed"]:
+        lines.append("Orc does not list this project yet. The user adds it on the Projects screen, with Add project.")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="orc-project", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("guide", help="what a page is, what it may use and what makes a good one")
+    show = commands.add_parser("show", help="the project's page and how the project shows in Orc")
+    publish = commands.add_parser("publish", help="make a page the project's page")
+    publish.add_argument("page", help="an HTML file, or a folder laid out as the guide says")
+    publish.add_argument("--note", default="", help="one line for the user on what this page is, shown beside it")
+    choose = commands.add_parser("set", help="choose the project's logo, and whether it shows in the sidebar and with a sprint")
+    choose.add_argument("--logo", metavar="PNG", help="a square PNG of at most 256 KB, or own for the project's own icon")
+    choose.add_argument("--sidebar", choices=("on", "off"))
+    choose.add_argument("--sprint", choices=("on", "off"))
+    choose.add_argument("--team", metavar="KEY", help="the Linear team whose sprint shows, such as FOR; the user's own when left out")
+    for command in (show, publish, choose):
+        command.add_argument("--project", metavar="FOLDER", help="the project's folder, by default the one you are in")
+        command.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if args.command == "guide":
+        sys.stdout.write((HERE / "page-guide.md").read_text(encoding="utf-8"))
+        return 0
+    store, known = project_pages.Store(CONFIG_DIR), listed()
+    try:
+        project, left = project_folder(args.project, known), []
+        if args.command == "publish":
+            left = store.publish(project, args.page, args.note)
+        elif args.command == "set":
+            choices = {key: value == "on" for key, value in (("sidebar", args.sidebar), ("sprint", args.sprint)) if value}
+            if args.team is not None:
+                choices["team"] = args.team
+            if not choices and args.logo is None:
+                raise campaign_store.invalid("Say what to set: --logo, --sidebar, --sprint or --team.")
+            if args.logo is not None:
+                store.set_logo(project, logo(args.logo))
+            if choices:
+                store.choose(project, **choices)
+        found = {**report(store, project, known), **({"leftOut": left} if left else {})}
+        print(json.dumps(found, indent=2, ensure_ascii=False) if args.json else told(found))
+    except (campaign_store.CampaignError, OSError) as error:
+        print("orc-project: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

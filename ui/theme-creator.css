@@ -1,5 +1,5 @@
 /* The theme creator (ui/js/theme-creator.js): three steps over the whole
-   window. Its theme cards share .theme-card-screen with Settings → Visuals. */
+   window. Its theme cards hold the model of Orc in ui/theme-preview.css. */
 body.theme-creator-open :is(main, #run-sidebar, #run-diff, #sidebar-backdrop, #gary, #gary-bubble) { visibility: hidden; }
 
 /* One step under the toasts, so a notice still shows over it. */
@@ -143,17 +143,25 @@ body.theme-creator-open :is(main, #run-sidebar, #run-diff, #sidebar-backdrop, #g
 .tc-status.error { color: var(--red-text, var(--red)); }
 .tc-foot [hidden] { display: none; }
 
-@media (max-width: 760px) {
-  .tc-top { grid-template-columns: auto 1fr; padding-inline: 14px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .tc-top, .tc-body, .tc-foot { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+  .tc-top { grid-template-columns: auto 1fr; padding-block: calc(8px + var(--orc-safe-top, env(safe-area-inset-top))) 8px; }
   .tc-top h1 { justify-self: end; }
   .tc-trail { display: none; }
-  .tc-body { padding: 22px 16px 32px; }
+  .tc-body { padding-block: 22px 32px; }
+  .tc-step h2 { font-size: 20px; }
+  .tc-close, .tc-add, .tc-summary button, .tc-foot orc-button::part(button), .tc-include orc-switch::part(control) { min-height: 44px; }
+  .tc-include orc-switch::part(input) { width: 100%; height: 100%; }
+  .tc-include orc-switch::part(track) { top: 50%; transform: translateY(-50%); }
+  .tc-look { padding-bottom: 48px; }
+  .tc-add { bottom: 4px; }
   .tc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tc-include { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .tc-model { width: 100%; }
   .tc-summary > div { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
-  .tc-summary dt { grid-column: 1 / -1; font-size: 13px; }
-  .tc-foot { flex-wrap: wrap; padding: 12px 16px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .tc-summary dt { font-size: 13px; }
+  .tc-summary-change { grid-area: 1 / 2 / 3; align-self: center; }
+  .tc-foot { flex-wrap: wrap; padding-block: 8px calc(8px + env(safe-area-inset-bottom)); }
   .tc-status:not(:empty) { order: -1; flex: 1 0 100%; text-align: left; }
 }
 @media (max-width: 380px) { .tc-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -1,54 +1,76 @@
-/* Notifications: compact cards stacked in the bottom-right corner (see
-   js/toast.js). Collapsed, older toasts tuck behind the newest one; hovering
-   or focusing the stack fans it out. Tone only tints the icon, so every
-   toast reads as one family on the panel colour. */
+/* Notifications: compact cards stacked in the top-right corner (see
+   js/toast.js). Older toasts tuck behind the newest one until a press on "Show
+   2 more" opens the stack into a list. Tone only tints the icon, so every
+   toast reads as one family on the panel colour. Cards, list and heights move
+   together, on one curve. */
 #toast-region {
-  position: fixed; right: 16px; bottom: 16px; z-index: calc(var(--z-sidebar, 10) + 1);
-  width: min(356px, calc(100vw - 32px)); margin: 0; padding: 0; list-style: none;
-  transition: height .3s cubic-bezier(.21, 1.02, .73, 1);
+  --toast-glide: .4s cubic-bezier(.21, 1.02, .73, 1);
+  position: fixed; right: 16px; top: 16px; z-index: calc(var(--z-sidebar, 10) + 1);
+  width: min(356px, calc(100vw - 32px)); margin: 0;
+  display: flex; flex-direction: column; pointer-events: none;
 }
-#toast-region:empty { pointer-events: none; }
+/* Above the viewers and below their menus. They all follow the region, so
+   changing a hidden control in Chat needn't invalidate all of body's children. */
+#toast-region:has(~ #assets-video-modal:not([hidden]), ~ #lightbox.open, ~ #pair-viewer:not([hidden])) { z-index: 1005; }
+.toast-stack {
+  position: relative; align-self: flex-end; display: flex; align-items: center; gap: 4px;
+  box-sizing: border-box; height: 24px; margin: 8px 0 0; padding: 0 8px 0 10px;
+  border: 1px solid var(--control-border, var(--border)); border-radius: 999px; background: var(--panel); box-shadow: var(--float-shadow);
+  color: var(--muted-strong); font: inherit; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
+  cursor: var(--orc-cursor-pointer, pointer); pointer-events: auto;
+}
+.toast-stack[hidden] { display: none; }
+.toast-stack:hover { background: var(--chip); color: var(--heading); }
+.toast-stack svg { transition: transform var(--toast-glide); }
+.toast-stack[aria-expanded="true"] svg { transform: rotate(180deg); }
+/* Read from the newest down. */
+.toast-scroll { display: flex; flex-direction: column; transition: height var(--toast-glide); }
+/* The edges leave room for the cards' shadows, which a scroller clips. */
+#toast-region[data-scrolls] .toast-scroll {
+  box-sizing: content-box; margin: -16px -16px -8px; padding: 16px 16px 8px;
+  overflow: hidden auto; overscroll-behavior: contain; pointer-events: auto;
+}
+/* More cards below the ones in view. */
+#toast-region[data-more-below] .toast-scroll { -webkit-mask-image: linear-gradient(to top, transparent, #000 32px); mask-image: linear-gradient(to top, transparent, #000 32px); }
+.toast-list { position: relative; flex: none; margin: 0; padding: 0; list-style: none; pointer-events: auto; transition: transform var(--toast-glide); }
+.toast-scroll:has(+ .toast-stack:not([hidden], [aria-expanded="true"])) .toast-list { cursor: var(--orc-cursor-pointer, pointer); }
 .toast {
-  --index: 0; --offset: 0px; --swipe: 0px; --front-height: auto;
-  position: absolute; right: 0; bottom: 0; width: 100%; box-sizing: border-box;
+  --index: 0; --offset: 0px; --swipe: 0px; --out: 0px; --y: var(--toast-enter, -100%); --scale: 1;
+  position: absolute; right: 0; top: 0; width: 100%; height: var(--height, auto); box-sizing: border-box;
   display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 9px;
   padding: 10px 8px 10px 12px; border-radius: 10px;
-  font-size: 12.5px; line-height: 1.4; color: var(--text);
+  font-size: 12.5px; line-height: 1.4; color: var(--text); cursor: default;
   border: 1px solid var(--control-border, var(--border)); background: var(--panel);
   box-shadow: var(--float-shadow);
   touch-action: pan-y; user-select: none; overflow: hidden;
-  opacity: 0; transform: translate(var(--swipe), 100%);
-  transition: transform .4s cubic-bezier(.21, 1.02, .73, 1), opacity .4s, height .3s;
+  /* Shrunk towards its bottom edge, so a tall card's shows as far behind the front one as a short one's. */
+  transform-origin: 50% 100%;
+  opacity: 0; transform: translate(calc(var(--swipe) + var(--out)), var(--y)) scale(var(--scale));
+  transition: transform var(--toast-glide), height var(--toast-glide), opacity .3s;
 }
-.toast[data-mounted] {
-  opacity: 1;
-  transform: translate(var(--swipe), calc(var(--index) * -10px)) scale(calc(1 - var(--index) * .05));
-}
-/* Collapsed toasts behind the front one take its height, so a taller one
-   never shows a different edge. */
+/* Let placement settle before animating from the entry position. */
+.toast:not([data-mounted]) { transition: none; }
+.toast[data-mounted] { --y: calc(var(--index) * 10px); --scale: calc(1 - var(--index) * .05); opacity: 1; }
+/* Tucked toasts take the front one's height, so a taller one never shows a
+   different edge. */
 .toast[data-mounted]:not([data-front]) { height: var(--front-height); }
-.toast:not([data-front]) > * { opacity: 0; transition: opacity .2s; }
-#toast-region[data-expanded] .toast[data-mounted] {
-  height: auto; transform: translate(var(--swipe), calc(var(--offset) * -1));
-}
+.toast > * { transition: opacity .2s; }
+.toast:not([data-front]) > * { opacity: 0; }
+#toast-region[data-expanded] .toast { height: var(--height); }
+#toast-region[data-expanded] .toast[data-mounted] { --y: var(--offset); --scale: 1; }
 #toast-region[data-expanded] .toast > * { opacity: 1; }
 .toast[data-hidden] { opacity: 0; pointer-events: none; }
 .toast[data-swiping] { transition: none; }
-.toast[data-removed] {
-  opacity: 0; pointer-events: none;
-  transform: translate(var(--swipe), calc(var(--index) * -10px + 30%)) scale(.96);
-}
-.toast[data-removed="swipe"] { transform: translate(calc(var(--swipe) + 110%), calc(var(--index) * -10px)); }
+/* One that goes fades where it is while the others close the gap. */
+.toast.toast[data-removed] { --scale: .96; opacity: 0; pointer-events: none; transition: transform .2s ease-out, opacity .2s; }
+.toast.toast[data-removed="swipe"] { --out: 110%; }
 .toast-icon { display: grid; place-items: center; width: 16px; height: 18px; color: var(--muted-strong); }
 .toast-icon svg { width: 16px; height: 16px; }
 .toast[data-tone="success"] .toast-icon { color: var(--green); }
 .toast[data-tone="error"] .toast-icon { color: var(--red); }
 .toast[data-tone="error"] { border-color: color-mix(in srgb, var(--red) 40%, var(--control-border, var(--border))); }
 .toast[data-tone="info"] .toast-icon { color: var(--accent); }
-.toast-spinner {
-  width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent;
-  animation: pending-spin .7s linear infinite;
-}
+.toast-icon .status-spinner { width: 14px; height: 14px; }
 .toast-body { min-width: 0; }
 .toast-title { margin: 0; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
 .toast-description {
@@ -59,7 +81,24 @@
   margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
-.toast-body > [hidden] { display: none; }
+.toast-body > [hidden], .toast-lead > [hidden] { display: none; }
+/* The words, which open what the card is about when it has somewhere to go
+   (`open` in js/toast.js). Its title is then the button. */
+.toast-lead { display: contents; }
+.toast[data-opens] .toast-lead { display: block; }
+.toast[data-opens="card"], .toast[data-opens] :is(.toast-lead, .toast-icon) { cursor: var(--orc-cursor-pointer, pointer); }
+.toast-open {
+  display: block; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: inherit; font: inherit; text-align: inherit; text-decoration: none; cursor: inherit;
+}
+.toast[data-opens="card"]:hover:not(:has(.toast-action:hover, .toast-close:hover)) .toast-open,
+.toast[data-opens="lead"]:has(:is(.toast-lead, .toast-icon):hover):not(:has(:is(.toast-shot, .toast-message):hover)) .toast-open {
+  text-decoration: underline; text-underline-offset: 3px;
+}
+/* The comments a pop-up asks about (js/review-prompts.js), each the start of what was said. */
+.toast-comments { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; color: var(--text); }
+.toast-comments p { margin: 0; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+.toast-comment-by { display: block; color: var(--muted-strong); font-size: 12px; }
 /* A message to edit before it is sent (js/review-prompts.js), drawn as the PR
    card's own box (chat.css). WebKit takes no typing where text cannot be
    selected, as on the rest of the card. */
@@ -68,7 +107,9 @@
   background: var(--bg); cursor: text; user-select: text; -webkit-user-select: text;
 }
 .toast-message a { text-decoration: none; }
-.toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.toast-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+/* Just moved under the pointer (js/toast.js): a press meant for the one before does nothing. */
+.toast[data-moved] :is(.toast-actions, .toast-close) { pointer-events: none; }
 .toast-message, .toast-action { border: 1px solid var(--control-border, var(--border)); border-radius: 6px; }
 .toast-action {
   padding: 3px 9px;
@@ -84,13 +125,13 @@
 }
 .toast-close svg { width: 13px; height: 13px; }
 .toast-close:hover { background: var(--chip); color: var(--heading); }
-.toast :is(.toast-action, .toast-close, .toast-message):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+:is(.toast-stack, .toast :is(.toast-action, .toast-close, .toast-message, .toast-open)):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .toast[data-inline-action] { align-items: center; padding-block: 8px; }
 /* A "Did you know" tip (js/shortcut-tips.js) and any other notice whose
    description is a sentence (kind "prose") read in the body face; a tip's
    keys are drawn as keycaps like Settings' shortcut list. */
-.toast:is([data-kind="tip"], [data-kind="prose"]) .toast-description { font-family: inherit; }
-.toast[data-kind="prose"] .toast-detail { -webkit-line-clamp: 6; }
+.toast:is([data-kind="tip"], [data-kind="prose"], [data-kind="merge-push"]) .toast-description { font-family: inherit; }
+.toast:is([data-kind="prose"], [data-kind="merge-push"]) .toast-detail { -webkit-line-clamp: 6; }
 .toast-description kbd {
   display: inline-block; padding: 0 5px; border: 1px solid var(--control-border, var(--border));
   border-bottom-width: 2px; border-radius: 4px; background: var(--chip); color: var(--heading);
@@ -99,12 +140,41 @@
 .toast[data-inline-action] .toast-body {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
 }
-.toast[data-inline-action] .toast-title { flex: 1 1 auto; min-width: 0; }
+.toast[data-inline-action] :is(.toast-lead, .toast-title) { flex: 1 1 auto; min-width: 0; }
 .toast[data-inline-action] .toast-actions { flex: 0 0 auto; margin-top: 0; }
 .toast[data-inline-action] .toast-action { white-space: nowrap; }
 .toast[data-inline-action] .toast-close { margin-top: 0; }
-@media (prefers-reduced-motion: reduce) {
-  #toast-region, .toast, .toast > * { transition: none; }
-  .toast-spinner { animation-duration: 2s; }
+/* Reserve the targets in the layout. Extending into the gaps would steal taps
+   from a wrapped row, a neighbouring card or the edge that opens the stack. */
+@media (max-width: 700px), (pointer: coarse) {
+  #toast-region {
+    right: max(16px, env(safe-area-inset-right));
+    width: min(356px, 100vw - max(16px, env(safe-area-inset-left)) - max(16px, env(safe-area-inset-right)));
+  }
+  .toast-stack { height: 44px; padding-inline: 14px 12px; touch-action: manipulation; }
+  #toast-region[data-scrolls] .toast-scroll { margin-top: -8px; padding-top: 8px; }
+  #toast-region[data-beside] { flex-direction: row; align-items: center; gap: 8px; }
+  #toast-region[data-beside] .toast-stack { align-self: center; justify-content: center; min-width: 110px; padding-inline: 8px; margin: 0; }
+  #toast-region[data-beside] .toast-scroll { flex: 1; min-width: 0; margin-right: 0; padding-right: 0; }
+  #toast-region[data-beside] .toast { padding: 4px 4px 4px 8px; gap: 6px; line-height: 1.25; }
+  #toast-region[data-beside] .toast-close { margin-block: 0; }
+  #toast-region[data-beside] .toast:not([data-inline-action]) .toast-actions { margin-top: 4px; }
+  #toast-region[data-more-below] .toast-scroll { -webkit-mask-image: linear-gradient(to top, transparent, #000 12px); mask-image: linear-gradient(to top, transparent, #000 12px); }
+  .toast { padding: 8px 4px 8px 12px; }
+  .toast-close { position: relative; width: 44px; height: 44px; margin-block: -4px; }
+  .toast-close svg { width: 18px; height: 18px; }
+  .toast[data-inline-action] .toast-close { margin-block: 0; }
+  .toast[data-inline-action] .toast-actions { max-width: 100%; }
+  .toast .toast-actions { margin-top: 6px; }
+  .toast .toast-actions :is(.toast-action, .toast-toggle) {
+    position: relative; min-width: 44px; min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  }
+  .toast a.toast-action { display: inline-flex; align-items: center; justify-content: center; }
+  /* Keep the corners of the square tappable even on a rounded button. */
+  .toast :is(.toast-close, .toast-action, .toast-toggle)::after { content: ""; position: absolute; inset: 0; }
+  .toast .toast-action::after { inset: -1px; }
 }
-@media (forced-colors: active) { .toast { border: 1px solid CanvasText; } }
+@media (prefers-reduced-motion: reduce) {
+  .toast-scroll, .toast-list, .toast-stack svg, .toast, .toast > * { transition: none; }
+}
+@media (forced-colors: active) { .toast, .toast-stack { border: 1px solid CanvasText; } }

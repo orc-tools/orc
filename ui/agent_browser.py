@@ -26,8 +26,11 @@ NAMESPACE = 'orc'
 ACTIVE = ('running', 'awaiting-gate', 'escalated')
 _cleaning = set()
 _cleanup_retry_at = {}
+_cleanup_failures = {}
 _cleanup_clean = {}
 _CLEANUP_CLEAN_MAX = 8192
+_CLEANUP_RETRY_SECONDS = 30
+_CLEANUP_RETRY_MAX_SECONDS = 1800
 _cleanup_lock = threading.Lock()
 
 
@@ -104,10 +107,62 @@ def owned_state(run):
     return state
 
 
-def clean_environment():
+def _node_search_dirs(env):
+    home = Path(env['HOME']) if env.get('HOME') else Path.home()
+    volta = Path(env['VOLTA_HOME']) if env.get('VOLTA_HOME') else home / '.volta'
+    mise = Path(env['MISE_DATA_DIR']) if env.get('MISE_DATA_DIR') else home / '.local/share/mise'
+    asdf = Path(env['ASDF_DATA_DIR']) if env.get('ASDF_DATA_DIR') else home / '.asdf'
+    nodenv = Path(env['NODENV_ROOT']) if env.get('NODENV_ROOT') else home / '.nodenv'
+    fnm = Path(env['FNM_DIR']) if env.get('FNM_DIR') else home / '.local/share/fnm'
+    nvm = Path(env['NVM_DIR']) if env.get('NVM_DIR') else home / '.nvm'
+    dirs = [
+        home / '.local/bin',
+        volta / 'bin',
+        home / '.local/share/pnpm',
+        mise / 'shims',
+        asdf / 'shims',
+        nodenv / 'shims',
+        fnm / 'aliases/default/bin',
+    ]
+    for root, pattern in (
+        (mise, 'installs/node/*/bin'),
+        (nvm, 'versions/node/*/bin'),
+        (fnm, 'node-versions/*/installation/bin'),
+        (asdf, 'installs/nodejs/*/bin'),
+    ):
+        dirs.extend(sorted(root.glob(pattern),
+                           key=lambda p: tuple(int(n) for n in re.findall(r'\d+', str(p))),
+                           reverse=True))
+    dirs.extend((Path('/opt/homebrew/bin'), Path('/usr/local/bin')))
+    return dirs
+
+
+def _find_node_dir(env):
+    for directory in _node_search_dirs(env):
+        if shutil.which('node', path=str(directory)):
+            return str(directory)
+    return None
+
+
+def _uses_env_node(binary):
+    try:
+        with open(binary, 'rb') as handle:
+            first = handle.readline(256)
+    except OSError:
+        return False
+    return first.startswith(b'#!') and re.search(rb'/env(?:\s+-[^\s]+)*\s+node\b', first) is not None
+
+
+def clean_environment(include_node=False):
     # Upstream accepts attach/profile settings through environment variables.
-    return {key: value for key, value in os.environ.items()
-            if not key.startswith('AGENT_BROWSER_')}
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith('AGENT_BROWSER_')}
+    if include_node and not shutil.which('node', path=env.get('PATH')):
+        node_dir = _find_node_dir(env)
+        if node_dir:
+            current = env.get('PATH', '')
+            env['PATH'] = node_dir + (os.pathsep + current if current else '')
+    return env
 
 
 def runtime_directory(version=VERSION):
@@ -193,6 +248,9 @@ def invoke(run, state, command, timeout=40):
     write_object(config, {})
     write_object(policy, {'default': 'allow', 'deny': ['eval', 'download', 'upload']})
     binary = runtime_binary(state['version'])
+    env = clean_environment(include_node=True)
+    if _uses_env_node(binary) and not shutil.which('node', path=env.get('PATH')):
+        raise BrowserError('Node.js is not on PATH; cannot run agent-browser.')
     args = [str(binary), '--config', str(config), '--namespace', NAMESPACE,
             '--session', state['session'], '--json', '--content-boundaries',
             '--max-output', '20000', '--idle-timeout', '5m', '--no-webmcp',
@@ -203,7 +261,7 @@ def invoke(run, state, command, timeout=40):
     args += command if direct else ['batch', '--bail', '--omit-command']
     result = subprocess.run(args, input=None if direct else json.dumps([command]),
                             stdin=subprocess.DEVNULL if direct else None, cwd=directory,
-                            env=clean_environment(), text=True, capture_output=True, timeout=timeout)
+                            env=env, text=True, capture_output=True, timeout=timeout)
     try:
         response = json.loads(result.stdout)
     except ValueError:
@@ -322,17 +380,27 @@ def schedule_cleanup(run_directory_path):
         try:
             close_owned(run, blocking=False)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            print('orc-agent-browser cleanup: ' + str(exc), file=sys.stderr)
+            message = str(exc)
             now = time.monotonic()
             with _cleanup_lock:
+                previous = _cleanup_failures.get(run)
+                count = (previous[0] + 1) if previous else 1
+                should_log = not previous or previous[1] != message
+                delay = min(_CLEANUP_RETRY_SECONDS * (2 ** min(count - 1, 6)),
+                            _CLEANUP_RETRY_MAX_SECONDS)
                 if len(_cleanup_retry_at) >= _CLEANUP_CLEAN_MAX:
                     expired = [k for k, deadline in _cleanup_retry_at.items() if deadline <= now]
                     for k in expired:
                         del _cleanup_retry_at[k]
-                stat_cache.keep_recent(_cleanup_retry_at, run, now + 30, _CLEANUP_CLEAN_MAX)
+                        _cleanup_failures.pop(k, None)
+                stat_cache.keep_recent(_cleanup_retry_at, run, now + delay, _CLEANUP_CLEAN_MAX)
+                stat_cache.keep_recent(_cleanup_failures, run, (count, message), _CLEANUP_CLEAN_MAX)
+            if should_log:
+                print('orc-agent-browser cleanup: ' + message, file=sys.stderr)
         else:
             with _cleanup_lock:
                 _cleanup_retry_at.pop(run, None)
+                _cleanup_failures.pop(run, None)
         finally:
             with _cleanup_lock:
                 _cleaning.discard(run)

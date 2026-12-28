@@ -1,0 +1,256 @@
+/* Rail brand "About Orc" console readout popover (Design 1B).
+   Loaded on demand via loadStyle('/rail-about.css') when #rail-brand is clicked. */
+
+#rail-about {
+  --ra-tone: var(--green);
+  --ra-tone-text: var(--green-text);
+  position: absolute;
+  top: 10px;
+  left: calc(var(--nav-rail-width, 48px) + 8px);
+  z-index: var(--z-tooltip);
+  width: min(344px, calc(100vw - var(--nav-rail-width, 48px) - 20px));
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--float-shadow);
+  color: var(--text);
+  font: 400 14px/1.5 var(--orc-font-sans);
+  overflow: hidden;
+}
+#rail-about[hidden] { display: none; }
+#ui-stale[data-in-about] { display: none; }
+#rail-about:focus { outline: none; }
+
+#rail-about[data-tone="busy"] {
+  --ra-tone: var(--accent);
+  --ra-tone-text: var(--accent-text);
+}
+#rail-about[data-tone="warn"] {
+  --ra-tone: var(--yellow);
+  --ra-tone-text: var(--yellow-text);
+}
+#rail-about[data-tone="bad"] {
+  --ra-tone: var(--red);
+  --ra-tone-text: var(--red-text);
+}
+#rail-about[data-tone="muted"] {
+  --ra-tone: var(--muted);
+  --ra-tone-text: var(--muted-strong);
+}
+
+.rail-about-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: color-mix(in srgb, var(--bg) 52%, var(--panel));
+  border-bottom: 2px solid color-mix(in srgb, var(--ra-tone) 72%, var(--border));
+  overflow: hidden;
+}
+.rail-about-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-100%);
+}
+#rail-about[data-busy] .rail-about-head::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) #rail-about[data-busy] .rail-about-head::after {
+    animation: rail-about-sweep 1.2s ease-in-out infinite;
+  }
+}
+@keyframes rail-about-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.rail-about-lamp {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ra-tone);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ra-tone) 65%, transparent);
+}
+.rail-about-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--heading);
+}
+.rail-about-state-tag {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ra-tone-text);
+  background: color-mix(in srgb, var(--ra-tone) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ra-tone) 40%, transparent);
+  border-radius: 12px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+
+.rail-about-rows {
+  padding: 0 16px;
+}
+.rail-about-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+}
+.rail-about-row + .rail-about-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+.rail-about-key {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-strong);
+  flex: none;
+}
+.rail-about-val {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--heading);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 0;
+}
+.rail-about-val-mono {
+  font-family: var(--orc-font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.rail-about-val-dim {
+  font-size: 12px;
+  color: var(--muted-strong);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.rail-about-val-dim.mono {
+  font-family: var(--orc-font-mono);
+  font-size: 12px;
+}
+.rail-about-note {
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+#rail-about[data-tone="bad"] .rail-about-note {
+  color: var(--red-text);
+}
+#rail-about[data-tone="warn"] .rail-about-note {
+  color: var(--yellow-text);
+}
+
+.rail-about-foot {
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 36%, var(--panel));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rail-about-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.rail-about-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: 400 13px/1 var(--orc-font-sans);
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: var(--orc-cursor-pointer, pointer);
+  box-sizing: border-box;
+}
+.rail-about-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.rail-about-btn-primary {
+  background: var(--accent);
+  color: light-dark(var(--bg), var(--panel));
+  border: 1px solid transparent;
+}
+.rail-about-btn-primary:hover:not(:disabled) {
+  background: var(--button-hover-strong, color-mix(in srgb, var(--accent) 86%, var(--heading)));
+}
+.rail-about-btn-primary:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.rail-about-btn-primary .status-spinner {
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+}
+.rail-about-btn-secondary {
+  background: var(--chip);
+  color: var(--heading);
+  border: 1px solid var(--border);
+}
+.rail-about-btn-secondary:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.rail-about-sublink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted-strong);
+  padding-top: 2px;
+}
+.rail-about-sublink a {
+  color: var(--accent-text);
+  text-decoration: none;
+  border-radius: 4px;
+}
+.rail-about-sublink a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rail-about-sublink a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .rail-about-btn {
+    min-height: 44px;
+  }
+  .rail-about-sublink a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

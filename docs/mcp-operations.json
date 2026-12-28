@@ -6,7 +6,7 @@
     },
     "request": {
       "operation": "registered name",
-      "arguments": "schema-validated object",
+      "arguments": "schema-validated object, optionally including computerId from computers.list for one direct link or self",
       "scopes": "scopes supplied by the internal caller"
     },
     "response": {
@@ -22,9 +22,19 @@
       "Delivery actions preserve current authority/receipt, gate generation, and original app guards. Connectivity grants no delivery consent.",
       "Config/project changes and command execution require orc:admin. Native callbacks and worker completion are not public tools."
     ],
-    "plugins": "The catalog omits operations of absent or disabled plugins. Calling one returns 404."
+    "plugins": "With direct links, operations of plugins disabled here require a linked computer ID. Without links they are omitted. A disabled destination plugin returns 404."
   },
   "operations": [
+    {
+      "operation": "computers.list",
+      "method": "GET",
+      "route": "/api/link",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:read"
+      ],
+      "nativeRequired": false
+    },
     {
       "operation": "runs.list",
       "method": "GET",
@@ -665,9 +675,39 @@
       "nativeRequired": false
     },
     {
+      "operation": "runs.deploy_setup_dismiss",
+      "method": "POST",
+      "route": "/runs/{runId}/deploy-setup-dismiss",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
       "operation": "runs.planning_start",
       "method": "POST",
       "route": "/runs/{runId}/planning-start",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.planning_pick",
+      "method": "POST",
+      "route": "/runs/{runId}/planning-pick",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.planning_skip",
+      "method": "POST",
+      "route": "/runs/{runId}/planning-skip",
       "classification": "shared-json",
       "requiredScopes": [
         "orc:write"
@@ -735,12 +775,32 @@
       "nativeRequired": false
     },
     {
+      "operation": "runs.update_from_base",
+      "method": "POST",
+      "route": "/runs/{runId}/update-from-base",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
+      ],
+      "nativeRequired": false
+    },
+    {
       "operation": "runs.pr_replies",
       "method": "POST",
       "route": "/runs/{runId}/pr-replies",
       "classification": "shared-json",
       "requiredScopes": [
         "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "runs.pr_reply_post",
+      "method": "POST",
+      "route": "/runs/{runId}/pr-reply-post",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:deliver"
       ],
       "nativeRequired": false
     },
@@ -1509,16 +1569,6 @@
       "nativeRequired": false
     },
     {
-      "operation": "lan.status",
-      "method": "GET",
-      "route": "/api/lan",
-      "classification": "shared-json",
-      "requiredScopes": [
-        "orc:admin"
-      ],
-      "nativeRequired": false
-    },
-    {
       "operation": "storage.get",
       "method": "GET",
       "route": "/api/storage",
@@ -1605,6 +1655,16 @@
       "classification": "shared-json",
       "requiredScopes": [
         "orc:read"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "projects.rename",
+      "method": "POST",
+      "route": "/api/chat-settings/rename-project",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:write"
       ],
       "nativeRequired": false
     },
@@ -1755,6 +1815,16 @@
       "classification": "shared-json",
       "requiredScopes": [
         "orc:write"
+      ],
+      "nativeRequired": false
+    },
+    {
+      "operation": "storage.audit",
+      "method": "POST",
+      "route": "/api/storage/audit",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
       ],
       "nativeRequired": false
     },
@@ -2221,6 +2291,16 @@
       "nativeRequired": false
     },
     {
+      "operation": "skills_manager.answer",
+      "method": "POST",
+      "route": "/api/skills-manager/skills/{slug}/answer",
+      "classification": "shared-json",
+      "requiredScopes": [
+        "orc:admin"
+      ],
+      "nativeRequired": false
+    },
+    {
       "operation": "skills_manager.restore",
       "method": "POST",
       "route": "/api/skills-manager/skills/{slug}/restore",
@@ -2324,6 +2404,12 @@
   "excluded": [
     {
       "method": "POST",
+      "route": "/api/model-card-close",
+      "classification": "ui-internal",
+      "reason": "A signed-in device closes a new model's pop-up for every device."
+    },
+    {
+      "method": "POST",
       "route": "/api/model-upgrade",
       "classification": "ui-internal",
       "reason": "A signed-in device confirms or declines a specific suggestion shown in the model upgrade dialog."
@@ -2348,6 +2434,12 @@
     },
     {
       "method": "POST",
+      "route": "/api/agent-accounts/cancel-sign-in",
+      "classification": "local-only",
+      "reason": "Interactive provider login runs in a host terminal."
+    },
+    {
+      "method": "POST",
       "route": "/api/agent-accounts/disconnect",
       "classification": "local-only",
       "reason": "Host agent account credential management remains local UI settings."
@@ -2357,6 +2449,12 @@
       "route": "/api/agent-accounts/forget",
       "classification": "local-only",
       "reason": "Host agent account profile management remains local UI settings."
+    },
+    {
+      "method": "POST",
+      "route": "/api/agent-accounts/install",
+      "classification": "local-only",
+      "reason": "Installing an agent changes the host and starts from a button on it."
     },
     {
       "method": "POST",
@@ -2449,28 +2547,10 @@
       "reason": "Stopping the seeded demo instance is a desktop UI action for the owner on the Mac with the source checkout."
     },
     {
-      "method": "GET",
-      "route": "/api/devices",
-      "classification": "local-only",
-      "reason": "Paired browser device listing remains host settings UI."
-    },
-    {
       "method": "POST",
       "route": "/api/devices/push-token",
       "classification": "local-only",
       "reason": "Only the Orc iOS app registers its own push address, from its signed-in session."
-    },
-    {
-      "method": "POST",
-      "route": "/api/devices/sign-out",
-      "classification": "local-only",
-      "reason": "Paired browser device revocation remains host settings UI."
-    },
-    {
-      "method": "POST",
-      "route": "/api/devices/sign-out-all",
-      "classification": "local-only",
-      "reason": "Paired browser device revocation remains host settings UI."
     },
     {
       "method": "GET",
@@ -2495,6 +2575,42 @@
       "route": "/api/github-emoji",
       "classification": "ui-internal",
       "reason": "GitHub's emoji names for the PR review cards' suggestions and saved text, cached on this machine."
+    },
+    {
+      "method": "POST",
+      "route": "/api/github-setup",
+      "classification": "local-only",
+      "reason": "Only the local desktop can create a project's GitHub repository with the user's gh sign-in and push to it."
+    },
+    {
+      "method": "GET",
+      "route": "/api/home/draft",
+      "classification": "ui-internal",
+      "reason": "Only the Home editor can request writing help for the open snippet."
+    },
+    {
+      "method": "POST",
+      "route": "/api/home/draft",
+      "classification": "ui-internal",
+      "reason": "Only the Home editor can request writing help for the open snippet."
+    },
+    {
+      "method": "GET",
+      "route": "/api/home/history",
+      "classification": "local-only",
+      "reason": "Prompt first requests recent runs and merge previews from directly linked computers."
+    },
+    {
+      "method": "GET",
+      "route": "/api/home/image",
+      "classification": "local-only",
+      "reason": "The composer copies a selected merge image from its owning checkout into a draft."
+    },
+    {
+      "method": "POST",
+      "route": "/api/home/patterns",
+      "classification": "local-only",
+      "reason": "Only the local composer can show recurring requests for the user to review."
     },
     {
       "method": "POST",
@@ -2551,6 +2667,12 @@
       "reason": "Machine link pairing and status remain host settings UI."
     },
     {
+      "method": "GET",
+      "route": "/api/linked-alerts",
+      "classification": "local-only",
+      "reason": "Recent alert summaries are for the notification bell on directly linked computers."
+    },
+    {
       "method": "POST",
       "route": "/api/private-plugins/download",
       "classification": "local-only",
@@ -2564,9 +2686,27 @@
     },
     {
       "method": "POST",
+      "route": "/runs/{runId}/evals-site",
+      "classification": "local-only",
+      "reason": "The eval owner previews selected evidence and can create a project on this computer."
+    },
+    {
+      "method": "GET",
+      "route": "/api/project-preview",
+      "classification": "ui-internal",
+      "reason": "The Switch project palette previews a configured checkout as the user moves through the list."
+    },
+    {
+      "method": "POST",
       "route": "/api/provider-usage/auto-reset",
       "classification": "local-only",
       "reason": "Authorising automatic redemption of Claude or Codex usage resets requires interactive opt-in."
+    },
+    {
+      "method": "POST",
+      "route": "/api/provider-usage/celebration",
+      "classification": "local-only",
+      "reason": "Only the viewer and linked computers coordinate playback of a bonus reset."
     },
     {
       "method": "POST",
@@ -2618,6 +2758,18 @@
     },
     {
       "method": "GET,POST",
+      "route": "/api/runs/{runId}/side-chat",
+      "classification": "ui-internal",
+      "reason": "Only the Chat panel reads this run's separate conversation or starts a private turn with its agent account and permitted tools."
+    },
+    {
+      "method": "GET,POST",
+      "route": "/api/runs/{runId}/walkthrough-chat",
+      "classification": "ui-internal",
+      "reason": "Walkthrough steps share questions, marked evidence and feedback with the run. Only the walkthrough starts a read-only answer on the run's agent account."
+    },
+    {
+      "method": "GET,POST",
       "route": "/api/runs/{runId}/qa/chat",
       "classification": "ui-internal",
       "reason": "Greg's chat in the QA window and its actions (POST /runs/{runId}/qa/chat). The conversation belongs to one open window and is deleted when it closes, and a message starts a Claude Code turn on this computer, so it starts only from that window."
@@ -2648,9 +2800,9 @@
     },
     {
       "method": "POST",
-      "route": "/api/proactive-planning",
-      "classification": "ui-internal",
-      "reason": "The Proactive planning switch in Address feedback's menu turns the setting on or off. config.update changes the same setting, with its model."
+      "route": "/api/sign-ins/check",
+      "classification": "local-only",
+      "reason": "Only an agent on this computer asks whether Orc is signed in to a service, with orc-manual-step check."
     },
     {
       "method": "POST",
@@ -2689,12 +2841,6 @@
       "reason": "Viewer rendering assets remain HTTP."
     },
     {
-      "method": "GET,POST",
-      "route": "/pair",
-      "classification": "browser-auth",
-      "reason": "Pairing administration is available only through admin-scoped operations."
-    },
-    {
       "method": "GET",
       "route": "/runs/{runId}/*",
       "classification": "rendered-asset",
@@ -2713,10 +2859,22 @@
       "reason": "The MCP tab's connect, list and call requests to a run's MCP server. Orc's MCP client makes them on the viewer's behalf; agents reach the same server directly."
     },
     {
+      "method": "POST",
+      "route": "/runs/{runId}/reference",
+      "classification": "ui-internal",
+      "reason": "The composer prepares bounded context for a run mentioned in the draft."
+    },
+    {
+      "method": "POST",
+      "route": "/runs/{runId}/reference-sent",
+      "classification": "ui-internal",
+      "reason": "The composer records the destination after a remote launch is confirmed."
+    },
+    {
       "method": "GET",
-      "route": "/vendor/*,/js/*,/fonts/*,/assets/computer-previews/*,/assets/model-icons/*,/assets/persona/voice/*,/pwa/*",
+      "route": "/vendor/*,/js/*,/fonts/*,/assets/computer-previews/*,/assets/model-icons/*,/assets/persona/voice/*,/assets/runestone.webp,/pwa/*",
       "classification": "rendered-asset",
-      "reason": "Browser bundles, fonts, model icons, the assistant's recorded lines and PWA icons remain HTTP assets."
+      "reason": "Browser bundles, fonts, model icons, the assistant's artwork and recorded lines, and PWA icons remain HTTP assets."
     },
     {
       "method": "POST",
@@ -2726,9 +2884,21 @@
     },
     {
       "method": "POST",
+      "route": "/api/desktop-update/check",
+      "classification": "local-only",
+      "reason": "Checking for desktop updates polls this computer's own runtime source; only its local app may start it."
+    },
+    {
+      "method": "POST",
       "route": "/api/desktop-update/install-release",
       "classification": "local-only",
       "reason": "Installing an Orc release replaces this computer's own runtime; only its local app may start it."
+    },
+    {
+      "method": "POST",
+      "route": "/api/desktop-update/install-now",
+      "classification": "local-only",
+      "reason": "Installing a waiting update replaces this computer's own runtime; only its local app may start it."
     },
     {
       "method": "GET",
@@ -2753,6 +2923,18 @@
       "route": "/api/runs/{runId}/plan-export",
       "classification": "local-only",
       "reason": "Exporting or syncing a plan artifact uses local host credentials."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/swarm/media/{frameId}",
+      "classification": "rendered-asset",
+      "reason": "Swarm Overview progress-reel screenshots are binary image assets served to the browser Swarm panel."
+    },
+    {
+      "method": "GET",
+      "route": "/api/runs/{runId}/watch",
+      "classification": "ui-internal",
+      "reason": "The floating watch combines a sidebar row with Swarm and usage totals."
     },
     {
       "method": "GET",
@@ -2798,15 +2980,15 @@
     },
     {
       "method": "POST",
-      "route": "/api/integrations/github",
-      "classification": "local-only",
-      "reason": "GitHub CLI sign-in management stays host Settings UI."
+      "route": "/api/chat-settings/project-choice",
+      "classification": "ui-internal",
+      "reason": "Only the local orc-setting helper records a run's New project choices."
     },
     {
       "method": "POST",
-      "route": "/api/lan/",
+      "route": "/api/integrations/github",
       "classification": "local-only",
-      "reason": "LAN pairing code and device sign-out remain host-only."
+      "reason": "GitHub CLI sign-in management stays host Settings UI."
     },
     {
       "method": "POST",
@@ -2839,19 +3021,21 @@
       "/api/demo",
       "/api/desktop-update",
       "/api/dev-servers",
-      "/api/devices",
       "/api/events",
       "/api/export",
       "/api/gallery-gif/",
       "/api/github-emoji",
       "/api/github-repos",
       "/api/harness-compat",
+      "/api/home/draft",
+      "/api/home/history",
+      "/api/home/image",
       "/api/installer",
       "/api/integrations",
-      "/api/lan",
       "/api/launch-projects",
       "/api/link",
       "/api/link/",
+      "/api/linked-alerts",
       "/api/live-events",
       "/api/merge-candidates",
       "/api/model-catalog",
@@ -2860,6 +3044,7 @@
       "/api/path-complete",
       "/api/priority-runs",
       "/api/project-icon",
+      "/api/project-preview",
       "/api/repo-status",
       "/api/restore-candidates",
       "/api/run-search",
@@ -2868,6 +3053,8 @@
       "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/plan-export",
       "/api/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/streams/([A-Za-z0-9_-]+)/live/(.+)",
       "/api/runs/([^/]+)/earlier-deliveries(?:/([1-9][0-9]{0,8})/pr)?",
+      "/api/runs/([^/]+)/swarm/media/([A-Za-z0-9_-]+)",
+      "/api/runs/([^/]+)/watch",
       "/api/runs/[^/]+",
       "/api/secrets",
       "/api/servers",
@@ -2891,36 +3078,50 @@
       "/app-plugins.css",
       "/assets/computer-previews/",
       "/assets/model-icons/",
+      "/assets/persona/asleep.webp",
       "/assets/persona/gary.png",
+      "/assets/persona/mcp/",
+      "/assets/persona/merv/",
+      "/assets/persona/pip.webp",
       "/assets/persona/sheila.png",
+      "/assets/runestone.webp",
       "/assets/theme-creator/agent-scene.webp",
       "/assets/theme-creator/send-offs.webp",
       "/branch-changes",
       "/chat",
+      "/chat-deploy-dialogs.css",
       "/chat-file",
       "/chat-image",
       "/chat-offers.css",
       "/chat-pr-merge.css",
+      "/chat-side.css",
       "/chat.css",
       "/checks",
       "/command-palette.css",
       "/connect-pairing.css",
       "/control.css",
       "/cost",
+      "/design-step.css",
       "/dev-servers.css",
       "/diff",
       "/diff-panel.css",
       "/diff-summary",
       "/dist/",
       "/dist/bridge/",
+      "/evals-panel.css",
+      "/evals-site.css",
       "/factory",
       "/factory.css",
+      "/feedback-point.css",
       "/file",
       "/files",
       "/files-browser.css",
       "/follow-ups",
       "/fonts/",
       "/gallery-backdrops/",
+      "/home-action-editor.css",
+      "/home-prompt.css",
+      "/image-markup.css",
       "/js/",
       "/laid-out-notice.css",
       "/landing-actions.js",
@@ -2936,16 +3137,19 @@
       "/media",
       "/merge-blocker",
       "/merge-queue",
+      "/mobile-assistant.css",
       "/mobile-shell.css",
       "/model-upgrades.css",
       "/next-in-stack",
       "/notes-board.css",
-      "/now-playing.css",
+      "/notification-inbox.css",
       "/offline-ticket-page.js",
       "/offline.html",
       "/orc-aliases.css",
       "/orchestrate.css",
+      "/pair-viewer.css",
       "/plan-page.css",
+      "/plugin-threads.css",
       "/pr-review",
       "/pr-round",
       "/project-home.css",
@@ -2963,23 +3167,31 @@
       "/qa-window.css",
       "/qa/[A-Za-z0-9][A-Za-z0-9_.-]*",
       "/question-set",
+      "/rail-about.css",
       "/ready-fanfare.wav",
+      "/ready-page.css",
       "/remote-url",
       "/review-recap",
       "/review-round-news",
       "/run-banner.css",
       "/run-content.css",
+      "/run-gallery.css",
       "/run-header.css",
+      "/run-prompts.css",
       "/run-sidebar.css",
       "/run-terminal.css",
       "/runs/",
       "/runs/%s/%s",
       "/runs/%s/pr-replies",
+      "/runs/%s/pr-reply-post",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/checkout/(.+)",
       "/screen-transitions.css",
+      "/search-filter-picker.css",
       "/settings.css",
       "/shell-base.css",
       "/shell-dialogs.css",
+      "/side-chat",
+      "/sidebar-batches.css",
       "/sidebar-footer.css",
       "/skills",
       "/skills.css",
@@ -2995,22 +3207,30 @@
       "/theme-creator.css",
       "/theme-kit/",
       "/theme-kit/([1-9][0-9]{0,3})/([\\w-]+\\.js)",
+      "/theme-page.css",
+      "/theme-prepaint.js",
       "/theme-preview.css",
       "/ticket-outbox.js",
       "/toast.css",
+      "/usage",
       "/vendor/",
       "/vendor/orc-ds.min.js",
       "/vendor/orc-ds.tokens.css",
+      "/walkthrough-chat",
+      "/watch/(self|[0-9a-f]{16})/[A-Za-z0-9][A-Za-z0-9_.-]{0,120}",
       "/waterfall",
       "/waterfall.css",
+      "/welcome.css",
       "/world.css",
       "/yeet-preview.html"
     ],
     "POST": [
       "/",
       "/api/agent-accounts/add",
+      "/api/agent-accounts/cancel-sign-in",
       "/api/agent-accounts/disconnect",
       "/api/agent-accounts/forget",
+      "/api/agent-accounts/install",
       "/api/agent-accounts/remove",
       "/api/agent-accounts/rename",
       "/api/agent-accounts/restore",
@@ -3022,26 +3242,31 @@
       "/api/chat-settings/dev-server",
       "/api/chat-settings/live-deployment",
       "/api/chat-settings/prefs",
+      "/api/chat-settings/project-choice",
+      "/api/chat-settings/rename-project",
       "/api/chat-settings/undo",
       "/api/config",
       "/api/demo/download",
       "/api/demo/open",
       "/api/demo/stop",
+      "/api/desktop-update/check",
+      "/api/desktop-update/install-now",
       "/api/desktop-update/install-release",
       "/api/devices/push-token",
-      "/api/devices/sign-out",
-      "/api/devices/sign-out-all",
       "/api/finder/reveal",
       "/api/gallery-gif",
       "/api/git-identity",
+      "/api/github-setup",
       "/api/harness-compat/check",
+      "/api/home/draft",
+      "/api/home/patterns",
       "/api/image/copy-gif",
       "/api/image/reveal",
       "/api/installer/open",
       "/api/integrations/github",
-      "/api/lan/",
       "/api/link/",
       "/api/merge-batch",
+      "/api/model-card-close",
       "/api/model-pin",
       "/api/model-upgrade",
       "/api/model-visibility",
@@ -3051,11 +3276,11 @@
       "/api/presence",
       "/api/priority-runs",
       "/api/private-plugins/download",
-      "/api/proactive-planning",
       "/api/project-add",
       "/api/project-clone",
       "/api/project-create",
       "/api/provider-usage/auto-reset",
+      "/api/provider-usage/celebration",
       "/api/provider-usage/excluded-window",
       "/api/provider-usage/manual-resets",
       "/api/provider-usage/open-limit-reset",
@@ -3073,8 +3298,10 @@
       "/api/servers/pin",
       "/api/servers/visibility",
       "/api/sidebar-settled",
+      "/api/sign-ins/check",
       "/api/sounds",
       "/api/storage/ack",
+      "/api/storage/audit",
       "/api/storage/clean",
       "/api/storage/measure",
       "/api/t3code-import",
@@ -3084,21 +3311,26 @@
       "/api/webhooks/test",
       "/delete",
       "/orchestrator",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-decision",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-fix",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/fix-main",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/manual-step",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/manual-step-secret",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/mcp",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/point-at-main",
-      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-proactive-use",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-addressed",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-update-dismissed",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/pr-updates-seen",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/read",
+      "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/reference(-sent)?",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/secret-request",
+      "/side-chat",
       "/swarm/board",
+      "/swarm/nudge",
       "/swarm/workers",
       "/swarm/workers/stop",
-      "/terminal-tab"
+      "/terminal-tab",
+      "/walkthrough-chat"
     ],
     "DELETE": [
       "/",

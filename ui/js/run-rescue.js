@@ -1,8 +1,9 @@
-import { esc, fileUrl } from './core.js';
+import { esc, fileUrl, runById } from './core.js';
 import { agentAccountNamesMap, agentAccountsMap, knownAgentLabel, ncAgentOptions } from './launch-options.js';
-import { canRescueRun, failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
+import { canRescueRun, failedFirstLaunch, isSettledSession, rescueExpectedOwner, rescueFailed, switchBlocker } from './run-rescue-state.js';
 export { canRescueRun, failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker };
 
+// What the Switch model or account row holds.
 export function rescueSectionHtml(run) {
   const meta = run.meta || {};
   if (!canRescueRun(meta)) return '';
@@ -12,17 +13,16 @@ export function rescueSectionHtml(run) {
   const agent = unstarted ? fallbackAgent : meta.harness;
   const agents = options.some(([id]) => id === agent) ? options : [...options, [agent, knownAgentLabel(agent)]];
   const operation = meta.sessionRescue;
-  const failed = operation?.state === 'failed' || meta.headlessTurn?.outcome === 'failed';
+  const failed = rescueFailed(meta);
   const message = operation?.state === 'failed' ? operation.error
     : failed ? 'The last turn failed. Continue with a fresh session below.'
       : operation?.state === 'started' ? 'The previous session is superseded. Messages go to the replacement.' : '';
   const history = (meta.sessionHistory || []).filter(row => row.state === 'superseded');
   const contextPath = operation?.checkpoint ? operation.checkpoint.replace(/checkpoint\.json$/, 'context.md') : '';
-  return `<fieldset class="settings-fieldset control-section"${failed || operation?.state === 'failed' ? ' data-lamp="error"' : ''}>
-    <legend class="settings-label"><h5 id="control-rescue-title" tabindex="-1">Switch model or account</h5></legend>
+  return `
     <p class="control-help">${unstarted
-      ? 'This run never started. Start it on another agent or account with the same brief and parent run.'
-      : 'Out of usage or stuck? Stop the old session and carry this run into a fresh one. Your branch, unfinished edits and decisions stay with the run.'}</p>
+      ? 'It keeps the same brief and parent run.'
+      : 'Your branch, unfinished edits and decisions stay with the run.'}</p>
     <form class="control-rescue" data-run-rescue>
       <div class="control-rescue-field"><span>Agent</span><orc-select name="agent" aria-label="Rescue agent">${agents.map(([id, label]) => `<option value="${esc(id)}"${agent === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</orc-select></div>
       <div class="control-rescue-field" data-rescue-account${agent !== 'claude' ? ' hidden' : ''}><span>${esc(knownAgentLabel(agent) || 'Agent')} account</span><orc-select name="claudeAccount" aria-label="Rescue account" disabled><option value="" selected>Loading accounts…</option></orc-select></div>
@@ -42,8 +42,7 @@ export function rescueSectionHtml(run) {
     </form>
     <p data-rescue-status class="control-status-line${failed ? ' control-error' : ''}" role="status" aria-live="polite">${esc(message || '')}</p>
     ${contextPath ? `<a href="${esc(fileUrl(run.id, contextPath))}" target="_blank" rel="noopener" data-text-stage data-text-title="Rescue context" data-text-path="${esc(contextPath)}" data-copy-label="Copy context">Read rescue context</a>` : ''}
-    ${history.length ? `<orc-accordion label="${history.length} superseded session${history.length === 1 ? '' : 's'}"><ul>${history.map(row => `<li>${esc(row.harness)} ${esc(row.agentAccount || row.claudeAccount || '')} <code>${esc(row.sessionId || row.codexThreadId || row.providerSessionId || 'unrecorded')}</code></li>`).join('')}</ul></orc-accordion>` : ''}
-  </fieldset>`;
+    ${history.length ? `<orc-accordion label="${history.length} superseded session${history.length === 1 ? '' : 's'}"><ul>${history.map(row => `<li>${esc(row.harness)} ${esc(row.agentAccount || row.claudeAccount || '')} <code>${esc(row.sessionId || row.codexThreadId || row.providerSessionId || 'unrecorded')}</code></li>`).join('')}</ul></orc-accordion>` : ''}`;
 }
 
 export async function bindRunRescue(run, root, refresh) {
@@ -101,7 +100,8 @@ export async function bindRunRescue(run, root, refresh) {
     event.preventDefault();
     if (busy || button.disabled) return;
     busy = true;
-    const meta = run.meta || {};
+    // The form can outlast the session it was drawn for.
+    const meta = (runById(run.id) || run).meta || {};
     const payload = { agent: agent.value, expectedOwner: rescueExpectedOwner(meta) };
     if (meta.sessionRescue?.token) payload.expectedGeneration = meta.sessionRescue.token;
     const model = form.elements.model.value.trim();

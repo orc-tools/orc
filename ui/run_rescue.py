@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 
 import claude_warm_worker
@@ -114,6 +115,15 @@ def owner(meta):
     harness = meta.get('harness') or ('claude' if meta.get('sessionId') else '')
     key = OWNER_KEYS.get(harness)
     return '%s:%s' % (harness, (meta.get(key) if key else None) or '')
+
+
+def still_owned(expected, meta):
+    """Whether ``meta`` still belongs to the session ``expected`` names. A Codex
+    session names its thread only once its first turn reports one, so an owner
+    read before that is the same session under the name it has since taken."""
+    live = owner(meta)
+    return expected == live or (
+        isinstance(expected, str) and expected.endswith(':') and live.startswith(expected))
 
 
 def _resolve_cwd(run, meta):
@@ -306,24 +316,199 @@ def validate_checkpoint(path):
         _verify_git_workspace(extra, part_folder)
 
 
-def require_no_detached_workers(run):
+# Claude keeps stdin open to this wrapper. When Claude exits the reader
+# sees EOF and stops the watcher group, even after the turn has replied.
+_WATCHER_SHELL = ('/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & '
+                  'stopper=$!; wait $watcher; kill $stopper sh /usr/bin/git ')
+_SYSTEM_GIT = ('/usr/bin/git', '/Applications/Xcode.app/Contents/Developer/usr/bin/git',
+               '/Library/Developer/CommandLineTools/usr/bin/git')
+_ALTERNATE_REFS = ("core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref "
+                   "--format='%(objectname)'; }; f")
+
+
+def _claude_git_watcher(pid, processes, detached):
+    """Recognize only a whole wrapper, stdin reader and Git watcher group."""
+    if len(detached) != 3:
+        return None
+    group = processes[detached[0]]['processGroup']
+    if group not in detached or processes[group]['parentPid'] != pid:
+        return None
+    members = {child for child, row in processes.items()
+               if row['processGroup'] == group and not row.get('zombie')}
+    if members != set(detached):
+        return None
+    wrapper = processes[group].get('command') or ''
+    if not wrapper.startswith(_WATCHER_SHELL):
+        return None
+    children = [processes[child] for child in detached if child != group]
+    if any(row['parentPid'] != group for row in children):
+        return None
+    commands = [row.get('command') for row in children]
+    if wrapper not in commands:
+        return None
+    commands.remove(wrapper)
+    # The system Git shim can exec Xcode's git. Match the options too, so
+    # text in an unrelated command cannot stand in for the watcher.
+    args = wrapper[len(_WATCHER_SHELL):]
+    if commands[0] not in (binary + ' ' + args for binary in _SYSTEM_GIT):
+        return None
+    options = args.replace(_ALTERNATE_REFS, 'core.alternateRefsCommand=')
+    if re.fullmatch(r'(?:-c [\w.-]+=\S* |--literal-pathspecs )*fsmonitor--daemon run', options):
+        return group
+    return None
+
+
+def _save_operation(run, operation):
+    """Persist sessionRescue against the latest meta.json state under lock."""
+    meta_path = run / 'meta.json'
+    with run_lifecycle.locked_run(run):
+        current = run_lifecycle.Snapshot(json.loads(meta_path.read_text()))
+        current['sessionRescue'] = operation
+        run_lifecycle.write_locked(meta_path, current, caller='session rescue')
+
+
+def _track_processes(table, identities, groups, *, turn_group=None, cleanup=None):
+    roots = {**identities, **cleanup} if cleanup else identities
+    leaders = {**groups, turn_group: None} if turn_group is not None and not cleanup else groups
+    live, complete = headless_session.switch_processes(table, roots, leaders)
+    headless_session.remember_starts(identities, live)
+    detached = {table[pid][1] for pid in live} - {turn_group}
+    headless_session.remember_starts(groups, {
+        group: (headless_session.EXITED_LEADER
+                if groups.get(group) == headless_session.EXITED_LEADER
+                else (table[group][2] if group in table else headless_session.EXITED_LEADER))
+        for group in detached
+    })
+    if not complete:
+        raise RescueError('Could not verify background process sessions. Retry before switching.')
+    return live
+
+
+def _pending_processes(identities, groups=None):
+    """Follow surviving work across polls, including children that later detach."""
+    table = headless_session._process_table()
+    if table is headless_session._UNKNOWN:
+        raise RescueError('Could not verify that background processes stopped. Retry before switching.')
+    if groups is None:
+        groups = {}
+    return bool(_track_processes(table, identities, groups))
+
+
+def _wait_for_exit(identities, groups=None):
+    deadline = time.monotonic() + headless_session.FORCE_GRACE_SECONDS
+    while (identities or groups) and _pending_processes(identities, groups):
+        if time.monotonic() >= deadline:
+            raise RescueError('The old session still has background processes. Retry before switching.')
+        time.sleep(.05)
+
+
+def _require_no_detached_workers(run, operation=None):
+    """Refuse separate work and retain the turn members and group seen before Stop."""
     state = headless_session._read_state(run)
-    if not state or not headless_session._turn_process_alive(state):
-        return
+    if not state:
+        return {}, {}, {}, None
+    if operation is None:
+        operation = {}
+    commands = headless_session._saved_processes(operation, 'waitingCommands', allow_unknown=True)
+    groups = headless_session._saved_processes(operation, 'waitingGroups', allow_unknown=True)
+    operation['waitingCommands'] = commands
+    operation['waitingGroups'] = groups
+    if not headless_session._turn_process_alive(state):
+        # Stop may still own children after the leader exits. Its locked
+        # check verifies their group and start times before resuming cleanup.
+        members = headless_session._saved_processes(state, 'cleanupMembers')
+        if members:
+            table = headless_session._process_table()
+            if table is headless_session._UNKNOWN:
+                raise RescueError('Could not verify the unfinished Stop. Retry before switching.')
+            pid = state['pid']
+            if pid in commands:
+                members.setdefault(pid, commands[pid])
+            live = _track_processes(table, commands, groups, turn_group=pid, cleanup=members)
+            headless_session.remember_starts(members, {child: commands[child] for child in live
+                                                       if table[child][1] == pid})
+            return {}, {}, members, pid
+        return {}, {}, members, None
     processes = run_session.process_group_snapshot()
     if not processes or state['pid'] not in processes:
         raise RescueError('Could not inspect the old worker process tree. Retry before switching.')
-    descendants = {state['pid']}
-    while True:
-        children = {pid for pid, row in processes.items() if row['parentPid'] in descendants}
-        if children.issubset(descendants):
-            break
-        descendants.update(children)
     group = processes[state['pid']]['processGroup']
-    detached = sorted(pid for pid in descendants if processes[pid]['processGroup'] != group)
+    table = {pid: (row['parentPid'], row['processGroup'], row.get('startedAt'), row.get('zombie', False))
+             for pid, row in processes.items()}
+    # A previous refusal may be the last time a shell was attached to
+    # Claude. Follow its children on every retry, even if Stop is refused.
+    live = _track_processes(table, commands, groups, turn_group=group)
+    members = {pid: commands[pid] for pid in live if table[pid][1] == group}
+    detached = sorted(live.keys() - members.keys())
+    if detached and state.get('harness') == 'claude':
+        watcher = _claude_git_watcher(state['pid'], processes, detached)
+        if watcher is not None:
+            starts = {pid: processes[pid].get('startedAt') for pid in detached}
+            if None not in starts.values():
+                return starts, {watcher: starts[watcher]}, members, group
     if detached:
         raise RescueError('Stop the old session\'s detached background commands before rescuing. Process IDs: '
                           + ', '.join(map(str, detached)))
+    return {}, {}, members, group
+
+
+def require_no_detached_workers(run, operation=None):
+    """Refuse separate work and retain the turn members seen before Stop."""
+    allowed, watcher_groups, members, _turn_group = _require_no_detached_workers(run, operation)
+    return allowed, watcher_groups, members
+
+
+def _stop_for_switch(run, meta, operation):
+    commands = headless_session._saved_processes(operation, 'waitingCommands', allow_unknown=True)
+    groups = headless_session._saved_processes(operation, 'waitingGroups', allow_unknown=True)
+    operation.update(waitingCommands=commands, waitingGroups=groups)
+    allowed, watcher_groups, members, turn_group = _require_no_detached_workers(run, operation)
+    commands = operation['waitingCommands']
+    groups = operation['waitingGroups']
+    turn_groups = {turn_group} if turn_group is not None else set()
+
+    # Wait for the turn and its verified watcher after Stop closes stdin.
+    for pid in allowed.keys() | members.keys():
+        commands.pop(pid, None)
+    saved_groups = {
+        group: groups.pop(group)
+        for group in watcher_groups.keys() | members.keys() | turn_groups
+        if group in groups
+    }
+    try:
+        _wait_for_exit(commands, groups)
+        commands.clear()
+        groups.clear()
+    finally:
+        commands.update(members)
+        commands.update(allowed)
+        headless_session.remember_starts(groups, saved_groups)
+        groups.update(watcher_groups)
+
+    def save_idle_group(pid, observed, leader_start=headless_session.EXITED_LEADER):
+        headless_session.remember_starts(commands, observed)
+        start = observed.get(pid)
+        if not headless_session._is_start_time(start):
+            start = leader_start
+        headless_session.remember_starts(groups, {pid: start})
+        _save_operation(run, operation)
+
+    if commands:
+        _save_operation(run, operation)
+    report = {}
+    result = headless_session.interrupt(run, allowed_commands=allowed, switch_members=members,
+                                        report=report, before_retire=save_idle_group)
+    headless_session.remember_starts(commands, report.get('switchMembers', {}))
+    headless_session.remember_starts(groups, report.get('switchGroups', {}))
+    if result not in ('stopped', 'idle'):
+        if unexpected := report.get('unexpectedCommands'):
+            headless_session.remember_starts(commands, unexpected)
+            headless_session.remember_starts(groups, report['unexpectedGroups'])
+            raise RescueError('A background command started during the switch. Let it finish and retry.')
+        raise RescueError('The old worker did not stop. No replacement was launched.')
+    _wait_for_exit(commands, groups)
+    operation.pop('waitingCommands')
+    operation.pop('waitingGroups')
 
 
 def _initial_prompt(run, items):
@@ -647,14 +832,14 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, exp
         raise RescueError('Unknown Claude account.' if agent == 'claude'
                           else f'Unknown {harnesses.label(agent)} account.')
     with follow_up_queue.lock(run), headless_session.control_lock(run):
-        meta = run_lifecycle.Snapshot(json.loads((run / 'meta.json').read_text()))
+        meta = session_identity.recovered_snapshot(json.loads((run / 'meta.json').read_text()), str(run))
         source_harness = meta.get('harness') or ('claude' if meta.get('sessionId') else None)
         if source_harness and not harnesses.known(source_harness):
             raise RescueError('Unknown run harness: %s' % source_harness)
-        old_module = harnesses.get(source_harness) if source_harness else None
+        old_module = harnesses.reader(source_harness) if source_harness else None
         old_rescue = meta.get('sessionRescue') or {}
-        if expected_owner != owner(meta) or expected_generation != old_rescue.get('token'):
-            raise RescueError('The session changed. Refresh Run Control before rescuing again.')
+        if not still_owned(expected_owner, meta) or expected_generation != old_rescue.get('token'):
+            raise RescueError('The session changed since this page loaded. Check the latest messages, then try again.')
         if meta.get('remote') is True:
             raise RescueError('Remote runs cannot switch models from this computer.')
         if meta.get('route') == 'orchestration-worker':
@@ -697,18 +882,21 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, exp
         token = secrets.token_hex(12)
         operation = {'token': token, 'state': 'stopping', 'agent': agent,
                      'startedAt': headless_session._now_iso()}
+        if was_headless:
+            for key in ('waitingCommands', 'waitingGroups'):
+                normalized = headless_session._saved_processes(old_rescue, key, allow_unknown=True)
+                if normalized:
+                    operation[key] = normalized
         meta['sessionRescue'] = operation
         run_lifecycle.write_meta(run / 'meta.json', meta, caller='session rescue')
         try:
             if was_headless:
-                require_no_detached_workers(run)
-                if headless_session.interrupt(run) not in ('stopped', 'idle'):
-                    raise RescueError('The old worker did not stop. No replacement was launched.')
+                _stop_for_switch(run, meta, operation)
             else:
                 _stop_legacy_session(run, previous)
             # A killed worker may have written metadata while Stop was in flight.
             meta = run_lifecycle.Snapshot(json.loads((run / 'meta.json').read_text()))
-            if owner(meta) != owner(previous):
+            if not still_owned(owner(previous), meta):
                 raise RescueError('The run changed while stopping. Inspect it before retrying.')
             if (meta.get('mergeConflict') or meta.get('mergeOperation')
                     or meta.get('deliveryOperation')
@@ -863,8 +1051,6 @@ def rescue(run_dir, *, agent, extra_args, claude_account=None, account=None, exp
             return {'state': 'started', 'token': token, 'checkpoint': relative,
                     'turnStarted': should_start_turn, 'switchedTo': switched_to}
         except (OSError, ValueError, subprocess.TimeoutExpired, headless_session.HeadlessError) as exc:
-            current = run_lifecycle.Snapshot(json.loads((run / 'meta.json').read_text()))
             operation.update(state='failed', error=str(exc)[:500])
-            current['sessionRescue'] = operation
-            run_lifecycle.write_meta(run / 'meta.json', current, caller='session rescue')
+            _save_operation(run, operation)
             raise RescueError(str(exc)) from exc

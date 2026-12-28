@@ -18,6 +18,7 @@ import { filePathParts as diffPathParts, mediaKind } from './chat-timeline.js';
 import { mediaUrl } from './assets-state.js';
 import { clipPlayback, onClipChange, stopClips } from './clip-player.js';
 import { $, announce, esc, fileUrl, submitChord } from './core.js';
+import { forgetUndoGroup, offerUndo } from './undo-history.js';
 // ---------- Diff view (@pierre/diffs) ----------
 // diff.patch is parsed and painted by @pierre/diffs, vendored as
 // ui/vendor/orc-diffs.min.js and imported the first time the diff panel
@@ -105,7 +106,10 @@ function diffFileModel(fileDiff) {
 // bundles nobody reads line by line (T3 Code files the same names as
 // generated), and files big enough that highlighting them stalls the panel.
 // A long line alone never defers a file; the library leaves lines over 1,000
-// characters unhighlighted by itself.
+// characters unhighlighted by itself. A repository names its own generated
+// files in .gitattributes, and the panel's patch marks those (panel_patch in
+// ui/run_diff.py) with a line under the section's first.
+const DIFF_GENERATED_MARK = 'Orc-Generated\n';
 const DIFF_GENERATED = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Gemfile\.lock|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|Package\.resolved|go\.sum)$|\.min\.(?:js|mjs|css)$|\.(?:js|css)\.map$/;
 const DIFF_DEFER_LINES = 1500;
 const DIFF_DEFER_CHARS = 256 * 1024;
@@ -121,7 +125,7 @@ function diffTrimmedLineLength(raw) {
 }
 
 function diffDeferReason(file) {
-  if (DIFF_GENERATED.test(file.newPath)) return 'generated';
+  if (file.generated || DIFF_GENERATED.test(file.newPath)) return 'generated';
   const fd = file.fileDiff;
   if (fd && Array.isArray(fd.hunks)) {
     let lines = 0;
@@ -176,6 +180,13 @@ function diffEnsureFileDiff(api, file) {
   return null;
 }
 
+// A section without its generated mark, which the diff library cannot read.
+function diffTakeGeneratedMark(section) {
+  const at = section.indexOf('\n') + 1;
+  const generated = at > 0 && section.startsWith(DIFF_GENERATED_MARK, at);
+  return { generated, section: generated ? section.slice(0, at) + section.slice(at + DIFF_GENERATED_MARK.length) : section };
+}
+
 // Scans huge or generated `diff --git` sections without allocating per-line
 // strings when the card will wait behind "Load diff"; full patch parsing runs
 // on demand via diffEnsureFileDiff if the user loads or comments on the file.
@@ -188,7 +199,8 @@ function diffTryFastDeferredSection(text, start, end, loadedPaths) {
   if (!headMatch) return null;
   let oldPath = headMatch[1];
   let newPath = headMatch[2];
-  const generatedHint = DIFF_GENERATED.test(newPath);
+  const marked = text.startsWith(DIFF_GENERATED_MARK, firstNl + 1);
+  const generatedHint = marked || DIFF_GENERATED.test(newPath);
   if (!generatedHint && end - start < DIFF_FAST_SCAN_MIN_CHARS) return null;
 
   let status = 'modified';
@@ -241,11 +253,11 @@ function diffTryFastDeferredSection(text, start, end, loadedPaths) {
     pos = nl + 1;
   }
   if (lines === 0) return null;
-  const defer = DIFF_GENERATED.test(newPath) ? 'generated'
+  const defer = marked || DIFF_GENERATED.test(newPath) ? 'generated'
     : (lines > DIFF_DEFER_LINES || chars > DIFF_DEFER_CHARS ? 'large' : null);
   if (!defer) return null;
 
-  const rawPatch = text.slice(start, end);
+  const rawPatch = diffTakeGeneratedMark(text.slice(start, end)).section;
   let builtHunks = null;
   const file = {
     fileDiff: null,
@@ -315,7 +327,8 @@ function parseDiffPatch(api, text) {
     const end = next === -1 ? text.length : next + 1;
     const note = diffSectionNote(text, pos, end);
     const fast = note ? null : diffTryFastDeferredSection(text, pos, end, diffLoadedPaths);
-    if (note || fast) {
+    const { generated, section } = diffTakeGeneratedMark(fast ? '' : text.slice(pos, end));
+    if (note || fast || generated) {
       if (batchStart !== -1) {
         pushBatch(text.slice(batchStart, batchEnd));
         batchStart = -1;
@@ -323,10 +336,10 @@ function parseDiffPatch(api, text) {
       if (fast) {
         files.push(fast);
       } else {
-        // Parsed alone, so the note lands on this file and no other.
+        // Parsed alone, so the note or mark lands on this file and no other.
         const first = files.length;
-        pushBatch(text.slice(pos, end).replace(DIFF_OMITTED_LINE, ''));
-        for (const file of files.slice(first)) Object.assign(file, note);
+        pushBatch(section.replace(DIFF_OMITTED_LINE, ''));
+        for (const file of files.slice(first)) Object.assign(file, note, generated && { generated, defer: 'generated' });
       }
     } else {
       if (batchStart === -1) batchStart = pos;
@@ -400,39 +413,38 @@ const DIFF_CHIP = { added: ['Added', 'green'], deleted: ['Deleted', 'red'], rena
 let diffCollapsedPaths = new Set();
 // paths of deferred files the user loaded, kept across repaints the same way
 let diffLoadedPaths = new Set();
-let diffReviewState = { runId: null, comments: [], body: '', open: false, anchor: null };
 // The comment being written, kept with the review: { kind: 'line', targets,
 // quote, text } or { kind: 'file', path, text }. A box the panel redraws or
 // a run left behind keeps it; Cancel, Comment now, or starting another
 // comment puts it away.
-let diffWriting = null;
+let diffReviewState = { runId: null, comments: [], body: '', open: false, anchor: null, writing: null };
 // A review's unsent words come back after a reload (ui/js/session-draft.js):
 // its pending comments, its overall comment, and the comment being written.
 const diffReviewDraftKey = runId => `orcDiffReview:${runId}`;
-function diffSaveReview() {
-  const { runId, comments, body, open } = diffReviewState;
+function diffSaveReview(review = diffReviewState) {
+  const { runId, comments, body, open } = review;
   if (!runId) return;
-  const writing = diffWriting?.text?.trim() ? diffWriting : null;
+  const writing = review.writing?.text?.trim() ? review.writing : null;
   saveSessionDraft(diffReviewDraftKey(runId), comments.length || body.trim() || writing
     ? { comments, body, open, ...(writing ? { writing } : {}) } : null);
 }
 function diffReadReview(runId) {
   const saved = readSessionDraft(diffReviewDraftKey(runId)) || {};
-  diffWriting = saved.writing?.kind === 'line' || saved.writing?.kind === 'file' ? saved.writing : null;
   return {
     runId, anchor: null, open: saved.open === true,
+    writing: saved.writing?.kind === 'line' || saved.writing?.kind === 'file' ? saved.writing : null,
     comments: Array.isArray(saved.comments) ? saved.comments : [],
     body: typeof saved.body === 'string' ? saved.body : '',
   };
 }
 function diffWrite(writing) {
-  diffWriting = writing?.text ? writing : null;
+  diffReviewState.writing = writing?.text ? writing : null;
   diffSaveReview();
 }
 // Opens the comment a reload put away on its lines or file again, once the
 // patch is drawn. One on a file not drawn now waits for a later draw.
 function diffReopenWriting(c) {
-  const writing = diffWriting;
+  const { writing } = diffReviewState;
   if (!writing || diffComposer || c.querySelector('.diff-file-comment-composer')) return;
   if (writing.kind === 'line') {
     const file = diffActiveFiles.find(candidate => candidate.newPath === writing.targets?.[0]?.path);
@@ -451,7 +463,6 @@ let diffActiveRunId = null;
 let diffActiveScope = 'turn';
 let diffViewedState = { viewed: {}, updated: new Set() };
 let diffJumpOpen = false;
-let diffJumpQuery = '';
 let diffJumpActiveIdx = 0;
 let diffJumpCurrentPath = null;
 let diffJumpOutsideBound = false;
@@ -728,6 +739,45 @@ function diffTargetsForRange(file, range) {
 }
 // END TESTABLE: library range
 
+const diffReviewToggleHtml = () => `Start review${diffReviewState.comments.length ? ` <span class="diff-review-count">(${diffReviewState.comments.length})</span>` : ''}`;
+
+function diffRedrawReview(c) {
+  diffSaveReview();
+  const panel = c.querySelector('.diff-review-panel');
+  if (!panel) return;
+  panel.outerHTML = diffReviewPanelHtml();
+  const toggle = c.querySelector('.diff-review-toggle');
+  if (toggle) {
+    toggle.innerHTML = diffReviewToggleHtml();
+    toggle.setAttribute('aria-expanded', String(diffReviewState.open));
+  }
+  diffBindReview(c, diffActiveFiles);
+}
+
+const diffReviewUndo = runId => `diff-review:${runId}`;
+let diffRemovals = 0;
+const diffSending = new Map();
+function diffRemoveComment(c, index) {
+  const { runId } = diffReviewState;
+  const comment = diffReviewState.comments[index];
+  const place = () => diffReviewState.comments.findIndex(other => JSON.stringify(other) === JSON.stringify(comment));
+  // A review on its way has its comments already, so none comes back until then.
+  const here = () => diffReviewState.runId === runId && !diffSending.has(runId);
+  const remove = () => {
+    diffReviewState.comments.splice(place(), 1);
+    diffRedrawReview(c);
+  };
+  diffReviewState.open = true;
+  remove();
+  offerUndo({ key: `${diffReviewUndo(runId)}:${++diffRemovals}`, group: diffReviewUndo(runId),
+    title: 'Removed a review comment', back: 'The review comment is back', stands: here,
+    undo: () => {
+      diffReviewState.comments.splice(Math.min(index, diffReviewState.comments.length), 0, comment);
+      diffRedrawReview(c);
+    },
+    canRedo: () => here() && place() >= 0, redo: remove });
+}
+
 function diffReviewPanelHtml() {
   const comments = diffReviewState.comments.map((comment, index) =>
     `<div class="diff-review-item"><span class="diff-review-item-text">` +
@@ -759,6 +809,70 @@ async function diffPostReview(payload) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(detail.error || `Could not send review (${response.status}).`);
   }
+  // Sending can outlast the panel or a trip to another run. Only consume
+  // what was sent, in the draft belonging to the original run.
+  return diffReviewState.runId === runId ? diffReviewState : diffReadReview(runId);
+}
+
+// A user may already be writing in Chat when the send completes.
+function diffReturnFocus(button) {
+  return button.isConnected && (document.activeElement === document.body ||
+    button.closest('.diff-comment-composer, .diff-review-panel')?.contains(document.activeElement));
+}
+
+// A panel rebuilt on the way back to a run gets new buttons, not a new
+// opportunity to send the same review. Different lines and files stay usable.
+function diffBindSend(box, comment, send) {
+  const { runId } = diffReviewState;
+  const key = comment ? JSON.stringify([runId, comment.path, comment.side, comment.startLine, comment.endLine]) : runId;
+  const button = box.querySelector('[data-review-send], [data-comment-send], [data-file-comment-send]');
+  const error = box.querySelector('[role="alert"]');
+  const label = button.textContent;
+  const pending = () => {
+    diffSending.set(key, { button, error });
+    button.disabled = true; button.textContent = 'Sending…';
+  };
+  if (diffSending.has(key)) pending();
+  submitChord(box.querySelector('textarea'), () => button, true);
+  button.addEventListener('click', async () => {
+    if (diffSending.has(key)) return;
+    error.textContent = '';
+    pending();
+    try {
+      await send(button);
+    } catch (err) {
+      const current = diffSending.get(key);
+      current.error.textContent = err.message || 'Could not send review. Try again.';
+      if (document.activeElement === document.body && current.button.isConnected) current.error.focus();
+    } finally {
+      const current = diffSending.get(key);
+      diffSending.delete(key);
+      current.button.disabled = false; current.button.textContent = label;
+    }
+  });
+}
+
+function diffBindComment(composer, comment) {
+  diffBindSend(composer, comment, async button => {
+    comment.body = composer.querySelector('textarea').value.trim();
+    if (!comment.body) throw new Error('Write a comment first.');
+    const { writing } = diffReviewState;
+    const review = await diffPostReview({ body: '', comments: [comment] });
+    if (JSON.stringify(review.writing) === JSON.stringify(writing)) {
+      review.writing = null;
+      diffSaveReview(review);
+      if (review === diffReviewState) {
+        const focus = diffReturnFocus(button);
+        if (comment.scope === 'file') {
+          const composer = $('run-diff').querySelector('.diff-file-comment-composer');
+          const trigger = composer?.closest('.diff-file')?.querySelector('.diff-file-comment');
+          composer?.remove();
+          if (focus) trigger?.focus();
+        } else diffCloseComposer(focus);
+      }
+    }
+    announce(comment.scope === 'file' ? 'File comment sent to agent' : 'Comment sent to agent');
+  });
 }
 
 function diffToggleFileViewed(c, card, path) {
@@ -985,8 +1099,7 @@ function diffRenderComposer(c, files, file, { targets, quote }) {
     `<div class="diff-comment-actions"><button type="button" data-comment-cancel>Cancel</button>` +
     `<orc-button data-comment-send variant="primary" size="compact">Comment now</orc-button></div>` +
     `</div>`;
-  const textarea = composer.querySelector('textarea'), error = composer.querySelector('[role="alert"]');
-  const setError = message => { error.textContent = message; if (message) error.focus?.(); };
+  const textarea = composer.querySelector('textarea');
   // The library draws the box again on its own renders; the words go with it.
   const mine = () => diffComposer && diffComposer.targets === targets;
   if (mine()) textarea.value = diffComposer.text || '';
@@ -995,19 +1108,8 @@ function diffRenderComposer(c, files, file, { targets, quote }) {
     diffComposer.text = textarea.value;
     diffWrite({ kind: 'line', targets, quote, text: textarea.value });
   });
-  submitChord(textarea, () => composer.querySelector('[data-comment-send]'), true);
   composer.querySelector('[data-comment-cancel]').addEventListener('click', () => { diffCloseComposer(true); diffWrite(null); });
-  composer.querySelector('[data-comment-send]').addEventListener('click', async event => {
-    const direct = diffCommentFromTargets(targets, textarea.value, quote);
-    if (!direct.body) return setError('Write a comment first.');
-    const button = event.currentTarget; button.disabled = true; button.textContent = 'Sending…'; setError('');
-    try {
-      await diffPostReview({ body: '', comments: [direct] });
-      diffCloseComposer(true); diffWrite(null); announce('Comment sent to agent');
-    } catch (err) {
-      setError(err.message || 'Could not send comment. Try again.'); button.disabled = false; button.textContent = 'Comment now';
-    }
-  });
+  diffBindComment(composer, comment);
   if (diffComposer && diffComposer.targets === targets) diffComposer.element = composer;
   return composer;
 }
@@ -1121,10 +1223,6 @@ let diffsApi = null;
 function diffBindReview(c, files) {
   const panel = c.querySelector('.diff-review-panel');
   const toolbarToggle = c.querySelector('.diff-review-toggle');
-  const refreshPanelCount = () => {
-    if (toolbarToggle) toolbarToggle.innerHTML = `Start review${diffReviewState.comments.length ? ` <span class="diff-review-count">(${diffReviewState.comments.length})</span>` : ''}`;
-  };
-  const setError = (node, message) => { node.textContent = message; if (message) node.focus?.(); };
 
   if (toolbarToggle && !toolbarToggle.dataset.reviewBound) {
     toolbarToggle.dataset.reviewBound = 'true';
@@ -1142,7 +1240,6 @@ function diffBindReview(c, files) {
     panel.dataset.reviewBound = 'true';
     const reviewBody = panel.querySelector('.diff-review-body');
     reviewBody?.addEventListener('input', event => { diffReviewState.body = event.target.value; diffSaveReview(); });
-    if (reviewBody) submitChord(reviewBody, () => panel.querySelector('[data-review-send]'), true);
     const closeReview = () => {
       diffReviewState.open = false; panel.hidden = true; toolbarToggle?.setAttribute('aria-expanded', 'false'); toolbarToggle?.focus();
       diffSaveReview();
@@ -1152,31 +1249,23 @@ function diffBindReview(c, files) {
     // floating popover: Escape dismisses while focus is inside it
     panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); closeReview(); } });
     panel.querySelectorAll('[data-review-remove]').forEach(button => button.addEventListener('click', () => {
-      const index = +button.dataset.reviewRemove;
-      diffReviewState.comments.splice(index, 1);
-      diffReviewState.open = true;
-      diffSaveReview();
-      const replacement = document.createElement('div'); replacement.innerHTML = diffReviewPanelHtml();
-      panel.replaceWith(replacement.firstElementChild);
-      refreshPanelCount(); diffBindReview(c, diffActiveFiles);
+      diffRemoveComment(c, +button.dataset.reviewRemove);
       c.querySelector('.diff-review-body')?.focus();
     }));
-    panel.querySelector('[data-review-send]')?.addEventListener('click', async event => {
-      const button = event.currentTarget, error = c.querySelector('#diff-review-error');
-      diffReviewState.body = panel.querySelector('.diff-review-body').value;
-      if (!diffReviewState.body.trim() && !diffReviewState.comments.length) return setError(error, 'Write an overall comment or add a line comment first.');
-      button.disabled = true; button.textContent = 'Sending…'; setError(error, '');
-      try {
-        await diffPostReview({ body: diffReviewState.body.trim(), comments: diffReviewState.comments });
-        diffReviewState.comments = []; diffReviewState.body = ''; diffReviewState.open = false;
-        diffSaveReview();
-        const replacement = document.createElement('div'); replacement.innerHTML = diffReviewPanelHtml();
-        panel.replaceWith(replacement.firstElementChild);
-        toolbarToggle?.setAttribute('aria-expanded', 'false'); refreshPanelCount(); diffBindReview(c, diffActiveFiles);
-        announce('Review sent to agent'); toolbarToggle?.focus();
-      } catch (err) {
-        setError(error, err.message || 'Could not send review. Try again.'); button.disabled = false; button.textContent = 'Send to agent';
-      }
+    diffBindSend(panel, null, async button => {
+      const { runId, body, comments } = diffReviewState;
+      if (!body.trim() && !comments.length) throw new Error('Write an overall comment or add a line comment first.');
+      const review = await diffPostReview({ body: body.trim(), comments });
+      const unchanged = review.body === body;
+      review.comments = [];
+      if (unchanged) { review.body = ''; review.open = false; }
+      forgetUndoGroup(diffReviewUndo(runId));
+      if (review === diffReviewState && (unchanged || comments.length)) {
+        const focus = unchanged && diffReturnFocus(button);
+        diffRedrawReview(c);
+        if (focus) toolbarToggle?.focus();
+      } else diffSaveReview(review);
+      announce('Review sent to agent');
     });
   }
 
@@ -1203,26 +1292,15 @@ function diffBindReview(c, files) {
         `<orc-button data-file-comment-send variant="primary" size="compact">Comment now</orc-button></div></div>`;
       details.querySelector('.diff-file-head').after(composer);
       const textarea = composer.querySelector('textarea');
-      const error = composer.querySelector('[role="alert"]');
       // A comment on this file a reload put away comes back in its box.
-      if (diffWriting?.kind === 'file' && diffWriting.path === file.newPath) textarea.value = diffWriting.text;
+      const { writing } = diffReviewState;
+      if (writing?.kind === 'file' && writing.path === file.newPath) textarea.value = writing.text;
       diffWrite({ kind: 'file', path: file.newPath, text: textarea.value });
       textarea.addEventListener('input', () => diffWrite({ kind: 'file', path: file.newPath, text: textarea.value }));
       textarea.focus();
-      submitChord(textarea, () => composer.querySelector('[data-file-comment-send]'), true);
       const close = () => { composer.remove(); diffWrite(null); button.focus(); };
       composer.querySelector('[data-file-comment-cancel]').addEventListener('click', close);
-      composer.querySelector('[data-file-comment-send]').addEventListener('click', async event => {
-        comment.body = textarea.value.trim();
-        if (!comment.body) return setError(error, 'Write a comment first.');
-        const action = event.currentTarget; action.disabled = true; action.textContent = 'Sending…'; setError(error, '');
-        try {
-          await diffPostReview({ body: '', comments: [comment] });
-          close(); announce('File comment sent to agent');
-        } catch (err) {
-          setError(error, err.message || 'Could not send comment. Try again.'); action.disabled = false; action.textContent = 'Comment now';
-        }
-      });
+      diffBindComment(composer, comment);
     });
   });
 
@@ -1495,11 +1573,11 @@ function diffViewedButtonHtml(f, isViewed) {
 
 function diffSyncCardViewed(card, path) {
   const head = card.querySelector('.diff-file-head');
-  const meta = head?.querySelector('.diff-file-meta');
+  const chips = head?.querySelector('.diff-file-chips');
   const existingChip = head?.querySelector('.diff-updated-chip');
   const isUpdated = diffViewedState.updated.has(path);
-  if (isUpdated && !existingChip && meta) {
-    meta.insertAdjacentHTML('beforebegin', '<span class="diff-updated-chip">Updated</span>');
+  if (isUpdated && !existingChip && chips) {
+    chips.insertAdjacentHTML('beforeend', '<span class="diff-updated-chip">Updated</span>');
   } else if (!isUpdated && existingChip) {
     existingChip.remove();
   }
@@ -1514,17 +1592,30 @@ function diffSyncCardViewed(card, path) {
 function diffSyncViewedTally(c, files) {
   const tally = c.querySelector('#run-diff-viewed');
   if (!tally) return;
-  const { label } = diffViewedSummary(files, diffViewedState.viewed);
-  tally.textContent = label;
-  tally.hidden = !label;
+  const { label, viewedCount, totalCount } = diffViewedSummary(files, diffViewedState.viewed);
+  tally.hidden = false;
+  tally.classList.toggle('is-empty', !label);
+  tally.disabled = viewedCount === totalCount;
+  tally.title = tally.disabled ? 'All files viewed' : 'Jump to next unviewed file';
+  tally.setAttribute('aria-label', `${label}. ${tally.title}`);
+  const count = `<span class="diff-viewed-number" style="width:${String(totalCount).length}ch">${viewedCount}</span>`;
+  tally.innerHTML = `<span>${count}/${totalCount}<span class="diff-viewed-word"> viewed</span></span>` + (tally.disabled ? VIEWED_CHECK_ICON
+    : '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12m-5-5 5 5 5-5"/></svg>');
 }
 
 function diffDetectCurrentPath(c) {
   const body = c.querySelector('#run-diff-body');
   if (!body) return diffActiveFiles[0]?.newPath || null;
-  const bodyTop = body.getBoundingClientRect().top;
-  const cards = [...body.querySelectorAll(':scope > .diff-files > .diff-file')];
-  const visible = cards.find(card => card.getBoundingClientRect().bottom > bodyTop + 8);
+  const { top, bottom } = body.getBoundingClientRect();
+  const inView = card => {
+    const rect = card.getBoundingClientRect();
+    return rect.bottom > top + 8 && rect.top < bottom;
+  };
+  // A short diff can't scroll the last jump to the top. Follow its focus
+  // until the reader scrolls it out of view.
+  const focused = body.querySelector('.diff-file:focus-within');
+  if (focused && inView(focused)) return focused.dataset.path;
+  const visible = [...body.querySelectorAll(':scope > .diff-files > .diff-file')].find(inView);
   return visible?.dataset.path || diffActiveFiles[0]?.newPath || null;
 }
 
@@ -1548,22 +1639,36 @@ function diffSyncJumpActiveRow(c, { scroll = true } = {}) {
   if (scroll) activeRow?.scrollIntoView({ block: 'nearest' });
 }
 
-function diffRenderJumpList(c) {
+function diffRenderJumpList(c, { reset = false } = {}) {
   const list = c.querySelector('#diff-jump-list');
   const empty = c.querySelector('#diff-jump-empty');
   const filter = c.querySelector('#diff-jump-filter');
-  if (!list || !empty) return;
-  const matches = diffFilterJumpFiles(diffActiveFiles, diffJumpQuery);
+  const only = c.querySelector('#diff-jump-unviewed');
+  if (!list || !empty || !filter || !only) return;
+  const query = filter.value.trim();
+  const files = diffFilterJumpFiles(diffActiveFiles, query);
+  const unviewed = files.filter(file => !diffViewedState.viewed[file.newPath]);
+  only.parentElement.hidden = !only.checked && !diffActiveFiles.some(file => diffViewedState.viewed[file.newPath]);
+  only.nextElementSibling.textContent = `Unviewed (${unviewed.length})`;
+  const matches = only.checked ? unviewed : files;
+  const rowFocused = list.contains(document.activeElement);
   if (!matches.length) {
     list.innerHTML = '';
     list.hidden = true;
     empty.hidden = false;
-    empty.textContent = diffJumpQuery.trim() ? `No files match “${diffJumpQuery.trim()}”.` : 'No changed files.';
-    filter?.removeAttribute('aria-activedescendant');
+    empty.textContent = query
+      ? `No ${only.checked ? 'unviewed ' : ''}files match “${query}”.`
+      : only.checked ? 'All files viewed.' : 'No changed files.';
+    filter.removeAttribute('aria-activedescendant');
+    if (rowFocused) filter.focus();
     return;
   }
   empty.hidden = true;
   list.hidden = false;
+  if (!reset) {
+    const path = list.querySelector('.is-active')?.dataset.jumpPath;
+    diffJumpActiveIdx = matches.findIndex(file => file.newPath === path);
+  }
   if (diffJumpActiveIdx >= matches.length || diffJumpActiveIdx < 0) diffJumpActiveIdx = 0;
   list.innerHTML = matches.map((file, idx) => {
     const isViewed = Boolean(diffViewedState.viewed[file.newPath]);
@@ -1581,10 +1686,13 @@ function diffRenderJumpList(c) {
       `data-jump-path="${esc(file.newPath)}" data-jump-index="${idx}"${isCurrent ? ' aria-current="true"' : ''}>` +
       `<span class="diff-jump-mark${isViewed ? ' is-done' : ''}" aria-hidden="true">${isViewed ? VIEWED_CHECK_ICON : JUMP_PENDING_ICON}</span>` +
       `<span class="sr-only">${isViewed ? 'Viewed: ' : 'Not viewed: '}</span>` +
-      `<span class="diff-jump-path"><span class="diff-dir">${esc(dir)}</span><span class="diff-base"><bdi dir="ltr">${esc(base)}</bdi></span></span>` +
-      `${currentHtml}${updatedHtml}${statsHtml}</button>`;
+      `<span class="diff-jump-path"><span class="diff-dir">${esc(dir)}</span><wbr><span class="diff-base"><bdi dir="ltr">${esc(base)}</bdi></span></span>` +
+      `<span class="diff-jump-meta">${currentHtml}${updatedHtml}${statsHtml}</span></button>`;
   }).join('');
-  if (filter) filter.setAttribute('aria-activedescendant', `diff-jump-opt-${diffJumpActiveIdx}`);
+  const active = list.children[diffJumpActiveIdx];
+  filter.setAttribute('aria-activedescendant', active.id);
+  if (rowFocused) active.focus();
+  if (reset || rowFocused) active.scrollIntoView({ block: 'nearest' });
 }
 
 export function diffJumpToFile(c, path) {
@@ -1603,11 +1711,7 @@ export function diffJumpToFile(c, path) {
   announce(`Jumped to ${path}`);
 }
 
-function openDiffJump(c) {
-  const panel = c.querySelector('#diff-jump-panel');
-  const trigger = c.querySelector('#diff-jump-trigger');
-  const filter = c.querySelector('#diff-jump-filter');
-  if (!panel || !trigger || !filter) return;
+function diffHideReviewForJump(c) {
   const reviewPanel = c.querySelector('.diff-review-panel');
   if (diffReviewState.open && reviewPanel) {
     diffReviewState.open = false;
@@ -1615,9 +1719,17 @@ function openDiffJump(c) {
     c.querySelector('.diff-review-toggle')?.setAttribute('aria-expanded', 'false');
     diffSaveReview();
   }
+}
+
+function openDiffJump(c) {
+  const panel = c.querySelector('#diff-jump-panel');
+  const trigger = c.querySelector('#diff-jump-trigger');
+  const filter = c.querySelector('#diff-jump-filter');
+  if (!panel || !trigger || !filter) return;
+  diffHideReviewForJump(c);
   diffJumpCurrentPath = diffDetectCurrentPath(c);
-  diffJumpQuery = '';
   filter.value = '';
+  panel.querySelector('#diff-jump-unviewed').checked = false;
   const n = diffActiveFiles.length;
   filter.placeholder = `Filter ${n} file${n === 1 ? '' : 's'}…`;
   const currentIdx = diffActiveFiles.findIndex(file => file.newPath === diffJumpCurrentPath);
@@ -1626,7 +1738,7 @@ function openDiffJump(c) {
   panel.hidden = false;
   trigger.setAttribute('aria-expanded', 'true');
   filter.setAttribute('aria-expanded', 'true');
-  diffRenderJumpList(c);
+  diffRenderJumpList(c, { reset: true });
   filter.focus();
 }
 
@@ -1634,9 +1746,30 @@ function diffBindJump(c) {
   const trigger = c.querySelector('#diff-jump-trigger');
   if (trigger && !trigger.dataset.jumpBound) {
     trigger.dataset.jumpBound = 'true';
+    // Keep the focused file until click reads it. Cancelling pointerdown
+    // would also cancel the tap in WebKit.
+    trigger.addEventListener('mousedown', event => event.preventDefault());
     trigger.addEventListener('click', () => {
       if (diffJumpOpen) closeDiffJump(true);
       else openDiffJump(c);
+    });
+  }
+  const tally = c.querySelector('#run-diff-viewed');
+  if (tally && !tally.dataset.jumpBound) {
+    tally.dataset.jumpBound = 'true';
+    // Keep the current file focused until the click chooses its successor.
+    tally.addEventListener('pointerdown', event => event.preventDefault());
+    tally.addEventListener('click', () => {
+      const current = diffDetectCurrentPath(c);
+      const start = diffActiveFiles.findIndex(file => file.newPath === current);
+      const count = diffActiveFiles.length;
+      for (let offset = 1; offset <= count; offset++) {
+        const path = diffActiveFiles[(start + offset) % count].newPath;
+        if (diffViewedState.viewed[path]) continue;
+        diffHideReviewForJump(c);
+        diffJumpToFile(c, path);
+        break;
+      }
     });
   }
   const panel = c.querySelector('#diff-jump-panel');
@@ -1644,12 +1777,14 @@ function diffBindJump(c) {
     panel.dataset.jumpBound = 'true';
     panel.querySelector('#diff-jump-cancel').addEventListener('click', () => closeDiffJump(true));
     const filter = panel.querySelector('#diff-jump-filter');
+    const unviewed = panel.querySelector('#diff-jump-unviewed');
     const list = panel.querySelector('#diff-jump-list');
-    filter?.addEventListener('input', () => {
-      diffJumpQuery = filter.value;
+    const refilter = () => {
       diffJumpActiveIdx = 0;
-      diffRenderJumpList(c);
-    });
+      diffRenderJumpList(c, { reset: true });
+    };
+    filter.addEventListener('input', refilter);
+    unviewed.addEventListener('change', refilter);
     list?.addEventListener('click', event => {
       const row = event.target.closest('.diff-jump-row');
       if (row) diffJumpToFile(c, row.dataset.jumpPath);
@@ -1670,25 +1805,26 @@ function diffBindJump(c) {
         closeDiffJump(true);
         return;
       }
+      const moveFocus = event.target === unviewed || list?.contains(event.target);
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         const rows = [...(list?.querySelectorAll('.diff-jump-row') || [])];
         if (!rows.length) return;
         event.preventDefault();
         diffJumpActiveIdx += event.key === 'ArrowDown' ? 1 : -1;
         diffSyncJumpActiveRow(c);
-        if (list?.contains(document.activeElement)) rows[diffJumpActiveIdx]?.focus();
+        if (moveFocus) rows[diffJumpActiveIdx]?.focus();
         return;
       }
-      if ((event.key === 'Home' || event.key === 'End') && (list?.contains(document.activeElement) || !filter?.value)) {
+      if ((event.key === 'Home' || event.key === 'End') && (moveFocus || !filter?.value)) {
         const rows = [...(list?.querySelectorAll('.diff-jump-row') || [])];
         if (!rows.length) return;
         event.preventDefault();
         diffJumpActiveIdx = event.key === 'Home' ? 0 : rows.length - 1;
         diffSyncJumpActiveRow(c);
-        if (list?.contains(document.activeElement)) rows[diffJumpActiveIdx]?.focus();
+        if (moveFocus) rows[diffJumpActiveIdx]?.focus();
         return;
       }
-      if (event.key === 'Enter' && document.activeElement === filter) {
+      if (event.key === 'Enter' && (event.target === filter || event.target === unviewed)) {
         const rows = list?.querySelectorAll('.diff-jump-row');
         const active = rows?.[diffJumpActiveIdx];
         if (active) {
@@ -1764,11 +1900,12 @@ function diffBindKeyboardReview(c) {
   });
 }
 
-function diffRenderFile(f, idx) {
+function diffFileFrame(f, idx, { body, open, updated = '', actions }) {
   const n = diffPathParts(f.newPath);
   const pathId = `diff-path-${idx}`;
+  const renamed = f.status === 'renamed' && f.oldPath !== f.newPath;
   let pathHtml;
-  if (f.status === 'renamed' && f.oldPath !== f.newPath) {
+  if (renamed) {
     const o = diffPathParts(f.oldPath);
     pathHtml = `<span class="diff-path-part"><span class="diff-dir">${esc(o.dir)}</span><span class="diff-base"><bdi dir="ltr">${esc(o.base)}</bdi></span></span><span class="diff-rename-arrow"> → </span>` +
       `<span class="diff-path-part"><span class="diff-dir">${esc(n.dir)}</span><span class="diff-base"><bdi dir="ltr">${esc(n.base)}</bdi></span></span>`;
@@ -1777,13 +1914,7 @@ function diffRenderFile(f, idx) {
   }
   const chipDef = DIFF_CHIP[f.status];
   const chip = chipDef ? `<orc-chip class="diff-chip" variant="${chipDef[1]}">${chipDef[0]}</orc-chip>` : '';
-  const isViewed = Boolean(diffViewedState.viewed[f.newPath]);
-  const isUpdated = diffViewedState.updated.has(f.newPath);
-  const updatedChip = isUpdated ? '<span class="diff-updated-chip">Updated</span>' : '';
-  const stats = diffStatsHtml(f);
-  const body = !diffHasHunks(f) ? diffNoLinesHtml(f)
-    : f.defer && !diffLoadedPaths.has(f.newPath) ? diffDeferredHtml(f, idx) : diffHostHtml(f, idx);
-  const openAttr = diffCollapsedPaths.has(f.newPath) ? '' : ' open';
+  const openAttr = open ? ' open' : '';
   // the meta strip sits inside the summary so the sticky header is its
   // containing block and the icons centre on it; diffBindFileActions keeps a
   // click in the strip from toggling the <details> around it
@@ -1793,11 +1924,58 @@ function diffRenderFile(f, idx) {
     // — otherwise the disclosure announces every icon's label as its own name
     `<summary class="diff-file-head" aria-labelledby="${pathId}">` +
     `<svg class="diff-chevron" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10"><path d="M2 1 L7 5 L2 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
-    `<span class="diff-path" id="${pathId}">${pathHtml}</span>${chip}${updatedChip}` +
+    `<span class="diff-path" id="${pathId}" title="${esc(renamed ? `${f.oldPath} → ${f.newPath}` : f.newPath)}">${pathHtml}</span>` +
+    `<span class="diff-file-chips">${chip}${updated}</span>` +
+    actions +
+    `</summary>${body}</details></div>`;
+}
+
+function diffRenderFile(f, idx) {
+  const isViewed = Boolean(diffViewedState.viewed[f.newPath]);
+  const isUpdated = diffViewedState.updated.has(f.newPath);
+  const updatedChip = isUpdated ? '<span class="diff-updated-chip">Updated</span>' : '';
+  const stats = diffStatsHtml(f);
+  const body = !diffHasHunks(f) ? diffNoLinesHtml(f)
+    : f.defer && !diffLoadedPaths.has(f.newPath) ? diffDeferredHtml(f, idx) : diffHostHtml(f, idx);
+  const actions =
     `<span class="diff-file-meta">${diffFileActionsHtml(f)}` +
     `<button type="button" class="diff-file-action diff-file-comment" data-file-index="${idx}" aria-label="Comment on whole file ${esc(f.newPath)}">` +
-    `${COMMENT_ICON}</button>${stats}${diffViewedButtonHtml(f, isViewed)}</span>` +
-    `</summary>${body}</details></div>`;
+    `${COMMENT_ICON}</button>${stats}${diffViewedButtonHtml(f, isViewed)}</span>`;
+  return diffFileFrame(f, idx, { body, actions, updated: updatedChip, open: !diffCollapsedPaths.has(f.newPath) });
+}
+
+// Saved files have no live review, viewed flags, file links or media URLs.
+// Keep the normal headings and syntax colours without touching review drafts.
+export function renderTurnPatch(container, api, patch) {
+  const plain = () => {
+    const pre = document.createElement('pre');
+    pre.className = 'turn-raw-patch';
+    pre.textContent = patch;
+    container.replaceChildren(pre);
+  };
+  if (!api || patch.length > 256 * 1024) return plain();
+  try {
+    const files = previewFiles(api, patch, false);
+    if (!files.length || files.length > 60) return plain();
+    container.innerHTML = files.map((f, idx) => diffFileFrame(f, idx, {
+      open: true, actions: diffStatsHtml(f), body: diffHasHunks(f) ? diffHostHtml(f, idx)
+        : `<div class="diff-binary">${f.binary ? 'Binary change' : 'No text changes'}</div>`,
+    })).join('');
+    for (const host of container.querySelectorAll('.diff-host')) {
+      const file = files[Number(host.dataset.fileIndex)];
+      const view = new api.FileDiff({
+        ...DIFF_HIGHLIGHT_OPTIONS, themeType: diffThemeType(), diffStyle: 'unified',
+        diffIndicators: 'classic', hunkSeparators: 'line-info-basic', disableFileHeader: true,
+        unsafeCSS: DIFF_UNSAFE_CSS, overflow: 'wrap',
+      });
+      diffViews.push(view);
+      view.render({ fileContainer: host, fileDiff: diffEnsureFileDiff(api, file) });
+      host.dataset.painted = 'true';
+    }
+  } catch {
+    clearDiffViews();
+    plain();
+  }
 }
 
 // The panel bar's icon controls, drawn in the same 24px stroke set as T3 Code's.
@@ -2098,7 +2276,7 @@ function renderDiffPatch(api, text, c, runId, { truncated, downloadUrl, download
       diffToolHtml('data-diff-wrap', 'Wrap long lines', DIFF_TOOL_ICONS.wrap, nextWrap) +
       // the popover hangs from the panel bar, under this button's row
       `<span class="diff-review-anchor"><button type="button" class="diff-review-toggle" aria-expanded="${diffReviewState.open}" aria-controls="diff-review-panel">` +
-      `Start review${diffReviewState.comments.length ? ` <span class="diff-review-count">(${diffReviewState.comments.length})</span>` : ''}</button>` +
+      `${diffReviewToggleHtml()}</button>` +
       diffReviewPanelHtml() + `</span>`;
     body.innerHTML = `${notice}<div class="diff-files">${files.map((f, idx) => diffRenderFile(f, idx)).join('')}</div>`;
     body.scrollTop = scrollTop;

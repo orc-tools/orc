@@ -1,6 +1,7 @@
 import base64
 import binascii
 from dataclasses import dataclass, field
+from http.client import HTTPException
 import io
 import json
 import math
@@ -8,7 +9,12 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlencode
 
+import peer_link
 
+
+LINKED_OPERATION_PATH = '/api/mcp/linked-operation'
+COMPUTER_ID = {'type': 'string', 'pattern': r'^(self|[0-9a-f]{%d})$' % peer_link.ID_LENGTH,
+               'description': 'ID from computers.list. Omit to use the connected computer.'}
 SCOPES = ('orc:read', 'orc:write', 'orc:deliver', 'orc:admin')
 MAX_RESULT_BYTES = 15 * 1024 * 1024
 MAX_BINARY_BYTES = 10 * 1024 * 1024
@@ -100,7 +106,7 @@ class OperationSpec:
     fixed: dict = field(default_factory=dict)
     plugin: str = None
 
-    def descriptor(self):
+    def descriptor(self, *, linked_only=False):
         read = self.scope == 'orc:read'
         description = self.description
         conditional = []
@@ -108,8 +114,16 @@ class OperationSpec:
             conditional = [{'argument': 'launchAction', 'equals': 'ship', 'scopes': ['orc:deliver']}]
         if self.native:
             description += ' Requires the connected Orc desktop app.'
+        inputs = self.input_schema
+        if self.name != 'computers.list':
+            inputs = {**inputs, 'properties': {**inputs['properties'], 'computerId': COMPUTER_ID}}
+        if linked_only:
+            description += f' Requires a linked computer with the {self.plugin} plugin enabled.'
+            inputs['required'] = [*inputs['required'], 'computerId']
+            inputs['properties']['computerId'] = {'type': 'string', 'pattern': r'^[0-9a-f]{%d}$' % peer_link.ID_LENGTH,
+                                                 'description': 'Linked computer ID from computers.list.'}
         return {'name': self.name, 'description': description,
-                'inputSchema': self.input_schema, 'requiredScopes': [self.scope],
+                'inputSchema': inputs, 'requiredScopes': [self.scope],
                 'conditionalScopes': conditional,
                 'annotations': {'readOnlyHint': read, 'destructiveHint': not read,
                                 'idempotentHint': self.method == 'GET',
@@ -165,6 +179,8 @@ def build_catalog(runtime):
                   plannerLaunch={'type': ['object', 'null']},
                   tickets=array(IDENTITY, 20), account=NULLABLE_STRING, claudeAccount=NULLABLE_STRING,
                   startAfter=NULLABLE_STRING, buildOn=NULLABLE_STRING)
+    add('computers.list', 'GET', '/api/link', description='List this computer and its direct links, with MCP '
+        'availability. Pass an id as computerId to another tool to work on that computer only.')
     add('runs.list', 'GET', '/api/runs', description='List Orc runs and their current app state.')
     add('agents.compatibility', 'GET', '/api/harness-compat',
         description='Read the last check that each installed agent CLI still works with '
@@ -220,7 +236,7 @@ def build_catalog(runtime):
         'answer-question': (dict(text=STRING, action=enum('dismiss'), questionId=STRING,
                                  requestId=STRING, turnId=STRING, threadId=STRING, version=STRING, answers=OBJECT), ()),
         'send-answers': (dict(text=STRING, action=enum('pr', 'pr-push', 'pr-replies', 'feedback', 'bring-to-main',
-                             'resolve-conflicts', 'final-review', 'continue-to-qa'),
+                             'resolve-conflicts'),
                              authorityDigest=STRING, receiptDigest=STRING, gateGeneration=STRING, gatePage=STRING), ('text',)),
         'send-failed': (dict(deliveryIdentity=OBJECT), ('deliveryIdentity',)),
         'plan-review-submit': (review, ('schemaVersion', 'idempotencyKey', 'sourceDigest', 'generation', 'answers', 'text', 'intent')),
@@ -250,13 +266,17 @@ def build_catalog(runtime):
                            model=STRING, effort=STRING, orchestration=BOOLEAN, childRunId=IDENTITY,
                            takeOver=BOOLEAN, newRun=BOOLEAN, task=STRING, project=STRING, allowDuplicate=BOOLEAN,
                            mode=enum(*runtime['CONTEXT_CHILD_MODES'])), ()),
-        'cancel': (dict(reason=STRING), ()), 'restore': ({}, ()), 'push-main': ({}, ()), 'deploy-retry': ({}, ()),
-        'deploy-dismiss': ({}, ()),
-        'planning-start': (dict(step={'type': 'integer', 'minimum': 1}, each=BOOLEAN, now=BOOLEAN, evals={'type': 'object'},
+        'cancel': (dict(reason=STRING, evalsParentId=IDENTITY, evalsWinnerId=IDENTITY), ()), 'restore': ({}, ()), 'push-main': ({}, ()), 'deploy-retry': ({}, ()),
+        'deploy-dismiss': (dict(undo=BOOLEAN), ()), 'deploy-setup-dismiss': ({}, ()),
+        'planning-start': (dict(step={'type': 'integer', 'minimum': 1}, each=BOOLEAN, now=BOOLEAN, queue=BOOLEAN, evals={'type': 'object'},
                                 agent=enum(*runtime['NEW_CONV_AGENTS']), model=STRING, effort=STRING,
                                 fast={'type': ['boolean', 'string']}, permissionMode=STRING,
                                 account=STRING, claudeAccount=STRING, orchestration=BOOLEAN, orchestrationPreset=STRING,
                                 timeLimitHours={'type': ['number', 'null']}), ()),
+        'planning-pick': (dict(designRound={'type': 'integer', 'minimum': 1},
+                               round={'type': 'integer', 'minimum': 1}, option=enum(*'ABCDEF')),
+                          ('designRound', 'round', 'option')),
+        'planning-skip': (dict(step={'type': 'integer', 'minimum': 1}, group=BOOLEAN, undo=BOOLEAN), ('step',)),
         'plan-reveal': ({}, ()),
         'sibling': (dict(repo=STRING, task=STRING, agent=enum(*runtime['NEW_CONV_AGENTS']), model=STRING,
                          effort=STRING, fast={'type': ['boolean', 'string']}, permissionMode=STRING,
@@ -266,7 +286,10 @@ def build_catalog(runtime):
         'link': (dict(op=enum('add', 'remove'), targetRunId=IDENTITY, type=STRING), ('op', 'targetRunId')),
         'pr-body': (dict(path=STRING, text=STRING), ('path', 'text')),
         'pr-body-update': (dict(digest={'type': 'string', 'pattern': '^[0-9a-f]{64}$'}), ('digest',)),
+        'update-from-base': ({}, ()),
         'pr-replies': (dict(card=STRING, body=STRING), ('card', 'body')),
+        'pr-reply-post': (dict(card=STRING, round={'type': 'integer', 'minimum': 1}, body=STRING),
+                          ('card', 'round', 'body')),
         'pr-review': (dict(target=STRING, body=STRING, kept=BOOLEAN, digest=STRING), ('target',)),
         'pr-review-post': (dict(event=enum('REQUEST_CHANGES', 'COMMENT', 'APPROVE'),
                                 digest={'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
@@ -274,7 +297,7 @@ def build_catalog(runtime):
         'reviewer-request': ({}, ()),
         'focus': (dict(action=enum('prioritise', 'start', 'pause', 'pause-until-idle', 'resume')), ('action',)),
         'start-now': ({}, ()),
-        'merge-queue': (dict(receiptDigest=STRING, authorityDigest=STRING, action=enum('enqueue-merge'), pushAfterMerge=BOOLEAN, closePaneAfterMerge=BOOLEAN, shipAction=enum('merge', 'merge-and-push', 'yeet')), ()),
+        'merge-queue': (dict(receiptDigest=STRING, authorityDigest=STRING, action=enum('enqueue-merge'), pushAfterMerge=BOOLEAN, closePaneAfterMerge=BOOLEAN, skipDeploy=BOOLEAN, shipAction=enum('merge', 'merge-and-push', 'yeet')), ()),
         'merge-queue-retry': ({}, ()),
         'merge-queue-resolve': ({}, ()),
         'merge-queue-repair': ({}, ()),
@@ -282,14 +305,15 @@ def build_catalog(runtime):
         'evals-judge': ({}, ()),
         'evals-pick': (dict(childRunId=STRING), ('childRunId',)),
         'delivery-groups': (dict(sourceDigest=STRING, tickets=array(schema(dict(ticketId=STRING, groupId=STRING, branch=STRING, baseBranch=STRING), ('ticketId', 'groupId', 'branch', 'baseBranch')))), ('sourceDigest', 'tickets')),
-        'artifact-feedback-draft': (dict(action=enum('create', 'delete'), draft=OBJECT, draftId=STRING, id=STRING), ()),
+        'artifact-feedback-draft': (dict(action=enum('create', 'delete', 'clear', 'restore'), draft=OBJECT, draftId=STRING, id=STRING, artifactKey=STRING,
+                                         draftIds=array(STRING)), ()),
         'artifact-feedback-submit': (dict(batchId=STRING, draftIds=array(STRING), overallNote=STRING), ()),
         'worktree-app': (dict(action=enum('start', 'stop', 'restart', 'cleanup')), ('action',)),
         'child-runs': (dict(list=BOOLEAN, items=array(STRING, 50), kind=enum('plan', 'build', 'review', 'question'),
                             project=STRING, plan=OBJECT, build=OBJECT,
                             persistentMinutes={'type': ['integer', 'null'], 'minimum': 1, 'maximum': 1440},
                             shipWhenDone=BOOLEAN, images=array(STRING, 12), allowDuplicate=BOOLEAN), ()),
-        'detach-parent': ({}, ()),
+        'detach-parent': (dict(undo=BOOLEAN), ()),
         'merge-branch': (dict(branch=STRING, pin=BOOLEAN), ()),
         'run-wait': (dict(action=enum('continue', 'stop')), ('action',)),
         'ship-reverify': ({}, ()),
@@ -298,17 +322,21 @@ def build_catalog(runtime):
         'check-fix': (dict(links=array(schema(dict(checkId=STRING, fixRunId=IDENTITY), ('checkId', 'fixRunId')), 100)), ('links',)),
         'pr-updates-seen': ({}, ()),
         'pr-update-addressed': (dict(id=STRING), ('id',)),
-        'pr-update-dismissed': (dict(id=STRING), ('id',)),
+        'pr-update-dismissed': (dict(id=STRING, undo=BOOLEAN), ('id',)),
         'read': ({}, ()),
     }
     action_descriptions = {
+        'planning-pick': 'Select a published design for Start run without sending feedback or starting work.',
+        'pr-reply-post': 'Post one drafted review reply to GitHub, after the round\'s commits are pushed.',
         'restore': 'Undo Cancel: put a cancelled run back at the status it had, off the Settled shelf. '
                    'Its agent starts again on the next message.',
+        'update-from-base': 'Update from main on the PR card: merge the PR\'s base into its branch and push, or hand '
+                            'a conflict to the run\'s agent, which stops before pushing.',
         'focus': 'Schedule or pause a run: prioritise or start in the priority queue, or pause, pause-until-idle, or resume.',
     }
     action_names = {'read': 'mark_read'}
     delivery = {'send-answers', 'push-main', 'deploy-retry', 'merge-queue', 'merge-queue-retry', 'merge-queue-resolve', 'merge-queue-repair', 'merge-participant', 'evals-pick',
-                'delivery-groups', 'send-review', 'pr-review-post', 'pr-body-update', 'reviewer-request'}
+                'delivery-groups', 'send-review', 'pr-review-post', 'pr-reply-post', 'pr-body-update', 'update-from-base', 'reviewer-request'}
     admin = {'run-script', 'needs-you-run', 'worktree-app', 'worktree-launch'}
     native = {'open-session', 'open-terminal', 'open-in', 'needs-you-open'}
     for action, (props, required) in actions.items():
@@ -394,7 +422,6 @@ def build_catalog(runtime):
         ('prs.run_repos', '/api/prs/run-repos', {}, 'orc:read', ()),
         ('desktop.update_status', '/api/desktop-update', {}, 'orc:read', ()),
         ('sidebar.get', '/api/sidebar-settled', {}, 'orc:read', ()),
-        ('lan.status', '/api/lan', {}, 'orc:admin', ()),
         ('storage.get', '/api/storage', {}, 'orc:read', ()),
         ('merge.candidates', '/api/merge-candidates', dict(run=array(IDENTITY)), 'orc:read', ()),
         ('orchestrate.rules_get', '/api/orchestrate/rules', {}, 'orc:read', ()),
@@ -407,6 +434,9 @@ def build_catalog(runtime):
     ):
         add(name, 'GET', route, props, required, scope=scope)
     for name, route, props, scope, required, description in (
+        ('projects.rename', '/api/chat-settings/rename-project', dict(project=STRING, name=STRING),
+         'orc:write', ('project', 'name'),
+         'Rename an Orc project by configured folder. Changes only its display name, leaving files and GitHub alone.'),
         ('projects.add', '/api/project-add', dict(path=STRING), 'orc:admin', (), None),
         ('projects.clone', '/api/project-clone', dict(repo=STRING, dir=STRING), 'orc:admin', (), None),
         ('projects.delete', '/api/project-delete', dict(project=STRING, confirmationToken=STRING), 'orc:admin', (), None),
@@ -426,7 +456,9 @@ def build_catalog(runtime):
          'Change an everyday Orc setting (listed by settings.list) and log an Undo entry.'),
         ('settings.undo', '/api/chat-settings/undo', dict(id=STRING), 'orc:write', ('id',), None),
         ('settings.prefs', '/api/chat-settings/prefs',
-         dict(factoryVisuals=BOOLEAN, animations=BOOLEAN, sendOffs=BOOLEAN), 'orc:write', (), None),
+         dict(animations=BOOLEAN, sendOffs=BOOLEAN, homeSuggestedActions=BOOLEAN,
+              homeRecentlyMerged=BOOLEAN, homeStickyNotes=BOOLEAN, homeReminders=BOOLEAN),
+         'orc:write', (), None),
         ('theme.set', '/api/theme',
          dict(mode=enum('system', 'light', 'dark'), funMode=NULLABLE_STRING, basicsAccent=STRING),
          'orc:write', ('mode', 'funMode'), None),
@@ -437,7 +469,10 @@ def build_catalog(runtime):
         ('agents.compatibility_check', '/api/harness-compat/check', {}, 'orc:admin', (), None),
         ('storage.measure', '/api/storage/measure', {}, 'orc:admin', (), None),
         ('storage.ack', '/api/storage/ack', dict(id=STRING), 'orc:write', ('id',), None),
-        ('storage.clean', '/api/storage/clean', {}, 'orc:admin', (), None),
+        ('storage.audit', '/api/storage/audit', {}, 'orc:admin', (),
+         'List what Auto clean can move to the Bin, by kind, with counts and bytes. Moves nothing.'),
+        ('storage.clean', '/api/storage/clean', dict(items=array(enum('scratch', 'runs', 'versions'), 3)), 'orc:admin', ('items',),
+         'Move the chosen kinds from storage.audit to the Bin, then measure again.'),
         ('servers.main', '/api/servers/main', dict(project=STRING, action=enum('start', 'stop', 'restart')), 'orc:admin', (), None),
         ('servers.visibility', '/api/servers/visibility', dict(project=STRING, hidden=BOOLEAN), 'orc:write', (), None),
         ('servers.pin', '/api/servers/pin', dict(project=STRING, pinned=BOOLEAN), 'orc:write', (), None),
@@ -533,6 +568,9 @@ def build_catalog(runtime):
         ('skills_manager.keep', '/api/skills-manager/skills/{slug}/keep',
          dict(digest=STRING, everywhere=BOOLEAN, revision={'type': ['integer', 'null']}),
          'orc:admin', ('digest',), None),
+        ('skills_manager.answer', '/api/skills-manager/skills/{slug}/answer',
+         dict(answer=enum('copy', 'update', 'keep'), digest=STRING, revision={'type': ['integer', 'null']}),
+         'orc:admin', ('answer',), None),
         ('skills_manager.restore', '/api/skills-manager/skills/{slug}/restore',
          dict(token=STRING, revision={'type': ['integer', 'null']}), 'orc:admin', ('token',), None),
         ('plugins.toggle', '/api/app-plugins',
@@ -581,7 +619,7 @@ class ApplicationRequest:
     def send_error(self, code, message=None, explain=None):
         return self.json_error(code, message or {400: 'bad request', 403: 'forbidden', 404: 'not found'}.get(code, 'request failed'), False)
 
-    def send_file(self, full):
+    def send_file(self, full, as_is=False):
         with open(full, 'rb') as source:
             body = source.read(MAX_BINARY_BYTES + 1)
         if len(body) > MAX_BINARY_BYTES:
@@ -619,10 +657,10 @@ def runs_get(runtime, arguments):
     return OperationResult(runtime['run_meta'](arguments['runId']))
 
 
-def runs_start(runtime, arguments, **options):
+def runs_start(runtime, arguments, *, scopes=(), **options):
     if len(json.dumps(arguments, allow_nan=False).encode()) > 256 * 1024:
         raise OperationError(400, 'empty or oversized body')
-    request = application_request(runtime, 'POST', '/api/new-conversation')
+    request = application_request(runtime, 'POST', '/api/new-conversation', scopes=scopes)
     request.start_run(arguments, **options)
     return request.result
 
@@ -632,13 +670,16 @@ class OperationService:
         self.runtime = runtime
         self.operations = build_catalog(runtime)
 
-    def catalog(self):
-        """The operations this server answers now: a plugin's operations
-        appear only while that plugin is serving."""
-        return [spec.descriptor() for spec in self.operations.values()
-                if spec.plugin is None or self.runtime['app_plugin_service'](spec.plugin) is not None]
+    def catalog(self, *, include_linked=False):
+        """A plugin disabled here can still serve a call addressed to a direct link."""
+        tools = []
+        for spec in self.operations.values():
+            local = spec.plugin is None or self.runtime['app_plugin_service'](spec.plugin) is not None
+            if local or include_linked:
+                tools.append(spec.descriptor(linked_only=not local))
+        return tools
 
-    def call(self, name, arguments, scopes=()):
+    def call(self, name, arguments, scopes=(), *, linked=False):
         try:
             spec = self.operations.get(name) if isinstance(name, str) else None
             if spec is None:
@@ -647,16 +688,29 @@ class OperationService:
                 raise OperationError(403, 'invalid operation scopes')
             if spec.scope not in scopes:
                 raise OperationError(403, 'operation requires ' + spec.scope)
+            if linked and name == 'computers.list':
+                raise OperationError(403, 'Linked operations cannot discover another computer')
+            target = 'self'
+            if isinstance(arguments, dict) and 'computerId' in arguments and name != 'computers.list':
+                if linked:
+                    raise OperationError(403, 'Linked operations cannot select another computer')
+                arguments = dict(arguments)
+                target = arguments.pop('computerId')
+                validate(target, COMPUTER_ID, 'computerId')
             validate(arguments, spec.input_schema)
             if arguments.get('launchAction') == 'ship' and 'orc:deliver' not in scopes:
                 raise OperationError(403, 'Ship launch requires orc:deliver')
-            if name == 'runs.list':
+            if target != 'self':
+                return self.forward(target, name, arguments, scopes)
+            if name == 'computers.list':
+                result = self.computers()
+            elif name == 'runs.list':
                 body, etag = runs_list(self.runtime)
                 result = OperationResult(json.loads(body), headers={'ETag': etag})
             elif name == 'runs.get':
                 result = runs_get(self.runtime, arguments)
             elif name == 'runs.start':
-                result = runs_start(self.runtime, arguments)
+                result = runs_start(self.runtime, arguments, scopes=scopes, linked_start=linked)
             elif name == 'runs.artifact_read':
                 result = self.read_artifact(arguments)
             elif name == 'runs.merge_queue_clear':
@@ -672,6 +726,55 @@ class OperationService:
             return OperationResult({'error': str(error), 'retryable': False}, error.status)
         except (ValueError, TypeError, OSError) as error:
             return OperationResult({'error': 'operation failed: ' + str(error), 'retryable': False}, 400)
+
+    @staticmethod
+    def mcp_unavailable(link, peer):
+        fp = peer['fingerprint']
+        label = peer.get('alias') or peer['name']
+        if not link.is_online(fp):
+            return f'{label} is unavailable. Check that it is awake and connected.'
+        if (link.hello_of(fp) or {}).get('mcpOperations') is not True:
+            return f'MCP is unavailable on {label}. Check the Orc version and MCP server plugin.'
+        return None
+
+    def computers(self):
+        link = self.runtime['LINK']
+        state = link.state()
+        rows = [{'id': 'self', 'name': state.get('alias') or link.self_name(), 'available': True}]
+        if link.enabled():
+            for peer in state['peers']:
+                rows.append({'id': peer_link.peer_id(peer['fingerprint']), 'name': peer.get('alias') or peer['name'],
+                             'available': self.mcp_unavailable(link, peer) is None})
+        return OperationResult({'computers': rows})
+
+    def forward(self, target, name, arguments, scopes):
+        link = self.runtime['LINK']
+        peer = link.find(target) if link.enabled() else None
+        if not peer:
+            raise OperationError(404, 'Computer is not linked. Check computers.list.')
+        reason = self.mcp_unavailable(link, peer)
+        if reason:
+            raise OperationError(503, reason)
+        label = peer.get('alias') or peer['name']
+        payload = {'operation': name, 'arguments': arguments, 'scopes': list(scopes)}
+        try:
+            with link.orc_response('POST', LINKED_OPERATION_PATH, payload, timeout=45,
+                                   fingerprint=peer['fingerprint']) as response:
+                if response.status != 200:
+                    raise OperationError(503, f'MCP is unavailable on {label}. Check the link and MCP server plugin.')
+                raw = response.read(MAX_RESULT_BYTES + 1)
+        except (peer_link.LinkError, OSError, HTTPException):
+            raise OperationError(503, f'{label} is unavailable. Check its state before repeating the operation.') from None
+        if len(raw) > MAX_RESULT_BYTES:
+            raise OperationError(413, 'operation result exceeds the MCP size limit')
+        try:
+            result = json.loads(raw)
+            if (type(result['status']) is not int or not 100 <= result['status'] <= 599
+                    or not isinstance(result['contentType'], str)):
+                raise ValueError()
+            return OperationResult(result['data'], result['status'], result['contentType'])
+        except (KeyError, TypeError, ValueError):
+            raise OperationError(502, f'{label} returned an invalid MCP response.') from None
 
     def dispatch(self, spec, arguments, scopes=()):
         route = spec.route

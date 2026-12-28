@@ -60,7 +60,7 @@ function fileLinkRows(link, run, revealInFinder) {
   return [
     chatHtml !== undefined && { label: 'Open in browser', run: () => openInBrowser(run.id, path) },
     inCheckout && filesPanelAvailable() && { label: 'Open in sidebar', run: () => { openRunFile(run.id, path); revealDiffPanel('files'); } },
-    onDisk && { label: revealInFileManagerLabel(), run: () => revealInFinder(onDisk) },
+    onDisk && { label: revealInFileManagerLabel(), run: () => revealInFinder(onDisk, link.dataset.knownFolder) },
     ...(inCheckout ? fileActions().map(action => ({ label: `Open in ${action.name}`, run: () => runFileAction(run.id, path, action.id) })) : []),
     { label: 'Copy path', copy: onDisk || path, copied: 'Copied path' },
   ].filter(Boolean);

@@ -257,3 +257,8 @@ def prepare(sources, root):
     for copy in copies:
         copy.verify_sources()
     return copies
+
+
+def discard(destination):
+    """Remove a copy that prepare made and no project uses. The original stays."""
+    shutil.rmtree(destination.parent, ignore_errors=True)

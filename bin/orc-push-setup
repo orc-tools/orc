@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set up push notifications from this Mac to the Orc iOS app.
+"""Set up push notifications from this device to the Orc iOS app.
 
 Apple accepts a notification only when it is signed with a key from the
 developer account that owns the app. This saves that key in the OS credential store
@@ -68,7 +68,7 @@ def main():
                 print(result.get("error", "Enable phone notifications in Orc."), file=sys.stderr)
                 return 1
         except (OSError, ValueError, http.client.HTTPException):
-            print("Open Orc on this Mac and try again.", file=sys.stderr)
+            print("Open Orc on this device and try again.", file=sys.stderr)
             return 1
         finally:
             conn.close()

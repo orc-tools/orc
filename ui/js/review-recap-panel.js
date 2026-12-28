@@ -8,6 +8,7 @@ import { $, CHAT_KEY, esc, fileUrl } from './core.js';
 import { closeSidePanelSheet } from './panel-navigation.js';
 import { reviewTabAvailable, reviewTabHref } from './pr-review-state.js';
 import { askAboutInReview } from './review-chat.js';
+import { unreadCount, unreadFilesHtml } from './run-checks.js';
 
 const POSTED = { REQUEST_CHANGES: 'Changes requested', COMMENT: 'Commented', APPROVE: 'Approved' };
 const OPEN_STATUSES = ['awaiting-gate', 'running'];
@@ -34,7 +35,8 @@ function yourReviewLine(draft, status) {
   };
 }
 
-const findingWhere = item => item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : '';
+const findingWhere = item => item.file
+  ? `${item.file}${item.line ? `:${item.line}` : ''}${item.side === 'old' ? ' (removed)' : ''}` : '';
 
 // A finding, with Ask while Your review's chat box can take it.
 function findingHtml(item, askable) {
@@ -89,6 +91,9 @@ export function reviewRecapParts(runId, model, { draft = null, status = '' } = {
       html: checks.length ? `<ul class="rr-checks">${checks.map(checkHtml).join('')}</ul>`
         : `<p class="pr-none">Checks not applicable. ${esc(model.checksNotApplicable)}</p>`,
     });
+  }
+  if (model.unread?.length) {
+    sections.push({ id: 'review-unread', title: `Not read in full · ${unreadCount(model.unread)}`, html: unreadFilesHtml('review', model.unread) });
   }
   const evidence = (model.evidence || []).map(item =>
     `<a href="${esc(fileUrl(runId, item.path))}" target="_blank" rel="noopener">${esc(item.label)}</a>`).join('');

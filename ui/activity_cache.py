@@ -1,24 +1,102 @@
 """In-memory snapshot cache with ETags for Activity's JSON feeds."""
+from functools import lru_cache
 import json
 import os
+import re
+import tempfile
 import threading
 import time
 
+import stat_cache
+
 FULL_RECHECK_SECONDS = 300.0
-WATCH_LIMIT = 64
+RUN_STAMP = re.compile(r"-(\d{8}-\d{4})(?:-\d+)?$")
 
 
-def _file_key(path):
+def run_names(runs_dir):
+    """Check membership on every rebuild, sharing the sort across all three feeds."""
+    return _newest_first(tuple(os.listdir(runs_dir)))
+
+
+@lru_cache(maxsize=2)
+def _newest_first(names):
+    def key(name):
+        stamp = RUN_STAMP.search(name)
+        return (stamp.group(1) if stamp else "", name)
+
+    return tuple(sorted(names, key=key, reverse=True))
+
+
+def transcript_stamp(path):
     try:
         stat = os.stat(path)
     except OSError:
         return None
-    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    return [str(path), stat.st_mtime_ns, stat.st_size]
+
+
+class RunStore:
+    """One feed's on-disk history, accessed under the feed's writer lock.
+
+    Timings have a versioned envelope. Year in review stores the run map directly.
+    """
+
+    def __init__(self, version=None):
+        self.version = version
+        self._key = None
+        self._runs = None
+
+    def load(self, path):
+        key = stat_cache.optional_file_key(path)
+        if key is None:
+            return {}
+        if self._key == (path, key):
+            return self._runs
+        try:
+            runs = stat_cache.read_json(path)
+        except (OSError, ValueError):
+            return {}
+        if self.version is not None:
+            if not isinstance(runs, dict) or runs.get("version") != self.version:
+                return {}
+            runs = runs.get("runs")
+        if not isinstance(runs, dict):
+            return {}
+        self._key, self._runs = (path, key), runs
+        return runs
+
+    def save(self, path, runs):
+        data = runs if self.version is None else {"version": self.version, "runs": runs}
+        directory = os.path.dirname(path)
+        temporary = None
+        try:
+            os.makedirs(directory, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=".activity-", dir=directory)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                # dumps uses the C encoder for the whole history, even when
+                # only one run changed.
+                handle.write(json.dumps(data))
+                written = os.fstat(fd)
+            os.replace(temporary, path)
+            temporary = None
+            key = stat_cache.file_key(path)
+            if key[:2] == (written.st_dev, written.st_ino):
+                self._key, self._runs = (path, key), runs
+        except (OSError, TypeError, ValueError):
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+class _Watch(list):
+    """Files to check and the next retry for a missing transcript."""
+
+    deadline = float("inf")
+
+    def retry_at(self, when):
+        self.deadline = min(self.deadline, when)
 
 
 def _watch_current(watch_paths):
-    if watch_paths is None:
-        return False
     for path, expected in watch_paths:
         try:
             stat = os.stat(path)
@@ -52,64 +130,66 @@ class ActivityFeedCache:
 
     def mark_dirty(self, runs_dir):
         with self._state_lock:
-            self._dirty_gen[runs_dir] = self._dirty_gen.get(runs_dir, 0) + 1
+            self._dirty_gen[runs_dir] = object()
 
     def clear(self):
         with self._state_lock:
             self._snapshots.clear()
             self._dirty_gen.clear()
 
-    def _snapshot_valid(self, snap, runs_dir, usage_dir, price_key, now):
-        if snap is None:
-            return False
-        if snap["scope"] != (runs_dir, usage_dir) or snap["pending"] != 0:
-            return False
-        if snap["priceKey"] != price_key:
-            return False
-        if snap["dirtyGen"] != self._dirty_gen.get(runs_dir, 0):
-            return False
-        if now - snap["checkedAt"] >= self._full_recheck_seconds:
-            return False
-        if snap["runsDirKey"] != _file_key(runs_dir):
-            return False
-        return _watch_current(snap["watchPaths"])
-
-    def is_stale(self, feed, runs_dir, usage_dir, *, price_key=None, clock=time.monotonic):
-        now = clock()
+    def _current(self, feed, runs_dir, usage_dir, price_key, now):
         with self._state_lock:
             snap = self._snapshots.get(feed)
-            return not self._snapshot_valid(snap, runs_dir, usage_dir, price_key, now)
+            if snap is None or snap["dirtyGen"] is not self._dirty_gen.get(runs_dir):
+                return None
+        if (snap["scope"] != (runs_dir, usage_dir) or snap["priceKey"] != price_key
+                or now >= snap["deadline"]):
+            return None
+        # Check every live input outside the shared lock so a large feed
+        # cannot delay a run write or another feed. A racing write wins.
+        if (snap["runsDirKey"] != stat_cache.optional_file_key(runs_dir)
+                or not _watch_current(snap["watchPaths"])):
+            return None
+        with self._state_lock:
+            if snap is self._snapshots.get(feed) and snap["dirtyGen"] is self._dirty_gen.get(runs_dir):
+                return snap
+        return None
+
+    def is_stale(self, feed, runs_dir, usage_dir, *, price_key=None, clock=time.monotonic):
+        return self._current(feed, runs_dir, usage_dir, price_key, clock()) is None
 
     def get(self, feed, runs_dir, usage_dir, compute_fn, *,
             encode_etag, gzip_fn, price_key=None, clock=time.monotonic):
         with self._feed_lock(feed):
-            now = clock()
+            snap = self._current(feed, runs_dir, usage_dir, price_key, clock())
+            if snap is not None:
+                return snap["body"], snap["gzipBody"], snap["etag"], 0
             with self._state_lock:
-                snap = self._snapshots.get(feed)
-                if self._snapshot_valid(snap, runs_dir, usage_dir, price_key, now):
-                    return snap["body"], snap["gzipBody"], snap["etag"], 0
-                dirty_gen = self._dirty_gen.get(runs_dir, 0)
-            runs_dir_key = _file_key(runs_dir)
-            watch = []
+                previous = self._snapshots.get(feed)
+                dirty_gen = self._dirty_gen.setdefault(runs_dir, object())
+            runs_dir_key = stat_cache.optional_file_key(runs_dir)
+            watch = _Watch()
             payload = compute_fn(watch)
             pending = int(payload.get("pending") or 0)
             body = json.dumps(payload).encode("utf-8")
-            gzip_body = gzip_fn(body)
-            etag = encode_etag(body) if pending == 0 else None
-            unique_watch = tuple(dict.fromkeys(watch))
-            watch_paths = None if len(unique_watch) > WATCH_LIMIT else unique_watch
+            if not pending and previous and body == previous["body"]:
+                body, gzip_body, etag = previous["body"], previous["gzipBody"], previous["etag"]
+            else:
+                gzip_body = gzip_fn(body)
+                etag = encode_etag(body) if not pending else None
+            watch_paths = tuple(dict.fromkeys(watch))
+            deadline = min(watch.deadline, clock() + self._full_recheck_seconds)
             with self._state_lock:
-                if pending == 0:
+                if not pending and dirty_gen is self._dirty_gen.get(runs_dir):
                     self._snapshots[feed] = {
                         "scope": (runs_dir, usage_dir),
-                        "pending": 0,
                         "body": body,
                         "gzipBody": gzip_body,
                         "etag": etag,
                         "runsDirKey": runs_dir_key,
                         "dirtyGen": dirty_gen,
                         "watchPaths": watch_paths,
-                        "checkedAt": clock(),
+                        "deadline": deadline,
                         "priceKey": price_key,
                     }
                 else:

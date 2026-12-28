@@ -1,5 +1,6 @@
-import { cover, icon, library, repoLabel, repoOptions } from './library.js';
-import { dayLabel, dueHtml, plural } from './features.js';
+import { cover, icon, library, repoOptions, searchBox } from './library.js';
+import { dayLabel, dueHtml, plural, projectAt, projectHref } from './features.js';
+import { projectPage } from './project.js';
 import { esc } from '/js/core.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 
@@ -9,7 +10,6 @@ export const ICONS = {
   flag: `<svg ${ICON_ATTRS}><path d="M5 3v18"/><path d="M5 4h11l-2.2 4L16 12H5"/></svg>`,
   plus: `<svg ${ICON_ATTRS}><path d="M12 5v14M5 12h14"/></svg>`,
   close: `<svg ${ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg>`,
-  search: `<svg ${ICON_ATTRS}><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>`,
   copy: `<svg ${ICON_ATTRS}><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>`,
   check: `<svg ${ICON_ATTRS}><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`,
   refresh: `<svg ${ICON_ATTRS}><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>`,
@@ -142,21 +142,6 @@ function schedules(detail) {
   </section>`;
 }
 
-export function memories(project, repo, data) {
-  const rows = data?.memories?.filter(m => !m.archived) || [];
-  const count = data?.total ?? rows.length;
-  const pinned = data?.pinned ?? rows.filter(m => m.pinned).length;
-  const button = !repo ? '<button class="pj-link" data-tab="runs">Choose a project</button>' :
-    `<button class="pj-link" data-action="memories">${count ? 'View all ' + count : 'Manage'} ${icon('arrow')}</button>`;
-  const label = esc(repoLabel(project, repo));
-  const note = !repo ? 'Put this feature under a project to use its memories.' : !data ? 'Loading memories…' :
-    data.error ? esc(data.error) : data.off ? 'Memory is off for every project' : !data.enabled ? `Memory is off for ${label}` :
-    (rows.length ? `Kept for ${label} and shared by all its features` : `No memories yet for ${label}`)
-      + (pinned ? ` · ${pinned} pinned` : '') + (data.recall ? '' : ' · Paused');
-  return `<header class="pj-row"><h2>Memories</h2>${button}</header><small>${note}</small>
-    ${rows.slice(0, 2).map(m => `<p${m.pinned ? ' class="pj-memory-pinned"' : ''}>${icon(m.pinned ? 'pin' : 'bookmark')}<span>${esc(m.text)}</span>${m.pinned ? '<span class="pj-memory-tag">Pinned</span>' : ''}</p>`).join('')}`;
-}
-
 function linearProjects(p) {
   const rows = (p.linearProjects || []).map(project => {
     const name = esc(project.projectName);
@@ -179,8 +164,7 @@ function linearProjects(p) {
 // A feature's page. The left column says what it is, the right what is happening.
 function workspace(detail, state) {
   const p = detail.campaign;
-  const { repos = [], linear } = p;
-  const repo = state.memoryRepo;
+  const { linear } = p;
   const home = detail.homes?.[0];
   const brief = detail.context?.split(/^## Brief[ \t]*\r?$/m)[1]?.split(/^## /m)[0].trim() || linear?.description;
   const link = (tab, mark, name, value) => `<button class="pj-item" data-tab="${tab}">
@@ -191,15 +175,12 @@ function workspace(detail, state) {
       : `${p.deadline ? dueHtml(p.deadline) : ''}<label>Deadline <input type="date" id="pf-due" value="${esc(p.deadline?.date || '')}"></label>`;
   return `<div class="pj-work">
     <div class="pj-side">
-      ${home ? `<button class="pj-back pj-link" data-open-project="${esc(home.path)}">${icon('back')} ${esc(home.name)}</button>`
-        : `<a class="pj-back pj-link" href="#campaigns">${icon('back')} Projects</a>`}
+      <a class="pj-back pj-link" href="${home ? esc(projectHref(home.path, 'features')) : '#campaigns'}">${icon('back')} ${home ? esc(home.name) : 'Projects'}</a>
       <div class="pj-art">${cover(p.slug, true)}</div>
       <header class="pj-head"><h1 id="campaigns-title">${esc(p.name)}</h1>
         <div class="pj-facts">${deadline}
           ${linear ? `<span class="pf-num">${linear.issuesDone || 0} of ${plural(linear.issuesTotal || 0, 'issue')} done</span>` : ''}
           ${p.runCounts?.total ? `<span class="pf-num">${p.runCounts.merged || 0} of ${plural(p.runCounts.total, 'run')} merged</span>` : ''}
-          ${repos.length > 1 ? `<orc-select size="compact" id="pj-repository" aria-label="Project whose memories show">
-            ${repoOptions(repos, repo, path => repoLabel(p, path))}</orc-select>` : ''}
           <button class="pj-link" data-action="rename-feature">Rename</button>
         </div></header>
       ${linearProjects(p)}
@@ -209,7 +190,6 @@ function workspace(detail, state) {
         ${link('context','decisions','Decisions',detail.decisions?.length || 'Add')}
         ${link('diagram','diagram','Diagram',detail.diagrams?.[0]?.name || 'Add')}
       </section>
-      <section class="pj-memory">${memories(p, repo, state.memory)}</section>
     </div>
     <div class="pj-main">
       <div class="pj-top">
@@ -500,9 +480,8 @@ function renderRunsTab(detail, state) {
     </div>`;
   }).join('');
 
-  const repoOpts = repos.map(r =>
-    `<option value="${esc(r)}"${r === state.memoryRepo ? ' selected' : ''}>${esc(c.repoLabels?.[r] || r)}</option>`
-  ).join('');
+  const selectedRepo = repos.includes(state.runRepo) ? state.runRepo : repos[0];
+  const repoOpts = repoOptions(repos, selectedRepo, path => c.repoLabels?.[path] || path);
 
   const newRunForm = state.launchingRun
     ? `<div class="cmp-card cmp-auto-form">
@@ -518,7 +497,6 @@ function renderRunsTab(detail, state) {
             </orc-select>
           </label>
         </div>
-        <p class="pj-recall cmp-muted" role="status"></p>
         <label class="cmp-form-block">Prompt (automatically inherits context.md and decisions.md)<textarea id="cmp-run-prompt" rows="3" placeholder="What should this child run implement?">${esc(state.newRunPrompt || '')}</textarea></label>
         <div class="cmp-btn-row">
           <button type="button" class="cmp-btn cmp-btn-compact" data-action="cancel-new-run">Cancel</button>
@@ -582,7 +560,9 @@ function renderImportDrawer(state, listData, detail) {
     : linearProjects;
   const picked = state.selectedLinearIds;
   const repos = Object.entries(listData?.projects || {});
-  const selectedRepo = state.importRepo ?? (repos[0]?.[0] || '');
+  // Until one is picked, a project's page offers its own project.
+  const here = projectAt(listData, state.selectedProject)?.real;
+  const selectedRepo = state.importRepo ?? (repos.find(([path]) => path === here) || repos[0])?.[0] ?? '';
 
   const projectCards = filtered.map(p => {
     const selected = picked.has(p.projectId);
@@ -612,7 +592,7 @@ function renderImportDrawer(state, listData, detail) {
     : state.linearLoading
       ? '<div class="pending-status">Loading Linear projects…</div>'
       : `<div class="cmp-import-list">${projectCards || '<p class="cmp-muted cmp-small">No matching Linear projects found.</p>'}</div>`;
-  const search = `<label class="cmp-search-box">${ICONS.search}<input id="cmp-import-search" type="search" value="${esc(state.importSearch || '')}" placeholder="Search Linear projects…" aria-label="Search Linear projects"></label>
+  const search = `${searchBox('cmp-import-search', 'Search Linear projects', state.importSearch)}
     <p class="cmp-muted cmp-small">${linking ? 'Pick the Linear projects to add to this feature.' : 'Pick one or more. Together they make one feature, named after the first.'}</p>${linearBody}`;
   const heading = linking ? 'Link Linear projects' : mode === 'linear' ? 'Import from Linear' : 'New feature';
   const count = filtered.filter(p => picked.has(p.projectId)).length;
@@ -634,7 +614,6 @@ function renderImportDrawer(state, listData, detail) {
       ${linking ? '' : `<label class="cmp-field-label">Project
         <orc-select id="cmp-import-repo" aria-label="Project this feature belongs to">${repoOpts}</orc-select>
       </label>
-      <p class="pj-recall cmp-muted" role="status"></p>
       ${mode === 'linear' ? `<label class="cmp-check-row"><input id="cmp-seed-context" type="checkbox" ${state.seedContext !== false ? 'checked' : ''}><span>Seed <code>context.md</code> from brief</span></label>` : ''}
       <label class="cmp-check-row"><input id="cmp-enable-presets" type="checkbox" ${state.enablePresets !== false ? 'checked' : ''}><span>Enable recommended automations</span></label>`}
     </div>
@@ -675,7 +654,7 @@ export function renderCampaignsScreen(listData, detail, state) {
     body = `<p class="pj-empty" role="alert">${esc(state.error)} <a href="#campaigns">Projects</a>
       <button data-action="retry">Retry</button></p>`;
   } else if (!state.selectedSlug && listData) {
-    body = library(listData, state);
+    body = state.selectedProject ? projectPage(listData, state) : library(listData, state);
   } else if (!detail) {
     body = '<p class="pj-empty" role="status">Loading…</p>';
   } else if (state.tab === 'overview') {

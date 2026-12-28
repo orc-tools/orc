@@ -2,33 +2,46 @@ import { afterFirstPaint, showToast, toast } from './core.js';
 import { agentMarkHtml, bindModelIcons, modelAgent, modelGlyph, modelIconHtml } from './agent-marks.js';
 import { loadStyle } from './lazy-css.js';
 import { cachedConfigData, fetchConfigData } from './config-data.js';
+import { pluginEnabled } from './harnesses.js';
 import { knownAgentLabel, launchEffortLevels, launchFastChoice, launchTakesEffort, ncSupportsUltra } from './launch-options.js';
 import { effortControlState, knownLaunchModel, launchModels } from './launch-selection.js';
-import { modelUpgrades, saveModelUpgrade, subscribeModelCatalog, syncModelCatalog, upgradeIsSaved } from './model-catalog.js';
+import { onLiveEvent } from './live-events.js';
+import { closeModelCard, modelCardClosed, modelCardsClosed, modelUpgrades, refreshModelCatalog, saveModelUpgrade, subscribeModelCatalog, syncModelCatalog, upgradeIsSaved } from './model-catalog.js';
 import { JOBS } from './orchestrate-routes.js';
 import { applyUiConfig } from './panel-navigation.js';
 
+// The card open or already shown on this page for each new model, with the
+// upgrade it offers, if any. One card speaks for every older model that could
+// move to the new one.
 const notices = new Map();
+const cardOf = ({ agent, target }) => JSON.stringify([agent, target]);
 const key = offer => JSON.stringify([offer.agent, offer.model, offer.target]);
 const label = (agent, model) => knownLaunchModel(agent, model)?.[1] || model;
 const matches = (choice, offer) => choice?.agent === offer.agent && choice.model === offer.model;
 const listed = items => new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(items);
 let reviewing = false;
 
-// The upgrade cards this browser has already shown. Updates reload the page,
-// so `notices` alone would bring every card back. The key leaves out what an
-// offer covers: finding more saved models is no reason to ask again.
-const SHOWN_KEY = 'orc.model-upgrades.shown';
-function shownCards() {
-  try { return new Set(JSON.parse(localStorage.getItem(SHOWN_KEY)) || []); }
-  catch { return new Set(); }
+// Closing a card is the host's to remember (closeModelCard). This browser only
+// counts how often it showed each one: a card nobody touches stops after it
+// times out, or after two showings that a reload cut short, as when a phone
+// opens Orc for a moment.
+const SHOWINGS_KEY = 'orc.model-cards.showings';
+const MOST_SHOWINGS = 2;
+function readSaved(name, fallback) {
+  try { return JSON.parse(localStorage.getItem(name)) || fallback; } catch { return fallback; }
 }
-function rememberCard(id, shown = true) {
-  const all = shownCards();
-  if (shown) all.add(id);
-  else all.delete(id);
-  try { localStorage.setItem(SHOWN_KEY, JSON.stringify([...all])); } catch {}
+const showings = card => readSaved(SHOWINGS_KEY, {})[cardOf(card)] || 0;
+function setShowings(card, count) {
+  const all = { ...readSaved(SHOWINGS_KEY, {}), [cardOf(card)]: count };
+  try { localStorage.setItem(SHOWINGS_KEY, JSON.stringify(all)); } catch {}
 }
+// A card in a hidden window has not been shown until somebody looks.
+function countShowing(card) {
+  if (!document.hidden) { setShowings(card, showings(card) + 1); return; }
+  document.addEventListener('visibilitychange', () => countShowing(card), { once: true });
+}
+// Upgrades this browser showed before the host kept closes. Nothing adds to it.
+const shownBefore = offer => [].concat(readSaved('orc.model-upgrades.shown', [])).includes(key(offer));
 
 // One tick box can stand for several saved models, such as every vault: it
 // names the first few and counts the rest.
@@ -73,23 +86,34 @@ function announceRelease(release) {
   const provider = modelAgent(target, agent);
   const href = RELEASE_NOTES.get(provider);
   const actions = [];
-  let onDismiss;
   let description = `Now available in the ${knownAgentLabel(agent)} model picker.`;
   if (model) {
     const id = key(release);
-    // Not when it appears: a reload can cut a card short before it is read.
-    onDismiss = () => rememberCard(id);
     description = `Switch from ${label(agent, model)} ${whereSaved(release)}?`;
-    actions.push({ label: 'Review update', onClick: () => {
+    // The review takes the card back once it opens, so its answer is what counts.
+    actions.push({ label: 'Review update', dismiss: false, onClick: card => {
       const current = modelUpgrades().find(item => key(item) === id);
       if (current) review(current);
+      else card.dismiss();
     } });
   }
+  if (pluginEnabled('evals')) {
+    actions.push({ label: model ? 'Test it first' : 'Test it',
+      onClick: () => window.orcTestModel?.({ agent, model: target }, model ? { agent, model } : null) });
+  }
   if (href) actions.push({ label: 'Release notes', href, dismiss: false });
-  return toast(`${label(agent, target)} is here`, {
-    kind: 'model', icon: releaseArt(provider, target), description, actions, onDismiss,
+  const notice = toast(`${label(agent, target)} is here`, {
+    kind: 'model', icon: releaseArt(provider, target), description, actions,
+    onDismiss: reason => {
+      if (reason === 'user') closeModelCard(release);
+      else if (reason === 'timeout') setShowings(release, MOST_SHOWINGS);
+    },
   });
+  notices.set(cardOf(release), { notice, offer: model ? key(release) : null });
+  countShowing(release);
 }
+
+const mayAnnounce = card => !notices.has(cardOf(card)) && !modelCardClosed(card) && showings(card) < MOST_SHOWINGS;
 
 export function startModelUpgrades() {
   subscribeModelCatalog(async arrivals => {
@@ -97,10 +121,13 @@ export function startModelUpgrades() {
       await loadStyle('/model-upgrades.css');
     }
     const saved = modelUpgrades().filter(upgradeIsSaved);
-    for (const [id, notice] of notices) {
-      if (saved.some(item => key(item) === id)) continue;
-      notice.dismiss();
-      notices.delete(id);
+    for (const [id, { notice, offer }] of notices) {
+      const [agent, target] = JSON.parse(id);
+      if (modelCardClosed({ agent, target })) notice.dismiss();
+      else if (offer && !saved.some(item => key(item) === offer)) {
+        notice.dismiss();
+        notices.delete(id);
+      }
     }
     if (arrivals.length) {
       const offered = launchModels();
@@ -108,14 +135,17 @@ export function startModelUpgrades() {
         const { agent, target } = arrival;
         if (!offered[agent]?.some(([id]) => id === target)) continue;
         if (saved.some(item => item.agent === agent && item.target === target)) continue;
-        announceRelease(arrival);
+        if (mayAnnounce(arrival)) announceRelease(arrival);
       }
     }
-    const shown = shownCards();
     for (const offer of saved) {
-      const id = key(offer);
-      if (!notices.has(id) && !shown.has(id)) notices.set(id, announceRelease(offer));
+      if (mayAnnounce(offer) && !shownBefore(offer)) announceRelease(offer);
     }
+  });
+  onLiveEvent('model-cards', ({ closed }) => modelCardsClosed(closed));
+  // A window that slept with a card open may have missed it closing elsewhere.
+  onLiveEvent('state', ({ reopened }) => {
+    if (reopened && [...notices.values()].some(({ notice }) => notice.element?.isConnected)) refreshModelCatalog();
   });
   afterFirstPaint(syncModelCatalog);
   window.addEventListener('focus', syncModelCatalog);
@@ -216,12 +246,19 @@ function placesMoved() {
 async function review(offer, starting = false, activePreset = null) {
   if (reviewing) return null;
   reviewing = true;
-  notices.get(key(offer))?.dismiss();
+  notices.get(cardOf(offer))?.notice.dismiss();
   let choice = null;
   try {
     await loadStyle('/model-upgrades.css');
     choice = await ask(offer, starting, activePreset);
-    if (!choice) return null;
+    if (!choice) {
+      // Cancelling a start says nothing about the update.
+      if (!starting) closeModelCard(offer);
+      return null;
+    }
+    // A save that fails brings the card back after a reload, and one that works
+    // leaves it free for another older model.
+    setShowings(offer, 0);
     const rules = await saveModelUpgrade(choice);
     if (rules) window.dispatchEvent(new CustomEvent('orc-model-routes-updated', { detail: rules }));
     if (choice.places.length) placesMoved();
@@ -230,7 +267,6 @@ async function review(offer, starting = false, activePreset = null) {
   } catch (error) {
     // A failed save can still have moved some of them.
     if (choice?.places.length) placesMoved();
-    rememberCard(key(offer), false);
     showToast(error.message || 'Could not save the model choice. Try again.');
     return null;
   } finally {

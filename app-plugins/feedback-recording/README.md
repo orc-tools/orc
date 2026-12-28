@@ -25,6 +25,43 @@ Record voice on the Recordings screen (#recordings) records the microphone only,
 never the screen, and transcribes with the browser's own speech recognition
 where it has one.
 
+## Save what just happened
+
+Instant replay is **off by default**, independently of ordinary recording.
+In the desktop app, open **Feedback → Instant replay** or search for **Set up
+instant replay** in the command palette. Open an app, add it to the list and
+choose **Turn on replay**. Choose up to three apps on this computer. The
+default is two minutes; you can also keep 15 seconds, 30 seconds, one minute
+or five minutes. macOS requires Screen Recording access. On Windows 11 Orc
+uses Windows Graphics Capture with its normal recording indicator and needs
+ffmpeg in Ubuntu to save.
+
+Only choose apps you have permission to record. **Buffering is capture.**
+Orc remembers the executable paths and length on this computer and resumes
+when it opens. It captures the front eligible window of each chosen app, even
+behind another app. This includes private tabs and sensitive content in that
+window. It never falls back to the desktop or adds audio. A change of target
+window, closing the app or hiding all its windows discards that app's history.
+Changing the length clears all histories. **Turn off and clear** forgets the
+apps and discards unsaved video; it leaves saved recordings alone.
+
+Press **Ctrl+Shift+8** in a chosen window, or use **⌘K** (**Ctrl+K** on
+Windows) in Orc and choose **Save replay of …**. Change the global key in
+**Settings → Keyboard shortcuts → Save instant replay**. Orc writes no replay
+media until you save. It keeps H.264 in memory at 20 fps, up to 1600 × 900,
+with a 3 Mb/s target. The compressed history is capped at 0.5 MiB per second
+per app (60 MiB at two minutes), plus encoder and capture surfaces. The
+picker shows current usage. Busy scenes or slow hardware can shorten a clip.
+
+The saved replay opens in Recordings. Play it, step a frame at a time, **Export
+MP4**, or add local comments. Select a comment's time to jump back to it.
+**Ask with frame** shares one still, your question, comments and up to four
+recent exchanges with your chosen model. **Use as comment** puts an answer
+in a draft at the original frame. **Analyze feedback** shares comments and up
+to six stills at those times for suggested runs. Review the proposals and
+choose which to start. Replay never uses **Suggest runs when I stop** or
+checks Wispr for matching speech.
+
 ## Check feedback against Wispr Notetaker
 
 Connect Wispr Flow in Recordings. Start Notetaker manually alongside a window
@@ -44,9 +81,11 @@ meetings and Scratchpad notes stay separate.
 ## Files
 
 - `frontend.js`: setup, call acknowledgment/consent/cutoff
-  dialogs, Settings → Plugins card, the global shortcut row in
+  dialogs, Settings → Plugins card, the global shortcut rows in
   Settings → Keyboard shortcuts, the Recordings screen, the editable feedback
   review list (with `review.js`), and Ask Orc.
+- `replay.js`: app picker, palette actions, player, frame sharing and timed
+  comments. The native desktop host owns the choices and in-memory history.
 - `backend.py`, `review.py`, `wispr.py`: `/api/feedback-recording/*`, settings in
   `config.json` under `feedbackRecording` and `feedbackRecordingCall`, local
   `voice-profiles.json`, Wispr Flow OAuth & direct Streamable HTTP MCP client
@@ -77,6 +116,10 @@ when set):
   `interrupted`; `stopReason` is `stopped`, `size-limit`, `low-disk` or
   `error`. Paused sessions also carry `pauseReason`, `pausedAt`,
   `pausedSeconds`, and `elapsedSeconds`. Times are ISO 8601 UTC.
+- `recording.mp4`: a saved replay on either platform or a Windows window
+  recording. A replay's `session.json` has `kind: "replay"`, `stopReason:
+  "replay"`, `elapsedSeconds` and `fps`, with no window title or executable
+  path. Its `transcript.jsonl` holds comments with equal start and end times.
 - `recording.mov`: H.264 video of the window (at most 1920 px wide, 30 fps),
   with the app's sound and the microphone as separate AAC tracks. Absent when
   only audio sources were on and nothing was captured.
@@ -122,9 +165,10 @@ when set):
 ## Ask Orc
 
 `POST /api/feedback-recording/ask` accepts `{question, lines, model}` (plus
-`sessionId` for call sessions, where `consent.askAgreed` must be `true`) and
-shares only the question and displayed lines (stripping speaker labels). It runs
-with no tools or workspace access and never creates tasks or runs.
+`sessionId` for call sessions, where `consent.askAgreed` must be `true`). It
+strips speaker labels. A replay adds `{sessionId, shareReplay: true, at, frame,
+previous}` with a timestamp in seconds, a base64 JPEG and recent text only.
+Ask runs with no tools or workspace access and never creates tasks or runs.
 
 A recording pauses at each 20 GB milestone or when the disk has under 2 GB
 free, keeping what has been recorded until you choose **Resume** or **Finish
@@ -145,6 +189,11 @@ reads as `interrupted`, with its lines but no audio.
 ## Backend API routes
 
 - `GET/POST /api/feedback-recording/settings`: window/mic settings.
+- `GET /api/feedback-recording/sessions/<id>/recording.mp4`: byte-range
+  playback and export of a saved MP4.
+- `POST /api/feedback-recording/sessions/<id>/comments`: add `{start, text}`
+  or remove `{remove: true, id}` on a saved replay. The replay's `/summarize`
+  requires `shareReplay: true` and rejects automatic requests.
 - `GET/POST /api/feedback-recording/call-settings`: one-time call recording
   acknowledgment (`feedbackRecordingCall`).
 - `GET/POST /api/feedback-recording/voices`, `POST …/voices/match`,
@@ -183,13 +232,16 @@ window.webkit.messageHandlers.orcFeedback.postMessage(message)
 
 Messages from the page:
 
-- `{type: 'configure', enabled, shortcut, sources, micDeviceId}`:
-  sent when the plugin starts and after every save. `shortcut` is
+- `{type: 'configure', enabled, shortcut, replayShortcut, sources, micDeviceId}`:
+  sent when the plugin starts and after every save. Each shortcut is
   `{code, key, modifiers}` (`code` a `KeyboardEvent.code` such as `KeyR`,
   `modifiers` a subset of `control`, `option`, `shift`, `command`) or `null`.
-  `enabled: false` unregisters the global shortcut and hides the idle badge.
+  `enabled: false` unregisters both keys, stops replay and hides the idle badge.
   The badge stays hidden until requested with `openRecorder` or a recording
   starts, stays visible throughout a recording, and closes when saved.
+- `{type: 'replayList'}`, `{type: 'setReplay', enabled, seconds, apps}` and
+  `{type: 'saveReplay', id}`: main window only. `apps` holds selected executable
+  paths from the picker. Only the last command or replay shortcut saves video.
 - `{type: 'openRecorder'}`: main window only; shows the idle floating Record
   button until you start recording, hide it, or disable the plugin.
 - `{type: 'hideRecorder'}`: hides the idle floating Record button without
@@ -235,6 +287,9 @@ window.dispatchEvent(new CustomEvent('orc-feedback', {detail}))
   speakerLabel?, matchStatus?, channel?}`: a transcript line, repeated as it
   grows; `final: true` once it is written to `transcript.jsonl`.
 - `{type: 'devices', devices: [{id, name}]}`: microphones.
+- `{type: 'replay-apps', apps: [{id, name}]}` and `{type: 'replay-state',
+  enabled, seconds, apps, saving, error?, shortcutError?}`: desktop main windows
+  only. Each status row adds `state`, `seconds`, `bytes` and any capture error.
 - `{type: 'capabilities', callAudioSupported, fluidAudioAvailable}`: call-audio
   and diarizer capabilities.
 - `{type: 'open-call-dialog'}`, `{type: 'open-setup'}`: badge right-click
@@ -243,7 +298,6 @@ window.dispatchEvent(new CustomEvent('orc-feedback', {detail}))
 - `{type: 'notice', sessionId, message}`: something the person should know
   while it keeps recording, such as the microphone dropping out.
 
-Pressing the shortcut starts recording the front window of the app in front.
-With Orc itself in front there is nothing to record, and the `state` event
-carries an error asking to switch to the app first. Orc's own windows (the
-badge and transcript) are never in the recording.
+The ordinary start/stop shortcut requires a different app in front. Instant
+replay can capture Orc's own main window if you explicitly choose Orc. Neither
+mode targets the floating badge or transcript panel.

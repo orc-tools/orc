@@ -87,16 +87,6 @@
 }
 #laptop-switch.is-slow #laptop-switch-cancel { visibility: visible; opacity: 1; }
 #laptop-switch-cancel:hover { border-color: var(--ls-accent); }
-/* Left in the toasts' place when an asleep laptop's page fails to start. */
-#laptop-switch-failed {
-  position: fixed; right: 16px; bottom: 16px; z-index: calc(var(--z-sidebar) + 1);
-  width: min(356px, calc(100vw - 32px)); box-sizing: border-box; margin: 0;
-  padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.4; color: var(--text);
-  border: 1px solid var(--control-border, var(--border)); background: var(--panel);
-  box-shadow: var(--float-shadow);
-  cursor: default;
-}
-#laptop-switch-failed[hidden] { display: none; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #laptop-switch {
     --ls-share: 18;
@@ -107,11 +97,6 @@
   #laptop-switch > * { flex: none; overflow-wrap: anywhere; }
   #laptop-switch-note, #laptop-switch-cancel { max-width: 100%; }
   #laptop-switch .laptop-switch-laptop { margin-top: auto; }
-  #laptop-switch-failed {
-    right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
-    max-width: calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
-    max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere;
-  }
   #laptop-switch-cancel { min-height: 44px; padding-inline: 22px; margin-bottom: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -156,8 +141,17 @@
 }
 .computer-picker-preview > * { grid-area: 1 / 1; }
 .computer-picker-preview > span { color: var(--muted-strong); text-transform: capitalize; }
+.computer-picker-preview code {
+  place-self: start; padding: 10px 12px; color: var(--muted-strong); white-space: pre-line;
+  font: 400 12px/1.6 "JetBrains Mono", monospace;
+}
 .computer-picker-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .computer-picker-choices small { margin-inline-start: 6px; color: var(--muted-strong); font-size: 11px; font-weight: 400; }
+/* Asleep: its theme's picture is not worth showing in colour. */
+.computer-picker-choices button.is-asleep { color: var(--muted-strong); }
+.computer-picker-choices button[aria-disabled="true"] { cursor: default; }
+.computer-picker-choices .is-asleep .computer-picker-preview { filter: grayscale(1); opacity: .45; }
+.computer-picker-choices .asleep-icon { width: 11px; height: 11px; margin-inline-end: 3px; vertical-align: -1px; }
 #computer-picker footer {
   display: flex; justify-content: center; gap: 12px; width: fit-content;
   margin: 7px auto 0; border-radius: 24px; padding: 5px 13px;

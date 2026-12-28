@@ -33,7 +33,9 @@ def correct_project(run_dir, repo):
         if meta.get('outcome') or meta.get('route') == 'orchestration-worker':
             raise ValueError('this run cannot change projects')
         if (meta.get('mainRepoPath') == str(target)
-                and meta.get('repoPath') == str(target)):
+                and meta.get('repoPath') == str(target)
+                and 'noProject' not in meta
+                and 'workspace' not in meta):
             return {'runId': run_dir.name, 'mainRepoPath': str(target), 'changed': False}
         if meta.get('phase') not in {*run_lifecycle.LAUNCH_PHASES, 'clarification', 'planning', 'plan', 'build'}:
             raise ValueError('project correction must happen before Build has a branch; start a context child in the target project')
@@ -49,6 +51,8 @@ def correct_project(run_dir, repo):
         dispatch = meta.get('phaseDispatch') or {}
         if dispatch.get('phases'):
             raise ValueError('run has phase dispatches; finish or cancel them before changing projects')
+        meta.pop('noProject', None)
+        meta.pop('workspace', None)
         meta.update(mainRepoPath=str(target), repoPath=str(target))
         run_lifecycle.write_meta(path, meta, caller='orc-run-project')
     return {'runId': run_dir.name, 'mainRepoPath': str(target), 'changed': True}

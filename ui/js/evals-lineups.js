@@ -36,6 +36,13 @@ export function evalsLineupFromCandidates(candidates, nameFor = null) {
   return (Array.isArray(candidates) ? candidates : []).map(candidate => evalsLineupRow(candidate, nameFor)).filter(Boolean);
 }
 
+const withSynthesis = pick => {
+  if (pick === 'best') return { synthesis: pick };
+  const row = evalsLineupRow(pick);
+  if (!row?.model) return {};
+  return { synthesis: { agent: row.agent, model: row.model, ...row.effort && { effort: row.effort } } };
+};
+
 const evalsLineupRows = value => evalsLineupFromCandidates(Array.isArray(value) ? value : null);
 
 export function readEvalsLineups(storage) {
@@ -43,30 +50,30 @@ export function readEvalsLineups(storage) {
   const saved = evalsLineupRead(storage, EVALS_LINEUPS_KEY);
   const lastRows = evalsLineupRows(last?.candidates);
   return {
-    last: lastRows.length ? { candidates: lastRows } : null,
+    last: lastRows.length ? { candidates: lastRows, ...withSynthesis(last.synthesis) } : null,
     saved: (Array.isArray(saved) ? saved : []).map(entry => {
       const rows = evalsLineupRows(entry?.candidates);
       const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
-      return rows.length && name && typeof entry.id === 'string' && entry.id ? { id: entry.id, name, candidates: rows } : null;
+      return rows.length && name && typeof entry.id === 'string' && entry.id ? { id: entry.id, name, candidates: rows, ...withSynthesis(entry.synthesis) } : null;
     }).filter(Boolean),
   };
 }
 
-export function rememberLastEvalsLineup(storage, candidates, nameFor = null) {
+export function rememberLastEvalsLineup(storage, candidates, nameFor = null, synthesis = null) {
   const rows = evalsLineupFromCandidates(candidates, nameFor);
-  if (rows.length) evalsLineupWrite(storage, EVALS_LAST_LINEUP_KEY, { candidates: rows });
+  if (rows.length) evalsLineupWrite(storage, EVALS_LAST_LINEUP_KEY, { candidates: rows, ...withSynthesis(synthesis) });
 }
 
 const evalsLineupSame = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 // Saving under a name that is taken replaces that lineup, keeping its place.
-export function saveEvalsLineup(storage, name, candidates, nameFor = null) {
+export function saveEvalsLineup(storage, name, candidates, nameFor = null, synthesis = null) {
   const clean = String(name || '').trim();
   const rows = evalsLineupFromCandidates(candidates, nameFor);
   if (!clean || !rows.length) return null;
   const { saved } = readEvalsLineups(storage);
   const taken = saved.find(entry => evalsLineupSame(entry.name, clean));
-  const lineup = { id: taken?.id || `lineup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, name: clean, candidates: rows };
+  const lineup = { id: taken?.id || `lineup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, name: clean, candidates: rows, ...withSynthesis(synthesis) };
   const next = taken ? saved.map(entry => entry === taken ? lineup : entry) : [...saved, lineup];
   evalsLineupWrite(storage, EVALS_LINEUPS_KEY, next);
   return lineup;

@@ -1,9 +1,7 @@
-"""Stay awake routes and the caffeinate they hold, while the plugin is enabled.
+"""Stay awake routes and the idle-sleep request they hold while enabled.
 
-Only the instance that owns Orc.app holds the Mac awake, so a preview or test
-server never keeps a caffeinate running. A watch thread re-applies the saved
-setting every few seconds: it picks up a Settings save and replaces a
-caffeinate that died.
+Only the main desktop instance keeps the computer awake. A watch thread
+picks up Settings changes and replaces a helper that died.
 """
 import json
 import threading

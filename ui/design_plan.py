@@ -87,6 +87,29 @@ def _snapshot(number):
     return "planning/mockups/round-%d.json" % number
 
 
+def _draft_fields(root, planning, stage, design, *, inherit_target=True):
+    # A revision may replace the comparison several times before the next pick.
+    if not (planning.get("designDraft") or
+            (planning.get("designStep") and (root / "planning/plan-draft.mdx").exists())):
+        return {}
+    if "replaces" in design:
+        target = None if design["replaces"] is None else _text(design["replaces"])
+    else:
+        target = planning.get("designTarget") if inherit_target else None
+    return {("includesDraft" if stage == "plan" else "requiresDraft"): True,
+            **({"replaces": target} if target else {})}
+
+
+def remember_draft(planning, record):
+    """Keep a draft required across previews, comparisons and selections."""
+    if record.get("requiresDraft") or record.get("includesDraft"):
+        planning["designDraft"] = True
+        if record.get("replaces"):
+            planning["designTarget"] = record["replaces"]
+        else:
+            planning.pop("designTarget", None)
+
+
 def prepare(root, planning, stage, use=None):
     previous = planning.get("designRound", 0)
     number = previous + 1
@@ -104,13 +127,32 @@ def prepare(root, planning, stage, use=None):
         if not isinstance(selected, dict) or _option(root, selected, selected["asset"]) != selected:
             raise ValueError("The selected mockup changed. Publish a new round.")
         variation = _variation(selected.get("variation") or prior.get("variation"))
+        # A custom design has its own asset but no siblings. Reopen the
+        # latest comparison when the user selects it from history.
+        comparison = {}
+        if prior.get("stage") == "compare":
+            comparison["comparisonCount"] = len(prior["options"])
+        elif prior.get("stage") == "plan":
+            for candidate in range(previous, 0, -1):
+                snapshot = _read(root, _snapshot(candidate))
+                if snapshot.get("stage") == "compare":
+                    comparison["comparisonRound"] = candidate
+                    comparison["comparisonCount"] = len(snapshot["options"])
+                    break
+                if snapshot.get("comparisonRound"):
+                    comparison["comparisonRound"] = snapshot["comparisonRound"]
+                    if snapshot.get("comparisonCount"):
+                        comparison["comparisonCount"] = snapshot["comparisonCount"]
+                    break
         return {
+            **comparison,
             "round": number,
             "stage": "plan",
             "title": _text(prior["title"]),
             "brief": _text(prior["brief"]),
             **({"variation": variation} if variation else {}),
             "options": [selected],
+            **_draft_fields(root, planning, "plan", prior, inherit_target=False),
         }
     raw = _read(root, "planning/design.json")
     if raw.get("round") != number:
@@ -141,7 +183,7 @@ def prepare(root, planning, stage, use=None):
                 or not max(MIN_OPTIONS, len(rows) + 1) <= raw_expected <= MAX_OPTIONS):
             raise ValueError("expectedCount must be between %d and %d" % (max(MIN_OPTIONS, len(rows) + 1), MAX_OPTIONS))
         expected = raw_expected
-    return {
+    record = {
         "round": number,
         "stage": stage,
         "title": _text(raw.get("title")),
@@ -149,32 +191,68 @@ def prepare(root, planning, stage, use=None):
         **({"variation": variation} if variation else {}),
         **({"expectedCount": expected} if expected is not None else {}),
         "options": rows,
+        **_draft_fields(root, planning, stage, raw),
     }
+    fields = {"includesDraft": True} if record.get("requiresDraft") else {}
+    draft = draft_text(root, fields)
+    if draft is not None:
+        record["draftSha256"] = hashlib.sha256(draft.encode()).hexdigest()
+    if stage == "compare":
+        # Captions alone cannot tell us whether every choice will be buildable.
+        for row in rows:
+            chosen = {**record, **fields, "stage": "plan", "round": number + 1, "options": [row]}
+            problems = check_document(root, document(chosen, draft), chosen, draft)
+            if problems:
+                raise ValueError(" ".join(problems))
+    return record
 
 
 def _plain(text):
     return re.sub(r"([\\\[\]<>*_~\x60])", r"\\\1", text)
 
 
-def document(record):
-    lines = ["---", "design: " + json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-             "---", "# " + _plain(record["title"]), "", _plain(record["brief"]), "",
-             "## What will change", ""]
+def draft_text(root, record):
+    if record and record.get("includesDraft"):
+        return _file(root, "planning/plan-draft.mdx").read_text(encoding="utf-8")
+    return None
+
+
+def document(record, draft=None):
+    header = "---\ndesign: " + json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n---\n"
     rows = record["options"]
     if record["stage"] == "plan":
-        lines.extend("- " + _plain(line) for line in rows[0]["decisions"])
+        changes = ["- " + _plain(line) for line in rows[0]["decisions"]]
     else:
-        lines.extend("- **%s** %s" % (_plain(row["title"]), _plain(row["caption"])) for row in rows)
-    lines.extend(["", "## Mockup", ""])
+        changes = ["- **%s** %s" % (_plain(row["title"]), _plain(row["caption"])) for row in rows]
+    mockup = []
     for row in rows:
         # The brief extractor reads Markdown link labels up to the first closing bracket.
         label = _plain(row["title"].replace("[", "(").replace("]", ")"))
         asset = row["asset"]
-        lines.extend(["![%s](../shots/after/%s.png)" % (label, asset), "",
-                      "[Open %s](mockups/%s.html)" % (label, asset), ""])
-    lines.extend(["## What Orc assumed", "", "None.", "", "## Left out", "",
-                  "None." if record["stage"] == "plan" else "Choose a design before starting work.", ""])
-    return "\n".join(lines)
+        mockup.extend(["![%s](../shots/after/%s.png)" % (label, asset),
+                       "[Open %s](mockups/%s.html)" % (label, asset)])
+    if record.get("includesDraft"):
+        import plan_check
+
+        return header + plan_check.with_design(draft, "\n".join(changes), mockup, record.get("replaces"))
+    return header + "\n".join([
+        "# " + _plain(record["title"]), "", _plain(record["brief"]), "",
+        "## What will change", "", *changes, "", "## Mockup", "", "\n\n".join(mockup), "",
+        "## What Orc assumed", "", "None.", "", "## Left out", "",
+        "None." if record["stage"] == "plan" else "Choose a design before starting work.", ""])
+
+
+def check_document(root, text, record, draft):
+    import plan_check
+
+    # A pick reuses up to six validated decisions. The original comparison
+    # counted its captions instead, so a long choice must not need a rewrite.
+    extra = 0
+    if record and record["stage"] == "plan" and draft is None:
+        option = record["options"][0]
+        if int(option["asset"].split("-")[1]) < record["round"]:
+            extra = sum(plan_check.words(_plain(line)) for line in option["decisions"])
+    return plan_check.check(text, root, design_draft=draft, decision_words=extra)
 
 
 def publish(root, record, text):
@@ -192,15 +270,87 @@ def publish(root, record, text):
     os.replace(stream.name, folder / "planning.mdx")
 
 
+def pick(root, planning, number, letter, save):
+    """Publish one existing option, keeping the comparison available in history."""
+    source = _file(root, "planning/planning.mdx").read_text(encoding="utf-8")
+    current = check_current(root, planning, source)
+    if current["stage"] not in ("compare", "plan") or not 1 <= number <= current["round"]:
+        raise ValueError("Choose a published design.")
+    record = prepare(root, planning, "plan", f"{number}:{letter}")
+    draft = draft_text(root, record)
+    # Compare the exact draft used to build the selection, before publishing
+    # anything. A lost draft must never turn a multi-step plan into a design.
+    if current.get("draftSha256") and (
+            draft is None or hashlib.sha256(draft.encode()).hexdigest() != current["draftSha256"]):
+        raise ValueError("The plan draft changed or is missing. Publish the comparison again.")
+    text = document(record, draft)
+    problems = check_document(root, text, record, draft)
+    if problems:
+        raise ValueError(" ".join(problems))
+    updated = {**planning, "designStage": "plan", "designRound": record["round"]}
+    # The selection finishes an ordinary plan's comparison too. Later comments
+    # now revise the selected visual plan.
+    updated.pop("designStep", None)
+    remember_draft(updated, record)
+    snapshot = root / _snapshot(record["round"])
+    existed = snapshot.exists()
+    # Reserve the previous file before publishing. Even a full disk must not
+    # require a second document write to get back to the last usable round.
+    path = root / "planning/planning.mdx"
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        backup = os.path.join(folder, path.name)
+        os.link(path, backup)
+        try:
+            publish(root, record, text)
+            save(updated)
+        except (OSError, ValueError):
+            try:
+                os.replace(backup, path)
+            finally:
+                if not existed:
+                    snapshot.unlink(missing_ok=True)
+            raise
+    return text
+
+
 def check_current(root, planning, source):
     record = _read(root, _snapshot(planning["designRound"]))
     if (record.get("stage") != planning.get("designStage")
-            or record.get("round") != planning["designRound"] or document(record) != source):
+            or record.get("round") != planning["designRound"]
+            or document(record, draft_text(root, record)) != source):
         raise ValueError("Review the latest design before starting work.")
     for row in record["options"]:
         if _media(root, row["asset"]) != row["hashes"]:
             raise ValueError("The selected mockup changed. Publish a new round.")
     return record
+
+
+def settle(root, planning, source):
+    """Check the ordinary plan that ends a comparison a plan started, and return
+    the last design round it uses. It shows one design: a published one with its
+    bytes unchanged, or one drawn after the comparison from the user's notes."""
+    latest, stage = planning.get("designRound", 0), planning.get("designStage")
+    if stage is None:
+        return latest
+    if stage != "compare":
+        raise ValueError("Publish the designs with --design compare before writing the plan.")
+    shown = set(re.findall(r"\]\(\.\./shots/after/(design-[1-9][0-9]*-[a-f])\.png\)", source))
+    if len(shown) != 1:
+        raise ValueError("Show the one design the user picked under ## Mockup.")
+    asset, = shown
+    number = int(asset.split("-")[1])
+    if number > latest + 1:
+        raise ValueError("Name the new design design-%d-a" % (latest + 1))
+    hashes = _media(root, asset)
+    if number <= latest and hashes not in [
+            row["hashes"] for row in _read(root, _snapshot(number))["options"] if row["asset"] == asset]:
+        raise ValueError("The selected mockup changed. Publish a new round.")
+    return max(latest, number)
+
+
+def is_round(source):
+    """Whether a plan document is a compiled Design round."""
+    return source.startswith("---\ndesign: ")
 
 
 def check_start(root, planning):

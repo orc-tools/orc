@@ -127,6 +127,32 @@ def _bad_reason(reasons):
     return first["label"]
 
 
+def involving(summary):
+    """Every open pull request that involves you, each with its ``mark`` (you,
+    bad, ready, wait or draft) and what that ``says``: the reviews you were
+    asked for, then your own, the ones to fix first. ``failing`` is set where
+    its checks are. What you archived on the Pull requests screen is left out."""
+    archived = summary.get("archived") or {}
+    shown = lambda rows: [row for row in rows or () if not pr_manager.still_archived(row, archived)]
+    mine = shown(summary.get("mine"))
+    bad, ready, wait = sort_mine(mine)
+    found = [(row, "you", "%s asked for your review" % _line(row.get("author"), STRONG_MAX - 25, "Someone"), False)
+             for row in shown(summary.get("waiting")) if not row.get("isDraft")]
+    found += [(row, "bad", _bad_reason(reasons), any(reason["kind"] == "checks" for reason in reasons)) for row, reasons in bad]
+    for row in ready:
+        approvers = [login for login in row.get("approvedBy") or () if isinstance(login, str) and login]
+        found.append((row, "ready", "Approved by %s" % approvers[0] if approvers else "Ready to merge", False))
+    for row in wait:
+        reviewer = _reviewer(row)
+        found.append((row, "wait", "%s to review" % reviewer if reviewer else "In review", False))
+    found += [(row, "draft", "Draft", False) for row in mine if row.get("isDraft") and row.get("state", "OPEN") == "OPEN"]
+    return [{"row": row, "mark": mark, "says": says, "failing": failing} for row, mark, says, failing in found]
+
+
+def _title(row):
+    return _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number"))
+
+
 def vault_widget(summary, now):
     """The Pull requests widget for the Vaults page, from what
     Manager.vault_summary() returned, in the shape vault_board.clean_offered
@@ -138,56 +164,31 @@ def vault_widget(summary, now):
               "link": {"label": "Open pull requests", "href": "#prs"}}
     if summary is None:
         return {**widget, "lead": {"text": "Pull requests"}, "empty": NEVER_FETCHED}
-    archived = summary.get("archived") or {}
-    # What you archived on the Pull requests screen stays quiet here too.
-    shown = lambda rows: [row for row in rows or () if not pr_manager.still_archived(row, archived)]
-    reviews = [row for row in shown(summary.get("waiting")) if not row.get("isDraft")]
-    bad, ready, wait = sort_mine(shown(summary.get("mine")))
-    needs = []
-    for row in reviews:
-        author = _line(row.get("author"), STRONG_MAX - 25, "Someone")
-        href = pr_href(row)
-        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
-                      "strong": "%s asked for your review" % author,
-                      "meta": _line(_where(row, now, row.get("waitingSince") or row.get("updatedAt")), META_MAX),
-                      "mark": "you", "href": href,
-                      "action": {"label": "Review", "href": href, "primary": True}})
-    for row, reasons in bad:
-        href = pr_href(row)
-        failing = any(reason["kind"] == "checks" for reason in reasons)
-        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
-                      "strong": _line(_bad_reason(reasons), STRONG_MAX),
-                      "meta": _line(_where(row, now, row.get("updatedAt")), META_MAX),
-                      "mark": "bad", "href": href,
-                      "action": {"label": "See checks" if failing else "Open", "href": href}})
-    for row in ready:
-        href = pr_href(row)
-        approvers = [login for login in row.get("approvedBy") or () if isinstance(login, str) and login]
-        needs.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
-                      "strong": _line("Approved by %s" % approvers[0], STRONG_MAX) if approvers else "Ready to merge",
-                      "meta": _line(_where(row, now, row.get("updatedAt")), META_MAX),
-                      "mark": "ready", "href": href,
-                      "action": {"label": "Open", "href": href}})
-    waiting = []
-    for row in wait:
-        reviewer = _reviewer(row)
-        who = "%s to review" % reviewer if reviewer else "In review"
-        waiting.append({"title": _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number")),
-                        "meta": _line("%s \u00b7 %s" % (who, _where(row, now, row.get("updatedAt"))), META_MAX),
-                        "face": {"initial": reviewer[0].upper() if reviewer else "?",
-                                 "hue": _hue(reviewer or str(row.get("author") or ""))},
-                        "href": pr_href(row)})
+    found = involving(summary)
+    needs, waiting = [], []
+    for pull in found:
+        row, mark, href = pull["row"], pull["mark"], pr_href(pull["row"])
+        if mark in ("you", "bad", "ready"):
+            review = mark == "you"
+            needs.append({"title": _title(row), "strong": _line(pull["says"], STRONG_MAX),
+                          "meta": _line(_where(row, now, review and row.get("waitingSince") or row.get("updatedAt")), META_MAX),
+                          "mark": mark, "href": href,
+                          "action": {"label": "Review", "href": href, "primary": True} if review
+                          else {"label": "See checks" if pull["failing"] else "Open", "href": href}})
+        elif mark == "wait":
+            reviewer = _reviewer(row)
+            waiting.append({"title": _title(row),
+                            "meta": _line("%s \u00b7 %s" % (pull["says"], _where(row, now, row.get("updatedAt"))), META_MAX),
+                            "face": {"initial": reviewer[0].upper() if reviewer else "?",
+                                     "hue": _hue(reviewer or str(row.get("author") or ""))},
+                            "href": href})
+    all_failing = all(pull["failing"] for pull in found if pull["mark"] == "bad")
     bar = []
-    if reviews:
-        bar.append({"tone": "you", "count": len(reviews), "label": "%d to review" % len(reviews)})
-    if bad:
-        all_failing = all(any(reason["kind"] == "checks" for reason in reasons) for _row, reasons in bad)
-        bar.append({"tone": "bad", "count": len(bad),
-                    "label": "%d %s" % (len(bad), "failing" if all_failing else "to fix")})
-    if ready:
-        bar.append({"tone": "ready", "count": len(ready), "label": "%d ready to merge" % len(ready)})
-    if wait:
-        bar.append({"tone": "wait", "count": len(wait), "label": "%d waiting on others" % len(wait)})
+    for tone, label in (("you", "%d to review"), ("bad", "%d failing" if all_failing else "%d to fix"),
+                        ("ready", "%d ready to merge"), ("wait", "%d waiting on others")):
+        count = sum(pull["mark"] == tone for pull in found)
+        if count:
+            bar.append({"tone": tone, "count": count, "label": label % count})
     count = len(needs)
     lead = {"text": "Nothing needs you"} if not count else \
         {"count": count, "text": "pull request needs you" if count == 1 else "pull requests need you"}
@@ -523,6 +524,21 @@ class Service:
         if not self.context["is_enabled"]():
             return []
         return [vault_widget(self._active_manager().vault_summary(), clock())]
+
+    def ready(self):
+        """Whether an automation could list your pull requests. GitHub isn't asked."""
+        try:
+            return bool(self._active_manager().automation_options())
+        except pr_manager.SourceError:
+            return False
+
+    def open_pulls(self):
+        """The open pull requests that you opened or were asked to review, from a
+        GitHub read that ended just now, for Orc's own use, such as an automation
+        that writes a stand-up. Raises why when GitHub can't be read. No route serves this."""
+        return [{"title": _title(pull["row"]), "says": _line(pull["says"], STRONG_MAX), "url": pull["row"]["url"],
+                 "place": "%s #%s" % (pull["row"]["repo"].split("/")[-1], pull["row"]["number"])}
+                for pull in involving(self._active_manager().automation_summary())]
 
     def reset_manager(self):
         with self._lock:

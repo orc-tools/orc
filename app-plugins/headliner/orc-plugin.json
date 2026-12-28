@@ -1,0 +1,25 @@
+{
+  "apiVersion": 4,
+  "id": "headliner",
+  "name": "Headliner",
+  "version": "1.0.0",
+  "description": "A screen-printed punk show starring Gary on drums and Sheila on lead guitar.",
+  "icon": "icon.png",
+  "contributes": {
+    "frontend": "frontend.js",
+    "theme": {
+      "id": "headliner",
+      "label": "Headliner",
+      "added": "2026-12-27",
+      "description": "Gary, Sheila and a wall of sound. Type to play the lights.",
+      "css": "theme.css",
+      "icon": "dock-icon.png",
+      "favicon": "icon.png",
+      "gary": "gary.png",
+      "sheila": "sheila.png",
+      "scene": "scene.js",
+      "townlet": "townlet/world.js",
+      "announce": { "on": "Gary and Sheila take the stage", "off": "Headliner off" }
+    }
+  }
+}

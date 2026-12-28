@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Send notes within your group or by full run ID in the same local project.
+"""Send notes and watch runs here or on a linked computer.
+
+`orc-note watch --to RUN|@COMPUTER:RUN` reports milestones and the final
+outcome of a run in the same project, even after this turn ends.
+`orc-note unwatch --to RUN|@COMPUTER:RUN` stops updates.
+Remote orc-start-run launches are watched automatically. Either participant
+in an active linked watch can use `orc-note tell --to @COMPUTER:RUN "text"`.
+Use `orc-note list` for the addresses. Ask and answer are local only.
 
 A plan can open one run per repository; those runs (and a run with the
 siblings it opened) are a group.
@@ -24,8 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import orc_client  # noqa: E402
 import run_dir_args  # noqa: E402
 import run_notes  # noqa: E402
+import run_watches  # noqa: E402
 
 TOOL = "orc-note"
 
@@ -66,13 +75,16 @@ def show(args):
     if group["root"] is not None:
         print("Group:")
     else:
-        print("Outside a group, use --to with the full run ID in this local project.")
+        print("Outside a group, use --to with the full run ID in this local project or a linked address.")
     for member in group["members"]:
         step = "step %s" % member["step"] if member["step"] is not None else "root  "
         state = member["state"] if not member["runId"] or member["state"] != "launched" else "running"
         mark = " (you)" if member["runId"] == run_id else ""
         print("  %s  %-14s %-8s %s  %s%s" % (step, member["repo"] or "-", state,
                                              member["runId"] or "waiting", member["title"] or "", mark))
+    for watch in run_watches.listing(config, run_id):
+        role = "Watching" if watch["watching"] else "Watched by"
+        print(f"{role} {watch['runId']} ({watch['state']})")
     notes = run_notes.for_run(config, run_id)
     print("Notes:" if notes else "No notes yet.")
     names = {m["runId"]: m["repo"] or m["title"] or m["runId"] for m in group["members"] if m["runId"]}
@@ -88,9 +100,24 @@ def show(args):
             print("    (no answer yet)")
 
 
+def watch(args):
+    run_id, _ = caller(args)
+    result = orc_client.call(TOOL, run_watches.PATH, {"runId": run_id, "action": args.command, "to": args.to})
+    print("Watch for %s: %s." % (args.to, result["state"]))
+
+
 def send(args, kind):
     config = config_dir()
     run_id, meta = caller(args)
+    if args.to.startswith("@"):
+        if kind != "tell":
+            fail("Linked runs take tell notes only.")
+        result = orc_client.call(TOOL, run_watches.PATH,
+                                 {"runId": run_id, "action": kind, "to": args.to, "text": args.text})
+        print("Sent tell %s to %s." % (result["noteId"], args.to))
+        if result.get("warning"):
+            print(result["warning"], file=sys.stderr)
+        return
     try:
         peer = run_notes.resolve_peer(config, run_id, args.to, meta)
         note = run_notes.add(config, run_id, peer, kind, args.text)
@@ -147,10 +174,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="this run's notes and any group members").set_defaults(handler=show)
+    for name, helptext in (("watch", "get a note when a run is ready or finished"),
+                           ("unwatch", "stop watching a run")):
+        sub = commands.add_parser(name, help=helptext)
+        sub.add_argument("--to", required=True, help="full run ID here or @computer:run-id")
+        sub.set_defaults(handler=watch)
     for name, helptext in (("ask", "ask another run and wait for the answer"),
                            ("tell", "send a note that needs no answer")):
         sub = commands.add_parser(name, help=helptext)
-        sub.add_argument("--to", required=True, help="full run ID, or within a group, repository name or 'step N'")
+        sub.add_argument("--to", required=True, help="run ID, repository or step in a group, or @computer:run-id for linked tells")
         sub.add_argument("text")
         if name == "ask":
             sub.add_argument("--wait", type=int, default=90,

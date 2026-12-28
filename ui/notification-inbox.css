@@ -1,0 +1,75 @@
+/* Opened notification inbox popover (#st-inbox). Loaded the first time the
+   bell is hovered or opened (workspace-notifications.js). */
+#notification-inbox #st-inbox { max-height: calc(100vh - 150px); overflow-y: auto; }
+#notification-inbox #st-inbox p { padding: 0 11px 10px; font-size: 13px; }
+#notification-inbox #st-inbox {
+  margin: 7px 0 0 auto; width: min(100%, 400px); padding: 5px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); box-shadow: var(--float-shadow);
+}
+#notification-inbox header, #notification-inbox .st-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+#notification-inbox header { margin: 0 -5px 5px; padding: 7px 16px 11px; border-bottom: 1px solid var(--border); }
+#notification-inbox header h2 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0; color: var(--heading); }
+#notification-inbox header button { font-size: 12px; color: var(--muted-strong); }
+#notification-inbox header button:hover { color: var(--accent-text); text-decoration: none; }
+#notification-inbox header .st-links { display: flex; gap: 14px; }
+#notification-inbox ol { margin: 0; padding: 0; list-style: none; }
+/* Every line starts past the unread dot's gutter, so read and unread rows share one edge. */
+#notification-inbox .st-item { position: relative; display: block; width: 100%; text-align: left; border-radius: 6px; padding: 8px 11px 8px 25px; font-size: 13px; line-height: 1.45; color: var(--text); }
+#notification-inbox .st-item:hover { text-decoration: none; background: var(--chip); }
+#notification-inbox .st-byline { display: block; margin-top: 1px; color: var(--muted-strong); font-size: 12px; }
+#notification-inbox .st-unread .st-byline { color: var(--text); }
+#notification-inbox time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+#notification-inbox .st-unread .st-question { font-weight: 600; color: var(--heading); }
+#notification-inbox .st-detail {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  margin-top: 2px; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere;
+}
+#notification-inbox .st-action { display: block; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
+#notification-inbox .st-unread::before {
+  content: ""; position: absolute; left: 11px; top: calc(8px + .725em - 3px);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
+/* Mark read and Remove sit over the row's time while the pointer or focus is on the row. */
+#notification-inbox li { position: relative; }
+/* A focused row and a hovered one are both filled, so keep them apart. */
+#notification-inbox li + li { margin-top: 3px; }
+#notification-inbox .st-tools { position: absolute; top: 6px; right: 7px; display: flex; gap: 2px; opacity: 0; pointer-events: none; }
+#notification-inbox li:is(:hover, :focus-within) .st-tools { opacity: 1; pointer-events: auto; }
+#notification-inbox .st-has-tools:is(:hover, :focus-within) .st-item { background: var(--chip); }
+#notification-inbox .st-has-tools:is(:hover, :focus-within) time { visibility: hidden; }
+#notification-inbox .st-tools button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted-strong); }
+#notification-inbox .st-tools button:hover { text-decoration: none; background: color-mix(in srgb, var(--heading) 10%, transparent); color: var(--heading); }
+/* Hold the width of the two buttons, so they never cover the title. */
+@media (hover: hover) {
+  #notification-inbox .st-has-tools time { min-width: 50px; text-align: right; }
+}
+/* Nothing hovers on a touch screen: keep the buttons out and the time beside them. */
+@media (hover: none) {
+  #notification-inbox .st-tools { opacity: 1; pointer-events: auto; }
+  #notification-inbox .st-has-tools .st-head { padding-right: 58px; }
+  #notification-inbox .st-has-tools:focus-within time { visibility: visible; }
+  #notification-inbox .st-has-tools:focus-within .st-item { background: none; }
+}
+/* A tablet has room for a column of tools beside the row. Keep it out of
+   the button that opens the alert, even when the byline wraps. */
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  #notification-inbox .st-menu:has(#st-inbox:not([hidden]) ol) { width: 478px; }
+  #notification-inbox #st-inbox { width: 100%; }
+  #notification-inbox header { flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 0 4px; }
+  /* Keep the first row still when Mark all read disappears. */
+  #notification-inbox header .st-links { flex-wrap: wrap; min-height: 44px; }
+  #notification-inbox :is(header button, .st-item, .st-tools button, .toast-action) { min-width: 44px; min-height: 44px; }
+  #notification-inbox .st-has-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; }
+  #notification-inbox .st-has-tools .st-head { padding-right: 0; }
+  #notification-inbox .st-has-tools:is(:hover, :focus-within) time { visibility: visible; }
+  #notification-inbox .st-tools {
+    position: static; grid-area: 1 / 2; align-self: center; gap: 6px; opacity: 1; pointer-events: auto;
+  }
+  #notification-inbox .st-parts { grid-column: 1 / -1; }
+  #notification-inbox .toast-action { display: inline-flex; align-items: center; justify-content: center; overflow-wrap: anywhere; }
+  /* Keep the rounded corners inside each button's own hit area. */
+  #notification-inbox :is(.st-tools button, .toast-action) { position: relative; }
+  #notification-inbox :where(.st-tools button, .toast-action)::after { content: ""; position: absolute; inset: 0; }
+  #notification-inbox .toast-action::after { inset: -1px; }
+}

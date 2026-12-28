@@ -91,18 +91,19 @@ function wireSetupForm(form, project, { onSaved, onAskAgent, extraDisable = [] }
   command.oninput = () => command.setCustomValidity('');
 }
 
-export function createServerSetup(project, esc, { onSaved, onAskAgent } = {}) {
+// `intro` replaces the form's own heading and lead where the page around it has said why.
+export function createServerSetup(project, esc, { onSaved, onAskAgent, intro, submit = 'Save' } = {}) {
   const section = document.createElement('section');
   section.className = 'qa-setup';
   section.dataset.setupProject = project;
-  section.innerHTML = `<h2>Set up the dev server for ${esc(nameOf(project))}</h2>
-    <p class="qa-setup-lead">Enter the command you use to start this app locally, or ask your agent to figure it out from the project files.</p>
+  section.innerHTML = `${intro ?? `<h2>Set up the dev server for ${esc(nameOf(project))}</h2>
+    <p class="qa-setup-lead">Enter the command you use to start this app locally, or ask your agent to figure it out from the project files.</p>`}
     <form class="qa-setup-form">
       ${devServerCommandFieldHtml({}, esc, { idPrefix: 'qa-setup' })}
       <details class="qa-setup-more"><summary>More options</summary><div class="qa-setup-more-fields">${devServerExtraFieldsHtml({}, esc, { idPrefix: 'qa-setup' })}</div></details>
       <p class="qa-error" role="alert"></p>
       <div class="qa-setup-actions">
-        <button type="submit" class="qa-btn primary">Save</button>
+        <button type="submit" class="qa-btn primary">${esc(submit)}</button>
         <button type="button" class="qa-btn" data-act="ask-agent-dev-server">Figure it out with my agent</button>
       </div>
     </form>`;

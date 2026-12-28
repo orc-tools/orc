@@ -15,7 +15,7 @@ import { $ } from './core.js';
 import { toast } from './toast.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { fetchConfigData, saveUiConfig } from './config-data.js';
-import { syncSettingsUi } from './project-order.js';
+import { syncSettingsUi } from './settings-state.js';
 
 export const TIP_USES = 3;
 export const TIP_GRACE_MS = 3 * 60 * 1000;
@@ -27,18 +27,19 @@ const TIP_USE_DEBOUNCE_MS = 1500;
 const pressKey = (what) => ([key]) => ['Press ', { key }, ` ${what}`];
 
 // `target` is the control the mouse uses; `commands` the shortcuts that do the
-// same, whose keys `text` names.
+// same, whose keys `text` names. The first match counts, so what sits in the model
+// picker comes before the picker.
 export const SHORTCUT_TIPS = [
   {
-    id: 'effort', target: '#nc-effort', commands: ['effort-down', 'effort-up'],
+    id: 'effort', target: '#nc-effort, #nc-whole-effort', commands: ['effort-down', 'effort-up'],
     text: ([down, up]) => ['You can change the effort without the mouse: ', { key: down }, ' lowers it, ', { key: up }, ' raises it.'],
   },
-  { id: 'model', target: '#nc-model', commands: ['model-picker'], text: pressKey('to choose a model from anywhere in Orc.') },
-  { id: 'build-mode', target: '#nc-start [data-start-choice]', commands: ['build-mode'], text: pressKey('in the composer to switch between Plan first and Build now.') },
-  { id: 'fast', target: '#nc-fast', commands: ['fast-mode'], text: pressKey('in the composer to turn Fast mode on or off.') },
+  { id: 'fast', target: '#nc-fast, #nc-whole-fast', commands: ['fast-mode'], text: pressKey('in the composer to turn Fast mode on or off.') },
+  { id: 'model', target: '#nc-model, #nc-whole-model', commands: ['model-picker'], text: pressKey('to choose a model from anywhere in Orc.') },
+  { id: 'build-mode', target: '#nc-start [data-start-choice]', commands: ['build-mode'], text: pressKey('in the composer to open the Build menu.') },
   { id: 'settings', target: '#settings-btn', commands: ['settings'], text: pressKey('to open or close Settings.') },
   { id: 'terminal', target: '#links .terminal-chip', commands: ['terminal'], text: pressKey('to show or hide the terminal.') },
-  { id: 'search', target: '#search', commands: ['search'], text: pressKey('to search your runs.') },
+  { id: 'search', target: '#search-open, #search-box', commands: ['search'], text: pressKey('to search your runs.') },
 ];
 
 // The saved state, read from a config's `ui`.
@@ -85,7 +86,7 @@ function tipSave() {
   if (!tipLoaded) return;
   const seen = tipStateForConfig(tipState);
   saveUiConfig({ shortcutTipsSeen: seen })
-    .then(({ configMtime }) => syncSettingsUi({ shortcutTipsSeen: seen }, configMtime))
+    .then(saved => syncSettingsUi({ shortcutTipsSeen: seen }, saved))
     .catch(() => {});
 }
 
@@ -143,8 +144,7 @@ async function turnTipsOff() {
   const control = $('set-shortcut-tips');
   if (control) control.checked = false;
   try {
-    const { configMtime } = await saveUiConfig({ shortcutTips: false });
-    syncSettingsUi({ shortcutTips: false }, configMtime);
+    syncSettingsUi({ shortcutTips: false }, await saveUiConfig({ shortcutTips: false }));
   } catch {}
 }
 

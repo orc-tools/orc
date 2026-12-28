@@ -34,7 +34,6 @@ MIN_NODE_VERSION = (22, 12)
 PROXY_NODE_VERSIONS = "22.21 or 24.5"
 ENGINE_NAME = "sandbox-runtime"
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL")
 URL_ENV_KEYS = ("ORC_QA_APP_URL", "ORC_QA_MAIN_URL")
 EXTRA_ENV = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 INTERACTIVE_PS1 = r"\[\e[36m\]qa-sandbox\[\e[0m\] \W $ "

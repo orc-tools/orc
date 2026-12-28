@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Send a change the user asked for in a run's Chat to the Amp thread that wrote its code.
+
+    orc-amp-reply --run-id <run-id> --text-file <file>
+
+It prints the line to reply with. Amp works in its thread; Update PR there
+brings the finished commits back to this run.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+
+
+def port():
+    return int(os.environ.get("ORC_UI_PORT") or 4173)
+
+
+def ask(path, data=None):
+    request = urllib.request.Request(
+        "http://127.0.0.1:%d/api/amp-threads/%s" % (port(), path),
+        data=None if data is None else json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            reason = json.loads(error.read())["error"]
+        except (ValueError, KeyError, TypeError):
+            reason = str(error)
+        raise ValueError(reason) from error
+    except urllib.error.URLError as error:
+        raise ValueError("Orc could not be reached: %s" % error.reason) from error
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="orc-amp-reply", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--text-file", required=True, type=Path)
+    args = parser.parse_args(argv)
+    runs = Path(os.environ.get("ORC_RUNS_DIR") or Path.home() / ".orc" / "runs")
+    try:
+        thread = json.loads((runs / args.run_id / "meta.json").read_text())["ampThread"]["id"]
+        text = args.text_file.read_text().strip()
+        chat = ask(thread)
+        if chat["reason"]:
+            raise ValueError(chat["reason"])
+        # The same words after the same messages are the same send, so a repeat is safe.
+        once = hashlib.sha256(json.dumps([args.run_id, len(chat["messages"]), text]).encode()).hexdigest()[:40]
+        accepted = ask(thread + "/messages", {"text": text, "scope": chat["scope"], "requestId": once})["accepted"]
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        print("orc-amp-reply: not sent: %s" % error, file=sys.stderr)
+        return 1
+    link = "[the Amp thread](http://127.0.0.1:%d/#amp-thread/%s)" % (port(), thread)
+    print("Sent to Amp. When it finishes, press **Update PR** in %s." % link if accepted else
+          "Amp did not confirm the message. Check %s before sending it again." % link)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

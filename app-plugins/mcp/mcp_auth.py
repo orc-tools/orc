@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 import base64
 import binascii
 import hashlib
@@ -6,22 +5,21 @@ import hmac
 import html
 from ipaddress import ip_address
 import json
-import os
 from pathlib import Path
 import re
 import secrets
-import sqlite3
-import stat
 import time
 import zlib
 from urllib.parse import parse_qs, parse_qsl, quote, unquote_plus, urlencode, urlsplit
 
+from mcp_grants import _transaction, pairing_until
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.handlers.token import TokenHandler
+from mcp.server.auth.handlers.register import RegistrationHandler
 from mcp.server.auth.handlers.revoke import RevocationHandler
 from mcp.server.auth.middleware.client_auth import AuthenticationError, ClientAuthenticator
-from mcp.server.auth.routes import build_metadata, cors_middleware, create_auth_routes
+from mcp.server.auth.routes import build_metadata, cors_middleware, validate_issuer_url
 from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
 from mcp.server.transport_security import RequestBodyLimitMiddleware, DEFAULT_MAX_REQUEST_BODY_SIZE
 from mcp.server.auth.provider import (
@@ -62,6 +60,25 @@ SCOPE_LABELS = {
     'orc:deliver': 'Perform delivery actions with current run authority',
     'orc:admin': 'Change settings and run project commands',
 }
+# Keep the redirect a browser navigation. The status check never returns an OAuth code.
+WAIT_SCRIPT = '''
+const form = document.querySelector('form');
+async function check() {
+  try {
+    const body = new URLSearchParams(new FormData(form));
+    body.set('decision', 'check');
+    const result = await fetch(form.action, {method: 'POST', body});
+    if (result.status === 204) return form.submit();
+    if (result.status !== 202) {
+      document.querySelector('[role="status"]').textContent = 'Request unavailable. Start connecting again from your app.';
+      return;
+    }
+  } catch {}
+  setTimeout(check, 1800);
+}
+setTimeout(check, 1500);
+'''
+
 CONSENT_STYLE = '''
 :root {
   color-scheme: light dark;
@@ -264,66 +281,16 @@ def _load_client(db, client_id, model):
     return model.model_validate(fields)
 
 
-def _private_file(path):
-    path = Path(os.path.abspath(path))
-    directory = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+def lan_ip(value):
     try:
-        for part in path.parent.parts[1:]:
-            try:
-                os.mkdir(part, 0o700, dir_fd=directory)
-            except FileExistsError:
-                pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        info = os.fstat(directory)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('OAuth state directory must be owned by this user with mode 0700')
-        fd = os.open(path.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-        try:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
-                raise ValueError('OAuth state must be a private regular file with mode 0600')
-        finally:
-            os.close(fd)
-        for suffix in ('-journal', '-wal', '-shm'):
-            try:
-                info = os.stat(path.name + suffix, dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
-                raise ValueError('Unsafe OAuth database sidecar')
-    finally:
-        os.close(directory)
-    return path
-
-
-@contextmanager
-def _transaction(path):
-    connection = sqlite3.connect(_private_file(path), timeout=10)
-    connection.row_factory = sqlite3.Row
-    try:
-        connection.execute('PRAGMA secure_delete = ON')
-        connection.execute('BEGIN IMMEDIATE')
-        connection.execute('CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
-        connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-        connection.execute('CREATE TABLE IF NOT EXISTS pairing (hash TEXT PRIMARY KEY, expires REAL NOT NULL)')
-        connection.execute('CREATE TABLE IF NOT EXISTS pending (hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires REAL NOT NULL, csrf TEXT)')
-        connection.execute('CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires REAL NOT NULL, family TEXT)')
-        connection.execute('CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, client TEXT NOT NULL, resource TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)')
-        connection.execute('CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, family TEXT NOT NULL, scopes TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)')
-        connection.execute('CREATE INDEX IF NOT EXISTS active_tokens ON tokens(family) WHERE used = 0')
-        connection.execute('CREATE TABLE IF NOT EXISTS refresh_retries (family TEXT PRIMARY KEY, previous TEXT NOT NULL, nonce BLOB NOT NULL, issued INTEGER NOT NULL)')
-        connection.execute('CREATE TABLE IF NOT EXISTS static_tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER, revoked INTEGER NOT NULL DEFAULT 0, last_used INTEGER)')
-        yield connection
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
+        addr = ip_address(str(value).strip("[]"))
+    except ValueError:
+        return None
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    if addr.is_multicast or addr.is_unspecified:
+        return None
+    return addr if (addr.is_private or addr.is_loopback or addr.is_link_local) else None
 
 
 def _valid_url(value):
@@ -555,28 +522,38 @@ def create_oauth_routes(provider, issuer_url, *, client_registration_options=Non
         raise ValueError('OAuth provider and discovery issuer must match')
     registration = client_registration_options or ClientRegistrationOptions()
     revocation = revocation_options or RevocationOptions()
-    routes = create_auth_routes(provider, issuer, client_registration_options=registration,
-                                revocation_options=revocation)
+    if not getattr(provider, 'lan_issuer', False):
+        validate_issuer_url(issuer)
     metadata = build_metadata(issuer, None, registration, revocation)
     metadata.authorization_response_iss_parameter_supported = True
     authenticator = OAuthClientAuthenticator(provider)
-    replacements = {
-        '/.well-known/oauth-authorization-server': Route(
+    routes = [
+        Route(
             '/.well-known/oauth-authorization-server',
             cors_middleware(MetadataHandler(metadata).handle, ['GET', 'OPTIONS']), methods=['GET', 'OPTIONS']),
-        '/authorize': Route('/authorize', RequestBodyLimitMiddleware(
+        Route('/authorize', RequestBodyLimitMiddleware(
             request_response(OAuthAuthorizationHandler(provider, str(issuer)).handle),
             DEFAULT_MAX_REQUEST_BODY_SIZE), methods=['GET', 'POST']),
-    }
-    for path, handler in [('/token', OAuthTokenHandler(provider, authenticator)),
-                          ('/revoke', RevocationHandler(provider, authenticator))]:
-        endpoint = RequestBodyLimitMiddleware(
-            request_response(client_authenticated_handler(handler, revocation=path == '/revoke')),
-            DEFAULT_MAX_REQUEST_BODY_SIZE)
-        replacements[path] = Route(path, CORSMiddleware(
+    ]
+
+    def post(path, handler, *, authenticated=True):
+        headers = ['MCP-Protocol-Version']
+        if authenticated:
+            headers.append('Authorization')
+            handle = client_authenticated_handler(handler, revocation=path == '/revoke')
+        else:
+            handle = handler.handle
+        endpoint = RequestBodyLimitMiddleware(request_response(handle), DEFAULT_MAX_REQUEST_BODY_SIZE)
+        routes.append(Route(path, CORSMiddleware(
             endpoint, allow_origins=['*'], allow_methods=['POST', 'OPTIONS'],
-            allow_headers=['MCP-Protocol-Version', 'Authorization']), methods=['POST', 'OPTIONS'])
-    return [replacements.get(route.path, route) for route in routes]
+            allow_headers=headers), methods=['POST', 'OPTIONS']))
+
+    post('/token', OAuthTokenHandler(provider, authenticator))
+    if registration.enabled:
+        post('/register', RegistrationHandler(provider, options=registration), authenticated=False)
+    if revocation.enabled:
+        post('/revoke', RevocationHandler(provider, authenticator))
+    return routes
 
 
 class OrcOAuthClient(OAuthClientInformationFull):
@@ -603,15 +580,20 @@ class OrcOAuthClient(OAuthClientInformationFull):
 
 
 class OrcOAuthProvider:
-    def __init__(self, state_path, issuer_url, resource_url, owner_code_command='orc-mcp auth code'):
+    def __init__(self, state_path, issuer_url, resource_url, owner_code_command='orc-mcp auth code', *, allow_lan=False):
         self.state_path = Path(state_path)
         self.owner_code_command = owner_code_command
         self.issuer_url = str(AnyHttpUrl(str(issuer_url).rstrip('/')))
         self.resource_url = str(resource_url)
-        if not _valid_url(self.issuer_url) or urlsplit(self.issuer_url).query or not _valid_url(self.resource_url):
-            raise ValueError('OAuth URLs must be HTTPS or loopback HTTP without fragments')
         parsed = urlsplit(self.issuer_url)
         self.origin = f'{parsed.scheme}://{parsed.netloc}'
+        # Only the opted-in LAN listener can use its own private HTTP origin.
+        # Client redirect URLs always use the stricter _valid_url policy.
+        self.lan_issuer = (allow_lan and parsed.scheme == 'http' and lan_ip(parsed.hostname) is not None
+                           and parsed.username is None and parsed.password is None
+                           and self.issuer_url == self.origin + '/' and self.resource_url == self.origin + '/mcp')
+        if not self.lan_issuer and (not _valid_url(self.issuer_url) or parsed.query or not _valid_url(self.resource_url)):
+            raise ValueError('OAuth URLs must be HTTPS or loopback HTTP without fragments')
         self.consent_url = self.issuer_url.rstrip('/') + '/consent'
         with _transaction(self.state_path) as db:
             for key, value in [('issuer', self.issuer_url), ('resource', self.resource_url)]:
@@ -654,9 +636,11 @@ class OrcOAuthProvider:
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', params.code_challenge):
             raise AuthorizeError('invalid_request', 'Invalid S256 challenge')
         pending = secrets.token_urlsafe(32)
-        data = {'client_id': stored.client_id, 'params': params.model_dump(mode='json')}
+        data = {'client_id': stored.client_id, 'name': stored.client_name, 'params': params.model_dump(mode='json')}
         data['params']['scopes'] = list(dict.fromkeys(scopes))
         with _transaction(self.state_path) as db:
+            if pairing_until(db) > time.time():
+                data['number'] = f'{secrets.randbelow(1000000):06d}'
             db.execute('DELETE FROM pending WHERE expires <= ?', (time.time(),))
             db.execute('DELETE FROM pending WHERE rowid NOT IN '
                        '(SELECT rowid FROM pending ORDER BY expires DESC LIMIT ?)', (MAX_PENDING - 1,))
@@ -822,25 +806,36 @@ class OrcOAuthProvider:
         alert = f'<p id="code-error" class="error" role="alert">{escape(error)}</p>\n' if error else ''
         described = 'code-error code-help' if error else 'code-help'
         invalid = ' aria-invalid="true"' if error else ''
+        if data.get('number'):
+            intro = f"""<h1 translate="no">{escape(data['number'])}</h1>
+<p class="lede">Go back to where you copied the prompt in Orc. Approve only the request with this number.</p>
+<p role="status">Waiting for your decision. Keep this page open.</p>"""
+            controls = f"""<input type="hidden" name="owner_code" value="">
+<input type="hidden" name="decision" value="finish">
+<noscript><button type="submit">Check approval</button></noscript>
+<script>{WAIT_SCRIPT}</script>"""
+        else:
+            intro = """<h1>A visitor at the gate</h1>
+<p class="lede">An app wants to join your warband. Let it in only if you started this connection yourself.</p>"""
+            controls = f"""<label for="owner-code">One-time owner code</label>
+{alert}<div class="beam"><input id="owner-code" name="owner_code" type="password" autocomplete="off" spellcheck="false" aria-describedby="{described}"{invalid}></div>
+<p id="code-help" class="muted">On the computer running Orc, {source}, then paste the code here. The code expires after five minutes.</p>
+<div class="actions"><button name="decision" value="allow" type="submit">Allow requested access</button>
+<button name="decision" value="deny" type="submit">Deny</button></div>"""
         page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize Orc access</title><style>{CONSENT_STYLE}</style></head>
 <body><div class="fireflies" aria-hidden="true"></div><div class="mist" aria-hidden="true"></div>
 <main><header class="crest">{ORC_MARK}<div><p class="wordmark"><span>/</span>orc</p><p class="tag">MCP access</p></div></header>
-<h1>A visitor at the gate</h1>
-<p class="lede">An app wants to join your warband. Let it in only if you started this connection yourself.</p>
+{intro}
 <div class="visitor"><p class="eyebrow">Visitor</p>
 <p class="client">{escape(client.client_name or 'Unnamed client')}</p><p class="muted">This name is supplied by the client. Check its identity before allowing access.</p>
-<dl><dt>Client ID</dt><dd><code>{escape(client.client_id)}</code></dd>
+<dl>{'' if data.get('number') else '<dt>Client ID</dt><dd><code>' + escape(client.client_id) + '</code></dd>'}
 <dt>Return address</dt><dd><code>{escape(data['params']['redirect_uri'])}</code></dd>
 <dt>Resource</dt><dd><code>{escape(self.resource_url)}</code></dd></dl></div>
 <h2>Requested permissions</h2><ul>{scopes}</ul>
 <form method="post" action="{escape(self.consent_url, quote=True)}">
 <input type="hidden" name="pending" value="{escape(pending, quote=True)}">
 <input type="hidden" name="csrf" value="{escape(csrf, quote=True)}">
-<label for="owner-code">One-time owner code</label>
-{alert}<div class="beam"><input id="owner-code" name="owner_code" type="password" autocomplete="off" spellcheck="false" aria-describedby="{described}"{invalid}></div>
-<p id="code-help" class="muted">On the computer running Orc, {source}, then paste the code here. The code expires after five minutes.</p>
-<div class="actions"><button name="decision" value="allow" type="submit">Allow requested access</button>
-<button name="decision" value="deny" type="submit">Deny</button></div></form></main></body></html>"""
+{controls}</form></main></body></html>"""
         # CSP form-action also checks redirected form navigations in Chromium, including the
         # callback's own redirects (www.cursor.com 308s to cursor.com), so any HTTPS hop is allowed:
         # https://www.w3.org/TR/CSP/#directive-form-action
@@ -854,6 +849,9 @@ class OrcOAuthProvider:
             "form-action 'self';", f"form-action 'self' https: {callback_origin};")
         style_hash = base64.b64encode(hashlib.sha256(CONSENT_STYLE.encode()).digest()).decode()
         headers['Content-Security-Policy'] += f"; style-src 'sha256-{style_hash}'; img-src data:"
+        if data.get('number'):
+            script_hash = base64.b64encode(hashlib.sha256(WAIT_SCRIPT.encode()).digest()).decode()
+            headers['Content-Security-Policy'] += f"; script-src 'sha256-{script_hash}'; connect-src 'self'"
         return HTMLResponse(page, status_code=status, headers=headers)
 
     async def consent(self, request):
@@ -897,7 +895,7 @@ class OrcOAuthProvider:
         if set(form) != {'pending', 'csrf', 'owner_code', 'decision'} or any(len(v) != 1 for v in form.values()):
             return failure()
         form = {k: v[0] for k, v in form.items()}
-        if form['decision'] not in ('allow', 'deny'):
+        if form['decision'] not in ('allow', 'deny', 'check', 'finish'):
             return failure()
         csrf = form['csrf']
         if not csrf or not secrets.compare_digest(_hash(csrf), _hash(request.cookies.get('orc_mcp_consent', ''))):
@@ -911,7 +909,20 @@ class OrcOAuthProvider:
                 return failure(403)
             data = json.loads(row['data'])
             params = AuthorizationParams.model_validate(data['params'])
-            if form['decision'] == 'allow':
+            decision = form['decision']
+            if data.get('number'):
+                if decision not in ('check', 'finish'):
+                    return failure(403)
+                if 'decision' not in data:
+                    if decision == 'finish':
+                        return self._consent_page(self._client(db, data), data, form['pending'], csrf)
+                    return HTMLResponse('', status_code=202, headers=SECURITY_HEADERS)
+                if decision == 'check':
+                    return HTMLResponse('', status_code=204, headers=SECURITY_HEADERS)
+                decision = data['decision']
+            elif decision in ('check', 'finish'):
+                return failure(403)
+            if decision == 'allow':
                 owner = db.execute('SELECT hash FROM pairing WHERE hash = ? AND expires > ?',
                                    (_hash(form['owner_code']), time.time())).fetchone()
                 if not owner:
@@ -920,6 +931,7 @@ class OrcOAuthProvider:
                         return failure(403)
                     return self._consent_page(client, data, form['pending'], csrf, WRONG_OWNER_CODE, 403)
                 db.execute('DELETE FROM pairing WHERE hash = ?', (owner['hash'],))
+            if decision in ('approve', 'allow'):
                 code = secrets.token_urlsafe(32)
                 db.execute('INSERT INTO codes VALUES (?, ?, ?, NULL)',
                            (_hash(code), json.dumps(data), time.time() + CODE_TTL))

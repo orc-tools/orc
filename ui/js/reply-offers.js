@@ -29,19 +29,34 @@ const NUMBERS = /\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*[&+–-]\s*|\s+to\s+)\
 const PICKS_ONE = /^(?:(?:go with|pick|choose|use|take)\s+)?$|\b(?:option|choice|variant|version|pr|issue)\s+$/i;
 const AFTER_NUMBERS = /^(?:$|[,.;]|\s+(?:and|then|with|now|please|first|too)\b)/i;
 
+// The plan steps "start 1 to 4 on Opus, 5 on Sonnet" names. A number that
+// follows a model's name is the model's own.
+const AFTER_STEPS = '(?=$|[,.;](?!\\d)|\\s+(?:on|using|and|then|with|now|please|first|too|in|at|as|together|separately|next)\\b)';
+const FIRST_STEPS = new RegExp(`^(?:(?:yes|ok|okay|please|just|go ahead and)[,\\s]+)*(?:start|build)\\s+(?:steps?\\s+)?(${NUMBERS.source})${AFTER_STEPS}`, 'i');
+const MORE_STEPS = new RegExp(`(?:,\\s*(?:and\\s+)?(?:then\\s+)?|\\b(?:and|then|and\\s+then)\\s+)(?:steps?\\s+)?(${NUMBERS.source})${AFTER_STEPS}`, 'gi');
+
 const STARTS_WORK = /^(?:(?:yes|ok|okay)[,\s]+)?(?:start|build|plan)\b/i;
 // What each control Chat may already show does: the whole of a short command,
 // since "fix the test and push" asks for more than the control gives.
-const command = (verbs, { also = '', last = '' } = {}) => new RegExp('^(?:(?:yes|ok|okay|please|just|go ahead and)[,\\s]+)*'
-  + `(?:${verbs})(?:\\s+(?:it|this|that|them|now|first|anyway|as is|up|to|the|a|an|my|new|draft|pr|pull request|branch|commits?|changes|run|main|#?\\d+${also}))*${last}$`, 'i');
+const COMMAND_WORDS = 'it|this|that|them|now|first|anyway|as is|up|to|the|a|an|my|new|draft|pr|pull request|branch|commits?|changes|run|main|#?\\d+';
+const command = (verbs, { takes = COMMAND_WORDS, also = '', last = '' } = {}) => new RegExp('^(?:(?:yes|ok|okay|please|just|go ahead and)[,\\s]+)*'
+  + `(?:${verbs})(?:\\s+(?:${takes}${also}))*${last}$`, 'i');
 const CONTROLS = {
   push: command('push'),
   body: command('push|update|post', { last: '\\s+(?:body|description)' }),
   merge: command('merge'),
-  ship: command('ship|push|open|merge(?: and push)?'),
+  ship: command(/ship|push|open|merge(?: and push(?: to [a-z\d][a-z\d-]*\/[\w.][\w.-]*)?)?/.source),
   settle: command('settle'),
   address: command('address', { also: '|all|feedback|comments?|review|suggestions?|threads?' }),
 };
+
+// The open PR having every commit answers "push it", not a push somewhere else.
+const PUSH_ELSEWHERE = /\b(?:main|an?|new|draft)\b/i;
+const alreadyDone = ({ words }, done) => done.some(control => CONTROLS[control].test(words)
+  && !(control === 'push' && PUSH_ELSEWHERE.test(words)));
+
+// "Start it" on a plan is all of its steps. "Start a new run" is other work.
+const START_PLAN = command('start|build', { takes: 'it|this|that|them|now|the|plan|work|build|everything|all|both|each|every|of|steps?|\\d+|two|three|four|five|six|seven|eight|nine|ten' });
 
 function quoted(source) {
   const match = QUOTED.exec(source);
@@ -148,7 +163,8 @@ function numberList(numbers) {
 // The words a press sends, with the ticked numbers in place of the agent's.
 export function offerMessage({ send, ticks }, picked = ticks?.suggested) {
   if (!ticks) return send;
-  const same = picked.length === ticks.suggested.length && ticks.suggested.every(number => picked.includes(number));
+  const { said = ticks.suggested } = ticks;
+  const same = picked.length === said.length && said.every(number => picked.includes(number));
   return same ? send : `${ticks.before}${numberList(picked)}${ticks.after}`;
 }
 
@@ -160,3 +176,34 @@ export function offerLabel(offer, picked = offer.ticks?.suggested) {
 
 // Whether a control Chat shows, named as in CONTROLS, already does this.
 export const offerShownElsewhere = ({ words }, controls) => controls.some(control => CONTROLS[control].test(words));
+
+export function stepsNamed(words) {
+  const first = FIRST_STEPS.exec(words);
+  if (!first) return [];
+  const rest = words.slice(first[0].length);
+  return numbersIn([first[1], ...[...rest.matchAll(MORE_STEPS)].map(match => match[1])].join(', '));
+}
+
+// What is left of an offer once `done`, the controls whose work has happened,
+// and `plan`, its number of `steps` and those `left` to start, are taken off
+// it. Null when nothing is. `picked` holds the numbers the reader ticked. A
+// list written once the whole plan had started (`startedBefore`) numbers
+// something else.
+export function offerLeft(offer, { done = [], plan = null, picked = null } = {}) {
+  if (alreadyDone(offer, done)) return null;
+  const { ticks } = offer;
+  if (!plan || ticks && plan.startedBefore) return offer;
+  const taken = number => number <= plan.steps && !plan.left.includes(number);
+  const named = stepsNamed(offer.send);
+  if (!named.length) return !plan.left.length && START_PLAN.test(offer.send) ? null : offer;
+  if (!named.every(number => number >= 1 && number <= plan.steps) || !named.some(taken)
+    && !ticks?.numbers.some(taken)) return offer;
+  if (!ticks) return null;
+  const open = numbers => numbers.filter(number => !taken(number));
+  const suggested = open(ticks.suggested);
+  // A tick of the reader's own keeps the rest, and so does taking it off again.
+  const ticking = picked && (picked.length ? open(picked).length : open(ticks.numbers).length);
+  // `numbers` stays whole, as each one's place is its item in the list.
+  return suggested.length || ticking
+    ? { ...offer, ticks: { ...ticks, suggested, said: ticks.suggested, taken: ticks.numbers.filter(taken) } } : null;
+}

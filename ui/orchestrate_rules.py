@@ -30,7 +30,7 @@ with no route the coordinator writes it. It works at one effort, so a range
 saved for it before 5 December 2026 reads as its upper level. Any other job
 with no route stays the coordinator's call. `provider` is an agent core launches (`claude`, `codex`)
 or a harness package's id, and `model` is that agent's own id for it. `fast` is
-saved only when on: true requests Fast and "ultrafast" requests Ultrafast
+optional: true requests Fast, false overrides the Codex default, and "ultrafast" requests Ultrafast
 for Codex Sol 6.2. The computer must offer the speed control. A preset's
 lead route is the model a launch on that preset runs on: picking a preset with
 at least one routed task role in the model picker turns Orchestrate on with it,
@@ -87,8 +87,8 @@ def route(value):
     if isinstance(effort, (list, tuple)) and len(effort) == 2 and all(
             isinstance(level, str) and level in EFFORTS for level in effort):
         found["effort"] = sorted(effort, key=EFFORTS.index)
-    fast = value.get("fast", False)
-    if fast and valid_fast(provider, model, fast):
+    fast = value.get("fast")
+    if (fast or provider == "codex") and valid_fast(provider, model, fast):
         found["fast"] = fast
     return found
 

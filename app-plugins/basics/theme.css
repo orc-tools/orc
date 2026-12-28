@@ -91,6 +91,8 @@
   --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
 }
 
+:root[data-basics] .nc-orb-art img { width: 90%; top: 41%; filter: grayscale(1); }
+
 /* The composer is a plain box: no beam round its rim, and the calm accent
    when it has focus. Arriving from a settle, the rim stays at rest while the
    old page leaves over it (settle-scenes.js), then fades in. */

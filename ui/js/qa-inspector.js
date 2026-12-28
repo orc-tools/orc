@@ -22,9 +22,9 @@
 
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
 
-// The agent is a plain script, so the module it measures with goes in front of
-// it with its exports taken off.
-const AGENT = ['/js/measure-gaps.js', '/js/qa-inspector-agent.js'];
+// The agent is a plain script, so the modules it measures and names elements
+// with go in front of it with their exports taken off.
+const AGENT = ['/js/measure-gaps.js', '/js/element-facts.js', '/js/qa-inspector-agent.js'];
 const HEIGHT_KEY = 'orc-qa-inspector-height';
 const DEFAULT_HEIGHT = 360;
 const MIN_HEIGHT = 180;

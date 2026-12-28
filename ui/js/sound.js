@@ -188,9 +188,6 @@ async function playTone(tone, volume) {
   }
 }
 
-// A recorded line of the assistant's, at the same level as every other sound.
-export const playVoice = src => playClip(src, soundVolume());
-
 // One of allSounds() by id, whatever any event is set to.
 export async function playChoice(id) {
   const sound = allSounds().find(item => item.id === id);

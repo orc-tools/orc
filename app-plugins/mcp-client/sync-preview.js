@@ -1,4 +1,4 @@
-// Dry-run Sync Plan Preview & Approval modal + Undo for #mcp-client's Global tab,
+// Dry-run Sync Plan Preview & Approval modal + Undo for Global in #mcp-client,
 // backed by Orc's /api/mcps (ui/mcp_store.py).
 import { announce, esc } from '/js/core.js';
 import { toast } from '/js/toast.js';

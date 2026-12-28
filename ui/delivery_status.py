@@ -15,7 +15,9 @@ from urllib.request import Request, urlopen
 import integrations
 from linked_pr import can_link, github_repo, linked_pr_url, list_open_prs, query_open_pr, record_branch_pr
 import project_settings
+import repo_state
 from review_context import HOOK_GIT_ENV
+import stat_cache
 
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 REFRESH_SECONDS = 60
@@ -40,6 +42,9 @@ _DEPLOY_STATUSES = {}
 # Each repository's last listing of open PRs, by owner/name, so the runs of
 # its worktrees share one: {"at", "byBranch", "complete", "pages"}.
 _OPEN_PR_LISTS = {}
+# (commit, later commit) -> whether the later one's history holds the first
+_ANCESTRY = {}
+_ANCESTRY_MAX = 4096
 
 
 def forget_github_reads():
@@ -228,9 +233,54 @@ def deployments(repo, slug, now=None, *, deploy_environment=None):
     return live
 
 
-def ancestors(repo, *refs):
-    output = git(repo, "rev-list", *refs, "--")
-    return set(output.splitlines()) if output else set()
+def settled_git(repo, known, *args):
+    """git(), asked again only once something in the repository moved."""
+    return known.ask(args, lambda: git(repo, *args))
+
+
+def tracked_branches(repo):
+    """Each local branch's commit by name, and the names of origin's branches
+    as last fetched, or None when git could not list them."""
+    listed = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/", "refs/remotes/origin/")
+    if listed is None:
+        return None
+    local, origin = {}, set()
+    for line in listed.splitlines():
+        name, _, commit = line.partition(" ")
+        if name.startswith("refs/heads/"):
+            local[name.removeprefix("refs/heads/")] = commit
+        else:
+            origin.add(name.removeprefix("refs/remotes/origin/"))
+    return local, origin
+
+
+def contained(repo, known, heads, *refs):
+    """Which of `heads` the history of `refs` holds. That history is only
+    listed for a head it was not checked for yet. What is kept is each head's
+    answer, never the list, which is every commit of the project."""
+    answers = known.setdefault(("history", *refs), {})
+    if not heads <= answers.keys():
+        listed = git(repo, "rev-list", *refs, "--")
+        if listed is None:
+            return set()
+        history = set(listed.splitlines())
+        answers.update((head, head in history) for head in heads)
+    return {head for head in heads if answers[head]}
+
+
+def is_ancestor(repo, commit, later):
+    """Whether `later`'s history holds `commit`. Two commits never change, so
+    each pair is asked of git once."""
+    with LOCK:
+        answer = _ANCESTRY.get((commit, later))
+    if answer is None:
+        asked = run(["git", "merge-base", "--is-ancestor", commit, later], repo)
+        if asked is None or asked.returncode not in (0, 1):
+            return False
+        answer = asked.returncode == 0
+        with LOCK:
+            stat_cache.keep_recent(_ANCESTRY, (commit, later), answer, _ANCESTRY_MAX)
+    return answer
 
 
 def build_base(meta):
@@ -239,9 +289,13 @@ def build_base(meta):
 
 
 def resolve_head(repo, meta, branches, run_dir):
-    merged = meta.get("status") in ("merged", "merged-to-parent")
-    head = meta.get("mergeCommit") if merged else branches.get(meta.get("branch"))
-    if not head and not merged:
+    if meta.get("status") in ("merged", "merged-to-parent"):
+        return full_sha(repo, meta.get("mergeCommit"))
+    base = full_sha(repo, build_base(meta))
+    if not base:
+        return None
+    head = branches.get(meta.get("branch"))
+    if not head:
         try:
             authority = json.loads((Path(run_dir) / "delivery-authority.json").read_text())
             primary = next((p.get("id") for p in meta.get("repositories", []) if p.get("primary")), "main")
@@ -250,11 +304,7 @@ def resolve_head(repo, meta, branches, run_dir):
         except (OSError, ValueError, TypeError, AttributeError):
             pass
     head = full_sha(repo, head)
-    base = full_sha(repo, build_base(meta))
-    if not merged and not base:
-        return None
-    if head and base and not merged and (
-            head == base or git(repo, "merge-base", "--is-ancestor", head, base) is not None):
+    if head and (head == base or is_ancestor(repo, head, base)):
         return None
     return head
 
@@ -392,13 +442,13 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
     """Each run's delivery state from git, and from GitHub (its deployments
     and the open PR on its branch) unless `github` is False: the GitHub switch
     on Settings' Integrations page. Pushed and the commit link are git's."""
-    refs = git(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/") or ""
-    branches = dict(line.split(" ", 1) for line in refs.splitlines() if " " in line)
-    on_origin = set((git(repo, "for-each-ref", "--format=%(refname:strip=3)",
-                         "refs/remotes/origin/") or "").splitlines())
-    upstream = ancestors(repo, "--remotes")
-    running = ancestors(repo, runtime_commit) if runtime_commit else set()
-    slug = github_repo(git(repo, "remote", "get-url", "origin"))
+    known = repo_state.known(repo)
+    branches, on_origin = known.ask("branches", lambda: tracked_branches(repo)) or ({}, set())
+    run_heads = {run_id: resolve_head(repo, meta, branches, run_dir) for run_id, meta, run_dir in entries}
+    heads = {head for head in run_heads.values() if head}
+    upstream = contained(repo, known, heads, "--remotes")
+    running = contained(repo, known, heads, runtime_commit) if runtime_commit else set()
+    slug = github_repo(repo_state.origin_url(repo))
     extra_rows, extra_live_url = ([], None)
     if extra_deployments is not None and not runtime_commit:
         try:
@@ -410,7 +460,7 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
                    if github and slug and not runtime_commit else [])
     deployed = _merge_deployments(extra_rows, gh_deployed)
     has_prod_deployments = any(row["production"] for row in deployed)
-    deployment_heads = [(row, ancestors(repo, row["commit"])) for row in deployed]
+    deployment_heads = [(row, contained(repo, known, heads, row["commit"])) for row in deployed]
     deployed_ancestors = set()
     if configured_live_url and not has_prod_deployments and not runtime_commit:
         deployed_shas = []
@@ -421,12 +471,12 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
                 if sha:
                     deployed_shas.append(sha)
         if deployed_shas:
-            deployed_ancestors = ancestors(repo, *deployed_shas)
+            deployed_ancestors = contained(repo, known, heads, *deployed_shas)
     online = {}
     result = {}
     asking = []
     for run_id, meta, run_dir in entries:
-        head = resolve_head(repo, meta, branches, run_dir)
+        head = run_heads[run_id]
         if not head:
             continue
         state = {"pushed": head in upstream}
@@ -456,6 +506,11 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
                 if online[configured_live_url]:
                     state["live"] = {"commit": head, "url": configured_live_url, "label": "Production"}
                     state["pushed"] = True
+        if not state["pushed"] and meta.get("prUrl"):
+            # Its PR card says how many commits the PR is missing.
+            ahead = settled_git(repo, known, "rev-list", "--count", "--no-merges", head, "--not", "--remotes=origin")
+            if ahead and ahead.strip().isdigit():
+                state["ahead"] = int(ahead)
         # An unpushed head would be a 404 on GitHub.
         if state["pushed"] and slug:
             state["commitUrl"] = f"https://github.com/{slug}/commit/{head}"
@@ -479,12 +534,33 @@ def observe(repo, entries, runtime_commit=None, github=True, *, live_url=None, d
     return result
 
 
+def _repo_path(meta):
+    return meta.get("mainRepoPath") or meta.get("repoPath")
+
+
+def _has_delivery(meta, repo):
+    """Whether a run in `repo` has commits here whose delivery can be read."""
+    return bool(not meta.get("remote") and meta.get("outcome") != "question"
+                and meta.get("status") != "cancelled" and isinstance(repo, str)
+                and (meta.get("branch") or meta.get("mergeCommit")))
+
+
+def _keep_github_answers(result, before):
+    """Unread from GitHub, a run keeps the deployment and PR it last had."""
+    for run_id, state in result.items():
+        kept = {name: before[run_id][name] for name in ("live", "prUrl")
+                if name not in state and name in before.get(run_id, {})}
+        state.update(kept, **({"pushed": True} if "live" in kept else {}))
+
+
 def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=True, partial=False, config_dir=None, extra_deployments=None):
     """Write each run's last known delivery state into its row, and start a
     background recheck of any repository whose answer is stale. With `github`
     False (the GitHub switch on Settings' Integrations page) the recheck reads
     git alone and keeps GitHub's last answers. When `partial` is True, `runs`
-    holds only active runs while settled runs keep their frozen cached status."""
+    holds only active runs while settled runs keep their frozen cached status,
+    and the return value names those whose answer is still on its way."""
+    unanswered = set()
     groups = {}
     latest = {}
     resolved = {}
@@ -504,9 +580,8 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
             if repo_raw is None:
                 continue
         else:
-            repo_raw = meta.get("mainRepoPath") or meta.get("repoPath")
-            if meta.get("remote") or meta.get("outcome") == "question" or meta.get("status") == "cancelled" \
-                    or not isinstance(repo_raw, str) or not (meta.get("branch") or meta.get("mergeCommit")):
+            repo_raw = _repo_path(meta)
+            if not _has_delivery(meta, repo_raw):
                 if ver is not None:
                     sig_updates[rid] = (ver, None, None)
                 continue
@@ -516,6 +591,10 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                 str(meta.get("status", "")), str(build_base(meta) or ""),
                 str(meta.get("sessionIdleAt", "")) if meta.get("sessionIdleAt") and linked_pr_url(meta) else "",
             ) + ((str(deploy_rec.get("state", "")), str(deploy_rec.get("commit", ""))) if deploy_rec else ())
+            # The merge commit can stay the same while its push finishes.
+            # Recheck then, even if we just saw it only on this machine.
+            if meta.get("postMergePending"):
+                sig_entry += ("pushing",)
             if ver is not None:
                 sig_updates[rid] = (ver, repo_raw, sig_entry)
         if repo_raw not in resolved:
@@ -573,6 +652,8 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
                         [(rid, dict(meta), run_dir) for rid, meta, run_dir, _ in entries],
                         tuple(sorted(sig_by_rid.values())), github, True, sig_by_rid, extra_deployments,
                     )
+                if cached["pending"]:
+                    unanswered.update(rid for rid in sig_by_rid if rid not in result)
             if submit_args is not None:
                 POOL.submit(*submit_args)
             if exact:
@@ -640,6 +721,74 @@ def attach(runs, runs_dir, orc_repo, owns_native_app, row_versions=None, github=
         for entry in set(signature) - same_runs:
             if entry[0] in result and same_head(entry) in before:
                 by_id[entry[0]]["meta"]["deliveryStatus"] = {**result[entry[0]], "checking": True}
+    return unanswered
+
+
+# The recheck of put-away runs, whose rows no scan reads: when the last one
+# ended, whether one is under way, and the runs whose answer it changed.
+_SHELF = {"at": float("-inf"), "pending": False, "changed": set()}
+
+
+def take_shelf_changes():
+    """The runs whose delivery a shelf recheck found changed, once each."""
+    with LOCK:
+        changed, _SHELF["changed"] = _SHELF["changed"], set()
+    return changed
+
+
+def recheck_shelf_soon(rows, *args):
+    """Start recheck_shelf(rows(), *args) in the background when a minute has
+    passed since the last one ended."""
+    with LOCK:
+        if _SHELF["pending"] or time.monotonic() - _SHELF["at"] < REFRESH_SECONDS:
+            return
+        _SHELF["pending"] = True
+
+    def recheck():
+        try:
+            recheck_shelf(rows(), *args)
+        finally:
+            with LOCK:
+                _SHELF.update(at=time.monotonic(), pending=False)
+
+    POOL.submit(recheck)
+
+
+def recheck_shelf(rows, runs_dir, orc_repo, owns_native_app, github=True, config_dir=None, extra_deployments=None):
+    """Ask git and GitHub again about `rows`, copies of the put-away runs'
+    rows, and name each run whose row shows another answer in
+    take_shelf_changes(). attach() then finds the new one in the cache."""
+    groups = {}
+    for run in rows:
+        repo = _repo_path(run["meta"])
+        if _has_delivery(run["meta"], repo):
+            groups.setdefault(os.path.realpath(os.path.expanduser(repo)), []).append(
+                (run["id"], run["meta"], os.path.join(runs_dir, run["id"])))
+    orc_root = (os.path.realpath(os.path.expanduser(orc_repo))
+                if owns_native_app and isinstance(orc_repo, str) and orc_repo else None)
+    settings = project_settings.entries(groups, config_dir)
+    for repo, entries in groups.items():
+        key = (repo, RUNTIME_COMMIT if orc_root is not None and repo == orc_root else None)
+        try:
+            result = observe(repo, entries, key[1], github, live_url=project_settings.live_url(settings[repo]),
+                             deploy_environment=project_settings.deploy_environment(settings[repo]),
+                             extra_deployments=extra_deployments)
+        except Exception:
+            continue  # the rows keep their last answer
+        shown = {rid: meta.get("deliveryStatus") for rid, meta, _ in entries}
+        if not github:
+            _keep_github_answers(result, {rid: state for rid, state in shown.items() if state})
+        with LOCK:
+            cached = CACHE.get(key)
+            if cached is not None and not cached["pending"]:
+                cached["result"] = {
+                    **{rid: state for rid, state in cached["result"].items() if rid not in shown}, **result}
+                # No scan has asked about this repository for a minute, so
+                # these are all its runs. attach() drops answers older than
+                # two, and would blank a kept run it reads again.
+                if time.monotonic() - cached["at"] >= REFRESH_SECONDS:
+                    cached["at"] = time.monotonic()
+            _SHELF["changed"] |= {rid for rid, state in shown.items() if result.get(rid) != state}
 
 
 def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None, extra_deployments=None):
@@ -656,11 +805,7 @@ def refresh(key, entries, signature, github=True, partial=False, sig_by_rid=None
         entry = CACHE.setdefault(key, {"at": 0, "signature": None, "sig_by_rid": {}, "result": {}, "pending": False})
         before = entry["result"]
         if not github:
-            # Unread from GitHub, a run keeps the deployment and PR it last had.
-            for run_id, state in result.items():
-                kept = {name: before[run_id][name] for name in ("live", "prUrl")
-                        if name not in state and name in before.get(run_id, {})}
-                state.update(kept, **({"pushed": True} if "live" in kept else {}))
+            _keep_github_answers(result, before)
         if partial:
             merged_result = dict(before)
             for rid, _, _ in entries:

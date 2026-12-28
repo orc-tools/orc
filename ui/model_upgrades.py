@@ -98,6 +98,26 @@ def _successors(agent, rows, ui, saved):
             yield old, target
 
 
+CLOSED_CARDS = 100
+
+
+def closed_cards(config):
+    """The new models whose pop-up the user closed, each ``{agent, target}``,
+    newest last. Closing one says nothing about the upgrade itself: its offer
+    stays, for the launch prompt."""
+    saved = _mapping(config.get("ui")).get("closedModelCards")
+    return [{"agent": entry["agent"], "target": entry["target"]} for entry in (saved if isinstance(saved, list) else [])
+            if isinstance(entry, dict) and isinstance(entry.get("agent"), str) and isinstance(entry.get("target"), str)]
+
+
+def close_card(config, agent, target):
+    """config with this card closed, or None when it already was."""
+    closed, card = closed_cards(config), {"agent": agent, "target": target}
+    if card in closed:
+        return None
+    return {**config, "ui": {**_mapping(config.get("ui")), "closedModelCards": [*closed, card][-CLOSED_CARDS:]}}
+
+
 def offers(config, models, pins, places=()):
     """Include unpinned choices so a launch can warn about them too."""
     ui = config.get("ui", {})

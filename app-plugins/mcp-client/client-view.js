@@ -1,97 +1,117 @@
-// The MCP client screen (#mcp-client). Its first tab, Projects, starts with
-// Try server, which opens a throwaway environment on a pasted URL, then lists
-// Global, the projects an agent keeps MCP servers for, and the throwaway
-// environments open now. A project opens as a tab that lists its servers with the agents
-// that have each one. Picking a server with a URL opens the same inspector as
-// a run's MCP tab (ui/js/mcp-tab.js) on it. The plugin's backend.py reads the
-// agents' config, holds Orc's own sign-in and forwards each inspector action.
-// agent-servers.js adds a server to the agents, edits or removes it on them,
-// and syncs it to the ones that lack it.
+// The MCP client screen (#mcp-client). One list down the side holds every
+// place: Global, the projects an agent keeps MCP servers for, and the
+// throwaway environments open now, with the servers open in each under it. The
+// address names the place beside it (places.js), so Back, a reload and a link
+// all land there.
 //
-// A throwaway environment opens as a tab too: the servers pasted into it or
-// picked for it, with an agent chat beside them (env-chat.js) that loads only
-// those. Orc holds the environments, so every window has a tab for each, and
-// closing that tab closes the environment and deletes all of it.
+// A project shows its servers with the agents that have each one, then the
+// servers it gets from Global. Opening a server with a URL shows the same
+// inspector as a run's MCP tab (ui/js/mcp-tab.js). The plugin's backend.py
+// reads the agents' config, holds Orc's own sign-in and forwards each
+// inspector action. agent-servers.js adds a server to the agents, edits or
+// removes it on them, and syncs it to the ones that lack it.
 //
-// Each tab is its own session: an inspector scope with its own picked
-// server, typed arguments and results, and its own connection to each server
-// it opens. This browser remembers the tabs and their names, and every Orc
-// window shows the same tabs, each with its own one open.
+// A throwaway environment holds the servers pasted into it or picked for it,
+// with an agent chat beside them (env-chat.js) that loads only those. Orc
+// holds the environments, and closing one deletes all of it.
+//
+// Each open server is an inspector scope with its own typed arguments and
+// results. This browser remembers the open servers and their names, and every
+// Orc window lists the same ones, each with its own one showing.
 import { $, SIGN_IN_WAIT_MS, announce, esc, openSignIn, watchSignIn } from '/js/core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from '/js/context-menu.js';
+import { keepProjectIcons } from '/js/filters.js';
 import { loadStyle } from '/js/lazy-css.js';
 import { toast } from '/js/toast.js';
 import {
-  copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mountMcpInspector, pickMcpServer, reloadMcp, selectMcpServer,
-  unmountMcp,
+  copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mcpScopeUsed, mountMcpInspector, reloadMcp, unmountMcp,
 } from '/js/mcp-tab.js';
-import { ICON_ATTRS, MCP_CLIENT_ICON, andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
+import { CLOSE_ICON, ICON_ATTRS, MCP_CLIENT_ICON, andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
 import { openSyncPreview } from './sync-preview.js';
 import { forgetEnvChat, mountEnvChat, unmountEnvChat } from './env-chat.js';
 import {
-  closeDialogHtml, closingLoses, environmentBarHtml, environmentId, environmentLabel, environmentsHtml, isEnvironment,
-  pickerHtml,
+  closeDialogHtml, closingLoses, environmentActionsHtml, environmentFactsHtml, environmentLabel, environmentsHtml, pickerHtml,
 } from './environment.js';
+import { CHEVRON_ICON, GLOBAL, HASH, NAME_LIMIT, environmentId, isEnvironment, parsePlace, placeHash, projectsHtml, renameHtml } from './places.js';
 import {
-  HOME, candidatesHtml, checkStatus, checkable, homeHtml, membersText, projectEmptyHtml, projectName, serversHtml, statusKey,
+  candidatesHtml, checkStatus, checkable, membersText, projectEmptyHtml, projectName, projectWhere, serversHtml, statusDotHtml, statusKey,
 } from './projects.js';
 import { secretStoreName } from '/js/platform.js';
 
-const HASH = 'mcp-client';
 const SCOPE = ':mcp-client';
 const API = '/api/mcp-client';
-const SIBLING_VIEWS = [
-  'empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
-  'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times',
-];
-const CLOSE_ICON = `<svg ${ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const BACK_ICON = `<svg ${ICON_ATTRS}><path d="M15 6l-6 6 6 6"/></svg>`;
-const TABS_KEY = 'orcMcpClientTabs';
-// The saved tabs' shape. Before 2 the client had no projects: every tab
-// showed the servers saved in it, which are in a throwaway environment now.
-const TABS_VERSION = 2;
-const TAB_ID = /^[a-z0-9]{8}$/;
-const TAB_NAME_LIMIT = 40;
-const MAX_TABS = 12;
+const MORE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+const SAVED_KEY = 'orcMcpClientTabs';
+// What is saved. Version 2 saved tabs: a project or an environment each, with
+// the server it had open.
+const SAVED_VERSION = 3;
+const OPEN_ID = /^[a-z0-9]{8}$/;
+const MAX_OPEN = 12;
 const CLOSED_KEPT = 50;
 const LONG_PRESS_MS = 500;
+// Orc keys each connection to a server by a tab id. Global and the projects
+// share this one, so a server opened from a table is already connected.
+const LIST_TAB = 'list';
+// Under NARROW the list and the place take turns, and under ROOMY an
+// environment, which has a chat beside it, takes turns with the list too.
+const NARROW = 860;
+const ROOMY = 1180;
 
 const NO_VIEW = { servers: [], agents: [], project: null, canManage: false, redirectUri: '', loaded: false, error: '',
   environment: null, chatAgents: [], inherited: [] };
 
 let section = null;
 let active = false;
-let wanted = '';
 let lifetime = null;
 let signInWatch = 0;
-// Each tab is {id, name, server, project}: `name` is '' until someone
-// renames it, `project` is the project or throwaway environment it shows,
-// and `server` is the server it has open, '' while it shows the list.
-let tabs = [];
-// The open tab's id, or HOME for the Projects page.
-let activeId = HOME;
-// What each tab's project last answered: its servers and what may be done.
+// What shows beside the list, as {project, server, own}, or null while a
+// narrow screen shows the list alone.
+let place = null;
+// Where a bare #mcp-client goes, and where leaving an environment does.
+let lastPlace = null;
+let lastProject = GLOBAL;
+// Each open server is {id, name, label, server, project, own}: `name` is ''
+// until someone renames it, `label` is the server's own name, and `own` marks
+// a duplicate, which has its own connection.
+let opened = [];
+// The id of the server that was opened and not yet used. Only this window
+// lists it, and the next one opened takes its place.
+let lookedAt = '';
+// What Orc last answered for each project and environment.
 const views = new Map();
-// Each tab's status check of its servers: when it last finished, a count
-// that tells a newer check from an older one, and what each server answered,
-// by statusKey.
+// Each one's status check of its servers: when it last finished, a count that
+// tells a newer check from an older one, and each server's status by statusKey.
 const checks = new Map();
-// The Projects page as Orc last answered it, and each project's name.
+// The projects and environments as Orc last answered them, and their names.
 let listing = null;
 let listingError = '';
+let listingRead = 0;
 const names = new Map();
-// The saved tabs as this window last read or wrote them.
-let storedTabs = null;
-// The tabs any window closed lately, as [id, time], so a window that has
+let hiddenOpen = false;
+// The saved servers as this window last read or wrote them, and when a window
+// last changed the projects or environments themselves.
+let stored = null;
+let changedAt = 0;
+// The servers any window closed lately, as [id, time], so a window that has
 // not heard yet cannot bring one back.
-let closedTabs = [];
+let closedLately = [];
+let width = 'wide';
 let renaming = '';
-let paintedTabs = '';
 let pressTimer = 0;
 let longPressed = false;
 let menu = null;
-let menuTab = '';
+// The row the menu is about, and what it opened from.
+let menuFor = { key: '', anchor: null };
+// An address goTo has shown already, whose hashchange is still to come.
+let routed = '';
+// How far down the list of places was when a phone left it for one.
+let listTop = 0;
 const sources = new Map();
+// Each read of a view is numbered as it starts, and each change as it lands,
+// so an answer older than what shows is left out.
+let readCount = 0;
+const adoptedRead = new Map();
 
 const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
 
@@ -100,77 +120,69 @@ function errorOf(response, reply, fallback) {
   return typeof reply.error === 'string' ? reply.error : fallback;
 }
 
-const viewOf = tabId => views.get(tabId) || NO_VIEW;
-const scopeOf = tabId => `${SCOPE}:${tabId}`;
-// What a request's address names: the tab, for its own connections, and the
-// project whose servers it means.
-const queryOf = tab => `tab=${tab.id}&project=${encodeURIComponent(tab.project)}`;
+const viewOf = project => views.get(project) || NO_VIEW;
+const placeName = project => names.get(project) || (isEnvironment(project) ? 'New environment' : projectName(project));
+// The tab id a place's own table connects through.
+const listTab = project => (isEnvironment(project) ? environmentId(project) : LIST_TAB);
+const tabOf = item => (item.own ? item.id : listTab(item.project));
+const addressOf = item => ({ project: item.project, server: item.server, own: item.own ? item.id : '' });
+const isAt = (item, at) => Boolean(at?.server) && placeHash(addressOf(item)) === placeHash(at);
+const currentOpen = () => opened.find(item => isAt(item, place));
+// The key of the list's row for what shows now.
+const currentKey = () => currentOpen()?.id || place?.project || '';
+// A server is one scope however often it is opened and closed, and in
+// whichever window. A duplicate is another.
+const scopeOf = item => `${SCOPE}:${item.own ? item.id : `${item.project}:${item.server}`}`;
 
-// What a tab's inspector says and offers about the server it has open.
-const source = {
-  loadError: 'Could not read the MCP servers.',
-  facts(server) {
-    const sign = server.signIn || {};
-    let host = '';
-    try { host = sign.signedIn && sign.issuer ? new URL(sign.issuer).host : ''; } catch { host = ''; }
-    const headers = [...new Set([...(server.agentHeaders || []), ...(server.headers || [])])];
-    const rows = [];
-    if (server.agents?.length) rows.push(['On', membersText(server)]);
-    if (sign.signedIn) rows.push(['Sign-in', host || 'Signed in']);
-    if (headers.length) rows.push(['Headers', headers.join(', ')]);
-    return sign.signedIn || headers.length ? rows : [...rows, ['Sign-in', 'None']];
-  },
-  onAction(action, serverId) {
-    if (action === 'sign-in') signIn(serverId);
-    else if (action === 'sign-out') signOut(serverId);
-    else if (action === 'edit') openEditor(serverId);
-    else if (action === 'edit-on-agents') editOnAgents(currentTab(), serverId);
-    else if (action === 'sync') sync(currentTab(), serverId);
-    else if (action === 'unpick') trash(currentTab(), serverId);
-  },
-};
+const act = (project, tab, body) => mcpFetchJson(`${API}/act`, json({ ...body, tab, project }));
 
-// What one tab's inspector reads and sends through. Naming the tab gives it
-// its own connection to each server.
-function sourceFor(tab) {
-  if (!sources.has(tab.id)) {
-    const pending = new Set();
-    sources.set(tab.id, {
-      ...source,
-      id: scopeOf(tab.id),
+// What an open server's inspector reads and sends through.
+function sourceFor(item) {
+  const scope = scopeOf(item);
+  if (!sources.has(scope)) {
+    const { project, server: serverId, own } = item;
+    const tab = tabOf(item);
+    const source = {
+      id: scope,
       keep: true,
-      pending,
+      pending: new Set(),
+      // A duplicate's own state. Any other server's is its table's.
+      status: null,
+      loadError: 'Could not read the MCP servers.',
+      pick: () => serverId,
+      // The inspector is told of its one server. Once the agents no longer
+      // have it that is none, so it does not open another.
       async load(options) {
-        const result = await loadView(tab, options);
-        if (!result.response?.ok || !tab.server || viewOf(tab.id).servers.some(server => server.id === tab.server)) return result;
-        // The agents no longer have the open server. The tab goes back to
-        // its list, and the inspector is told of no server so that it does
-        // not open, and connect to, another one.
-        tab.server = '';
-        saveTabs();
-        queueMicrotask(() => {
-          if (active && activeId === tab.id) show();
-        });
-        return { ...result, data: { ...result.data, servers: [] } };
+        const result = await loadView(project, tab, options);
+        const servers = (result.data.servers || []).filter(server => server.id === serverId);
+        return result.response?.ok ? { ...result, data: { ...result.data, servers } } : result;
       },
       post(body) {
-        const sent = mcpFetchJson(`${API}/act`, json({ ...body, tab: tab.id, project: tab.project }));
-        const settled = () => pending.delete(sent);
-        pending.add(sent);
+        if (body.action === 'connect') hear({ state: 'checking' });
+        const sent = act(project, tab, body);
+        const settled = () => source.pending.delete(sent);
+        source.pending.add(sent);
         sent.then(settled, settled);
+        sent.then(({ response, data }) => {
+          if (body.action === 'disconnect') hear(null);
+          else if (body.action === 'list' && body.what === 'tools') hear(checkStatus(response, data));
+          else if (body.action === 'connect') hear(response?.ok ? { state: 'connected', tools: [] } : checkStatus(response, data));
+        }, () => hear(null));
         return sent;
       },
-      pick: () => tab.server,
-      onSelect(serverId) {
-        if (tab.server && serverId && tab.server !== serverId) {
-          pullTabs({ picking: tab.id });
-          tab.server = serverId;
-          saveTabs();
-        }
-        paintTabs();
+      facts(server) {
+        const sign = server.signIn || {};
+        let host = '';
+        try { host = sign.signedIn && sign.issuer ? new URL(sign.issuer).host : ''; } catch { host = ''; }
+        const headers = [...new Set([...(server.agentHeaders || []), ...(server.headers || [])])];
+        const rows = [];
+        if (server.agents?.length) rows.push(['On', membersText(server)]);
+        if (sign.signedIn) rows.push(['Sign-in', host || 'Signed in']);
+        if (headers.length) rows.push(['Headers', headers.join(', ')]);
+        return sign.signedIn || headers.length ? rows : [...rows, ['Sign-in', 'None']];
       },
       serverActions(server, state) {
-        if (!viewOf(tab.id).canManage) return [];
+        if (!viewOf(project).canManage) return [];
         const signedIn = server.signIn?.signedIn;
         const wantsSignIn = state.status === 'failed' && state.auth;
         return [
@@ -183,182 +195,262 @@ function sourceFor(tab) {
           server.picked ? { action: 'unpick', label: 'Remove from environment' } : null,
         ].filter(Boolean);
       },
-    });
+      onAction(action) {
+        if (action === 'sign-in') signIn(project, serverId);
+        else if (action === 'sign-out') signOut(project, serverId);
+        else if (action === 'edit') openEditor(project, serverId);
+        else if (action === 'edit-on-agents') editOnAgents(project, serverId);
+        else if (action === 'sync') sync(project, serverId);
+        else if (action === 'unpick') trash(project, serverId);
+      },
+    };
+    // The inspector's requests say how the server is, so its row in the list
+    // and its line in the table agree with what is on screen.
+    const hear = status => {
+      if (sources.get(scope) !== source) return;
+      if (own) source.status = status;
+      else setStatus(project, viewOf(project).servers.find(server => server.id === serverId), status);
+      repaintSoon();
+    };
+    sources.set(scope, source);
   }
-  return sources.get(tab.id);
+  return sources.get(scope);
 }
 
-async function loadView(tab, options) {
-  const result = await mcpFetchJson(`${API}?${queryOf(tab)}`, options);
-  if (result.response?.ok) adopt(tab, result.data);
-  else if (result.response?.status === 400 && isEnvironment(tab.project) && tabs.includes(tab)) {
-    // The environment was closed in another window, or sat unused for 7 days.
-    const label = tabLabel(tab.id);
-    dropTabs([tab]);
-    setNotice(`${label} was closed, so its tab is gone.`);
+// Reads a project's or an environment's servers. `tab` says whose
+// connections the answer speaks of: the inspector reads those from the reply
+// itself, so the kept view never needs them.
+async function loadView(project, tab = listTab(project), options) {
+  const read = ++readCount;
+  const result = await mcpFetchJson(`${API}?tab=${tab}&project=${encodeURIComponent(project)}`, options);
+  if (result.response?.ok) {
+    if (read > (adoptedRead.get(project) || 0)) adopt(project, result.data, read);
+  }
+  else if (result.response?.status === 400 && project !== GLOBAL) {
+    // The environment was closed in another window or sat unused for 7 days,
+    // or no agent has anything in the folder any more.
+    const name = placeName(project);
+    for (const key of ['projects', 'environments']) if (listing) listing[key] = listing[key].filter(row => row.key !== project);
+    if (forgetPlace(project)) setNotice(isEnvironment(project) ? `${name} was closed.` : `Orc no longer lists ${name}.`);
   } else {
-    views.set(tab.id, { ...viewOf(tab.id), loaded: true, error: `Could not read the MCP servers. ${errorOf(result.response, result.data, '')}`.trim() });
-    if (active && activeId === tab.id) paintPanels();
+    views.set(project, { ...viewOf(project), loaded: true, error: `Could not read the MCP servers. ${errorOf(result.response, result.data, '')}`.trim() });
+    repaint();
   }
   return result;
 }
 
-function adopt(tab, reply) {
-  const view = { servers: Array.isArray(reply.servers) ? reply.servers : [], canManage: reply.canManage === true,
-    agents: Array.isArray(reply.agents) ? reply.agents : [], project: reply.project || null,
+const rows = (value, wanted) => (Array.isArray(value) ? value.filter(wanted) : []);
+
+function adopt(project, reply, read = ++readCount) {
+  adoptedRead.set(project, read);
+  const view = { servers: rows(reply.servers, Boolean), canManage: reply.canManage === true,
+    agents: rows(reply.agents, Boolean), project: reply.project || null,
     redirectUri: typeof reply.redirectUri === 'string' ? reply.redirectUri : '', loaded: true, error: '',
-    environment: reply.environment || null, chatAgents: Array.isArray(reply.chatAgents) ? reply.chatAgents : [],
-    inherited: Array.isArray(reply.inherited) ? reply.inherited.filter(name => typeof name === 'string') : [] };
-  views.set(tab.id, view);
-  if (typeof reply.project?.name === 'string') names.set(tab.project, reply.project.name);
+    environment: reply.environment || null, chatAgents: rows(reply.chatAgents, Boolean),
+    inherited: rows(reply.inherited, server => typeof server?.id === 'string') };
+  views.set(project, view);
+  if (typeof reply.project?.name === 'string') names.set(project, reply.project.name);
+  updateListing(project, view);
   for (const server of view.servers) {
     if (server.notice?.text) setNotice(`${server.name}: ${server.notice.text}`, !server.notice.ok);
   }
-  if (active && activeId === tab.id) paintPanels();
-  if (active && activeId === tab.id && !tab.server) checkServers(tab);
+  const gone = [];
+  let relabelled = false;
+  for (const item of opened) {
+    if (item.project !== project) continue;
+    const server = view.servers.find(row => row.id === item.server);
+    if (!server || !checkable(server)) gone.push(item);
+    else if (server.name !== item.label) {
+      item.label = server.name;
+      relabelled = true;
+    }
+  }
+  if (gone.length) {
+    if (gone.includes(currentOpen())) announce(`${labelOf(currentOpen())} is no longer in ${placeName(project)}`);
+    dropOpened(gone);
+  } else if (relabelled) save();
+  repaint();
+  if (active && place?.project === project && !place.server) checkServers(project);
+}
+
+// The list's counts follow each view as it is read, without asking for the
+// whole listing again.
+function updateListing(project, view) {
+  if (!listing) return;
+  const count = (key, servers) => {
+    const row = listing.projects.find(item => item.key === key);
+    if (row) row.servers = servers;
+  };
+  if (view.environment) {
+    listing.environments = listing.environments.map(item => (item.key === project ? view.environment : item));
+    names.set(project, environmentLabel(view.environment));
+  } else {
+    count(project, view.servers.length);
+    if (project !== GLOBAL) count(GLOBAL, view.inherited.length);
+  }
 }
 
 // ---------- status checks ----------
 
-// How many servers one list checks at once.
+// How many servers one table checks at once.
 const CHECKS_AT_ONCE = 3;
 
-// What a tab's list shows of its check: each server's status and when the
-// check last finished.
-function checkOf(tabId) {
-  const check = checks.get(tabId);
-  return { at: check?.at || 0, statusOf: server => check?.byKey.get(statusKey(server)) || null };
+function checkFor(project) {
+  if (!checks.has(project)) checks.set(project, { at: 0, run: 0, byKey: new Map() });
+  return checks.get(project);
 }
 
-// Checks each server of the tab's list that has no status yet, through the
-// tab's own connection, so opening a server afterwards finds it connected.
-// `again` (Check again) forgets every status and reconnects first.
-async function checkServers(tab, { again = false } = {}) {
-  const view = viewOf(tab.id);
+function setStatus(project, server, status) {
+  if (!server) return;
+  if (status) checkFor(project).byKey.set(statusKey(server), status);
+  else checkFor(project).byKey.delete(statusKey(server));
+}
+
+// What a table shows of its check: each server's status, a project's own or
+// one it gets from Global, and when the check last finished.
+function checkOf(project) {
+  return { at: checks.get(project)?.at || 0,
+    statusOf: server => checks.get(project)?.byKey.get(statusKey(server)) || checks.get(GLOBAL)?.byKey.get(statusKey(server)) || null };
+}
+
+function statusOf(item) {
+  if (item.own) return sources.get(scopeOf(item))?.status || null;
+  const server = viewOf(item.project).servers.find(row => row.id === item.server);
+  return server ? checkOf(item.project).statusOf(server) : null;
+}
+
+// Checks each server of a table that has no status yet, through the table's
+// own connection, so opening a server afterwards finds it connected. Global's
+// rows under a project share Global's own check. `again` (Check again)
+// forgets every status and reconnects first.
+async function checkServers(project, { again = false } = {}) {
+  const view = viewOf(project);
   if (!view.loaded || view.error) return;
-  const check = checks.get(tab.id) || { at: 0, run: 0, byKey: new Map() };
-  checks.set(tab.id, check);
+  const groups = [[project, view.servers], [GLOBAL, view.inherited]].filter(([, servers]) => servers.length)
+    .map(([key, servers]) => ({ key, servers, check: checkFor(key) }));
   if (again) {
-    check.run += 1;
-    check.byKey = new Map();
+    for (const { check } of groups) {
+      check.run += 1;
+      check.byKey = new Map();
+    }
   }
-  const run = check.run;
-  const due = view.servers.filter(server => checkable(server) && !check.byKey.has(statusKey(server)));
-  if (!due.length) return;
-  for (const server of due) check.byKey.set(statusKey(server), { state: 'checking' });
-  let frame = 0;
-  const repaint = () => {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      if (active && activeId === tab.id) paintPanels();
-    });
-  };
-  repaint();
-  const current = () => checks.get(tab.id) === check && check.run === run;
+  const queue = groups.flatMap(({ key, servers, check }) => {
+    const { run } = check;
+    return servers.filter(server => checkable(server) && !check.byKey.has(statusKey(server)))
+      .map(server => ({ key, server, check, current: () => checks.get(key) === check && check.run === run }));
+  });
+  if (!queue.length) return;
+  const due = [...queue];
+  for (const { check, server } of due) check.byKey.set(statusKey(server), { state: 'checking' });
+  repaintSoon();
   // A few at a time: the browser opens only six connections to Orc, and a
   // server that does not answer holds one for up to a minute.
-  const queue = [...due];
   const worker = async () => {
-    for (let server = queue.shift(); server && current(); server = queue.shift()) {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      const { key, server, check, current } = job;
       // `check` marks the post as a status check for the browser spec; the
       // backend reads it as an ordinary list.
-      const send = body => sourceFor(tab).post({ ...body, server: server.id, check: true });
-      let result = again ? await send({ action: 'connect', fresh: true }) : null;
-      if (!current()) return;
+      const send = body => act(key, listTab(key), { ...body, server: server.id, check: true });
+      let result = again && current() ? await send({ action: 'connect', fresh: true }) : null;
+      if (!current()) continue;
       if (!result || result.response?.ok) result = await send({ action: 'list', what: 'tools' });
-      if (!current()) return;
+      if (!current()) continue;
       check.byKey.set(statusKey(server), checkStatus(result.response, result.data || {}));
-      repaint();
+      repaintSoon();
     }
   };
   await Promise.all(Array.from({ length: Math.min(CHECKS_AT_ONCE, due.length) }, worker));
-  if (!current()) return;
-  check.at = Date.now();
-  repaint();
+  for (const { check, current } of due) if (current()) check.at = Date.now();
+  repaintSoon();
 }
 
+// Takes up the projects and environments as they are now. Answers the name of
+// the place that was showing when that is gone or hidden, and '' otherwise.
 function adoptListing(reply) {
-  const rows = key => (Array.isArray(reply[key]) ? reply[key].filter(row => typeof row?.key === 'string') : []);
-  listing = { projects: rows('projects'), hidden: rows('hidden'), candidates: rows('candidates'),
-    agents: Array.isArray(reply.agents) ? reply.agents : [], canManage: reply.canManage === true,
-    environments: rows('environments') };
+  listingRead += 1;
+  const keyed = key => rows(reply[key], row => typeof row?.key === 'string');
+  listing = { projects: keyed('projects'), hidden: keyed('hidden'), candidates: keyed('candidates'),
+    agents: rows(reply.agents, Boolean), canManage: reply.canManage === true, environments: keyed('environments') };
   listingError = '';
   for (const project of [...listing.projects, ...listing.hidden, ...listing.candidates]) names.set(project.key, project.name);
   for (const environment of listing.environments) names.set(environment.key, environmentLabel(environment));
-  syncEnvironmentTabs();
-  paintPanels();
+  const environments = new Set(listing.environments.map(environment => environment.key));
+  const hidden = new Set(listing.hidden.map(project => project.key));
+  const left = place ? placeName(place.project) : '';
+  let gone = false;
+  for (const key of new Set([place?.project, ...opened.map(item => item.project), ...views.keys()])) {
+    if (key && (isEnvironment(key) ? !environments.has(key) : hidden.has(key))) gone = forgetPlace(key) || gone;
+  }
+  repaint();
+  return gone ? left : '';
 }
 
-// Orc holds the environments, so the tabs follow it: each one open now has
-// a tab here, and a tab whose environment is gone goes too.
-function syncEnvironmentTabs() {
-  pullTabs();
-  const open = new Set(listing.environments.map(environment => environment.key));
-  const gone = tabs.filter(tab => isEnvironment(tab.project) && !open.has(tab.project));
-  const missing = listing.environments.filter(environment => !tabs.some(tab => tab.project === environment.key));
-  if (gone.length) dropTabs(gone);
-  if (!missing.length) return;
-  tabs.push(...missing.map(environment => environmentTab(environment.key)));
-  saveTabs();
-  paintTabs();
-}
+const hiddenNotice = name => `${name} is hidden. Show it again under Hidden.`;
 
 async function loadListing() {
+  const read = ++listingRead;
   const { response, data: reply } = await mcpFetchJson(`${API}/projects`);
-  if (response?.ok) adoptListing(reply);
-  else {
+  // A change made meanwhile has answered with a newer listing than this one.
+  if (read !== listingRead) return;
+  if (response?.ok) {
+    const was = place?.project;
+    const left = adoptListing(reply);
+    if (left) setNotice(isEnvironment(was) ? `${left} was closed.` : hiddenNotice(left));
+  } else {
     listingError = `Could not read your projects. ${errorOf(response, reply, '')}`.trim();
-    paintPanels();
+    repaint();
   }
 }
 
 // ---------- the screen ----------
 
 function shellHtml() {
-  return `<div class="mcpc-head">
-      <div class="mcpc-title-row">
-        <h1 id="mcp-client-title" class="mcpc-title" tabindex="-1">MCP client</h1>
-        <p class="mcpc-sub">Connect to an MCP server, sign in, and try its tools.</p>
-      </div>
-      <div class="mcpc-head-actions"></div>
-    </div>
-    <div class="mcpc-tabs">
-      <div class="mcpc-tablist" role="tablist" aria-label="Projects and sessions"></div>
-    </div>
-    <div class="mcpc-panel" id="mcpc-panel" role="tabpanel">
-      <div class="mcpc-env-bar" hidden></div>
-      <div class="mcpc-home" hidden>
-        <section class="mcpc-start" aria-labelledby="mcpc-start-title" hidden>
-          <h2 id="mcpc-start-title">Try an MCP server</h2>
-          <p class="mcpc-note">Paste its URL to sign in and try its tools. It opens in a throwaway environment, so nothing is added to Claude or Codex.</p>
-          <div class="mcpc-quick-add">
-            <input type="url" id="mcpc-start-url" placeholder="https://example.com/mcp" aria-label="URL of the MCP server to try" autocomplete="off" spellcheck="false">
-            <orc-button data-mcpc="try-server">Try server</orc-button>
-          </div>
-          <p class="mcpc-field-error" data-mcpc-error="start" hidden></p>
-          <p class="mcpc-note">Or pick a project below to try the servers Claude and Codex already have.</p>
-        </section>
-        <div class="mcpc-home-panels"></div>
-      </div>
-      <div class="mcpc-list" hidden></div>
-      <div class="mcpc-empty" hidden>
-        <div class="mcpc-empty-card">
-          <span class="mcpc-empty-icon">${MCP_CLIENT_ICON}</span>
-          <h2>Add a server to try</h2>
-          <p>Paste the server's Streamable HTTP address. Orc connects from this computer, and offers Sign in when the server asks for one. A pasted server lives only in this environment.</p>
-          <div class="mcpc-quick-add">
-            <input type="url" id="mcpc-quick-url" placeholder="https://example.com/mcp" aria-label="MCP server URL" autocomplete="off" spellcheck="false">
-            <orc-button data-mcpc="quick-add">Add server</orc-button>
-          </div>
-          <p class="mcpc-field-error" data-mcpc-error="quick" hidden></p>
-          <orc-button variant="ghost" size="compact" data-mcpc="pick-servers">Or pick one from your projects</orc-button>
+  return `<nav class="mcpc-places" aria-label="MCP client">
+      <h1 id="mcp-client-title" class="mcpc-places-title">MCP client</h1>
+      <div class="mcpc-places-projects"></div>
+      <section class="mcpc-throwaway" aria-labelledby="mcpc-throwaway-title" hidden>
+        <h2 id="mcpc-throwaway-title">Throwaway environments</h2>
+        <div class="mcpc-try">
+          <input type="url" id="mcpc-start-url" placeholder="Paste a URL to try" aria-label="URL of the MCP server to try" autocomplete="off" spellcheck="false">
+          <orc-button variant="ghost" size="compact" data-mcpc="try-server">Try</orc-button>
         </div>
+        <p class="mcpc-field-error" data-mcpc-error="start" hidden></p>
+        <div class="mcpc-places-environments"></div>
+      </section>
+    </nav>
+    <div class="mcpc-main">
+      <header class="mcpc-head">
+        <div class="mcpc-head-name">
+          <orc-icon-button class="mcpc-back" size="compact" label="Back to the list" data-mcpc="back" hidden>${BACK_ICON}</orc-icon-button>
+          <span class="mcpc-crumb"></span>
+          <h2 id="mcpc-title" class="mcpc-title" tabindex="-1"></h2>
+          <span class="mcpc-title-edit"></span>
+          <span class="mcpc-where"></span>
+        </div>
+        <div class="mcpc-head-actions"></div>
+        <div class="mcpc-head-facts" hidden></div>
+      </header>
+      <div class="mcpc-panel">
+        <div class="mcpc-list" hidden>
+          <div class="mcpc-project-empty"></div>
+          <div class="mcpc-table"></div>
+        </div>
+        <div class="mcpc-empty" hidden>
+          <div class="mcpc-empty-card">
+            <span class="mcpc-empty-icon">${MCP_CLIENT_ICON}</span>
+            <h2>Add a server to try</h2>
+            <p>Paste the server's Streamable HTTP address. Orc connects from this computer, and offers Sign in when the server asks for one. A pasted server lives only in this environment.</p>
+            <div class="mcpc-quick-add">
+              <input type="url" id="mcpc-quick-url" placeholder="https://example.com/mcp" aria-label="MCP server URL" autocomplete="off" spellcheck="false">
+              <orc-button data-mcpc="quick-add">Add server</orc-button>
+            </div>
+            <p class="mcpc-field-error" data-mcpc-error="quick" hidden></p>
+            <orc-button variant="ghost" size="compact" data-mcpc="pick-servers">Or pick one from your projects</orc-button>
+          </div>
+        </div>
+        <div class="mcpc-inspector" hidden></div>
+        <div class="mcpc-env-chat" hidden></div>
       </div>
-      <div class="mcpc-project-empty" hidden></div>
-      <div class="mcpc-crumb" hidden><orc-button variant="ghost" size="compact" data-mcpc="back">${BACK_ICON}All servers</orc-button></div>
-      <div class="mcpc-inspector" hidden></div>
-      <div class="mcpc-env-chat" hidden></div>
     </div>
     <dialog class="mcpc-dialog" id="mcpc-editor" aria-labelledby="mcpc-editor-title"></dialog>
     <dialog class="mcpc-dialog" id="mcpc-agent-editor" aria-labelledby="mcpc-agent-editor-title"></dialog>
@@ -373,8 +465,8 @@ function shellHtml() {
 const written = new WeakMap();
 
 // The attributes that tell one control of a pane from the others, so focus
-// finds the same one after a repaint: a list's cell names its server and agent.
-const FOCUS_KEYS = ['data-mcpc-project', 'data-mcpc-server', 'data-key', 'data-mcpc', 'data-server', 'data-agent'];
+// finds the same one after a repaint: a table's cell names its server and agent.
+const FOCUS_KEYS = ['data-mcpc-place', 'data-mcpc-server', 'data-key', 'data-mcpc', 'data-server', 'data-agent'];
 
 function setHtml(node, html) {
   if (written.get(node) === html) return;
@@ -391,71 +483,132 @@ function focusOn(node) {
   (node?.shadowRoot?.querySelector('button') || node)?.focus({ preventScroll: true });
 }
 
-// Shows the open tab's pane: the Projects page, a project's or environment's
-// server list, the first-server prompt of an empty project or environment,
-// or the inspector. An environment's tab has its bar above and its chat beside.
-function paintPanels() {
-  if (!section) return;
-  const tab = currentTab();
-  const view = tab ? viewOf(tab.id) : NO_VIEW;
-  const environment = Boolean(tab && isEnvironment(tab.project));
-  const listed = Boolean(tab && !tab.server);
-  const empty = listed && view.loaded && !view.error && !view.servers.length;
-  const prompt = empty && environment && view.canManage;
-  const projectPrompt = empty && !environment && Boolean(view.project);
-  const pane = name => section.querySelector(`.mcpc-${name}`);
-  section.querySelector('#mcpc-panel').dataset.kind = environment ? 'environment' : tab ? 'project' : 'home';
-  pane('sub').hidden = Boolean(tab?.server);
-  pane('home').hidden = Boolean(tab);
-  // Only this Mac can open an environment, so a paired device is not offered one.
-  pane('start').hidden = !listing?.canManage;
-  pane('list').hidden = !listed || prompt || projectPrompt;
-  pane('empty').hidden = !prompt;
-  pane('project-empty').hidden = !projectPrompt;
-  pane('crumb').hidden = pane('inspector').hidden = !tab?.server;
-  pane('env-bar').hidden = pane('env-chat').hidden = !environment || !view.environment;
-  if (!tab) setHtml(pane('home-panels'), `${homeHtml(listing, listingError)}${environmentsHtml(listing?.environments)}`);
-  else if (projectPrompt) setHtml(pane('project-empty'), projectEmptyHtml(view, globalServers()));
-  else if (listed && !prompt) setHtml(pane('list'), serversHtml(view, environment, checkOf(tab.id)));
-  if (environment && view.environment) {
-    setHtml(pane('env-bar'), environmentBarHtml(view.environment, { canManage: view.canManage }));
-    mountEnvChat(pane('env-chat'), { api: API, environment: view.environment, agents: view.chatAgents,
-      onChange: reply => chatStarted(tab, reply) });
-  } else unmountEnvChat();
-  const actions = section.querySelector('.mcpc-head-actions');
-  // The Projects page's panels and an environment's own bar hold their buttons,
-  // and an empty project's prompt has its own Add server. Sync lives in the
-  // list's agent columns.
-  const html = !environment && listed && view.project && view.canManage && !projectPrompt
-    ? (view.project.kind === 'global'
-      ? '<orc-button variant="ghost" size="compact" data-mcpc="preview-orc-sync">Preview sync</orc-button><orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>'
-      : '<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>')
-    : '';
-  if (actions.innerHTML !== html) actions.innerHTML = html;
-  paintTabs();
+const pane = name => section.querySelector(`.mcpc-${name}`);
+
+// Whether the list and the place take turns, and whether the list is in view.
+const takesTurns = () => width === 'narrow' || (width === 'compact' && isEnvironment(place?.project));
+const listShows = () => !place || !takesTurns();
+
+function repaint() {
+  if (active) paint();
 }
 
-// How many servers Global gives every project, once the Projects listing is read.
-function globalServers() {
-  const global = listing?.projects.find(project => project.kind === 'global');
-  return Number.isInteger(global?.servers) ? global.servers : 0;
+let frame = 0;
+function repaintSoon() {
+  if (!frame) frame = requestAnimationFrame(() => {
+    frame = 0;
+    repaint();
+  });
+}
+
+function paint() {
+  if (!section) return;
+  section.dataset.width = width;
+  section.dataset.shows = listShows() ? (place && !takesTurns() ? 'both' : 'list') : 'place';
+  paintPlaces();
+  if (!place) return unmountEnvChat();
+  const { project } = place;
+  const view = viewOf(project);
+  const environment = isEnvironment(project);
+  const item = currentOpen();
+  const empty = !item && view.loaded && !view.error && !view.servers.length;
+  const prompt = empty && environment && view.canManage;
+  const projectPrompt = empty && !environment && Boolean(view.project);
+  paintHead(item, view, projectPrompt);
+  pane('panel').dataset.kind = environment ? 'environment' : 'project';
+  pane('list').hidden = Boolean(item) || prompt;
+  pane('empty').hidden = !prompt;
+  pane('inspector').hidden = !item;
+  pane('env-chat').hidden = !view.environment;
+  if (!item) {
+    setHtml(pane('project-empty'), projectPrompt ? projectEmptyHtml(view) : '');
+    setHtml(pane('table'), prompt ? '' : serversHtml(view, environment, checkOf(project)));
+  }
+  if (view.environment) {
+    mountEnvChat(pane('env-chat'), { api: API, environment: view.environment, agents: view.chatAgents,
+      onChange: reply => chatStarted(project, reply) });
+  } else unmountEnvChat();
+}
+
+// The place's name and what can be done there. An open server has its place
+// as a link before its name.
+function paintHead(item, view, projectPrompt) {
+  const { project } = place;
+  const environment = isEnvironment(project);
+  const title = item ? labelOf(item) : placeName(project);
+  const edit = pane('title-edit');
+  if (!renaming || !edit.querySelector('.mcpc-rename')) setHtml(edit, renaming && !listShows() ? renameHtml(title) : '');
+  pane('title').textContent = title;
+  pane('title').hidden = Boolean(edit.firstChild);
+  setHtml(pane('crumb'), item ? `<a href="${esc(placeHash({ project }))}">${esc(placeName(project))}</a>${CHEVRON_ICON}` : '');
+  pane('where').textContent = item ? '' : environment ? 'Throwaway environment' : view.project ? projectWhere(view.project) : '';
+  const back = pane('back');
+  back.hidden = !takesTurns();
+  back.setAttribute('label', width === 'narrow' ? 'Back to the list' : `Back to ${placeName(lastProject)}`);
+  const buttons = [];
+  if (!item && view.canManage && view.project) {
+    if (environment) buttons.push(environmentActionsHtml());
+    // An empty project's prompt has its own Add server, and Sync lives in the
+    // table's agent columns.
+    else if (!projectPrompt) {
+      if (project === GLOBAL) buttons.push('<orc-button variant="ghost" size="compact" data-mcpc="preview-orc-sync">Preview sync</orc-button>');
+      buttons.push('<orc-button size="compact" data-mcpc="add-agent-server">Add server</orc-button>');
+    }
+  }
+  if (menuItems(currentKey()).length) {
+    buttons.push(`<orc-icon-button size="compact" class="mcpc-more" label="Actions for ${esc(title)}" data-mcpc="place-menu">${MORE_ICON}</orc-icon-button>`);
+  }
+  setHtml(pane('head-actions'), buttons.join(''));
+  const facts = !item && view.environment ? environmentFactsHtml(view.environment) : '';
+  setHtml(pane('head-facts'), facts);
+  pane('head-facts').hidden = !facts;
+}
+
+// A rename under way keeps its input: a repaint would throw away what was
+// typed. The list catches up when the rename ends.
+function paintPlaces() {
+  if (renaming && pane('places').querySelector('.mcpc-rename')) return;
+  const draw = { current: currentKey(), renaming: listShows() ? renaming : '',
+    opened: project => opened.filter(item => item.project === project)
+      .map(item => ({ id: item.id, name: labelOf(item), hash: placeHash(addressOf(item)), dot: statusDotHtml(statusOf(item)) })) };
+  const hidden = listing?.hidden || [];
+  const listed = (listing?.projects || []).filter(project => project.key !== GLOBAL);
+  // A folder can show without being listed: one named by a link, or one whose
+  // last server was just removed.
+  const known = new Set([GLOBAL, ...listed, ...hidden].map(project => project.key || project));
+  const others = [...new Set([place?.project, ...opened.map(item => item.project)])]
+    .filter(key => key && !isEnvironment(key) && !known.has(key))
+    .map(key => viewOf(key).project || { key, name: placeName(key), servers: null });
+  const projects = [...listed, ...others];
+  const note = listingError || projects.length ? '' : !listing ? 'Looking for your projects…'
+    : hidden.length ? 'Every project is hidden.' : 'Add a project to see the servers Claude and Codex have there.';
+  const global = listing?.projects.find(project => project.key === GLOBAL)?.servers ?? null;
+  const canManage = listing?.canManage === true;
+  keepProjectIcons('#mcp-client-view .mcpc-places', () => {
+    setHtml(pane('places-projects'), projectsHtml({ global, projects, hidden, hiddenOpen, note, error: listingError }, draw));
+    setHtml(pane('places-environments'), environmentsHtml(listing?.environments, { canManage }, draw));
+  });
+  // Only this Mac can open an environment, so a paired device is not offered one.
+  pane('try').hidden = !canManage;
+  pane('throwaway').hidden = !canManage && !listing?.environments.length;
 }
 
 // An empty project's prompt: the URL typed there opens Add server on it.
 function addFromPrompt() {
   const input = section.querySelector('#mcpc-project-url');
   const url = pastedUrl(input?.value);
-  if (!url) return showError('project', "Paste the server's URL, starting with https:// or http://.");
-  showError('project', '');
+  if (!url) return showError('prompt', "Paste the server's URL, starting with https:// or http://.");
+  showError('prompt', '');
   input.value = '';
   addToAgents(url);
 }
 
-// A chat that starts adds to what its environment lists.
-function chatStarted(tab, reply) {
-  if (!reply.environment || !views.has(tab.id)) return;
-  views.set(tab.id, { ...viewOf(tab.id), environment: reply.environment });
-  if (active && activeId === tab.id) paintPanels();
+// A chat that starts adds to what its environment holds.
+function chatStarted(project, reply) {
+  if (!reply.environment || !views.has(project)) return;
+  views.set(project, { ...viewOf(project), environment: reply.environment });
+  updateListing(project, viewOf(project));
+  repaint();
 }
 
 // What just happened, as an Orc toast in the corner. A `waiting` one stays
@@ -481,105 +634,146 @@ function endNotice(notice) {
   if (notice && waitingToast === notice) notice.handle.dismiss();
 }
 
-// Shows the open tab and reads what it shows again: the projects, a
-// project's servers, or the open server in the inspector. Settles once read.
-function show() {
-  if (!section || !active) return Promise.resolve();
-  const tab = currentTab();
-  if (!tab?.server) {
-    unmountMcp();
-    section.querySelector('.mcpc-inspector').replaceChildren();
+// ---------- moving about ----------
+
+// Shows a place and names it in the address, or the list alone for null.
+// `replace` leaves no step in the history: for a place that is gone, whose
+// address should not come back. Settles once the place is read.
+function goTo(target, { replace = false } = {}) {
+  const hash = target ? placeHash(target) : `#${HASH}`;
+  if (location.hash !== hash) {
+    if (replace) history.replaceState(history.state, '', hash);
+    else {
+      routed = hash;
+      location.hash = hash;
+    }
   }
-  paintPanels();
-  if (!tab) return loadListing();
-  if (!tab.server) return loadView(tab);
-  const scope = scopeOf(tab.id);
-  return mcpMounted(scope) ? reloadMcp(scope) : mountMcpInspector(section.querySelector('.mcpc-inspector'), sourceFor(tab));
+  return arrive(hash);
 }
 
-function openServer(tab, serverId) {
-  if (tab.server !== serverId) {
-    pullTabs({ picking: tab.id });
-    tab.server = serverId;
-    saveTabs();
-  }
-  const scope = scopeOf(tab.id);
-  return show().then(() => {
-    if (active && activeId === tab.id) selectMcpServer(scope, serverId);
-  });
+// Where the screen goes when what showed is gone and has no parent: the list
+// on a narrow screen, else the project that showed last.
+const homePlace = () => (width === 'narrow' ? null : { project: lastProject });
+const goHome = () => goTo(homePlace(), { replace: true });
+
+function setPlace(target) {
+  place = target;
+  if (!place) return;
+  lastPlace = place;
+  if (!isEnvironment(place.project)) lastProject = place.project;
 }
 
-// Back to the project's list. The server stays connected for this tab until
-// it is closed or sits unused.
-function closeServer(tab) {
-  if (!tab.server) return;
-  pullTabs({ picking: tab.id });
-  tab.server = '';
-  saveTabs();
-  show().then(() => section?.querySelector('.mcpc-list [data-mcpc-server]')?.focus({ preventScroll: true }));
-}
+const openServer = (project, serverId) => (
+  place?.project === project && place.server === serverId ? show() : goTo({ project, server: serverId }));
 
-// Opens a project's tab, or the one it already has.
-function openProject(key) {
-  pullTabs();
-  const open = tabs.find(tab => tab.project === key);
-  if (open) {
-    showTab(open.id, { focus: true });
-    return true;
-  }
-  if (tabs.length >= MAX_TABS) {
-    setNotice(`The MCP client keeps at most ${MAX_TABS} tabs open. Close one first.`, true);
-    return false;
-  }
-  openTab(newTab({ project: key }), tabs.length);
-  return true;
-}
-
-// The address names a server once, for the tab that is open when it arrives
-// (a sign-in coming back). Left in place, a reload or Back would push that
-// server onto whichever tab is open then.
-function takeWantedServer() {
-  const picked = wanted;
-  wanted = '';
-  if (picked && location.hash.startsWith(`#${HASH}/`)) history.replaceState(history.state, '', `#${HASH}`);
-  return picked;
-}
-
-export function showMcpClient(hash = `#${HASH}`) {
-  window.orcCloseContentFind?.();
-  document.querySelectorAll('.run').forEach(el => el.classList.remove('active'));
-  for (const id of SIBLING_VIEWS) {
-    const el = $(id);
-    if (el) el.hidden = true;
-  }
-  if (!section) return;
-  section.hidden = false;
-  const path = String(hash || '').replace(/^#/, '');
-  wanted = '';
-  if (path.startsWith(`${HASH}/`)) {
-    try { wanted = decodeURIComponent(path.slice(HASH.length + 1)); } catch { wanted = ''; }
-  }
+// Shows what an address names. A bare one is the last place, or the list on a
+// narrow screen, and a server that cannot open falls back to its project.
+function arrive(hash) {
   const opening = !active;
   active = true;
-  const picked = takeWantedServer();
-  const tab = currentTab();
-  if (picked && tab) openServer(tab, picked);
-  else show();
-  // The Projects page reads the environments open now. A screen that opens
-  // on a tab reads them too, for the tabs they have.
-  if (opening && tab) loadListing();
-  if (opening) $('mcp-client-title')?.focus({ preventScroll: true });
+  section.hidden = false;
+  measure();
+  pullSaved({ moving: true });
+  keepIfUsed();
+  const was = place;
+  let target = parsePlace(hash) || (width === 'narrow' ? null : lastPlace || { project: GLOBAL });
+  if (target && listing?.hidden.some(project => project.key === target.project)) {
+    // Back can name a project from before it was hidden.
+    setNotice(hiddenNotice(placeName(target.project)));
+    target = homePlace();
+  }
+  if (target?.server && !openAt(target)) target = { project: target.project };
+  const settled = target ? placeHash(target) : `#${HASH}`;
+  if (location.hash !== settled) history.replaceState(history.state, '', settled);
+  const moved = !target || !was || placeHash(target) !== placeHash(was);
+  if (moved) {
+    closeMenu();
+    endRename(true);
+    if (!was) listTop = section.scrollTop;
+  }
+  setPlace(target);
+  save();
+  const read = show();
+  if (moved) {
+    pane('list').scrollTo(0, 0);
+    // On a phone the whole screen scrolls, the list of places included.
+    section.scrollTo(0, place ? 0 : listTop);
+  }
+  if (opening) {
+    loadListing();
+    nameOldTabs();
+  }
+  settleFocus(was, opening);
+  return read;
+}
+
+// Shows the place and reads what it shows again: its servers, or the open
+// server in the inspector. Settles once read.
+function show() {
+  if (!section || !active) return Promise.resolve();
+  const item = currentOpen();
+  if (!item) {
+    unmountMcp();
+    pane('inspector').replaceChildren();
+  }
+  paint();
+  if (!place) return Promise.resolve();
+  if (!item) return loadView(place.project);
+  const scope = scopeOf(item);
+  return mcpMounted(scope) ? reloadMcp(scope) : mountMcpInspector(pane('inspector'), sourceFor(item));
+}
+
+// Opening the screen puts focus on the place's name. After that focus moves
+// only when what had it is gone: back to the row or the line it came from.
+function settleFocus(was, opening) {
+  if (document.querySelector('dialog[open]')) return;
+  const held = document.activeElement;
+  if (!opening && held && held !== document.body && held.getClientRects().length) return;
+  if (!place) return focusPlace(was?.project || GLOBAL);
+  const from = was?.server && !place.server
+    ? section.querySelector(`.mcpc-table [data-mcpc-server="${CSS.escape(was.server)}"]`) : null;
+  focusOn(from || pane('title'));
+}
+
+function focusPlace(key) {
+  const row = section?.querySelector(`[data-mcpc-place="${CSS.escape(key)}"]`);
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// How wide the screen is. The app's sidebar and window both change it, so it
+// is measured rather than asked of the window.
+function measure() {
+  const box = section.getBoundingClientRect().width;
+  if (box) width = box < NARROW ? 'narrow' : box < ROOMY ? 'compact' : 'wide';
+}
+
+function onResize() {
+  const was = width;
+  measure();
+  if (!active || width === was) return;
+  if (!place && width !== 'narrow') goTo(lastPlace || { project: GLOBAL }, { replace: true });
+  else paint();
+}
+
+export function showMcpClient(hash = HASH) {
+  if (!section) return;
+  const wanted = `#${String(hash || '').replace(/^#/, '')}`;
+  const seen = active && routed === wanted;
+  routed = '';
+  if (!seen) arrive(wanted);
 }
 
 export function hideMcpClient() {
   if (!active) return;
-  active = false;
+  keepIfUsed();
   for (const dialog of section?.querySelectorAll('dialog') || []) dialog.close?.();
-  closeTabMenu();
+  closeMenu();
   endRename(false);
+  active = false;
   unmountMcp();
   unmountEnvChat();
-  section?.querySelector('.mcpc-inspector')?.replaceChildren();
+  pane('inspector')?.replaceChildren();
   if (section) section.hidden = true;
 }
 
@@ -596,12 +790,13 @@ function headerRowHtml(header = {}, index) {
 
 // The form for a saved server, or for what Orc itself sends a server an
 // agent has: that server's address and name stay as the agents have them.
-function openEditor(serverId = null, url = '') {
+function openEditor(project, serverId = null, url = '') {
   const dialog = section.querySelector('#mcpc-editor');
-  const view = viewOf(activeId);
+  const view = viewOf(project);
   const server = serverId ? view.servers.find(item => item.id === serverId) : null;
   const linked = server?.source === 'agents';
   dialog.dataset.serverId = server?.id || '';
+  dialog.dataset.project = project;
   dialog.innerHTML = `<form method="dialog" class="mcpc-editor" novalidate>
     <h2 id="mcpc-editor-title">${linked ? `Orc's sign-in for ${esc(server.name)}` : server ? `Edit ${esc(server.name)}` : 'Add an MCP server'}</h2>
     ${linked ? '' : `<label class="mcpc-field"><span>URL</span>
@@ -651,47 +846,48 @@ function showError(where, text) {
   node.hidden = !text;
 }
 
-// A change to a server of the open tab's project. Orc answers with the
-// project as it is afterwards.
-function change(tab, path, body) {
-  return mcpFetchJson(`${API}/servers${path}?${queryOf(tab)}`, json(body));
+// A change to a server of a project or environment. Orc answers with the
+// servers as they are afterwards.
+function change(project, path, body) {
+  return mcpFetchJson(`${API}/servers${path}?tab=${listTab(project)}&project=${encodeURIComponent(project)}`, json(body));
 }
 
-async function save(dialog) {
-  const id = dialog.dataset.serverId;
-  const tab = currentTab();
+async function saveEditor(dialog) {
+  const { serverId: id, project } = dialog.dataset;
   const form = dialog.querySelector('form');
   const body = { headers: editorHeaders(dialog), clientId: form.clientId.value };
   if (form.url) Object.assign(body, { url: form.url.value, name: form.name.value });
   if (form.clientSecret.value) body.clientSecret = form.clientSecret.value;
-  const { response, data: reply } = await change(tab, id ? `/${id}` : '', body);
+  const { response, data: reply } = await change(project, id ? `/${id}` : '', body);
   if (!response?.ok) return showError('editor', errorOf(response, reply, 'Orc could not save the server.'));
   dialog.close();
-  afterChange(tab, reply, reply.saved, id ? 'Saved.' : 'Added.');
+  afterChange(project, reply, id ? 'Saved.' : 'Added.', reply.saved);
 }
 
 async function quickAdd() {
   const input = section.querySelector('#mcpc-quick-url');
-  const tab = currentTab();
-  const { response, data: reply } = await change(tab, '', { url: input.value });
+  const { project } = place;
+  const { response, data: reply } = await change(project, '', { url: input.value });
   if (!response?.ok) return showError('quick', errorOf(response, reply, 'Orc could not save the server.'));
   input.value = '';
   showError('quick', '');
-  afterChange(tab, reply, reply.saved, 'Added.');
+  afterChange(project, reply, 'Added.', reply.saved);
 }
 
 async function remove(dialog) {
-  const tab = currentTab();
-  const { response, data: reply } = await change(tab, `/${dialog.dataset.serverId}/remove`);
+  const { serverId, project } = dialog.dataset;
+  const { response, data: reply } = await change(project, `/${serverId}/remove`);
   if (!response?.ok) return showError('editor', errorOf(response, reply, 'Orc could not remove the server.'));
   dialog.close();
-  afterChange(tab, reply, '', 'Removed.');
+  afterChange(project, reply, 'Removed.');
 }
 
-async function signIn(serverId) {
-  const tab = currentTab();
+// `project` is whose server it is: a project's table offers Sign in for the
+// servers it gets from Global too.
+async function signIn(project, serverId) {
+  const from = place && placeHash(place);
   const opening = setNotice('Opening the sign-in…', false, { waiting: true });
-  const { response, data: reply } = await change(tab, `/${serverId}/sign-in`);
+  const { response, data: reply } = await change(project, `/${serverId}/sign-in`);
   if (!response?.ok || typeof reply.url !== 'string') {
     return setNotice(errorOf(response, reply, 'Orc could not start the sign-in.'), true);
   }
@@ -701,44 +897,39 @@ async function signIn(serverId) {
   setTimeout(() => endNotice(waiting), SIGN_IN_WAIT_MS);
   const watch = ++signInWatch;
   const live = () => {
-    const still = watch === signInWatch && active && !lifetime?.aborted && tabs.includes(tab);
+    const still = watch === signInWatch && active && !lifetime?.aborted
+      && (!isEnvironment(project) || !listing || listing.environments.some(environment => environment.key === project));
     if (!still) endNotice(waiting);
     return still;
   };
   watchSignIn(async () => {
-    await loadView(tab);
+    await loadView(project);
     if (!live()) return true;
-    const server = viewOf(tab.id).servers.find(row => row.id === serverId);
+    const server = viewOf(project).servers.find(row => row.id === serverId);
     if (!server) {
       endNotice(waiting);
       return true;
     }
     if (!server.signIn?.signedIn && !server.notice?.text) return false;
     if (!server.notice?.text) setNotice(`${server.name}: Signed in.`);
-    if (activeId === tab.id) openServer(tab, serverId);
+    if (place && placeHash(place) === from) openServer(project, serverId);
     return true;
   }, live);
 }
 
-async function signOut(serverId) {
-  const tab = currentTab();
-  const { response, data: reply } = await change(tab, `/${serverId}/sign-out`);
+async function signOut(project, serverId) {
+  const { response, data: reply } = await change(project, `/${serverId}/sign-out`);
   if (!response?.ok) return setNotice(errorOf(response, reply, 'Orc could not sign out.'), true);
-  afterChange(tab, reply, serverId, 'Signed out.');
+  afterChange(project, reply, 'Signed out.', serverId);
 }
 
 // Takes up what Orc answered a change with, and opens the server it was
-// about, or the project's list when that server is gone.
-function afterChange(tab, reply, serverId, text) {
-  adopt(tab, reply);
+// about. One that is gone has already sent its place back to the table.
+function afterChange(project, reply, text, serverId = '') {
+  adopt(project, reply);
+  shareChange();
   setNotice(text);
-  if (!tabs.includes(tab)) return;
-  if (serverId) openServer(tab, serverId);
-  else {
-    tab.server = '';
-    saveTabs();
-    if (activeId === tab.id) show();
-  }
+  if (serverId && place?.project === project) openServer(project, serverId);
 }
 
 // ---------- the servers agents have ----------
@@ -748,74 +939,76 @@ const agentDialog = () => section.querySelector('#mcpc-agent-editor');
 // Every name an agent uses in the project, so a new server gets a free one.
 const takenNames = view => view.servers.flatMap(server => [server.name, ...(server.agents || []).map(member => member.name)]);
 
-// Takes up a project's view after its agents changed. A tab that had the
-// changed server open follows it to its new id, or goes back to the list
-// once no agent has it.
-function agentsChanged(tab, reply, verb, was = '', unchanged) {
+// Takes up a project's view after its agents changed. An edit can give a
+// server a new id, which the places that have it open follow.
+function agentsChanged(project, reply, verb, was = '', unchanged) {
   const notice = changeNotice(verb, reply.result, unchanged);
-  if (!tab || !tabs.includes(tab)) {
-    setNotice(notice.text, notice.failed);
-    if (!currentTab()) loadListing();
-    return;
+  const now = typeof reply.saved === 'string' ? reply.saved : '';
+  const moved = was && now && now !== was && rows(reply.servers, Boolean).some(server => server.id === now);
+  const showing = moved && place?.project === project && place.server === was;
+  if (moved) {
+    for (const item of opened.filter(row => row.project === project && row.server === was)) {
+      endSession({ ...item });
+      item.server = now;
+    }
+    if (showing) place = { ...place, server: now };
+    save();
   }
-  adopt(tab, reply);
+  adopt(project, reply);
+  shareChange();
   setNotice(notice.text, notice.failed);
-  if (!tab.server || tab.server !== was) return;
-  const now = verb === 'Removed from' ? '' : (typeof reply.saved === 'string' ? reply.saved : '');
-  if (now && viewOf(tab.id).servers.some(server => server.id === now)) return void openServer(tab, now);
-  tab.server = '';
-  saveTabs();
-  if (activeId === tab.id) show();
+  if (showing) goTo(place, { replace: true });
+  // The inspector reads its server again: its address or headers may be new.
+  else if (was && place?.project === project && place.server === was) show();
 }
 
 // The open project's add form, with `url` already in it, or on Command.
 function addToAgents(url = '', kind = 'url') {
-  const tab = currentTab();
-  if (!tab) return;
-  const view = viewOf(tab.id);
+  const project = place?.project;
+  const view = viewOf(project);
   if (!view.project || !view.canManage) return;
   openAgentEditor(agentDialog(), { project: view.project, agents: view.agents, url, kind, taken: takenNames(view),
-    done: (reply, verb) => agentsChanged(tab, reply, verb) });
+    done: (reply, verb) => agentsChanged(project, reply, verb) });
 }
 
-function editOnAgents(tab, serverId) {
-  const view = viewOf(tab.id);
+function editOnAgents(project, serverId) {
+  const view = viewOf(project);
   const server = view.servers.find(item => item.id === serverId);
   if (!server || !view.project || !view.canManage) return;
   openAgentEditor(agentDialog(), { project: view.project, agents: view.agents, server,
-    done: (reply, verb) => agentsChanged(tab, reply, verb, serverId) });
+    done: (reply, verb) => agentsChanged(project, reply, verb, serverId) });
 }
 
 // The row's trash button: takes the server off every agent that holds it, or
 // out of the throwaway environment it was pasted or picked in, without asking.
 // Orc copies each config file first, and Edit still removes it from some
 // agents only.
-async function trash(tab, serverId) {
-  const view = viewOf(tab.id);
+async function trash(project, serverId) {
+  const view = viewOf(project);
   const server = view.servers.find(item => item.id === serverId);
   if (!server || !view.canManage) return;
   if (server.source === 'agents' && !server.picked) {
     if (!view.project) return;
     const { reply, error } = await removeFromAgents(view.project, server);
     if (error) return setNotice(error, true);
-    return agentsChanged(tab, reply, 'Removed from', serverId);
+    return agentsChanged(project, reply, 'Removed from', serverId);
   }
-  const { response, data: reply } = await change(tab, `/${serverId}/remove`);
+  const { response, data: reply } = await change(project, `/${serverId}/remove`);
   if (!response?.ok) return setNotice(errorOf(response, reply, 'Orc could not remove the server.'), true);
-  afterChange(tab, reply, '', server.picked ? 'Removed from the environment. It is still in its project.' : `Removed ${server.name}.`);
+  afterChange(project, reply, server.picked ? 'Removed from the environment. It is still in its project.' : `Removed ${server.name}.`);
 }
 
-// One server, or every server of the tab's project, to the agents that lack
-// it, or only to `agents` when it names any: an agent column's empty cell
-// and its Add N.
-async function sync(tab, serverId = '', agents = []) {
-  const view = viewOf(tab.id);
+// One server, or every server of a project, to the agents that lack it, or
+// only to `agents` when it names any: an agent column's empty cell and its
+// Add N.
+async function sync(project, serverId = '', agents = []) {
+  const view = viewOf(project);
   if (!view.project) return;
   setNotice('Syncing…', false, { waiting: true });
   const from = document.activeElement?.closest?.('[data-mcpc="sync-to"], [data-mcpc="sync-agent"]');
   const { reply, error } = await syncServers(view.project, serverId, agents);
   if (error) return setNotice(error, true);
-  agentsChanged(tab, reply, 'Synced to', '', 'Every agent already has these.');
+  agentsChanged(project, reply, 'Synced to', '', 'Every agent already has these.');
   if (from && !from.isConnected) keepFocusAfterSync(serverId, agents[0]);
 }
 
@@ -832,13 +1025,11 @@ function keepFocusAfterSync(serverId, agentId) {
 
 // ---------- throwaway environments ----------
 
-// An environment's tab has the environment's own id, so every window gives
-// it the same tab.
-const environmentTab = key => newTab({ id: environmentId(key), project: key });
+const environmentOf = project => listing?.environments.find(environment => environment.key === project);
 
-// Opens a new throwaway environment on its tab. With a `url`, from the
-// Projects page's Try server, the server is added to it too and opens; when
-// that fails the environment's own form keeps the URL and says why.
+// Opens a new throwaway environment. With a `url`, from Try, the server is
+// added to it too and opens; when that fails the environment's own form keeps
+// the URL and says why.
 async function openEnvironment(url = '') {
   const { response, data: reply } = await mcpFetchJson(`${API}/environments`, json());
   if (!response?.ok) {
@@ -846,20 +1037,19 @@ async function openEnvironment(url = '') {
     return url ? showError('start', failed) : setNotice(failed, true);
   }
   adoptListing(reply);
-  setNotice('Opened a throwaway environment. Closing its tab deletes it.');
-  const tab = tabs.find(item => item.project === reply.created);
-  if (!tab) return;
+  shareChange();
+  if (!environmentOf(reply.created)) return;
+  setNotice('Opened a throwaway environment. Closing it deletes it.');
   if (url) section.querySelector('#mcpc-start-url').value = '';
-  showTab(tab.id, { focus: true });
-  await loadView(tab);
-  if (!active || activeId !== tab.id) return;
+  await goTo({ project: reply.created });
+  if (!active || place?.project !== reply.created) return;
   const input = section.querySelector('#mcpc-quick-url');
   if (!url) return input.focus();
   input.value = url;
   await quickAdd();
 }
 
-// The Projects page's first step: try the server at the URL typed or pasted.
+// Try: a pasted URL, in an environment of its own.
 let trying = false;
 async function tryServer() {
   const value = section.querySelector('#mcpc-start-url').value;
@@ -872,69 +1062,71 @@ async function tryServer() {
 }
 
 // Closing an environment deletes it, so one that holds something asks first.
-function askCloseEnvironment(tab) {
-  const environment = viewOf(tab.id).environment || listing?.environments.find(item => item.key === tab.project);
+function askCloseEnvironment(project) {
+  const environment = viewOf(project).environment || environmentOf(project);
   const loses = environment ? closingLoses(environment) : '';
-  if (!loses) return void closeEnvironment(tab);
+  if (!loses) return void closeEnvironment(project);
   const dialog = section.querySelector('#mcpc-close');
-  dialog.dataset.tabId = tab.id;
-  dialog.innerHTML = closeDialogHtml(tabLabel(tab.id), loses);
+  dialog.dataset.project = project;
+  dialog.innerHTML = closeDialogHtml(placeName(project), loses);
   dialog.showModal();
   dialog.querySelector('[data-mcpc="cancel"]').focus();
 }
 
-async function closeEnvironment(tab, dialog = null) {
-  const label = tabLabel(tab.id);
-  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(tab.project)}/close`, json());
+async function closeEnvironment(project, dialog = null) {
+  const label = placeName(project);
+  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(project)}/close`, json());
   if (!response?.ok) {
     const failed = errorOf(response, reply, 'Orc could not close the environment.');
     return dialog ? showError('close', failed) : setNotice(failed, true);
   }
   dialog?.close();
   adoptListing(reply);
+  shareChange();
   setNotice(`Closed ${label} and deleted what it held.`);
-  focusTab(activeId);
+  focusPlace(currentKey());
 }
 
-async function renameEnvironment(tab, name) {
-  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(tab.project)}`, json({ name }));
+async function renameEnvironment(project, name) {
+  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(project)}`, json({ name }));
   if (!response?.ok) return setNotice(errorOf(response, reply, 'Orc could not rename the environment.'), true);
   adoptListing(reply);
+  shareChange();
   announce(name ? `Renamed the environment to ${name}` : 'Cleared the environment name');
 }
 
-// The servers on the Projects page that the open environment can pick.
+// The projects' servers that the open environment can pick.
 async function openPicker() {
-  const tab = currentTab();
+  const { project } = place;
   const dialog = section.querySelector('#mcpc-picker');
-  dialog.dataset.tabId = tab.id;
-  dialog.innerHTML = pickerHtml(tabLabel(tab.id), null);
+  dialog.dataset.project = project;
+  dialog.innerHTML = pickerHtml(placeName(project), null);
   dialog.showModal();
-  await loadCandidates(dialog, tab);
+  await loadCandidates(dialog, project);
 }
 
-async function loadCandidates(dialog, tab) {
-  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(tab.project)}/candidates`);
-  if (!dialog.open || dialog.dataset.tabId !== tab.id) return;
-  dialog.innerHTML = pickerHtml(tabLabel(tab.id), response?.ok && Array.isArray(reply.candidates) ? reply.candidates : [],
+async function loadCandidates(dialog, project) {
+  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(project)}/candidates`);
+  if (!dialog.open || dialog.dataset.project !== project) return;
+  dialog.innerHTML = pickerHtml(placeName(project), response?.ok && Array.isArray(reply.candidates) ? reply.candidates : [],
     response?.ok ? '' : errorOf(response, reply, 'Orc could not read the servers to pick.'));
   (dialog.querySelector('[data-mcpc-pick]') || dialog.querySelector('[data-mcpc="cancel"]')).focus();
 }
 
 async function pickServer(dialog, button) {
-  const tab = tabs.find(item => item.id === dialog.dataset.tabId);
-  if (!tab) return dialog.close();
+  const { project } = dialog.dataset;
   const name = button.querySelector('.mcpc-project-name')?.textContent || 'the server';
-  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(tab.project)}/picks`,
+  const { response, data: reply } = await mcpFetchJson(`${API}/environments/${environmentId(project)}/picks`,
     json({ project: button.dataset.project, id: button.dataset.mcpcPick }));
   if (!response?.ok) return showError('picker', errorOf(response, reply, 'Orc could not pick the server.'));
   adoptListing(reply);
+  shareChange();
   announce(`Picked ${name}`);
-  await Promise.all([loadView(tab), loadCandidates(dialog, tab)]);
+  await Promise.all([loadView(project), loadCandidates(dialog, project)]);
 }
 
 async function copyFolder() {
-  const folder = viewOf(activeId).environment?.folder;
+  const folder = viewOf(place?.project).environment?.folder;
   if (!folder) return;
   try {
     await navigator.clipboard.writeText(folder);
@@ -944,26 +1136,24 @@ async function copyFolder() {
   }
 }
 
-// A URL pasted on the page, outside any field, starts adding that server:
-// to the open project or the open environment. On the Projects page it goes
-// into Try server, which says what trying it does.
+// A URL pasted on the page, outside any field, starts adding that server to
+// the project or environment that shows. A narrow screen's list has none, so
+// the URL goes into Try, which says what trying it does.
 function onPaste(event) {
   if (!active || document.querySelector('dialog[open]')) return;
   const origin = event.composedPath?.()[0];
   if (origin instanceof Element && origin.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
   const url = pastedUrl(event.clipboardData?.getData('text/plain'));
-  if (!url) return;
-  const tab = currentTab();
-  if (tab?.server) return;
+  if (!url || place?.server) return;
   event.preventDefault();
-  if (!tab) {
+  if (!place) {
     const input = section.querySelector('#mcpc-start-url');
     if (input.closest('[hidden]')) return;
     input.value = url;
     showError('start', '');
     input.focus();
-  } else if (isEnvironment(tab.project)) {
-    if (viewOf(tab.id).canManage) openEditor(null, url);
+  } else if (isEnvironment(place.project)) {
+    if (viewOf(place.project).canManage) openEditor(place.project, null, url);
   } else addToAgents(url);
 }
 
@@ -971,24 +1161,27 @@ function onPaste(event) {
 
 async function changeProjects(body, text) {
   const { response, data: reply } = await mcpFetchJson(`${API}/projects`, json(body));
-  if (!response?.ok) return errorOf(response, reply, 'Orc could not change your projects.');
+  if (!response?.ok) return { failed: errorOf(response, reply, 'Orc could not change your projects.') };
   adoptListing(reply);
+  shareChange();
   setNotice(text(reply));
-  return '';
+  return { reply };
 }
 
-async function archiveProject(key) {
-  const name = names.get(key) || projectName(key);
-  const failed = await changeProjects({ action: 'archive', key }, () => `Hid ${name}. It is under Hidden.`);
+async function hideProject(key) {
+  const name = placeName(key);
+  const open = opened.filter(item => item.project === key).length;
+  const { failed } = await changeProjects({ action: 'archive', key }, () => `Hid ${name}${
+    open ? ` and closed its ${open === 1 ? 'open server' : `${open} open servers`}` : ''}. It is under Hidden.`);
   if (failed) return setNotice(failed, true);
-  // The archived row is gone, so focus moves to what took its place.
-  (section?.querySelector('.mcpc-hidden-projects summary') || $('mcp-client-title'))?.focus({ preventScroll: true });
+  // The hidden row is gone, so focus moves to where it went.
+  section?.querySelector('[data-mcpc="toggle-hidden"]')?.focus({ preventScroll: true });
 }
 
 async function restoreProject(key) {
-  const failed = await changeProjects({ action: 'restore', key }, () => `${names.get(key) || projectName(key)} shows again.`);
+  const { failed } = await changeProjects({ action: 'restore', key }, () => `${placeName(key)} shows again.`);
   if (failed) return setNotice(failed, true);
-  section?.querySelector(`[data-mcpc-project="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  focusPlace(key);
 }
 
 function openAddProject() {
@@ -1009,48 +1202,152 @@ function openAddProject() {
   dialog.querySelector('input[name="path"]').focus();
 }
 
+// Someone adds a project to see its servers, so it shows once it is listed.
 async function addProject(dialog, path) {
-  const failed = await changeProjects({ action: 'add', path }, reply => `Added ${names.get(reply.added) || projectName(reply.added || path)}.`);
+  const { failed, reply } = await changeProjects({ action: 'add', path },
+    answer => `Added ${placeName(answer.added || path)}.`);
   if (failed) return showError('project', failed);
   dialog.close();
-  // The panel was drawn again under the dialog, so its button is a new one.
-  focusOn(section?.querySelector('[data-mcpc="add-project"]'));
+  if (reply.added) goTo({ project: reply.added });
 }
 
-// ---------- tabs ----------
+// ---------- open servers ----------
 
-// The open tab, or undefined on the Projects page.
-const currentTab = () => tabs.find(tab => tab.id === activeId);
-const cleanTabName = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, TAB_NAME_LIMIT);
-const newTab = extra => ({
-  id: Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => (byte % 36).toString(36)).join(''),
-  name: '', server: '', ...extra,
-});
+const cleanName = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, NAME_LIMIT);
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => (byte % 36).toString(36)).join('');
 
-function storedTabsNow() {
-  try { return localStorage.getItem(TABS_KEY); } catch { return null; }
+// An open server nobody named goes by its server's name, numbered when
+// another in its project does too.
+function labelOf(item) {
+  if (item.name) return item.name;
+  const base = row => row.label || 'MCP server';
+  const alike = opened.filter(row => row.project === item.project && !row.name && base(row) === base(item));
+  const count = alike.indexOf(item) + 1;
+  return count > 1 ? `${base(item)} ${count}` : base(item);
 }
 
-function parseTabs(raw) {
-  let saved = null;
-  try { saved = JSON.parse(raw || 'null'); } catch { saved = null; }
-  const seen = new Set();
-  // Tabs from before the client had projects showed the servers saved in
-  // it, as did a tab on the list those servers once had. They are in a
-  // throwaway environment now, which brings its own tab, and the screen
-  // opens on Projects.
-  const current = saved?.version === TABS_VERSION;
-  const list = (current && Array.isArray(saved.tabs) ? saved.tabs : [])
-    .filter(tab => typeof tab?.id === 'string' && TAB_ID.test(tab.id) && !seen.has(tab.id) && seen.add(tab.id))
-    .filter(tab => typeof tab.project === 'string' && tab.project && tab.project !== 'saved')
-    .map(tab => ({ id: tab.id, name: cleanTabName(tab.name), server: typeof tab.server === 'string' ? tab.server : '',
-      project: tab.project }));
-  const closed = mergeClosed((Array.isArray(saved?.closed) ? saved.closed : [])
-    .filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && TAB_ID.test(entry[0]) && Number.isFinite(entry[1])));
-  return { list, active: current ? saved.active : HOME, closed };
+// A server is listed from when it opens, and kept once someone uses it.
+function keepIfUsed() {
+  const item = opened.find(row => row.id === lookedAt);
+  if (!item || !mcpScopeUsed(scopeOf(item))) return;
+  pullSaved({ moving: true });
+  lookedAt = '';
+  save();
 }
 
-// Every window orders and trims the closed tabs the same way, so two
+// Lists the server an address names, if it is not already. One only looked
+// at makes room for it. False when it cannot open: a duplicate that was
+// closed, or one server too many.
+function openAt(target) {
+  const open = opened.find(item => isAt(item, target));
+  if (open?.id === lookedAt) return true;
+  if (!open && target.own) return false;
+  const passing = opened.filter(item => item.id === lookedAt);
+  for (const item of passing) endSession(item);
+  opened = opened.filter(item => !passing.includes(item));
+  lookedAt = '';
+  if (open) return true;
+  if (opened.length >= MAX_OPEN) {
+    setNotice(`The MCP client keeps at most ${MAX_OPEN} servers open. Close one first.`, true);
+    return false;
+  }
+  const label = viewOf(target.project).servers.find(server => server.id === target.server)?.name || '';
+  const item = { id: newId(), name: '', label, server: target.server, project: target.project, own: false };
+  opened.push(item);
+  lookedAt = item.id;
+  return true;
+}
+
+// Drops a server's session in this window. Closing a duplicate ends its
+// connections in Orc, once what it sent has answered: a connect still under
+// way would open its connection after the close and keep it until idle. A
+// window that did not close the duplicate still ends what it had under way.
+// Any other server's connection is its table's, and stays for it.
+function endSession(item, close = false) {
+  const scope = scopeOf(item);
+  const pending = [...(sources.get(scope)?.pending || [])];
+  // What it was finding out is lost with it, so the table checks again.
+  if (!item.own && pending.length) setStatus(item.project, viewOf(item.project).servers.find(server => server.id === item.server), null);
+  forgetMcpScope(scope);
+  sources.delete(scope);
+  if (item.own && (close || pending.length)) {
+    Promise.allSettled(pending).then(() => mcpFetchJson(`${API}/tabs/${item.id}/close`, json()));
+  }
+}
+
+// Takes servers out of the list. What showed one of them goes back to its
+// project.
+function dropOpened(gone) {
+  if (gone.some(item => item.id === renaming)) endRename(false);
+  opened = opened.filter(item => !gone.includes(item));
+  for (const item of gone) endSession(item, true);
+  if (gone.some(item => item.id === lookedAt)) lookedAt = '';
+  closedLately = mergeClosed(closedLately, gone.map(item => [item.id, Date.now()]));
+  save();
+  leaveClosed();
+}
+
+// Back to the project when the server that showed is no longer open. The
+// screen may be hidden, or show the list alone, and come back to it later.
+function leaveClosed() {
+  if (lastPlace?.server && !opened.some(item => isAt(item, lastPlace))) {
+    lastPlace = { project: lastPlace.project };
+    save();
+  }
+  if (!place?.server || currentOpen()) return repaint();
+  const parent = { project: place.project };
+  if (active) goTo(parent, { replace: true });
+  else setPlace(parent);
+}
+
+// Forgets a project that is hidden or an environment that is gone, with the
+// servers open in it. True when it was showing.
+function forgetPlace(project) {
+  const showed = active && place?.project === project;
+  if (lastProject === project) lastProject = GLOBAL;
+  if (lastPlace?.project === project) lastPlace = null;
+  if (place?.project === project) place = null;
+  const gone = opened.filter(item => item.project === project);
+  if (gone.length) dropOpened(gone);
+  views.delete(project);
+  checks.delete(project);
+  if (isEnvironment(project)) forgetEnvChat(environmentId(project));
+  if (showed) goHome();
+  return showed;
+}
+
+function closeOpened(ids) {
+  pullSaved();
+  const closing = opened.filter(item => ids.includes(item.id));
+  if (!closing.length) return;
+  const label = closing.length === 1 ? labelOf(closing[0]) : `${closing.length} servers`;
+  dropOpened(closing);
+  if (listShows()) focusPlace(currentKey());
+  announce(`Closed ${label}`);
+}
+
+// The copy opens beside its server, with the same tool picked and the same
+// arguments typed, and connects for itself.
+function duplicate(id) {
+  pullSaved();
+  const from = opened.find(item => item.id === id);
+  if (!from || opened.length >= MAX_OPEN) return;
+  const label = labelOf(from);
+  const copy = { ...from, id: newId(), own: true, name: from.name ? cleanName(`${from.name} copy`) : '' };
+  if (lookedAt === id) lookedAt = '';
+  copyMcpScope(scopeOf(from), scopeOf(copy));
+  opened.splice(opened.indexOf(from) + 1, 0, copy);
+  goTo(addressOf(copy));
+  announce(`Duplicated ${label}`);
+}
+
+// ---------- what this browser remembers ----------
+
+function savedNow() {
+  try { return localStorage.getItem(SAVED_KEY); } catch { return null; }
+}
+
+// Every window orders and trims the closed servers the same way, so two
 // windows merging the same lists save the same one and stop.
 function mergeClosed(...lists) {
   const newest = new Map();
@@ -1058,314 +1355,235 @@ function mergeClosed(...lists) {
   return [...newest].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).slice(-CLOSED_KEPT);
 }
 
-const tabsShape = list => JSON.stringify(list.map(tab => [tab.id, tab.name, tab.server, tab.project]));
+// Two windows can each open the same server before they hear of it, so the
+// list keeps the first of any that are not duplicates.
+const withoutRepeats = list => list.filter((item, index) => item.own
+  || list.findIndex(other => !other.own && other.project === item.project && other.server === item.server) === index);
 
-function readTabs() {
-  storedTabs = storedTabsNow();
-  const saved = parseTabs(storedTabs);
-  closedTabs = saved.closed;
-  tabs = saved.list;
-  activeId = tabs.some(tab => tab.id === saved.active) ? saved.active : HOME;
+function parseSaved(raw) {
+  let saved = null;
+  try { saved = JSON.parse(raw || 'null'); } catch { saved = null; }
+  const closed = mergeClosed(rows(saved?.closed, entry => Array.isArray(entry) && OPEN_ID.test(entry[0]) && Number.isFinite(entry[1])));
+  if (saved?.version === 2) return { ...fromTabs(saved), changed: 0, closed };
+  if (saved?.version !== SAVED_VERSION) return { servers: [], last: null, changed: 0, closed };
+  const seen = new Set();
+  const servers = rows(saved.servers, item => OPEN_ID.test(item?.id) && item.server && typeof item.server === 'string'
+    && item.project && typeof item.project === 'string' && !seen.has(item.id) && seen.add(item.id))
+    .map(item => ({ id: item.id, name: cleanName(item.name), label: String(item.label || ''), server: item.server,
+      project: item.project, own: item.own === true }));
+  return { servers: withoutRepeats(servers), last: parsePlace(saved.last), changed: Number(saved.changed) || 0, closed };
 }
 
-// The tab open here is saved too, for a reload. Another window does not
-// follow it: each window keeps its own tab open.
-function saveTabs() {
-  const raw = JSON.stringify({ version: TABS_VERSION, tabs, active: activeId, closed: closedTabs });
+// What a version 2 save's tabs are now. A tab with a server is that server,
+// open, and a second tab on the same one is its duplicate. An environment's
+// tab had the environment's own id, so its server gets a new one. A tab on a
+// list is only an address, and the one that was open is where the screen opens.
+function fromTabs(saved) {
+  const tabs = rows(saved.tabs, tab => OPEN_ID.test(tab?.id) && tab.project && typeof tab.project === 'string' && tab.project !== 'saved');
+  const servers = [];
+  let last = null;
+  for (const tab of tabs) {
+    const { project } = tab;
+    const server = typeof tab.server === 'string' ? tab.server : '';
+    const own = servers.some(item => item.project === project && item.server === server);
+    const item = { id: isEnvironment(project) ? newId() : tab.id, name: isEnvironment(project) ? '' : cleanName(tab.name),
+      label: '', server, project, own };
+    if (server) servers.push(item);
+    if (tab.id === saved.active) last = server ? addressOf(item) : { project, server: '', own: '' };
+  }
+  return { servers, last };
+}
+
+function readSaved() {
+  stored = savedNow();
+  const saved = parseSaved(stored);
+  opened = saved.servers;
+  lastPlace = saved.last;
+  lastProject = lastPlace && !isEnvironment(lastPlace.project) ? lastPlace.project : GLOBAL;
+  closedLately = saved.closed;
+  changedAt = saved.changed;
+}
+
+const toSave = () => opened.filter(item => item.id !== lookedAt);
+
+// The place showing here is saved too, for a reload. Another window does not
+// follow it: each window keeps its own.
+function save() {
+  const raw = JSON.stringify({ version: SAVED_VERSION, servers: toSave(), last: lastPlace ? placeHash(lastPlace) : '',
+    changed: changedAt, closed: closedLately });
+  if (raw === stored) return;
   try {
-    localStorage.setItem(TABS_KEY, raw);
-    storedTabs = raw;
-  } catch { /* private mode: the tabs last until reload */ }
+    localStorage.setItem(SAVED_KEY, raw);
+    stored = raw;
+  } catch { /* private mode: the open servers last until reload */ }
 }
 
-// Takes up the tabs another Orc window saved since this one last read or
+// Has every other window read the projects and environments again.
+function shareChange() {
+  changedAt = Math.max(Date.now(), changedAt + 1);
+  save();
+}
+
+// Takes up the servers another Orc window saved since this one last read or
 // wrote them. Each change here pulls first, so its save cannot write back a
-// list that has lost the other window's change. A tab this window has that
+// list that has lost the other window's change. A server this window has that
 // the saved list lacks stays unless a window closed it: a window can save
-// before another window's new tab reaches it, so a missing tab is not a
-// closed one. The merge is saved when it adds to what was read.
-// `picking` names the tab whose server this window is opening or closing
-// now, which keeps that choice rather than following the saved one.
-function pullTabs({ picking = '' } = {}) {
-  const raw = storedTabsNow();
-  if (raw === null || raw === storedTabs) return;
-  storedTabs = raw;
-  const theirs = parseTabs(raw);
+// before another's new one reaches it, so a missing server is not a closed
+// one. The merge is saved when it adds to what was read. `moving` is for a
+// caller that is about to show another place, so this need not.
+function pullSaved({ moving = false } = {}) {
+  const raw = savedNow();
+  if (raw === null || raw === stored) return;
+  stored = raw;
+  const theirs = parseSaved(raw);
   const focused = document.activeElement;
   const inMenu = Boolean(menu?.contains(focused));
-  const labels = tabLabels();
-  const was = tabs;
-  const at = was.findIndex(tab => tab.id === activeId);
-  closedTabs = mergeClosed(closedTabs, theirs.closed);
-  const closed = new Set(closedTabs.map(([id]) => id));
-  const listed = new Set(theirs.list.map(tab => tab.id));
-  const mine = new Map(was.map(tab => [tab.id, tab]));
-  const moved = [];
-  // A tab's inspector source holds its tab, so a tab both lists have stays
-  // the same object.
-  tabs = [...theirs.list, ...was.filter(tab => !listed.has(tab.id))]
-    .filter(tab => !closed.has(tab.id))
-    .slice(0, MAX_TABS)
-    .map(saved => {
-      const tab = mine.get(saved.id);
-      if (!tab) return saved;
-      if (tab.id === picking) return Object.assign(tab, saved, { server: tab.server });
-      if (saved.server !== tab.server) moved.push(tab);
-      return Object.assign(tab, saved);
-    });
-  const kept = new Set(tabs.map(tab => tab.id));
-  for (const tab of was) if (!kept.has(tab.id)) endSession(tab.id, false);
-  for (const tab of moved) if (tab.server && tab.id !== activeId) pickMcpServer(scopeOf(tab.id), tab.server);
-  if (menuTab && !kept.has(menuTab)) closeTabMenu();
-  if (renaming && !kept.has(renaming)) renaming = '';
-  if (replaceOpenTab(at) && active) {
-    show();
-    announce(`${labels[at]} was closed in another window`);
-  } else if (active && moved.some(tab => tab.id === activeId)) {
-    // Another window opened or left a server in the tab that is open here.
-    const tab = currentTab();
-    if (tab.server) openServer(tab, tab.server);
-    else show();
+  const was = opened.map(item => ({ ...item }));
+  const showed = currentOpen();
+  const label = showed ? labelOf(showed) : '';
+  closedLately = mergeClosed(closedLately, theirs.closed);
+  const closed = new Set(closedLately.map(([id]) => id));
+  const listed = new Set(theirs.servers.map(item => item.id));
+  const mine = new Map(opened.map(item => [item.id, item]));
+  opened = withoutRepeats([...theirs.servers, ...opened.filter(item => !listed.has(item.id))]
+    .filter(item => !closed.has(item.id)).slice(0, MAX_OPEN)
+    .map(saved => (mine.has(saved.id) ? Object.assign(mine.get(saved.id), saved) : saved)));
+  if (listed.has(lookedAt) || !opened.some(item => item.id === lookedAt)) lookedAt = '';
+  const kept = new Set(opened.map(scopeOf));
+  for (const item of was) if (!kept.has(scopeOf(item))) endSession(item);
+  const known = key => !key || opened.some(item => item.id === key) || !was.some(item => item.id === key);
+  if (!known(menuFor.key)) closeMenu();
+  if (!known(renaming)) renaming = '';
+  if (theirs.changed > changedAt) {
+    changedAt = theirs.changed;
+    if (active) loadListing();
   }
-  if (tabsShape(tabs) !== tabsShape(theirs.list) || JSON.stringify(closedTabs) !== JSON.stringify(theirs.closed)) saveTabs();
-  paintTabs();
-  if ((inMenu && menu.hidden) || (focused && !focused.isConnected)) focusTab(activeId);
-}
-
-// When the open tab is gone, the one that took its place opens, or the
-// Projects page when no tab is left. True when it changed.
-function replaceOpenTab(at) {
-  if (activeId === HOME || tabs.some(tab => tab.id === activeId)) return false;
-  activeId = tabs.length ? tabs[Math.min(at, tabs.length - 1)].id : HOME;
-  return true;
-}
-
-// Drops a tab's session in this window. `close` ends its connections in
-// Orc, once what the tab sent has answered: a connect still under way would
-// open its connection after the close and keep it until idle. A window that
-// did not close the tab still ends what it had under way.
-function endSession(tabId, close) {
-  const pending = [...(sources.get(tabId)?.pending || [])];
-  forgetMcpScope(scopeOf(tabId));
-  sources.delete(tabId);
-  views.delete(tabId);
-  checks.delete(tabId);
-  if (close || pending.length) Promise.allSettled(pending).then(() => mcpFetchJson(`${API}/tabs/${tabId}/close`, json()));
-}
-
-// A tab nobody named is called after its project or environment, and
-// numbered when another unnamed tab shows the same one.
-function tabLabels() {
-  const counts = new Map();
-  return tabs.map(tab => {
-    if (tab.name) return tab.name;
-    const base = names.get(tab.project) || (isEnvironment(tab.project) ? 'New environment' : projectName(tab.project));
-    const count = (counts.get(base) || 0) + 1;
-    counts.set(base, count);
-    return count > 1 ? `${base} ${count}` : base;
-  });
-}
-
-const tabLabel = tabId => tabLabels()[tabs.findIndex(tab => tab.id === tabId)] || 'tab';
-
-// A rename under way keeps its input: a repaint would throw away what was
-// typed. The strip catches up when the rename ends.
-function paintTabs() {
-  const list = section?.querySelector('.mcpc-tablist');
-  if (!list || (renaming && list.querySelector('.mcpc-tab-rename'))) return;
-  const labels = tabLabels();
-  const pick = (id, label, current) => `<button type="button" role="tab" class="mcpc-tab-pick" id="mcpc-tab-${id}" data-mcpc-tab="${id}" aria-selected="${current}" aria-controls="mcpc-panel" tabindex="${current ? 0 : -1}" title="${label}">${label}</button>`;
-  // Projects is always first, and has no name to change or close button.
-  const home = `<div class="mcpc-tab mcpc-tab-home" role="presentation"${activeId === HOME ? ' data-current="true"' : ''}>${pick(HOME, 'Projects', activeId === HOME)}</div>`;
-  // The close buttons are for a pointer: a tablist may hold only tabs, so
-  // they stay out of the tab order and Delete or the menu closes a tab.
-  const html = home + tabs.map((tab, index) => {
-    const current = tab.id === activeId;
-    const label = esc(labels[index]);
-    const main = tab.id === renaming
-      ? `<input type="text" class="mcpc-tab-rename" id="mcpc-tab-${tab.id}" value="${label}" data-was="${label}" maxlength="${TAB_NAME_LIMIT}" aria-label="Tab name" autocomplete="off" spellcheck="false">`
-      : pick(tab.id, label, current);
-    return `<div class="mcpc-tab" role="presentation" data-tab-id="${tab.id}"${current ? ' data-current="true"' : ''}>${main}<button type="button" class="mcpc-tab-close" data-mcpc-close="${tab.id}" tabindex="-1" aria-hidden="true" title="Close tab">${CLOSE_ICON}</button></div>`;
-  }).join('');
-  if (paintedTabs !== html) {
-    // Rebuilding the list replaces the tab that had focus, so focus goes
-    // back to the same tab, or to the open one.
-    const focused = list.contains(document.activeElement) ? document.activeElement : null;
-    paintedTabs = html;
-    list.innerHTML = html;
-    if (focused && !renaming) {
-      (list.querySelector(`[data-mcpc-tab="${focused.dataset.mcpcTab}"]`) || list.querySelector(`[data-mcpc-tab="${activeId}"]`))
-        ?.focus({ preventScroll: true });
-    }
+  const moved = showed && opened.find(item => item.id === showed.id);
+  if (moving) repaint();
+  else if (moved && !isAt(moved, place)) {
+    // An edit in another window gave the server a new id.
+    setPlace(addressOf(moved));
+    if (active) goTo(place, { replace: true });
+  } else {
+    if (label && !currentOpen()) announce(`${label} was closed in another window`);
+    leaveClosed();
   }
-  section.querySelector('#mcpc-panel').setAttribute('aria-labelledby', `mcpc-tab-${activeId}`);
+  if (JSON.stringify(toSave()) !== JSON.stringify(theirs.servers) || JSON.stringify(closedLately) !== JSON.stringify(theirs.closed)) save();
+  if (active && ((inMenu && menu.hidden) || (focused && !focused.isConnected))) focusPlace(currentKey());
 }
 
-function focusTab(tabId) {
-  const button = section?.querySelector(`[data-mcpc-tab="${tabId}"]`);
-  button?.focus({ preventScroll: true });
-  button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+// A server that came from a version 2 save has no name until its project is
+// read. An environment is not read for one: that would count as using it.
+function nameOldTabs() {
+  const unnamed = new Set(opened.filter(item => !item.label && !isEnvironment(item.project)).map(item => item.project));
+  for (const project of unnamed) if (project !== place?.project) loadView(project);
 }
 
-function showTab(tabId, { focus = false } = {}) {
-  pullTabs();
-  if (tabId !== HOME && !tabs.some(tab => tab.id === tabId)) return;
-  if (tabId !== activeId) {
-    endRename(true);
-    activeId = tabId;
-    saveTabs();
-    show();
-  }
-  paintTabs();
-  if (focus) focusTab(tabId);
-}
+// ---------- renaming, and each row's menu ----------
 
-function openTab(tab, index) {
-  tabs.splice(index, 0, tab);
-  showTab(tab.id, { focus: true });
-}
-
-// The copy opens beside its tab on the same server, with the same tool
-// picked and the same arguments typed, and connects for itself.
-function duplicateTab(tabId) {
-  pullTabs();
-  const index = tabs.findIndex(tab => tab.id === tabId);
-  if (index < 0 || tabs.length >= MAX_TABS || isEnvironment(tabs[index].project)) return;
-  const from = tabs[index];
-  const label = tabLabel(tabId);
-  const copy = newTab({ name: from.name ? cleanTabName(`${from.name} copy`) : '', server: from.server, project: from.project });
-  copyMcpScope(scopeOf(from.id), scopeOf(copy.id));
-  openTab(copy, index + 1);
-  announce(`Duplicated ${label}`);
-}
-
-// Takes tabs out of the strip. Closing the last one leaves the Projects page.
-function dropTabs(gone) {
-  const at = tabs.findIndex(tab => tab.id === activeId);
-  endRename(false);
-  tabs = tabs.filter(tab => !gone.includes(tab));
-  for (const tab of gone) {
-    endSession(tab.id, true);
-    if (isEnvironment(tab.project)) forgetEnvChat(environmentId(tab.project));
-  }
-  closedTabs = mergeClosed(closedTabs, gone.map(tab => [tab.id, Date.now()]));
-  const moved = replaceOpenTab(at);
-  saveTabs();
-  if (moved) show();
-  paintTabs();
-}
-
-// Closing an environment's tab closes the environment, which Orc does and
-// may ask about first. Its tab goes once Orc says the environment is gone.
-function closeTabs(ids) {
-  pullTabs();
-  const closing = tabs.filter(tab => ids.includes(tab.id));
-  const environment = closing.length === 1 && isEnvironment(closing[0].project) ? closing[0] : null;
-  if (environment) return askCloseEnvironment(environment);
-  const projects = closing.filter(tab => !isEnvironment(tab.project));
-  if (!projects.length) return;
-  const label = projects.length === 1 ? tabLabel(projects[0].id) : `${projects.length} tabs`;
-  dropTabs(projects);
-  focusTab(activeId);
-  announce(`Closed ${label}`);
-}
-
-function startRename(tabId) {
-  if (!tabs.some(tab => tab.id === tabId)) return;
+function startRename(key) {
+  if (isEnvironment(key) ? !listing?.canManage : !opened.some(item => item.id === key)) return;
   endRename(true);
-  renaming = tabId;
-  paintTabs();
-  const input = section.querySelector('.mcpc-tab-rename');
+  renaming = key;
+  paint();
+  const input = section.querySelector('.mcpc-rename');
   input?.focus();
   input?.select();
 }
 
-// An emptied name hands the tab back to its server's name.
+// An emptied name hands an open server back its server's own name.
 function endRename(keep, { focus = false } = {}) {
   if (!renaming) return;
-  if (keep) pullTabs();
-  const tab = tabs.find(item => item.id === renaming);
-  const input = section?.querySelector('.mcpc-tab-rename');
+  if (keep) pullSaved();
+  const key = renaming;
+  const input = section?.querySelector('.mcpc-rename');
   renaming = '';
-  if (keep && tab && input && input.value !== input.dataset.was) {
-    // An environment's name is Orc's, so its card and every window show it.
-    if (isEnvironment(tab.project)) renameEnvironment(tab, cleanTabName(input.value));
-    else {
-      tab.name = cleanTabName(input.value);
-      saveTabs();
-      announce(tab.name ? `Renamed the tab to ${tab.name}` : 'Cleared the tab name');
+  if (keep && input && input.value !== input.dataset.was) {
+    const name = cleanName(input.value);
+    const item = opened.find(row => row.id === key);
+    // An environment's name is Orc's, so every window shows it.
+    if (isEnvironment(key)) renameEnvironment(key, name);
+    else if (item) {
+      item.name = name;
+      if (lookedAt === key) lookedAt = '';
+      save();
+      announce(name ? `Renamed it to ${name}` : 'Cleared its name');
     }
   }
-  paintTabs();
-  if (focus && tab) focusTab(tab.id);
+  input?.remove();
+  repaint();
+  if (focus) (listShows() ? focusPlace(key) : focusOn(pane('title')));
 }
 
-function openTabMenu(tabId, x, y) {
-  const anchor = section.querySelector(`.mcpc-tab[data-tab-id="${tabId}"]`);
-  if (!anchor) return;
-  menuTab = tabId;
-  const full = tabs.length >= MAX_TABS;
-  const environment = isEnvironment(tabs.find(tab => tab.id === tabId)?.project);
-  // Close other tabs leaves every environment open: closing one deletes it.
-  const others = tabs.some(tab => tab.id !== tabId && !isEnvironment(tab.project));
-  const items = [['rename', 'Rename…'], ...(environment ? [] : [['duplicate', 'Duplicate', full]]), null,
-    ['close', environment ? 'Close environment…' : 'Close tab'], ['close-others', 'Close other tabs', !others]];
+// What can be done with a row, as [key, label, off?], with null for a rule.
+// Close others leaves every environment open: closing one deletes it.
+function menuItems(key) {
+  if (opened.some(item => item.id === key)) {
+    return [['rename', 'Rename…'], ['duplicate', 'Duplicate', opened.length >= MAX_OPEN], null,
+      ['close', 'Close'], ['close-others', 'Close others', opened.length < 2]];
+  }
+  if (isEnvironment(key)) return listing?.canManage ? [['rename', 'Rename…'], null, ['close', 'Close environment…']] : [];
+  return listing?.projects.some(project => project.key === key && key !== GLOBAL) ? [['hide', 'Hide project']] : [];
+}
+
+function openMenu(key, anchor, x, y) {
+  const items = menuItems(key);
+  if (!items.length || !anchor) return false;
+  menuFor = { key, anchor };
+  menu.setAttribute('aria-label', `Actions for ${opened.some(item => item.id === key) ? labelOf(opened.find(item => item.id === key)) : placeName(key)}`);
   menu.innerHTML = items.map(item => (item
     ? `<button type="button" role="menuitem" data-key="${item[0]}" tabindex="-1"${item[2] ? ' aria-disabled="true"' : ''}>${item[1]}</button>`
     : '<div role="separator"></div>')).join('');
   placeContextMenu(menu, anchor, x, y);
+  return true;
 }
 
-function closeTabMenu({ refocus = false } = {}) {
+function closeMenu({ refocus = false } = {}) {
   if (!menu || menu.hidden) return;
   hideContextMenu(menu);
-  if (refocus) focusTab(menuTab);
-  menuTab = '';
+  if (refocus) (menuFor.anchor.isConnected && !menuFor.anchor.dataset.place ? focusOn(menuFor.anchor) : focusPlace(menuFor.key));
+  menuFor = { key: '', anchor: null };
 }
 
 function onMenuClick(event) {
   const item = event.target instanceof Element ? event.target.closest('[data-key]') : null;
   if (!item || item.getAttribute('aria-disabled') === 'true') return;
-  const tabId = menuTab;
-  closeTabMenu();
-  if (item.dataset.key === 'rename') startRename(tabId);
-  else if (item.dataset.key === 'duplicate') duplicateTab(tabId);
-  else if (item.dataset.key === 'close') closeTabs([tabId]);
-  else if (item.dataset.key === 'close-others') {
-    pullTabs();
-    closeTabs(tabs.filter(tab => tab.id !== tabId).map(tab => tab.id));
-    showTab(tabId, { focus: true });
+  const { key } = menuFor;
+  closeMenu();
+  const action = item.dataset.key;
+  if (action === 'rename') startRename(key);
+  else if (action === 'duplicate') duplicate(key);
+  else if (action === 'hide') hideProject(key);
+  else if (action === 'close') closeRow(key);
+  else if (action === 'close-others') {
+    const keep = opened.find(row => row.id === key);
+    closeOpened(opened.filter(row => row.id !== key).map(row => row.id));
+    if (keep && !isAt(keep, place)) goTo(addressOf(keep));
+    if (listShows()) focusPlace(key);
   }
 }
+
+// Closing an environment is Orc's to do, and may ask first.
+function closeRow(key) {
+  if (isEnvironment(key)) {
+    if (listing?.canManage) askCloseEnvironment(key);
+  } else closeOpened([key]);
+}
+
+const rowOf = target => (target instanceof Element ? target.closest('.mcpc-place[data-place]') : null);
 
 function onContextMenu(event) {
-  const tab = event.target instanceof Element ? event.target.closest('.mcpc-tab[data-tab-id]') : null;
-  if (!tab || event.target.closest('.mcpc-tab-rename')) return;
-  event.preventDefault();
-  openTabMenu(tab.dataset.tabId, event.clientX, event.clientY);
+  const row = rowOf(event.target);
+  if (!row || event.target.closest('.mcpc-rename')) return;
+  if (openMenu(row.dataset.place, row, event.clientX, event.clientY)) event.preventDefault();
 }
 
-function onTabKeydown(event) {
-  const target = event.target instanceof Element ? event.target : null;
-  if (target?.matches('.mcpc-tab-rename')) {
-    if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    endRename(event.key === 'Enter', { focus: true });
-    return;
-  }
-  const tabId = target?.closest('[data-mcpc-tab]')?.dataset.mcpcTab;
-  if (!tabId) return;
-  const order = [HOME, ...tabs.map(tab => tab.id)];
-  const index = order.indexOf(tabId);
-  const to = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: order.length - 1 }[event.key];
-  // Arrows only move focus, and Enter opens the tab: opening connects, so
-  // passing over idle tabs would connect every one of them.
-  if (to !== undefined) focusTab(order[(to + order.length) % order.length]);
-  else if (tabId === HOME) return;
-  else if (event.key === 'F2') startRename(tabId);
-  else if (event.key === 'Delete') closeTabs([tabId]);
-  else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) openTabMenu(tabId, 0, 0);
+function onRowKeydown(event) {
+  const key = event.target.closest('[data-mcpc-place]')?.dataset.mcpcPlace;
+  if (!key) return;
+  if (event.key === 'F2') startRename(key);
+  else if (event.key === 'Delete') closeRow(key);
+  else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) openMenu(key, rowOf(event.target), 0, 0);
   else return;
   event.preventDefault();
 }
@@ -1374,21 +1592,20 @@ function onClick(event) {
   const element = event.target instanceof Element ? event.target : null;
   const closing = element?.closest('[data-mcpc-close]');
   if (closing) {
-    // The next tab's close button slides under the pointer, so the second
-    // click of a double click would close that tab too.
-    if (event.detail < 2) closeTabs([closing.dataset.mcpcClose]);
+    // The next row's close button slides under the pointer, so the second
+    // click of a double click would close that one too.
+    if (event.detail < 2) closeOpened([closing.dataset.mcpcClose]);
     return;
   }
-  const picked = element?.closest('[data-mcpc-tab]');
-  if (picked) {
-    if (!longPressed) showTab(picked.dataset.mcpcTab);
+  const row = element?.closest('[data-mcpc-place]');
+  if (row) {
+    // The click that ends a long press is the menu's, not the link's.
+    if (longPressed) event.preventDefault();
+    // Safari leaves focus where it was when a link is clicked.
+    else row.focus({ preventScroll: true });
     longPressed = false;
     return;
   }
-  const project = element?.closest('[data-mcpc-project]');
-  if (project) return void openProject(project.dataset.mcpcProject);
-  const server = element?.closest('[data-mcpc-server]');
-  if (server && currentTab()) return void openServer(currentTab(), server.dataset.mcpcServer);
   const candidate = element?.closest('[data-mcpc-candidate]');
   if (candidate) return void addProject(candidate.closest('dialog'), candidate.dataset.mcpcCandidate);
   const pick = element?.closest('[data-mcpc-pick]');
@@ -1397,82 +1614,111 @@ function onClick(event) {
   if (!target) return;
   const dialog = target.closest('dialog');
   const action = target.dataset.mcpc;
-  if (action === 'add') openEditor();
+  const project = place?.project;
+  if (action === 'add') openEditor(project);
   else if (action === 'quick-add') quickAdd();
   else if (action === 'try-server') tryServer();
-  else if (action === 'back') closeServer(currentTab());
+  else if (action === 'back') goTo(width === 'narrow' ? null : { project: lastProject });
+  else if (action === 'place-menu') openMenu(currentKey(), target, 0, 0);
+  else if (action === 'toggle-hidden') {
+    hiddenOpen = !hiddenOpen;
+    paintPlaces();
+  }
   else if (action === 'add-project') openAddProject();
   else if (action === 'add-agent-server') addToAgents();
   else if (action === 'preview-orc-sync') {
     openSyncPreview(section.querySelector('#mcpc-sync-preview'), {
       onApplied: () => {
-        const cur = currentTab();
-        if (cur) loadView(cur);
+        if (place) loadView(place.project);
         loadListing();
+        shareChange();
       },
     });
   }
   else if (action === 'prompt-add') addFromPrompt();
   else if (action === 'prompt-add-command') addToAgents('', 'command');
-  else if (action === 'open-global') openProject('global');
-  else if (action === 'edit-agent-server') editOnAgents(currentTab(), target.dataset.server);
-  else if (action === 'sync-to') sync(currentTab(), target.dataset.server, [target.dataset.agent]);
-  else if (action === 'sync-agent') sync(currentTab(), '', [target.dataset.agent]);
-  else if (action === 'sign-in') signIn(target.dataset.server);
+  else if (action === 'edit-agent-server') editOnAgents(project, target.dataset.server);
+  else if (action === 'sync-to') sync(project, target.dataset.server, [target.dataset.agent]);
+  else if (action === 'sync-agent') sync(project, '', [target.dataset.agent]);
+  else if (action === 'sign-in') signIn(target.dataset.project, target.dataset.server);
   else if (action === 'check-again') {
-    if (target.getAttribute('aria-disabled') !== 'true') checkServers(currentTab(), { again: true });
+    if (target.getAttribute('aria-disabled') !== 'true') checkServers(project, { again: true });
   }
-  else if (action === 'trash') trash(currentTab(), target.dataset.server);
+  else if (action === 'trash') trash(project, target.dataset.server);
   else if (action === 'new-environment') openEnvironment();
   else if (action === 'pick-servers') openPicker();
   else if (action === 'copy-folder') copyFolder();
-  else if (action === 'close-environment') askCloseEnvironment(currentTab());
-  else if (action === 'confirm-close') {
-    const tab = tabs.find(item => item.id === dialog.dataset.tabId);
-    if (tab) closeEnvironment(tab, dialog);
-    else dialog.close();
-  }
+  else if (action === 'close-environment') askCloseEnvironment(project);
+  else if (action === 'confirm-close') closeEnvironment(dialog.dataset.project, dialog);
   else if (action === 'save-project') addProject(dialog, dialog.querySelector('input[name="path"]').value);
-  else if (action === 'archive') archiveProject(target.dataset.key);
   else if (action === 'restore') restoreProject(target.dataset.key);
   else if (action === 'cancel') dialog?.close();
-  else if (action === 'save') save(dialog);
+  else if (action === 'save') saveEditor(dialog);
   else if (action === 'remove') remove(dialog);
   else if (action === 'add-header') {
-    const rows = dialog.querySelector('.mcpc-header-rows');
-    rows.insertAdjacentHTML('beforeend', headerRowHtml({}, rows.children.length));
-    rows.lastElementChild.querySelector('input').focus();
+    const list = dialog.querySelector('.mcpc-header-rows');
+    list.insertAdjacentHTML('beforeend', headerRowHtml({}, list.children.length));
+    list.lastElementChild.querySelector('input').focus();
   } else if (action === 'remove-header') target.closest('.mcpc-header-row')?.remove();
 }
 
 function onKeydown(event) {
-  if (event.key !== 'Enter' || event.isComposing || !(event.target instanceof HTMLInputElement)) return;
-  if (event.target.id === 'mcpc-quick-url') {
+  const { target } = event;
+  if (!(target instanceof Element)) return;
+  if (target.matches('.mcpc-rename')) {
+    if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
     event.preventDefault();
-    quickAdd();
-  } else if (event.target.id === 'mcpc-project-url') {
-    event.preventDefault();
-    addFromPrompt();
-  } else if (event.target.id === 'mcpc-start-url') {
-    event.preventDefault();
-    tryServer();
-  } else if (event.target.closest('#mcpc-add-project')) {
-    event.preventDefault();
-    addProject(event.target.closest('dialog'), event.target.value);
-  } else if (event.target.closest('.mcpc-editor')) {
-    event.preventDefault();
-    save(event.target.closest('dialog'));
+    event.stopPropagation();
+    return endRename(event.key === 'Enter', { focus: true });
   }
+  if (!(target instanceof HTMLInputElement)) return onRowKeydown(event);
+  if (event.key !== 'Enter' || event.isComposing) return;
+  const submit = {
+    'mcpc-quick-url': quickAdd, 'mcpc-project-url': addFromPrompt, 'mcpc-start-url': tryServer,
+  }[target.id] || (target.closest('#mcpc-add-project') ? () => addProject(target.closest('dialog'), target.value)
+    : target.closest('.mcpc-editor') ? () => saveEditor(target.closest('dialog')) : null);
+  if (!submit) return;
+  event.preventDefault();
+  submit();
 }
 
-// Typing a new URL clears Try server's complaint, and typing a path narrows
-// the folders the Add project dialog offers.
+// Typing a new URL clears Try's complaint, and typing a path narrows the
+// folders the Add project dialog offers.
 function onInput(event) {
   if (event.target.id === 'mcpc-start-url') return showError('start', '');
   const dialog = event.target instanceof HTMLInputElement ? event.target.closest('#mcpc-add-project') : null;
   if (!dialog) return;
   dialog.querySelector('.mcpc-candidates').innerHTML = candidatesHtml(listing?.candidates || [], event.target.value);
   showError('project', '');
+}
+
+function bindPlaces(list, signal) {
+  list.addEventListener('contextmenu', onContextMenu, { signal });
+  // The first click of the two repaints the list, which can leave the event
+  // on the list itself, so the row is found under the pointer.
+  list.addEventListener('dblclick', event => {
+    const row = rowOf(document.elementFromPoint(event.clientX, event.clientY));
+    if (row && list.contains(row) && !event.target.closest('[data-mcpc-close]')) startRename(row.dataset.place);
+  }, { signal });
+  // A middle click closes a row, and never opens its link in a new page.
+  list.addEventListener('auxclick', event => {
+    const row = event.button === 1 ? rowOf(event.target) : null;
+    if (!row) return;
+    event.preventDefault();
+    closeRow(row.dataset.place);
+  }, { signal });
+  // A touch screen has no right click, and iOS sends no contextmenu for a
+  // long press, so holding a row opens its menu.
+  list.addEventListener('pointerdown', event => {
+    clearTimeout(pressTimer);
+    longPressed = false;
+    const row = event.pointerType === 'touch' && !event.target.closest('.mcpc-rename, .mcpc-place-close') ? rowOf(event.target) : null;
+    if (!row) return;
+    const { clientX, clientY } = event;
+    pressTimer = setTimeout(() => { longPressed = openMenu(row.dataset.place, row, clientX, clientY); }, LONG_PRESS_MS);
+  }, { signal });
+  for (const lifted of ['pointerup', 'pointercancel']) list.addEventListener(lifted, () => clearTimeout(pressTimer), { signal });
+  list.addEventListener('scroll', () => closeMenu(), { capture: true, signal });
 }
 
 export async function mountMcpClientView({ signal, base }) {
@@ -1493,63 +1739,33 @@ export async function mountMcpClientView({ signal, base }) {
   section.addEventListener('click', onClick, { signal });
   section.addEventListener('keydown', onKeydown, { signal });
   section.addEventListener('input', onInput, { signal });
-  document.addEventListener('paste', onPaste, { signal });
-
-  readTabs();
-  paintedTabs = '';
-  window.addEventListener('storage', event => {
-    if (event.key === TABS_KEY) pullTabs();
-  }, { signal });
-  const strip = section.querySelector('.mcpc-tabs');
-  strip.addEventListener('contextmenu', onContextMenu, { signal });
-  strip.addEventListener('keydown', onTabKeydown, { signal });
-  // The first click of the two may have repainted the strip, which leaves
-  // the event on the strip itself, so the tab is found under the pointer.
-  strip.addEventListener('dblclick', event => {
-    const picked = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-mcpc-tab]');
-    if (picked && strip.contains(picked)) startRename(picked.dataset.mcpcTab);
-  }, { signal });
-  // A middle click closes a tab, as it does in a browser.
-  strip.addEventListener('auxclick', event => {
-    const tab = event.button === 1 && event.target instanceof Element ? event.target.closest('.mcpc-tab[data-tab-id]') : null;
-    if (!tab) return;
-    event.preventDefault();
-    closeTabs([tab.dataset.tabId]);
-  }, { signal });
   // Waits for focus to land: repainting now would remove the element it is
   // moving to, and drop it on the page.
-  strip.addEventListener('focusout', event => {
-    if (!(event.target instanceof Element) || !event.target.matches('.mcpc-tab-rename')) return;
+  section.addEventListener('focusout', event => {
+    if (!event.target.matches?.('.mcpc-rename')) return;
     setTimeout(() => {
-      if (section && !strip.querySelector('.mcpc-tab-rename:focus')) endRename(true);
+      if (section && !section.querySelector('.mcpc-rename:focus')) endRename(true);
     }, 0);
   }, { signal });
-  // A touch screen has no right click, and iOS sends no contextmenu for a
-  // long press, so holding a tab opens its menu.
-  strip.addEventListener('pointerdown', event => {
-    clearTimeout(pressTimer);
-    longPressed = false;
-    const tab = event.pointerType === 'touch' && event.target instanceof Element && !event.target.closest('.mcpc-tab-rename, .mcpc-tab-close')
-      ? event.target.closest('.mcpc-tab[data-tab-id]') : null;
-    if (!tab) return;
-    const { clientX, clientY } = event;
-    pressTimer = setTimeout(() => {
-      longPressed = true;
-      openTabMenu(tab.dataset.tabId, clientX, clientY);
-    }, LONG_PRESS_MS);
+  bindPlaces(pane('places'), signal);
+  document.addEventListener('paste', onPaste, { signal });
+
+  readSaved();
+  window.addEventListener('storage', event => {
+    if (event.key === SAVED_KEY) pullSaved();
   }, { signal });
-  for (const lifted of ['pointerup', 'pointercancel']) strip.addEventListener(lifted, () => clearTimeout(pressTimer), { signal });
-  strip.addEventListener('scroll', () => closeTabMenu(), { capture: true, signal });
+  window.addEventListener('pagehide', keepIfUsed, { signal });
+  const resizes = new ResizeObserver(onResize);
+  resizes.observe(section);
   menu = document.createElement('div');
   menu.className = 'orc-menu';
-  menu.id = 'mcpc-tab-menu';
+  menu.id = 'mcpc-place-menu';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'Tab actions');
   menu.setAttribute('popover', 'manual');
   menu.hidden = true;
   document.body.append(menu);
   menu.addEventListener('click', onMenuClick, { signal });
-  bindContextMenu(menu, closeTabMenu, { signal });
+  bindContextMenu(menu, closeMenu, { signal });
 
   return {
     show: showMcpClient,
@@ -1560,11 +1776,16 @@ export async function mountMcpClientView({ signal, base }) {
         hideMcpClient();
         if (location.hash === `#${HASH}` || location.hash.startsWith(`#${HASH}/`)) location.hash = '';
       }
-      for (const tab of tabs) forgetMcpScope(scopeOf(tab.id));
+      resizes.disconnect();
+      cancelAnimationFrame(frame);
+      frame = 0;
+      for (const item of opened) forgetMcpScope(scopeOf(item));
       sources.clear();
       views.clear();
+      checks.clear();
+      adoptedRead.clear();
       names.clear();
-      listing = null;
+      listing = place = null;
       clearTimeout(pressTimer);
       renaming = '';
       menu.remove();

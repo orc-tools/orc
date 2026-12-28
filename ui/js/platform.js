@@ -8,4 +8,6 @@ export const fileManagerName = () => (onWindows() ? 'Explorer' : 'Finder');
 
 export const showInFileManagerLabel = () => `Show in ${fileManagerName()}`;
 
-export const secretStoreName = () => (onWindows() ? 'Windows credential store' : 'Keychain');
+// Orc on Linux names its own store. A page from an older Orc names none.
+export const secretStoreName = () => window.ORC_INSTANCE?.secretStore
+  || (onWindows() ? 'Windows credential store' : 'Keychain');

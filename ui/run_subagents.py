@@ -1,6 +1,5 @@
 """Read-only subagent names, lifecycle and usage from local transcripts."""
 
-import threading
 from datetime import datetime
 import math
 from pathlib import Path
@@ -77,7 +76,7 @@ class Summary:
         self.updated = None
         self.ended = None
         self.status = "unknown"
-        self.tokens = None
+        self._tokens = None
         self.messages = {}
         # What each model call cost, in the order the transcript records
         # them: {"at", "model", "tokens"}, and for Codex the thread it
@@ -96,6 +95,13 @@ class Summary:
         self.last_result_at = None
         # The advisor's asks, for Chat and the Factory (run_advisor.py).
         self.advisor = run_advisor.AdvisorLog()
+
+    @property
+    def tokens(self):
+        # Sum the latest usage once per read, not once per streamed record.
+        if self._tokens is None and self.messages:
+            self._tokens = sum(self.messages.values())
+        return self._tokens
 
     def calls_billed(self):
         """[(key, ledger entry)] for this transcript's own model calls."""
@@ -139,7 +145,7 @@ class Summary:
                 info = payload.get("info") or {}
                 usage = info.get("total_token_usage") if isinstance(info, dict) else None
                 if isinstance(usage, dict) and number(usage.get("total_tokens")) is not None:
-                    self.tokens = usage["total_tokens"]
+                    self._tokens = usage["total_tokens"]
                 if payload.get("thread_id", self.id) == self.id:
                     step = self._meters.setdefault(self.id, token_usage.CodexMeter()).step(usage)
                     if step is not None:
@@ -181,7 +187,7 @@ class Summary:
                 self.ledger[key] = {"at": self.ledger.get(key, {}).get("at") or at, "model": model,
                                     "tokens": model_prices.claude_tokens(model, usage)}
             self.messages[key] = max(total, self.messages.get(key, 0))
-            self.tokens = sum(self.messages.values())
+            self._tokens = None
 
     def _gemini(self, record, at):
         gt = _gemini_transcript()
@@ -462,52 +468,22 @@ CODEX_CHILDREN_SQL = """
                 """
 
 
-class CodexChildIndex:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.connection = None
-        self.identity = None
-        self.version = None
-        self.owners = {}
-
-    def children(self, db, owner):
-        with self.lock:
-            stat = db.stat()
-            identity = (db, stat.st_dev, stat.st_ino)
-            if identity != self.identity:
-                connection = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1,
-                                             check_same_thread=False)
-                if self.connection is not None:
-                    self.connection.close()
-                self.connection = connection
-                self.identity = identity
-                self.owners.clear()
-            # data_version on the same connection observes commits in WAL mode
-            # too, even when the parent's own transcript hasn't changed.
-            version = self.connection.execute("PRAGMA data_version").fetchone()[0]
-            if version != self.version:
-                self.owners.clear()
-                self.version = version
-            if owner not in self.owners:
-                if len(self.owners) >= 512:
-                    self.owners.clear()
-                self.owners[owner] = tuple(self.connection.execute(CODEX_CHILDREN_SQL, (owner, owner)))
-            return self.owners[owner]
-
-
-_CODEX_CHILD_INDEX = CodexChildIndex()
-
-
-def codex_children(owner):
-    for codex_home in codex_questions.homes():
-        for db in sorted(codex_home.glob("state_*.sqlite"), reverse=True)[:3]:
+def codex_children(owner, homes=None):
+    if homes is None:
+        homes = codex_questions.homes()
+    for codex_home in homes:
+        for db in codex_questions.thread_databases(codex_home):
             try:
-                rows = _CODEX_CHILD_INDEX.children(db, owner)
+                rows = codex_questions.THREAD_INDEX.rows(db, CODEX_CHILDREN_SQL, (owner, owner))
                 if rows:
                     return rows
             except (OSError, sqlite3.Error):
                 continue
     return []
+
+
+def codex_session_roots(homes):
+    return [(home / "sessions").resolve() for home in homes]
 
 
 def snapshot(harness, path, summary, reader_for, locate, active, billed=None, read_all=False):
@@ -522,12 +498,13 @@ def snapshot(harness, path, summary, reader_for, locate, active, billed=None, re
         candidates = []
     elif harness == "codex":
         rows.update({key: dict(value) for key, value in summary.agents.items()})
-        paths = dict(codex_children(summary.id)) if summary.id else {}
+        homes = codex_questions.homes() if summary.id or rows else []
+        paths = dict(codex_children(summary.id, homes)) if summary.id else {}
         for ident in rows:
             if ident not in paths:
                 paths[ident] = locate("codex", ident)
         candidates = []
-        roots = [(codex_home / "sessions").resolve() for codex_home in codex_questions.homes()]
+        roots = codex_session_roots(homes) if paths else []
         for ident, child_path in paths.items():
             if child_path:
                 resolved = Path(child_path).resolve()

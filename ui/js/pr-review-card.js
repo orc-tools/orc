@@ -1,8 +1,10 @@
 import { refresh, reflectRunChange } from './panel-navigation.js';
-import { EDIT_ICON, EXTERNAL_ICON, esc, focusControl, runs, setRuns } from './core.js';
+import { EDIT_ICON, EXTERNAL_ICON, esc, focusControl, runs, setRuns, toast } from './core.js';
 import { ATTACH_ICON } from './prompt-composer.js';
+import { offerUndo } from './undo-history.js';
 import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './github-emoji.js';
-import { DRAFT_FILE, cards, postedReviews, rememberReviewCard, withPostedReview, reviewTabHref } from './pr-review-state.js';
+import { fillPrAbout, prAboutHtml } from './pr-about.js';
+import { DRAFT_FILE, cards, postedReviews, rememberReviewCard, reviewDay, reviewedAgainIn, withPostedReview, reviewTabHref } from './pr-review-state.js';
 export { REVIEW_KEY, roundCards, rememberReviewCard, holdPostedReviews, prDraftFile, prReviewState, prReviewCardPending, reviewTabAvailable, reviewTabHref } from './pr-review-state.js';
 
 // Your review of a colleague's PR, in Chat (ui/pr_review_draft.py). Once Answer
@@ -201,6 +203,8 @@ function rowsHtml(model, entry) {
       ? `<li class="prr-row" data-comment="${esc(comment.id)}"><span class="prr-row-what">Comment</span><span class="prr-row-text"><strong>${esc(comment.header)}</strong>${words}</span>${shortWhere(comment)}${pencil}</li>`
       : `<li class="prr-row is-dropped" data-comment="${esc(comment.id)}"><span class="prr-row-what">Dropped</span><span class="prr-row-text">${esc(comment.header)}</span>${shortWhere(comment)}</li>`);
   }
+  const slack = model.state === 'posted' ? slackDoneHtml(model, entry) : '';
+  if (slack) rows.push(`<li class="prr-row is-slack"><span class="prr-row-what">Slack</span>${slack}</li>`);
   return `<ul class="prr-rows" aria-label="What the review holds">${rows.join('')}</ul>`;
 }
 
@@ -213,18 +217,26 @@ export function postDetail(model) {
   if (model.note || model.noteImages?.length) parts.push('your note');
   if (kept.length) parts.push(kept.length === 1 ? '1 comment' : `${kept.length} comments`);
   if (images) parts.push(imagesWord(images));
-  if (!parts.length) return 'Approve posts on its own, as you. Add a note to comment or request changes.';
-  return `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}, as you`;
+  if (!parts.length) return 'Approve posts on its own, as you, then settles this run. Add a note to comment or request changes.';
+  return `Posts ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}, as you, then settles this run`;
 }
 
-// The review's three post buttons and what they post, or where it went once
-// posted. The card puts the sentence first and the buttons together at the
-// right; the tab's bar keeps the buttons first.
+// The verdict GitHub holds, linking to the review there. It keeps the colour of
+// the words around it: a theme's link colour can be red, which reads as a fail.
+function verdictHtml(posted, words) {
+  if (!posted.url) return words;
+  return `<a class="prr-verdict-link" href="${esc(posted.url)}" target="_blank" rel="noopener" title="Open your review on GitHub">${words}${EXTERNAL_ICON}</a>`;
+}
+
+// The review's three post buttons and what they post. The card puts the
+// sentence first and the buttons together at the right; the tab's bar keeps
+// the buttons first. Once posted the tab's bar says where it went; the card
+// says so in its heading and rows instead, so it has no foot.
 export function footHtml(model, entry, { card = false } = {}) {
   if (model.state === 'posted') {
+    if (card) return '';
     const posted = model.posted || {};
-    const label = POSTED[posted.event] || 'Posted';
-    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${posted.url ? `<a class="prr-link" href="${esc(posted.url)}" target="_blank" rel="noopener">${label}</a>` : label}</span>${slackDoneHtml(model, entry)}</div>`;
+    return `<div class="prr-foot"><span class="prr-posted">Your review is on GitHub: ${verdictHtml(posted, POSTED[posted.event] || 'Posted')}</span>${slackDoneHtml(model, entry)}</div>`;
   }
   const posting = !!entry.posting;
   const buttons = EVENTS.map(([event, name]) => {
@@ -243,11 +255,12 @@ export function footHtml(model, entry, { card = false } = {}) {
 // reaction in place of the picked-up one, or a line saying it is there. Orc adds
 // nothing to Slack until you click, unless you turned on "Add Done for me" in
 // Slack settings.
+const slackOf = model => (model?.posted?.event === 'APPROVE' && model.slack) || null;
 export function slackDoneHtml(model, entry) {
-  const slack = model.slack;
-  if (!slack || model.posted?.event !== 'APPROVE') return '';
+  const slack = slackOf(model);
+  if (!slack) return '';
   const where = `its post in #${esc(slack.channel)}`;
-  if (slack.added) return `<span class="prr-slack">${esc(slack.done)} added to ${where}.</span>`;
+  if (slack.added) return `<span class="prr-slack">${esc(slack.done)} added in #${esc(slack.channel)}</span>`;
   if (entry.slackDismissed || slackDismissed(model)) return '';
   const error = entry.slackError || slack.error || '';
   const adding = !!entry.slackAdding;
@@ -255,15 +268,28 @@ export function slackDoneHtml(model, entry) {
     <span class="prr-post"><orc-button variant="ghost" size="compact" data-prr-slack="dismiss"${adding ? ' disabled' : ''}>Not now</orc-button><orc-button variant="secondary" size="compact" data-prr-slack="done"${adding ? ' disabled' : ''}>${adding ? 'Adding…' : `Add ${esc(slack.done)} in Slack`}</orc-button></span>`;
 }
 
+// The same offer on the notice that says the review settled (finish-notice.js).
+export function slackOffer(runId) {
+  const entry = cards.get(runId);
+  const slack = slackOf(entry?.model);
+  if (!slack || slack.added || entry.slackDismissed || slackDismissed(entry.model)) return null;
+  return { label: `Add ${slack.done} in Slack`, title: `Your ${slack.pickedUp} is on its post in #${slack.channel}`,
+    press: async () => {
+      await addDoneInSlack(entry, () => reflectRunChange(runId));
+      if (entry.slackError) toast(entry.slackError, { tone: 'error' });
+      else toast(`${slack.done} added in #${slack.channel}`, { tone: 'success' });
+    } };
+}
+
 // Not now hides the offer for that pull request on this browser.
 const SLACK_DISMISSED = 'orc.prr-slack-dismissed';
 function slackDismissed(model) {
   try { return (JSON.parse(localStorage.getItem(SLACK_DISMISSED) || '[]') || []).includes(model.pr); } catch { return false; }
 }
-function dismissSlack(model) {
+function dismissSlack(model, dismissed) {
   try {
     const kept = (JSON.parse(localStorage.getItem(SLACK_DISMISSED) || '[]') || []).filter(pr => pr !== model.pr).slice(-49);
-    localStorage.setItem(SLACK_DISMISSED, JSON.stringify([...kept, model.pr]));
+    localStorage.setItem(SLACK_DISMISSED, JSON.stringify(dismissed ? [...kept, model.pr] : kept));
   } catch { /* private mode: the offer only stays hidden until a reload */ }
 }
 
@@ -297,13 +323,29 @@ export function prNumberHtml(model) {
   return `<a class="prr-number" href="${esc(model.pr)}" target="_blank" rel="noopener" title="Open pull request ${number} on GitHub">${number}${EXTERNAL_ICON}</a>`;
 }
 
-function cardHtml(model, entry, runId) {
+// The reviews of this PR before and after this one, each a run of its own.
+function otherReviewsHtml(run) {
+  const { previous } = run.meta?.review || {};
+  const next = reviewedAgainIn(run.id, runs);
+  const link = (id, text) => `<a class="prr-link" href="#${esc(encodeURIComponent(id))}">${esc(text)}</a>`;
+  const day = reviewDay(previous?.at);
+  const lines = [previous?.runId && `Carries on from ${link(previous.runId, day ? `your review of ${day}` : 'your last review')}`,
+    next && link(next.id, 'Reviewed again')].filter(Boolean);
+  return lines.length ? `<p class="prr-others">${lines.join(' · ')}</p>` : '';
+}
+
+function cardHtml(model, entry, run) {
+  const runId = run.id;
   const posted = model.state === 'posted';
   const who = model.authorName || model.author;
   const open = `<orc-button variant="secondary" size="compact" class="prr-open" data-prr-open="${esc(reviewTabHref(runId))}">Open review</orc-button>`;
-  const meta = [who ? `for ${esc(who)}` : '', posted ? '' : 'ready to post'].filter(Boolean).join(' · ');
-  return `<div class="prr is-review" role="region" aria-label="Your review of PR #${model.number}">
-    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><strong>Your review of PR ${prNumberHtml(model)}</strong>${meta ? `<span class="prr-meta">${meta}</span>` : ''}${open}</div>
+  const { event } = model.posted || {};
+  const verdict = posted ? `<span class="prr-verdict"${event === 'APPROVE' ? ' data-tone="ok"' : ''}>${verdictHtml(model.posted || {}, POSTED[event] || 'Posted')}</span>` : '';
+  const meta = [verdict, who ? `for ${esc(who)}` : '', posted ? '' : 'ready to post'].filter(Boolean).join(' · ');
+  return `<div class="prr is-review${posted ? ' is-posted' : ''}" role="region" aria-label="Your review of PR #${model.number}">
+    <div class="prr-top"><span class="prr-dot${posted ? '' : ' is-ready'}" aria-hidden="true"></span><span class="prr-head"><strong>Your review of PR ${prNumberHtml(model)}</strong>${meta ? `<span class="prr-meta">${meta}</span>` : ''}</span>${open}</div>
+    ${posted ? '' : prAboutHtml(model.purpose)}
+    ${otherReviewsHtml(run)}
     ${rowsHtml(model, entry)}
     ${footHtml(model, entry, { card: true })}
   </div>`;
@@ -312,7 +354,7 @@ function cardHtml(model, entry, runId) {
 function paint(host, run, entry) {
   const model = entry.model;
   const signature = JSON.stringify([!entry.cardEditing && emojiReady(), model, entry.error, entry.posting, entry.postError,
-    entry.cardEditing, entry.saving, entry.cardSaveError, entry.slackAdding, entry.slackError, entry.slackDismissed]);
+    entry.cardEditing, entry.saving, entry.cardSaveError, entry.slackAdding, entry.slackError, entry.slackDismissed, otherReviewsHtml(run)]);
   if (host.dataset.signature === signature && !host.hidden) return;
   host.dataset.signature = signature;
   const draft = host.querySelector('.prr-row.is-editing textarea')?.value;
@@ -324,9 +366,10 @@ function paint(host, run, entry) {
   const scroller = host.closest('.chat-scroll');
   const following = scroller && !scroller._chatFollowEnd && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   host.hidden = !model;
-  host.innerHTML = model ? cardHtml(model, entry, run.id) : '';
+  host.innerHTML = model ? cardHtml(model, entry, run) : '';
   if (scroller?._chatFollowEnd) scroller._chatFollowEnd();
   else if (following) scroller.scrollTop = scroller.scrollHeight;
+  if (model) fillPrAbout(host, run.id, model.pr);
   wirePostButtons(host, run, entry, repaint);
   wireCardNote(host, run, entry, repaint, draft);
   if (pencilFocused) focusControl(host.querySelector('[data-prr-card-edit]'));
@@ -408,9 +451,16 @@ export function wirePostButtons(host, run, entry, repaint) {
   host.querySelectorAll('[data-prr-slack]').forEach(button => {
     button.addEventListener('click', () => {
       if (button.dataset.prrSlack === 'done') return addDoneInSlack(entry, repaint);
-      entry.slackDismissed = true;
-      dismissSlack(entry.model);
-      repaint();
+      const dismiss = on => {
+        entry.slackDismissed = on;
+        dismissSlack(entry.model, on);
+        repaint();
+        reflectRunChange(run.id);
+      };
+      const dismissed = () => entry.slackDismissed || slackDismissed(entry.model);
+      dismiss(true);
+      offerUndo({ key: `slack:${entry.model.pr}`, title: 'Hid the Slack reaction', back: 'The Slack reaction is back',
+        stands: dismissed, undo: () => dismiss(false), canRedo: () => !dismissed(), redo: () => dismiss(true) });
     });
   });
 }

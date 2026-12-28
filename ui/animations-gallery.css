@@ -43,6 +43,11 @@
   background: light-dark(#dce2da, #18201d) radial-gradient(ellipse at 50% 57%, light-dark(#f1f4ec, #34413b) 0%,
     light-dark(#dce2da, #18201d) 45%, light-dark(#c3ccc4, #0c100f) 100%);
 }
+.gallery-early-reset-stage {
+  background:
+    radial-gradient(ellipse at 50% 54%, color-mix(in srgb, var(--green) 16%, transparent) 0%, transparent 56%),
+    var(--panel);
+}
 /* The export menu: an <orc-menu> whose trigger is the corner icon button. */
 .gallery-scene-dl {
   position: absolute; top: 10px; right: 10px; z-index: 2;

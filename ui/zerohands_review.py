@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,6 +35,12 @@ from app_plugins import Registry
 from stat_cache import keep_recent
 
 RUN_LIMIT = 100
+RUN_PAGES = 3
+RUN_PAGE_SIZE = 34
+RUNS_JQ = ("{total: .total_count, runs: [.workflow_runs[] | {databaseId: .id, displayTitle: .display_title, status, "
+           "conclusion, createdAt: .created_at, startedAt: .run_started_at, updatedAt: .updated_at}]}")
+JOBS_JQ = ("{attempt: ([.jobs[].run_attempt] | max // 1), jobs: [.jobs[] | {name, status, conclusion, "
+           "startedAt: .started_at, completedAt: .completed_at}]}")
 CACHE_SECONDS = 30
 GH_TIMEOUT = 8
 POST_TIMEOUT = 20
@@ -44,6 +51,7 @@ APPROVED_LABEL = "zerohands-approved"
 # How a passing review opens. Zerohands labels only a low-risk pass approved,
 # so this line is what tells any other pass from a review with findings.
 PASS_LINE = re.compile(r"\s*\u2705\s*(?:\*\*|__)?Looks good to merge\b", re.IGNORECASE)
+
 QUEUED = {"queued", "waiting", "pending", "requested"}
 DONE = {"success", "neutral", "skipped"}
 # "Review with Codex a second time" and "Try to break the change with Claude"
@@ -57,6 +65,11 @@ MAX_FINDINGS = 5
 DOWNLOAD_TIMEOUT = 45
 NEVER = "0001-01-01T00:00:00Z"
 _lock = threading.Lock()
+# Held while the runs are listed, so callers at the same moment share one read.
+_runs_lock = threading.Lock()
+# Goes up with each `forget`: a read that began before one is not cached.
+_forgotten = 0
+_workflow_ids: dict[tuple[str, str], str] = {}
 _runs_cache: tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None = None
 # A run's jobs and attempt, read once per window and shared by the running
 # reviewers, the step list and the findings reader.
@@ -113,27 +126,79 @@ def _gh(args: list[str], timeout: int = GH_TIMEOUT) -> Any:
         return None
 
 
+def _workflow_id(repo: str, workflow: str) -> str | None:
+    """What GitHub's API calls `workflow`, which it takes by file name or id
+    but not by the name a package gives. A workflow keeps its id, so a found
+    one is asked for once."""
+    if workflow.isdigit() or workflow.endswith((".yml", ".yaml")):
+        return workflow
+    with _lock:
+        if (repo, workflow) in _workflow_ids:
+            return _workflow_ids[repo, workflow]
+    found = _gh(["api", f"repos/{repo}/actions/workflows?per_page=100", "--jq",
+                 "[.workflows[] | {id, name}]"])
+    for item in found if isinstance(found, list) else []:
+        if isinstance(item, dict) and str(item.get("name") or "").lower() == workflow.lower():
+            with _lock:
+                _workflow_ids[repo, workflow] = str(item["id"])
+            return str(item["id"])
+    return None
+
+
+def _list_runs(repo: str, workflow_id: str) -> list[dict[str, Any]] | None:
+    """The workflow's newest runs, or None when gh cannot list them. GitHub
+    takes about as long as the page is big, so small pages read at once answer
+    in half the time of one of RUN_LIMIT."""
+    def page(size: int, number: int = 1) -> dict[str, Any]:
+        found = _gh(["api", f"repos/{repo}/actions/workflows/{workflow_id}/runs"
+                     f"?per_page={size}&page={number}&exclude_pull_requests=true", "--jq", RUNS_JQ])
+        return found if isinstance(found, dict) and isinstance(found.get("runs"), list) else {}
+
+    with ThreadPoolExecutor(max_workers=RUN_PAGES) as pool:
+        found = list(pool.map(lambda number: page(RUN_PAGE_SIZE, number), range(1, RUN_PAGES + 1)))
+    # A run that starts between two reads pushes another off its page and out
+    # of both, so pages that count differently give way to a single one.
+    if all(found) and len({item.get("total") for item in found}) > 1:
+        found = [page(RUN_LIMIT)]
+    if not all(found):
+        return None
+    return [run for item in found for run in item["runs"] if isinstance(run, dict)]
+
+
 def _runs(repo: str, workflow: str, now: float) -> list[dict[str, Any]] | None:
     """The newest runs of `workflow` in `repo`, or None when gh cannot list
     them. A failure is cached like a listing, so a missing gh or access costs
-    one call per window."""
+    one read per window. Callers at the same moment share a read, and one that
+    `forget` overtook is not kept."""
     global _runs_cache
+
+    def cached() -> tuple[float, tuple[str, str], list[dict[str, Any]] | None] | None:
+        hit = _runs_cache
+        return hit if hit and hit[1] == (repo, workflow) and now - hit[0] < CACHE_SECONDS else None
+
     with _lock:
-        if _runs_cache and _runs_cache[1] == (repo, workflow) and now - _runs_cache[0] < CACHE_SECONDS:
-            return _runs_cache[2]
-    runs = _gh(["run", "list", "-R", repo, "--workflow", workflow, "--limit", str(RUN_LIMIT),
-                "--json", "databaseId,displayTitle,status,conclusion,createdAt,startedAt,updatedAt"])
-    runs = [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else None
-    with _lock:
-        _runs_cache = (now, (repo, workflow), runs)
+        hit = cached()
+    if hit:
+        return hit[2]
+    with _runs_lock:
+        with _lock:
+            hit, era = cached(), _forgotten
+        if hit:
+            return hit[2]
+        workflow_id = _workflow_id(repo, workflow)
+        runs = _list_runs(repo, workflow_id) if workflow_id else None
+        with _lock:
+            if era == _forgotten:
+                _runs_cache = (now, (repo, workflow), runs)
     return runs
 
 
 def forget() -> None:
     """Drop the cached workflow runs, so the next status reads them again:
     a relay said a pull request changed."""
-    global _runs_cache
+    global _runs_cache, _forgotten
     with _lock:
+        _forgotten += 1
         _runs_cache = None
         _jobs_cache.clear()
 
@@ -141,16 +206,17 @@ def forget() -> None:
 def _jobs(repo: str, run_id: int, now: float) -> tuple[int, list[dict[str, Any]]]:
     """The run's attempt and jobs, [] when gh cannot read them."""
     with _lock:
-        hit = _jobs_cache.get(run_id)
+        hit, era = _jobs_cache.get(run_id), _forgotten
         if hit and now - hit[0] < CACHE_SECONDS:
             return hit[1], hit[2]
-    view = _gh(["run", "view", str(run_id), "-R", repo, "--json", "jobs,attempt"])
+    view = _gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", "--jq", JOBS_JQ])
     jobs = view.get("jobs") if isinstance(view, dict) else None
     jobs = [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
     attempt = view.get("attempt") if isinstance(view, dict) else None
     attempt = attempt if type(attempt) is int and attempt > 0 else 1
     with _lock:
-        keep_recent(_jobs_cache, run_id, (now, attempt, jobs), RUN_LIMIT)
+        if era == _forgotten:
+            keep_recent(_jobs_cache, run_id, (now, attempt, jobs), RUN_LIMIT)
     return attempt, jobs
 
 
@@ -410,6 +476,11 @@ def is_reviewer(login: str | None) -> bool:
     return (login or "").lower().startswith("zerohands")
 
 
+def says_pass(text: str | None) -> bool:
+    """Whether a review's own words open by passing the PR."""
+    return bool(PASS_LINE.match(text or ""))
+
+
 def covered_by_approval(verdict, login, at):
     """An approval covers the bot's review and its notes, but not a later reply."""
     return bool(verdict.get("approved") and is_reviewer(login) and at and verdict.get("reviewedAt")
@@ -430,7 +501,7 @@ def _says_clear(review: dict[str, Any], head: str) -> bool:
     """Whether Zerohands' review says the PR looks good to merge, about the
     commit it is at now (`head`, when known)."""
     judged = review.get("commit")
-    return (is_reviewer(review["author"]["login"]) and bool(PASS_LINE.match(str(review.get("body") or "")))
+    return (is_reviewer(review["author"]["login"]) and says_pass(review.get("body"))
             and (not head or (isinstance(judged, dict) and judged.get("oid") == head)))
 
 
@@ -496,6 +567,24 @@ def progress(owner_repo: str, number: int | str, now: float | None = None,
     if state == "completed":
         return {"state": "finished", "startedAt": run["startedAt"], "finishedAt": str(run.get("updatedAt") or "")}
     return {"state": "queued" if state in QUEUED else "reviewing", "startedAt": run["startedAt"]}
+
+
+def read_ahead(owner_repo: str, number: int | str, now: float) -> threading.Thread:
+    """Start reading what `status` will ask of the reviewer's repository, which
+    needs nothing from the PR itself, so it can run beside the PR's own read.
+    Join the thread, then call `status` with the same `now`."""
+    def read() -> None:
+        try:
+            config = reviewer()
+            run = _newest_run(config, owner_repo, number, now) if config else None
+            if config and run and (run.get("status") or "").lower() not in QUEUED | {"completed"}:
+                _jobs(config["repository"], run["databaseId"], now)
+        except Exception:  # `status` makes the same reads and decides what a failure means
+            pass
+
+    thread = threading.Thread(target=read, name="orc-review-read-ahead", daemon=True)
+    thread.start()
+    return thread
 
 
 def status(owner_repo: str, number: int | str, reviews: Any = None,

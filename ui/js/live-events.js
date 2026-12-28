@@ -14,6 +14,8 @@ let connected = false;
 let backoffIndex = 0;
 let reconnectTimer = 0;
 let switchTimer = 0;
+let revisionTimer = 0;
+let revision = null;
 let stableTimer = 0;
 let openedAt = 0;
 let quickDrops = 0;
@@ -32,15 +34,14 @@ function notify(type, payload) {
   }
 }
 
-// `reopened` marks an open after an earlier one, as after a run switch or a
-// restart: events sent while no stream was open are gone, so listeners read
-// their state once instead of waiting for the next event.
-function setConnected(next) {
+// After a gap, re-read state unless the server confirmed no global event
+// since the previous subscription. A changed Chat always catches up.
+function setConnected(next, resumed = false) {
   if (connected === next) return;
   connected = next;
-  const reopened = next && everConnected;
+  const reopened = next && everConnected && !resumed;
   if (next) everConnected = true;
-  notify('state', { connected, reopened });
+  notify('state', { connected, reopened, resumed });
 }
 
 function canConnect() {
@@ -59,6 +60,8 @@ function resetFlapState() {
 }
 
 function closeSource() {
+  clearTimeout(revisionTimer);
+  revision = null;
   clearTimeout(switchTimer);
   switchTimer = 0;
   clearTimeout(stableTimer);
@@ -91,11 +94,12 @@ function connect() {
     return;
   }
   if (source && connectedRunId === watchedRunId) return;
+  const previous = connected ? revision : null;
   closeSource();
   const targetRun = watchedRunId;
   const url = targetRun
-    ? `/api/live-events?run=${encodeURIComponent(targetRun)}`
-    : '/api/live-events';
+    ? `/api/live-events?run=${encodeURIComponent(targetRun)}&revision=1`
+    : '/api/live-events?revision=1';
   let es;
   try {
     es = new EventSource(url);
@@ -110,7 +114,11 @@ function connect() {
     openedAt = Date.now();
     const recovered = hadError;
     hadError = false;
-    setConnected(true);
+    // A server from before the revision event still gets the full refresh.
+    if (previous) revisionTimer = setTimeout(() => {
+      if (source === es) setConnected(true);
+    }, 1000);
+    else setConnected(true);
     if (recovered && quickDrops === 0 && typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
       document.dispatchEvent(new CustomEvent('orc-viewer-reconnected'));
     }
@@ -125,6 +133,12 @@ function connect() {
         document.dispatchEvent(new CustomEvent('orc-viewer-reconnected'));
       }
     }, STABLE_OPEN_MS);
+  });
+  es.addEventListener('revision', event => {
+    if (source !== es) return;
+    clearTimeout(revisionTimer);
+    revision = event.data;
+    setConnected(true, Boolean(previous && previous === revision));
   });
   es.addEventListener('message', event => {
     if (source !== es) return;

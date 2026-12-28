@@ -134,6 +134,14 @@ def valid_run_id(value):
     return isinstance(value, str) and RUN_ID_RE.fullmatch(value) is not None
 
 
+def side_chat_dir(runs, run_id):
+    """A private peer of the run, never listed as a run or a Chat artifact."""
+    root = Path(runs) / ".side-chat"
+    if not valid_run_id(run_id) or root.is_symlink() or (root / run_id).is_symlink():
+        raise OSError("Invalid side chat path")
+    return root / run_id
+
+
 def store_path(config_dir):
     return os.path.join(config_dir, "relationships.json")
 
@@ -288,8 +296,31 @@ def detach_child(config_dir, child_id, parent_id=None):
                 "childRunId": child_id,
                 "detachedAt": utc_now(),
                 **({"sourceRunId": parent_id} if parent_id is not None else {}),
+                "rows": existing,
             })
         return {"childRunId": child_id, "parentRunId": parent_id, "alreadyDetached": already}
+
+
+def reattach_child(config_dir, child_id, run_exists):
+    """Take a detach back: ``child_id`` gets the exact rows it had and loses its
+    detached mark. ``run_exists`` says whether a run id still has a run. Returns
+    the parent's id; raises KeyError when there is nothing left to go back to."""
+    if not valid_run_id(child_id):
+        raise ValueError("invalid run id")
+    with locked_store(config_dir) as store:
+        mark = next((row for row in store["detachedChildren"]
+                     if isinstance(row, dict) and row.get("childRunId") == child_id), None)
+        if not mark or not isinstance(mark.get("rows"), list):
+            raise KeyError("this run was not detached")
+        parent_id = mark.get("sourceRunId")
+        if not valid_run_id(parent_id) or not run_exists(parent_id):
+            raise KeyError("its parent run is gone")
+        if any(isinstance(row, dict) and row.get("childRunId") == child_id
+               for row in store["children"]):
+            raise KeyError("this run has another parent now")
+        store["children"] = [*store["children"], *mark["rows"]]
+        store["detachedChildren"] = [row for row in store["detachedChildren"] if row is not mark]
+        return parent_id
 
 
 def upsert_child(config_dir, record):
@@ -426,17 +457,21 @@ def question_has_no_project(store, run_id, meta):
     return not any(isinstance(row, dict) and row.get("runId") == run_id for row in rows)
 
 
-def question_project_from_rows(rows):
+def question_project_from_rows(rows, *, display=False):
     if len(rows) != 1:
         return None
     row = rows[0]
     project = row.get("project")
+    canonical = _canonical_project(project)
+    # A formerly canonical folder can now be a symlink. Only presentation
+    # follows it. Consumers of launch authority still require the stored path.
     if (set(row) != {"runId", "project", "createdAt"}
-            or _canonical_project(project) != project
+            or not canonical or not os.path.isabs(project) or os.path.normpath(project) != project
+            or (not display and canonical != project)
             or not isinstance(row.get("createdAt"), str)
             or not row["createdAt"].strip()):
         return None
-    return project
+    return canonical
 
 
 def _configured_project(config_dir, meta):
@@ -784,16 +819,18 @@ _REOPEN_CLEAR_KEYS = (
     "desktopUpdate", "deploy", "participantMerges", "shipReadyAt", "shipClaim",
     "shipHold", "shipFeedback", "shipReverify", "noDiffCompletion", "escalation",
     "waitFor",
-    "revalidationRequired", "parentBranch", "gitProvenance", "sourcePrUrl",
+    "revalidationRequired", "parentBranch", "gitProvenance", "sourcePrUrl", "turnStart",
 )
 
+# Saved versions stay addressable from earlier replies after a reopen.
 _REOPEN_ARCHIVE_PATHS = (
+    ".turn-diff/base.json", ".turn-diff/last.patch", ".turn-diff/previous.patch",
     "inputs/build-spec", "inputs/launch-delivery.json", "inputs/follow-up-brief.md",
     "delivery-authority.json", "diff.patch", "pr-body.md", "ship-input.json",
     "merge-main-transaction.json", "merge-main.log", ".pr-body-published.json",
     "pr-comments.mdx", "pr-comments.html", "pr-replies.json", "pr-updates.json",
     "checks.json", "checks", "verification-receipt.json", "ship", "recap",
-    "present", "build-summary.md", "build-progress.md", "shots", ".turn-diff",
+    "present", "build-summary.md", "build-progress.md", "shots", ".turn-diff/context.json",
 )
 
 _REOPEN_SUMMARIES = (
@@ -978,6 +1015,74 @@ def _reopen_merged_locked(resolved, canonical, message):
         raise
     return {"runId": run_id, "state": "continued", "reopened": True, "project": canonical}
 
+
+
+def compares_designs(meta):
+    """Whether a run draws the composer's design variants, each on its own
+    model: a Design run, or one a plugin's start choice opened with them."""
+    choice = meta.get("startChoice")
+    return meta.get("designMode") is True or isinstance(choice, dict) and choice.get("design") is True
+
+
+def plan_run_fields(state="drafting"):
+    """What makes a run a plan run, from its launch or from the moment a build
+    stops with a plan. A session of question rounds opens on `grilling`."""
+    return {"route": PLANNING_ROUTE, "phase": "planning",
+            "planning": {"state": state, "round": 0},
+            # Hides the Planning tab until View plan plays the reveal.
+            "planReveal": {"version": 1}}
+
+
+# Why a build stops with a plan before it starts, as
+# skills/_shared/plan-or-build.md defines each one: the user asked for the
+# plan, or Orc found a choice for them.
+PLAN_STOPS = ("asked", "look", "runs", "undo")
+
+
+def can_plan_first(meta):
+    """Whether this is a change run that has neither built nor planned yet."""
+    return (isinstance(meta, dict) and "outcome" not in meta
+            and "branch" not in meta and not meta.get("planBuildAt")
+            and meta.get("route") in (None, "minimal-shell")
+            and meta.get("phase") in (*run_lifecycle.LAUNCH_PHASES, "clarification"))
+
+
+def plan_undecided(meta):
+    """Whether Orc has yet to decide if this run plans first or just builds."""
+    return can_plan_first(meta) and meta.get("autoPlan") is True
+
+
+def stopped_with_plan(meta):
+    """Whether this plan is one a build stopped with. It waits for the user, so
+    Ship when done never starts its build."""
+    planning = meta.get("planning") if isinstance(meta, dict) else None
+    return (isinstance(planning, dict) and bool(planning.get("stopReason"))
+            and meta.get("route") == PLANNING_ROUTE)
+
+
+def stop_with_plan(run_dir, reason):
+    """Turn a build that has not started into a plan run, in place, so the
+    conversation that found the choice writes the plan. Start work turns it
+    back into the build (continue_plan). Asking again changes nothing."""
+    if reason not in PLAN_STOPS:
+        raise ValueError("unknown reason to plan first: %s" % reason)
+    resolved = os.path.realpath(run_dir)
+    meta_path = Path(resolved, "meta.json")
+    with run_lifecycle.locked_run(resolved):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if stopped_with_plan(meta):
+            return
+        if not can_plan_first(meta) or meta.get("status") != "running":
+            raise ValueError("only a build that has no branch yet can plan first")
+        if reason != "asked" and not plan_undecided(meta):
+            raise ValueError("this run builds without a plan unless the user asks for one")
+        original = dict(meta)
+        # A Clarification stop made it a change run already.
+        for key in ("lifecycleVersion", "gatedPhases"):
+            meta.pop(key, None)
+        meta.update(plan_run_fields())
+        meta["planning"]["stopReason"] = reason
+        run_lifecycle.write_locked(meta_path, meta, expected=original, caller="plan first")
 
 
 def plan_built_in_run(meta):
@@ -1201,12 +1306,102 @@ def plan_row_steps(row):
     return [step] if type(step) is int else []
 
 
+def plan_row_stands(row, status_of):
+    """Whether a launch row still stands for its steps: waiting its turn,
+    launching, or launched with a run neither cancelled nor gone. `status_of`
+    gives a run's status, or None for a run that is gone."""
+    if row.get("state") == "launched":
+        return bool(row.get("childRunId")) and status_of(row["childRunId"]) not in (None, "cancelled")
+    return row.get("state") in ("launching", "waiting")
+
+
+def _plan_step_history(rows):
+    """One plan's launch rows by the step they build, oldest first."""
+    history = {}
+    for row in sorted((row for row in rows if isinstance(row, dict)),
+                      key=lambda row: row.get("requestedAt") or ""):
+        for step in plan_row_steps(row):
+            history.setdefault(step, []).append(row)
+    return history
+
+
+def plan_skips(rows, status_of):
+    """The steps of one plan the user skipped, each with the row that says so
+    and the steps it waited on. The mark is on the step's latest row, and a
+    run that stands for the step outweighs it."""
+    if not any(isinstance(row, dict) and row.get("skippedAt") for row in rows):
+        return {}
+    return {step: {"row": history[-1],
+                   "waitsOn": next((row["waitsOn"] for row in reversed(history) if row.get("waitsOn")), ())}
+            for step, history in _plan_step_history(rows).items()
+            if history[-1].get("skippedAt") and not any(plan_row_stands(row, status_of) for row in history)}
+
+
+def _walk_waits(row, skips):
+    """The steps `row` waits on, and the skipped ones passed on the way."""
+    waits, passed = set(), set()
+    ahead = list(row.get("waitsOn") or ())
+    while ahead:
+        step = ahead.pop()
+        if step not in skips:
+            waits.add(step)
+        elif step not in passed:
+            passed.add(step)
+            ahead.extend(skips[step]["waitsOn"])
+    return sorted(waits - set(plan_row_steps(row))), passed
+
+
+def plan_waits(row, skips):
+    """The steps a waiting row waits on now: a skipped step gives way to what
+    it waited on itself, so its waiters still get that work and a plan's limit
+    on how many steps run at once still holds."""
+    return _walk_waits(row, skips)[0]
+
+
+def plan_skip_overtaken(step, rows, skips, status_of):
+    """The step that opened without skipped `step` since it was skipped, or
+    None while Undo still puts it back ahead of everything that waited on it."""
+    skipped_at = _parse_utc(skips[step]["row"]["skippedAt"])
+    for row in rows:
+        if row.get("state") == "waiting" or not plan_row_stands(row, status_of):
+            continue
+        opened_at = _parse_utc(row.get("requestedAt"))
+        if (opened_at is None or skipped_at is None or opened_at >= skipped_at) and step in _walk_waits(row, skips)[1]:
+            return row.get("planStep")
+    return None
+
+
+def show_plan_waits(rows, status_of):
+    """Say on each plan's rows, in place, what the plan page, the sidebar and
+    follow-up steps show: a waiting row's `waitsOn` as it stands now, with
+    `heldOn` naming the steps among them that have no run, and `skip` on the
+    row of a skipped step, with whether Undo still applies."""
+    plans = {}
+    for row in rows:
+        if isinstance(row, dict) and plan_row_steps(row):
+            plans.setdefault(row.get("sourceRunId"), []).append(row)
+    for plan_rows in plans.values():
+        waiting = [row for row in plan_rows if row.get("state") == "waiting"]
+        skips = plan_skips(plan_rows, status_of)
+        for step, skip in skips.items():
+            skip["row"]["skip"] = {"undo": plan_skip_overtaken(step, plan_rows, skips, status_of) is None}
+        if not waiting:
+            continue
+        standing = {step for row in plan_rows if plan_row_stands(row, status_of) for step in plan_row_steps(row)}
+        for row in waiting:
+            row["waitsOn"] = plan_waits(row, skips)
+            held = [step for step in row["waitsOn"] if step not in standing]
+            if held:
+                row["heldOn"] = held
+
+
 def plans_nesting_steps(runs, rows):
     """The plans whose step runs list beneath them: one whose steps span
     repositories, or one with two or more steps standing (a run launched and
-    not cancelled, launching, or waiting its turn). A plan built as one run,
-    or with only one step started, keeps that run as its build. Derived on
-    every read, so plans started before this rule regroup too."""
+    not cancelled, launching, or waiting its turn) or skipped, so a skip never
+    regroups the sidebar. A plan built as one run, or with only one step
+    started, keeps that run as its build. Derived on every read, so plans
+    started before this rule regroup too."""
     steps, nesting = {}, set()
     for row in rows:
         if not isinstance(row, dict) or type(row.get("planStep")) is not int:
@@ -1217,7 +1412,9 @@ def plans_nesting_steps(runs, rows):
         if plan_group_spans_repos(row):
             nesting.add(source)
         state = row.get("state")
-        if state == "launched":
+        if row.get("skip"):
+            pass
+        elif state == "launched":
             child = runs.get(row.get("childRunId"))
             if not isinstance(child, dict) or child.get("status") == "cancelled":
                 continue
@@ -1286,12 +1483,18 @@ def compatibility_view(runs, store):
                            "type": row.get("type")}, legacy=True)
         parent_id = meta.get("parentRunId")
         if valid_run_id(parent_id):
-            take_child({"sourceRunId": parent_id, "childRunId": run_id,
-                        "gitProvenance": meta.get("gitProvenance")}, legacy=True)
+            child = {"sourceRunId": parent_id, "childRunId": run_id,
+                     "gitProvenance": meta.get("gitProvenance")}
+            # Like a stored worker link, identify it even when the worker's
+            # own row comes later in the settled part of the run list.
+            if meta.get("route") == "orchestration-worker":
+                child["route"] = meta["route"]
+            take_child(child, legacy=True)
         for row in meta.get("forks") or []:
             if isinstance(row, dict) and valid_run_id(row.get("childRunId")):
                 take_child({"sourceRunId": run_id, "childRunId": row.get("childRunId"),
                             "title": row.get("title"), "legacyFile": row.get("file")}, legacy=True)
+    show_plan_waits(children, lambda run_id: (runs.get(run_id) or {}).get("status"))
     nesting = plans_nesting_steps(runs, children)
     for row in children:
         if plan_group_spans_repos(row) or (
@@ -1370,12 +1573,13 @@ def group_view(root_id, rows, metas):
                         "planBuilt": plan_built_in_run(root)})
     rows = sorted(rows, key=lambda row: (row.get("planStep") or 1000, row.get("requestedAt") or ""))
     for row in rows:
-        state = row.get("state")
-        child = row.get("childRunId") if valid_run_id(row.get("childRunId")) else None
+        # A skipped step has no run, even when one was opened and cancelled.
+        state = "skipped" if row.get("skip") else row.get("state")
+        child = row.get("childRunId") if state != "skipped" and valid_run_id(row.get("childRunId")) else None
         meta = metas.get(child) or {} if child else {}
         if state == "launched" and (not meta or meta.get("status") == "cancelled"):
             continue
-        if state not in ("launched", "launching", "waiting"):
+        if state not in ("launched", "launching", "waiting", "skipped"):
             continue
         members.append({
             "runId": child, "step": row.get("planStep"),

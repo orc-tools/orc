@@ -62,7 +62,9 @@ concise evidence-backed reply.
 - **Design:** For `designMode: true`, follow the batch order above and the
   reply guidance under Planning. Use **Revise and choose** in
   [design.md](../orc-plan/design.md) for visual rounds and the gate command
-  in place of the ordinary plan rewrite and gate below.
+  in place of the ordinary plan rewrite and gate below. When
+  `planning.designStep` is set and the notes pick a design, use **Finish a
+  plan's comparison** there and write the ordinary plan.
 - **Planning:** the notes are on a finished plan (`planning/planning.mdx`), from
   its plan page. Revise the plan in place, and its build brief
   (`planning/build-brief.md`) where a note changes what it says, and redo any
@@ -70,8 +72,8 @@ concise evidence-backed reply.
   (re-running the five-point self-check in `ui-craft.md` on the new PNG),
   keeping the plan's own shape and length. A note with `anchor.spot` names a
   picture and the spot clicked on it, as fractions of its width and height.
-  A note with `images` carries media the reader attached (images, videos, or
-  audio), and may have no words: `inspect` lists their paths under `imageFiles`
+  A note with `images` carries files the reader attached (images, videos,
+  audio, or documents), and may have no words: `inspect` lists their paths under `imageFiles`
   by item id. Open and inspect each one before revising, and say in the answer
   which attachment it is about when a note has several. Answer every note directly in one or two
   short sentences by default. Say what changed or why nothing did. The reader

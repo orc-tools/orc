@@ -24,8 +24,9 @@ import os
 import re
 import secrets
 import threading
-from http.server import ThreadingHTTPServer
 from urllib.parse import quote, unquote
+
+from http_transfer import LoopbackHTTPServer
 
 # Kinds of load that render the file as a page. An <img> of an SVG or a fetch
 # from Orc's own script keeps today's answer.
@@ -108,12 +109,15 @@ class Origin:
         self.port = None
         self.server = None
         self._key = None
+        self._key_lock = threading.Lock()
 
     @property
     def key(self):
-        if self._key is None:
-            self._key = load_key(self.key_path)
-        return self._key
+        # A new home's first pages can be asked for together, before it has a key.
+        with self._key_lock:
+            if self._key is None:
+                self._key = load_key(self.key_path)
+            return self._key
 
     def start(self, handler, preferred_port):
         """Listen on 127.0.0.1, at `preferred_port` when it is free and on any
@@ -121,7 +125,7 @@ class Origin:
         which case every page stays sandboxed on Orc's origin."""
         for port in (preferred_port, 0):
             try:
-                server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+                server = LoopbackHTTPServer(("127.0.0.1", port), handler)
             except (OSError, OverflowError):
                 continue
             server.orc_file_origin = self
@@ -185,49 +189,40 @@ class Origin:
                 return self.resolve_scoped(scope, run_id, relative)
         return None
 
-    def remote_signature(self, device_id, scope, run_id, peer_id=""):
-        message = ("remote:%s:%s:%s:%s" % (device_id, peer_id, scope, run_id)).encode()
+    def remote_signature(self, device_id, scope, run_id):
+        message = ("remote:%s::%s:%s" % (device_id, scope, run_id)).encode()
         return hmac.new(self.key, message, hashlib.sha256).hexdigest()[:32]
 
-    def remote_token(self, device_id, scope, run_id, peer_id=""):
-        sig = self.remote_signature(device_id, scope, run_id, peer_id)
-        return f"{device_id}.{peer_id}.{sig}" if peer_id else f"{device_id}.{sig}"
+    def remote_token(self, device_id, scope, run_id):
+        return f"{device_id}.{self.remote_signature(device_id, scope, run_id)}"
 
-    def remote_url(self, device_id, scope, run_id, relative, query="", peer_id=""):
-        token = self.remote_token(device_id, scope, run_id, peer_id)
+    def remote_url(self, device_id, scope, run_id, relative, query=""):
+        token = self.remote_token(device_id, scope, run_id)
         rel_path = "/".join(quote(part, safe="") for part in relative.split("/"))
         return "%s%s/%s/%s%s" % (
             REMOTE_PREFIX, token, quote(run_id, safe=""), rel_path,
             "?" + query if query else "")
 
-    def remote_redirect_for(self, headers, device_id, scope, run_id, relative, query="", peer_id=""):
+    def remote_redirect_for(self, headers, device_id, scope, run_id, relative, query=""):
         """Where a page load on the phone listener should go, or None to answer
         it at its current URL. Does not require the loopback file origin port."""
         if not device_id or hidden(relative) or hidden(run_id) or "/" in run_id:
             return None
         if not wants_page_redirect(headers):
             return None
-        return self.remote_url(device_id, scope, run_id, relative, query, peer_id=peer_id)
+        return self.remote_url(device_id, scope, run_id, relative, query)
 
     def verify_remote(self, token, run_id):
         """Verify a remote /run-files/ token for `run_id`, returning
-        (device_id, peer_id, scope) or None."""
+        (device_id, scope) or None."""
         if not isinstance(token, str) or hidden(run_id) or "/" in run_id:
             return None
-        parts = token.split(".")
-        if len(parts) == 2:
-            device_id, peer_id, sig = parts[0], "", parts[1]
-        elif len(parts) == 3:
-            device_id, peer_id, sig = parts
-            if not _REMOTE_ID_RE.fullmatch(peer_id):
-                return None
-        else:
-            return None
+        device_id, _, sig = token.partition(".")
         if not _REMOTE_ID_RE.fullmatch(device_id) or not _REMOTE_SIG_RE.fullmatch(sig):
             return None
         for scope in SCOPES:
-            if hmac.compare_digest(sig, self.remote_signature(device_id, scope, run_id, peer_id)):
-                return device_id, peer_id, scope
+            if hmac.compare_digest(sig, self.remote_signature(device_id, scope, run_id)):
+                return device_id, scope
         return None
 
     def headers(self):

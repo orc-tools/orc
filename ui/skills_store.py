@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import functools
 import hashlib
 import io
 import ipaddress
@@ -87,6 +89,7 @@ except ImportError:
 REMOVAL_TOKEN_RE = re.compile(r"\d{8}T\d{6}Z-[a-z0-9._-]+-removed-[0-9a-f]{8}")
 TIDY_TOKEN_RE = re.compile(r"\d{8}T\d{6}Z-tidy-[0-9a-f]{8}")
 TIDY_KINDS = ("keep-newest", "remove-duplicate", "link", "update")
+ANSWERS = ("copy", "update", "keep")
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?\Z")
 SHORTHAND_RE = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_./-]+))?(?:@([A-Za-z0-9_.-]+))?\Z")
 SCP_GIT_RE = re.compile(r"[\w.-]+@[\w.-]+:[\w./-]+\Z")
@@ -97,6 +100,7 @@ SKILL_TOTAL_MAX_BYTES = 8 * 1024 * 1024
 SKILL_MAX_FILES = 200
 GIT_TIMEOUT_SECONDS = 30
 HTTP_TIMEOUT_SECONDS = 15
+UPDATE_PROBES_AT_ONCE = 6
 
 INTERVAL_SECONDS = {
     "6h": 6 * 3600,
@@ -364,6 +368,78 @@ def copy_skill_tree(source: Path, dest: Path) -> None:
         target.chmod(0o755 if (st.st_mode & 0o111) else 0o644)
 
 
+def failure_reason(error: Exception) -> str:
+    """Why a fix failed, in words for the person who asked for it."""
+    if isinstance(error, OSError) and error.strerror:
+        return f"{error.strerror}: {error.filename}" if error.filename else error.strerror
+    return str(error)
+
+
+def has_upstream(source: dict) -> bool:
+    """Whether a skill's source names somewhere its updates come from."""
+    return bool(source.get("gitUrl") or source.get("rawUrl") or source.get("localPath"))
+
+
+def reachable(source: dict, allow_network: bool) -> bool:
+    """Whether an update can be fetched: a repository or folder on this computer needs no network."""
+    if allow_network:
+        return True
+    if source.get("gitUrl"):
+        return source["gitUrl"].startswith("file://")
+    return not source.get("rawUrl")
+
+
+def _git_object_id(kind: bytes, body: bytes) -> bytes:
+    return hashlib.sha1(b"%s %d\0" % (kind, len(body)) + body, usedforsecurity=False).digest()
+
+
+def git_tree_id(files: dict[str, tuple[bytes, bool]]) -> str:
+    """The id git gives a folder holding these files, each a path with its contents and executable bit."""
+    root: dict = {}
+    for path, (data, executable) in files.items():
+        *folders, name = path.split("/")
+        node = root
+        for folder in folders:
+            node = node.setdefault(folder, {})
+        node[name] = (b"100755" if executable else b"100644", _git_object_id(b"blob", data))
+
+    def tree(node: dict) -> bytes:
+        rows = []
+        for name, item in node.items():
+            raw = name.encode("utf-8")
+            if isinstance(item, dict):
+                rows.append((raw + b"/", b"40000 " + raw + b"\0" + tree(item)))
+            else:
+                rows.append((raw, item[0] + b" " + raw + b"\0" + item[1]))
+        return _git_object_id(b"tree", b"".join(row for _name, row in sorted(rows)))
+
+    return tree(root).hex()
+
+
+def matches_cli_hash(folder: Path, recorded) -> bool:
+    """Whether a folder still holds exactly what the `skills` CLI installed.
+
+    The CLI records git's own tree id for a repository's skill, and a sha256 over names and contents
+    for a local one. Orc ends SKILL.md with a newline, so a copy that arrived without one still counts.
+    """
+    if not isinstance(recorded, str) or len(recorded) not in (40, 64):
+        return False
+    files = {rel: (full.read_bytes(), bool(st.st_mode & 0o111)) for rel, full, st in iter_skill_files(folder)}
+    text, executable = files.get("SKILL.md", (b"", False))
+    for body in {text, text.removesuffix(b"\n")}:
+        files["SKILL.md"] = (body, executable)
+        if len(recorded) == 40:
+            found = git_tree_id(files)
+        else:
+            hasher = hashlib.sha256()
+            for rel in sorted(files, key=lambda path: (path.lower(), path)):
+                hasher.update(rel.encode("utf-8") + files[rel][0])
+            found = hasher.hexdigest()
+        if found == recorded:
+            return True
+    return False
+
+
 def detect_local_git(path: Path) -> dict:
     """Record git remote/commit when adopting a skill that already lives in a git checkout."""
     try:
@@ -408,7 +484,7 @@ def detect_local_git(path: Path) -> dict:
 
 
 def parse_source_input(raw_input: str, home: Path | None = None) -> dict:
-    """Parse pasted links, CLI install snippets, repo shorthands, git URLs or local paths."""
+    """Parse pasted links, CLI install commands, repo shorthands, git URLs or local paths."""
     if not isinstance(raw_input, str):
         raise invalid("Paste a skill link, repository shorthand, or local path.")
     cleaned = raw_input.strip().strip("`").strip()
@@ -1093,7 +1169,9 @@ class Store:
                 discovered_projects.append(pid)
                 a_ok = bool(a_info and a_info.get("present") and (canonical_digest is None or a_info["digest"] == canonical_digest))
                 c_ok = bool(c_info and c_info.get("present") and (canonical_digest is None or c_info["digest"] == canonical_digest))
-                if a_ok and c_ok:
+                # Orc links only the projects it was given, so another one's own folder needs no second.
+                own_folder = record is not None and pid not in configured_projects
+                if (a_ok or not a_info) and (c_ok or not c_info) and (own_folder or (a_ok and c_ok)):
                     p_state = "synced"
                 elif (a_info and a_info.get("broken")) or (c_info and c_info.get("broken")):
                     p_state = "broken"
@@ -1240,6 +1318,13 @@ class Store:
                     "localPath": first_link,
                     "updateAvailable": False,
                 }
+            locally_modified = bool(
+                record is not None
+                and store_info
+                and source_meta.get("installedDigest")
+                and has_upstream(source_meta)
+                and store_info["digest"] != source_meta.get("installedDigest")
+            )
 
             tidy = None
             if not is_orc_plugin and enabled:
@@ -1253,6 +1338,7 @@ class Store:
                     projects=projects,
                     proj_drift=proj_drift,
                     proj_diverged=proj_diverged,
+                    locally_modified=locally_modified,
                 )
             is_ignored = bool(tidy and ignored_map.get(slug) == tidy["fingerprint"])
 
@@ -1301,17 +1387,9 @@ class Store:
                     "remoteCommit": source_meta.get("remoteCommit"),
                     "remoteSummary": source_meta.get("remoteSummary"),
                     "updateAvailable": bool(source_meta.get("updateAvailable")),
-                    "locallyModified": bool(
-                        record is not None
-                        and store_info
-                        and source_meta.get("installedDigest")
-                        and (source_meta.get("gitUrl") or source_meta.get("rawUrl") or source_meta.get("localPath"))
-                        and store_info["digest"] != source_meta.get("installedDigest")
-                    ),
+                    "locallyModified": locally_modified,
                     "canCheckUpdates": bool(
-                        record is not None
-                        and not source_meta.get("pinnedRef")
-                        and (source_meta.get("gitUrl") or source_meta.get("rawUrl") or source_meta.get("localPath"))
+                        record is not None and not source_meta.get("pinnedRef") and has_upstream(source_meta)
                     ),
                     "lastCheckedAt": source_meta.get("lastCheckedAt"),
                     "lastUpdatedAt": source_meta.get("lastUpdatedAt"),
@@ -1340,6 +1418,7 @@ class Store:
             "needsAttention": sum(1 for item in user_skills if item["syncStatus"] in ("drifted", "conflict")),
             "updatesAvailable": sum(1 for item in user_skills if item["source"]["updateAvailable"]),
             "tidy": len(to_tidy),
+            "questions": sum(1 for item in to_tidy if item["tidy"]["ask"]),
             "ignored": sum(1 for item in user_skills if item["ignored"]),
             "tidyKinds": {kind: sum(1 for item in to_tidy if kind in item["tidy"]["kinds"]) for kind in TIDY_KINDS},
             "duplicates": sum(item["duplicateCount"] for item in to_tidy),
@@ -1419,6 +1498,7 @@ class Store:
         projects: list[dict],
         proj_drift: bool,
         proj_diverged: bool,
+        locally_modified: bool,
     ) -> dict | None:
         by_state: dict[str, list[str]] = {}
         for row in rows:
@@ -1441,6 +1521,13 @@ class Store:
         if not kinds:
             return None
 
+        # The two fixes that can lose something the user wrote, so only they can settle them.
+        ask = None
+        if len(distinct_digests) > 1:
+            ask = "copies"
+        elif "update" in kinds and locally_modified:
+            ask = "edits"
+
         kind = kinds[0]
         if kind == "keep-newest":
             involved = diverged + broken
@@ -1462,6 +1549,7 @@ class Store:
         tidy: dict = {
             "kind": kind,
             "kinds": kinds,
+            "ask": ask,
             "targets": involved,
             "fingerprint": hashlib.sha256(fingerprint_src.encode("utf-8")).hexdigest()[:20],
         }
@@ -1906,8 +1994,13 @@ class Store:
         slug: str,
         *,
         preferred_source: str | None = None,
+        link_projects: bool = True,
         expected_revision: int | None = None,
     ) -> dict:
+        """Make one copy the store's and link it everywhere the skill belongs.
+
+        link_projects=False leaves a project's own folder of a global skill as it is, not a link into the store.
+        """
         slug = validate_slug(slug)
         with self._lock(expected_revision) as state:
             target_list = self.discover_targets()
@@ -1921,6 +2014,12 @@ class Store:
                     raise conflict(f"{slug} is managed by an Orc application plugin in Settings → Plugins.")
 
             inferred_scope, inferred_projects = self._infer_unmanaged_scope(slug, target_list, project_list)
+            if not link_projects and inferred_scope == "global":
+                own = {
+                    proj["id"] for proj in project_list for key in ("agentsSkillsDir", "claudeSkillsDir")
+                    if (Path(proj[key]) / slug).is_dir() and not (Path(proj[key]) / slug).is_symlink()
+                }
+                inferred_projects = [pid for pid in inferred_projects if pid not in own]
 
             canonical = self.store_dir / slug
             chosen_dir: Path | None = None
@@ -1935,7 +2034,7 @@ class Store:
                 if not (candidate / "SKILL.md").is_file():
                     raise invalid(f"{targets[preferred_source]['label']} has no valid copy of {slug}.")
                 if candidate.is_symlink():
-                    chosen_git = detect_local_git(candidate)
+                    chosen_git = self._checkout_source(candidate, slug)
                 chosen_dir = candidate
             elif preferred_source == "newest" or not (canonical / "SKILL.md").is_file():
                 include_store = preferred_source == "newest"
@@ -1956,7 +2055,7 @@ class Store:
                 best = self._pick_newest(candidates)
                 chosen_dir = best["path"]
                 if best["holder"] != "store":
-                    chosen_git = detect_local_git(chosen_dir)
+                    chosen_git = self._checkout_source(chosen_dir, slug)
             else:
                 chosen_dir = canonical
 
@@ -1992,7 +2091,9 @@ class Store:
         source_meta = dict(record.get("source") or {})
         if not source_meta:
             source_meta = {"kind": "git" if chosen_git.get("gitUrl") else "adopted", **chosen_git}
-        if replaced_store or not source_meta.get("installedDigest"):
+        # With an upstream, installedDigest stays the version that came from there: another copy put in
+        # its place is a local edit, which an update must not quietly replace.
+        if not source_meta.get("installedDigest") or (replaced_store and not has_upstream(source_meta)):
             source_meta["installedDigest"] = inspected["digest"]
         record["source"] = source_meta
         record["enabled"] = record.get("enabled", True)
@@ -2007,10 +2108,11 @@ class Store:
         expected_revision: int | None = None,
         allow_network: bool = True,
     ) -> dict:
-        if strategy == "tidy":
-            return self.tidy_all(allow_network=allow_network, expected_revision=expected_revision)
+        if strategy in ("tidy", "ask"):
+            return self.tidy_all(allow_network=allow_network, expected_revision=expected_revision,
+                                 leave_questions=strategy == "ask")
         if strategy not in ("safe", "newest"):
-            raise invalid("Sync strategy must be 'tidy', 'safe' or 'newest'.")
+            raise invalid("Sync strategy must be 'tidy', 'ask', 'safe' or 'newest'.")
         snap = self.snapshot()
         revision = snap["revision"] if expected_revision is None else expected_revision
         synced_slugs: list[str] = []
@@ -2053,11 +2155,26 @@ class Store:
         Orc's store, and nothing is committed. Returns the snapshot and an undo token.
         """
         slug = validate_slug(slug)
+        self._check_revision(expected_revision)
+        plan = self._keep_plan(slug, digest, everywhere=everywhere)
+        token = self._journal_begin([slug], "keep-copy")
+        try:
+            self._keep_copy_unlocked(slug, *plan, expected_revision)
+        except SkillsError as exc:
+            if "revision" in exc.extra:
+                self._journal_discard(token)
+                raise
+            self._roll_back(token, exc)
+        except Exception as exc:  # noqa: BLE001 - put everything back, whatever broke
+            self._roll_back(token, exc)
+        self._journal_close(token, {slug: self._files_state(slug)})
+        return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": "keep-copy"}}
+
+    def _keep_plan(self, slug: str, digest: str, *, everywhere: bool) -> tuple:
+        """What _keep_copy_unlocked needs to keep one copy, read before anything changes."""
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{8,64}", digest):
             raise invalid("Name the copy to keep by its digest.")
-        self._check_revision(expected_revision)
-        skill = self._skill_row(slug)
-        copies = self._skill_copies(slug, skill)
+        copies = self._skill_copies(slug, self._skill_row(slug))
         chosen = [c for c in copies if c["digest"].startswith(digest)]
         if len({c["digest"] for c in chosen}) > 1:
             raise invalid(f"More than one copy of {slug} starts with {digest}; give more of its digest.")
@@ -2069,24 +2186,16 @@ class Store:
         source = next((c for c in chosen if c["holder"]["id"] == "store"), chosen[0])["path"]
         projects = {p["id"]: p for p in self.discover_projects()}
         cared = set(self._read_state_unlocked()["settings"].get("defaultTargets") or [])
-        targets = self.discover_targets()
+        return source, digest, kept, places, projects, self.discover_targets(), cared
 
-        token = self._journal_begin([slug], "keep-copy")
-        try:
-            self._keep_copy_unlocked(slug, source, digest, kept, places, projects, targets, cared, expected_revision)
-        except SkillsError as exc:
-            if "revision" in exc.extra:
-                self._journal_discard(token)
-                raise
-            self._roll_back(token, exc)
-        except Exception as exc:  # noqa: BLE001 - put everything back, whatever broke
-            self._roll_back(token, exc)
-        return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": "keep-copy"}}
+    def _roll_back(self, token: str | None, error: Exception) -> None:
+        """A fix that broke partway puts back what it changed, then says why it failed.
 
-    def _roll_back(self, token: str, error: Exception) -> None:
-        """A keep that broke partway puts back what it changed, then says why it failed."""
+        No token means it broke before it changed anything.
+        """
         try:
-            self.undo(token)
+            if token:
+                self.undo(token)
         except Exception:  # noqa: BLE001 - the journal stays for a manual undo
             raise conflict(f"Could not finish: {error}. Undo it with orc-skills undo {token}.",
                            undo={"token": token}) from error
@@ -2168,22 +2277,26 @@ class Store:
         journal_dir.mkdir(parents=True)
         entries: list[dict] = []
         for slug in slugs:
-            for path in self._journal_paths(slug):
-                entry: dict = {"slug": slug, "path": str(path)}
-                if path.is_symlink():
-                    entry.update(kind="symlink", target=os.readlink(path))
-                elif path.exists():
-                    backup = f"copies/{len(entries)}"
-                    dest = journal_dir / backup
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    if path.is_dir():
-                        shutil.copytree(path, dest, symlinks=True)
+            try:
+                for path in self._journal_paths(slug):
+                    entry: dict = {"slug": slug, "path": str(path)}
+                    if path.is_symlink():
+                        entry.update(kind="symlink", target=os.readlink(path))
+                    elif path.exists():
+                        backup = f"copies/{len(entries)}"
+                        dest = journal_dir / backup
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if path.is_dir():
+                            shutil.copytree(path, dest, symlinks=True)
+                        else:
+                            shutil.copy2(path, dest, follow_symlinks=False)
+                        entry.update(kind="copy", backup=backup)
                     else:
-                        shutil.copy2(path, dest, follow_symlinks=False)
-                    entry.update(kind="copy", backup=backup)
-                else:
-                    entry["kind"] = "absent"
-                entries.append(entry)
+                        entry["kind"] = "absent"
+                    entries.append(entry)
+            except OSError as exc:
+                self._journal_discard(token)
+                raise conflict(f"Could not save an Undo for {slug}, so nothing changed: {failure_reason(exc)}") from exc
         state = self._read_state_unlocked()
         atomic_write_json(journal_dir / "journal.json", {
             "version": 1,
@@ -2196,6 +2309,26 @@ class Store:
             "entries": entries,
         })
         return token
+
+    def _files_state(self, slug: str, paths: list[Path] | None = None) -> str:
+        """What a skill's places hold now, so Undo can tell whether anyone has changed them since."""
+        rows = []
+        for path in self._journal_paths(slug) if paths is None else paths:
+            if path.is_symlink():
+                rows.append([str(path), "link", os.readlink(path)])
+            else:
+                found = inspect_skill_dir(path)
+                rows.append([str(path), "copy" if path.exists() else "absent", found["digest"] if found else None])
+        return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
+
+    def _journal_close(self, token: str, after: dict[str, str]) -> None:
+        """Keep only the skills a fix changed in its journal, each with the _files_state it left."""
+        path = self.trash_dir / token / "journal.json"
+        journal = json.loads(path.read_text(encoding="utf-8"))
+        journal["slugs"] = [slug for slug in journal["slugs"] if slug in after]
+        journal["entries"] = [entry for entry in journal["entries"] if entry["slug"] in after]
+        journal["after"] = after
+        atomic_write_json(path, journal)
 
     def _journal_discard(self, token: str) -> None:
         """Drop a journal whose fix changed nothing; it only holds copies of what is still in place."""
@@ -2248,18 +2381,33 @@ class Store:
                     raise invalid("That undo record is unreadable.")
             elif kind != "absent":
                 raise invalid("That undo record is unreadable.")
-        if not isinstance(journal.get("skills"), dict) or not isinstance(journal.get("ignored"), dict):
+        if any(not isinstance(journal.get(key, {}), dict) for key in ("skills", "ignored", "after")):
             raise invalid("That undo record is unreadable.")
         return journal_dir, journal
 
     def undo(self, token: str, *, expected_revision: int | None = None) -> dict:
-        """Put back every path and registry entry a fix touched; what is there now moves to the trash."""
+        """Put back every path and registry entry a fix touched; what is there now moves to the trash.
+
+        A skill whose files changed after the fix is left alone and named in undoReport.kept: putting
+        the old ones back would take away what was written since.
+        """
         journal_dir, journal = self._load_journal(token)
         with self._lock(expected_revision) as state:
             # Re-read under the lock so two undos of one token cannot both run.
             journal_dir, journal = self._load_journal(token)
+            after = journal.get("after", {})
+            kept = [
+                slug for slug in journal["slugs"] if slug in after and after[slug] != self._files_state(
+                    slug, [Path(entry["path"]) for entry in journal["entries"] if entry["slug"] == slug])
+            ]
+            restored = [slug for slug in journal["slugs"] if slug not in kept]
+            report = {"undoReport": {"restored": restored, "kept": kept}}
+            if kept and not restored:
+                return {**self.snapshot(), **report}
             after_dir = journal_dir / "after"
             for n, entry in enumerate(journal["entries"]):
+                if entry["slug"] in kept:
+                    continue
                 path = Path(entry["path"])
                 if path.is_symlink():
                     path.unlink()
@@ -2277,6 +2425,8 @@ class Store:
                         shutil.copy2(source, path, follow_symlinks=False)
             ignored = state.setdefault("ignored", {})
             for slug in journal["slugs"]:
+                if slug in kept:
+                    continue
                 record = journal["skills"].get(slug)
                 if isinstance(record, dict):
                     state["skills"][slug] = record
@@ -2290,7 +2440,7 @@ class Store:
             journal["usedAt"] = utc_now()
             atomic_write_json(journal_dir / "journal.json", journal)
             self._save_state_unlocked(state)
-        return self.snapshot()
+        return {**self.snapshot(), **report}
 
     def _check_revision(self, expected_revision: int | None) -> None:
         if expected_revision is None:
@@ -2299,17 +2449,21 @@ class Store:
         if current != expected_revision:
             raise conflict("Skills changed in another tab or command; reload and try again.", revision=current)
 
-    def _apply_tidy_kind(self, slug: str, kind: str, *, allow_network: bool, revision: int | None = None) -> None:
+    def _apply_tidy_kind(
+        self, slug: str, kind: str, *, allow_network: bool, revision: int | None = None,
+        link_projects: bool = True, before_write: Callable[[], None] | None = None,
+    ) -> None:
         in_store = (self.store_dir / slug / "SKILL.md").is_file()
         if kind == "keep-newest":
-            self.sync_skill(slug, preferred_source="newest", expected_revision=revision)
-        elif kind == "link":
-            self.sync_skill(slug, preferred_source="store" if in_store else "newest", expected_revision=revision)
+            self.sync_skill(slug, preferred_source="newest", link_projects=link_projects, expected_revision=revision)
+        elif kind == "link" or (kind == "remove-duplicate" and not link_projects):
+            self.sync_skill(slug, preferred_source="store" if in_store else "newest", link_projects=link_projects,
+                            expected_revision=revision)
         elif kind == "remove-duplicate":
             # configure adopts an unmanaged skill into the store, then relinks with copies cleaned up.
             self.configure_skill(slug, expected_revision=revision)
         elif kind == "update":
-            self.update_skill(slug, allow_network=allow_network, expected_revision=revision)
+            self.update_skill(slug, allow_network=allow_network, expected_revision=revision, before_write=before_write)
         else:
             raise invalid("Unknown fix.")
 
@@ -2340,7 +2494,69 @@ class Store:
             raise invalid(f"{slug} has no '{chosen}' fix to make.")
         token = self._journal_begin([slug], chosen)
         self._apply_tidy_kind(slug, chosen, allow_network=allow_network)
+        self._journal_close(token, {slug: self._files_state(slug)})
         return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": chosen}}
+
+    def answer_skill(
+        self,
+        slug: str,
+        answer: str,
+        *,
+        digest: str | None = None,
+        allow_network: bool = True,
+        expected_revision: int | None = None,
+    ) -> dict:
+        """Carry out the user's answer to a skill's question (tidy.ask), with one Undo.
+
+        "copy" puts the copy named by digest everywhere, "update" puts the source's version
+        everywhere, and "keep" keeps local edits. After "copy" or "keep", an update that is
+        still waiting is ignored until the source changes again: the user has just turned it down.
+        """
+        slug = validate_slug(slug)
+        if answer not in ANSWERS:
+            raise invalid("Answer must be one of: " + ", ".join(ANSWERS) + ".")
+        # Reading a new version takes a while, and what the user saves meanwhile must stop this answer.
+        revision = self._read_state_unlocked()["revision"] if expected_revision is None else expected_revision
+        self._check_revision(revision)
+        tidy = self._skill_row(slug)["tidy"]
+        if not tidy or not tidy["ask"]:
+            raise invalid(f"{slug} has nothing to ask about.")
+        if answer == "update" and "update" not in tidy["kinds"]:
+            raise invalid(f"{slug} has no update waiting.")
+        if answer == "keep" and tidy["ask"] == "copies":
+            raise invalid(f"Pick which copy of {slug} to keep.")
+        plan = self._keep_plan(slug, digest, everywhere=True) if answer == "copy" else None
+
+        token = None
+
+        def begin() -> None:
+            nonlocal token
+            token = self._journal_begin([slug], "answer")
+
+        try:
+            if answer != "update":
+                begin()
+            if plan:
+                self._keep_copy_unlocked(slug, *plan, revision)
+            elif answer == "update":
+                self.update_skill(slug, allow_network=allow_network, expected_revision=revision, before_write=begin)
+                if tidy["ask"] == "copies":
+                    updated = inspect_skill_dir(self.store_dir / slug)["digest"]
+                    self._keep_copy_unlocked(slug, *self._keep_plan(slug, updated, everywhere=True), None)
+            left = self._skill_row(slug)["tidy"]
+            if left and left["kind"] != "update" and left["ask"] != "copies":
+                self._apply_tidy_kind(slug, left["kind"], allow_network=allow_network)
+                left = self._skill_row(slug)["tidy"]
+            if left and "update" in left["kinds"]:
+                self.set_ignored(slug, True)
+        except Exception as exc:  # noqa: BLE001 - put everything back, whatever broke
+            # Only the first write checks the revision, so a stale one has changed nothing.
+            if token and isinstance(exc, SkillsError) and "revision" in exc.extra:
+                self._journal_discard(token)
+                token = None
+            self._roll_back(token, exc)
+        self._journal_close(token, {slug: self._files_state(slug)})
+        return {**self.snapshot(), "undo": {"token": token, "slug": slug, "kind": "answer"}}
 
     def tidy_plan(self) -> list[dict]:
         """What Sync all would do, skill by skill."""
@@ -2351,7 +2567,16 @@ class Store:
             if item["kind"] != "orc-plugin" and item["enabled"] and item["tidy"] and not item["ignored"]
         ]
 
-    def tidy_all(self, *, allow_network: bool = True, expected_revision: int | None = None) -> dict:
+    def tidy_all(
+        self, *, allow_network: bool = True, expected_revision: int | None = None, leave_questions: bool = False,
+    ) -> dict:
+        """Fix every skill that needs tidying, with one Undo.
+
+        leave_questions makes only the fixes with one right answer: a skill whose copies differ
+        waits for answer_skill, and a project's own folder of a global skill stays its own. It
+        also takes into the store each skill the `skills` CLI put there, so the next update
+        check can cover it.
+        """
         snap = self.snapshot()
         revision = snap["revision"] if expected_revision is None else expected_revision
         self._check_revision(revision)
@@ -2359,8 +2584,18 @@ class Store:
             item for item in snap["skills"]
             if item["kind"] != "orc-plugin" and item["enabled"] and item["tidy"] and not item["ignored"]
         ]
+        adopt: list[dict] = []
+        if leave_questions:
+            items = [item for item in items if item["tidy"]["ask"] != "copies"]
+            installs = self._cli_installs()
+            adopt = [
+                item for item in snap["skills"]
+                if item["kind"] != "orc-plugin" and not item["managed"] and not item["tidy"]
+                and item["scope"] == "global" and item["desiredTargets"] and item["slug"] in installs
+            ]
         report: dict = {
             "fixed": [],
+            "adopted": [],
             "linked": 0,
             "duplicatesRemoved": 0,
             "updated": [],
@@ -2368,61 +2603,87 @@ class Store:
             "skipped": {},
             "errors": {},
         }
-        if not items:
+        if not items and not adopt:
             return {**self.snapshot(), "tidyReport": report, "undo": None,
                     "syncReport": {"synced": [], "skippedConflicts": []}}
 
-        token = self._journal_begin([item["slug"] for item in items], "sync-all")
-        touched = False
-        for item in items:
+        token = self._journal_begin([item["slug"] for item in items + adopt], "sync-all")
+        after: dict[str, str] = {}
+
+        def fix(slug: str, kind: str) -> None:
+            nonlocal revision
+            # An update reads its source first, and can fail there with nothing changed.
+            writing = kind != "update"
+
+            def begin() -> None:
+                nonlocal writing
+                writing = True
+
+            try:
+                if kind == "adopt":
+                    self.sync_skill(slug, link_projects=False, expected_revision=revision)
+                else:
+                    self._apply_tidy_kind(slug, kind, allow_network=allow_network, revision=revision,
+                                          link_projects=not leave_questions, before_write=begin)
+                revision += 1
+            except SkillsError as exc:
+                writing = writing and "revision" not in exc.extra
+                raise
+            finally:
+                if writing:
+                    after[slug] = self._files_state(slug)
+
+        adopting = {item["slug"] for item in adopt}
+        for item in adopt + items:
             slug = item["slug"]
             tidy = item["tidy"]
-            kinds = tidy["kinds"]
             applied = False
             try:
+                if slug in adopting:
+                    fix(slug, "adopt")
+                    report["adopted"].append(slug)
+                    continue
                 # keep-newest relinks everything with copies cleaned up, so it also settles
                 # duplicates and missing links; remove-duplicate settles missing links too.
-                if "keep-newest" in kinds:
-                    self._apply_tidy_kind(slug, "keep-newest", allow_network=allow_network, revision=revision)
-                    report["keptNewest"].append(slug)
+                kind = next((kind for kind in ("keep-newest", "remove-duplicate", "link") if kind in tidy["kinds"]), None)
+                if kind:
+                    fix(slug, kind)
                     applied = True
-                elif "remove-duplicate" in kinds:
-                    self._apply_tidy_kind(slug, "remove-duplicate", allow_network=allow_network, revision=revision)
-                    applied = True
-                elif "link" in kinds:
-                    self._apply_tidy_kind(slug, "link", allow_network=allow_network, revision=revision)
-                    applied = True
-                if applied:
-                    revision += 1
-                    touched = True
+                    if kind == "keep-newest":
+                        report["keptNewest"].append(slug)
                     report["duplicatesRemoved"] += int(item.get("duplicateCount") or 0)
                     report["linked"] += len(tidy.get("missing") or []) + sum(
                         1 for p in item.get("projects") or [] if p["state"] == "missing"
+                        and (p["configured"] or item["scope"] == "project" or not leave_questions)
                     )
-                if "update" in kinds:
-                    if not allow_network:
+                if "update" in tidy["kinds"]:
+                    if not reachable(item["source"], allow_network):
                         report["skipped"][slug] = "Updates need the network, which is off here."
-                    elif item["source"].get("locallyModified"):
+                    # Keeping the newest copy may just have put local edits in the store, so look again.
+                    elif (self._skill_row(slug) if applied else item)["source"]["locallyModified"]:
                         report["skipped"][slug] = "It has local edits, so update it on its own."
                     else:
-                        self._apply_tidy_kind(slug, "update", allow_network=allow_network, revision=revision)
-                        touched = True
+                        fix(slug, "update")
                         applied = True
-                        revision += 1
                         report["updated"].append(slug)
-                if applied:
-                    report["fixed"].append(slug)
-            except SkillsError as exc:
-                if "revision" in exc.extra:
+            except (SkillsError, OSError) as exc:
+                stale = isinstance(exc, SkillsError) and "revision" in exc.extra
+                if stale and not after:
                     self._journal_discard(token)
                     raise
-                touched = True
-                report["errors"][slug] = str(exc)
-        if not touched:
+                report["errors"][slug] = failure_reason(exc)
+                if stale:
+                    # Someone else is changing skills. What is done stays, with its Undo; the rest waits.
+                    break
+            if applied and slug not in report["errors"]:
+                report["fixed"].append(slug)
+        if after:
+            self._journal_close(token, after)
+        else:
             self._journal_discard(token)
         result = self.snapshot()
         result["tidyReport"] = report
-        result["undo"] = {"token": token} if touched else None
+        result["undo"] = {"token": token} if after else None
         result["syncReport"] = {"synced": list(report["fixed"]), "skippedConflicts": []}
         return result
 
@@ -2594,8 +2855,7 @@ class Store:
                 "createdAt": now,
             })
             source_meta = dict(record.get("source") or {})
-            has_upstream = bool(source_meta.get("gitUrl") or source_meta.get("rawUrl") or source_meta.get("localPath"))
-            if not has_upstream:
+            if not has_upstream(source_meta):
                 source_meta["installedDigest"] = after["digest"]
             elif not source_meta.get("installedDigest") and staged_before:
                 source_meta["installedDigest"] = staged_before["digest"]
@@ -2858,7 +3118,7 @@ class Store:
 
     def _run_git(self, *args: str) -> bytes:
         if not shutil.which("git"):
-            raise SkillsError("Git is not installed on this Mac.", 503, "git_missing")
+            raise SkillsError("Git is not installed on this device.", 503, "git_missing")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")
         try:
@@ -2905,6 +3165,32 @@ class Store:
                     target.chmod(0o755 if (member.mode & 0o111) else 0o644)
                 else:
                     raise invalid("Git skill package cannot contain symlinks or special files.")
+
+    def _checkout_source(self, path: Path, slug: str) -> dict:
+        """Where a skill in the user's own git checkout gets its updates, with what is published as its baseline.
+
+        Work that is not pushed is a local edit. Counted as the installed version, it would be
+        replaced by the older published one at the next update, without a question.
+        """
+        source = detect_local_git(path)
+        if not source.get("gitUrl"):
+            return source
+        # No digest looks like this, so a checkout whose published version cannot be read counts as edited.
+        source["installedDigest"] = f"unpublished:{source.get('installedCommit') or 'unknown'}"
+        subdir = source["subdir"]
+        root = Path(source["localPath"])
+        for _part in PurePosixPath(subdir).parts:
+            root = root.parent
+        with contextlib.suppress(SkillsError, OSError), tempfile.TemporaryDirectory(prefix="orc-skill-published-") as tmp:
+            published = self._run_git("-C", str(root), "merge-base", "HEAD", f"origin/{source['ref']}").decode().strip()
+            stage = Path(tmp) / "skill"
+            self._extract_git_archive(root, f"{published}:{subdir}" if subdir else published, stage)
+            skill_md = stage / "SKILL.md"
+            skill_md.write_text(
+                ensure_skill_markdown(skill_md.read_text(encoding="utf-8", errors="replace"), slug), encoding="utf-8",
+            )
+            source["installedDigest"] = inspect_skill_dir(stage)["digest"]
+        return source
 
     def _discover_skills_in_tree(self, root: Path) -> list[dict]:
         """Find every directory containing SKILL.md inside a cloned/local tree."""
@@ -3024,7 +3310,7 @@ class Store:
                     stage_dir = tmp / derived_slug
                     stage_dir.mkdir(parents=True, exist_ok=True)
                     (stage_dir / "SKILL.md").write_text(ensure_skill_markdown(text, derived_slug), encoding="utf-8")
-                    git_meta = detect_local_git(resolved.parent)
+                    git_meta = self._checkout_source(resolved.parent, derived_slug)
                     staged_items.append((derived_slug, stage_dir, {
                         "kind": "local",
                         "input": parsed["input"],
@@ -3048,7 +3334,7 @@ class Store:
                     for item in chosen:
                         sub_path = (resolved / item["subdir"]).resolve() if item["subdir"] else resolved
                         derived_slug = slugify(slug_override if (slug_override and len(chosen) == 1) else item["slug"])
-                        git_meta = detect_local_git(sub_path)
+                        git_meta = self._checkout_source(sub_path, derived_slug)
                         staged_items.append((derived_slug, sub_path, {
                             "kind": "local",
                             "input": parsed["input"],
@@ -3202,8 +3488,8 @@ class Store:
                         "targets": list(dict.fromkeys(targets if targets is not None else (existing.get("targets") or []))),
                         "excludedTargets": list(existing.get("excludedTargets") or []) if targets is None else [],
                         "source": {
-                            **src_meta,
                             "installedDigest": insp["digest"],
+                            **src_meta,
                             "remoteCommit": src_meta.get("installedCommit"),
                             "remoteDigest": insp["digest"],
                             "remoteSummary": None,
@@ -3273,7 +3559,7 @@ class Store:
 
         if source.get("gitUrl"):
             git_url = source["gitUrl"]
-            if not allow_network and not git_url.startswith("file://"):
+            if not reachable(source, allow_network):
                 return source
             ref = source.get("ref") or "HEAD"
             if source.get("pinnedRef") or (ref != "HEAD" and re.fullmatch(r"[0-9a-fA-F]{40}", ref)):
@@ -3397,37 +3683,86 @@ class Store:
 
         return updated
 
+    def _cli_installs(self) -> dict[str, dict]:
+        """What the `skills` CLI (`npx skills add`) recorded about each skill it installed for every agent."""
+        try:
+            data = json.loads((self.home / ".agents/.skill-lock.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        skills = data.get("skills") if isinstance(data, dict) else None
+        if not isinstance(skills, dict):
+            return {}
+        return {slug: entry for slug, entry in skills.items() if SLUG_RE.fullmatch(slug) and isinstance(entry, dict)}
+
+    def _cli_source(self, slug: str, entry: dict, store_copy: dict) -> dict | None:
+        """The upstream a CLI install came from, or None when its record does not name one Orc can read."""
+        folder = self.store_dir / slug
+        recorded = entry.get("skillFolderHash")
+        try:
+            parsed = parse_source_input(entry.get("sourceUrl"), self.home)
+            if parsed["kind"] == "local":
+                root = Path(parsed["localPath"])
+                found = next((path for path in (root / slug, root / "skills" / slug) if (path / "SKILL.md").is_file()), None)
+                if found is None:
+                    return None
+                source = {"kind": "local", "input": str(found), "localPath": str(found)}
+            elif parsed.get("gitUrl"):
+                path = safe_rel_path(entry.get("skillPath"))
+                ref = entry.get("ref") or "HEAD"
+                if path.name != "SKILL.md" or not re.fullmatch(r"\w[\w./-]*", ref):
+                    return None
+                subdir = "" if path.parent.as_posix() == "." else path.parent.as_posix()
+                shorthand = f"{parsed['owner']}/{parsed['repo']}" if parsed["kind"] == "github" else parsed["gitUrl"]
+                source = {
+                    "kind": parsed["kind"],
+                    "input": f"{shorthand}/{subdir}" if subdir and parsed["kind"] == "github" else shorthand,
+                    "gitUrl": parsed["gitUrl"], "ref": ref, "subdir": subdir,
+                }
+            else:
+                return None
+            untouched = matches_cli_hash(folder, recorded)
+        except (SkillsError, OSError, TypeError):
+            return None
+        # A copy that is not what the CLI installed counts as edited, so its first update asks.
+        return {**source, "installedDigest": store_copy["digest"] if untouched else f"cli:{recorded or 'unknown'}"}
+
     def check_updates(self, *, slug: str | None = None, allow_network: bool = True) -> dict:
         if slug is not None:
             slug = validate_slug(slug)
         state = self._read_state_unlocked()
-        candidates: list[tuple[str, dict, str | None, str | None]] = []
+        installs = self._cli_installs()
+        candidates: list[tuple[str, dict, dict, str | None]] = []
         for s_slug, record in state["skills"].items():
             if slug is not None and s_slug != slug:
                 continue
-            src = record.get("source") or {}
-            if not (src.get("gitUrl") or src.get("rawUrl") or src.get("localPath")):
-                continue
+            saved = dict(record.get("source") or {})
             store_insp = inspect_skill_dir(self.store_dir / s_slug)
-            store_digest = store_insp["digest"] if store_insp else None
-            baseline_digest = src.get("installedDigest") or store_digest
-            candidates.append((s_slug, dict(src), baseline_digest, store_digest))
+            src = saved
+            # "adopted" is a skill Orc took in without knowing its source; one the user cleared is "created".
+            if saved.get("kind") == "adopted" and not has_upstream(saved) and record.get("scope") != "project" \
+                    and s_slug in installs and store_insp:
+                src = {**saved, **(self._cli_source(s_slug, installs[s_slug], store_insp) or {})}
+            if has_upstream(src):
+                candidates.append((s_slug, saved, src, store_insp["digest"] if store_insp else None))
 
-        probed_results: dict[str, tuple[dict, dict]] = {}
-        errors: list[str] = []
-        for s_slug, src, baseline_digest, store_digest in candidates:
+        def probe(candidate: tuple[str, dict, dict, str | None]) -> tuple[dict, str | None]:
+            s_slug, _saved, src, store_digest = candidate
             try:
-                updated_src = self._probe_single_source(
+                return self._probe_single_source(
                     s_slug,
                     src,
-                    baseline_digest,
+                    src.get("installedDigest") or store_digest,
                     current_store_digest=store_digest,
                     allow_network=allow_network,
-                )
-                probed_results[s_slug] = (src, updated_src)
+                ), None
             except (SkillsError, OSError) as exc:
-                errors.append(f"{s_slug}: {exc}")
-                probed_results[s_slug] = (src, dict(src, lastCheckedAt=utc_now(), checkError=str(exc)))
+                return dict(src, lastCheckedAt=utc_now(), checkError=str(exc)), f"{s_slug}: {exc}"
+
+        # Each probe waits on the network and writes nothing, so they run side by side.
+        with ThreadPoolExecutor(max_workers=UPDATE_PROBES_AT_ONCE) as pool:
+            probed = list(pool.map(probe, candidates))
+        probed_results = {found[0]: (found[1], updated) for found, (updated, _error) in zip(candidates, probed)}
+        errors = [error for _updated, error in probed if error]
 
         with self._lock() as locked:
             now = utc_now()
@@ -3454,10 +3789,13 @@ class Store:
         *,
         commit: str | None = None,
         expected_revision: int | None = None,
+        before_write: Callable[[], None] | None = None,
     ) -> dict:
         with self._lock(expected_revision) as locked:
             if slug not in locked["skills"]:
                 raise not_found(f"Skill {slug} was removed while updating.")
+            if before_write:
+                before_write()
             insp = self._stage_into_store(slug, stage_dir)
             now = utc_now()
             rec = locked["skills"][slug]
@@ -3484,8 +3822,13 @@ class Store:
             self._save_state_unlocked(locked)
         return self.snapshot()
 
-    def update_skill(self, slug: str, *, allow_network: bool = True, expected_revision: int | None = None) -> dict:
+    def update_skill(
+        self, slug: str, *, allow_network: bool = True, expected_revision: int | None = None,
+        before_write: Callable[[], None] | None = None,
+    ) -> dict:
+        """Put the source's version in the store. before_write runs once it is read and about to replace the old one."""
         slug = validate_slug(slug)
+        write = functools.partial(self._commit_updated_skill, expected_revision=expected_revision, before_write=before_write)
         state = self._read_state_unlocked()
         record = state["skills"].get(slug)
         if record is None:
@@ -3494,7 +3837,7 @@ class Store:
 
         if src.get("gitUrl"):
             git_url = src["gitUrl"]
-            if not allow_network and not git_url.startswith("file://"):
+            if not reachable(src, allow_network):
                 raise SkillsError("Network updates are disabled in this preview.", 403, "network_disabled")
             ref = src.get("ref") or "HEAD"
             is_pinned = bool(src.get("pinnedRef") or (ref != "HEAD" and re.fullmatch(r"[0-9a-fA-F]{40}", ref)))
@@ -3521,7 +3864,7 @@ class Store:
                 self._extract_git_archive(clone_dir, tree_spec, extracted)
                 if not (extracted / "SKILL.md").is_file():
                     raise SkillsError("Upstream skill no longer contains SKILL.md.", 400, "upstream_missing_skill")
-                return self._commit_updated_skill(slug, extracted, src, commit=commit, expected_revision=expected_revision)
+                return write(slug, extracted, src, commit=commit)
 
         if src.get("rawUrl"):
             if not allow_network:
@@ -3531,7 +3874,7 @@ class Store:
             with tempfile.TemporaryDirectory(prefix="orc-skill-urlupd-") as tmp_str:
                 stage = Path(tmp_str)
                 (stage / "SKILL.md").write_text(ensure_skill_markdown(text, slug), encoding="utf-8")
-                return self._commit_updated_skill(slug, stage, src, expected_revision=expected_revision)
+                return write(slug, stage, src)
 
         if src.get("localPath"):
             local_p = Path(src["localPath"])
@@ -3545,7 +3888,7 @@ class Store:
                     (stage / "SKILL.md").write_text(ensure_skill_markdown(text, slug), encoding="utf-8")
                 else:
                     copy_skill_tree(local_p, stage)
-                return self._commit_updated_skill(slug, stage, src, expected_revision=expected_revision)
+                return write(slug, stage, src)
 
         raise invalid(f"{slug} does not have an upstream Git or URL source to update from.")
 

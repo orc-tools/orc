@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 106">
+  <defs>
+    <linearGradient id="stone" x2="0" y2="1">
+      <stop stop-color="#071626"/><stop offset=".14" stop-color="#19304a"/>
+      <stop offset=".5" stop-color="#162e43"/><stop offset="1" stop-color="#0b2035"/>
+    </linearGradient>
+    <pattern id="brick" width="48" height="16" patternUnits="userSpaceOnUse">
+      <path d="M0 0h48M0 8h48M17 0v8m21-8v8M6 8v8m19-8v8m21-8v8" stroke="#0c2236" fill="none"/>
+      <path d="M18 1h19m-11 8h18" stroke="#937961" opacity=".55"/>
+      <path fill="#587791" opacity=".22" d="M0 0h16v7H0zm7 9h17v6H7z"/>
+    </pattern>
+    <pattern id="sleepers" width="9" height="9" patternUnits="userSpaceOnUse">
+      <path d="M1 3h5v4H1z" fill="#816450"/>
+    </pattern>
+    <path id="pier" d="M0 8h180v98h-22v-9a68 68 0 0 0-136 0v9H0z"/>
+  </defs>
+  <path d="M9 100A78 78 0 0 1 164 99v7h-17V95A63 63 0 0 0 21 95v11H9z" fill="#071523"/>
+  <use href="#pier" fill="url(#stone)"/>
+  <use href="#pier" fill="url(#brick)"/>
+  <path d="M17 106v-9a73 73 0 0 1 146 0v9" stroke="#273f52" stroke-width="10" fill="none"/>
+  <path d="M17 106v-9a73 73 0 0 1 146 0v9" stroke="#10243a" stroke-width="11" stroke-dasharray="1.3 9.9" fill="none"/>
+  <path d="M22 106v-9a68 68 0 0 1 136 0v9" stroke="#bd8757" stroke-opacity=".58" fill="none"/>
+  <path d="M83 18h14l-3 16h-8zM0 13h6v93H0zm180 0h-6v93h6z" fill="#11273b" stroke="#745749"/>
+  <path d="M0 0h180v17H0z" fill="#0a1725"/>
+  <path d="M0 0h180v7H0z" fill="url(#sleepers)"/>
+  <path d="M0 1h180M0 8h180" stroke="#ae8052" stroke-width="1.8"/>
+  <path d="M0 10h180M0 14h180" stroke="#314154" stroke-width="2"/>
+</svg>

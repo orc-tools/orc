@@ -15,7 +15,7 @@ function mcpFrame(runId) {
   return { element: frame };
 }
 
-export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCutouts, isActive = () => true }) {
+export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, updateCutouts, isActive = () => true }) {
   const ac = new AbortController();
   const { signal } = ac;
   const qa = { id: 'qa', label: 'QA step' };
@@ -102,7 +102,8 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
       onClose(item);
       group.remove();
       place(lastToolbar);
-      if (strip.hidden && data()?.reproduction) document.querySelector('[data-copy="open"], [data-copy="reopen"]')?.focus();
+      if (strip.hidden && data()?.reproduction?.paired && item.returnTo) return;
+      if (strip.hidden && data()?.reproduction) document.querySelector('[data-copy="watch"], [data-copy="comparison"]')?.focus();
       else (strip.hidden ? trigger : active.button).focus();
     };
     closeBtn.onclick = closeTab;
@@ -123,7 +124,9 @@ export function createToolTabs({ pane, runId, data, onSelect, onClose, updateCut
     strip.hidden = items.size === 1;
     if (data()?.reproduction) return;
     const parent = strip.hidden ? toolbar : strip;
-    if (parent && picker.parentNode !== parent) parent.insertBefore(picker, parent.querySelector('[data-act="open-external"]'));
+    if (!parent) return;
+    if (peek && peek.parentNode !== parent) parent.prepend(peek);
+    if (picker.parentNode !== parent) parent.insertBefore(picker, parent.querySelector('[data-act="open-external"]'));
   }
   addButton(qa);
   trigger.onclick = () => toggle(choices.hidden);

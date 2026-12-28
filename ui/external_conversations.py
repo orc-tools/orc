@@ -192,6 +192,13 @@ class _Conversation:
             self.say("interrupt", "Interrupted")
         self.say("turn-end")
 
+    def rest_as(self, meta, status):
+        """What the run shows once its turn is over."""
+        meta["externalRun"] = dict(meta["externalRun"], status=status)
+        # A cancelled run keeps that status while its agent winds down.
+        if status == "failed" and meta.get("status") == "running":
+            meta.update(phase="done", status="failed")
+
     def finish(self, operation, result, message=None):
         run_id = self.directory.name
         with self.host["mutation_lock"](run_id), self.lock:
@@ -230,10 +237,9 @@ class _Conversation:
                 changed = self.rename(meta, result.get("title", ""))
                 if over:
                     changed = True
-                    meta["externalRun"] = dict(external, status="failed" if self.failed else "idle")
-                    # A cancelled run keeps that status while its agent winds down.
-                    if self.failed and meta.get("status") == "running":
-                        meta.update(phase="done", status="failed")
+                    # On record first, so a restart in between has no turn to resume.
+                    self.record["rest"] = "failed" if self.failed else "idle"
+                    self.rest_as(meta, self.record["rest"])
                 self.save()
                 if changed and not self.host["write_meta"](run_id, meta):
                     raise OSError("Could not save the agent’s update.")
@@ -250,6 +256,9 @@ class _Conversation:
         result = {}
         try:
             returned = runner(operation, request)
+            if operation == "close":
+                with self.lock:
+                    self.record.pop("open", None)
             if operation in TURNS:
                 result = external_runs.checked(returned, ("working", "idle", "failed"))
         except Exception as error:
@@ -289,7 +298,7 @@ def dispatch(directory, operation, *, text=None, **host):
         "message": status in ("working", "idle"),
         "resume": working and not current,
         "stop": working and bool(current and current.turns) and not current.stopping,
-        "close": status in ("working", "idle"),
+        "close": status in ("working", "idle", "failed"),
     }[operation]
     if (not ready or meta.get("route") != external_runs.ROUTE
             or operation != "close" and meta.get("status") != "running"):
@@ -321,6 +330,12 @@ def dispatch(directory, operation, *, text=None, **host):
             if operation == "message":
                 raise ValueError("Another copy of Orc has this chat open. Try again in a moment.")
             return False
+        if operation == "resume" and record.get("rest"):
+            try:
+                current.rest_as(meta, record["rest"])
+                return bool(host["write_meta"](run_id, meta))
+            finally:
+                current.handle.close()
         if record["sending"]:
             current.say("assistant", external_runs.unconfirmed(label, "your last message"))
             record["sending"].clear()
@@ -349,12 +364,18 @@ def dispatch(directory, operation, *, text=None, **host):
         _LIVE[key] = current
         current.calls += 1
         current.turns += operation in TURNS
+        if operation in ("start", "message"):
+            # The agent holds this chat from here until it is told to close.
+            current.record["open"] = True
         try:
-            current.save()
             if operation == "message" and not working:
+                # Until the record has the message, the turn before it still rests.
                 meta["externalRun"] = dict(external, status="working")
                 if not host["write_meta"](run_id, meta):
                     raise OSError("Could not save the message.")
+            if operation in TURNS:
+                current.record.pop("rest", None)
+            current.save()
         except OSError:
             current.finish(operation, {}, message)
             raise

@@ -226,6 +226,9 @@ class Sync:
 
     def forget(self, slug):
         """A synced vault is about to be deleted here: delete it everywhere."""
+        # A pass holds the lock while it waits for the Worker, and one that never synced has nothing to wait for.
+        if not self._vault(slug)["enabled"]:
+            return
         with self.lock:
             state, glob = self._vault(slug), self._global()
             if not state["enabled"]:

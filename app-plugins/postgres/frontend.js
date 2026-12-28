@@ -47,7 +47,8 @@ export async function activate({ signal, base, commands, view }) {
   button.dataset.caption = 'Postgres';
   button.setAttribute('size', 'compact');
   button.innerHTML = DATABASE_ICON;
-  if ($('servers-btn')) $('servers-btn').after(button);
+  const anchor = $('calendar-btn') || $('evals-btn') || $('stats-btn');
+  if (anchor) anchor.after(button);
   else if ($('sidebar-more')) $('sidebar-more').before(button);
   else $('sidebar-footer')?.append(button);
 

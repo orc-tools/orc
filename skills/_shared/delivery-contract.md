@@ -33,8 +33,14 @@ locally, commits them, writes `pr-comments.mdx`, and records:
 ```json
 {"prFeedback": {"state": "awaiting-answers | awaiting-push | pushed", "commit": "<sha>", "verification": "<result>",
   "repliesFile": "pr-replies.json", "replies": {"<card>": {"id": 0, "url": "<url>", "postedAt": "<iso>"}},
-  "repliesPostedAt": "<iso>", "reviewRequest": {"commit": "<sha>", "at": "<iso>"}}}
+  "repliesPostedAt": "<iso>", "reviewRequest": {"commit": "<sha>", "at": "<iso>"},
+  "carried": {"state": "awaiting-push | pushed", "commit": "<sha>", "repliesFile": "pr-replies.json"}}}
 ```
+
+`carried` is there only while new comments join a round that still waits for
+its push or its replies: what that push owes, restored if the pass does not
+finish. Each `replies` record holds its `round`, since rounds number their
+cards from 1.
 
 `reviewRequest` is written by `orc-pr --request-review` (Push everything &
 re-review): `at` once the review bot was asked about that commit, or `error`
@@ -60,6 +66,7 @@ GitHub, and a reply to a person waits for consent that names the replies. A
 push with no round on record follows the same setting (`orc-pr`, **Push with no
 review round**).
 **Push comments** consent sends the replies a pushed round has not posted yet.
+**Post reply** consent, under one reply, sends that reply alone.
 An answer or note given in the round's Answer mode questions is never push or
 reply consent, whatever it says.
 Nothing resolves a thread the push did not fix,

@@ -621,13 +621,17 @@ class WisprLink:
         now = self.clock()
         return not (isinstance(last_epoch, (int, float)) and (now - float(last_epoch)) < INDEX_TTL)
 
-    def sync_due(self, *, allow_network: bool = True) -> bool:
-        with self._lock:
-            return self._sync_due_unlocked(self._meta(), allow_network=allow_network)
-
     def connected(self) -> bool:
         with self._lock:
             return self._connected_unlocked(self._meta())
+
+    def works(self) -> bool:
+        """Whether the sign-in works now. One that ran out is renewed first,
+        so this can wait on Wispr Flow."""
+        try:
+            return bool(self._token())
+        except WisprError:
+            return False
 
     def status(self, *, can_manage: bool = True, allow_network: bool = True, redirect_uri: str | None = None) -> dict:
         with self._lock:

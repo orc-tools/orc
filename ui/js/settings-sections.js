@@ -27,16 +27,7 @@ const ICONS = {
   phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   laptop: '<rect x="4.5" y="4.5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/>',
   sync: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M18.4 9.5A7 7 0 0 0 6 8.2M5.6 14.5A7 7 0 0 0 18 15.8"/>',
-  compose: '<path d="M12 20h8"/><path d="M15.5 4.6a2 2 0 0 1 2.9 2.9L8 18l-4 1 1-4Z"/>',
-  storage: '<ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>',
-  update: '<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/>',
-  import: '<path d="M4 12h11m-4-4 4 4-4 4"/><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/>',
   agent: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="M12 7V3H9M8 13v2m8-2v2"/>',
-  browser: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18M6.5 6.8h.1M9 6.8h.1"/>',
-  record: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 11 6-3.5v9l-6-3.5"/>',
-  cost: '<circle cx="12" cy="12" r="8.5"/><path d="M14.7 9.2A3 3 0 0 0 12 7.8c-1.6 0-2.7.8-2.7 2s1 1.8 2.7 2.1 2.8.9 2.8 2.2-1.2 2.1-2.8 2.1a3.1 3.1 0 0 1-2.9-1.6M12 6.2v11.6"/>',
-  keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.1M10 10h.1M14 10h.1M17.5 10h.1M8 14h8"/>',
-  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>',
   motion: '<path d="M4 7h11M4 12h7M4 17h9"/><path d="m16 9 5 3.5-5 3.5Z"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5c0-2.2-4-4-9-4Z"/><path d="M7.5 10.5h.1M10.5 7.5h.1M15 7.5h.1"/>',
   plug: '<path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0ZM12 17v4"/>',
@@ -86,6 +77,99 @@ export function settingsRowHtml(label, control, { hint = '', hintId = '', contro
       </div>
       <div class="settings-row-control settings-field${controlClass ? ` ${controlClass}` : ''}">${control}</div>
     </div>`;
+}
+
+// Folds left open, by id, so a redraw of the page brings them back as they
+// were. Leaving Settings forgets them (hideSettings).
+const openFolds = new Set();
+// Rows closed by hand since the page was linked to, which a redraw must not
+// open again on the strength of the address alone.
+const closedFolds = new Set();
+export const settingsFoldClosed = id => closedFolds.has(id);
+export function forgetSettingsFolds() {
+  openFolds.clear();
+  closedFolds.clear();
+}
+globalThis.window?.addEventListener?.('hashchange', () => closedFolds.clear(), true);
+
+// `toggle` does not bubble, so one listener catches it on the way down.
+globalThis.document?.addEventListener?.('toggle', event => {
+  const fold = event.target;
+  if (!fold.matches?.('orc-accordion.settings-fold')) return;
+  const id = fold.dataset.fold;
+  if (fold.open) {
+    openFolds.add(id);
+    closedFolds.delete(id);
+  } else {
+    openFolds.delete(id);
+    closedFolds.add(id);
+  }
+}, true);
+
+// Closing a row near the foot of the page can leave the page too short for
+// where it is scrolled, and the browser then moves the row away from the
+// pointer. The panel keeps just enough height for that place, and gives it up
+// as the page is scrolled back.
+let heldHeight = null;
+function holdScrollPlace(fold) {
+  const view = document.getElementById('settings-view');
+  const panel = fold.closest('.settings-panel');
+  if (!view || !panel) return;
+  heldHeight?.abort();
+  heldHeight = new AbortController();
+  const { signal } = heldHeight;
+  // The height these are measured in is rounded, so a held page needs a little
+  // more: a pixel short, the browser would scroll it, and each scroll would
+  // give up another pixel.
+  const around = view.scrollHeight - panel.offsetHeight - view.clientHeight - 2;
+  let place = view.scrollTop;
+  const hold = () => { panel.style.minHeight = `${Math.max(0, Math.ceil(place) - around)}px`; };
+  hold();
+  view.addEventListener('scroll', () => {
+    if (view.scrollTop >= place) return;
+    place = view.scrollTop;
+    hold();
+  }, { signal, passive: true });
+}
+globalThis.document?.addEventListener?.('click', event => {
+  const fold = event.target.closest?.('orc-accordion.settings-fold[open]');
+  if (fold && event.composedPath().some(node => node.part?.contains('summary'))) holdScrollPlace(fold);
+}, true);
+
+// A row that opens in place: its name on the left, what it is set to on the
+// right, and the settings it holds under it. Find in page cannot see inside a
+// closed one, so the row has to say its value. `id` is also the address a deep
+// link uses (revealSettingsAnchor). `value` is HTML; paint a later one with
+// setSettingsFoldValue. `hint` is a line under the name, and `open` is for a
+// page that keeps its own record of what is open.
+export function settingsFoldHtml(id, label, value, body, { attrs = '', hint = '', className = '', open = openFolds.has(id) } = {}) {
+  return `<orc-accordion class="settings-fold${className ? ` ${className}` : ''}" data-fold="${esc(id)}" data-settings-anchor="${esc(id)}"${open ? ' open' : ''}${attrs}>
+      <span class="settings-fold-summary" slot="summary"><span class="settings-fold-text"><span class="settings-fold-name">${esc(label)}</span>${hint ? ` <span class="settings-fold-hint">${esc(hint)}</span>` : ''}</span> <span class="settings-fold-value">${value}</span></span>
+      ${body}
+    </orc-accordion>`;
+}
+
+export function setSettingsFoldValue(id, html) {
+  const host = document.querySelector(`.settings-fold[data-fold="${id}"] .settings-fold-value`);
+  if (host && host.innerHTML !== html) host.innerHTML = html;
+}
+
+// A choice of two or three on one row, with one hint: the picked option's own,
+// or `hint` (HTML) when the same words hold for all of them.
+export function settingsChoiceHtml(id, label, value, options, { hint = '' } = {}) {
+  const picked = options.find(option => option.value === value) || options[0];
+  return settingsRowHtml(label, `<orc-segmented id="set-${id}" label="${esc(label)}" aria-describedby="hint-${id}" value="${esc(value)}">
+        ${options.map(option => `<button type="button" value="${esc(option.value)}">${esc(option.label)}</button>`).join('')}
+      </orc-segmented>`, { hint: hint || esc(picked.hint), hintId: `hint-${id}` });
+}
+
+// Puts that hint on the option in use, for a caller that sets the choice itself.
+export function paintSettingsChoice(id, options) {
+  const picked = options.find(option => option.value === document.getElementById(`set-${id}`)?.value);
+  if (picked) document.getElementById(`hint-${id}`).textContent = picked.hint;
+}
+export function followSettingsChoice(id, options) {
+  document.getElementById(`set-${id}`)?.addEventListener('change', () => paintSettingsChoice(id, options));
 }
 
 const shown = node => node.getClientRects().length > 0;
@@ -144,6 +228,8 @@ export function mountSettingsSections(root, hrefOf) {
   root.dataset.sections = '1';
   for (const page of mounted) if (!page.root.isConnected) page.stop();
   const menu = root.querySelector('.settings-jump-menu');
+  const nav = menu.querySelector('nav');
+  const actions = scroller.querySelector('#settings-actions');
   const lists = [...root.querySelectorAll('[data-section-links]')];
   const gone = new AbortController();
   const { signal } = gone;
@@ -177,8 +263,23 @@ export function mountSettingsSections(root, hrefOf) {
     for (const section of sections) if (section.card.getBoundingClientRect().top <= line) current = section;
     return current?.id;
   };
+  // The sticky menu can open below the header or at the very top. Keep its
+  // own list scrollable down to the last link, clear of a growing save bar.
+  const fitMenu = (makeRoom = false) => {
+    if (!menu.open || !menu.offsetHeight) return;
+    const view = scroller.getBoundingClientRect();
+    const bottom = view.bottom - (actions?.offsetHeight || 0);
+    const room = bottom - nav.getBoundingClientRect().top - 8;
+    // In landscape even one link may not fit. Move up only on open or
+    // resize, never against a scroll, and stop when the menu pins.
+    const minRoom = 3 * 44;
+    const lift = makeRoom && room < minRoom ? Math.min(minRoom - room, menu.getBoundingClientRect().top - view.top) : 0;
+    if (lift > 0) scroller.scrollTop += lift;
+    nav.style.maxHeight = `${Math.max(0, room + lift)}px`;
+  };
   const sync = () => {
     if (!sections.length) return;
+    fitMenu();
     const id = picked && sections.some(section => section.id === picked) ? picked : reading();
     if (id !== lit) light(id);
   };
@@ -192,7 +293,14 @@ export function mountSettingsSections(root, hrefOf) {
       painted = html;
       const focused = root.contains(document.activeElement) ? document.activeElement.closest('[data-section-link]') : null;
       const list = focused?.closest('[data-section-links]');
-      for (const node of lists) node.innerHTML = html;
+      // WebKit resets the list to the top even if just a status dot changed.
+      for (const node of lists) {
+        const pane = node.parentElement;
+        const top = pane.scrollTop;
+        const atEnd = top > 0 && pane.scrollHeight - pane.clientHeight - top < 1;
+        node.innerHTML = html;
+        if (top) pane.scrollTop = atEnd ? pane.scrollHeight : top;
+      }
       lit = null;
       if (focused) [...list.children].find(node => node.dataset.sectionLink === focused.dataset.sectionLink)?.focus({ preventScroll: true });
     }
@@ -230,6 +338,7 @@ export function mountSettingsSections(root, hrefOf) {
   const land = () => sectionTop(held).scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
   const sized = new ResizeObserver(() => {
     if (held) land();
+    fitMenu(true);
     schedule(true);
   });
   sized.observe(main);
@@ -280,6 +389,15 @@ export function mountSettingsSections(root, hrefOf) {
     draw();
     const section = sections.find(item => item.card.contains(event.target));
     if (section) pick(section.id);
+  }, { signal });
+  menu.addEventListener('toggle', () => {
+    if (menu.open) {
+      sized.observe(scroller);
+      if (actions) sized.observe(actions);
+    } else {
+      sized.unobserve(scroller);
+      if (actions) sized.unobserve(actions);
+    }
   }, { signal });
   menu.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !menu.open) return;

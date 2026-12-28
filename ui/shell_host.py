@@ -48,10 +48,10 @@ def set_size(fd: int, cols: int, rows: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
-def stop_process(proc: subprocess.Popen) -> None:
+def stop_process(proc: subprocess.Popen, sig: int = signal.SIGTERM) -> None:
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, sig)
         except OSError:
             pass
     try:
@@ -310,7 +310,9 @@ class HostedShell:
                 return
             self.closed = True
         try:
-            stop_process(self.proc)
+            # An interactive shell ignores SIGTERM. A hangup has it save its
+            # history, end its jobs and exit, as closing any terminal does.
+            stop_process(self.proc, signal.SIGHUP)
         finally:
             with self.lock:
                 self._close_master()
@@ -730,7 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 1 or not args[0]:
         print("usage: shell_host.py <socket-path>", file=sys.stderr)
         return 2
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # Shells inherit an ignored signal but not a handler. One that ignored
+    # SIGHUP would leave its commands running after its tab closed.
+    signal.signal(signal.SIGHUP, lambda _signum, _frame: None)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     server = ShellHostServer(args[0])
 

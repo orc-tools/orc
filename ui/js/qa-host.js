@@ -10,19 +10,14 @@ const QA_STYLES = ['/qa-window.css', '/qa-director.css', '/qa-inspector.css'];
 let session = null;     // { runId, node, controller, info }
 let returnPoint = null; // { hash, backLabel, scrolls, sidebarCollapsed, activeEl, title }
 let openingSeq = 0;
+let guide = null;
+let guideSize = null;
 
 const hostEl = () => document.getElementById('qa-shell-host');
 const mainEl = () => document.querySelector('main');
 
-export const isQaHostOpen = () => document.documentElement.hasAttribute('data-qa-open');
+export const isQaHostOpen = () => !!guide || document.documentElement.hasAttribute('data-qa-open');
 export const activeQaSession = () => (session ? { ...(session.info || { runId: session.runId }), runId: session.runId } : null);
-
-function emitSessionChange() {
-  const detail = activeQaSession();
-  try {
-    document.dispatchEvent(new CustomEvent('orc:qa-session-change', { detail }));
-  } catch {}
-}
 
 function labelForHash(hash) {
   const clean = String(hash || '').replace(/^#/, '');
@@ -31,7 +26,9 @@ function labelForHash(hash) {
     return 'Back to Settings';
   }
   if (clean === 'stats' || clean.startsWith('stats/') || clean === 'timings') return 'Back to Activity';
-  if (clean === 'servers' || clean.startsWith('servers/')) return 'Back to Servers';
+  if (clean === 'ready' || clean.startsWith('ready/')) return 'Back to Ready to ship';
+  if (clean === 'run-gallery' || clean.startsWith('run-gallery/')) return 'Back to Gallery';
+  if (clean === 'servers' || clean.startsWith('servers/')) return 'Back to server logs';
   if (clean === 'qa' || clean.startsWith('qa/')) return 'Back to QA';
   if (clean === 'new' || clean.startsWith('new/')) return 'Back to home';
   return 'Back to run';
@@ -39,7 +36,7 @@ function labelForHash(hash) {
 
 function captureReturnPoint() {
   const scrolls = new Map();
-  for (const selector of ['#content-shell', '#content', '#list', '#settings-view', '#stats-view', '#servers-view']) {
+  for (const selector of ['#content-shell', '#content', '#list', '#settings-view', '#stats-view', '#ready-view', '#run-gallery-view .rg-body', '#servers-view']) {
     const el = document.querySelector(selector);
     if (el) scrolls.set(selector, el.scrollTop);
   }
@@ -106,23 +103,47 @@ function confirmDiscard(title, message, confirmLabel) {
   });
 }
 
-function enterShellUi(host) {
-  const main = mainEl();
-  document.documentElement.setAttribute('data-qa-open', '');
+// Moving the host into a tab would reload its iframe whenever Orc changes
+// tabs. Fit it over just the guide instead. The rest of the run stays usable.
+function enterShellUi(host, tab) {
   host.hidden = false;
   host.removeAttribute('inert');
-  if (main) main.setAttribute('inert', '');
+  if (tab) {
+    guide = tab;
+    guide.setAttribute('inert', '');
+    host.setAttribute('data-in-guide', '');
+    const fit = () => {
+      if (tab !== guide) return;
+      const { left, top, width, height } = tab.getBoundingClientRect();
+      if (!width || !height) return hideEmbeddedQa({ restoreFocus: false, restoreHash: false });
+      Object.assign(host.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+      session?.controller?.syncViewport();
+    };
+    guideSize = new ResizeObserver(fit);
+    guideSize.observe(tab);
+    fit();
+    return;
+  }
+  document.documentElement.setAttribute('data-qa-open', '');
+  mainEl()?.setAttribute('inert', '');
   window.dispatchEvent(new CustomEvent('orc:qa-visibility', { detail: { open: true } }));
 }
 
 function leaveShellUi(host) {
-  const main = mainEl();
-  document.documentElement.removeAttribute('data-qa-open');
   if (host) {
     host.hidden = true;
     host.setAttribute('inert', '');
   }
-  if (main) main.removeAttribute('inert');
+  if (guide) {
+    guideSize.disconnect();
+    guide.removeAttribute('inert');
+    guide = guideSize = null;
+    host.removeAttribute('data-in-guide');
+    host.removeAttribute('style');
+    return;
+  }
+  document.documentElement.removeAttribute('data-qa-open');
+  mainEl()?.removeAttribute('inert');
   window.dispatchEvent(new CustomEvent('orc:qa-visibility', { detail: { open: false } }));
 }
 
@@ -156,15 +177,15 @@ function disposeSessionNow() {
   session = null;
   try { current.controller.dispose(); } catch {}
   current.node.remove();
-  emitSessionChange();
 }
 
 // `beside` puts one page of the app beside something else in the steps' place,
 // as the Design tab does with Figma (setBeside in qa-window.js). An ordinary
 // opening has none and brings the steps back.
-export async function openEmbeddedQa(runId, { step = null, tool = null, preserveReturn = false, beside = null } = {}) {
+export async function openEmbeddedQa(runId, { step = null, tool = null, preserveReturn = false, beside = null, guide: tab = null } = {}) {
   const host = hostEl();
   if (!host || !runId) return false;
+  if (guide) hideEmbeddedQa({ restoreFocus: false, restoreHash: false });
 
   if (!preserveReturn && !isQaHostOpen()) {
     returnPoint = captureReturnPoint();
@@ -191,20 +212,22 @@ export async function openEmbeddedQa(runId, { step = null, tool = null, preserve
   }
 
   const mine = ++openingSeq;
-  const backLabel = returnPoint?.backLabel || 'Back to run';
+  const backLabel = tab ? 'Back to guide' : returnPoint?.backLabel || 'Back to run';
+  if (tab && !tab.getClientRects().length) return false;
 
   // Resume existing session for this run without discarding state.
   if (session && session.runId === runId) {
-    enterShellUi(host);
+    if (tab && step === session.info.stepId) step = null;
+    enterShellUi(host, tab);
     session.controller.show({ step, tool, backLabel, beside });
-    emitSessionChange();
+    if (tab) host.querySelector('.qa-shell-back')?.focus({ preventScroll: true });
     return true;
   }
 
   await loadStyles(QA_STYLES).catch(() => {});
   const { mountQaWindow } = await import('./qa-window.js');
-  if (mine !== openingSeq) return false;
-  enterShellUi(host);
+  if (mine !== openingSeq || (tab && !tab.getClientRects().length)) return false;
+  enterShellUi(host, tab);
 
   const dom = createSessionDOM(runId);
   host.replaceChildren(dom.node);
@@ -233,13 +256,12 @@ export async function openEmbeddedQa(runId, { step = null, tool = null, preserve
     onStateChange: info => {
       if (session !== entry) return;
       entry.info = info;
-      emitSessionChange();
+      guide?.onLiveStep(info.stepId);
     },
     onTitleChange: title => {
-      if (isQaHostOpen() && session === entry) document.title = title;
+      if (!guide && isQaHostOpen() && session === entry) document.title = title;
     },
   });
-  emitSessionChange();
   requestAnimationFrame(() => {
     if (isQaHostOpen() && session === entry) {
       dom.head.querySelector('.qa-shell-back')?.focus({ preventScroll: true });
@@ -252,17 +274,19 @@ export function hideEmbeddedQa({ restoreFocus = true, restoreHash = true, refres
   const host = hostEl();
   openingSeq++;
   if (!isQaHostOpen()) return;
+  const tab = guide;
   session?.controller?.hide?.();
   leaveShellUi(host);
   const saved = returnPoint;
   returnPoint = null;
-  if (restoreHash || restoreFocus) {
+  if (tab) {
+    if (restoreFocus) tab.querySelector('[data-launch]')?.focus({ preventScroll: true });
+  } else if (restoreHash || restoreFocus) {
     restoreReturnPoint(saved, { restoreFocus, restoreHash });
   }
-  emitSessionChange();
-  if (refreshRun && session?.runId) {
+  if (refreshRun && (session?.runId || tab)) {
     try {
-      document.dispatchEvent(new CustomEvent('orc:qa-refresh', { detail: { runId: session.runId } }));
+      document.dispatchEvent(new CustomEvent('orc:qa-refresh', { detail: { runId: session?.runId } }));
     } catch {}
   }
 }

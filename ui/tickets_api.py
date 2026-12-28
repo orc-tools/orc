@@ -13,8 +13,12 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
+import connect_files
+import orc_crypto
 import staged_images
 import stat_cache
+
+TICKET_DOMAIN = "sticky-notes:ticket"
 
 
 # Ordered: this is also the order the tickets view groups them in.
@@ -230,14 +234,119 @@ def ticket_excerpt(body):
 
 
 class Service:
-    def __init__(self, *, root, run_meta, copy_images, read_json, write_json, launch):
+    def __init__(self, *, root, run_meta, copy_images, read_json, write_json, launch,
+                 encryption_key=lambda: None, plugin_files=lambda: None, on_sync_changed=lambda: None):
         self.root = root
         self.run_meta = run_meta
         self.copy_images = copy_images
         self.read_json = read_json
         self.write_json = write_json
         self.launch = launch
+        self.encryption_key = encryption_key
+        self.plugin_files = plugin_files
+        self.on_sync_changed = on_sync_changed
         self.full_listing_validator = None
+
+    def _key(self):
+        return self.encryption_key() if callable(self.encryption_key) else None
+
+    def _notify_sync(self):
+        pf = self.plugin_files() if callable(self.plugin_files) else None
+        if pf is not None:
+            pf.notify_changed("sticky-notes")
+
+    def register_sync(self):
+        pf = self.plugin_files() if callable(self.plugin_files) else None
+        if pf is not None:
+            pf.register("sticky-notes", self)
+
+    def sync(self, client, state, base_dir):
+        root = self.root()
+        key = self._key()
+
+        def list_local():
+            found = []
+            for name in self.ticket_names():
+                found.append(name)
+            img_dir = self.ticket_image_dir()
+            if os.path.isdir(img_dir):
+                for name in sorted(os.listdir(img_dir)):
+                    if not name.startswith(".") and os.path.isfile(os.path.join(img_dir, name)):
+                        found.append("images/" + name)
+            return found
+
+        def read_local(rel):
+            if rel.startswith("images/"):
+                full = self.ticket_image_path(rel[len("images/"):])
+                if not full or not os.path.isfile(full):
+                    return None
+                try:
+                    with open(full, "rb") as handle:
+                        return handle.read()
+                except OSError:
+                    return None
+            if not rel.endswith(".md"):
+                return None
+            full = self.ticket_path(rel[:-3])
+            if not full or not os.path.isfile(full):
+                return None
+            try:
+                raw, _ = orc_crypto.read_maybe_encrypted_bytes(full, TICKET_DOMAIN, key)
+                return raw
+            except (OSError, orc_crypto.CryptoError):
+                return None
+
+        def write_local(rel, data):
+            if rel.startswith("images/"):
+                name = rel[len("images/"):]
+                if not name or name != os.path.basename(name) or name.startswith("."):
+                    return
+                img_dir = self.ticket_image_dir(create=True)
+                full = os.path.join(img_dir, name)
+                fd, tmp = tempfile.mkstemp(dir=img_dir, prefix=".img-", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.chmod(tmp, 0o600)
+                    os.replace(tmp, full)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+                    raise
+                return
+            if not rel.endswith(".md"):
+                return
+            full = self.ticket_path(rel[:-3])
+            if not full:
+                return
+            os.makedirs(root, mode=0o700, exist_ok=True)
+            orc_crypto.write_maybe_encrypted_bytes(full, data, TICKET_DOMAIN, key)
+
+        def delete_local(rel):
+            if rel.startswith("images/"):
+                full = self.ticket_image_path(rel[len("images/"):])
+            elif rel.endswith(".md"):
+                full = self.ticket_path(rel[:-3])
+            else:
+                full = None
+            if full:
+                with contextlib.suppress(OSError):
+                    os.unlink(full)
+
+        changed = connect_files.sync_file_tree(
+            client,
+            list_local=list_local,
+            read_local=read_local,
+            write_local=write_local,
+            delete_local=delete_local,
+            state=state,
+            base_dir=base_dir,
+        )
+        if changed and callable(self.on_sync_changed):
+            self.on_sync_changed()
+        return changed
 
     def ticket_path(self, ticket_id):
         """Absolute path for a ticket id, or None when the id is not one of ours."""
@@ -325,13 +434,23 @@ class Service:
         return None
 
     def read_ticket(self, ticket_id):
+        return self._read_ticket(ticket_id, self._key())
+
+    def _read_ticket(self, ticket_id, key, locked=None):
         path = self.ticket_path(ticket_id)
         if not path or not os.path.isfile(path):
             return None
         try:
-            with open(path, "r", encoding="utf-8") as handle:
-                text = handle.read()
-        except OSError:
+            raw, was_enc = orc_crypto.read_maybe_encrypted_bytes(path, TICKET_DOMAIN, key)
+            text = raw.decode("utf-8")
+            if key is not None and not was_enc:
+                with contextlib.suppress(OSError):
+                    orc_crypto.write_maybe_encrypted_bytes(path, raw, TICKET_DOMAIN, key)
+        except (orc_crypto.KeyMissingError, orc_crypto.KeyMismatchError):
+            if locked is not None:
+                locked.append(ticket_id + ".md")
+            return None
+        except (OSError, UnicodeDecodeError, orc_crypto.CryptoError):
             return None
         meta, body = parse_ticket(text, self.ticket_image_path)
         if meta is None or meta.get("id") != ticket_id:
@@ -352,22 +471,13 @@ class Service:
         if not path:
             return False
         body = ticket.get("body") or ""
-        encoded = format_ticket(ticket, body).encode()
+        encoded = format_ticket(ticket, body).encode("utf-8")
         try:
             os.makedirs(self.root(), mode=0o700, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(dir=self.root(), prefix=".ticket-", suffix=".tmp")
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, 0o600)
-            os.replace(temporary, path)
+            orc_crypto.write_maybe_encrypted_bytes(path, encoded, TICKET_DOMAIN, self._key())
+            self._notify_sync()
             return True
         except OSError:
-            try:
-                os.unlink(temporary)
-            except (OSError, UnboundLocalError):
-                pass
             return False
 
     def ticket_names(self):
@@ -377,13 +487,14 @@ class Service:
         except OSError:
             return []
 
-    def list_tickets(self, names=None):
+    def list_tickets(self, names=None, *, locked=None):
         """Every readable ticket, newest first. Unreadable files are reported, not hidden."""
         tickets, broken = [], []
         if names is None:
             names = self.ticket_names()
+        key = self._key() if names else None
         for name in names:
-            ticket = self.read_ticket(name[:-3])
+            ticket = self._read_ticket(name[:-3], key, locked)
             if ticket is None:
                 broken.append(name)
             else:
@@ -410,7 +521,8 @@ class Service:
     def tickets_listing(self, full=False, *, names=None, run_merged=None):
         """The /api/tickets payload. `full` adds bodies, which the sticky notes
         show whole; every other reader only needs the summary line."""
-        tickets, broken = self.list_tickets(names)
+        locked = []
+        tickets, broken = self.list_tickets(names, locked=locked)
         summaries = [self.ticket_summary(ticket, run_merged) for ticket in tickets]
         if full:
             for summary, ticket in zip(summaries, tickets):
@@ -421,6 +533,7 @@ class Service:
             # text the user wrote, and the view says so instead of quietly showing
             # a shorter list.
             "unreadable": broken,
+            **({"locked": locked} if locked else {}),
             "statuses": list(TICKET_STATUSES),
         }
 
@@ -448,7 +561,8 @@ class Service:
         listing = self.tickets_listing(full=True, names=names, run_merged=run_merged)
         body = json.dumps(listing).encode()
         etag = 'W/"%s"' % hashlib.sha256(body).hexdigest()
-        self.full_listing_validator = (etag, files, merged_runs)
+        # Key access can recover without any ticket file changing.
+        self.full_listing_validator = None if listing["unreadable"] else (etag, files, merged_runs)
         if requested == etag:
             return handler._respond(304, ctype="application/json", extra_headers={"ETag": etag})
         return handler._respond(200, body, "application/json", {"ETag": etag})
@@ -717,6 +831,7 @@ class Service:
         for name in images:
             with contextlib.suppress(OSError, TypeError):
                 os.unlink(self.ticket_image_path(name))
+        self._notify_sync()
         return handler.send_body(b'{"ok": true}', "application/json")
 
     def post_ticket_run(self, handler, ticket_id):

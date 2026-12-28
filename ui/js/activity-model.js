@@ -203,48 +203,56 @@ export function change(now, before) {
   return before > 0 ? Math.round((now / before - 1) * 100) : null;
 }
 
-// The four headline figures, each with its change on the period before and
-// its trend across the span in `buckets` equal slices.
-export function figures(rows, earlier, span, buckets = 14) {
-  const now = tally(rows);
-  const before = earlier ? tally(earlier) : null;
+// A span's rows in `buckets` equal slices, for a headline figure's trend.
+function trendRows(rows, span, buckets = 14) {
   const slices = Math.max(2, Math.min(buckets, span.days));
   const width = (span.end - span.start) / slices;
   const sliced = Array.from({ length: slices }, () => []);
   for (const row of rows) {
     sliced[Math.min(slices - 1, Math.max(0, Math.floor((row.day - span.start) / width)))].push(row);
   }
-  const trend = sliced.map(tally);
+  return sliced;
+}
+
+// The headline figures the runs give, each with its value in the period
+// before, its change on that and its trend across the span. costFigures gives
+// the fifth.
+export function figures(rows, earlier, span) {
+  const now = tally(rows);
+  const before = earlier ? tally(earlier) : null;
+  const trend = trendRows(rows, span).map(tally);
   return {
-    runs: { value: now.runs, change: before ? change(now.runs, before.runs) : null, trend: trend.map(item => item.runs) },
+    runs: { value: now.runs, before: before?.runs ?? null, change: before ? change(now.runs, before.runs) : null, trend: trend.map(item => item.runs) },
     finished: {
       value: now.finished,
       share: now.finishedShare,
+      before: before?.finishedShare ?? null,
       // Points of share, not percent of a percent.
       change: before && before.runs ? Math.round((now.finishedShare - before.finishedShare) * 100) : null,
       trend: trend.map(item => item.finished),
     },
     agentTime: {
-      value: now.agentSeconds, timed: now.timed,
+      value: now.agentSeconds, timed: now.timed, before: before?.agentSeconds ?? null,
       change: before ? change(now.agentSeconds, before.agentSeconds) : null,
       trend: trend.map(item => item.agentSeconds),
     },
     typical: {
-      value: now.median, timed: now.timed,
+      value: now.median, timed: now.timed, before: before?.median ?? null,
       change: before && before.timed ? change(now.median, before.median) : null,
       trend: trend.map(item => item.median),
     },
   };
 }
 
-// What it cost: the priced runs' total with its change on the period before,
-// the typical run, the daily average over `days` (none for a single day), the
-// dearest models with bars measured against the first, and the dearest run.
-// `missing` counts the runs with no cost to add.
-export function costFigures(rows, earlier, days) {
+// What it cost: the priced runs' total with its change on the period before
+// and its trend across `span`, the typical run, the daily average over `days`
+// (none for a single day), the dearest models with bars measured against the
+// first, and the dearest run. `missing` counts the runs with no cost to add.
+export function costFigures(rows, earlier, days, span = null) {
   const priced = rows.filter(row => row.cost > 0);
   const sum = list => list.reduce((total, row) => total + (row.cost > 0 ? row.cost : 0), 0);
   const total = sum(priced);
+  const before = earlier ? sum(earlier) : null;
   const byModel = new Map();
   for (const row of priced) {
     for (const [model, cost] of Object.entries(row.costModels || {})) byModel.set(model, (byModel.get(model) || 0) + cost);
@@ -257,7 +265,9 @@ export function costFigures(rows, earlier, days) {
     missing: rows.length - priced.length,
     typical: quantile(priced.map(row => row.cost).sort((a, b) => a - b), 0.5),
     perDay: days > 1 ? total / days : null,
-    change: earlier ? change(total, sum(earlier)) : null,
+    before,
+    change: earlier ? change(total, before) : null,
+    trend: span ? trendRows(rows, span).map(sum) : [],
     models: ranked.slice(0, COST_MODELS).map(([key, cost]) => ({ key, cost, share: cost / ranked[0][1] })),
     otherModels: rest.length,
     otherCost: rest.reduce((all, [, cost]) => all + cost, 0),

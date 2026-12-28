@@ -1,0 +1,1532 @@
+#!/usr/bin/env python3
+"""Run Orc from a terminal, without its window.
+
+    orc start                 run Orc in the background, and after a restart
+    orc link                  link this computer with the Orc on another one
+    orc run "<what to do>"    start a run in this folder's project
+    orc runs                  what is working, and what needs you
+    orc chat <run>            follow a run, reply to it and answer its questions
+    orc ship <run>            merge its work, or open its pull request
+
+Use --on <computer> to manage existing runs on a linked computer. Name a run by the start of its
+ID. The commands that change something act as you, so a run's agent cannot use
+them: it has orc-run and orc-start-run.
+"""
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
+
+ORC_HOME = Path.home() / ".orc"
+# ui/serve.py is_headless() reads this file.
+HEADLESS = ORC_HOME / "headless"
+# systemd links to it, wherever that user's units are.
+UNIT = ORC_HOME / "orc.service"
+PORT = int(os.environ.get("ORC_UI_PORT") or os.environ.get("ORC_UI_DEFAULT_PORT") or 4173)
+# `orc start` marks a computer headless, which is rarely meant where Orc has a window.
+START_IT = ("Open Orc, or start it without its window with: orc start"
+            if sys.platform == "darwin" or os.environ.get("WSL_DISTRO_NAME") else "Start it with: orc start")
+
+
+# ---------- talking to Orc ----------
+
+class Refused(Exception):
+    """What Orc cannot or will not do, in the words the person reads."""
+
+    def __init__(self, message, status=None, code=None):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+# A proxy set for the web must not carry requests to this computer.
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class Orc:
+    """The Orc on this computer, or a linked one, which this one relays to."""
+
+    def __init__(self, port=PORT, target="self", name="this computer"):
+        self.port, self.target, self.name = port, target, name
+
+    def read(self, path, body=None, timeout=60):
+        # A linked computer's answers are kept for a page that asks again every
+        # few seconds. no-cache asks that computer itself, while it is awake.
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.port, path),
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "Cache-Control": "no-cache"})
+        try:
+            with DIRECT.open(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                answer = json.loads(exc.read())
+            except ValueError:
+                answer = {}
+            answer = answer if isinstance(answer, dict) else {}
+            raise Refused(answer.get("error") or "Orc answered %d for %s" % (exc.code, path),
+                          exc.code, answer.get("code")) from exc
+        except OSError as exc:
+            if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+                raise Refused("Orc is not running on this computer. " + START_IT) from exc
+            raise Refused("Orc stopped answering: %s" % getattr(exc, "reason", exc)) from exc
+
+    def get(self, path):
+        return json.loads(self.read(path))
+
+    def post(self, path, body=None, timeout=120):
+        return json.loads(self.read(path, body or {}, timeout) or b"{}")
+
+
+def computer_name(peer):
+    return peer.get("alias") or peer["name"]
+
+
+def pick_computer(wanted, peers):
+    asked = wanted.casefold()
+    found = ([peer for peer in peers if asked in (peer["id"], computer_name(peer).casefold())]
+             or [peer for peer in peers if computer_name(peer).casefold().startswith(asked)])
+    if len(found) == 1:
+        return found[0]
+    names = ", ".join(computer_name(peer) for peer in found or peers)
+    if not peers:
+        raise Refused("No computer is linked. Link one with: orc link")
+    raise Refused("%s linked computer is called %s. Linked: %s" % (
+        "More than one" if found else "No", wanted, names))
+
+
+def orc_for(args):
+    """The Orc a command is about: this computer's, or the one --on names."""
+    link = Orc().get("/api/link") if args.on else None
+    if not link or args.on.casefold() in ("self", link["selfId"], (link["selfAlias"] or link["selfName"]).casefold()):
+        return Orc()
+    peer = pick_computer(args.on, link["peers"])
+    if not peer.get("viewRunning"):
+        raise Refused(peer.get("viewError") or "%s cannot be opened from here yet." % computer_name(peer))
+    if not peer["online"]:
+        raise Refused("%s is asleep. Wake it up and try again." % clean(computer_name(peer)))
+    return Orc(peer["viewPort"], peer["id"], computer_name(peer))
+
+
+# ---------- the terminal ----------
+
+STYLES = {"bold": 1, "dim": 2, "red": 31, "green": 32, "yellow": 33, "purple": 35, "cyan": 36}
+COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+# An agent's words can quote anything. A terminal obeys escape codes in them.
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def paint(text, style):
+    return "\033[%dm%s\033[0m" % (STYLES[style], text) if COLOUR and style else text
+
+
+def clean(text):
+    return CONTROL.sub("", str(text or ""))
+
+
+def one_line(text, width):
+    text = " ".join(clean(text).split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def width():
+    return min(shutil.get_terminal_size().columns, 100)
+
+
+def wrapped(text, indent=""):
+    return "\n".join(textwrap.fill(line, width(), initial_indent=indent, subsequent_indent=indent,
+                                   break_long_words=False, break_on_hyphens=False) if line.strip() else ""
+                     for line in clean(text).splitlines())
+
+
+def table(rows, styles=()):
+    """Rows of cells in columns, each as wide as its longest."""
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))] if rows else []
+    for row in rows:
+        cells = [paint(cell.ljust(size), styles[column](cell) if column < len(styles) and styles[column] else None)
+                 for column, (cell, size) in enumerate(zip(row, widths))]
+        print("  " + "  ".join(cells).rstrip())
+
+
+def ask(question):
+    try:
+        return input(question).strip()
+    except EOFError:
+        raise Refused("This needs an answer typed in a terminal.") from None
+
+
+def ago(epoch):
+    seconds = max(0, time.time() - (epoch or 0))
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return "%d%s" % (seconds // size, unit)
+    return "now"
+
+
+# ---------- Orc on this computer ----------
+
+def launcher():
+    """orc-ui by the path that stays the same through updates."""
+    installed = ORC_HOME / "runtime/current/bin/orc-ui"
+    return installed if installed.exists() else Path(__file__).resolve().parent / "orc-ui"
+
+
+def orc_ui(action, said=subprocess.DEVNULL):
+    """Run orc-ui, whose errors the person reads either way."""
+    return subprocess.run([launcher(), action], stdout=said).returncode
+
+
+# The loop brings Orc back within a minute if it dies. orc-ui starts it, so an
+# update can still restart it. A run's agent outlives Orc's own stop, as it
+# does without systemd.
+SERVICE = """\
+# Written by `orc start`. `orc stop` removes it.
+[Unit]
+Description=Orc, headless
+
+[Service]
+ExecStart=/bin/sh -c 'while :; do "$0" start >/dev/null; sleep 60; done' "{orc_ui}"
+ExecStop="{orc_ui}" stop
+Restart=always
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def systemctl(*args):
+    env = {"XDG_RUNTIME_DIR": "/run/user/%d" % os.getuid(), **os.environ}
+    return subprocess.run(["systemctl", "--user", *args], env=env, capture_output=True, text=True)
+
+
+def service_on():
+    """Have systemd run Orc from now on. Returns why it cannot, or None."""
+    if not Path("/run/systemd/system").is_dir():
+        return "this computer does not run systemd"
+    # Without lingering, systemd starts a user's services at their first login.
+    user = getpass.getuser()
+    if not Path("/var/lib/systemd/linger", user).exists() and subprocess.run(
+            ["loginctl", "enable-linger", user], capture_output=True).returncode:
+        return "systemd refused. Run `sudo loginctl enable-linger %s`, then `orc start` again" % user
+    UNIT.write_text(SERVICE.format(orc_ui=str(launcher()).replace("%", "%%")))
+    # Lingering starts this user's systemd, which takes a moment.
+    for _ in range(50):
+        failed = systemctl("daemon-reload")
+        if not failed.returncode:
+            break
+        time.sleep(0.2)
+    failed = failed if failed.returncode else systemctl("enable", "--now", UNIT)
+    if failed.returncode:
+        service_off()
+        return "systemd said: %s" % (failed.stderr.strip() or "no reason")
+    return None
+
+
+def service_off():
+    if UNIT.exists():
+        systemctl("disable", "--now", UNIT.name)
+        UNIT.unlink()
+        systemctl("daemon-reload")
+
+
+def answers():
+    try:
+        Orc().read("/api/app", timeout=5)
+        return True
+    except Refused:
+        return False
+
+
+def cmd_start(args):
+    if args.headed:
+        service_off()
+        HEADLESS.unlink(missing_ok=True)
+        return orc_ui("open", said=None)
+    ORC_HOME.mkdir(exist_ok=True)
+    HEADLESS.touch()
+    why_not = "you passed --no-boot" if args.no_boot else service_on()
+    if why_not:
+        if args.no_boot:
+            service_off()
+    else:
+        deadline = time.monotonic() + 90
+        while not answers() and time.monotonic() < deadline:
+            time.sleep(0.3)
+    # With the service this finds Orc up. When it is not, orc-ui says why.
+    if orc_ui("start"):
+        return 1
+    print("Orc is running in the background%s." % (
+        "" if why_not else " and starts again with this computer"))
+    if why_not and not args.no_boot:
+        print("It does not start again with this computer: %s." % why_not)
+    print("\n  orc status    who is signed in and what needs you\n  orc link      link it with your other computer")
+    return 0
+
+
+def cmd_stop(_args):
+    service_off()
+    HEADLESS.unlink(missing_ok=True)
+    failed = orc_ui("stop")
+    if not failed:
+        print("Orc is stopped.")
+    return failed
+
+
+def cmd_restart(_args):
+    failed = orc_ui("restart")
+    if not failed:
+        print("Orc restarted.")
+    return failed
+
+
+def agents(orc):
+    """Each agent's sign-in, once Orc has finished checking. While it checks it
+    answers what it knew before, such as from before an agent was installed."""
+    for _ in range(20):
+        answer = orc.get("/api/agent-accounts")
+        if not answer["refreshing"] and all(account["state"] != "checking" for account in answer["accounts"]):
+            break
+        time.sleep(0.5)
+    return answer["accounts"]
+
+
+# Each works in a terminal reached over SSH, where no browser can open.
+SIGN_IN = {"claude": "claude auth login", "codex": "codex login --device-auth", "gemini": "agy"}
+
+
+def agent_state(account):
+    if account["state"] == "ready":
+        return "signed in" + (" as %s" % account["email"] if account.get("email") else "")
+    if account.get("outdated"):
+        return "too old for Orc. Update it with: %s" % clean(account["install"]["command"])
+    if account["state"] == "missing":
+        return "not installed"
+    if account["state"] == "checking":
+        return "still checking"
+    return "signed out. Sign in with: %s" % SIGN_IN.get(account["provider"], account["provider"])
+
+
+def cmd_status(args):
+    orc = Orc()
+    if not answers():
+        if args.json:
+            print(json.dumps({"running": False}))
+        else:
+            print("Orc is not running. " + START_IT)
+        return 1
+    link, version = orc.get("/api/link"), orc.get("/api/config").get("version")
+    kinds = Counter(run["state"].kind for run in every_run(orc) if run["underWay"])
+    under_way = {KINDS[kind]: kinds[kind] for kind in KINDS if kinds[kind]}
+    accounts = agents(orc)
+    github = orc.get("/api/integrations")["github"]
+    # A run commits as this name and email, and merges fail without them.
+    unnamed = orc.post("/api/git-identity", {"newProject": True})["missing"]
+    if args.json:
+        print(json.dumps({"running": True, "headless": link.get("selfHeadless", False), "startsAtBoot": UNIT.exists(),
+                          "version": version, "name": link["selfName"], "linking": link["enabled"],
+                          "computers": link["peers"], "agents": accounts, "github": github["login"], "gitMissing": unnamed,
+                          "runs": under_way}, indent=2))
+        return 0
+    print("Orc is running%s." % (" headless" if link.get("selfHeadless") else ""))
+    rows = [("Version", clean(version)),
+            ("At boot", "starts again with this computer" if UNIT.exists() else "does not start by itself")]
+    here = [account for account in accounts if account["state"] != "missing" or account.get("outdated")]
+    rows += [(clean(account["label"]), agent_state(account)) for account in here]
+    if not here:
+        rows.append(("Agents", "none installed. Install Claude Code or Codex, then: orc restart"))
+    rows.append(("GitHub", "signed in as %s" % clean(github["login"]) if github["login"] else
+                 "signed out. Sign in with: gh auth login" if github["installed"] else
+                 "needs its gh command, to clone your projects and open pull requests"))
+    if unnamed:
+        rows.append(("Git", "has no %s for your commits. Set it with: %s" % (" or ".join(unnamed), " && ".join(
+            'git config --global user.%s "…"' % field for field in unnamed))))
+    rows.append(("Linked", ", ".join(map(computer_line, link["peers"])) or (
+        "no computers. Link one with: orc link")))
+    rows.append(("Runs", ", ".join("%d %s" % (count, label) for label, count in under_way.items()) or "none under way"))
+    table(rows, [lambda _cell: "dim"])
+    if link["incoming"]:
+        print("\n" + code_line(link["incoming"]))
+    return 0
+
+
+# ---------- linked computers ----------
+
+LINK_PORT = 4177
+
+
+def computer_line(peer):
+    return clean("%s (%s%s)" % (computer_name(peer), "awake" if peer["online"] else "asleep",
+                                ", headless" if peer.get("headless") else ""))
+
+
+def code_line(incoming):
+    minutes = max(1, round((incoming["expiresAt"] - time.time()) / 60))
+    return "%s asks to link. Type this code there: %s (it works for %d more minute%s)" % (
+        clean(incoming["from"]), paint(incoming["code"], "bold"), minutes, "" if minutes == 1 else "s")
+
+
+def own_address():
+    """This computer's address on its network. Picking the route sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            return None
+
+
+def cmd_link(args):
+    orc = Orc()
+    status = orc.get("/api/link")
+    if not status["eligible"]:
+        raise Refused("Only the Orc on port 4173 can link computers.")
+    if args.address:
+        return link_to(orc, status, args)
+    status = orc.post("/api/link/enable", {"enabled": True})
+    if not status["running"]:
+        raise Refused("Orc %s" % status["error"])
+    address = own_address() or status["selfName"]
+    if status["linkPort"] != LINK_PORT:
+        address += ":%d" % status["linkPort"]
+    print("On your other computer, open Settings, then Account & devices, then Linked laptops.\n"
+          "Choose Link by address and enter %s. Or run there: orc link %s\n\n"
+          "Waiting for it to ask. Press Ctrl-C to stop." % (paint(address, "bold"), address))
+    known = {(peer["id"], peer["pairedAt"]) for peer in status["peers"]}
+    shown = None
+    while True:
+        status = orc.get("/api/link")
+        for peer in status["peers"]:
+            if (peer["id"], peer["pairedAt"]) not in known:
+                print("Linked with %s." % clean(computer_name(peer)))
+                return 0
+        incoming = status["incoming"]
+        if incoming and incoming["code"] != shown:
+            shown = incoming["code"]
+            print("\n" + code_line(incoming))
+        time.sleep(1)
+
+
+def link_to(orc, status, args):
+    host, _, port = args.address.partition(":")
+    if port and not port.isdigit():
+        raise Refused("Give the other computer's name or IPv4 address, such as 192.168.1.20.")
+    there = {"host": host, "port": int(port or LINK_PORT), "name": args.name or status["selfName"]}
+    other = orc.post("/api/link/request-code", there)["asked"]
+    print("%s now shows a code. There, `orc link` or `orc status` prints it." % clean(other))
+    while True:
+        try:
+            orc.post("/api/link/confirm", {**there, "code": ask("Type it here: "), "peerName": other})
+            break
+        except Refused as exc:
+            if exc.status != 403:
+                raise
+            print(exc)
+    print("Linked with %s." % clean(other))
+    return 0
+
+
+def cmd_unlink(args):
+    peer = pick_computer(args.computer, Orc().get("/api/link")["peers"])
+    Orc().post("/api/link/unlink", {"peer": peer["id"]})
+    print("Unlinked %s." % clean(computer_name(peer)))
+
+
+def cmd_computers(args):
+    peers = Orc().get("/api/link")["peers"]
+    if args.json:
+        print(json.dumps(peers, indent=2))
+    elif peers:
+        table([(clean(computer_name(peer)), "awake" if peer["online"] else "asleep", clean(peer["host"]),
+                "headless" if peer.get("headless") else "") for peer in peers],
+              [None, lambda state: "green" if state == "awake" else "dim", lambda _cell: "dim"])
+    else:
+        print("No computer is linked. Link one with: orc link")
+
+
+# ---------- projects, agents, secrets and settings ----------
+
+def projects(orc):
+    config = orc.get("/api/config")
+    return [{**project, "name": Path(project["path"]).name, "launch": project["checkoutKey"] or project["launchKey"]}
+            for project in config["projects"]]
+
+
+def pick_project(orc, wanted):
+    known = projects(orc)
+    folder = os.path.realpath(os.path.expanduser(wanted))
+    found = [project for project in known
+             if wanted.casefold() in (project["name"].casefold(), project["path"].casefold())
+             or folder == os.path.realpath(project["checkoutPath"])]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise Refused("More than one project is called %s. Give one of: %s" % (
+            wanted, ", ".join(project["path"] for project in found)))
+    raise Refused("%s has no project called %s. Its projects: %s" % (
+        orc.name.capitalize() if orc.target == "self" else orc.name, wanted,
+        ", ".join(project["name"] for project in known) or "none. Add one with: orc projects add <folder>"))
+
+
+def project_here():
+    """The project this folder belongs to."""
+    git = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    folders = [Path(git.stdout.strip()).parent] if not git.returncode else [Path.cwd(), *Path.cwd().parents]
+    folders = [os.path.realpath(folder) for folder in folders]
+    mine = next((project for project in projects(Orc())
+                 if os.path.realpath(project["checkoutPath"]) in folders), None)
+    if mine is None:
+        raise Refused("This folder is not one of Orc's projects. Add it with `orc projects add .`, "
+                      "name one with --project, or pass --no-project.")
+    return mine
+
+
+def destination(args):
+    """Use the same project history as other new runs."""
+    if args.no_project:
+        return Orc(), None
+    mine = pick_project(Orc(), args.project) if args.project else project_here()
+    target = Orc().get("/api/launch-projects?" + urllib.parse.urlencode({"latest": mine["launch"]}))
+    if not target:
+        return Orc(), mine
+    peer = pick_computer(target["id"], Orc().get("/api/link")["peers"])
+    if not peer.get("viewRunning"):
+        raise Refused("%s is unavailable. Try again." % computer_name(peer))
+    return Orc(peer["viewPort"], peer["id"], computer_name(peer)), {**mine, "launch": target["key"]}
+
+
+def cmd_projects(args):
+    orc = orc_for(args)
+    if args.action == "add":
+        path = args.source or "."
+        if orc.target == "self":
+            path = os.path.abspath(os.path.expanduser(path))
+        done = orc.post("/api/project-add", {"path": path})
+        print("%s %s." % ("Added" if done.get("added") else "Orc already has", clean(done["key"])))
+    elif args.action == "clone":
+        if not args.source:
+            raise Refused("Name the repository, such as: orc projects clone owner/name")
+        try:
+            done = orc.post("/api/project-clone", {"repo": args.source, **({"dir": args.into} if args.into else {})},
+                            timeout=1800)
+        except Refused as exc:
+            if exc.code == "clone-dir-needed":
+                raise Refused("Say which folder to clone into, such as: --into ~/projects") from exc
+            raise
+        print("Cloned %s." % clean(done["key"]))
+    elif args.json:
+        print(json.dumps(projects(orc), indent=2))
+    else:
+        rows = [(clean(project["name"]), clean(project["path"])) for project in projects(orc)]
+        if rows:
+            table(rows, [None, lambda _cell: "dim"])
+        else:
+            print("No projects yet. Add one with: orc projects add <folder>")
+
+
+def cmd_agents(args):
+    accounts = agents(orc_for(args))
+    if args.json:
+        print(json.dumps(accounts, indent=2))
+        return
+    table([(clean(account["label"]), agent_state(account), "--agent " + account["provider"]) for account in accounts],
+          [None, lambda state: "green" if state.startswith("signed in") else "dim", lambda _cell: "dim"])
+
+
+def cmd_secrets(args):
+    orc = Orc()
+    saved = [secret["name"] for secret in orc.get("/api/secrets")["secrets"]]
+    if args.action == "list":
+        print("\n".join(map(clean, saved)) or "No secrets saved.")
+        return
+    if not args.name:
+        raise Refused("Name the secret, such as: orc secrets %s STRIPE_API_KEY" % args.action)
+    if args.action == "set":
+        value = getpass.getpass("Value of %s: " % args.name) if sys.stdin.isatty() else sys.stdin.read().rstrip("\n")
+        orc.post("/api/secrets", {"name": args.name, "value": value})
+        print("Saved %s. Runs read it with: orc-secret read %s" % (args.name, args.name))
+    elif args.name not in saved:
+        raise Refused("No secret is called %s." % args.name)
+    else:
+        orc.post("/api/secrets/delete", {"name": args.name})
+        print("Deleted %s." % args.name)
+
+
+def cmd_settings(args):
+    orc = orc_for(args)
+    rows = orc.get("/api/chat-settings")["settings"]
+    if args.name:
+        rows = [row for row in rows if args.name.casefold() in (row["key"].casefold(), row["label"].casefold())]
+        if not rows:
+            raise Refused("No setting here is called %s. List them with: orc settings" % args.name)
+    if args.value:
+        done = orc.post("/api/chat-settings/change", {
+            "setting": rows[0]["key"], "value": args.value, "source": {"kind": "terminal"}})
+        print("%s: %s" % (rows[0]["label"], done["change"]["toText"] if done["changed"] else done["valueText"]))
+    elif args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            print("%s  %s" % (paint(row["key"], "bold"), clean(row["valueText"])))
+            print(paint(wrapped("%s: %s. Give %s." % (row["label"], row["about"], " or ".join(row["choices"])), "  "), "dim"))
+
+
+# ---------- runs ----------
+
+# The kinds of state a run can be in, in the order `orc runs` lists them.
+KINDS = {"blocked": "Needs you", "ready": "Ready", "idle": "Your turn", "paused": "Paused", "working": "Working",
+         "queued": "Queued", "started": "Started", "done": "Done", "cancelled": "Cancelled"}
+KIND_STYLES = {"blocked": "yellow", "ready": "green", "idle": "yellow", "working": "cyan", "done": "purple",
+               "cancelled": "red"}
+FINISHED = ("done", "cancelled")
+# Orc goes on by itself from these.
+UNDER_WAY = ("working", "queued")
+# What a run at a stop wants, as its row in Orc says it.
+WANTS = {"clarification": "answer questions", "planning": "answer questions", "plan": "approve plan",
+         "mvp": "check MVP", "review": "read review", "qa": "walk through QA"}
+
+
+class State(NamedTuple):
+    kind: str
+    label: str
+    want: str = ""
+
+    def __str__(self):
+        return (" " if self.label == "Waits for" else " · ").join(filter(None, self[1:]))
+
+
+def at(kind, want="", label=None):
+    return State(kind, label or KINDS[kind], want)
+
+
+def since(stamp, seconds):
+    """Whether a time Orc wrote is less than so many seconds ago, or still to come."""
+    return (stamp or "") > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
+
+
+def counted(count, noun):
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
+def round_to_send(meta, choice=None):
+    """What is left to send of its round of fixes for the pull request's review,
+    if anything. `choice` is Settings > Push to a PR. prPushButton in
+    ui/js/run-presentation.js decides the same, and its test compares the two."""
+    fixes = meta.get("prFeedback") or {}
+    replies = fixes.get("repliesFile") == "pr-replies.json" and not fixes.get("repliesPostedAt")
+    if fixes.get("state") == "awaiting-push":
+        return {"action": "pr-push", "postReplies": replies and choice != "commits",
+                "requestReview": choice == "everything-and-rereview"}
+    return {"action": "pr-replies", "postReplies": True} if fixes.get("state") == "pushed" and replies else None
+
+
+def agent_works(meta):
+    turn = meta.get("headlessTurn") or {}
+    return (meta.get("sessionAlive") is True and meta.get("sessionActivity") == "running"
+            or turn.get("state") == "running" and not turn.get("replied"))
+
+
+def working(meta):
+    if meta.get("route") == "planning-session" and (meta.get("planning") or {}).get("state") != "complete":
+        # A package that adds a way to start a plan brings its own word for it.
+        return at("working", label=(meta.get("startChoice") or {}).get("busy")
+                  or ("Designing" if meta.get("designMode") else "Planning"))
+    return at("working")
+
+
+def run_state(meta):
+    """Where a run is, in the words of its row in Orc. runState in
+    ui/js/run-presentation.js decides that, and its test compares the two. What
+    lasts moments, or only a page can act on, reads here as the nearest of these."""
+    if any(meta.get(field) for field in ("continuation", "continuationImport", "continuationStart")):
+        return moving_state(meta)
+    state, news = resting_state(meta), meta.get("prReview") or {}
+    if (agent_works(meta) and state.kind in ("blocked", "ready", "idle", "started")
+            and not meta.get("mergeQueued") and meta.get("route") != "local-review"):
+        return working(meta)
+    if state.kind not in ("ready", "idle", "done"):
+        return state
+    if news.get("attention"):
+        return at("blocked", "PR update")
+    approved = news.get("state") == "approved"
+    if since(news.get("reviewingUntil"), 0) and (approved or state.kind == "done") and not meta.get("broughtToMainAt"):
+        return at("paused", label="%s reviewing" % news["reviewing"])
+    return at("ready", "PR approved") if approved else state
+
+
+def moving_state(meta):
+    """Where a build is that goes on at another computer, or came from one."""
+    moved = meta.get("continuation")
+    if moved:
+        there = moved.get("state") == "continued"
+        return at("done" if there else "paused",
+                  label="%s %s" % ("Continued on" if there else "Check transfer to", moved.get("name")))
+    if meta.get("continuationImport"):
+        return at("done", label="Transfer failed") if meta.get("status") == "failed" else at("paused", label="Receiving build")
+    return at("blocked", label="Ready to continue")
+
+
+def resting_state(meta):
+    """Where a run is between its agent's turns."""
+    status, phase = meta.get("status"), meta.get("phase")
+    works, merged = agent_works(meta), status in ("merged", "merged-to-parent")
+    if status == "cancelled":
+        return at("cancelled")
+    if status in ("running", "awaiting-gate", "escalated") and not meta.get("mergeQueued"):
+        start = meta.get("startAfter") or {}
+        if meta.get("runPause") == "queued" or start.get("queue") and start.get("waiting"):
+            return at("queued")
+        if meta.get("runPause"):
+            return at("paused")
+        if (meta.get("focusQueue") or {}).get("paused"):
+            return at("queued") if status == "running" else at("idle", label="Message held")
+    if meta.get("route") == "local-review":
+        return review_state(meta)
+    if meta.get("outcome") == "question" and status == "complete":
+        # An answer stays open for another question until it is settled.
+        return at("working" if works else "idle")
+    if meta.get("outcome"):
+        return at("done")
+    if meta.get("route") == "planning-session" and (meta.get("planning") or {}).get("state") == "complete":
+        return plan_state(meta)
+    if status == "awaiting-gate" and phase not in ("ship", "present", "recap"):
+        return at("blocked", "push PR comments" if round_to_send(meta) else WANTS.get(phase, "reply"))
+    deploy = meta.get("deploy") or {}
+    if status in ("merging", "merging-to-parent") or meta.get("postMergePending") and since(meta.get("mergedAt"), 900):
+        return at("working", label="Merging")
+    if status == "merged" and deploy.get("state") == "failed" and not deploy.get("dismissedAt"):
+        return at("blocked", "retry deploy")
+    if status == "merged" and deploy.get("state") in ("queued", "running"):
+        return at("working", label="Deploying")
+    if merged or status == "complete" or meta.get("broughtToMainAt") or phase == "done" and status != "escalated":
+        steps = meta.get("manualSteps") or 0
+        if works:
+            return at("working")
+        if steps:
+            return at("blocked", counted(steps, "step") + " for you" * merged, "Merged" if merged else None)
+        return at("done", label="Merged" if merged else None)
+    if meta.get("mergeQueued") and status != "escalated":
+        if (meta.get("mergeOriginSync") or {}).get("state") == "origin-sync-stopped":
+            return at("blocked", "merge with origin")
+        return at("working", label="Merging")
+    if status == "awaiting-gate":
+        return at("ready", "open PR" if meta.get("offerMergeToMain") is False else "merge")
+    return unfinished_state(meta)
+
+
+def unfinished_state(meta):
+    """Where a run is on its way to Ship."""
+    start, runs = meta.get("startAfter") or {}, (meta.get("waitFor") or {}).get("runs") or []
+    if start.get("waiting"):
+        runs = [start]
+    if runs and meta.get("status") == "running":
+        return at("paused", (runs[0].get("title") or runs[0].get("runId")) if len(runs) == 1 else "%d runs" % len(runs),
+                  "Waits for")
+    asked = meta.get("questionCount") or len((meta.get("pendingQuestion") or {}).get("questions") or [])
+    secrets = meta.get("secretRequests") or 0
+    want = ("%d questions" % asked if asked > 1 else "question" if asked or meta.get("pendingQuestion") else
+            "%d secrets" % secrets if secrets > 1 else "add secret" if secrets else "reply")
+    if meta.get("status") == "escalated":
+        conflict = meta.get("mergeConflict") or {}
+        if meta.get("shipHold"):
+            return at("blocked", "not ready")
+        if conflict.get("resolutionPending") and want == "reply" and not meta.get("waitingOnYou"):
+            return at("working", "waiting" if meta.get("mergeWaitingOn") else "resolving conflict", "Merging")
+        return at("blocked", "merge conflict" if conflict and want == "reply" else want)
+    if meta.get("waitingOnYou"):
+        return at("blocked", want)
+    if meta.get("tasksRunning") or meta.get("sessionActivity") != "idle":
+        return working(meta)
+    if meta.get("messageHeld"):
+        return at("idle", label="Message held")
+    stalled = meta.get("stalledRun") or {}
+    if not stalled or stalled.get("recovering"):
+        return at("idle")
+    if stalled.get("limit") and stalled.get("autoSafe") and not stalled.get("autoAttempted"):
+        return at("paused", limit_ends(stalled["limit"]), "Waiting for limit")
+    return at("blocked", "unstick session" if stalled.get("action") == "fresh_session" else
+              "stalled · dirty branch" if stalled.get("dirty") else "stalled")
+
+
+def limit_ends(limit):
+    """When Orc carries on with a run that used up its agent's plan."""
+    if limit.get("state") != "scheduled":
+        return "when usage frees up"
+    when = datetime.fromisoformat(limit["resumeAt"].replace("Z", "+00:00")).astimezone()
+    day = "" if when.date() == datetime.now().date() else when.strftime("%a ")
+    return "continues %s%s" % (day, when.strftime("%I:%M%p").lstrip("0").lower())
+
+
+def plan_state(meta):
+    """Where a finished plan is: ready to build, or what builds it."""
+    builds = [child for child in meta.get("relationshipChildren") or [] if child.get("mode") != "orc-plan-session"]
+    if any(child.get("state") == "launching" and since(child.get("requestedAt"), 300) for child in builds):
+        return at("working", label="Starting")
+    progress = meta.get("planProgress") or {}
+    asks = meta.get("pendingQuestion") or meta.get("questionCount") or meta.get("waitingOnYou")
+    if (meta.get("status") == "awaiting-gate" and not asks and any(child.get("state") == "launched" for child in builds)
+            and (meta.get("planRevising") or not progress.get("addedWork"))):
+        if (meta.get("runGroup") or {}).get("plan"):
+            return at("started", "plan")
+        steps, started = progress.get("steps", 0) - progress.get("skipped", 0), progress.get("started", 0)
+        return at("started", "%d of %d steps" % (started, steps) if steps - started > progress.get("waiting", 0) else "")
+    if meta.get("planRevising"):
+        return at("working", label="Revising plan")
+    return at("ready", label="Design ready" if meta.get("designMode") else "Plan ready")
+
+
+def review_state(meta):
+    """Where a review of a pull request is."""
+    review, status, outcome = meta.get("review") or {}, meta.get("status"), meta.get("reviewOutcome")
+    if review.get("state") not in ("clean", "flagged") or status not in ("awaiting-gate", "complete"):
+        if status == "complete":
+            return at("cancelled", "review stopped")
+        if status == "escalated":
+            return at("blocked", "resolve blocker")
+        if meta.get("sessionAlive") is False:
+            return at("blocked", "resume review")
+        if meta.get("waitingOnYou") or meta.get("sessionActivity") == "idle":
+            return at("blocked", "reply" if meta.get("waitingOnYou") else "continue review")
+        return at("working", label="Reviewing")
+    posted = {"APPROVE": "approved", "REQUEST_CHANGES": "changes requested", "COMMENT": "commented"}.get(
+        (review.get("posted") or {}).get("event"))
+    if posted or outcome == "approved":
+        return at("done", "approved" if outcome == "approved" else posted)
+    if status == "awaiting-gate" and outcome in ("merged", "closed"):
+        return at("done", "PR " + outcome)
+    verdict = {"ship": "safe to ship", "hold": "not safe to ship"}.get(review.get("verdict"), "reviewed")
+    if status == "complete":
+        return at("done", verdict)
+    return at("ready" if review.get("verdict") == "ship" else "blocked", verdict)
+
+
+def runs_in(orc, part):
+    # Orchestrate's helpers are listed under the run that started them.
+    return [run for run in Orc().get("/api/link/sidebar/%s/%s" % (orc.target, part))
+            if run["meta"].get("route") != "orchestration-worker"]
+
+
+def every_run(orc):
+    """Its runs, each with where it is, whether it is under way, which is
+    neither finished nor settled, and the name to type for it: its ID, without
+    the time that ends it unless a run it could be mistaken for has the same words."""
+    settled = Orc().get("/api/link/sidebar/%s/marks" % orc.target)
+    runs = [{**run, "words": re.sub(r"-\d{8}-\d{4}(-\d+)?$", "", run["id"]), "state": run_state(run["meta"])}
+            for run in runs_in(orc, "live") + runs_in(orc, "settled")]
+    for run in runs:
+        run["underWay"] = run["state"].kind not in FINISHED and not settled.get(run["id"])
+    shared = {True: Counter(run["words"] for run in runs if run["underWay"]),
+              False: Counter(run["words"] for run in runs)}
+    return [{**run, "name": run["words"] if shared[run["underWay"]][run["words"]] == 1 else run["id"]} for run in runs]
+
+
+def find_run(orc, wanted):
+    runs = every_run(orc)
+    for matches in (lambda run: wanted in (run["id"], run["name"]),
+                    lambda run: run["id"].startswith(wanted), lambda run: wanted in run["id"]):
+        found = [run for run in runs if matches(run)]
+        # An old run must not get in the way of one that `orc runs` lists.
+        found = [run for run in found if run["underWay"]] or found
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise Refused("%s names more than one run:\n  %s" % (
+                wanted, "\n  ".join(run["id"] for run in found[:12])))
+    raise Refused("%s has no run called %s. List them with: orc runs --all" % (
+        orc.name.capitalize() if orc.target == "self" else orc.name, wanted))
+
+
+def find_new_run(orc, run_id):
+    """A run that just started, which the list can lack while Orc itself starts."""
+    for _ in range(20):
+        run = next((run for run in every_run(orc) if run["id"] == run_id), None)
+        if run:
+            return run
+        time.sleep(0.5)
+    raise Refused("It started as %s, which is not in the list yet. See: orc runs" % run_id)
+
+
+def reread(orc, run):
+    """The run as it is now."""
+    return next((other for other in every_run(orc) if other["id"] == run["id"]), run)
+
+
+def run_path(run, action, api=False):
+    return "%s/runs/%s/%s" % ("/api" if api else "", urllib.parse.quote(run["id"]), action)
+
+
+def command_for(orc, command, run):
+    """The command to type for a run, in full."""
+    return "orc %s %s%s" % (command, run["name"], "" if orc.target == "self" else ' --on "%s"' % orc.name)
+
+
+def next_step(orc, run):
+    """What the person can do about where a run is."""
+    meta, state = run["meta"], run["state"]
+    if meta.get("continuation") or meta.get("continuationImport"):
+        return ""
+    if meta.get("continuationStart"):
+        # Orc takes this only at the computer that holds the build.
+        return "Start it with `orc resume %s`%s." % (run["name"], "" if orc.target == "self" else " on " + orc.name)
+    if state.label in ("Plan ready", "Design ready"):
+        return "Read it with `%s --plan`. Build it with `%s`." % (
+            command_for(orc, "show", run), command_for(orc, "build", run))
+    if state.want in ("merge", "open PR"):
+        return "Read the changes with `%s --diff`. %s with `%s`." % (
+            command_for(orc, "show", run), "Open the pull request" if state.want == "open PR" else "Merge them",
+            command_for(orc, "ship", run))
+    if state.want == "push PR comments":
+        return "%s its replies with `%s`." % (
+            "Push its fixes and" if round_to_send(meta)["action"] == "pr-push" else "Post", command_for(orc, "ship", run))
+    if state.want == "PR approved":
+        return "Merge it on GitHub: %s" % clean(meta.get("prUrl"))
+    if state.kind in ("blocked", "idle") and asks(meta):
+        return "Answer with `%s`." % command_for(orc, "answer", run)
+    if state.kind == "blocked" and meta.get("manualSteps") and state.want != "PR update":
+        return "Tick off the first with `%s`." % command_for(orc, "tick", run)
+    if state.kind in ("paused", "queued") and not state.label.endswith(" reviewing") or state.label == "Message held":
+        return "%s with `%s`." % (
+            "Carry on now" if state.label.startswith("Wait") else
+            {"paused": "Carry on", "queued": "Start it now", "idle": "Send it"}[state.kind], command_for(orc, "resume", run))
+    if state.kind == "blocked" and meta.get("stalledRun"):
+        return "Carry on with `%s`." % command_for(orc, "resume", run)
+    if state.kind in ("blocked", "idle", "ready"):
+        return "Reply with `%s`." % command_for(orc, "chat", run)
+    return ""
+
+
+def asks(meta):
+    """Whether `orc answer` has something to ask the person."""
+    return bool(meta.get("pendingQuestion") or meta.get("secretRequests")
+                or meta.get("status") == "awaiting-gate" and WANTS.get(meta.get("phase")) == "answer questions")
+
+
+def failure_in(chat):
+    """Why its agent did not start, or stopped in its last turn."""
+    return (chat.get("launch") or {}).get("error") or (chat.get("turnFailure") or {}).get("error")
+
+
+def project_name(meta):
+    folder = meta.get("projectContext") or meta.get("mainRepoPath") or meta.get("repoPath")
+    return clean(Path(folder).name) if folder else "no project"
+
+
+def cmd_runs(args):
+    orc = orc_for(args)
+    runs = [run for run in every_run(orc) if args.all or run["underWay"]]
+    if args.project:
+        runs = [run for run in runs if project_name(run["meta"]).casefold() == args.project.casefold()]
+    runs.sort(key=lambda run: (list(KINDS).index(run["state"].kind), -run["mtime"]))
+    if args.json:
+        print(json.dumps([{"id": run["id"], "title": run["meta"].get("title"), "project": project_name(run["meta"]),
+                           "state": run["state"].label, "wants": run["state"].want or None,
+                           "branch": run["meta"].get("branch"), "pr": run["meta"].get("prUrl")} for run in runs], indent=2))
+        return
+    if not runs:
+        print("No runs under way. Start one with: orc run \"<what to do>\"")
+        return
+    styles = {one_line(run["state"], 60): KIND_STYLES.get(run["state"].kind) for run in runs}
+    table([(one_line(run["state"], 60), run["name"], project_name(run["meta"]), ago(run["mtime"]),
+            one_line(run["meta"].get("title"), 60)) for run in runs],
+          [styles.get, lambda _cell: "bold", None, lambda _cell: "dim"])
+
+
+def cmd_show(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    if args.plan or args.diff:
+        path = run_path(run, "planning/planning.mdx" if args.plan else "diff?scope=branch", api=not args.plan)
+        try:
+            print(clean(orc.read(path).decode(errors="replace")))
+        except Refused as exc:
+            if exc.status != 404:
+                raise
+            raise Refused("This run has no %s yet." % ("plan" if args.plan else "changes")) from exc
+        return
+    meta, state = run["meta"], run["state"]
+    chat = orc.get(run_path(run, "chat", api=True))
+    said = next((item["text"] for item in reversed(chat["items"])
+                 if item["kind"] == "assistant" and item.get("text")), "")
+    if args.json:
+        print(json.dumps({"id": run["id"], "meta": meta, "state": state.label, "wants": state.want or None,
+                          "lastReply": said}, indent=2))
+        return
+    print(paint(clean(meta.get("title") or run["id"]), "bold"))
+    print(paint(" · ".join(filter(None, (run["id"], project_name(meta), clean(meta.get("branch"))))), "dim"))
+    print(paint(clean(state), KIND_STYLES.get(state.kind)))
+    if meta.get("prUrl"):
+        print(clean(meta["prUrl"]))
+    if said:
+        print("\n" + wrapped(said))
+    if failure_in(chat):
+        print("\n" + paint(wrapped(failure_in(chat)), "red"))
+    pull_request_news(orc, run, chat)
+    left = steps_left(chat)
+    if left:
+        print("\n" + paint("Left for you:", "bold"))
+    for number, step in enumerate(left, 1):
+        print(wrapped("%d. %s" % (number, step["title"]), "  "))
+        if step.get("detail"):
+            print(wrapped(step["detail"], "     "))
+        if step.get("command"):
+            # Whole, so it can be copied.
+            print("     " + clean(step["command"]))
+    if next_step(orc, run):
+        print("\n" + next_step(orc, run))
+
+
+def pull_request_news(orc, run, chat):
+    """Print what happened on its pull request since the person last looked."""
+    if run["state"].want != "PR update":
+        return
+    for card in (chat.get("prUpdates") or [])[-5:]:
+        print("\n%s %s" % (paint(wrapped(card["text"]), "bold"), clean(card.get("url"))))
+    # A run's agent may read this as well, which is not the person seeing it.
+    if not os.environ.get("ORC_RUN_ID"):
+        orc.post(run_path(run, "pr-updates-seen"))
+
+
+def steps_left(chat):
+    return [step for step in chat.get("manualSteps") or [] if step.get("state") not in ("done", "skipped")]
+
+
+def cmd_tick(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    left = steps_left(orc.get(run_path(run, "chat", api=True)))
+    if not 0 < args.step <= len(left):
+        raise Refused("It has no step %d for you. `%s` lists them." % (args.step, command_for(orc, "show", run)))
+    step = left[args.step - 1]
+    orc.post(run_path(run, "manual-step"), {"id": step["id"], "state": "skipped" if args.close else "done"})
+    print("%s: %s" % ("Closed" if args.close else "Done", clean(step["title"])))
+
+
+def cmd_run(args):
+    prompt = args.prompt if args.prompt not in (None, "-") else "" if sys.stdin.isatty() else sys.stdin.read()
+    if not prompt.strip():
+        raise Refused('Say what to do, such as: orc run "Fix the login redirect"')
+    if args.no_project and (args.build or args.review or args.ship_when_done):
+        raise Refused("A run without a project has no code to build, review or ship.")
+    orc, project = destination(args)
+    key = project["launch"] if project else ""
+    agent = args.agent or default_agent(orc, key)
+    request = {"agent": agent, "prompt": prompt.strip(), "requestId": str(uuid.uuid4()),
+               "mode": "orc-review" if args.review else "orc" if args.build else "orc-plan",
+               # Otherwise a prompt that is mostly a pull request's link would review it.
+               **({} if args.review else {"prReview": False}),
+               **({"model": args.model} if args.model else {}), **({"effort": args.effort} if args.effort else {}),
+               **({"autoMerge": True} if args.ship_when_done else {})}
+
+    def launch():
+        return Orc().post("/api/link/launch", {"target": orc.target, "launchKey": key, "attachments": [],
+                                               "request": request}, timeout=300)
+    done = launch()
+    if done.get("state") == "repeat":
+        if not args.again:
+            print("You already started this: %s" % done["runId"])
+            if not sys.stdin.isatty() or not ask("Start another? [y/N] ").lower().startswith("y"):
+                raise Refused("Nothing started. Pass --again to start it anyway.")
+        request.update(requestId=str(uuid.uuid4()), repeatOf=done["runId"])
+        done = launch()
+    if args.json:
+        print(json.dumps(done, indent=2))
+        return
+    run = find_new_run(orc, done["runId"])
+    where = " on ".join(filter(None, (project["name"] if project else "no project",
+                                      "" if orc.target == "self" else orc.name)))
+    print("%s %s in %s." % ("Queued" if done.get("queued") else "Started", paint(run["name"], "bold"), where))
+    if args.chat:
+        return chat_with(orc, run, starting=True)
+    print("Follow it with: %s" % command_for(orc, "chat", run))
+
+
+def default_agent(orc, key):
+    """The first agent that is signed in, in the order Orc offers them."""
+    offered = Orc().post("/api/link/launch-options", {"target": orc.target, "launchKey": key})
+    signed_out = {harness["id"] for harness in offered["globals"]["ORC_BUILTIN_HARNESSES"] if not harness.get("signedIn")}
+    ready = [agent for agent in offered["agents"] if agent not in signed_out]
+    if not ready:
+        raise Refused("No agent is signed in on %s. See: orc agents" % orc.name)
+    return ready[0]
+
+
+def cmd_send(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    text = args.message if args.message != "-" else sys.stdin.read()
+    print(send(orc, run, text))
+
+
+def send(orc, run, text):
+    if not text.strip():
+        raise Refused("Nothing to send.")
+    done = orc.post(run_path(run, "chat-send"), {"text": text})
+    if done.get("item"):
+        return "%s is asleep. The agent gets it once %s is back." % (orc.name, orc.name)
+    if done.get("held"):
+        return "The agent gets it once you resume the run with `%s`." % command_for(orc, "resume", run)
+    if done.get("steered"):
+        return "Sent. The agent reads it while it works."
+    return "It goes to the agent when its turn ends." if done.get("queued") else "Sent."
+
+
+# ---------- following a run ----------
+
+class Transcript:
+    """Prints a run's conversation as it grows, each thing once."""
+
+    def __init__(self, orc, run):
+        self.orc, self.run, self.cursor, self.shown, self.failure = orc, run, None, {}, None
+        self.typed = None
+
+    def update(self, last=None):
+        """Print what is new, or the `last` few when there is more. Returns the
+        chat and whether the agent said or finished anything."""
+        chat = self.orc.get(run_path(self.run, "chat", api=True) + (
+            "?since=" + urllib.parse.quote(self.cursor) if self.cursor else ""))
+        items = chat["items"]
+        if last is not None:
+            older = max(0, len(items) - last)
+            self.shown.update((item["id"], item.get("text") or "") for item in items[:older])
+            items = items[older:]
+        moved = any([self.show(item) for item in items])
+        self.cursor = chat.get("cursor")
+        failure = failure_in(chat)
+        if failure and failure != self.failure:
+            print(paint(wrapped(failure), "red"))
+            self.failure, moved = failure, True
+        return chat, moved
+
+    def show(self, item):
+        kind, text = item["kind"], item.get("text") or ""
+        before = self.shown.get(item["id"])
+        self.shown[item["id"]] = text
+        if before is not None:
+            # A reply still being written comes again with more at its end.
+            if kind == "assistant" and before and text != before and text.startswith(before):
+                print(wrapped(text[len(before):]))
+            return kind == "assistant" and text != before
+        if kind == "user" and text and text != self.typed:
+            # What Orc writes to the agent, such as to build a plan, can run long.
+            lines = wrapped(text, "> ").splitlines()
+            print("\n" + paint("\n".join(lines[:6] + ["> …"] * (len(lines) > 6)), "bold"))
+        elif kind == "assistant" and text:
+            print("\n" + wrapped(text))
+        elif kind == "tool":
+            print(paint("  " + one_line("%s %s" % (item.get("name"), item.get("title") or ""), width() - 2), "dim"))
+        elif kind == "notice" and text:
+            print(paint(wrapped(text), "red" if item.get("tone") == "error" else "dim"))
+        elif kind == "interrupt":
+            print(paint("Stopped.", "dim"))
+        return kind in ("assistant", "turn-end", "interrupt") or item.get("tone") == "error"
+
+
+def chat_with(orc, run, last=20, starting=False):
+    """Follow a run. At a terminal, ask for its answers and replies as it
+    stops for them, until Ctrl-C. Otherwise end when it stops."""
+    transcript, typing = Transcript(orc, run), sys.stdin.isatty()
+    chat, _ = transcript.update(last)
+    # A message or an answer takes a moment to start the agent's turn.
+    settle_by = time.monotonic() + (10 if starting else 0)
+    announced = None
+    while True:
+        run = reread(orc, run)
+        state = run["state"]
+        if state.kind in UNDER_WAY or time.monotonic() < settle_by:
+            time.sleep(1)
+            chat, moved = transcript.update()
+            if moved:
+                settle_by = 0
+            continue
+        chat, moved = transcript.update()
+        if moved:
+            continue
+        if state != announced:
+            pull_request_news(orc, run, chat)
+            # At a terminal its questions, or the prompt for a reply, come next anyway.
+            hint = next_step(orc, run)
+            hint = "" if typing and hint.startswith(("Answer", "Reply")) else hint
+            print("\n%s  %s" % (paint(clean(state), KIND_STYLES.get(state.kind)), paint(hint, "dim")))
+            announced = state
+        if not typing or state in (at("done", label="Merged"), at("cancelled")):
+            return 0
+        if not answer(orc, run, chat):
+            text = ask("\nyou> ")
+            if not text:
+                continue
+            print(paint(send(orc, run, text), "dim"))
+            transcript.typed = text
+        settle_by, announced = time.monotonic() + 15, None
+
+
+def cmd_chat(args):
+    orc = orc_for(args)
+    return chat_with(orc, find_run(orc, args.run), args.last)
+
+
+# ---------- answering a run ----------
+
+def choose(options, *, many, other, required):
+    """Ask for options by number. Returns their labels and what was typed instead."""
+    for number, option in enumerate(options, 1):
+        print(wrapped("%d. %s%s" % (number, option["label"], " (recommended)" if option.get("recommended") else ""), "  "))
+        if option.get("description"):
+            print(paint(wrapped(option["description"], "     "), "dim"))
+    usual = [option["label"] for option in options if option.get("recommended")]
+    hints = ["numbers with commas between" if many else "a number"]
+    if other:
+        hints.append("your own words")
+    if usual or not required:
+        hints.append("Enter for the recommended" if usual else "Enter to skip")
+    while True:
+        reply = ask("Type %s: " % " or ".join(hints))
+        if not reply and (usual or not required):
+            return usual if many else usual[:1], ""
+        numbers = [int(number) for number in re.findall(r"\d+", reply)]
+        if re.fullmatch(r"[\d\s,]*", reply):
+            if numbers and all(0 < number <= len(options) for number in numbers) and (many or len(numbers) == 1):
+                return list(dict.fromkeys(options[number - 1]["label"] for number in numbers)), ""
+        elif other:
+            return [], reply
+
+
+def answer(orc, run, chat):
+    """Ask the person what the run is asking. Returns whether it asked anything."""
+    for secret in chat.get("secretRequests") or []:
+        print("\n%s %s" % (paint("It needs the secret %s." % clean(secret["name"]), "bold"), clean(secret["reason"])))
+        value = getpass.getpass("Its value, which only Orc keeps (Enter to say no): ")
+        orc.post(run_path(run, "secret-request"),
+                 {"id": secret["id"], **({"action": "save", "value": value} if value else {"action": "dismiss"})})
+        return True
+    pending = run["meta"].get("pendingQuestion") or {}
+    asked = [question for question in pending.get("questions") or [] if question.get("replyState", "open") == "open"]
+    for question in asked:
+        print("\n" + paint(wrapped(question["question"]), "bold"))
+        picked, typed = choose(question.get("options") or [], many=False, other=True, required=True)
+        orc.post(run_path(run, "answer-question"), {
+            "text": typed or picked[0], "threadId": pending.get("threadId"),
+            "questionId": question.get("id"), "version": question.get("version")})
+    if asked:
+        return True
+    try:
+        form = orc.get(run_path(run, "question-set", api=True))
+    except Refused as exc:
+        if exc.status in (404, 409):
+            return False
+        raise
+    if form.get("summary"):
+        print("\n" + wrapped(form["summary"]))
+    replies = {}
+    for question in form["questions"]:
+        print("\n" + paint(wrapped("%d. %s?" % (question["number"], question["prompt"])), "bold"))
+        about = question.get("comment") or {}
+        for text in (about.get("body"), question["context"], (question.get("draft") or {}).get("body")):
+            if text:
+                print(wrapped(text))
+        for fact in question["facts"]:
+            print(paint("  %s: %s" % (clean(fact["label"]), clean(fact["detail"])), "dim"))
+        if question["type"] == "text":
+            text = ask("> ")
+            while question["required"] and not text:
+                text = ask("It needs an answer to this one.\n> ")
+            replies[question["id"]] = {"text": text}
+        else:
+            picked, typed = choose(question["options"], many=question["type"] == "multi",
+                                   other=question["other"], required=question["required"])
+            replies[question["id"]] = {"picked": picked, "other": typed}
+    notes = ask("\nAnything to add? (Enter for no) ") if form.get("notes") else ""
+    orc.post(run_path(run, "question-set-submit"), {
+        "kind": form["kind"], "generation": form["generation"], "answers": replies, "notes": notes, "delivery": "send"})
+    print(paint("Sent.", "dim"))
+    return True
+
+
+def cmd_answer(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    if not answer(orc, run, orc.get(run_path(run, "chat", api=True))):
+        print("It is not asking anything. " + next_step(orc, run))
+
+
+# ---------- moving a run on ----------
+
+def cmd_build(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    done = orc.post(run_path(run, "planning-start"), {
+        **({"step": args.step} if args.step else {}), **({"each": True} if args.each else {}),
+        **({"autoMerge": True} if args.ship_when_done else {})}, timeout=300)
+    # A plan built whole can go on in its own run.
+    built = [run_id for run_id in done.get("childRunIds") or [done.get("childRunId")] if run_id not in (None, run["id"])]
+    print("Started building it%s." % (" as " + ", ".join(built) if built else ""))
+    for step in done.get("waitingSteps") or []:
+        print("Step %d starts by itself when the steps it waits for reach Ship." % step)
+    for error in done.get("errors") or []:
+        print("Not started: %s" % clean(error))
+    return 1 if done.get("errors") else 0
+
+
+def cmd_ship(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    meta = run["meta"]
+    title = clean(meta.get("title") or run["id"])
+    if round_to_send(meta):
+        return send_round(orc, run)
+    if args.pr or meta.get("offerMergeToMain") is False:
+        if meta.get("status") != "awaiting-gate" or meta.get("phase") not in ("ship", "ship-review"):
+            raise Refused("It has nothing to ship now: %s.%s" % (run["state"], ' To push what it did since, run: %s "push it"' %
+                                                                command_for(orc, "send", run) if meta.get("prUrl") else ""))
+        # The digest says which review of the work this approves.
+        reviewed = hashlib.sha256(orc.read(run_path(run, "delivery-authority.json"))).hexdigest()
+        push = bool(meta.get("prUrl"))
+        print("%s for %s. This can take a minute." % ("Pushing to the pull request" if push else "Opening a pull request", title))
+        orc.post(run_path(run, "send-answers"), {
+            "text": "Ship action (%s): %s" % (run["id"], "push to the linked PR" if push else "open the PR"),
+            "action": "pr-push" if push else "pr", "authorityDigest": reviewed}, timeout=600)
+        done = wait_until(orc, run, lambda run: run["meta"].get("prUrl"))
+        print(clean(done["meta"]["prUrl"]) if done else "Its agent is on it. Follow it with: %s" % command_for(orc, "chat", run))
+        return 0
+    candidate = orc.get("/api/merge-candidates?run=" + urllib.parse.quote(run["id"]))["candidates"][0]
+    if not candidate["eligible"]:
+        raise Refused("It cannot merge now: %s." % candidate["reason"])
+    print("Merging %s into %s." % (title, clean(candidate["targetBranch"])))
+    result = orc.post("/api/merge-batch", {"runs": [{"runId": run["id"], "digest": candidate["digest"]}]})["results"][0]
+    if not result.get("queued"):
+        raise Refused("It cannot merge now: %s." % result.get("error"))
+
+    def failure():
+        """Why the last try did not merge, which Orc repeats until it does."""
+        return orc.get(run_path(run, "merge-queue", api=True)).get("lastFailure")
+    done = wait_until(orc, run, lambda run: run["state"].kind not in UNDER_WAY
+                      or run["meta"].get("mergeConflict") or failure())
+    if done and done["state"].kind not in UNDER_WAY:
+        print("%s." % clean(done["state"]))
+        return 0 if done["meta"]["status"] in ("merged", "merged-to-parent") else 1
+    if failure():
+        print("It has not merged. %s. Orc tries again by itself." % clean(failure()).removeprefix("orc-merge-main: ").rstrip("."))
+        return 1
+    print("%s See how it goes with: %s" % (
+        "It conflicts with %s, so its agent resolves that and then it merges." % clean(candidate["targetBranch"])
+        if done else "Still merging.", command_for(orc, "show", run)))
+    return 0
+
+
+def send_round(orc, run):
+    """Push its round of fixes for the pull request's review, post its replies, or both."""
+    fixes = run["meta"]["prFeedback"]
+    body = round_to_send(run["meta"], orc.get("/api/config").get("prPushAction"))
+    pushes = body["action"] == "pr-push"
+    print("%s to %s" % ("Pushing its fixes" + " and replies" * body["postReplies"] if pushes else "Posting its replies",
+                        clean(run["meta"].get("prUrl"))))
+    done = orc.post(run_path(run, "send-answers"), {**body, "feedbackCommit": fixes.get("commit")}, timeout=600)
+    print("%s%s." % ("Pushed" if pushes else "Posted", ", and asked for a new review" if done.get("reviewRequested") else ""))
+    if done.get("reviewRequestError"):
+        print("Nobody was asked to review it again: %s" % clean(done["reviewRequestError"]))
+    # The list shows the push a moment later.
+    done = wait_until(orc, run, lambda run: run["meta"].get("prFeedback") != fixes, seconds=10)
+    if done and round_to_send(done["meta"]):
+        print("Its replies wait. Post them with: %s" % command_for(orc, "ship", run))
+    return 0
+
+
+def wait_until(orc, run, ready, seconds=180):
+    """The run once `ready` says so, or None after `seconds`."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        run = reread(orc, run)
+        if ready(run):
+            return run
+    return None
+
+
+def cmd_ship_when_done(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    done = orc.post("/api/ship-when-done/runs/" + urllib.parse.quote(run["id"]), {"enabled": args.state == "on"})
+    if not done["enabled"]:
+        print("It waits for you at Ship.")
+    elif done["action"] == "pr":
+        print("When it is done it opens its pull request.")
+    else:
+        print("When it is done it merges into %s." % clean(done["target"]))
+
+
+# What each command posts to a run, and what the person reads after.
+ACTIONS = {
+    "interrupt": ("stop what a run's agent is doing now", "chat-stop", {}, "Stopped. Send it a message to carry on."),
+    "pause": ("hold a run until you resume it", "focus", {"action": "pause"}, "Paused."),
+    "resume": ("carry on with a run that is paused, queued, waiting or stuck", "chat-resume-queue", {}, "Resumed."),
+    "cancel": ("cancel a run and stop its agent", "cancel", {}, "Cancelled. `orc restore` brings it back."),
+    "restore": ("bring a cancelled run back", "restore", {}, "Restored."),
+}
+
+
+def cmd_action(args):
+    _help, action, body, said = ACTIONS[args.command]
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    meta = run["meta"]
+    if args.command == "interrupt" and not agent_works(meta) and (meta.get("headlessTurn") or {}).get("state") != "running":
+        # Orc would say the same, after it holds the run's next messages.
+        raise Refused("Its agent is not working on anything.")
+    if args.command == "resume" and not meta.get("runPause"):
+        if (meta.get("startAfter") or {}).get("waiting"):
+            action = "start-now"
+        elif (meta.get("waitFor") or {}).get("runs"):
+            action, body = "run-wait", {"action": "continue"}
+        elif meta.get("stalledRun"):
+            action = "chat-unstick"
+        elif not (meta.get("continuationStart") or (meta.get("focusQueue") or {}).get("paused")
+                  or orc.get(run_path(run, "chat", api=True)).get("queueHeld")):
+            # Orc takes the request all the same, and nothing happens.
+            raise Refused(("It is not paused, waiting or stuck: %s. %s" % (run["state"], next_step(orc, run))).rstrip())
+    path = run_path(run, action)
+    if args.command == "resume" and meta.get("continuationStart"):
+        if orc.target != "self":
+            raise Refused(next_step(orc, run))
+        path, body = "/api/link/continue/start", {"runId": run["id"]}
+    orc.post(path, body)
+    print("%s: %s" % (run["name"], said))
+
+
+def cmd_settle(args):
+    orc = orc_for(args)
+    run = find_run(orc, args.run)
+    settled = args.command == "settle"
+    orc.post("/api/sidebar-settled", {"runId": run["id"], "settled": settled})
+    print("%s: %s" % (run["name"], "Settled. `orc runs --all` still lists it." if settled else "Back in the list."))
+
+
+# ---------- the command line ----------
+
+def parser():
+    root = argparse.ArgumentParser(prog="orc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = root.add_subparsers(dest="command", metavar="<command>", required=True)
+
+    linked = "use a linked computer, by its name"
+
+    def command(name, handler, help_text, *, on=None, run=False, js=False, reads=False):
+        sub = commands.add_parser(name, help=help_text, description=help_text[0].upper() + help_text[1:] + ".")
+        if run:
+            sub.add_argument("run", help="the run's ID, or the start of it")
+        if on:
+            sub.add_argument("--on", metavar="COMPUTER", help=on)
+        if js:
+            sub.add_argument("--json", action="store_true", help="print JSON")
+        sub.set_defaults(handler=handler, reads=reads)
+        return sub
+
+    start = command("start", cmd_start, "run Orc in the background without its window, from now on")
+    start.add_argument("--headed", action="store_true", help="run it the usual way instead, and open its window or page")
+    start.add_argument("--no-boot", action="store_true", help="do not start it again when this computer restarts")
+    command("stop", cmd_stop, "stop Orc, and do not start it when this computer restarts")
+    command("restart", cmd_restart, "restart Orc, such as after installing an agent")
+    command("status", cmd_status, "show whether Orc runs, who is signed in and what is under way", js=True, reads=True)
+
+    link = command("link", cmd_link, "link this computer with the Orc on another one")
+    link.add_argument("address", nargs="?", help="the other computer's name or address. Without it, wait for the other one to ask")
+    link.add_argument("--name", help="what the other computer calls this one")
+    command("unlink", cmd_unlink, "end the link with a computer").add_argument("computer")
+    command("computers", cmd_computers, "list the linked computers", js=True, reads=True)
+
+    listing = command("projects", cmd_projects, "list, add or clone projects", on=linked, js=True)
+    listing.add_argument("action", nargs="?", choices=("list", "add", "clone"), default="list")
+    listing.add_argument("source", nargs="?", help="add: a folder, this one by default. clone: owner/name on GitHub")
+    listing.add_argument("--into", metavar="FOLDER", help="clone: the folder to put it in")
+    command("agents", cmd_agents, "list the agents and whether they are signed in", on=linked, js=True, reads=True)
+    secret = command("secrets", cmd_secrets, "list, set or delete the secrets runs can use on this computer")
+    secret.add_argument("action", nargs="?", choices=("list", "set", "delete"), default="list")
+    secret.add_argument("name", nargs="?", help="such as STRIPE_API_KEY. `set` asks for its value, or reads it from a pipe")
+    setting = command("settings", cmd_settings, "list the everyday settings, or change one", on=linked, js=True)
+    setting.add_argument("name", nargs="?", help="such as powerMode")
+    setting.add_argument("value", nargs="?", help="what to change it to")
+
+    new = command("run", cmd_run, "start a run where the project last ran", js=True)
+    new.add_argument("prompt", nargs="?", help="what to do. Without it, or with -, it is read from a pipe")
+    where = new.add_mutually_exclusive_group()
+    where.add_argument("--project", help="its name or folder. By default the one you are in")
+    where.add_argument("--no-project", action="store_true", help="start it outside any project, such as for a question")
+    how = new.add_mutually_exclusive_group()
+    how.add_argument("--build", action="store_true", help="build straight away instead of planning first")
+    how.add_argument("--review", action="store_true", help="review the pull request the prompt links to")
+    new.add_argument("--agent", help="see `orc agents`. By default the first that is signed in")
+    new.add_argument("--model")
+    new.add_argument("--effort")
+    new.add_argument("--ship-when-done", action="store_true", help="with --build: merge it or open its pull request by itself")
+    new.add_argument("--again", action="store_true", help="start it even when the same one was just started")
+    new.add_argument("--chat", action="store_true", help="follow it here, as `orc chat` does")
+
+    several = command("runs", cmd_runs, "list the runs under way", on=linked, js=True, reads=True)
+    several.add_argument("--all", action="store_true", help="also list finished and settled ones")
+    several.add_argument("--project")
+    show = command("show", cmd_show, "show where a run is and its last reply", on=linked, run=True, js=True, reads=True)
+    part = show.add_mutually_exclusive_group()
+    part.add_argument("--plan", action="store_true", help="print its plan")
+    part.add_argument("--diff", action="store_true", help="print the changes on its branch")
+    chat = command("chat", cmd_chat, "follow a run, reply to it and answer its questions", on=linked, run=True)
+    chat.add_argument("--last", type=int, default=20, metavar="N", help="start with its last N messages and steps (20)")
+    command("send", cmd_send, "send a run a message", on=linked, run=True).add_argument(
+        "message", help="or - to read it from a pipe")
+    command("answer", cmd_answer, "answer a run's questions, or give it the secret it asks for", on=linked, run=True)
+    tick = command("tick", cmd_tick, "tick off a step a run left for you", on=linked, run=True)
+    tick.add_argument("step", type=int, nargs="?", default=1, help="its number in `orc show`")
+    tick.add_argument("--close", action="store_true", help="drop the step without doing it")
+
+    build = command("build", cmd_build, "build a finished plan", on=linked, run=True)
+    steps = build.add_mutually_exclusive_group()
+    steps.add_argument("--step", type=int, metavar="N", help="build only this step")
+    steps.add_argument("--each", action="store_true", help="build each step in a run of its own")
+    build.add_argument("--ship-when-done", action="store_true", help="merge it or open its pull request by itself")
+    ship = command("ship", cmd_ship, "merge a run's work, or open its pull request where the project does that", on=linked, run=True)
+    ship.add_argument("--pr", action="store_true", help="open a pull request even where the project merges")
+    when = command("ship-when-done", cmd_ship_when_done, "let a run ship by itself once it is done, or stop that", on=linked)
+    when.add_argument("state", choices=("on", "off"))
+    when.add_argument("run", help="the run's ID, or the start of it")
+    for name, (help_text, *_rest) in ACTIONS.items():
+        command(name, cmd_action, help_text, on=linked, run=True)
+    command("settle", cmd_settle, "take a run out of the list", on=linked, run=True)
+    command("unsettle", cmd_settle, "put a settled run back in the list", on=linked, run=True)
+    return root
+
+
+def main():
+    # Over `ssh computer orc link` nothing would show before the end otherwise.
+    sys.stdout.reconfigure(line_buffering=True)
+    args = parser().parse_args()
+    if os.environ.get("ORC_RUN_ID") and not args.reads:
+        raise Refused("`orc %s` acts as the person at the terminal, so a run's agent cannot use it. "
+                      "Use orc-run or orc-start-run." % args.command)
+    return args.handler(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refused as refusal:
+        sys.exit("orc: %s" % clean(refusal))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        # Something like `orc runs | head` stopped reading.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)

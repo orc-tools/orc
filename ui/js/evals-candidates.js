@@ -35,17 +35,16 @@ function candidateRow(key) {
 }
 
 function paintCandidateRow(row, candidate, index, state) {
-  const painted = JSON.stringify([index, candidate, state.hidden, state.unavailable, state.catalogue]);
+  const painted = JSON.stringify([index, candidate, state.catalogue]);
   if (row.dataset.painted === painted) return;
   row.dataset.painted = painted;
   const number = index + 1;
-  row.classList.toggle('is-unavailable', Boolean(state.unavailable[candidate.agent]));
   row.querySelector('.nc-evals-setup').setAttribute('aria-label', `Candidate ${number}: ${candidate.label}`);
   row.querySelector('.nc-evals-number').textContent = number;
   row.querySelector('orc-model-picker').selection = {
     agent: candidate.agent, model: candidate.model, effort: candidate.effort, fast: candidate.fast,
     orchestration: candidate.orchestration, preset: candidate.preset,
-    catalogue: state.catalogue, hidden: state.hidden, unavailable: state.unavailable,
+    catalogue: state.catalogue,
   };
   const slider = row.querySelector('orc-effort-slider');
   const showEffort = candidate.takesEffort || Boolean(candidate.fixedEffort);
@@ -272,9 +271,47 @@ function mountLineups(panel, { lineups, loadLineup, saveLineup, renameLineup, de
   };
 }
 
+// The benchmark uses the same rows but measures independent trials only.
+function mountSynthesis(panel, combine) {
+  const section = panel.querySelector('.nc-evals-synthesis');
+  if (!combine) {
+    section.remove();
+    return () => {};
+  }
+  const toggle = section.querySelector('orc-switch');
+  const controls = section.querySelector('.nc-evals-builder');
+  const picker = section.querySelector('orc-model-picker');
+  const slider = section.querySelector('orc-effort-slider');
+  const reset = section.querySelector('orc-button');
+  toggle.addEventListener('change', () => combine(toggle.checked ? 'best' : null));
+  picker.addEventListener('change', () => combine(picker.choice));
+  let current;
+  const changeEffort = () => combine({ ...current, effort: slider.value });
+  slider.addEventListener('input', changeEffort);
+  slider.addEventListener('change', changeEffort);
+  reset.addEventListener('click', () => {
+    combine('best');
+    picker.shadowRoot?.querySelector('summary')?.focus();
+  });
+  return ({ synthesis, catalogue }) => {
+    current = synthesis;
+    section.hidden = false;
+    toggle.checked = Boolean(synthesis);
+    controls.hidden = !synthesis;
+    if (!synthesis) return;
+    const automatic = synthesis === 'best';
+    controls.toggleAttribute('data-override', !automatic);
+    picker.selection = automatic ? { automaticLabel: "Best original's model", catalogue } : { ...synthesis, catalogue };
+    reset.hidden = automatic;
+    slider.hidden = automatic || !(synthesis.takesEffort || synthesis.fixedEffort);
+    if (!slider.hidden) slider.selection = synthesis;
+  };
+}
+
 // `sharedPrompt` is the composer's text, which a row's own prompt starts from.
 // The lineup callbacks are optional: without them the box has no Lineups menu.
-export function mountEvalsCandidates(panel, { max, sharedPrompt, add, change, remove, ...lineupActions }) {
+export function mountEvalsCandidates(panel, { max, sharedPrompt, add, change, remove, combine, ...lineupActions }) {
+  const renderSynthesis = mountSynthesis(panel, combine);
   const list = panel.querySelector('.nc-evals-rows');
   const addButton = panel.querySelector('.nc-evals-add');
   const lineupMenu = panel.querySelector('.nc-evals-lineups');
@@ -334,10 +371,12 @@ export function mountEvalsCandidates(panel, { max, sharedPrompt, add, change, re
         paintCandidateRow(row, candidate, index, state);
       });
       for (const row of rows.values()) row.remove();
+      if (state.evals) renderSynthesis(state);
       addButton.disabled = candidates.length >= max;
       addButton.title = addButton.disabled ? `Evals compares at most ${max} candidates` : '';
       panel.querySelector('.nc-evals-count').textContent = `${candidates.length} of ${max}`;
     },
+    clearNote: edited,
     focusAdd: () => addButton.focus(),
   };
 }

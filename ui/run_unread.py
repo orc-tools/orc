@@ -144,7 +144,24 @@ def _project(row, previous, status, *, observing):
     meta = row["meta"]
     meta.pop("unread", None)
     meta.pop("unreadVersion", None)
+    meta.pop("attentionVersion", None)
     outstanding = dict(actions(meta, status))
+    # A reminder belongs to the request the user saw. Reading it clears
+    # unreadVersion, but does not change the request. Steps have their own ids.
+    asks = sorted(key for key, visible in outstanding.items()
+                  if visible and key != "manual-steps" and not key.startswith(RESULT))
+    external = meta.get("externalRun") or {}
+    origin = meta.get("mergeOriginSync") or {}
+    if (asks or external.get("status") == "needs-you" or origin.get("state") == "origin-sync-stopped"
+            or meta.get("route") == "local-review" and status == "running"):
+        turn = meta.get("headlessTurn") or {}
+        pr = meta.get("prReview") or {}
+        meta["attentionVersion"] = _key(
+            "ask", row["id"], status, meta.get("phase"), asks, turn.get("turn"),
+            meta.get("sessionIdleAt") if not turn and ("reply" in asks or not asks) else None,
+            meta.get("gateDigest"), (meta.get("review") or {}).get("resultDigest"),
+            external.get("generation"), origin.get("detail"), pr.get("attentionAt"),
+            [item.get("id") for item in pr.get("waiting") or ()], (meta.get("prFeedback") or {}).get("round"))
     # Older stores kept a single mark per run. Carry it forward only for an
     # outstanding action. A first scan of an already waiting run stays quiet.
     old = previous if isinstance(previous, dict) else {}
@@ -171,15 +188,20 @@ def _project(row, previous, status, *, observing):
     return marks
 
 
-def tracked_ids(path):
-    """Run IDs currently holding unread/action state in ``path``."""
+def marks(path):
+    """Every run's marks, by id. A change replaces the mapping, never edits it."""
     with _LOCK:
-        return frozenset(key for key, marks in _load(path).items()
-                         if not isinstance(marks, dict) or not marks or any(marks.values())
-                         or WORKING in marks or not any(name.startswith(RESULT) for name in marks))
+        return _load(path)
+
+
+def working_ids(held):
+    """The runs in ``marks()`` last seen working, or marked by an older Orc."""
+    return {run_id for run_id, seen in held.items()
+            if not isinstance(seen, dict) or WORKING in seen}
 
 
 def observe(path, rows, raw_metas=None, *, frozen=()):
+    """Write each row's unread state and return every run's marks after it."""
     with _LOCK:
         held = _load(path)
         # A frozen row keeps its read result so even a whole follow-up
@@ -218,6 +240,7 @@ def observe(path, rows, raw_metas=None, *, frozen=()):
                 _save(path, runs)
             except OSError:
                 _HELD.update(path=path, runs=runs)
+        return _HELD["runs"]
 
 
 def apply(path, rows):

@@ -41,15 +41,16 @@ names the files it needs:
    `orc-worktree start-minimal --run-dir "$RUN_DIR" --title "<title>" --branch "<branch>"`,
    at the first code edit;
    only a material unresolved user-owned choice starts at `phase=clarification`
-   via the Clarification form (`orc-ui open --gate '<run-id>/clarification/clarification.html' --title "<title>"`),
-   never as chat text. Execute [../_shared/minimal-shell.md](../_shared/minimal-shell.md)
+   via the Clarification form, never as chat text. When the user asks for a
+   plan or `meta.autoPlan` is true, `../_shared/plan-or-build.md` comes first.
+   Execute [../_shared/minimal-shell.md](../_shared/minimal-shell.md)
    directly; its Clarification rules come from `../_shared/grilling-phase.md`.
    Read `../_shared/run-contract.md` only when resuming a historical `plan.mdx`
-   or `lifecycleVersion == 3` run; do not read it on a fresh `/orc` run.
+   or `lifecycleVersion == 3` run.
 6. **Resume & chat actions.** Pre-v3 runs are read-only (`../_shared/legacy.md`).
    Resume the first unproven phase in the file that owns the run's route
    (**Route ownership** below). For wrong-folder, browser, quiz, or
-   `[Video attachment: ...]` or `[Audio attachment: ...]` turns, read `../_shared/chat-actions.md`; for Ship
+   `[Video|Audio|File attachment: ...]` turns, read `../_shared/chat-actions.md`; for Ship
    comment batches, read `../_shared/artifact-feedback.md`; before delegating a
    subagent, read `../_shared/handoff.md`.
 
@@ -64,7 +65,6 @@ Each run follows exactly one route file, which wins:
 
 - `meta.route == "minimal-shell"`, and any routeless lifecycle-v4 run without
   `plan.mdx` (every fresh change run): `../_shared/minimal-shell.md`.
-  It writes no `plan.mdx` and no Ship page; `pr-body.md` is the result.
 - Resumed historical runs carrying `plan.mdx` or `lifecycleVersion == 3`:
   `../_shared/run-contract.md`.
 

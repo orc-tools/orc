@@ -117,11 +117,15 @@ def check_events(store, rule, event, commit):
     current = {"sha": event["sha"], "jobs": sorted(j["id"] for j in jobs),
                "state": (commit.get("statusCheckRollup") or {}).get("state")}
     old = store.get(ref)
-    store.put(ref, current)
+    # A look that Orc stopped in the middle of never handed its news over.
+    old = (old or {}).get("before", old)
+    green = not jobs and old and old != current and current["state"] == "SUCCESS"
+    store.put(ref, {**current, "before": old} if green else current)
     if jobs:
         yield rule, digest([ref, current["sha"], current["jobs"]]), {**event, "jobs": jobs}
-    elif old and old != current and current["state"] == "SUCCESS":
+    elif green:
         yield rule, digest([ref, current["sha"], old]), {**event, "green": True}
+        store.put(ref, current)
 
 
 def target(node, event, repo, viewer):

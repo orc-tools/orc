@@ -33,6 +33,7 @@ days.
 On WSL, screenshot reduction optionally uses Pillow.
 """
 
+import contextlib
 import errno
 import gzip
 import json
@@ -69,6 +70,10 @@ class BinUnavailable(OSError):
     pass
 
 
+class RunBusy(Exception):
+    """A turn is running, so the run keeps its files for now."""
+
+
 def threshold_days(config):
     """Days a run stays settled before its files move, or None when off."""
     ui = config.get("ui") if isinstance(config, dict) else None
@@ -90,13 +95,8 @@ def _settled_at(config, run_id, settled_runs=None):
     return at if type(at) in (int, float) else None
 
 
-def eligible(run_id, meta, config, run_dir, now=None, settled_runs=None):
-    days = threshold_days(config)
-    at = _settled_at(config, run_id, settled_runs)
-    if days is None or at is None:
-        return False
-    if (time.time() if now is None else now) * 1000 - at < days * 86400 * 1000:
-        return False
+def finished(meta):
+    """Whether the run is over for good, so nothing it holds will be delivered."""
     if not isinstance(meta, dict):
         return False
     status = meta.get("status")
@@ -109,10 +109,21 @@ def eligible(run_id, meta, config, run_dir, now=None, settled_runs=None):
                     and isinstance(meta.get("noDiffCompletion"), dict)
                     and meta["noDiffCompletion"].get("schemaVersion") == 1
                     and not meta.get("prUrl") and not meta.get("prUrls"))
-    if status not in ARCHIVED_STATUSES and not answered and not no_diff_done:
+    return status in ARCHIVED_STATUSES or answered or no_diff_done
+
+
+def eligible(run_id, meta, config, run_dir, now=None, settled_runs=None, days=None):
+    """`days` replaces the configured wait; it never overrides turning
+    archiving off."""
+    wait = threshold_days(config)
+    at = _settled_at(config, run_id, settled_runs)
+    if wait is None or at is None:
+        return False
+    wait = wait if days is None else days
+    if (time.time() if now is None else now) * 1000 - at < wait * 86400 * 1000:
         return False
     # Settled again since the last archive: it may have taken new turns.
-    return at > _archived_at(run_dir)
+    return finished(meta) and at > _archived_at(run_dir)
 
 
 def _read_record(run_dir):
@@ -177,6 +188,18 @@ def _movable(run_dir):
             if not _keeps(rel, size):
                 found.append((rel, size))
     return sorted(found)
+
+
+def archivable_bytes(run_dir):
+    """Roughly what archiving the run moves: its large files and the turn
+    logs before the latest. A reduced screenshot keeps a little behind."""
+    total = sum(size for _rel, size in _movable(run_dir))
+    for name in headless_session.older_turn_logs(run_dir):
+        try:
+            total += os.lstat(os.path.join(run_dir, headless_session.STATE_DIR, name)).st_size
+        except OSError:
+            continue
+    return total
 
 
 def _bin_folder(trash_dir, run_id):
@@ -495,14 +518,21 @@ def _pack(original, packed, source):
         raise
 
 
-def archive_run(run_dir, trash_dir, runs_dir, now=None):
+def idle(run_dir):
+    """False while a headless run's turn is not over."""
+    return (not os.path.isdir(os.path.join(run_dir, headless_session.STATE_DIR))
+            or headless_session.turn_exited(run_dir))
+
+
+def archive_run(run_dir, trash_dir, runs_dir, now=None, idle_only=False):
     """Keep one run's conversation in it, move its movable files and
     redundant turn logs into a fresh folder in `trash_dir`, leaving reduced
     copies of its screenshots and its remaining turn logs gzipped, and record
     it, adding to the record of an earlier archive. Raises BinUnavailable
     when the Bin cannot take them, OSError when the conversation or a turn
     log could not be kept, moved or gzipped, and ValueError for anything but
-    a real directory directly inside `runs_dir`."""
+    a real directory directly inside `runs_dir`. With `idle_only`, no turn can
+    start while files move, and a run mid-turn raises RunBusy untouched."""
     run_dir = os.path.abspath(run_dir)
     if (os.path.islink(run_dir)
             or os.path.dirname(os.path.realpath(run_dir)) != os.path.realpath(runs_dir)):
@@ -524,7 +554,11 @@ def archive_run(run_dir, trash_dir, runs_dir, now=None):
             and not _active_since(run_dir, previous.get("archivedAt"))):
         times = tuple(saved)
     run_fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    turn = contextlib.ExitStack()
     try:
+        if idle_only and os.path.isdir(os.path.join(run_dir, headless_session.STATE_DIR)):
+            if not turn.enter_context(headless_session.after_exit(run_dir)):
+                raise RunBusy(run_dir)
         _finish_reduced(run_fd)
         # First, so a failure leaves the record as it was and the run eligible.
         history_saved = _save_conversation(run_dir)
@@ -630,6 +664,8 @@ def archive_run(run_dir, trash_dir, runs_dir, now=None):
             moved += 1
             total += size
 
+        # It takes the turn lock itself.
+        turn.close()
         packed = headless_session.archive_turn_logs(
             run_dir, move=move_turn_log if folder else None, history_saved=history_saved)
         if folder and not moved:
@@ -644,6 +680,7 @@ def archive_run(run_dir, trash_dir, runs_dir, now=None):
         _write_record(run_dir, final)
         return final
     finally:
+        turn.close()
         os.close(run_fd)
         os.utime(run_dir, ns=times)
 
@@ -653,8 +690,10 @@ def _count(record, key):
     return value if type(value) is int else 0
 
 
-def sweep(runs_dir, trash_dir, read_config, read_meta, now=None, read_settled=None):
-    """Archive every eligible run under `runs_dir`; the ids archived.
+def sweep(runs_dir, trash_dir, read_config, read_meta, now=None, read_settled=None, days=None, problems=None):
+    """Archive every eligible run under `runs_dir`; the ids archived. `days`
+    replaces the configured wait and leaves runs mid-turn alone. What could
+    not move is added to `problems`, a list.
 
     Only runs settled when the sweep starts have their meta read. Config and
     meta are read right before each run moves, so a run un-settled or
@@ -669,6 +708,7 @@ def sweep(runs_dir, trash_dir, read_config, read_meta, now=None, read_settled=No
         return []
     settled = read_settled() if read_settled is not None else None
     archived = []
+    problems = [] if problems is None else problems
     for name in names:
         run_dir = os.path.join(runs_dir, name)
         if (_settled_at(config, name, settled) is None or os.path.islink(run_dir)
@@ -677,13 +717,21 @@ def sweep(runs_dir, trash_dir, read_config, read_meta, now=None, read_settled=No
         try:
             current_settled = read_settled() if read_settled is not None else None
             if not eligible(name, read_meta(name), read_config(), run_dir, now,
-                            settled_runs=current_settled):
+                            settled_runs=current_settled, days=days):
                 continue
-            archive_run(run_dir, trash_dir, runs_dir, now)
+            before = _count(_read_record(run_dir) or {}, "failed")
+            record = archive_run(run_dir, trash_dir, runs_dir, now, idle_only=days is not None)
+            stuck = _count(record, "failed") - before
+            if stuck > 0:
+                problems.append("%s: %d files could not move." % (name, stuck))
+        except RunBusy:
+            continue
         except BinUnavailable as error:
             print("orc-ui: settled-run archive stopped: %s" % error.strerror, file=sys.stderr)
+            problems.append("Orc %s." % error.strerror)
             break
-        except Exception:  # one bad run must not stop the rest
+        except Exception as error:  # one bad run must not stop the rest
+            problems.append("%s: %s." % (name, error))
             continue
         archived.append(name)
     return archived

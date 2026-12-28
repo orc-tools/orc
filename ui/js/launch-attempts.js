@@ -13,6 +13,12 @@ function immutable(value) {
   return value;
 }
 
+// Even with an empty text box, a draft can hold work that recovery must preserve.
+export function hasDraftContext(draft) {
+  return Boolean(draft.attachments?.length || draft.pendingAttachments
+    || draft.tickets?.length || draft.meeting || draft.planContext || draft.home);
+}
+
 export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fetch(...args),
   now = () => Date.now(), setTimeout: later = (...args) => globalThis.setTimeout(...args),
   clearTimeout: cancel = timer => globalThis.clearTimeout(timer) } = {}) {
@@ -166,7 +172,7 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
       return withPendingRuns(rows);
     },
     recover(id, draft = {}) {
-      if (draft.text?.trim() || draft.attachments?.length || draft.tickets?.length || draft.meeting || draft.planContext) return null;
+      if (draft.text?.trim() || hasDraftContext(draft)) return null;
       const attempt = attempts.get(id) || byRun.get(id);
       if (!attempt || attempt.state !== 'failed') return null;
       const material = attempt.recovery || attempt.startPrompt;

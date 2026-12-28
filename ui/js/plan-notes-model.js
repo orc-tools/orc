@@ -1,5 +1,6 @@
 import { CHAT_KEY, esc } from './core.js';
-import { isAudioAttachment, isVideoAttachment } from './chat-timeline.js';
+import { attachmentKind, attachmentName } from './chat-timeline.js';
+import { FILE_ICON } from './attachment-file.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 import { runRefsHtml } from './run-refs.js';
 
@@ -34,6 +35,43 @@ export function planNoteAnchor(fullText, start, text, headingPath = []) {
   };
 }
 
+// A step's run, its Start and its state sit inside the plan's document, in
+// elements marked `data-plan-live`. They come and go as runs move, so they are
+// never part of the text a note is anchored in.
+const PLAN_LIVE = '[data-plan-live]';
+export function planPlainText(node) {
+  if (node.nodeType === 3) return node.nodeValue;
+  if (node.matches?.(PLAN_LIVE)) return '';
+  if (!node.querySelector?.(PLAN_LIVE)) return node.textContent;
+  return [...node.childNodes].map(planPlainText).join('');
+}
+
+// What the plan's one text box does now. `launch` is what the plan page can
+// start or follow: `go` when it has a button to show, `starting` from Start
+// until the run is listed, `builds` when the build's model can be picked, and
+// `build` for the run now building the plan, with `takes` when that run can be
+// messaged, and `failed` when the last message to it did not surely arrive.
+// `editable` is whether the plan takes notes, `typed` whether the box
+// holds words or attachments, and `sending` lasts until a revision is recorded.
+//
+// `to` is who a message goes to and `send` its button; `go` is '' when Start
+// (or Open Chat) is away, 'quiet' beside Revise plan, else 'plain'.
+export function planBoxAction({ launch, editable = false, revising = false, typed = false, saved = 0, sending = false }) {
+  const { go = false, starting = false, builds = false, build = null, failed = false } = launch;
+  const to = build ? (build.takes ? 'build' : '') : editable ? 'plan' : '';
+  const base = { to, field: Boolean(to), state: Boolean(build), pill: '', ship: false, go: '', send: '', inert: false };
+  const shown = result => ({ ...result, shown: Boolean(result.field || result.go || result.state) });
+  const resting = { ...base, pill: builds ? 'build' : '', ship: true, go: go ? 'plain' : '' };
+  if (starting) return shown({ ...resting, inert: true });
+  if (to === 'build') return shown(typed ? { ...base, ship: true, go: failed && go ? 'plain' : '', send: 'Send to Chat' } : resting);
+  if (to === 'plan') {
+    const send = revising ? 'Send follow-up' : 'Revise plan';
+    if (typed || sending) return shown({ ...base, pill: 'session', send });
+    if (saved && !revising) return shown({ ...resting, go: go ? 'quiet' : '', send });
+  }
+  return shown(resting);
+}
+
 // The path inside the run folder that a picture's address names, or ''.
 export function planNoteImagePath(src, runId) {
   let path = '';
@@ -58,7 +96,8 @@ const batchReplies = state => new Map((state?.events || [])
 
 function mapBatchItem(item, replies, extra = {}) {
   const reply = replies.get(item.id) || replies.get(item.threadId);
-  return { id: item.id, anchor: item.anchor || {}, page: item.artifact?.label || '', body: item.body || '',
+  return { id: item.id, anchor: item.anchor || {}, page: item.artifact?.component === 'Changes' ? 'Changes' : item.artifact?.label || '', body: item.body || '',
+    ...(item.artifact?.component === 'Changes' ? { artifactKey: item.artifact.key } : {}),
     wholePlan: onPlan(item) && !item.anchor?.exact && !item.anchor?.spot,
     images: noteImages(item), reply: reply?.body || reply?.reply || '', status: reply?.status || '', ...extra };
 }
@@ -95,7 +134,7 @@ function revisionGroups(done) {
 
 // One finished revision as the notes box shows it: every note in it with
 // Orc's answer, opened in Chat at the turn that took its first batch.
-function revisionModel(group, replies) {
+function revisionModel(group, replies, keep) {
   const first = group[0];
   const last = group.at(-1);
   return {
@@ -105,17 +144,17 @@ function revisionModel(group, replies) {
     sentAt: first.state?.deliveredAt || first.createdAt || '',
     doneAt: last.state?.completedAt || last.manifest?.completedAt || '',
     overallNote: typeof last.overallNote === 'string' ? last.overallNote.trim() : '',
-    items: group.flatMap(batch => (batch.items || []).filter(onPlan).map(item => mapBatchItem(item, replies))),
+    items: group.flatMap(batch => (batch.items || []).filter(keep).map(item => mapBatchItem(item, replies))),
   };
 }
 
-export function planNotesModel(state, { historyOnly = false } = {}) {
-  const drafts = historyOnly ? [] : planSavedNotes(state);
-  const batches = (state?.batches || []).filter(batch => (batch.items || []).some(onPlan));
+export function planNotesModel(state, { historyOnly = false, keep = onPlan } = {}) {
+  const drafts = historyOnly ? [] : (state?.drafts || []).filter(keep);
+  const batches = (state?.batches || []).filter(batch => (batch.items || []).some(keep));
   if (!batches.length) return { drafts, sent: null, earlier: [] };
   const replies = batchReplies(state);
   const groups = revisionGroups(batches.filter(isDoneBatch));
-  const numbered = list => list.map((group, index) => ({ ...revisionModel(group, replies), n: index + 1 }));
+  const numbered = list => list.map((group, index) => ({ ...revisionModel(group, replies, keep), n: index + 1 }));
   if (historyOnly) {
     const revisions = numbered(groups).filter(revision => revision.items.some(item => item.reply || item.status));
     return { drafts, sent: revisions.pop() || null, earlier: revisions };
@@ -140,15 +179,15 @@ export function planNotesModel(state, { historyOnly = false } = {}) {
         items: active.flatMap((batch, batchIndex) => {
           const queued = (batch.state?.status || 'created') === 'delivered'
             && (batchIndex > 0 || batch.state?.queued === true);
-          return (batch.items || []).filter(onPlan).map(item => mapBatchItem(item, replies, { queued }));
+          return (batch.items || []).filter(keep).map(item => mapBatchItem(item, replies, { queued }));
         }),
-        ...(retryBatch ? { retry: { id: retryBatch.id, count: retryBatch.items.filter(onPlan).length } } : {}),
+        ...(retryBatch ? { retry: { id: retryBatch.id, count: retryBatch.items.filter(keep).length } } : {}),
       },
     };
   }
   const last = batches.at(-1);
-  if (!isDoneBatch(last)) return { drafts, earlier: numbered(groups), sent: sentBatch(state, last, onPlan) };
-  const current = revisionModel(groups.pop(), replies);
+  if (!isDoneBatch(last)) return { drafts, earlier: numbered(groups), sent: sentBatch(state, last, keep) };
+  const current = revisionModel(groups.pop(), replies, keep);
   return { drafts, earlier: numbered(groups), sent: current };
 }
 
@@ -214,19 +253,14 @@ export function planNotesTurn(batchId, ...parts) {
 }
 export const planNoteImagesCount = count => `${count} image${count === 1 ? '' : 's'}`;
 
-function attachmentKindOf(path) {
-  if (isVideoAttachment(path)) return 'video';
-  if (isAudioAttachment(path)) return 'audio';
-  return 'image';
-}
-
 export function planNoteAttachmentsLabel(items) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return '';
-  const kinds = new Set(list.map(attachmentKindOf));
+  const kinds = new Set(list.map(attachmentKind));
   if (kinds.size > 1) return `${list.length} attachments`;
   const [kind] = kinds;
   if (kind === 'video') return `${list.length} video${list.length === 1 ? '' : 's'}`;
+  if (kind === 'file') return list.length === 1 ? attachmentName(list[0]) : `${list.length} files`;
   if (kind === 'audio') return `${list.length} audio clip${list.length === 1 ? '' : 's'}`;
   return planNoteImagesCount(list.length);
 }
@@ -263,16 +297,17 @@ export function planRevisionTime(at, now = Date.now()) {
 export const planNoteLabel = (anchor, whole = 'The whole plan') => (anchor?.spot ? `Picture: ${anchor.exact || anchor.spot.image}` : anchor?.exact || whole);
 
 // A small thumbnail for a note's first attachment and how many it has; a click
-// opens them in the picture viewer (or the media player dialog for video/audio).
+// opens them in the picture viewer (or the shared dialog for anything else).
 function imagesHtml(runId, id, images) {
   if (!images.length) return '';
-  const firstKind = attachmentKindOf(images[0]);
-  const hasMedia = images.some(item => attachmentKindOf(item) !== 'image');
+  const firstKind = attachmentKind(images[0]);
+  const hasMedia = images.some(item => attachmentKind(item) !== 'image');
   const label = planNoteAttachmentsLabel(images);
   const thumb = firstKind === 'video'
     ? '<span class="plan-notes-thumb-video" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M9 6.5v11l9-5.5z"/></svg></span>'
     : firstKind === 'audio'
       ? '<span class="plan-notes-thumb-audio" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 6.5v3M6 3.5v9M9.5 5v6M13 7v2"/></svg></span>'
+      : firstKind === 'file' ? `<span class="plan-notes-thumb-file" aria-hidden="true">${FILE_ICON}</span>`
       : `<img src="${esc(planNoteImageUrl(runId, images[0]))}" alt="" loading="lazy" width="32" height="20">`;
   return `<button type="button" class="plan-notes-images"${hasMedia ? ' data-has-media="1"' : ''} data-plan-note-images="${esc(id)}"
       aria-label="Open ${esc(label)}">
@@ -298,7 +333,7 @@ function planReplyHtml(reply) {
 // there can come from any page; a note on no part names just the page.
 export function sentNotesHtml(runId, items, { pages = false } = {}) {
   return `<ol class="plan-notes-answers">${items.map(item => {
-    const whole = pages ? item.page || 'The whole page' : undefined;
+    const whole = pages ? item.page || 'The whole page' : item.page === 'Changes' ? 'All changes' : undefined;
     const asked = planNoteQuote(planNoteLabel(item.anchor, whole), 60);
     const page = pages && item.page && item.anchor?.exact ? `${item.page} · ` : '';
     const answered = item.reply || item.status;
@@ -311,10 +346,10 @@ export function sentNotesHtml(runId, items, { pages = false } = {}) {
 }
 
 // A note's attachments in the picture viewer (ui/js/palette.js), or the
-// shared media dialog when any attachment is video or audio.
+// shared dialog when any attachment is something else.
 export function openNoteImages(runId, note) {
   const items = noteImages(note).map((image, index, all) => {
-    const kind = attachmentKindOf(image);
+    const kind = attachmentKind(image);
     const name = image.split('/').pop();
     const label = kind === 'image' ? `Note image ${index + 1} of ${all.length}: ${name}` : name;
     return { src: planNoteImageUrl(runId, image), alt: label, label, kind };

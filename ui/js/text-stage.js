@@ -78,11 +78,12 @@ function wireFallbackCopy(button, pre, dialog, copyLabel) {
   });
 }
 
-/** Open the full-screen modal text stage with title, optional path, and text. */
+/** Show a file over the current screen, returning focus to its opener on close. */
 export function openTextStage({
   title,
   path = '',
   text = '',
+  pageUrl = '',
   copyLabel = 'Copy',
   closeLabel = 'Restore',
   closeIcon = RESTORE_ICON,
@@ -107,7 +108,8 @@ export function openTextStage({
 
   const dialog = document.createElement('dialog');
   dialog.className = 'text-stage';
-  dialog.dataset.codeBox = '';
+  if (pageUrl) dialog.dataset.format = 'html';
+  else dialog.dataset.codeBox = '';
   dialog.setAttribute('aria-labelledby', 'text-stage-title');
   dialog.innerHTML = `<div class="text-stage-bar">
       <div class="text-stage-heading">
@@ -115,15 +117,26 @@ export function openTextStage({
         ${subtitle}
       </div>
       <div class="text-stage-actions">
-        ${copyHtml}
+        ${pageUrl ? '' : copyHtml}
         ${dismissHtml}
       </div>
     </div>
-    <pre class="text-stage-text" translate="no" tabindex="0"></pre>`;
+    ${pageUrl ? '' : '<pre class="text-stage-text" translate="no" tabindex="0"></pre>'}`;
 
   const pre = dialog.querySelector('pre');
-  pre.textContent = text;
-  if (!hasOrcButton) wireFallbackCopy(dialog.querySelector('.text-stage-copy'), pre, dialog, copyLabel);
+  if (pageUrl) {
+    // /runs/ serves scripts on the files origin or under a sandbox CSP.
+    // Keep that isolation and forbid popups and top-level navigation here.
+    const frame = document.createElement('iframe');
+    frame.className = 'text-stage-page';
+    frame.title = title;
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads');
+    frame.src = pageUrl;
+    dialog.append(frame);
+  } else {
+    pre.textContent = text;
+    if (!hasOrcButton) wireFallbackCopy(dialog.querySelector('.text-stage-copy'), pre, dialog, copyLabel);
+  }
 
   let closing = false;
   let downInside = false;
@@ -161,11 +174,13 @@ export function openTextStage({
   document.body.append(dialog);
   change(from, () => {
     dialog.showModal();
-    pre.scrollTop = 0;
-    pre.scrollLeft = 0;
-    // A file that loaded before the stage finished opening may already show
-    // rendered, with its raw text hidden.
-    (dialog.querySelector('.text-stage-md') || pre).focus({ preventScroll: true });
+    if (pre) {
+      pre.scrollTop = 0;
+      pre.scrollLeft = 0;
+      // A file that loaded before the stage finished opening may already show
+      // rendered, with its raw text hidden.
+      (dialog.querySelector('.text-stage-md') || pre).focus({ preventScroll: true });
+    }
     onOpen?.();
   });
   return dialog;
@@ -317,8 +332,19 @@ export function installTextStageLinks(root = document, { onOpen = null, onClose 
   wiredRoots.add(root);
   root.addEventListener('click', event => {
     const link = event.target?.closest?.('a[data-text-stage]');
-    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const href = link.getAttribute('href') || '';
+    if (link.dataset.textStage === 'page') {
+      const path = runFilePath(href);
+      if (!/\.html?$/i.test(path)) return;
+      event.preventDefault();
+      const label = link.textContent.trim();
+      openTextStage({
+        title: label && !/^https?:\/\//i.test(label) ? label : path.split('/').pop(),
+        path, pageUrl: link.href, closeLabel: 'Close', closeIcon: CLOSE_ICON, from: link, onOpen, onClose,
+      });
+      return;
+    }
     if (!isTextRunFile(href)) return;
     event.preventDefault();
     openTextFileStage({

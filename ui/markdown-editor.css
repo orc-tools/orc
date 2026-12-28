@@ -78,6 +78,12 @@
 .md-editor .milkdown .milkdown-slash-menu .menu-groups .menu-group li > span { font-size: 13px; font-weight: 500; line-height: 18px; }
 .md-editor .milkdown .milkdown-slash-menu .menu-groups .menu-group + .menu-group::before { margin: 4px 8px 0; }
 .md-editor .milkdown .milkdown-block-handle .operation-item { width: 26px; height: 26px; padding: 3px; }
+/* Crepe shows these on hover alone and drops the ring, so Tab would land on nothing. */
+.md-editor .milkdown .milkdown-table-block .handle:focus-within,
+.md-editor .milkdown .milkdown-code-block .tools button:focus-visible { opacity: 1; }
+.md-editor .milkdown :is(.milkdown-table-block, .milkdown-code-block) button:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
 .md-editor .milkdown .milkdown-block-handle .operation-item svg { width: 20px; height: 20px; }
 .md-editor .milkdown .milkdown-link-preview > .link-preview > .link-display,
 .md-editor .milkdown .milkdown-link-edit > .link-edit > .input-area { font-size: 13px; }
@@ -118,10 +124,10 @@
 .ticket-editor-fallback { padding-left: 40px; }
 /* Delivery inside the Pull request footer stays sized to its contents without clipping focus outlines. */
 .pr-delivery { display: block; width: 100%; height: 36px; min-height: 36px; border: 0; }
-.pr-delivery[hidden], .chat-delivery iframe[hidden] { display: none; }
+.pr-delivery[hidden] { display: none; }
 /* Unsaved PR body: dimmed and inert, but kept in place so nothing jumps. */
-.pr-delivery, .chat-delivery iframe { transition: opacity 200ms ease; }
-.pr-delivery[data-saving], .chat-delivery iframe[data-saving] { opacity: .4; }
+.pr-delivery { transition: opacity 200ms ease; }
+.pr-delivery[data-saving] { opacity: .4; }
 .pr-body-editor { min-height: 60vh; overflow: hidden; background: transparent; }
 .pr-body-editor .milkdown { min-height: 60vh; cursor: text; }
 /* Same reading column as .log-view and the Raw textarea, so the toggle

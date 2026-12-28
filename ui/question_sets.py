@@ -108,6 +108,9 @@ def _comment(question):
         "url": url if url.startswith("https://") else "",
         "body": _text(comment.get("body")),
         "diffHunk": "\n".join(str(comment.get("diffHunk") or "").rstrip().splitlines()[-COMMENT_HUNK_LINES:]),
+        # Only Orc's own drafted comments carry these (ui/pr_review_draft.py).
+        "fix": _text(comment.get("fix")),
+        "proof": comment.get("proof") if isinstance(comment.get("proof"), dict) else None,
     }
 
 
@@ -294,13 +297,13 @@ IMAGES_ONLY = "(an image, no words)"
 ATTACHMENTS_ONLY = "(an attachment, no words)"
 
 
-def _attachments_only_label(paths):
+def attachments_only_label(paths):
     return IMAGES_ONLY if all(staged_images.attachment_label(p) == "Image" for p in paths or ()) else ATTACHMENTS_ONLY
 
 
 def image_lines(paths):
-    """The lines a composer attaches media with, one per path, so the agent
-    inspects each image, video, or audio clip an answer carries."""
+    """The lines a composer attaches files with, one per path, so the agent
+    inspects each file an answer carries."""
     return "".join("\n%s" % staged_images.attachment_line(path) for path in paths or ())
 
 
@@ -329,7 +332,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
             if picked or other:
                 raise ValueError("question %d takes a written answer" % (index + 1))
             els.append({"v": text})
-            reply = text or (_attachments_only_label(pictures) if pictures else "")
+            reply = text or (attachments_only_label(pictures) if pictures else "")
         else:
             labels = [str(option.get("label") or "") for option in _options(question)]
             if any(label not in labels for label in picked) or len(set(picked)) != len(picked):
@@ -345,7 +348,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
                 els.append({"v": other})
             reply = ", ".join(label for label in labels if label in picked)
             if other or pictures:
-                reply += (" — other: " if reply else "") + (other or _attachments_only_label(pictures))
+                reply += (" — other: " if reply else "") + (other or attachments_only_label(pictures))
         if not reply and requires_answer(question, clarification=clarification):
             raise ValueError("question %d needs an answer" % (index + 1))
         prompt = _prompt(question) + "?"
@@ -357,7 +360,7 @@ def encode(schema, answers, notes="", *, clarification=False, chat_answers=None,
     if schema.get("notes"):
         els.append({"v": note})
     if schema.get("notes") and notes_images:
-        lines.append("Notes: " + (note or _attachments_only_label(notes_images)) + image_lines(notes_images))
+        lines.append("Notes: " + (note or attachments_only_label(notes_images)) + image_lines(notes_images))
     elif note:
         lines.append("Notes: " + note)
     return els, lines

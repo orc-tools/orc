@@ -3,15 +3,19 @@
    --float-shadow strictly on floating menus. */
 #orchestrate-settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   border: var(--card-border-width, 1px) solid var(--card-border-color, var(--border));
   border-radius: var(--card-radius, 10px);
   background: var(--card-bg, var(--panel));
   overflow: visible;
+  /* Closing a floating effort list must not move the role under your finger. */
+  overflow-anchor: none;
 }
 
 .orch-presets {
   padding: 12px 16px 14px;
+  overflow-wrap: anywhere;
   border-bottom: 1px solid var(--border);
 }
 
@@ -63,6 +67,15 @@
   background: var(--orc-button-hover);
 }
 
+.orch-preset {
+  max-width: 100%;
+  text-align: left;
+}
+
+.orch-preset-name {
+  white-space: normal;
+}
+
 .orch-preset[aria-pressed="true"] {
   color: var(--heading);
   background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -83,6 +96,7 @@
 }
 
 .orch-preset.is-renaming input {
+  min-width: 0;
   background: none;
   border: 0;
   color: var(--heading);
@@ -90,9 +104,15 @@
   outline: none;
 }
 
+.orch-preset-number,
+.orch-preset-badge,
+.orch-preset-icon-picture,
 .orch-preset-mark,
 .orch-preset-image,
 .orch-preset-tree {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px;
   height: 16px;
   flex: none;
@@ -163,6 +183,15 @@
   width: 34px;
   padding: 0;
   justify-content: center;
+}
+
+.orch-menu-profile {
+  max-width: 216px;
+  padding: 6px 10px;
+  white-space: normal;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-strong);
 }
 
 .orch-preset-sleep {
@@ -247,6 +276,7 @@
 
 .orch-preset-icons {
   margin: 10px 0 0;
+  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--card-radius, 8px);
@@ -290,11 +320,15 @@
   padding: 6px 16px 8px;
 }
 
-.orch-role-columns {
+.orch-role-columns,
+.orch-role-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(200px, 32%) minmax(164px, 22%);
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 32%) minmax(212px, 22%);
   align-items: center;
   column-gap: 14px;
+}
+
+.orch-role-columns {
   padding: 10px 0 4px;
   font-size: 12px;
   font-weight: 500;
@@ -302,10 +336,6 @@
 }
 
 .orch-role-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(200px, 32%) minmax(164px, 22%);
-  align-items: center;
-  column-gap: 14px;
   min-height: 72px;
   padding: 12px 0;
 }
@@ -346,6 +376,17 @@
   width: 100%;
 }
 
+.orch-model-select::part(value),
+.orch-model-select::part(option),
+.orch-effort-select::part(value) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.orch-field-label {
+  display: none;
+}
+
 .orch-role-fast[hidden] {
   display: none;
 }
@@ -363,10 +404,16 @@
 
 .orch-effort-range {
   display: grid;
+  min-width: 0;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 6px;
   width: 100%;
+}
+
+.orch-effort-range .orch-effort-select::part(trigger) {
+  padding-inline: 6px;
+  gap: 4px;
 }
 
 .orch-effort-dash,
@@ -460,27 +507,28 @@
 }
 
 @media (max-width: 710px) {
-  .orch-presets {
+  .orch-presets, .orch-swarm-editor {
     padding-inline: 12px;
+  }
+  .orch-presets-list, .orch-preset.is-renaming {
+    width: 100%;
+  }
+  .orch-preset.is-renaming input {
+    flex: 1;
   }
   .orch-presets-actions {
     margin-left: 0;
     width: 100%;
     justify-content: space-between;
   }
-  .orch-swarm-editor {
-    padding-inline: 12px;
+  .orch-preset-sleep-banner {
+    flex-wrap: wrap;
   }
-  .orch-role-columns {
-    display: none;
+  .orch-preset-sleep-copy {
+    flex: 1 1 75%;
   }
-  .orch-role-row {
-    grid-template-columns: minmax(0, 1.35fr) minmax(120px, 1fr);
-    gap: 8px;
-    padding: 12px 0;
-  }
-  .orch-role-identity {
-    grid-column: 1 / -1;
+  .orch-preset-sleep-delete {
+    max-width: 100%;
   }
   .orch-workers-summary {
     display: grid;
@@ -500,15 +548,41 @@
   }
 }
 
-@media (max-width: 420px) {
+/* The desktop sidebar can leave the editor as narrow as a phone. */
+@container settings (max-width: 620px) {
+  .orch-role-columns {
+    display: none;
+  }
   .orch-role-row {
     grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .orch-field-label {
+    display: block;
+    flex: 0 0 38px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-strong);
+  }
+  .orch-role-effort {
+    gap: 6px;
+  }
+  .orch-role-effort:has(.orch-effort-none, [disabled]) {
+    display: none;
   }
 }
 
 @media (pointer: coarse), (max-width: 710px) {
   .orch-preset, .orch-presets-add, .orch-presets-more, .orch-presets-act,
-  .orch-preset-icon, .orch-preset-sleep-delete {
+  .orch-preset-icon, .orch-preset-sleep-delete, .orch-model-select::part(trigger),
+  .orch-effort-select::part(trigger), .orch-effort-select::part(option),
+  .orch-model-select::part(option), .orch-role-fast::part(button) {
     min-height: 44px;
+  }
+  .orch-presets-more, .orch-role-fast::part(button) {
+    min-width: 44px;
+  }
+  .orch-preset.is-renaming input, .orch-presets-share textarea {
+    font-size: 16px;
   }
 }

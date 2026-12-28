@@ -29,7 +29,7 @@ LAUNCH_DESTINATIONS = "clarification planning plan build local-review qa-hub shi
 PHASE = moves({
     "unset": " ".join((*LAUNCH_PHASES, LAUNCH_DESTINATIONS)),
     **dict.fromkeys(LAUNCH_PHASES, LAUNCH_DESTINATIONS),
-    "clarification": "plan build ship done",
+    "clarification": "planning plan build ship done",
     "planning": "plan build done",
     "plan": "clarification build verify ship present recap done",
     "build": "plan review verify mvp qa ship ship-review present recap done",
@@ -73,6 +73,25 @@ def state(meta):
 
 
 SETTLED = {"complete", "failed", "cancelled", "merged", "merged-to-parent"}
+WATCH_GENERATION_FILE = ".watch-generation"
+
+
+def _watch_ended(meta):
+    return bool(meta.get("status") in SETTLED or meta.get("launchFailure"))
+
+
+def watch_generation(run_dir):
+    try:
+        return (Path(run_dir) / WATCH_GENERATION_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def continuation_locked(meta, *, starting=False):
+    return bool(meta and (meta.get("continuation") or meta.get("continuationImport")
+                          or (meta.get("continuationStart") and not starting)))
+
+
 REOPEN = {
     "launching": {"running"}, "plan": {"running", "escalated"},
     "ship": {"running", "escalated"}, "qa-hub": {"awaiting-gate"},
@@ -179,15 +198,40 @@ def write_locked(path, meta, *, caller, expected=None, original_bytes=None, rece
             value["title"] = agent_title
         value.pop("titlePending", None)
     before, after = state(current), state(value)
+    if current.get("continuation") and caller != "save_continuation" and current != value:
+        refuse("run", owner, caller, before, "build continued on another computer")
+    if current.get("continuationStart") and caller != "save_continuation" and (
+            before != after or not value.get("continuationStart")):
+        refuse("run", owner, caller, before, "start the linked build first")
+    if current.get("continuationImport") and caller not in ("orc-worktree", "save_continuation") and (
+            before != after or not value.get("continuationImport")):
+        refuse("run", owner, caller, before, "build import is still pending")
     validate(before, after, owner=owner, caller=caller)
     if before[0] != after[0] and after[0] == "verify" and value.get("lifecycleVersion") == 4:
         refuse("run", owner, caller, before, "enter Verify in lifecycle v4")
+    bump_watch_generation = False
     if original_bytes is None:
+        bump_watch_generation = not _watch_ended(current) and _watch_ended(value)
         payload = (json.dumps(value, indent=2) + "\n").encode()
     elif json.loads(original_bytes) == value:
         payload = original_bytes
     else:
         refuse("run", owner, caller, state(current), "rollback document changed")
+    if bump_watch_generation:
+        # Record a fresh completion round beside meta.json so strict lifecycle
+        # records and byte-exact rollbacks stay untouched.
+        gen_fd, gen_temporary = tempfile.mkstemp(
+            prefix=".watch-generation.", suffix=".tmp", dir=path.parent
+        )
+        try:
+            with os.fdopen(gen_fd, "wb") as handle:
+                handle.write((os.urandom(16).hex() + "\n").encode())
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(gen_temporary, path.parent / WATCH_GENERATION_FILE)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(gen_temporary)
     fd, temporary = tempfile.mkstemp(prefix=".meta.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:

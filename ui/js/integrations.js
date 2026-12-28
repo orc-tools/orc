@@ -1,11 +1,12 @@
-// orc-ui: Settings' Integrations section. One card each for Slack, Notion and
-// Figma: its switch where it has one (saved with the rest of Settings), whether it is
-// connected, and what Orc does with it on its own and how often.
+// orc-ui: Settings' Integrations section and the GitHub and Figma cards in
+// Account & devices. They share one status request while either tab is open.
 
+import { FIGMA_MARK_SVG, NOTION_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
 import { $, absoluteStamp, announce, esc } from './core.js';
 import { signInWords } from './figma-sign-in.js';
 import { compactAge } from './filters.js';
 import { postGithubCliAction } from './github-cli.js';
+import { mountCloudflare } from './cloudflare-account.js';
 import { mountAlerts } from './github-alerts.js';
 
 // The status is read again while the section is open, so a Check now or a
@@ -19,11 +20,7 @@ const SWITCH_LABELS = {
   notion: 'Let vault automations read Notion',
 };
 const NAMES = { slack: 'Slack', notion: 'Notion', figma: 'Figma' };
-const MARKS = {
-  figma: '<svg viewBox="-9.5 0 57 57" aria-hidden="true"><path fill="#1ABCFE" d="M19 28.5a9.5 9.5 0 1 1 19 0 9.5 9.5 0 0 1-19 0z"/><path fill="#0ACF83" d="M0 47.5A9.5 9.5 0 0 1 9.5 38H19v9.5a9.5 9.5 0 1 1-19 0z"/><path fill="#FF7262" d="M19 0v19h9.5a9.5 9.5 0 1 0 0-19z"/><path fill="#F24E1E" d="M0 9.5A9.5 9.5 0 0 0 9.5 19H19V0H9.5A9.5 9.5 0 0 0 0 9.5z"/><path fill="#A259FF" d="M0 28.5A9.5 9.5 0 0 0 9.5 38H19V19H9.5A9.5 9.5 0 0 0 0 28.5z"/></svg>',
-  slack: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#E01E5A" d="M5.04 15.17a2.53 2.53 0 0 1-2.52 2.52A2.53 2.53 0 0 1 0 15.17a2.53 2.53 0 0 1 2.52-2.52h2.52v2.52zM6.31 15.17a2.53 2.53 0 0 1 2.52-2.52 2.53 2.53 0 0 1 2.52 2.52v6.31A2.53 2.53 0 0 1 8.83 24a2.53 2.53 0 0 1-2.52-2.52v-6.31z"/><path fill="#36C5F0" d="M8.83 5.04a2.53 2.53 0 0 1-2.52-2.52A2.53 2.53 0 0 1 8.83 0a2.53 2.53 0 0 1 2.52 2.52v2.52H8.83zM8.83 6.31a2.53 2.53 0 0 1 2.52 2.52 2.53 2.53 0 0 1-2.52 2.52H2.52A2.53 2.53 0 0 1 0 8.83a2.53 2.53 0 0 1 2.52-2.52h6.31z"/><path fill="#2EB67D" d="M18.96 8.83a2.53 2.53 0 0 1 2.52-2.52A2.53 2.53 0 0 1 24 8.83a2.53 2.53 0 0 1-2.52 2.52h-2.52V8.83zM17.69 8.83a2.53 2.53 0 0 1-2.52 2.52 2.53 2.53 0 0 1-2.52-2.52V2.52A2.53 2.53 0 0 1 15.17 0a2.53 2.53 0 0 1 2.52 2.52v6.31z"/><path fill="#ECB22E" d="M15.17 18.96a2.53 2.53 0 0 1 2.52 2.52A2.53 2.53 0 0 1 15.17 24a2.53 2.53 0 0 1-2.52-2.52v-2.52h2.52zM15.17 17.69a2.53 2.53 0 0 1-2.52-2.52 2.53 2.53 0 0 1 2.52-2.52h6.31A2.53 2.53 0 0 1 24 15.17a2.53 2.53 0 0 1-2.52 2.52h-6.31z"/></svg>',
-  notion: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.46 4.21c.75.6 1.03.56 2.43.47l13.21-.8c.28 0 .05-.28-.04-.32l-2.2-1.59c-.42-.33-.98-.7-2.05-.61L3.01 2.3c-.47.04-.56.28-.37.46zm.79 3.08V21.2c0 .74.37 1.02 1.21.98l14.53-.84c.84-.05.93-.56.93-1.17V6.35c0-.6-.23-.93-.74-.88l-15.18.88c-.56.05-.75.33-.75.94zm14.34.74c.1.42 0 .84-.42.89l-.7.14v10.26c-.61.33-1.17.52-1.64.52-.74 0-.93-.24-1.49-.94l-4.58-7.18v6.95l1.45.33s0 .84-1.17.84l-3.22.19c-.1-.19 0-.65.33-.75l.84-.23V9.85l-1.17-.09c-.09-.42.14-1.03.8-1.07l3.45-.24 4.77 7.28v-6.44l-1.22-.14c-.09-.51.28-.89.75-.93zM1.94 1.04 15.25.05c1.63-.14 2.05-.05 3.08.7l4.25 2.99c.7.51.93.65.93 1.21v16.38c0 1.03-.37 1.63-1.68 1.73l-15.46.93c-.98.05-1.45-.09-1.96-.75l-3.13-4.06c-.56-.75-.79-1.3-.79-1.96V2.67c0-.84.37-1.54 1.45-1.63z"/></svg>',
-};
+const MARKS = { slack: SLACK_MARK_SVG, notion: NOTION_MARK_SVG, figma: FIGMA_MARK_SVG };
 
 let mounted = null;
 
@@ -65,12 +62,15 @@ function cardHtml(id, config) {
 }
 
 // Figma has no switch: a run reads a frame only when its request links one.
-function figmaCardHtml() {
-  return `<div class="settings-card integration-card" data-settings-anchor="figma">
+export function figmaCardHtml() {
+  return `<div class="settings-card integration-card" id="figma-card" data-settings-anchor="figma" data-section-icon="palette">
     <fieldset class="settings-fieldset integration" data-integration="figma">
       <legend class="settings-label">${NAMES.figma}</legend>
-      <p class="integration-line"><span class="integration-mark-inline">${MARKS.figma}</span>A run that links a Figma frame reads the design and its comments, and shows them beside the build in its Design tab.</p>
-      <div class="integration-body" data-integration-body="figma"></div>
+      <div class="settings-block integration-body">
+        <p class="integration-line"><span class="integration-mark-inline">${MARKS.figma}</span>Use the Design tab to compare a linked Figma frame with the build and review its open comments before Ship. Automations can collect new comments through Claude Code.</p>
+        <div class="integration-body" data-integration-body="figma"></div>
+        <p class="settings-note" data-integrations-status role="status">Checking Figma logins…</p>
+      </div>
     </fieldset>
   </div>`;
 }
@@ -101,7 +101,7 @@ export function integrationsPanelHtml(config) {
   return `<p class="settings-hint integrations-lede">What Orc does on its own with other services, and how often. Each one is on until you switch it off. Off stops the background checks only: Ship and anything you click still work.</p>
     <div class="integrations-grid" hidden>
       ${cardHtml('slack', config)}
-      <div class="integrations-stack">${cardHtml('notion', config)}${figmaCardHtml()}</div>
+      ${cardHtml('notion', config)}
     </div>
     <p class="settings-note integrations-error" data-integrations-status role="status" aria-live="polite" hidden></p>
     ${webhookSettings(config)}`;
@@ -134,10 +134,9 @@ export function stateHtml(tone, label, rest) {
 // The Slack plugin's own screen, where Orc signs in to Slack.
 export const SLACK_SETTINGS = '#settings/plugin/slack';
 
-function slackPace(slack) {
-  const minutes = Math.round((slack.everySeconds || 180) / 60);
-  if (!slack.signIn?.signedIn) return 'Not until you sign in';
-  return slack.enabled === false ? `${minutes} min<small>while Pull requests is open</small>` : `${minutes} min<small>page open or not</small>`;
+function slackRow(slack, does, note, seconds, when) {
+  const pace = slack.signIn?.signedIn ? `${Math.round(seconds / 60)} min<small>${when}</small>` : 'Not until you sign in';
+  return `<tr><td>${does}<small>${note}</small></td><td class="integration-num">${pace}</td></tr>`;
 }
 
 const SLACK_STATES = {
@@ -166,15 +165,21 @@ export function slackStateHtml(slack) {
 // What Orc reads in Slack and how often, and the notes under it.
 export function slackDoesHtml(slack, github) {
   const channels = slack.channels?.length ? slack.channels : [{ name: 'eng-review-requests' }];
-  const rows = channels.map(channel => `<tr><td>Reads <code translate="no">#${esc(channel.name)}</code> for pull request links<small>A few requests to Slack’s MCP server with Orc’s own sign-in. No AI model runs.</small></td><td class="integration-num">${slackPace(slack)}</td></tr>`).join('');
+  const always = 'page open or not';
+  const rows = [
+    ...channels.map(({ name }) => slackRow(slack, `Reads <code translate="no">#${esc(name)}</code> for pull request links`,
+      'A few requests to Slack’s MCP server with Orc’s own sign-in. No AI model runs.', slack.everySeconds || 180, slack.enabled === false ? 'while Pull requests is open' : always)),
+    ...(slack.automations || []).map(({ id, title, channel, everySeconds }) => slackRow(slack, `Looks in <code translate="no">#${esc(channel)}</code> for new messages`,
+      `Your automation <a href="#automations/${encodeURIComponent(id)}">${esc(title)}</a> starts from them. Pause it there.`, everySeconds, always)),
+  ].join('');
   const waits = slack.state === 'connected' && github && !github.enabled
-    ? '<p class="settings-note">Slack is read with GitHub in the background, so it waits while GitHub is off.</p>' : '';
+    ? '<p class="settings-note">Review channels are read with GitHub in the background, so they wait while GitHub is off.</p>' : '';
   return `<div class="integration-table-wrap"><table class="integration-table">
       <thead><tr><th scope="col">What Orc does</th><th scope="col">How often</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
     ${waits}
-    <p class="settings-note">Channels are chosen in <a href="#settings/plugin/pull-requests">Pull request settings</a>.</p>`;
+    <p class="settings-note">Review channels are chosen in <a href="#settings/plugin/pull-requests">Pull request settings</a>.</p>`;
 }
 
 export function slackBodyHtml(slack, github) {
@@ -258,7 +263,7 @@ export function figmaBodyHtml(figma, remote = typeof window !== 'undefined' && B
   const rows = (figma.logins || []).map(login => {
     const words = signInWords(login);
     const act = (action, label, variant = 'ghost') => `<orc-button size="compact" variant="${variant}" data-figma-action="${action}" data-agent="${esc(login.agent)}" data-account="${esc(login.account || '')}">${label}</orc-button>`;
-    const press = remote ? ''
+    const press = remote || login.canConnect === false ? ''
       : login.state === 'waiting' ? act('cancel', 'Cancel')
       : login.state === 'terminal' ? act('connected', 'Signed in') + act('cancel', 'Cancel')
       : act('connect', login.state === 'connected' ? 'Connect again' : 'Connect Figma', login.state === 'connected' ? 'ghost' : 'primary');
@@ -268,7 +273,7 @@ export function figmaBodyHtml(figma, remote = typeof window !== 'undefined' && B
   }).join('');
   if (!rows) return stateHtml('muted', 'No agent login yet.', 'Sign in to Claude Code or Codex first.');
   return `<ul class="integration-logins">${rows}</ul>
-    <p class="settings-note">${remote ? 'Connect Figma from Orc on the computer that runs it.' : 'Opens your browser to approve. Each login needs its own approval, once.'}</p>`;
+    <p class="settings-note">${remote ? 'Connect Figma from Orc on the computer that runs it.' : 'Approve Figma in your browser once for each Claude Code or Codex login. The agent keeps the OAuth token, not Orc.'}</p>`;
 }
 
 function paint(data) {
@@ -281,10 +286,11 @@ function paint(data) {
     figma: () => figmaBodyHtml(data.figma),
   };
   // Account's list of sections marks GitHub while its login needs the user.
-  if (mounted.slot.id === 'github-card' && data.github) {
+  const github = mounted.slot.querySelector('#github-card');
+  if (github && data.github) {
     const need = !data.github.installed ? 'The GitHub CLI is not installed.' : !data.github.login ? 'The GitHub CLI is not signed in.' : '';
-    mounted.slot.toggleAttribute('data-section-need', Boolean(need));
-    if (need) mounted.slot.dataset.sectionNeed = need;
+    github.toggleAttribute('data-section-need', Boolean(need));
+    if (need) github.dataset.sectionNeed = need;
   }
   const activity = mounted.slot.querySelector('[data-github-jobs]');
   if (activity && data.github) activity.innerHTML = githubActivityHtml(data.github, now);
@@ -295,12 +301,13 @@ function paint(data) {
   }
 }
 
-function showStatus(message, error = false) {
-  const note = mounted?.slot.querySelector('[data-integrations-status]');
-  if (!note) return;
-  note.hidden = !message;
-  note.textContent = message;
-  note.classList.toggle('error', error);
+// A poll reports to the whole panel. A button reports only to its own card.
+function showStatus(scope, message, error = false) {
+  for (const note of scope.querySelectorAll('[data-integrations-status]')) {
+    note.hidden = !message;
+    note.textContent = message;
+    note.classList.toggle('error', error);
+  }
 }
 
 function scheduleIntegrationsPoll() {
@@ -322,11 +329,11 @@ async function load() {
     if (current.data && (current.data.github?.login !== data.github?.login ||
         current.data.github?.enabled !== data.github?.enabled)) current.refreshAlerts?.();
     current.data = data;
-    showStatus('');
+    showStatus(current.slot, '');
     paint(data);
   } catch (error) {
     if (error.name === 'AbortError' || mounted !== current) return;
-    showStatus(error.message || 'Couldn’t check integrations.', true);
+    showStatus(current.slot, error.message || 'Couldn’t check integrations.', true);
   }
   if (current.grid) current.grid.hidden = false;
   scheduleIntegrationsPoll();
@@ -334,13 +341,14 @@ async function load() {
 
 async function githubAction(button) {
   const current = mounted;
+  const card = button.closest('.settings-card');
   const action = button.dataset.ghAction;
   const held = document.activeElement === button;
   button.disabled = true;
   try {
     const data = await postGithubCliAction(action);
     if (mounted !== current) return;
-    showStatus('');
+    showStatus(card, '');
     announce({ 'sign-in': 'Finish signing in to GitHub in the Terminal window that opened.', check: 'GitHub CLI checked.' }[action] || '');
     button.blur();
     if (mounted) {
@@ -354,13 +362,14 @@ async function githubAction(button) {
     }
   } catch (error) {
     if (mounted !== current) return;
-    showStatus(error.message, true);
+    showStatus(card, error.message, true);
     if (button.isConnected) button.disabled = false;
   }
 }
 
 async function figmaAction(button) {
   const current = mounted;
+  const card = button.closest('.settings-card');
   const { figmaAction: action, agent, account } = button.dataset;
   button.disabled = true;
   try {
@@ -369,7 +378,7 @@ async function figmaAction(button) {
     const figma = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(figma.error || 'Figma could not be connected. Try again.');
     if (mounted !== current) return;
-    showStatus('');
+    showStatus(card, '');
     if (action === 'connect') announce('Approve Figma in the browser window that opened.');
     button.blur();
     current.data = { ...current.data, figma };
@@ -377,7 +386,7 @@ async function figmaAction(button) {
     scheduleIntegrationsPoll();
   } catch (error) {
     if (error.name === 'AbortError' || mounted !== current) return;
-    showStatus(error.message, true);
+    showStatus(card, error.message, true);
     if (button.isConnected) button.disabled = false;
   }
 }
@@ -389,15 +398,17 @@ export function githubActivitySettings(config) {
 }
 
 export function activateIntegrations(tab) {
-  const slot = tab === 'account' ? $('github-card') : $('settings-panel-integrations');
+  const slot = $(`settings-panel-${tab}`);
   if (!slot || (mounted && mounted.slot === slot)) return;
   deactivateIntegrations();
   const controller = new AbortController();
   const grid = slot.querySelector('.integrations-grid');
   mounted = { slot, grid, controller, timer: null };
+  const cloudflare = slot.querySelector('#cloudflare-card');
+  if (cloudflare) mountCloudflare(cloudflare, controller.signal);
   const alerts = slot.querySelector('[data-github-alerts]');
   if (alerts) mounted.refreshAlerts = mountAlerts(alerts, controller.signal);
-  if (grid?.hidden) showStatus('Checking integrations…');
+  if (grid?.hidden) showStatus(slot, 'Checking integrations…');
   slot.addEventListener('click', event => {
     const ghButton = event.target.closest('[data-gh-action]');
     if (ghButton && !ghButton.disabled) githubAction(ghButton);

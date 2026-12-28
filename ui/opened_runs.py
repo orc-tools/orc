@@ -14,6 +14,7 @@ import os
 import re
 
 import run_relationships
+import staged_images
 
 META_KEY = "openedByRun"
 KINDS = ("plan", "build", "review")
@@ -38,8 +39,16 @@ def builds_by_plan(rows):
     return builds
 
 
+def pending_builds(rows):
+    """Start work can still have steps queued without a child run ID."""
+    for row in rows or ():
+        if (isinstance(row, dict) and isinstance(row.get("sourceRunId"), str)
+                and row.get("mode") != "orc-plan-session" and row.get("state") in ("waiting", "launching")):
+            yield row
+
+
 def _build_state(run_id, meta):
-    status = meta.get("status")
+    status = "failed" if meta.get("launchFailure") else meta.get("status")
     return {"runId": run_id, "title": meta.get("title") or run_id,
             "phase": meta.get("phase"), "status": status,
             "atShip": meta.get("phase") in SHIP_PHASES and status in ("awaiting-gate", "escalated"),
@@ -54,17 +63,46 @@ def kind_of(meta):
     return "build"
 
 
-def progress(run_id, meta, launches, meta_of):
-    """Where one opened run has got to. `stage` is one of planning,
-    plan-ready, building, at-ship, shipped, reviewing, reviewed, answered or
-    cancelled. A plan lists the builds its Start work launched."""
+def plan_exceptions(plan, rows, meta_of):
+    """Return obsolete missing builds and any unresolved launch failure."""
+    rows = [r for r in rows or () if isinstance(r, dict) and r.get("sourceRunId") == plan
+            and r.get("mode") != "orc-plan-session"]
+
+    def status_of(run):
+        return (meta_of(run) or {}).get("status")
+
+    covered = set(run_relationships.plan_skips(rows, status_of))
+    obsolete, failed = set(), False
+    whole = unnumbered = False
+    # Later launches can replace a failed attempt. An unrelated unnumbered
+    # build cannot stand in for an explicitly numbered step.
+    for row in reversed(sorted(rows, key=lambda r: r.get("requestedAt") or "")):
+        steps = set(run_relationships.plan_row_steps(row))
+        state, child = row.get("state"), row.get("childRunId")
+        if run_relationships.plan_row_stands(row, status_of):
+            whole |= bool(row.get("planWhole"))
+            unnumbered |= not steps
+            covered.update(steps)
+        elif state == "failed":
+            replaced = steps <= covered if steps else unnumbered
+            if not whole and not replaced:
+                failed = True
+            covered.update(steps)
+        elif state == "launched" and child and (whole or (steps and steps <= covered)):
+            obsolete.add(child)
+    return obsolete, failed
+
+
+def progress(run_id, meta, launches, meta_of, *, pending=False, rows=()):
+    """A plan includes all its builds and settles only when no steps are pending."""
     kind = kind_of(meta)
-    builds = []
+    builds, failed = [], False
     if kind == "plan":
-        for build_id in launches.get(run_id, ()):
-            build = meta_of(build_id) or {}
-            if isinstance(build, dict) and build.get("status") != "cancelled":
-                builds.append(_build_state(build_id, build))
+        metadata = {child: meta_of(child) for child in launches.get(run_id, ())}
+        obsolete, failed = plan_exceptions(run_id, rows, metadata.get)
+        for build_id, build in metadata.items():
+            if build_id not in obsolete and (build or {}).get("status") != "cancelled":
+                builds.append(_build_state(build_id, build or {}))
     status = meta.get("status")
     planning = meta.get("planning") if isinstance(meta.get("planning"), dict) else {}
     if meta.get("outcome") == "question":
@@ -75,9 +113,14 @@ def progress(run_id, meta, launches, meta_of):
         stage = "reviewed" if status in ("awaiting-gate", "complete") else "reviewing"
     elif kind == "build":
         own = _build_state(run_id, meta)
-        stage = "shipped" if own["shipped"] else "at-ship" if own["atShip"] else "building"
-    elif builds and all(build["shipped"] for build in builds):
-        stage = "shipped"
+        if own["status"] == "failed":
+            stage = "failed"
+        else:
+            stage = "shipped" if own["shipped"] else "at-ship" if own["atShip"] else "building"
+    elif pending:
+        stage = "building"
+    elif (builds or failed) and all(build["shipped"] or build["status"] == "failed" for build in builds):
+        stage = "build-failed" if failed or any(not build["shipped"] for build in builds) else "shipped"
     elif builds:
         stage = "building"
     elif planning.get("state") == "complete":
@@ -89,7 +132,7 @@ def progress(run_id, meta, launches, meta_of):
 
 
 PR_REF_RE = re.compile(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.I)
-_ATTACHMENT_LINE_RE = re.compile(r"^\[(?:Image|Video) attachment: [^\r\n]+\][ \t]*$", re.M)
+_ATTACHMENT_LINE_RE = re.compile("^" + staged_images.LINE_START + r" [^\r\n]+\][ \t]*$", re.M)
 _TIME_LIMIT_RE = re.compile(r"\n\nTime limit: finish within [^\n]+\.\Z")
 _OPENED_BOILERPLATE_RE = re.compile(r'\n\nRun [A-Za-z0-9][A-Za-z0-9._-]* \(".*', re.S)
 _SLASH_CMD_RE = re.compile(r"^\s*[/$]orc(?::run|-plan|-plan-session|-review)?(?:\s+|$)", re.I)

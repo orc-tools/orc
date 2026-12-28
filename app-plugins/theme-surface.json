@@ -1,5 +1,5 @@
 {
-  "apiVersion": 3,
+  "apiVersion": 4,
   "about": "What Orc promises a theme. Removing or renaming anything here is a breaking change: it needs a \"Theme changes\" entry in distribution/CHANGELOG.md and a higher apiVersion. bin/orc-theme-surface checks both. A theme's own names start with its id (--<id>-…, .<id>-…, #<id>-…) and are never Orc's.",
   "tokens": {
     "palette": [
@@ -224,10 +224,6 @@
         "what": "The colour of the composer's rim under its beam; the shell sets it on .newconv-prompt:has(textarea:focus), so set it there too"
       },
       {
-        "name": "--factory-stage-bg",
-        "what": "The ground behind the Factory floor, set from the floor's skin"
-      },
-      {
         "name": "--settled-shelf-bg",
         "what": "Background of the Settled shelf at the foot of the run list"
       },
@@ -355,7 +351,11 @@
       },
       {
         "name": "--tab-indicator-color",
-        "what": "Fill of the sliding active tab indicator"
+        "what": "Fill of the active tab indicator and selected plugin tabs"
+      },
+      {
+        "name": "--tab-indicator-text",
+        "what": "Text on the selected tab fill, defaulting to --accent-text"
       },
       {
         "name": "--tab-hover-indicator-color",
@@ -372,6 +372,30 @@
       {
         "name": "--composer-radius",
         "what": "Corner radius of the prompt composer"
+      },
+      {
+        "name": "--banner-bg",
+        "what": "Background of a banner above the prompt, such as a support day's"
+      },
+      {
+        "name": "--banner-border",
+        "what": "Border colour of that banner"
+      },
+      {
+        "name": "--banner-radius",
+        "what": "Corner radius of that banner; the composer's own when unset"
+      },
+      {
+        "name": "--banner-ring",
+        "what": "Colour of the banner's lifebuoy"
+      },
+      {
+        "name": "--banner-band",
+        "what": "The four bands on the lifebuoy"
+      },
+      {
+        "name": "--banner-wave",
+        "what": "The water under the lifebuoy"
       },
       {
         "name": "--composer-bg",
@@ -619,7 +643,7 @@
       },
       {
         "name": "--nav-rail-width",
-        "what": "Set by Orc on <html> on a wide window with the nav on the left, outside Focus mode: the rail's width (48px, or 184px with labels). Unset with a bottom nav bar, in Focus mode and on a phone, so read it with a 0px fallback"
+        "what": "Set by Orc on <html> on a wide window outside Focus mode: the nav rail's width (48px, or 184px with labels). Unset in Focus mode and on a phone, so read it with a 0px fallback"
       }
     ]
   },
@@ -655,11 +679,15 @@
       },
       {
         "name": "sidebar-collapse",
-        "what": "The button that hides and shows the sidebar on wide windows"
+        "what": "The retired desktop sidebar button, kept hidden for theme compatibility"
       },
       {
         "name": "sidebar-status",
         "what": "The status line under the run list"
+      },
+      {
+        "name": "sidebar-view-slot",
+        "what": "The slot holding a plugin screen's own list inside the shared sidebar"
       },
       {
         "name": "sidebar-usage",
@@ -676,10 +704,6 @@
       {
         "name": "focus-indicator",
         "what": "The Queue mode badge in the sidebar head"
-      },
-      {
-        "name": "radio-now",
-        "what": "Radio's now-playing strip"
       },
       {
         "name": "content",
@@ -711,7 +735,7 @@
       },
       {
         "name": "cmdk-layout",
-        "what": "The command palette body. Its `::before` is your banner across the top: Orc sets its height and centres its content so the palette is one size in every theme, so leave `display` and the height alone. With no banner, the theme picker shows your theme's name there"
+        "what": "The command palette body. Its `::before` is your banner across the top: Orc sets its height and centres its content so the palette is one size in every theme, so leave `display` and the height alone"
       },
       {
         "name": "cmdk-footer",
@@ -759,7 +783,7 @@
       },
       {
         "name": "search-wrap",
-        "what": "The search row under the sidebar head: the search field, the filter menu and New"
+        "what": "The row under the sidebar head holding the full-width New run button, which swaps into the search field while [data-search-open] is set"
       },
       {
         "name": "chat-send",
@@ -770,12 +794,24 @@
         "what": "The new-run screen's text box, inside its composer"
       },
       {
+        "name": "nc-fallback",
+        "what": "The new-run screen's line under the tray that asks where to run when a computer is away"
+      },
+      {
+        "name": "nc-laptop",
+        "what": "The Run on menu above the new-run heading. It carries [hidden] when there is no computer to choose."
+      },
+      {
+        "name": "nc-laptop-notice",
+        "what": "The new-run screen's message above the composer when a computer or project needs another choice"
+      },
+      {
         "name": "nc-send",
         "what": "The new-run screen's primary action button, inside its composer; it carries [disabled] until there is something to send"
       },
       {
         "name": "nc-start",
-        "what": "The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Plan first / Build now menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts"
+        "what": "The new-run screen's split button around nc-send: its ::part(trigger) is the arrow that opens the Build / Build & ship / Evals menu, and ::part(menu) is that menu; it carries [data-no-choice] while the draft or another control already decides what Enter starts"
       },
       {
         "name": "chat-stop",
@@ -796,6 +832,14 @@
         "what": "The new-run screen's start bar: .nc-title, the composer and .nc-tray"
       },
       {
+        "name": "nc-top",
+        "what": "The new-run screen's row above .nc-startbar, which holds the banners an automation shows; empty most days"
+      },
+      {
+        "name": "nc-banner",
+        "what": "One of those banners; .is-done once everything it asked for is done"
+      },
+      {
         "name": "nc-scroll",
         "what": "The new-run screen's scrolling column inside #new-view: .newconv, the row holding .nc-handout, then .nc-notes"
       },
@@ -812,16 +856,36 @@
         "what": "The beam of light that runs round a composer's rim, drawn from --green and --yellow"
       },
       {
+        "name": "nc-orb-art",
+        "what": "The phone's Tap to talk artwork. The img shows the theme's Gary portrait. The five i elements form a waveform that takes the text colour and moves with speech."
+      },
+      {
+        "name": "nc-voice-caption",
+        "what": "The phone's voice prompt, transcript and choices. Give them a backing when they sit over busy artwork."
+      },
+      {
         "name": "world",
         "what": "A living world behind project home, from world.js in the scene kit; its data-world is painting, warming, live or freed"
       },
       {
-        "name": "world-tag",
-        "what": "The name beside something in a living world, in its <b>; data-kind is waiting, merged or empty"
-      },
-      {
         "name": "world-scrim",
         "what": "The patch of the page's own colour a living world puts behind the heading and the hint line, as strong as --world-scrim"
+      },
+      {
+        "name": "run-on-menu",
+        "what": "A Run on menu outside the new-run screen, such as the feedback note's. It looks like #nc-laptop and carries [hidden] when there is no computer to choose."
+      },
+      {
+        "name": "start-menu",
+        "what": "A split start button outside the new-run screen, such as the feedback note's: its ::part(trigger) is the arrow and ::part(menu) is the menu, as on #nc-start"
+      },
+      {
+        "name": "start-send",
+        "what": "The start button inside .start-menu; it carries [disabled] until there is something to send, as #nc-send does"
+      },
+      {
+        "name": "nc-peeling",
+        "what": "On #new-view while someone drags a new sticky note or reminder onto the board"
       },
       {
         "name": "nc-notes",
@@ -952,40 +1016,28 @@
         "what": "The row of question markers"
       },
       {
+        "name": "townlet",
+        "what": "The Townlet host. Its first grid row holds the map. Keep decorative overlays clear of the labels and pointer input."
+      },
+      {
         "name": "factory-main",
-        "what": "The Factory tab's stage"
+        "what": "The main agent’s row in Agents"
       },
       {
         "name": "factory-summary",
-        "what": "The Factory tab's summary line"
+        "what": "The summary of agent states"
       },
       {
         "name": "factory-tally",
-        "what": "The run's tokens, agent time and cost under the Factory's main agent"
+        "what": "Tokens, time and cost under the main agent"
       },
       {
         "name": "factory-agent",
-        "what": "An agent row beside the Factory floor"
-      },
-      {
-        "name": "factory-label",
-        "what": "A station's floating label"
-      },
-      {
-        "name": "factory-label-name",
-        "what": "The name in a station label"
-      },
-      {
-        "name": "factory-label-meta",
-        "what": "The detail line in a station label"
-      },
-      {
-        "name": "factory-label-effort",
-        "what": "The effort level beside the name in a station label"
+        "what": "An agent row beside the map"
       },
       {
         "name": "is-hot",
-        "what": "A station label for the agent working right now"
+        "what": "The agent row under the pointer or keyboard focus"
       },
       {
         "name": "name",
@@ -1185,39 +1237,27 @@
       },
       {
         "name": "factory-roster",
-        "what": "The agent list beside the Factory floor"
-      },
-      {
-        "name": "factory-recenter",
-        "what": "The Reset view button in the Factory floor corner"
-      },
-      {
-        "name": "factory-zoom",
-        "what": "The zoom button group in the Factory floor corner"
+        "what": "The list of agents beside the map"
       },
       {
         "name": "factory-roster-toggle",
-        "what": "The Show/Hide agents button in the Factory floor corner"
+        "what": "The button that shows or hides the roster"
       },
       {
         "name": "factory-ticket",
-        "what": "The picked agent's job ticket laid over the Factory floor"
+        "what": "The selected agent’s job ticket"
       },
       {
         "name": "factory-ticket-name",
-        "what": "The heading inside the Factory job ticket"
+        "what": "The heading inside the job ticket"
       },
       {
         "name": "factory-ticket-facts",
-        "what": "The row of facts inside the Factory job ticket"
-      },
-      {
-        "name": "is-main",
-        "what": "The main agent's floating label on the Factory floor"
+        "what": "The facts inside the job ticket"
       },
       {
         "name": "is-selected",
-        "what": "A selected station label or roster row in the Factory tab"
+        "what": "The selected agent row"
       }
     ],
     "attributes": [
@@ -1255,11 +1295,11 @@
       },
       {
         "name": "data-sidebar-collapsed",
-        "what": "On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip when navigation is at the bottom or in Focus mode"
+        "what": "On <html> while the sidebar is collapsed on a wide window: to the left nav rail, or to its 44px strip in Focus mode"
       },
       {
         "name": "data-sidebar-motion",
-        "what": "On <html> for the 140 ms while Hide or Show sidebar moves the divider. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion])"
+        "what": "On <html> for the 140 ms while the sidebar divider moves. The sidebar keeps its open layout until it ends, so key strip-only rules on [data-sidebar-collapsed]:not([data-sidebar-motion])"
       },
       {
         "name": "data-focus-mode",
@@ -1267,7 +1307,7 @@
       },
       {
         "name": "data-nav-position",
-        "what": "On <html>: left while the nav sits on a rail beside the run list, which then ends --nav-rail-width further right; bottom while it sits in a bar under the list"
+        "what": "On <html>: always left. On a wide window outside Focus mode the nav sits on a rail beside the run list, which then ends --nav-rail-width further right"
       },
       {
         "name": "data-orc-shot",
@@ -1291,11 +1331,7 @@
       },
       {
         "name": "data-design",
-        "what": "On #new-view while the composer starts a Design run: the Design controls take the board’s place"
-      },
-      {
-        "name": "data-retired",
-        "what": "On a decommissioned station's floating label in the Factory tab"
+        "what": "On #new-view while Design asks what to compare, in the text box's place"
       }
     ],
     "parts": [
@@ -1425,11 +1461,11 @@
       },
       {
         "name": "factory-stage",
-        "what": "The floor's stage area inside the Factory tab"
+        "what": "The Townlet map and job ticket in Agents"
       },
       {
         "name": "factory-roster",
-        "what": "The agent roster beside the Factory stage"
+        "what": "The list of agents beside the map"
       },
       {
         "name": "side-panel",
@@ -1480,6 +1516,10 @@
       {
         "name": "dot",
         "what": "Status dot inside <orc-chip> and <orc-select>"
+      },
+      {
+        "name": "face",
+        "what": "The orc beside a prompt box's <orc-effort-slider>"
       },
       {
         "name": "field",
@@ -1642,15 +1682,19 @@
         ]
       },
       "world.js": {
-        "what": "What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; the rest serves the scene",
+        "what": "What living Homes share: a WebGPU scene behind the prompt box that shows a project's runs. createWorld starts the scene your grow() builds, slows it when idle and frees its memory off Home; followRuns gives it every computer's runs and counts them in a corner; OPEN_GROUND matches what of Home is the scene's to be pressed; the rest serves the scene. createTags is retired and draws nothing",
         "exports": [
+          "OPEN_GROUND",
           "STANDING",
           "beforeEvents",
           "createFeed",
           "createMergeGroup",
           "createTags",
           "createWorld",
-          "growth"
+          "daylight",
+          "followRuns",
+          "growth",
+          "openGpu"
         ]
       },
       "swamp.js": {
@@ -1699,7 +1743,7 @@
         ]
       },
       "/js/activity.js": {
-        "what": "Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. machineSessions() returns the same rows across all projects on this computer, including No project. allSessions({workingOnly}) adds the runs of every linked computer in the run list, each with its owner, and returns null until they have answered; countedComputers() lists those computers and openSession(row) opens a row on its own one. Pass {workingOnly: true} as the second argument to projectSessions for unsettled sessions marked working in the sidebar. Listen for orc:runs, orc:settled-changed and, with allSessions, orc:linked-runs on the document; the oldest merged sessions can arrive an event after the rest.",
+        "what": "Sound preference and project Home extensions. extendProjectComposer mounts a panel with projectSessions(path), which returns null while loading, then {id, title, state, startedAt, mergedAt} rows newest first (times in Unix seconds, mergedAt null until the run merges). state is working, waiting (it needs you, or its work is ready for you), merged or other. machineSessions() returns the same rows across all projects on this computer, including No project. allSessions({workingOnly}) adds the runs of every linked computer in the run list, each with its owner, and returns null until they have answered; countedComputers() lists those computers, openSession(row) opens a row on its own one and showSession(row) scrolls the run list to it. Pass {workingOnly: true} as the second argument to projectSessions for unsettled sessions marked working in the sidebar. Listen for orc:runs, orc:settled-changed and, with allSessions, orc:linked-runs on the document; the oldest merged sessions can arrive an event after the rest.",
         "exports": [
           "extendProjectComposer",
           "soundsAreEnabled"

@@ -1,0 +1,399 @@
+/* The gig poster uses Bangers. Keep the set list, transcript and code in
+   Orc's own type, with full case and punctuation. */
+@font-face {
+  font-family: Headliner; font-weight: 400; font-display: swap;
+  src: url("./bangers-latin-400-normal.woff2") format("woff2");
+}
+:root[data-headliner] {
+  color-scheme: light;
+  --bg: #fff6e1; --panel: #fffcf2; --border: #cbb8a6;
+  --text: #382337; --heading: #1e1026; --muted: #796472;
+  --accent: #a20048; --accent-soft: #ffdbe1; --chip: #f3e5cf; --code: #f5ead6;
+  --green: #00634b; --yellow: #805104; --red: #bb2319;
+  --purple: #703499; --cyan: #006271; --orange: #9f4215;
+  --sidebar-surface: #f8ebd1;
+  --headliner-print: url("./day.webp"); --headliner-hot: #ae0051;
+  --headliner-title: #28132a; --headliner-offset: #ffbe24;
+  --headliner-line: #27102a; --headliner-shadow: #27102a; --headliner-door: #ffe363;
+  --headliner-ink: #1c0920; --headliner-stock: #fff2cf; --headliner-gold: #ffdb24;
+  --headliner-pink: #ff1874; --headliner-blue: #1ee6e7;
+  --headliner-display: Headliner, Impact, var(--orc-font-sans);
+  --headliner-dots: radial-gradient(circle, currentColor .85px, transparent 1px) 0 0 / 5px 5px;
+  --headliner-check: repeating-conic-gradient(var(--headliner-stock) 0 25%, var(--headliner-ink) 0 50%) 0 0 / 12px 12px;
+  --focus: var(--accent); --blue-text: var(--cyan); --ready-text: var(--green); --state-working: var(--cyan);
+  --orc-radius-sm: 4px; --orc-radius-md: 7px; --orc-radius-chip: 4px; --orc-button-radius: 5px;
+  --sidebar-border-width: 2px; --sidebar-border-color: var(--headliner-shadow);
+  --run-row-radius: 4px; --run-row-border-width: 1px; --run-row-gap: 3px;
+  --run-row-hover-bg: color-mix(in srgb, var(--panel) 70%, var(--accent-soft));
+  --run-row-active-bg: var(--headliner-door); --run-row-active-border-color: var(--headliner-line);
+  --settled-shelf-radius: 4px 4px 0 0; --settled-shelf-bg: var(--panel);
+  --tab-bar-bg: var(--panel); --tab-radius: 3px; --tab-indicator-color: var(--headliner-gold);
+  --tab-indicator-text: var(--headliner-ink);
+  --tab-bar-border-color: var(--headliner-shadow); --tab-hover-indicator-color: var(--chip);
+  --composer-bg: var(--panel); --composer-radius: 9px; --composer-border-width: 2px;
+  --composer-border-color: var(--headliner-line);
+  --composer-shadow: 3px 4px 0 var(--headliner-pink), 5px 6px 0 var(--headliner-shadow);
+  --chat-bubble-border-width: 2px; --chat-bubble-border-color: var(--headliner-line);
+  --chat-bubble-user-bg: var(--headliner-door); --chat-bubble-radius: 16px 16px 3px 16px;
+  --chat-bubble-shadow: 2px 3px 0 var(--headliner-shadow); --chat-bubble-padding: 10px 15px;
+  --card-bg: var(--panel); --card-radius: 6px; --dialog-radius: 9px;
+  --dialog-border-color: var(--headliner-line); --dialog-border-width: 2px;
+  --dialog-shadow: 5px 6px 0 var(--headliner-shadow);
+  --answer-mode-heading-font: 400 21px/1.25 var(--headliner-display);
+  --answer-mode-radius: 7px;
+  --nc-firefly-alpha: 0; --nc-mist-alpha-low: 0; --nc-mist-alpha-high: 0;
+}
+:root[data-headliner][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1427; --panel: #2a1e37; --border: #564360;
+  --text: #eee5f3; --heading: #fff5db; --muted: #ae9aba;
+  --accent: #ffdf3e; --accent-soft: #513647; --chip: #392745; --code: #140e1f;
+  --green: #a8ec7a; --yellow: #ffe45e; --red: #ff8a8f;
+  --purple: #ddb1ff; --cyan: #5cecef; --orange: #ffa774;
+  --sidebar-surface: #231731;
+  --headliner-print: url("./night.webp"); --headliner-hot: #ff80ac;
+  --headliner-title: #ffeb6c; --headliner-offset: #ad1458;
+  --headliner-line: #ffedbc; --headliner-shadow: #0c0612; --headliner-door: #462743;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-headliner]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1c1427; --panel: #2a1e37; --border: #564360;
+    --text: #eee5f3; --heading: #fff5db; --muted: #ae9aba;
+    --accent: #ffdf3e; --accent-soft: #513647; --chip: #392745; --code: #140e1f;
+    --green: #a8ec7a; --yellow: #ffe45e; --red: #ff8a8f;
+    --purple: #ddb1ff; --cyan: #5cecef; --orange: #ffa774;
+    --sidebar-surface: #231731;
+    --headliner-print: url("./night.webp"); --headliner-hot: #ff80ac;
+    --headliner-title: #ffeb6c; --headliner-offset: #ad1458;
+    --headliner-line: #ffedbc; --headliner-shadow: #0c0612; --headliner-door: #462743;
+  }
+}
+
+/* Masthead and track list. */
+:root[data-headliner] ::selection { color: var(--bg); background: var(--accent); }
+:root[data-headliner] :is(input, textarea) { caret-color: var(--accent); }
+:root[data-headliner] :is(#sidebar-runs-heading, #head > h2, .logo-word, .settled-heading, .factory-ticket-name) {
+  font: 400 23px/1.18 var(--headliner-display); letter-spacing: .045em;
+  color: var(--headliner-title); text-shadow: 1.5px 2px 0 var(--headliner-offset);
+}
+:root[data-headliner] #sidebar-runs-heading { font-size: 27px; }
+:root[data-headliner] #sidebar-runs-heading::after {
+  content: ""; display: inline-block; width: 44px; height: 26px; margin-left: 6px;
+  background: url("./bolt.svg") center / contain no-repeat; vertical-align: middle;
+}
+/* The computer picker has a chevron; the filter menu doesn't. */
+:root[data-headliner] #sidebar-head:has(> :is(.link-switch, orc-menu:not([no-chevron])):not([hidden])) #sidebar-runs-heading::after {
+  width: 21px; background-image: url("./bolt-compact.svg");
+}
+:root[data-headliner] #head {
+  background: radial-gradient(circle, color-mix(in srgb, var(--headliner-hot) 18%, transparent) .8px, transparent 1px)
+    right top / 5px 5px repeat, var(--tab-bar-bg);
+}
+:root[data-headliner] #head > h2 > :not(:first-child) {
+  font-family: var(--orc-font-sans); text-shadow: none; letter-spacing: normal;
+}
+:root[data-headliner] #tabs [data-part="tab"] {
+  font: 400 17px/1.1 var(--headliner-display); letter-spacing: .055em;
+}
+:root[data-headliner] [data-part="tab-indicator"] { box-shadow: 2px 2px 0 var(--headliner-pink); }
+:root[data-headliner] [data-part="run-project"] { font-weight: 550; }
+:root[data-headliner] [data-part="run-title"] { font-weight: 600; color: var(--heading); }
+:root[data-headliner] .run.active:not(.fork-child) { --run-row-shadow: 2px 3px 0 var(--headliner-pink); }
+:root[data-headliner] .run.active [data-part="run-project"] { color: var(--heading); }
+:root[data-headliner] .state-tag { font-weight: 650; }
+:root[data-headliner] .session-status.running .dot {
+  width: 2px; height: 11px; margin-inline: 4px; border-radius: 1px; position: relative; animation: none;
+}
+:root[data-headliner] .session-status.running .dot::before,
+:root[data-headliner] .session-status.running .dot::after {
+  content: ""; position: absolute; left: -4px; bottom: 0; width: 2px; height: 75%;
+  background: var(--state-working); transform-origin: bottom;
+}
+:root[data-headliner] .session-status.running .dot::after { left: 4px; height: 55%; }
+:root[data-headliner] .chat-working { color: var(--cyan); font-weight: 600; }
+:root[data-headliner] .chat-working::before {
+  content: ""; display: inline-block; width: 22px; height: 14px; margin-right: 7px; vertical-align: -2px;
+  background: linear-gradient(90deg, var(--headliner-hot), currentColor 70%);
+  clip-path: polygon(0 30%,10% 30%,10% 100%,18% 100%,18% 60%,28% 60%,28% 100%,36% 100%,36% 0,46% 0,46% 100%,54% 100%,54% 22%,64% 22%,64% 100%,72% 100%,72% 10%,82% 10%,82% 100%,90% 100%,90% 43%,100% 43%,100% 100%,0 100%);
+  transform-origin: bottom;
+}
+:root[data-headliner] .chat-files-title { color: var(--accent); }
+:root[data-headliner] .chat-md :is(h1, h2) { color: var(--heading); font-weight: 750; }
+:root[data-headliner] .nc-beam { display: none; }
+:root[data-headliner] .newconv-prompt[data-typing-hot] { animation: none; }
+:root[data-headliner] :is(#nc-start, #chat-send, orc-split-button:has(> #chat-send)) {
+  --orc-green: var(--accent); --orc-button-text: var(--bg);
+}
+:root[data-headliner] :is(#nc-send, #chat-send, #chat-stop)::part(button) {
+  font: 400 16px/1 var(--headliner-display); letter-spacing: .055em;
+}
+:root[data-headliner] #cmdk-layout::before {
+  content: ""; background: url("./bolt.svg") center / 68px auto no-repeat, var(--headliner-print) center 17% / 100% 465%;
+}
+
+/* The handbill has a solid ink keyline even when the heading wraps across
+   a lamp. Keep the project a real, underlined button. */
+:root[data-headliner] :where(.nc-title) {
+  font: 400 clamp(28px, 3vw, 46px)/1.15 var(--headliner-display); letter-spacing: .045em;
+  color: var(--headliner-stock); -webkit-text-stroke: .105em var(--headliner-ink); paint-order: stroke fill;
+  text-shadow: 0 .065em var(--headliner-ink), .035em .105em var(--headliner-pink), .04em .15em var(--headliner-ink);
+}
+:root[data-headliner] .nc-project-switch {
+  border-radius: 2px; color: var(--headliner-gold); text-shadow: inherit;
+  text-decoration: underline solid currentColor .06em; text-underline-offset: .11em; padding-inline: 4px;
+}
+:root[data-headliner] .nc-project-switch:is(:hover, :focus-visible) { color: var(--headliner-blue); }
+:root[data-headliner] .nc-startbar { --headliner-shadow-depth: 6px; max-width: min(820px, max(620px, 78%)); }
+:root[data-headliner] .nc-startbar .newconv-prompt { --composer-shadow: 5px var(--headliner-shadow-depth) 0 var(--headliner-shadow); }
+/* Give the gallery captions a quiet patch of paper over the stage lights. */
+:root[data-headliner] .nc-startbar > section {
+  margin-top: 16px; padding: 8px 12px 6px; background: var(--panel);
+  border: 2px solid var(--headliner-line); border-radius: var(--composer-radius);
+  box-shadow: 5px 6px 0 var(--headliner-shadow);
+}
+:root[data-headliner] .nc-tray {
+  background: var(--headliner-door); color: var(--text); border: 2px solid var(--headliner-ink);
+  border-top: var(--headliner-shadow-depth, 0px) solid transparent;
+  border-radius: 0 0 6px 6px; box-shadow: 3px 4px var(--headliner-ink);
+}
+:root[data-headliner] .nc-voice-caption:not(:empty) {
+  background: var(--bg); color: var(--heading); border-radius: 6px; padding: 4px 10px;
+}
+:root[data-headliner] .nc-voice-caption + button {
+  color: var(--headliner-ink); background: var(--headliner-gold); font-weight: 650;
+  border: 2px solid var(--headliner-ink); box-shadow: 3px 4px var(--headliner-pink);
+}
+:root[data-headliner] .nc-orb-art {
+  background: var(--headliner-print) center / cover;
+  box-shadow: 0 0 0 3px var(--headliner-ink), 0 0 0 5px var(--headliner-gold), 0 0 0 9px var(--headliner-ink);
+}
+
+/* Fluorescent stock, checkered gaffer tape and the barcode from a ticket stub. */
+:root[data-headliner] :is(.nc-note, .nc-note-flyer) {
+  --note-ink: var(--headliner-ink); --note-rule: #21062b24; --note-radius: 3px;
+  --note-edge: var(--headliner-ink); --note-edge-width: 2px;
+  --note-tape: var(--headliner-check); --note-lean: 1.45; --note-fold: 19px;
+  --note-shadow: drop-shadow(3px 4px 0 var(--headliner-ink));
+  --note-shadow-raised: drop-shadow(5px 8px 0 var(--headliner-ink));
+  --note-surface: var(--headliner-stock); --note-paper: #ffe45d;
+}
+:root[data-headliner] :is(.nc-note, .nc-note-flyer)[data-tint="green"] { --note-paper: #c7ef6e; }
+:root[data-headliner] :is(.nc-note, .nc-note-flyer)[data-tint="purple"] { --note-paper: #ffa7d2; }
+:root[data-headliner] :is(.nc-note, .nc-note-flyer)[data-tint="orange"] { --note-paper: #ffae70; }
+:root[data-headliner] :is(.nc-note, .nc-note-flyer)[data-tint="cyan"] { --note-paper: #79eeed; }
+:root[data-headliner] .nc-note-paper::before {
+  content: ""; position: absolute; inset: 22% 0 0; background: var(--headliner-dots); opacity: .2;
+  -webkit-mask-image: linear-gradient(-30deg, black, transparent 48%);
+  mask-image: linear-gradient(-30deg, black, transparent 48%); pointer-events: none;
+}
+:root[data-headliner] .nc-note-key {
+  border: none; border-radius: 2px; color: var(--headliner-stock); background: var(--headliner-ink);
+}
+:root[data-headliner] .nc-note-head:not(:has(.nc-note-state))::after {
+  content: ""; height: 12px; width: 41px; color: var(--headliner-ink);
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 3px, currentColor 3px 5px, transparent 5px 6px, currentColor 6px 7px, transparent 7px 10px);
+}
+:root[data-headliner] .nc-note-state { color: var(--headliner-ink); }
+:root[data-headliner] .nc-note-state::before { background: var(--headliner-ink); }
+:root[data-headliner] .nc-note-title { font-weight: 700; }
+
+/* The stage is one illustration with two rigs of lights. Use the stage's
+   own height and width, even in a split window or with the rail open. */
+:root[data-headliner] .headliner-stage {
+  position: absolute; inset: 0; z-index: -1; overflow: hidden; container-type: size;
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+  background: var(--headliner-print) center / 100% 100% no-repeat;
+}
+:root[data-headliner] .headliner-rig { position: absolute; inset: 0; }
+:root[data-headliner] .headliner-right { transform: scaleX(-1); }
+:root[data-headliner] .headliner-light { position: absolute; }
+:root[data-headliner] .headliner-light::before {
+  content: ""; position: absolute; width: 6cqw; aspect-ratio: 1; translate: -50% -50%;
+  background: radial-gradient(closest-side, #fffacc, currentColor 18%, transparent); opacity: .34;
+}
+:root[data-headliner] .headliner-ray {
+  position: absolute; width: 14cqw; height: 94cqh; margin-left: -7cqw; opacity: .22;
+  transform-origin: 50% 0; transform: rotate(var(--headliner-aim));
+  clip-path: polygon(44% 0, 56% 0, 100% 100%, 0 100%);
+  background: linear-gradient(currentColor 24%, transparent);
+}
+:root[data-headliner] .headliner-pit {
+  position: absolute; bottom: -1.5%; left: 0; right: 0; height: min(14cqw, 17cqh);
+  background: url("./pit.webp") center bottom / 100% 100% no-repeat;
+}
+:root[data-headliner] .headliner-wing {
+  --headliner-limit: min(490px, max(96px, var(--headliner-room, 18cqw)));
+  --headliner-size: min(37cqw, 37cqh, var(--headliner-limit));
+  --headliner-centre: 29cqw;
+  position: absolute; bottom: min(4cqw, 4.8cqh); width: var(--headliner-size);
+}
+:root[data-headliner] .headliner-gary { left: var(--headliner-centre); translate: -50% 0; }
+:root[data-headliner] .headliner-sheila { right: var(--headliner-centre); translate: 50% 0; }
+:root[data-headliner] .headliner-player { position: relative; display: block; transform-origin: bottom; }
+:root[data-headliner] .headliner-cut { position: absolute; background-image: url("./band.webp"); background-repeat: no-repeat; }
+:root[data-headliner] .headliner-blast, :root[data-headliner] .headliner-solo::before {
+  position: absolute; inset: -13% -18% -6%; background: var(--headliner-gold);
+  clip-path: polygon(46% 17%,55% 1%,55% 21%,73% 6%,68% 28%,100% 12%,78% 40%,97% 39%,82% 54%,99% 64%,76% 65%,86% 92%,62% 76%,51% 100%,40% 76%,14% 89%,26% 70%,4% 72%,20% 52%,0 36%,24% 40%,3% 14%,32% 26%,25% 1%);
+}
+:root[data-headliner] .headliner-blast::before {
+  content: ""; position: absolute; inset: 0; color: #ff5b19; background: var(--headliner-dots);
+}
+:root[data-headliner] .headliner-sheila .headliner-blast { transform: scaleX(-1); background-color: var(--headliner-blue); }
+:root[data-headliner] .headliner-sheila .headliner-blast::before { color: #057d90; }
+:root[data-headliner] :is(.headliner-bill, .headliner-solo) {
+  position: absolute; bottom: 105%; left: 0; width: 100%; transform: rotate(-9deg); text-align: center;
+  font: 400 calc(var(--headliner-size) * .24)/1 var(--headliner-display); letter-spacing: .035em;
+  color: var(--headliner-stock); -webkit-text-stroke: .13em var(--headliner-ink); paint-order: stroke fill;
+  text-shadow: .02em .08em var(--headliner-ink), .06em .12em var(--headliner-pink), .08em .17em var(--headliner-ink);
+}
+:root[data-headliner] .headliner-solo { opacity: 0; color: var(--headliner-gold); white-space: nowrap; }
+:root[data-headliner] .headliner-sheila .headliner-solo { color: var(--headliner-blue); }
+:root[data-headliner] .headliner-solo::before { content: ""; inset: -58% -10%; z-index: -1; background: var(--headliner-pink); }
+:root[data-headliner] .headliner-sheila .headliner-bill { transform: rotate(7deg); }
+:root[data-headliner] .headliner-bill::after {
+  content: ""; display: inline-block; width: .8em; height: 1em; margin-left: .05em;
+  vertical-align: bottom; background: url("./bolt.svg") center / contain no-repeat;
+}
+
+/* Beside a full board leave room for the outer tickets. At phone width
+   the board is below the fold and the microphone takes centre stage. */
+:root[data-headliner] #new-view:where(:has(.nc-note), [data-evals]) .headliner-wing {
+  --headliner-size: min(31cqw, 37cqh, var(--headliner-limit));
+  --headliner-centre: calc(var(--headliner-size) * .48);
+  bottom: max(46px, 4.8cqh);
+}
+:root[data-headliner] #new-view .headliner-cramped .headliner-bill { display: none; }
+@container (max-width: 660px) {
+  :root[data-headliner] .headliner-pit { height: 12cqh; background-size: auto 100%; }
+  :root[data-headliner] #new-view .headliner-wing {
+    --headliner-size: min(38cqw, 21cqh); --headliner-centre: 18cqw; bottom: 4.2cqh;
+  }
+}
+@container (max-height: 720px) or (max-width: 660px) {
+  :root[data-headliner] #new-view .headliner-bill { display: none; }
+}
+:root[data-headliner] #new-view .headliner-gallery .headliner-wing {
+  --headliner-size: min(31cqw, 37cqh, var(--headliner-limit));
+}
+:root[data-headliner] #new-view .headliner-sides .headliner-wing {
+  --headliner-centre: calc(var(--headliner-size) * .875);
+}
+:root[data-headliner] #new-view .headliner-gallery.headliner-cramped .headliner-wing { visibility: hidden; }
+
+/* The transcript, reviews and composer sit on the same uninterrupted sheet.
+   Drop the entire set rather than squeeze a conversation in a narrow pane. */
+:root[data-headliner] .chat:has(> .headliner-stage) { isolation: isolate; --chat-pane: clamp(672px, 66cqw, 956px); }
+:root[data-headliner] .chat .headliner-wing {
+  --headliner-centre: calc((100cqw - var(--chat-pane)) / 4);
+  --headliner-size: min(45cqh, 490px, var(--headliner-centre) * 1.97);
+}
+:root[data-headliner] .chat .headliner-paper {
+  position: absolute; inset: 0; margin-inline: auto; width: var(--chat-pane); background: var(--bg);
+  filter: drop-shadow(0 0 3px var(--headliner-ink));
+}
+:root[data-headliner] .chat .headliner-paper::before, :root[data-headliner] .chat .headliner-paper::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 15px; background: var(--bg);
+  -webkit-mask: url("./rip.svg") repeat-y; mask: url("./rip.svg") repeat-y;
+}
+:root[data-headliner] .chat .headliner-paper::after { left: auto; right: -14px; transform: rotate(180deg); }
+@container (max-width: 879px) {
+  :root[data-headliner] .chat:has(> .headliner-stage) > * { --chat-pane: 100cqw; }
+  :root[data-headliner] .chat .headliner-stage { display: none; }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root[data-headliner] #head > h2 { font-size: 19px; }
+  :root[data-headliner] :where(.nc-title) { font-size: 26px; }
+}
+@media (forced-colors: active) {
+  :root[data-headliner] .chat > * { --chat-pane: 100cqw; }
+  :root[data-headliner] :is(.headliner-stage, .headliner-effects), :root[data-headliner] .chat-working::before { display: none; }
+  :root[data-headliner] :is(.nc-title, .nc-project-switch) { -webkit-text-stroke: 0; text-shadow: none; }
+}
+
+/* One bar at 100 bpm. The backbeat is half a cycle behind the downbeat.
+   The band plays on both Home and Chat (including idle and finished runs)
+   unless animations are turned off or reduced motion is requested. */
+:root[data-headliner] .headliner-effects { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1200; }
+:root[data-headliner] .headliner-spark, :root[data-headliner] .headliner-note {
+  position: absolute; color: var(--headliner-gold); pointer-events: none;
+}
+:root[data-headliner] :is(.headliner-spark, .headliner-note):nth-child(3n) { color: var(--headliner-blue); }
+:root[data-headliner] :is(.headliner-spark, .headliner-note):nth-child(3n + 1) { color: var(--headliner-pink); }
+:root[data-headliner] .headliner-spark {
+  background: currentColor; aspect-ratio: 1; translate: -50% -50%;
+  clip-path: polygon(50% 0, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0 50%, 36% 36%);
+  animation: headliner-spray .38s ease-out both;
+}
+.headliner-note {
+  font: 900 21px/1 system-ui, sans-serif;
+  -webkit-text-stroke: 2px var(--headliner-ink); paint-order: stroke fill;
+  animation: headliner-float .62s ease-out both;
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  :root[data-headliner] :is(.headliner-effects, .headliner-note) { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-headliner]:not([data-animations-off]) .headliner-stage { --headliner-beat: .6s; }
+  :root[data-headliner] .headliner-ray { animation: headliner-sweep 7.2s var(--headliner-phase) ease-in-out infinite alternate; }
+  :root[data-headliner] .headliner-left-arm { --headliner-arc: -37deg; }
+  :root[data-headliner] .headliner-right-arm { --headliner-arc: 37deg; --headliner-delay: var(--headliner-beat); }
+  :root[data-headliner] .headliner-left-stick { --headliner-arc: 132deg; }
+  :root[data-headliner] .headliner-right-stick { --headliner-arc: -132deg; }
+  :root[data-headliner] :is(.headliner-left-arm, .headliner-right-arm, .headliner-left-stick, .headliner-right-stick) {
+    animation: headliner-strike calc(2 * var(--headliner-beat)) var(--headliner-delay, 0s) ease-in-out infinite;
+  }
+  :root[data-headliner] .headliner-kick { animation: headliner-thump calc(2 * var(--headliner-beat)) infinite; }
+  :root[data-headliner] .headliner-mohawk { --headliner-arc: 8deg; }
+  :root[data-headliner] .headliner-fringe { --headliner-arc: -6deg; --headliner-delay: -.08s; }
+  :root[data-headliner] .headliner-plait { --headliner-arc: 12deg; --headliner-delay: .18s; }
+  :root[data-headliner] .headliner-braid { --headliner-arc: 9deg; --headliner-delay: .09s; }
+  :root[data-headliner] :is(.headliner-fringe, .headliner-plait, .headliner-braid, .headliner-mohawk) {
+    animation: headliner-nod var(--headliner-beat) var(--headliner-delay, 0s) ease-in-out infinite;
+  }
+  :root[data-headliner] .headliner-pick { animation: headliner-riff calc(2 * var(--headliner-beat)) ease-in-out infinite; }
+  :root[data-headliner] .headliner-sheila .headliner-player { animation: headliner-rock calc(4 * var(--headliner-beat)) ease-in-out infinite; }
+  :root[data-headliner] .headliner-pit { animation: headliner-jump calc(2 * var(--headliner-beat)) ease-in-out infinite; }
+  :root[data-headliner] :where(.chat, #new-view):has([data-typing-hot]) .headliner-blast {
+    animation: headliner-thump var(--headliner-beat) infinite;
+  }
+  :root[data-headliner] .chat-working::before,
+  :root[data-headliner] .session-status.running .dot::before { animation: headliner-meter .9s ease-in-out infinite; }
+  :root[data-headliner] .session-status.running .dot::after { animation: headliner-meter .9s -.24s ease-in-out infinite reverse; }
+  :root[data-headliner] .newconv-prompt { --control-border: var(--composer-border-color); }
+  :root[data-headliner] .newconv-prompt,
+  :root[data-headliner] .newconv-prompt:has(textarea:focus-visible):not([data-suppress-focus-ring]) {
+    border-color: color-mix(in srgb, var(--headliner-hot) calc(var(--typing-heat) * 100%), var(--typing-heat-rest));
+    --typing-glow: 0 0 0 calc(var(--typing-heat) * 4px) var(--headliner-blue),
+      0 0 0 calc(var(--typing-heat) * 7px) var(--headliner-pink);
+  }
+}
+:root[data-headliner][data-animations-off] .headliner-stage *,
+:root[data-headliner][data-animations-off] .headliner-stage *::before { animation: none; }
+:root[data-headliner][data-orc-shot] .headliner-stage *,
+:root[data-headliner][data-orc-shot] .headliner-stage *::before { animation-play-state: paused; }
+@keyframes headliner-strike {
+  20% { transform: rotate(var(--headliner-arc)); }
+  36% { transform: rotate(calc(var(--headliner-arc) * .48)); }
+  43% { transform: rotate(calc(var(--headliner-arc) * .55)); }
+  72%, 100% { transform: rotate(0); }
+}
+@keyframes headliner-riff {
+  8%, 46%, 82% { transform: rotate(10deg); }
+  21%, 65% { transform: rotate(-11deg); }
+  37%, 92% { transform: rotate(-4deg); }
+}
+@keyframes headliner-nod { 38% { transform: rotate(var(--headliner-arc)); } }
+@keyframes headliner-thump { 12%, 42% { scale: 1; } 20% { scale: 1.075; } }
+@keyframes headliner-rock { 30% { transform: rotate(-3deg); } 76% { transform: rotate(2deg); } }
+@keyframes headliner-jump { 20% { transform: translateY(-5%); } 70% { transform: translateY(-2%); } }
+@keyframes headliner-sweep {
+  to { transform: rotate(calc(var(--headliner-aim) - 27deg)); }
+}
+@keyframes headliner-meter { 26%, 74% { transform: scaleY(.42); } 50% { transform: scaleY(1.2); } }
+@keyframes headliner-spray { to { transform: translate(var(--headliner-dx), var(--headliner-dy)) rotate(100deg) scale(.3); opacity: 0; } }
+@keyframes headliner-float {
+  from { transform: rotate(-24deg) scale(.45); }
+  60% { opacity: 1; }
+  to { transform: translate(var(--headliner-dx), -65px) rotate(24deg); opacity: 0; }
+}

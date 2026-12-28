@@ -107,6 +107,9 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
     steps = plan_steps.steps(plan)
     children, tests, bases, pending, errors = {}, {}, {}, [], []
     excluded, excluded_steps = set(detached), set()
+    # A skipped step has no build to wait for: its waiters built on what it
+    # waited on instead.
+    skips = run_relationships.plan_skips(rows, lambda key: (meta_of(key) or {}).get("status"))
     for row in [*rows, *(item for item in root.get("forks") or [] if isinstance(item, dict))]:
         key = row.get("childRunId")
         step = row.get("planStep")
@@ -158,7 +161,7 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
         child = {"id": key, "step": step, "steps": covers, "label": label, "title": meta.get("title") or label,
                  "repo": repo, "head": head, "landed": landed, "branch": branch,
                  "start": start if isinstance(start, str) and SHA.fullmatch(start) else None,
-                 "depends": deps, "waits": row.get("waitsOn") or row.get("stackedOn") or [],
+                 "depends": deps, "waits": run_relationships.plan_waits(row, skips) or row.get("stackedOn") or [],
                  "phase": meta.get("phase"), "status": status, "writable": bool(meta) and status not in CLOSED and not merged,
                  "context": _context(runs / key, meta)}
         children[key] = child
@@ -175,7 +178,7 @@ def snapshot(parent, runs, rows, meta_of, configured, scripts, *, detached=()):
                 errors.append("%s needs an unambiguous build for step %s." % (child["label"], number))
             elif parents[0] not in child["depends"]:
                 child["depends"].append(parents[0])
-    pending.extend(i for i in range(1, len(steps) + 1) if not any(i in c["steps"] for c in ordered))
+    pending.extend(i for i in range(1, len(steps) + 1) if i not in skips and not any(i in c["steps"] for c in ordered))
     return {"children": ordered, "bases": bases, "plan": plan, "pending": sorted(set(pending)),
             "tests": list(tests.values()), "errors": errors, "parent": parent, "context": _context(directory, root)}
 

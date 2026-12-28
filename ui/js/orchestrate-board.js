@@ -67,10 +67,14 @@ function roleRowHtml(job) {
         <span class="orch-role-does" data-orch-does="${job.id}">${esc(job.does)}</span>
       </div>
       <div class="orch-role-model">
+        <span class="orch-field-label" aria-hidden="true">Model</span>
         ${modelControlHtml(job)}
         ${job.draws ? '' : `<orc-fast-toggle class="orch-role-fast" data-orch-fast="${job.id}" hidden></orc-fast-toggle>`}
       </div>
-      <div class="orch-role-effort">${effortHtml}</div>
+      <div class="orch-role-effort">
+        <span class="orch-field-label" aria-hidden="true">Effort</span>
+        ${effortHtml}
+      </div>
     </div>`;
 }
 
@@ -109,9 +113,18 @@ function boardHtml() {
 
 export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed }) {
   slot.innerHTML = boardHtml();
+  // Cancelling a touch pointerdown suppresses WebKit's click. Keep the search
+  // field focused by cancelling the subsequent mousedown instead.
+  for (const pick of slot.querySelectorAll('orc-model-select')) {
+    pick.listbox.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'touch') event.stopPropagation();
+    }, { signal });
+    pick.listbox.addEventListener('mousedown', event => event.preventDefault(), { signal });
+  }
   const statusEl = slot.querySelector('[data-orch-status]');
   const previewEl = slot.querySelector('[data-orch-preview]');
   let working = saved.routes || {};
+  const pending = new Map();
   let saving = Promise.resolve();
   let saveSeq = 0;
 
@@ -178,34 +191,27 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
     const found = route ? landing(racks, route) : null;
     const levels = found ? EFFORTS.filter(level => found.levels.includes(level)) : [];
     const span = found ? spanWithin(found.levels, route.effort) : null;
-    const buildOptions = selected => (levels.length
-      ? levels.map(level => new Option(EFFORT_NAMES[level] || level, level, level === selected, level === selected))
-      : [new Option('—', '', true, true)]);
+    const values = levels.length ? levels : [''];
+    function setEffort(select, value) {
+      select.disabled = !levels.length;
+      // Replacing an open list's options drops keyboard focus when a save comes back.
+      const options = select.options;
+      if (options.length !== values.length || values.some((level, index) => options[index].value !== level)) {
+        select.replaceChildren(...values.map(level => new Option(EFFORT_NAMES[level] || '—', level)));
+        select.syncCustomSelect();
+      }
+      select.value = value;
+    }
 
     if (job.single) {
-      const select = slot.querySelector(`[data-orch-effort="${job.id}"]`);
-      if (!select) return;
-      select.disabled = !found || !levels.length;
       // An Implementer saved with no effort runs at the default, not its model's highest.
       const chosen = !span ? '' : job.id === IMPLEMENTER && !route.effort ? leadEffort(route, levels) : span[1];
-      select.replaceChildren(...buildOptions(chosen));
-      select.value = chosen;
-      select.syncCustomSelect?.();
+      setEffort(slot.querySelector(`[data-orch-effort="${job.id}"]`), chosen);
       return;
     }
 
-    const lowEl = slot.querySelector(`[data-orch-low="${job.id}"]`);
-    const highEl = slot.querySelector(`[data-orch-high="${job.id}"]`);
-    if (!lowEl || !highEl) return;
-    const lowVal = span ? span[0] : '';
-    const highVal = span ? span[1] : '';
-    lowEl.disabled = highEl.disabled = !found || !levels.length;
-    lowEl.replaceChildren(...buildOptions(lowVal));
-    lowEl.value = lowVal;
-    lowEl.syncCustomSelect?.();
-    highEl.replaceChildren(...buildOptions(highVal));
-    highEl.value = highVal;
-    highEl.syncCustomSelect?.();
+    setEffort(slot.querySelector(`[data-orch-low="${job.id}"]`), span?.[0] || '');
+    setEffort(slot.querySelector(`[data-orch-high="${job.id}"]`), span?.[1] || '');
   }
 
   function populateFastControl(job, racks, route) {
@@ -267,6 +273,7 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
     saveSeq += 1;
     const seq = saveSeq;
     const preset = saved.preset;
+    pending.set(preset, nextRoutes);
     setStatus('Saving…');
     trackUsage('orchestrate.route', `Swarm profile › ${reason}`);
     const run = saving.then(async () => {
@@ -275,7 +282,11 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
         if (seq === saveSeq) setStatus('');
       } catch (error) {
         if (seq === saveSeq) setStatus(`${error.message}.`, { error: true });
+        return;
+      } finally {
+        if (pending.get(preset) === nextRoutes) pending.delete(preset);
       }
+      if (saved.preset === preset) syncFromSaved();
     });
     saving = run.catch(() => {});
     return run;
@@ -346,7 +357,10 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
   }, { signal });
 
   function syncFromSaved() {
-    working = saved.routes || {};
+    // The user can change effort or switch profiles before a model save returns.
+    const unsaved = pending.get(saved.preset);
+    if (unsaved === working) return;
+    working = unsaved || saved.routes || {};
     paint();
   }
 

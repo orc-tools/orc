@@ -17,6 +17,18 @@ export function canChangeScreen() {
 // is playing.
 export const screenSwapped = () => screenChange?.updateCallbackDone ?? null;
 
+// Opens the run `id` unless it already is, and calls `then` once it is on
+// screen: the picture viewer names the run behind it.
+export function afterGoingTo(id, then) {
+  const hash = `#${encodeURIComponent(id)}`;
+  if (location.hash === hash || location.hash.startsWith(`${hash}/`)) { then(); return; }
+  window.addEventListener('hashchange', async () => {
+    await screenSwapped()?.catch(() => {});
+    then();
+  }, { once: true });
+  location.hash = hash;
+}
+
 // Plays the change to `destination` around `update`, which swaps the screens
 // a frame later, once the one being left has been pictured. `from` is the
 // point it started at, for themes that draw from it. Resolves when the motion

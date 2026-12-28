@@ -10,6 +10,7 @@ mcp_oauth: a 401's TransportError carries the server's challenge for it.
 from __future__ import annotations
 
 import base64
+import functools
 import http.client
 import itertools
 import json
@@ -91,7 +92,7 @@ class TransportError(Exception):
         self.detail = detail
         self.auth = auth
         self.timeout = timeout
-        self.unanswered = unanswered or timeout
+        self.unanswered = unanswered
         # The WWW-Authenticate header of a 401 or 403, which says where to sign in.
         self.challenge = challenge
 
@@ -642,7 +643,7 @@ class Connection:
                 response = conn.getresponse()
                 reply, notifications = self._read_reply(message, response, sock, deadline, label)
             except (OSError, http.client.HTTPException) as exc:
-                raise self._network_error(exc, label, timeout) from exc
+                raise self._network_error(exc, label, timeout, reached=sock is not None) from exc
             if with_headers:
                 return reply, notifications, {k.lower(): v for k, v in response.getheaders()}
             return reply, notifications
@@ -666,27 +667,25 @@ class Connection:
         self._arm(sock, deadline)
         return response.read1(65536)
 
-    def _network_error(self, exc: BaseException, label: str, timeout: float) -> TransportError:
+    def _network_error(self, exc: BaseException, label: str, timeout: float, *, reached: bool) -> TransportError:
+        """``reached`` is whether there was a connection by then: with one, the request may have got through."""
         detail = str(exc) or type(exc).__name__
+        problem = functools.partial(TransportError, detail=detail, unanswered=reached)
         if isinstance(exc, (TimeoutError, socket.timeout)):
-            return TransportError(f"The server did not answer {label} within {_seconds(timeout)}.",
-                                  detail=detail, timeout=True)
+            return problem(f"The server did not answer {label} within {_seconds(timeout)}.", timeout=True)
         if self.closed:
-            return TransportError(f"The MCP connection was closed while waiting for {label}.", detail=detail,
-                                  unanswered=True)
+            return problem(f"The MCP connection was closed while waiting for {label}.")
         if isinstance(exc, ConnectionRefusedError):
-            return TransportError(f"Nothing answered at {self.url} (connection refused).", detail=detail)
+            return problem(f"Nothing answered at {self.url} (connection refused).")
         if isinstance(exc, socket.gaierror):
-            return TransportError(f"Could not find the host {self._host} for {self.url} "
-                                  f"({exc.strerror or detail}).", detail=detail)
+            return problem(f"Could not find the host {self._host} for {self.url} ({exc.strerror or detail}).")
         if isinstance(exc, ssl.SSLError):
             reason = getattr(exc, "verify_message", None) or exc.reason or detail
-            return TransportError(f"The secure connection to {self.url} failed ({reason}).", detail=detail)
+            return problem(f"The secure connection to {self.url} failed ({reason}).")
         if isinstance(exc, (http.client.HTTPException, ConnectionResetError, BrokenPipeError)):
-            return TransportError(f"The connection to {self.url} closed before the server answered {label}.",
-                                  detail=detail, unanswered=True)
+            return problem(f"The connection to {self.url} closed before the server answered {label}.")
         reason = getattr(exc, "strerror", None) or detail
-        return TransportError(f"Could not reach {self.url} ({reason}).", detail=detail)
+        return problem(f"Could not reach {self.url} ({reason}).")
 
     def _read_reply(self, message: dict, response, sock, deadline: float, label: str):
         status = response.status
@@ -723,11 +722,15 @@ class Connection:
             location = response.getheader("Location") or "another address"
             return TransportError(f"The server answered {status} and redirects to {location}; use that URL if "
                                   "it is the MCP endpoint.", status=status, detail=detail)
+        # A 503 turned the request away. Any other 5xx can come after the server, or one behind it, acted on it.
+        unanswered = status >= 500 and status != 503
         line = _first_line(raw, content_type)
         if line:
-            return TransportError(f"The server answered {status}: {line}", status=status, detail=detail)
+            return TransportError(f"The server answered {status}: {line}", status=status, detail=detail,
+                                  unanswered=unanswered)
         reason = f" {response.reason}" if response.reason else ""
-        return TransportError(f"The server answered {status}{reason}.", status=status, detail=detail)
+        return TransportError(f"The server answered {status}{reason}.", status=status, detail=detail,
+                              unanswered=unanswered)
 
     def _oversize(self, label: str) -> TransportError:
         return TransportError(f"The server's answer to {label} is larger than {MAX_BODY_BYTES // (1024 * 1024)} "
@@ -798,7 +801,7 @@ class Connection:
             payload = _loads(data.encode("utf-8"))
             if payload is _NOT_JSON:
                 raise TransportError(f"The server sent an event for {label} that is not JSON.", status=status,
-                                     detail=_excerpt(data))
+                                     detail=_excerpt(data), unanswered=True)
             for item in payload if isinstance(payload, list) else [payload]:
                 if not isinstance(item, dict):
                     continue
@@ -810,7 +813,8 @@ class Connection:
                 elif ("result" in item or "error" in item) and (
                         item.get("id") is None or _same_id(item.get("id"), request_id)):
                     return item, notifications
-        raise TransportError(f"The server ended its event stream before answering {label}.", status=status)
+        raise TransportError(f"The server ended its event stream before answering {label}.", status=status,
+                             unanswered=True)
 
     def _settle(self, reply: object, label: str):
         if isinstance(reply, dict):
@@ -821,7 +825,7 @@ class Connection:
             elif "result" in reply:
                 return reply["result"]
         raise TransportError(f"The server's answer to {label} is not a JSON-RPC response.",
-                             detail=_excerpt(json.dumps(reply, default=str)))
+                             detail=_excerpt(json.dumps(reply, default=str)), unanswered=True)
 
 
 _NOT_JSON = object()

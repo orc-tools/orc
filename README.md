@@ -18,32 +18,31 @@
 
 ![4. Ship: read the PR with before-and-after shots, then one click to open, merge or push it](docs/readme/step-4-ship.jpg)
 
+A clear request goes straight from Ask to Build. Orc stops with a plan when there is a choice for you to make, or when you ask for one.
+
 Every run keeps its plan, proof and decisions as files you can read later.
 
 ## One orc, many outfits
 
-![The same run in Swamp, Ocean, Orbit and Synthwave](docs/readme/themes.jpg)
+![The same run in Swamp, Jellyfish, Orbit and Synthwave](docs/readme/themes.jpg)
 
 <p align="center">
   <img src="app-plugins/swamp/icon.png" alt="Swamp" title="Swamp" width="54" height="54">
-  <img src="app-plugins/ocean/icon.png" alt="Ocean" title="Ocean" width="54" height="54">
+  <img src="app-plugins/jellyfish/icon.png" alt="Jellyfish" title="Jellyfish" width="54" height="54">
   <img src="app-plugins/synthwave/icon.png" alt="Synthwave" title="Synthwave" width="54" height="54">
   <img src="app-plugins/hotel/icon.png" alt="Hotel" title="Hotel" width="54" height="54">
-  <img src="app-plugins/lantern/icon.png" alt="Lantern Festival" title="Lantern Festival" width="54" height="54">
   <img src="app-plugins/orbit/icon.png" alt="Orbit" title="Orbit" width="54" height="54">
   <img src="app-plugins/phosphor/icon.png" alt="Phosphor" title="Phosphor" width="54" height="54">
   <img src="app-plugins/aero/icon.png" alt="Vista Aero" title="Vista Aero" width="54" height="54">
   <img src="app-plugins/dino/icon.png" alt="Dino" title="Dino" width="54" height="54">
   <img src="app-plugins/upside-down/icon.png" alt="Upside Down" title="Upside Down" width="54" height="54">
-  <img src="app-plugins/sporelight/icon.png" alt="Sporelight" title="Sporelight" width="54" height="54">
-  <img src="app-plugins/silent-night/icon.png" alt="Silent Night" title="Silent Night" width="54" height="54">
 </p>
 
 <p align="center"><sub>Every theme has a day and a night.</sub></p>
 
 ## One run, many models
 
-![Orchestrate: a board of jobs on the left, with cables from each job to a model on the right](docs/readme/orchestrate.jpg)
+![Swarm settings with model and effort choices for each role](docs/readme/orchestrate.jpg)
 
 With Orchestrate on, a run's lead plans the work and hands out the tasks. Run
 a cable from each job to a model and set how hard it may think. A job left
@@ -72,28 +71,46 @@ There are more in Settings → Plugins. Turn each one on or off when you like.
 
 ## Install
 
-**You need** macOS, or Windows 11 (22H2 or later) with Ubuntu on WSL 2; Git
-and Python 3; and Claude Code or Codex, installed and signed in.
+**For the desktop app you need** macOS or Windows 11 (22H2 or later), a few GB of free disk space,
+and a paid Claude or ChatGPT account. Orc Installer sets up everything else.
 
-**macOS:** run Orc Installer. Or download `install.sh` from this repository,
-run `bash install.sh`, then `orc-ui open`.
+**macOS:** run Orc Installer. Or, with Git installed, download `install.sh` from
+this repository and run `bash install.sh`. It ends with the command that opens
+Orc.
 
 **Windows:** extract the zip for your processor and open **Orc Installer.exe**.
+
+The first time Orc opens, it signs you in to your account and asks which
+project to work on.
+
+### Headless Linux
+
+Connect over SSH as the user who will run Orc. You need Bash, curl, Git,
+ssh-keygen and ps. Install OpenSSL too if you want to link computers.
+
+```bash
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orc-tools/orc/main/install.sh | bash -s -- --headless'
+```
+
+Orc starts in the background and shows how to sign in. Answer **y** to link
+a trusted computer now, or run `orc link` later. [Set up an agent, add a
+project and connect over a private network](docs/headless.md).
 
 <details>
 <summary><b>Full Windows setup and linked computers</b></summary>
 
 **Windows:** extract the zip for your processor and open **Orc Installer.exe**.
-Choose **Set up Ubuntu** if it asks, create your Ubuntu user, and reopen the
-installer after any restart. Install and sign in to Claude Code or Codex inside
-Ubuntu, finish the wizard, and open **Orc** from Start. Closing the
-window leaves Orc in the system tray.
+Say which AI account you have and choose **Install Orc**. It sets up Ubuntu first
+if you need it: create your Ubuntu user when it asks, and reopen the installer
+after any restart. From then on, open **Orc** from Start. Closing the window
+leaves Orc in the system tray.
 
-To run prompts on another computer, choose **Set up linked computers** in the
-Windows wizard. Computers signed in to the same Orc Connect account then link
-by themselves on the same network. Without an account, turn on **Link with my
-other computers** in Settings on each one and pair them. Pick the computer from
-the machine switcher. Each one keeps its own files, sign-ins and agents.
+To run prompts on another computer, choose **Set up linked computers** under
+**Options** in the Windows installer. Computers signed in to the same Orc
+Connect account then link by themselves on the same network. Without an account,
+turn on **Link with my other computers** in Settings on each one and pair them.
+Pick the computer from the machine switcher. Each one keeps its own files,
+sign-ins and agents.
 
 </details>
 

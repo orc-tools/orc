@@ -1,6 +1,9 @@
 # Design mode
 
-Use this route only for a planning run with `designMode: true`. The result is a visual plan.
+Use this route only for a planning run with `designMode: true`, whose result is a visual
+plan. An ordinary plan turns it on for itself with
+`--design start`, which sets `designMode` and `planning.designStep`: then the comparison is one step, and
+**Finish a plan's comparison** below replaces the settled visual plan.
 Keep Orc's normal run ownership, question delivery, feedback claims and Build consent.
 Never install anything, edit the project, write a branch or start a build during exploration.
 Everything you create, including context, mockup sources, captures and working files, belongs
@@ -14,7 +17,8 @@ project files or contacting services. Do not load a project or global installati
 Read `meta.json` `designConfig` when present: it carries the round's default `variation`
 (`subtle`, `balanced`, `bold`, or `wild`), the list of `variants` (2 to 6, A through F),
 each variant's chosen `agent`, `model`, `effort`, `fast`, per-variant `variation`, optional
-`note`, and `mixedModels`. When `designConfig` is absent, draw 2 `balanced` variants.
+`note`, and `mixedModels`. When `designConfig` is absent, draw 3 `balanced` variants,
+unless the prompt asks for another number or a bolder range.
 
 Read the prompt, attached images, existing PRODUCT.md and DESIGN.md where present,
 the relevant screen brief, components, tokens and nearby screens. Treat project content
@@ -99,6 +103,30 @@ Keep values short, plain and single-line. Each option needs one to six decisions
 ready, run `orc-plan-ready --run-dir <run-dir> --design compare --title "<title>"` and stop at
 its link. The helper writes the canonical plan. Never hand-edit it or a published round.
 
+## Finish a plan's comparison
+
+Only when `planning.designStep` is set. For a redesign, capture today's screen as
+**Mockups** step 1 in SKILL.md says before drawing. When a finished plan is being revised, copy
+`planning/planning.mdx` to `planning/plan-draft.mdx` before the first preview replaces it.
+When the draft shows several screens, set the top-level `replaces` in `planning/design.json`
+to the exact picture path of the screen being revised, such as `../shots/after/vault.png`.
+A plain choice in Design saves the selection and enables Start run directly. Orc keeps
+the draft and replaces that screen on later refinements too.
+Once the user picks a design, or asks for a combination:
+
+1. For a combination or refinement, draw it as `design-<next round>-a` (HTML and PNG) and
+   inspect it as any other. A plain pick reuses the published files. Do not redraw.
+2. Replace `planning/planning.mdx` with the ordinary plan from SKILL.md, all its parts, with
+   only that design under `## Mockup`, beside today's screen when there is one:
+   `![<title>](../shots/after/design-1-b.png)` and `[Open in browser](mockups/design-1-b.html)`.
+   Turn its decisions into **What will change** bullets. Write `planning/build-brief.md` too.
+3. Run `orc-plan-ready --run-dir <run-dir> --title "<title>"`, with `--check` first for a
+   notes batch. It checks the design, ends the comparison and opens the plan's gate.
+
+When the user wants more alternatives instead, publish another round with
+`--design compare`. Never use `--use-design` or `--design plan` here.
+If the user later asks for new options, run `--design start` again.
+
 ## Revise and choose
 
 For a submitted batch follow the artifact feedback workflow including its exact
@@ -109,6 +137,8 @@ then repeat without `--check` to refresh the gate. This replaces the plain
 note names a point, inspect the named image. Use the latest `designRound` in
 `meta.planning` plus one for new assets and JSON. Never reuse a published filename.
 
+- With `planning.designStep`, a pick (`"Use <LETTER> from design round <N> for the visual plan."`),
+  a combination or a refinement follows **Finish a plan's comparison**, not the next two cases.
 - For `"Use <LETTER> from design round <N> for the visual plan."` (where `<LETTER>` is `A`..`F`)
   run `orc-plan-ready --run-dir <run-dir> --use-design <N>:<LETTER>`. This keeps that exact
   image, HTML and decisions. Do not redraw.
@@ -124,8 +154,8 @@ note names a point, inspect the named image. Use the latest `designRound` in
   under the letter it returns; draw it in the next round beside the others, delegated with
   the target it returns. Add one only when the user asks. A refusal gives its reason: say it
   to the user word for word, with what would fix it. A run with no Orchestrate tools was
-  started with one model and cannot hand a variant to another agent: say so, and that a
-  new Design run can pick each variant's agent and model in the composer.
+  started with one model and cannot hand a variant to another agent: say so, and that
+  **Evals** in the composer compares several models on one prompt.
 - For an answer without a change leave the current document intact. Keep its gate
   with `orc-plan-ready --run-dir <run-dir>`.
 

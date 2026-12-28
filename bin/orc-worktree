@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
 
-from run_lifecycle import (Snapshot, locked_run, record_models, state as lifecycle_state, write_locked,
+from run_lifecycle import (Snapshot, continuation_locked, locked_run, record_models, state as lifecycle_state, write_locked,
                            write_meta)
 from state_transitions import RefusedTransition, refuse
 import clarification_files
@@ -1140,6 +1140,8 @@ def settled_tree_owner(run_dir: Path, target: Path) -> tuple[Path, dict]:
             "so adopt it with `orc-worktree adopt-checkout --run-dir %s --path %s`"
             % (target, run_dir, target))
     meta_path, meta = found
+    if continuation_locked(meta):
+        raise WorktreeError("this worktree preserves a linked continuation: choose another branch")
     owner = meta.get("runId") if isinstance(meta.get("runId"), str) else meta_path.parent.name
     if meta.get("status") not in TERMINAL_RUN_STATUSES:
         raise WorktreeError(
@@ -1233,7 +1235,7 @@ def bring_up(repo: Path, run_dir: Path, found: dict | None, checkout: Path | Non
 def setup_generic(run_dir: Path, repo_id: str | None = None,
                   expected: str = "generic", database: bool = False,
                   require_worktree: bool = False, *, details: dict | None = None,
-                  suggest_server: bool = True,
+                  suggest_server: bool = True, fresh: bool = False,
                   canonical_cache: dict[Path, Path] | None = None) -> dict:
     if details is None:
         details = resolve(run_dir, repo_id, canonical_cache=canonical_cache)
@@ -1261,6 +1263,14 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
     target = Path(details["path"])
     branch = details["branch"]
     listed = listed_worktrees(repo)
+    if fresh and (target in listed or target.is_symlink() or target.exists()
+                  or target.parent.is_symlink() or ref_commit(repo, "refs/heads/" + branch)):
+        raise WorktreeError("this run needs a new worktree and branch")
+    checkpoint = details.get("turnStart")
+    if checkpoint:
+        if target in listed or target.exists() or ref_commit(repo, "refs/heads/" + branch):
+            raise WorktreeError("This branch or worktree already exists. Retry with a fresh start.")
+        verify_turn_start(repo, checkpoint, details["baseCommit"])
     if target in listed and not target.exists():
         # Deleted by hand: git still lists it until pruned, and would refuse
         # to make the tree again.
@@ -1275,7 +1285,16 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
     existing = None
     # A run on an open PR's own branch keeps the PR's commits and base.
     pr_run = bool(meta.get("prUrl"))
-    if target in listed:
+    if checkpoint:
+        # Do not seed a historical checkout from a pool, local secrets or
+        # create scripts. Both the branch and its directory must be new.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        run_git(repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-b",
+                branch, str(target), checkpoint["commit"])
+        if (git_value(target, "rev-parse", "HEAD") != checkpoint["commit"]
+                or git_value(target, "status", "--porcelain", "--untracked-files=all")):
+            raise WorktreeError("The new checkout does not match the selected reply.")
+    elif target in listed:
         if listed[target] != branch:
             raise WorktreeError(
                 "worktree path is registered to %s, expected %s" %
@@ -1301,16 +1320,22 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
             raise WorktreeError("worktree path already exists but is not registered: %s" % target)
         target.parent.mkdir(parents=True, exist_ok=True)
         branch_exists = ref_commit(repo, "refs/heads/%s" % branch) is not None
+        if fresh and branch_exists:
+            raise WorktreeError("this run's new branch is already in use")
         recorded = participant_value(meta, participant, "worktree")
         own_tree = isinstance(recorded, dict) and normalized(recorded.get("path", "")) == target
         if branch_exists and not (pr_run or own_tree):
             existing = bring_up(repo, run_dir, existing_branch(repo, branch, details["baseCommit"]))
         config = load_config()
-        claimed = worktree_pool.claim_worktree(
+        claimed = None if fresh else worktree_pool.claim_worktree(
             repo, target, branch, details["baseCommit"],
             branch_exists=branch_exists, config=config,
         )
-        if claimed:
+        if fresh:
+            # No pool seeds, project scripts, hooks or servers before the import is verified.
+            run_git(repo, "-c", "core.hooksPath=/dev/null", "worktree", "add",
+                    "-b", branch, str(target), details["baseCommit"])
+        elif claimed:
             details["pool"] = claimed
         else:
             if branch_exists:
@@ -1376,6 +1401,8 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
         details["takenFrom"] = handed["takenFrom"]
     if existing:
         details["existingBranch"] = existing
+    if checkpoint:
+        return details
     if expected == "devd":
         # Like a generic server, a failed registration or boot never fails
         # setup: the tree exists, and `orc-devd start` retries it.
@@ -1384,6 +1411,8 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
                                           start=details["start"])
         except WorktreeError as exc:
             details["devd"] = {"ok": False, "error": str(exc)}
+        return details
+    if fresh:
         return details
     if not reused:
         # Opt-in: only a project whose scripts[] flags runOnWorktreeCreate
@@ -1400,6 +1429,8 @@ def setup_generic(run_dir: Path, repo_id: str | None = None,
 
 
 def teardown_generic(run_dir: Path, repo_id: str | None = None) -> dict:
+    if continuation_locked(read_run_meta(run_dir / "meta.json")):
+        raise WorktreeError("this worktree preserves a linked continuation")
     meta_path = run_dir / "meta.json"
     meta = read_run_meta(meta_path)
     selection = participant_selection(meta, repo_id)
@@ -1655,6 +1686,16 @@ def link_pr(run_dir: Path, url: str) -> dict:
     return {"ok": True, "runDir": str(run_dir), "branch": branch, "prUrl": canonical}
 
 
+def verify_turn_start(repo: Path, checkpoint: dict, base: str) -> None:
+    if (not isinstance(checkpoint, dict) or checkpoint.get("base") != base
+            or not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", str(checkpoint.get(key)))
+                       for key in ("base", "commit", "tree"))):
+        raise WorktreeError("Invalid starting point for this reply.")
+    actual = git_value(repo, "--no-replace-objects", "show", "-s", "--format=%P %T", checkpoint["commit"])
+    if actual != base + " " + checkpoint["tree"]:
+        raise WorktreeError("The checkpoint no longer matches its recorded base and files.")
+
+
 def start_minimal(
     run_dir: Path,
     title: str,
@@ -1686,6 +1727,11 @@ def start_minimal(
         raise WorktreeError("meta.json is missing mainRepoPath")
     canonical_cache: dict[Path, Path] = {}
     repo = cached_canonical_repo(raw_repo, canonical_cache)
+    checkpoint = meta.get("turnStart")
+    if "turnStart" in meta:
+        if pr or meta.get("branch") or meta.get("repositories"):
+            raise WorktreeError("This reply needs its own fresh build. Do not reuse a branch.")
+        verify_turn_start(repo, checkpoint, meta.get("buildBaseCommit"))
     pr_url = pr_base = None
     if pr is not None:
         # The PR's own branch keeps its name: a renamed copy would open a second PR.
@@ -1793,8 +1839,19 @@ def start_minimal(
         raise WorktreeError("orc-delivery-authority freeze-build-spec failed: %s" % exc) from exc
 
     resolved = resolve(run_dir, canonical_cache=canonical_cache)
+    if checkpoint:
+        resolved.update(enabled=True, adapter="generic", turnStart=checkpoint, start=False, server=None)
+    # A run that only writes the PR for Amp's commits needs a folder of its own
+    # and nothing running in it, however the project's own builds are set up.
+    amp = bool(meta.get("ampThread"))
+    if amp:
+        resolved.update(enabled=True, adapter="generic", start=False, server=None)
     adapter = resolved["adapter"]
     enabled = resolved["enabled"] is not False
+    importing = meta.get("continuationImport") is True
+    if importing and (resolved["enabled"] is not True or adapter != "generic"
+                      or resolved["baseCommit"] != meta.get("buildBaseCommit")):
+        raise WorktreeError("configure an isolated worktree and sync the original base first")
     escalation = meta.get("escalation")
     if isinstance(escalation, dict) and escalation.get("phase") in ("grilling", "clarification", "plan"):
         meta.pop("escalation")
@@ -1815,7 +1872,7 @@ def start_minimal(
 
     if enabled:
         details = setup_generic(
-            run_dir, details=resolved, suggest_server=False, canonical_cache=canonical_cache
+            run_dir, details=resolved, suggest_server=False, fresh=importing or amp, canonical_cache=canonical_cache
         )
         meta["phase"] = "build"
         meta["status"] = "running"

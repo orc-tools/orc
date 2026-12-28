@@ -27,6 +27,7 @@ class Event(NamedTuple):
     snippet: str = ""
     bot: bool = False
     approval: bool = False
+    commit: str = ""  # the one a review is of
 
 
 BURST_SECONDS = 120
@@ -78,7 +79,7 @@ INDEX = """query($cursor:String) {
     }
   } }
 }""" % CHECK_FIELDS
-REVIEW_FIELDS = "id url submittedAt state bodyText author {login __typename}"
+REVIEW_FIELDS = "id url submittedAt state bodyText commit {oid} author {login __typename}"
 DETAILS = """query($ids:[ID!]!) {
   viewer { login }
   nodes(ids:$ids) { ... on PullRequest {
@@ -141,7 +142,7 @@ def discussion_events(pull, viewer):
         verb = "reviewed your PR" if item.get("submittedAt") else "commented on your PR"
         yield Event(item["id"], when, pr, "github-discussion", f"{login} {verb}", github_url(item.get("url"), pr),
                     "reviews" if item.get("submittedAt") else "comments", login, snippet(item.get("bodyText")), bot,
-                    item.get("state") == "APPROVED")
+                    item.get("state") == "APPROVED", (item.get("commit") or {}).get("oid") or "")
 
 
 def check_contexts(rollup, job):
@@ -195,7 +196,8 @@ def delivery_event(event, payload):
                 "at": item.get("submitted_at") or item.get("created_at"), "kind": "github-discussion",
                 "message": login + (" reviewed your PR" if review else " commented on your PR"), "url": item.get("html_url"),
                 "snippet": snippet(item.get("body")), "bot": bot,
-                "approval": review and str(item.get("state")).casefold() == "approved"}
+                "approval": review and str(item.get("state")).casefold() == "approved",
+                "commit": review and item.get("commit_id") or ""}
     if event == "check_run" and action == "completed":
         job = payload.get("check_run") or {}
         if (job.get("conclusion") or "").upper() in FAILURES and job.get("node_id"):
@@ -229,7 +231,7 @@ def matched_delivery(item, pull, viewer):
     pr = pull["url"]
     return Event(key, item["at"], pr, item["kind"], item["message"], github_url(item.get("url"), pr),
                  item.get("category", "checks"), item.get("actor") or "", item.get("snippet") or "", item.get("bot", False),
-                 item.get("approval", False))
+                 item.get("approval", False), item.get("commit") or "")
 
 
 def bursts(events, window=BURST_SECONDS):

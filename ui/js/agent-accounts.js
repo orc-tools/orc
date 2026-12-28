@@ -1,19 +1,13 @@
 // Claude Code and Codex accounts, one per config folder, as each CLI reports
-// its own sign-in, and Gemini's one agy login (ui/agent_accounts.py). The first-run #welcome view lists them as rows
-// here; Settings → Account draws each as a login card (account-logins.js)
-// from the same parts and the same click handling.
-import { $, isOtherComputerWindow, announce, esc, focusTemporarily } from './core.js';
-import { connectHtml, mountConnect } from './cloud-account.js';
+// its own sign-in, and Gemini's one agy login (ui/agent_accounts.py). Settings →
+// Account draws each as a login card (account-logins.js) and Welcome as a row
+// (welcome.js), from the same parts and the same click handling.
+import { announce, esc } from './core.js';
 import { confirmChange } from './confirm-change.js';
-import { GITHUB_CLI_GUIDE, githubCliInstallCommand, githubCliSnapshot, githubCliState, loadGithubCli, postGithubCliAction } from './github-cli.js';
 import { harnessMark } from './agent-marks.js';
-import { locationRow, mountProjectLocation } from './project-location.js';
-import { fetchConfigData } from './config-data.js';
 import { builtinHarnesses, setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
-import { GITHUB_MARK_SVG } from './pr-badge.js';
 
 const POLL_MS = 3000;
-const WELCOME_DONE_KEY = 'orc.welcome.done';
 const STATE_TEXT = {
   checking: ['muted', 'Checking…'],
   ready: ['green', 'Signed in'],
@@ -68,40 +62,26 @@ function accountFactsHtml(row) {
 
 const accountStateHtml = (tone, text, pulse) => `<p class="agent-account-state" role="status" data-tone="${tone}"><orc-status-dot tone="${tone}"${pulse ? ' pulse' : ''}></orc-status-dot><span>${esc(text)}</span></p>`;
 
-function accountHeadHtml(row, tone, text, pulse) {
-  const id = `agent-account-${esc(row.provider)}-${esc(row.account)}`;
-  return `<span class="agent-account-mark" aria-hidden="true">${harnessMark(row.provider)?.[1] || ''}</span>
-    <div class="agent-account-head">
-      <h4 id="${id}" class="agent-account-title">${esc(row.label)}</h4>
-      ${accountStateHtml(tone, text, pulse)}
-    </div>`;
-}
-
-// The welcome screen only reports Gemini's existing CLI login.
-function builtinAccountHtml(row) {
-  const key = `${row.provider}:${row.account}`;
-  return `<li class="agent-account" data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-settings-anchor="${esc(key)}" data-account-row aria-labelledby="agent-account-${esc(row.provider)}-${esc(row.account)}">
-    ${accountHeadHtml(row, 'green', 'Signed in', false)}
-    ${accountFactsHtml(row)}
-    <p class="settings-hint agent-account-note">Signed in through Antigravity CLI (agy).</p>
-  </li>`;
-}
-
-// What a login says about itself and what it offers, for the welcome row and
-// the Settings card to lay out their own way.
+// What a login says about itself and what it offers, for the Settings card to
+// lay out its own way.
 function accountParts(row) {
-  const [tone, text] = row.signingIn ? ['yellow', 'Waiting for sign-in…'] : STATE_TEXT[row.state] || STATE_TEXT.error;
+  const [tone, text] = row.signingIn ? ['yellow', 'Waiting for sign-in…']
+    : row.installing ? ['muted', row.outdated ? 'Updating…' : 'Installing…']
+      : row.outdated ? ['yellow', 'Needs an update'] : STATE_TEXT[row.state] || STATE_TEXT.error;
   const remote = !!window.ORC_INSTANCE?.remote;
   const signInButton = (text, verb, track = '') => `<button type="button" class="settings-btn-inline${track ? '' : ' agent-account-primary'}" data-account-sign-in data-provider="${esc(row.provider)}" data-account="${esc(row.account)}"${track ? ` data-track="${track}"` : ''} aria-label="${esc(`${verb} ${row.label}`)}">${text}</button>`;
   const canSignIn = !row.signingIn && !remote;
+  // While a sign-in is open, its button is the way out of it.
+  const cancel = row.signingIn && !remote ? cancelSignInHtml(row, row.label) : '';
+  const pulse = Boolean(row.signingIn || row.installing || row.state === 'checking');
   const key = `${row.provider}:${row.account}`;
   const disabled = row.signingIn || row.state === 'checking' || changing.has(key);
   const attrs = `data-provider="${esc(row.provider)}" data-account="${esc(row.account)}"${disabled ? ' disabled' : ''}`;
   // Gemini signs in and out through agy; it has no folder to name or remove.
   if (row.builtin) {
     return {
-      tone, text, pulse: Boolean(row.signingIn || row.state === 'checking'), reconnect: '', rename: '', remove: '',
-      signIn: canSignIn && (row.state === 'signin' || row.state === 'error') ? signInButton('Sign in', 'Sign in to') : '',
+      tone, text, pulse, reconnect: '', rename: '', remove: '',
+      signIn: canSignIn && (row.state === 'signin' || row.state === 'error') ? signInButton('Sign in', 'Sign in to') : cancel,
       disconnect: remote || row.state !== 'ready' ? '' : `<button type="button" class="settings-btn-inline" data-account-action="disconnect" ${attrs} aria-label="Sign out of Antigravity CLI (agy)">Sign out</button>`,
     };
   }
@@ -109,11 +89,11 @@ function accountParts(row) {
   const inputId = `agent-account-name-${esc(row.provider)}-${esc(row.account)}`;
   const fallback = row.defaultLabel || row.label;
   return {
-    key, tone, text, remote,
-    pulse: Boolean(row.signingIn || row.state === 'checking'),
-    signIn: canSignIn && (row.state === 'signin' || row.state === 'error') ? signInButton('Sign in', 'Sign in to') : '',
+    key, tone, text, remote, pulse,
+    signIn: canSignIn && (row.state === 'signin' || row.state === 'error') ? signInButton('Sign in', 'Sign in to')
+      : row.state === 'ready' ? '' : cancel,
     // Reconnect runs the CLI's login over one that still works.
-    reconnect: canSignIn && row.state === 'ready' ? signInButton('Reconnect', 'Reconnect', 'Reconnect account') : '',
+    reconnect: row.state !== 'ready' ? '' : canSignIn ? signInButton('Reconnect', 'Reconnect', 'Reconnect account') : cancel,
     disconnect: !remote && ['ready', 'error'].includes(row.state)
       ? `<button type="button" class="settings-btn-inline" data-account-action="disconnect" ${attrs} aria-label="Disconnect ${esc(row.label)}">Disconnect</button>` : '',
     remove: !remote && (row.provider === 'claude' || row.provider === 'codex') && !isDefaultAccount(row)
@@ -132,48 +112,34 @@ function accountParts(row) {
   };
 }
 
-// A missing CLI's install command, with Copy and the vendor's guide, or the
-// guide alone for a CLI with no one-line installer (agy). Only the host can
+const cancelSignInHtml = (row, name) => `<button type="button" class="settings-btn-inline" data-account-cancel data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-track="Cancel sign-in" aria-label="${esc(`Cancel signing in to ${name}`)}">Cancel</button>`;
+
+// What a missing CLI's row knows about installing it. Only the host can
 // install, so a paired browser shows the sentence alone.
-const accountInstall = row => (row.state === 'missing' && !window.ORC_INSTANCE?.remote && (row.install?.command || row.install?.guide) ? row.install : null);
-// What a row says about itself, with the step its install command asks for.
-function accountDetailText(row) {
-  return accountInstall(row)?.command ? `${row.detail || ''} Run this in a terminal, then check again.`.trim() : row.detail;
+const accountInstall = row => (row.state === 'missing' && !row.installing && !window.ORC_INSTANCE?.remote ? row.install : null);
+const accountDetailText = row => row.installing ? 'This can take a few minutes. It carries on if you leave this page.' : row.installFailed || row.detail;
+function installButtonHtml(row, name) {
+  const verb = row.outdated ? 'Update' : 'Install';
+  return `<button type="button" class="settings-btn-inline agent-account-primary" data-account-install data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-track="${verb} agent" aria-label="${esc(`${row.installFailed ? `Try again to ${verb.toLowerCase()}` : verb} ${name}`)}">${row.installFailed ? 'Try again' : verb}</button>`;
 }
+// The command and the maker's guide, for when Orc's Install or Update did not work.
+function installByHandHtml(row) {
+  const { command, guide } = row.install || {};
+  if (!row.installFailed || !command) return '';
+  return `<p class="settings-hint">Or paste this into a terminal:</p>
+    <div class="agent-account-install"><code translate="no">${esc(command)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(command)}" aria-label="Copy the ${row.outdated ? 'update' : 'install'} command">Copy</orc-copy-button>${installGuideHtml(guide, 'Install guide')}</div>`;
+}
+const installGuideHtml = (guide, text) => /^https:\/\//.test(guide || '') ? `<a href="${esc(guide)}" target="_blank" rel="noopener">${text}</a>` : '';
+// Settings' way in for a missing CLI: Install, or agy's guide, since Google
+// publishes no one-line installer for it.
 function accountInstallHtml(row) {
   const install = accountInstall(row);
   if (!install) return '';
-  const link = /^https:\/\//.test(install.guide || '') ? install.guide : '';
   if (!install.command) {
-    return link ? `<div class="agent-account-install"><a href="${esc(link)}" target="_blank" rel="noopener">How to install agy</a><button type="button" class="settings-btn-inline" data-accounts-refresh data-track="Check agy again">Check again</button></div>` : '';
+    const guide = installGuideHtml(install.guide, 'How to install agy');
+    return guide && `<div class="agent-account-install">${guide}<button type="button" class="settings-btn-inline" data-accounts-refresh data-track="Check agy again">Check again</button></div>`;
   }
-  const guide = link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Install guide</a>` : '';
-  return `<div class="agent-account-install"><code translate="no">${esc(install.command)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(install.command)}" aria-label="${esc(`Copy the ${row.provider === 'codex' ? 'Codex' : 'Claude Code'} install command`)}">Copy</orc-copy-button>${guide}</div>`;
-}
-
-function accountHtml(row) {
-  if (row.builtin) return builtinAccountHtml(row);
-  const parts = accountParts(row);
-  const who = [row.email ? `<span translate="no">${esc(row.email)}</span>` : '',
-    row.plan ? `<span class="agent-account-plan" translate="no">${esc(row.plan)}</span>` : ''].join('');
-  const detail = row.detail && row.state !== 'ready' ? `<p class="settings-hint">${esc(accountDetailText(row))}</p>` : '';
-  // A CLI that is not installed has nothing to name yet: its row offers the install.
-  const keep = `${parts.signIn}${row.state === 'missing' ? '' : parts.rename}${parts.reconnect}`;
-  const leave = `${parts.disconnect}${parts.remove}`;
-  return `<li class="agent-account" data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" data-settings-anchor="${esc(parts.key)}" data-account-row aria-labelledby="agent-account-${esc(row.provider)}-${esc(row.account)}">
-    ${accountHeadHtml(row, parts.tone, parts.text, parts.pulse)}
-    ${who ? `<p class="agent-account-who">${who}</p>` : ''}
-    ${detail}
-    ${accountInstallHtml(row)}
-    ${row.state === 'missing' ? '' : accountFactsHtml(row)}
-    ${defaultLoginNoteHtml(row)}
-    ${parts.renameForm}
-    ${keep || leave ? `<div class="agent-account-actions">
-      ${keep ? `<div class="lan-actions">${keep}</div>` : ''}
-      ${leave ? `<div class="lan-actions agent-account-leave">${leave}</div>` : ''}
-    </div>` : ''}
-    ${parts.remote && row.state !== 'ready' ? '<p class="settings-hint">Manage on the host machine.</p>' : ''}
-  </li>`;
+  return `<div class="agent-account-install">${installButtonHtml(row, row.provider === 'codex' ? 'Codex' : 'Claude Code')}</div>${installByHandHtml(row)}`;
 }
 
 const ADD_ACCOUNT_CONFIG = {
@@ -187,15 +153,13 @@ const ADD_ACCOUNT_CONFIG = {
   },
 };
 
-function addAccountButtonHtml(provider = 'claude', describedBy = '') {
+function addAccountButtonHtml(provider = 'claude') {
   const copy = ADD_ACCOUNT_CONFIG[provider] || ADD_ACCOUNT_CONFIG.claude;
-  return `<button type="button" class="settings-btn-inline agent-account-add" data-account-add-submit="${esc(provider)}"${describedBy ? ` aria-describedby="${describedBy}"` : ` title="${esc(copy.hint)}"`}><span class="agent-account-mark" aria-hidden="true">${harnessMark(provider)?.[1] || ''}</span>${esc(copy.button)}</button>`;
+  return `<button type="button" class="settings-btn-inline agent-account-add" data-account-add-submit="${esc(provider)}" title="${esc(copy.hint)}"><span class="agent-account-mark" aria-hidden="true">${harnessMark(provider)?.[1] || ''}</span>${esc(copy.button)}</button>`;
 }
 
-const addClaudeButtonHtml = (describedBy = '') => addAccountButtonHtml('claude', describedBy);
-
 // The logins Orc stopped listing, to restore or to sign out and forget.
-function removedAccountsHtml(idPrefix, rows = [], hidden = !rows.length) {
+function removedAccountsHtml(idPrefix, rows, hidden) {
   return `<div class="agent-account-removed" role="group" aria-labelledby="${idPrefix}-removed-label" data-accounts-removed${hidden ? ' hidden' : ''}>
       <h4 id="${idPrefix}-removed-label">Removed from Orc</h4>
       <p class="settings-hint">Still signed in on this computer. Restore one to list it again, or use × to sign it out and forget it.</p>
@@ -203,30 +167,12 @@ function removedAccountsHtml(idPrefix, rows = [], hidden = !rows.length) {
     </div>`;
 }
 
-// The welcome view's list of sign-ins.
-export function agentAccountsHtml(idPrefix) {
-  const remote = !!window.ORC_INSTANCE?.remote;
-  return `<div class="agent-accounts" data-agent-accounts>
-    <ul class="agent-account-list" id="${idPrefix}-list" aria-busy="true"><li class="settings-note">Checking accounts…</li></ul>
-    <div class="agent-accounts-foot">
-      ${remote ? '' : `${addAccountButtonHtml('claude', `${idPrefix}-add-hint`)}${addAccountButtonHtml('codex', `${idPrefix}-add-hint`)}`}
-      <button type="button" class="settings-btn-inline agent-accounts-refresh" data-accounts-refresh><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>Check again</button>
-    </div>
-    ${remote ? '<p class="settings-hint">Manage on the host machine to sign in or add an account.</p>' : `<p class="settings-hint" id="${idPrefix}-add-hint">For a second login, Orc gives it its own folder and opens that CLI’s sign-in.</p>
-    ${removedAccountsHtml(idPrefix)}`}
-    <p class="settings-note" data-accounts-status role="status" aria-live="polite"></p>
-  </div>`;
-}
-
 export const agentAccounts = () => accountsSnapshot;
 // A card shut over a half-typed name gives the name up.
 export function cancelAccountRename(key) {
   if (renaming === key) renaming = null;
 }
-export { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, addClaudeButtonHtml, removedAccountsHtml };
-
-const FOCUS_ATTRS = ['data-account-rename-input', 'data-account-rename-save',
-  'data-account-rename-cancel', 'data-account-rename', 'data-account-restore', 'data-account-sign-in', 'data-account-row'];
+export { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, cancelSignInHtml, installButtonHtml, installByHandHtml, removedAccountsHtml };
 
 function removedHtml(row) {
   const key = `${row.provider}:${row.account}`;
@@ -239,38 +185,6 @@ function removedHtml(row) {
 }
 
 function paintAccounts() {
-  for (const host of [...hosts]) {
-    if (!host.isConnected) { hosts.delete(host); continue; }
-    const list = host.querySelector('.agent-account-list');
-    // Settings' login cards have no list: they redraw on the event below.
-    if (!accountsSnapshot || !list) continue;
-    const active = host.contains(document.activeElement) ? document.activeElement : null;
-    const focused = active?.dataset?.account;
-    const attr = FOCUS_ATTRS.find(name => active?.hasAttribute(name)) || 'data-account-sign-in';
-    const control = active?.dataset?.accountAction ? `[data-account-action="${active.dataset.accountAction}"]` : `[${attr}]`;
-    // A poll repaints the list, so a half-typed name is carried across it.
-    const draft = list.querySelector('[data-account-rename-input]');
-    const typed = draft && { value: draft.value, start: draft.selectionStart, end: draft.selectionEnd };
-    // The welcome screen offers Claude and Codex; it shows Gemini only once agy is signed in.
-    list.innerHTML = accountsSnapshot.accounts.filter(row => !row.builtin || row.state === 'ready').map(accountHtml).join('');
-    list.setAttribute('aria-busy', String(!!accountsSnapshot.refreshing));
-    const input = list.querySelector('[data-account-rename-input]');
-    if (typed && input) {
-      input.value = typed.value;
-      input.setSelectionRange(typed.start, typed.end);
-    }
-    const removed = host.querySelector('[data-accounts-removed]');
-    if (removed) {
-      const rows = accountsSnapshot.removed || [];
-      removed.hidden = !rows.length;
-      removed.querySelector('[data-accounts-removed-list]').innerHTML = rows.map(removedHtml).join('');
-    }
-    if (focused) {
-      const next = host.querySelector(`${control}[data-account="${CSS.escape(focused)}"][data-provider="${CSS.escape(active.dataset.provider)}"]`) || host.querySelector('[data-accounts-refresh]');
-      if (next?.hasAttribute('data-account-row')) focusTemporarily(next, { preventScroll: true });
-      else next?.focus();
-    }
-  }
   const claudeRows = (accountsSnapshot?.accounts || []).filter(row => row.provider === 'claude');
   if (claudeRows.some(row => row.state === 'ready')) setClaudeSignedIn(true);
   else if (claudeRows.length && claudeRows.every(row => row.state === 'signin' || row.state === 'missing')) setClaudeSignedIn(false);
@@ -285,16 +199,35 @@ function paintAccounts() {
   if (finished) window.dispatchEvent(new Event('orc:account-sign-in'));
 }
 
+// Whether a page that shows accounts is still here to be kept current.
+function watched() {
+  for (const host of hosts) if (!host.isConnected) hosts.delete(host);
+  return hosts.size > 0;
+}
+
 function scheduleAccountsPoll() {
   clearTimeout(pollTimer);
-  const busy = accountsSnapshot && (accountsSnapshot.refreshing || accountsSnapshot.accounts.some(row => row.signingIn || row.state === 'checking'));
-  if (busy && [...hosts].some(host => host.isConnected)) pollTimer = setTimeout(() => loadAgentAccounts().catch(scheduleAccountsPoll), POLL_MS);
+  const busy = !accountsSnapshot || accountsSnapshot.refreshing || accountsSnapshot.accounts.some(row => row.signingIn || row.installing || row.state === 'checking');
+  if (busy && watched()) pollTimer = setTimeout(() => loadAgentAccounts().catch(() => {}), POLL_MS);
+}
+
+// Before a first answer a page has no account to show and nothing to press, so
+// each one says that Orc is still trying.
+const UNREAD_NOTE = 'Orc could not check your accounts. Trying again…';
+function noteUnread(unread) {
+  for (const host of hosts) {
+    const status = host.querySelector('[data-accounts-status]');
+    if ((status.textContent === UNREAD_NOTE) === unread) continue;
+    status.className = `settings-note${unread ? ' error' : ''}`;
+    status.textContent = unread ? UNREAD_NOTE : '';
+  }
 }
 
 // Only a fresh, conclusive account reply can change availability. Repainting
 // a cached card must not undo a newer answer from the plugin poll.
 function acceptAccounts(snapshot) {
   accountsSnapshot = snapshot;
+  noteUnread(false);
   for (const harness of builtinHarnesses()) {
     const row = snapshot.accounts.find(entry => entry.provider === harness.id);
     if (row?.state === 'ready') setBuiltinSignedIn(harness.id, true);
@@ -310,17 +243,21 @@ window.addEventListener('orc-plugins-changed', () => {
     const row = accountsSnapshot?.accounts.find(entry => entry.provider === harness.id);
     return row && typeof harness.signedIn === 'boolean' && (row.state === 'ready') !== harness.signedIn;
   });
-  if (changed && [...hosts].some(host => host.isConnected)) loadAgentAccounts().catch(scheduleAccountsPoll);
+  if (changed && watched()) loadAgentAccounts().catch(() => {});
 });
 
 export async function loadAgentAccounts(refresh = false) {
   // An older poll cannot undo a newer poll or a successful account change.
   const revision = ++accountRevision;
   const harnesses = builtinHarnesses();
-  const response = await fetch(`/api/agent-accounts${refresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
-  if (!response.ok) throw new Error('Could not read agent accounts.');
-  const snapshot = await response.json();
+  const snapshot = await fetch(`/api/agent-accounts${refresh ? '?refresh=1' : ''}`, { cache: 'no-store' })
+    .then(response => response.ok ? response.json() : null).catch(() => null);
   if (revision !== accountRevision) return accountsSnapshot;
+  if (!snapshot) {
+    if (!accountsSnapshot) noteUnread(true);
+    scheduleAccountsPoll();
+    throw new Error(accountsSnapshot ? 'Orc could not check your accounts.' : UNREAD_NOTE);
+  }
   if (harnesses.length && harnesses !== builtinHarnesses()) return loadAgentAccounts();
   acceptAccounts(snapshot);
   return accountsSnapshot;
@@ -350,7 +287,7 @@ const ACCOUNT_CHANGES = {
 
 const confirmAccountChange = (change, label) => confirmChange({ heading: `${change.verb} ${label}?`, text: change.text, ok: change.ok });
 
-const SIGN_IN_NOTE = 'Finish signing in in the browser or Terminal window that opened. This updates on its own.';
+export const SIGN_IN_NOTE = 'Finish signing in in the browser or Terminal window that opened. This updates on its own.';
 const RECONNECT_NOTE = 'Finish signing in in the browser or Terminal window that opened. The current login stays until you do.';
 
 export function mountAgentAccounts(host) {
@@ -359,6 +296,8 @@ export function mountAgentAccounts(host) {
   hosts.add(host);
   const status = host.querySelector('[data-accounts-status]');
   const say = (text, tone = '') => { status.className = `settings-note${tone ? ' ' + tone : ''}`; status.textContent = text; };
+  // The login that is waiting shows how to finish, so only a screen reader is told here.
+  const sayWaiting = () => { say(''); announce(SIGN_IN_NOTE); };
   const rowButton = (attr, provider, account) =>
     host.querySelector(`[${attr}][data-account="${CSS.escape(account)}"][data-provider="${CSS.escape(provider)}"]`);
   const saveName = async (provider, account) => {
@@ -457,23 +396,32 @@ export function mountAgentAccounts(host) {
       }
       return;
     }
+    const press = event.target.closest('[data-account-install], [data-account-cancel]');
     const signIn = event.target.closest('[data-account-sign-in]');
     const refresh = event.target.closest('[data-accounts-refresh]');
     const add = event.target.closest('[data-account-add-submit]');
-    if (!signIn && !refresh && !add) return;
-    const button = signIn || refresh || add;
-    const held = document.activeElement === button;
-    button.disabled = true;
+    const button = press || signIn || refresh || add;
+    if (!button || button.getAttribute('aria-disabled') === 'true') return;
+    // Not `disabled`, which drops the focus that the next redraw hands on.
+    button.setAttribute('aria-disabled', 'true');
     try {
-      if (add) {
+      if (press) {
+        const { provider, account } = press.dataset;
+        await postAccountAction(press.hasAttribute('data-account-install') ? 'install' : 'cancel-sign-in', { provider, account });
+        say('');
+      } else if (add) {
         const provider = add.dataset.accountAddSubmit || 'claude';
         await postAccountAction('add', provider === 'claude' ? {} : { provider });
-        say(SIGN_IN_NOTE);
+        sayWaiting();
       } else if (signIn) {
         const { provider, account } = signIn.dataset;
         const reconnect = accountsSnapshot?.accounts.some(row => row.provider === provider && row.account === account && row.state === 'ready');
         await postAccountAction('sign-in', { provider, account });
-        say(reconnect ? RECONNECT_NOTE : SIGN_IN_NOTE);
+        if (reconnect) {
+          // This one still works, so it goes on showing its usage instead.
+          say(RECONNECT_NOTE);
+          window.addEventListener('orc:account-sign-in', () => { if (status.textContent === RECONNECT_NOTE) say(''); }, { once: true });
+        } else sayWaiting();
       } else {
         say('Checking…');
         await loadAgentAccounts(true);
@@ -483,313 +431,9 @@ export function mountAgentAccounts(host) {
     } catch (error) {
       say(error.message, 'error');
     } finally {
-      if (button.isConnected) {
-        button.disabled = false;
-        // Disabling a focused button drops focus to the page; hand it back unless it has moved on.
-        if (held && (!document.activeElement || document.activeElement === document.body)) button.focus();
-      }
+      button.removeAttribute('aria-disabled');
     }
   });
   if (accountsSnapshot) paintAccounts();
   loadAgentAccounts().catch(error => say(error.message, 'error'));
-}
-
-// ---------- #welcome: the first-run landing ----------
-// Three steps to a first run: an agent to do the work, a project to do it
-// in, and GitHub CLI for Open PR. A finished step folds to one line. Settings
-// sync from another computer waits behind a link in step 2.
-
-const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
-const REFRESH_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>';
-// null while unknown; agents: whether one is signed in, projects: the
-// configured project keys, github: GitHub CLI status from /api/integrations.
-const welcome = { agents: null, accounts: [], projects: null, changingAgents: false, github: null, githubError: null };
-let welcomeGithubTimer = null;
-
-const listText = names => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-const projectCount = data => Object.keys(data?.config?.repos || {}).length;
-
-function welcomeGithubRowHtml(github, errorText = null) {
-  const remote = !!window.ORC_INSTANCE?.remote;
-  const state = errorText ? 'error' : githubCliState(github);
-  if (state === 'checking') {
-    return '<li class="settings-note">Checking GitHub CLI…</li>';
-  }
-  const [tone, text] = state === 'signingIn'
-    ? ['yellow', 'Waiting for sign-in…']
-    : STATE_TEXT[state] || STATE_TEXT.error;
-  const pulse = state === 'signingIn';
-  const head = `<span class="agent-account-mark" aria-hidden="true">${GITHUB_MARK_SVG}</span>
-    <div class="agent-account-head">
-      <h4 id="welcome-github-cli-title" class="agent-account-title">GitHub CLI</h4>
-      ${accountStateHtml(tone, text, pulse)}
-    </div>`;
-  let detail = '';
-  let commandRow = '';
-  let actions = '';
-  if (state === 'error') {
-    detail = `<p class="settings-hint">${esc(errorText)}</p>`;
-  } else if (state === 'missing') {
-    if (remote) {
-      detail = `<p class="settings-hint">The GitHub CLI is not on this computer. Install it on the host machine from <a href="${GITHUB_CLI_GUIDE}" target="_blank" rel="noopener noreferrer">cli.github.com</a>.</p>`;
-    } else {
-      const cmd = githubCliInstallCommand(github);
-      detail = '<p class="settings-hint">The GitHub CLI is not on this computer. Install it in a terminal, then check again.</p>';
-      commandRow = `<div class="agent-account-install"><code translate="no">${esc(cmd)}</code><orc-copy-button variant="ghost" size="compact" value="${esc(cmd)}" aria-label="Copy the GitHub CLI install command">Copy</orc-copy-button><a href="${GITHUB_CLI_GUIDE}" target="_blank" rel="noopener noreferrer">cli.github.com</a></div>`;
-    }
-  } else if (state === 'signingIn') {
-    detail = '<p class="settings-hint">Finish signing in in the Terminal window that opened. This updates on its own.</p>';
-  } else if (state === 'ready') {
-    detail = `<p class="settings-hint">Signed in as <b translate="no">${esc(github.login)}</b>.</p>`;
-  } else {
-    detail = '<p class="settings-hint">Sign in to open pull requests and check their status from Orc.</p>';
-    if (remote) {
-      detail += '<p class="settings-hint">Manage on the host machine.</p>';
-    } else {
-      commandRow = '<div class="agent-account-install"><code translate="no">gh auth login</code><orc-copy-button variant="ghost" size="compact" value="gh auth login" aria-label="Copy the GitHub CLI sign-in command">Copy</orc-copy-button></div>';
-      actions = '<div class="agent-account-actions"><div class="lan-actions"><button type="button" class="settings-btn-inline agent-account-primary" data-gh-action="sign-in" aria-label="Sign in to GitHub CLI">Sign in</button></div></div>';
-    }
-  }
-  return `<li class="agent-account" data-github-cli-row aria-labelledby="welcome-github-cli-title">
-    ${head}${detail}${commandRow}${actions}
-  </li>`;
-}
-
-function welcomeSteps() {
-  return `<li class="welcome-step" id="welcome-step-agents">
-      <div class="welcome-done" data-welcome-done hidden>
-        <h3>Connect your agents</h3>
-        <p class="settings-hint" id="welcome-agents-summary"></p>
-        <button type="button" class="settings-btn-inline" id="welcome-agents-change" aria-describedby="welcome-agents-summary">Change</button>
-      </div>
-      <div class="welcome-step-body" data-welcome-body>
-        <h3 id="welcome-agents-title">Connect your agents</h3>
-        <p class="settings-hint">Orc runs your work through an agent’s command-line tool. Sign in to Claude Code, Codex or both.</p>
-        ${agentAccountsHtml('welcome-accounts')}
-      </div>
-    </li>
-    <li class="welcome-step" id="welcome-step-project">
-      <div class="welcome-done" data-welcome-done hidden>
-        <h3>Add your first project</h3>
-        <p class="settings-hint" id="welcome-project-summary"></p>
-      </div>
-      <div class="welcome-step-body" data-welcome-body>
-        <h3>Add your first project</h3>
-        <p class="settings-hint">${isOtherComputerWindow() ? 'Pick the folder you want to work in.' : 'Keep the suggested folder or change it below. Choose Create a project, then type a name. If you already have a folder, choose Add a project.'}</p>
-        ${locationRow('welcome-location')}
-        <div class="welcome-project">
-          ${isOtherComputerWindow() ? '' : '<button type="button" class="settings-btn-inline welcome-primary" id="welcome-create-project">Create a project</button>'}
-          <button type="button" class="settings-btn-inline" id="welcome-add-project">Add a project</button>
-        </div>
-      </div>
-    </li>
-    <li class="welcome-step" id="welcome-step-github">
-      <div class="welcome-done" data-welcome-done hidden>
-        <h3>Connect GitHub</h3>
-        <p class="settings-hint" id="welcome-github-summary"></p>
-      </div>
-      <div class="welcome-step-body" data-welcome-body>
-        <h3>Connect GitHub</h3>
-        <p class="settings-hint">Orc opens pull requests through the GitHub CLI (gh) by default. Sign in to open PRs from Ship, or change the default Ship action in <a href="#settings/projects/ship-action">Settings</a>.</p>
-        <div class="agent-accounts" data-github-cli>
-          <ul class="agent-account-list" id="welcome-github-cli-list" aria-busy="true">${welcomeGithubRowHtml(null)}</ul>
-          <div class="agent-accounts-foot">
-            <button type="button" class="settings-btn-inline agent-accounts-refresh" data-gh-action="check">${REFRESH_ICON}Check again</button>
-          </div>
-          <p class="settings-note" data-gh-status role="status" aria-live="polite"></p>
-        </div>
-      </div>
-    </li>`;
-}
-
-// Folds a finished step to its one line. Focus inside a step that folds moves
-// on to the next thing to do.
-function foldWelcomeStep(step, done) {
-  const body = step.querySelector('[data-welcome-body]');
-  if (body.hidden === done) return false;
-  const held = done && body.contains(document.activeElement);
-  body.hidden = done;
-  step.querySelector('[data-welcome-done]').hidden = !done;
-  step.classList.toggle('welcome-step-done', done);
-  return held;
-}
-
-function scheduleWelcomeGithubPoll() {
-  clearTimeout(welcomeGithubTimer);
-  const view = $('welcome-view');
-  if (welcome.github?.signingIn && view && !view.hidden) {
-    welcomeGithubTimer = setTimeout(() => {
-      loadGithubCli().catch(() => {});
-    }, POLL_MS);
-  }
-}
-
-function mountWelcomeGithubCli(host) {
-  if (!host || host.dataset.mounted) return;
-  host.dataset.mounted = '1';
-  const status = host.querySelector('[data-gh-status]');
-  const say = (text, tone = '') => {
-    if (!status) return;
-    status.className = `settings-note${tone ? ' ' + tone : ''}`;
-    status.textContent = text;
-  };
-  host.addEventListener('click', async event => {
-    const button = event.target.closest('[data-gh-action]');
-    if (!button || button.disabled) return;
-    const action = button.dataset.ghAction;
-    const held = document.activeElement === button;
-    button.disabled = true;
-    try {
-      if (action === 'sign-in') {
-        await postGithubCliAction('sign-in');
-        say('Finish signing in in the Terminal window that opened. This updates on its own.');
-      } else {
-        say('Checking…');
-        await postGithubCliAction('check');
-        say('');
-        announce('GitHub CLI checked');
-      }
-    } catch (error) {
-      say(error.message, 'error');
-    } finally {
-      if (button.isConnected) {
-        button.disabled = false;
-        if (held && (!document.activeElement || document.activeElement === document.body)) button.focus();
-      }
-    }
-  });
-}
-
-function paintWelcomeGithub() {
-  const list = $('welcome-github-cli-list');
-  const step = $('welcome-step-github');
-  if (!list || !step) return;
-  const active = list.contains(document.activeElement) ? document.activeElement : null;
-  const action = active?.dataset?.ghAction;
-  list.innerHTML = welcomeGithubRowHtml(welcome.github, welcome.githubError);
-  list.setAttribute('aria-busy', String(welcome.github === null && !welcome.githubError));
-  if (action) list.querySelector(`[data-gh-action="${CSS.escape(action)}"]`)?.focus();
-}
-
-function paintWelcome() {
-  if (!$('welcome-step-agents')) return;
-  const ready = welcome.agents === true;
-  const projects = welcome.projects || [];
-  const names = [...new Set(welcome.accounts.filter(row => row.state === 'ready').map(row => PROVIDER_NAMES[row.provider] || row.label))];
-  $('welcome-agents-summary').textContent = names.length ? `${listText(names)} ${names.length > 1 ? 'are' : 'is'} signed in.` : '';
-  $('welcome-project-summary').textContent = projects.length === 1
-    ? `${projects[0].replace(/\/+$/, '').split('/').pop()} is added.` : `${projects.length} projects are added.`;
-  const ghReady = Boolean(welcome.github?.installed && welcome.github?.login);
-  $('welcome-github-summary').textContent = ghReady ? `Signed in as ${welcome.github.login} through the GitHub CLI.` : '';
-  paintWelcomeGithub();
-  const heldAgents = foldWelcomeStep($('welcome-step-agents'), ready && !welcome.changingAgents);
-  const heldProject = foldWelcomeStep($('welcome-step-project'), projects.length > 0);
-  const heldGithub = foldWelcomeStep($('welcome-step-github'), ghReady);
-  if (heldAgents) (projects.length ? $('welcome-continue') : $('welcome-add-project')).focus();
-  if (heldProject || heldGithub) $('welcome-continue').focus();
-  if (welcome.agents === null || welcome.projects === null) return;
-  const left = [!ready && 'connect an agent', !projects.length && 'add a project'].filter(Boolean);
-  const githubNeeded = welcome.github !== null && !ghReady;
-  if (!left.length && githubNeeded) {
-    $('welcome-lede').textContent = 'You’re ready for your first run. Connect GitHub to open pull requests, or change this later in Settings.';
-    $('welcome-ready').textContent = 'Ready to start. Connect GitHub to open pull requests at Ship, or skip for now.';
-  } else {
-    $('welcome-lede').textContent = `${['You’re ready for your first run.', 'One step left before your first run.', 'Two steps to your first run.'][left.length]} You can change all of it later in Settings.`;
-    $('welcome-ready').textContent = left.length ? `Left to do: ${left.join(' and ')}. You can still look around.` : 'You’re ready to start.';
-  }
-}
-
-async function loadWelcomeProjects() {
-  try {
-    const data = await fetchConfigData({ fresh: true });
-    welcome.projects = Object.keys(data?.config?.repos || {});
-  } catch {
-    welcome.projects ??= [];
-  }
-  paintWelcome();
-}
-
-export function showWelcome() {
-  const view = $('welcome-view');
-  for (const id of ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'run-times']) {
-    if ($(id)) $(id).hidden = true;
-  }
-  view.hidden = false;
-  if (!view.childElementCount) {
-    view.innerHTML = `<div class="welcome-wrap">
-      <header class="welcome-head">
-        <h2 id="welcome-title" tabindex="-1">Welcome to Orc</h2>
-        <p id="welcome-lede">Two steps to your first run. You can change all of it later in Settings.</p>
-      </header>
-      <div class="welcome-foot">
-        <button type="button" class="welcome-continue" id="welcome-continue">Continue locally</button>
-        ${connectHtml()}
-      </div>
-      <ol class="welcome-steps" data-welcome-steps>${welcomeSteps()}</ol>
-      <p class="settings-note" id="welcome-ready" role="status" aria-live="polite"></p>
-    </div>`;
-    $('welcome-continue').addEventListener('click', () => {
-      try { localStorage.setItem(WELCOME_DONE_KEY, '1'); } catch {}
-      location.hash = 'new';
-    });
-    $('welcome-agents-change').addEventListener('click', () => {
-      welcome.changingAgents = true;
-      paintWelcome();
-      $('welcome-step-agents').querySelector('[data-welcome-body] button:not([disabled])')?.focus();
-    });
-    $('welcome-create-project')?.addEventListener('click', () => window.orcOpenNewProject?.());
-    $('welcome-add-project').addEventListener('click', () => window.orcOpenAddProject?.());
-    document.addEventListener('orc:agent-accounts', event => {
-      if (!event.detail) return;
-      welcome.agents = Boolean(event.detail.anyReady);
-      welcome.accounts = event.detail.accounts || [];
-      paintWelcome();
-    });
-    document.addEventListener('orc:github-cli', event => {
-      welcome.github = event.detail || null;
-      welcome.githubError = null;
-      paintWelcome();
-      scheduleWelcomeGithubPoll();
-    });
-    document.addEventListener('orc:project-added', event => {
-      const key = event.detail?.key;
-      if (key && welcome.projects && !welcome.projects.includes(key)) welcome.projects = [...welcome.projects, key];
-      paintWelcome();
-    });
-  }
-  if (accountsSnapshot) {
-    welcome.agents = Boolean(accountsSnapshot.anyReady);
-    welcome.accounts = accountsSnapshot.accounts || [];
-  }
-  if (githubCliSnapshot()) {
-    welcome.github = githubCliSnapshot();
-  }
-  view.querySelectorAll('[data-agent-accounts]').forEach(mountAgentAccounts);
-  mountConnect(view.querySelector('[data-connect]'));
-  view.querySelectorAll('[data-github-cli]').forEach(mountWelcomeGithubCli);
-  mountProjectLocation('welcome-location');
-  loadWelcomeProjects();
-  loadGithubCli().catch(error => {
-    welcome.githubError = error.message || 'Could not check GitHub CLI.';
-    paintWelcome();
-  });
-  document.dispatchEvent(new CustomEvent('orc:welcome-shown'));
-  $('welcome-title').focus();
-}
-
-export function hideWelcome() {
-  clearTimeout(welcomeGithubTimer);
-  const view = $('welcome-view');
-  if (view) view.hidden = true;
-}
-
-// Opens #welcome on a host with no runs and no projects, on every launch
-// until the user chooses Start using Orc. It opens whether or not an agent is
-// signed in: one that is folds to a line, and the project step still leads.
-export async function maybeOpenWelcome({ hasRuns }) {
-  if (window.ORC_INSTANCE?.remote || hasRuns) return false;
-  try { if (localStorage.getItem(WELCOME_DONE_KEY)) return false; } catch {}
-  try { if (projectCount(await fetchConfigData())) return false; } catch { return false; }
-  if (location.hash === '#new' || !location.hash) location.hash = 'welcome';
-  return true;
 }

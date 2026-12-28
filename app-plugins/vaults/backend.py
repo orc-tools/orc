@@ -10,8 +10,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import claude_accounts
+import connect_files
 import model_defaults
 import model_upgrades
+import page_frame
 
 from . import vault_board, vault_build, vault_store, vault_sync, vault_widgets
 
@@ -27,6 +29,8 @@ NOTE = re.compile(r"/api/vaults/([a-z0-9-]+)/notes/(.+?)(/delete)?")
 PAGE = re.compile(r"/api/vaults/([a-z0-9-]+)/page/(.*)")
 FRAME = re.compile(r"/api/vaults/([a-z0-9-]+)/frame")
 PAGE_STATE = re.compile(r"/api/vaults/([a-z0-9-]+)/page-state")
+LIVE = re.compile(r"/api/vaults/([a-z0-9-]+)/live")
+COMPOSE = re.compile(r"/api/vaults/([a-z0-9-]+)/compose")
 PROPOSAL = re.compile(r"/api/vaults/([a-z0-9-]+)/proposals/([a-f0-9]{32})/(approve|dismiss)")
 AUTOMATION = re.compile(r"/api/vaults/([a-z0-9-]+)/automations/([a-z0-9-]+)")
 # A vault's own app, for a phone's home screen: its page and the box, at an
@@ -37,26 +41,8 @@ APP_FILE = re.compile(r"/vault-app/([a-z-]+\.(?:js|css))")
 HERE = Path(__file__).resolve().parent
 VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync|/wins|/talking-points)?")
 HISTORY_SHOWN = 20
-HOST = re.compile(r"[A-Za-z0-9.\-\[\]:]{1,255}\Z")
-HEAD = re.compile(r"<head(?:\s[^>]*)?>", re.I)
-DOCTYPE = re.compile(r"\A\s*<!doctype[^>]*>", re.I)
-HTML_TAG = re.compile(r"<html(?=[\s>])", re.I)
-HTML_OPEN = re.compile(r"<html(?:\s[^>]*)?>", re.I)
-# Orc's mode, which the page is told as data-orc-mode on its <html>.
-MODES = ("light", "dark")
-# What a page's frames may do: run their own script, and nothing that opens a
-# window, submits a form or touches the window above them.
-SANDBOX = "allow-scripts"
-# What Orc puts at the top of every page: its links handed to Orc, and the
-# orcVault bridge that lets a page hold its own box. The showcase reads it too.
-PAGE_SCRIPT = "page-script.js"
-LEAD = "<script>%s</script>" % (HERE / PAGE_SCRIPT).read_text(encoding="utf-8").strip()
-# The page rides inside the frame's own document rather than at an address
-# of its own: one request shows it, so it loads wherever Orc does, a paired
-# phone included, whose sign-in does not follow a request a sandboxed frame makes.
-WRAPPER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%(title)s</title>
-<style>html,body{margin:0;height:100%%}iframe{display:block;width:100%%;height:100%%;border:0}%(scheme)s</style></head>
-<body><iframe sandbox="%(sandbox)s" referrerpolicy="no-referrer" title="%(title)s" srcdoc="%(page)s"></iframe></body></html>"""
+# The orcVault bridge a page talks to Orc through (ui/page-script.js).
+LEAD = page_frame.bridge("orcVault")
 
 
 # Orc's own PWA icons: a phone shows the vault's name under them.
@@ -115,73 +101,19 @@ def app_manifest(slug, name):
     }
 
 
-def _own(host, slug):
-    """This vault's page files as a CSP source, or '' for a Host no browser sends."""
-    if not isinstance(host, str) or not HOST.fullmatch(host):
-        return ""
-    return " http://%s/api/vaults/%s/page/ https://%s/api/vaults/%s/page/" % (host, slug, host, slug)
-
-
-def page_policy(host, slug):
-    """The Content-Security-Policy a vault's page lives under.
-
-    A model wrote the page, from text that can include calendar invites and
-    documents other people wrote, and it holds the user's own notes. So it
-    runs in a sandbox with an origin of its own, where it cannot read Orc or
-    call its routes, and it may load nothing from the network. Pictures
-    beside the page are the one thing it loads from this server.
-
-    A policy cannot stop a document sending itself to another address,
-    taking what it holds with it in that address. The document that frames
-    it can, so the page is framed by one Orc writes, and ``frame-src 'none'``
-    there keeps the page's frame from ever going anywhere. The page inherits
-    the rest of this policy from that frame."""
-    own = _own(host, slug)
-    return ("sandbox %s; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            "img-src data: blob:%s; media-src data: blob:%s; font-src data:; form-action 'none'; base-uri%s; "
-            "frame-src 'none'; frame-ancestors 'self'; webrtc 'block'" % (SANDBOX, own, own, own or " 'none'"))
-
-
-def with_mode(text, mode):
-    """The page with Orc's mode, light or dark, as data-orc-mode on its
-    <html>, so it paints in that mode with no script (the Vaults list's still
-    runs none). The first of two same-named attributes wins, so it goes
-    straight after the tag's name; a page with no <html> tag gets one."""
-    if mode not in MODES:
-        return text
-    attribute = ' data-orc-mode="%s"' % mode
-    match = HTML_TAG.search(text)
-    if match:
-        return text[:match.end()] + attribute + text[match.end():]
-    doctype = DOCTYPE.search(text)
-    at = doctype.end() if doctype else 0
-    return text[:at] + "<html%s>" % attribute + text[at:]
-
-
-def state_tag(state):
-    """What the page saved about itself, for page-script.js to take up as the
-    page's localStorage. ``<`` is escaped so nothing in it can close the tag."""
-    text = json.dumps(state or {}, ensure_ascii=False).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    return '<script type="application/json" id="orc-vault-state">%s</script>' % text
-
-
-def framed(body, slug, mode=None, state=None):
-    """A page's HTML as the frame holds it: Orc's mode, files beside it found
-    by their names, its links handed to Orc to open, the orcVault bridge, and
-    what the page saved about itself."""
-    lead = '<base href="/api/vaults/%s/page/">%s%s' % (slug, state_tag(state), LEAD)
-    text = with_mode(body.decode("utf-8", "replace"), mode)
-    for pattern in (HEAD, HTML_OPEN, DOCTYPE):
-        match = pattern.search(text)
-        if match:
-            return text[:match.end()] + lead + text[match.end():]
-    return lead + text
+def page_base(slug):
+    """The address of the files beside a vault's page."""
+    return "/api/vaults/%s/page/" % slug
 
 
 class Service:
     def __init__(self, context):
         self.context = context
-        self.store = vault_store.Store(context["home"] / ".orc")
+        self.store = vault_store.Store(
+            context["home"] / ".orc",
+            offered=context.get("plugin_vault_templates"),
+            encryption_key=self._encryption_key,
+        )
         self.builder = vault_build.Builder(self.store, meetings=context.get("calendar_meetings"),
                                            read_config=context.get("read_config_full"),
                                            notify=context.get("notify_vault"))
@@ -201,6 +133,101 @@ class Service:
         # Only Orc's own server on the real run store syncs, never a preview or a test.
         if context.get("allow_network"):
             self._start("vault-sync", self.sync.watch, context["is_enabled"])
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.register("vaults", type("_VaultSyncAdapter", (), {"sync": lambda _s, c, st, b: self.sync_connect(c, st, b)})())
+
+    def _encryption_key(self):
+        getter = self.context.get("encryption_key")
+        return getter() if callable(getter) else None
+
+    def _plugin_files(self):
+        getter = self.context.get("plugin_files")
+        return getter() if callable(getter) else None
+
+    def _notify_sync(self):
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.notify_changed("vaults")
+
+    def sync_connect(self, client, state, base_dir):
+        store = self.store
+        key = self._encryption_key()
+
+        def is_building(slug):
+            if not slug or not (store.root / slug / vault_store.META).is_file():
+                return False
+            try:
+                return self.builder.building(slug)
+            except vault_store.VaultError:
+                return False
+
+        def list_local():
+            out = []
+            order_path = store.root / vault_store.STATE / vault_store.ORDER
+            if order_path.is_file():
+                out.append(".state/" + vault_store.ORDER)
+            for slug in store.slugs():
+                if is_building(slug):
+                    continue
+                folder = store.root / slug
+                for name in (vault_store.META, vault_store.SOUL, vault_store.BRIEF):
+                    if (folder / name).is_file():
+                        out.append(f"{slug}/{name}")
+                for note in store._notes(folder):
+                    out.append(f"{slug}/{note['path']}")
+                for ppath, _st in store._page_files(folder):
+                    out.append(f"{slug}/{vault_store.PAGE}/{ppath}")
+                ps = store.root / vault_store.STATE / slug / vault_store.PAGE_STATE
+                if ps.is_file():
+                    out.append(f".state/{slug}/{vault_store.PAGE_STATE}")
+            return sorted(out)
+
+        def _target_for(rel):
+            parts = rel.split("/")
+            if rel == ".state/" + vault_store.ORDER:
+                return store.root / vault_store.STATE / vault_store.ORDER, None
+            if len(parts) == 3 and parts[0] == ".state" and vault_store.SLUG.fullmatch(parts[1]) and parts[2] == vault_store.PAGE_STATE:
+                return store.root / vault_store.STATE / parts[1] / vault_store.PAGE_STATE, parts[1]
+            if len(parts) >= 2 and vault_store.SLUG.fullmatch(parts[0]):
+                slug = parts[0]
+                if any(p in ("", ".", "..") or p.startswith(".") for p in parts[1:]):
+                    return None, None
+                return store.root.joinpath(*parts), slug
+            return None, None
+
+        def read_local(rel):
+            target, slug = _target_for(rel)
+            if target is None or is_building(slug) or not target.is_file() or target.is_symlink():
+                return None
+            try:
+                return vault_store._read_bytes(target, key=key)
+            except (OSError, ValueError):
+                return None
+
+        def write_local(rel, data):
+            target, slug = _target_for(rel)
+            if target is None or is_building(slug):
+                return
+            vault_store._write(target, data, key=key)
+
+        def delete_local(rel):
+            target, slug = _target_for(rel)
+            if target is None or is_building(slug):
+                return
+            if target.is_file():
+                with contextlib.suppress(OSError):
+                    target.unlink()
+
+        return connect_files.sync_file_tree(
+            client,
+            list_local=list_local,
+            read_local=read_local,
+            write_local=write_local,
+            delete_local=delete_local,
+            state=state,
+            base_dir=base_dir,
+        )
 
     def _start(self, name, target, may_run):
         thread = threading.Thread(target=target, name=name, daemon=True, args=(self._stop, may_run))
@@ -234,6 +261,7 @@ class Service:
                 # A change here goes to the other machines soon, not at the next minute.
                 if status == 200:
                     self.sync.nudge()
+                    self._notify_sync()
         except vault_store.VaultError as error:
             status, payload = error.status, error.payload()
         except OSError as error:
@@ -244,10 +272,7 @@ class Service:
         return True
 
     def _send(self, handler, slug, body, kind):
-        headers = {
-            "Cache-Control": "no-store", "Content-Security-Policy": page_policy(handler.headers.get("Host"), slug),
-            "X-Frame-Options": "SAMEORIGIN",
-            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+        headers = page_frame.headers(handler.headers.get("Host"), page_base(slug))
         if kind.startswith("video/"):
             # WebKit plays a video only from a server that answers byte ranges.
             handler.deliver(body, kind, extra_headers=headers)
@@ -267,12 +292,9 @@ class Service:
     def serve_frame(self, handler, slug, mode=None):
         name = self.store.detail(slug)["vault"]["name"]
         body, _kind = self.store.page_file(slug, vault_store.PAGE_INDEX)
-        # The frame wears Orc's mode as its colour scheme, so it shows no white
-        # behind a dark page and a page that asks prefers-color-scheme hears it.
-        scheme = ":root{color-scheme:%s}" % mode if mode in MODES else ""
-        wrapper = WRAPPER % {"title": html.escape("%s page" % name, quote=True), "sandbox": SANDBOX,
-                             "scheme": scheme, "page": html.escape(framed(body, slug, mode, self.store.page_state(slug)), quote=True)}
-        return self._send(handler, slug, wrapper.encode("utf-8"), "text/html")
+        page = page_frame.framed(body, page_base(slug), "orcVault", LEAD, mode,
+                                 self.store.page_state(slug), self.store.public_live(slug))
+        return self._send(handler, slug, page_frame.frame("%s page" % name, page, mode), "text/html")
 
     def serve_app(self, handler, match):
         """A vault's standalone app: its page, its manifest or the two files
@@ -310,6 +332,25 @@ class Service:
                        "X-Frame-Options": "DENY"}
         handler._respond(200, body, kind, headers)
         return True
+
+    def set_live(self, slug, data):
+        """Give a vault's page new live data, for an automation of Orc's own.
+        No route leads here, so a page cannot."""
+        self.store.set_live(slug, data)
+        self.context.get("broadcast_ui", lambda event: None)({"type": "vault-live", "slug": slug})
+
+    def delete(self, slug):
+        """Move a vault to the trash, here and on every computer it syncs to."""
+        self.builder.stop(slug)
+        self.sync.forget(slug)
+        self.store.delete(slug)
+        self.board.forget()
+
+    def unused(self, slug, seal):
+        """Whether a vault is as it was when ``seal`` was taken: nobody has put
+        anything in it since, is changing its page or syncs it."""
+        return (not self.builder.building(slug) and not self.sync.status(slug)["enabled"]
+                and self.store.seal(slug) == seal)
 
     def phone_url(self):
         """Orc's private Orc Connect address while phone access is on, else None."""
@@ -351,7 +392,7 @@ class Service:
         """The Vaults page: the vaults, their widget board, and what the New
         vault dialog starts on (the defaults) and offers (the logins)."""
         vaults = self.listed()
-        return {"vaults": vaults, "board": self.board.view(vaults), "templates": vault_store.templates(),
+        return {"vaults": vaults, "board": self.board.view(vaults), "templates": vault_store.templates(self.store.templates()),
                 "root": str(self.store.root),
                 "defaults": {"model": self.default_model(), "effort": vault_store.DEFAULT_EFFORT},
                 "accounts": claude_accounts.available()}
@@ -362,6 +403,10 @@ class Service:
         match = NOTE.fullmatch(path)
         if match and not match[3]:
             return 200, {"note": self.store.read_note(match[1], match[2])}
+        match = LIVE.fullmatch(path)
+        if match:
+            self.store.state_dir(match[1])
+            return 200, {"live": self.store.public_live(match[1])}
         match = VAULT.fullmatch(path)
         if match and not match[2]:
             return 200, self.detail(match[1])
@@ -397,6 +442,10 @@ class Service:
             only(data, "changes")
             store.save_page_state(match[1], data.get("changes"))
             return 200, {"ok": True}
+        match = COMPOSE.fullmatch(path)
+        if match:
+            only(data, "id")
+            return 200, store.compose(match[1], data.get("id"))
         match = PROPOSAL.fullmatch(path)
         if match:
             only(data)
@@ -492,10 +541,7 @@ class Service:
             only(data, "confirm")
             if data.get("confirm") is not True:
                 raise vault_store.invalid("Deleting a vault needs confirm: true.")
-            self.builder.stop(slug)
-            self.sync.forget(slug)
-            store.delete(slug)
-            self.board.forget()
+            self.delete(slug)
             return 200, {"vaults": self.listed()}
         else:
             only(data, "name")
@@ -503,6 +549,9 @@ class Service:
         return 200, self.detail(slug)
 
     def deactivate(self):
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.unregister("vaults")
         self._stop.set()
         self.sync.nudge()
         for thread in self._threads:

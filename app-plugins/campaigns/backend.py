@@ -4,20 +4,22 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import connect_files
 import model_defaults
 import model_upgrades
+import project_settings
 import run_pull_request
 
-from . import campaign_engine, campaign_store, features, linear_client
-from . import project_memory as memory
+from . import campaign_engine, campaign_store, features, linear_client, project_pages, project_routes
 from .campaign_store import CampaignError
-from .memory_service import MemoryService
 
 PREFIX = "/api/campaigns"
 BODY_LIMIT = 512 * 1024
@@ -51,13 +53,17 @@ def _only(data: dict, *allowed: str):
         raise campaign_store.invalid("Unexpected field: " + ", ".join(sorted(extra)))
 
 
-class Service(MemoryService):
+class Service:
     def __init__(self, context: dict):
         self.context = context
         config_fn = context.get("config_dir")
         self.config_dir = config_fn() if callable(config_fn) else (Path(context["home"]) / ".orc")
         self.runs_dir = context.get("runs_dir") or (lambda: self.config_dir / "runs")
-        self.store = campaign_store.Store(self.config_dir, functools.partial(model_defaults.default, "claude"))
+        self.store = campaign_store.Store(
+            self.config_dir,
+            functools.partial(model_defaults.default, "claude"),
+            encryption_key=self._encryption_key,
+        )
         self.chat = campaign_engine.ChatRunner(
             self.store,
             runs_dir=self.runs_dir,
@@ -68,6 +74,7 @@ class Service(MemoryService):
             runs_dir=self.runs_dir,
             notify=self._notify,
         )
+        self.pages = project_routes.Pages(self)
         self._lock = threading.RLock()
         self._next_tick = 0.0
         self._next_linear_sync = time.monotonic() + LINEAR_SYNC_SECONDS
@@ -75,6 +82,141 @@ class Service(MemoryService):
         self._linear_worker = None
         self._join_tries = {}
         self._stopped = False
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.register("campaigns", self)
+
+    def _encryption_key(self):
+        getter = self.context.get("encryption_key")
+        return getter() if callable(getter) else None
+
+    def _plugin_files(self):
+        getter = self.context.get("plugin_files")
+        return getter() if callable(getter) else None
+
+    def _notify_sync(self):
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.notify_changed("campaigns")
+
+    def sync(self, client, state, base_dir):
+        home = Path(self.context.get("home") or Path.home()).resolve()
+        home_str = str(home)
+        key = self._encryption_key()
+
+        def to_portable(path_str: str) -> str:
+            if not isinstance(path_str, str):
+                return path_str
+            try:
+                real = str(Path(path_str).expanduser().resolve())
+            except OSError:
+                real = path_str
+            if real == home_str:
+                return "~"
+            if real.startswith(home_str + os.sep):
+                return "~/" + real[len(home_str) + 1:].replace("\\", "/")
+            return path_str
+
+        def from_portable(path_str: str) -> str:
+            if not isinstance(path_str, str):
+                return path_str
+            if path_str == "~":
+                return home_str
+            if path_str.startswith("~/"):
+                return str((home / path_str[2:]).resolve())
+            return path_str
+
+        def list_local():
+            out = []
+            for slug in self.store.slugs():
+                folder = self.store.root / slug
+                for name in (campaign_store.CAMPAIGN_JSON, campaign_store.CONTEXT_MD,
+                             campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON,
+                             campaign_store.CHAT_JSON):
+                    if (folder / name).is_file():
+                        out.append(f"{slug}/{name}")
+                diag_dir = folder / campaign_store.DIAGRAMS_DIR
+                if diag_dir.is_dir():
+                    for p in sorted(diag_dir.iterdir()):
+                        if p.is_file() and not p.is_symlink() and campaign_store.DIAGRAM_RE.fullmatch(p.name):
+                            out.append(f"{slug}/{campaign_store.DIAGRAMS_DIR}/{p.name}")
+            return sorted(out)
+
+        def read_local(rel: str):
+            parts = rel.split("/")
+            if len(parts) < 2 or not campaign_store.SLUG_RE.fullmatch(parts[0]):
+                return None
+            target = self.store.root.joinpath(*parts)
+            if not target.is_file() or target.is_symlink():
+                return None
+            if parts[1] == campaign_store.CAMPAIGN_JSON and len(parts) == 2:
+                data = campaign_store._read_json(target, key=key)
+                if not isinstance(data, dict):
+                    return None
+                portable = dict(data)
+                if isinstance(portable.get("repos"), list):
+                    portable["repos"] = [to_portable(r) for r in portable["repos"]]
+                return (json.dumps(portable, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            if target.suffix == ".json":
+                data = campaign_store._read_json(target, key=key)
+                if data is None:
+                    return None
+                return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            return campaign_store._read_text(target, key=key).encode("utf-8")
+
+        def write_local(rel: str, raw: bytes):
+            parts = rel.split("/")
+            if len(parts) < 2 or not campaign_store.SLUG_RE.fullmatch(parts[0]):
+                return
+            if len(parts) == 3 and parts[1] == campaign_store.DIAGRAMS_DIR:
+                if not campaign_store.DIAGRAM_RE.fullmatch(parts[2]):
+                    return
+            elif len(parts) != 2 or parts[1] not in (
+                campaign_store.CAMPAIGN_JSON, campaign_store.CONTEXT_MD,
+                campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON, campaign_store.CHAT_JSON
+            ):
+                return
+            target = self.store.root.joinpath(*parts)
+            if parts[1] == campaign_store.CAMPAIGN_JSON and len(parts) == 2:
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    return
+                if isinstance(data, dict) and isinstance(data.get("repos"), list):
+                    data["repos"] = [from_portable(r) for r in data["repos"]]
+                campaign_store._write_json(target, data, key=key)
+                return
+            if target.suffix == ".json":
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    return
+                campaign_store._write_json(target, data, key=key)
+                return
+            campaign_store._write_atomic(target, raw, key=key)
+
+        def delete_local(rel: str):
+            parts = rel.split("/")
+            if len(parts) < 2 or not campaign_store.SLUG_RE.fullmatch(parts[0]):
+                return
+            target = self.store.root.joinpath(*parts)
+            with contextlib.suppress(OSError):
+                if target.is_file():
+                    target.unlink()
+            folder = self.store.root / parts[0]
+            if folder.is_dir() and not (folder / campaign_store.CAMPAIGN_JSON).exists():
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(folder)
+
+        return connect_files.sync_file_tree(
+            client,
+            list_local=list_local,
+            read_local=read_local,
+            write_local=write_local,
+            delete_local=delete_local,
+            state=state,
+            base_dir=base_dir,
+        )
 
     def _notify(self, title: str, message: str, route: str):
         fn = self.context.get("notify_plugin")
@@ -106,22 +248,30 @@ class Service(MemoryService):
 
     def _project_rows(self) -> list[dict]:
         """Every project as {path, name}. `path` is the key Settings files it
-        under, which is what project home and the switcher go by."""
-        keys = {features.real(key): key for key in self._config().get("repos") or {} if isinstance(key, str)}
-        return [{"path": keys.get(features.real(path), path), "name": Path(path).name or path}
-                for path in self._projects()]
+        under, which is what a project's page and the switcher go by."""
+        repos = self._config().get("repos") or {}
+        keys = {features.real(key): key for key in repos if isinstance(key, str)}
+        rows = []
+        for path in self._projects():
+            key = keys.get(features.real(path), path)
+            name = project_settings.display_name(repos.get(key)) or Path(features.real(path)).name or path
+            rows.append({"path": key, "name": name})
+        return rows
 
     def _overview(self, rows: list[dict]) -> list[dict]:
-        overview = features.overview(self._project_rows(), rows, self.store.run_facts(self._runs_path()), self._hidden())
-        off = memory.preferences(self._config())["off"]
-        for row in overview:
-            with contextlib.suppress(*memory.ERRORS):
-                row["memory"] = not off and memory.status(memory.database(self.config_dir, features.real(row["path"])))["enabled"]
-        return overview
+        found = features.overview(self._project_rows(), rows, self.store.run_facts(self._runs_path()), self._hidden())
+        return [{**row, "id": project_pages.page_id(row["path"])} for row in found]
+
+    def project_logo(self, path) -> str | None:
+        """The logo picked for a project, for core to show as its icon."""
+        return self.pages.store.logo(path)
 
     def _listing(self) -> dict:
         rows = self.store.list(self._runs_path())
-        return {"campaigns": rows, "overview": self._overview(rows)}
+        overview = self._overview(rows)
+        for row in rows:
+            row["realRepos"] = [features.real(repo) for repo in row.get("repos") or []]
+        return {"campaigns": rows, "overview": overview}
 
     def set_hidden(self, project, hidden) -> list[str]:
         """Take a project off the Projects list and the switcher, or bring it
@@ -154,15 +304,6 @@ class Service(MemoryService):
                 names["slugs"][slug] = meta["name"]
                 names["runs"].update(dict.fromkeys(meta.get("linkedRuns") or [], meta["name"]))
         return names
-
-    def launch_fields(self, slug, repo) -> dict:
-        """What a run started from project home with a feature picked carries."""
-        if not isinstance(slug, str) or not campaign_store.SLUG_RE.fullmatch(slug):
-            raise campaign_store.invalid("Choose a feature of this project.")
-        meta = self.store.load_meta(slug)
-        if features.real(repo) not in {features.real(path) for path in meta["repos"]}:
-            raise campaign_store.invalid("Choose a feature of this project.")
-        return {"campaign": slug}
 
     def _linear_token(self) -> str:
         if not self.context.get("allow_network"):
@@ -264,8 +405,16 @@ class Service(MemoryService):
                                      ("claude", model_defaults.HAIKU), ("codex", model_defaults.ASTRA))]
 
     def model_places(self, _config):
-        """Each feature's chat and automation models, for a model upgrade to move."""
+        """Each feature's chat and automation models, and the model that builds
+        each project's page, for a model upgrade to move."""
         found = []
+        names = {features.real(row["path"]): row["name"] for row in self._project_rows()}
+        for project in self.pages.store.projects():
+            model = self.pages.store.record(project)["model"]
+            agent = model_defaults.agent_of(model)
+            if agent and project in names:
+                found.append(model_upgrades.stored_place("project-pages", "Project pages", agent, model, functools.partial(
+                    self.pages.store.move_model, project), items=[names[project]]))
         for slug in self.store.slugs():
             with contextlib.suppress(CampaignError):
                 name, models = self.store.load_meta(slug).get("name") or slug, self.store.saved_models(slug)
@@ -280,9 +429,12 @@ class Service(MemoryService):
     def _detail(self, slug: str) -> dict:
         detail = self.store.detail(slug, self._runs_path(), chat_state=self.chat.status(slug))
         detail["projects"] = self._projects()
-        # The feature's projects as project home knows them, for the way back.
+        # The feature's projects as Settings files them, for the way back to their page.
         known = {features.real(row["path"]): row for row in self._project_rows()}
         detail["homes"] = [known[features.real(repo)] for repo in detail["campaign"]["repos"] if features.real(repo) in known]
+        campaign = detail["campaign"]
+        campaign["repoLabels"] = {repo: known.get(features.real(repo), {}).get("name")
+                                  or campaign.get("repoLabels", {}).get(repo) or repo for repo in campaign["repos"]}
         detail["models"] = self._models()
         detail["automationModel"] = self.store.own_model(campaign_store.DEFAULT_AUTOMATION_MODEL)
         detail["linearConfigured"] = bool(self._read_secret("LINEAR_API_KEY"))
@@ -340,6 +492,8 @@ class Service(MemoryService):
         with self._lock:
             with contextlib.suppress(Exception):
                 self.scheduler.tick()
+        with contextlib.suppress(Exception):
+            self.pages.settle()
         self._read_linear(now_mono)
 
     def _read_linear(self, now_mono: float):
@@ -369,11 +523,12 @@ class Service(MemoryService):
 
     def deactivate(self):
         self._stopped = True
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.unregister("campaigns")
         return True
 
     def handle(self, handler, method: str, path: str) -> bool:
-        if self.handle_memory(handler, method, path):
-            return True
         if path != PREFIX and not path.startswith(PREFIX + "/"):
             return False
         if method not in ("GET", "POST"):
@@ -384,12 +539,16 @@ class Service(MemoryService):
         try:
             if method == "GET":
                 query = parse_qs(urlsplit(handler.path).query)
+                if self.pages.respond(handler, path, query):
+                    return True
                 status, payload = self._get(path, query)
             else:
                 data = handler.read_json_object(BODY_LIMIT)
                 if data is None:
                     raise campaign_store.invalid("Send a JSON object.")
                 status, payload = self._post(path, data)
+                if status and 200 <= status < 300:
+                    self._notify_sync()
         except CampaignError as err:
             status, payload = err.status, err.payload()
         except OSError as err:
@@ -414,6 +573,9 @@ class Service(MemoryService):
         if path == f"{PREFIX}/linear/projects":
             q = (query.get("q") or [""])[0]
             return 200, {"projects": linear_client.list_projects(self._linear_token(), q)}
+        found = self.pages.get(path)
+        if found:
+            return found
 
         m = SLUG_ACTION_RE.fullmatch(path)
         if m and not m[2]:
@@ -449,6 +611,10 @@ class Service(MemoryService):
             _only(data, "project", "hidden")
             self.set_hidden(data.get("project"), data.get("hidden"))
             return 200, self._listing()
+
+        found = self.pages.post(path, data)
+        if found:
+            return found
 
         m = SLUG_ACTION_RE.fullmatch(path)
         if not m or not m[2]:

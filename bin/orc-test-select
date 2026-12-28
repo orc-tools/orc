@@ -9,6 +9,7 @@ exit 2 is a usage or git error. Rules live in tests/selection.json; see
 docs/test-selection.md.
 """
 import argparse
+from collections import Counter
 import functools
 import json
 import os
@@ -22,6 +23,7 @@ EXIT_USAGE = 2
 EXIT_FULL_SUITE = 3
 
 SELECTION_FILE = 'tests/selection.json'
+PUBLIC_FILES = 'distribution/public-files.txt'
 TEST_GLOBS = {
     'python': ['tests/test_*.py'],
     'javascript': ['tests/test-*.js', 'tests/test-*.mjs'],
@@ -35,6 +37,9 @@ NAME_CHAR = r'A-Za-z0-9_\-'
 # Tests spell a path as `ui/serve.py`, `ROOT / "ui" / "serve.py"` or
 # `join('ui', 'serve.py')`; all three should count as naming it.
 PATH_SEP = r"""(?:/|["']\s*[/,+]\s*["'])"""
+WORD = re.compile(r'[A-Za-z0-9_]+')
+# From about this many changed paths, listing every test's words first is quicker.
+MANY_PATHS = 20
 
 
 class UsageError(Exception):
@@ -68,6 +73,10 @@ def matches_any(path, patterns):
     return any(glob_regex(p).match(path) for p in patterns)
 
 
+def matches_rule(path, rule):
+    return matches_any(path, rule.get('paths', [])) and not matches_any(path, rule.get('exclude', []))
+
+
 def git(root, *args):
     result = subprocess.run(['git', '-C', str(root), *args], capture_output=True)
     if result.returncode != 0:
@@ -85,6 +94,12 @@ def repo_root():
     try:
         return Path(git(script_dir, 'rev-parse', '--show-toplevel').strip())
     except (UsageError, OSError):
+        pass
+    if (script_dir.parent / SELECTION_FILE).is_file():
+        return script_dir.parent
+    try:
+        return Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').strip())
+    except (UsageError, OSError):
         return script_dir.parent
 
 
@@ -101,19 +116,43 @@ def changed_from_git(root, base_ref):
         candidates = [os.environ['ORC_TEST_BASE']]
     else:
         candidates = ['origin/main', 'main']
-    base_commit = None
-    for ref in candidates:
-        base_commit = resolve_ref(root, ref)
-        if base_commit:
-            break
-    if not base_commit:
+    bases = [commit for commit in (resolve_ref(root, ref) for ref in candidates) if commit]
+    if not bases:
         raise UsageError(f"cannot resolve base ref: {' or '.join(candidates)}")
-    merge_base = git(root, 'merge-base', base_commit, 'HEAD').strip()
+    # Given both mains, Git answers with the later place where HEAD left one.
+    merge_base = git(root, 'merge-base', 'HEAD', *bases).strip()
     # --no-renames lists both sides of a rename, so the old path's tests still run.
     changed = set(git_paths(root, 'diff', '--name-only', '--no-renames', f'{merge_base}...HEAD'))
     changed.update(git_paths(root, 'diff', '--name-only', '--no-renames', 'HEAD'))
     changed.update(git_paths(root, 'ls-files', '--others', '--exclude-standard'))
     return merge_base, changed
+
+
+def only_bundle_hashes(root, base, changed):
+    """A rebuild swaps hashes, never the names or number of shipped bundles."""
+    inventory = root / PUBLIC_FILES
+    if inventory.is_symlink() or not inventory.is_file():
+        return False
+    try:
+        before = git(root, 'show', f'{base}:{PUBLIC_FILES}')
+        after = inventory.read_bytes().decode()
+    except (UsageError, OSError, UnicodeError):
+        return False
+    old, new = set(before.splitlines()), set(after.splitlines())
+    # ui/build.mjs writes a sorted, unique list. Don't normalize other edits away.
+    if before != '\n'.join(sorted(old)) + '\n' or after != '\n'.join(sorted(new)) + '\n':
+        return False
+    swaps = old ^ new
+    if not swaps or not swaps <= changed:
+        return False
+    balance = Counter()
+    for path in swaps:
+        bundle = re.fullmatch(r'ui/dist/([a-z0-9-]+)-[A-Z0-9]{8}\.(js|css)', path)
+        file = root / path
+        if not bundle or file.is_symlink() or file.is_file() != (path in new):
+            return False
+        balance[bundle.groups()] += 1 if path in new else -1
+    return not any(balance.values())
 
 
 def normalize(root, raw):
@@ -155,12 +194,16 @@ def test_inventory(root):
 
 
 class Needle:
-    def __init__(self, literal, pattern):
-        self.literal = literal
+    """A pattern to find in a test's text. The pattern can only match a text that
+    holds every one of `literals`, which is far quicker to check."""
+
+    def __init__(self, pattern, *literals, whole_words=True):
         self.regex = re.compile(pattern)
+        self.literals = literals
+        self.words = set(WORD.findall(' '.join(literals))) if whole_words else set()
 
     def found_in(self, text):
-        return self.literal in text and self.regex.search(text) is not None
+        return all(literal in text for literal in self.literals) and self.regex.search(text) is not None
 
 
 def bounded(core, at_root=False):
@@ -170,7 +213,7 @@ def bounded(core, at_root=False):
 
 def path_needle(parts):
     core = PATH_SEP.join(re.escape(p) for p in parts)
-    return Needle(parts[-1], bounded(core, at_root=len(parts) == 1))
+    return Needle(bounded(core, at_root=len(parts) == 1), *parts)
 
 
 def is_distinctive(name, generic):
@@ -194,31 +237,29 @@ def needles_for(path, generic):
     if len(parts) > 2:
         needles.append(path_needle(parts[-2:]))
     if is_distinctive(stem, generic):
-        needles.append(Needle(filename, bounded(re.escape(filename))))
+        needles.append(Needle(bounded(re.escape(filename)), filename))
         # A one-word stem such as `radio` or `serve` is ordinary prose; only a
         # compound name like `power_mode` or `orc-merge-main` is safe alone.
         if is_compound(stem) and stem != filename:
-            needles.append(Needle(stem, bounded(re.escape(stem))))
+            needles.append(Needle(bounded(re.escape(stem)), stem))
     elif len(parts) > 1:
         parent = parts[-2].lstrip('.')
         if is_distinctive(parent, generic) and is_compound(parent):
-            needles.append(Needle(parent, bounded(re.escape(parent))))
+            needles.append(Needle(bounded(re.escape(parent)), parent))
     if is_distinctive(stem, generic) and re.search(r'\.(?:[cm]?js|ts)\Z', filename):
-        needles.append(Needle(stem, rf'''['"][^'"\s]*/{re.escape(stem)}(?:\.[cm]?js|\.ts)?['"]'''))
+        needles.append(Needle(rf'''['"][^'"\s]*/{re.escape(stem)}(?:\.[cm]?js|\.ts)?['"]''', f'/{stem}'))
     if filename.endswith('.py') and stem.isidentifier():
-        module = re.escape(stem)
-        for form in (rf'\bimport {module}\b', rf'\bfrom {module} import\b',
-                     rf'\bfrom ui import (?:[\w, ]+, )?{module}\b',
-                     rf'\b(?:ui|serve)\.{module}\b'):
-            needles.append(Needle(stem, form))
+        needles += [*import_needles(path),
+                    Needle(rf'\bfrom ui import (?:[\w, ]+, )?{stem}\b', 'from ui import ', stem),
+                    Needle(rf'\b(?:ui|serve)\.{stem}\b', f'.{stem}')]
     return needles
 
 
 def import_needles(path):
-    """A test module imported by other tests: `from test_x import ...`."""
+    """A module imported by a test: `from test_x import ...`."""
     stem = stem_of(path.rsplit('/', 1)[-1])
-    return [Needle(stem, rf'\bfrom {re.escape(stem)} import\b'),
-            Needle(stem, rf'\bimport {re.escape(stem)}\b')]
+    return [Needle(rf'\bfrom {re.escape(stem)} import\b', f'from {stem} import'),
+            Needle(rf'\bimport {re.escape(stem)}\b', f'import {stem}')]
 
 
 def mirror_spellings(path, mirrors):
@@ -275,7 +316,7 @@ def before_merge(root, changed, added):
         for test in rule['tests']:
             if test not in inventory:
                 raise UsageError(f'Missing beforeMerge test: {test}')
-            if test in changed or any(matches_any(path, rule['paths']) for path in changed):
+            if test in changed or any(matches_rule(path, rule) for path in changed):
                 targets.add(test)
     return sorted(targets)
 
@@ -307,16 +348,33 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
             return sorted(set(patterns).intersection(inventory))
         return [test for test in inventory if matches_any(test, patterns)]
 
+    # After a sync with main hundreds of paths have changed. Reading every test for
+    # each of them took half a minute, and one list of the words they hold does not.
+    @functools.lru_cache(maxsize=None)
+    def tests_by_word():
+        found = {}
+        for test in inventory:
+            for word in set(WORD.findall(text_of(test))):
+                found.setdefault(word, set()).add(test)
+        return found
+
+    def holding(needle):
+        if not needle.words or len(changed) < MANY_PATHS:
+            return inventory.keys()
+        return set.intersection(*(tests_by_word().get(word, set()) for word in needle.words))
+
     def matching_text(needles, layers):
-        for test, layer in inventory.items():
-            if layer in layers and any(n.found_in(text_of(test)) for n in needles):
+        places = [(needle, holding(needle)) for needle in needles]
+        for test in sorted(set().union(*(tests for _, tests in places))):
+            if inventory[test] in layers and any(test in tests and needle.found_in(text_of(test))
+                                                 for needle, tests in places):
                 yield test
                 if stop_on_first_hit:
                     break
 
     @functools.lru_cache(maxsize=None)
     def mentioning(terms):
-        needles = [Needle(term, re.escape(term)) for term in terms]
+        needles = [Needle(re.escape(term), term, whole_words=False) for term in terms]
         return list(matching_text(needles, CORE_LAYERS))
 
     def scan(needles, reason, layers):
@@ -343,7 +401,7 @@ def select(root, config, changed, browser, *, stop_on_first_hit=False):
         hit_layers = []
         stem = stem_of(path.rsplit('/', 1)[-1])
         for rule in config.get('rules', []):
-            if not matches_any(path, rule.get('paths', [])):
+            if not matches_rule(path, rule):
                 continue
             if rule.get('themeOnly') and not theme_package('/'.join(path.split('/')[:2])):
                 continue
@@ -406,7 +464,9 @@ def reuse_facts(config, by_path):
     return {
         'byPath': {path: {
             'tests': sorted(entry['tests']),
-            'fallback': entry['fallback'] or matches_any(path, rules.get('invalidates', [])),
+            'fallback': entry['fallback'],
+            'shared': matches_any(path, rules.get('runner', [])),
+            'invalidates': matches_any(path, rules.get('invalidates', [])),
             'browser': not matches_any(path, rules.get('browserUnaffected', [])),
         } for path, entry in by_path.items()},
         'always': config.get('smoke', []),
@@ -483,7 +543,7 @@ def parse_args(argv):
         prog='orc-test-select',
         description='Select the test files that exercise the current diff.')
     parser.add_argument('--base', help='compare against merge-base(REF, HEAD); '
-                        'default $ORC_TEST_BASE, else origin/main, else main')
+                        'default $ORC_TEST_BASE, else the later of origin/main and main')
     parser.add_argument('--json', action='store_true', help='print one JSON object')
     parser.add_argument('--browser', action='store_true',
                         help='also select Playwright specs (tests/e2e/*.spec.js)')
@@ -523,6 +583,9 @@ def main(argv):
             changed = {normalize(root, p) for p in args.paths}
         else:
             base, changed = changed_from_git(root, args.base)
+            if PUBLIC_FILES in changed and only_bundle_hashes(root, base, changed):
+                # Only skip the reference scan for this path, not other triggers.
+                config.setdefault('ruleOnly', []).append(PUBLIC_FILES)
     except UsageError as error:
         print(f'orc-test-select: {error}', file=sys.stderr)
         return EXIT_USAGE

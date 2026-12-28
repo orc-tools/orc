@@ -5,7 +5,7 @@ document.addEventListener('click', event => {
   const link = event.target.closest('a');
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const url = new URL(link.href);
-  if (url.origin === location.origin && (url.pathname === '/' || url.pathname === '/pair')) {
+  if (url.origin === location.origin && url.pathname === '/') {
     event.preventDefault();
     url.searchParams.set('reconnect', String(Date.now()));
     location.assign(url.href);
@@ -42,8 +42,8 @@ async function renderTickets() {
     if (ticket.error) { const error = document.createElement('p'); error.className = 'note'; error.textContent = ticket.error; row.append(error); }
     if (ticket.state === 'synced') {
       const link = document.createElement('a'); link.href = '/#tickets/' + encodeURIComponent(ticket.ticketId); link.textContent = 'Open ticket'; row.append(link);
-    } else if (ticket.needsPairing) {
-      const link = document.createElement('a'); link.href = '/pair'; link.textContent = 'Pair this device'; row.append(link);
+    } else if (ticket.needsSignIn) {
+      const link = document.createElement('a'); link.href = '/'; link.textContent = 'Sign in'; row.append(link);
     }
     $('queue').append(row);
   }

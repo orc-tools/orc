@@ -15,19 +15,26 @@ from urllib.parse import urlencode, parse_qs, urlsplit
 
 import cloud_account
 import cloud_worker
+import connect_files
+import connect_instructions
+import connect_plugins
+import connect_inventory
 import keychain_secrets
+import orc_crypto
 import pr_relay
 
 ORIGIN = "https://connect.orc.tools"
 FEATURES = ("previews", "mcp", "notifications", "sharing")
+# On unless someone turns them off, so an off has to outlive a sign-in.
+DEFAULT_ON = ("previews", "mcp")
 WORKING_LIMIT = 999  # The Worker refuses a larger count.
 USAGE_FIELDS = ("sync", "remote", "notifications")
 USAGE_VERSION = re.compile(r"v?[0-9]{1,5}\.[0-9]{1,6}\.[0-9]{1,5}")
 # Public ids only, even when a private package looks like a bundled one.
 PUBLIC_PLUGINS = frozenset((
-    "aero amp automations basics bricks calendar campaigns cloudflare datadog dino elevenlabs feedback-recording figma "
-    "hotel lantern linear-conflict-checks mcp mcp-client ocean orbit phosphor postgres pull-requests qa-browser "
-    "reminders rex silent-night slack sporelight stay-awake swamp synthwave upside-down vaults"
+    "aero amp automations basics bricks calendar campaigns datadog dino elevenlabs feedback-recording "
+    "hotel jellyfish linear-conflict-checks mcp mcp-client orbit phosphor postgres pull-requests qa-browser "
+    "reminders rex slack stay-awake swamp synthwave upside-down vaults"
 ).split())
 SESSION = "orc.connect.session"
 HOST_KEY = "orc.connect.host."
@@ -72,7 +79,6 @@ def request(token, method, path, data=None):
 
 class Sync(cloud_account.Cloud):
     """Share the three-way merger, with a separate base for each account."""
-    seed_missing_swarm = True
 
     def __init__(self, owner, update, applied):
         super().__init__(owner.root, update, applied=applied)
@@ -86,21 +92,84 @@ class Sync(cloud_account.Cloud):
         state = self.owner.state
         return state if state.get("sync") and state.get("userId") else None
 
-    def url(self):
-        return ORIGIN
+    def sync(self):
+        record = super().sync()
+        if record is not None:
+            self.owner.instructions.sync()
+            self.owner.plugin_files.start_sync()
+        return record
 
     def _bearer(self, method, path, payload=None):
         if not self.account():
             raise cloud_account.CloudError("Settings sync is off.")
         try:
-            return self.owner.api(path, payload, method)
+            enc_key = self.owner.encryption_key()
+            send_payload = payload
+            if method == "PUT" and path == "/v1/settings" and isinstance(payload, dict) and enc_key is not None:
+                body = payload.get("body")
+                if isinstance(body, dict) and not orc_crypto.is_envelope(body):
+                    send_payload = {**payload, "body": orc_crypto.encrypt_json(body, enc_key, "connect:settings")}
+            result = self.owner.api(path, send_payload, method)
+            if method == "GET" and path == "/v1/settings" and isinstance(result, dict):
+                self.plugin_support = result.get("pluginSettingsVersion") == 1
+                if self.plugin_support and isinstance(result.get("revision"), int) and result["revision"] < self.last_revision:
+                    raise cloud_account.CloudError("Connect returned an older settings revision. Retry sync.")
+                body = result.get("body")
+                self.remote_was_plaintext = False
+                if orc_crypto.is_envelope(body):
+                    expected_kid = body.get("kid")
+                    if enc_key is None or (orc_crypto.key_id(enc_key) != expected_kid and self.owner._key_auto_created):
+                        copied = self.owner.try_copy_peer_key(expected_kid=expected_kid)
+                        if copied is not None:
+                            enc_key = copied
+                            self.owner._key_auto_created = False
+                    try:
+                        body = orc_crypto.decrypt_json(body, enc_key, "connect:settings")
+                    except (orc_crypto.KeyMissingError, orc_crypto.KeyMismatchError) as exc:
+                        self.owner.note_key_mismatch(exc.expected_kid)
+                        raise cloud_account.CloudError(str(exc)) from exc
+                    except orc_crypto.CryptoError as exc:
+                        raise cloud_account.CloudError("Could not decrypt settings. Check your encryption key.") from exc
+                    self.owner.clear_key_mismatch()
+                    self.owner._key_auto_created = False
+                    result = {**result, "body": body}
+                else:
+                    self.remote_was_plaintext = isinstance(body, dict)
+                    self.owner.clear_key_mismatch()
+                    if enc_key is None:
+                        self.owner.ensure_default_encryption_key()
+                if isinstance(body, dict) and "pluginSettings" in body:
+                    connect_plugins.validate(body["pluginSettings"])
+            if method == "PUT" and path == "/v1/settings" and enc_key is not None:
+                self.owner._key_auto_created = False
+            return result
         except Error as exc:
             raise cloud_account.CloudError("HTTP %d. %s" % (exc.status, exc)) from exc
+
+    def _merge_once(self, record):
+        # Finish ordinary settings first. Unsupported servers still sync those.
+        self.last_revision = record.get("revision") or 0
+        self.remote_was_plaintext = False
+        result = super()._merge_once(record)
+        if self.remote_was_plaintext and self.owner.encryption_key() is not None and isinstance(record.get("base"), dict):
+            # Convert existing plaintext Orc Connect settings to encrypted ciphertext immediately.
+            saved = self._bearer("PUT", "/v1/settings", {"revision": record["revision"], "body": record["base"]})
+            revision = saved.get("revision") if isinstance(saved, dict) else None
+            if type(revision) is int and revision > record["revision"]:
+                record["revision"] = revision
+        if self.owner.registry:
+            record["pluginSupport"] = self.plugin_support
+            if self.plugin_support:
+                connect_plugins.reconcile(self, record)
+        return result
 
 
 class Account:
     def __init__(self, root, update, applied, host, *, call=request, keys=keychain_secrets, clock=time.time,
-                 version=None, plugins=None, working=None, offers=None, changed=lambda: None, pairings_changed=lambda: None):
+                 version=None, plugins=None, registry=None, plugins_changed=lambda: None, working=None,
+                 offers=None, home=None, changed=lambda: None, pairings_changed=lambda: None,
+                 instructions_changed=lambda: None):
+        self.registry, self.plugins_changed = registry, plugins_changed
         self.version, self.plugins, self.working = version, plugins, working
         # Plugins an organization offers (connect_offers.Offers), where this Orc can install them.
         self.offers = offers
@@ -116,6 +185,8 @@ class Account:
         self.host.account = self
         self.lock = threading.RLock()
         self.wake = threading.Event()
+        self.inventory_lock = threading.Lock()
+        self.inventory_worker = None
         self.stopped = False
         self.epoch = 0
         self.pending = self.listener = self.error = None
@@ -123,7 +194,13 @@ class Account:
         self.pairings, self.answered = [], set()
         self.state = {}
         self.token = None
+        self.peer_link = None
+        self.key_mismatch = None
+        self._key_auto_created = False
+        self.on_encryption_key_changed = lambda: None
         self.sync = Sync(self, update, applied)
+        self.instructions = connect_instructions.InstructionSync(self, home or self.root.parent, instructions_changed)
+        self.plugin_files = connect_files.PluginFileSync(self)
         self.locked = False
         if self.file.is_file():
             try:
@@ -136,7 +213,7 @@ class Account:
                         if not saved.get("confirmed"):
                             saved["remote"] = False
                 if not self.token:
-                    self.state = self._unfinished(saved)
+                    self.state = self._suspend(saved)
             except (keychain_secrets.SecretError, Error, OSError):
                 # A failed migration must not overwrite a recoverable registration.
                 self.locked = True
@@ -264,8 +341,84 @@ class Account:
         return [{"name": str(row.get("name") or ""), "cert": row["cert"]}
                 for row in rows if isinstance(row, dict) and isinstance(row.get("cert"), str)]
 
+    def encryption_key(self):
+        try:
+            return orc_crypto.read_key(keychain=self.keys)
+        except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError):
+            return None
+
+    def note_key_mismatch(self, expected_kid):
+        with self.lock:
+            self.key_mismatch = expected_kid
+
+    def clear_key_mismatch(self):
+        with self.lock:
+            self.key_mismatch = None
+
+    def try_copy_peer_key(self, *, expected_kid=None):
+        """If a linked computer already holds a matching encryption key, copy it over mTLS."""
+        link = self.peer_link
+        if not link:
+            return None
+        try:
+            peers = link.status().get("peers") or []
+        except Exception:
+            return None
+        for peer in peers:
+            if not peer.get("online"):
+                continue
+            try:
+                reply = link.fetch_data_key(peer["id"])
+            except Exception:
+                continue
+            if not isinstance(reply, dict) or not reply.get("configured"):
+                continue
+            if expected_kid and reply.get("keyId") != expected_kid:
+                continue
+            try:
+                key = orc_crypto.import_key(reply["recoveryKey"], keychain=self.keys)
+            except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError):
+                continue
+            self.clear_key_mismatch()
+            with contextlib.suppress(Exception):
+                self.on_encryption_key_changed()
+            return key
+        return None
+
+    def ensure_default_encryption_key(self):
+        """Auto-enable encryption for signed-in Connect sync, adopting a linked peer's key first."""
+        if self.locked:
+            return None
+        existing = self.encryption_key()
+        if existing is not None:
+            return existing
+        copied = self.try_copy_peer_key()
+        if copied is not None:
+            self._key_auto_created = False
+            return copied
+        try:
+            key, created = orc_crypto.ensure_key(keychain=self.keys)
+        except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError):
+            return None
+        if created:
+            self._key_auto_created = True
+            self.clear_key_mismatch()
+            with contextlib.suppress(Exception):
+                self.on_encryption_key_changed()
+        return key
+
+    def encryption_status(self):
+        key = self.encryption_key()
+        return {
+            "configured": key is not None,
+            "keyId": orc_crypto.key_id(key) if key is not None else None,
+            "keyMismatch": self.key_mismatch,
+            "backedUp": bool(self.state.get("encryptionBackedUp")),
+        }
+
     def heard(self, *_):
         self.wake.set()
+        self.plugin_files.start_sync()
         self.changed()
 
     def status(self):
@@ -273,14 +426,20 @@ class Account:
         return {
             "signedIn": bool(self.token), "login": s.get("login"), "owner": bool(s.get("owner")),
             "userId": s.get("userId"), "hostName": cloud_account.machine_name(),
-            "sync": bool(s.get("sync")), "remote": bool(s.get("remote")),
-            "features": {k: bool(s.get(k)) for k in FEATURES},
+            # Signed out, this is what the next sign-in will do.
+            "sync": bool(s.get("sync", not self.token)), "remote": bool(s.get("remote")),
+            "instructionSync": self.instructions.status(),
+            "encryption": self.encryption_status(),
+            "pluginFiles": self.plugin_files.status(),
+            "features": {k: self.host.wants(k) for k in FEATURES},
             "online": self.host.online(), "phoneUrl": self.host.phone_url(),
             "pairings": [{k: p[k] for k in ("id", "name", "code", "expiresAt")} for p in self.pairings],
             "devices": [{"id": i, "name": p["name"], "at": p["at"]} for i, p in s.get("approved", {}).items()],
             "peers": [{k: p[k] for k in ("id", "name", "online")} for p in self.host.peers] if self.host.online() else [],
+            "pluginSync": connect_plugins.status(s, self.sync._sync_state())
+                if self.token and self.registry and self.sync.account() else None,
             "pluginOffers": self.offers.status() if self.offers else [],
-            "error": self.error, **{k: v for k, v in self.sync.status().items() if k in ("lastSync", "swarmProfiles")},
+            "error": self.error, **self.sync.status(),
         }
 
     def begin(self):
@@ -307,16 +466,21 @@ class Account:
                 self.keys.save(SESSION, token)
             except (ValueError, OSError):
                 raise Error(LOCKED) from None
-            self.state.update(userId=result["userId"], login=result["login"], owner=result["owner"],
-                              machine=self.machine(), binding=hashlib.sha256(token.encode()).hexdigest())
-            self.token = token
-            self.save()
+            with self.sync.account_lock:
+                self.state.update(userId=result["userId"], login=result["login"], owner=result["owner"],
+                                  machine=self.machine(), binding=hashlib.sha256(token.encode()).hexdigest())
+                self.state.setdefault("sync", True)
+                self.token = token
+                connect_inventory.resume(self.state, self.registry)
+                self.save()
+                self.instructions.changed()
             self.wake.set()
             self.changed()
 
     def sign_out(self):
         token = self.token
         with self.sync.account_lock:
+            self.instructions.reset()
             self.disable()
             if self.listener:
                 self.listener.stop()
@@ -325,8 +489,9 @@ class Account:
             self.alerts = []
             if self.offers:
                 self.offers.clear()
-            self.state = self._unfinished(self.state)
+            self.state = self._suspend(self.state)
             self.save()
+            self.instructions.changed()
             self.changed()
             if token:
                 told = self._log_out(token)
@@ -341,11 +506,62 @@ class Account:
                 except (ValueError, OSError):
                     raise Error(LOCKED) from None
 
+    def _suspend(self, saved):
+        if self.registry:
+            with contextlib.suppress(ValueError, OSError):
+                connect_inventory.remember_login(saved, self.registry)
+        # Edits made under this login do not become another account's intent.
+        if saved.get("userId") and self.registry and saved.get("inventory"):
+            import plugin_inventory
+            with contextlib.suppress(ValueError, OSError):
+                edits = plugin_inventory.edits(self.registry)
+                actual, names = plugin_inventory.snapshot(self.registry, saved["userId"])
+                connect_inventory.collect(self, saved["inventory"], actual, names, edits, save=False, state=saved)
+        if self.registry and saved.get("suspendedInventory"):
+            import plugin_inventory
+            for machine, group in saved["suspendedInventory"].items():
+                with contextlib.suppress(ValueError, OSError):
+                    latest = plugin_inventory.edits(self.registry)
+                    actual, names = plugin_inventory.snapshot(self.registry, saved.get("userId", ""))
+                    previous = {group["names"][k]: v for k, v in group["actual"].items()}
+                    current = {names[k]: v for k, v in actual.items()}
+                    ignored = set(group.get("otherAccount", []))
+                    ignored.update(n for n in previous.keys() | current.keys() if previous.get(n) != current.get(n))
+                    changed = {name for name in latest if latest[name] != group["seen"].get(name)}
+                    # A cursor includes edits from other logins. Remember who made
+                    # them so that login can still enroll its own new packages.
+                    if saved.get("userId") and saved.get("machine"):
+                        group.setdefault("foreignEditors", {}).update(dict.fromkeys(changed, connect_plugins.machine(saved)))
+                    else:
+                        for name in changed:
+                            group.get("foreignEditors", {}).pop(name, None)
+                    boundary = saved.get("inventoryBoundary", {})
+                    own = {name for name in changed if boundary.get("owners", {}).get(name) == machine
+                           and boundary.get("edits", {}).get(name) == latest[name]}
+                    ignored.update(changed)
+                    group["otherAccount"] = sorted(ignored - own)
+                    group["seen"].update({k: v for k, v in latest.items() if k not in own})
+        if self.registry and saved.get("inventoryProposal"):
+            import plugin_inventory
+            saved["inventoryProposal"]["atSignout"] = {}
+            with contextlib.suppress(ValueError, OSError):
+                saved["inventoryProposal"]["atSignout"] = plugin_inventory.edits(self.registry)
+        return self._unfinished(saved)
+
     @staticmethod
     def _unfinished(saved):
-        """What outlives a sign-in: what Connect still has to hear, and previews turned off."""
-        return {"cleanup": saved.get("cleanup", []), "signOuts": saved.get("signOuts", []),
-                **({"previews": False} if saved.get("previews") is False else {})}
+        """Keep pending work inert until the same account returns on this machine."""
+        suspended = saved.get("suspendedInventory", {})
+        if saved.get("inventory") and saved.get("userId") and saved.get("machine"):
+            suspended = {**suspended, connect_plugins.machine(saved): saved["inventory"]}
+        proposals = saved.get("suspendedProposals", {})
+        if saved.get("inventoryProposal") and saved.get("userId") and saved.get("machine"):
+            proposals = {**proposals, connect_plugins.machine(saved): saved["inventoryProposal"]}
+        return {**({"inventoryBoundary": saved["inventoryBoundary"]} if "inventoryBoundary" in saved else {}),
+                **({"suspendedInventory": suspended} if suspended else {}),
+                **({"suspendedProposals": proposals} if proposals else {}),
+                "cleanup": saved.get("cleanup", []), "signOuts": saved.get("signOuts", []),
+                **{key: False for key in (*DEFAULT_ON, "sync") if saved.get(key) is False}}
 
     def _log_out(self, token):
         """Whether Connect no longer holds this sign-in."""
@@ -382,11 +598,10 @@ class Account:
         if registration := self.state.pop("registration", None):
             self.host.clear_devices()
             self.state.setdefault("cleanup", []).append(registration)
-        no_previews = self.state.get("previews") is False
+        off = {key: False for key in DEFAULT_ON if self.state.get(key) is False}
         for key in (*FEATURES, "approved", "revoking"):
             self.state.pop(key, None)
-        if no_previews:
-            self.state["previews"] = False
+        self.state.update(off)
         self.show_pairings([])
         self.save()
         if pending:
@@ -541,6 +756,86 @@ class Account:
                 return {"authorizeUrl": ORIGIN + "/request-access"}
             if action == "sign-out":
                 self.sign_out()
+            elif action == "encryption-create":
+                if self.locked:
+                    raise Error(LOCKED)
+                existing = self.encryption_key()
+                if existing is None:
+                    copied = self.try_copy_peer_key()
+                    key = copied if copied is not None else orc_crypto.ensure_key(keychain=self.keys)[0]
+                else:
+                    key = existing
+                self._key_auto_created = False
+                self.state["encryptionBackedUp"] = True
+                with contextlib.suppress(Error, OSError):
+                    self.save()
+                self.clear_key_mismatch()
+                with contextlib.suppress(Exception):
+                    self.on_encryption_key_changed()
+                if self.sync.account():
+                    self.sync.start_pull()
+                    self.plugin_files.start_sync()
+                return {**self.status(), "recoveryKey": orc_crypto.format_recovery_key(key)}
+            elif action == "encryption-reveal":
+                if self.locked:
+                    raise Error(LOCKED)
+                key = self.encryption_key()
+                if key is None:
+                    raise Error("Create or import an encryption key first.", 404)
+                self.state["encryptionBackedUp"] = True
+                with contextlib.suppress(Error, OSError):
+                    self.save()
+                return {**self.status(), "keyId": orc_crypto.key_id(key), "recoveryKey": orc_crypto.format_recovery_key(key)}
+            elif action == "encryption-import":
+                if self.locked:
+                    raise Error(LOCKED)
+                try:
+                    key = orc_crypto.import_key(data.get("recoveryKey"), keychain=self.keys)
+                except orc_crypto.CryptoError as exc:
+                    raise Error(str(exc), 400) from exc
+                except (keychain_secrets.SecretError, OSError) as exc:
+                    raise Error(LOCKED, 503) from exc
+                self._key_auto_created = False
+                self.state["encryptionBackedUp"] = True
+                with contextlib.suppress(Error, OSError):
+                    self.save()
+                self.clear_key_mismatch()
+                with contextlib.suppress(Exception):
+                    self.on_encryption_key_changed()
+                if self.sync.account():
+                    self.sync.start_pull()
+                    self.plugin_files.start_sync()
+                return {**self.status(), "keyId": orc_crypto.key_id(key)}
+            elif action == "encryption-copy-peer":
+                if self.locked:
+                    raise Error(LOCKED)
+                peer_id = data.get("peerId")
+                if not self.peer_link:
+                    raise Error("Computer linking is unavailable.", 503)
+                try:
+                    reply = self.peer_link.fetch_data_key(peer_id)
+                except Exception as exc:
+                    raise Error(str(exc) or "Could not reach that computer.", 503) from exc
+                if not isinstance(reply, dict) or not reply.get("configured") or not reply.get("recoveryKey"):
+                    raise Error("That computer does not have an encryption key yet.", 404)
+                try:
+                    key = orc_crypto.import_key(reply["recoveryKey"], keychain=self.keys)
+                except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError) as exc:
+                    raise Error(str(exc), 400) from exc
+                self._key_auto_created = False
+                self.clear_key_mismatch()
+                with contextlib.suppress(Exception):
+                    self.on_encryption_key_changed()
+                if self.sync.account():
+                    self.sync.start_pull()
+                    self.plugin_files.start_sync()
+                return {**self.status(), "keyId": orc_crypto.key_id(key)}
+            elif not self.token and action == "sync" and type(data.get("enabled")) is bool:
+                if self.locked:
+                    raise Error(LOCKED)
+                with self.sync.account_lock:
+                    self.state["sync"] = data["enabled"]
+                    self.save()
             elif not self.token:
                 raise Error("Sign in to Orc Connect first.", 401)
             elif action.startswith("access/") and action[7:] in ACTIONS and self.state.get("owner"):
@@ -558,6 +853,16 @@ class Account:
                 self.changed()
             elif action in ("approve", "deny", "revoke"):
                 self.decide(action, data.get("id"))
+            elif action == "sync-instructions":
+                self.instructions.switch(data.get("userId"), data.get("enabled"))
+                if data["enabled"]:
+                    self.instructions.sync()
+            elif action == "instruction-review":
+                return self.instructions.review(data.get("id"))
+            elif action == "instruction-resolve" and data.get("choice") in ("local", "remote"):
+                self.instructions.sync(data["choice"], data.get("id"))
+            elif action == "plugin-choice":
+                connect_plugins.edit(self.sync, data)
             elif action == "sync-now":
                 if not self.sync.account():
                     raise Error("Enable sync on this machine first.")
@@ -566,6 +871,7 @@ class Account:
                 enabled = data["enabled"]
                 if action == "sync":
                     with self.sync.account_lock:
+                        self.instructions.reset()
                         self.state["sync"] = enabled
                         self.save()
                     if enabled:
@@ -686,6 +992,13 @@ class Account:
                 self.listener = pr_relay.Listener(ORIGIN.replace("https:", "wss:") + "/v1/signals",
                     lambda: self.token, self.heard,
                     parse=lambda msg: ("connect", 1) if msg == "refresh" else None).start()
+        if (connect_inventory.active(self.state)
+                and (not self.inventory_worker or not self.inventory_worker.is_alive())):
+            self.inventory_worker = threading.Thread(target=connect_inventory.tick, args=(self,),
+                                                     name="connect-plugins", daemon=True)
+            self.inventory_worker.start()
+        if token != self.token or epoch != self.epoch:
+            return
         try:
             if self.state.get("remote"):
                 try:
@@ -744,6 +1057,7 @@ class Account:
         self.wake.set()
         if self.listener:
             self.listener.stop()
+        self.plugin_files.close()
         self.host.stop()
 
     def handle(self, handler, method, path, linked):
@@ -754,13 +1068,17 @@ class Account:
         try:
             if callback:
                 self.finish(parse_qs(urlsplit(handler.path).query))
+                self.sync.start_pull()
                 return handler._respond(200, b"Signed in. Return to Orc on this machine.", "text/plain",
                                         {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
             if method == "POST":
-                data = handler.read_json_object(4096)
+                # A list of plugins kept on named computers outgrows the usual limit.
+                data = handler.read_json_object(16384 if action in ("plugin-choice", "plugin-list") else 4096)
                 if data is None:
                     raise Error("Invalid request.", 400)
-                if action == "test-push":
+                if action == "plugin-list":
+                    answer = connect_inventory.command(self, data)
+                elif action == "test-push":
                     if not self.host.feature_on("notifications"):
                         raise Error("Enable phone notifications on this machine first.")
                     import apns

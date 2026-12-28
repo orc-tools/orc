@@ -98,9 +98,13 @@ short @name handles for the Swarm map and board, self-contained child prompts, a
 values for retries. Discover models from orchestrator_capabilities and use the selected model. A child
 receives only the task you supply. For coding workers declare files and use worktree
 isolation from your local committed HEAD; commit inputs before delegating dependent
-code work. Uncommitted edits are not copied. Tell coding workers to commit each time
+code work. Uncommitted edits are not copied. When a task depends on another, such as a test or
+review of a build, delegate them together and list the earlier one in needs: Orc starts each when
+its needs complete. If one fails, delegate it again with replaces, or cancel it. Tell coding workers to commit each time
 their tests pass. Post key updates, blockers, and handoffs on the shared board with
 swarm_board_post using @name mentions so workers and the user can follow progress across restarts.
+Use swarm_plan_set to publish the Swarm Overview goal and outcome threads when splitting work, and attach
+UI progress screenshots via screenshot/screenshotCaption (or a `Screenshot: <path> | <caption>` line).
 You own integration and final checks.
 Prefer mode=async, continue your independent work, and consume returned results.
 Keep each taskId. Before opening Ship, run at most one read-only review task against the combined

@@ -400,6 +400,8 @@ def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=Non
             "state": step.get("state"),
             "doneBy": step.get("doneBy"),
             **({"run": step["run"]} if step.get("doneBy") == "run" and step.get("run") else {}),
+            **({"secret": secret} if (secret := manual_steps.wanted_secret(step)) else {}),
+            **{key: step[key] for key in ("connection", "connectionName", "keepVisible") if step.get(key)},
         }
         if step.get("kind") == "follow-up":
             standing = standing_runs_of(step)
@@ -407,6 +409,7 @@ def resolve_steps(run_id, meta, raw_steps, *, standing_runs_of, rel_children=Non
                 "kind": "follow-up",
                 "task": step.get("task") or step["title"],
                 "runs": standing,
+                **({"sentTo": step["sentTo"]} if step.get("sentTo") else {}),
             })
             if manual_steps.is_open(step) and not step.get("autoLinkDisabled") and not standing:
                 task = _step_text(step)

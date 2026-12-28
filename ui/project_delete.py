@@ -596,6 +596,10 @@ class Service:
                         journal, journal_path, "local-runs",
                         "local run path failed ownership validation")
                 try:
+                    if run_relationships.valid_run_id(run_id):
+                        side = run_relationships.side_chat_dir(runs_dir, run_id)
+                        if side.is_dir():
+                            shutil.rmtree(side)
                     if os.path.isdir(run_path):
                         shutil.rmtree(run_path)
                 except OSError as exc:

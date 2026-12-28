@@ -71,7 +71,6 @@ export async function activate({ signal, base, commands, view }) {
   button.setAttribute('size', 'compact');
   button.innerHTML = MCP_CLIENT_ICON;
   if ($('skills-btn')) $('skills-btn').after(button);
-  else if ($('servers-btn')) $('servers-btn').after(button);
   else if ($('sidebar-more')) $('sidebar-more').before(button);
   else $('sidebar-footer')?.append(button);
 

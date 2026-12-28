@@ -6,7 +6,8 @@
     orc-pr-review add   --run-dir <run-dir> --header <title> [--path <file> --line <n>] --body-file <file|->
     orc-pr-review post  --run-dir <run-dir> --event APPROVE|COMMENT|REQUEST_CHANGES --digest <sha256>
 
-`check` validates `pr-review-draft.json` after the review writes it. `edit`
+`check` validates `pr-review-draft.json` after the review writes it: what the
+PR is for, and the fix and proof behind each comment, must be there. `edit`
 rewrites the note or one comment, e.g. when an Ask in Answer mode or Your
 review's chat box redrafts it. `add` drafts one more comment, kept, when the
 user asks for one: on a line of the diff, or in the review's body without one.
@@ -59,6 +60,9 @@ def main(argv=None):
                 raise drafts.DraftError(
                     "no draft for this run: it needs a flag-mode review whose "
                     "review.prUrl matches the draft's pr")
+            problems = drafts.unexplained(drafts.load(run_dir))
+            if problems:
+                raise drafts.DraftError("the draft leaves the reader asking:\n  " + "\n  ".join(problems))
             print(json.dumps({"ok": True, "state": model["state"], "comments": len(model["comments"]),
                               "recommended": model["recommended"], "digest": model["digest"]}))
         elif args.command == "edit":

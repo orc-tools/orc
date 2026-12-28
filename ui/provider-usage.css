@@ -107,9 +107,34 @@
 .login-allowance-name { color: var(--heading); font-size: 15px; font-weight: 700; }
 #usage-reset-dialog { --orc-dialog-max-width: 480px; }
 #usage-reset-dialog [slot="footer"] { display: flex; gap: 12px; }
-#sidebar-usage[hidden] { display: none; }
+#sidebar-usage[hidden], #sidebar-usage.usage-detached, #sidebar-usage:has(> [data-usage-summary]:empty) { display: none; }
 #sidebar-usage { position: relative; flex-shrink: 0; padding: 7px 12px; border-top: 1px solid var(--border); }
 #sidebar-usage [data-usage-summary] { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 5px; font-size: 11.5px; }
+/* Use the blank end of the headings line. Short lists have no headings, so
+   make space beside the first account instead of adding another line. */
+.usage-pop-out, .usage-pop-in {
+  position: absolute; z-index: 1; top: 4px; left: 7px; display: flex; align-items: center; justify-content: center; gap: 4px;
+  height: 20px; padding: 0 5px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
+  font: inherit; font-size: 11px; cursor: var(--orc-cursor-pointer, pointer);
+}
+:is(.usage-pop-out, .usage-pop-in):hover { background: var(--button-hover); color: var(--heading); }
+:is(.usage-pop-out, .usage-pop-in):focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.usage-pop-out:disabled { cursor: progress; }
+#sidebar-usage:not(:has(.usage-row)) .usage-pop-out { display: none; }
+@media (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  .usage-pop-out + [data-usage-summary] > :is(.usage-name, .usage-row):first-child { padding-left: 22px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .usage-pop-out { display: none; }
+}
+body.usage-window { display: block; overflow: auto; background: var(--panel); }
+.usage-window #sidebar-usage { padding: 9px 12px; border: 0; }
+.usage-window .usage-pop-in { top: 5px; }
+.usage-window [data-usage-summary]:not(:has(> .usage-headings:first-child)) { padding-top: 22px; }
+.usage-window.native { background: transparent; }
+.usage-window.native #sidebar-usage { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.usage-window.native :is(#sidebar-usage, .usage-row) { cursor: grab; user-select: none; -webkit-user-select: none; }
+.usage-window.native #sidebar-usage:active { cursor: grabbing; }
 /* Each tooltip opens straight above its login so the pointer can reach it. */
 .usage-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; min-width: 0; cursor: help; }
 .usage-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
@@ -233,10 +258,17 @@
 }
 #sidebar-usage .usage-dense { gap: 0; font-size: 12px; line-height: 17px; }
 .usage-dense .usage-row { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; align-content: center; }
-.usage-dense .usage-row-name { font-weight: 500; }
+.usage-dense :is(.usage-row-name, .usage-name) { font-weight: 500; }
 .usage-headings { display: flex; justify-content: end; gap: 1px; padding-right: 3px; color: var(--muted-strong); font-size: 11px; line-height: 16px; }
 /* A heading may be wider than its cell and stays centred over it. */
 .usage-headings > span, .usage-joined > * { display: flex; justify-content: center; width: 30px; white-space: nowrap; }
+/* In Combined mode a login that is not on every computer names its own, and a
+   name with several logins stands above a row for each. The computer's name
+   shortens to its icon before the login's name gives way. */
+.usage-name { min-width: 0; color: var(--heading); font-weight: 600; }
+.usage-child .usage-row-name { padding-left: 10px; }
+.usage-row-name > .run-laptop { flex: 0 1000 auto; align-items: baseline; min-width: 14px; max-width: none; margin-left: 0; color: var(--muted-strong); font-size: 11px; }
+.usage-row-name > .run-laptop svg { align-self: center; }
 /* Names can use empty leading columns. Keep gaps between and after limits. */
 .usage-joined > :empty:not(.usage-limit ~ *) { display: none; }
 .usage-joined .usage-row-unavailable { font-size: 11px; }
@@ -245,8 +277,11 @@
 .usage-dense .usage-row:not(.usage-plugin) + .usage-plugin { margin-top: 6px; }
 @media (pointer: coarse) {
   .usage-dense .usage-row { min-height: 24px; }
-  .usage-renewal input, .usage-resets input, .account-logins .usage-tip-toggle, .account-logins .login-link { min-height: 44px; }
-  .usage-resets-step { width: 44px; height: 44px; }
+  #account-logins :is(.usage-tip-toggle, .login-link),
+  :is(.usage-renewal, .usage-resets) :is(input, button) { min-width: 44px; min-height: 44px; }
+  .usage-resets-expiry .login-link { flex: none; }
+  /* When Redeem wraps, its tap area reaches 7px above its border. */
+  .login-strip-actions { row-gap: 8px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   #sidebar-usage { padding-inline: 16px; }

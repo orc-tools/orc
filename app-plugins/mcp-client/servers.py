@@ -34,6 +34,7 @@ HEADERS_LIMIT = 8
 MAX_SERVERS = 50
 MAX_LINKED = 200
 FIELDS = ("headers", "access", "refresh", "client-secret")
+UNAVAILABLE = "The %s or config.json is unavailable. Try again." % keychain_secrets.STORE
 
 
 class StoreError(ValueError):

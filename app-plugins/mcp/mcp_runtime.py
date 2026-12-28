@@ -1,6 +1,5 @@
 import json
 from collections import OrderedDict, deque
-from ipaddress import ip_address
 import time
 from urllib.parse import urlsplit
 
@@ -20,7 +19,7 @@ from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
 from mcp_bridge import BridgeError, SCOPES
-from mcp_auth import OAuthResourceMiddleware, create_oauth_routes
+from mcp_auth import OAuthResourceMiddleware, create_oauth_routes, lan_ip
 
 
 def create_server(bridge, *, scopes=None, http=False, operations=None, rate_limit=120):
@@ -100,22 +99,10 @@ class CallRateLimit:
         return True
 
 
-def _lan_ip(value):
-    try:
-        addr = ip_address(str(value).strip("[]"))
-    except ValueError:
-        return None
-    if addr.version == 6 and addr.ipv4_mapped:
-        addr = addr.ipv4_mapped
-    if addr.is_multicast or addr.is_unspecified:
-        return None
-    return addr if (addr.is_private or addr.is_loopback or addr.is_link_local) else None
-
-
 def is_lan_host(hostname):
     if not isinstance(hostname, str) or not hostname:
         return False
-    return _lan_ip(hostname) is not None or hostname.rstrip(".").lower().endswith(".local")
+    return lan_ip(hostname) is not None or hostname.rstrip(".").lower().endswith(".local")
 
 
 def public_origin(value, *, allow_lan=False):
@@ -143,7 +130,7 @@ class PeerSubnetBoundary:
         if scope["type"] == "http":
             client = scope.get("client")
             peer = client[0] if isinstance(client, (tuple, list)) and client else ""
-            if _lan_ip(peer) is None:
+            if lan_ip(peer) is None:
                 await JSONResponse({"error": "LAN access allows local network peers only"}, status_code=403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)

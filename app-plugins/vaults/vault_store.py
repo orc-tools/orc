@@ -38,6 +38,13 @@ from collections import namedtuple
 from datetime import datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
 
+try:
+    import orc_crypto
+except ImportError:  # pragma: no cover - standalone fallback
+    orc_crypto = None
+
+VAULT_DOMAIN = "vaults:file"
+
 SCHEMA_VERSION = 1
 SOUL = "SOUL.md"
 META = "vault.json"
@@ -63,6 +70,10 @@ SETTINGS = "settings.json"
 PAGE_STATE = "page-state.json"
 PAGE_STATE_KEY_MAX = 200
 PAGE_STATE_MAX_BYTES = 64 * 1024
+# What Orc itself keeps current for the page to show, such as a support
+# channel's messages. No page can write it.
+LIVE = "live.json"
+LIVE_MAX_BYTES = 256 * 1024
 LOG = "log.jsonl"
 SNAPSHOTS = "history"
 ENTRIES = "entries.json"
@@ -177,19 +188,22 @@ def _stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
-def _write(path, text, *, after_ns=0):
+def _write(path, text, *, after_ns=0, key=None):
     """Replace ``path`` with ``text`` (or bytes) in one step."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.suppress(OSError):
         after_ns = max(after_ns, path.stat().st_mtime_ns)
+    raw = text if isinstance(text, bytes) else text.encode("utf-8")
+    if key is not None and orc_crypto is not None:
+        raw = orc_crypto.encrypt_bytes(raw, key, VAULT_DOMAIN)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".vault-", suffix=".tmp")
-    binary = isinstance(text, bytes)
     try:
-        with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8", newline="")) as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
         os.replace(temporary, path)
         if after_ns and path.stat().st_mtime_ns <= after_ns:
             # Linux/WSL ext4 clocks tick every few milliseconds, so step past
@@ -201,6 +215,13 @@ def _write(path, text, *, after_ns=0):
         with contextlib.suppress(OSError):
             os.unlink(temporary)
         raise
+
+
+def _read_bytes(path, *, key=None):
+    raw = Path(path).read_bytes()
+    if orc_crypto is not None and orc_crypto.is_encrypted_bytes(raw):
+        return orc_crypto.decrypt_bytes(raw, key, VAULT_DOMAIN)
+    return raw
 
 
 def _latest_note_mtime_ns(folder):
@@ -215,14 +236,17 @@ def _latest_note_mtime_ns(folder):
     return latest
 
 
-def _write_json(path, value):
-    _write(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+def _write_json(path, value, *, key=None):
+    _write(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n", key=key)
 
 
-def _read_json(path):
+def _read_json(path, *, key=None):
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = _read_bytes(path, key=key)
+        value = json.loads(raw.decode("utf-8"))
+        if orc_crypto is not None and orc_crypto.is_envelope(value):
+            value = orc_crypto.decrypt_json(value, key, VAULT_DOMAIN)
+    except (OSError, ValueError, UnicodeDecodeError):
         return None
     return value if isinstance(value, dict) else None
 
@@ -357,8 +381,8 @@ def _tail(text, limit):
 # ---------- Templates ----------
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
-Template = namedtuple("Template", "label name purpose guide notes starter ready_page automations calendar",
-                      defaults=(False, (), False))
+Template = namedtuple("Template", "label name purpose guide notes starter ready_page automations calendar folder plugin cover fact",
+                      defaults=(False, (), False, None, "", "", ""))
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri"]
 # In the order the New vault dialog offers them. ``starter`` is the first
 # thing the dialog offers to ask the page's builder. A finished page's
@@ -428,10 +452,33 @@ TEMPLATES = {
 }
 
 
-def templates():
+def templates(found=TEMPLATES):
     return [{"id": key, "label": template.label, "name": template.name, "purpose": template.purpose,
-             "notes": sorted(template.notes), "starter": template.starter, "readyPage": template.ready_page}
-            for key, template in TEMPLATES.items()]
+             "notes": sorted(template.notes), "starter": template.starter, "readyPage": template.ready_page,
+             "plugin": template.plugin, "cover": template.cover, "fact": template.fact}
+            for key, template in found.items()]
+
+
+def offered_templates(answers):
+    """The finished templates other plugins bring, by id, from
+    ``[(plugin id, what its vault_templates() answered)]``. One that is not
+    whole, or that takes an id Vaults or an earlier plugin has, is left out."""
+    found = {}
+    for plugin, rows in answers:
+        for row in rows if isinstance(rows, list) else ():
+            words = [row.get(key) for key in ("id", "label", "name", "purpose", "guide", "folder")] if isinstance(row, dict) else [None]
+            if not all(isinstance(word, str) and word.strip() for word in words):
+                continue
+            key, label, name, purpose, guide, folder = words
+            try:
+                for part in ("body.html", "style.css", "brief.md"):
+                    (Path(folder) / part).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                continue
+            if SLUG.fullmatch(key) and key not in TEMPLATES and key not in found:
+                found[key] = Template(label, name, purpose, guide, {}, "", ready_page=True, folder=Path(folder),
+                                      plugin=plugin, cover=str(row.get("cover") or ""), fact=str(row.get("fact") or ""))
+    return found
 
 
 def _starter_page(folder, name):
@@ -449,7 +496,7 @@ def _starter_page(folder, name):
 
 
 def soul_for(template, name, purpose):
-    return "# %s\n\n%s\n\n%s" % (name, purpose or TEMPLATES[template].purpose, TEMPLATES[template].guide)
+    return "# %s\n\n%s\n\n%s" % (name, purpose or template.purpose, template.guide)
 
 
 # ---------- A vault's settings and automations ----------
@@ -610,9 +657,36 @@ def automation_due(automation, now, meetings=()):
 
 
 class Store:
-    def __init__(self, config_dir):
+    """``offered`` returns ``[(plugin id, what its vault_templates() answered)]``."""
+
+    def __init__(self, config_dir, offered=None, *, encryption_key=None):
         self.config_dir = Path(config_dir).expanduser()
         self.root = self.config_dir / "vaults"
+        self.offered = offered or (lambda: [])
+        self.encryption_key = encryption_key
+
+    def _key(self):
+        if callable(self.encryption_key):
+            return self.encryption_key()
+        return self.encryption_key if isinstance(self.encryption_key, (bytes, bytearray)) else None
+
+    def _rb(self, path):
+        return _read_bytes(path, key=self._key())
+
+    def _rj(self, path):
+        return _read_json(path, key=self._key())
+
+    def _wj(self, path, value):
+        _write_json(path, value, key=self._key())
+
+    def _w(self, path, text, *, after_ns=0):
+        _write(path, text, after_ns=after_ns, key=self._key())
+
+    def templates(self):
+        """Every template there is now, by id. A plugin's finished pages
+        follow Vaults' own."""
+        ready = {key: template._replace(folder=TEMPLATE_DIR / key) for key, template in TEMPLATES.items() if template.ready_page}
+        return {**ready, **offered_templates(self.offered()), **{key: template for key, template in TEMPLATES.items() if key not in ready}}
 
     @contextlib.contextmanager
     def _locked(self):
@@ -638,19 +712,18 @@ class Store:
         return folder
 
     def _meta(self, folder):
-        value = _read_json(folder / META)
+        value = self._rj(folder / META)
         if value is None:
             raise VaultError(500, "%s/vault.json cannot be read." % folder.name, "broken")
         return value
 
-    @staticmethod
-    def _soul(folder):
+    def _soul(self, folder):
         path = folder / SOUL
         try:
             if path.is_symlink():
                 return "", None
-            return path.read_bytes().decode("utf-8"), path.stat().st_mtime
-        except (OSError, UnicodeDecodeError):
+            return self._rb(path).decode("utf-8"), path.stat().st_mtime
+        except (OSError, UnicodeDecodeError, ValueError):
             return "", None
 
     @staticmethod
@@ -731,7 +804,7 @@ class Store:
         return found
 
     def _order(self):
-        saved = (_read_json(self.root / STATE / ORDER) or {}).get("vaults")
+        saved = (self._rj(self.root / STATE / ORDER) or {}).get("vaults")
         return [slug for slug in saved if isinstance(slug, str)] if isinstance(saved, list) else []
 
     def reorder(self, slugs):
@@ -747,7 +820,7 @@ class Store:
             unknown = [slug for slug in slugs if slug not in known]
             if unknown:
                 raise VaultError(404, "There is no vault called %s." % unknown[0])
-            _write_json(self.root / STATE / ORDER, {"vaults": slugs})
+            self._wj(self.root / STATE / ORDER, {"vaults": slugs})
         return self.list()
 
     def detail(self, slug):
@@ -769,13 +842,17 @@ class Store:
         if not found.is_file():
             raise VaultError(404, "%s has no note %s." % (slug, relative))
         stat = found.stat()
-        if stat.st_size > NOTE_MAX_BYTES:
+        try:
+            raw = self._rb(found)
+        except ValueError:
+            raise VaultError(403, "Could not decrypt %s. Check your encryption key." % relative) from None
+        if len(raw) > NOTE_MAX_BYTES:
             raise VaultError(413, "%s is over %s." % (relative, _size(NOTE_MAX_BYTES)))
         try:
-            text = found.read_bytes().decode("utf-8")
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise invalid("%s is not a text file." % relative) from None
-        return {"path": relative, "text": text, "size": stat.st_size, "mtime": stat.st_mtime}
+        return {"path": relative, "text": text, "size": len(raw), "mtime": stat.st_mtime}
 
     # ---------- The page ----------
 
@@ -818,13 +895,11 @@ class Store:
         return {"exists": True, "version": seal.hexdigest()[:16], "ownsBox": self._owns_box(folder),
                 "updatedAt": datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
 
-    @staticmethod
-    def _owns_box(folder):
+    def _owns_box(self, folder):
         """Whether the page holds its own box, so Orc keeps its own out of the way."""
         try:
-            with os.fdopen(os.open(folder / PAGE / PAGE_INDEX, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
-                start = handle.read(OWN_BOX_READ).decode("utf-8", "replace")
-        except OSError:
+            start = self._rb(folder / PAGE / PAGE_INDEX)[:OWN_BOX_READ].decode("utf-8", "replace")
+        except (OSError, ValueError):
             return False
         return any(OWN_BOX_NAME.search(tag) and OWN_BOX_CONTENT.search(tag) for tag in OWN_BOX_MARK.findall(start))
 
@@ -844,13 +919,37 @@ class Store:
             raise VaultError(404, "%s has no page file %s." % (slug, path)) from None
         if not found.is_file():
             raise VaultError(404, "%s has no page file %s." % (slug, path))
-        if found.stat().st_size > PAGE_FILE_MAX_BYTES:
+        try:
+            raw = self._rb(found)
+        except ValueError:
+            raise VaultError(403, "Could not decrypt %s. Check your encryption key." % path) from None
+        if len(raw) > PAGE_FILE_MAX_BYTES:
             raise VaultError(413, "%s is over %s." % (path, _size(PAGE_FILE_MAX_BYTES)))
-        return found.read_bytes(), kind
+        return raw, kind
+
+    def page_sources(self, slug, kinds):
+        """``{path: bytes}`` for the page's files of these kinds, such as .html."""
+        return {path: self.page_file(slug, path)[0] for path, _stat in self._page_files(self._folder(slug))
+                if path.lower().endswith(kinds)}
+
+    def starter(self, slug):
+        """The finished template a vault's page still is, untouched, or None
+        once anybody has changed it or put another file beside it."""
+        folder = self._folder(slug)
+        files = [path for path, _stat in self._page_files(folder)]
+        if files != [PAGE_INDEX]:
+            return None
+        page, name = self.page_file(slug, PAGE_INDEX)[0], self.name(slug)
+        return next((key for key, template in self.templates().items() if template.ready_page
+                     and _starter_page(template.folder, name).encode("utf-8") == page), None)
+
+    def starter_page(self, template, name):
+        """The page a new vault called ``name`` gets from a finished template."""
+        return _starter_page(self.templates()[template].folder, name)
 
     def place_attachments(self, slug, paths):
         """Copy beside the page, into page/attachments/, each file at
-        ``paths`` (pictures and videos the user attached, where Orc staged
+        ``paths`` (files the user attached, where Orc staged
         them) that the page refers to as attachments/<name> and that a page
         file may hold, and return their places in page/. They sync like any
         other page file."""
@@ -889,7 +988,7 @@ class Store:
 
     def page_state(self, slug):
         """What the page last saved about itself: text under names."""
-        saved = (_read_json(self._state(slug) / PAGE_STATE) or {}).get("values")
+        saved = (self._rj(self._state(slug) / PAGE_STATE) or {}).get("values")
         if not isinstance(saved, dict):
             return {}
         return {key: value for key, value in saved.items() if isinstance(key, str) and isinstance(value, str)}
@@ -914,8 +1013,63 @@ class Store:
                     values[key] = value
             if len(json.dumps(values, ensure_ascii=False).encode("utf-8")) > PAGE_STATE_MAX_BYTES:
                 raise VaultError(413, "The page saves more than %s." % _size(PAGE_STATE_MAX_BYTES), "page_state_full")
-            _write_json(self._state(slug) / PAGE_STATE, {"values": values})
+            self._wj(self._state(slug) / PAGE_STATE, {"values": values})
         return values
+
+    def set_live(self, slug, data):
+        """Replace the vault's live data with ``data``, an object."""
+        if not isinstance(data, dict):
+            raise invalid("Live data must be an object.")
+        try:
+            size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError):
+            raise invalid("Live data must be plain JSON.") from None
+        if size > LIVE_MAX_BYTES:
+            raise VaultError(413, "Live data must stay under %s." % _size(LIVE_MAX_BYTES))
+        with self._locked():
+            self._folder(slug)
+            _write_json(self._state(slug) / LIVE, data)
+
+    def live(self, slug):
+        """The vault's live data whole, its private prompts included, or None."""
+        try:
+            self._folder(slug)
+        except VaultError:
+            return None
+        return _read_json(self._state(slug) / LIVE)
+
+    @staticmethod
+    def _composes(item):
+        """What a new conversation about ``item`` starts with, or None."""
+        compose = item.get("compose")
+        prompt = compose.get("prompt") if isinstance(compose, dict) else None
+        if not isinstance(prompt, str) or not prompt.strip():
+            return None
+        project = compose.get("project")
+        return {"project": project if isinstance(project, str) else "", "prompt": prompt}
+
+    def public_live(self, slug):
+        """The live data as a page may see it: whether an item can start a
+        conversation, never the prompt it would start with."""
+        data = self.live(slug)
+        if data is None:
+            return None
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        return {**data, "items": [
+            {**{key: value for key, value in item.items() if key != "compose"}, "canCompose": self._composes(item) is not None}
+            for item in items if isinstance(item, dict)]}
+
+    def compose(self, slug, identifier):
+        """The project and prompt a new conversation about one live item starts with."""
+        self._folder(slug)
+        items = (self.live(slug) or {}).get("items")
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and isinstance(identifier, str) and item.get("id") == identifier:
+                found = self._composes(item)
+                if found:
+                    return found
+                raise VaultError(404, "Orc has nothing to start a conversation with for that item.")
+        raise VaultError(404, "That item is no longer on this page.")
 
     def _read_settings(self, slug):
         saved = _read_json(self._state(slug) / SETTINGS) or {}
@@ -1235,14 +1389,14 @@ class Store:
 
     def _refuse_taken(self, name, renaming=None):
         for slug in self.slugs():
-            meta = _read_json(self.root / slug / META) or {}
+            meta = self._rj(self.root / slug / META) or {}
             if slug != renaming and str(meta.get("name") or "").lower() == name.lower():
                 raise VaultError(409, "You already have a vault called %s." % name)
 
     def _touch(self, folder):
         meta = self._meta(folder)
         meta["updatedAt"] = now()
-        _write_json(folder / META, meta)
+        self._wj(folder / META, meta)
 
     def touch(self, slug):
         """Mark the vault changed now, after a build wrote to it."""
@@ -1264,8 +1418,10 @@ class Store:
         """A new vault. ``settings`` holds the model, effort and login its
         first build runs with; what it leaves out stays the default."""
         name = clean_name(name)
-        if template not in TEMPLATES:
-            raise invalid("template is one of %s." % ", ".join(TEMPLATES))
+        known = self.templates()
+        if template not in known:
+            raise invalid("template is one of %s." % ", ".join(known))
+        seeded = known[template]
         purpose = _line(purpose, "What the vault is for", PURPOSE_MAX, required=False)
         checks = {"model": model_setting, "effort": effort_setting, "account": account_setting}
         chosen = {key: checks[key](value) for key, value in (settings or {}).items() if key in checks}
@@ -1283,20 +1439,18 @@ class Store:
             staging = Path(tempfile.mkdtemp(dir=self.root, prefix=".new-"))
             try:
                 stamp = now()
-                _write(staging / SOUL, soul_for(template, name, purpose))
-                if TEMPLATES[template].ready_page:
-                    source = TEMPLATE_DIR / template
-                    _write(staging / PAGE / PAGE_INDEX, _starter_page(source, name))
-                    _write(staging / BRIEF, (source / "brief.md").read_text(encoding="utf-8"))
-                for note, text in TEMPLATES[template].notes.items():
-                    _write(staging / note, text)
-                _write_json(staging / META, {"schemaVersion": SCHEMA_VERSION, "slug": slug, "name": name,
-                                             "createdAt": stamp, "updatedAt": stamp})
+                self._w(staging / SOUL, soul_for(seeded, name, purpose))
+                if seeded.ready_page:
+                    self._w(staging / PAGE / PAGE_INDEX, _starter_page(seeded.folder, name))
+                    self._w(staging / BRIEF, (seeded.folder / "brief.md").read_text(encoding="utf-8"))
+                for note, text in seeded.notes.items():
+                    self._w(staging / note, text)
+                self._wj(staging / META, {"schemaVersion": SCHEMA_VERSION, "slug": slug, "name": name,
+                                          "createdAt": stamp, "updatedAt": stamp})
                 os.rename(staging, self.root / slug)
             except BaseException:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise
-            seeded = TEMPLATES[template]
             if seeded.automations or seeded.calendar:
                 chosen["calendar"] = seeded.calendar
                 chosen["automations"] = [{**automation_setting(item), "enabled": True, "createdAt": stamp}
@@ -1313,7 +1467,7 @@ class Store:
             self._refuse_taken(name, slug)
             meta = self._meta(folder)
             meta.update(name=name, updatedAt=now())
-            _write_json(folder / META, meta)
+            self._wj(folder / META, meta)
         return self.detail(slug)
 
     def save_soul(self, slug, text, base_mtime):
@@ -1324,7 +1478,7 @@ class Store:
             if base_mtime != mtime:
                 raise VaultError(409, "The soul changed since you opened it.", "stale",
                                  current={"text": current, "mtime": mtime})
-            _write(folder / SOUL, text, after_ns=int(mtime * 1_000_000_000))
+            self._w(folder / SOUL, text, after_ns=int(mtime * 1_000_000_000))
             self._touch(folder)
         return self.detail(slug)
 
@@ -1338,7 +1492,7 @@ class Store:
                 raise VaultError(409, "%s already has a note %s." % (slug, relative))
             if len(self._notes(folder)) >= NOTES_MAX:
                 raise VaultError(409, "A vault holds up to %d notes." % NOTES_MAX)
-            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
+            self._w(target, text, after_ns=_latest_note_mtime_ns(folder))
             self._touch(folder)
         return self.read_note(slug, relative)
 
@@ -1359,7 +1513,7 @@ class Store:
             text = change(current)
             if len(text.encode("utf-8")) > NOTE_MAX_BYTES:
                 raise VaultError(413, "%s would pass %s." % (relative, _size(NOTE_MAX_BYTES)))
-            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
+            self._w(target, text, after_ns=_latest_note_mtime_ns(folder))
             self._touch(folder)
         return self.read_note(slug, relative)
 
@@ -1374,7 +1528,7 @@ class Store:
             if base_mtime != target.stat().st_mtime:
                 raise VaultError(409, "%s changed since you opened it." % relative, "stale",
                                  current=self.read_note(slug, relative))
-            _write(target, text, after_ns=_latest_note_mtime_ns(folder))
+            self._w(target, text, after_ns=_latest_note_mtime_ns(folder))
             self._touch(folder)
         return self.read_note(slug, relative)
 
@@ -1400,6 +1554,22 @@ class Store:
             trashed = trash / ("%s-%s" % (slug, _stamp()))
             os.replace(folder, trashed)
             self._retire_state(slug, trashed)
+
+    def seal(self, slug):
+        """A digest of all there is of a vault, in its folder and in what Orc
+        keeps beside it: each file's place, size and time. It tells a vault made
+        for somebody from one they have used, whatever they put in it. What an
+        automation shows on its page (``live``) is left out, since Orc put it
+        there, and so is what Finder leaves in a folder it was open on."""
+        with self._locked():
+            folder, state = self._folder(slug), self._state(slug)
+            held = [self._meta(folder).get("createdAt")]
+            for path in sorted(path for root in (folder, state) for path in root.rglob("*")):
+                if path.is_symlink() or not path.is_dir():
+                    if path.name != ".DS_Store" and path != state / LIVE:
+                        kept = path.lstat()
+                        held.append([str(path.relative_to(self.root)), kept.st_size, kept.st_mtime_ns])
+        return hashlib.sha256(json.dumps(held).encode("utf-8")).hexdigest()
 
     # ---------- Sync: the files another machine keeps of a vault (vault_sync.py) ----------
 
@@ -1630,8 +1800,8 @@ class Store:
                 note = queue.pop(0)
                 text = None
                 if note["size"] <= NOTE_MAX_BYTES:
-                    with contextlib.suppress(OSError, UnicodeDecodeError):
-                        text = ENTRY_MARK.sub("", (self.root / entry["vault"] / note["path"]).read_bytes()
+                    with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+                        text = ENTRY_MARK.sub("", self._rb(self.root / entry["vault"] / note["path"])
                                               .decode("utf-8"))
                 if text is None:
                     unshown.append(note["path"])

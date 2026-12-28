@@ -51,13 +51,8 @@ def launch_env(name, home=None):
     return {"CODEX_HOME": str(root / name)}
 
 
-def home_dirs(home=None, include_removed=True):
-    """Every Codex home directory on disk (including removed/forgotten for
-    historical rollout lookup)."""
+def home_dirs(home=None):
+    """Every Codex home directory on disk, with removed and forgotten accounts'
+    so their old rollouts are still found."""
     root = Path(home) if home else Path.home()
     return [root / name for name in _folders(root, lambda _entry: True)]
-
-
-def session_roots(home=None):
-    """Every account's ``sessions`` folder for rollout lookup."""
-    return [folder / "sessions" for folder in home_dirs(home)]

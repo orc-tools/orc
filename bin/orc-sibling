@@ -15,38 +15,14 @@ and its link.
 """
 
 import argparse
-import json
-import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import orc_client  # noqa: E402
 import run_dir_args  # noqa: E402
-
-
-def port():
-    return int(os.environ.get("ORC_UI_PORT") or 4173)
-
-
-def post(run_id, payload):
-    url = "http://127.0.0.1:%d/runs/%s/sibling" % (port(), urllib.parse.quote(run_id, safe=""))
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as exc:
-        try:
-            detail = json.loads(exc.read()).get("error") or str(exc)
-        except (ValueError, AttributeError):
-            detail = str(exc)
-        raise ValueError(detail) from exc
-    except urllib.error.URLError as exc:
-        raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
 
 
 def main(argv=None):
@@ -68,7 +44,8 @@ def main(argv=None):
         if value:
             payload[key] = value
     try:
-        reply = post(run_id, payload)
+        reply = orc_client.ask("/runs/%s/sibling" % urllib.parse.quote(run_id, safe=""),
+                               payload, timeout=120)
     except ValueError as exc:
         raise SystemExit("orc-sibling: %s" % exc)
     child = reply.get("childRunId")
@@ -76,7 +53,7 @@ def main(argv=None):
           "do not build its part here. Ask or tell it with `orc-note ask|tell --to %s`."
           % (child, args.repo, args.repo))
     if child:
-        print("http://127.0.0.1:%d/#%s" % (port(), child))
+        print(orc_client.link(child))
 
 
 if __name__ == "__main__":

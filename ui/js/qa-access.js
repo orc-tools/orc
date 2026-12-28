@@ -39,7 +39,7 @@ export function createAccess({ root, state, act, render, syncViewport, escapeHtm
     const actions = current().finished ? '' : `<div class="qa-actions">
       <button type="button" class="qa-btn primary" data-act="access-open"${disabled}>Open as ${esc(row.role.toLowerCase())}</button>
       <button type="button" class="qa-btn" data-act="access-retry"${disabled}>Run again</button>
-      <button type="button" class="qa-btn quiet" data-act="access-note">${row.note ? 'Edit note' : 'Add a note'}</button>
+      <button type="button" class="qa-btn quiet" data-act="access-note"${state.editing ? ' disabled' : ''}>${row.note ? 'Edit note' : 'Add a note'}</button>
     </div>`;
     const detail = (title, body) => body ? `<div class="qa-label">${title}</div><div class="qa-say">${md(body)}</div>` : '';
     return `<li class="qa-step qa-access-row ${active ? 'now' : style}" data-access-id="${esc(row.id)}">

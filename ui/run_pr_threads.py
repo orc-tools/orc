@@ -16,8 +16,11 @@ import os
 import tempfile
 from typing import Any
 
+from iso_time import iso_epoch
+
 REPLIES_FILE = "pr-replies.json"
 LOCK_FILE = ".pr-replies.lock"
+EDIT_LOCK_FILE = ".pr-replies-edit.lock"
 REVIEW_KEY = "review"
 # GitHub refuses a longer comment body.
 REPLY_MAX_CHARS = 65536
@@ -52,20 +55,54 @@ def _link(value: Any) -> str:
     return url if url.startswith(("https://", "http://")) else ""
 
 
-def _posted(feedback: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any] | None:
-    """The recorded post for one reply. Review-body replies go out together
-    as one PR comment, recorded once with the cards it carried."""
+def posted_entry(feedback: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any] | None:
+    """The recorded post for one reply, or None while it is not on the PR.
+    One posted on its own, or by a later pass of the round, is recorded by its
+    card. Review-body replies that went out together as one PR comment are
+    recorded once with the cards it carried."""
     posted = feedback.get("replies")
     if not isinstance(posted, dict):
         return None
     card = card_id(reply.get("card"))
-    if reply.get("kind") == "thread":
-        entry = posted.get(card)
-    else:
-        entry = posted.get(REVIEW_KEY)
-        if isinstance(entry, dict) and card not in (entry.get("cards") or []):
-            entry = None
-    return entry if isinstance(entry, dict) else None
+    entries = [posted.get(card)]
+    if reply.get("kind") != "thread":
+        shared = posted.get(REVIEW_KEY)
+        if isinstance(shared, dict) and card in (shared.get("cards") or []):
+            entries.append(shared)
+    return next((entry for entry in entries if isinstance(entry, dict) and _of_this_round(feedback, entry)), None)
+
+
+def _of_this_round(feedback: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """Each round numbers its cards from 1, and the record keeps earlier
+    rounds' posts, so card "1" may be an older reply. One recorded before
+    posts carried their round belongs to this one unless it went out before
+    this round's push, as it must have while that push still waits."""
+    if "round" in entry:
+        return entry["round"] == feedback.get("round")
+    if feedback.get("state") == "awaiting-push":
+        return False
+    posted, pushed = iso_epoch(entry.get("postedAt")), iso_epoch(feedback.get("pushedAt"))
+    return posted is None or pushed is None or posted >= pushed - 1
+
+
+def _reply(plan: dict[str, Any] | None, card: str) -> dict[str, Any] | None:
+    return next((reply for reply in (plan or {}).get("replies") or []
+                 if isinstance(reply, dict) and card_id(reply.get("card")) == card), None)
+
+
+def posted_url(run_dir: str, meta: dict[str, Any], card: str) -> str | None:
+    """Where the round's reply for `card` is on GitHub, or None until it posts."""
+    feedback = meta.get("prFeedback")
+    reply = _reply(_read_json(os.path.join(run_dir, REPLIES_FILE)), card)
+    if not isinstance(feedback, dict) or reply is None:
+        return None
+    posted = posted_entry(feedback, reply)
+    return _link(posted.get("url")) if posted else None
+
+
+def reply_body(run_dir: str, card: str) -> str:
+    """The saved text of the round's reply for `card`."""
+    return _text((_reply(_read_json(os.path.join(run_dir, REPLIES_FILE)), card) or {}).get("body"))
 
 
 def _round_open(feedback: Any) -> bool:
@@ -82,7 +119,7 @@ def unposted_replies(run_dir: str, meta: dict[str, Any]) -> int:
         return 0
     return sum(1 for reply in plan.get("replies") or []
                if isinstance(reply, dict) and card_id(reply.get("card")) and _text(reply.get("body"))
-               and _posted(feedback, reply) is None)
+               and posted_entry(feedback, reply) is None)
 
 
 def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
@@ -96,6 +133,9 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
                if isinstance(reply, dict) and card_id(reply.get("card"))
                and _text(reply.get("body"))}
     editable = _round_open(feedback)
+    # A reply posts on its own once the push is out, so it never cites a commit
+    # the PR lacks, and not while the agent works, as the page's push button.
+    postable = editable and feedback.get("state") == "pushed" and meta.get("status") != "running"
     threads = []
     for thread in plan["threads"]:
         if not isinstance(thread, dict):
@@ -122,12 +162,13 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
         }
         reply = replies.get(card)
         if reply is not None:
-            posted = _posted(feedback, reply)
+            posted = posted_entry(feedback, reply)
             entry["reply"] = {
                 "body": reply["body"].strip(),
                 "postedUrl": _link(posted.get("url")) if posted else "",
                 "posted": posted is not None,
                 "editable": editable and posted is None,
+                "postable": postable and posted is None,
             }
         threads.append(entry)
     if not threads:
@@ -135,11 +176,44 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
     commit = _text(feedback.get("commit"))
     return {
         "state": feedback.get("state") if isinstance(feedback.get("state"), str) else "",
+        "round": feedback.get("round"),
         "commit": commit[:7],
         "branch": _text(meta.get("branch")),
         "verification": _text(feedback.get("verification")),
         "threads": threads,
     }
+
+
+@contextlib.contextmanager
+def edit_lock(run_dir: Any) -> Any:
+    """Held for a moment, to change a draft or to start posting."""
+    with open(os.path.join(run_dir, EDIT_LOCK_FILE), "a+") as gate:
+        fcntl.flock(gate.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def posting_lock(run_dir: Any, card: str | None = None) -> Any:
+    """Held while orc-pr-replies posts, naming the one `card` it posts, or
+    nothing when it posts them all. Raises BlockingIOError when taken."""
+    with open(os.path.join(run_dir, LOCK_FILE), "a+") as lock:
+        with edit_lock(run_dir):
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.truncate(0)
+            lock.write(card or "")
+            lock.flush()
+        yield
+
+
+def _is_posting(run_dir: str, card: str) -> bool:
+    """Whether a post under way may be sending `card`. Call under edit_lock."""
+    with open(os.path.join(run_dir, LOCK_FILE), "a+") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.seek(0)
+            return lock.read() in ("", card)
+    return False
 
 
 def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
@@ -152,25 +226,21 @@ def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
     if len(body) > REPLY_MAX_CHARS:
         return 400, "A reply cannot be longer than %d characters." % REPLY_MAX_CHARS
     path = os.path.join(run_dir, REPLIES_FILE)
-    with contextlib.ExitStack() as stack:
-        # orc-pr-replies holds this lock while it posts, and records each post
-        # in meta.json as it lands. Reading both under the lock means a draft
-        # never changes after its text went to GitHub.
-        lock = stack.enter_context(open(os.path.join(run_dir, LOCK_FILE), "a+"))
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with edit_lock(run_dir):
+        # orc-pr-replies names the card it posts, and records each post in
+        # meta.json as it lands, so a draft never changes after its text went
+        # to GitHub, and the others still save meanwhile.
+        if _is_posting(run_dir, card):
             return 409, "The replies are being posted."
         meta = _read_json(os.path.join(run_dir, "meta.json")) or {}
         feedback = meta.get("prFeedback")
         plan = _read_json(path)
         if plan is None or not _round_open(feedback):
             return 409, "This round's replies are already posted."
-        reply = next((reply for reply in plan.get("replies") or []
-                      if isinstance(reply, dict) and card_id(reply.get("card")) == card), None)
+        reply = _reply(plan, card)
         if reply is None:
             return 404, "No draft reply for card %s." % card
-        if _posted(feedback, reply) is not None:
+        if posted_entry(feedback, reply) is not None:
             return 409, "This reply is already posted."
         reply["body"] = body.strip()
         fd, temp_name = tempfile.mkstemp(
@@ -188,19 +258,21 @@ def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
     return 200, None
 
 
-def inject(run_dir: str, meta: dict[str, Any], save_url: str,
+def inject(run_dir: str, meta: dict[str, Any], save_url: str, post_url: str = "",
            push_both: bool = True,
            review_request: dict[str, Any] | None = None,
            push_label: str = "Push comments & commits") -> bytes | None:
     """`push_both` says the round's push button also posts its replies
     (Settings' Push to a PR), and `push_label` is that button's name;
     otherwise they wait for Push comments.
+    `save_url` takes a draft's edit and `post_url` posts one reply.
     `review_request` is the reviewer's Request review button
     (zerohands_review.request_model), or None to leave it out."""
     data = model(run_dir, meta)
     if data is None:
         return None
     data["saveUrl"] = save_url
+    data["postUrl"] = post_url
     data["reviewRequest"] = review_request
     data["postLabel"] = (push_label
                          if data["state"] == "awaiting-push" and push_both
@@ -278,6 +350,10 @@ THREAD_CSS = rb"""
   .prt-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 12px;
     border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-strong); }
   .prt-save { margin-left: auto; }
+  .prt-foot:has(.prt-post) > .prt-save { margin-left: 0; }
+  .prt-foot:has(.prt-post) { align-items: center; }
+  .prt-foot:has(.prt-post) > :first-child { flex-grow: 1; }
+  .prp-btn.prt-post { min-height: 28px; margin-left: auto; padding: 6px 11px; font-size: 12.5px; }
   .prt-save.prt-error { color: var(--red-text); }
   .prt-push { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
     background: var(--panel); }
@@ -293,7 +369,7 @@ THREAD_CSS = rb"""
   .prp-btn.prp-primary { background: var(--green); border-color: var(--green); color: var(--bg); }
   .prp-btn.prp-primary:hover:not(:disabled) {
     background: color-mix(in srgb, var(--green) 82%, var(--heading)); }
-  .prp-btn:disabled { opacity: .6; cursor: default; }
+  .prp-btn:disabled, .prp-btn[aria-disabled="true"] { opacity: .6; cursor: default; }
   .prp-btn:focus-visible { outline: 2px solid var(--focus, var(--green)); outline-offset: 2px; }
   .prp-status { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted-strong); }
   .prp-status:empty { display: none; }
@@ -452,20 +528,50 @@ PAGE_INJECT = THREAD_CSS + rb"""
   var STATUS_LABEL = { fixed: 'Fixed', left: 'Left as is', 'follow-up': 'Follow-up run', decision: 'Needs your decision' };
   var postLabel = data.postLabel;
 
+  // Posts go out one at a time, each after the saves before it. A save never
+  // waits for a post, so leaving the page meanwhile loses no edit.
+  var lastSave = Promise.resolve(), lastPost = Promise.resolve();
+  function send(url, body, fallback) {
+    var posts = url === data.postUrl;
+    var sent = Promise.all(posts ? [lastSave, lastPost] : [lastSave]).then(function () {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (payload) {
+        if (!response.ok) throw new Error(payload.error || fallback);
+        return payload;
+      });
+    });
+    var settled = sent.catch(function () {});
+    if (posts) lastPost = settled; else lastSave = settled;
+    return sent;
+  }
+
+  function replyRow() {
+    var out = row('You', 'prt-you');
+    out.meta = el('div', 'prt-meta');
+    out.meta.appendChild(el('strong', '', 'Your reply'));
+    out.bubble.appendChild(out.meta);
+    return out;
+  }
+
+  function postedReply(reply) {
+    var out = replyRow();
+    out.meta.appendChild(el('span', 'prt-badge prt-posted', 'Posted'));
+    if (reply.postedUrl) out.meta.appendChild(external('View on GitHub', reply.postedUrl));
+    out.bubble.appendChild(markdown(reply.body, 'prt-body md'));
+    return out.wrap;
+  }
+
   function draft(thread, where) {
     var reply = thread.reply;
-    var out = row('You', 'prt-you');
+    if (reply.posted) return postedReply(reply);
+    var out = replyRow();
     out.wrap.classList.add('prt-draft');
-    var meta = el('div', 'prt-meta');
-    meta.appendChild(el('strong', '', 'Your reply'));
-    out.bubble.appendChild(meta);
-    if (reply.posted) {
-      out.wrap.classList.remove('prt-draft');
-      meta.appendChild(el('span', 'prt-badge prt-posted', 'Posted'));
-      if (reply.postedUrl) meta.appendChild(external('View on GitHub', reply.postedUrl));
-      out.bubble.appendChild(markdown(reply.body, 'prt-body md'));
-      return out.wrap;
-    }
+    var meta = out.meta;
     meta.appendChild(el('span', 'prt-badge prt-pending', 'Pending'));
     var id = 'prt-reply-' + thread.card.replace(/[^A-Za-z0-9_-]/g, '-');
     var label = el('label', 'sr-only', 'Reply to ' + (thread.author || 'the reviewer') + ' on ' + where);
@@ -475,7 +581,9 @@ PAGE_INJECT = THREAD_CSS + rb"""
     field.value = reply.body;
     field.readOnly = !reply.editable;
     var foot = el('div', 'prt-foot');
-    var hint = el('span', '', reply.editable
+    var hint = el('span', '', reply.postable
+      ? postLabel + ' posts every pending reply. Edits save as you type.'
+      : reply.editable
       ? 'Posts when you click ' + postLabel + '. Edits save as you type.'
       : 'Posts when you click ' + postLabel + '.');
     hint.id = id + '-hint';
@@ -508,19 +616,51 @@ PAGE_INJECT = THREAD_CSS + rb"""
       if (body === saved) return;
       if (!body) { say('A reply cannot be empty. The last saved text will post.', true); return; }
       say('Saving\u2026');
-      fetch(data.saveUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ card: thread.card, body: body })
-      }).then(function (response) {
-        return response.json().catch(function () { return {}; }).then(function (payload) {
-          if (!response.ok) throw new Error(payload.error || 'Could not save the reply.');
-          saved = body;
-          if (field.value.trim() === body) say('Saved');
-        });
+      send(data.saveUrl, { card: thread.card, body: body }, 'Could not save the reply.').then(function () {
+        saved = body;
+        if (!posting && field.value.trim() === body) say('Saved');
       }).catch(function (error) {
-        say(error.message || 'Could not save the reply.', true);
+        if (!posting) say(error.message || 'Could not save the reply.', true);
       });
+    }
+    function post() {
+      if (posting) return;
+      clearTimeout(timer);
+      timer = null;
+      var body = field.value.trim();
+      if (!body) { say('A reply cannot be empty.', true); field.focus(); return; }
+      posting = true;
+      field.readOnly = true;
+      // aria-disabled, not disabled, so the button keeps the focus.
+      button.setAttribute('aria-disabled', 'true');
+      button.textContent = 'Posting\u2026';
+      say('');
+      send(data.postUrl, { card: thread.card, round: data.round, body: body }, 'The reply did not post.')
+        .then(function (payload) {
+          var focused = out.wrap.contains(document.activeElement);
+          var posted = postedReply({ body: payload.body || body, postedUrl: payload.postedUrl });
+          out.wrap.replaceWith(posted);
+          announcer.textContent = 'Reply to ' + (thread.author || 'the reviewer') + ' on ' + where + ' posted.';
+          var link = posted.querySelector('.prt-meta a');
+          if (focused && link) link.focus();
+        }).catch(function (error) {
+          posting = false;
+          field.readOnly = false;
+          button.removeAttribute('aria-disabled');
+          button.textContent = 'Post reply';
+          say(error.message || 'The reply did not post.', true);
+        });
+    }
+    var posting = false, button = null;
+    if (reply.postable) {
+      button = el('button', 'prp-btn prt-post', 'Post reply');
+      button.type = 'button';
+      button.setAttribute('aria-describedby', id + '-to');
+      var to = el('span', 'sr-only', 'To ' + (thread.author || 'the reviewer') + ' on ' + where);
+      to.id = id + '-to';
+      button.addEventListener('click', post);
+      foot.appendChild(button);
+      foot.appendChild(to);
     }
     field.addEventListener('input', function () {
       fit();
@@ -534,6 +674,8 @@ PAGE_INJECT = THREAD_CSS + rb"""
   var section = el('section');
   section.id = 'pr-threads';
   section.setAttribute('aria-label', 'Review threads');
+  var announcer = el('p', 'sr-only');
+  announcer.setAttribute('role', 'status');
   data.threads.forEach(function (thread, index) {
     var card = el('article', 'prt');
     var where = thread.path ? thread.path + (thread.line ? ' line ' + thread.line : '') : 'the review';
@@ -599,6 +741,7 @@ PAGE_INJECT = THREAD_CSS + rb"""
   if (data.reviewRequest) section.appendChild(reviewRequest(data.reviewRequest));
 
   host.parentNode.insertBefore(section, host);
+  host.parentNode.insertBefore(announcer, host);
   document.body.classList.add('pr-threads-on');
 })();
 </script>

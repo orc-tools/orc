@@ -116,7 +116,7 @@ def _issuers_match(a: str | None, b: str | None) -> bool:
     return longer == f"{shorter}/" and shorter == _origin(shorter)
 
 
-def _send(request: urllib.request.Request, opener, timeout: float) -> tuple[int, bytes]:
+def send(request: urllib.request.Request, opener, timeout: float) -> tuple[int, bytes]:
     """Send one request and return (status, body) for any HTTP answer; network failures raise OAuthError."""
     _http_url(request.full_url)
     try:
@@ -136,7 +136,7 @@ def _send(request: urllib.request.Request, opener, timeout: float) -> tuple[int,
     return int(getattr(response, "status", None) or response.getcode()), body
 
 
-def _json(body: bytes) -> dict | None:
+def json_object(body: bytes) -> dict | None:
     try:
         value = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -147,12 +147,12 @@ def _json(body: bytes) -> dict | None:
 def _get_metadata(url: str, opener, timeout: float) -> tuple[int, dict | None]:
     request = urllib.request.Request(url, headers={"MCP-Protocol-Version": PROTOCOL_VERSION,
                                                    "Accept": "application/json"})
-    status, body = _send(request, opener, timeout)
-    return status, _json(body) if status == 200 else None
+    status, body = send(request, opener, timeout)
+    return status, json_object(body) if status == 200 else None
 
 
 def _refusal(status: int, body: bytes) -> str:
-    error = _json(body) or {}
+    error = json_object(body) or {}
     code, detail = error.get("error"), error.get("error_description")
     if isinstance(code, str) and code:
         suffix = f" ({detail.strip().rstrip('.')})" if isinstance(detail, str) and detail.strip() else ""
@@ -314,11 +314,11 @@ def register(discovery: dict, *, redirect_uri: str, client_name: str = "Orc", op
         metadata["scope"] = discovery["scope"]
     request = urllib.request.Request(endpoint, data=json.dumps(metadata).encode("utf-8"), method="POST",
                                      headers={"Content-Type": "application/json", "Accept": "application/json"})
-    status, body = _send(request, opener, timeout)
+    status, body = send(request, opener, timeout)
     if status not in (200, 201):
         message = _refusal(status, body).replace("refused the sign-in", "refused to register Orc")
         raise OAuthError(message)
-    info = _json(body) or {}
+    info = json_object(body) or {}
     client_id, secret = info.get("client_id"), info.get("client_secret") or None
     method = info.get("token_endpoint_auth_method") or None
     if not isinstance(client_id, str) or not client_id:
@@ -372,14 +372,14 @@ def _token_request(discovery: dict, client: dict, form: dict, opener, timeout: f
         raise OAuthError(f"Orc cannot use this server's sign-in method ({method}).", sign_in=True)
     request = urllib.request.Request(discovery["tokenEndpoint"], method="POST", headers=headers,
                                      data=urllib.parse.urlencode(form).encode("ascii"))
-    return _send(request, opener, timeout)
+    return send(request, opener, timeout)
 
 
 def _tokens(body: bytes, now: float | None, token_types=("bearer",), *, sign_in: bool = False) -> dict:
     """The tokens in a token endpoint's answer. ``token_types`` are the lowercased types the caller
     sends as a Bearer token: Slack's user tokens say "user". A 200 with ``ok: false``, Slack's way of
     refusing, is a refusal."""
-    data = _json(body) or {}
+    data = json_object(body) or {}
     if data.get("ok") is False:
         raise OAuthError(_refusal(200, body), sign_in=sign_in and data.get("error") in AUTH_REFUSALS)
     access, token_type = data.get("access_token"), data.get("token_type", "Bearer")

@@ -9,11 +9,16 @@ const storeyMax = 132, frontMax = 96, frontMin = 54;
 // How far each part of the page reaches past its own box: the composer's brick
 // frame on all sides, and the legs under the tray.
 const pageParts = [
-  ['.nc-title', { side: 0, above: 0, below: 0 }],
+  ['.nc-title, .qa-home-box', { side: 0, above: 0, below: 0 }],
   ['.newconv-prompt', { side: 28, above: 44, below: 44 }],
-  ['.nc-tray', { side: 0, above: 0, below: 15 }],
-  ['.nc-design, .qa-home-box', { side: 0, above: 0, below: 0 }],
+  ['.nc-tray', { side: 0, above: 0, below: trayLegHeight }],
 ];
+
+// The tray's legs disappear when the composer fills a narrow pane.
+function trayLegHeight(tray) {
+  const legs = getComputedStyle(tray.closest('.nc-startbar'), '::after');
+  return legs.display === 'none' ? 0 : parseFloat(legs.height);
+}
 
 // The parts of the page that stand in front of the wall, in pane pixels with
 // the page scrolled to its top.
@@ -22,15 +27,17 @@ export function pageBlocks(view, frame, scrolled, floorY) {
     const box = el.getBoundingClientRect();
     const top = box.top - frame.top + scrolled;
     if (!box.width || !box.height || top >= floorY) return [];
+    const below = typeof reach.below === 'function' ? reach.below(el) : reach.below;
     return [{ x: box.left - frame.left - reach.side, r: box.right - frame.left + reach.side,
-      y: top - reach.above, b: top + box.height + reach.below }];
+      y: top - reach.above, b: top + box.height + below }];
   }));
 }
 
 // Where little rooms fit in the wall, in the order they open. Everything is in
 // pane pixels. A room is ten studs by seven and stands on whole brick courses,
 // clear of the page and the furniture. `print` is the size of the wall's photo.
-export function roomSlots({ pane, floorY, course, blocks, print }) {
+export function roomSlots(wall, wanted = 0, maxRows = 7) {
+  const { pane, floorY, course, blocks, print } = wall;
   if (!blocks.length) return [];
   const slots = [];
   const bench = { w: roomPhoto.bench.width * print, h: roomPhoto.bench.height * print };
@@ -48,7 +55,7 @@ export function roomSlots({ pane, floorY, course, blocks, print }) {
   // beside the composer and alternate storeys, like the bond of the wall.
   const page = { x: Math.min(...blocks.map(block => block.x)), r: Math.max(...blocks.map(block => block.r)) };
   const side = Math.min(page.x, pane.w - page.r);
-  const rows = [7, 6, 5, 4].find(n => n * course <= storeyMax && n * course * aspect <= side - 2 * paneEdge) || 0;
+  const rows = [7, 6, 5, 4].find(n => n <= maxRows && n * course <= storeyMax && n * course * aspect <= side - 2 * paneEdge) || 0;
   const width = rows * course * aspect, gap = Math.max(28, width * .3);
   const columns = rows ? Math.max(1, Math.floor((side - paneEdge) / (width + gap))) : 0;
   const aboveArt = Math.ceil(Math.max(bench.h, shelves.h) / course + .5);
@@ -87,6 +94,12 @@ export function roomSlots({ pane, floorY, course, blocks, print }) {
       slots.push({ ...room, key: 'F' + i,
         rank: 1.2 + (Math.abs(off) / pitch - .5) * 3 + (off > 0 ? .5 : 0) });
     }
+  }
+  // A shorter wall can fit another storey with smaller rooms. Keep the
+  // largest size that seats the crew, down to the same four-course minimum.
+  if (slots.length < wanted && rows > 4) {
+    const smaller = roomSlots(wall, wanted, rows - 1);
+    if (smaller.length > slots.length) return smaller;
   }
   return slots.sort((a, b) => a.rank - b.rank);
 }
@@ -193,7 +206,7 @@ export function wallRooms(horizon) {
     frame(wall, crew, animate) {
       const wanted = roomsFor(crew);
       if (!wanted && !rooms.size) return;
-      const slots = roomSlots(wall);
+      const slots = roomSlots(wall, wanted);
       layer.style.setProperty('--nook-px', (1 / wall.zoom).toFixed(4) + 'px');
       const showing = new Set(slots.slice(0, wanted).map(slot => slot.key));
       for (const room of [...rooms.values()]) turn(room, !showing.has(room.key), animate);

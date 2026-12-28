@@ -1,7 +1,7 @@
 """Read a Cloudflare account's Workers and their Git builds.
 
 Matches a local project to its Worker, and follows the build of one commit.
-Shared by the Cloudflare plugin and any other deploy tracker; the caller
+Shared by the Cloudflare account and any other deploy tracker; the caller
 supplies the token, and nothing here stores one.
 """
 
@@ -14,7 +14,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -25,13 +24,13 @@ import urllib.request
 
 import deploy_branches
 import live_check
+import repo_state
 
 CF_API = "https://api.cloudflare.com/client/v4"
 CACHE_TTL_SECONDS = 24 * 60 * 60
 ERROR_TTL_SECONDS = 15 * 60
 ACCOUNT_CACHE_SECONDS = 10 * 60
 REQUEST_TIMEOUT = 15
-GIT_TIMEOUT = 10
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 WRANGLER_FILES = ("wrangler.toml", "wrangler.jsonc", "wrangler.json")
 SKIP_SUBDIRS = frozenset({
@@ -87,16 +86,7 @@ def parse_github_slug(remote_url: str | None) -> str | None:
 
 
 def github_slug(repo: str | Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo), "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=GIT_TIMEOUT, env=clean_env(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return parse_github_slug(result.stdout)
+    return parse_github_slug(repo_state.origin_url(repo))
 
 
 def strip_jsonc(text: str) -> str:
@@ -190,17 +180,36 @@ def _extract_routes(data: dict) -> list[str]:
     return routes
 
 
+def missing_databases(data):
+    """Production D1 bindings need a database ID. A preview ID won't work here."""
+    rows = data.get("d1_databases", [])
+    if not isinstance(rows, list):
+        return ["D1"]
+    missing = []
+    for row in rows:
+        row = row if isinstance(row, dict) else {}
+        value = row.get("database_id")
+        if (not isinstance(value, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}", value)
+                or not value.strip("0-")):
+            binding = row.get("binding")
+            missing.append(binding if isinstance(binding, str) and re.fullmatch(r"\w{1,64}", binding) else "D1")
+    return missing
+
+
+def decode_wrangler(path: Path, text: str) -> dict:
+    try:
+        data = tomllib.loads(text) if path.suffix == ".toml" else json.loads(strip_jsonc(text))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def parse_wrangler(path: Path) -> dict | None:
     try:
         stat = path.stat()
-        text = path.read_text(encoding="utf-8")
-        if path.suffix == ".toml":
-            data = tomllib.loads(text)
-        else:
-            data = json.loads(strip_jsonc(text))
-    except (OSError, ValueError, tomllib.TOMLDecodeError):
-        return None
-    if not isinstance(data, dict):
+        data = decode_wrangler(path, path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -209,10 +218,12 @@ def parse_wrangler(path: Path) -> dict | None:
     preview_urls = data.get("preview_urls")
     return {
         "name": name.strip(),
+        "accountId": data["account_id"].strip() if isinstance(data.get("account_id"), str) else "",
         "routes": _extract_routes(data),
         "workersDev": True if workers_dev is None else bool(workers_dev),
         "previewUrls": bool(preview_urls),
         "buildCommand": bool(isinstance(data.get("build"), dict) and data["build"].get("command")),
+        "missingDatabases": missing_databases(data),
         "path": str(path),
         "mtime": int(stat.st_mtime),
     }

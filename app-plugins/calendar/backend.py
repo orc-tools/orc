@@ -9,9 +9,30 @@ import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import connect_files
 import keychain_secrets
 import windows_host
 from . import calendar_source
+
+
+def _merge_slots(base, local, remote):
+    base_s = (base or {}).get('slots') or {}
+    local_s = (local or {}).get('slots') or {}
+    remote_s = (remote or {}).get('slots') or {}
+    merged = {}
+    for slot in sorted({*local_s, *remote_s}, key=lambda s: int(s)):
+        lv, rv, bv = local_s.get(slot), remote_s.get(slot), base_s.get(slot)
+        if lv == rv:
+            val = lv
+        elif lv == bv:
+            val = rv
+        elif rv == bv:
+            val = lv
+        else:
+            val = lv or rv
+        if val:
+            merged[slot] = val
+    return {'slots': merged}
 
 MEETINGS = '/api/calendar/meetings'
 # How long the Vaults page reuses a calendar read.
@@ -64,10 +85,60 @@ class Service:
             read_secret=context.get('read_secret', keychain_secrets.read),
             save_secret=self.save, delete_secret=self.delete,
             list_names=lambda: [entry['name'] for entry in keychain_secrets.saved(self.config)],
-            store=self.config / 'calendar-cache', is_enabled=context['is_enabled'])
+            store=self.config / 'calendar-cache', is_enabled=context['is_enabled'],
+            encryption_key=self._encryption_key)
         # What the Vaults page last read, by window: its list is asked every
         # few seconds during a build, and each read asks the Keychain.
         self._board_reads = {}
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.register('calendar', self)
+
+    def _encryption_key(self):
+        getter = self.context.get('encryption_key')
+        return getter() if callable(getter) else None
+
+    def _plugin_files(self):
+        getter = self.context.get('plugin_files')
+        return getter() if callable(getter) else None
+
+    def _notify_sync(self):
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.notify_changed('calendar')
+
+    def sync(self, client, state, _base_dir):
+        def read_local():
+            saved = self.source._saved()
+            if not saved:
+                return {'slots': {}} if state.get('revision') else None
+            return {'slots': {str(slot): url for slot, url in saved}}
+
+        def write_local(doc):
+            slots = (doc or {}).get('slots') or {}
+            wanted = {}
+            for raw_slot, url in slots.items():
+                try:
+                    slot = int(raw_slot)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= slot <= calendar_source.MAX_CALENDARS and isinstance(url, str) and url.strip():
+                    wanted[slot] = calendar_source.normalize_url(url)
+            current = dict(self.source._saved())
+            for slot, url in wanted.items():
+                if current.get(slot) != url:
+                    self.save(calendar_source.slot_name(slot), url)
+            for slot in set(current) - set(wanted):
+                self.delete(calendar_source.slot_name(slot))
+            self._board_reads.clear()
+
+        return connect_files.sync_json_doc(
+            client, 'feeds.json',
+            read_local=read_local,
+            write_local=write_local,
+            merge_fn=_merge_slots,
+            state=state,
+        )
 
     def save(self, name, value):
         self._board_reads.clear()
@@ -118,6 +189,9 @@ class Service:
         start = calendar_source.parse_instant((query.get('from') or [''])[0])
         end = calendar_source.parse_instant((query.get('to') or [''])[0])
         payload = self.source.events(start, end)
+        for event in payload['events']:
+            # The view says how many were invited, not who.
+            event.pop('guests', None)
         local = handler._secret_entry_local()
         payload['canConnect'] = local
         payload['granola'] = local and calendar_source.granola_installed()
@@ -133,14 +207,44 @@ class Service:
         """The day's meetings with their titles, guests and descriptions, for
         Orc's own use on this Mac, such as a vault page that preps for them.
         None while no calendar can be read here. No route serves this."""
-        if not self.context['is_enabled']() or not self.context.get('allow_network', False):
+        return self._detailed(*self.source.meeting_window())
+
+    def today(self):
+        """The same for all of today, midnight to midnight, for an automation
+        that writes about it. It waits for a calendar's newest copy, and
+        raises why when one can't be read at all: its meetings would be missing."""
+        return self._detailed(*calendar_source.local_day(self.source.now(), self.zone), fresh=True)
+
+    def whole_days(self):
+        """Today's entries that last all day, such as a turn on a rota, which
+        `today` leaves out. The same newest copy, and the same error without one."""
+        now = self.source.now()
+        found = self._events(*calendar_source.local_day(now, self.zone), fresh=True)
+        # These are dates with no time zone, and the day an entry ends on is not one of its own.
+        day = now.astimezone(self.zone).date().isoformat()
+        return found and [event for event in found[0] if event['allDay'] and event['start'] <= day < event['end']]
+
+    def _detailed(self, start, end, fresh=False):
+        found = self._events(start, end, fresh)
+        return found and calendar_source.upcoming(*found)
+
+    def _events(self, start, end, fresh=False):
+        """(events, each calendar's name), or None while no calendar can be read."""
+        if not self._readable():
             return None
-        start, end = self.source.meeting_window()
-        found = self.source.events(start, end)
+        found = self.source.events(start, end, fresh=fresh)
         if not found['connected']:
             return None
-        names = {calendar['id']: calendar['name'] for calendar in found.get('calendars', [])}
-        return calendar_source.upcoming(found['events'], names)
+        names = {}
+        for calendar in found['calendars']:
+            if fresh and not calendar['fetchedAt']:
+                raise calendar_source.CalendarError(calendar['error'])
+            names[calendar['id']] = calendar['name']
+        return found['events'], names
+
+    def connected(self):
+        """Whether an automation could read a calendar. This asks the Keychain, so not on every poll."""
+        return self._readable() and self.source.connected()
 
     # --- the Vaults page ----------------------------------------------------
 
@@ -201,9 +305,12 @@ class Service:
 
     def post(self, handler, path, data):
         if path.endswith('/connect'):
-            return {'ok': True, 'id': self.source.connect(data.get('url'))}
+            result = {'ok': True, 'id': self.source.connect(data.get('url'))}
+            self._notify_sync()
+            return result
         if path.endswith('/disconnect'):
             self.source.disconnect(data.get('id'))
+            self._notify_sync()
             return {'ok': True}
         for link in calendar_source.meeting_links(data):
             if not self.open(link):
@@ -220,6 +327,9 @@ class Service:
         return not opened.returncode
 
     def deactivate(self):
+        pf = self._plugin_files()
+        if pf is not None:
+            pf.unregister('calendar')
         return self.source.stop()
 
 

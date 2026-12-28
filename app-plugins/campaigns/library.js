@@ -1,12 +1,11 @@
 import { LINEAR_MARK_SVG } from '/js/agent-marks.js';
 import { esc } from '/js/core.js';
 import { projectIconHtml } from '/js/filters.js';
-import { chosenView, dueHtml, featuresOf, plural, runsHtml } from './features.js';
+import { chosenView, dueHtml, featuresOf, plural, projectHref, runsHtml } from './features.js';
 
 const LINEAR_ICON = LINEAR_MARK_SVG.replace('<svg ', '<svg class="pj-linear-mark" ');
 
 const paths = {
-  pin: 'm15.5 3 5.5 5.5-3.3 1.2-4.2 4.2v3.5l-1.5 1.5L5 12l1.5-1.5H10l4.2-4.2zM8.5 15.5 3 21',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   list: 'M8 6h12M8 12h12M8 18h12M3 6h.9M3 12h.9M3 18h.9',
   book: 'M5 20.5V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12m-1-4v4M9 7h6',
@@ -24,12 +23,13 @@ const paths = {
   run: 'M12 3a9 9 0 1 0 9 9M16 4l.45.23M19.63 7.25l.2.38M10 8l6 4-6 4Z',
   ship: 'm12 2 10 10-10 10L2 12ZM12 8v5M12 16h.01',
   link: 'm9.5 14.5 5-5M7 11l-1.5 1.5a4.5 4.5 0 1 0 6.4 6.4l1.5-1.5M17 13l1.5-1.5a4.5 4.5 0 1 0-6.4-6.4l-1.5 1.5',
-  bookmark: 'M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4Z',
   edit: 'm4 16 13-13 4 4L8 20l-5 1ZM14 6l4 4',
   calendar: 'M3.5 6.5A1.5 1.5 0 0 1 5 5h14a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 21H5a1.5 1.5 0 0 1-1.5-1.5ZM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2m-8 3h2',
   arrow: 'M4 12h16m-6-6 6 6-6 6',
   plus: 'M12 5v14M5 12h14',
-  list: 'M8 6h12M8 12h12M8 18h12M3 6h.9M3 12h.9M3 18h.9',
+  check: 'm5 12.5 4.5 4.5L19 7.5',
+  close: 'M6 6l12 12M18 6 6 18',
+  search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM16 16l4.5 4.5',
   hide: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.500 6.500-9.500 6.500S2.500 12 2.500 12zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M4 4l16 16',
 };
 
@@ -38,6 +38,10 @@ export function icon(name) {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
+
+// Until a logo is picked, a project whose screens a plugin brings wears the plugin's icon.
+export const logoHtml = row => (row.group && !row.logo
+  ? `<span class="project-icon pp-plugin-icon">${row.group.icon}</span>` : projectIconHtml(row.path, row.name));
 
 // The key keeps a folder's print stable when it moves, is sorted or opens.
 function printIndex(key) {
@@ -94,6 +98,11 @@ export function folder({ key, open, name, sub, caption, attrs = '' }) {
   </li>`;
 }
 
+export function searchBox(id, label, value = '') {
+  return `<label class="cmp-search-box">${icon('search')}<input id="${id}" type="search" value="${esc(value)}"
+    placeholder="${label}…" aria-label="${label}"></label>`;
+}
+
 // The switch between folders and a list.
 export function viewSwitch(view = chosenView()) {
   const button = (value, mark, label) => `<button type="button" data-view="${value}" aria-pressed="${view === value}" aria-label="${label}" title="${label}">${icon(mark)}</button>`;
@@ -105,15 +114,11 @@ export function progress(project) {
   return total ? `${merged || 0} of ${total} merged` : 'No runs yet';
 }
 
-export function repoLabel(project, path) {
-  return project.repoLabels?.[path] || path?.split('/').pop() || 'No repository';
-}
-
 export function repoOptions(paths, selected, label) {
   return paths.map(path => `<option value="${esc(path)}"${path === selected ? ' selected' : ''}>${esc(label(path))}</option>`).join('');
 }
 
-const MORE_ICON = '<svg slot="trigger" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+export const MORE_ICON = '<svg slot="trigger" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
 const SORTS = { recent: 'Recent', name: 'Name', deadline: 'Next deadline' };
 
 function lastRun(row) {
@@ -136,9 +141,9 @@ function projectRow(row) {
   const name = esc(row.name);
   const path = esc(row.path);
   return `<li data-project="${path}">
-    ${projectIconHtml(row.path, row.name)}
-    <div class="pf-title"><button type="button" class="pf-name" data-open-project="${path}">${name}</button>
-      <div class="pf-path">${path}</div></div>
+    ${logoHtml(row)}
+    <a class="pf-title" href="${esc(projectHref(row.path))}" aria-label="${name}" aria-description="${path}">
+      <span class="pf-name">${name}</span><span class="pf-path">${path}</span></a>
     <span class="${row.features ? 'pf-num' : 'pf-quiet'}">${row.features ? plural(row.features, 'feature') : 'No features'}</span>
     <div class="pf-next">${nextDeadline(row)}</div>
     <div class="pf-runs">${runsHtml(row.working, row.needsYou, lastRun(row))}</div>
@@ -150,9 +155,9 @@ function projectMenu(row) {
   const name = esc(row.name);
   const path = esc(row.path);
   return `<orc-menu class="pf-more" size="compact" no-chevron label="Actions for ${name}" trigger-label="Actions for ${name}">${MORE_ICON}
-      <button type="button" role="menuitem" data-open-project="${path}">Open project home</button>
+      <button type="button" role="menuitem" data-open-project="${path}">New run</button>
+      <button type="button" role="menuitem" data-rename-project="${path}">Rename</button>
       <button type="button" role="menuitem" data-hide-project="${path}">${icon('hide')}Hide project</button>
-      <button type="button" role="menuitem" data-project-memory="${path}" data-project-name="${name}">Project memory<span class="pf-quiet">${row.memory ? 'On' : 'Off'}</span></button>
     </orc-menu>`;
 }
 
@@ -161,7 +166,7 @@ function projectFolder(row) {
   return folder({
     key: row.path,
     attrs: ` data-project="${path}"`,
-    open: `button type="button" data-open-project="${path}" title="${path}"`,
+    open: `a href="${esc(projectHref(row.path))}" title="${path}"`,
     name: esc(row.name),
     sub: row.features ? plural(row.features, 'feature') : 'No features',
     caption: `<div class="pf-runs">${runsHtml(row.working, row.needsYou, lastRun(row))}</div>${projectMenu(row)}
@@ -172,15 +177,15 @@ function projectFolder(row) {
 function hiddenRow(row) {
   const state = row.working ? `${row.working} working` : row.needsYou ? plural(row.needsYou, 'needs you', 'need you')
     : lastRun(row).toLowerCase();
-  return `<li>${projectIconHtml(row.path, row.name)}
+  return `<li>${logoHtml(row)}
     <div><span class="pf-name">${esc(row.name)}</span> <span class="pf-path">· ${esc(state)}</span></div>
     <button type="button" class="cmp-btn cmp-btn-compact" data-show-project="${esc(row.path)}" aria-label="Show ${esc(row.name)}">Show</button></li>`;
 }
 
 // Features whose project is no longer in Orc, or that never had one.
-function strays(data) {
+function strays(data, query) {
   const rows = (data.campaigns || []).filter(feature =>
-    !(data.overview || []).some(project => featuresOf([feature], project).length));
+    feature.name.toLowerCase().includes(query) && !(data.overview || []).some(project => featuresOf([feature], project).length));
   if (!rows.length) return '';
   return `<section class="pf-block"><h2>Features without a project</h2>
     <ul class="pf-list pf-strays" role="list">${rows.map(feature => `<li>
@@ -188,12 +193,14 @@ function strays(data) {
       <a class="pf-quiet" href="#campaigns/${encodeURIComponent(feature.slug)}/runs">Choose a project</a></li>`).join('')}</ul></section>`;
 }
 
-// The Projects screen: every repository Orc has run work in, with what is
-// due next and what is still moving in each.
-export function library(data, state) {
+export function libraryResults(data, state) {
   const all = data.overview || [];
-  const shown = all.filter(row => !row.hidden);
-  const hidden = all.filter(row => row.hidden);
+  const query = state.projectSearch.trim().toLowerCase();
+  const matches = !query ? all : all.filter(row => row.name.toLowerCase().includes(query) || row.path.toLowerCase().includes(query));
+  const shown = matches.filter(row => !row.hidden);
+  const hidden = matches.filter(row => row.hidden);
+  const unassigned = strays(data, query);
+  if (query && !matches.length && !unassigned) return '<p class="pj-empty" role="status">No matching projects.</p>';
   if (state.sort === 'name') shown.sort((a, b) => a.name.localeCompare(b.name));
   else if (state.sort === 'deadline') {
     shown.sort((a, b) => (a.nextDeadline?.date || '9').localeCompare(b.nextDeadline?.date || '9'));
@@ -203,22 +210,30 @@ export function library(data, state) {
     : `<ul class="pf-list pf-projects" role="list">
       <li class="pf-list-head" aria-hidden="true"><span></span><span>Project</span><span>Features</span><span>Next deadline</span><span>Runs</span><span></span></li>
       ${shown.map(projectRow).join('')}</ul>`;
-  const body = list || `<p class="pj-empty">${all.length ? 'Every project is hidden.' : 'No projects yet. Add one to start a run in it.'}</p>`;
-  return `<div class="pf-page">
+  const body = list || (query ? '' : `<p class="pj-empty">${all.length ? 'Every project is hidden.' : 'No projects yet. Add one to start a run in it.'}</p>`);
+  return `${body}
+    ${hidden.length ? `<details class="pf-block pf-hidden"${query || state.showHidden ? ' open' : ''}>
+      <summary>${icon('right')}<b>Hidden</b><span class="pf-num">${hidden.length}</span></summary>
+      <ul class="pf-list" role="list">${hidden.map(hiddenRow).join('')}</ul></details>` : ''}
+    ${unassigned}`;
+}
+
+// The Projects screen: every repository Orc has run work in, with what is
+// due next and what is still moving in each.
+export function library(data, state) {
+  return `<div class="pf-page pf-library">
     <header class="pf-head"><h1 id="campaigns-title">Projects</h1>
+      ${searchBox('pj-search', 'Search projects', state.projectSearch)}
       <div class="pf-tools">
         <orc-select size="compact" id="pj-sort" aria-label="Sort projects">
           ${Object.entries(SORTS).map(([key, label]) => `<option value="${key}"${state.sort === key ? ' selected' : ''}>${label}</option>`).join('')}
         </orc-select>
-        ${viewSwitch(view)}
-        <button type="button" class="cmp-btn" data-action="add-project">${icon('plus')}Add project</button>
+        ${viewSwitch()}
+        <button type="button" class="cmp-btn" data-action="add-project" aria-label="Add project">
+          ${icon('plus')}<span>Add<span class="pf-add-noun"> project</span></span></button>
       </div>
     </header>
     <p class="pf-sub">Every repository you have run work in shows up here by itself.</p>
-    ${body}
-    ${hidden.length ? `<details class="pf-block pf-hidden"${state.showHidden ? ' open' : ''}>
-      <summary>${icon('right')}<b>Hidden</b><span class="pf-num">${hidden.length}</span></summary>
-      <ul class="pf-list" role="list">${hidden.map(hiddenRow).join('')}</ul></details>` : ''}
-    ${strays(data)}
+    <div class="pf-results">${libraryResults(data, state)}</div>
   </div>`;
 }

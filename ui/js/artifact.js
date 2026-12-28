@@ -1,14 +1,19 @@
+import { addResultTabs, ASSETS, CHANGES, hasDescription, isResultTab } from './run-results.js';
+import { hasAssets } from './assets-state.js';
+import { PR_PANEL, prPanelSheet } from './pr-panel-state.js';
 // orc-ui: Artifact shell: tabs and version history.
 
 import { chatTabAvailable, mediaKind } from './chat-timeline.js';
-import { refresh, bindRunNavigation, hasRunSnapshot, markRunRead, reflectRunChange, revealDiffPanel } from './panel-navigation.js';
+import { refresh, bindRunNavigation, hasRunSnapshot, markRunRead, reflectRunChange, revealDiffPanel, closeSidePanelSheet } from './panel-navigation.js';
 import { readScroll, saveScroll } from './artifact-load.js';
 import { loadFile } from './artifact-content.js';
+import { requestControlSection } from './control.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
 import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
 import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene, syncSettledRuns } from './filters.js';
 import { showToast } from './toast.js';
+import { batchNextLink } from './sidebar-batches.js';
 import { dismissSidebarEvent } from './sidebar-edge-cue.js';
 import { renderCodexQuestions } from './pending-questions.js';
 import { TERMINAL_ICON, handPlanPageOver, isTerminalOpen, mcpMounted, openAnswerMode, openRunAsset, planPageMounted, reviewTabMounted, syncAnswerCard, syncAnswerMode, unmountMcp, unmountPlanPage, unmountReviewTab, updateEvalsPage, updateMcpRun, updatePlanPage, updateReviewTab } from './secondary-screens.js';
@@ -25,7 +30,7 @@ import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
 import { isMainTab, mainTabsFor, unmountMainTab, updateMainTab, watchMainTabs } from './plugin-main-tabs.js';
 import { PR_COMMENTS_TAB, REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
 import { planPageShows } from './plan-page-state.js';
-import { docPlace, pullRequestQa, QA_KEY, qaTabAvailable, qaAvailable, qaBrowserEnabled, runDocs } from './qa-launch.js';
+import { docPlace, pullRequestQa, QA_KEY, qaTabAvailable, qaBrowserEnabled, runDocs } from './qa-launch.js';
 import { renderEmptyStateSlot, renderThemeTabBar } from './theme-components.js';
 import { hintedLabel, shortcutHint } from './shortcuts.js';
 
@@ -155,7 +160,7 @@ function lifecycleTabs(meta, tabs, chat) {
     return tabs.filter(tab => tab.key === PLANNING_TAB).map(tab => (meta.designMode ? { ...tab, label: 'Design' } : tab));
   }
   if (meta.lifecycleVersion === 4) {
-    // The Pull request panel replaced the Ship page, whatever the run's status.
+    // The side panel's Pull request replaces the Ship page, whatever the run's status.
     const allowed = new Set([
       'clarification/clarification.html', 'plan.html', 'build-summary.md',
       'docs/feature.md', 'pr-comments.html',
@@ -184,14 +189,16 @@ function lifecycleTabs(meta, tabs, chat) {
 // The title keeps clear of the run tools in the header's corner, which are as
 // wide as their buttons and the side panel button's label make them, and on a
 // phone on its side of the tabs beside them too. With the side panel open a
-// cut title shows itself whole on hover. Each render replaces the title and
-// may replace the tools, so watch the new nodes.
+// cut title shows itself whole on hover. Compare the markup we sent, not the
+// DOM the tooltip and Branch counts decorate, or polls replace focused links.
+let lastTitleHtml, lastLinksHtml;
 const runTitleRoom = typeof ResizeObserver === 'function' ? new ResizeObserver(fitRunTitle) : null;
 function fitRunTitle() {
   const tools = $('links').querySelector('.run-tools');
   const shell = $('head').parentElement;
   if (tools?.offsetWidth) shell.style.setProperty('--run-tools-width', `${Math.ceil(tools.getBoundingClientRect().width)}px`);
-  shell.style.setProperty('--run-tabs-width', `${Math.ceil($('tabs').getBoundingClientRect().width)}px`);
+  // Turns and Share take room beside the tabs in the landscape header.
+  shell.style.setProperty('--run-tabs-width', `${Math.ceil($('tabbar').getBoundingClientRect().width)}px`);
   const text = $('title').querySelector('.run-title-text');
   if (text) text.title = text.scrollWidth > text.clientWidth ? text.textContent : '';
 }
@@ -199,6 +206,7 @@ function fitRunTitle() {
 export function setRunTitleText(title) {
   const text = $('title')?.querySelector('.run-title-text');
   if (!text) return;
+  lastTitleHtml = null;
   text.textContent = title;
   fitRunTitle();
 }
@@ -206,7 +214,7 @@ function watchRunTitleRoom() {
   fitRunTitle();
   if (!runTitleRoom) return;
   runTitleRoom.disconnect();
-  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabs')]) {
+  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabbar')]) {
     if (node) runTitleRoom.observe(node);
   }
 }
@@ -214,11 +222,6 @@ function watchRunTitleRoom() {
 // Leave the node alone when a poll repaints the same markup.
 export function paintHtml(node, html) {
   if (node.innerHTML !== html) node.innerHTML = html;
-}
-
-// Kept as an extraction boundary for the standalone progress-contract tests.
-function copyChip(value, display, icon, label) {
-  return `<orc-copy-button variant="ghost" size="compact" value="${esc(value)}" aria-label="Copy ${esc(label)}">${icon} ${esc(display)}</orc-copy-button>`;
 }
 
 // The server names these only at an open gate whose session has gone idle:
@@ -444,16 +447,17 @@ export function openRun(id, file, opts) {
           $('empty').textContent = 'Select a run';
         }
       });
+    } else {
+      showToast('Couldn’t find this run on this computer. Check the link and try again.');
     }
     return;
   }
   const parent = reviewParent(run);
   if (parent && (!file || file === REVIEW_RECAP_PAGE || file === 'review/recap.mdx')) {
     selectReview(parent.id, run.id);
-    const parentTab = chatTabAvailable(parent) ? CHAT_KEY : null;
+    const parentTab = '__reviews__';
     history.replaceState(null, '', `#${encodeURIComponent(parent.id)}${parentTab ? `/${parentTab}` : ''}`);
     openRun(parent.id, parentTab, opts);
-    revealDiffPanel('review');
     return;
   }
   const focus = captureFocus();
@@ -481,9 +485,13 @@ export function openRun(id, file, opts) {
   const { header, badges } = presentRun({ ...run, meta });
   const answered = badges.answered;
   // decisions.md/.log lost their tab — links minted back then (chat logs, skill
-  // docs) land on Run Control, where the trail now lives, instead of silently
-  // falling through to the run's default tab.
-  if (DECISION_FILES.includes(file)) file = CONTROL_KEY;
+  // docs) land on the Decisions row of Run settings, where the trail now lives,
+  // instead of silently falling through to the run's default tab.
+  const decisionsLink = DECISION_FILES.includes(file);
+  if (decisionsLink) {
+    file = CONTROL_KEY;
+    requestControlSection(id, 'decisions');
+  }
   const archivedBriefLink = file === 'grilling.html';
   if (archivedBriefLink) file = paths.includes('grilling.mdx') ? 'grilling.mdx' : null;
   // Clarification links in chat replies and notifications land in Answer mode.
@@ -509,24 +517,24 @@ export function openRun(id, file, opts) {
     if (launch) window.orcShowGameActions(run, launch);
     else showToast('This game scene is no longer available on the host.');
   }
-  if (file === '__game_assets__') { file = null; revealDiffPanel('assets'); }
+  if (file === '__game_assets__') file = ASSETS;
   const diffLink = file === 'diff.patch';
-  if (diffLink) { file = null; revealDiffPanel(); }
-  // PR bodies moved the same way, to the panel's Pull request view.
-  const prBodyLink = file === 'pr-body.md' || PR_BODY_RE.test(file || '')
+  if (diffLink) file = null;
+  // The pull request reads in the side panel, beside Chat. A link to one of
+  // several descriptions scrolls the panel to it.
+  if (file === CHANGES && !hasDescription(run) && hasAssets(run)) file = ASSETS;
+  const prPanelLink = file === PR_PANEL;
+  const prBodyLink = prPanelLink || file === CHANGES || file === 'pr-body.md' || PR_BODY_RE.test(file || '')
     || (meta.lifecycleVersion === 4 && file === 'ship/ship.html');
-  if (prBodyLink) { file = null; revealDiffPanel('pr'); }
-  // A review's recap moved to the panel's Review view, beside its Chat.
+  const group = PR_BODY_RE.test(file || '') ? file : null;
+  const recap = meta.route === 'local-review';
+  if (prBodyLink) file = recap ? '__recap__' : null;
   const recapLink = meta.route === 'local-review' && chatTabAvailable(run)
     && (file === REVIEW_RECAP_PAGE || file === 'review/recap.mdx');
-  if (recapLink) { file = CHAT_KEY; revealDiffPanel('pr'); }
+  if (recapLink) file = '__recap__';
   const evalsLink = meta.route === 'evals' && file === '__evals__';
   if (evalsLink) file = EVALS_REPORT;
-  // A link to the answer opens the panel's Answer tab beside the Chat.
-  if (answered && file === 'answer.md' && chatTabAvailable(run)) {
-    file = null;
-    revealDiffPanel('answer');
-  }
+  if (answered && file === 'answer.md' && chatTabAvailable(run)) file = '__answer__';
   // Direct hash link to a video file opens the in-window full-screen viewer.
   const videoLink = file && mediaKind(file) === 'video' ? file : null;
   if (videoLink) {
@@ -534,16 +542,8 @@ export function openRun(id, file, opts) {
     openRunAsset(run, videoLink, { play: true });
     history.replaceState(null, '', `#${encodeURIComponent(id)}`);
   }
-  // The living diagram and the tech doc have no tab of their own; a link to
-  // either opens the panel's view.
-  if (file === 'diagram.md' && paths.includes('diagram.md')) {
-    file = null;
-    revealDiffPanel('diagram');
-  }
-  if (file === 'docs/tech-doc.md' && paths.includes('docs/tech-doc.md')) {
-    file = null;
-    revealDiffPanel('techdoc');
-  }
+  if (file === 'diagram.md' && paths.includes(file)) file = '__diagram__';
+  if (file === 'docs/tech-doc.md' && paths.includes(file)) file = '__techdoc__';
   const releaseBadge = !meta.releaseVersion ? '' : meta.releaseInSettings
     ? ` <a class="settings-version" href="#changelog" aria-label="View release ${esc(meta.releaseVersion)} in changelog">${esc(meta.releaseVersion)}</a>`
     : ` <span class="settings-version" aria-label="Release ${esc(meta.releaseVersion)}">${esc(meta.releaseVersion)}</span>`;
@@ -561,13 +561,13 @@ export function openRun(id, file, opts) {
     + (serversTag ? ` ${serversTag}` : '')
     + releaseBadge
     + (deliveryTag ? ` ${deliveryTag}` : '');
-  const titleChanged = $('title').innerHTML !== titleHtml;
-  if (titleChanged) $('title').innerHTML = titleHtml;
+  const titleChanged = lastTitleHtml !== titleHtml;
+  if (titleChanged) $('title').innerHTML = lastTitleHtml = titleHtml;
   $('title').title = run.id;
   // Keep the header as a compact launch strip. Metadata and lifecycle
   // controls remain directly reachable from the selected run's settings cog.
   const links = [];
-  // Servers and QA go FIRST, then a headless turn's outcome and background
+  // Servers go first, then a headless turn's outcome and background
   // tasks, then the badge pills (source link, PRs, linked runs). Anything new
   // goes after those.
   // Frozen repository delivery is authoritative when present. The flattened
@@ -585,12 +585,8 @@ export function openRun(id, file, opts) {
   const meetingChip = meeting
     ? `<a href="#calendar" class="flashcard-meeting-chip" data-calendar-meeting="${esc(meeting.key)}" title="Show in Calendar">${esc([meeting.title, flashcardWhen(meeting, { short: true })].filter(Boolean).join(' · '))}</a>`
     : '';
-  // Servers always lead the row, with QA (or the run's HTML documents) beside
-  // them; the badge pills follow.
   if (!answered) links.push(...appChipsHtml(run));
-  // A run that only made HTML documents, a plan run with standalone HTML
-  // pages, or an answered question with HTML artefacts in media/ offers them
-  // in place of QA.
+  // An answer about a PR can still link to a different run's review.
   const docs = runDocs(run);
   if (docs.length) {
     if (docPlace(run) === 'run') {
@@ -598,15 +594,7 @@ export function openRun(id, file, opts) {
     } else {
       links.push(...docs.map(path => `<button type="button" class="qa-chip doc-chip" data-run-id="${esc(id)}" data-open-doc="${esc(path)}" title="Open ${esc(path)} in your default browser">Open ${esc(path.split('/').pop())} ↗</button>`));
     }
-  } else if (!answered && qaAvailable(run)) {
-    // qa-launch.js opens QA in Orc (or its own window remotely); the href is where it lives.
-    const retained = window.orcQaHost?.session?.();
-    const isResume = retained && retained.runId === id && !window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW;
-    const stepMeta = isResume && retained.stepNumber && retained.total ? ` <span class="qa-chip-step">· Step ${esc(String(retained.stepNumber))} of ${esc(String(retained.total))}</span>` : '';
-    const label = isResume ? `Resume QA${stepMeta}` : `QA${qaTabAvailable(run) ? ' browser' : ''}`;
-    const title = isResume ? 'Resume the open QA session' : (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW ? 'Walk through the QA steps in Orc' : 'Walk through the QA steps in their own window');
-    links.push(`<a class="qa-chip${isResume ? ' is-resume' : ''}" data-qa-run-id="${esc(id)}" href="/qa/${encodeURIComponent(id)}" title="${title}">${QA_ICON}${label}</a>`);
-  } else {
+  } else if (answered || !qaTabAvailable(run)) {
     const prQa = pullRequestQa(run, runs);
     if (prQa) links.push(`<a class="qa-chip" href="${esc(prQa.href)}" title="${esc(prQa.title)}">${QA_ICON}QA</a>`);
   }
@@ -625,6 +613,9 @@ export function openRun(id, file, opts) {
     const { url, name, agent } = meta.threadLink;
     const label = `${harnessMark(agent)?.[0] || 'Agent'} thread`;
     links.push(`<a class="harness-thread" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name || label)}" title="${esc(name || label)}">${harnessMark(agent)?.[1] || ''}${esc(label)}</a>`);
+  }
+  if (meta.ampThread?.id) {
+    links.push(`<a class="harness-thread" href="#amp-thread/${encodeURIComponent(meta.ampThread.id)}">${harnessMark('amp')?.[1] || ''}Amp thread</a>`);
   }
   // An answered review keeps the PR it reviewed; its Slack and Notion stay hidden.
   for (const url of prUrls) {
@@ -657,10 +648,9 @@ export function openRun(id, file, opts) {
     links.push(`<a class="slack-review" data-state="${esc(post.state)}" href="${esc(post.permalink)}" target="_blank" rel="noopener" aria-label="${esc(name)}" title="${esc(name)}">${SLACK_MARK_SVG}${esc(label)}${mark ? ` ${mark}` : ''}</a>`);
   }
   if (!answered && meta.notionUrl) links.push(`<a href="${esc(meta.notionUrl)}" target="_blank">Notion doc ↗</a>`);
+  links.unshift(batchNextLink(id));
   links.push(...runLinkBadges(run));
   if (!answered) links.push(runGroupLineHtml(id, meta));
-  // An answered question reads in its Chat, with the answer itself in the
-  // side panel's Answer tab. A run with no conversation to read keeps it here.
   const chat = chatTabAvailable(run);
   const tabs = answered
     ? (chat ? [] : tabsFor(run).filter(tab => tab.key === 'answer.md'))
@@ -681,7 +671,7 @@ export function openRun(id, file, opts) {
     || Boolean(run.tasks?.length || run.subagents?.length)
   );
   const factory = isSwarm;
-  if (chat) tabs.unshift({ key: CHAT_KEY, label: 'Chat' }, ...(factory ? [{ key: FACTORY_KEY, label: 'Swarm' }] : []));
+  if (chat) tabs.unshift({ key: CHAT_KEY, label: 'Chat' }, ...(factory ? [{ key: FACTORY_KEY, label: 'Agents' }] : []));
   if (mcpTabAvailable(run)) tabs.splice(chat ? (factory ? 2 : 1) : 0, 0, { key: MCP_KEY, label: 'MCP' });
   // A review of a colleague's PR reads as GitHub will show it in Your review,
   // beside Chat, once its drafted comments are walked. Its model loads here
@@ -689,7 +679,8 @@ export function openRun(id, file, opts) {
   if (prDraftFile(run)) loadPrReview(run, () => reflectRunChange(run.id));
   if (reviewTabAvailable(run)) tabs.splice(chat ? 1 : 0, 0, { key: REVIEW_KEY, label: 'Your review' });
   if (qaTabAvailable(run) && !tabs.some(tab => tab.label === 'QA')) tabs.push({ key: QA_KEY, label: 'QA' });
-  if (!answered) tabs.push(...mainTabsFor(run));
+  addResultTabs(run, tabs, chat, file);
+  tabs.push(...mainTabsFor(run));
   // Swapping run from another run's Factory stays in the Factory, where the
   // floor travels to this run's town.
   const factoryHop = bare && !planLanding && factory && !!opts?.fromFactory;
@@ -708,9 +699,8 @@ export function openRun(id, file, opts) {
   links.push(`<a class="control-chip" href="#${encodeURIComponent(id)}/${CONTROL_KEY}" data-key="${CONTROL_KEY}" aria-label="Run settings" title="Run settings"${file === CONTROL_KEY ? ' aria-current="page"' : ''}>${GEAR_ICON}</a>`);
   links.push('</div>');
   const linksHtml = links.join('');
-  const linksChanged = $('links').innerHTML !== linksHtml;
-  if (linksChanged) $('links').innerHTML = linksHtml;
-  syncDiffPanel();
+  const linksChanged = lastLinksHtml !== linksHtml;
+  if (linksChanged) $('links').innerHTML = lastLinksHtml = linksHtml;
   if (titleChanged || linksChanged) watchRunTitleRoom();
   const mergedTarget = meta.mergedIntoBranch || meta.parentBranch || '';
   // Cancelled runs lead with why: the tag beside the title only carries the
@@ -750,8 +740,22 @@ export function openRun(id, file, opts) {
       .some(s => s.path === file || s.sourcePath === file));
     if (owner) tabKey = owner.key;
   }
-  const current = (tabKey === CONTROL_KEY) || (tabKey && tabs.some(t => t.key === tabKey))
+  const current = (tabKey === CONTROL_KEY || tabKey === ASSETS) || (tabKey && tabs.some(t => t.key === tabKey))
     ? tabKey : openingTab(meta, tabs, run.files);
+
+  $('head').toggleAttribute('data-branch', paths.includes('diff.patch'));
+  syncDiffPanel();
+  if (diffLink) revealDiffPanel();
+  if (prBodyLink && !recap) {
+    // The hash drops the link, so later polls pass without one. pr-panel.js
+    // follows it as the descriptions and pictures load.
+    if (group) $('run-pr-body').dataset.destination = group;
+    else delete $('run-pr-body').dataset.destination;
+    // A sheet covers Chat, where a run's news is, so there only a button that
+    // names the pull request opens it.
+    if (prPanelLink || !prPanelSheet?.matches) revealDiffPanel('pr');
+    else closeSidePanelSheet();
+  }
 
   // Keep the shared question nodes outside content before a tab or run replaces them.
   if ((current !== CHAT_KEY || !chatMounted(id)) && $('pending-q').parentElement !== $('content-shell')) {
@@ -824,7 +828,7 @@ export function openRun(id, file, opts) {
   // into the hash so a reload keeps it instead of re-deriving from the (by then
   // advanced) phase, which snapped you to a different artifact (plan -> recap).
   // replaceState adds no history entry and doesn't refire route().
-  if (((bare || !file) && current) || factoryHop || factoryFallback || diffLink || prBodyLink || recapLink || evalsLink || clarificationLink || planningLink || archivedBriefLink || prRoundSwitch) {
+  if (((bare || !file) && current) || factoryHop || factoryFallback || decisionsLink || diffLink || prBodyLink || recapLink || evalsLink || clarificationLink || planningLink || archivedBriefLink || prRoundSwitch) {
     try { history.replaceState(history.state, '', '#' + encodeURIComponent(id) + (current ? '/' + current : '')); } catch {}
   }
   const snaps = (current && (run.versions || {})[current]) || [];
@@ -848,7 +852,7 @@ export function openRun(id, file, opts) {
   } else if (current === QA_KEY && id + '/' + QA_KEY === renderedArtifactKey
       && requestedArtifactKey === renderedArtifactKey && $('content').firstElementChild?.updateQa) {
     $('content').firstElementChild.updateQa(run);
-  } else if (isMainTab(current) && id + '/' + current === requestedArtifactKey && updateMainTab(run, current)) {
+  } else if ((isMainTab(current) || isResultTab(current)) && id + '/' + current === requestedArtifactKey && updateMainTab(run, current)) {
     lastEmptySlotData = null;
   } else if (current === MCP_KEY && id + '/' + MCP_KEY === requestedArtifactKey && mcpMounted(id)) {
     lastEmptySlotData = null;
@@ -924,6 +928,7 @@ export function openRun(id, file, opts) {
 }
 
 let lastRenderedRunTabs = null;
+let paintedTabBar;
 // The tabs the open run's strip shows, as { id, tabs, current }, for the
 // command palette's Open rows.
 export const renderedRunTabs = () => lastRenderedRunTabs;
@@ -938,12 +943,26 @@ function paintRunTabButtons(id, tabs, current) {
       ? '<span class="tab-indicator" data-part="tab-indicator" aria-hidden="true"></span>'
         + '<span class="tab-hover-indicator" data-part="tab-hover-indicator" aria-hidden="true"></span>'
       : '');
-  $('tabs').innerHTML = typeof renderThemeTabBar === 'function'
+  const html = typeof renderThemeTabBar === 'function'
     ? renderThemeTabBar(tabs.map(t => ({ key: t.key, label: t.label, active: t.key === current })), stockTabs)
     : stockTabs;
+  // A plugin notification or poll can paint the same buttons again. Replacing
+  // them drops keyboard focus and can briefly shrink the header, clamping the
+  // panel below it in WebKit. Plugin icons are cloned separately from the HTML.
+  const icons = tabs.map(tab => tab.icon?.outerHTML);
+  if (paintedTabBar?.id === id && paintedTabBar.html === html
+      && icons.every((icon, i) => icon === paintedTabBar.icons[i])) return;
+  paintedTabBar = { id, html, icons };
   const tabList = $('tabs');
+  tabList.innerHTML = html;
   const tabButtons = tabList.querySelectorAll('button');
   tabButtons.forEach(b => {
+    const icon = tabs.find(tab => tab.key === b.dataset.key)?.icon;
+    if (icon instanceof SVGElement) {
+      const copy = icon.cloneNode(true);
+      copy.setAttribute('aria-hidden', 'true');
+      b.prepend(copy);
+    }
     b.onclick = () => { location.hash = encodeURIComponent(id) + '/' + b.dataset.key; };
     b.onfocus = () => moveTabIndicator(b);
     b.onpointerenter = event => {
@@ -1025,6 +1044,9 @@ function artifactTabNeedsReload(prevSize, nextSize, prevMeta, nextMeta, tabKey,
     || prev.mergeConflict?.resolutionPending !== next.mergeConflict?.resolutionPending
     || prev.mergeWaitingOn?.runId !== next.mergeWaitingOn?.runId
     || prev.shipAction !== next.shipAction) return true;
+  // Pushed commits bring each pending reply its Post reply button. A posted
+  // reply changes its own row, so prFeedback.replies stays out of this.
+  if (tabKey === 'pr-comments.html' && prev.prFeedback?.state !== next.prFeedback?.state) return true;
   return renderedSettled !== undefined && settled !== undefined && renderedSettled !== settled;
 }
 // END TESTABLE: artifact reload policy
@@ -1097,6 +1119,14 @@ async function restoreRun(id) {
   return true;
 }
 
+// Blurring the reply box unfolds the phone title between press and release.
+// Keep focus in the draft so the click still lands on the ticket.
+$('title').addEventListener('mousedown', event => {
+  if (event.target.closest('a.linear-ticket') && document.activeElement.closest('.newconv-prompt') && !$('tabs').offsetHeight) {
+    event.preventDefault();
+  }
+});
+
 // markdown/text tabs scroll #content itself; html tabs scroll inside the
 // iframe (saved separately in loadFile), so skip those here.
 $('content').addEventListener('scroll', () => {
@@ -1144,7 +1174,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 export function runGroupLineHtml(id, meta) {
   const group = runGroupOf(meta);
   if (!group || !group.members.some(member => member.runId === id)) return '';
-  const others = group.members.filter(member => member.runId !== id);
+  const others = group.members.filter(member => member.runId !== id && member.state !== 'skipped');
   if (!others.length) return '';
   const byStep = group.plan && group.repos < 2;
   const ownTitle = meta?.title || '';
@@ -1178,17 +1208,3 @@ bindRunNavigation(openRun);
 
 watchMainTabs(() => lastRenderedRunTabs && {
   run: runById(lastRenderedRunTabs.id), tabs: lastRenderedRunTabs.tabs });
-
-document.addEventListener('orc:qa-session-change', () => {
-  const retained = window.orcQaHost?.session?.();
-  for (const chip of $('links')?.querySelectorAll?.('a.qa-chip[data-qa-run-id]') || []) {
-    const id = chip.dataset.qaRunId;
-    const isResume = Boolean(retained && retained.runId === id && !window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW);
-    chip.classList.toggle('is-resume', isResume);
-    chip.title = isResume ? 'Resume the open QA session' : (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW ? 'Walk through the QA steps in Orc' : 'Walk through the QA steps in their own window');
-    const stepMeta = isResume && retained.stepNumber && retained.total ? ` <span class="qa-chip-step">· Step ${esc(String(retained.stepNumber))} of ${esc(String(retained.total))}</span>` : '';
-    const run = runs.find(r => r.id === id);
-    const label = isResume ? `Resume QA${stepMeta}` : `QA${run && qaTabAvailable(run) ? ' browser' : ''}`;
-    chip.innerHTML = `${QA_ICON}${label}`;
-  }
-});

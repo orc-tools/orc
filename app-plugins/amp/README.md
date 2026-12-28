@@ -1,42 +1,152 @@
 # Amp
 
-Amp lives in the bundled **Amp** application plugin (`app-plugins/amp`), so
-everything here needs the Amp plugin enabled in Settings → Plugins. Existing
-installs keep their selection.
-With the plugin off, Orc offers Amp in no picker, setting or toggle, refuses
-an Amp launch, assistant or orchestration with a message that says to enable
-the plugin, and the assistant defaults to Claude. Chat still shows an
-existing Amp run from its gathered `.headless/amp-transcript.jsonl`. The
-plugin also adds an **Amp** card to Settings → Account that shows who the
-Amp CLI is signed in as (`amp account list --json`) and runs `amp login` in a
-Terminal window or `amp logout`, from Orc on the host only.
+Orc shows Amp when the Amp CLI on the host has a signed-in account or an
+`AMP_API_KEY`. Run `amp login` in a terminal to connect for the first time.
+Open **Settings → Account → Amp** on the host to add or switch accounts,
+sign out and control thread visibility. Signing out of the
+last account hides Amp unless the host still has an API key.
 
-**What is left.** While Amp is signed in, or `AMP_API_KEY` is set, the plugin
+A run happens on a computer or on Amp, never half on each. Amp does the
+building and the checks. Orc then writes the pull request here.
+
+## Send a whole run to Amp
+
+Choose **Run on → Amp**, check the model and effort, then **Send to Amp**.
+Codex models also have the **Fast** toggle, which starts the thread with
+`--fast`. Amp bills it at a higher rate. Turning off **Offer Fast mode** in
+Settings → Account & devices → Codex hides it here too. **Use Fast mode by
+default** starts each Codex thread on Amp with Fast selected. You can turn
+it off for one thread before sending.
+Orc checks that Amp matches the configured Git origin, then starts
+one detached thread with `amp -ox`, the prompt and the files you attached.
+Choose **No project** for a standalone task when there’s no GitHub owner
+restriction. Amp keeps working if Orc closes.
+Your local edits stay here.
+
+Orc adds a short note to the prompt, which the thread's screen hides. It asks
+Amp to commit on its own branch, run the checks, push nothing and end with a
+report: the branch, its last commit and each check that passed.
+
+If a send is unconfirmed, check your Amp threads before sending again. Orc
+keeps the draft and never retries automatically.
+
+Amp stays chosen, with its model and effort, across sends and reloads until you
+choose a computer in **Run on**.
+
+## When Amp finishes
+
+On an orb thread started outside Orc, **Ship with Amp** drafts a message asking
+the agent to use its [ship prompt](https://ampcode.com/docs/orbs/shipping).
+Review or edit it, then press **Send**. This may push directly to the base branch.
+Check Amp’s reply for the result. For the exact Changes menu, use **Open in Amp**.
+
+On a project thread sent from Orc, use **Write PR** below. If Amp finished
+without a report, **Request report** drafts a follow-up asking for the commits
+and checks Orc needs. Suggested replies on finished work also open as drafts.
+
+**Archive** asks for confirmation, then hides the finished remote thread in
+Amp and Orc. You can restore it in Amp.
+
+## Bring it back as a pull request
+
+A thread Orc sent says **Running**, then **Ready**, in the run list. Open it and
+press **Write PR**. Orc then:
+
+1. Copies Amp's commits here with `amp sync --apply <thread> --checkout`, inside
+   a throwaway clone, and checks them against the report.
+2. Keeps them under `refs/orc/amp/<thread>` and starts a run in a plain worktree
+   of its own at that commit, with no server or setup, whatever the project's
+   worktree setting. Your checkout and branches do not move.
+3. Has your default agent write the PR body, then stops at Ship, which shows
+   the checks Amp reports. Nothing is pushed until you press Ship.
+
+Ask for fixes in the thread, not in the run. When Amp finishes them the button
+says **Update PR**, and adds the new commits to the same run. Merge conflicts
+are fixed here, as for any run.
+
+Write PR says what is missing when Amp left a failing check, no commits,
+uncommitted files or no report. Threads started outside Orc have no Write PR.
+A merged run takes no more commits: send Amp a new run.
+
+**What is left.** While Amp is signed in, or `AMP_API_KEY` is set, Orc
 adds an Amp row to the usage list at the foot of the sidebar and to **Other
-allowances** in Settings → Account. It reads `amp usage` at most once a minute:
+allowances** in Settings → Account. Automatic checks run at most once every five
+minutes. If Amp reports its hourly limit, Orc pauses checks for that account
+for an hour, including manual refreshes.
 
 - A tier or subscription shows two batteries: **Agent**, then **Orbs**.
 - Amp Free shows one, for the day.
 - Prepaid credits with neither show as an amount, such as "$25.64 left".
-- A failed check keeps the last figures, marked Stale. An enterprise-paid
+- A failed check keeps the last figures, marked Stale with their age. An enterprise-paid
   workspace has no allowance to show.
 
 `amp usage` prints sentences and no JSON, so `amp_usage.py` matches them line by
 line and ignores any it does not know. The formats it knows come from published
-examples. The figures are Amp's own allowance: a turn in Claude Code mode spends
-your linked Claude subscription instead. Settings → Account → Sidebar usage →
+examples. The figures are Amp's own allowance: a thread in Claude Code mode
+spends your linked Claude subscription instead. Settings → Account → Sidebar usage →
 **Show Amp** hides the sidebar row.
 
-The composer's **Run with Amp** cloud toggle chooses execution independently
-of the model picker. Off uses Claude Code or Codex; on keeps the selected model
-and runs it through Amp. Saved Amp choices, tickets and presets
-restore the same model with the cloud toggle on. Cloud setups are labelled **Amp** in eval candidates. A project Amp cannot reach blocks
-launch with a reason instead of silently switching execution.
+**Amp runs** shows unanswered questions and approvals, including rooms
+you started in Amp. **Next question** moves to another room you can answer here and keeps
+your draft and reading position. On a phone, tap the count to switch rooms.
+**New since your last visit** marks the first new reply on this device.
+Opening a room leaves it on the list until Amp confirms the answer.
 
-Amp runs each turn as
-`amp -x --stream-json -m <mode> --dangerously-allow-all
---no-archive-after-execute --no-ide --no-notifications`. Later turns use
-`amp threads continue <T-id>` with the same flags, apart from `--effort`.
+**Pop-ups.** When you are elsewhere in Orc, a pop-up says that an Amp room is
+ready, has a question, needs approval, failed or replied. For finished work, choose
+**Open thread** to review it and write or update the PR. Each stays until you close it or open the room, except a
+plain reply, which goes after ten seconds. The bell lists them all. Orc looks at
+least every minute while its window shows, and every 22 seconds while a room is
+at work. A hidden window catches up when you come back to it. What was already
+finished the first time stays quiet, and so does anything older than a day.
+Turn them off with **Amp is ready or needs you** in Settings → Sounds → Alerts.
+
+**All rooms.** Choose **Amp runs** from the computer menu above the
+sidebar, even with no linked computers. Orc checks the signed-in account’s
+unarchived threads with `amp threads list --json` and looks for live work with
+`amp top --stream-jsonl`. Idle, replied, stopped and failed threads stay
+in **Amp runs** for seven days after their last update. Older ones move to
+**Settled**. They stay searchable and return to the list when work resumes. Use **Show
+more** or search to fetch older pages. Orc runs that use Amp keep their own rows
+in the computer lists. Choose a computer to return to its list.
+
+Orc reads up to eight conversations per refreshed page with `amp threads
+export`, rotating through rooms and rechecking pending questions. A long list
+can take several refreshes. A warning appears if a question cannot be refreshed.
+**Running** changes to **Merging** or **Deploying** when Amp reports
+that step. Questions marked **Needs you** and work **Ready** for a PR stay in
+the list. Choose a suggested answer to a pending question to send it immediately, or type your own
+answer and press **Send reply**. Clear any draft before choosing a suggestion.
+Use **Open in Amp** for protected approvals.
+
+Remote threads accept replies through
+`amp threads continue <id> -ox` on CLIs that support remote continuation.
+This sends a message to the original executor and can start work there.
+Local threads stay read-only.
+If the acknowledgement is lost, check the refreshed conversation before
+retrying. Orc never retries a message on its own. A card names
+the thread's project, else its folder, or **Amp orb** when it ran in Amp's
+cloud. Orc refreshes the list about once a minute, more often while you view it.
+**Show your Amp threads** in **Settings → Account → Amp** turns all of it off, saved
+as `"ampThreads": false` in `~/.orc/config.json`. It is on otherwise. When Amp
+gives no list, the reason shows under that switch.
+
+**Pictures and clips.** In an Amp conversation, use the arrows or swipe to
+move through a carousel. Open a picture to zoom or compare it with others in
+the same gallery. Videos and audio have their own playback controls. Select a
+file name to fold its code and notes.
+
+Orc reads only Amp attachments from visible messages with `amp files get`.
+It checks the account and thread before serving media to a signed-in device.
+Pictures use temporary files. Orc keeps the last clip for up to 90 seconds
+for seeking. Chat's size limits apply (10 MB per image, 50 MB per audio clip
+and 200 MB per video). If a preview is unavailable, use **Open in Amp**.
+
+**Finding Orc threads in Amp.** Every thread Orc starts gets the label `orc` and
+a title like **Orc · Harbour lights**. Search Amp for `label:orc` to see them
+together.
+
+## Models and effort
 
 **Opus 5.6, Sonnet 5.6 and Opus 5.5** run in `claude-code` mode, on the Claude
 subscription linked to Amp, each pinned with `--features model:<model>`. The
@@ -55,18 +165,14 @@ you linked for that provider, else on its own billing:
 The manifest (`orc-plugin.json`) holds that list, and the launch modes are read
 from it.
 
-**Effort** is Low to Max in every mode, and is fixed when the run starts. A
-`provider/model` mode passes it as `--effort <level>` on the first turn only,
-since Amp sets it only on a new thread. Claude Code mode refuses `--effort`, so
-it goes in the thread feature `effort:<level>`. Both record the requested
-setting, not proof of how much the model thinks. Codex's Ultra becomes Max on
-Amp, both from the composer and when a launch is routed there.
+**Effort** is Low to Max in every mode, and is fixed when the thread starts. A
+`provider/model` mode takes it as `--effort <level>`. Claude Code mode refuses
+`--effort`, so it goes in the thread feature `effort:<level>`. Both record the
+requested setting, not proof of how much the model thinks.
 
-**Signed out.** `amp -x` then prints a sign-in link and waits for a browser
-nobody sees, so Orc checks `amp account list --json` before each turn and, with
-no saved account and no `AMP_API_KEY`, refuses it with the message to sign in
-under Settings → Account. If the account list cannot be read, the turn starts
-and Amp reports its own trouble.
+**Signed out.** Amp would print a sign-in link and wait for a browser nobody
+sees, so Orc checks `amp account list --json` before it sends and, with no
+saved account and no `AMP_API_KEY`, asks you to run `amp login`.
 
 Rechecked on 2026-12-21 with Amp CLI `0.0.1797883240-geaeb9e`
 (`@ampcode/cli`), signed out in an empty `HOME`, so no thread was started and no
@@ -78,40 +184,25 @@ one real turn each on Opus 5.6 and Sonnet 5.6 in Claude Code mode answered from
 the linked subscription on CLI `0.0.1794254441-g4541a6`, and each thread's
 export named its model.
 
-Runs started in Amp's retired `medium` and `high` modes keep them on later
-turns, but new launches cannot pick them. **Fast** works in
-every Amp mode and joins the `--features` value
-(`fast,model:claude-opus-5-5,effort:high`).
-Local review does not support Amp yet; session rescue supports Amp as both
-source and replacement harness.
+The daily compatibility check reads the newest CLI's help for every command and
+flag Orc passes: sending, `projects`, `threads`, `files get`, `top`, `sync`, `account` and `usage`.
 
-**Orchestrate** works on Amp. Every turn of an orchestrated Amp run passes
-`--mcp-config` with the run's `orc-orchestrator` server, and its workers run on
-Amp too, in the Amp mode the coordinator picks (Claude Code mode, on Claude
-Opus 5.5, by default).
+## Where Amp is offered
 
-Amp runs only in the projects picked in Amp's plugin settings (**Settings →
-Plugins → Amp settings**, `/#settings/plugin/amp`): **All**, **Projects**
-(searchable per-project list), **GitHub orgs** (repositories whose GitHub
-`origin` owner matches a picked org or user), or **None**. The choice is saved
-as `ampProjects` in `~/.orc/config.json`: `"all"`, a list of project paths,
-`{"orgs": ["ecorp"]}`, or omitted for none. For a project outside that scope,
-the composer has no Run with Amp toggle and no Amp evals
-candidates. A saved Amp choice or an Amp ticket launches the same model on this
-machine there, and the saved agent stays as it was. Amp runs build locally on
-this Mac by default.
+While connected, Amp appears in **Run on** for every project, including
+projects added later. Orc ignores older `ampProjects` selections. Connecting
+does not send a run or change its destination.
 
 Set `ampGithubOwners` in `~/.orc/config.json`, for example `["example"]`, to
 the GitHub accounts or organizations that have the Amp GitHub app installed.
-For a picked project outside them, including one with no GitHub `origin`,
-the composer greys out Run with Amp with the reason and blocks Start until it
-is turned off. Leave it unset to skip this check.
+A project outside them, including one with no GitHub `origin`, cannot be
+sent and says why. Leave it unset to skip this check.
 
-Amp runs its own tools, so Orc's Claude hooks never fire in it. Each turn's
-prompt starts with an `<orc-context>` block carrying what those hooks would
-add: run adoption on the first turn, or the worker binding for a delegated
-worker, the delegation policy or the run's Orchestrate instructions, High
-power and the agent-browser note. Chat hides that block. Amp keeps its
-threads on ampcode.com, so Orc gathers every turn's stream into
-`.headless/amp-transcript.jsonl`, which outlives turn pruning and is what Chat
-reads. Tests point `ORC_HEADLESS_AMP_BIN` at a fake.
+## Runs from before
+
+Orc used to run its own steps on this computer with each turn going to Amp
+(**Run with Amp**). That is gone, and those runs stay readable: Chat shows them
+from `.headless/amp-transcript.jsonl`, even after sign-out. To carry one
+on, pick Claude or Codex in its chat's model menu. A saved Amp choice, ticket,
+eval candidate or Orchestrate route from then runs the same model on this
+computer.

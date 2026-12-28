@@ -1,5 +1,5 @@
 {
-  "apiVersion": 3,
+  "apiVersion": 4,
   "id": "basics",
   "icon": "icon.png",
   "name": "Basics",
@@ -9,9 +9,11 @@
     "theme": {
       "id": "basics",
       "label": "Basics",
+      "added": "2026-11-22",
       "description": "Just the work",
       "css": "theme.css",
       "icon": "dock-icon.png",
+      "townlet": "townlet/world.js",
       "scene": "scene.js"
     }
   }

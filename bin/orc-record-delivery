@@ -33,6 +33,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "ui"))
 from delivery_record import DeliveryError, REFUSED_STATUSES, meta_lock, now, read_meta, settle
 from run_lifecycle import write_meta
 import run_relationships  # noqa: E402
+import eval_site_file
 import run_tasks  # noqa: E402
 
 
@@ -201,6 +202,8 @@ def settle_no_diff(run_dir, meta, summary, config_dir):
     if workers:
         raise DeliveryError(workers)
 
+    if eval_site_file.is_file_run(meta):
+        meta["evalSite"]["sha256"] = eval_site_file.digest(run_dir)
     meta = cleanup_untouched_branches(run_dir, meta)
     if meta.get("lifecycleVersion") is None:
         meta["lifecycleVersion"] = 4

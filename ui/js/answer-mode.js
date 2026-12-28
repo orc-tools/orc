@@ -1,15 +1,17 @@
 import { reflectRunChange, refresh, showSendingAnswers } from './panel-navigation.js';
-import { $, announce, esc, holdInert, runs, showToast } from './core.js';
+import { $, announce, esc, holdInert, runs, showToast, touchKeyboard } from './core.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
-import { attachmentUrl, isAudioAttachment, isVideoAttachment } from './chat-timeline.js';
+import { attachmentKind, attachmentLine, attachmentUrl } from './chat-timeline.js';
+import { fileChipHtml } from './attachment-file.js';
 import { ensureLaunchControls } from './secondary-screens.js';
 import { ncAgents } from './launch-options.js';
-import { knownHarness } from './harnesses.js';
-import { ATTACH_ACCEPT, ATTACH_ICON, ATTACH_LABEL, autoGrow, limitTrayImages, trayImages } from './prompt-composer.js';
+import { agentName } from './harnesses.js';
+import { ATTACH_ICON, ATTACH_LABEL, autoGrow, limitTrayImages, trayImages } from './prompt-composer.js';
 import { prRoundCardPending, syncPrRoundCard } from './pr-round-card.js';
 import { loadPrReview, prDraftFile, prReviewCardPending, prReviewState, reloadPrReview, syncPrReviewCard } from './pr-review-card.js';
-import { outsideMarkdownHtml } from './user-markdown.js';
+import { fillPrAbout, prAboutHtml } from './pr-about.js';
+import { commentBodyHtml, commentHunkHtml, commentWhyHtml, outsideReplyHtml, plainParagraphsHtml } from './review-comment.js';
 import {
   amAskHolds, amAskHoldsByRun, amQuestionsKey, holdSentAnswers, markSentQuestions,
   pendingQuestionKey, questionsPending, registerAnswerModeHooks, releaseSentQuestions,
@@ -37,13 +39,10 @@ const AM_LETTERS = 'abcdefghi';
 const DRAFT_KEEP = 'Keep it in the review';
 // Images one box takes: ANSWER_IMAGES_MAX in ui/serve.py.
 const AM_IMAGES_MAX = 4;
-// What an answer made only of images reads as: IMAGES_ONLY in ui/question_sets.py.
-const AM_IMAGES_ONLY = '(an image, no words)';
+// What an answer made only of attachments reads as: IMAGES_ONLY and
+// ATTACHMENTS_ONLY in ui/question_sets.py.
+const amWordless = paths => (paths.every(path => attachmentKind(path) === 'image') ? '(an image, no words)' : '(an attachment, no words)');
 const amImagesLabel = count => `${count} image${count === 1 ? '' : 's'}`;
-
-function amAgentName(meta) {
-  return meta?.harness === 'codex' ? 'Codex' : knownHarness(meta?.harness)?.label || 'Claude';
-}
 
 async function amFetchQuestionSet(runId, answerId = null) {
   const query = answerId ? `?answer=${encodeURIComponent(answerId)}` : '';
@@ -88,11 +87,14 @@ function amDraftWhere(comment) {
   return `<span class="am-invite-where"><code title="${esc(comment.path)}">${esc(name)}</code>${comment.line ? ` · line ${esc(String(comment.line))}` : ''}</span>`;
 }
 
-// A drafted comment leads with the words Orc would post, quoted. Long ones
-// are cut short here; the walk shows all of it.
+// A drafted comment leads with why Orc raises it, or with the words it would
+// post, quoted, when the draft does not say. Long quotes are cut short here;
+// the walk shows all of it.
 function amDraftFirstHtml(question, title) {
+  const why = commentWhyHtml(question.comment?.body, question.comment || {});
+  if (why) return `<p class="am-invite-title">${title}</p>${amDraftWhere(question.comment)}${why}`;
   const body = question.draft?.body || question.comment?.body || '';
-  return `<p class="am-invite-title">${title}</p>${amDraftWhere(question.comment)}${body ? `<blockquote class="am-invite-quote">${amCommentBodyHtml(body)}</blockquote>` : ''}`;
+  return `<p class="am-invite-title">${title}</p>${amDraftWhere(question.comment)}${body ? `<blockquote class="am-invite-quote">${commentBodyHtml(body)}</blockquote>` : ''}`;
 }
 
 // A lone choice question is answered on the card itself. A written answer, a
@@ -104,7 +106,7 @@ function amInlineSet(set) {
 }
 
 function amInlineCardHtml(run, set, answers, error, sending) {
-  const agent = amAgentName(run.meta);
+  const agent = agentName(run.meta);
   const question = set.questions[0];
   const picked = answers[question.id]?.picked || [];
   const type = question.type === 'multi' ? 'checkbox' : 'radio';
@@ -135,7 +137,7 @@ function amStepsHtml(steps) {
 }
 
 function amCardHtml(run, set) {
-  const agent = amAgentName(run.meta);
+  const agent = agentName(run.meta);
   const count = set.questions.length;
   const steps = set.steps.length;
   const first = set.questions[set.steps[0].questions[0]];
@@ -162,9 +164,10 @@ function amCardHtml(run, set) {
   </div>`;
   }
   const firstHtml = draft ? amDraftFirstHtml(first, label)
-    : `<div class="am-invite-title">${label}</div>${who}<blockquote class="am-invite-quote">${amCommentBodyHtml(amCommentText(first))}</blockquote>`;
+    : `<div class="am-invite-title">${label}</div>${who}<blockquote class="am-invite-quote">${commentBodyHtml(amCommentText(first))}</blockquote>`;
   return `<div class="am-invite" role="region" aria-label="${draft ? 'Drafted review comments' : 'Review comments'} from ${esc(agent)}">
     ${head}
+    ${draft ? prAboutHtml(set.review?.purpose) : ''}
     <div class="am-invite-first">${firstHtml}</div>
     ${later ? `<p class="am-invite-later"><i aria-hidden="true"></i><i aria-hidden="true"></i><span>${later === 1 ? '1 more comment' : `${later} more comments`}, hidden until you get there</span></p>` : ''}
     ${draft ? `<p class="am-invite-note">Keep, edit or drop ${count === 1 ? 'it' : 'each one'}, then send the review. Nothing goes to GitHub until you send it.</p>`
@@ -259,6 +262,7 @@ function amPaintCard(host, run, entry) {
   else if (following) scroller.scrollTop = scroller.scrollHeight;
   const start = host.querySelector('[data-answer-mode-start]');
   if (start) start.onclick = () => openAnswerMode(run.id, start, null, { other: inline });
+  if (entry.set) fillPrAbout(host, run.id, entry.set.review?.pr);
   if (inline) amWireInlineCard(host, run, entry);
   else { host.onchange = host.onclick = null; amCardKeys = null; }
 }
@@ -567,13 +571,13 @@ function amNewState(runId, set, draft, opener, answerId = null) {
   const run = runs.find(item => item.id === runId);
   return {
     runId, set, answerId, key: run ? amQuestionsKey(run) : null, phase: run?.meta?.phase ?? null, opener: opener || document.activeElement,
-    title: run?.meta?.title || runId, agent: amAgentName(run?.meta),
+    title: run?.meta?.title || runId, agent: agentName(run?.meta),
     designModel: set.design ? draft?.designModel || set.design.model : null,
     answers: set.readOnly ? {} : amMergeAnswers(amBlankAnswers(set), draft?.answers),
     picked: new Set(draft?.picked || draft?.touched || []),
     step: Math.min(Math.max(0, draft?.step || 0), amMaxStep(set)),
     notes: draft?.notes || '', notesImages: Array.isArray(draft?.notesImages) ? draft.notesImages : [],
-    askImages: new Map(), error: '', sending: false, updated: new Set(),
+    askDrafts: new Map(), askImages: new Map(), error: '', sending: false, updated: new Set(),
     threads: new Map(), pendingAsks: new Map(), askTimer: null, clip: null, focusOther: false,
   };
 }
@@ -773,13 +777,11 @@ onClipTime(amPaintClips);
 function amCommentHtml(question, id) {
   const comment = question.comment;
   const where = comment.path ? ` <span class="am-comment-on">on</span> <code>${esc(comment.path)}</code>${comment.line ? ` <span class="am-comment-line">line ${comment.line}</span>` : ''}` : '';
-  const hunk = comment.diffHunk ? `<pre class="am-hunk" aria-label="The code the comment is on">${comment.diffHunk.split('\n').map(line => {
-    const kind = line.startsWith('+') ? ' class="is-add"' : line.startsWith('-') ? ' class="is-del"' : '';
-    return `<span${kind}>${esc(line) || ' '}</span>`;
-  }).join('')}</pre>` : '';
+  const hunk = commentHunkHtml(comment.diffHunk, 'am-hunk');
   const author = comment.author || 'A reviewer';
+  const why = commentWhyHtml(comment.body, comment);
   return `<p class="am-comment-meta"><span class="am-avatar" aria-hidden="true">${esc(author.charAt(0).toUpperCase())}</span><strong>${esc(author)}</strong>${where}${comment.url ? `<a class="am-comment-link" href="${esc(comment.url)}" target="_blank" rel="noopener">View on GitHub</a>` : ''}</p>
-    <blockquote class="am-comment" id="${id}">${amCommentBodyHtml(comment.body)}</blockquote>${hunk}`;
+    ${why ? `<div id="${id}">${why}</div>` : `<blockquote class="am-comment" id="${id}">${commentBodyHtml(comment.body)}</blockquote>`}${hunk}`;
 }
 
 // The comment Orc drafted, in a box to edit before it goes in the review.
@@ -916,24 +918,6 @@ function amThreadMessages(question) {
   return [...shown, ...waiting.map(ask => ({ who: 'you', text: ask.text, images: ask.images, pending: true }))];
 }
 
-// Text with its `code` spans set as code, the way GitHub shows a comment.
-const amInlineCode = text => esc(String(text)).replace(/`([^`\n]+)`/g, '<code>$1</code>');
-
-function amParagraphs(text) {
-  return String(text).trim().split(/\n{2,}/).map(part => `<p>${amInlineCode(part).replace(/\n/g, '<br>')}</p>`).join('');
-}
-
-// An agent's reply or a reviewer's comment reads as Markdown, through the safe
-// reader for text that is not Orc's own; what you typed stays exactly as typed.
-const amReplyHtml = text => outsideMarkdownHtml(text, { newTab: true }) ?? amParagraphs(text);
-
-// GitHub hides HTML comments, such as a review bot's finding markers, but
-// shows them as written inside code.
-const amHideHtmlComments = text => String(text ?? '').split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/)
-  .map((part, index) => index % 2 ? part : part.replace(/<!--[\s\S]*?(?:-->|$)/g, '')).join('').trim();
-
-const amCommentBodyHtml = text => amReplyHtml(amHideHtmlComments(text));
-
 function amThreadHtml(question) {
   const messages = amThreadMessages(question);
   if (!messages.length) return '';
@@ -941,8 +925,8 @@ function amThreadHtml(question) {
   return `<aside class="am-thread" aria-label="About ${amNoun().toLowerCase()} ${question.number}">
     <header><h3>About this ${amNoun().toLowerCase()}</h3><p>Stays with ${amNoun().toLowerCase()} ${question.number}. It is in the chat too.</p></header>
     <div class="am-messages" role="log" aria-live="polite">${messages.map(entry => entry.who === 'you'
-      ? `<div class="am-msg is-you">${amParagraphs(entry.text)}${amMessageImagesHtml(entry.images)}</div>`
-      : `<div class="am-msg is-agent"><span class="am-msg-who">${esc(am.agent)}</span>${amReplyHtml(entry.text)}</div>`).join('')}
+      ? `<div class="am-msg is-you">${plainParagraphsHtml(entry.text)}${amMessageImagesHtml(entry.images)}</div>`
+      : `<div class="am-msg is-agent"><span class="am-msg-who">${esc(am.agent)}</span>${outsideReplyHtml(entry.text)}</div>`).join('')}
       ${waiting ? `<div class="am-msg is-agent is-waiting">${esc(am.agent)} is answering…</div>` : ''}</div>
   </aside>`;
 }
@@ -953,10 +937,12 @@ function amMessageImagesHtml(images) {
   if (!shown.length) return '';
   return `<div class="am-msg-images">${shown.map(([path, url], index) => {
     const name = path.split('/').pop();
-    if (isVideoAttachment(name)) {
+    const kind = attachmentKind(name);
+    if (kind === 'file') return fileChipHtml(path, url);
+    if (kind === 'video') {
       return `<span class="am-msg-video"><video src="${esc(url)}#t=0.1" controls muted playsinline preload="metadata" aria-label="${esc(name)}"></video></span>`;
     }
-    if (isAudioAttachment(name)) {
+    if (kind === 'audio') {
       return `<span class="am-msg-audio"><span class="am-msg-audio-name">${esc(name)}</span><audio src="${esc(url)}" controls preload="metadata" aria-label="${esc(name)}"></audio></span>`;
     }
     return `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(name)}"><img src="${esc(url)}" alt="Image ${index + 1}" loading="lazy" width="40" height="40"></a>`;
@@ -995,11 +981,11 @@ function amReviewHtml() {
   const rows = am.set.questions.map(question => {
     const index = am.set.steps.findIndex(step => step.questions.includes(am.set.questions.indexOf(question)));
     const text = amAnswerText(question);
-    const asked = (am.threads.get(question.id) || []).filter(entry => entry.who === 'you').length;
+    const asked = amThreadMessages(question).filter(entry => entry.who === 'you').length;
     const images = amAnswerImages(question, am.answers[question.id]).length;
     const words = question.type === 'text' ? (am.answers[question.id]?.text || '').trim() : amActiveOther(question, am.answers[question.id]);
     const withImages = images && words ? `<small>With ${amImagesLabel(images)}</small>` : '';
-    return `<li class="${text ? '' : 'is-skipped'}"><span class="am-review-mark" aria-hidden="true"></span><span class="am-review-head">${esc(question.header || `${amNoun()} ${question.number}`)}</span><span class="am-review-answer">${esc(text || (amMustAnswer(question) ? 'Needs an answer' : 'Skipped'))}${withImages}${asked ? `<small>With your ${asked === 1 ? 'question' : `${asked} questions`} about it</small>` : ''}</span><button type="button" class="am-change" data-am="goto" data-step="${index}">Change<span class="sr-only"> ${esc(question.header || `question ${question.number}`)}</span></button></li>`;
+    return `<li class="${text ? '' : 'is-skipped'}"><span class="am-review-mark" aria-hidden="true"></span><span class="am-review-head">${esc(question.header || `${amNoun()} ${question.number}`)}</span><span class="am-review-answer">${esc(text || (amMustAnswer(question) ? 'Needs an answer' : 'Skipped'))}${withImages}${asked ? `<small>With your ${asked === 1 ? 'question' : `${asked} questions`} about it</small>` : ''}</span><button type="button" class="am-change" data-am="goto" data-step="${index}" data-am-change="${esc(question.id)}">Change<span class="sr-only"> ${esc(question.header || `question ${question.number}`)}</span></button></li>`;
   }).join('');
   const all = am.set.questions.every(amAnswered);
   return `<section class="am-card" aria-labelledby="am-review-title">
@@ -1016,7 +1002,7 @@ function amReviewHtml() {
 function amFocusedControl(host) {
   const active = document.activeElement;
   if (!active || !host.contains(active)) return null;
-  const attribute = ['data-am-other', 'data-am-other-pick', 'data-am-text', 'data-am-draft', 'data-am-notes', 'data-am-pick', 'data-am-clip', 'data-am']
+  const attribute = ['data-am-other', 'data-am-other-pick', 'data-am-text', 'data-am-draft', 'data-am-notes', 'data-am-pick', 'data-am-clip', 'data-am-change', 'data-am']
     .find(name => active.hasAttribute(name));
   // Two questions on one step can offer the same take.
   const scope = attribute === 'data-am-clip' ? `[data-question="${CSS.escape(amClipQuestion(active) || '')}"] ` : '';
@@ -1025,28 +1011,58 @@ function amFocusedControl(host) {
   return selector && { selector, start: active.selectionStart, end: active.selectionEnd };
 }
 
-function amRender({ focus = false } = {}) {
+// Only move the question pane. scrollIntoView can also pan the whole page
+// while WebKit is moving the keyboard, leaving the top of the pane behind.
+function amReveal(target) {
+  const body = target?.closest('.am-body');
+  if (!body) return;
+  const bounds = body.getBoundingClientRect();
+  const row = target.closest('.am-opt, .am-ask, .am-box') || target;
+  const box = row.offsetHeight <= bounds.height ? row.getBoundingClientRect() : target.getBoundingClientRect();
+  // Keep Next or Send reachable if the whole row fits above the keyboard.
+  const actions = touchKeyboard() && target.closest('.am-card')?.querySelector('.am-actions');
+  const end = actions && actions.getBoundingClientRect().bottom;
+  const bottom = end && end - box.top <= bounds.height ? end : box.bottom;
+  const gap = Math.min(8, Math.max(0, (bounds.height - (bottom - box.top)) / 2));
+  if (bottom > bounds.bottom - gap) body.scrollTop += bottom - bounds.bottom + gap;
+  else if (box.top < bounds.top + gap) body.scrollTop += box.top - bounds.top - gap;
+}
+
+// A software keyboard resizes the pane, and a long draft resizes the field.
+// Neither should drag someone back while they're scrolling through the options.
+const amEditorLayout = new ResizeObserver(() => amReveal(document.activeElement));
+document.addEventListener('focusin', event => {
+  const field = event.target;
+  if (!am || !amTyping(field) || !field.closest('#answer-mode')) return;
+  amEditorLayout.observe(field);
+  amEditorLayout.observe(field.closest('.am-body'));
+});
+document.addEventListener('focusout', () => amEditorLayout.disconnect());
+
+function amRender({ focus = false, change } = {}) {
   if (!am) return;
   const host = $('answer-mode');
   const kept = focus ? null : amFocusedControl(host);
+  const scroll = focus ? 0 : host.querySelector('.am-body')?.scrollTop;
   const review = !amSingle() && am.step >= am.set.steps.length;
   const questions = review ? [] : amStepQuestions(am.step);
   const batch = questions.length > 1;
   const thread = !review && questions.length === 1 ? amThreadHtml(questions[0]) : '';
-  const askValue = host.querySelector('#am-ask-input')?.value || '';
   host.innerHTML = `${amTopHtml()}<div class="am-body">
     <div class="am-stage${batch ? ' is-wide' : ''}${thread ? ' has-thread' : ''}">
       <div class="am-card-column">${review ? amReviewHtml() : amStepHtml()}</div>${thread}
     </div>
     ${!review && questions.length === 1 ? amAskHtml(questions[0]) : ''}
     ${review ? '' : amKeysHtml(questions, batch)}
-    ${amTakesImages() ? '<p class="am-images-hint">Paste or drop an image, video, or audio file into any box, or use its paperclip</p>' : ''}
-  </div>${amTakesImages() ? `<input type="file" accept="${ATTACH_ACCEPT}" multiple hidden data-am-file>` : ''}`;
+    ${amTakesImages() ? '<p class="am-images-hint">Paste or drop files into any box, or use its paperclip</p>' : ''}
+  </div>${amTakesImages() ? `<input type="file" multiple hidden data-am-file>` : ''}`;
+  if (!host.querySelector('.am-attach')) host.querySelector('.am-images-hint')?.remove();
   if (am.set.design) bindDesignPicker(host);
   const askInput = host.querySelector('#am-ask-input');
-  if (askInput) askInput.value = askValue;
+  if (askInput) askInput.value = am.askDrafts.get(questions[0].id) || '';
   amRestoreImages(host);
   amFitAsk(askInput);
+  if (scroll) host.querySelector('.am-body').scrollTop = scroll;
   const log = host.querySelector('.am-messages');
   if (log) log.scrollTop = log.scrollHeight;
   if (kept) {
@@ -1056,22 +1072,31 @@ function amRender({ focus = false } = {}) {
   }
   amPaintClips();
   if (focus) {
-    const target = am.set.readOnly ? host.querySelector('.am-q') : review ? host.querySelector('[data-am="send"]:not(:disabled)') || host.querySelector('#am-review-title')
-      : (am.focusOther && host.querySelector('.am-question [data-am-other]'))
-        || host.querySelector('.am-question input:checked, .am-question input, .am-question textarea');
-    am.focusOther = false;
-    if (target && (am.set.readOnly || (review && target.id === 'am-review-title'))) target.tabIndex = -1;
+    const question = change ? host.querySelector(`[data-question="${CSS.escape(change)}"]`) : host.querySelector('.am-question');
+    let target;
+    if (review) {
+      target = (!touchKeyboard() && host.querySelector('[data-am="send"]:not(:disabled)')) || host.querySelector('#am-review-title');
+    } else if (am.focusOther || (change && question.querySelector('[data-am-other-pick]:checked'))) {
+      target = question.querySelector('[data-am-other]');
+    } else {
+      if (am.set.readOnly || (!change && touchKeyboard())) target = question.querySelector('.am-q');
+      target ||= question.querySelector('input:checked') || question.querySelector('input, textarea');
+    }
+    if (target?.matches('.am-q')) target.tabIndex = -1;
     target?.focus({ preventScroll: true });
+    if (change || am.focusOther) amReveal(target);
+    am.focusOther = false;
   }
+  if (am.error) amReveal(host.querySelector('.am-error'));
 }
 
-function amGoTo(step) {
+function amGoTo(step, change) {
   const next = Math.max(0, Math.min(step, amMaxStep()));
   if (next !== am.step) amStopClips();
   am.step = next;
   am.error = '';
   amSaveDraft();
-  amRender({ focus: true });
+  amRender({ focus: true, change });
   amLoadThreads();
 }
 
@@ -1172,6 +1197,7 @@ function amPickByKey(key) {
     toggle.checked = on;
     amPickOther(question.id, on);
     (on && input ? input : toggle).focus({ preventScroll: true });
+    amReveal(toggle);
     return true;
   }
   const option = question.options[index];
@@ -1180,6 +1206,7 @@ function amPickByKey(key) {
   input.checked = question.type === 'multi' ? !input.checked : true;
   amPick(question.id, option.label, input.checked);
   input.focus({ preventScroll: true });
+  amReveal(input);
   return true;
 }
 
@@ -1333,6 +1360,30 @@ function amSendFailed(sending, message) {
 
 // ---------- asking about a question ----------
 
+// A reply changes the thread, not the editor. Replacing the whole pane here
+// loses the keyboard and returns the scroller to the first line of the question.
+function amPaintThread(question, sent = false) {
+  const input = $('am-ask-input');
+  if (input?.form.dataset.amAsk !== question.id) return;
+  const body = input.closest('.am-body');
+  const stage = body.querySelector('.am-stage');
+  const previous = stage.querySelector('.am-thread');
+  const edge = previous?.getBoundingClientRect().bottom;
+  const bounds = body.getBoundingClientRect();
+  const following = edge >= bounds.top && edge <= bounds.bottom + 1;
+  const thread = amThreadHtml(question);
+  stage.classList.toggle('has-thread', !!thread);
+  if (previous) previous.outerHTML = thread;
+  else stage.insertAdjacentHTML('beforeend', thread);
+  const log = stage.querySelector('.am-messages');
+  if (log) log.scrollTop = log.scrollHeight;
+  if (sent) {
+    if (touchKeyboard()) input.blur();
+    else input.focus({ preventScroll: true });
+  }
+  if (sent || following) amReveal(document.activeElement === input ? input : log);
+}
+
 function amThreadFrom(items, question) {
   const out = [];
   let open = false;
@@ -1362,13 +1413,14 @@ async function amLoadThreads() {
     let changed = false;
     for (const question of am.set.questions) {
       const thread = amThreadFrom(items, question);
-      if (JSON.stringify(thread) !== JSON.stringify(am.threads.get(question.id) || [])) changed = true;
+      const updated = JSON.stringify(thread) !== JSON.stringify(am.threads.get(question.id) || []);
       am.threads.set(question.id, thread);
       const pending = (am.pendingAsks.get(question.id) || []).filter(ask =>
         thread.filter(entry => entry.who === 'you' && entry.text === ask.text).length <= ask.seen);
       am.pendingAsks.set(question.id, pending);
+      if (updated) { changed = true; amPaintThread(question); }
     }
-    if (changed) { amRender(); if (amDraftSet(am.set)) amRefreshDrafts(); }
+    if (changed && amDraftSet(am.set)) amRefreshDrafts();
   }
   const waiting = amAskWaiting();
   const hold = amAskHoldsByRun.get(runId);
@@ -1417,13 +1469,10 @@ async function amAsk(questionId, text, images = []) {
   const question = am.set.questions.find(item => item.id === questionId);
   // The chat shows an ask's words without its image lines; one with only
   // images reads as the server's placeholder.
-  const trimmed = text.trim() || (images.length ? AM_IMAGES_ONLY : '');
+  const trimmed = text.trim() || (images.length ? amWordless(images) : '');
   if (am.set.readOnly || !question || !trimmed) return;
   const runId = am.runId;
-  const lines = images.map(path => {
-    const label = isVideoAttachment(path) ? 'Video' : isAudioAttachment(path) ? 'Audio' : 'Image';
-    return `\n[${label} attachment: ${path}]`;
-  }).join('');
+  const lines = images.map(path => `\n${attachmentLine(path)}`).join('');
   const message = `About question ${question.number}${question.header ? ` (${question.header})` : ''}: ${trimmed}${lines}`;
   const seen = (am.threads.get(question.id) || []).filter(entry => entry.who === 'you' && entry.text === trimmed).length
     + (am.pendingAsks.get(question.id) || []).filter(ask => ask.text === trimmed).length;
@@ -1431,8 +1480,7 @@ async function amAsk(questionId, text, images = []) {
   am.pendingAsks.set(question.id, [...(am.pendingAsks.get(question.id) || []), pendingEntry]);
   const hold = { phase: am.phase, sawRunning: false, waiting: true, settleUntil: 0 };
   amAskHoldsByRun.set(runId, hold);
-  amRender();
-  $('answer-mode').querySelector('#am-ask-input')?.focus();
+  amPaintThread(question, true);
   try {
     const response = await fetch(`/runs/${encodeURIComponent(runId)}/chat-send`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1443,7 +1491,7 @@ async function amAsk(questionId, text, images = []) {
   } catch (error) {
     if (am?.runId === runId) {
       am.pendingAsks.set(question.id, (am.pendingAsks.get(question.id) || []).filter(item => item !== pendingEntry));
-      // The images go back in the box; the words were cleared as before.
+      if (!am.askDrafts.get(question.id)) am.askDrafts.set(question.id, text);
       if (images.length && !(am.askImages.get(question.id) || []).length) am.askImages.set(question.id, images);
       if (!amAskWaiting() && amAskHoldsByRun.get(runId) === hold) amAskHoldsByRun.delete(runId);
       am.error = error.message;
@@ -1470,6 +1518,14 @@ document.addEventListener('click', event => {
   const host = $('answer-mode');
   const clip = event.target.closest?.('#answer-mode [data-am-clip]');
   if (am && clip) { amToggleClip(clip); return; }
+  // Opening the picker isn't a choice. amSyncImages selects Something else
+  // once a file lands, so cancelling leaves the checked option alone.
+  const attach = event.target.closest?.('#answer-mode [data-am-attach]');
+  if (am && attach) {
+    am.attachSlot = attach.dataset.amAttach;
+    host.querySelector('[data-am-file]')?.click();
+    return;
+  }
   const radio = event.target.closest?.('#answer-mode input[type="radio"][data-am-pick]');
   if (am && radio?.checked && !am.picked.has(radio.dataset.amPick)) {
     amPick(radio.dataset.amPick, radio.value, true);
@@ -1499,12 +1555,6 @@ document.addEventListener('click', event => {
     }
     input?.focus({ preventScroll: true });
   }
-  const attach = event.target.closest?.('#answer-mode [data-am-attach]');
-  if (am && attach) {
-    am.attachSlot = attach.dataset.amAttach;
-    host.querySelector('[data-am-file]')?.click();
-    return;
-  }
   const action = event.target.closest?.('#answer-mode [data-am]');
   if (!am || !action || !host.contains(action)) return;
   const name = action.dataset.am;
@@ -1512,15 +1562,15 @@ document.addEventListener('click', event => {
   else if (name === 'next') amNext();
   else if (name === 'skip') amSkip();
   else if (name === 'send') amSend();
-  else if (name === 'goto') amGoTo(Number(action.dataset.step));
+  else if (name === 'goto') amGoTo(Number(action.dataset.step), action.dataset.amChange);
 });
 
 document.addEventListener('change', event => {
   const picker = event.target.closest?.('#answer-mode [data-am-file]');
   if (am && picker) {
     const field = am.attachSlot && amImageBox(am.attachSlot);
-    if (field) {
-      amImageLimit.attach(field, picker.files || []);
+    if (field && picker.files.length) {
+      amImageLimit.attach(field, picker.files);
       field.focus({ preventScroll: true });
     }
     picker.value = '';
@@ -1570,7 +1620,10 @@ document.addEventListener('input', event => {
     target.value = target.value.replace(/\r?\n|\r/g, ' ');
     target.setSelectionRange(caret, caret);
   }
-  if (target.id === 'am-ask-input') amFitAsk(target);
+  if (target.id === 'am-ask-input') {
+    am.askDrafts.set(target.form.dataset.amAsk, target.value);
+    amFitAsk(target);
+  }
   if (target.matches?.('#answer-mode textarea[data-am-images]')) {
     amSyncImages(target);
     // The tray also says a box changed when it gives a redrawn box its images
@@ -1620,6 +1673,7 @@ document.addEventListener('submit', event => {
   if (!text.trim() && !images.length) return;
   input.value = '';
   amFitAsk(input);
+  am.askDrafts.delete(form.dataset.amAsk);
   am.askImages.delete(form.dataset.amAsk);
   window.orcClearAttachments?.(input);
   amAsk(form.dataset.amAsk, text, images);
@@ -1640,6 +1694,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Enter') {
     const chord = event.metaKey || event.ctrlKey;
     const target = event.target;
+    if (!chord && target.matches('textarea:not([data-am-other])') && touchKeyboard()) return;
     // A one-line box takes no line break.
     if (!chord && (event.shiftKey || event.altKey) && target.matches('[data-am-other]')) { event.preventDefault(); return; }
     // Option+Enter starts a line in the ask box too; Chromium types nothing for it.

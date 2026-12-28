@@ -17,8 +17,8 @@ second copy of the text. Matching is on word starts: every query token must
 prefix-match some word of the run (``"tok"*``), across all its fields.
 
 The index lives under Orc's config directory and is built once per machine in
-the background, then kept current by comparing each source file's mtime and
-size. A conversation only grows, so its rows are appended: each pass reads the
+the background. Each source file has its own stamp and index row.
+A conversation only grows, so its rows are appended: each pass reads the
 transcript from where the last one stopped, and a live run costs one stat until
 it writes more. Only the builder instance (not a preview) may create or rebuild
 it.
@@ -29,6 +29,8 @@ import re
 import sqlite3
 import threading
 import time
+
+import sqlite_cache
 
 # Bump when the tables or what goes into them change: the builder then drops
 # the old file and indexes every run again, once.
@@ -48,8 +50,6 @@ SLOT_BITS = 16
 
 # Label keys in priority order; a text field's slot is its index here. Chat
 # comes last and takes every slot from its index up.
-FIELDS = ("changed", "pr-body", "answer", "plan", "prompt", "evals-report", "chat")
-CHAT_SLOT = FIELDS.index("chat")
 TEXT_SOURCES = (
     ("pr-body", "pr-body.md"),
     ("answer", "answer.md"),
@@ -59,7 +59,11 @@ TEXT_SOURCES = (
 )
 DIFF_SOURCE = "diff.patch"
 SOURCES = (DIFF_SOURCE,) + tuple(relative for _, relative in TEXT_SOURCES)
-RECENCY_SOURCES = ("meta.json",) + SOURCES
+FIELDS = ("changed",) + tuple(field for field, _ in TEXT_SOURCES) + ("chat",)
+CHAT_SLOT = FIELDS.index("chat")
+# Check the small text files before spending up to 64 MiB on a patch
+# that a failed read would make us scan again on the next refresh.
+_READ_ORDER = (*range(1, CHAT_SLOT), 0)
 _SOURCE_PARENTS = tuple(os.path.dirname(relative) for relative in SOURCES)
 _SOURCE_DIRS = tuple(sorted({parent for parent in _SOURCE_PARENTS if parent}))
 _RACY_DIR_NS = 2_000_000_000  # guard against coarse filesystem mtime ticks
@@ -134,11 +138,7 @@ def changed_paths(path, scan_cap=DIFF_SCAN_CAP, max_paths=MAX_PATHS):
     pending = None  # the current file's header path, until --- / +++ name it
     renamed = []  # the current file's old name, kept after its new one
     scanned = 0
-    try:
-        handle = open(path, "rb")
-    except OSError:
-        return paths
-    with handle:
+    with open(path, "rb") as handle:
         for line in handle:
             scanned += len(line)
             if scanned > scan_cap or len(paths) >= max_paths:
@@ -211,11 +211,17 @@ def best_path(paths, tokens):
 
 
 def _read_text(path, cap=TEXT_CAP):
+    with open(path, "rb") as handle:
+        return handle.read(cap).decode("utf-8", "replace")
+
+
+def _source_sig(path):
+    """Only an absent file should remove its words from the index."""
     try:
-        with open(path, "rb") as handle:
-            return handle.read(cap).decode("utf-8", "replace")
-    except OSError:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    return [st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns]
 
 
 def _stat_sig(path):
@@ -229,7 +235,7 @@ def _stat_sig(path):
 def _dir_mtime_ns(path):
     try:
         return os.stat(path).st_mtime_ns
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -257,15 +263,14 @@ class RunSearchIndex:
         self.builder = builder
         self.chat = chat
         self._open_lock = threading.Lock()
-        self._read_lock = threading.Lock()
+        self._pages = sqlite_cache.ReadCache(entries=32, timeout=5)
         self._write_lock = threading.Lock()
         self._thread_lock = threading.Lock()
-        self._reader = None
         self._ready = None  # None: not tried; True/False: schema usable
         self._progress = None
         self._thread = None
         self._dir_cache = {}       # run_dir -> (root_mtime, sub_mtimes, sigs)
-        self._known_sigs = {}      # name -> (sig_str, parsed_sigs)
+        self._known_sigs = {}      # name -> (sig_str, observed stamps, stored stamps)
         self._chat_row_cache = {}  # num -> (meta_key, parsed_meta, files_str, parsed_files)
 
     # -- opening -----------------------------------------------------------
@@ -399,8 +404,11 @@ class RunSearchIndex:
             with os.scandir(root) as entries:
                 return [entry.name for entry in entries
                         if not entry.name.startswith(".") and entry.is_dir()]
-        except OSError:
+        except FileNotFoundError:
             return []
+        except OSError:
+            # A failed listing cannot tell us which runs were removed.
+            return None
 
     def _scan_run_sigs(self, run_dir, now_ns):
         """Return ``(sigs, meta_sig)`` for ``run_dir``, skipping stat calls for
@@ -424,7 +432,7 @@ class RunSearchIndex:
             sigs = []
             for idx, relative in enumerate(SOURCES):
                 if prev_sigs[idx] is not None:
-                    sigs.append(_stat_sig(os.path.join(run_dir, relative)))
+                    sigs.append(_source_sig(os.path.join(run_dir, relative)))
                     continue
                 parent = _SOURCE_PARENTS[idx]
                 if not parent:
@@ -435,27 +443,36 @@ class RunSearchIndex:
                     if cur_sub is None or (cur_sub == prev_sub and now_ns - cur_sub > _RACY_DIR_NS):
                         sigs.append(None)
                     else:
-                        sigs.append(_stat_sig(os.path.join(run_dir, relative)))
+                        sigs.append(_source_sig(os.path.join(run_dir, relative)))
         else:
             sub_mtimes = {
                 subdir: _dir_mtime_ns(os.path.join(run_dir, subdir))
                 for subdir in _SOURCE_DIRS
             }
-            sigs = [_stat_sig(os.path.join(run_dir, relative)) for relative in SOURCES]
+            sigs = [_source_sig(os.path.join(run_dir, relative)) for relative in SOURCES]
         self._dir_cache[run_dir] = (root_mtime, sub_mtimes, sigs)
         meta_sig = _stat_sig(os.path.join(run_dir, "meta.json"))
         return sigs, meta_sig
 
-    def _parsed_known_sig(self, name, sig_str):
+    def _known_sources(self, name, sig_str, current):
+        """Stamps for detecting changes, then those safe to reuse when writing."""
         cached = self._known_sigs.get(name)
         if cached is not None and cached[0] == sig_str:
-            return cached[1]
+            return cached[1], cached[2]
         try:
             parsed = json.loads(sig_str) if sig_str is not None else None
         except ValueError:
             parsed = None
-        self._known_sigs[name] = (sig_str, parsed)
-        return parsed
+        if not isinstance(parsed, list) or len(parsed) != len(SOURCES):
+            parsed = None
+        observed = parsed
+        if parsed and all(old == stamp or (stamp and old == stamp[:2])
+                          for old, stamp in zip(parsed, current)):
+            # Old indexes have only time and size. Watch for replacements
+            # from now on, but verify those fields before saving richer stamps.
+            observed = current
+        self._known_sigs[name] = (sig_str, observed, parsed)
+        return observed, parsed
 
     def _chat_needs_update(self, num, meta_sig, recency, row, now):
         """Return whether ``_index_chat`` has any discovery or transcript growth
@@ -499,6 +516,8 @@ class RunSearchIndex:
     def _refresh(self, on_run):
         root = self.runs_dir()
         names = self._run_names(root)
+        if names is None:
+            return None
         conn = self._connect()
         try:
             built = conn.execute("SELECT value FROM meta WHERE key = 'built'").fetchone()
@@ -518,30 +537,40 @@ class RunSearchIndex:
                     conn.execute("BEGIN IMMEDIATE")
                     in_tx = True
 
+            def report_progress(done, name):
+                if first:
+                    self._progress = {"done": done, "total": len(names)}
+                if on_run:
+                    on_run(name)
+
             if first:
                 ensure_tx()
             now_ns = time.time_ns()
             talks = []  # (recency, num, run_dir, meta_sig) for the chat pass
             for done, name in enumerate(names, 1):
                 run_dir = os.path.join(root, name)
-                sigs, meta_sig = self._scan_run_sigs(run_dir, now_ns)
+                try:
+                    sigs, meta_sig = self._scan_run_sigs(run_dir, now_ns)
+                except OSError:
+                    # Keep the last complete result on a temporary access failure.
+                    report_progress(done, name)
+                    continue
                 recency = max([s[0] for s in sigs + [meta_sig] if s] or [0]) / 1e9
                 row = known.get(name)
                 num = row[0] if row else None
-                changed = row is None or self._parsed_known_sig(name, row[1]) != sigs
-                if changed:
+                observed, previous = self._known_sources(name, row[1], sigs) if row else (None, None)
+                if observed != sigs:
                     ensure_tx()
-                    sig = json.dumps(sigs)
                     # One unreadable run is skipped, and tried again next
                     # pass, rather than costing every run after it.
                     conn.execute("SAVEPOINT run")
                     try:
-                        num = self._index_run(conn, run_dir, name, num, sig, recency)
+                        num, sig = self._index_run(conn, run_dir, name, num, recency, previous, sigs)
                     except (OSError, ValueError, sqlite3.IntegrityError):
                         conn.execute("ROLLBACK TO run")
                         num = row[0] if row else None
                     else:
-                        self._known_sigs[name] = (sig, sigs)
+                        self._known_sigs[name] = (sig, sigs, sigs)
                         indexed += 1
                         pending += 1
                     conn.execute("RELEASE run")
@@ -555,10 +584,7 @@ class RunSearchIndex:
                     conn.execute("COMMIT")
                     in_tx = False
                     pending = 0
-                if first:
-                    self._progress = {"done": done, "total": len(names)}
-                if on_run:
-                    on_run(name)
+                report_progress(done, name)
             present = set(names)
             removed_names = [name for name in known if name not in present]
             if removed_names:
@@ -617,29 +643,41 @@ class RunSearchIndex:
         conn.execute("DELETE FROM chats WHERE run = ?", (num,))
         conn.execute("DELETE FROM runs WHERE num = ?", (num,))
 
-    def _index_run(self, conn, run_dir, name, num, sig, recency):
+    def _index_run(self, conn, run_dir, name, num, recency, previous, sigs):
+        """Replace only changed fields. A failed read rolls back the run's savepoint."""
+        sig = json.dumps(sigs)
+        existing = num is not None
         if num is None:
             num = conn.execute("INSERT INTO runs (name, sig, recency) VALUES (?, ?, ?)",
                                (name, sig, recency)).lastrowid
         else:
-            # The files' rows only: chat rows are kept and appended to.
-            low = num << SLOT_BITS
-            conn.execute("DELETE FROM fts WHERE rowid >= ? AND rowid < ?",
-                         (low, low + CHAT_SLOT))
-            conn.execute("DELETE FROM paths WHERE run = ?", (num,))
             conn.execute("UPDATE runs SET sig = ?, recency = ? WHERE num = ?", (sig, recency, num))
         base = num << SLOT_BITS
         rows = []
-        for field, relative in TEXT_SOURCES:
-            text = _read_text(os.path.join(run_dir, relative))
+        for slot in _READ_ORDER:
+            relative, stamp = SOURCES[slot], sigs[slot]
+            if previous is not None and previous[slot] == stamp:
+                continue
+            if existing:
+                conn.execute("DELETE FROM fts WHERE rowid = ?", (base + slot,))
+                if relative == DIFF_SOURCE:
+                    conn.execute("DELETE FROM paths WHERE run = ?", (num,))
+            if stamp is None:
+                continue
+            path = os.path.join(run_dir, relative)
+            if relative == DIFF_SOURCE:
+                paths = changed_paths(path)
+                text = "\n".join(paths)
+                if paths:
+                    conn.execute("INSERT INTO paths VALUES (?, ?)", (num, json.dumps(paths)))
+            else:
+                text = _read_text(path)
+            if _source_sig(path) != stamp:
+                raise OSError("Source changed during indexing")
             if text:
-                rows.append((base + FIELDS.index(field), text))
-        paths = changed_paths(os.path.join(run_dir, DIFF_SOURCE))
-        if paths:
-            rows.append((base + FIELDS.index("changed"), "\n".join(paths)))
-            conn.execute("INSERT INTO paths VALUES (?, ?)", (num, json.dumps(paths)))
+                rows.append((base + slot, text))
         conn.executemany("INSERT INTO fts (rowid, body) VALUES (?, ?)", rows)
-        return num
+        return num, sig
 
     def _chat_sources(self, run_dir):
         try:
@@ -725,11 +763,6 @@ class RunSearchIndex:
 
     # -- searching ---------------------------------------------------------
 
-    def _read_conn(self):
-        if self._reader is None:
-            self._reader = self._connect()
-        return self._reader
-
     def search(self, query, limit=DEFAULT_LIMIT, offset=0):
         """The endpoint's JSON body for ``query``: one hit per matching run,
         newest first, each labelled with the field it matched in."""
@@ -750,59 +783,86 @@ class RunSearchIndex:
             offset = max(0, int(offset))
         except (TypeError, ValueError):
             offset = 0
-        matches = ['"%s"*' % token for token in tokens]
         try:
-            with self._read_lock:
-                conn = self._read_conn()
-                runs_sql = " INTERSECT ".join(
-                    ["SELECT rowid >> %d FROM fts WHERE fts MATCH ?" % SLOT_BITS] * len(matches))
-                rows = conn.execute(
-                    "SELECT num, name FROM runs WHERE num IN (%s) ORDER BY recency DESC, num DESC"
-                    % runs_sql, matches).fetchall()
-                hits = self._labels(conn, rows[offset:offset + limit], tokens, matches)
-        except sqlite3.Error:
-            with self._read_lock:
-                if self._reader is not None:
-                    try:
-                        self._reader.close()
-                    except sqlite3.Error:
-                        pass
-                    self._reader = None
+            hits, total = self._pages.read(
+                self.db_path, (tuple(tokens), limit, offset),
+                lambda conn: self._page(conn, tokens, limit, offset))
+        except (OSError, sqlite3.Error):
             return empty_result(query, None, available=False)
-        return {"query": query, "hits": hits, "total": len(rows),
-                "indexing": indexing, "available": True}
+        return {"query": query, "hits": [dict(hit) for hit in hits], "total": total,
+                "indexing": self.progress(), "available": True}
+
+    def _page(self, conn, tokens, limit, offset):
+        matches = ['"%s"*' % token for token in tokens]
+        runs_sql = " INTERSECT ".join(
+            ["SELECT rowid >> %d FROM fts WHERE fts MATCH ?" % SLOT_BITS] * len(matches))
+        # Keep the ordering, labels and paths on the same index revision even
+        # when a background batch commits between these queries.
+        with conn:
+            conn.execute("BEGIN")
+            # Count the same matches we page through, but fetch names only for
+            # this page. The left join keeps the count even past the last hit.
+            rows = conn.execute(
+                f"""WITH matched AS MATERIALIZED (
+                        SELECT num, recency FROM runs WHERE num IN ({runs_sql})
+                    ), page AS (
+                        SELECT num, recency FROM matched ORDER BY recency DESC, num DESC LIMIT ? OFFSET ?
+                    )
+                    SELECT total, page.num, runs.name FROM (SELECT count(*) AS total FROM matched)
+                    LEFT JOIN page ON 1
+                    LEFT JOIN runs ON runs.num = page.num
+                    ORDER BY page.recency DESC, page.num DESC""",
+                (*matches, limit, min(offset, 2**63 - 1))).fetchall()
+            page = [(num, name) for _, num, name in rows if num is not None]
+            hits = self._labels(conn, page, tokens, matches)
+        return hits, rows[0][0]
 
     def _labels(self, conn, rows, tokens, matches):
         """One hit per ``(num, name)`` row. One query per token covers every
         row: a scan of the token's matches filtered in SQLite is far cheaper
         than a rowid-range seek per run."""
-        nums = json.dumps([num for num, _ in rows])
+        if not rows:
+            return []
+        # The bounds let FTS seek straight to the page. Test membership
+        # first so SQLite rejects gaps cheaply when recency scatters hits.
+        nums = [num for num, _ in rows]
+        low, high = min(nums) << SLOT_BITS, (max(nums) + 1) << SLOT_BITS
+        page = json.dumps(nums)
         held = {}  # run -> slot -> indexes of the tokens it holds
         for index, match in enumerate(matches):
-            for (rowid,) in conn.execute(
-                    "SELECT rowid FROM fts WHERE fts MATCH ? AND (rowid >> %d) IN"
-                    " (SELECT value FROM json_each(?))" % SLOT_BITS, (match, nums)):
-                slots = held.setdefault(rowid >> SLOT_BITS, {})
-                slots.setdefault(min(rowid & ((1 << SLOT_BITS) - 1), CHAT_SLOT), set()).add(index)
-        return [self._label(conn, num, name, tokens, held.get(num, {})) for num, name in rows]
+            for num, slot in conn.execute(
+                    f"SELECT DISTINCT rowid >> {SLOT_BITS}, min(rowid & {(1 << SLOT_BITS) - 1}, {CHAT_SLOT})"
+                    f" FROM fts WHERE fts MATCH ? AND (rowid >> {SLOT_BITS}) IN (SELECT value FROM json_each(?))"
+                    " AND rowid >= ? AND rowid < ?", (match, page, low, high)):
+                slots = held.setdefault(num, {})
+                slots.setdefault(slot, set()).add(index)
+        hits = []
+        by_path = {}
+        for num, name in rows:
+            where = self._where(tokens, held.get(num, {}))
+            hit = {"id": name, "where": where}
+            hits.append(hit)
+            if where == FIELDS[0]:
+                hit["path"] = ""
+                by_path[num] = hit
+        if by_path:
+            for num, paths in conn.execute(
+                    "SELECT run, list FROM paths WHERE run IN (SELECT value FROM json_each(?))",
+                    (json.dumps(list(by_path)),)):
+                by_path[num]["path"] = best_path(json.loads(paths), tokens)
+        return hits
 
-    def _label(self, conn, num, name, tokens, slot_tokens):
-        if not slot_tokens:  # reindexed since the run list was read
-            return {"id": name, "where": FIELDS[1]}
+    @staticmethod
+    def _where(tokens, slot_tokens):
+        if not slot_tokens:
+            return FIELDS[1]
         everything = set(range(len(tokens)))
         field_tokens = {FIELDS[slot]: held for slot, held in slot_tokens.items()}
         ranked = [field for field in FIELDS if field in field_tokens]
         where = next((field for field in ranked if field_tokens[field] == everything), None)
         if where is None:
             where = next((field for field in ranked if 0 in field_tokens[field]), ranked[0])
-        hit = {"id": name, "where": where}
-        if where == FIELDS[0]:
-            row = conn.execute("SELECT list FROM paths WHERE run = ?", (num,)).fetchone()
-            hit["path"] = best_path(json.loads(row[0]) if row else [], tokens)
-        return hit
+        return where
 
     def close(self):
-        with self._read_lock:
-            if self._reader is not None:
-                self._reader.close()
-                self._reader = None
+        self._pages.close()

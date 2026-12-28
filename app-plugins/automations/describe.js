@@ -1,4 +1,6 @@
-import { DOES, WAITS, access, actions, dateText, e, github, icon, languages, special, when } from './rules.js';
+import { askWords } from '/js/post-card.js';
+import { asksFirst, postOf } from './output.js';
+import { ARRIVES, DOES, HEADER_LINE, POSTS, WAITS, access, actions, changeTo, channelOf, dateText, e, fileName, github, icon, languages, pageName, special, unfilled, when } from './rules.js';
 
 // Steps whose drafts use the automation's own model; vault pages use the vault's.
 const MODEL_STEPS = new Set(['prompt', 'proposal', ...Object.keys(github)]);
@@ -20,7 +22,7 @@ const svg = paths => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>
 
 export const usesModel = rule => rule.actions.some(a => MODEL_STEPS.has(a.type));
 // Run once now repeats the steps without the trigger, which only makes sense for steps that need no event.
-export const runsOnce = rule => !(rule.trigger.type in github) && !['lifecycle', 'watch', 'once'].includes(rule.trigger.type);
+export const runsOnce = rule => !(rule.trigger.type in github) && !ARRIVES.has(rule.trigger.type) && !['lifecycle', 'watch', 'once'].includes(rule.trigger.type);
 export const finishesInEditor = rule => rule.actions[0]?.type === 'webhook';
 
 export function localMinute(date = new Date()) {
@@ -37,27 +39,33 @@ export function forEditor(rule) {
   return copy;
 }
 
-// A notification line by line, with everything its buttons would do.
-function notification(a, rule, data) {
-  // A field has no words until it runs, so it shows as its name in brackets.
-  const said = text => String(text || '').replace(/{{\s*([^{}]+?)\s*}}/g, '[$1]');
+// A notification or a post line by line, with everything its buttons would do.
+function laidOut(a, rule, data) {
   const button = part => {
     const {does = 'result'} = part, project = data.projects[part.project] || part.project?.split('/').pop();
     const more = {link: part.url, copy: part.text, later: WAITS[part.wait || '1h'], run: `${project}: ${part.text}`,
+      compose: part.text, on: (part.automations || []).map(id => data.rules?.find(r => r.id === id)?.title || id).join(', '), header: `#${part.channel}, ${part.pattern || HEADER_LINE}`,
       automation: data.rules?.find(r => r.id === part.automation)?.title || part.automation}[does];
     return `“${part.label}” ${DOES[does][0].toLowerCase() + DOES[does].slice(1)}${more ? `: ${more}` : ''}`;
   };
-  return [`${actions.remind}: ${a.title || rule.title}`, ...a.parts.map(part => part.type === 'button' ? button(part) : part.text),
-    ...a.phone ? ['It goes to your phone too'] : []].map(said);
+  if (POSTS.has(a.type)) {
+    const {does, data = []} = postOf(a, rule, rule.actions.indexOf(a)), at = a.type === 'notion' ? pageName(a.under) : '#' + channelOf(a, rule);
+    return [a.type === 'change' ? changeTo(a) : `${does === 'reply' ? 'Reply in the thread' : actions[a.type]}, in ${at}`, a.title,
+      ...(a.parts || []).map(part => part.type === 'button' ? `${part.label}: ${part.url}` : part.text), ...(does === 'status' ? [] : data).map(({name, text}) => `${name}: ${text}`),
+      `It waits for you to press ${askWords({does}).button}`, a.phone && 'Your phone hears when it’s ready'].filter(Boolean).map(unfilled);
+  }
+  return [`${actions[a.type]}: ${a.title || rule.title}`, ...a.type === 'banner' ? [`It shows from ${a.from} to ${a.to}`] : [], ...a.parts.map(part => part.type === 'button' ? button(part) : part.text),
+    ...a.phone ? ['It goes to your phone too'] : []].map(unfilled);
 }
 
-function step(a) {
-  if (a.type === 'webhook') return 'Send a webhook';
-  if (a.type === 'script') return `${actions.script}: ${languages[a.language]}, ${access[a.access].toLowerCase()}${a.sites.length ? `, can reach ${a.sites.join(', ')}` : ''}`;
+// Any other step: what it does, and when an Orc run waits before it starts.
+function step(a, rule, data) {
+  if (a.type === 'webhook') return ['Send a webhook'];
+  if (a.type === 'script') return [`${actions.script}: ${languages[a.language]}, ${access[a.access].toLowerCase()}${a.sites.length ? `, can reach ${a.sites.join(', ')}` : ''}`];
   const label = special[a.type] || actions[a.type] || a.type;
-  const text = a.type === 'linear' ? a.value : a.text;
+  const text = {linear: a.valueName || a.value, channel: '#' + a.channel, figma: fileName(a.file), rota: `${a.who}, ${a.from === 'calendar' ? 'in your calendar' : a.link}`}[a.type] || a.text;
   // Shown whole: Run once now executes exactly this text.
-  return text ? `${label}: ${text}` : label;
+  return [text ? `${label}: ${text}` : label, ...asksFirst(rule, rule.actions.indexOf(a), data) ? ['It asks you before it starts'] : []];
 }
 
 function card(rule, data) {
@@ -72,7 +80,7 @@ function card(rule, data) {
   return `<div class="draft">
     <div class="draft-head"><h3>${e(rule.title)}</h3>${editor ? '' : '<button class="link" data-chat="editor">Open in editor</button>'}</div>
     <dl><dt>When</dt><dd>${e(t.type === 'once' ? 'Once, ' + dateText(t.at) : when(rule))}</dd>
-      <dt>Do</dt><dd>${rule.actions.map(a => `${(a.parts ? notification(a, rule, data) : [step(a)]).map(line => `<span>${e(line)}</span>`).join('')}${a.type === 'script'
+      <dt>Do</dt><dd>${rule.actions.map(a => `${(a.parts || POSTS.has(a.type) ? laidOut : step)(a, rule, data).map(line => `<span>${e(line)}</span>`).join('')}${a.type === 'script'
         ? `<pre><code>${e(a.text)}</code></pre><small>Creating this automation approves it.</small>` : ''}`).join('')}</dd>
       ${where ? `<dt>Where</dt><dd>${e(where)}</dd>` : ''}
       ${command ? `<dt>Command</dt><dd><code>${e(command)}</code><small>Orc runs it on its own. Creating this automation approves it.</small></dd>` : ''}
@@ -127,7 +135,7 @@ export function mountChat({after, api, signal, data, edit}) {
     claudePicker(el.querySelector('.setup-model'), setupModel);
     claudePicker(el.querySelector('.draft-model'), latest()?.model);
     const thread = el.querySelector('.thread');
-    thread.scrollTop = thread.scrollHeight;
+    if (talk.messages.length) thread.scrollTop = thread.scrollHeight;
   }
   function open() {
     if (el.hidden) talk = {messages: [], busy: false, text: ''};
@@ -168,7 +176,19 @@ export function mountChat({after, api, signal, data, edit}) {
   }
   async function act(kind) {
     const rule = latest();
-    if (kind === 'close') { close(); window.history.replaceState(window.history.state, '', '#automations'); return; }
+    if (kind === 'close') {
+      // A quick Escape after a model pick can land before the phone shell
+      // retires the picker's history entry. Replace the chat's entry, not that one.
+      if (window.history.state?.orcLayer) {
+        const closing = talk;
+        await new Promise(resolve => window.addEventListener('popstate', resolve, {once:true, signal}));
+        if (talk !== closing || location.hash !== '#automations/describe') return;
+      }
+      close();
+      window.history.replaceState(window.history.state, '', '#automations');
+      after.querySelector('.links .primary')?.focus();
+      return;
+    }
     if (kind === 'editor') { edit(forEditor(rule)); close(); return; }
     if (talk.acting) return;
     const asked = talk;
@@ -194,8 +214,11 @@ export function mountChat({after, api, signal, data, edit}) {
   }
   el.addEventListener('submit', event => { event.preventDefault(); say(el.querySelector('textarea').value); }, {signal});
   el.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.defaultPrevented) act('close');
-    else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.target.matches('textarea')) {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      act('close');
+    } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.target.matches('textarea')) {
       event.preventDefault();
       say(event.target.value);
     }
@@ -211,10 +234,14 @@ export function mountChat({after, api, signal, data, edit}) {
     if (!target.matches?.('orc-model-picker')) return;
     const setup = target.classList.contains('setup-model');
     const {agent, model} = target.choice;
-    if (agent && agent !== 'claude') talk.messages.push({role: 'orc', text: 'Automations draft with Claude, so pick a Claude model.', error: true});
-    else if (model && setup) setupModel = model;
-    else if (model) { latest().model = model; talk.onceId = ''; }
-    draw();
+    if (agent && agent !== 'claude') {
+      talk.messages.push({role: 'orc', text: 'Automations draft with Claude, so pick a Claude model.', error: true});
+      draw();
+    } else if (model) {
+      if (setup) setupModel = model;
+      else { latest().model = model; talk.onceId = ''; }
+      claudePicker(target, model);
+    }
   }, {signal});
   return {open, close, el};
 }

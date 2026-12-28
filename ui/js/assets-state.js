@@ -15,7 +15,7 @@ export const assetUrl = (runId, asset) => (asset.sourceMediaRun ? mediaUrl(asset
   : mediaUrl(runId, asset.path, asset.removed ? asset.blob : null));
 export const clipUrl = (runId, path, runFolder) => assetUrl(runId, { path, runFolder });
 
-// A run's diff.patch per file, fetched once per patch size via the compact
+// A run's diff.patch per file, fetched once per patch revision via the compact
 // /diff-summary endpoint (falling back to diff.patch when mocked or absent).
 // The Assets tab and Pull request panel share what this caches.
 const RUN_PATCHES_MAX = 64;
@@ -23,10 +23,8 @@ const RUN_SHOT_PAIRS_MAX = 64;
 const runPatches = new Map(); // runId -> { key, files, promise }
 const runPatchListeners = new Set();
 const patchEntryOf = run => (run?.files || []).find(file => file.path === 'diff.patch') || null;
-export const patchKey = run => {
-  const patch = patchEntryOf(run);
-  return patch ? `${run.id}:${patch.size}` : null;
-};
+export const patchKey = (run, patch = patchEntryOf(run)) =>
+  patch ? `${run.id}:${patch.size}:${patch.mtime ?? ''}` : null;
 
 function rememberRunPatch(runId, entry) {
   keepRecent(runPatches, runId, entry, RUN_PATCHES_MAX);
@@ -50,7 +48,7 @@ export function onRunDiffFiles(fn) {
 
 export function loadRunDiffFiles(run) {
   const patch = patchEntryOf(run);
-  const key = patch ? `${run.id}:${patch.size}` : null;
+  const key = patchKey(run, patch);
   const known = runPatches.get(run?.id);
   if (known?.key === key) {
     rememberRunPatch(run.id, known);
@@ -82,14 +80,94 @@ export function runDiffFiles(run) {
   return null;
 }
 
+// A README can be the only reason to show Pull request. Discover just the names
+// here. Only the open reading view asks for rendered pictures.
+const readmes = new Map();
+export const clearRunReadmes = id => readmes.delete(id);
+export const runReadmes = run => readmes.get(run.id)?.docs || [];
+export function loadRunReadmes(run) {
+  const patch = patchEntryOf(run);
+  const authority = run.files?.find(file => file.path === 'delivery-authority.json');
+  const key = JSON.stringify([patch?.mtime, patch?.size, authority?.mtime, authority?.size, run.meta.branch, run.meta.mergeCommit,
+    run.meta.mergeMainTransaction?.targetHead,
+    run.meta.status, run.meta.buildBaseCommit, run.meta.mergeMainTransaction?.sourceHead, run.meta.worktree?.path, run.meta.repositories]);
+  let entry = readmes.get(run.id);
+  if (entry?.key === key && (entry.pending || Date.now() < entry.until)) return;
+  if (!entry || entry.key !== key) {
+    // Keep the controls mounted, but mark earlier revisions while verifying.
+    entry?.controller?.abort();
+    entry = { key, docs: entry?.docs.map(doc => ({ ...doc, stale: false, updating: true })) || [], verified: entry?.verified };
+    keepRecent(readmes, run.id, entry, RUN_PATCHES_MAX);
+  }
+  entry.pending = true;
+  const controller = entry.controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  fetch(`/runs/${encodeURIComponent(run.id)}/readme-previews`, { cache: 'no-store', signal: controller.signal })
+    .then(response => response.ok ? response.json() : null).then(docs => {
+      if (entry !== readmes.get(run.id)) return;
+      if (!Array.isArray(docs)) throw Error('README listing unavailable');
+      entry.fallback = false;
+      entry.verified = key;
+      entry.failures = 0;
+      if (JSON.stringify(docs) === JSON.stringify(entry.docs)) return;
+      entry.docs = docs;
+      runPatchListeners.forEach(fn => fn(run.id));
+    }).catch(async () => {
+      if (entry !== readmes.get(run.id)) return;
+      entry.failures = (entry.failures || 0) + 1;
+      if (entry.fallback) return;
+      if (!entry.docs.length) {
+        // A saved diff can tell the reader which comparison failed even
+        // when the first listing never arrived.
+        let deadline;
+        const files = await Promise.race([loadRunDiffFiles(run), new Promise(resolve => {
+          deadline = setTimeout(() => resolve(null), 5000);
+        })]).finally(() => clearTimeout(deadline));
+        if (entry !== readmes.get(run.id)) return;
+        entry.docs = (files || []).filter(file => !file.removed && !file.deleted && (file.additions > 0 || file.deletions > 0)
+          && /(^|\/)readme\.md$/i.test(file.path)).map(file => ({ name: file.path, before: false, after: false }));
+        if (entry.docs.length) {
+          entry.fallback = true;
+          runPatchListeners.forEach(fn => fn(run.id));
+        }
+        return;
+      }
+      if (entry.verified === key) {
+        if (entry.docs.length && !entry.docs[0].stale) {
+          entry.docs = entry.docs.map(doc => ({ ...doc, stale: true, updating: false }));
+          runPatchListeners.forEach(fn => fn(run.id));
+        }
+        return;
+      }
+      // A new revision must not inherit the previous revision's pictures.
+      entry.docs = [{ name: 'README', before: false, after: false }];
+      runPatchListeners.forEach(fn => fn(run.id));
+    }).finally(() => {
+      clearTimeout(timeout);
+      entry.controller = null;
+      entry.pending = false;
+      entry.until = Date.now() + 3000;
+      if (entry.failures && entry.failures <= 3) setTimeout(() => {
+        if (entry === readmes.get(run.id) && entry.failures && !document.hidden
+            && decodeURIComponent(location.hash.slice(1).split('/')[0]) === run.id) loadRunReadmes(run);
+      }, 4000 * entry.failures);
+    });
+}
+
 // What shots/manifest.json records: each mockup -> after pair for runMockups,
 // plus normalized PR before/after entries for runPrShots, fetched once per
-// manifest size like the patch.
-const runShotManifests = new Map(); // runId -> { key, pairs, shots }
+// manifest version like the patch.
+const runShotManifests = new Map(); // runId -> { key, pairs, shots, promise }
 const manifestKey = run => {
   const manifest = (run?.files || []).find(file => file.path === 'shots/manifest.json');
-  return manifest ? `${run.id}:${manifest.size}` : null;
+  return manifest ? `${run.id}:${manifest.size}:${manifest.mtime ?? run.mtime ?? ''}` : null;
 };
+
+// The run lists the pictures before the first manifest read has finished.
+export function hasRunShots(run) {
+  const { key, shots } = runShotManifest(run);
+  return shots.length > 0 || (key !== null && run.files.some(file => file.path.startsWith('shots/after/')));
+}
 
 const stem = path => path.split('/').pop().replace(/\.[^.]+$/, '');
 
@@ -101,20 +179,27 @@ function shotRelPath(raw) {
   return mediaKind(rel) ? rel : null;
 }
 
-function runShotManifest(run) {
+export function runShotManifest(run, cache = runShotManifests) {
   const key = manifestKey(run);
-  const known = runShotManifests.get(run?.id);
+  const known = cache.get(run?.id);
   if (known?.key === key) {
-    keepRecent(runShotManifests, run.id, known, RUN_SHOT_PAIRS_MAX);
+    if (cache === runShotManifests) keepRecent(cache, run.id, known, RUN_SHOT_PAIRS_MAX);
     return known;
   }
-  const entry = { key, pairs: new Map(), shots: [] };
+  const entry = { key, pairs: new Map(), shots: [], promise: null };
   if (!run?.id) return entry;
-  keepRecent(runShotManifests, run.id, entry, RUN_SHOT_PAIRS_MAX);
+  if (cache === runShotManifests) keepRecent(cache, run.id, entry, RUN_SHOT_PAIRS_MAX);
+  else cache.set(run.id, entry);
   if (!key) return entry;
-  fetch(fileUrl(run.id, 'shots/manifest.json')).then(r => (r.ok ? r.json() : null)).catch(() => null).then(json => {
+  entry.promise = fetch(fileUrl(run.id, 'shots/manifest.json')).then(r => (r.ok ? r.json() : null)).catch(() => null).then(json => {
+    entry.promise = null;
     const shots = Array.isArray(json) ? json : json?.shots;
-    if (runShotManifests.get(run.id) !== entry || !Array.isArray(shots)) return;
+    if (cache.get(run.id) !== entry) return;
+    if (!Array.isArray(shots)) {
+      entry.failed = true;
+      runPatchListeners.forEach(fn => fn(run.id));
+      return;
+    }
     for (const shot of shots) {
       if (!shot || typeof shot !== 'object') continue;
       const afterPath = shotRelPath(shot.after);
@@ -128,7 +213,12 @@ function runShotManifest(run) {
       entry.shots.push({
         afterPath,
         beforePath,
+        beforeCaption: shot.beforeCaption,
+        afterCaption: shot.afterCaption,
+        new: shot.new === true,
         mockupPath,
+        recordings: shot.recordings,
+        fps: shot.fps,
         flow: (label || stem(afterPath)).trim(),
       });
     }

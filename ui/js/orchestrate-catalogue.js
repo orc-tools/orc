@@ -20,7 +20,7 @@ function levelsFor(agent, model, capabilities) {
 export function modelRacks(capabilities = {}, inUse = () => false) {
   const models = launchModels();
   return ncAgentOptions()
-    .filter(([agent]) => !harnessFor(agent)?.cloud && harnessFor(agent)?.orchestration !== false)
+    .filter(([agent]) => harnessFor(agent)?.orchestration !== false)
     .map(([agent, label]) => {
       const mark = harnessMark(agent);
       return {

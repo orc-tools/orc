@@ -1,9 +1,11 @@
+import { onOrcDocument } from './orc-documents.js';
 // orc-ui: custom right-click menu on content images across the shell, lightbox,
 // and same-origin artifact iframes. Offers opening the full-quality image in
 // the default browser, revealing its local file in Finder or Explorer, copying
 // the image or its URL, and saving a copy.
 
-import { $, announce, downloadFile, esc, toast } from './core.js';
+import { $, announce, esc, toast } from './core.js';
+import { downloadBlob } from './media-export.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileManagerName, localImageAction, revealInFileManagerLabel } from './finder.js';
 
@@ -21,8 +23,6 @@ const CHROME_IMAGE = [
 ].join(', ');
 
 const imageMenu = $('image-menu');
-const watchedFrames = new WeakSet();
-const boundDocs = new WeakSet();
 let target = null;
 let dismissedOverLightboxAt = 0;
 
@@ -35,6 +35,7 @@ function postNativeAction(action, url, filename) {
 }
 
 export function suggestedImageFilename(url) {
+  if (/^data:image\/gif[;,]/i.test(url.href)) return 'image.gif';
   const fromPath = url.searchParams.get('path');
   if (fromPath) {
     const name = fromPath.replace(/\\/g, '/').split('/').pop();
@@ -65,10 +66,7 @@ function canOpenOriginal(url) {
   return url.protocol === 'http:' || url.protocol === 'https:';
 }
 
-function imageForEvent(event) {
-  const node = event.target;
-  if (!node || node.nodeType !== 1) return null;
-  const img = node.closest('img') || node.closest('.chat-image')?.querySelector('img:not([hidden])');
+function imageUrl(img) {
   if (!img || img.matches(CHROME_IMAGE) || img.closest('[aria-hidden="true"]')) return null;
   const raw = img.currentSrc || img.getAttribute('src') || img.src;
   if (!raw) return null;
@@ -79,7 +77,7 @@ function imageForEvent(event) {
     return null;
   }
   if (!['http:', 'https:', 'data:', 'blob:'].includes(url.protocol)) return null;
-  return { img, url };
+  return url;
 }
 
 function viewportPoint(event, img) {
@@ -147,29 +145,78 @@ function reportImageCopy(promise) {
   );
 }
 
-function startCopyImage(url, filename) {
+export function gifSource(src) {
+  if (!src) return null;
+  let url;
+  try { url = new URL(src, location.href); } catch { return null; }
+  if (url.protocol === 'data:') return /^data:image\/gif[;,]/i.test(src) ? url : null;
+  if (!canOpenOriginal(url) && url.protocol !== 'blob:') return null;
+  return /\.gif$/i.test(suggestedImageFilename(url)) ? url : null;
+}
+
+function localGif(url) {
+  return window.ORC_INSTANCE?.windows && canRevealImageOnDisk(url);
+}
+
+export function canCopyImage(gif) {
+  return Boolean((gif && ((hasNativeActions() && gif.origin === location.origin) || localGif(gif)))
+    || (navigator.clipboard?.write && window.ClipboardItem));
+}
+
+export function startCopyImage(url, filename = suggestedImageFilename(url)) {
   if (hasNativeActions() && url.origin === location.origin) {
     postNativeAction('copyImage', url.href, filename);
     toast('Copied image', { tone: 'success' });
     return;
   }
-  if (window.ORC_INSTANCE?.windows && /\.gif$/i.test(filename) && canRevealImageOnDisk(url)) {
-    reportImageCopy(localImageAction('copy-gif', url.href));
+  if (/\.gif$/i.test(filename)) {
+    if (localGif(url)) reportImageCopy(localImageAction('copy-gif', url.href));
+    else reportImageCopy(copyGif(url));
     return;
   }
-  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+  copyPng(() => imageToPngBlob(url.href));
+}
+
+// Rich text editors can paste an embedded animation even when the browser
+// only accepts PNG on the image clipboard. Never put a still frame first.
+async function copyGif(url) {
+  if (!canCopyImage()) throw new Error('This browser cannot copy GIFs. Save the GIF instead.');
+  const gif = fetchImage(url.href).then(async blob => {
+    if (!/^GIF8[79]a$/.test(await blob.slice(0, 6).text())) throw new Error('Could not load the GIF.');
+    return blob.slice(0, blob.size, 'image/gif');
+  });
+  if (ClipboardItem.supports?.('image/gif')) return writeImage({ 'image/gif': gif });
+  const html = gif.then(blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(new Blob([`<img src="${reader.result}">`], { type: 'text/html' }));
+    reader.readAsDataURL(blob);
+  }));
+  const formats = { 'text/html': html };
+  if (ClipboardItem.supports?.('web image/gif')) formats['web image/gif'] = gif;
+  return writeImage(formats);
+}
+
+export function copyPng(makePng) {
+  if (!canCopyImage()) {
     toast('Could not copy image', { tone: 'error', description: 'Image clipboard copy is not supported in this browser' });
     return;
   }
+  reportImageCopy(writeImage({ 'image/png': makePng() }));
+}
+
+async function writeImage(formats) {
   // Start the clipboard write synchronously inside the click gesture for WebKit.
-  const pngPromise = imageToPngBlob(url.href);
-  let writePromise;
+  const blobs = Promise.all(Object.values(formats));
+  let write;
   try {
-    writePromise = navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })]);
+    write = navigator.clipboard.write([new ClipboardItem(formats)]);
   } catch {
-    writePromise = pngPromise.then(png => navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]));
+    const values = await blobs;
+    const resolved = Object.fromEntries(Object.keys(formats).map((type, i) => [type, values[i]]));
+    return navigator.clipboard.write([new ClipboardItem(resolved)]);
   }
-  reportImageCopy(writePromise);
+  await Promise.all([blobs, write]);
 }
 
 function startCopyAddress(url, filename) {
@@ -233,11 +280,18 @@ async function saveImageAs(url, filename) {
     }
     return;
   }
+  return downloadImage(url, filename);
+}
+
+async function downloadImage(url, filename) {
   try {
-    const blobUrl = URL.createObjectURL(await fetchImage(url.href));
-    downloadFile(blobUrl, filename);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-  } catch {
+    downloadBlob(await fetchImage(url.href), filename);
+  } catch (error) {
+    if (url.origin === location.origin || !canOpenOriginal(url)) {
+      toast('Could not save image', { tone: 'error', description: error.message });
+      return;
+    }
+    // An external host can allow the picture to display but block fetch.
     const link = Object.assign(document.createElement('a'), {
       href: url.href, download: filename, target: '_blank', rel: 'noopener',
     });
@@ -259,6 +313,7 @@ function imageMenuRows(url, filename) {
   const secondary = [
     { key: 'copy-image', label: 'Copy image', copyImage: true },
     canOpenOriginal(url) && { key: 'copy-address', label: 'Copy image address', copyAddress: true },
+    { key: 'download', label: 'Save to Downloads', run: () => downloadImage(url, filename) },
     { key: 'save', label: 'Save image as…', run: () => saveImageAs(url, filename) },
   ].filter(Boolean);
   return primary.length ? [...primary, { separator: true }, ...secondary] : secondary;
@@ -280,16 +335,20 @@ export function closeImageMenu({ refocus = false, fromOutside = false } = {}) {
   }
   const previous = target;
   target = null;
-  if (refocus && previous?.img?.isConnected) {
-    const focusable = previous.img.tabIndex >= 0 ? previous.img : previous.img.closest('a, button');
-    focusable?.focus();
-  }
+  if (refocus) previous?.focusable?.focus({ preventScroll: true });
 }
 
-function openImageMenu(img, url, x, y) {
+export function openImageMenu(event, img, returnTo) {
+  if (event.defaultPrevented) return;
+  const url = imageUrl(img);
+  if (!url) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { x, y } = viewportPoint(event, img);
+  const focusable = returnTo || (img.tabIndex >= 0 ? img : img.closest('a, button'));
   const filename = suggestedImageFilename(url);
   const rows = imageMenuRows(url, filename);
-  target = { img, url, filename, rows };
+  target = { focusable, url, filename, rows };
   imageMenu.innerHTML = rows.map((row, index) => (row.separator
     ? '<div role="separator"></div>'
     : `<button type="button" role="menuitem" data-row="${index}" data-key="${row.key}" tabindex="-1"><span class="run-menu-label">${esc(row.label)}</span></button>`)).join('');
@@ -297,39 +356,12 @@ function openImageMenu(img, url, x, y) {
 }
 
 function handleContextMenu(event) {
-  if (event.defaultPrevented) return;
-  const hit = imageForEvent(event);
-  if (!hit) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const { x, y } = viewportPoint(event, hit.img);
-  openImageMenu(hit.img, hit.url, x, y);
-}
-
-function attachFrame(iframe) {
-  try {
-    const doc = iframe.contentDocument;
-    if (doc?.documentElement) bindDocument(doc, true);
-  } catch {}
-}
-
-function watchFrames(doc) {
-  const iframes = doc.getElementsByTagName('iframe');
-  const watchNew = () => {
-    for (const iframe of iframes) {
-      if (watchedFrames.has(iframe)) continue;
-      watchedFrames.add(iframe);
-      iframe.addEventListener('load', () => attachFrame(iframe));
-      attachFrame(iframe);
-    }
-  };
-  new MutationObserver(watchNew).observe(doc.documentElement || doc, { childList: true, subtree: true });
-  watchNew();
+  const node = event.target;
+  if (node?.nodeType !== 1) return;
+  openImageMenu(event, node.closest('img') || node.closest('.chat-image')?.querySelector('img:not([hidden])'));
 }
 
 function bindDocument(doc, isFrame) {
-  if (boundDocs.has(doc)) return;
-  boundDocs.add(doc);
   doc.addEventListener('contextmenu', handleContextMenu);
   if (isFrame) {
     doc.addEventListener('pointerdown', () => closeImageMenu({ fromOutside: true }), true);
@@ -337,7 +369,6 @@ function bindDocument(doc, isFrame) {
       doc.addEventListener(gesture, () => closeImageMenu(), { passive: true });
     }
   }
-  watchFrames(doc);
 }
 
 let started = false;
@@ -372,5 +403,5 @@ export function startImageMenu() {
     document.addEventListener(gesture, () => closeImageMenu(), { passive: true });
   }
   window.addEventListener('hashchange', () => closeImageMenu());
-  bindDocument(document, false);
+  onOrcDocument(bindDocument);
 }

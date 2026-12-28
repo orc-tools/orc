@@ -4,6 +4,7 @@
 // approves its command, as on the Automations page.
 
 // Imports nothing that needs a browser, so tests load it in Node.
+import { clock, every, when } from './automation-words.js';
 import { esc } from './dom-text.js';
 
 const STEPS = { run: 'Start a plan run', note: 'Leave a note', remind: 'Notify you' };
@@ -21,17 +22,6 @@ function says(step) {
 function target(check = {}) {
   if (check.type === 'command') return 'the command';
   return check.repo ? `${check.repo}#${check.number}` : 'the pull request';
-}
-
-const every = minutes => minutes % 1440 === 0 ? (minutes === 1440 ? 'day' : `${minutes / 1440} days`)
-  : minutes % 60 === 0 ? (minutes === 60 ? 'hour' : `${minutes / 60} hours`) : `${minutes} minutes`;
-
-function clock(at) {
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return '';
-  const day = date.toDateString() === new Date().toDateString() ? ''
-    : date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) + ', ';
-  return day + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
 function steps(list, project) {
@@ -64,7 +54,7 @@ export function watchRowHtml(watch) {
   // Chat rewords data-stamp times ("2 minutes ago") as they age.
   const meta = Number.isNaN(at.getTime()) ? []
     : [`<time class="chat-deploy-when" datetime="${at.toISOString()}" data-stamp>${esc(clock(watch.at))}</time>`];
-  const schedule = [`Every ${every(t.minutes)} until ${check.type === 'command' ? 'the command succeeds' : `${target(check)} merges`}`,
+  const schedule = [when(watch),
     watch.enabled && watch.next && `next check ${clock(watch.next)}`,
     !watch.finished && t.until && `stops ${clock(t.until)}`].filter(Boolean).join(' · ');
   const last = watch.last && !(watch.finished && watch.last.status === 'ran')

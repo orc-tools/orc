@@ -67,17 +67,17 @@ function tally(samples) {
   };
 }
 
-// The four headline figures, each with its change on the period before.
-// `agentSeconds` is the working time of the runs in view, for the share of it
-// spent waiting on checks.
+// The four headline figures, each with its value in the period before and its
+// change on that. `agentSeconds` is the working time of the runs in view, for
+// the share of it spent waiting on checks.
 export function checkFigures(samples, earlier, agentSeconds) {
   const now = tally(samples);
   const before = earlier ? tally(earlier) : null;
   return {
-    checks: { value: now.checks, change: before ? change(now.checks, before.checks) : null },
-    passed: { value: now.passed, share: now.passedShare, change: before && before.checks ? Math.round((now.passedShare - before.passedShare) * 100) : null },
-    time: { value: now.seconds, timed: now.timed, share: agentSeconds > 0 ? now.seconds / agentSeconds : null, change: before ? change(now.seconds, before.seconds) : null },
-    typical: { value: now.median, timed: now.timed, change: before && before.timed && now.timed ? change(now.median, before.median) : null },
+    checks: { value: now.checks, before: before?.checks ?? null, change: before ? change(now.checks, before.checks) : null },
+    passed: { value: now.passed, share: now.passedShare, before: before?.passedShare ?? null, change: before && before.checks ? Math.round((now.passedShare - before.passedShare) * 100) : null },
+    time: { value: now.seconds, timed: now.timed, share: agentSeconds > 0 ? now.seconds / agentSeconds : null, before: before?.seconds ?? null, change: before ? change(now.seconds, before.seconds) : null },
+    typical: { value: now.median, timed: now.timed, before: before?.median ?? null, change: before && before.timed && now.timed ? change(now.median, before.median) : null },
     runs: new Set(samples.map(sample => sample.runId)).size,
     projects: new Set(samples.map(sample => sample.project.key)).size,
   };

@@ -3,8 +3,14 @@
 
 `orc-manual-step add --title "..." --command '...'` puts a checklist in the
 run's Chat with the exact command to paste. Orc refuses to settle the run
-until the user has ticked or skipped every step. A skipped step stays listed
-with state "skipped": the user dropped it without doing it.
+until the user has ticked, skipped or closed every step. Both Skip and Close record
+"skipped". Skip keeps the step on the card and Close hides it.
+`orc-manual-step add --secret NAME --title "..."` asks for a key: Orc ticks the
+step once its Secrets has NAME, at once when it is already there.
+`orc-manual-step add --connection NAME --title "..."` asks for a sign-in the
+same way. NAME is an MCP server's host, such as mcp.notion.com, or one of Orc's
+own sign-ins, such as slack. `orc-manual-step check NAME` says whether Orc is
+signed in there now, and exits 0 when it is.
 `orc-manual-step add --follow-up --title "..."` leaves a run for the user to
 start instead, such as a review comment they moved to a follow-up run.
 `orc-manual-step list` prints the run's steps (each open, done or skipped) and
@@ -13,16 +19,21 @@ how many are still open.
 `orc-manual-step remove ID` drops a step that no longer applies.
 """
 import argparse
+import functools
 import json
 import os
+import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import keychain_secrets  # noqa: E402
 import manual_steps  # noqa: E402
 import project_settings  # noqa: E402
 import run_dir_args  # noqa: E402
+import sign_ins  # noqa: E402
 
 
 def run_dir_for(args):
@@ -39,17 +50,106 @@ def deploy_advice_for(run_dir):
     return project_settings.deploy_advice(meta, os.environ.get("ORC_CONFIG_DIR"))
 
 
+def is_saved(name):
+    try:
+        return keychain_secrets.exists(name)
+    except (OSError, subprocess.SubprocessError, keychain_secrets.SecretError):
+        return False
+
+
+@functools.cache
+def ask_orc(**waits_for):
+    """What Orc says of the sign-in a step waits for, by its `connection` or
+    its `title` and `detail`. None when Orc cannot be asked."""
+    request = urllib.request.Request(
+        "http://127.0.0.1:%d/api/sign-ins/check" % int(os.environ.get("ORC_UI_PORT") or 4173),
+        data=json.dumps(waits_for).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read())
+    except (OSError, ValueError):
+        return None
+
+
+def ask_about(step):
+    return ask_orc(connection=step["connection"]) if step.get("connection") \
+        else ask_orc(title=step["title"], detail=step.get("detail", ""))
+
+
+def signed_in_to(step):
+    answer = ask_about(step) if sign_ins.may_ask(step) else None
+    return answer["name"] if answer and answer["signedIn"] else None
+
+
+def has_gone(step):
+    """Whether what ticked a step is no longer there. Its tick stands while Orc cannot say."""
+    if step["doneBy"] == "secret":
+        return not is_saved(step["secret"])
+    answer = ask_about(step)
+    return answer is not None and not answer["signedIn"]
+
+
+def unknown(connection, answer):
+    return ("Orc has no sign-in called %s. It has %s. Name an MCP server by its host."
+            % (sign_ins.host_of(connection), ", ".join(answer["known"]) or "none now"))
+
+
+def check(args):
+    connection = sign_ins.clean(args.name)
+    answer = ask_orc(connection=connection)
+    if answer is None:
+        raise SystemExit("orc-manual-step: Orc could not be asked. Is it running? "
+                         "Leave the step with --connection all the same.")
+    if not answer["name"]:
+        print(unknown(connection, answer))
+        raise SystemExit(1)
+    print("Orc is %ssigned in to %s (%s)." % (
+        "" if answer["signedIn"] else "not ", answer["name"], sign_ins.host_of(connection)))
+    raise SystemExit(0 if answer["signedIn"] else 1)
+
+
+def connection_for(name):
+    """The sign-in a step records for `--connection NAME`, and what to tell the
+    agent of it. A step can ask for a server Orc does not have yet, but a word
+    Orc does not know would never tick."""
+    if not name:
+        return "", ""
+    connection = sign_ins.clean(name)
+    answer = ask_orc(connection=connection)
+    note = " Orc ticks it by itself once it is signed in to %s." % sign_ins.host_of(connection)
+    if answer and not answer["name"]:
+        if not sign_ins.is_server(connection):
+            raise SystemExit("orc-manual-step: " + unknown(connection, answer))
+        note += " Its MCP client has no server there yet, so ask the user to add it too."
+    elif not answer and not sign_ins.is_server(connection):
+        return "", " Orc could not be asked whether it has a sign-in called %s, so the step names none." % connection
+    return connection, note
+
+
 def add(args):
     run_dir, status = run_dir_for(args)
     if status == "cancelled":
         raise SystemExit("orc-manual-step: run is cancelled and cannot leave a step")
+    connection, note = connection_for(args.connection)
     step = manual_steps.add(str(run_dir), args.title, command=args.command, detail=args.detail,
-                            follow_up=args.follow_up)
+                            follow_up=args.follow_up, secret=args.secret, connection=connection)
+    if step["state"] == "done" and has_gone(step):
+        step = manual_steps.set_state(str(run_dir), step["id"], "open")
+    manual_steps.tick_saved_secrets(str(run_dir), is_saved)
+    manual_steps.tick_signed_in(str(run_dir), signed_in_to)
+    step = next(item for item in manual_steps.steps(str(run_dir)) if item["id"] == step["id"])
+    if step["state"] == "done":
+        print("%s, so step %s is ticked: %s. The user has nothing to do for it." % (
+            "Orc is already signed in to %s" % step["connectionName"] if step["doneBy"] == "connection"
+            else "%s is already in Orc's Secrets" % step["secret"], step["id"], step["title"]))
+        return
     message = (
         "Recorded step %s: %s. Orc lists it in this run's Chat and will not settle the run "
-        "until the user ticks or skips it. Name it in your reply too."
+        "until the user ticks, skips or closes it. Name it in your reply too."
         % (step["id"], step["title"])
     )
+    message += " The user reopened it after Orc ticked it, so Orc leaves it to them." \
+        if step.get("connectionTickDisabled") else note
     guidance, deploy_cmd = ("", "") if args.follow_up else deploy_advice_for(run_dir)
     if guidance:
         message += (
@@ -96,9 +196,16 @@ def main():
     new.add_argument("--command", default="",
                      help="the exact command to paste, runnable from any directory after delivery")
     new.add_argument("--detail", default="", help="why it is needed, or what to expect")
+    new.add_argument("--secret", default="",
+                     help="the name of the key this step asks the user to save in Orc's Secrets")
+    new.add_argument("--connection", default="",
+                     help="the sign-in this step asks the user to make in Orc: an MCP server's host, or a word such as slack")
     new.add_argument("--follow-up", action="store_true",
                      help="a run for the user to start (its title is the run's task), not a command")
     new.set_defaults(handler=add)
+    look = commands.add_parser("check", help="exit 0 when Orc is signed in to what a step would ask for")
+    look.add_argument("name", help="an MCP server's host, such as mcp.notion.com, or a word such as slack")
+    look.set_defaults(handler=check)
     commands.add_parser("list", help="print the run's steps as JSON, each open, done or skipped").set_defaults(handler=show)
     ticked = commands.add_parser("done", help="tick a step you ran because the user asked")
     ticked.add_argument("id")
@@ -111,7 +218,7 @@ def main():
     args = parser.parse_args()
     try:
         args.handler(args)
-    except manual_steps.StepError as error:
+    except (manual_steps.StepError, keychain_secrets.SecretError, sign_ins.SignInError) as error:
         raise SystemExit("orc-manual-step: %s" % error)
 
 

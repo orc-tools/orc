@@ -24,9 +24,12 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode, urlsplit
 
+import orc_crypto
 import windows_host
 
 from . import calendar_feed
+
+CACHE_DOMAIN = "calendar:cache"
 
 SECRET_NAME = "ORC_CALENDAR_ICS_URL"
 MAX_CALENDARS = 10
@@ -217,8 +220,9 @@ class SavedCopies:
 
     _FILE = re.compile(r"(\d+)\.json\.gz")
 
-    def __init__(self, folder):
+    def __init__(self, folder, *, encryption_key=lambda: None):
         self._folder = folder
+        self._encryption_key = encryption_key
 
     def _path(self, slot):
         return os.path.join(self._folder, "%d.json.gz" % slot)
@@ -230,17 +234,21 @@ class SavedCopies:
     def load(self, slot, url):
         """(ics text, fetched at) for this address, or None."""
         try:
-            with open(self._path(slot), "rb") as handle:
-                saved = json.loads(gzip.decompress(handle.read()))
+            key = self._encryption_key() if callable(self._encryption_key) else None
+            raw, _ = orc_crypto.read_maybe_encrypted_bytes(self._path(slot), CACHE_DOMAIN, key)
+            saved = json.loads(gzip.decompress(raw))
             if saved["addressSha256"] == self._digest(url) and isinstance(saved["ics"], str):
                 return saved["ics"], float(saved["fetchedAt"])
-        except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
+        except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError, orc_crypto.CryptoError):
             pass
         return None
 
     def save(self, slot, url, text, fetched_at):
         blob = gzip.compress(json.dumps(
             {"addressSha256": self._digest(url), "fetchedAt": fetched_at, "ics": text}).encode(), compresslevel=6)
+        key = self._encryption_key() if callable(self._encryption_key) else None
+        if key is not None:
+            blob = orc_crypto.encrypt_bytes(blob, key, CACHE_DOMAIN)
         temp = None
         try:
             os.makedirs(self._folder, mode=0o700, exist_ok=True)
@@ -294,14 +302,15 @@ class CalendarSource:
     """Downloads and parses each feed at most once per CACHE_SECONDS. Only a
     feed's first download makes a request wait, since a feed takes seconds to
     fetch, and several first downloads run side by side; later refreshes run
-    in the background while the last copy is served. With a store, the last
+    in the background while the last copy is served, except for a request that
+    asks for a `fresh` read, which waits for those too. With a store, the last
     copy outlives a restart, so even the first request after one is served
     from it. A failed refresh keeps that copy and reports the failure next to
     it."""
 
     def __init__(self, *, read_secret, save_secret, delete_secret, list_names=None,
                  fetch=download, clock=time.time, cache_seconds=CACHE_SECONDS,
-                 spawn=_in_background, store=None, is_enabled=lambda: True):
+                 spawn=_in_background, store=None, is_enabled=lambda: True, encryption_key=lambda: None):
         self._read_secret = read_secret
         self._save_secret = save_secret
         self._delete_secret = delete_secret
@@ -310,7 +319,7 @@ class CalendarSource:
         self._clock = clock
         self._cache_seconds = cache_seconds
         self._spawn = spawn
-        self._store = SavedCopies(store) if store else None
+        self._store = SavedCopies(store, encryption_key=encryption_key) if store else None
         self._lock = threading.Lock()
         self._feeds = {}
         self._is_enabled = is_enabled
@@ -332,6 +341,10 @@ class CalendarSource:
             if url:
                 saved.append((slot, url))
         return saved
+
+    def connected(self):
+        """Whether any calendar has an address. This asks the Keychain."""
+        return bool(self._saved())
 
     def _refresh(self, slot, url):
         """Downloads outside the lock, so readers keep the current copy."""
@@ -407,7 +420,7 @@ class CalendarSource:
         except Exception:  # noqa: BLE001 — a damaged copy is downloaded again
             return None
 
-    def events(self, start, end):
+    def events(self, start, end, fresh=False):
         if end <= start:
             raise CalendarError("to must be after from.")
         if end - start > MAX_RANGE:
@@ -417,7 +430,7 @@ class CalendarSource:
             unloaded = [(slot, url) for slot, url in saved
                         if slot not in self._feeds or self._feeds[slot].url != url]
         restored = {slot: self._restore(slot, url) for slot, url in unloaded}
-        first_loads, background, waits = [], [], []
+        loads, background, waits = [], [], []
         with self._lock:
             for slot in set(self._feeds) - {slot for slot, _ in saved}:
                 del self._feeds[slot]
@@ -432,20 +445,20 @@ class CalendarSource:
                         feed.checked_at = feed.fetched_at
                 stale = (feed.checked_at is None
                          or self._clock() - feed.checked_at >= self._cache_seconds)
-                first_load = feed.checked_at is None
+                awaited = feed.checked_at is None or fresh and stale
                 if stale and feed.refreshing != url:
                     feed.refreshing, feed.refreshed = url, threading.Event()
-                    (first_loads if first_load else background).append((slot, url))
-                elif first_load:
+                    (loads if awaited else background).append((slot, url))
+                elif awaited:
                     waits.append(feed.refreshed)
         for slot, url in background:
             self._spawn(lambda slot=slot, url=url: self._refresh(slot, url))
         helpers = [threading.Thread(target=self._refresh, args=job, name="calendar-load", daemon=True)
-                   for job in first_loads[1:]]
+                   for job in loads[1:]]
         for helper in helpers:
             helper.start()
-        if first_loads:
-            self._refresh(*first_loads[0])
+        if loads:
+            self._refresh(*loads[0])
         for helper in helpers:
             helper.join(FETCH_TIMEOUT + 5)
         for refreshed in waits:

@@ -335,10 +335,6 @@ def _streamed(output):
     return stream
 
 
-def artifact_link(output):
-    return _streamed(output).url
-
-
 def refusal(output):
     """Claude's own words when it ended without publishing, on one line."""
     return _one_line(_streamed(output).result)

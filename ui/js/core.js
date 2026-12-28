@@ -4,8 +4,8 @@ import { createThemeController } from '../vendor/orc-ds.min.js';
 import { availableThemes, paintedFunMode, wireFunModeHost } from './fun-modes.js';
 import { renderThemeHtmlSlot } from './theme-components.js';
 import { esc, announce } from './dom-text.js';
-import { PANE_MOTION, paneGlide, reducedMotion } from './motion.js';
-import { applyNavAttrs, navPosition } from './sidebar-nav-prefs.js';
+import { PANE_MOTION, reducedMotion } from './motion.js';
+import { applyNavAttrs } from './sidebar-nav-prefs.js';
 export { PANE_MOTION };
 import { PHONE_MEDIA } from './layout-media.js';
 import { shortcutHint } from './shortcuts.js';
@@ -182,7 +182,7 @@ export const LABELS = {
 };
 export const TAB_LABELS = { ...LABELS };
 // Decisions has no tab: it is an append-only audit trail, never gated and
-// never versioned, so it renders in Run Control → Provenance beside Models.
+// never versioned, so it is the Decisions row of Run settings.
 // This list is both the loader's lookup order (decisions.jsonl first, then the
 // markdown and pipe-delimited formats runs used to write) and the redirect
 // list for links minted while it still had a tab. First match wins: a run
@@ -208,6 +208,10 @@ export const CONTROL_KEY = '__control__';
 export const CHAT_KEY = '__chat__';
 export const CLARIFICATION_PAGE = 'clarification/clarification.html';
 export const PLANNING_PAGE = 'planning/planning.html';
+// Where focus goes when nothing in the run list can take it: the search field
+// while it is open, else the button that opens it, so a fallback never throws
+// search open.
+export const searchControl = () => $($('search-wrap').hasAttribute('data-search-open') ? 'search' : 'search-open');
 // Phosphor "gear" (regular weight) — the same markup the header's settings-btn
 // carries, kept inline so the Run Control chip needs no DOM read at import.
 // <orc-button> keeps its real <button> in a shadow root, and the host has
@@ -223,6 +227,7 @@ export function focusControl(el, options) {
 // A pencil, for buttons that edit something in place.
 // A link that leaves Orc for another site, such as a pull request on GitHub.
 export const EXTERNAL_ICON = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>';
+export const MORE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
 export const EDIT_ICON = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69a15.86,15.86,0,0,0,11.31-4.69L227.31,96A16,16,0,0,0,227.31,73.37ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></svg>';
 export const GEAR_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,82a46,46,0,1,0,46,46A46.06,46.06,0,0,0,128,82Zm0,80a34,34,0,1,1,34-34A34,34,0,0,1,128,162ZM214,130.84c.06-1.89.06-3.79,0-5.68L229.33,106a6,6,0,0,0,1.11-5.29A105.34,105.34,0,0,0,219.76,74.9a6,6,0,0,0-4.53-3l-24.45-2.71q-1.93-2.07-4-4l-2.72-24.46a6,6,0,0,0-3-4.53,105.65,105.65,0,0,0-25.77-10.66A6,6,0,0,0,150,26.68l-19.2,15.37c-1.89-.06-3.79-.06-5.68,0L106,26.67a6,6,0,0,0-5.29-1.11A105.34,105.34,0,0,0,74.9,36.24a6,6,0,0,0-3,4.53L69.23,65.22q-2.07,1.94-4,4L40.76,72a6,6,0,0,0-4.53,3,105.65,105.65,0,0,0-10.66,25.77A6,6,0,0,0,26.68,106l15.37,19.2c-.06,1.89-.06,3.79,0,5.68L26.67,150.05a6,6,0,0,0-1.11,5.29A105.34,105.34,0,0,0,36.24,181.1a6,6,0,0,0,4.53,3l24.45,2.71q1.94,2.07,4,4L72,215.24a6,6,0,0,0,3,4.53,105.65,105.65,0,0,0,25.77,10.66,6,6,0,0,0,5.29-1.11L125.16,214c1.89.06,3.79-.06,5.68,0l19.21,15.38a6,6,0,0,0,3.75,1.31,6.2,6.2,0,0,0,1.54-.2,105.34,105.34,0,0,0,25.76-10.68,6,6,0,0,0,3-4.53l2.71-24.45q2.07-1.93,4-4l24.46-2.72a6,6,0,0,0,4.53-3,105.49,105.49,0,0,0,10.66-25.77,6,6,0,0,0-1.11-5.29Zm-3.1,41.63-23.64,2.63a6,6,0,0,0-3.82,2,75.14,75.14,0,0,1-6.31,6.31,6,6,0,0,0-2,3.82l-2.63,23.63A94.28,94.28,0,0,1,155.14,218l-18.57-14.86a6,6,0,0,0-3.75-1.31h-.36a78.07,78.07,0,0,1-8.92,0,6,6,0,0,0-4.11,1.3L100.87,218a94.13,94.13,0,0,1-17.34-7.17L80.9,187.21a6,6,0,0,0-2-3.82,75.14,75.14,0,0,1-6.31-6.31,6,6,0,0,0-3.82-2l-23.63-2.63A94.28,94.28,0,0,1,38,155.14l14.86-18.57a6,6,0,0,0,1.3-4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0-1.3-4.11L38,100.87a94.13,94.13,0,0,1,7.17-17.34L68.79,80.9a6,6,0,0,0,3.82-2,75.14,75.14,0,0,1,6.31-6.31,6,6,0,0,0,2-3.82l2.63-23.63A94.28,94.28,0,0,1,100.86,38l18.57,14.86a6,6,0,0,0,4.11,1.3,78.07,78.07,0,0,1,8.92,0,6,6,0,0,0,4.11-1.3L155.13,38a94.13,94.13,0,0,1,17.34,7.17l2.63,23.64a6,6,0,0,0,2,3.82,75.14,75.14,0,0,1,6.31,6.31,6,6,0,0,0,3.82,2l23.63,2.63A94.28,94.28,0,0,1,218,100.86l-14.86,18.57a6,6,0,0,0-1.3,4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0,1.3,4.11L218,155.13A94.13,94.13,0,0,1,210.85,172.47Z"/></svg>';
 export const SOURCE_LABELS = { linear: 'Linear', sentry: 'Sentry', notion: 'Notion', fork: 'Parent run', pr: 'PR', calendar: 'Calendar' };
@@ -275,37 +280,16 @@ export function runLinkBadges(run) {
 export const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
 export const VID = /\.webm$/i;
 export let runs = [];
-let runsById = new Map();
-let reviewsByParentCache = new Map();
-let indexedRunsRef = null;
-let indexedRunsLen = -1;
-function ensureRunIndexes() {
-  if (indexedRunsRef === runs && indexedRunsLen === runs.length) return;
-  const byId = new Map();
-  const reviewsByParent = new Map();
-  for (const run of runs) {
-    if (!run || !run.id) continue;
-    byId.set(run.id, run);
-    if (run.meta?.route === 'local-review') {
-      const pid = run.meta.parentRunId;
-      if (pid && pid !== run.id) {
-        let bucket = reviewsByParent.get(pid);
-        if (!bucket) { bucket = []; reviewsByParent.set(pid, bucket); }
-        bucket.push(run);
-      }
-    }
-  }
-  runsById = byId;
-  reviewsByParentCache = reviewsByParent;
-  indexedRunsRef = runs;
-  indexedRunsLen = runs.length;
-}
+
+// The first part of a hash that names one of Orc's own pages. Any other is a
+// run's id, or a page that belongs to a plugin.
+export const PAGE_ROUTES = new Set([
+  'new', 'new-theme', 'themes', 'qa', 'settings', 'changelog', 'servers', 'welcome', 'stats', 'gallery', 'tickets',
+  'timings', 'instructions', 'ready', 'run-gallery',
+]);
 export function runById(id, list = runs) {
   if (!id) return null;
-  if (list === runs) {
-    ensureRunIndexes();
-    return runsById.get(id) || null;
-  }
+  if (list === runs) return runListIndex(list).byId.get(id) || null;
   return Array.isArray(list) ? list.find(run => run.id === id) || null : null;
 }
 // Until the first list arrives, an empty `runs` means "not loaded", not "none".
@@ -313,16 +297,15 @@ export let runsLoaded = false;
 // Plugins read `runs` and redraw on `orc:runs`, which follows every change to it.
 export const setRuns = value => {
   runs = value;
-  indexedRunsRef = null;
-  indexedRunsLen = -1;
+  invalidateRunListIndex(value);
   runsLoaded = true;
   globalThis.document?.dispatchEvent(new CustomEvent('orc:runs'));
 };
 export const RUN_MODE_LABEL = 'Run mode';
 const QUEUE_MODE_LABEL = 'Queue mode';
 export const POWER_MODES = [
-  { value: 'standard', label: 'Standard', hint: 'Runs work in parallel, subject to each project’s run limit.' },
-  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc caps how many runs work at once across all projects.' },
+  { value: 'standard', label: 'Standard', hint: 'Runs work side by side, up to each project’s limit.' },
+  { value: 'low', label: QUEUE_MODE_LABEL, hint: 'Orc caps how many runs work at once, and takes them in sidebar order.' },
 ];
 // Matches ui/power_mode.py: legacy `focused` reads as `low`, while legacy
 // `high` or `highPower: true` migrates to `standard`.
@@ -381,10 +364,10 @@ export function setQueueBuildsOnly(value) {
 // Whether Queue mode is on, so a build waits for its turn.
 export const queueMode = () => powerMode === 'low';
 // What the button that builds a plan says: what it opens, one run or one per
-// step, each with its PR. In Queue mode the runs join the queue rather than
-// starting at once.
-export const startWorkLabel = (count = 1) => {
-  const verb = queueMode() ? 'Queue' : 'Start';
+// step, each with its PR. `queue` is whether they wait for their turn, which
+// Queue mode asks for unless the plan page's menu says otherwise.
+export const startWorkLabel = (count = 1, queue = queueMode()) => {
+  const verb = queue ? 'Queue' : 'Start';
   return count > 1 ? `${verb} ${count} runs · ${count} PRs` : `${verb} run`;
 };
 // Requested and rendered ownership deliberately differ while an async artifact
@@ -474,10 +457,14 @@ export function isLoopbackHostname(hostname) {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || SUBDOMAIN_LOCALHOST.test(host);
 }
 
-export function isLocalOrcUrl(url) {
+function isLocalAddress(url) {
   if (!url || url.protocol !== 'http:') return false;
   const host = String(url.hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!['localhost', '127.0.0.1', '::1'].includes(host)) return false;
+  return ['localhost', '127.0.0.1', '::1'].includes(host);
+}
+
+export function isLocalOrcUrl(url) {
+  if (!isLocalAddress(url)) return false;
   const orcPort = Number(globalThis.ORC_INSTANCE?.port);
   if (!Number.isInteger(orcPort) || orcPort <= 0) return false;
   return Number(url.port || 80) === orcPort;
@@ -540,14 +527,46 @@ export function remoteLocalHref(href) {
   }
 }
 
+// The shell supplies plugin routes without loading the plugin registry in core.
+let pluginLink = () => false;
+export function bindPluginLinks(matches) { pluginLink = matches; }
+
+// Match run_relationships.valid_run_id. A valid id can lack a timestamp.
+export function plainRunId(hash) {
+  let id;
+  try { id = decodeURIComponent(hash.slice(1).split('/')[0]); } catch { return null; }
+  if (!/^[a-zA-Z0-9][\w.-]{0,120}$/.test(id)) return null;
+  if (PAGE_ROUTES.has(id) || id === 'skills' || id === 'factory-atlas') return null;
+  return id;
+}
+
+// Both the launcher and encoded sidebar links can name a computer. Decode
+// only the run id, leaving the artifact path and its query untouched.
+export function connectedRunRoute(hash) {
+  const [head, ...rest] = hash.slice(1).split('/');
+  let id;
+  try { id = decodeURIComponent(head); } catch { return null; }
+  const match = /^@([0-9a-f]{16}):([a-zA-Z0-9][\w.-]*)$/.exec(id);
+  return match && { owner: match[1], hash: '#' + [match[2], ...rest].join('/') };
+}
+
 // A link back into this Orc (agents print "Open in Orc.app" links for external
 // terminals) navigates in place rather than opening a second copy of the app.
-export function inAppHash(href) {
+export function inAppHash(href, { clicked = false } = {}) {
   try {
     const url = new URL(href);
-    const sameOrc = url.origin === location.origin
-      || (Boolean(remoteOrcOrigin()) && isLocalOrcUrl(url));
-    return sameOrc && url.pathname === '/' && url.hash ? url.hash : null;
+    if (url.pathname !== '/' || !url.hash) return null;
+    if (url.origin === location.origin || (remoteOrcOrigin() && isLocalOrcUrl(url))) return url.hash;
+    if (url.search || url.username || url.password) return null;
+    const local = isLocalAddress(url);
+    const connect = /^https:\/\/mac-[a-f0-9]{32}\.orc\.tools$/.test(url.origin);
+    if ((local || connect) && connectedRunRoute(url.hash)) return url.hash;
+    if (!local || !plainRunId(url.hash)) return null;
+    const here = isLocalOrcUrl(url);
+    if (pluginLink(url.hash.slice(1), here, clicked)) return null;
+    if (here) return url.hash;
+    const owner = globalThis.ORC_INSTANCE?.linkedRunPorts?.[url.port];
+    return owner ? '#@' + owner + ':' + url.hash.slice(1) : null;
   } catch (error) { return null; }
 }
 export function inAppLinkLabel(hash, text) {
@@ -599,14 +618,23 @@ export function nativeInput(el, attrs) {
 }
 
 // Cmd/Ctrl+Enter submits the textarea's form, everywhere. `plainEnter` adds
-// bare Enter for a box that *is* the submission (fork brief, review comment) —
-// Shift+Enter stays a newline there. Fields that are one input among many
-// (Settings' one-path-per-line list) opt out, so Enter keeps typing.
+// bare Enter for a message or comment. A touch keyboard has no Shift+Enter
+// chord for a line break, so Return keeps typing there.
+export const TOUCH_KEYBOARD = '(hover: none) and (pointer: coarse)';
+export const touchKeyboard = () => Boolean(window.matchMedia?.(TOUCH_KEYBOARD).matches);
+
+export function submitKey(event, plainEnter = true) {
+  return event.key === 'Enter' && !event.defaultPrevented && !event.isComposing
+    && (event.metaKey || event.ctrlKey || (plainEnter && !event.shiftKey && !touchKeyboard()));
+}
+
 export function submitChord(textarea, pick, plainEnter = false) {
-  textarea.setAttribute('aria-keyshortcuts', plainEnter ? 'Enter Meta+Enter Control+Enter' : 'Meta+Enter Control+Enter');
+  const shortcuts = () => textarea.setAttribute('aria-keyshortcuts',
+    plainEnter && !touchKeyboard() ? 'Enter Meta+Enter Control+Enter' : 'Meta+Enter Control+Enter');
+  shortcuts();
+  if (plainEnter) textarea.addEventListener('focus', shortcuts);
   textarea.addEventListener('keydown', e => {
-    if (e.key !== 'Enter' || e.isComposing) return;
-    if (!(e.metaKey || e.ctrlKey) && !(plainEnter && !e.shiftKey)) return;
+    if (!submitKey(e, plainEnter)) return;
     if (textarea.disabled || textarea.readOnly) return;
     // Swallowed even while Send is greyed out (empty box, already sending), so
     // Enter never falls through as a blank line, and bare Enter in an empty box
@@ -618,11 +646,29 @@ export function submitChord(textarea, pick, plainEnter = false) {
   });
 }
 
-// A console rail (.cp-rail) scrolls sideways on a narrow window: bring the
-// lit key into it without moving the page.
+// A different action can move under a double press. WebKit reports two
+// taps as clicks with detail 1, so compare where and when each touch began.
+// Keyboard activations have no click count and always stand on their own.
+export function repeatPressGuard(root, signal) {
+  let touch, lastTap;
+  root.addEventListener('pointerdown', ({ pointerType, clientX, clientY, timeStamp }) => {
+    touch = pointerType === 'touch' ? { x: clientX, y: clientY, timeStamp } : null;
+  }, { signal });
+  return event => {
+    const tap = event.detail ? touch : null;
+    touch = null;
+    const repeated = tap && lastTap && tap.timeStamp - lastTap.timeStamp < 500
+      && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 30;
+    lastTap = tap;
+    return event.detail > 1 || repeated;
+  };
+}
+
+// Scroll only the strip that holds the selected item. scrollIntoView can
+// also move the document when the phone keyboard is open.
 export function revealRailKey(key) {
-  const rail = key?.closest('[role="tablist"]');
-  if (!rail) return;
+  const rail = key?.closest('[role="tablist"], #tabs');
+  if (!rail || !rail.clientWidth || rail.scrollWidth <= rail.clientWidth) return;
   // Inside the rail's border, which would otherwise cover the key's edge.
   const left = rail.getBoundingClientRect().left + rail.clientLeft;
   const box = key.getBoundingClientRect();
@@ -634,7 +680,7 @@ export function revealRailKey(key) {
 
 wireFunModeHost({ onAnnounce: announce, onSyncArtifacts: syncOpenArtifactThemes });
 
-export { TOAST_MS, showToast, toast } from './toast.js';
+export { TOAST_MS, showToast, toast, toastKept } from './toast.js';
 
 // Names an <orc-menu>'s trigger for screen readers and as its hover tooltip.
 // The tooltip goes on the trigger button: a title on the menu element itself
@@ -679,6 +725,7 @@ export function holdInert(owner, elements = []) {
 }
 
 export function setSidebarOpen(open, { restoreFocus = false } = {}) {
+  resetSidebarSwipe();
   const sidebar = $('run-sidebar');
   const toggle = $('sidebar-toggle');
   const backdrop = $('sidebar-backdrop');
@@ -700,63 +747,75 @@ export function setSidebarOpen(open, { restoreFocus = false } = {}) {
 // the window decides.
 const SIDEBAR_FOLD_KEY = 'orcSidebarCollapsed';
 // A page that takes the full width (`view` in app-plugins.js) folds it over any
-// saved choice. Hide and Show sidebar save nothing there: what they do lasts
-// until the page is left. Null on every other page.
-let pageFold = null;
+// saved choice. Reopening the list there lasts until the page is left. Null on every other page.
+let pageFold = window.ORC_WIDE_START ? true : null;
 const narrowWindow = window.matchMedia('(max-width: 900px)');
 const panelSqueezesRun = window.matchMedia('(max-width: 1279px)');
 let sidePanelOpen = false;
 const sidebarFoldChoice = () => { try { return localStorage.getItem(SIDEBAR_FOLD_KEY); } catch { return null; } };
 const windowFoldsSidebar = () => narrowWindow.matches || (sidePanelOpen && panelSqueezesRun.matches);
-const railStaysOnCollapse = () => navPosition() === 'left'
-  && !document.documentElement.hasAttribute('data-focus-mode');
 
 // The run list's box goes when the sidebar folds, and its scroll position
 // with it, so a fold keeps the position for the next show.
 let foldedListScroll = 0;
 function setSidebarCollapsed(collapsed) {
-  const button = $('sidebar-collapse');
   const runsBtn = $('runs-btn');
   const list = $('list');
-  const label = collapsed ? 'Show sidebar' : 'Hide sidebar';
   const changed = document.documentElement.hasAttribute('data-sidebar-collapsed') !== collapsed;
-  const moveFocusToRuns = changed && collapsed && railStaysOnCollapse() && document.activeElement === button;
-  button.setAttribute('aria-expanded', String(!collapsed));
-  button.setAttribute('aria-label', label);
-  button.title = label;
   runsBtn?.setAttribute('aria-expanded', String(!collapsed));
-  const qa = $('qa-browser-btn');
-  const head = $('sidebar-head');
-  const anchor = collapsed ? $('sidebar-close') : button;
-  if (qa && head && qa.parentElement === head && anchor && qa.nextElementSibling !== anchor) {
-    const focused = document.activeElement === qa;
-    anchor.before(qa);
-    if (focused) qa.focus({ preventScroll: true });
-  }
   if (changed && collapsed) foldedListScroll = list.scrollTop;
   document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
   if (changed && !collapsed) list.scrollTop = foldedListScroll;
-  if (moveFocusToRuns) runsBtn?.focus({ preventScroll: true });
   if (changed) document.dispatchEvent(new CustomEvent('orc:sidebar-fold', { detail: { collapsed } }));
 }
 
-// Hide and Show sidebar move the divider in one quick motion. While it moves
-// the sidebar keeps its open layout (run-sidebar.css), each row held at its
-// open width and clipped by the moving edge, so the names fade in place
-// instead of squeezing, and the strip's buttons glide between their places.
-// A second press starts from wherever the first one got to.
+export function setSidebarView(spec) {
+  const sidebar = $('run-sidebar');
+  const slot = $('sidebar-view-slot');
+  const heading = $('sidebar-runs-heading');
+  const close = $('sidebar-close');
+  if (!sidebar || !slot) return;
+  if (spec) {
+    const title = String(spec.title || '').trim();
+    const label = title || 'Runs';
+    sidebar.setAttribute('data-sidebar-view', spec.id || 'custom');
+    if (heading) heading.textContent = label;
+    sidebar.setAttribute('aria-label', label);
+    if (close) close.setAttribute('aria-label', spec.closeLabel || (title ? `Close ${title.toLowerCase()}` : 'Close runs'));
+    if (!spec.element) {
+      if (slot.childNodes.length) slot.replaceChildren();
+    } else if (spec.element.parentElement !== slot || slot.childNodes.length !== 1) {
+      slot.replaceChildren(spec.element);
+    }
+    slot.hidden = false;
+  } else {
+    sidebar.removeAttribute('data-sidebar-view');
+    if (heading) heading.textContent = 'Runs';
+    sidebar.setAttribute('aria-label', 'Runs');
+    if (close) close.setAttribute('aria-label', 'Close runs');
+    slot.hidden = true;
+    if (slot.childNodes.length) slot.replaceChildren();
+  }
+}
+
+// Folding the sidebar moves the divider in one quick motion, beside the rail,
+// which stays put. While it moves the sidebar keeps its open layout
+// (run-sidebar.css), each row held at its open width and clipped by the moving
+// edge, so the names fade in place instead of squeezing. A second press starts
+// from wherever the first one got to.
 // Only the button and a change of screen move it: startup, the window and
 // Focus mode fold at once.
-const SIDEBAR_FADES = '#run-sidebar > :not(#sidebar-head, #search-wrap, #sidebar-footer), #sidebar-head > :not(#qa-browser-btn, #sidebar-collapse, #focus-mode-exit), #search-wrap > :not(#new-btn), #sidebar-footer > :not(#settings-btn)';
-const SIDEBAR_RAIL = ['qa-browser-btn', 'sidebar-collapse', 'new-btn', 'settings-btn'];
+const RUN_COLUMN = '#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions, #rail-about)';
 let sidebarMotion = null;
-let sidebarOpenWidth = 0;
-let sidebarRunColWidth = 0;
+let settledWidth = 0;
+let runColumnWidth = 0;
 function stopSidebarMotion() {
   sidebarMotion?.forEach(animation => animation.cancel());
   sidebarMotion = null;
   document.documentElement.removeAttribute('data-sidebar-motion');
 }
+/** The width the page beside the sidebar still gains, or loses, before a fold comes to rest. */
+export const sidebarFoldLeft = () => (sidebarMotion ? $('run-sidebar').getBoundingClientRect().width - settledWidth : 0);
 export function foldSidebar(collapse, { save = false } = {}) {
   if (pageFold !== null) pageFold = collapse;
   if (save) {
@@ -773,58 +832,32 @@ export function foldSidebar(collapse, { save = false } = {}) {
     setSidebarCollapsed(collapse);
     return;
   }
-  const keepRail = railStaysOnCollapse();
   const wasFolded = root.hasAttribute('data-sidebar-collapsed');
   const moving = !!sidebarMotion;
-  const fades = [...sidebar.querySelectorAll(keepRail ? '#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions)' : SIDEBAR_FADES)];
-  const rail = keepRail ? [] : SIDEBAR_RAIL.map(id => $(id)).filter(Boolean);
+  const rows = [...sidebar.querySelectorAll(RUN_COLUMN)];
+  const besideRail = width => Math.max(0, width - $('sidebar-footer').getBoundingClientRect().width);
   const fromWidth = sidebar.getBoundingClientRect().width;
-  if (!moving && !wasFolded) {
-    sidebarOpenWidth = fromWidth;
-    if (keepRail) {
-      const footerWidth = $('sidebar-footer')?.getBoundingClientRect().width || 0;
-      sidebarRunColWidth = Math.max(0, fromWidth - footerWidth);
-    }
-  }
-  const fromOpacity = fades.map(el => (moving ? Number(getComputedStyle(el).opacity) : wasFolded ? 0 : 1));
-  const fromRail = rail.map(el => el.getBoundingClientRect());
+  if (!moving && !wasFolded) runColumnWidth = besideRail(fromWidth);
+  const fromOpacity = rows.map(el => (moving ? Number(getComputedStyle(el).opacity) : wasFolded ? 0 : 1));
   const list = $('list');
   const scroll = moving || !wasFolded ? list.scrollTop : null;
   stopSidebarMotion();
   setSidebarCollapsed(collapse);
-  const toWidth = sidebar.getBoundingClientRect().width;
-  if (!collapse) {
-    sidebarOpenWidth = toWidth;
-    if (keepRail) {
-      const footerWidth = $('sidebar-footer')?.getBoundingClientRect().width || 0;
-      sidebarRunColWidth = Math.max(0, toWidth - footerWidth);
-    }
-  }
-  const toRail = rail.map(el => el.getBoundingClientRect());
+  const toWidth = settledWidth = sidebar.getBoundingClientRect().width;
+  if (!collapse) runColumnWidth = besideRail(toWidth);
   root.setAttribute('data-sidebar-motion', '');
   if (scroll !== null) list.scrollTop = scroll;
-  const style = getComputedStyle(sidebar);
-  const inner = keepRail
-    ? ((sidebarRunColWidth || 300) - parseFloat(style.borderRightWidth))
-    : ((sidebarOpenWidth || toWidth) - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
-      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
-  const rows = [...sidebar.children].filter(row => !keepRail || !['sidebar-footer', 'logo-warning', 'orc-versions'].includes(row.id));
+  const inner = (runColumnWidth || 300) - parseFloat(getComputedStyle(sidebar).borderRightWidth);
   const rowWidths = rows.map(row => {
     const margins = getComputedStyle(row);
     return `${inner - parseFloat(margins.marginLeft) - parseFloat(margins.marginRight)}px`;
   });
   const timing = { ...PANE_MOTION, fill: 'both' };
   const held = { duration: PANE_MOTION.duration, fill: 'both' };
-  // The rows' widths first, so the rail is measured where the open layout puts it.
   const animations = rows.map((row, i) => row.animate({ width: [rowWidths[i], rowWidths[i]] }, held));
   const divider = sidebar.animate({ width: [`${fromWidth}px`, `${toWidth}px`] }, timing);
   animations.push(divider);
-  const openRail = rail.map(el => el.getBoundingClientRect());
-  fades.forEach((el, i) => animations.push(el.animate({ opacity: [fromOpacity[i], collapse ? 0 : 1] }, timing)));
-  rail.forEach((el, i) => {
-    if (!openRail[i].width || !toRail[i].width) return;
-    animations.push(el.animate({ transform: [paneGlide(fromRail[i], openRail[i]), paneGlide(toRail[i], openRail[i])] }, timing));
-  });
+  rows.forEach((el, i) => animations.push(el.animate({ opacity: [fromOpacity[i], collapse ? 0 : 1] }, timing)));
   sidebarMotion = animations;
   divider.finished.then(() => {
     if (sidebarMotion === animations) stopSidebarMotion();
@@ -841,6 +874,17 @@ function syncSidebarFold() {
   if (collapse !== document.documentElement.hasAttribute('data-sidebar-collapsed')) stopSidebarMotion();
   setSidebarCollapsed(collapse);
 }
+// What can fill the main area, beside a plugin's own screens.
+const MAIN_VIEWS = ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view', 'new-view',
+  'stats-view', 'ready-view', 'run-gallery-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times'];
+
+/** Clears the main area for `id`, one of its views, or for a screen that shows itself later. */
+export function showMainView(id = null) {
+  window.orcCloseContentFind?.();
+  document.querySelectorAll('.run.active').forEach(el => el.classList.remove('active'));
+  for (const view of MAIN_VIEWS) if ($(view)) $(view).hidden = view !== id;
+}
+
 /** Every route says whether its page takes the full width. The list slides with a change of screen. */
 export function foldSidebarForPage(wide) {
   if (wide === (pageFold !== null)) return;
@@ -850,10 +894,6 @@ export function foldSidebarForPage(wide) {
   if (root.dataset.viewTransition && collapse !== root.hasAttribute('data-sidebar-collapsed')) foldSidebar(collapse);
   else syncSidebarFold();
 }
-$('sidebar-collapse').onclick = () => {
-  const collapse = !document.documentElement.hasAttribute('data-sidebar-collapsed');
-  foldSidebar(collapse, { save: pageFold === null });
-};
 applyNavAttrs();
 narrowWindow.addEventListener('change', syncSidebarFold);
 panelSqueezesRun.addEventListener('change', syncSidebarFold);
@@ -865,36 +905,147 @@ window.addEventListener('orc:nav-prefs-change', () => {
 });
 syncSidebarFold();
 
+const SWIPE_EDGE_PX = 24;
+const phoneLayout = window.matchMedia(PHONE_MEDIA);
+const settleDistance = () => phoneLayout.matches ? 80 : 56;
 let sidebarSwipe = null;
-document.addEventListener('touchstart', event => {
+function swipeTravel(swipe, point) {
+  const dx = point.clientX - swipe.x;
+  const dy = Math.abs(point.clientY - swipe.y);
+  return { dx, dy, sideways: Math.abs(dx) > dy * 1.5 };
+}
+export function canSwipeSettle(row) {
+  return row?.dataset.settleAction === 'settle' && !row.dataset.owner && !('settleAway' in row.dataset);
+}
+// The list holds its redraws from orc:settle-swipe-start until orc:settle-swipe
+// is dealt with, so an update cannot replace the row in hand.
+export function showSettleSwipe(row, distance) {
+  if (!row.dataset.settleSwipe) {
+    delete row.dataset.settleReturn;
+    $('list').dispatchEvent(new CustomEvent('orc:settle-swipe-start'));
+  }
+  // Track the hand exactly up to the check, then ease into at most another
+  // 18px. A long trackpad tail can otherwise carry the whole title away.
+  const threshold = settleDistance();
+  const extra = Math.max(0, distance - threshold);
+  const pull = Math.min(distance, threshold) + 18 * extra / (18 + extra);
+  row.style.setProperty('--settle-pull', `${pull}px`);
+  row.style.setProperty('--settle-progress', String(Math.min(1, distance / threshold)));
+  const state = distance >= threshold ? 'ready' : 'pulling';
+  if (row.dataset.settleSwipe !== state) row.dataset.settleSwipe = state;
+}
+// The preview can glide home before a wheel gesture is over. Keep it clipped
+// until it lands, and let a fresh pull interrupt the transition immediately.
+export async function returnSettleSwipe(row) {
+  if (!reducedMotion()) row.dataset.settleReturn = row.dataset.settleSwipe;
+  delete row.dataset.settleSwipe;
+  row.style.removeProperty('--settle-pull');
+  row.style.removeProperty('--settle-progress');
+  if (!row.dataset.settleReturn) return;
+  const glide = row.querySelector('.run-link')?.getAnimations().find(a => a.transitionProperty === 'transform');
+  if (glide) await glide.finished.catch(() => {});
+  delete row.dataset.settleReturn;
+}
+export async function finishSettleSwipe(row, distance = 0, glide) {
+  if (!row?.dataset.settleSwipe && !glide) return;
+  const settles = distance >= settleDistance() && $('list').contains(row) && canSwipeSettle(row);
+  if (!settles) await (glide || returnSettleSwipe(row));
+  $('list').dispatchEvent(new CustomEvent('orc:settle-swipe', { detail: { id: settles ? row.dataset.id : null, row } }));
+}
+// A settled row carries on to the left from where the hand let go of it, and
+// `back` brings it in again. It leaves fast and slows down, as a flick does.
+function slideRow(row, back) {
+  if (reducedMotion() || document.hidden) return null;
+  const across = row.getBoundingClientRect().right - $('list').getBoundingClientRect().left;
+  return row.animate([{ transform: 'none', opacity: 1 }, { opacity: 1, offset: .4 }, { transform: `translateX(${-across}px)`, opacity: 0 }],
+    { duration: 180, easing: 'cubic-bezier(.25, .5, .7, .9)', fill: back ? 'none' : 'forwards', direction: back ? 'reverse' : 'normal' });
+}
+export const slideRowBack = row => slideRow(row, true);
+// Resolves once the row is out of sight, with what makes it an ordinary row
+// again. It stays out of sight until then, however long the list holds.
+export async function slideRowAway(row) {
+  row.dataset.settleAway = '';
+  const slide = slideRow(row);
+  await slide?.finished.catch(() => {});
+  return () => {
+    slide?.cancel();
+    delete row.dataset.settleAway;
+    delete row.dataset.settleSwipe;
+    row.style.removeProperty('--settle-pull');
+    row.style.removeProperty('--settle-progress');
+  };
+}
+function resetSidebarSwipe() {
+  finishSettleSwipe(sidebarSwipe?.row);
   sidebarSwipe = null;
-  if (event.touches.length !== 1 || !window.matchMedia(PHONE_MEDIA).matches
-    || document.body.classList.contains('sidebar-open') || event.defaultPrevented) return;
+}
+document.addEventListener('touchstart', event => {
+  resetSidebarSwipe();
+  if (event.touches.length !== 1 || !phoneLayout.matches || event.defaultPrevented) return;
   const path = event.composedPath();
+  const closing = document.body.classList.contains('sidebar-open');
+  // Inside Runs or a sidebar view only the list owns the gesture. Search,
+  // the footer and open menus keep their own touches, as do sheets covering the page.
+  const inDrawerList = path.includes($('list')) || path.includes($('sidebar-view-slot'));
+  if (closing ? !inDrawerList : document.querySelector('main')?.inert) return;
   for (const element of path) {
     if (!(element instanceof Element)) continue;
-    if (element.matches('input, textarea, select, button, a, [contenteditable="true"], [role="slider"], pre, table, img, video, canvas, [role="menu"], #st-inbox, dialog, [role="dialog"], .xterm')) return;
+    if (closing && (element.matches('a.run-link') || (element.matches('a') && element.closest('#sidebar-view-slot')))) continue;
+    if (element.matches('input, textarea, select, button, a, [contenteditable], [role="slider"], pre, table, img, video, canvas, [role="menu"], #st-inbox, #toast-region, #side-chat, dialog, [role="dialog"], .xterm')) return;
     const style = getComputedStyle(element);
     if (element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(style.overflowX)) return;
   }
   const touch = event.touches[0];
-  sidebarSwipe = { x: touch.clientX, y: touch.clientY, horizontal: false };
+  const rightEdge = touch.clientX >= window.innerWidth - SWIPE_EDGE_PX;
+  sidebarSwipe = { x: touch.clientX, y: touch.clientY, horizontal: false, closing, rightEdge };
   // iOS claims history navigation at touchstart, before direction can be measured.
-  if (touch.clientX <= 24 || touch.clientX >= window.innerWidth - 24) event.preventDefault();
+  if (!closing && (touch.clientX <= SWIPE_EDGE_PX || rightEdge)) event.preventDefault();
 }, { passive: false });
 document.addEventListener('touchmove', event => {
-  if (!sidebarSwipe) return;
-  if (event.touches.length !== 1) { sidebarSwipe = null; return; }
-  const dx = Math.abs(event.touches[0].clientX - sidebarSwipe.x);
-  const dy = Math.abs(event.touches[0].clientY - sidebarSwipe.y);
-  if (!sidebarSwipe.horizontal && dy > 10 && dy >= dx) { sidebarSwipe = null; return; }
-  if (dx > 10 && dx > dy * 1.5) sidebarSwipe.horizontal = true;
-  if (!sidebarSwipe.horizontal) return;
+  const swipe = sidebarSwipe;
+  if (!swipe) return;
+  if (event.touches.length !== 1 || !event.cancelable) return resetSidebarSwipe();
+  const { dx, dy, sideways } = swipeTravel(swipe, event.touches[0]);
+  if (!swipe.horizontal) {
+    if (dy > 10 && dy >= Math.abs(dx)) return resetSidebarSwipe();
+    if (Math.abs(dx) <= 10 || !sideways) return;
+    if (swipe.closing && dx > 0) return resetSidebarSwipe();
+    swipe.horizontal = true;
+    // A left swipe from the right edge or between rows still closes Runs.
+    const row = swipe.closing && !swipe.rightEdge && event.target.closest('.run');
+    if (row) {
+      if (!canSwipeSettle(row)) return resetSidebarSwipe();
+      swipe.row = row;
+    }
+  }
   event.preventDefault();
-  if (dx >= 60) { sidebarSwipe = null; setSidebarOpen(true); }
+  if (swipe.row) {
+    if (!sideways || dx >= 0) return resetSidebarSwipe();
+    showSettleSwipe(swipe.row, -dx);
+  } else if (swipe.closing ? dx <= -60 : Math.abs(dx) >= 60) {
+    setSidebarOpen(!swipe.closing, { restoreFocus: swipe.closing });
+  }
 }, { passive: false });
-for (const type of ['touchend', 'touchcancel']) {
-  document.addEventListener(type, () => { sidebarSwipe = null; });
+document.addEventListener('touchend', event => {
+  const swipe = sidebarSwipe;
+  sidebarSwipe = null;
+  if (!swipe?.row) return;
+  event.preventDefault();
+  const { dx, sideways } = swipeTravel(swipe, event.changedTouches[0]);
+  finishSettleSwipe(swipe.row, sideways ? -dx : 0);
+}, { passive: false });
+document.addEventListener('touchcancel', resetSidebarSwipe);
+window.addEventListener('blur', resetSidebarSwipe);
+
+// Reuse the drawer's temporary Back entry for its destination. Leaving it
+// behind would need an extra, asynchronous Back that can undo a quick Forward.
+export function followSidebarHash(hash, event) {
+  if (history.state?.orcLayer && hash !== location.hash) {
+    event.preventDefault();
+    // WebKit keeps the layer state across a same-document location.replace.
+    history.replaceState(null, '');
+    location.replace(hash);
+  } else location.hash = hash;
 }
 
 $('sidebar-toggle').onclick = () => setSidebarOpen($('sidebar-toggle').getAttribute('aria-expanded') !== 'true');
@@ -905,7 +1056,10 @@ $('sidebar-backdrop').onclick = () => setSidebarOpen(false, { restoreFocus: true
 // tooltip's Settings link. Run rows close it themselves before moving focus.
 $('run-sidebar').addEventListener('click', event => {
   if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (event.composedPath().some(node => node instanceof Element && node.matches('[href^="#"]'))) setSidebarOpen(false);
+  const link = event.composedPath().find(node => node instanceof Element && node.matches('[href^="#"]'));
+  if (!link) return;
+  setSidebarOpen(false);
+  if (history.state?.orcLayer && !link.hasAttribute('target')) followSidebarHash(link.getAttribute('href'), event);
 });
 document.addEventListener('keydown', event => {
   if (!event.defaultPrevented && event.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
@@ -913,14 +1067,22 @@ document.addEventListener('keydown', event => {
     setSidebarOpen(false, { restoreFocus: true });
   }
 });
-window.matchMedia(PHONE_MEDIA).addEventListener('change', event => {
+phoneLayout.addEventListener('change', event => {
   const active = document.activeElement;
   const focusSearch = !event.matches && document.body.classList.contains('sidebar-open')
     && (active === $('sidebar-close') || active === document.body);
   setSidebarOpen(false, { restoreFocus: event.matches && $('run-sidebar').contains(active) });
-  if (focusSearch) $('search').focus();
+  if (focusSearch) searchControl().focus();
 });
-setSidebarOpen(false);
+function takeSidebarSwitch() {
+  if (!location.search) return false;
+  const url = new URL(location.href);
+  if (url.searchParams.get('orc-sidebar') !== 'open') return false;
+  url.searchParams.delete('orc-sidebar');
+  history.replaceState(history.state, '', url);
+  return true;
+}
+setSidebarOpen(takeSidebarSwitch());
 
 // The 3s poll rebuilds #list/#tabs via innerHTML, which would otherwise drop
 // keyboard focus mid-interaction. Capture the focused element's identifying
@@ -1147,9 +1309,10 @@ export function fileVersion(id, path) {
 }
 
 // Changes whenever any of the run's media files is replaced, so a view that
-// embeds shots can repaint even when its own bytes did not change.
+// embeds shots can repaint even when its own bytes did not change. A JSON file
+// has a time for the card that reads it, and nothing embeds it.
 export function mediaSignature(run) {
-  return (run?.files || []).filter(file => Number.isFinite(file.mtime))
+  return (run?.files || []).filter(file => Number.isFinite(file.mtime) && file.path !== 'diff.patch' && !file.path.endsWith('.json'))
     .map(file => `${file.path}:${file.mtime}:${file.size}`).join('|');
 }
 
@@ -1378,15 +1541,6 @@ export function versionLabel(ts, now = new Date()) {
   return relativeStamp(date, now);
 }
 
-function runDateParts(run) {
-  return run.id.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
-}
-export function runDate(run) {
-  const m = runDateParts(run);
-  const date = m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])
-                 : new Date(run.mtime * 1000);
-  return relativeStamp(date);
-}
 // Marks the query where it appears whole, else each of its words: a search
 // matches a run's words in any order.
 export function highlightSearchMatch(text, query) {
@@ -1429,9 +1583,8 @@ export function reviewsForRun(runId, allRuns = runs, byId, reviewsByParent) {
   let reviews;
   if (reviewsByParent) {
     reviews = [...(reviewsByParent.get(runId) || [])];
-  } else if (allRuns === runs && typeof ensureRunIndexes === 'function') {
-    ensureRunIndexes();
-    reviews = [...(reviewsByParentCache.get(runId) || [])];
+  } else if (allRuns === runs) {
+    reviews = [...(runListIndex(allRuns).reviewsByParent.get(runId) || [])];
   } else {
     reviews = allRuns.filter(run => run.meta?.route === 'local-review'
       && run.meta.parentRunId === runId && run.id !== runId);
@@ -1480,8 +1633,8 @@ export function runTimesHtml(run, now = new Date()) {
     .map(([label, date], index, all) => `<span class="run-time">${label} <time datetime="${date.toISOString()}" title="${absoluteStamp(date)}">${esc(stampInSentence(date, now))}</time>${index < all.length - 1 ? '<span class="run-time-sep" aria-hidden="true">·</span>' : ''}</span>`)
     .join('');
 }
-import { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun } from './run-presentation.js';
-export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, soundKindForTransition, statusColor, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun };
+import { invalidateRunListIndex, runListIndex, isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun } from './run-presentation.js';
+export { isOpenConversation, isSidebarDone, isQuestionRun, isMerged, isMergedToParent, isFlashcardRun, flashcardMeeting, flashcardWhen, meetingBadgeLabel, parseFlashcardPrompt, FLASHCARD_ASK, isPlanningRun, isPlanBuiltInRun, isLocalReviewRun, isLocalReviewClosed, takesReviewRound, isPlanningComplete, isPlanningClosed, canonicalPhase, isBuildRun, isPresentReady, isShipReady, isFinalReady, isMergeQueued, isConflictResolutionPending, conflictResolutionWaitingText, finalReadyLabel, isReadOnlyRun, strandedQuestionKeys, isDone, isRunning, statusActivity, sessionActivity, sessionBackend, hasOwnedLivePane, isHeadlessRun, sessionStatus, sessionStatusLabel, MERGE_WRAP_UP_MS, mergeWrappingUpUntil, mergeWrappingUp, showsMergedTerminalLabel, doneSettled, isForking, showsWaitingOnYou, waitsOnRun, attentionActive, needsAttention, soundStateOf, carrySoundState, soundKindForStates, busyLabel, runningLabel, prPushPending, prRepliesPending, gateNoun, runState, stateWantText, stateText, RUN_STATE_LABELS, STATE_COLORS, presentRun, stalledRun };
 
 // pushed, merged and live happen in that order. The header shows Merged in
 // place of pushed, with live beside it once the run stops working, and leaves
@@ -1616,7 +1769,7 @@ export const dotHtml = meta => {
 export const sessionStatusHtml = meta => {
   if (sessionStatus(meta) !== 'running') return '';
   const label = busyLabel(meta);
-  const stock = `<span class="session-status running" title="${label}" data-part="status-lamp" data-state="working"><span class="dot pulse" aria-hidden="true"></span><span class="sr-only">${label}</span></span>`;
+  const stock = `<span class="session-status running" title="${esc(label)}" data-part="status-lamp" data-state="working"><span class="dot pulse" aria-hidden="true"></span><span class="sr-only">${esc(label)}</span></span>`;
   return typeof renderThemeHtmlSlot === 'function'
     ? renderThemeHtmlSlot('statusLamp', { state: 'working', running: true, pulse: true, color: 'var(--green)', label }, stock, { part: 'status-lamp', state: 'working', srLabel: label })
     : stock;

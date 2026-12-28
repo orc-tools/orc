@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch run · Orc</title>
+<script src="/app-plugin-state.js"></script>
+<script>window.ORC_HOST_THEME = null;</script>
+<script src="/theme-prepaint.js"></script>
+<link rel="stylesheet" href="/shell-base.css">
+<link rel="stylesheet" href="/run-sidebar.css">
+<link rel="stylesheet" href="/app-plugin-themes.css">
+<style>
+body { display: block; overflow: auto; background: var(--panel); font-size: 13px; line-height: 18px; }
+main { padding: 8px 14px 12px; background: var(--panel); }
+body.mac { background: transparent; }
+.native main {
+  border: 1px solid var(--control-border); user-select: none; -webkit-user-select: none;
+  cursor: grab; app-region: drag;
+}
+.mac main { border-radius: 12px; }
+.native main:active { cursor: grabbing; }
+header, #computer, #swarm, footer { display: flex; align-items: center; gap: 8px; }
+header { margin-right: -6px; font-size: 12px; }
+#machine { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { flex: none; max-width: 64%; font-weight: 600; }
+#status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 7px 1px 0; background: currentColor; }
+@media (prefers-reduced-motion: no-preference) { .state-working::before { animation: dot-pulse 1.8s ease-in-out infinite; } }
+#computer { margin-left: auto; min-width: 0; max-width: 42%; gap: 5px; color: var(--muted-strong); }
+#computer svg { flex: none; }
+button {
+  width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; color: var(--muted-strong);
+  background: none; border: 0; border-radius: 6px; cursor: var(--orc-cursor-pointer, pointer); app-region: no-drag;
+}
+button:hover { background: var(--button-hover); color: var(--heading); }
+@media (pointer: coarse) { button { width: 44px; height: 44px; } }
+#status, h1, p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+h1 { margin: 3px 0 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--heading); }
+p { color: var(--muted-strong); margin: 3px 0 0; }
+#swarm, footer { margin-top: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+footer { padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 3px 14px; color: var(--muted-strong); }
+strong { color: var(--heading); font-weight: 600; }
+</style>
+</head>
+<body>
+<main aria-label="Watching run">
+  <header>
+    <span id="status" role="status" class="state-queued">Connecting…</span>
+    <span id="computer">
+      <svg hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>
+      <span id="machine"></span>
+    </span>
+    <button type="button" aria-label="Close watch" title="Close watch (Esc)">
+      <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg>
+    </button>
+  </header>
+  <h1></h1>
+  <p id="detail" hidden></p>
+  <div id="swarm" hidden><span id="ring"></span><strong>Swarm</strong><span id="workers"></span></div>
+  <footer hidden>
+    <span id="time"></span>
+    <span id="tokens" hidden><strong></strong> tokens</span>
+    <span id="cost" hidden><strong></strong> est.</span>
+    <span id="model" hidden></span>
+  </footer>
+</main>
+<script type="module">
+import { presentRun, stateText, modelLabel, RUN_WORK_LABELS } from '/js/run-presentation.js';
+import { countedRing } from '/js/counted-ring.js';
+import { swarmCounts } from '/js/swarm-summary.js';
+import { costTokens, costUsd, runTally } from '/js/waterfall-model.js';
+import { formatElapsed } from '/js/chat-timeline.js';
+import { applyCostCurrencyConfig } from '/js/currency.js';
+
+const [, , owner, id] = location.pathname.split('/');
+const endpoint = owner === 'self' ? `/api/runs/${id}/watch` : `/api/link/watch/${owner}/${id}`;
+const $ = selector => document.querySelector(selector);
+const panel = $('main');
+const mac = window.webkit?.messageHandlers?.orcFloatingPanel;
+const native = mac || window.chrome?.webview;
+if (native) {
+  document.body.classList.add('native');
+  if (mac) document.body.classList.add('mac');
+  new ResizeObserver(() => {
+    const height = panel.offsetHeight;
+    native.postMessage({ action: 'resize', width: 340, height });
+    mac?.postMessage({ action: 'setDragRect', x: 0, y: 0, width: $('button').getBoundingClientRect().left, height });
+  }).observe(panel);
+}
+$('button').onclick = () => native ? native.postMessage({ action: 'close' }) : window.close();
+window.addEventListener('keydown', event => { if (event.key === 'Escape') $('button').click(); });
+
+function status(label, key, detail) {
+  $('#status').className = `state-${key}`;
+  if ($('#status').textContent !== label) $('#status').textContent = label;
+  $('#status').title = label;
+  $('#detail').hidden = !detail;
+  $('#detail').title = $('#detail').textContent = detail;
+  document.title = `${label} · ${$('h1').textContent} · Orc`;
+}
+
+let clock;
+function display(data) {
+  const { run } = data;
+  const { state, unfinished } = presentRun(run);
+  $('h1').title = $('h1').textContent = run.meta.title || run.meta.sourceRef || id;
+  $('#machine').title = $('#machine').textContent = data.computer;
+  $('#computer svg').removeAttribute('hidden');
+  const doing = state.key === 'working' && RUN_WORK_LABELS[data.now?.kind];
+  const phase = state.detail !== state.label && state.detail;
+  status(stateText(state), state.key, [phase, doing].filter(Boolean).join(' · '));
+
+  const counts = swarmCounts(data);
+  const groups = ['failed', 'working', 'waiting', 'stopped', 'done'].filter(key => counts[key]);
+  $('#swarm').hidden = !groups.length;
+  const workers = groups.map(key => `${counts[key]} ${key}`).join(' · ');
+  if ($('#workers').textContent !== workers) {
+    $('#ring').innerHTML = countedRing(key => counts[key]);
+    $('#workers').textContent = workers;
+  }
+
+  // The clock measures this run's active time. Parallel workers contribute
+  // tokens and cost, but do not make the clock tick faster.
+  const tally = !data.more && runTally(data);
+  const started = Date.now() - data.seconds * 1000;
+  const tick = () => { $('#time').textContent = `${formatElapsed(Date.now() - started)} active`; };
+  if (Number.isFinite(data.seconds) && !data.more) {
+    tick();
+    if (data.live) clock = setInterval(tick, 1000);
+  } else {
+    $('#time').textContent = data.more ? 'Counting usage…' : `Updated ${new Date(run.mtime * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+  }
+  $('#tokens').hidden = !tally?.tokens;
+  $('#cost').hidden = tally?.cost == null;
+  if (tally) {
+    $('#tokens strong').textContent = costTokens(tally.tokens);
+    $('#cost strong').textContent = costUsd(tally.cost) + (data.crewPartial || tally.unpriced.length ? ' (partial)' : '');
+  }
+  const model = !tally?.tokens && modelLabel(run.meta.launchModel || run.meta.model);
+  $('#model').hidden = !model;
+  if (model) $('#model').textContent = model;
+  $('footer').hidden = false;
+  return data.more ? 1000 : unfinished || data.live || counts.working || counts.waiting ? 4000 : 15000;
+}
+
+async function refresh() {
+  const request = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 12000);
+  let delay = 5000;
+  try {
+    const response = await fetch(endpoint, { cache: 'no-store', signal: request.signal });
+    const data = await response.json();
+    clearInterval(clock);
+    if (response.ok && data.run?.id === id) delay = display(data);
+    else {
+      const missing = response.status === 404;
+      status(missing ? 'Unavailable' : 'Reconnecting…', 'blocked', data.error || 'Orc will try again.');
+      if (missing) delay = 15000;
+      $('#swarm').hidden = $('footer').hidden = true;
+    }
+  } catch {
+    clearInterval(clock);
+    status('Reconnecting…', 'blocked', 'Orc stopped answering. Trying again.');
+    $('#swarm').hidden = $('footer').hidden = true;
+  } finally {
+    clearTimeout(timeout);
+    setTimeout(refresh, delay);
+  }
+}
+
+$('h1').textContent = id;
+fetch('/api/config').then(response => response.json()).then(applyCostCurrencyConfig).catch(() => {});
+refresh();
+</script>
+</body>
+</html>

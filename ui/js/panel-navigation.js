@@ -4,9 +4,12 @@ export let hasRunSnapshot;
 export let refresh;
 export let route;
 export let prefillNewConversation;
+export let openStartedChat;
+export let composeWith;
 export let openPlanComposer;
 export let openContextComposer;
 export let ncSwitchProject;
+export let ncChooseLaunchProject;
 export let restoreFailedLaunchPrompt;
 export let applyUiConfig;
 export let applyMergeQueueChanges;
@@ -15,8 +18,8 @@ export let markRunRead = () => null;
 let restoreFailedRead = () => null;
 export function bindActivityNavigation(handlers) {
   ({
-    hasRunSnapshot, refresh, route, prefillNewConversation, openPlanComposer, openContextComposer, ncSwitchProject,
-    restoreFailedLaunchPrompt, applyUiConfig, applyMergeQueueChanges, syncSettingsPowerMode,
+    hasRunSnapshot, refresh, route, prefillNewConversation, openStartedChat, composeWith, openPlanComposer, openContextComposer, ncSwitchProject,
+    ncChooseLaunchProject, restoreFailedLaunchPrompt, applyUiConfig, applyMergeQueueChanges, syncSettingsPowerMode,
     markRunRead = () => null, restoreFailedRead = () => null,
   } = handlers);
 }
@@ -26,10 +29,12 @@ export let focusChatComposer;
 export let updateChatRun;
 export let showSendingAnswers;
 export let chatWorkingOn;
+export let updatePrBody;
+export let prUpdateState;
 export let prefetchChat = () => {};
 export let draftInChat = () => false;
 export function bindChatNavigation(handlers) {
-  ({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn,
+  ({ chatComposerReady, focusChatComposer, updateChatRun, showSendingAnswers, chatWorkingOn, updatePrBody, prUpdateState,
     prefetchChat = () => {}, draftInChat = () => false } = handlers);
 }
 
@@ -52,9 +57,26 @@ export let closeSidePanelSheet = () => {};
 export function bindSidePanelSheetClose(handler) {
   closeSidePanelSheet = handler;
 }
+// Pictures in Pull request grow over Chat and back (diff-panel.js).
+export let enlargeSidePanel = () => {};
+export function bindSidePanelEnlarge(handler) {
+  enlargeSidePanel = handler;
+}
+// Something in the panel leads to Chat, which the panel may cover.
+export function uncoverChat() {
+  enlargeSidePanel(false);
+  closeSidePanelSheet();
+}
 // Opens on a tab without moving focus: an old #<run>/diff.patch or
-// #<run>/pr-body.md link lands here.
+// a file link lands here.
 export function revealDiffPanel(view = 'diff', options) {
+  const key = { assets: '__assets__', review: '__reviews__', answer: '__answer__',
+    diagram: '__diagram__', techdoc: '__techdoc__' }[view];
+  if (key) {
+    const id = location.hash.slice(1).split('/')[0];
+    if (id) location.hash = `${id}/${key}`;
+    return;
+  }
   openSidePanel(view, options);
 }
 

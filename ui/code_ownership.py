@@ -22,17 +22,21 @@ STATEMENT = (
 NON_BUILD_ROUTES = run_relationships.NON_BUILD_ROUTES + ("orchestration-worker",)
 
 
-def owned(meta, config_dir=None):
-    """Whether every project the run builds in merges without a pull request.
-    A delegated worker, eval, planning session, or local review keeps its bounded scope."""
-    if not isinstance(meta, dict) or meta.get("route") in NON_BUILD_ROUTES or meta.get("outcome"):
-        return False
+def merges_directly(meta, config_dir=None):
+    """Whether every project the run names merges without a pull request."""
     projects = {repo.get("mainRepoPath") for repo in meta.get("repositories") or []
                 if isinstance(repo, dict)} | {meta.get("mainRepoPath")}
     projects.discard(None)
     return bool(projects) and all(
         project_settings.project_ship_action(project, config_dir) != "pr"
         for project in projects)
+
+
+def owned(meta, config_dir=None):
+    """Whether the run builds only in projects that merge without a pull request.
+    A delegated worker, eval, planning session, or local review keeps its bounded scope."""
+    return (isinstance(meta, dict) and meta.get("route") not in NON_BUILD_ROUTES
+            and not meta.get("outcome") and merges_directly(meta, config_dir))
 
 
 def hook_context(meta, config_dir=None):

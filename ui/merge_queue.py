@@ -175,6 +175,8 @@ class Consent:
     push: bool = False
     close: bool = False
     action: str = "merge"
+    # Merge and push without the project's Deploy after merge, this once.
+    skip_deploy: bool = False
 
     @property
     def settle(self):
@@ -183,7 +185,7 @@ class Consent:
 
     @classmethod
     def from_record(cls, record):
-        for field in ("pushAfterMerge", "closePaneAfterMerge"):
+        for field in ("pushAfterMerge", "closePaneAfterMerge", "skipDeploy"):
             if field in record and not isinstance(record[field], bool):
                 raise ProtocolError("merge queue delivery consent is invalid")
         action = record.get("shipAction")
@@ -197,7 +199,10 @@ class Consent:
         close = record.get("closePaneAfterMerge") is True
         if close and not push:
             raise ProtocolError("closing the panel requires merge-and-push consent")
-        return cls(push, close, action or ("merge-and-push" if push else "merge"))
+        skip_deploy = record.get("skipDeploy") is True
+        if skip_deploy and not push:
+            raise ProtocolError("skipping the deploy requires merge-and-push consent")
+        return cls(push, close, action or ("merge-and-push" if push else "merge"), skip_deploy)
 
     @classmethod
     def from_request(cls, payload, project_action=None):
@@ -214,15 +219,17 @@ class Consent:
             raise ProtocolError(str(exc) + "; refresh and try again") from exc
 
     @classmethod
-    def for_enqueue(cls, push=False, close=False, action=None):
+    def for_enqueue(cls, push=False, close=False, action=None, skip_deploy=False):
         # Preserve the trusted enqueue adapter's historical boolean defaults.
         # Untrusted HTTP requests and durable records use strict parsing above.
         return cls.from_record({"shipAction": action, "pushAfterMerge": push is True,
-                                "closePaneAfterMerge": push is True and close is True})
+                                "closePaneAfterMerge": push is True and close is True,
+                                "skipDeploy": skip_deploy is True})
 
     def record(self):
         return {"shipAction": self.action, "pushAfterMerge": self.push,
-                "closePaneAfterMerge": self.close}
+                "closePaneAfterMerge": self.close,
+                **({"skipDeploy": True} if self.skip_deploy else {})}
 
 
 @dataclass(frozen=True)
@@ -493,18 +500,23 @@ class MergeQueue:
         if not self._dispatchable(data, index) or not entry.get("dispatchError"):
             raise ProtocolError("merge recovery is not retryable")
         if entry.get("claimToken"):
-            if self.read_run(run_id).get("status") != "merging":
-                raise ProtocolError("merge recovery is not retryable")
             try:
                 tx = self._journal(run_id)
             except ProtocolError as exc:
                 raise ProtocolError("merge journal is unavailable") from exc
-            if tx is None:
-                raise ProtocolError("merge journal is unavailable")
-            if not self._owns_journal(entry, tx) or tx.get("stage") not in _OPEN_STAGES:
+            # Without a journal under this claim no merge began, and dispatch
+            # runs the claim again. Refusing would leave no way out: a claimed
+            # run cannot be removed either.
+            meta = self.read_run(run_id)
+            unstarted = self._claim_unstarted(entry, tx, meta)
+            # The claim is saved before the run is marked `merging`.
+            if meta.get("status") not in (
+                    ("merging", "awaiting-gate") if unstarted else ("merging",)):
+                raise ProtocolError("merge recovery is not retryable")
+            if not unstarted and (not self._owns_journal(entry, tx) or tx.get("stage") not in _OPEN_STAGES):
                 raise ProtocolError("merge journal is not retryable")
             entry["recoveryDispatchedAt"] = None
-            if tx["stage"] == "resolution-claimed":
+            if not unstarted and tx["stage"] == "resolution-claimed":
                 entry["resolutionRetryApprovedAt"] = now()
         _clear_error(entry)
         self._save(data)
@@ -514,6 +526,16 @@ class MergeQueue:
     def _owns_journal(entry, tx):
         return (isinstance(tx, dict) and tx.get("runId") == entry["runId"]
                 and tx.get("claimToken") == entry.get("claimToken"))
+
+    def _claim_unstarted(self, entry, tx, meta):
+        """True when the merge this claim is for never began: the helper writes
+        its journal before it touches Git. A journal that an earlier claim left
+        closed says nothing about this one, unless the claim is for resolving
+        the conflict in it."""
+        return tx is None or (isinstance(tx, dict) and tx.get("runId") == entry["runId"]
+                              and isinstance(tx.get("stage"), str) and tx["stage"] not in _OPEN_STAGES
+                              and tx.get("claimToken") != entry.get("claimToken")
+                              and not self._resolution_unstarted(entry, tx, meta))
 
     def claim_for_merge(self, run_id, branch, head, token=None, *, reclaim=False):
         data = self.read()
@@ -627,6 +649,22 @@ class MergeQueue:
             self._save(data)
         return True
 
+    def _wrap_up_owed(self, entry, meta, tx):
+        """True when a merged run's helper stopped before the merge was wrapped up.
+
+        A run whose push is only waiting for its batch is on the batch's list,
+        and the helper puts it there under the lock the caller holds."""
+        if not entry.get("claimToken") or meta.get("status") != "merged":
+            return False
+        if self._owns_journal(entry, tx) and tx.get("stage") in _OPEN_STAGES:
+            return True
+        if meta.get("postMergePending") is not True:
+            return False
+        import origin_sync  # it imports this module
+        return not any(item["runId"] == entry["runId"]
+                       for batch in origin_sync.all_pending_pushes(self.runs, self.repository)
+                       for item in batch["runs"])
+
     def failed(self, run_id, token, detail, *, recoverable=False):
         data = self.read()
         _, entry = entry_for(data, run_id)
@@ -637,6 +675,14 @@ class MergeQueue:
             tx = self._journal(run_id)
         except ProtocolError:
             tx = {}  # unreadable journal cannot prove that no merge started
+        if (recoverable and not entry.get("wrapUpRetriedAt")
+                and self._wrap_up_owed(entry, meta, tx)):
+            # Landed, but the helper was killed before its push. Dispatch
+            # finishes it, once: a push that keeps hanging is the user's.
+            _clear_error(entry)
+            entry["wrapUpRetriedAt"] = now()
+            self._save(data)
+            return
         unfinished = (tx is not None and (
             not tx or tx.get("stage") in _OPEN_STAGES
             or (tx.get("stage") == "conflicted" and self._owns_journal(entry, tx))))
@@ -671,6 +717,14 @@ class MergeQueue:
             return Dispatch("dispatched")
         meta = self.read_run(run_id)
         if meta.get("status") == "merged":
+            try:
+                owed = self._wrap_up_owed(entry, meta, self._journal(run_id))
+            except ProtocolError:
+                owed = False
+            if owed and meta.get("host") == checks.local_host:
+                # Its helper died between recording the merge and pushing it.
+                # The entry holds the only consent to push, close and settle.
+                return Dispatch("dispatched", entry["claimToken"])
             # The selected entry may follow a stalled predecessor.
             del data["entries"][index]
             self._save(data)
@@ -761,7 +815,7 @@ class MergeQueue:
             if tx is not None and (not tx or tx.get("stage") in _OPEN_STAGES):
                 return Dispatch("pinned")
         else:
-            if tx is None:
+            if self._claim_unstarted(entry, tx, meta):
                 # The viewer claimed the queue but died before the helper wrote.
                 tx = {"stage": "prepared", "runId": run_id, "claimToken": token}
             if (not self._owns_journal(entry, tx) or tx.get("stage") not in _OPEN_STAGES
@@ -1224,7 +1278,8 @@ class MergeTransaction:
             _, entry = entry_for(self.queue.read(), self.run_id)
             ship_action = entry.get("shipAction") if entry else None
             self._save("main-moved", movedTo=current_head, movedAt=now(),
-                       shipAction=ship_action)
+                       shipAction=ship_action,
+                       skipDeploy=bool(entry and entry.get("skipDeploy")))
             _checkpoint("MOVED_JOURNAL")
         tx = self._record
         data = self.queue.read()
@@ -1244,7 +1299,8 @@ class MergeTransaction:
             meta["status"] = "awaiting-gate"
             meta[MAIN_MOVED] = {"from": tx.get("targetHead"), "to": tx.get("movedTo"),
                                 "branch": tx.get("targetBranch"),
-                                "at": tx.get("movedAt"), "shipAction": tx.get("shipAction")}
+                                "at": tx.get("movedAt"), "shipAction": tx.get("shipAction"),
+                                **({"skipDeploy": True} if tx.get("skipDeploy") else {})}
             self.queue._write_run(self.run_id, meta)
         archive = self.path.parent / SUPERSEDED_JOURNALS
         archive.mkdir(exist_ok=True)

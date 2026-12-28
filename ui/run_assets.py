@@ -7,10 +7,13 @@ path is confined to its place, names a regular media file, and is never a
 mockup: Orc pairs each mockup with its built screen by name.
 """
 
+import math
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 
 import run_files
 
@@ -45,8 +48,48 @@ def locate(root: str, path) -> str:
     if os.path.splitext(full)[1].lower() not in run_files.MEDIA_TYPES:
         raise AssetError(415, "Only images, audio and video are assets.")
     if not os.path.isfile(full):
-        raise AssetError(404, f"{relative} is not on this Mac any more.")
+        raise AssetError(404, f"{relative} is not on this device any more.")
     return full
+
+
+def media_version(info: os.stat_result) -> str:
+    """Identify a picture or clip without reading its contents."""
+    return f"{info.st_mtime_ns:x}-{info.st_size:x}-{info.st_ino:x}-{info.st_ctime_ns:x}"
+
+
+@contextmanager
+def video_clip(full: str, version, start, end):
+    """Render a local selection to a temporary MP4. Never edit the source."""
+    from qa_director.video import find_ffmpeg
+
+    if os.path.splitext(full)[1].lower() not in run_files.VIDEO_TYPES:
+        raise AssetError(415, "Choose a video to export.")
+    if not all(type(t) in (int, float) and 0 <= t < 1e9 and math.isfinite(t) for t in (start, end)) or start >= end:
+        raise AssetError(400, "Choose a start and a later end for the clip.")
+    encoder = find_ffmpeg()
+    if not encoder:
+        raise AssetError(503, "Exporting an MP4 needs ffmpeg on the computer running Orc.")
+    with tempfile.TemporaryDirectory(prefix="orc-clip-") as directory:
+        output = os.path.join(directory, "clip.mp4")
+        try:
+            if media_version(os.stat(full)) != version:
+                raise AssetError(409, "The video changed. Reopen it before exporting.")
+            # Only allow the containers in VIDEO_TYPES, never a playlist or a URL.
+            subprocess.run([
+                encoder, "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output",
+                "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,ogg",
+                "-ss", str(start), "-i", full, "-t", str(end - start),
+                "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-threads", "2", "-preset", "veryfast", "-c:a", "aac", "-movflags", "+faststart", output,
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
+            if media_version(os.stat(full)) != version:
+                raise AssetError(409, "The video changed during export. Reopen it and try again.")
+        except subprocess.TimeoutExpired:
+            raise AssetError(504, "The export timed out. Try a shorter selection.") from None
+        except (subprocess.CalledProcessError, OSError):
+            raise AssetError(422, "Could not export this section. Check the video and selection.") from None
+        yield output
 
 
 def _changeable(root: str, place: str, path) -> str:

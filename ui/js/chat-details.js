@@ -22,7 +22,7 @@ function tokenizer(source) {
     const end = start + match.index;
     return {
       type: 'chatDetails', raw: source.slice(0, end + match[0].length),
-      summary: tag.summary, expanded: /^\s*<details\s+open\b/i.test(header[0]),
+      summary: tag.summary, expanded: tag.expanded,
       tokens: this.lexer.blockTokens(source.slice(start, end)),
     };
   }

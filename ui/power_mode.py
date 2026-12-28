@@ -208,10 +208,6 @@ def write_focus(state, config_dir=None):
     return _write_json_atomic(path, state)
 
 
-def clear_focus(config_dir=None):
-    return write_focus({}, config_dir)
-
-
 def sanitize_priority(runs):
     if not isinstance(runs, list):
         return []
@@ -290,7 +286,7 @@ def hook_context(run_id=None, meta=None, config_dir=None):
     if not low_for(run_id, config_dir):
         return ""
     return (
-        "Orc Low power is on: keep this Mac cool and responsive by capping test "
+        "Orc Low power is on: keep this device cool and responsive by capping test "
         "runners and builds to 1-2 workers where supported and avoiding parallel "
         "heavy commands. It never widens which checks to run: keep the targeted "
         "checks, and run the full suite only when the user asks for it or test "

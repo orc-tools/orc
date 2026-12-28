@@ -7,6 +7,7 @@ import re
 import threading
 
 import local_review
+import run_lifecycle
 import run_relationships
 
 
@@ -21,7 +22,9 @@ JSON_ACTIONS = {
     "follow-up": "follow_up",
     "cancel": "cancel_run",
     "restore": "restore_run",
+    "planning-pick": "planning_pick",
     "planning-start": "planning_start",
+    "planning-skip": "planning_skip",
     "sibling": "open_sibling",
     "child-runs": "open_child_runs",
     "review-action": "local_review_action",
@@ -29,6 +32,8 @@ JSON_ACTIONS = {
     "worktree-app": "worktree_app_action",
     "artifact-feedback-draft": "artifact_feedback_draft",
     "artifact-feedback-submit": "artifact_feedback_submit",
+    "deploy-dismiss": "deploy_dismiss",
+    "detach-parent": "detach_parent",
 }
 
 # Chat on a run's own session: sending, stopping, retrying and its queue.
@@ -39,10 +44,9 @@ RUN_ACTIONS = {
     "plan-reveal": "plan_reveal",
     "push-main": "push_main",
     "deploy-retry": "deploy_retry",
-    "deploy-dismiss": "deploy_dismiss",
+    "deploy-setup-dismiss": "deploy_setup_dismiss",
     "ship-reverify": "ship_reverify",
     "ship-reverify-fix": "ship_reverify_fix",
-    "detach-parent": "detach_parent",
 }
 
 SPECIAL_ACTIONS = {
@@ -51,8 +55,8 @@ SPECIAL_ACTIONS = {
     "clarification-review-submit", "question-set-submit", "open-session",
     "reopen-session", "open-terminal", "terminal-tab", "run-script",
     "worktree-launch", "open-in", "needs-you-run", "needs-you-open",
-    "rescue", "attachments", "pr-body", "pr-body-update",
-    "pr-replies", "pr-review", "reviewer-request", "pr-review-post",
+    "rescue", "attachments", "pr-body", "pr-body-update", "update-from-base",
+    "pr-replies", "pr-reply-post", "pr-review", "reviewer-request", "pr-review-post",
     "merge-queue", "merge-queue-retry", "merge-queue-resolve", "merge-queue-repair", "merge-participant", "merge-branch",
     "evals-judge", "evals-pick",
 }
@@ -99,7 +103,8 @@ class Service:
         if len(parts) != 3 or parts[0] != "runs":
             return handler.send_error(404)
         action = parts[2]
-        if action not in ALLOWED_ACTIONS and base not in self.runtime["ANSWER_FILES"]:
+        # Project creation belongs to the local UI, outside the operations catalog.
+        if action != "evals-site" and action not in ALLOWED_ACTIONS and base not in self.runtime["ANSWER_FILES"]:
             return handler.send_error(404)
         run_id = parts[1]
         run_dir = os.path.realpath(os.path.join(self.runtime["RUNS"], run_id))
@@ -108,6 +113,8 @@ class Service:
                 or not os.path.isdir(run_dir)):
             return handler.send_error(400)
         meta = self.runtime["run_meta"](run_id)
+        if run_lifecycle.continuation_locked(meta):
+            return handler.json_error(409, "This copy is read-only. Open the continuation in Chat.", False)
         if (self.runtime["has_question_outcome"](meta)
                 and action not in ("link", "fork", "follow-up", "detach-parent")
                 # Focusing or closing its own pane leaves the answer intact:
@@ -123,9 +130,9 @@ class Service:
                 # A closed planning session is a record, but the work it
                 # settled can still start from it: a fork never rewrites it.
                 and not (self.runtime["planning_outcome"](meta)
-                         and action in ("open-session", "planning-start", "session"))
+                         and action in ("open-session", "planning-start", "planning-skip", "session"))
                 and not (local_review.is_review(meta)
-                         and action == "open-session")
+                         and action in ("open-session", "session"))
                 # A published PR review's Chat asks its agent for another
                 # round or a plain answer; the verdict itself stays as it is.
                 and not (local_review.published(meta) and action in CHAT_ACTIONS)
@@ -140,6 +147,8 @@ class Service:
         if (action not in ("link", "fork", "follow-up", "cancel", "session", "detach-parent", "restore")
                 and run_relationships.retired_lifecycle(meta)):
             return handler.json_error(409, self.runtime["LEGACY_READ_ONLY_ERROR"], False)
+        if action == "evals-site":
+            return handler.evals_site(run_id)
         if action in CHAT_ACTIONS:
             # Typing into a live pane, so a page on another origin must not
             # reach it. No run lock is held across the send: the woken agent
@@ -279,9 +288,15 @@ class Service:
                 return handler.post_pr_body(run_id, run_dir)
         if action == "pr-body-update":
             return handler.post_pr_body_update(run_id)
+        if action == "update-from-base":
+            # It takes the run lock itself, once it has fetched.
+            return handler.post_update_from_base(run_id)
         if action == "pr-replies":
             with self.run_mutation_lock(run_id):
                 return handler.post_pr_reply(run_dir)
+        if action == "pr-reply-post":
+            # It takes the run lock itself and lets go of it before GitHub.
+            return handler.post_one_pr_reply(run_id)
         if action == "reviewer-request":
             return handler.post_reviewer_request(run_id)
         if action == "pr-review":

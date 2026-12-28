@@ -1,4 +1,4 @@
-// What the Projects screen, project home and a feature's page say the same way:
+// What the Projects screen, a project's page and a feature's page say the same way:
 // a deadline, a count of runs, a count of things.
 import { esc } from '/js/core.js';
 
@@ -7,13 +7,17 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const SOON_DAYS = 7;
 
 const VIEW_KEY = 'orc.projects.view';
-// Folders or a list: one choice for the Projects screen and project home.
+// Folders or a list: one choice for the Projects screen and every project's page.
 export function chosenView() {
   try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'folders'; } catch { return 'folders'; }
 }
 export function chooseView(view) {
   try { localStorage.setItem(VIEW_KEY, view === 'list' ? 'list' : 'folders'); } catch {}
 }
+
+// A project goes by its path, which no feature's id can look like. `tab` is one
+// of its own screens: page, features or sprint.
+export const projectHref = (path, tab = '') => '#campaigns/' + encodeURIComponent(path) + (tab && '/' + tab);
 
 export const plural = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
 
@@ -63,13 +67,17 @@ export function progressText(feature) {
 
 // macOS reaches /tmp and /var through /private, so a path saved either way is the same folder.
 const folder = path => String(path || '').replace(/^\/private(?=\/(tmp|var)\/)/, '').replace(/\/+$/, '');
-// The features of one project row. `path` is the project's folder as project
-// home names it (~/code/app) and `real` its full path, as a feature stores it.
+export const sameFolder = (a, b) => Boolean(a && b) && folder(a) === folder(b);
+// The project a page's address names.
+export const projectAt = (data, address) => (data?.overview || []).find(row => row.path === address || row.real === address);
+
 // A date input reports a change as soon as every part holds a digit, so a year
 // still being typed arrives as 0002 or 0202. Only a whole year is a date to keep.
 export const wholeDate = value => /^[2-9]\d{3}-\d{2}-\d{2}$/.test(value || '');
 
+// The features of one project row. `path` is the project's folder as Settings
+// files it (~/code/app) and `real` its full path, as a feature stores it.
 export function featuresOf(features, { path, real }) {
   const wanted = new Set([path, real].filter(Boolean).map(folder));
-  return (features || []).filter(feature => (feature.repos || []).some(repo => wanted.has(folder(repo))));
+  return (features || []).filter(feature => (feature.realRepos || feature.repos || []).some(repo => wanted.has(folder(repo))));
 }

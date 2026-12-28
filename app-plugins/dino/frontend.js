@@ -1,7 +1,7 @@
 // Project Home owns the backdrop. Pointer feedback lives above the page.
 import { extendProjectComposer } from '/js/activity.js';
 import { defineFunMode } from '/js/fun-modes.js';
-import { createWorld } from '/theme-kit/3/world.js';
+import { createWorld, followRuns, OPEN_GROUND } from '/theme-kit/4/world.js';
 
 const DINO_HOME_ID = 'dino-jungle';
 const DINO_PEBBLE_COUNT = 5;
@@ -37,39 +37,9 @@ let dinoLastStep = null;
 let dinoHandBusy = false;
 // One volcano for every computer's runs. The key also keeps its seen merges separate
 // from old project paths, including the empty path for No project.
-let dinoWorld = null, dinoSessions = null, leaveDinoComposer = null;
+let dinoWorld = null, dinoRuns = null, leaveDinoComposer = null;
 
-function followDinoComposer(composer) {
-  const total = document.createElement('span');
-  total.className = 'dino-total';
-  const number = document.createTextNode('');
-  const scope = document.createElement('span');
-  total.append(number, scope);
-  composer.tray.closest('.nc-scroll').append(total);
-  const life = new AbortController();
-  function refresh() {
-    dinoSessions = composer.allSessions();
-    total.hidden = !dinoSessions;
-    if (!dinoSessions) return;
-    const count = dinoSessions.filter(({ state }) => state === 'working' || state === 'waiting').length;
-    number.data = count + (count === 1 ? ' active run' : ' active runs');
-    const computers = composer.countedComputers();
-    scope.textContent = computers.length === 1 && computers[0].current ? ' on this computer'
-      : ' on ' + computers.length + (computers.length === 1 ? ' computer' : ' computers');
-  }
-  // Supply the same snapshot to the world's listeners, whichever mounted first.
-  for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) {
-    document.addEventListener(type, refresh, { capture: true, signal: life.signal });
-  }
-  refresh();
-  return {
-    dispose() {
-      life.abort();
-      total.remove();
-      dinoSessions = null;
-    },
-  };
-}
+const followDinoComposer = composer => (dinoRuns = followRuns(composer, 'dino-total'));
 
 function stopDinoWorld() {
   dinoWorld?.stop();
@@ -88,7 +58,7 @@ function dinoHomeLayer({ piece, zap }) {
   if (typeof IntersectionObserver !== 'undefined') {
     dinoWorld = createWorld({
       home,
-      projectSessions: () => dinoSessions,
+      projectSessions: () => dinoRuns?.sessions,
       currentProject: () => 'dino:computers',
       grow: async gpu => (await import('./scene.bundle.js')).growCaldera(gpu, (canvas, world) => petRex(canvas, world, zap)),
       today: () => watchLedge(mount, zap),
@@ -97,13 +67,11 @@ function dinoHomeLayer({ piece, zap }) {
   return home;
 }
 
-// The scenery and the sticky-note board share the view, and the board lies over
-// the rex. Listening on the view leaves notes and buttons their own presses.
-const DINO_OPEN_GROUND = '#new-view, .nc-scroll, .nc-notes';
 const DINO_HEART_MS = 360;
 
 // Petting, for as long as one live scene stands on the ledge. On the living Home
-// a press beside the rex pours lava, and the rex watches the pointer.
+// a press beside the rex pours lava, and the rex watches the pointer. The board of
+// notes lies over the rex, so this listens on the view they share.
 function petRex(mount, scene, zap) {
   const view = mount.closest('#new-view');
   const controller = new AbortController();
@@ -130,7 +98,7 @@ function petRex(mount, scene, zap) {
     const box = mount.getBoundingClientRect();
     return { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
   }
-  const onGround = event => event.target.matches(DINO_OPEN_GROUND);
+  const onGround = event => event.target.matches(OPEN_GROUND);
   function overRex(event) {
     if (!onGround(event)) return false;
     const { x, y } = handAt(event);

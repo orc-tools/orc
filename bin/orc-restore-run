@@ -13,33 +13,13 @@ refused. It prints the status the run is back at and its link.
 
 import argparse
 import json
-import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
-def port():
-    return int(os.environ.get("ORC_UI_PORT") or 4173)
-
-
-def post(run_id):
-    url = "http://127.0.0.1:%d/runs/%s/restore" % (port(), urllib.parse.quote(run_id, safe=""))
-    req = urllib.request.Request(url, data=b"{}", method="POST",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as exc:
-        try:
-            detail = json.loads(exc.read()).get("error") or str(exc)
-        except (ValueError, AttributeError):
-            detail = str(exc)
-        raise ValueError(detail) from exc
-    except urllib.error.URLError as exc:
-        raise ValueError("Orc could not be reached: %s" % exc.reason) from exc
+import orc_client  # noqa: E402
 
 
 def main(argv=None):
@@ -56,13 +36,13 @@ def main(argv=None):
         print("orc-restore-run: %s is not in Orc's runs folder" % run_dir, file=sys.stderr)
         return 2
     try:
-        reply = post(run_dir.name)
+        reply = orc_client.ask("/runs/%s/restore" % urllib.parse.quote(run_dir.name, safe=""), {})
     except ValueError as exc:
         print("orc-restore-run: the run was not restored: %s" % exc, file=sys.stderr)
         return 1
     print(json.dumps({"ok": True, "runId": run_dir.name, "status": reply.get("status"),
                       "worktreeRecreating": bool(reply.get("worktreeRecreating")),
-                      "link": "http://127.0.0.1:%d/#%s" % (port(), run_dir.name)}))
+                      "link": orc_client.link(run_dir.name)}))
     return 0
 
 

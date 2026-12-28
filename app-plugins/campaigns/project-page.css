@@ -1,0 +1,284 @@
+/* A project's own screen: the bar, its page and the trip that builds it, its
+   team's sprint, and its settings. The bar is also drawn over the screens a
+   plugin brings for a project, so nothing about it sits under #campaigns-view. */
+#campaigns-view { flex-direction: column; }
+.pj-content { display: flex; flex: 1; min-width: 0; min-height: 0; }
+
+/* ---- The bar ---- */
+.plugin-group-tabbar.is-project { gap: 16px; min-height: 44px; padding: 0 12px 0 8px; }
+.is-project .plugin-group-tabs { margin: 0; scrollbar-width: none; }
+.is-project .plugin-group-tabs::-webkit-scrollbar { display: none; }
+.pp-lead, .pp-tail { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
+.pp-tail { margin-left: auto; }
+.pp-lead .project-icon { flex: none; width: 20px; height: 20px; border-radius: 6px; }
+.pp-plugin-icon { display: grid; place-items: center; color: var(--accent-text); }
+.pp-plugin-icon svg { width: 78%; height: 78%; }
+.pp-lead .pp-name, #campaigns-view .pp-lead #campaigns-title {
+  margin: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; font-weight: 600; line-height: 1.3; color: var(--heading);
+}
+.pp-back { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted-strong); }
+.pp-back:hover { color: var(--heading); background: var(--chip); }
+.pp-more::part(trigger) { width: 30px; height: 30px; padding: 0; justify-content: center; border-color: transparent; background: none; }
+.pp-more::part(trigger):hover, .pp-more[open]::part(trigger) { background: var(--chip); color: var(--text); }
+.pp-tail .cmp-btn svg { width: 14px; height: 14px; }
+.pp-tail .cmp-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
+.pp-rail-logo { border-radius: 4px; }
+.pp-rail-logo image { clip-path: inset(0 round 5px); }
+.pp-rail-logo text { font: 700 14px var(--orc-font-sans, Inter, sans-serif); }
+
+/* ---- The page and the sky over it. Space is dark in both modes, so a page in
+   light mode arrives as daylight. ---- */
+.pp-stage {
+  --pp-sky: color-mix(in srgb, var(--bg) 58%, black);
+  --pp-star: var(--heading);
+  --pp-blue: var(--accent);
+  --pp-cyan: var(--cyan, var(--accent));
+  --pp-cloud: var(--purple, var(--accent));
+  --pp-line: var(--border);
+  position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
+  container: stage / size;
+}
+:root[data-theme="light"] .pp-stage {
+  --pp-sky: color-mix(in srgb, var(--heading) 72%, black);
+  --pp-star: var(--bg);
+  --pp-blue: color-mix(in srgb, var(--accent) 45%, var(--bg));
+  --pp-cyan: color-mix(in srgb, var(--cyan, var(--accent)) 45%, var(--bg));
+  --pp-cloud: color-mix(in srgb, var(--purple, var(--accent)) 75%, var(--bg));
+}
+.pp-stage[hidden], .pp-sprint[hidden] { display: none; }
+.pp-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
+.pp-frame.is-loading { visibility: hidden; }
+.pp-sky, .pp-sky canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pp-sky { background: radial-gradient(circle at 50% 36%, color-mix(in srgb, var(--pp-blue) 22%, var(--pp-sky)), var(--pp-sky) 62%); }
+
+/* The place ahead: the project itself, with its logo where the stars come from. */
+.pp-ahead, .pp-dawn { position: absolute; top: 50%; left: 50%; width: 0; height: 0; }
+.pp-ahead > div { position: absolute; top: -36px; left: 0; width: max-content; max-width: min(520px, 88cqw); transform: translateX(-50%); display: grid; justify-items: center; text-align: center; }
+.pp-ahead > div::before {
+  content: ''; position: absolute; inset: -56px -96px -44px; z-index: -1;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--pp-sky) 84%, transparent) 55%, transparent);
+}
+/* It keeps the stars off the words, so without a sky there is nothing to shade. */
+.pp-sky:empty + .pp-ahead > div::before { opacity: 0; }
+.pp-ahead .project-icon { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 12px; font-size: 24px; }
+/* Initials stand in for a logo, so they give one that is still loading time to arrive. */
+.pp-ahead .project-monogram { color: var(--pp-star) !important; background: color-mix(in srgb, var(--pp-blue) 26%, var(--pp-sky)); animation: pp-stand-in .3s .4s both; }
+@keyframes pp-stand-in { from { opacity: 0; } }
+#campaigns-view .pp-ahead h2 { margin-top: 18px; font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--pp-star); text-wrap: balance; }
+#campaigns-view .pp-ahead p { margin-top: 6px; max-width: 48ch; font-size: 14px; color: color-mix(in srgb, var(--pp-star) 74%, var(--pp-sky)); text-wrap: balance; }
+.pp-logo, #campaigns-view .pp-ahead :is(h2, p), .pp-ahead > div::before { transition: transform .9s cubic-bezier(.5, 0, .2, 1), opacity .35s ease-out; }
+.is-flying .pp-logo { transform: scale(.4); }
+#campaigns-view .is-flying .pp-ahead :is(h2, p), .is-flying .pp-ahead > div::before { opacity: 0; transform: translateY(8px); }
+.is-arriving .pp-logo { transform: scale(3); opacity: 0; transition: transform 1.1s cubic-bezier(.7, 0, .9, .5), opacity .4s .6s ease-in; }
+
+/* The way out opens, lit at its edge, until it is the page's own background.
+   It covers the sky by then, so only the light has to fade. */
+.pp-dawn::before {
+  content: ''; position: absolute; top: -120vmax; left: -120vmax; width: 240vmax; height: 240vmax; border-radius: 50%;
+  background: radial-gradient(closest-side, var(--bg) 70%, color-mix(in srgb, var(--pp-blue) 60%, var(--pp-star)) 80%, color-mix(in srgb, var(--pp-blue) 40%, transparent) 86%, transparent);
+  transform: scale(0); animation: pp-dawn .62s .53s cubic-bezier(.6, 0, .9, .5) both;
+}
+.has-arrived :is(.pp-sky, .pp-ahead) { visibility: hidden; }
+.has-arrived .pp-dawn { opacity: 0; transition: opacity .6s ease-out; }
+.has-arrived .pp-frame { animation: pp-settle .7s cubic-bezier(.2, .8, .2, 1); }
+@keyframes pp-dawn { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes pp-settle { from { transform: scale(1.04); } to { transform: none; } }
+
+/* ---- The console ---- */
+.pp-console {
+  position: absolute; bottom: 24px; left: 50%; z-index: 2; box-sizing: border-box;
+  display: grid; gap: 12px; width: min(700px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 16px;
+  transform: translateX(-50%); border: 1px solid var(--border); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: var(--float-shadow);
+  animation: pp-rise .4s cubic-bezier(.2, .8, .2, 1);
+}
+.pp-console.is-leaving { animation: pp-sink .2s ease-in both; }
+@keyframes pp-rise { from { opacity: 0; transform: translate(-50%, 20px); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes pp-sink { from { opacity: 1; transform: translateX(-50%); } to { opacity: 0; transform: translate(-50%, 14px); } }
+.pp-console textarea {
+  box-sizing: border-box; width: 100%; min-height: 40px; max-height: 160px; padding: 9px 12px; resize: none; overflow: auto;
+  border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; line-height: 1.45;
+}
+#campaigns-view .pp-console textarea[data-suppress-focus-ring]:focus-visible { outline: none; }
+#campaigns-view .pp-sentence { font-size: 16px; line-height: 1.9; color: var(--text); text-wrap: pretty; }
+.pp-dial {
+  display: inline; padding: 3px 8px; border: 0; border-radius: 6px; cursor: pointer; font: inherit; font-weight: 600; line-height: 1.3; text-align: left;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent-text);
+  /* Opening one swaps its two colours, and halfway through a fade its words would vanish. */
+  transition: none;
+}
+.pp-dial:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.pp-dial[aria-expanded="true"] { background: var(--accent); color: var(--bg); }
+/* The room around the choices keeps their focus ring inside the scroller. */
+.pp-options { overflow: auto; min-height: 0; margin: -5px; padding: 5px; }
+.pp-options fieldset, #project-settings-dialog fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.pp-options legend, #project-settings-dialog legend { padding: 0; margin-bottom: 8px; font-size: 13px; color: var(--muted-strong); }
+.pp-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.pp-card {
+  position: relative; display: grid; align-content: start; gap: 2px; padding: 12px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 10px; font-size: 12px; line-height: 1.4; color: var(--muted-strong);
+}
+.pp-card strong { font-size: 13px; }
+.pp-card:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.pp-card:has(:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.pp-card input, .pp-chip input { position: absolute; opacity: 0; pointer-events: none; }
+#campaigns-view :is(.pp-card, .pp-chip span):has(:focus-visible), #campaigns-view .pp-chip :focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pp-drawn { height: 44px; margin-bottom: 6px; display: flex; align-items: center; color: var(--accent-text); }
+.pp-drawn svg { height: 28px; }
+.pp-drawn svg[viewBox="0 0 64 44"] { height: 44px; }
+.pp-drawn .project-icon { width: 32px; height: 32px; border-radius: 8px; font-size: 14px; }
+.pp-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pp-chip span {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 12px; font-size: 13px; color: var(--muted-strong);
+}
+.pp-chip span:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.pp-chip i { display: grid; width: 14px; height: 14px; }
+.pp-chip svg { grid-area: 1 / 1; width: 14px; height: 14px; transition: transform .16s ease-out, opacity .16s; }
+.pp-chip svg + svg, .pp-chip :checked + span svg:first-child { opacity: 0; transform: scale(.5); }
+.pp-chip :checked + span { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--heading); }
+.pp-chip :checked + span svg + svg { opacity: 1; transform: none; color: var(--accent-text); }
+.pp-foot { display: flex; align-items: center; gap: 12px; }
+.pp-model { flex: 0 1 auto; min-width: 0; min-height: 36px; }
+.pp-model orc-model-picker { max-width: 260px; }
+.pp-fine { margin-left: auto; font-size: 12px; color: var(--muted-strong); }
+.pp-go {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 40px; padding: 0 18px; cursor: pointer;
+  border: 0; border-radius: 8px; background: var(--accent); color: var(--bg); font: inherit; white-space: nowrap;
+}
+.pp-foot .pp-go:last-child:nth-child(2) { margin-left: auto; }
+.pp-go svg { width: 18px; height: 18px; transition: transform .25s cubic-bezier(.2, .8, .2, 1); }
+.pp-go:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--heading)); }
+.pp-go:hover:not(:disabled) svg { transform: translate(2px, -2px); }
+.pp-go:disabled { opacity: .5; cursor: default; }
+#campaigns-view .pp-error, #project-settings-dialog .pp-error { margin: 0; font-size: 13px; color: var(--red-text); }
+#campaigns-view .pp-error:empty, #project-settings-dialog .pp-error:empty { display: none; }
+
+.pp-flight { display: flex; align-items: center; gap: 14px; width: min(480px, calc(100% - 32px)); padding: 12px 14px 12px 16px; }
+.pp-flight .status-spinner { width: 16px; height: 16px; }
+.pp-flight p { flex: 1; min-width: 0; display: grid; font-size: 12px; line-height: 1.45; color: var(--muted-strong); }
+.pp-flight strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-flight time { font-size: 13px; color: var(--muted-strong); }
+
+.pp-editor { width: min(620px, calc(100% - 32px)); }
+.pp-said { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; }
+.pp-said p { flex: 1; min-width: 0; max-height: 7.8em; padding-right: 4px; overflow: auto; color: var(--muted-strong); }
+.pp-editor.is-building .pp-said p { color: var(--accent-text); }
+.pp-close { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px -4px 0 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: pointer; }
+.pp-close:hover { background: var(--chip); color: var(--heading); }
+
+@container stage (max-width: 620px) {
+  .pp-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-fine { display: none; }
+  .pp-go { margin-left: auto; }
+  .pp-console { bottom: 12px; padding: 12px; }
+  /* Room for a hint of two lines, which WebKit leaves out of a box's height. */
+  .pp-console textarea { min-height: 68px; }
+  #campaigns-view .pp-ahead h2 { font-size: 20px; }
+}
+/* An open choice comes up over what the project says of itself, and in a short
+   window over the project too. Cards stand taller than chips. */
+#campaigns-view .has-options .pp-ahead p { opacity: 0; }
+.pp-ahead { transition: opacity .2s; }
+@container stage (max-height: 720px) { .has-options .pp-ahead { opacity: 0; } }
+@container stage (max-height: 820px) { .pp-stage:has(.pp-cards) .pp-ahead { opacity: 0; } }
+@container stage (max-height: 520px) { #campaigns-view .pp-ahead p { display: none; } }
+
+/* ---- The sprint ---- */
+.pp-sprint { flex: 1; }
+.sp-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+#campaigns-view .sp-page > section > h2 { margin-bottom: 12px; }
+.sp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted-strong); }
+.sp-head h2 { font-size: 20px; }
+.sp-done { margin-left: auto; }
+.sp-done b { color: var(--heading); }
+.sp-progress { flex: 0 0 100%; display: flex; gap: 2px; height: 8px; margin-top: 4px; border-radius: 4px; overflow: hidden; }
+.sp-progress i { background: color-mix(in srgb, var(--muted) 32%, transparent); }
+.sp-progress .is-started { background: var(--accent); }
+.sp-progress .is-completed { background: var(--green); }
+.sp-facts { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-strong); }
+.sp-facts > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-priority { flex: none; }
+.sp-priority.is-urgent { color: var(--orange); }
+.sp-title { color: var(--heading); text-decoration: none; }
+.sp-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+#campaigns-view .sp-next { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0 32px; margin: 0; padding: 0; list-style: none; }
+.sp-next > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 10px 0; grid-column: 2; }
+.sp-next > li + li + li { border-top: 1px solid color-mix(in srgb, var(--border) 64%, transparent); }
+.sp-next > li > button { grid-area: 1 / 2 / span 2; }
+.sp-next .sp-first {
+  grid-area: 1 / 1 / span 4; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px;
+  padding: 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.sp-first .sp-title { font-size: 18px; font-weight: 600; line-height: 1.3; text-wrap: balance; }
+.sp-first .sp-facts { max-width: 100%; margin-bottom: 6px; }
+.sp-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(232px, 1fr); gap: 20px; margin-top: 12px; overflow-x: auto; }
+.sp-board.is-projects { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.sp-column { min-width: 0; }
+#campaigns-view .sp-column h3 { display: flex; align-items: baseline; gap: 8px; padding-bottom: 8px; font-size: 13px; border-bottom: 1px solid var(--border); }
+.sp-column h3 .pf-num { font-weight: 400; color: var(--muted-strong); }
+#campaigns-view .sp-column ul { padding: 0; list-style: none; }
+.sp-column > p { padding: 10px 0; font-size: 13px; }
+.sp-column summary { padding: 8px 0; font-size: 12px; color: var(--muted-strong); cursor: pointer; }
+.sp-issue { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 0; font-size: 13px; line-height: 1.4; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.sp-issue .sp-title { grid-column: 1 / -1; }
+.sp-issue:not(.is-mine) .sp-title { color: var(--text); }
+.sp-issue.is-mine .sp-title { font-weight: 600; }
+.sp-issue .sp-who { grid-area: 2 / 2; }
+.sp-issue > button { position: absolute; right: 0; bottom: 6px; opacity: 0; }
+.sp-issue:hover > button, .sp-issue > button:focus-visible { opacity: 1; }
+.sp-issue:is(:hover, :focus-within) .sp-who { visibility: hidden; }
+.sp-who { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--chip); color: var(--text); font-size: 11px; line-height: 1; }
+.sp-who.is-mine { background: var(--accent); color: var(--bg); }
+.sp-who.is-nobody { background: none; border: 1px dashed var(--border); box-sizing: border-box; }
+.sp-page .pf-view button { width: auto; padding: 0 10px; font-size: 13px; }
+/* Before Linear is connected, and when it does not answer. */
+.sp-problem { display: grid; justify-items: center; gap: 8px; max-width: 420px; margin: 14vh auto 0; text-align: center; color: var(--muted-strong); }
+#campaigns-view .sp-problem h2 { font-size: 18px; }
+.sp-problem .cmp-btn { margin-top: 10px; }
+@media (hover: none) { .sp-issue > button { display: none; } .sp-issue .sp-who { visibility: visible !important; } }
+@container projects (max-width: 760px) {
+  #campaigns-view .sp-next { grid-template-columns: minmax(0, 1fr); }
+  .sp-next > li, .sp-next .sp-first { grid-column: 1; grid-row: auto; }
+}
+
+/* ---- Settings, and the question before a new site opens ---- */
+#project-settings-dialog, #project-link-dialog { --orc-dialog-max-width: 480px; --orc-dialog-body-padding: 12px 16px 20px; }
+#project-settings-dialog { font-size: 14px; }
+.ps-logo { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+.ps-now .project-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 12px; font-size: 20px; }
+.ps-logos { display: flex; flex-wrap: wrap; gap: 8px; }
+.ps-pick { display: grid; place-items: center; min-width: 36px; height: 36px; padding: 0 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.ps-pick:hover, .ps-pick[aria-pressed="true"] { border-color: var(--accent); }
+.ps-pick[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+.ps-pick img { width: 24px; height: 24px; object-fit: contain; }
+.ps-upload { height: 36px; box-sizing: border-box; }
+.ps-name { display: grid; gap: 6px; margin-bottom: 18px; }
+.ps-name input { box-sizing: border-box; width: 100%; min-height: 36px; padding: 6px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.ps-name small { font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
+#project-settings-dialog orc-switch { display: block; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--border) 64%, transparent); }
+.pp-address { overflow-wrap: anywhere; font-weight: 600; color: var(--heading); }
+#project-link-dialog p { margin: 0 0 12px; font-size: 14px; }
+.pp-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* On a phone the tabs take a line of their own, so the name has room. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .plugin-group-tabbar.is-project { flex-wrap: wrap; gap: 0 8px; padding: 0 6px 0 4px; }
+  .is-project .plugin-group-tabs { order: 1; flex: 0 0 100%; padding: 0 4px 6px; }
+  .is-project .plugin-group-tab { min-height: 36px; }
+  .pp-lead { flex: 1; }
+  .pp-lead .pp-name, #campaigns-view .pp-lead #campaigns-title { max-width: none; }
+  .pp-tail { gap: 2px; }
+  .pp-tail .cmp-btn span:not(.status-spinner) { display: none; }
+  .pp-tail .cmp-btn { padding: 0; width: 32px; height: 32px; border-color: transparent; background: none; }
+}
+@media (pointer: coarse) {
+  .pp-back, .pp-tail .cmp-btn, .pp-more::part(trigger) { min-width: 44px; min-height: 44px; }
+  .pp-console textarea { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pp-console, .pp-console.is-leaving, .has-arrived .pp-frame, .pp-dawn::before { animation: none; }
+  .pp-logo, #campaigns-view .pp-ahead :is(h2, p), .pp-chip svg, .pp-go svg { transition: none; }
+}

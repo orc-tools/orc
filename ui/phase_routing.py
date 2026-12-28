@@ -125,7 +125,7 @@ def resolve(provider: object, phase: object = None, *, role: object = None,
             main_repo: str | os.PathLike[str] | None = None,
             config_dir: str | None = None,
             offered_models: list[str] | tuple[str, ...] | None = None,
-            fast_available: bool = True) -> dict | None:
+            fast_available: bool | None = None) -> dict | None:
     """Resolve phase routing for ``provider`` and ``phase`` (or ``role == 'test'``)."""
     cfg = repo_phase_config(repo, main_repo=main_repo, config_dir=config_dir)
     if not cfg["enabled"]:
@@ -139,6 +139,8 @@ def resolve(provider: object, phase: object = None, *, role: object = None,
         return None
     if phase_key not in MECHANICAL_PHASES and phase_key not in cfg["phases"]:
         return None
+    if fast_available is None:
+        fast_available = project_settings.offers_fast_mode(project_settings.read_config(config_dir))
     base = default_fast_profile(provider, offered_models=offered_models, fast_available=fast_available,
                                 config_dir=config_dir)
     if base is None:
@@ -150,7 +152,7 @@ def resolve(provider: object, phase: object = None, *, role: object = None,
         "model": override.get("model", base["model"]),
         "effort": override.get("effort", base["effort"]),
         # Orc never offers Claude's Fast mode, whatever a repository asks.
-        "fast": False if base["provider"] == "claude" else override.get("fast", base["fast"]),
+        "fast": fast_available and base["provider"] != "claude" and override.get("fast", base["fast"]),
     }
 
 

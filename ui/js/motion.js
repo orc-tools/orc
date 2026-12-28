@@ -1,4 +1,4 @@
-// Settings → Visuals → Motion & visuals. data-animations-off on <html> is
+// Settings → Appearance → Motion & visuals. data-animations-off on <html> is
 // the whole switch: shell-base.css stills every CSS animation and
 // transition from it. Scripted effects that follow both preferences use
 // reducedMotion(). The choice is this
@@ -8,9 +8,7 @@
 // so turning them back on under that answer saves '0' rather than nothing.
 
 export const ANIMATIONS_OFF_KEY = 'orcAnimationsOff';
-export const FACTORY_VISUALS_OFF_KEY = 'orcFactoryVisualsOff';
 const MOTION_CHANGED = 'orc-motion-changed';
-const FACTORY_VISUALS_CHANGED = 'orc-factory-visuals-changed';
 
 const systemReduced = matchMedia('(prefers-reduced-motion: reduce)');
 const hostAnimationsOff = () => window.ORC_HOST_ANIMATIONS_OFF === true;
@@ -56,13 +54,22 @@ export function glideAll(before, skip = null) {
 // instead of landing in the first few frames.
 export const PANE_MOTION = { duration: 140, easing: 'cubic-bezier(.3, .7, .4, 1)' };
 
-// The transform that draws a box measured at `base` where `rect` is, for a
-// box gliding between two layouts (centre to centre, scaled by width).
-export function paneGlide(rect, base) {
-  const dx = rect.left + rect.width / 2 - (base.left + base.width / 2);
-  const dy = rect.top + rect.height / 2 - (base.top + base.height / 2);
-  return `translate(${dx}px, ${dy}px) scale(${base.width ? rect.width / base.width : 1})`;
-}
+// The sidebar's rows and headings, and where each stands, so the ones a draw
+// moves can glide to their new places. A draw can replace a row, so rows go by
+// id. `leaving` holds the ids that go elsewhere, such as to the Settled shelf.
+const sidebarParts = () => [...document.querySelectorAll(
+  '#run-sidebar .run[data-id], #run-sidebar .run-group-head[data-group], #run-sidebar .batch-head')];
+const partKey = node => node.dataset.id || node;
+export const sidebarTops = leaving => new Map(sidebarParts()
+  .filter(node => !leaving.has(node.dataset.id))
+  .map(node => [partKey(node), node.getBoundingClientRect().top]));
+// Each glide adds to one still running, so a second row leaving never makes the
+// rows below jump.
+export const glideSidebar = (tops, timing) => sidebarParts()
+  .map(node => [node, tops.get(partKey(node)) - node.getBoundingClientRect().top])
+  .filter(([, shift]) => shift)
+  .map(([node, shift]) => node.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }],
+    { easing: 'cubic-bezier(.2,.6,.2,1)', fill: 'backwards', composite: 'add', ...timing }));
 
 export function onReducedMotionChange(listener, { signal } = {}) {
   systemReduced.addEventListener('change', listener, { signal });
@@ -84,19 +91,8 @@ export function setAnimationsOff(off) {
   paintAnimationsOff(off);
 }
 
-export function factoryVisualsEnabled() {
-  return true;
-}
-
-export function onFactoryVisualsChange(listener, { signal } = {}) {
-  window.addEventListener(FACTORY_VISUALS_CHANGED, listener, { signal });
-}
-
-export function setFactoryVisualsEnabled() {}
-
 window.addEventListener('storage', event => {
   if (event.key === ANIMATIONS_OFF_KEY) paintAnimationsOff(event.newValue === '1' || (event.newValue === null && hostAnimationsOff()));
-  if (event.key === FACTORY_VISUALS_OFF_KEY || event.key === null) window.dispatchEvent(new Event(FACTORY_VISUALS_CHANGED));
 });
 
 function syncPageHidden() {

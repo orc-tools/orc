@@ -316,6 +316,8 @@ final class FeedbackRecorder: NSObject {
     private var idleBadgeRequested = false
     private var monitor: Timer?
     private var hotKey: EventHotKeyRef?
+    private var replayHotKey: EventHotKeyRef?
+    private var replay: AnyObject?
     private var hotKeyHandler: EventHandlerRef?
 
     init(sendToMain: @escaping ([String: Any]) -> Void) {
@@ -327,8 +329,11 @@ final class FeedbackRecorder: NSObject {
     func receive(_ body: [String: Any], fromBadge: Bool) {
         guard let type = body["type"] as? String else { return }
         switch type {
-        case "configure":
+        case "configure" where !fromBadge:
             configure(body)
+        case "replayList", "setReplay", "saveReplay":
+            guard !fromBadge, enabled, #available(macOS 13.0, *), let replay = replay as? FeedbackReplay else { return }
+            replay.receive(type, body)
         case "start":
             start()
         case "startCall":
@@ -377,7 +382,24 @@ final class FeedbackRecorder: NSObject {
         sources = FeedbackSources(body["sources"])
         let device = body["micDeviceId"] as? String ?? ""
         micDeviceID = device.isEmpty ? nil : device
-        registerHotKey(enabled ? body["shortcut"] as? [String: Any] : nil)
+        if let replayHotKey { UnregisterEventHotKey(replayHotKey); self.replayHotKey = nil }
+        if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
+        if enabled, let shortcut = body["shortcut"] as? [String: Any] {
+            hotKey = registerHotKey(shortcut, id: 1)
+            if hotKey == nil { emitState(error: "That shortcut is already used by another app. Choose a different one.") }
+        }
+        if #available(macOS 13.0, *) {
+            if replay == nil {
+                replay = FeedbackReplay(send: sendToMain) { [weak self] shortcut in
+                    guard let self else { return false }
+                    if let key = self.replayHotKey { UnregisterEventHotKey(key); self.replayHotKey = nil }
+                    guard let shortcut else { return true }
+                    self.replayHotKey = self.registerHotKey(shortcut, id: 2)
+                    return self.replayHotKey != nil
+                }
+            }
+            (replay as? FeedbackReplay)?.configure(pluginEnabled: enabled, shortcut: body["replayShortcut"] as? [String: Any])
+        }
         syncIdleBadge()
     }
 
@@ -438,23 +460,15 @@ final class FeedbackRecorder: NSObject {
 
     // MARK: Shortcut
 
-    private func registerHotKey(_ shortcut: [String: Any]?) {
-        if let hotKey {
-            UnregisterEventHotKey(hotKey)
-            self.hotKey = nil
-        }
-        guard let shortcut, let code = shortcut["code"] as? String, let keyCode = feedbackKeyCodes[code] else { return }
+    private func registerHotKey(_ shortcut: [String: Any], id: UInt32) -> EventHotKeyRef? {
+        guard let code = shortcut["code"] as? String, let keyCode = feedbackKeyCodes[code] else { return nil }
         let names = shortcut["modifiers"] as? [String] ?? []
         let modifiers = names.reduce(0) { $0 | (feedbackModifierMasks[$1] ?? 0) }
         installHotKeyHandler()
         var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: feedbackHotKeySignature, id: 1)
-        let status = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), id, GetApplicationEventTarget(), 0, &ref)
-        if status == noErr {
-            hotKey = ref
-        } else {
-            emitState(error: "That shortcut is already used by another app. Choose a different one.")
-        }
+        let keyID = EventHotKeyID(signature: feedbackHotKeySignature, id: id)
+        let status = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), keyID, GetApplicationEventTarget(), 0, &ref)
+        return status == noErr ? ref : nil
     }
 
     private func installHotKeyHandler() {
@@ -467,8 +481,13 @@ final class FeedbackRecorder: NSObject {
                 nil, MemoryLayout<EventHotKeyID>.size, nil, &id
             )
             guard status == noErr, id.signature == feedbackHotKeySignature else { return OSStatus(eventNotHandledErr) }
+            let key = id.id
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { FeedbackRecorder.active?.toggle() }
+                MainActor.assumeIsolated {
+                    guard let recorder = FeedbackRecorder.active else { return }
+                    if key == 1 { recorder.toggle() }
+                    if key == 2, #available(macOS 13.0, *) { (recorder.replay as? FeedbackReplay)?.saveFrontWindow() }
+                }
             }
             return noErr
         }, 1, &spec, nil, &hotKeyHandler)
@@ -504,7 +523,7 @@ final class FeedbackRecorder: NSObject {
         let root = FeedbackStorage.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         if let free = FeedbackStorage.freeSpace(at: root), free < FeedbackStorage.minimumFreeSpace {
-            emitState(error: "Your Mac has under 2 GB free. Make some room, then try again.")
+            emitState(error: "This device has under 2 GB free. Make some room, then try again.")
             return
         }
         state = .starting
@@ -568,7 +587,7 @@ final class FeedbackRecorder: NSObject {
         let root = FeedbackStorage.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         if let free = FeedbackStorage.freeSpace(at: root), free < FeedbackStorage.minimumFreeSpace {
-            emitState(error: "Your Mac has under 2 GB free. Make some room, then try again.")
+            emitState(error: "This device has under 2 GB free. Make some room, then try again.")
             return
         }
         state = .starting
@@ -891,6 +910,8 @@ final class FeedbackRecorder: NSObject {
     }
 
     func shutdown() {
+        if #available(macOS 13.0, *) { (replay as? FeedbackReplay)?.stop() }
+        if let replayHotKey { UnregisterEventHotKey(replayHotKey); self.replayHotKey = nil }
         if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler); self.hotKeyHandler = nil }
         monitor?.invalidate()
@@ -2856,7 +2877,7 @@ final class FeedbackBadgePanel: NSObject, WKScriptMessageHandler, WKNavigationDe
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
 
-        let config = WKWebViewConfiguration()
+        let config = WKWebViewConfiguration.keyboardReachable()
         config.applicationNameForUserAgent = "OrcApp"
         webView = FeedbackBadgeWebView(frame: frame, configuration: config)
         super.init()

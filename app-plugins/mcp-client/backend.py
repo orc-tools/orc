@@ -16,8 +16,9 @@ because they handle secrets and open a browser sign-in. Inspecting a server,
 chatting in an environment, and choosing which projects show, also answer
 paired devices.
 
-The screen's tabs each hold their own connection to a server: an action and
-a read of the servers name their tab, and closing a tab ends its connections.
+A connection belongs to a tab id, which an action and a read of the servers
+name. Global and the projects share one, an environment has its own, and so
+does a duplicate of an open server, whose connections end when it closes.
 Closing an environment deletes all of it, and so do 7 days without use.
 """
 import json
@@ -36,6 +37,7 @@ from . import chats as chats_module
 from . import environments as environments_module
 from . import projects as projects_module
 from . import servers as store_module
+from . import tools as tools_module
 
 ROOT = '/api/mcp-client'
 SERVER = re.compile(r'/api/mcp-client/servers/([a-z0-9]{10})(?:/(remove|sign-in|sign-out))?')
@@ -69,6 +71,7 @@ class Service:
         self.changes = changes_module.Changes(self.reader, config_dir() if config_dir else home / '.orc')
         self.environments = environments_module.Environments(context, self.store)
         self.chats = chats_module.Chats(context, self.environments, self.chat_servers)
+        self.tools = tools_module.Tools(self)
         self.lock = threading.Lock()
         self.tidying = threading.Lock()
         self.timer = None
@@ -76,9 +79,16 @@ class Service:
         self.logins = {}
         self.challenges = {}
         self.notices = {}
-        # The project and address of each server a tab has acted on, by the
-        # id its connections are kept under.
+        # The project and address of each server acted on, by the (server id,
+        # tab) its connection is kept under.
         self.live = {}
+
+    def sign_ins(self):
+        """What a run's step can wait for here (app-plugins/README.md)."""
+        return self.tools.sign_ins()
+
+    def sign_in_finished(self):
+        self.context.get('sign_in_finished', lambda: None)()
 
     @staticmethod
     def redirect_uri(handler):
@@ -103,9 +113,15 @@ class Service:
         project it is open: one sign-in serves an address everywhere."""
         address = store_module.address(target['url'])
         with self.lock:
-            ids = {server_id for server_id, (_project, at) in self.live.items() if at == address}
+            ids = {server_id for (server_id, _tab), (_project, at) in self.live.items() if at == address}
         ids.add(target['id'])
         mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[1] in ids)
+
+    def close_tab(self, tab):
+        """Ends every connection opened under a tab's id. How many there were."""
+        with self.lock:
+            self.live = {held: found for held, found in self.live.items() if held[1] != tab}
+        return mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[2] == tab)
 
     def forget(self, target, *, challenge=True):
         """Ends the server's connection and any sign-in it has under way, and
@@ -181,7 +197,9 @@ class Service:
 
     # -- views --
 
-    def public(self, target, tab=''):
+    def public(self, target, tab='', *, notice=True):
+        """A server as the screen shows it. Its sign-in notice is said once,
+        so a list the server is only borrowed for leaves the notice alone."""
         entry, row = target['entry'] or {}, target['row']
         oauth = entry.get('oauth') if isinstance(entry.get('oauth'), dict) else {}
         tokens = self.store.tokens(entry['id'], entry) if entry else None
@@ -194,7 +212,7 @@ class Service:
             'clientId': entry.get('clientId'),
             'signIn': {'signedIn': tokens is not None, 'issuer': discovery.get('issuer') or discovery.get('authorizationServer'),
                        'scope': oauth.get('scope') if tokens else None, 'at': oauth.get('signedInAt') if tokens else None},
-            'notice': self.notices.pop(target['id'], None),
+            'notice': self.notices.pop(target['id'], None) if notice else None,
             'connection': mcp_inspect.connection_for(self.key(target['id'], tab)) if http else None,
         }
         if row:
@@ -208,7 +226,7 @@ class Service:
         return self.tab((query.get('tab') or [''])[0]), self.project((query.get('project') or [''])[0])
 
     def public_environment(self, entry):
-        """An environment as the screen lists it. ``title`` names a tab
+        """An environment as the screen lists it. ``title`` names one
         nobody named: the environment's first server. ``pasted`` counts the
         servers that closing it deletes."""
         used = float(entry.get('usedAt') or 0)
@@ -234,13 +252,15 @@ class Service:
         return [{'id': agent['id'], 'label': agent['label']} for agent in self.reader.agents()]
 
     def listing(self, handler):
-        """The Projects page: the projects, then the environments open now."""
+        """What the screen's list holds: the projects, then the environments
+        open now."""
         self.tidy()
         return {**self.projects.listing(), 'agents': self.agents(), 'canManage': handler._secret_entry_local(),
                 'environments': [self.public_environment(entry) for entry in self.environments.all()]}
 
     def view(self, handler):
-        """A tab's servers. Reading an environment's counts as using it."""
+        """A project's or environment's servers. Reading an environment's
+        counts as using it."""
         tab, project = self.query(handler)
         mcp_inspect.SESSIONS.sweep()
         self.tidy()
@@ -250,12 +270,13 @@ class Service:
         targets = self.targets(project)
         ids = {target['id'] for target in targets}
         with self.lock:
-            gone = {server_id for server_id, (owner, _address) in self.live.items()
-                    if owner == project and server_id not in ids}
-            for server_id in gone:
-                del self.live[server_id]
+            # A server picked for an environment has the same id in its own
+            # project, whose connection to it stays.
+            gone = {held for held, (owner, _address) in self.live.items() if owner == project and held[0] not in ids}
+            for held in gone:
+                del self.live[held]
         if gone:
-            mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[1] in gone)
+            mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[1:] in gone)
         # Sync is for a project's own servers: an environment gives none to an agent.
         lacking = self.changes.lacking(project, [target['row'] for target in targets]) if environment is None else {}
         servers = [{**self.public(target, tab),
@@ -269,8 +290,8 @@ class Service:
             reply.update(environment=self.public_environment(self.environments.require(environment)),
                          chatAgents=self.chats.agents())
         elif project != agents_module.GLOBAL:
-            # A folder's agents load Global's servers too, so its list names them.
-            reply['inherited'] = [row['name'] for row in self.reader.rows(agents_module.GLOBAL)]
+            # A folder's agents load Global's servers too, so its list shows them.
+            reply['inherited'] = [self.public(target, tab, notice=False) for target in self.targets(agents_module.GLOBAL)]
         return reply
 
     def setup_options(self, handler):
@@ -388,8 +409,8 @@ class Service:
         return found
 
     def candidates(self, environment_id):
-        """The servers on the Projects page that an environment can pick:
-        each listed project's servers with a URL that it does not have yet."""
+        """The servers of the listed projects that an environment can pick:
+        those with a URL that it does not have yet."""
         entry = self.environments.require(environment_id)
         taken = {(pick['project'], pick['id']) for pick in entry['picks']}
         found = []
@@ -404,7 +425,7 @@ class Service:
     def tidy(self):
         """Moves servers saved before environments existed into one, and
         deletes every environment nobody has used for 7 days. One caller at a
-        time: the screen's tabs all read at once."""
+        time: several windows can read at once."""
         if not self.tidying.acquire(blocking=False):
             return
         try:
@@ -441,6 +462,9 @@ class Service:
             self.chats.end(environment_id, chat)
         for server in self.environments.servers(environment_id):
             self.forget(self.saved_target(server))
+        # A picked server is still its project's, so only the environment's
+        # own connection to it ends.
+        self.close_tab(environment_id)
         self.environments.delete(environment_id)
         return True
 
@@ -534,8 +558,7 @@ class Service:
                 return self.change_projects(handler)
             closing = TAB_CLOSE.fullmatch(path)
             if closing:
-                closed = mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[2] == closing.group(1))
-                return self.respond(handler, {'ok': True, 'closed': closed})
+                return self.respond(handler, {'ok': True, 'closed': self.close_tab(closing.group(1))})
             if path == ROOT + '/environments' or (environment and environment.group(2) != 'candidates'):
                 return self.environment_route(handler, *(environment.groups() if environment else (None, None)))
             match = SERVER.fullmatch(path)
@@ -550,7 +573,7 @@ class Service:
             server_id, verb = (match.group(1), match.group(2)) if match else (None, None)
             project = self.query(handler)[1]
             if verb == 'sign-in':
-                return self.respond(handler, self.sign_in(handler, self.callable_target(project, server_id)))
+                return self.respond(handler, self.sign_in(handler, project, self.callable_target(project, server_id)))
             if verb == 'sign-out':
                 target = self.target(project, server_id)
                 if target['entry']:
@@ -573,7 +596,7 @@ class Service:
         except mcp_oauth.OAuthError as error:
             handler.json_error(502, str(error), True)
         except (keychain_secrets.SecretError, OSError):
-            handler.json_error(503, f'The {keychain_secrets.STORE} or config.json is unavailable. Try again.', True)
+            handler.json_error(503, store_module.UNAVAILABLE, True)
         return True
 
     def respond(self, handler, payload, status=200):
@@ -591,8 +614,8 @@ class Service:
             self.store.remove(server_id)
             self.forget(target)
         else:
+            # The view this answers with ends the environment's connections to it.
             self.environments.unpick(environment, server_id)
-            mcp_inspect.close_where(lambda key: key[0] == SCOPE and key[1] == server_id)
 
     def save(self, project, server_id, data):
         """Adds a server to an environment, or edits one there. For an
@@ -614,12 +637,12 @@ class Service:
                                     {**data, 'url': (held or target)['url'], 'name': (held or target)['name']},
                                     linked=True)
         self.forget({**target, 'url': entry['url']})
+        if entry.get('headers'):
+            self.sign_in_finished()
         return target['id']
 
     def act(self, handler):
-        """One inspector action on a saved server. A server that answers 401
-        is retried once with refreshed tokens; after that the screen offers
-        Sign in, and the server's challenge is kept for it."""
+        """One inspector action on a server the screen names."""
         data = handler.read_json_object(1024 * 1024)
         if data is None:
             handler.json_error(400, 'expected a JSON object')
@@ -630,16 +653,21 @@ class Service:
         except store_module.StoreError as error:
             return self.respond(handler, {'error': str(error)}, 404 if isinstance(error, Missing) else 400)
         self.environments.touch(self.environment_of(project))
+        status, body = self.request(project, target, data, self.tab(data.get('tab')))
+        return self.respond(handler, body, status)
+
+    def request(self, project, target, data, tab=''):
+        """One inspector action on a server, as (HTTP status, body). One that
+        answers 401 is asked once more with refreshed tokens; after that the
+        body says `signIn`, and the server's challenge is kept for it."""
         server_id, entry = target['id'], target['entry']
         server = {'name': target['name'], 'url': target['url']}
-        key = self.key(server_id, self.tab(data.get('tab')))
+        key = self.key(server_id, tab)
         with self.lock:
-            self.live[server_id] = (project, store_module.address(target['url']))
+            self.live[server_id, tab] = (project, store_module.address(target['url']))
         if data.get('action') in ('disconnect', 'suggest'):
             # Neither reaches the server, so neither needs a token, or a refresh.
-            status, body = mcp_inspect.act(key, {**server, 'headers': {}}, data,
-                                           client_info=CLIENT_INFO, context=[])
-            return self.respond(handler, body, status)
+            return mcp_inspect.act(key, {**server, 'headers': {}}, data, client_info=CLIENT_INFO, context=[])
         status, body, rejected = None, None, None
         for attempt in (0, 1):
             headers = self.request_headers(target, rejected=rejected)
@@ -659,9 +687,17 @@ class Service:
         if status == 502 and body.get('auth'):
             body['signIn'] = True
         body.pop('challenge', None)
-        return self.respond(handler, body, status)
+        return status, body
 
-    def sign_in(self, handler, target):
+    def address(self, project, server_id):
+        """Where the screen shows a server of a project or an environment.
+        places.js reads it."""
+        environment = self.environment_of(project)
+        place = (['environment', environment] if environment is not None
+                 else [project] if project == agents_module.GLOBAL else ['project', project])
+        return '/#mcp-client/' + '/'.join(quote(part, safe='') for part in [*place, server_id])
+
+    def sign_in(self, handler, project, target):
         """Starts a browser sign-in and answers the page to send the person
         to. An agent's server gets its entry here only once the sign-in
         comes back, so one that is abandoned leaves nothing saved."""
@@ -681,7 +717,7 @@ class Service:
         now = time.time()
         with self.lock:
             self.logins = {state: login for state, login in self.logins.items() if now - login['at'] < LOGIN_TTL}
-            self.logins[pending['state']] = {'server': server_id, 'url': target['url'], 'name': target['name'],
+            self.logins[pending['state']] = {'project': project, 'server': server_id, 'url': target['url'], 'name': target['name'],
                                              'saved': target['row'] is None, 'pending': pending,
                                              'discovery': discovery, 'client': client, 'at': now}
         return {'url': url}
@@ -716,11 +752,12 @@ class Service:
                 self.store.save_sign_in(current['id'], login['discovery'], login['client'], tokens)
                 self.close({'id': server_id, 'url': login['url']})
                 self.notices[server_id] = {'ok': True, 'text': 'Signed in.'}
+                self.sign_in_finished()
             except (mcp_oauth.OAuthError, store_module.StoreError) as exc:
                 self.notices[server_id] = {'ok': False, 'text': str(exc)}
             except (keychain_secrets.SecretError, OSError):
                 self.notices[server_id] = {'ok': False, 'text': 'Orc could not save the sign-in. Try again.'}
-        handler._respond(302, b'', None, {'Location': '/#mcp-client/%s' % quote(server_id),
+        handler._respond(302, b'', None, {'Location': self.address(login['project'], server_id),
                                           'Cache-Control': 'no-store'})
         return True
 

@@ -1,6 +1,7 @@
 const DB_NAME = 'orc-ticket-outbox';
 let database;
 let syncing;
+let askedAgain = false;
 let started = false;
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(DB_NAME) : null;
 channel?.addEventListener('message', () => window.dispatchEvent(new Event('orc-ticket-outbox-change')));
@@ -68,7 +69,13 @@ async function updateTicket(requestId, patch) {
 }
 
 export function syncLocalTickets() {
-  if (syncing) return syncing;
+  // Asked while a sync is under way, such as when the connection comes back as
+  // the last try fails, it tries once more instead of waiting for the timer.
+  if (syncing) {
+    askedAgain = true;
+    return syncing;
+  }
+  askedAgain = false;
   const run = async () => {
     const tickets = (await localTickets()).filter(ticket => ticket.state === 'pending').sort((a, b) => a.created.localeCompare(b.created));
     for (const ticket of tickets) {
@@ -80,21 +87,24 @@ export function syncLocalTickets() {
           body: JSON.stringify({ clientRequestId: ticket.requestId, body: ticket.body, status: ticket.status }) });
         if (!response.ok) {
           const detail = await response.json().catch(() => ({}));
-          const error = response.status === 401 ? 'Pair this device with Orc to sync.'
+          const error = response.status === 401 ? 'Sign in to Orc Connect to sync.'
             : `Not synced. ${detail.error || 'Orc could not save this ticket.'}`;
-          await updateTicket(ticket.requestId, { error, needsPairing: response.status === 401 });
+          await updateTicket(ticket.requestId, { error, needsSignIn: response.status === 401 });
           break;
         }
         const saved = await response.json();
         if (!saved.id || typeof saved.id !== 'string') throw new Error('Ticket acknowledgement is missing.');
-        await updateTicket(ticket.requestId, { state: 'synced', ticketId: saved.id, error: '', needsPairing: false });
+        await updateTicket(ticket.requestId, { state: 'synced', ticketId: saved.id, error: '', needsSignIn: false });
       } catch {
         await updateTicket(ticket.requestId, { error: 'Waiting for Orc. Saved on this device.' });
         break;
       } finally { clearTimeout(timeout); }
     }
   };
-  syncing = (navigator.locks?.request ? navigator.locks.request(DB_NAME, run) : run()).finally(() => { syncing = null; });
+  syncing = (navigator.locks?.request ? navigator.locks.request(DB_NAME, run) : run()).finally(() => {
+    syncing = null;
+    return askedAgain ? syncLocalTickets() : undefined;
+  });
   return syncing;
 }
 

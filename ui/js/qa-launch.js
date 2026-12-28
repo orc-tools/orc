@@ -2,6 +2,8 @@
 // (Orc.app and local desktop browsers), and in this tab on another machine or
 // a linked laptop unless it chose its own window (qaOwnWindow in qa-picker.js).
 import { showToast } from './toast.js';
+import { loadStyles } from './lazy-css.js';
+import { esc, runById, versionedFileUrl } from './core.js';
 import { qaOwnWindow } from './qa-picker.js';
 import { pluginEnabled } from './harnesses.js';
 import { isDone, isFinalReady, isOrchestrationWorker, isPlanningClosed, isPlanningComplete, isPlanUnseen, isPlanningRun, isQaRun, isQuestionRun } from './run-presentation.js';
@@ -36,14 +38,115 @@ export function qaAvailable(run) {
 }
 
 export const QA_KEY = '__qa__';
+const qaSource = ({ path }) => ['qa/steps.json', 'qa/results.json', 'qa/shot-links.json', 'checks.json', 'shots/manifest.json',
+  'pr-body.md', 'qa/director/manifest.json', 'qa/director/guided.json'].includes(path);
 
 // Saved evidence can be reviewed during Build, before opening the live app is available.
 export function qaTabAvailable(run) {
   const meta = run?.meta;
   if (!meta || meta.status === 'cancelled' || isOrchestrationWorker(meta) || isQuestionRun(run)
       || isPlanningRun(meta) || meta.source === 'reproduction' || runDocs(run).length) return false;
-  return (run.files || []).some(({ path }) => ['qa/steps.json', 'qa/results.json', 'checks.json',
-    'shots/manifest.json', 'pr-body.md', 'qa/director/manifest.json', 'qa/director/guided.json'].includes(path));
+  return (run.files || []).some(qaSource) || qaAvailable(run);
+}
+
+// Reading a guide never judges a step or finishes a live QA session. Keep
+// the bookmark local, and retire it when the author rewrites the steps.
+export const GUIDE_DONE = '@done'; // Step IDs cannot contain @.
+export function guidePosition(id, steps, position) {
+  const key = 'orc-qa-tab:' + id;
+  const version = steps.map(s => s.hash).join(':');
+  try {
+    if (position) return sessionStorage.setItem(key, JSON.stringify({ version, position }));
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved?.version === version) return saved.position;
+  } catch {}
+}
+
+export function walkthroughKey(run) {
+  const { meta } = run;
+  if (!qaTabAvailable(run) || !(hasReachedShip(meta) || qaAvailable(run)
+      || (meta.status === 'awaiting-gate' && meta.phase === 'ship-review'))) return null;
+  return JSON.stringify((run.files || []).filter(qaSource).map(({ path, size, mtime }) => [path, size, mtime]));
+}
+
+export const extraPictures = ({ steps, pictures }) => pictures.filter(p => !steps.some(s => s.shots?.includes(p.label)));
+
+export const pullPictureUrl = (runId, pr, src) =>
+  `/api/runs/${encodeURIComponent(runId)}/pull-request/asset?${new URLSearchParams({ url: pr, src })}`;
+export const pullPictureSide = (heading, alt) =>
+  (/^\W*(before|after)\b/i.exec(heading) || /^\W*(before|after)\b/i.exec(alt))?.[1].toLowerCase();
+
+// Only pair explicitly labelled, consecutive pictures. A PR attachment isn't
+// evidence for a particular step unless the review has made that link.
+export function pullPictures(runId, pr, images) {
+  const slides = [];
+  for (const { src, heading, alt } of images) {
+    if (!src) continue;
+    const file = { prUrl: pullPictureUrl(runId, pr, src) };
+    const side = pullPictureSide(heading, alt);
+    const last = slides.at(-1);
+    if (side === 'after' && last?.pair?.before && !last.pair.after) last.pair.after = file;
+    else slides.push({ title: 'From the pull request', pair: side ? { fromPr: true, [side]: file } : null,
+      file, label: 'Screenshot' });
+  }
+  return slides;
+}
+
+// A step contributes its best available evidence. A shared picture appears once.
+export function walkthroughSlides({ steps = [], pictures = [] }, attachments = []) {
+  const available = pictures.filter(p => p.before || p.after);
+  const claimed = new Set(), slides = [];
+  function add(pair) {
+    if (claimed.has(pair)) return;
+    claimed.add(pair);
+    slides.push({ title: pair.title || pair.label, pair });
+  }
+  for (const { title, shots, recordings = [], result } of steps) {
+    const pairs = available.filter(p => shots?.includes(p.label));
+    if (pairs.length) {
+      pairs.forEach(add);
+      continue;
+    }
+    const clips = recordings.filter(c => c.path);
+    const file = result?.orc?.shot?.path;
+    if (clips.length) slides.push({ title, clip: clips.find(c => c.comparison) || clips[0] });
+    else if (file) slides.push({ title, file, label: 'What Orc saw' });
+    else for (const shot of result?.shots || []) {
+      if (shot.path) slides.push({ title, file: shot.path, label: 'Screenshot' });
+    }
+  }
+  available.forEach(add);
+  return slides.concat(attachments);
+}
+
+// A saved picture's name in the walkthrough, so a press on it elsewhere opens
+// the walkthrough there.
+export const slidePicture = ({ pair, file }) => pair ? pair.after && pair.label : typeof file === 'string' && file;
+
+// Where a saved picture, or one attached to the pull request, is served from.
+export const mediaSource = (run, file) => (typeof file === 'string' ? versionedFileUrl(run.id, file) : file.prUrl);
+export const outdated = (run, shot) => shot.stale || (!shot.head && !shot.fromPr && run.meta.shotsStale);
+
+export function walkthroughCount(slides) {
+  const recordings = slides.filter(slide => slide.clip).length;
+  const pictures = slides.length - recordings;
+  return [pictures && `${pictures} ${pictures === 1 ? 'picture' : 'pictures'}`,
+    recordings && `${recordings} ${recordings === 1 ? 'recording' : 'recordings'}`].filter(Boolean).join(' and ');
+}
+
+export async function readWalkthroughSummary(id, signal) {
+  const response = await fetch(`/api/runs/${encodeURIComponent(id)}/qa/summary`,
+    { cache: 'no-store', signal }).catch(() => null);
+  if (response?.status === 401 || response?.status === 403) return {};
+  return response?.ok ? response.json().catch(() => null) : null;
+}
+
+export function walkthroughButtonHtml(runId, slides) {
+  if (!slides.length) return '';
+  return `<button type="button" class="walkthrough-start" data-walkthrough="${esc(runId)}"
+    aria-haspopup="dialog" title="Open the walkthrough">
+    See what changed <span class="walkthrough-count">${walkthroughCount(slides)}</span>
+  </button>`;
 }
 
 export const docPlace = run => (run?.meta?.htmlDocsPlace === 'run' ? 'run' : 'checkout');
@@ -60,7 +163,10 @@ export function runDocs(run) {
   if (!meta || isQaRun(meta) || isPullRequestReview(meta)) return [];
   const list = Array.isArray(meta.htmlDocs) ? meta.htmlDocs.filter(path => typeof path === 'string' && path) : [];
   if (!list.length) return [];
-  if (docPlace(run) === 'run') return (hasReadyPlan(meta) || isQuestionRun(run)) ? list : [];
+  if (docPlace(run) === 'run') {
+    const site = meta.evalSite?.format === 'html' && meta.noProject && meta.status === 'complete';
+    return (site || hasReadyPlan(meta) || isQuestionRun(run)) ? list : [];
+  }
   if (window.ORC_INSTANCE?.remote || !hasReachedShip(meta)) return [];
   if ((run?.files || []).some(file => file?.path === 'qa/steps.json')) return [];
   return list;
@@ -150,12 +256,22 @@ export function openQaBrowser() {
   if (!covered || !isQaPageHash(location.hash.slice(1))) location.hash = 'qa';
 }
 
-// Every link to a QA window opens that window, wherever the link is: the run
-// header's QA button, or the "Open QA" link a QA run's agent ends its reply
-// with. Following it in place would swap Orc itself for the QA page. A
+// Explicit links to a QA window, like a QA agent's "Open QA" reply, still
+// open that window. Following one in place would swap Orc for the QA page. A
 // document's button, shown in QA's place, opens it on the host.
 document.addEventListener('click', event => {
   if (event.defaultPrevented || event.button !== 0) return;
+  const tour = event.target.closest?.('button[data-walkthrough]');
+  if (tour) {
+    const run = runById(tour.dataset.walkthrough);
+    if (!run) return;
+    Promise.all([import('./qa-walkthrough.js'), loadStyles(['/qa-tab.css'])]).then(([view]) => {
+      // WebKit doesn't focus a clicked button. Give the dialog a place to return focus.
+      tour.focus({ preventScroll: true });
+      view.openWalkthrough(run, tour);
+    }).catch(() => showToast('Could not open the walkthrough. Try again.'));
+    return;
+  }
   const doc = event.target.closest?.('[data-open-doc]');
   if (doc) {
     if (doc.dataset.docPlace === 'run') return;

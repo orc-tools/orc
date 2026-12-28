@@ -182,10 +182,12 @@ class Change:
 
 
 class Store:
-    def __init__(self, home, config_dir=None, now=None):
+    def __init__(self, home, config_dir=None, now=None, *, folder=None):
         self.home = Path(home).resolve()
         self.config_dir = Path(config_dir).resolve() if config_dir else self.home / '.orc'
         self.root = self.config_dir / 'instructions'
+        if folder:
+            self.root = self.root / 'accounts' / folder
         self.main_path = self.root / MAIN_NAME
         self.state_path = self.root / 'state.json'
         self.lock_path = self.root / '.lock'
@@ -478,7 +480,7 @@ class Store:
         atomic_write(self.main_path, data)
         self._record_matches(state, self.main_info())
 
-    def save_main(self, text, base_digest, revision=None):
+    def save_main(self, text, base_digest, revision=None, *, downloaded=False):
         if not isinstance(text, str):
             raise invalid('text must be a string.')
         if base_digest is not None and not isinstance(base_digest, str):
@@ -491,6 +493,8 @@ class Store:
             raise invalid('The main copy can be at most 256 KB.')
         with self.mutation(revision) as backups:
             state = backups.state
+            if downloaded and os.path.realpath(self.main_path) != str(self.main_path):
+                raise conflict('The main copy is a link.')
             current = self.main_info()['digest']
             if base_digest != current:
                 raise conflict('The main copy changed since you started editing.', digest=current)

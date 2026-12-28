@@ -1,5 +1,5 @@
 {
-  "apiVersion": 3,
+  "apiVersion": 4,
   "id": "aero",
   "name": "Vista Aero",
   "icon": "icon.png",
@@ -10,19 +10,15 @@
     "theme": {
       "id": "aero",
       "label": "Vista Aero",
+      "added": "2026-12-05",
       "description": "Glass windows and winged orcs under the aurora.",
       "css": "theme.css",
       "icon": "dock-icon.png",
       "gary": "gary.png",
       "sheila": "sheila.png",
       "favicon": "icon.png",
-      "scene": "scene.bundle.js",
-      "radio": {
-        "style": "Airy mid-2000s ambient electronica",
-        "leads": ["glass marimba", "soft electric piano", "bell-like synth", "breathy flute"],
-        "scenes": ["a green aurora crossing a blue sky", "morning dew on glass", "a glider above the clouds"],
-        "textures": ["a quiet breakbeat", "a shimmer of chimes", "soft strings", "ripples of filtered delay"]
-      }
+      "townlet": "townlet/world.js",
+      "scene": "scene.bundle.js"
     }
   },
   "build": {

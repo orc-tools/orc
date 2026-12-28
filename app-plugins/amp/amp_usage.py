@@ -32,6 +32,10 @@ class UsageError(Exception):
     own output names the account, so none of it is repeated."""
 
 
+class UsageRateLimited(UsageError):
+    """Amp asked us to wait an hour before checking again."""
+
+
 def _value(text):
     return float(text.replace(",", ""))
 
@@ -112,6 +116,9 @@ def run_usage(binary, run=subprocess.run):
         done = run([binary, "usage"], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise UsageError("Amp did not say what is left. Try again shortly.") from None
+    if re.search(r"usage information is limited to [\d,]+ requests per hour",
+                 (done.stderr or "") + "\n" + (done.stdout or ""), re.I):
+        raise UsageRateLimited("Amp reached its hourly usage check limit. Orc will retry automatically.")
     if done.returncode != 0:
         raise UsageError("Amp could not check what is left. Try again shortly.")
     return done.stdout or ""

@@ -13,6 +13,8 @@ export const growth = merges => Math.min(1, Math.log2(1 + Math.max(0, merges)) /
 
 const SHOWN_KEY = 'orcWorldMerges';
 const isAwake = state => state === 'working' || state === 'waiting';
+// What the page says when the list of runs has changed.
+const LIST_CHANGES = ['orc:runs', 'orc:settled-changed', 'orc:linked-runs'];
 
 // The word for what has happened to a run, from what was last known of it.
 function change(was, state) {
@@ -122,7 +124,7 @@ export function beforeEvents(reading) {
   };
 }
 
-// Merges that land within 20 seconds of the first share its show and its tag.
+// Merges that land within 20 seconds of the first share its show and its name.
 export function createMergeGroup(within = 20) {
   let from = -Infinity, runs = [];
   return {
@@ -142,111 +144,66 @@ export function createMergeGroup(within = 20) {
   };
 }
 
-// --- Where there is room -------------------------------------------------
-
-// The free stretches of a row `h` tall around `y`, from left to right.
-function stretches(boxes, { y, h, from, to }, margin) {
-  const row = boxes.filter(box => box.y < y + h / 2 && box.y + box.h > y - h / 2).sort((a, b) => a.x - b.x);
-  const free = [];
-  let left = from;
-  for (const box of row) {
-    const right = Math.min(to, box.x - margin);
-    if (right > left) free.push([left, right]);
-    left = Math.max(left, box.x + box.w + margin);
+// Every computer's runs, for a theme that shows them all in one place, from the
+// composer that extendProjectComposer() gives it. `sessions` is what the world's
+// projectSessions() answers with, null while the list is loading. open(run) goes to
+// a run and show(run) scrolls the run list to it. A line in the corner of Home, with
+// the class `className`, says how many are active and where. `changed(count, line)`
+// can dress it each time.
+export function followRuns(composer, className, changed) {
+  const line = document.createElement('span'), number = document.createTextNode(''), scope = document.createElement('span');
+  const life = new AbortController();
+  let sessions = null;
+  line.className = className;
+  line.append(number, scope);
+  composer.tray.closest('.nc-scroll').append(line);
+  function refresh() {
+    sessions = composer.allSessions();
+    line.hidden = !sessions;
+    if (!sessions) return;
+    const count = sessions.filter(({ state }) => isAwake(state)).length, computers = composer.countedComputers();
+    number.data = count + (count === 1 ? ' active run' : ' active runs');
+    scope.textContent = computers.length === 1 && computers[0].current ? ' on this computer'
+      : ' on ' + computers.length + (computers.length === 1 ? ' computer' : ' computers');
+    changed?.(count, line);
   }
-  if (left < to) free.push([left, to]);
-  return free;
+  // Caught on the way down, so the world hears of the same runs as the line says,
+  // whichever of them was there first.
+  for (const type of LIST_CHANGES) document.addEventListener(type, refresh, { capture: true, signal: life.signal });
+  refresh();
+  return {
+    get sessions() { return sessions; },
+    open: composer.openSession,
+    show: composer.showSession,
+    dispose() {
+      life.abort();
+      line.remove();
+      sessions = null;
+    },
+  };
 }
+
+// Home where nothing of Orc's is on it, and the sides of the box round the prompt.
+// A press or a move whose target matches this is on the scene: notes, buttons and
+// the prompt lie over it and keep their own.
+export const OPEN_GROUND = '#new-view, .nc-scroll, .newconv, .nc-notes';
 
 // --- Names beside things -------------------------------------------------
 
-// Small labels a world moves with the things they name. show() takes the ones
-// wanted this frame and takes down the rest. {x, y} is what a label points at, as
-// fractions of the layer, and `own` the box of the thing itself, if it is more
-// than a point: the line starts at its edge. `below` is the side the label is on when both have
-// room, and `kind` its colour: waiting, merged or neither. A long `text` is cut
-// short, its `tail` never. `covers` are boxes to keep clear of, such as the
-// notes, which lie over the world. For them, its thing and the labels before
-// it, a label changes side, goes beside its thing or further along its line.
-// Where no place near by has room for all of it, it is cut shorter, and with no
-// room at all it waits for some.
-export function createTags(layer) {
-  const EDGE_PX = 10, LEAST_PX = 120, LINE_PX = 12, POINT_PX = 6, FURTHEST_PX = 260, WHOLE_PX = 200, tags = new Map();
-  let width = 0, height = 0;
+// Worlds used to put run names over the picture. They no longer do, and a theme
+// that still asks for them gets none. It stays so that such a theme still loads.
+export function createTags() {
+  return { show() {} };
+}
 
-  // How far below its thing the middle of a label can be, the best first.
-  function rows(tall, below) {
-    const side = below ? 1 : -1, near = (LINE_PX + tall / 2) * side, list = [near, -near, 0];
-    for (let off = EDGE_PX; off < FURTHEST_PX; off += EDGE_PX) list.push(off * side, -off * side);
-    return list;
-  }
-  // The free stretch a label can lie in there, in pixels: one at least that wide
-  // which its line or its thing touches.
-  function room({ x, y, own }, tall, wide, off, covers) {
-    const edge = EDGE_PX / width, at = Math.max(edge, Math.min(1 - edge, x));
-    const row = { y: y + off / height, h: (tall + EDGE_PX) / height, from: edge, to: 1 - edge };
-    if (row.y < row.h / 2 || row.y > 1 - row.h / 2) return null;
-    own ??= { x: x - POINT_PX / width, y: y - POINT_PX / height, w: 2 * POINT_PX / width, h: 2 * POINT_PX / height };
-    const beside = own.y < row.y + row.h / 2 && own.y + own.h > row.y - row.h / 2, near = edge * 1.01;
-    const [left, right] = beside ? [own.x, own.x + own.w] : [at, at];
-    const free = stretches([...covers, own], row, edge)
-      .find(([from, to]) => from <= right + near && to >= left - near && (to - from) * width >= wide);
-    return free?.map(end => end * width) ?? null;
-  }
+// --- Day and night -------------------------------------------------------
 
-  return {
-    show(wanted, covers = []) {
-      ({ clientWidth: width, clientHeight: height } = layer);
-      const keys = new Set(wanted.map(({ key }) => key)), taken = [...covers];
-      for (const [key, tag] of tags) {
-        if (keys.has(key)) continue;
-        tag.el.remove();
-        tags.delete(key);
-      }
-      for (const thing of wanted) {
-        const { key, text, tail = '', kind = '', below = false } = thing;
-        let tag = tags.get(key);
-        if (!tag) {
-          const el = document.createElement('span'), name = document.createElement('b');
-          el.className = 'world-tag';
-          el.append(name);
-          layer.append(el);
-          tags.set(key, tag = { el, name, says: null });
-        }
-        const { el, name } = tag;
-        if (tag.says !== text + tail) {
-          const title = document.createElement('span');
-          title.textContent = text;
-          name.replaceChildren(title, tail);
-          name.style.maxWidth = '';
-          el.hidden = false;
-          Object.assign(tag, { says: text + tail, wide: name.offsetWidth, tall: name.offsetHeight, off: null });
-        }
-        // It stays where it was while most of it still fits. Otherwise the
-        // nearest place for all of it is best, unless that is far off.
-        const all = rows(tag.tall, below), least = Math.min(tag.wide, LEAST_PX);
-        let free = null;
-        const fits = (to, wide) => (free = room(thing, tag.tall, wide, to, taken));
-        const off = tag.off !== null && fits(tag.off, Math.max(least, tag.shown * .8)) ? tag.off
-          : all.find(to => Math.abs(to) < WHOLE_PX && fits(to, tag.wide)) ?? all.find(to => fits(to, least));
-        el.hidden = !free;
-        if (!free) continue;
-        const [from, to] = free, wide = Math.min(tag.wide, to - from), at = thing.x * width, top = off - tag.tall / 2;
-        const left = Math.max(from, Math.min(to - wide, at - wide / 2)), reaches = at > left - EDGE_PX && at < left + wide + EDGE_PX;
-        if (tag.off !== off) Object.assign(tag, { off, shown: wide });
-        const { y: ownTop, h: ownTall } = thing.own ?? { y: thing.y, h: 0 };
-        const skip = Math.max(0, off > 0 ? ownTop + ownTall - thing.y : thing.y - ownTop) * height;
-        taken.push({ x: left / width, y: thing.y + top / height, w: wide / width, h: tag.tall / height });
-        el.dataset.kind = kind;
-        el.toggleAttribute('data-below', off > 0);
-        el.style.transform = `translate(${at.toFixed(1)}px, ${(thing.y * height).toFixed(1)}px)`;
-        el.style.setProperty('--skip', skip.toFixed(1) + 'px');
-        el.style.setProperty('--line', (reaches ? Math.max(0, Math.abs(off) - tag.tall / 2 - 1 - skip) : 0).toFixed(1) + 'px');
-        name.style.maxWidth = wide < tag.wide ? wide.toFixed(1) + 'px' : '';
-        name.style.translate = `${(left - at).toFixed(1)}px ${top}px`;
-      }
-    },
-  };
+let dark = null;
+// 1 while the page is light and 0 while it is dark, which is up to the computer
+// until someone picks.
+export function daylight() {
+  dark ??= matchMedia('(prefers-color-scheme: dark)');
+  return (document.documentElement.dataset.theme || (dark.matches ? 'dark' : 'light')) === 'light' ? 1 : 0;
 }
 
 // --- The graphics chip ---------------------------------------------------
@@ -303,8 +260,9 @@ function takeAllWithIt(device) {
 }
 
 // The canvas's own device, or null where a world cannot run. A software
-// adapter manages about a frame a second, so only a test takes one.
-async function openGpu(canvas, test) {
+// adapter manages about a frame a second, so only a test takes one. Everything
+// made on the device goes when it is destroyed.
+export async function openGpu(canvas, test = readTest()) {
   const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter || ((adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) && !test)) return null;
   const timing = ['timestamp-query'].filter(feature => adapter.features.has(feature));
@@ -325,17 +283,19 @@ const BUSY_MS = 11, SPARE_MS = 5.5, STUCK_MS = 30, SMALLEST = .75;
 // Tests save {"scale"} here to run on a software adapter and to reach the scene
 // through the layer.
 const TEST_KEY = 'orcWorldTest';
-// No usable chip, or one that was lost: this page keeps today's Home.
-let refused = false;
+// The Homes, by id, that this page leaves as they are today: no usable chip, one
+// that was lost, or a scene that failed or was too slow. It is one theme's scene
+// each time, so the others still get to try.
+const refused = new Set();
 
 const wait = ms => new Promise(done => { setTimeout(done, ms); });
 
 // Runs a theme's world behind its Home, as long as Home is on screen.
 //
-// `home` is the theme's painted layer. It stays up until the world's first good
-// frame, and whenever there is no world. `today()` starts what that Home showed
-// before it had one and returns how to stop it; it runs where a world cannot.
-// `currentProject()` and `projectSessions(path)` come from the composer.
+// `home` is the theme's painted layer, with an id of its own. It stays up until the
+// world's first good frame, and whenever there is no world. `today()` starts what
+// that Home showed before it had one and returns how to stop it; it runs where a
+// world cannot. `currentProject()` and `projectSessions(path)` come from the composer.
 //
 // `grow({canvas, device, context, format, watch, layer})` builds the scene, which
 // draws on `canvas` and answers to:
@@ -382,7 +342,7 @@ export function createWorld({ home, projectSessions, currentProject, grow, today
   // Where things should be now: a world, today's Home, or neither.
   function aim() {
     if (signal.aborted || !onScreen) return 'away';
-    if (refused || view.clientWidth <= NARROW_PX || view.hasAttribute('data-qa') || reduced.matches || forced.matches
+    if (refused.has(home.id) || view.clientWidth <= NARROW_PX || view.hasAttribute('data-qa') || reduced.matches || forced.matches
       || root.hasAttribute('data-animations-off')) return 'today';
     return document.hidden && (asleep || !scene) ? 'away' : 'world';
   }
@@ -501,9 +461,9 @@ export function createWorld({ home, projectSessions, currentProject, grow, today
   // here too, and says nothing about the chip.
   function refuse(why) {
     drop();
-    if (refused || signal.aborted) return;
+    if (refused.has(home.id) || signal.aborted) return;
     if (why) console.warn('Orc keeps the painted Home: ' + (why.message || why));
-    refused = true;
+    refused.add(home.id);
     say('painting');
     update();
   }
@@ -643,7 +603,7 @@ export function createWorld({ home, projectSessions, currentProject, grow, today
       play();
     }
   }, { signal });
-  for (const type of ['orc:runs', 'orc:settled-changed', 'orc:linked-runs']) document.addEventListener(type, news, { signal });
+  for (const type of LIST_CHANGES) document.addEventListener(type, news, { signal });
   for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown']) {
     view.addEventListener(type, () => { stirred = performance.now(); }, { passive: true, signal });
   }

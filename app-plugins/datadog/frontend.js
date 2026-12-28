@@ -182,12 +182,6 @@ export function activate({ signal, base, commands, settings, view }) {
     const next = hash.split('/')[1] || '';
     if (!section.hidden && selected === next) return;
     const changingRow = !section.hidden && document.activeElement?.closest('.dd-watch nav');
-    window.orcCloseContentFind?.();
-    document.querySelectorAll('.run.active').forEach(el => el.classList.remove('active'));
-    for (const id of ['empty', 'head', 'tabs', 'version-banner', 'content', 'settings-view', 'changelog-view',
-      'new-view', 'stats-view', 'gallery-view', 'servers-view', 'bots-view', 'welcome-view', 'run-times']) {
-      if ($(id)) $(id).hidden = true;
-    }
     selected = next;
     section.hidden = false;
     render();

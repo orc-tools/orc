@@ -3,12 +3,14 @@
 // automation's own run history. Nothing here acts until a button is pressed,
 // and what a button starts is read from what the server sent, never from here.
 import { loadStyle } from './lazy-css.js';
+import { composeWith } from './panel-navigation.js';
 import { toast } from './toast.js';
 
 export const noticeStyle = () => loadStyle('/laid-out-notice.css');
 
-const STARTS = { run: 'Starting…', automation: 'Starting…', later: 'Setting it…' };
-const DOES = { result: 'Opens the result', run: 'Starts an Orc run', automation: 'Runs an automation', later: 'Reminds you later', copy: 'Copies its text' };
+const STARTS = { run: 'Starting…', compose: 'Filling it in…', automation: 'Starting…', on: 'Turning it on…', later: 'Setting it…', left: 'Starting…' };
+const DOES = { result: 'Opens the result', run: 'Starts an Orc run', compose: 'Fills in a prompt, ready for you to start', automation: 'Runs an automation', on: 'Turns an automation on for today',
+  header: 'Shows a Slack header before and after, for you to set', later: 'Reminds you later', copy: 'Copies its text', left: 'Starts a run for each one' };
 const TONES = ['info', 'success', 'error'];
 const text = value => value === undefined || typeof value === 'string';
 
@@ -22,17 +24,17 @@ export const validDesign = design => Boolean(design) && TONES.includes(design.to
   && Array.isArray(design.parts) && design.parts.every(part => part && ['text', 'quote', 'button'].includes(part.type)
     && [part.text, part.label, part.does, part.url].every(text) && (part.does !== 'link' || safeLink(part.url)));
 
-const go = url => {
+export const go = url => {
   if (url.startsWith('#')) location.hash = url;
   else window.open(url, '_blank', 'noopener,noreferrer');
 };
 
-async function start(design, at) {
-  const response = await fetch('/api/automations/press', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: design.rule, event: design.event, step: design.step, button: at }) });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || 'Orc could not do that. Try again.');
-  return body;
+// Asks the server for what a press does, and says why when it can't.
+export async function askAutomations(action, body) {
+  const response = await fetch('/api/automations/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const done = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(done.error || 'Orc could not do that. Try again.');
+  return done;
 }
 
 // Does what button `at` says. `wait(words)` shows what it is doing on the
@@ -49,12 +51,19 @@ export async function pressNotice({ design, url }, at, wait = () => {}) {
     const copied = await navigator.clipboard.writeText(part.text || '').then(() => true, () => false);
     toast(copied ? 'Copied' : 'Could not copy that', { tone: copied ? 'success' : 'error' });
     return copied;
+  } else if (part.does === 'header') {
+    // Its window belongs to Automations, which opens it. Nothing changes in Slack before somebody presses Set header there.
+    if (document.dispatchEvent(new CustomEvent('orc:slack-header', { cancelable: true, detail: { id: design.rule, event: design.event, step: design.step, button: at } }))) {
+      toast('Turn on Automations to set this header', { tone: 'error' });
+      return false;
+    }
   } else {
     wait(STARTS[part.does]);
     try {
-      const { said, url: made, again } = await start(design, at);
+      const { said, url: made, again, compose } = await askAutomations('press', { id: design.rule, event: design.event, step: design.step, button: at });
       // Pressed before, here or in another window: it opens what that press started.
-      if (again && made) go(made);
+      if (compose) composeWith(compose);
+      else if (again && made) go(made);
       else toast(said, { tone: 'success', actions: made ? [{ label: 'Open', onClick: () => go(made) }] : [] });
     } catch (error) {
       toast(error.message, { tone: 'error' });

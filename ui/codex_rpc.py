@@ -12,7 +12,6 @@ import subprocess
 import struct
 import threading
 import time
-import tomllib
 
 LIMIT = 2 * 1024 * 1024
 # How long one connection may take in all, and how long a call that changes a
@@ -26,7 +25,7 @@ QUIET_SECONDS = 2
 # turn keep the quiet limit and are never retried, so nothing is sent twice.
 READ_ONLY_METHODS = frozenset({"thread/read", "thread/loaded/list", "thread/turns/list"})
 _loaded_lock = threading.Lock()
-_loaded_cache = None
+_loaded_cache = {}
 _status_lock = threading.Lock()
 _status_cache = {}
 
@@ -64,24 +63,14 @@ def thread_status(home, thread_id, *, for_completion=False):
         return status
 
 
-def launch_args(home=None):
-    """Keep CLI config overrides from selecting an unreachable embedded server."""
-    codex_home = Path(home) if home is not None else Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-    path = codex_home.resolve() / "app-server-control/app-server-control.sock"
-    args = ["-c", "check_for_update_on_startup=false"]
-    if path.exists():
-        args.extend(["--remote", "unix://" + str(path)])
-    return args
-
-
 def loaded_threads(home):
     """Share one bounded daemon snapshot across every run for ten seconds."""
-    global _loaded_cache
     path = home.resolve() / "app-server-control/app-server-control.sock"
     with _loaded_lock:
         now = time.monotonic()
-        if _loaded_cache and _loaded_cache[0] == path and now < _loaded_cache[1]:
-            return _loaded_cache[2]
+        cached = _loaded_cache.get(path)
+        if cached and now < cached[0]:
+            return cached[1]
         loaded = set()
         try:
             if path.exists():
@@ -99,7 +88,9 @@ def loaded_threads(home):
         except (OSError, RpcError, ValueError, TypeError):
             loaded.clear()
         snapshot = frozenset(loaded)
-        _loaded_cache = (path, time.monotonic() + 10, snapshot)
+        _loaded_cache[path] = (time.monotonic() + 10, snapshot)
+        if len(_loaded_cache) > 16:
+            del _loaded_cache[min(_loaded_cache, key=lambda key: _loaded_cache[key][0])]
         return snapshot
 
 
@@ -311,39 +302,3 @@ AUTO_MODE_ARGS = tuple(arg for key, value in AUTO_MODE_CONFIG.items()
                        for arg in ("-c", '%s="%s"' % (key, value)))
 # What a run launched in auto mode before Codex removed the flag has recorded.
 LEGACY_AUTO_FLAG = "--full-auto"
-# thread/start takes these two as its own parameters.
-THREAD_PARAM_KEYS = {"sandbox_mode": "sandbox", "approval_policy": "approvalPolicy"}
-
-
-def scoped_thread_params(argv, cwd):
-    params = {"cwd": cwd, "config": {}}
-    argv = [arg for flag in argv
-            for arg in (AUTO_MODE_ARGS if flag == LEGACY_AUTO_FLAG else (flag,))]
-    index = 0
-    while index < len(argv):
-        flag = argv[index]
-        if flag in ("-c", "--config"):
-            key, separator, value = argv[index + 1].partition("=")
-            if not separator:
-                raise ValueError("invalid Codex configuration override")
-            try:
-                parsed = tomllib.loads("value=" + value)["value"]
-            except ValueError:
-                parsed = value
-            if key in THREAD_PARAM_KEYS:
-                params[THREAD_PARAM_KEYS[key]] = parsed
-            else:
-                params["config"][key] = parsed
-            index += 2
-        elif flag in ("--model", "--sandbox", "--ask-for-approval"):
-            params[{"--model": "model", "--sandbox": "sandbox",
-                    "--ask-for-approval": "approvalPolicy"}[flag]] = argv[index + 1]
-            index += 2
-        elif flag == "--dangerously-bypass-approvals-and-sandbox":
-            params.update(approvalPolicy="never", sandbox="danger-full-access")
-            index += 1
-        elif flag in ("--remote", "--cd"):
-            index += 2
-        else:
-            raise ValueError("unsupported scoped Codex launch option: " + flag)
-    return params

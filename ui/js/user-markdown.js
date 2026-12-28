@@ -99,14 +99,14 @@ function replyLink({ raw, href, text }) {
 
 // Markdown that is not Orc's own: a bot's reply, a file from a checkout, a
 // flashcard built from Slack and Notion. Raw HTML stays text and only web and
-// mail links survive. A run id links to its run. An image becomes a link, so nothing loads from a page
-// the text names. Null when marked is missing or cannot parse the text.
+// mail links survive. A run id links to its run, unless `refs` is off. An image becomes a link, so nothing
+// loads from a page the text names. Null when marked is missing or cannot parse the text.
 const OUTSIDE_HREF = /^(https?:|mailto:)/i;
 const outsideParsers = new Map();
-export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '', planReply = false } = {}) {
+export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '', planReply = false, preview = false, refs = !preview } = {}) {
   const marked = globalThis.marked;
   if (!marked?.Marked) return null;
-  const options = `${breaks}|${user}|${newTab}|${tableClass}|${planReply}`;
+  const options = `${breaks}|${user}|${newTab}|${tableClass}|${planReply}|${preview}|${refs}`;
   let parser = outsideParsers.get(options);
   if (!parser) {
     const target = newTab ? ' target="_blank" rel="noopener noreferrer"' : '';
@@ -131,14 +131,21 @@ export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab
         link(token) { return anchor(outsideHref(token.href), label(this, token.tokens)); },
         text(token) {
           const html = marked.Renderer.prototype.text.call(this, token);
-          return linkDepth || token.tokens ? html : runRefsHtml(html);
+          return linkDepth || token.tokens || !refs ? html : runRefsHtml(html);
         },
         // Backticks the user typed mean exactly these characters.
         codespan(token) {
           const code = marked.Renderer.prototype.codespan.call(this, token);
-          return linkDepth || user || planReply ? code : runRefHtml(token.text) ?? code;
+          return linkDepth || user || planReply || !refs ? code : runRefHtml(token.text) ?? code;
         },
         image(token) { return anchor(outsideHref(token.href), esc(String(token.text || token.href || 'image'))); },
+        // In a picker the only action is the selection. Keep link labels and
+        // the text inside HTML paragraphs, without badges or clickable links.
+        ...preview && {
+          link(token) { return label(this, token.tokens); },
+          image() { return ''; },
+          html(token) { return esc(token.raw.replace(/<!--[\s\S]*?-->|<[^>]*>/g, '')); },
+        },
         ...planReply && {
           link: replyLink,
           image(token) { return esc(token.raw); },

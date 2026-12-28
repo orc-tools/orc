@@ -1,6 +1,5 @@
 import { launchToggleTooltip } from './control-tooltip.js';
 import { boltIcon, fastLabel, launchTakesUltrafast } from './launch-options.js';
-import { launchToggleNameCss } from './launch-icon-toggle.js';
 import { PHONE_MEDIA } from './layout-media.js';
 
 const NEXT_SPEED = new Map([[false, true], [true, 'ultrafast'], ['ultrafast', false]]);
@@ -36,9 +35,16 @@ class OrcFastToggle extends HTMLElement {
           :is(input:checked + label, button[data-active]) { border-color: Highlight; background: Highlight; }
           :is(input:checked + label, button[data-active]) .bolt { fill: none; stroke: HighlightText; }
         }
-        /* The new-run composer's toggle names its speed when on, as the other
-           launch toggles do; elsewhere Fast stays a round icon. */
-        ${launchToggleNameCss(':is(input:checked + label, button[data-active])', '[named]')}
+        .name { display: none; }
+        :host([named]) :is(label, button) { display: inline-flex; align-items: center; justify-content: center; width: auto; gap: 6px; padding: 0 11px 0 9px; font: inherit; }
+        :host([named]) .name { display: inline; font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
+        /* Only the three-speed button needs room for two bolts and Ultrafast. */
+        :host([named]) button { min-width: 112px; }
+        @media ${PHONE_MEDIA} {
+          :host([named]) :is(label, button) { padding: 0 14px 0 12px; }
+          :host([named]) button { min-width: 118px; }
+        }
+        @media (forced-colors: active) { :host([named]) :is(input:checked + label, button[data-active]) { color: HighlightText; } }
       </style>
       <input id="fast" type="checkbox" part="input" aria-describedby="hint">
       <label for="fast" part="button">${BOLT}<span class="name" part="name" aria-hidden="true"></span></label>
@@ -88,7 +94,7 @@ class OrcFastToggle extends HTMLElement {
     this.input.checked = Boolean(this.speed);
     this.button.toggleAttribute('data-active', this.input.checked);
     this.toggleAttribute('data-ultrafast', this.speed === 'ultrafast');
-    for (const tag of this.shadowRoot.querySelectorAll('.name')) tag.textContent = fastLabel(this.speed);
+    for (const tag of this.shadowRoot.querySelectorAll('.name')) tag.textContent = fastLabel(this.speed) || 'Fast';
     this.input.setAttribute('aria-label', `Fast mode${subject}`);
     this.button.setAttribute('aria-label', name);
     if (this.supportsUltrafast) this.tooltip.set(`Speed${subject}: ${current}`, this.reason || `next: ${next}`);

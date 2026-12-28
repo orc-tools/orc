@@ -203,7 +203,7 @@
   --synthwave-outline: linear-gradient(120deg, var(--synthwave-pink), var(--synthwave-violet) 50%, var(--synthwave-neon));
 }
 :root[data-synthwave] body:has(> #run-sidebar) { background: var(--bg); }
-:root[data-synthwave]:has(#new-view:not([hidden])) body:has(> #run-sidebar) { background-image: var(--synthwave-sky); }
+:root[data-synthwave] body:has(> #run-sidebar ~ main > #new-view:not([hidden])) { background-image: var(--synthwave-sky); }
 :root[data-synthwave] body:has(> #run-sidebar)::before {
   content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
   background: var(--synthwave-stars);
@@ -214,7 +214,7 @@
    screen open (Settings, Activity, a plugin's page), main paints the plain
    page over the sky. The shell's main only: the QA window has a main of its
    own and no sky to cover. */
-:root[data-synthwave] body:has(> #run-sidebar) > main:not(:has(:is(#head, #new-view):not([hidden]))) { background: var(--bg); }
+:root[data-synthwave] #run-sidebar ~ main:not(:has(> :is(#head, #new-view):not([hidden]))) { background: var(--bg); }
 /* Form controls take the UA's font rather than inheriting it. Zero
    specificity so any author font-family wins, which keeps code, diffs and
    terminals monospace. */
@@ -224,6 +224,13 @@
 :root[data-synthwave] :is(#head > h2, .nc-title) {
   font-style: italic; font-weight: 700; letter-spacing: -.015em;
 }
+:root[data-synthwave] .nc-orb-art {
+  background: linear-gradient(transparent 37%, #240840 37% 39%, transparent 39% 48%, #240840 48% 51%,
+    transparent 51% 59%, #240840 59% 63%, transparent 63% 69%, #240840 69%), var(--synthwave-sun);
+  border: 2px solid var(--synthwave-pink); box-shadow: var(--synthwave-tube-glow);
+}
+:root[data-synthwave] .nc-orb-art img { width: 92%; top: 41%; }
+:root[data-synthwave] .nc-orb-art i { background: var(--synthwave-sun); }
 :root[data-synthwave] ::selection {
   background: color-mix(in srgb, var(--synthwave-pink) 30%, var(--panel));
   color: var(--heading);
@@ -325,7 +332,7 @@
 :root[data-synthwave] #settled-head {
   font: 600 10px/1.2 var(--synthwave-font); letter-spacing: .2em; text-transform: uppercase;
 }
-:root[data-synthwave] :is(#sidebar-status, #sidebar-usage, #radio-now) {
+:root[data-synthwave] :is(#sidebar-status, #sidebar-usage) {
   background: var(--panel);
 }
 
@@ -527,11 +534,13 @@
 }
 /* One drawing fits both screens. A new conversation uses the full width,
    while Chat clips each bank to the space left by the reading pane.
-   Answer mode prints its hints directly on the page, so keep it clear. */
+   Answer mode prints its hints directly on the page, so keep it clear.
+   The scene and Answer mode follow main. Watch main rather than :root so
+   Chat updates don't also restyle every row of the run history. */
 .synthwave-land { display: none; position: absolute; inset: 0; }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-land,
-:root[data-synthwave]:has(#content > .chat):not(:has(#head[hidden], .am-card)) .synthwave-land { display: grid; }
-:root[data-synthwave]:not(:has(#new-view:not([hidden]))) .synthwave-show { display: none; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-land,
+:root[data-synthwave] main:has(#content > .chat):not(:has(> #head[hidden], ~ * .am-card)) ~ :where(#synthwave-set) .synthwave-land { display: grid; }
+:root[data-synthwave] main:not(:has(> #new-view:not([hidden]))) ~ :where(#synthwave-set) .synthwave-show { display: none; }
 .synthwave-haze {
   inset: auto 0 var(--synthwave-floor); height: min(560px, 100% - var(--synthwave-floor));
   background: var(--synthwave-haze);
@@ -577,7 +586,7 @@
   background: var(--synthwave-city) center bottom / 100% 100% no-repeat;
   opacity: var(--synthwave-city-opacity);
 }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-range {
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-range {
   width: 42%; height: min(34%, 295px * var(--synthwave-k)); bottom: var(--synthwave-floor);
   -webkit-mask-image: linear-gradient(to var(--synthwave-fade), #000 79%, transparent);
   mask-image: linear-gradient(to var(--synthwave-fade), #000 79%, transparent);
@@ -656,35 +665,35 @@
 /* The quiet side of the causeway. The bands in the small sun are fixed.
    Put the scenery in the outer columns, avoiding a second calculation of
    the pane width when WebKit zooms a wide window. */
-:root[data-synthwave]:has(#head:not([hidden])) #synthwave-set {
+:root[data-synthwave] main:has(> #head:not([hidden])) ~ #synthwave-set {
   background: var(--synthwave-chat-sky);
 }
-:root[data-synthwave]:has(#head:not([hidden])) #synthwave-set::before {
+:root[data-synthwave] main:has(> #head:not([hidden])) ~ #synthwave-set::before {
   content: ""; position: absolute; inset: 0;
   background: var(--synthwave-stars); opacity: .48;
   -webkit-mask-image: linear-gradient(transparent, #000 20%, transparent 70%);
   mask-image: linear-gradient(transparent, #000 20%, transparent 70%);
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-land {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-land {
   grid-template: 100% / minmax(0, 1fr) var(--synthwave-pane) minmax(0, 1fr);
   --synthwave-floor: 27.2%;
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-floor {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-floor {
   height: var(--synthwave-floor); transform: none;
   background: linear-gradient(#4b164f, var(--synthwave-asphalt) 16%, #08021a);
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-shine {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-shine {
   background: linear-gradient(rgb(255 63 164 / .19), transparent 12%, rgb(138 63 252 / .09) 57%, transparent);
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-range {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-range {
   position: relative; grid-area: 1 / 1; min-width: 0; overflow: hidden; z-index: 1;
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-right { grid-column: 3; }
-:root[data-synthwave]:has(#content > .chat) .synthwave-range::after {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-right { grid-column: 3; }
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-range::after {
   inset: auto 0 var(--synthwave-floor); width: 100%; aspect-ratio: 200 / 220; max-height: 25%;
   background-image: linear-gradient(transparent 85%, rgb(255 63 164 / .19)), var(--synthwave-city);
 }
-:root[data-synthwave]:has(#content > .chat) .synthwave-right::before {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-right::before {
   content: ""; position: absolute; left: 48%; bottom: 31%; transform: translateX(-50%);
   width: min(76%, 136px, 18vh); aspect-ratio: 1; border-radius: 50%;
   background:
@@ -697,7 +706,7 @@
   box-shadow: 0 0 48px rgb(255 145 80 / .58), 0 0 92px rgb(255 63 164 / .52);
 }
 .synthwave-road { display: none; }
-:root[data-synthwave]:has(#content > .chat) .synthwave-road {
+:root[data-synthwave] main:has(#content > .chat) ~ :where(#synthwave-set) .synthwave-road {
   display: block; position: absolute; z-index: 1; inset: auto 0 0; height: var(--synthwave-floor);
   background:
     radial-gradient(ellipse 85% 10% at 107% 0, rgb(255 145 80 / .72), transparent 94%),
@@ -731,7 +740,7 @@
   .synthwave-road::after { display: none; }
 }
 
-/* The theme picker uses a script-free model of the shell without tabs.
+/* The small model of Orc (ui/theme-preview.css) has no script and no tabs.
    Reuse the full sunset's buildings, sun and floor at preview scale. */
 :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::before,
 :root[data-synthwave] main:has(> #new-view):not(:has(> #tabbar))::after {
@@ -754,15 +763,15 @@
    A band of the sun and a line of the floor rest where their turn starts,
    and a star, a cloud and a palm rest in the middle of theirs, so with
    animations off the same picture holds still. */
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-star {
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-star {
   animation: var(--synthwave-twinkle) var(--dur) ease-in-out var(--delay) infinite alternate;
 }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-band,
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-band > i { animation: var(--synthwave-turn) 7s linear infinite; }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-line { animation: var(--synthwave-turn) 3.4s linear infinite; }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-cloud { animation: synthwave-drift var(--dur) ease-in-out var(--delay) infinite alternate; }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-palm { animation: synthwave-sway var(--dur) ease-in-out var(--delay) infinite alternate; }
-:root[data-synthwave]:has(#new-view:not([hidden])) .synthwave-meteor { animation: synthwave-meteor 23s linear infinite; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-band,
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-band > i { animation: var(--synthwave-turn) 7s linear infinite; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-line { animation: var(--synthwave-turn) 3.4s linear infinite; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-cloud { animation: synthwave-drift var(--dur) ease-in-out var(--delay) infinite alternate; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-palm { animation: synthwave-sway var(--dur) ease-in-out var(--delay) infinite alternate; }
+:root[data-synthwave] main:has(> #new-view:not([hidden])) ~ :where(#synthwave-set) .synthwave-meteor { animation: synthwave-meteor 23s linear infinite; }
 .synthwave-line:nth-child(1 of .synthwave-line) { transform: translateY(210px) scaleY(2.4); opacity: 1; --synthwave-turn: synthwave-line-1; }
 .synthwave-line:nth-child(2 of .synthwave-line) { transform: translateY(168px) scaleY(2.06); opacity: 1; --synthwave-turn: synthwave-line-2; }
 .synthwave-line:nth-child(3 of .synthwave-line) { transform: translateY(140px) scaleY(1.83); opacity: 1; --synthwave-turn: synthwave-line-3; }

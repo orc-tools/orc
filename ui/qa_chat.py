@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import headless_session
+from headless_session import turn_events
 from keyed_locks import KeyedLocks
 import model_catalog
 import model_defaults
@@ -128,8 +129,8 @@ def _model(value):
 
 
 def settings(config):
-    """The chat's default model and effort from Settings → General → QA
-    window. Anything this module would not accept reads as the default."""
+    """The chat's default model and effort from the QA browser's settings
+    page. Anything this module would not accept reads as the default."""
     ui = config.get("ui") if isinstance(config, dict) else None
     saved = ui.get("qaChat") if isinstance(ui, dict) else None
     saved = saved if isinstance(saved, dict) else {}
@@ -281,21 +282,6 @@ def turn_argv(record, folder):
             "--resume" if record.get("resume") else "--session-id", record["claudeSession"]]
 
 
-def _events(folder, turn):
-    path = Path(folder) / headless_session.STATE_DIR / ("turn-%03d.jsonl" % turn)
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    events = []
-    for line in lines:
-        with contextlib.suppress(ValueError):
-            event = json.loads(line)
-            if isinstance(event, dict):
-                events.append(event)
-    return events
-
-
 def _tool_status(name, tool_input):
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     if name == "Read" and isinstance(tool_input.get("file_path"), str):
@@ -357,7 +343,7 @@ def _settle(store, run_id, record, host=None):
     turn = headless_session.turn_state(str(folder))
     if turn and turn["turn"] == pending["turn"] and turn["state"] == "running":
         return False
-    events = _events(folder, pending["turn"])
+    events = turn_events(folder, pending["turn"])
     result = next((event for event in reversed(events) if event.get("type") == "result"), None) or {}
     message = {"role": "greg", "at": _now_iso()}
     if not turn or turn["turn"] != pending["turn"]:
@@ -451,7 +437,7 @@ def state(store, run_id, session, defaults, *, rows=None, host=None):
             changed = True
         working = None
         if isinstance(record.get("pending"), dict):
-            working = progress(_events(chat_dir(store, run_id), record["pending"]["turn"]))
+            working = progress(turn_events(chat_dir(store, run_id), record["pending"]["turn"]))
         if changed:
             _write(store, run_id, record)
         return view(record, defaults, working=working, rows=rows)

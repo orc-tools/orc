@@ -5,6 +5,8 @@ import http.client
 import json
 import re
 
+import linear_api
+
 from .campaign_store import CampaignError
 
 # What Orc reads of one Linear project. `targetDate` is the day Linear plans
@@ -65,27 +67,10 @@ PROJECT_UPDATE_MUTATION = """mutation CampaignProjectUpdate($input: ProjectUpdat
 
 
 def _graphql(token: str, query: str, variables: dict | None = None, *, timeout: int = 25) -> dict:
-    if not token:
-        raise CampaignError(400, "Save LINEAR_API_KEY in Orc's Secrets to connect Linear.", "linear_key_missing")
-    client = http.client.HTTPSConnection("api.linear.app", timeout=timeout)
     try:
-        body = json.dumps({"query": query, "variables": variables or {}})
-        client.request("POST", "/graphql", body, {"Authorization": token, "Content-Type": "application/json"})
-        response = client.getresponse()
-        raw = response.read()
-        if response.status != 200:
-            raise CampaignError(502, f"Linear returned HTTP {response.status}. Check LINEAR_API_KEY and network access.", "linear_http")
-        payload = json.loads(raw.decode("utf-8", "replace"))
-        if payload.get("errors"):
-            msg = payload["errors"][0].get("message") or "Linear query failed."
-            raise CampaignError(502, msg, "linear_graphql")
-        return payload.get("data") or {}
-    except CampaignError:
-        raise
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise CampaignError(502, f"Could not reach Linear: {exc}", "linear_network") from exc
-    finally:
-        client.close()
+        return linear_api.ask(token, query, variables, timeout=timeout)
+    except linear_api.LinearError as error:
+        raise CampaignError(400 if error.code == "linear_key_missing" else 502, str(error), error.code) from error
 
 
 def _normalize_project(node: dict) -> dict:

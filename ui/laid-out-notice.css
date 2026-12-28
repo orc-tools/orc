@@ -8,13 +8,46 @@
 }
 .toast-parts .toast-description { font-family: inherit; }
 
-/* In the bell: who sent it on top, then its own lines and buttons. */
+/* In the bell: its title on top, then its own lines and buttons. */
 #notification-inbox .st-laid { border-radius: 6px; }
 #notification-inbox .st-laid .st-item { padding-bottom: 0; }
+#notification-inbox .st-laid .st-item .st-byline { color: var(--muted-strong); }
 /* Its first button is the colour a hovered row would turn, so the row holds back. */
 #notification-inbox .st-laid:is(:hover, :focus-within) { background: color-mix(in srgb, var(--chip) 45%, transparent); }
 #notification-inbox .st-laid:is(:hover, :focus-within) .st-item.st-item { background: none; }
-#notification-inbox .st-parts { padding: 0 11px 11px; font-size: 13px; line-height: 1.45; cursor: var(--orc-cursor-pointer, pointer); }
+#notification-inbox .st-parts { padding: 0 11px 11px 25px; font-size: 13px; line-height: 1.45; cursor: var(--orc-cursor-pointer, pointer); }
 #notification-inbox #st-inbox .st-parts p { max-width: none; margin: 3px 0 0; padding: 0; }
-#notification-inbox .st-unread + .st-parts > p:first-child { font-weight: 600; color: var(--heading); }
 @media (pointer: coarse) { #notification-inbox .toast-action { min-height: 44px; } }
+
+/* The words an automation has ready to send (js/post-card.js), as they will read
+   where they go: in the box they are changed in, or on their own. */
+.post-words { line-height: 1.45; overflow-wrap: anywhere; }
+.toast-message.post-words { max-height: 190px; white-space: normal; }
+/* What goes with them, under the box: what an Orc run will read, or what else a change in Linear sets. */
+:is(.post-reads, .post-sets) { font-size: 12.5px; line-height: 1.45; }
+:is(.post-reads, .post-sets) dt { color: var(--muted); overflow-wrap: anywhere; }
+:is(.post-reads, .post-sets) dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.post-reads { max-height: 220px; margin-top: 8px; overflow-y: auto; }
+.post-reads small { color: var(--muted); }
+.post-reads dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 3px 10px; margin: 3px 0 0; }
+.post-reads dl > div { display: contents; }
+.post-sets dl { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; }
+.post-sets dl > div { display: flex; gap: 6px; min-width: 0; }
+.post-words + .post-sets { margin-top: 8px; }
+.post-words :is(p, ul, ol, pre, h1, h2, h3, h4, h5, h6) { margin: 0; }
+.post-words > * + * { margin-top: 3px; }
+.post-words p + p { margin-top: .7em; }
+.post-words :is(h1, h2, h3, h4, h5, h6) { font-size: inherit; line-height: inherit; font-weight: 600; color: var(--heading); }
+.post-words :is(ul, ol) { padding-left: 1.6em; }
+/* A page can draw the words inside a list of its own, which would turn these hollow. */
+.post-words ul { list-style-type: disc; }
+.post-words ul ul { list-style-type: circle; }
+.post-words pre { padding: 6px 8px; border-radius: 6px; background: var(--code); white-space: pre-wrap; }
+.post-words pre[data-lang]::before { content: attr(data-lang); display: block; color: var(--muted); font-size: 11px; }
+.post-words table { border-collapse: collapse; }
+.post-words :is(th, td) { padding: 2px 8px; border: 1px solid var(--border); text-align: left; }
+.post-words a { color: var(--accent-text); }
+.post-words blockquote {
+  /* impeccable-disable-next-line side-tab: Slack's own bar beside a quote, in a picture of the Slack message */
+  margin: 4px 0; padding: 1px 0 1px 10px; border-left: 3px solid var(--border);
+}

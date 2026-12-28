@@ -5,16 +5,25 @@
 .chat-row-offers { margin-bottom: 16px; contain: style; }
 
 .chat-offer-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.chat-offer-send { max-width: 100%; }
+/* A single reply and its dismiss action share an outline, even when the label wraps. */
+.chat-offer-pair { display: inline-flex; max-width: 100%; }
+.chat-offer-pair .chat-offer-send { min-width: 0; }
+.chat-offer-pair .chat-offer-send::part(button) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.chat-offer-dismiss { flex: none; }
+.chat-offer-dismiss::part(button) {
+  height: 100%; border-top-left-radius: 0; border-bottom-left-radius: 0;
+  border-left-color: color-mix(in srgb, currentColor 24%, transparent);
+}
 .chat-offer-tick { display: inline-flex; min-height: 0; margin: 0 8px 0 2px; vertical-align: -1px; }
 .chat-offer-setup { margin-top: 8px; border: 1px solid var(--border); border-radius: var(--composer-radius, 10px); background: var(--panel); }
 
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   /* Drawn 32px tall with a 44px fingertip, as the composer's controls are. */
   .chat-offer-buttons .chat-session-settings { position: relative; min-height: 32px; margin-block: 6px; overflow: visible; line-height: 1.3; }
-  .chat-offer-send::part(button) { position: relative; min-height: 32px; margin-block: 6px; }
+  .chat-offer-pair, .chat-offer-buttons > .chat-offer-send { margin-block: 6px; }
+  .chat-offer-buttons orc-button::part(button) { position: relative; min-height: 32px; min-width: 44px; }
   .chat-offer-buttons .chat-session-settings::after,
-  .chat-offer-send::part(button)::after { content: ""; position: absolute; inset: -7px 0; }
+  .chat-offer-buttons orc-button::part(button)::after { content: ""; position: absolute; inset: -7px 0; }
   .chat-offer-buttons { gap: 0 8px; }
   .chat-row-assistant.is-terminal:has(+ .chat-row-offers) { margin-bottom: 8px; }
   /* As tall as a one-line item allows without reaching the next one's tick. */

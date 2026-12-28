@@ -63,6 +63,21 @@
   --dialog-radius: 12px;
 }
 
+/* The top half of the sprite is the stone. Split the bottom half into
+   five crystals and fit them into the gap in the gold rim below Gary. */
+:root[data-swamp] .nc-orb-art {
+  --swamp-stone: url("/assets/runestone.webp");
+  inset: -4%; box-shadow: none; background: var(--swamp-stone) center top / 100% 200% no-repeat;
+}
+:root[data-swamp] .nc-orb-art img { top: 43%; width: 84%; }
+:root[data-swamp] .nc-orb-art i {
+  width: 20%; height: 185%; background: var(--swamp-stone) left bottom / 500% 200% no-repeat;
+}
+:root[data-swamp] .nc-orb-art i:nth-child(2) { background-position-x: 25%; }
+:root[data-swamp] .nc-orb-art i:nth-child(3) { background-position-x: 50%; }
+:root[data-swamp] .nc-orb-art i:nth-child(4) { background-position-x: 75%; }
+:root[data-swamp] .nc-orb-art i:nth-child(5) { background-position-x: 100%; }
+
 :root[data-swamp] [data-part="command-palette"],
 :root[data-swamp] orc-dialog::part(dialog) {
   border-color: var(--border);

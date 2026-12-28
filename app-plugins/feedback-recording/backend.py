@@ -784,6 +784,8 @@ def session_summary(folder):
     if raw_origin == 'wispr' or raw_kind in ('wispr-meeting', 'wispr-note'):
         kind = raw_kind if raw_kind in ('wispr-meeting', 'wispr-note') else 'wispr-meeting'
         origin = 'wispr'
+    elif raw_kind == 'replay' and raw_origin != 'browser':
+        kind, origin = 'replay', 'app'
     else:
         kind = 'call' if raw_kind == 'call' else ('voice' if raw_origin == 'browser' else 'window')
         origin = 'browser' if raw_origin == 'browser' else 'app'
@@ -824,6 +826,8 @@ def session_summary(folder):
         'consent': sanitize_consent(meta.get('consent')),
         'speakers': sanitize_speakers(meta.get('speakers')),
     }
+    if kind == 'replay':
+        summary['fps'] = meta['fps'] if type(meta.get('fps')) is int and 1 <= meta['fps'] <= 60 else 20
     if isinstance(meta.get('pausedAt'), str):
         summary['pausedAt'] = meta['pausedAt']
     if isinstance(meta.get('pauseReason'), str):
@@ -961,6 +965,11 @@ class Service:
                     connection=self.context.get('wispr_connection'),
                 )
             return self._wispr
+
+    def sign_ins(self):
+        """What a run's step can wait for here (app-plugins/README.md)."""
+        return [{'connection': 'wispr-flow', 'name': 'Wispr Flow', 'pages': ('Feedback recording', 'Plugins', 'Recordings'),
+                 'signed_in': lambda: self.wispr().works()}]
 
     def allow_network(self):
         val = self.context.get('allow_network', False)
@@ -1338,17 +1347,20 @@ class Service:
             actions = {'summarize': self.summarize, 'review': self.update_review_route,
                        'start': self.start_runs_route, 'start-group': self.start_group_route,
                        'queue': self.queue_runs_route, 'queue-group': self.queue_group_route,
+                       'comments': self.replay_comment,
                        'revise': self.revise, 'plan-chat': self.plan_chat, 'delete': self.delete,
                        'rename': self.rename, 'open': self.open_media, 'reveal': self.reveal_media}
             if len(parts) == 3 and parts[2] in actions and method == 'POST':
                 lock = review.review_lock(folder)
-                if not lock.acquire(blocking=False):
+                if not lock.acquire(timeout=review.LOCK_WAIT_SECONDS):
                     handler.json_error(409, 'Orc is updating this recording. Try again shortly.')
                     return True
                 try:
                     return actions[parts[2]](handler, folder)
                 finally:
                     lock.release()
+            if parts[2:] == ['recording.mp4'] and method == 'GET':
+                return self.stream(handler, folder / 'recording.mp4', 'video/mp4')
             if parts[2:] == ['recording.mov'] and method == 'GET':
                 path = review.video_path(folder)
                 return self.stream(handler, path, 'video/mp4' if path.suffix == '.mp4' else 'video/quicktime')
@@ -1671,6 +1683,31 @@ class Service:
             payload['voice'] = saved_voice
         return self.respond(handler, payload)
 
+    def replay_comment(self, handler, folder):
+        summary = session_summary(folder)
+        if not summary or summary['kind'] != 'replay' or summary['state'] != 'saved':
+            handler.json_error(409, 'Choose a saved replay first.')
+            return True
+        data = handler.read_json_object(32 * 1024) or {}
+        path = folder / 'transcript.jsonl'
+        lines = read_transcript(path)
+        if data.get('remove') is True:
+            kept = [line for line in lines if line['id'] != data.get('id')]
+            if len(kept) == len(lines):
+                handler.json_error(404, 'No such comment.')
+                return True
+            lines = kept
+        else:
+            start, text = data.get('start'), data.get('text')
+            if (type(start) not in (int, float) or not 0 <= start < summary.get('elapsedSeconds', 0)
+                    or not isinstance(text, str) or not 0 < len(text.strip()) <= LINE_LIMIT):
+                handler.json_error(400, 'Choose a frame and enter a comment of up to 4,000 characters.')
+                return True
+            lines.append({'id': secrets.token_hex(8), 'start': start, 'end': start, 'speaker': 'you', 'text': text.strip()})
+            lines.sort(key=lambda line: line['start'])
+        write_transcript(path, lines)
+        return self.respond(handler, {'transcript': lines})
+
     def edit_transcript_line(self, handler, folder, line_id):
         data = handler.read_json_object(16 * 1024)
         if data is None:
@@ -1818,6 +1855,9 @@ class Service:
             return True
         data = handler.read_json_object(8192) or {}
         transcript = [line for line in read_transcript(folder / 'transcript.jsonl') if not is_computer_line(line)]
+        if summary['kind'] == 'replay' and (data.get('automatic') or data.get('shareReplay') is not True):
+            handler.json_error(403, 'Choose Analyze feedback to share replay comments and frames.')
+            return True
         if summary.get('kind') == 'call':
             consent = summary.get('consent') or {}
             if data.get('automatic') is True and (consent.get('stoppedCallAudioAt') or not consent.get('sharingAgreed')):
@@ -1918,11 +1958,12 @@ class Service:
         return self.respond(handler, {'review': review.enrich_launches(result, self.context)})
 
     def ask(self, handler):
-        data = handler.read_json_object(256 * 1024)
+        data = handler.read_json_object(2 * 1024 * 1024)
         if data is None:
             handler.json_error(400, 'expected a JSON object')
             return True
         session_id = data.get('sessionId')
+        summary = None
         if isinstance(session_id, str) and SESSION_ID.match(session_id):
             folder = self.session_folder(session_id)
             if folder is not None:
@@ -1932,8 +1973,18 @@ class Service:
                     if not consent.get('askAgreed'):
                         handler.json_error(403, 'Everyone on the call must agree before sharing lines with Ask.')
                         return True
+        if 'frame' in data or (summary and summary['kind'] == 'replay'):
+            if (not summary or summary['kind'] != 'replay' or summary['state'] != 'saved' or not summary['hasVideo']
+                    or data.get('shareReplay') is not True or not isinstance(data.get('frame'), str)
+                    or type(data.get('at')) not in (int, float) or not 0 <= data['at'] < summary.get('elapsedSeconds', 0)):
+                handler.json_error(403, 'Choose a frame from a saved replay to share with Ask Orc.')
+                return True
         current = read_settings(self.context['read_config']()[0])
-        result, error = review.ask_recording(data, current, self.context)
+        try:
+            result, error = review.ask_recording(data, current, self.context)
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            handler.json_error(502, 'Ask Orc couldn’t get an answer. Check the selected agent and try again.')
+            return True
         if error:
             handler.json_error(error[0], error[1])
             return True
@@ -2224,6 +2275,7 @@ class Service:
         except OSError:
             notice = None
         if notice and notice.get('ok') and self.allow_network():
+            self.context.get('sign_in_finished', lambda: None)()
             try:
                 self.wispr().sync_index(force=True, allow_network=True)
             except wispr_module.WisprError:

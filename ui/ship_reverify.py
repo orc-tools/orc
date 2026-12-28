@@ -96,7 +96,15 @@ def stale(run_dir, meta):
         return None
     if live == proven.get("head") and meta.get("buildBaseCommit") == proven.get("base"):
         return None
-    return {"head": live, "provenHead": proven.get("head")}
+    result = {"head": live, "provenHead": proven.get("head")}
+    record = meta.get(KEY)
+    if (isinstance(record, dict) and record.get("head") == live and record.get("state") == "running"
+            and current(meta, live) is None):
+        # Several pages can outlast the stale timer while the original command still owns the review.
+        import local_review
+        if local_review.in_progress(run_dir):
+            result["reviewing"] = True
+    return result
 
 
 def current(meta, head, now=None):
@@ -156,7 +164,7 @@ def card(meta, stale_review, now=None):
     Re-verify and Fix it after a failure, Re-verify on its own otherwise."""
     head = stale_review["head"]
     short = head[:7]
-    record = current(meta, head, now)
+    record = meta[KEY] if stale_review.get("reviewing") else current(meta, head, now)
     name = record.get("state") if record else None
     if name in ("requested", "running"):
         if name == "running" and isinstance(record.get("total"), int) and record["total"]:

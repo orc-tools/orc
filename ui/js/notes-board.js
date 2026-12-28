@@ -5,17 +5,20 @@
 // size and stacking order live in its ticket file, so the board looks the same
 // after a reload and on every client.
 //
-// Two plugins share this one board: Sticky notes shows plain notes and the
-// handout, Reminders shows notes with a due time (`remindAt`) and New reminder.
-// The board lives in core so either can be on without the other.
-import { announce, esc, runs, toast } from '/js/core.js';
-import { PHONE_MEDIA } from '/js/layout-media.js';
-import { bindHoverCard, hideHoverCard } from '/js/hover-card.js';
-import { bindContextMenu, hideContextMenu, placeContextMenu } from '/js/context-menu.js';
-import { launchAttempts } from '/js/launch-attempts.js';
-import { reducedMotion } from '/js/motion.js';
-import { SHORTCUT_IS_MAC, shortcutFromEvent, shortcutTypingTarget } from '/js/shortcuts.js';
-import { TICKET_STATUS_LABELS, lookForId, noteLook, ticketKey } from '/js/tickets.js';
+// Two toggles in Home screen settings share this one board: Sticky notes shows
+// plain notes and the handout, Reminders shows notes with a due time (`remindAt`)
+// and New reminder. Either can be on without the other.
+import { announce, esc, runs, toast } from './core.js';
+import { homePref, onHomePrefsChange, setHomePref } from './home-prefs.js';
+import { PHONE_MEDIA } from './layout-media.js';
+import { bindHoverCard, hideHoverCard } from './hover-card.js';
+import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
+import { launchAttempts } from './launch-attempts.js';
+import { reducedMotion } from './motion.js';
+import { IMAGE_ACCEPT } from './prompt-composer.js';
+import { SHORTCUT_IS_MAC } from './shortcuts.js';
+import { TICKET_STATUS_LABELS, lookForId, noteLook, ticketKey } from './tickets.js';
+import { REDO_KEY_LABEL, UNDO_KEY_LABEL, forgetUndoGroup, redoNamed, rememberUndo, undoNamed } from './undo-history.js';
 
 const DONE_STATUSES = ['done', 'cancelled'];
 
@@ -347,8 +350,6 @@ export function mergeLoadedTickets(serverTickets, localTickets, editsById, { ges
 // END TESTABLE: sticky note geometry, stacking and prompt text.
 
 const DELETE_UNDO_MS = 6000;
-const UNDO_KEY = SHORTCUT_IS_MAC ? 'Meta+Z' : 'Ctrl+Z';
-const UNDO_LIMIT = 50;
 const DRAG_THRESHOLD = 5;
 const LONG_PRESS_MS = 520;
 const REFRESH_MS = 20000;
@@ -385,7 +386,9 @@ let unloading = false;
 let unloadResetTimer = 0;
 let flushing = null;
 let consumeSeq = 0;
-let undoStack = [];
+// The ticket each draft became, for the steps recorded while it was a draft.
+const savedAs = new Map();
+let noteSteps = 0;
 const pendingDeletes = new Map();
 const pendingConsumes = new Map();
 const noteImageQueues = new Map();
@@ -528,9 +531,9 @@ async function postJson(path, body, options = {}) {
 
 // ---------- Mounting ----------
 
-const HANDOUT_HTML = '<button type="button" class="nc-handout" title="Drag out a note, or press to add one"><svg class="nc-handout-note" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v11l-6 6H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="var(--yellow)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M21 15h-5a1 1 0 0 0-1 1v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v7M8.5 10.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="nc-handout-label">New sticky note</span><svg class="nc-handout-trash" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><g class="nc-handout-lid"><path d="M4 6h16" /><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /></g><path d="M6 6l1 13.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 6" /><path d="M10 10.5v6M14 10.5v6" /></svg><span class="nc-handout-trash-label">Drop to delete</span></button>';
+const HANDOUT_HTML = '<button type="button" class="nc-handout nc-corner-button" title="Drag out a note, or press to add one"><svg class="nc-handout-note" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v11l-6 6H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="var(--yellow)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M21 15h-5a1 1 0 0 0-1 1v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v7M8.5 10.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="nc-handout-label">New sticky note</span><svg class="nc-handout-trash" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><g class="nc-handout-lid"><path d="M4 6h16" /><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /></g><path d="M6 6l1 13.2A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.8L18 6" /><path d="M10 10.5v6M14 10.5v6" /></svg><span class="nc-handout-trash-label">Drop to delete</span></button>';
 const ALARM_CLOCK_PATH = '<path class="nc-reminder-ears" d="M4.6 7.1 7.6 4.1M19.4 7.1 16.4 4.1"/><circle class="nc-reminder-dial" cx="12" cy="13.25" r="7.25"/><path class="nc-reminder-hands" d="M12 9.2v4.1l2.8 1.6"/>';
-const REMINDER_BUTTON_HTML = `<button type="button" class="nc-reminder-button" title="Drag out a reminder, or press to add one"><svg class="nc-reminder-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${ALARM_CLOCK_PATH}</svg><span class="nc-handout-label">New reminder</span></button>`;
+const REMINDER_BUTTON_HTML = `<button type="button" class="nc-reminder-button nc-corner-button" title="Drag out a reminder, or press to add one"><svg class="nc-reminder-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${ALARM_CLOCK_PATH}</svg><span class="nc-handout-label">New reminder</span></button>`;
 const KEY_ALARM_CLOCK = '<svg class="nc-note-alarm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.25"/><path d="M12 9.5v4l2.6 1.5M4.8 7 7.6 4.2M19.2 7 16.4 4.2"/></svg>';
 
 // The link to the offline ticket page shows while this Mac cannot be reached
@@ -604,7 +607,8 @@ function unmountStickyNotes() {
   tickets = [];
   drafts = [];
   pendingEdits.clear();
-  undoStack = [];
+  forgetUndoGroup(NOTES);
+  savedAs.clear();
   loaded = false;
   lastListing = null;
   loadGeneration++;
@@ -647,7 +651,7 @@ function mountStickyNotes({ view, add, removed, updated }) {
   board.setAttribute('aria-label', 'Sticky notes');
   board.innerHTML = `<span class="nc-note-landing" aria-hidden="true"></span>
     <p class="nc-notes-broken" role="alert" hidden></p>
-    <p id="nc-notes-help" class="sr-only">Enter adds the note to the prompt. Arrow keys move it, Alt with arrow keys resizes it, F2 edits it, paste attaches an image, Delete removes it, ${SHORTCUT_IS_MAC ? 'Command' : 'Control'} Z takes back the last new, dragged or deleted note, and Shift+F10 opens its menu.</p>`;
+    <p id="nc-notes-help" class="sr-only">Enter adds the note to the prompt. Arrow keys move it, Alt with arrow keys resizes it, F2 edits it, paste attaches an image, Delete removes it, ${SHORTCUT_IS_MAC ? 'Command' : 'Control'} Z takes back the last new, dragged or deleted note, Shift with it does that again, and Shift+F10 opens its menu.</p>`;
   scroll.append(tools, board);
   menu = document.createElement('div');
   menu.className = 'note-menu';
@@ -657,7 +661,6 @@ function mountStickyNotes({ view, add, removed, updated }) {
   menu.hidden = true;
   document.body.append(menu);
   bindBoard(signal);
-  document.addEventListener('keydown', undoFromKey, { signal });
   bindMenu(signal);
   bindHandout(handout, signal);
   bindHandout(reminderButton, signal, () => ({ remindAt: defaultRemindAt() }));
@@ -935,11 +938,14 @@ async function loadNotes({ background = false } = {}) {
   // A ticket file that will not parse is still text someone wrote, so the
   // board says so rather than quietly showing fewer notes.
   const unreadable = Array.isArray(data.unreadable) ? data.unreadable : [];
+  const locked = new Set(Array.isArray(data.locked) ? data.locked : []);
+  const other = unreadable.filter(name => !locked.has(name));
   const broken = board.querySelector('.nc-notes-broken');
   broken.hidden = !unreadable.length;
-  broken.textContent = unreadable.length
-    ? `${unreadable.length} ticket file${unreadable.length === 1 ? '' : 's'} could not be read: ${unreadable.join(', ')}`
-    : '';
+  broken.textContent = [
+    locked.size && `Orc can’t access the encryption key for ${[...locked].join(', ')}. It will try again on refresh.`,
+    other.length && `${other.length} ticket file${other.length === 1 ? '' : 's'} could not be read: ${other.join(', ')}`,
+  ].filter(Boolean).join(' ');
   placeUnplaced();
   renderNotes();
   settlePendingEditRestore(false);
@@ -1303,7 +1309,7 @@ function startDraft(box, { slap = true, c = takeLook(), remindAt = '' } = {}) {
     editing: true, unsaved: false,
   };
   drafts.push(draft);
-  rememberUndo({ kind: 'add', id: draft.id });
+  rememberNote('add', draft.id);
   persistPending();
   renderNotes();
   const element = noteElement(draft.id);
@@ -1338,6 +1344,8 @@ export function noteFiled(ticket) {
 }
 
 async function uploadNoteImage(file) {
+  // A note draws its attachments as pictures, so it takes only what a browser shows.
+  if (!IMAGE_ACCEPT.split(',').includes(file.type)) throw new Error('only PNG, JPEG, GIF, WebP, BMP and AVIF images can go on a note');
   const response = await fetch('/api/attachments', {
     method: 'POST',
     headers: {
@@ -1508,7 +1516,7 @@ async function commitDraft(draft, { announceSave = false, keepalive = false } = 
       const stillEditing = editingId === draft.id;
       const latestBody = draft.body;
       clearConsumedId(ticket.id);
-      for (const entry of undoStack) if (entry.id === draft.id) entry.id = ticket.id;
+      savedAs.set(draft.id, ticket.id);
       drafts = drafts.filter(entry => entry.id !== draft.id);
       tickets = [...tickets.filter(entry => entry.id !== ticket.id), ticket];
       const existingElement = noteElement(ticket.id);
@@ -1632,6 +1640,51 @@ async function savePendingEdit(id, { announceError = false, keepalive = false } 
 
 // ---------- Editing ----------
 
+// The phone shell shrinks New after focus. Follow its actual scroll pane,
+// not the layout viewport: WebKit can pan the page as the keyboard opens.
+function watchNoteEditor(element, editor, signal) {
+  const pane = element.closest('.nc-scroll');
+  const reveal = (resized = false) => {
+    if (signal.aborted || !document.documentElement.hasAttribute('data-phone-keyboard')) return;
+    if (element.matches('.is-dragging, .is-resizing')) return;
+    const field = document.activeElement;
+    if (!element.contains(field) || !field.matches('.nc-note-editor, .nc-note-when')) return;
+    const bounds = pane.getBoundingClientRect();
+    const note = element.getBoundingClientRect();
+    const box = note.height <= bounds.height ? note : field.getBoundingClientRect();
+    const gap = Math.min(8, (bounds.height - box.height) / 2);
+    if (box.top < bounds.top + gap) pane.scrollTop += box.top - bounds.top - gap;
+    else if (box.bottom > bounds.bottom - gap) pane.scrollTop += box.bottom - bounds.bottom + gap;
+    if (field !== editor || editor.scrollHeight <= editor.clientHeight) return;
+    if (editor.selectionStart === editor.value.length) editor.scrollTop = editor.scrollHeight;
+    else if (resized) {
+      // Like Settings, measure to the caret with the same wrapping. A keyboard
+      // resize alone doesn't make the browser scroll to a mid-note selection.
+      const caret = editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd;
+      const mirror = editor.cloneNode(false);
+      mirror.style.cssText = `position: fixed; visibility: hidden; width: ${editor.offsetWidth}px; height: 0; min-height: 0`;
+      mirror.value = editor.value.slice(0, caret);
+      editor.after(mirror);
+      const bottom = mirror.scrollHeight;
+      mirror.remove();
+      const top = bottom - parseFloat(getComputedStyle(editor).lineHeight);
+      if (top < editor.scrollTop) editor.scrollTop = top;
+      else if (bottom > editor.scrollTop + editor.clientHeight) editor.scrollTop = bottom - editor.clientHeight;
+    }
+  };
+  const layout = new ResizeObserver(() => {
+    editor.style.maxHeight = document.documentElement.hasAttribute('data-phone-keyboard')
+      ? `${Math.max(44, pane.clientHeight - 12)}px` : '';
+    reveal(true);
+  });
+  layout.observe(pane);
+  layout.observe(element);
+  signal.addEventListener('abort', () => layout.disconnect());
+  const follow = () => requestAnimationFrame(() => reveal());
+  element.addEventListener('focusin', follow, { signal });
+  editor.addEventListener('input', follow, { signal });
+}
+
 function startEdit(id) {
   const note = noteOf(id);
   const element = noteElement(id);
@@ -1752,6 +1805,7 @@ function startEdit(id) {
       if (current) openNoteLightbox(current, previews.indexOf(previewBtn));
     }
   }, { signal });
+  watchNoteEditor(element, editor, signal);
   editor.focus();
   editor.setSelectionRange(editor.value.length, editor.value.length);
 }
@@ -1773,8 +1827,12 @@ async function finishEdit(id, { refocus = false } = {}) {
     draft.unsaved = false;
     delete draft.blockedBody;
     persistPending();
+    // Retire the editor and return keyboard focus now. A late focus after
+    // saving would blur (and commit) whatever the user started editing next.
+    renderNotes();
+    if (refocus) element?.focus();
     const saved = await commitDraft(draft, { announceSave: true, keepalive: true });
-    if (refocus && host) (saved ? noteElement(saved) : cornerButton())?.focus({ preventScroll: !saved });
+    if (!saved && refocus && host && document.activeElement === element) cornerButton()?.focus({ preventScroll: true });
     return;
   }
   const ticket = tickets.find(entry => entry.id === id);
@@ -1813,7 +1871,7 @@ async function finishEdit(id, { refocus = false } = {}) {
     ticket.body = text;
     persistPending();
     renderNotes();
-    await savePendingEdit(id, { announceError: true, keepalive: true });
+    savePendingEdit(id, { announceError: true, keepalive: true });
   }
   if (refocus) noteElement(id)?.focus();
 }
@@ -1824,12 +1882,13 @@ function canDeleteNote(note) {
   return Boolean(note && !inFlightDrafts.has(note.id));
 }
 
-// `undoing` is the board step this delete takes back, so bringing the note
-// back makes that step undoable again.
-function deleteNote(id, { undoing = null } = {}) {
+// `step` is the history's name for the delete, when it is one of its own. With
+// `undone`, the delete is what taking back a new note does, so its toast offers
+// Redo, which brings the note back.
+function deleteNote(id, { step = '', undone = false } = {}) {
   const note = noteOf(id);
   const element = noteElement(id);
-  if (!canDeleteNote(note) || !element) return;
+  if (!canDeleteNote(note) || !element) return false;
   const hadFocus = element.contains(document.activeElement) || !document.activeElement
     || document.activeElement === document.body || menu.contains(document.activeElement);
   closeMenu();
@@ -1846,33 +1905,34 @@ function deleteNote(id, { undoing = null } = {}) {
   const label = note.draft ? 'Draft note' : ticketKey(note);
   // A saved reminder is not thrown away: taking it off the board marks it done.
   const message = note.draft ? 'Draft note deleted' : isReminder(note) ? `Marked ${label} done` : `Deleted ${label}`;
+  const key = step || rememberNote('delete', id);
   const undo = toast(message, {
     duration: Infinity,
-    actions: [{ label: 'Undo', onClick: () => undoDelete(id), dismiss: false }],
+    actions: [undone ? { label: `Redo ${REDO_KEY_LABEL}`, onClick: () => redoNamed(key), dismiss: false }
+      : { label: `Undo ${UNDO_KEY_LABEL}`, onClick: () => undoNamed(key), dismiss: false }],
   });
   const timer = setTimeout(() => commitDelete(id), DELETE_UNDO_MS);
-  pendingDeletes.set(id, { note, label, timer, toast: undo, undoing });
-  if (!undoing) rememberUndo({ kind: 'delete', id });
+  pendingDeletes.set(id, { note, label, timer, toast: undo });
   if (!note.draft) hooks.removed(id);
   leaveNoteElement(id);
   fitBoard();
   if (hadFocus) undo.element?.querySelector('.toast-action')?.focus();
+  return true;
 }
 
 function undoDelete(id) {
   const pending = pendingDeletes.get(id);
-  if (!pending) return;
+  if (!pending) return false;
   clearTimeout(pending.timer);
   pending.toast.dismiss();
   pendingDeletes.delete(id);
-  if (pending.undoing) rememberUndo(pending.undoing);
-  else undoStack = undoStack.filter(entry => entry.kind !== 'delete' || entry.id !== id);
   if (pending.note.draft) {
     drafts.push(pending.note);
     persistPending();
   }
   returnNoteElement(id)?.focus();
   announce(`${pending.label} is back.`);
+  return true;
 }
 
 async function commitDelete(id, options = {}) {
@@ -1908,55 +1968,56 @@ function commitDeletes(options) {
 
 // ---------- Undo ----------
 
-// What ⌘Z takes back, oldest first: a note given out ('add'), one dragged or
-// resized ('place', with the place it had) and one deleted ('delete').
-function rememberUndo(entry) {
-  undoStack = [...undoStack, entry].slice(-UNDO_LIMIT);
+// The board's steps in the window's ⌘Z history: a note given out ('add'), one
+// dragged or resized ('place', with the places it had and got) and one deleted
+// ('delete'). A note gone for good ends the board's own steps there: reaching
+// past it would change a note the user was not thinking of.
+const NOTES = 'notes';
+
+function rememberNote(kind, draftId, { from, to } = {}) {
+  const key = `note:${++noteSteps}`;
+  const id = () => savedAs.get(draftId) || draftId;
+  const listed = () => Boolean(noteOf(id()));
+  const deleted = () => pendingDeletes.has(id());
+  const onBoard = holds => () => holds() && !gesture && Boolean(board?.getClientRects().length);
+  const steps = {
+    add: { stands: listed, undo: () => deleteNote(id(), { step: key, undone: true }),
+      canRedo: deleted, redo: () => undoDelete(id()) },
+    place: { stands: listed, undo: () => replaceNote(id(), from),
+      canRedo: listed, redo: () => replaceNote(id(), to) },
+    delete: { stands: deleted, undo: () => undoDelete(id()),
+      canRedo: listed, redo: () => deleteNote(id(), { step: key }) },
+  };
+  const { stands, undo, canRedo, redo } = steps[kind];
+  // A note still being saved is about to swap its draft id for a ticket's.
+  const settled = change => async () => {
+    await inFlightDrafts.get(draftId);
+    return board ? change() : 'gone';
+  };
+  rememberUndo({ key, group: NOTES, stands: onBoard(stands), canRedo: onBoard(canRedo), over: () => !listed() && !deleted(),
+    undo: settled(undo), redo: settled(redo), yields: field => editorYieldsUndo(field, kind, id()) });
+  return key;
+}
+
+function replaceNote(id, place) {
+  const note = noteOf(id);
+  const element = noteElement(id);
+  if (!note || !element) return 'gone';
+  placeNote(note, element, { ...place, z: note.note.z });
+  element.scrollIntoView({ block: 'nearest' });
+  announce(`${note.draft ? 'Draft note' : ticketKey(note)} moved back.`);
+  return true;
 }
 
 // An open note keeps ⌘Z for its own text until there is no typing left to take
 // back. After that the key undoes the step that put this note here, but never
-// deletes a note that has something on it.
-function editorYieldsUndo(editor, entry) {
-  const { id } = editor.closest('.nc-note').dataset;
-  if (entry.id !== id || editor.value !== editor.openedWith) return false;
+// deletes a note that has something on it. Undefined for any other field.
+function editorYieldsUndo(field, kind, id) {
+  const editor = field.closest('.nc-note-editor');
+  if (!editor) return undefined;
+  if (editor.closest('.nc-note').dataset.id !== id || editor.value !== editor.openedWith) return false;
   if (editor.lastInput && editor.lastInput !== 'historyUndo') return false;
-  return entry.kind !== 'add' || (!editor.value && !noteImageEntries(noteOf(id)).length && !isNoteUploading(id));
-}
-
-// The key counts with focus on home, on nothing, or on a deleted note's toast.
-// Text fields, dialogs and the rest of Orc keep it for themselves.
-function undoFromKey(event) {
-  const entry = undoStack.at(-1);
-  if (!entry || gesture || event.defaultPrevented || event.isComposing || event.repeat
-    || shortcutFromEvent(event) !== UNDO_KEY || !board.getClientRects().length) return;
-  const { target } = event;
-  const editor = target.closest('.nc-note-editor');
-  if (editor ? !editorYieldsUndo(editor, entry) : shortcutTypingTarget(event)) return;
-  const onToast = [...pendingDeletes.values()].some(pending => pending.toast.element?.contains(target));
-  if (target !== document.body && !onToast && (!host.contains(target) || target.closest('dialog, orc-dialog'))) return;
-  event.preventDefault();
-  undoLast(entry);
-}
-
-async function undoLast(entry) {
-  // A note still being saved is about to swap its draft id for a ticket's.
-  await inFlightDrafts.get(entry.id);
-  if (!board || undoStack.at(-1) !== entry) return;
-  if (entry.kind === 'delete' && pendingDeletes.has(entry.id)) return undoDelete(entry.id);
-  const note = noteOf(entry.id);
-  // A step that can no longer be taken back ends the history: reaching past it
-  // would change a note the user was not thinking of.
-  if (entry.kind === 'delete' || !note) {
-    undoStack = [];
-    return;
-  }
-  undoStack.pop();
-  if (entry.kind === 'add') return deleteNote(entry.id, { undoing: entry });
-  const element = noteElement(entry.id);
-  placeNote(note, element, { ...entry.from, z: note.note.z });
-  element.scrollIntoView({ block: 'nearest' });
-  announce(`${note.draft ? 'Draft note' : ticketKey(note)} is back where it was.`);
+  return kind !== 'add' || (!editor.value && !noteImageEntries(noteOf(id)).length && !isNoteUploading(id));
 }
 
 // ---------- Consuming on launch ----------
@@ -2304,8 +2365,9 @@ function bindBoard(signal) {
       layoutNotes();
       addToPrompt(id);
     } else if (active && next && note) {
-      rememberUndo({ kind: 'place', id, from: note.note });
-      placeNote(note, element, noteFromBox(next, boardWidth(), note.note.z, note.note.c));
+      const to = noteFromBox(next, boardWidth(), note.note.z, note.note.c);
+      rememberNote('place', id, { from: note.note, to });
+      placeNote(note, element, to);
     } else if (!active && !pressed && note && !element.classList.contains('is-editing')) {
       startEdit(id);
     }
@@ -2566,6 +2628,12 @@ function syncKindControls() {
 
 let style = null;
 let styleLoad = null;
+let notesHost = null;
+let mountedBoard = null;
+let pendingRevealNoteId = null;
+let boardSyncToken = 0;
+let boardAbort = null;
+let prefsBound = false;
 
 function loadStyle() {
   if (styleLoad) return styleLoad;
@@ -2587,22 +2655,104 @@ function dropStyle() {
   styleLoad = null;
 }
 
-// A plugin turns its kind of note on. The board mounts with the first one
-// and stays until the last one goes.
-export async function activateBoard({ signal, notes }, kind) {
-  await loadStyle();
-  if (signal.aborted) {
-    if (!kinds.length) dropStyle();
-    return () => {};
-  }
-  if (!kinds.includes(kind)) kinds = [...kinds, kind];
-  syncKindControls();
-  notes(hostApi => mountStickyNotes(hostApi));
-  flushDetachedPending(signal).catch(() => {});
-  return () => {
-    kinds = kinds.filter(entry => entry !== kind);
-    if (kinds.length) return syncKindControls();
-    unmountStickyNotes();
-    dropStyle();
-  };
+function desiredKinds() {
+  const next = [];
+  if (homePref('homeStickyNotes')) next.push('notes');
+  if (homePref('homeReminders')) next.push('reminders');
+  return next;
 }
+
+async function syncCoreBoard() {
+  const token = ++boardSyncToken;
+  const wanted = desiredKinds();
+  if (!notesHost || !wanted.length) {
+    kinds = [];
+    boardAbort?.abort();
+    boardAbort = null;
+    mountedBoard?.dispose?.();
+    mountedBoard = null;
+    dropStyle();
+    return;
+  }
+  await loadStyle();
+  if (token !== boardSyncToken || !notesHost) {
+    if (!kinds.length && !mountedBoard) dropStyle();
+    return;
+  }
+  const latest = desiredKinds();
+  if (!latest.length) {
+    kinds = [];
+    mountedBoard?.dispose?.();
+    mountedBoard = null;
+    dropStyle();
+    return;
+  }
+  kinds = latest;
+  if (!mountedBoard) {
+    boardAbort?.abort();
+    boardAbort = new AbortController();
+    mountedBoard = mountStickyNotes(notesHost);
+    if (notesHost.view && !notesHost.view.hidden) mountedBoard?.show?.();
+    flushDetachedPending(boardAbort.signal).catch(() => {});
+  } else {
+    syncKindControls();
+  }
+  if (pendingRevealNoteId) {
+    const id = pendingRevealNoteId;
+    pendingRevealNoteId = null;
+    mountedBoard?.reveal?.(id);
+  }
+}
+
+export function mountNotesHost(hostApi) {
+  notesHost = hostApi;
+  boardAbort?.abort();
+  boardAbort = null;
+  mountedBoard?.dispose?.();
+  mountedBoard = null;
+  if (!prefsBound) {
+    prefsBound = true;
+    onHomePrefsChange(key => {
+      if (!key || key === 'homeStickyNotes' || key === 'homeReminders') {
+        syncCoreBoard().catch(() => {});
+      }
+    });
+  }
+  syncCoreBoard().catch(() => {});
+}
+
+export function showBoardNotes() { mountedBoard?.show?.(); }
+export function hideBoardNotes() { mountedBoard?.hide?.(); }
+
+export async function revealBoardNote(id) {
+  if (!id) return null;
+  if (mountedBoard && mountedBoard.ticket(id)) {
+    pendingRevealNoteId = null;
+    return mountedBoard.reveal(id);
+  }
+  // If a due reminder or ticket link arrives while its Home toggle is off,
+  // turn on the matching section so the user can actually see the note.
+  try {
+    const res = await fetch('/api/tickets?full=1', { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      const ticket = (data.tickets || []).find(item => item.id === id);
+      if (ticket) {
+        const prefKey = isReminder(ticket) ? 'homeReminders' : 'homeStickyNotes';
+        if (!homePref(prefKey)) setHomePref(prefKey, true);
+      }
+    }
+  } catch {}
+  pendingRevealNoteId = id;
+  await syncCoreBoard();
+  if (mountedBoard && pendingRevealNoteId === null) return null;
+  if (mountedBoard) {
+    pendingRevealNoteId = null;
+    return mountedBoard.reveal(id);
+  }
+  return null;
+}
+
+export function flashBoardNote(id) { return mountedBoard ? mountedBoard.flash(id) : false; }
+export function boardNoteTicket(id) { return mountedBoard ? mountedBoard.ticket(id) : null; }
+export function holdBoardNotes(ids) { return mountedBoard?.hold?.(ids) || { restore() {} }; }

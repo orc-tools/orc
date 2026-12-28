@@ -130,7 +130,8 @@ def approval_for(run_dir: Path, meta: dict[str, Any], plan_digest: str) -> dict[
 def freeze_source_payload(run_dir: Path, meta: dict[str, Any], source: str | None = None) -> bytes:
     if source:
         raw = Path(source).expanduser()
-        if raw.is_file():
+        # Before Python 3.14, Path.is_file raises on JSON text too long for a file name.
+        if os.path.isfile(raw):
             try:
                 value = json.loads(raw.resolve().read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:

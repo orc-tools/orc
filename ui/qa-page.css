@@ -20,10 +20,12 @@
   cursor: var(--orc-cursor-pointer, pointer);
 }
 .qa-home-pill:hover, .qa-home-pill[aria-expanded="true"] { border-color: var(--accent); }
-.qa-home-pill svg { flex: none; width: 14px; height: 14px; }
+/* On short screens Chromium can redirect a tap in Search to the chevron behind it. */
+.qa-home-pill svg { flex: none; width: 14px; height: 14px; pointer-events: none; }
 .qa-home-pill svg:last-child { width: 12px; height: 12px; }
 .qa-home-pill strong { min-width: 0; color: var(--heading); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qa-home .nc-title { min-height: 1.25em; }
+/* Reserve a line until projects arrive. Let home's two-line phone rule win. */
+:where(.qa-home .nc-title) { min-height: 1.25em; }
 .qa-home .nc-title:focus { outline: none; }
 
 .qa-home-box {
@@ -80,6 +82,9 @@ p.qa-home-note { display: block; }
   border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: var(--float-shadow);
   color: var(--text); font-size: 13px;
 }
+.qa-home-switch .qa-pick-field:has(input:focus) { border-bottom-color: var(--focus); }
+.qa-home-switch input:not([data-suppress-focus-ring]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.qa-home-close { display: none; }
 .qa-home-switch .qa-pick-group { letter-spacing: 0; text-transform: none; font-size: 12px; }
 .qa-home-switch .qa-pick-opt { position: relative; }
 .qa-home-switch .qa-pick-opt[aria-current="true"] { padding-inline-end: 30px; }
@@ -89,21 +94,51 @@ p.qa-home-note { display: block; }
 .qa-home-switch .qa-pick-desc { font-size: 12px; }
 
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .qa-home { padding-top: 44px; }
   /* Clear of the bell in the corner, on both sides so it stays centred. */
   .qa-home-pill { max-width: calc(100% - 88px); }
   .qa-home-tools { grid-template-columns: minmax(0, 1fr); }
-  .qa-home-tool { grid-template-columns: 18px max-content minmax(0, 1fr); align-items: baseline; padding: 11px 12px; }
+  .qa-home-tool { grid-template-columns: 18px max-content minmax(0, 1fr); align-items: baseline; align-content: center; padding: 11px 12px; }
   .qa-home-tool svg { align-self: center; margin: 0; }
   .qa-home-tool small { grid-column: 3; text-align: end; }
+  .qa-home-under header { flex-wrap: wrap; }
   .qa-home-row { flex-wrap: wrap; gap: 0 12px; padding-block: 9px; }
   .qa-home-row:not(:has(.qa-home-number)) > * { flex: 1 1 100%; margin: 0; }
-  .qa-home-row:has(.qa-home-number) { flex-wrap: nowrap; }
+  .qa-home-row:has(.qa-home-number) { flex-wrap: nowrap; align-items: center; }
+  .qa-home-row-title, .qa-home-row-meta { white-space: normal; overflow-wrap: anywhere; }
+  .qa-home-switch .qa-pick-opt.is-run .qa-pick-label { white-space: normal; overflow-wrap: anywhere; }
 }
-@media (pointer: coarse) {
-  .qa-home-pill { min-height: 44px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .qa-home-pill, .qa-home-tool, .qa-home-row, .qa-home-go::part(button) { min-height: 44px; }
   .qa-home-target { height: 52px; margin-top: -52px; }
   .qa-home { padding-top: 56px; }
+  /* Give the input itself the field's height, including the area under the icon. */
+  .qa-home-switch .qa-pick-field { position: relative; padding: 0; gap: 0; }
+  .qa-home-switch .qa-pick-field > svg { position: absolute; inset-inline-start: 12px; pointer-events: none; }
+  .qa-home-switch .qa-pick-field input { min-height: 44px; padding-inline-start: 34px; font-size: 16px; }
+  .qa-home-close {
+    display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0;
+    background: none; color: inherit; cursor: var(--orc-cursor-pointer, pointer); outline-offset: -4px;
+  }
+  .qa-home-close:hover { color: var(--heading); }
+}
+/* On tablets and sideways phones the project can sit directly under the pill.
+   Keep the gap outside the wrapper so it can't take taps from the title. */
+@media (min-width: 550px) and (pointer: coarse) {
+  .qa-home-target { height: 44px; margin-bottom: 8px; }
+  .qa-home .nc-project-switch { min-width: 44px; min-height: 44px; margin-inline: 0 2px; vertical-align: baseline; }
+}
+@media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
+  .qa-home { container-type: inline-size; }
+  .qa-home .nc-title { min-height: 44px; margin-bottom: 12px; }
+  /* With Runs open the question wraps. Reserve the second line, including
+     the focus ring, and keep each tool's label inside its own button. */
+  @container (max-width: 520px) {
+    .qa-home .nc-title { min-height: calc(1.25em + 44px); }
+    .qa-home .nc-project-switch { max-width: 88%; }
+    .qa-home-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .qa-home-row:not(:has(.qa-home-number)) { display: grid; gap: 0; }
+    .qa-home-row:not(:has(.qa-home-number)) > * { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+  }
 }
 /* A touch screen has no keyboard to start typing on. */
 @media (hover: none) and (pointer: coarse) {

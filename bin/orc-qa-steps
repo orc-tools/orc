@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """orc-qa-steps publish --run-dir <run-dir> --input <steps.json|->
+orc-qa-steps list --run-dir <run-dir>
+orc-qa-steps link --run-dir <run-dir> --step <id> --hash <hash> --label <label>
 
-Checks a run's QA steps and saves them as qa/steps.json, where the QA window
+List the current QA steps and available screenshot labels; link one to a step
+without replacing the steps, changing a result or editing the pull request.
+
+Publish checks a run's QA steps and saves them as qa/steps.json, where the QA window
 reads them (ui/qa_steps.py has the shape; skills/_shared/qa-steps.md says how
 to write them), replacing any Review in Orc seeded from the pull request's QA
 section. A QA run, the one Review in Orc started for a pull request before it
@@ -16,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
 import qa_steps  # noqa: E402
 
-from run_lifecycle import Snapshot, write_meta
+from run_lifecycle import Snapshot, locked_run, write_meta
 
 QA_ROUTE, QA_PHASE = "qa", "qa-hub"
 SETTLED = ("cancelled", "complete", "merged", "merged-to-parent")
@@ -30,19 +35,45 @@ def fail(message):
 def main():
     parser = argparse.ArgumentParser(prog="orc-qa-steps")
     commands = parser.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", help="show step ids, hashes and available screenshot labels")
+    link = commands.add_parser("link", help="link a saved screenshot to a step without publishing steps")
+    link.add_argument("--step", required=True, help="step id from list")
+    link.add_argument("--hash", required=True, help="step hash from list")
+    link.add_argument("--label", required=True, help="exact shots/manifest.json label")
     publish = commands.add_parser("publish", help="check the steps and save them for the QA window")
-    publish.add_argument("--run-dir", required=True)
+    for command in (listing, link, publish):
+        command.add_argument("--run-dir", required=True)
     publish.add_argument("--input", required=True, help="steps JSON file, or - to read stdin")
     args = parser.parse_args()
     run_dir = Path(args.run_dir).expanduser().resolve()
     meta_path = run_dir / "meta.json"
-    try:
+
+    def read_meta():
         value = json.loads(meta_path.read_text())
         if not isinstance(value, dict):
             raise ValueError("expected a JSON object")
-        meta = Snapshot(value)
+        return Snapshot(value)
+
+    if args.command == "link":
+        import qa_hub
+        import qa_summary
+        try:
+            qa_summary.change_shot(run_dir, run_dir.name, read_meta, args.step, args.hash, args.label)
+        except (qa_hub.ActionError, OSError, ValueError) as error:
+            return fail("%s Run orc-qa-steps list again for current steps and labels." % error)
+        print(json.dumps({"ok": True, "step": args.step, "hash": args.hash, "label": args.label}))
+        return 0
+    try:
+        meta = read_meta()
     except (OSError, ValueError) as error:
         return fail("cannot read %s: %s" % (meta_path, error))
+    if args.command == "list":
+        import qa_summary
+        saved = qa_summary.read(run_dir, run_dir.name, meta)
+        print(json.dumps({"steps": [{key: step[key] for key in ("id", "hash", "title", "do", "shots")}
+                                    for step in saved["steps"]],
+                          "labels": [item["label"] for item in saved["pictures"] if item["linkable"]]}))
+        return 0
     try:
         raw = sys.stdin.read() if args.input == "-" else Path(args.input).expanduser().read_text()
         raw = json.loads(raw)
@@ -55,7 +86,8 @@ def main():
         return fail("cannot read the steps: %s" % error)
     except ValueError as error:  # bad JSON, or steps that do not fit
         return fail(str(error))
-    qa_steps.write_json(str(run_dir / qa_steps.STEPS_FILE), document)
+    with locked_run(run_dir):
+        qa_steps.write_json(str(run_dir / qa_steps.STEPS_FILE), document)
     if meta.get("route") == QA_ROUTE and meta.get("status") not in SETTLED:
         meta.update(phase=QA_PHASE, status="awaiting-gate")
         # The server titled the run after its pull request at launch.

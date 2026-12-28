@@ -19,4 +19,5 @@ Then repeat sections 2 and 3 against the new inputs, with these changes:
   fixed; one new one.", then the verdict.
 - Do not publish QA steps again.
 - Draft a new `pr-review-draft.json` for this round. Its comments cover only
-  what still stands or is new, never a point already fixed.
+  what still stands or is new, never a point already fixed. Give each its `fix`
+  and `proof` again, checked against the new code.

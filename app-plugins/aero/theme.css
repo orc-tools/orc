@@ -95,6 +95,7 @@
   box-shadow: var(--aero-bevel);
 }
 :root[data-aero] #logo-icon {
+  padding: 2px;
   background: radial-gradient(circle at 50% 88%, #9effff, #007ace 54%, #013978 84%, #b4fcff);
   border-radius: 50%;
   box-shadow: 0 0 0 1px #174369, 0 0 0 2px var(--aero-light);
@@ -104,7 +105,7 @@
   background: var(--aero-gloss), var(--chip);
   box-shadow: var(--aero-bevel);
 }
-:root[data-aero] :is(#search-wrap, #list) { padding-top: var(--orc-space-2); }
+:root[data-aero] :is(#search-wrap, #list, #sidebar-view-slot) { padding-top: var(--orc-space-2); }
 /* The square glass shelf would sit on the last run's border, so the list
    ends the same gap short of it as it starts below the search. */
 :root[data-aero] #list:has(> .settled-heading) { padding-bottom: var(--orc-space-2); }
@@ -153,7 +154,7 @@
   :root[data-aero] orc-split-button:has(> #chat-send)::after { inset-block: 7px; }
 }
 :root[data-aero] orc-split-button:is([disabled], :has(> orc-button[disabled]:not([slot])))::after { opacity: .5; }
-:root[data-aero] :is(#nc-start, #nc-send, #chat-send, orc-split-button:has(> #chat-send)) {
+:root[data-aero] :is(#nc-start, #nc-send, .start-menu, .start-send, #chat-send, orc-split-button:has(> #chat-send)) {
   --orc-green: var(--accent);
 }
 :root[data-aero] #cmdk-layout::before {
@@ -193,6 +194,12 @@
 :root[data-aero] .nc-title {
   text-shadow: 0 1px 3px var(--aero-clearing), 0 0 12px var(--aero-glow);
 }
+:root[data-aero] .nc-orb-art {
+  color: #062541;
+  background: var(--aero-gloss), radial-gradient(ellipse at 50% 98%, #fff, #65edff 22%, #00569b 67%, #062541);
+  box-shadow: inset 0 0 0 2px #062541, inset 0 0 0 4px #ffffffcf, inset 0 8px 12px 4px #fff6;
+}
+:root[data-aero] .nc-orb-art img { width: 89%; top: 41%; }
 :root[data-aero] .nc-tray { border-radius: 0 0 6px 6px; }
 :root[data-aero] .newconv-prompt:has(textarea:focus) { --nc-beam-underlay: var(--accent); }
 :root[data-aero] .nc-note {
@@ -206,13 +213,11 @@
   --note-shadow: drop-shadow(var(--aero-shadow));
 }
 :root[data-aero] .nc-note-head { margin: -7px 0 13px; }
-:root[data-aero] :is(.factory-label, .factory-ticket, .factory-recenter, .factory-zoom, .factory-roster-toggle) {
+:root[data-aero] :is(.factory-ticket, .factory-roster-toggle) {
   background: linear-gradient(var(--aero-gleam), transparent 16px), var(--panel);
   border-radius: 5px;
   box-shadow: var(--aero-bevel), 0 2px 4px #05294540;
 }
-:root[data-aero] .factory-label.is-main { background: var(--aero-gloss), var(--chip); }
-:root[data-aero] .factory-label:is(.is-hot, .is-selected) { box-shadow: 0 0 0 2px var(--accent), var(--aero-bevel); }
 :root[data-aero] .factory-roster { background: var(--aero-sheet); }
 :root[data-aero] .factory-agent.is-selected { background: var(--aero-selection-fill); }
 

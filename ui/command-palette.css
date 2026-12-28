@@ -1,120 +1,115 @@
-/* ---- command palette ---- */
-/* An <orc-dialog> in bare mode: no heading and no-close, so the component's
-   chrome row collapses and the palette keeps its spotlight shape. Every
-   value below is the same one the hand-rolled <dialog> used, expressed
-   through the component's custom properties — placement included, since
-   margin inside the top layer replaces the old fixed/transform pair.
-   Surface, border, radius and overflow all come from the component. */
-#cmdk {
-  --cmdk-min-height: min(260px, calc(100vh - 32px));
-  --cmdk-max-height: min(60vh, 520px);
-  --cmdk-banner-height: 32px;
-  --orc-dialog-margin: 12vh auto auto;
-  --orc-dialog-max-width: 560px;
-  --orc-dialog-min-height: var(--cmdk-min-height);
-  --orc-dialog-max-height: var(--cmdk-max-height);
-  --orc-dialog-body-padding: 0;
-  --dialog-border-width: 1px;
-  --orc-radius-md: 12px;
-}
-#cmdk-layout {
-  display: flex; flex-direction: column;
-  min-height: calc(var(--cmdk-min-height) - 2px);
-  max-height: calc(var(--cmdk-max-height) - 2px);
-}
-/* A theme's banner across the top of the palette. The theme picker paints
-   each theme as the pointer crosses its row, so every banner fills the same
-   slot or the rows would move under the pointer. A theme with no banner
-   leaves the slot empty, which reads as a fault, so in the picker the shell
-   names that theme there instead. :where() lets any theme's banner win. */
-#cmdk-layout::before {
-  display: flex; align-items: center; justify-content: center;
-  flex: none; box-sizing: border-box; block-size: var(--cmdk-banner-height);
-  white-space: pre; overflow: hidden;
-}
-:where(#cmdk[theme-picker]) #cmdk-layout::before {
-  content: attr(data-theme-banner); content: attr(data-theme-banner) / "";
-  font-size: 12px; font-weight: 600; color: var(--muted-strong);
-  background: var(--accent-soft);
-}
-#cmdk-crumb {
-  padding: 8px 14px 0; font-size: 11px; font-weight: 600; letter-spacing: .04em;
-  text-transform: uppercase; color: var(--muted-strong);
-}
-/* <orc-combobox> is the palette's input, listbox, group labels, active-option
-   highlight, disabled rows and empty state. It grows as the flex child and is
-   a flex column itself: the dialog's height comes from its content, so a
-   percentage height inside the host resolves to nothing, and only a flex
-   chain hands the results list a height to scroll in. A column, because a
-   row would shrink the palette to the width of its content. */
-#cmdk-combobox { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
-#cmdk-combobox[hidden], #cmdk-copies[hidden], #cmdk-pairing[hidden] { display: none; }
-#cmdk-copies { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-#cmdk-copies-project {
-  margin: 0; padding: 16px; border-bottom: 1px solid var(--border);
-  font-size: 15px; line-height: 1.4; color: var(--heading);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-#cmdk-copies-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px; }
-.cmdk-copy-row {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
-  width: 100%; box-sizing: border-box; min-height: 30px; padding: 6px 9px;
-  border: 0; border-radius: 8px; background: transparent;
-  color: var(--text); font: inherit; font-size: 13.5px; line-height: 18px;
-  text-align: left; cursor: var(--orc-cursor-pointer, pointer);
-}
-.cmdk-copy-row span, .cmdk-copy-row small {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.cmdk-copy-row span { flex: 0 1 auto; max-width: 70%; }
-.cmdk-copy-row small { color: var(--muted-strong); font-size: 12px; line-height: 18px; }
-.cmdk-copy-row[aria-selected="true"]:not([aria-disabled="true"]),
-.cmdk-copy-row:hover:not([aria-disabled="true"]) {
-  color: var(--heading); background: color-mix(in srgb, var(--accent) 24%, transparent);
-}
-.cmdk-copy-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.cmdk-copy-row[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
-@media (pointer: coarse) {
-  .cmdk-copy-row { min-height: 44px; padding-block: 12px; }
-}
-#cmdk-pairing { flex: 1; overflow: auto; }
-#cmdk-pairing-header {
+/* Choose folder has a label in place of the search field, with room of its own above it. */
+#cmdk[checkout] { --cmdk-min-height: 0px; --cmdk-inset: 16px; }
+#cmdk[checkout] #cmdk-crumb { padding-block-end: 0; overflow-wrap: anywhere; }
+#cmdk-owner { flex: 1; overflow: auto; }
+#cmdk-owner-header {
   display: flex; align-items: center; gap: 12px;
   padding: 12px 16px; border-bottom: 1px solid var(--border);
 }
-#cmdk-pairing-header h2 { margin: 0; font-size: 15px; }
-#cmdk-pairing-back, #cmdk-pairing-copy {
+#cmdk-owner-header h2 { margin: 0; font-size: 15px; }
+#cmdk-owner-back, #cmdk-owner-copy {
   font: inherit; color: var(--text); background: var(--chip);
   border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px;
   cursor: var(--orc-cursor-pointer, pointer);
 }
-#cmdk-pairing-back:hover, #cmdk-pairing-copy:hover { background: var(--accent-soft); }
-#cmdk-pairing-back:focus-visible, #cmdk-pairing-copy:focus-visible {
+#cmdk-owner-back:hover, #cmdk-owner-copy:hover { background: var(--accent-soft); }
+#cmdk-owner-back:focus-visible, #cmdk-owner-copy:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
-#cmdk-pairing-copy:disabled { opacity: .5; cursor: default; }
-#cmdk-pairing-body { padding: 24px 16px; text-align: center; }
-#cmdk-pairing-code {
-  display: block; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: clamp(32px, 8vw, 56px);
-  font-weight: 600; letter-spacing: .12em; color: var(--heading);
+#cmdk-owner-copy:disabled { opacity: .5; cursor: default; }
+#cmdk-owner-body { padding: 24px 16px; text-align: center; }
+#cmdk-owner-code {
+  display: block; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 17px;
+  font-weight: 600; letter-spacing: .02em; line-height: 1.45; color: var(--heading);
   user-select: text; overflow-wrap: anywhere;
 }
-#cmdk-pairing[data-kind="owner"] #cmdk-pairing-code {
-  font-size: 17px; letter-spacing: .02em; line-height: 1.45;
+#cmdk-owner-status { margin: 12px 0 20px; color: var(--muted-strong); font-size: 13px; }
+#cmdk-owner:not([hidden]) ~ #cmdk-hints .settings-search-key:nth-child(-n+2),
+#cmdk-hints[data-error] .settings-search-key, #cmdk[checkout] #cmdk-meta { display: none; }
+#cmdk-preview-hint { flex-shrink: 0; margin-left: auto; }
+#cmdk-hints[data-project-actions] { padding-block: 5px; }
+#cmdk-project-actions:not([hidden]) {
+  display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end;
 }
-#cmdk-pairing-status { margin: 12px 0 20px; color: var(--muted-strong); font-size: 13px; }
-#cmdk-hints {
-  display: flex; flex-wrap: wrap; gap: 4px 14px;
-  flex-shrink: 0; padding: 7px 14px; border-top: 1px solid var(--border);
-  font-size: 11px; line-height: 18px; color: var(--muted-strong);
+
+/* The search preview is slotted beside the combobox's scrolling list. */
+#cmdk-preview {
+  flex: none;
+  box-sizing: border-box;
+  width: max(50%, calc(100% - 380px));
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
 }
-#cmdk-footer { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#cmdk-preview-hint { flex-shrink: 0; margin-left: auto; text-align: right; }
-@media (max-width: 600px) {
-  #cmdk-footer { flex-basis: 100%; }
+#cmdk-preview:empty { display: none; }
+#cmdk-preview .settings-search-preview-canvas { flex: 1 0 auto; }
+#cmdk-preview orc-switch { display: flex; }
+#cmdk-preview orc-switch::part(control) { flex: 1; padding-inline: 0 48px; min-height: 32px; }
+#cmdk-preview orc-switch::part(input),
+#cmdk-preview orc-switch::part(track) { inset: 0 0 0 auto; margin-block: auto; }
+#cmdk-preview orc-checkbox { width: fit-content; }
+#cmdk-preview [data-setting]::part(label) { color: var(--heading); font-size: 13px; font-weight: 600; }
+#cmdk .settings-search-open-link { font-family: inherit; cursor: var(--orc-cursor-pointer, pointer); }
+#cmdk-preview .settings-search-open-link {
+  max-width: 65%; white-space: normal; text-align: left;
 }
-#cmdk { animation: cmdk-in .12s ease-out; }
-@keyframes cmdk-in { from { opacity: 0; transform: translateX(-50%) translateY(-4px); } }
+@media (pointer: coarse) {
+  #cmdk-preview orc-switch::part(control),
+  #cmdk-preview orc-checkbox::part(label) { display: flex; align-items: center; min-height: 44px; }
+  #cmdk-preview .settings-search-open-link { min-height: 44px; }
+  /* On a short tablet, scroll the example without burying its action. */
+  :root[data-phone-keyboard] #cmdk-preview { padding-block: 8px; gap: 8px; }
+  :root[data-phone-keyboard] #cmdk-preview .settings-search-preview-canvas {
+    flex-shrink: 1; overflow-y: auto; justify-content: safe center; padding-block: 8px;
+  }
+  :root[data-phone-keyboard] .cmdk-command { padding-block: 0; gap: 6px; }
+}
+#cmdk-preview .ss-mini-legend {
+  max-width: calc(100% - 24px); overflow: hidden; white-space: nowrap;
+}
+#cmdk-preview .settings-search-preview-path .project-icon { width: 18px; height: 18px; margin-right: 3px; }
+.cmdk-project-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.cmdk-project-content:not(.md) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  color: var(--muted-strong);
+  text-align: center;
+}
+.cmdk-project-content :is(img, video) {
+  width: 100%; height: 100%; min-height: 0; object-fit: contain;
+}
+.cmdk-project-content.md { min-height: 0; padding: 16px; }
+.cmdk-project-content.md :is(h1, h2, h3) { font-size: 16px; line-height: 1.3; }
+.cmdk-project-content.md h1 { font-size: 18px; }
+.cmdk-project-content.md > :first-child { margin-top: 0; }
+.cmdk-project-content.md p:empty { display: none; }
+.cmdk-sample { display: grid; gap: 3px; }
+.cmdk-sample + .cmdk-sample { border-top: 1px solid var(--border); padding-top: 10px; }
+.cmdk-sample > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmdk-command {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; margin: auto 0;
+  padding: 16px; text-align: center; color: var(--muted-strong); font-size: 13px; line-height: 1.5;
+}
+.cmdk-command .settings-search-hit-icon {
+  width: 40px; height: 40px; border-radius: 10px; color: var(--accent);
+}
+.cmdk-command svg { width: 21px; height: 21px; }
+.cmdk-command .project-monogram { width: auto; background: none; font-size: 15px; white-space: nowrap; }
+.cmdk-run { display: grid; gap: 10px; color: var(--muted-strong); font-size: 12px; }
+.cmdk-run strong { color: var(--heading); font-size: 16px; font-weight: 600; line-height: 1.4; }
+.cmdk-run > div:has(code) {
+  display: grid; grid-template-columns: 58px 1fr; gap: 8px;
+  padding-top: 10px; border-top: 1px solid var(--border);
+}
+.cmdk-run code { font: 12px/1.5 var(--orc-font-mono); color: var(--text); }
 
 /* ---- QA browser picker (ui/js/qa-picker.js) ----
    A native <dialog> shaped like the palette, because the QA window it opens

@@ -16,7 +16,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 PROTOCOL_VERSION = 196608
 SSL_REQUEST_CODE = 80877103
@@ -605,32 +605,6 @@ def parse_dsn(text: str) -> dict:
     if "://" not in text and re.match(r"[A-Za-z_][A-Za-z0-9_]*\s*=", text):
         return _parse_keywords(text)
     raise ValueError("expected a postgres:// URL or key=value settings like host=localhost dbname=app")
-
-
-def format_dsn(params: dict, *, include_password: bool = False) -> str:
-    """Build a postgres:// URL from connection settings, hiding the password by default."""
-    host = params.get("host") or ""
-    socket_dir = host.startswith("/")
-    auth = quote(params.get("user") or "", safe="")
-    password = params.get("password") if include_password else None
-    if password:
-        auth += ":" + quote(password, safe="")
-    netloc = auth + "@" if auth else ""
-    if host and not socket_dir:
-        netloc += f"[{host}]" if ":" in host else quote(host, safe="")
-    port = params.get("port")
-    if port and int(port) != 5432:
-        netloc += f":{int(port)}"
-    database = params.get("database")
-    path = "/" + quote(database, safe="") if database else ""
-    query = []
-    if socket_dir:
-        query.append(("host", host))
-    if params.get("sslmode") not in (None, "", "prefer"):
-        query.append(("sslmode", params["sslmode"]))
-    query.extend((params.get("options") or {}).items())
-    suffix = "?" + urlencode(query, quote_via=quote) if query else ""
-    return f"postgres://{netloc}{path}{suffix}"
 
 
 def quote_ident(name: str) -> str:

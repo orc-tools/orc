@@ -41,7 +41,7 @@ SUMMARY_TIMEOUT = 10
 CACHE_SECONDS = 60
 DIMENSIONS = {'feature': 'features', 'view': 'views', 'model': 'models',
               'effort': 'efforts', 'agent': 'agents'}
-NOT_CONFIGURED = 'Usage stats come from your Orc Worker, which is not set up on this Mac. ' + cloud_worker.NOT_CONFIGURED
+NOT_CONFIGURED = 'Usage stats come from your Orc Worker, which is not set up on the computer running Orc. ' + cloud_worker.NOT_CONFIGURED
 SWITCHED_OFF = 'Usage stats are off on this server because it uses a test or preview run store.'
 
 _LOCK = threading.Lock()

@@ -2,6 +2,7 @@
 
 import { PLANNING_PAGE, announce, runById } from './core.js';
 import { isPlanRevealPending, isPlanUnseen, opensOnPlan } from './run-presentation.js';
+import { openingMainTab } from './plugin-main-tabs.js';
 
 // Reveals recorded in this window, so a failed record or a poll that predates
 // it never hides the tab again.
@@ -40,9 +41,10 @@ export function revealPlan(run) {
 export const planUnseen = run => !!run && isPlanRevealPending(revealedMeta(run));
 
 // The tab a run opens on when it is opened without naming one, the run already
-// open included: its plan until work from the plan has started.
+// open included: the one its package opens it on, or its plan until work from
+// the plan has started.
 export function landingTab(run) {
-  return run && opensOnPlan(revealedMeta(run)) ? PLANNING_PAGE : null;
+  return openingMainTab(run) || (run && opensOnPlan(revealedMeta(run)) ? PLANNING_PAGE : null);
 }
 
 // A link to the run already open at its bare address changes no hash, so the

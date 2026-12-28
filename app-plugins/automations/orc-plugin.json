@@ -3,7 +3,7 @@
   "id": "automations",
   "name": "Automations",
   "version": "2.0.0",
-  "description": "Part of Orc. Schedule reminders, vault updates and your own scripts, watch a pull request or command until it happens, follow PR feedback and prepare verified fixes for failing checks.",
+  "description": "Part of Orc. Schedule reminders, vault updates and your own scripts, write to Slack, Linear or Notion with one press from you, watch a pull request or command until it happens, follow PR feedback and prepare verified fixes for failing checks.",
   "icon": "icon.png",
   "required": true,
   "contributes": {
@@ -11,6 +11,7 @@
     "backend": "backend.py",
     "turnPolicy": "turn_policy.py",
     "commands": {
+      "orc-automation": "orc-automation",
       "orc-watch": "orc-watch"
     }
   }

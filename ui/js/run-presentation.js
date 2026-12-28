@@ -176,6 +176,12 @@ export const waitingOnBackgroundTasks = meta => isHeadlessRun(meta)
 // --until-merged, ui/run_wait.py): Orc resumes it, so nobody needs to reply.
 export const runWait = meta => (meta?.status === 'running' && Array.isArray(meta.waitFor?.runs)
   && meta.waitFor.runs.length ? meta.waitFor : null);
+// A build that Queue run put behind its project's builds: one in its plan's
+// own run holds its next message, one in a run of its own its first turn
+// (release_queued_builds in ui/serve.py).
+export const queuedForProject = meta => ['running', 'awaiting-gate', 'escalated'].includes(meta?.status)
+  && (meta.runPause === 'queued' || (meta.startAfter?.queue === true && meta.startAfter.waiting === true));
+const QUEUED_FOR_PROJECT = 'Starts once this project’s builds are done.';
 // A run held for another run: to start (Start after) or to merge.
 export const waitsOnRun = meta => meta?.startAfter?.waiting === true || !!runWait(meta);
 // The runs a wait names, for a sentence: "A", "A or B", "A, B or C".
@@ -244,6 +250,18 @@ export const isExternalReview = meta => isLocalReviewRun(meta) && meta.review?.m
 export const externalReviewAuthor = meta => !isExternalReview(meta) ? ''
   : typeof meta.review.prAuthor === 'string' && meta.review.prAuthor.trim()
   || /^PR #\d+ is by (\S+)\.$/.exec(meta.review.modeReason || '')?.[1] || '';
+// The model the run recorded for its own orchestrator, newest first.
+export function recordedModel(meta) {
+  const launch = typeof meta.launchModel === 'string' ? meta.launchModel.trim() : '';
+  if (launch && !['unknown', '<synthetic>', 'claude-code', 'inherited'].includes(launch)) return launch;
+  const recorded = meta.subagentModels && typeof meta.subagentModels === 'object' ? Object.values(meta.subagentModels) : [];
+  for (const entries of recorded.reverse()) {
+    const list = Array.isArray(entries) ? entries : [entries];
+    const own = list.findLast(entry => entry?.role === 'orchestrator' && entry.model && entry.model !== 'unknown');
+    if (own) return own.model;
+  }
+  return meta.launchModel || meta.orchestratorModel || meta.model || '';
+}
 // A readable name for a model id, such as "Claude Opus 5.5" for
 // claude-opus-5-5. Unrecognised ids come back as they are.
 export function modelLabel(model) {
@@ -264,29 +282,45 @@ export function modelLabel(model) {
   if (orchestrator) return `Orchestrator (${orchestrator[1][0].toUpperCase()}${orchestrator[1].slice(1)})`;
   return slug.replace(/^gpt-/, 'GPT ');
 }
+// The sidebar, plan links and refresh comparisons share one read-only index
+// per list. A previous snapshot and a linked computer each keep their own.
+const runIndexes = new WeakMap();
+export function invalidateRunListIndex(list) {
+  runIndexes.delete(list);
+}
+export function runListIndex(list) {
+  const len = list.length;
+  const first = list[0], last = list[len - 1];
+  const cached = runIndexes.get(list);
+  if (cached && cached.len === len && cached.first === first && cached.last === last) return cached;
+  const byId = new Map();
+  const reviewsByParent = new Map();
+  const reviews = [];
+  for (const run of list) {
+    if (!run?.id) continue;
+    byId.set(run.id, run);
+    if (!isLocalReviewRun(run.meta)) continue;
+    const parent = run.meta.parentRunId;
+    if (!parent || parent === run.id) continue;
+    reviews.push(run);
+    if (!reviewsByParent.has(parent)) reviewsByParent.set(parent, []);
+    reviewsByParent.get(parent).push(run);
+  }
+  const index = { len, first, last, byId, reviews, reviewsByParent };
+  runIndexes.set(list, index);
+  return index;
+}
+
 // A plan and the build its Start work launched show as one run. They stay two
 // runs underneath, each with its own agent, model and account, and the host
 // pairs them (pair_plan_builds in ui/serve.py): the run that builds the whole
 // plan, or the first step started. The build is the run Orc shows: one
 // sidebar row and one page, whose Chat opens with the plan's conversation and
 // whose Plan tab reads the plan. `list` is the run list both are in.
-const listByIdCache = new WeakMap();
 function findInRunList(list, id) {
   if (!Array.isArray(list) || !id) return null;
-  const len = list.length;
-  if (len <= 16) return list.find(candidate => candidate.id === id) || null;
-  const first = list[0], last = list[len - 1];
-  let cached = listByIdCache.get(list);
-  if (!cached || cached.len !== len || cached.first !== first || cached.last !== last) {
-    const map = new Map();
-    for (let i = 0; i < len; i++) {
-      const item = list[i];
-      if (item?.id) map.set(item.id, item);
-    }
-    cached = { len, first, last, map };
-    listByIdCache.set(list, cached);
-  }
-  return cached.map.get(id) || null;
+  if (list.length <= 16) return list.find(candidate => candidate.id === id) || null;
+  return runListIndex(list).byId.get(id) || null;
 }
 
 export function pairedPlanOf(run, list) {
@@ -317,10 +351,21 @@ const reviewHasResult = meta => ['clean', 'flagged'].includes(meta.review?.state
 export const takesReviewRound = meta => isLocalReviewRun(meta) && meta.remote !== true
   && Boolean(meta.review?.prUrl) && reviewHasResult(meta)
   && (isLocalReviewClosed(meta) || meta.status === 'awaiting-gate');
+// A pull request review with nothing left to post: its verdict is on GitHub,
+// or the PR was approved, merged or closed there. Names what ended it, or ''.
+export const reviewOver = meta => {
+  if (!takesReviewRound(meta)) return '';
+  if (['merged', 'closed'].includes(meta.reviewOutcome)) return meta.reviewOutcome;
+  return meta.review.posted ? 'posted' : meta.reviewOutcome === 'approved' ? 'approved' : '';
+};
 // A review waiting at its gate with a result has only the reading left.
 const isLocalReviewResultIn = meta => isLocalReviewRun(meta) && meta.status === 'awaiting-gate' && reviewHasResult(meta);
 const planningState = meta => (meta && meta.planning && typeof meta.planning === 'object') ? meta.planning : {};
 export const isPlanningComplete = meta => isPlanningRun(meta) && planningState(meta).state === 'complete';
+// Why a build stopped with this plan (`asked`, `look`, `runs` or `undo`,
+// PLAN_STOPS in ui/run_relationships.py), or ''. That plan waits for Start work
+// even when Ship when done is on.
+export const planStopReason = meta => (isPlanningRun(meta) && planningState(meta).stopReason) || '';
 // Orc has taken notes on the finished plan and not answered them yet
 // (`planRevising` from the host, scan() in ui/serve.py).
 export const isPlanRevising = meta => isPlanningComplete(meta) && meta.planRevising === true
@@ -336,7 +381,7 @@ const planLaunchedWork = meta => Array.isArray(meta.relationshipChildren)
   && meta.relationshipChildren.some(child => child?.state === 'launched'
     && child.mode !== 'orc-plan-session' && !!child.childRunId);
 const addedPlanWork = meta => isPlanningComplete(meta) && meta.planProgress?.addedWork === true && !isPlanRevising(meta);
-const planningWorkStarted = meta => isPlanningComplete(meta) && !addedPlanWork(meta)
+export const planningWorkStarted = meta => isPlanningComplete(meta) && !addedPlanWork(meta)
   && meta.status === 'awaiting-gate' && !meta.pendingQuestion && !meta.questionCount && !meta.waitingOnYou
   && planLaunchedWork(meta);
 // When Start work on a plan went out and its build run is not listed yet: a
@@ -357,9 +402,29 @@ const planWorkUnderWay = (meta, now) => planningWorkStarted(meta) || planStartin
 // The host counts the steps that have a run (planning_progress in
 // ui/serve.py), since only it knows which runs are gone.
 export const planStepsUnstarted = meta => {
-  const { steps, started, waiting = 0 } = (isPlanningComplete(meta) && meta.planProgress) || {};
-  // A waiting step starts by itself, so it is not left for the reader to start.
-  return Number.isInteger(steps) && Number.isInteger(started) ? Math.max(0, steps - started - waiting) : 0;
+  const { steps, started, waiting = 0, skipped = 0 } = (isPlanningComplete(meta) && meta.planProgress) || {};
+  // A waiting step starts by itself and a skipped one never does, so neither
+  // is left for the reader to start.
+  return Number.isInteger(steps) && Number.isInteger(started) ? Math.max(0, steps - started - waiting - skipped) : 0;
+};
+// A plan's steps and the numbers of those the reader can still start, or null
+// for a run with no finished plan or one nothing has started. None are left
+// while one launches: which one is known seconds later. `startedBefore` says
+// that every step was taken before `since`, when a reply was written.
+export const planStepsLeft = (meta, since, now = Date.now()) => {
+  if (!isPlanningComplete(meta)) return null;
+  if (planStartingSince(meta, now) !== null) return { steps: Infinity, left: [] };
+  const { steps, left } = meta.planProgress || {};
+  if (!Number.isInteger(steps)) return null;
+  const all = Array.from({ length: steps }, (_, index) => index + 1);
+  if (Array.isArray(left) || planStepsUnstarted(meta)) return { steps, left: left || all };
+  const takenBefore = step => {
+    const times = (meta.relationshipChildren || [])
+      .filter(child => child?.planWhole === true || (child?.planCovers || [child?.planStep]).includes(step))
+      .map(child => Date.parse(child.skippedAt || child.requestedAt));
+    return times.length > 0 && times.every(at => at < Date.parse(since));
+  };
+  return { steps, left: [], startedBefore: all.every(takenBefore) };
 };
 // A plan's runs across repositories, or a run and the siblings it opened in
 // other repositories: `runGroup` from the host (group_view in
@@ -383,9 +448,10 @@ export const groupMemberAtShip = member => member.state === 'launched'
   && (['ship', 'ship-review', 'done'].includes(member.phase) || GROUP_SHIP_STATUSES.includes(member.status));
 const GROUP_DONE_STATUSES = ['merged', 'merged-to-parent', 'complete'];
 export function groupCounts(group) {
-  const counts = { working: 0, waiting: 0, ship: 0, done: 0, total: group.members.length };
+  const counts = { working: 0, waiting: 0, skipped: 0, ship: 0, done: 0, total: group.members.length };
   for (const member of group.members) {
     if (member.state === 'waiting') counts.waiting += 1;
+    else if (member.state === 'skipped') counts.skipped += 1;
     else if (member.state === 'launched' && GROUP_DONE_STATUSES.includes(member.status)) counts.done += 1;
     else if (groupMemberAtShip(member)) counts.ship += 1;
     else counts.working += 1;
@@ -394,9 +460,9 @@ export function groupCounts(group) {
 }
 // "2 working · 1 waiting", as the plan's row and steps say it.
 export function groupCountsLabel(group) {
-  const { working, waiting, ship, done } = groupCounts(group);
-  return [working && `${working} working`, ship && `${ship} at Ship`, waiting && `${waiting} waiting`, done && `${done} done`]
-    .filter(Boolean).join(' · ');
+  const { working, waiting, skipped, ship, done } = groupCounts(group);
+  return [working && `${working} working`, ship && `${ship} at Ship`, waiting && `${waiting} waiting`, done && `${done} done`,
+    skipped && `${skipped} skipped`].filter(Boolean).join(' · ');
 }
 const andList = items => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 // The plan's page names every step a waiting step waits on.
@@ -438,16 +504,20 @@ export const isPlanningClosed = meta => isPlanningRun(meta) && meta.outcome === 
 // too, until publishing its answer takes the route away.
 export const isDraftingPlan = meta => isPlanningRun(meta) && !isPlanningComplete(meta)
   && !isPlanningClosed(meta) && meta.status !== 'cancelled';
+// What a run is doing until its plan is ready. A package's start choice brings
+// its own word (`startChoice` in its manifest, kept in the run's meta).
+export const draftingWord = meta => (typeof meta?.startChoice?.busy === 'string' && meta.startChoice.busy)
+  || (isDesignRun(meta) ? 'Designing' : 'Planning');
 // What a busy run is doing, as its row, its lamp and Chat say it.
-export const busyLabel = meta => (isDraftingPlan(meta) ? (isDesignRun(meta) ? 'Designing' : 'Planning') : RUN_STATE_LABELS.working);
+export const busyLabel = meta => (isDraftingPlan(meta) ? draftingWord(meta) : RUN_STATE_LABELS.working);
 const planningLabel = meta => {
   const state = planningState(meta);
   const design = isDesignRun(meta);
   if (isPlanningClosed(meta)) return design ? 'Design closed' : 'Plan closed';
   if (isPlanRevising(meta)) return PLAN_REVISING_LABEL;
   if (state.state === 'complete') return design ? 'Design ready' : 'Plan ready';
-  if (design) return state.round ? `Design round ${state.round}` : 'Designing';
-  return state.round ? `Planning round ${state.round}` : 'Planning';
+  if (!state.round || meta.startChoice) return draftingWord(meta);
+  return design ? `Design round ${state.round}` : `Planning round ${state.round}`;
 };
 export const canonicalPhase = (phase, lifecycleVersion) =>
   phase === 'ship' && ![3, 4].includes(lifecycleVersion) ? 'recap' : phase;
@@ -472,9 +542,12 @@ export const chatChecksReady = (meta, files = []) => !!meta
   && !meta.shipHold
   && (meta.phase === 'ship' || isFinalReady(meta) || isDone(meta, files));
 // The steps a run leaves for the user (a deploy, a token, a setting) are for
-// after the work lands, so Chat and the sidebar show them by the same rule as
-// failed checks: once the run reaches Ship, or is done.
-export const manualStepsDue = chatChecksReady;
+// after the work lands, so Chat and the sidebar show them once the run reaches
+// Ship, or is done. A finished plan and an answered question never reach Ship,
+// and an open step keeps them from settling all the same, so theirs show too.
+export const manualStepsDue = (meta, files = []) => chatChecksReady(meta, files)
+  || (!!meta && meta.status !== 'cancelled' && !isOrchestrationWorker(meta)
+    && (isQuestionRun(meta, files) || (isPlanningComplete(meta) && !isPlanRevising(meta))));
 // membership comes from the queue file via the payload — a recap-ready run is
 // only "in merge queue" once someone actually queued it.
 export const isMergeQueued = meta => meta.mergeQueued === true;
@@ -491,6 +564,7 @@ export const finalReadyLabel = meta => isMergeQueued(meta)
       ? `${ordinal(meta.mergeQueuePosition)} in line to merge` : 'In merge queue')
   : (meta.offerMergeToMain === false ? 'Ready for PR' : 'Ready to merge');
 export const isReadOnlyRun = meta => isMergedToParent(meta) || meta.remote === true
+  || Boolean(meta.continuation || meta.continuationImport || meta.continuationStart)
   || Object.prototype.hasOwnProperty.call(meta || {}, 'outcome')
   || (![3, 4].includes(meta.lifecycleVersion) && ['complete', 'merged', 'merged-to-parent'].includes(meta.status));
 // An `outcome` key alone makes isReadOnlyRun true, but only a run that also
@@ -528,6 +602,11 @@ export function emptyDiffReason(meta = {}, files = []) {
 // in its chat, so it stays listed until the PR poller sees it merge or close.
 const hasPrLink = meta => typeof meta.prUrl === 'string' || (Array.isArray(meta.prUrls) && meta.prUrls.length > 0);
 export const hasOpenPullRequest = meta => meta.status === 'complete' && meta.prState !== 'closed' && hasPrLink(meta);
+// Whether Orc will see this run's open PR merge, so Chat waits for that before
+// it offers Settle. The server only polls a run whose links are all on GitHub
+// (pr_poll_urls in ui/serve.py); any other keeps its Settle.
+export const awaitsPrMerge = meta => hasOpenPullRequest(meta)
+  && (Array.isArray(meta.prUrls) ? meta.prUrls : [meta.prUrl]).every(url => typeof url === 'string' && url.includes('github.com'));
 // Commits the open PR doesn't have yet: a feedback round waiting on its push,
 // or work committed from chat after the PR opened, such as a merge-conflict
 // fix. deliveryStatus is the server's check of the branch against the remote.
@@ -544,13 +623,28 @@ export const prHasUnpushedCommits = meta => prPushPending(meta)
 // (ui/pr_body_sync.py): Update PR body puts them on it.
 export const prBodyPending = meta => hasOpenPullRequest(meta) && meta.prBody?.pending === true
   && typeof meta.prBody.digest === 'string';
+// The open PR has every commit on the branch, or Orc is still checking.
+const prHasEveryCommit = meta => hasOpenPullRequest(meta) && !prPushPending(meta) && !prRepliesPending(meta)
+  && (meta.deliveryStatus?.pushed === true || meta.deliveryStatus?.checking === true);
+// What of a reply's offers, made at `since`, has been done, named as in
+// CONTROLS (reply-offers.js). An agent also offers to write a PR body that
+// already matches, so only an update after the reply counts.
+export const doneSinceReply = (meta, since) => [
+  prHasEveryCommit(meta) && 'push',
+  hasOpenPullRequest(meta) && meta.prBody?.pending === false && Date.parse(meta.prBody.at) > Date.parse(since) && 'body',
+].filter(Boolean);
 // The open PR's screenshots predate UI commits on its branch
-// (ui/shots_freshness.py): the one line the round card and done bar show.
+// (ui/shots_freshness.py), as a part of the PR card's Pushed row.
 // The server sets it only for an open PR, a round waiting on its push included.
-export function shotsStaleText(meta) {
+export function shotsStaleNote(meta) {
   const commits = meta.prState !== 'closed' && hasPrLink(meta) ? meta.shotsStale?.commits : 0;
   if (!Number.isInteger(commits) || commits < 1) return '';
-  return `Screenshots predate ${commits} UI commit${commits === 1 ? '' : 's'}.`;
+  return `screenshots predate ${commits} UI commit${commits === 1 ? '' : 's'}`;
+}
+// The same as a sentence, for the round card and the done bar.
+export function shotsStaleText(meta) {
+  const note = shotsStaleNote(meta);
+  return note && `${note[0].toUpperCase()}${note.slice(1)}.`;
 }
 // The host marks a finished run's result, or its reply to a follow-up, as
 // unread (ui/run_unread.py); the run stays listed until someone reads it.
@@ -616,13 +710,21 @@ export const isForking = (meta, now = Date.now()) => (Array.isArray(meta.relatio
   && meta.relationshipLaunches.some(item => ['requested', 'launching'].includes(item?.state)))
   || (!!meta.forkingSince && (now / 1000 - meta.forkingSince) < 900)
   && !isDone(meta) && meta.status !== 'cancelled' && !isReadOnlyRun(meta);
-// The host's count of the steps a run left for the user (`orc-manual-step`) that are still open.
+// A reminder provider can quiet the exact request it saved, never answer it,
+// pause the agent or grant permission to ship. With no provider all steps count.
+export let runReminders = null;
+export function extendRunReminders(provider) {
+  runReminders = provider;
+  return () => { if (runReminders === provider) runReminders = null; };
+}
+export const attentionDeferred = meta => !!(meta?.attentionVersion && runReminders?.deferred(meta));
+// Optimistic counts in Chat already exclude the steps set aside.
 export const openManualSteps = meta => Number.isInteger(meta?.manualSteps) && meta.manualSteps > 0
-  ? meta.manualSteps : 0;
+  ? meta.manualSteps - (meta.manualStepIds && runReminders?.savedSteps(meta) || 0) : 0;
 // The open steps the sidebar shows: none until they are due.
 export const shownManualSteps = (meta, files = []) => manualStepsDue(meta, files) ? openManualSteps(meta) : 0;
 const manualStepsText = count => `${count} step${count === 1 ? '' : 's'} left for you. `
-  + `Tick ${count === 1 ? 'it' : 'them'} off in Chat.`;
+  + `Tick, skip or close ${count === 1 ? 'it' : 'them'} in Chat.`;
 // An agent that owns its run and stays in conversation: it takes messages while
 // it works and between turns, where other such agents only take answers.
 export const isExternalConversation = meta => meta?.route === 'external' && meta.externalRun?.conversation === true;
@@ -655,16 +757,15 @@ const attentionWhile = (meta, underWay) => (meta.status === 'escalated'
   || showsWaitingOnYou(meta)
   || meta.prReview?.attention === true
   || !!stalledRun(meta);
-export const attentionActive = (meta, now = Date.now()) => attentionWhile(meta, planWorkUnderWay(meta, now));
+export const attentionActive = (meta, now = Date.now()) => !attentionDeferred(meta) && attentionWhile(meta, planWorkUnderWay(meta, now));
 // The project's Deploy after merge (ui/deploys.py) failed and nobody dismissed it.
 const deployFailed = meta => meta.status === 'merged' && meta.deploy?.state === 'failed' && !meta.deploy.dismissedAt;
 // The Needs attention filter: the attention tag's and sound's rule, plus the
 // Ship gates and failed deploys that have their own sound or label. A Ship
 // gate already in the merge queue waits on Orc (even if a trial merge predicts
 // a conflict, since Orc resolves it at the front) until a real escalation stops it.
-export const needsAttention = (meta, now = Date.now()) => attentionActive(meta, now)
-  || (isShipReady(meta) && !isMergeQueued(meta))
-  || deployFailed(meta);
+export const needsAttention = (meta, now = Date.now()) => !attentionDeferred(meta)
+  && (attentionWhile(meta, planWorkUnderWay(meta, now)) || (isShipReady(meta) && !isMergeQueued(meta)) || deployFailed(meta));
 // A finished planning session, or a run stopped at its Plan gate, that no run
 // builds yet. While Start work is on its way the gate stays open, so a launch
 // that fails does not sound it a second time.
@@ -690,7 +791,8 @@ export const soundStateOf = (value, now = Date.now(), files = []) => {
     && (alive !== true || meta.sessionActivity === 'idle')))
     && !agentWorking(meta)
     && meta.postMergePending !== true && !isMergeQueued(meta) && !isForking(meta, now);
-  const plan = settled && isPlanReady(meta, now);
+  const asking = settled && !attentionDeferred(meta);
+  const plan = asking && isPlanReady(meta, now);
   const activity = alive === false ? 'offline'
     : ['running', 'idle'].includes(meta.sessionActivity) ? meta.sessionActivity : null;
   const turn = meta.headlessTurn?.userTurn ?? meta.headlessTurn?.turn ?? null;
@@ -698,14 +800,14 @@ export const soundStateOf = (value, now = Date.now(), files = []) => {
   const finishesWork = meta.outcome !== 'question' && !isQuestionRun(meta, artifacts)
     && meta.route !== 'orchestration-worker';
   return {
-    ship: settled && isShipReady(meta),
+    ship: asking && isShipReady(meta),
     // Merged, or finished without merging; carrySoundState holds the user's
     // turn it finished on, so a later one is a reply to a follow-up.
     finishedRun: (meta.status === 'complete' || meta.status === 'merged' || isMergedToParent(meta)) && finishesWork,
     finished: settled && meta.status === 'complete' && finishesWork,
     turn,
     settled,
-    attention: settled && (attentionActive(meta, now) || isQuestionRun(meta, artifacts)),
+    attention: asking && (attentionActive(meta, now) || isQuestionRun(meta, artifacts)),
     plan,
     ...(plan && addedPlanWork(meta) ? { notifiedSteps: meta.planProgress.steps } : {}),
     merged: settled && (meta.status === 'merged' || isMergedToParent(meta)),
@@ -748,12 +850,6 @@ export const soundKindForStates = (prev, next) => {
   if (next.attention && !prev.attention) return 'attention';
   return null;
 };
-export const soundKindForTransition = (prevMeta, nextMeta) => {
-  if (!prevMeta || !nextMeta) return null;
-  const prev = soundStateOf(prevMeta);
-  return soundKindForStates(prev, carrySoundState(prev, soundStateOf(nextMeta)));
-};
-export const statusColor = (meta, now = Date.now()) => STATE_COLORS[runState(meta, [], now).key];
 
 const ACTIVE_PHASE_LABELS = {
   clarification: 'Clarifying', verify: 'Verifying', ship: 'Shipping', planning: 'Planning',
@@ -794,14 +890,37 @@ export const prRoundHasReplies = meta => meta.prFeedback?.repliesFile === 'pr-re
   && !meta.prFeedback?.repliesPostedAt;
 // A pushed round whose replies did not all post waits for the Push comments click.
 export const prRepliesPending = meta => meta.prFeedback?.state === 'pushed' && prRoundHasReplies(meta);
+// What the run's branch has that its PR lacks, such as "1 fix" or "2 commits",
+// or '' when it lacks nothing.
+export function prUnpushedText(meta) {
+  if (!prHasUnpushedCommits(meta)) return '';
+  const count = meta.deliveryStatus?.ahead;
+  const [one, many] = prPushPending(meta) ? ['fix', 'fixes'] : ['commit', 'commits'];
+  return count > 1 ? `${count} ${many}` : `1 ${one}`;
+}
 // Why a PR card's Address feedback is off right now, or '' when it can start
-// a review round: one round at a time, and never over a turn in progress.
+// a review round: never over a turn in progress, or a round that waits for
+// your answers. A round that waits for its push takes the new comments along.
 export function prAddressBlocker(meta, sending = false) {
   if (sending || agentWorking(meta)) return 'Orc is working on this run. Try again when it stops.';
   if (meta.prFeedback?.state === 'awaiting-answers') return 'A review round is waiting for your answers.';
+  return '';
+}
+// Why nothing but Address feedback can start: also a round still to finish.
+export function prRoundBlocker(meta, sending = false) {
+  const blocker = prAddressBlocker(meta, sending);
+  if (blocker) return blocker;
   if (prPushPending(meta)) return 'The last review round is waiting for you to push it.';
   if (prRepliesPending(meta)) return 'The last review round’s replies are waiting to be posted.';
   return '';
+}
+// What an open review round is waiting for, which the Review row says of a
+// review the round already took, in place of the button that would start it.
+export function prRoundText(meta) {
+  if (!meta) return '';
+  if (meta.prFeedback?.state === 'awaiting-answers') return agentWorking(meta) ? 'Orc is fixing them' : 'the plan is waiting for your answers';
+  if (prPushPending(meta)) return 'answered, ready to push';
+  return prRepliesPending(meta) ? 'the replies are ready to post' : '';
 }
 // Address feedback's two ways, which its split button offers
 // (chat-pr-card.js): the round that plans each comment with the user, the
@@ -812,24 +931,15 @@ export const PR_ADDRESS_CHOICES = [
   { value: 'ask', label: 'Address feedback', line: 'Plan each comment with you, then fix what you pick' },
   { value: PR_ADDRESS_FIX_ALL, label: 'Fix everything', line: 'Fix every comment Orc’s way, no questions. Nothing pushes until you press Push' },
 ];
-// What a review card adds once its proactive plan is under way or ready:
-// "planning…", or "plan ready: fix 4, leave 1".
-export function proactivePlanText(plan) {
-  if (plan?.state === 'planning') return 'planning…';
-  if (plan?.state !== 'ready') return '';
-  const parts = [['fix', 'fix'], ['leave', 'leave'], ['follow-up', 'follow up'], ['other', 'other']]
-    .filter(([key]) => Number.isInteger(plan[key]) && plan[key] > 0)
-    .map(([key, word]) => `${word} ${plan[key]}`);
-  return parts.length ? `plan ready: ${parts.join(', ')}` : 'plan ready';
-}
 // The choice `value` names, or the default for anything else.
 export const prAddressChoice = value => PR_ADDRESS_CHOICES.find(choice => choice.value === value) || PR_ADDRESS_CHOICES[0];
 // The message Address feedback sends: the same review round as asking in
 // Chat, taking only the card's reviewer. Fix everything adds the sentence
 // the review round reads as the answers given ahead of time
 // (skills/orc-pr/references/pr-feedback-and-ci.md, step 6).
-export const prAddressRequest = (item, choice) => `Address the review feedback from ${item.who} on PR #${item.number}`
-  + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.who}’s comments.`
+// People's open comments are named by their links instead, whoever left them.
+export const prAddressRequest = (item, choice) => `Address the review ${item.links ? 'comments' : `feedback from ${item.who}`} on PR #${item.number}`
+  + `${/^https:\/\//.test(item.url || '') ? ` (${item.url})` : ''}. Take only ${item.links ? `these comments: ${item.links.join(' ')}` : `${item.who}’s comments`}.`
   + (choice === PR_ADDRESS_FIX_ALL ? ' Fix everything: take your recommendation for every comment without asking me, make the fixes, and stop at the push card.' : '');
 // The message Address suggestions sends: the same review round, taking
 // only the comments a passing review marked optional, which the round may
@@ -903,19 +1013,26 @@ export function runPauseActions(meta) {
   if (isReadOnlyRun(meta) || meta.route === 'orchestration-worker' || waitsOnRun(meta)
       || meta.phase === 'done' || meta.mergeQueued || !['running', 'awaiting-gate', 'escalated'].includes(meta.status)) return [];
   return [
-    ...(meta.runPause ? [{ key: 'resume', label: 'Resume run' }] : []),
+    ...(meta.runPause ? [{ key: 'resume', label: meta.runPause === 'queued' ? 'Start now' : 'Resume run' }] : []),
     ...(meta.runPause !== 'manual' ? [{ key: 'pause', label: 'Pause run' }] : []),
     ...(meta.runPause !== 'until-idle' ? [{ key: 'pause-until-idle', label: 'Pause until other runs are idle' }] : []),
   ];
 }
 
 export function runPauseDetail(mode) {
+  if (mode === 'queued') return QUEUED_FOR_PROJECT;
   return mode === 'until-idle' ? 'Orc resumes this run when other runs are idle.' : 'Resume this run when you’re ready.';
 }
 
 export const RUN_STATE_LABELS = {
   working: 'Working', queued: 'Queued', paused: 'Paused', idle: 'Your turn', blocked: 'Needs you', ready: 'Ready', started: 'Started',
   done: 'Done', cancelled: 'Cancelled', superseded: 'Superseded',
+};
+// The kind of work a run's agent has under way, as its waterfall names it
+// (run_waterfall.NOW_KIND, plus `think`).
+export const RUN_WORK_LABELS = {
+  think: 'Thinking', read: 'Reading files', search: 'Searching', edit: 'Editing', command: 'Running commands',
+  tool: 'Using tools', agent: 'Starting a subagent', question: 'Asking you',
 };
 export const STATE_COLORS = {
   working: 'var(--state-working, var(--accent))', queued: 'var(--muted)', paused: 'var(--muted)', idle: 'var(--yellow)', blocked: 'var(--orange)', ready: 'var(--green)', started: 'var(--orange)',
@@ -960,6 +1077,16 @@ export const prNeedsAttention = meta => prReview(meta)?.attention === true;
 // News on the PR outranks a run that is only waiting for you; anything the
 // run itself is doing or blocked on still reads first.
 export function runState(meta, files = [], now = Date.now(), options = {}) {
+  if (attentionDeferred(meta)) {
+    // A new step on the same finished run still needs the reader.
+    const steps = shownManualSteps(meta, files);
+    if (steps) return { ...state('blocked', manualStepsText(steps), 'Needs you', `${steps} step${steps === 1 ? '' : 's'}`), countsSteps: true };
+    return state('paused', 'Saved for later. The original request is still open.', 'Later');
+  }
+  if (meta?.continuation?.state === 'continued') return state('done', '', 'Continued on ' + meta.continuation.name);
+  if (meta?.continuation) return state('paused', '', 'Check transfer to ' + meta.continuation.name);
+  if (meta?.continuationImport) return meta.status === 'failed' ? state('done', '', 'Transfer failed') : state('paused', '', 'Receiving build');
+  if (meta?.continuationStart) return state('blocked', 'Start the local agent in Chat.', 'Ready to continue');
   if (meta?.route === 'external' && meta.status !== 'cancelled') {
     switch (meta.externalRun?.status) {
       case 'needs-you': return state('blocked', 'Answer in Chat.', 'Needs you', 'answer questions');
@@ -1000,6 +1127,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (isProjectRedirect(meta)) return state('superseded', meta.cancelReason.trim());
   if (meta.status === 'cancelled') return state('cancelled', String(meta.cancelReason || '').trim());
   if (!isMergeQueued(meta)) {
+    if (queuedForProject(meta)) return state('queued', QUEUED_FOR_PROJECT);
     if (meta.runPause && ['running', 'awaiting-gate', 'escalated'].includes(meta.status)) {
       return state('paused', runPauseDetail(meta.runPause));
     }
@@ -1062,7 +1190,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (isQaRun(meta)) {
     if (meta.status === 'complete') return state('done', 'QA finished');
     if (meta.status === 'awaiting-gate') {
-      if (meta.source === 'reproduction') return state('blocked', 'Open QA to check the reproduction.', 'Needs you', 'open the reproduction');
+      if (meta.source === 'reproduction') return state('blocked', 'Open QA to view the saved result.', 'Needs you', 'view the saved result');
       return state('blocked', 'The QA steps are ready. Press QA to walk through them.', 'Needs you', 'walk through QA');
     }
     if (meta.status === 'running') {
@@ -1083,7 +1211,7 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
     }
     return unstarted
       ? state('started', `${unstarted} of this plan's steps ${unstarted === 1 ? 'has' : 'have'} no run yet. Open the plan to start one.`,
-        'Started', `${meta.planProgress.started} of ${meta.planProgress.steps} steps`)
+        'Started', `${meta.planProgress.started} of ${meta.planProgress.steps - (meta.planProgress.skipped || 0)} steps`)
       : state('started', 'Work started');
   }
   if (isPlanRevising(meta)) return state('working', 'Orc is revising the plan from your notes.', PLAN_REVISING_LABEL);
@@ -1165,16 +1293,12 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   if (meta.status === 'escalated') {
     // bin/orc-escalate records what the run is waiting on.
     const reason = String(meta.escalation?.reason || '').trim();
-    const want = (meta.pendingQuestion || showsWaitingOnYou(meta)) ? waitingWant(meta, questionsAsked(meta))
-      : meta.mergeConflict ? 'merge conflict' : 'reply';
-    return state('blocked', reason || (meta.mergeConflict ? 'Resolve the merge conflict in Chat to continue.' : 'Read the latest reply in Chat, then respond to continue.'), 'Needs you', want);
+    const detail = reason || (meta.mergeConflict ? 'Resolve the merge conflict in Chat to continue.' : 'Read the latest reply in Chat, then respond to continue.');
+    if (meta.pendingQuestion || showsWaitingOnYou(meta)) return waitingState(meta, detail);
+    return state('blocked', detail, 'Needs you', meta.mergeConflict ? 'merge conflict' : 'reply');
   }
   if (meta.phase === 'done') return finished();
-  if (showsWaitingOnYou(meta)) {
-    // The label counts the agent's questions, so the row needs no separate count.
-    const asked = questionsAsked(meta);
-    return { ...state('blocked', 'Waiting on you', 'Needs you', waitingWant(meta, asked)), ...(asked ? { countsQuestions: true } : {}) };
-  }
+  if (showsWaitingOnYou(meta)) return waitingState(meta, 'Waiting on you');
   if (isHeadlessRun(meta) && meta.sessionActivity === 'idle') {
     if (tasksRunning(meta)) return busy(meta, tasksWaitingText(meta));
     if (meta.messageHeld === true) return state('idle', 'Your message is held. Open Chat to send or edit it.', 'Message held');
@@ -1221,7 +1345,12 @@ const gateWant = meta => {
   if (prPushPending(meta) || prRepliesPending(meta)) return 'push PR comments';
   return GATE_WANTS[canonicalPhase(meta.phase, meta.lifecycleVersion)] || 'reply';
 };
-const questionsAsked = meta => (meta.questionCount > 0 ? meta.questionCount : meta.pendingQuestion?.questions?.length || 0);
+// The label already counts the questions, including on an escalation.
+function waitingState(meta, detail) {
+  const asked = meta.questionCount > 0 ? meta.questionCount : meta.pendingQuestion?.questions?.length || 0;
+  const waiting = state('blocked', detail, 'Needs you', waitingWant(meta, asked));
+  return asked ? { ...waiting, countsQuestions: true } : waiting;
+}
 const waitingWant = (meta, asked) => {
   if (asked > 1) return `${asked} questions`;
   if (asked === 1 || meta.pendingQuestion) return 'question';
@@ -1258,14 +1387,15 @@ export function presentRun(run, { now = Date.now() } = {}) {
   const runStateNow = runState(meta, files, now, { pending: !!run?.pending });
   const status = sessionStatus(meta);
   const session = headerSession(meta, { merging: runStateNow.merging === true });
+  const deferred = attentionDeferred(meta);
   const badges = {
-    answered, attention: showsWaitingOnYou(meta),
+    answered, attention: !deferred && showsWaitingOnYou(meta),
     // Older hosts mark every stopped turn. Only their actionable states qualify.
-    unread: meta.unread === true && (['blocked', 'ready'].includes(runStateNow.key)
+    unread: !deferred && meta.unread === true && (['blocked', 'ready'].includes(runStateNow.key)
       || !!meta.unreadVersion && (runStateNow.key === 'idle' || !!meta.pendingQuestion || showsWaitingOnYou(meta)))
       // The host shows a result only once the run's turn has ended.
       || resultUnread(meta),
-    questions: meta.questionCount > 0 ? meta.questionCount : 0,
+    questions: !deferred && meta.questionCount > 0 ? meta.questionCount : 0,
   };
   return {
     badges,

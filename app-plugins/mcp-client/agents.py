@@ -140,7 +140,7 @@ def parse_codex(raw) -> dict:
 class Files:
     """What each config file holds, parsed again only after the file changes.
     A login's ``.claude.json`` can run to megabytes, and the screen asks for
-    its servers every time a tab opens."""
+    its servers every time a project is opened."""
 
     def __init__(self):
         self.lock = threading.Lock()

@@ -3,6 +3,7 @@
 
     orc-pr-replies --run-dir <run-dir>                    the user approved the replies
     orc-pr-replies --run-dir <run-dir> --zerohands-only   the user approved only the push
+    orc-pr-replies --run-dir <run-dir> --card <id>        the user posted one reply
 
 Reads `pr-replies.json`, which the round writes beside `pr-comments.mdx`:
 
@@ -13,12 +14,15 @@ Reads `pr-replies.json`, which the round writes beside `pr-comments.mdx`:
 
 Each `thread` reply goes to its inline thread through the pulls replies API.
 All `review` replies, which answer points made in a review body that has no
-thread, go out together as one PR comment.
+thread, go out together as one PR comment. `--card` posts one reply on its own,
+so a `review` reply it names gets a PR comment to itself, and the round stays
+open until its last reply is posted.
 
 Posting needs `meta.prFeedback.state == "pushed"`, so no reply cites a commit
 the PR does not have yet. Each post is recorded in `meta.prFeedback.replies`
-the moment it succeeds, and a recorded card is never posted again, so a second
-click or a retry after a partial failure cannot double-post. Once every card
+the moment it succeeds, with the round it belongs to, and a card recorded in
+this round is never posted again, so a second click or a retry after a partial
+failure cannot double-post. Once every card
 is recorded, `repliesPostedAt` is set and the posted links are written into the
 page's `## Posted replies` section.
 
@@ -37,6 +41,10 @@ reaction or resolve that fails only prints a warning: the reply stays posted,
 and the next run retries each posted fixed card not yet marked `reacted` or
 `resolved`, without posting the reply again. Held replies, review-body replies
 and cards left, deferred or decided get neither, so their threads stay open.
+
+Each post is noted in `.pr-replies-sent.json` before it is sent and until it is in meta.json. When
+GitHub's answer gets lost, the next try finds the comment on the PR and records
+it instead of posting it twice.
 """
 
 from __future__ import annotations
@@ -44,7 +52,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
-import fcntl
+import functools
 import json
 import os
 import pathlib
@@ -58,13 +66,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "ui"))
 
 from run_lifecycle import Snapshot, write_meta
 from state_transitions import RefusedTransition
-from run_pr_threads import card_id  # noqa: E402
+from run_pr_threads import REVIEW_KEY, card_id, edit_lock, posted_entry, posting_lock  # noqa: E402
 
 REPLIES_FILE = "pr-replies.json"
 PAGE = "pr-comments.mdx"
-REVIEW_KEY = "review"
 PR_URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?")
 POSTED_HEADING = "## Posted replies"
+SENT_FILE = ".pr-replies-sent.json"
+GH_TIMEOUT_SECONDS = 60
 SOURCE_ANCHORS = {"pullrequestreview-": "pulls/%(number)s/reviews/%(id)s",
                   "issuecomment-": "issues/comments/%(id)s",
                   "discussion_r": "pulls/comments/%(id)s"}
@@ -163,8 +172,11 @@ def gh(args, stdin=""):
     executable = shutil.which("gh")
     if not executable:
         raise ReplyError("gh is not installed")
-    result = subprocess.run([executable, *args], input=stdin,
-                            capture_output=True, text=True)
+    try:
+        result = subprocess.run([executable, *args], input=stdin, capture_output=True,
+                                text=True, timeout=GH_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise ReplyError("GitHub did not answer in %d seconds" % GH_TIMEOUT_SECONDS) from exc
     if result.returncode != 0:
         lines = (result.stderr or result.stdout).strip().splitlines()
         raise ReplyError("gh %s failed: %s" % (args[0], lines[-1] if lines else
@@ -277,6 +289,107 @@ def resolve_thread(thread_id):
     graphql(RESOLVE_THREAD_MUTATION, threadId=thread_id)
 
 
+def refresh(meta_path, meta):
+    """Read the run again into `meta`, so an edit made during a GitHub call
+    neither gets lost nor stops a landed post from being recorded."""
+    before = meta["prFeedback"]
+    fresh = Snapshot(read_json(meta_path))
+    after = fresh.get("prFeedback")
+    if not isinstance(after, dict) \
+            or any(after.get(key) != before.get(key) for key in ("round", "commit")):
+        raise ReplyError("a newer review round replaced this one")
+    meta.clear()
+    meta.update(fresh)
+    meta.original = fresh.original
+
+
+def record(meta_path, meta, entries):
+    refresh(meta_path, meta)
+    feedback = meta["prFeedback"]
+    stamp = {"round": feedback["round"]} if "round" in feedback else {}
+    feedback.setdefault("replies", {}).update({key: {**stamp, **entry} for key, entry in entries.items()})
+    write_meta(meta_path, meta, caller="orc-pr-replies", receipt_field="prFeedback")
+
+
+class Sent:
+    """What went to GitHub and is not in meta.json yet, kept beside it. A post
+    whose answer got lost may still have landed, so the next try looks for it
+    on the PR before it sends anything."""
+
+    def __init__(self, run_dir, round_number):
+        self.path, self.round = run_dir / SENT_FILE, round_number
+        saved = read_json(self.path) if self.path.exists() else {}
+        self.marks = saved.get("sent") or [] if saved.get("round") == round_number else []
+
+    def save(self):
+        write_atomic(self.path, json.dumps({"round": self.round, "sent": self.marks}) + "\n")
+
+    def post(self, replies, body, send):
+        mark = {"cards": [reply["card"] for reply in replies], "body": body, "at": now(),
+                "texts": {reply["card"]: reply["body"] for reply in replies}}
+        self.marks.append(mark)
+        self.save()
+        mark["entry"] = dict(send(), postedAt=now())
+        self.save()
+        return mark["entry"]
+
+    def forget(self, cards):
+        self.marks = [mark for mark in self.marks if not set(mark["cards"]) & set(cards)]
+        self.save()
+
+
+def landed_post(pr, mark, replies):
+    """The comment on the PR that `mark` left there, or None."""
+    owner, repo, number = PR_URL.fullmatch(pr).groups()
+    reply = next(reply for reply in replies if reply["card"] == mark["cards"][0])
+    thread = reply["kind"] == "thread"
+    # Five minutes of slack for a clock that runs ahead of GitHub's.
+    since = datetime.datetime.fromisoformat(mark["at"].replace("Z", "+00:00")) \
+        - datetime.timedelta(minutes=5)
+    out = gh(["api", "--paginate", "repos/%s/%s/%s/%s/comments?per_page=100&since=%s" % (
+        owner, repo, "pulls" if thread else "issues", number, since.strftime("%Y-%m-%dT%H:%M:%SZ")),
+        "--jq", ".[] | {id, html_url, body, in_reply_to_id}"])
+    for line in out.splitlines():
+        comment = json.loads(line)
+        if (comment.get("body") or "").replace("\r\n", "\n").strip() == mark["body"].strip() \
+                and (not thread or comment.get("in_reply_to_id") == reply["commentId"]):
+            return {"id": comment.get("id"), "url": comment.get("html_url"), "postedAt": mark["at"]}
+    return None
+
+
+def keep_posted_text(run_dir, texts):
+    """The draft shows what is on the PR, not an edit made after a lost answer."""
+    with edit_lock(run_dir):
+        plan = read_json(run_dir / REPLIES_FILE)
+        for reply in plan["replies"]:
+            reply["body"] = texts.get(card_id(reply.get("card")), reply["body"])
+        write_atomic(run_dir / REPLIES_FILE, json.dumps(plan, indent=2) + "\n")
+
+
+def adopt_landed(meta_path, meta, pr, replies, chosen, sent):
+    """Record each earlier post of a chosen card that landed unrecorded."""
+    new = []
+    wanted = {reply["card"] for reply in chosen
+              if not posted_entry(meta["prFeedback"], reply)}
+    for mark in list(sent.marks):
+        if wanted & set(mark["cards"]):
+            try:
+                entry = mark.get("entry") or landed_post(pr, mark, replies)
+            except (ReplyError, ValueError, StopIteration) as exc:
+                raise ReplyError("could not check whether an earlier try posted: %s" % exc) from exc
+            if entry:
+                record(meta_path, meta, {card: dict(entry) for card in mark["cards"]})
+                keep_posted_text(meta_path.parent, mark["texts"])
+                new.append(announce(mark["cards"], entry["url"]))
+        sent.forget(mark["cards"])
+    return new
+
+
+def announce(cards, url):
+    print("posted card %s: %s" % (", ".join(cards), url), flush=True)
+    return ", ".join(cards), url
+
+
 def settle_fixed(meta_path, meta, pr, replies, statuses, only=None, threads=None):
     """👍 the comment of each posted, fixed thread card and resolve its review
     thread, each once. A failure warns and leaves that step for the next run.
@@ -284,7 +397,7 @@ def settle_fixed(meta_path, meta, pr, replies, statuses, only=None, threads=None
     threads = {} if threads is None else threads
     for reply in replies:
         card = reply["card"]
-        entry = (meta["prFeedback"].get("replies") or {}).get(card)
+        entry = posted_entry(meta["prFeedback"], reply)
         if reply["kind"] != "thread" or statuses.get(card) != "fixed" \
                 or not isinstance(entry, dict) \
                 or (only is not None and card != only):
@@ -297,7 +410,7 @@ def settle_fixed(meta_path, meta, pr, replies, statuses, only=None, threads=None
                       % (card, exc), file=sys.stderr)
             else:
                 entry["reacted"] = True
-                write_meta(meta_path, meta, caller="orc-pr-replies", receipt_field="prFeedback")
+                record(meta_path, meta, {card: entry})
         if entry.get("resolved"):
             continue
         try:
@@ -310,7 +423,7 @@ def settle_fixed(meta_path, meta, pr, replies, statuses, only=None, threads=None
                   % (card, exc), file=sys.stderr)
             continue
         entry["resolved"] = True
-        write_meta(meta_path, meta, caller="orc-pr-replies", receipt_field="prFeedback")
+        record(meta_path, meta, {card: entry})
 
 
 def answered_api_path(pr, reply, links):
@@ -343,14 +456,11 @@ def is_zerohands(user):
             and str(user.get("login") or "").lower().startswith("zerohands"))
 
 
-def hold_for_approval(pr, replies, links, posted):
-    """The unposted replies that answer someone other than Zerohands, as
-    {card: who}."""
+def hold_for_approval(pr, replies, links):
+    """Which of these unposted replies answer someone other than Zerohands,
+    as {card: who}."""
     held = {}
     for reply in replies:
-        key = reply["card"] if reply["kind"] == "thread" else REVIEW_KEY
-        if key in posted:
-            continue
         user = answered_author(pr, reply, links)
         if not is_zerohands(user):
             held[reply["card"]] = (user or {}).get("login") or UNKNOWN_AUTHOR
@@ -386,37 +496,36 @@ def post_pr_comment(pr, body):
     return {"id": posted.get("id"), "url": url}
 
 
-def posted_section(replies, posted):
+def posted_section(replies, feedback):
     lines = [POSTED_HEADING, ""]
     for reply in replies:
-        key = reply["card"] if reply["kind"] == "thread" else REVIEW_KEY
-        lines.append("- Card %s: %s" % (reply["card"], posted[key]["url"]))
+        lines.append("- Card %s: %s" % (reply["card"], posted_entry(feedback, reply)["url"]))
     return "\n".join(lines) + "\n"
 
 
-def update_page(run_dir, replies, posted):
+def update_page(run_dir, replies, feedback):
     page = run_dir / PAGE
     if not page.exists():
         return
     text = page.read_text()
     shutil.copyfile(page, run_dir / (PAGE + ".bak-replies"))
     head = text.split("\n" + POSTED_HEADING + "\n", 1)[0].rstrip("\n")
-    write_atomic(page, head + "\n\n" + posted_section(replies, posted))
+    write_atomic(page, head + "\n\n" + posted_section(replies, feedback))
 
 
 @contextlib.contextmanager
-def post_lock(run_dir):
-    with (run_dir / ".pr-replies.lock").open("a+") as handle:
+def post_lock(run_dir, card=None):
+    with contextlib.ExitStack() as stack:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(posting_lock(run_dir, card))
         except BlockingIOError as exc:
             raise ReplyError("replies for this run are already being posted") from exc
         yield
 
 
-def post_replies(run_dir, zerohands_only=False):
+def post_replies(run_dir, zerohands_only=False, card=None):
     meta_path = run_dir / "meta.json"
-    with post_lock(run_dir):
+    with post_lock(run_dir, card):
         meta = Snapshot(read_json(meta_path))
         feedback = meta.get("prFeedback")
         if isinstance(feedback, dict) and feedback.get("repliesPostedAt"):
@@ -425,57 +534,74 @@ def post_replies(run_dir, zerohands_only=False):
                 settle_fixed(meta_path, meta, pr, replies, statuses)
             return [], {}
         pr, replies, links, statuses = load_plan(run_dir, meta)
+        chosen = [reply for reply in replies if card in (None, reply["card"])]
+        if not chosen:
+            raise ReplyError("this round has no reply for card %s" % card)
+        started = meta.get("status")
         meta["prFeedback"].setdefault("replies", {})
+        sent = Sent(run_dir, feedback.get("round"))
+        new = adopt_landed(meta_path, meta, pr, replies, chosen, sent)
         threads = {}
         settle_fixed(meta_path, meta, pr, replies, statuses, threads=threads)
-        posted = meta["prFeedback"]["replies"]
-        held = hold_for_approval(pr, replies, links, posted) if zerohands_only else {}
-        new = []
-        for reply in replies:
-            if reply["kind"] != "thread" or reply["card"] in posted \
-                    or reply["card"] in held:
+
+        def posted(reply):
+            return posted_entry(meta["prFeedback"], reply)
+
+        held = hold_for_approval(pr, [reply for reply in replies if not posted(reply)], links) \
+            if zerohands_only else {}
+        for reply in chosen:
+            if reply["kind"] != "thread" or posted(reply) or reply["card"] in held:
                 continue
-            result = post_thread_reply(pr, reply["commentId"], reply["body"])
-            posted[reply["card"]] = dict(result, postedAt=now())
-            write_meta(meta_path, meta, caller="orc-pr-replies", receipt_field="prFeedback")
-            new.append((reply["card"], result["url"]))
-            settle_fixed(meta_path, meta, pr, replies, statuses, only=reply["card"],
-                         threads=threads)
-            posted = meta["prFeedback"]["replies"]
-        review = [reply for reply in replies if reply["kind"] == "review"]
-        if review and REVIEW_KEY not in posted and review[0]["card"] not in held:
-            result = post_pr_comment(pr, review_comment_body(review))
-            posted[REVIEW_KEY] = dict(result, postedAt=now(),
-                                      cards=[reply["card"] for reply in review])
-            write_meta(meta_path, meta, caller="orc-pr-replies", receipt_field="prFeedback")
-            new.append((", ".join(reply["card"] for reply in review), result["url"]))
-        if held:
+            key = reply["card"]
+            entry = sent.post([reply], reply["body"], functools.partial(
+                post_thread_reply, pr, reply["commentId"], reply["body"]))
+            record(meta_path, meta, {key: entry})
+            sent.forget([key])
+            new.append(announce([key], entry["url"]))
+            settle_fixed(meta_path, meta, pr, replies, statuses, only=key, threads=threads)
+        review = [reply for reply in chosen if reply["kind"] == "review" and not posted(reply)]
+        if review and review[0]["card"] not in held:
+            cards = [reply["card"] for reply in review]
+            body = review_comment_body(review)
+            entry = sent.post(review, body, functools.partial(post_pr_comment, pr, body))
+            # The round's joint comment is recorded once with its cards. One
+            # posted alone, or after an earlier joint one, is recorded by card,
+            # so neither hides the replies still waiting.
+            joint = card is None and not any(reply["kind"] == "review" and posted(reply) for reply in replies)
+            record(meta_path, meta, {REVIEW_KEY: dict(entry, cards=cards)} if joint
+                   else {key: dict(entry) for key in cards})
+            sent.forget(cards)
+            new.append(announce(cards, entry["url"]))
+        if not all(posted(reply) for reply in replies):
             return new, held
+        refresh(meta_path, meta)
         meta["prFeedback"]["repliesPostedAt"] = now()
-        if meta.get("phase") == "done" and meta.get("status") in ("running", "awaiting-gate"):
+        # A run that started working while its last reply posted keeps working.
+        if meta.get("phase") == "done" and meta.get("status") in ("awaiting-gate", started) \
+                and meta.get("status") in ("running", "awaiting-gate"):
             meta["status"] = "complete"
         write_meta(meta_path, meta, caller="orc-pr-replies")
-        update_page(run_dir, replies, meta["prFeedback"]["replies"])
+        update_page(run_dir, replies, meta["prFeedback"])
         return new, held
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="orc-pr-replies")
     parser.add_argument("--run-dir", required=True, type=pathlib.Path)
-    parser.add_argument(
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
         "--zerohands-only", action="store_true",
         help="post the replies to Zerohands and hold the replies to people")
+    which.add_argument("--card", help="post only this card's reply")
     args = parser.parse_args(argv)
     run_dir = args.run_dir.expanduser().resolve()
     try:
-        new, held = post_replies(run_dir, args.zerohands_only)
+        new, held = post_replies(run_dir, args.zerohands_only, args.card)
     except (ReplyError, OSError, RefusedTransition) as exc:
         print("orc-pr-replies: %s" % exc, file=sys.stderr)
         return 1
     if not new and not held:
         print("replies already posted; nothing sent")
-    for cards, url in new:
-        print("posted card %s: %s" % (cards, url))
     for card, who in held.items():
         print("held card %s: reply to %s waits for your approval" % (card, who))
     return 0

@@ -22,6 +22,7 @@ import time
 
 import merge_target
 import project_settings
+from repo_state import git_dirs
 from review_context import HOOK_GIT_ENV
 import run_lifecycle
 import run_relationships
@@ -137,37 +138,6 @@ def run_command_with_timeout(
 
 _DEFAULT_SUBPROCESS_RUN = subprocess.run
 _DEFAULT_RUN_GIT = run_git
-
-
-def git_dirs(repo: str | Path | None) -> tuple[str | None, str | None]:
-    """Return ``(git_dir, common_dir)`` for a repository or linked worktree,
-    without spawning a ``git`` subprocess."""
-    if not repo:
-        return None, None
-    repo_str = os.fspath(repo)
-    marker = os.path.join(repo_str, ".git")
-    try:
-        if os.path.isdir(marker):
-            return marker, marker
-        if not os.path.isfile(marker):
-            return None, None
-        with open(marker, encoding="utf-8", errors="replace") as handle:
-            line = handle.readline().strip()
-        if not line.startswith("gitdir:"):
-            return None, None
-        git_dir = line[len("gitdir:"):].strip()
-        if not os.path.isabs(git_dir):
-            git_dir = os.path.normpath(os.path.join(repo_str, git_dir))
-        common_file = os.path.join(git_dir, "commondir")
-        if os.path.isfile(common_file):
-            with open(common_file, encoding="utf-8", errors="replace") as handle:
-                common = handle.readline().strip()
-            common_dir = common if os.path.isabs(common) else os.path.normpath(os.path.join(git_dir, common))
-        else:
-            common_dir = git_dir
-        return git_dir, common_dir
-    except OSError:
-        return None, None
 
 
 def canonical_repo(path: str | Path | None) -> str | None:
@@ -385,7 +355,37 @@ def both_sides_changed_files(repo: str | Path, ours: str, theirs: str) -> list[s
     return sorted(ours_files & theirs_files)
 
 
-def _clear_generated_conflict(checkout: str | Path, path: str) -> None:
+# The operations that stop on a conflict: the ref that names the commit coming
+# in, and how each goes on once its files are staged. A rebase can set
+# CHERRY_PICK_HEAD too, so it is told first.
+INCOMING_OPERATIONS = (
+    ("MERGE_HEAD", "merge"),
+    ("REBASE_HEAD", "rebase"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+)
+
+
+def _rebasing(checkout: str | Path) -> bool:
+    """Git leaves REBASE_HEAD behind when a rebase ends, but not its folder."""
+    found = run_git(checkout, "rev-parse", "--path-format=absolute",
+                    "--git-path", "rebase-merge", "--git-path", "rebase-apply", readonly=True)
+    return found is not None and found.returncode == 0 and any(map(os.path.isdir, found.stdout.splitlines()))
+
+
+def incoming_operation(checkout: str | Path) -> tuple[str, str] | None:
+    """``(ref, git command)`` of the merge, rebase, cherry-pick or revert that
+    is under way in ``checkout``, or None."""
+    for ref, command in INCOMING_OPERATIONS:
+        if command == "rebase" and not _rebasing(checkout):
+            continue
+        found = run_git(checkout, "rev-parse", "--verify", "--quiet", ref, readonly=True)
+        if found is not None and found.returncode == 0:
+            return ref, command
+    return None
+
+
+def _clear_generated_conflict(checkout: str | Path, path: str, incoming: str = "MERGE_HEAD") -> None:
     """Replace conflict markers in `path` with a clean single-side blob before
     running its generator command, so generators that read the existing file
     never fail on `<<<<<<<` conflict markers."""
@@ -394,7 +394,7 @@ def _clear_generated_conflict(checkout: str | Path, path: str) -> None:
         run_git(checkout, "checkout", "--ours", "--", path)
         run_git(checkout, "add", "--", path)
         return
-    theirs_exists = run_git(checkout, "cat-file", "-e", f"MERGE_HEAD:{path}", readonly=True)
+    theirs_exists = run_git(checkout, "cat-file", "-e", f"{incoming}:{path}", readonly=True)
     if theirs_exists is not None and theirs_exists.returncode == 0:
         run_git(checkout, "checkout", "--theirs", "--", path)
         run_git(checkout, "add", "--", path)
@@ -402,7 +402,29 @@ def _clear_generated_conflict(checkout: str | Path, path: str) -> None:
     run_git(checkout, "rm", "-f", "--ignore-unmatch", "--", path)
 
 
-def _dirty_and_untracked(checkout: str | Path) -> list[str]:
+def _saved_conflicts(checkout: str | Path, paths: list[str]) -> tuple[bytes, dict[str, bytes | None]]:
+    """What ``_restore_conflicts`` needs to put ``paths`` back as Git left them."""
+    entries = subprocess.run(["git", "-C", str(checkout), "ls-files", "-u", "-z", "--", *paths],
+                             env=git_env(), capture_output=True, check=True).stdout
+    files = {path: Path(checkout, path) for path in paths}
+    return entries, {path: file.read_bytes() if file.is_file() else None for path, file in files.items()}
+
+
+def _restore_conflicts(checkout: str | Path, saved: tuple[bytes, dict[str, bytes | None]]) -> None:
+    entries, files = saved
+    cleared = b"".join(b"0 " + b"0" * 40 + b"\t" + os.fsencode(path) + b"\0" for path in files)
+    subprocess.run(["git", "-C", str(checkout), "update-index", "-z", "--index-info"],
+                   input=cleared + entries, env=git_env(), capture_output=True, check=True)
+    for path, content in files.items():
+        file = Path(checkout, path)
+        if content is None:
+            file.unlink(missing_ok=True)
+        else:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+
+
+def dirty_and_untracked(checkout: str | Path) -> list[str]:
     changed: set[str] = set()
     for args in (
         ("diff", "--name-only"),
@@ -480,8 +502,11 @@ def regenerate_in_checkout(
     """Run triggered generated-file commands in `checkout` and stage outputs."""
     if not rules_to_run:
         return True, [], None
-    for path in unmerged_generated:
-        _clear_generated_conflict(checkout, path)
+    if unmerged_generated:
+        operation = incoming_operation(checkout)
+        incoming = operation[0] if operation else "MERGE_HEAD"
+        for path in unmerged_generated:
+            _clear_generated_conflict(checkout, path, incoming)
     run_env = dict(env or git_env())
     shell = run_env.get("SHELL") or "/bin/sh"
 
@@ -538,14 +563,97 @@ def regenerate_in_checkout(
     return True, reported, None
 
 
+def settle_generated_conflicts(checkout: str | Path, config_dir: str | None = None) -> dict:
+    """Settle the generated files a plain Git merge, rebase, cherry-pick or
+    revert stopped on, with the rules the repository declares, and stage them.
+
+    Files written by hand are never touched. While one still conflicts nothing
+    is built, because the generated files come from it. state is ``clean``,
+    ``conflicted`` (with the hand-written ``files``), ``settled`` or ``error``."""
+    rules = repo_generated_rules(checkout, config_dir=config_dir)
+    if not rules:
+        main_repo = canonical_repo(checkout)
+        rules = repo_generated_rules(main_repo, config_dir=config_dir)
+    operation = incoming_operation(checkout)
+    result = {"operation": operation[1] if operation else None}
+    generated, by_hand, triggered = partition_generated_paths(unmerged_paths(checkout), rules)
+    if by_hand:
+        return {**result, "state": "conflicted", "files": by_hand, "regenerableFiles": generated}
+    if not generated:
+        return {**result, "state": "clean"}
+    if not operation:
+        # A squash merge, `cherry-pick -n` or stash leaves no name for the
+        # other side, so a build would drop what that side added.
+        return {**result, "state": "error", "error": "Git does not say which commit these conflicts come from "
+                "(a squash merge, `cherry-pick --no-commit` or a stash), so nothing was changed. "
+                "Use a plain merge, rebase or cherry-pick instead."}
+    saved = _saved_conflicts(checkout, generated)
+    ok, regenerated, error = regenerate_in_checkout(checkout, triggered, generated)
+    if not ok:
+        # Left staged, one side's copy would pass for a settled file next time.
+        _restore_conflicts(checkout, saved)
+        return {**result, "state": "error", "error": error}
+    return {**result, "state": "settled", "regeneratedFiles": regenerated}
+
+
+INTERACTION_SNAPSHOTS = ("base", "A", "B", "A+B")
+
+
+def interaction_verdict(trees: dict, test: dict, cells: list[dict]) -> dict:
+    """Judge two fresh runs of a frozen test with one terminal assertion.
+
+    Compare observations within each snapshot. A passing A can behave differently
+    from a passing base, but neither may change between runs.
+    """
+    incomplete = {"state": "inconclusive", "reason": "Missing or mismatched replay evidence"}
+    if (set(trees) != set(INTERACTION_SNAPSHOTS)
+            or not all(isinstance(t, str) and SHA_RE.fullmatch(t) for t in trees.values())
+            or len(set(trees.values())) != 4 or len(cells) != 8
+            or type(test.get("steps")) is not int or test["steps"] < 1
+            or type(test.get("seed")) is not int
+            or not all(isinstance(test.get(k), str) and test[k] for k in ("digest", "runner", "assertion"))):
+        return incomplete
+
+    seen = set()
+    observations = {}
+    expected = None
+    for cell in cells:
+        name, repeat = cell.get("snapshot"), cell.get("round")
+        if (name not in INTERACTION_SNAPSHOTS or cell.get("tree") != trees[name]
+                or type(repeat) is not int or repeat not in (1, 2) or (name, repeat) in seen
+                or cell.get("test") != test or type(cell.get("assertions")) is not int
+                or cell["assertions"] != 1 or cell.get("status") not in ("pass", "fail")
+                or not cell.get("expected") or not cell.get("actual")):
+            return incomplete
+        seen.add((name, repeat))
+        if expected is None:
+            expected = cell["expected"]
+        if cell["expected"] != expected:
+            return incomplete
+        observation = (cell["status"], cell["actual"])
+        if name in observations and observations[name] != observation:
+            return {"state": "inconclusive", "reason": f"{name} changed between replays"}
+        observations[name] = observation
+
+    failed = [name for name in INTERACTION_SNAPSHOTS if observations[name][0] == "fail"]
+    if failed == ["A+B"]:
+        return {"state": "warning", "reason": "The same assertion failed twice only on A+B"}
+    if failed:
+        return {"state": "non-unique", "reason": "Failure on " + ", ".join(failed)}
+    return {"state": "clear", "reason": "All eight checks passed"}
+
+
 def trial_merge(
     repo: str | Path | None,
     source_head: str | None,
     *,
     target_branch: str | None = None,
+    target_head: str | None = None,
     config_dir: str | None = None,
 ) -> dict:
-    """Non-mutating `git merge-tree` check of `source_head` into `main`."""
+    """Non-mutating `git merge-tree` check of `source_head` into `main`, or
+    into `target_branch`, at its local tip unless `target_head` names another
+    commit, such as origin's."""
     empty = {
         "conflictsWithMain": False,
         "conflictFiles": [],
@@ -558,7 +666,7 @@ def trial_merge(
         return empty
     if target_branch:
         branch = target_branch
-        target_head = ref_sha(real_repo, f"refs/heads/{branch}")
+        target_head = target_head or ref_sha(real_repo, f"refs/heads/{branch}")
     else:
         branch, target_head = default_branch_head(real_repo)
     if not branch:
@@ -682,7 +790,7 @@ def update_meta_base(meta: dict, new_base: str, main_repo: str) -> None:
                 entry["buildBaseCommit"] = new_base
 
 
-def _git_op_in_progress(checkout: str) -> str | None:
+def git_op_in_progress(checkout: str) -> str | None:
     res = run_git(checkout, "rev-parse", "--git-dir", readonly=True)
     if res is None or res.returncode != 0:
         return "git-unavailable"
@@ -732,7 +840,7 @@ def stack_parents(runs_dir: Path, meta: dict, main_repo: str, main_head: str) ->
     return parents
 
 
-def _stack_base_commit(worktree: str, build_base: str, tip: str, branch: str) -> str | None:
+def stack_base_commit(worktree: str, build_base: str, tip: str, branch: str) -> str | None:
     """The base a stacked run takes when it brings in a parent's new commits:
     the parent's tip when the run's base is behind it, else a merge of the two
     made without a checkout (a run stacked on two steps starts from one)."""
@@ -745,6 +853,56 @@ def _stack_base_commit(worktree: str, build_base: str, tip: str, branch: str) ->
                      "-m", f"chore: bring {branch} ({tip[:7]}) into the stack base")
     sha = commit.stdout.strip().lower() if commit is not None and commit.returncode == 0 else ""
     return sha if SHA_RE.fullmatch(sha) else None
+
+
+def _abort_regeneration(checkout: str | Path, paths: list[str]) -> None:
+    """Abort a merge whose generated-file command failed. Git refuses to while
+    a file the command wrote differs from the index, so `paths` go back to
+    HEAD's copy first."""
+    for path in paths:
+        restored = run_git(checkout, "checkout", "HEAD", "--", path)
+        if restored is None or restored.returncode != 0:
+            run_git(checkout, "rm", "-qf", "--ignore-unmatch", "--", path)
+    run_git(checkout, "merge", "--abort")
+
+
+def merge_commit_into_checkout(checkout: str | Path, commit: str, message: str,
+                               shared_files: list[str], rules: list[dict]) -> dict:
+    """Merge `commit` into a clean checkout as one merge commit, running the
+    project's generated-file commands for the `shared_files` both sides
+    changed. state is ``merged`` (with its `head`), ``conflicted``, which
+    leaves the merge open for the caller to hand over or abort, or ``error``,
+    which leaves the checkout as it was."""
+    result = run_git(checkout, "merge", "--no-ff", "--no-commit", commit)
+    if result is None:
+        run_git(checkout, "merge", "--abort")
+        return {"state": "error", "error": "git merge could not run"}
+    unmerged_gen, unmerged_code, triggered = partition_generated_paths(unmerged_paths(checkout), rules)
+    if unmerged_code:
+        return {"state": "conflicted", "files": unmerged_code, "regenerableFiles": unmerged_gen}
+    if result.returncode != 0 and not unmerged_gen:
+        # Untracked file collisions fail git merge before writing MERGE_HEAD or unmerged entries.
+        run_git(checkout, "merge", "--abort")
+        return {"state": "error", "error": (result.stderr or result.stdout).strip()}
+    both_gen, _both_code, both_rules = partition_generated_paths(shared_files, rules)
+    triggered += [rule for rule in both_rules if rule not in triggered]
+    regenerated: list[str] = []
+    if triggered:
+        ok, regenerated, error = regenerate_in_checkout(
+            checkout, triggered, unmerged_gen, matched_paths=both_gen + unmerged_gen)
+        if not ok:
+            _abort_regeneration(checkout, both_gen + unmerged_gen)
+            return {"state": "error", "error": error}
+    committed = run_git(checkout, "commit", "-m", message, "--no-verify")
+    if committed is None or committed.returncode != 0:
+        # Merging into an identical tree rejects plain commit without --allow-empty,
+        # which is still needed so the merged commit becomes an ancestor of HEAD.
+        committed = run_git(checkout, "commit", "--allow-empty", "-m", message, "--no-verify")
+    if committed is None or committed.returncode != 0:
+        detail = (committed.stderr or committed.stdout).strip() if committed else "git commit failed"
+        run_git(checkout, "merge", "--abort")
+        return {"state": "error", "error": detail}
+    return {"state": "merged", "head": ref_sha(checkout, "HEAD"), "regeneratedFiles": regenerated}
 
 
 def sync_worktree_with_main(
@@ -768,10 +926,15 @@ def sync_worktree_with_main(
         meta = _read_json_dict(meta_path)
         if not meta:
             return {"state": "skipped", "reason": "run metadata unavailable"}
+        if run_lifecycle.continuation_locked(meta):
+            return {"state": "skipped", "reason": "linked build transfer"}
         # At local Ship review the merge moves the branch past the review's
-        # proof, and orc-ui then has the session re-verify (ship_reverify).
+        # proof, and orc-ui then has the session re-verify (ship_reverify). A
+        # run held for more work there (bin/orc-ship-hold) reopens it itself.
         in_build = meta.get("phase") == "build" and meta.get("status") in ("running", "escalated")
-        at_review = meta.get("phase") == "ship-review" and meta.get("status") == "awaiting-gate"
+        at_review = meta.get("phase") == "ship-review" and (
+            meta.get("status") == "awaiting-gate"
+            or meta.get("status") == "escalated" and isinstance(meta.get("shipHold"), dict))
         # A conflicted Merge to main is cleared by taking main in here; the
         # helper then retires the conflict (bin/orc-merge-main --clear-conflict).
         held_by_conflict = (meta.get("phase") in run_lifecycle.SHIP_GATE_PHASES
@@ -801,7 +964,7 @@ def sync_worktree_with_main(
         if not main_branch or not main_head or not worktree_head or not (isinstance(build_base, str) and SHA_RE.fullmatch(build_base)):
             return {"state": "skipped", "reason": "git heads unavailable"}
 
-        git_op = _git_op_in_progress(worktree)
+        git_op = git_op_in_progress(worktree)
         if git_op == "index-locked":
             return {"state": "busy", "reason": "git index is locked"}
         if git_op == "merge-in-progress":
@@ -874,7 +1037,7 @@ def sync_worktree_with_main(
                 moved = next((parent for parent in parents
                               if not parent["landed"] and parent["tip"]
                               and not is_ancestor(worktree, parent["tip"], worktree_head)), None)
-                stack_base = moved and _stack_base_commit(
+                stack_base = moved and stack_base_commit(
                     worktree, build_base, moved["tip"], moved["branch"])
                 if not stack_base:
                     return {"state": "waiting-parent-branch", "base": build_base, "mainHead": main_head}
@@ -902,7 +1065,7 @@ def sync_worktree_with_main(
         run_changed = {line for line in (run_changed_res.stdout.splitlines() if run_changed_res and run_changed_res.returncode == 0 else []) if line}
         shared_files = sorted(main_changed & run_changed)
 
-        dirty = set(_dirty_and_untracked(worktree))
+        dirty = set(dirty_and_untracked(worktree))
         dirty_overlap = sorted(dirty & main_changed)
         if dirty_overlap:
             return {
@@ -933,49 +1096,16 @@ def sync_worktree_with_main(
                 "regeneratedFiles": [],
             }
 
-        merge_res = run_git(worktree, "merge", "--no-ff", "--no-commit", new_base)
-        unmerged = unmerged_paths(worktree)
         rules = repo_generated_rules(main_repo, config_dir=config_dir)
-        unmerged_gen, unmerged_code, unmerged_rules = partition_generated_paths(unmerged, rules)
-        both_gen, _both_code, both_rules = partition_generated_paths(shared_files, rules)
-        triggered_rules = list(unmerged_rules)
-        for rule in both_rules:
-            if rule not in triggered_rules:
-                triggered_rules.append(rule)
-
-        if merge_res is None:
-            run_git(worktree, "merge", "--abort")
-            return {"state": "error", "error": "git merge could not run"}
-
-        if merge_res.returncode != 0 and not unmerged:
-            # Untracked file collisions fail git merge before writing MERGE_HEAD or unmerged entries.
-            run_git(worktree, "merge", "--abort")
-            detail = (merge_res.stderr or merge_res.stdout).strip()
-            return {"state": "error", "error": detail}
-
-        if not unmerged_code:
-            regenerated: list[str] = []
-            if triggered_rules:
-                ok, regenerated, err = regenerate_in_checkout(
-                    worktree, triggered_rules, unmerged_gen, matched_paths=both_gen + unmerged_gen
-                )
-                if not ok:
-                    run_git(worktree, "merge", "--abort")
-                    return {"state": "error", "error": err}
-            msg = f"chore: merge {target_branch} ({target_head[:7]}) into {branch}"
-            commit_res = run_git(worktree, "commit", "-m", msg, "--no-verify")
-            if commit_res is None or commit_res.returncode != 0:
-                # Merging main into an identical tree rejects plain commit without --allow-empty,
-                # which is still needed so main_head becomes an ancestor of HEAD.
-                commit_res = run_git(worktree, "commit", "--allow-empty", "-m", msg, "--no-verify")
-            if commit_res is None or commit_res.returncode != 0:
-                detail = (commit_res.stderr or commit_res.stdout).strip() if commit_res else "git commit failed"
-                run_git(worktree, "merge", "--abort")
-                return {"state": "error", "error": detail}
-            new_head = ref_sha(worktree, "HEAD") or worktree_head
+        merged = merge_commit_into_checkout(
+            worktree, new_base, f"chore: merge {target_branch} ({target_head[:7]}) into {branch}",
+            shared_files, rules)
+        if merged["state"] == "error":
+            return merged
+        if merged["state"] == "merged":
             update_meta_base(meta, new_base, main_repo)
             run_lifecycle.write_meta(meta_path, meta, caller="sync worktree")
-            non_gen_shared = [f for f in shared_files if f not in set(both_gen)]
+            both_gen = set(partition_generated_paths(shared_files, rules)[0])
             return {
                 "state": "synced",
                 "fastForward": False,
@@ -983,10 +1113,11 @@ def sync_worktree_with_main(
                 "oldBase": old_base,
                 "newBase": new_base,
                 "oldHead": old_head,
-                "head": new_head,
-                "sharedFiles": non_gen_shared,
-                "regeneratedFiles": regenerated,
+                "head": merged["head"],
+                "sharedFiles": [f for f in shared_files if f not in both_gen],
+                "regeneratedFiles": merged["regeneratedFiles"],
             }
+        unmerged_code, unmerged_gen = merged["files"], merged["regenerableFiles"]
 
         if not leave_conflicts:
             run_git(worktree, "merge", "--abort")

@@ -1,3 +1,5 @@
+import { takeover } from './qa-takeover.js';
+
 export const outcomes = {
   reproduced: ['Reproduced', 'red'],
   'not-reproduced': ['Not reproduced', 'green'],
@@ -94,19 +96,48 @@ function timeline(element, films) {
   return pause;
 }
 
-export function playback({ tabs, qaPost, esc, compare, announce }) {
+export function playback({ tabs, qaPost, esc, compare, announce, onSaved }) {
+  function leave(tab = tabs.get('comparison')) {
+    tab?.pause?.();
+    if (!tab?.stop) return;
+    tab.stop();
+    tab.stop = null;
+    tab.film.hidden = false;
+  }
+
+  function start(tab, scenario, demo, historical) {
+    leave(tab);
+    tab.returnTo = demo ? 'demo' : 'comparison';
+    tab.film.hidden = true;
+    tab.element.scrollTop = 0;
+    tab.stop = takeover({ element: tab.element, scenario, demo, historical, qaPost, announce, onSaved,
+      onBack() {
+        leave(tab);
+        (tab.film.querySelector('[data-takeover]') || tab.button).focus();
+      },
+    });
+  }
+
   function open(id, data) {
     const element = document.createElement('section');
     element.className = 'qa-playback';
     element.setAttribute('role', 'tabpanel');
     let tab;
     tab = tabs.openCustom({ id, label: id === 'comparison' ? 'Comparison' : 'Main recording',
-      element, dispose: () => tab.pause?.() });
+      element, dispose: () => leave(tab) });
+    if (!tab.film) {
+      tab.film = document.createElement('div');
+      tab.element.append(tab.film);
+      tab.leave = () => leave(tab);
+    }
+    leave(tab);
+    tab.returnTo = 'comparison';
     tab.button.id = 'qa-tab-' + id;
     tab.element.setAttribute('aria-labelledby', tab.button.id);
     tab.button.focus();
     update(id, data);
     if (matchMedia('(max-width: 899px)').matches) tab.button.scrollIntoView({ block: 'start' });
+    return tab;
   }
 
   function update(id, data) {
@@ -114,24 +145,30 @@ export function playback({ tabs, qaPost, esc, compare, announce }) {
     if (!tab || data.preparing) return;
     const pair = id === 'comparison';
     if (!pair && !data.recording) return tabs.close(id);
-    const { element } = tab;
+    const element = tab.film;
     const result = pair ? data.comparison : { recording: data.recording,
       sides: [{ branch: 'main', commit: data.commit, verdict: data.verdict, observed: data.observed }] };
     const pending = pair && data.comparing;
-    const key = JSON.stringify([pending, result?.recording?.id, result?.sides, data.active, data.comparisonError]);
+    const key = JSON.stringify([pending, result?.recording?.id, result?.sides, result?.takeover,
+      result?.historical, data.active, data.finished, data.comparisonError]);
     if (tab.key === key) return;
     tab.key = key;
-    tab.pause?.();
-    if (pending || !result || (pair && data.comparisonError)) {
+    leave(tab);
+    tab.pause = null;
+    if (pending || !result || (pair && data.comparisonError && !result.takeover)) {
       element.innerHTML = `<p role="status">${pending ? 'Recording main and ' + esc(pending) + '…'
         : esc(data.comparisonError || 'The recording is unavailable.')}</p>`;
       return;
     }
     const { sides, recording } = result;
-    const headline = summary(sides, data);
+    const headline = data.comparisonError && result.takeover ? 'Last successful recording. The new comparison was blocked.'
+      : result.historical ? 'Historical example' : summary(sides, data);
     element.innerHTML = `<header><div><h2>${esc(data.trigger)}</h2>
       <p>${esc(headline)}</p></div>
-      ${pair && data.active ? '<button type="button" class="qa-btn">Compare again</button>' : ''}</header>
+      <div class="qa-pair-buttons">
+        ${result.takeover ? '<button type="button" class="qa-btn primary" tabindex="0" data-takeover>Take over</button>' : ''}
+        ${pair && data.paired && data.active && !result.historical ? '<button type="button" class="qa-btn" tabindex="0" data-again>Compare again</button>' : ''}
+      </div></header>
       <div class="qa-cols">${sides.map(side => {
         const [label, color] = outcomes[side.verdict] || outcomes.blocked;
         return `<section class="qa-col" aria-label="${esc(side.branch)} recording">
@@ -148,7 +185,9 @@ export function playback({ tabs, qaPost, esc, compare, announce }) {
       </div>
       <p class="qa-playback-status" role="status"></p>
       ${notices(data.notices, esc)}`;
-    const again = element.querySelector('header button');
+    const take = element.querySelector('[data-takeover]');
+    if (take) take.onclick = () => start(tab, result.takeover, false, result.historical);
+    const again = element.querySelector('[data-again]');
     if (again) again.onclick = () => compare(sides[1].branch);
     if (headline) announce(headline);
     if (!recording) return;
@@ -159,9 +198,14 @@ export function playback({ tabs, qaPost, esc, compare, announce }) {
       tab.pause = timeline(element, films);
       status.textContent = '';
     }).catch(() => {
-      status.textContent = 'Orc couldn’t load this recording. Run the check again.';
+      status.textContent = 'This recording is unavailable. Reopen QA to refresh the saved recording.';
     });
   }
 
-  return { open, update };
+  function launch(data, demo = false) {
+    const tab = open('comparison', data);
+    start(tab, demo ? data.savedDemo : data.comparison.takeover, demo, data.comparison?.historical);
+  }
+
+  return { open, update, launch, leave };
 }

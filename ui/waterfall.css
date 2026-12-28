@@ -1,4 +1,4 @@
-/* Run Control's waterfall: a run's turns and steps on one axis of working
+/* Run settings' waterfall: a run's turns and steps on one axis of working
    time. Every colour is a theme token. A bar's hue says what kind of work it
    was, never how it went, so green, yellow and red stay out of it; orange
    keeps its one meaning, time spent waiting on the reader.
@@ -16,40 +16,73 @@
   --wf-explore: color-mix(in srgb, var(--cyan) 70%, var(--panel));
   --wf-edit: color-mix(in srgb, var(--accent) 35%, var(--heading));
   --wf-run: var(--purple);
-  --wf-agent: repeating-linear-gradient(135deg, var(--heading) 0 1.5px, transparent 1.5px 5px);
+  --wf-agent: var(--muted-strong);
+  --wf-hatch: repeating-linear-gradient(135deg, var(--heading) 0 1.5px, transparent 1.5px 5px);
   --wf-ask: var(--orange);
   --wf-line: color-mix(in srgb, var(--border) 42%, transparent);
   --wf-wait: color-mix(in srgb, var(--border) 24%, transparent);
   container: wf / inline-size;
   min-width: 0;
 }
-.wf-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 22px; }
-.wf-sub { margin: 0; color: var(--muted-strong); font-size: 12.5px; line-height: 1.45; text-wrap: pretty; }
-.wf [data-wf-status]:empty { display: none; }
+.wf-totals { padding-top: 8px; display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; color: var(--muted-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
+.wf-totals b { margin-right: 2px; color: var(--heading); font-size: 18px; font-weight: 700; line-height: 1.3; }
 
-.wf-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0; padding: 0; list-style: none; }
-.control-center .wf-legend-item {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 9px; border-color: transparent; border-radius: 999px;
-  background: none; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums;
+/* Align the pads, not the labels: the time spent on each activity lifts its
+   label above the floor. The whole column is a single keyboard target. */
+.wf-legend {
+  position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 0; margin-top: 14px; padding: 12px 4px 7px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--orc-radius-sm, 8px);
 }
-.control-center .wf-legend-item:not(:disabled):hover { border-color: var(--border); background: var(--button-hover); color: var(--heading); }
-.control-center .wf-legend-item[aria-pressed="true"] { border-color: var(--control-border); background: var(--chip); color: var(--heading); }
-.wf-legend-share { color: var(--muted-strong); }
+.wf-floor { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; pointer-events: none; }
+#wf-tiles path { fill: none; stroke: color-mix(in srgb, var(--heading) 6%, var(--panel)); }
+#wf-hatch path { stroke: var(--heading); stroke-width: 1.6; }
+.control-center button.wf-legend-item {
+  display: flex; flex: 1 1 0; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px;
+  min-width: min-content; max-width: 190px; padding: 0 2px; border: 0; color: var(--heading);
+}
+.control-center button.wf-legend-item, .control-center button.wf-legend-item:not(:disabled):hover { background: none; }
+.control-center button.wf-legend-item::before { content: none; }
+.control-center button.wf-legend-item:disabled { opacity: 1; cursor: default; }
+.wf-tag {
+  padding: 3px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+  font-size: 12px; font-weight: 600; line-height: 1.35; white-space: nowrap;
+}
+.wf-tag small { display: block; color: var(--muted-strong); font-size: 11px; font-weight: 450; font-variant-numeric: tabular-nums; }
+.wf-legend-item:not(:disabled):hover .wf-tag { border-color: var(--accent); }
+.wf-legend-item[aria-pressed="true"] .wf-tag { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--bg)); }
+.wf-stack { width: 96px; width: clamp(44px, 15cqw, 96px); height: auto; overflow: visible; }
+.wf-pad { fill: color-mix(in srgb, var(--wf-color) 12%, var(--panel)); }
+.wf-block {
+  --tint: color-mix(in srgb, var(--wf-color) 87%, var(--heading));
+  stroke: color-mix(in srgb, var(--tint) 66%, var(--panel)); stroke-width: 1.15; stroke-linejoin: round;
+}
+.wf-left { fill: color-mix(in srgb, var(--tint) 39%, var(--panel)); }
+.wf-right { fill: color-mix(in srgb, var(--tint) 24%, var(--panel)); }
+.wf-roof { fill: color-mix(in srgb, var(--tint) 54%, var(--panel)); }
+.wf-lamp { fill: var(--tint); stroke: none; }
+.wf-legend:has([aria-pressed="true"]) [aria-pressed="false"] .wf-stack { opacity: .5; }
+.wf-legend-item[aria-pressed="true"] .wf-pad { stroke: var(--accent); }
+.wf-legend-item[aria-pressed="true"] .wf-lamp { fill: var(--heading); stroke: var(--heading); stroke-opacity: .3; stroke-width: 5; }
+@media (prefers-reduced-motion: no-preference) {
+  .wf-legend-item[data-moved][aria-pressed="true"] .wf-block { animation: wf-drop .52s cubic-bezier(.22, 1, .36, 1); }
+  .wf-legend-item[data-moved][aria-pressed="false"] .wf-block { animation: wf-lift .52s cubic-bezier(.22, 1, .36, 1); }
+}
+@keyframes wf-drop { from { transform: translateY(-8px); opacity: .35; } }
+@keyframes wf-lift { 40% { transform: translateY(-6px); opacity: .6; } }
+
 .wf-key { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 4px; background: var(--wf-think); }
 .wf [data-a="think"] { background: var(--wf-think); }
 .wf [data-a="explore"] { background: var(--wf-explore); }
 .wf [data-a="edit"] { background: var(--wf-edit); }
 .wf [data-a="run"] { background: var(--wf-run); }
-.wf [data-a="agent"] { background: var(--wf-agent); }
+.wf [data-a="agent"] { background: var(--wf-hatch); }
 .wf [data-a="ask"] { background: var(--wf-ask); }
 
-.wf-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 4px; }
-.wf-kpis .kpi { border: 1px solid color-mix(in srgb, var(--cp-edge, var(--border)) 75%, transparent); border-radius: var(--orc-radius-sm, 8px); padding: 10px 13px 9px; background: var(--cp-well, var(--bg)); }
-.wf-kpis .kpi-label { color: var(--muted-strong); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
-.wf-kpis .kpi-value { margin-top: 3px; color: var(--heading); font-size: 21px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.wf-kpis .kpi-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--muted-strong); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-
-.wf-crew { margin-top: 14px; font-size: 12.5px; }
+.wf > .settings-fold { margin-top: 10px; border-top: 1px solid color-mix(in srgb, var(--cp-edge) 65%, transparent); }
+.wf-crew { margin-inline: -8px; font-size: 12.5px; }
+.wf-crew .wf-row { --wf-columns: minmax(0, 1fr) 76px 68px 78px; }
+.wf-crew + .control-help { padding-top: 8px; }
+.wf-crew ~ .control-help { font-variant-numeric: tabular-nums; }
 .wf-crew-row { min-height: 42px; color: var(--text); transition: background-color .16s ease; }
 .wf-crew-row[data-wf-crew] { cursor: var(--orc-cursor-pointer, pointer); }
 .wf-crew-row[data-wf-crew]:hover { background: color-mix(in srgb, var(--heading) 6%, transparent); }
@@ -63,15 +96,10 @@
 .wf-crew-mark { flex: none; width: 9px; height: 9px; border: 2px solid var(--heading); border-radius: 50%; }
 .wf-crew-mark[data-kind="main"] { background: var(--heading); }
 .wf-crew-mark[data-kind="worker"] { border-radius: 2px; }
-.wf-crew-share { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.wf-header .wf-crew-share { display: block; }
-.wf-meter { flex: 1; height: 6px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--border) 46%, transparent); }
-.wf-meter span { display: block; min-width: 2px; height: 100%; border-radius: 4px; background: color-mix(in srgb, var(--heading) 62%, var(--panel)); }
-.wf-crew-percent { flex: none; min-width: 34px; color: var(--muted-strong); text-align: right; font-variant-numeric: tabular-nums; }
 .wf-crew-row .wf-num { color: var(--heading); }
 
-.wf-chart { position: relative; margin-top: 14px; font-size: 12.5px; }
-.wf-row { --wf-columns: minmax(190px, 30%) minmax(0, 1fr) 76px 68px 78px; display: grid; grid-template-columns: var(--wf-columns); align-items: center; column-gap: 12px; min-height: 30px; padding: 0 8px; border-radius: 6px; }
+.wf-chart { position: relative; margin: 8px -8px 0; font-size: 12.5px; }
+.wf-row { --wf-columns: minmax(190px, 30%) minmax(0, 1fr) 76px 78px; display: grid; grid-template-columns: var(--wf-columns); align-items: center; column-gap: 12px; min-height: 30px; padding: 0 8px; border-radius: 6px; }
 .wf-header { min-height: 26px; color: var(--muted-strong); font-size: 11px; font-weight: 600; border-bottom: 1px solid var(--wf-line); border-radius: 0; }
 .wf-axis { position: relative; align-self: stretch; }
 .wf-tick { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -84,14 +112,13 @@
 .wf-row[data-key]:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .wf-row[data-key]:focus:not(:focus-visible) { outline: none; }
 /* Pointing at one row sets it apart: the rest step back. */
-.wf-chart[data-active] .wf-row[data-key]:not([data-on]), .wf-chart[data-active] .wf-idle { opacity: .42; }
+.wf-chart[data-active] .wf-row[data-key]:not([data-on]) { opacity: .42; }
 /* Picking one of the crew keeps its rows and steps the others back, and
    pointing at a row does not bring them forward again. */
 .wf-chart .wf-row[data-key][data-out]:not([data-on]) { opacity: .3; }
 
 .wf-label { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .wf-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wf-turn { margin-top: 2px; }
 .wf-turn .wf-text { color: var(--heading); font-weight: 600; }
 .wf-turn .wf-num { color: var(--heading); font-weight: 600; }
 .wf-step .wf-label, .wf-agent .wf-label { padding-left: 39px; }
@@ -118,15 +145,15 @@
 .wf-bar { position: absolute; top: 50%; height: 12px; min-width: 3px; margin-top: -6px; overflow: hidden; border-radius: 4px; background: var(--wf-think); }
 .wf-turn .wf-bar { height: 18px; margin-top: -9px; border-radius: 4px; }
 .wf-seg { position: absolute; top: 0; bottom: 0; min-width: 1px; transition: opacity .16s ease; }
-.wf-bar-agent { border: 1.5px solid var(--heading); background: var(--wf-agent); }
+.wf-bar-agent { border: 1.5px solid var(--heading); background: var(--wf-hatch); }
 .wf-chart[data-activity="think"] .wf-seg:not([data-a="think"]),
 .wf-chart[data-activity="explore"] .wf-seg:not([data-a="explore"]),
 .wf-chart[data-activity="edit"] .wf-seg:not([data-a="edit"]),
 .wf-chart[data-activity="run"] .wf-seg:not([data-a="run"]),
 .wf-chart[data-activity="agent"] .wf-seg:not([data-a="agent"]),
-.wf-chart[data-activity="ask"] .wf-seg:not([data-a="ask"]) { opacity: .1; }
+.wf-chart[data-activity="ask"] .wf-seg:not([data-a="ask"]),
+.wf-chart[data-activity]:not([data-activity="agent"]) .wf-bar-agent { opacity: .1; }
 .wf-chart[data-activity] .wf-bar:not(.wf-bar-agent) { background: color-mix(in srgb, var(--wf-think) 18%, transparent); }
-.wf-chart[data-activity="think"] .wf-bar:not(.wf-bar-agent) { background: var(--wf-think); }
 
 /* A working run's newest bar breathes; state, not decoration. */
 .wf-row[data-live] .wf-bar { animation: wf-live 1.6s ease-in-out infinite; }
@@ -135,9 +162,6 @@
 .wf-chart[data-enter] .wf-bar { transform-origin: left center; animation: wf-grow .52s cubic-bezier(.22, 1, .36, 1) both; animation-delay: calc(var(--i) * 26ms); }
 .wf-chart[data-enter] .wf-row[data-live] .wf-bar { animation: wf-grow .52s cubic-bezier(.22, 1, .36, 1) both, wf-live 1.6s ease-in-out .6s infinite; animation-delay: calc(var(--i) * 26ms), .6s; }
 @keyframes wf-grow { from { transform: scaleX(0); opacity: 0; } }
-
-.wf-idle { display: flex; align-items: center; gap: 10px; margin: 5px 8px 1px; color: var(--muted-strong); font-size: 11px; transition: opacity .16s ease; }
-.wf-idle::before, .wf-idle::after { content: ''; flex: 1; border-top: 1px dashed var(--wf-line); }
 
 .wf-card {
   position: absolute; z-index: var(--z-tooltip); width: min(380px, 100%); padding: 12px 14px; pointer-events: none;
@@ -164,25 +188,19 @@
 
 /* Sized by the room the chart has, not the window: the side panel can take
    half of a wide screen. */
-@container wf (max-width: 880px) {
-  .wf-row { --wf-columns: minmax(170px, 32%) minmax(0, 1fr) 72px 74px; }
-  .wf-col-tokens { display: none; }
-}
-@container wf (max-width: 700px) {
-  .wf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @container wf (max-width: 600px) {
-  /* Four full tiles would push the chart off a phone's first screen. */
-  .wf-kpis { gap: 8px; }
-  .wf-kpis .kpi { padding: 8px 11px 7px; }
-  .wf-kpis .kpi-value { margin-top: 1px; font-size: 17px; }
-  .wf-kpis .kpi-foot { display: none; }
+  .wf-totals { column-gap: 12px; font-size: 12px; }
+  .wf-totals b { margin-right: 0; font-size: 16px; }
+  .wf-duration { display: none; }
+  .wf-tag { padding-inline: 4px; font-size: 11px; }
   /* The bar takes its own line under the label, so both keep their width. */
-  .wf-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 4px 6px; }
+  .wf-chart .wf-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 4px 6px; }
   .wf-row[data-key] { min-height: 44px; }
-  .wf-track, .wf-header .wf-axis, .wf-crew-row .wf-crew-share { grid-column: 1 / -1; grid-row: 2; min-height: 18px; }
-  /* Out of sight, still a column header: each row keeps its share cell. */
-  .wf-header .wf-crew-share { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wf-track, .wf-header .wf-axis { grid-column: 1 / -1; grid-row: 2; min-height: 18px; }
+  .wf-crew .wf-row { --wf-columns: minmax(0, 1fr) 62px 52px 58px; column-gap: 8px; }
   .wf-step .wf-label, .wf-agent .wf-label { padding-left: 18px; }
   .wf-card { width: 100%; }
+}
+@container wf (max-width: 420px) {
+  .wf-legend:has(button:nth-of-type(6)) .wf-legend-item { flex-basis: 30%; }
 }
