@@ -1,5 +1,6 @@
 import { apiJson } from './qa-director-player.js';
-import { mediaSource, outdated, pullPictures, slidePicture, walkthroughSlides } from './qa-launch.js';
+import { bindStalePictures, STALE_PICTURES, staleReason } from './walkthrough-stale.js';
+import { mediaSource, pullPictures, slidePicture, walkthroughSlides } from './qa-launch.js';
 import { recording } from './qa-tab.js';
 import { bindWalkthroughChat } from './qa-walkthrough-chat.js';
 import { SLIDER_BUTTON, chooseSlider, mountSlide, sliderChosen, slideSteps } from './picture-slide.js';
@@ -14,7 +15,7 @@ export function openWalkthrough(run, trigger) {
   dialog.className = 'run-qa qa-tour';
   dialog.setAttribute('aria-label', 'Walkthrough');
   dialog.innerHTML = `<header>
-      <h2 tabindex="-1" aria-live="polite">Loading walkthrough…</h2><span class="tour-stale" hidden>Outdated</span>${SLIDER_BUTTON}
+      <h2 tabindex="-1" aria-live="polite">Loading walkthrough…</h2>${STALE_PICTURES}${SLIDER_BUTTON}
       <button data-discuss aria-expanded="false" aria-controls="tour-chat" hidden>Comment</button>
       <button data-close aria-label="Close"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M5 15L15 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></header>
     <div class="tour-body"><section class="stage"><div class="proof"></div></section>
@@ -25,6 +26,7 @@ export function openWalkthrough(run, trigger) {
   const get = selector => dialog.querySelector(selector);
   const proof = get('.proof'), toggle = get('.slide-compare');
   const stage = get('.stage');
+  const warning = bindStalePictures(dialog, run.id);
   const isBackdrop = target => target === dialog || target === stage || target === proof;
   let outsidePress = null;
   toggle.setAttribute('aria-pressed', String(compare));
@@ -44,7 +46,7 @@ export function openWalkthrough(run, trigger) {
     index = next;
     const slide = slides[index], { title, pair, file, clip } = slide;
     get('h2').textContent = title;
-    get('.tour-stale').hidden = !pair || !outdated(run, pair);
+    warning.show(staleReason(run, pair));
     toggle.hidden = !pair?.before || !pair.after;
     if (clip) proof.innerHTML = recording(run, clip);
     else {
@@ -138,6 +140,7 @@ export function openWalkthrough(run, trigger) {
     else if (button.matches('[data-discuss]')) slider?.stop();
   };
   dialog.onclose = () => {
+    warning.destroy();
     slider?.destroy();
     dialog.remove();
     document.dispatchEvent(new CustomEvent('orc:walkthrough-closed', { detail: {

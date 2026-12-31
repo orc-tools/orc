@@ -2,9 +2,9 @@
 // neon around every block has the colour of what its run is doing. In the
 // middle the band plays before a sun that never quite goes down.
 import { bot, cleaner, keytar, orc } from './cast.js';
-import { cassette, keys, meter } from './gear.js';
+import { cassette, keys, meter, speaker } from './gear.js';
 import { halls, plan } from './halls.js';
-import { band, both, flat, FRONT, lines, spot, STREET, sun, tube, TURN } from './neon.js';
+import { band, both, flat, forecourt, FRONT, lines, record, spot, STREET, sun, tube, TURN } from './neon.js';
 import { bunting, flag, rim, ruin, signal, site, tower, works } from './states.js';
 import { arcade, bike, car, pickup } from './street.js';
 import { palm, wild } from './wild.js';
@@ -54,9 +54,30 @@ function cityBlock(kit, { wild: empty }) {
   if (empty) kit.mesh('back.0', edge, [0, 0.014, 0], { lit: 'bluish.0' });
 }
 
+function hall(kit, { level, busy, state }, miniature = false) {
+  // Townlet seeds the hall by run, but the ground by map position. Pick the whole
+  // venue here, before the level, crew or state can change the stream of choices.
+  const family = kit.pick(halls);
+  const [build, sketch] = miniature ? family[0] : kit.pick(family);
+  const tint = miniature ? 'pink' : kit.pick(['cyan', 'pink', 'disc.2', 'violet']);
+  const side = kit.pick([-1, 1]);
+  if (state === 'planning') plan(kit, drawing => sketch(drawing, side));
+  else {
+    build(kit, level, busy, tint, side);
+    rim(kit, state);
+    kit.shade([5.2, 5.2], [0.2, 0.02, 0.2], 0.4);
+    if (busy) {
+      kit.light(tint, 4.4, [0.4, 1, 2.8], { strength: 0.42, day: 0 });
+      kit.light('violet', 4.4, [2.8, 1, 0.4], { strength: 0.5, day: 0 });
+    }
+  }
+  if (!miniature) forecourt(kit, tint, busy);
+}
+
 export const agents = {
   underlay: streets,
   ground: cityBlock,
+  hall: (kit, place) => hall(kit, place, true),
   scale: 1.16,
   monument: 1.07,
   backdrop: time => `var(--synthwave-art-sun-${time}) center 8% / 24% auto no-repeat, var(--synthwave-art-stars-near)`,
@@ -74,12 +95,12 @@ export default {
   light: { from: [-0.5, 0.7, 0.56] },
   look: { clouds: 0, haze: 0.9 },
   day: {
-    ground: '#ecd6f4', seam: '#dcbcea', floor: '#f3dff5', hill: '#e6c8f1', side: '#a257c2', off: '#b77fd0',
-    water: '#f1dbf5', shallow: '#f1dbf5', deep: '#e9cbf0', foam: '#ffffff', haze: '#fbd9dc',
-    road: '#472a7c', lane: '#ffd23f', kerb: '#d63fae',
-    across: ['#e48bcb', '#e9a9d8', '#edc4e6'], back: ['#86cdd6', '#a9d6e2', '#cbdcee'],
+    ground: '#ffe2ee', seam: '#e6c7ed', floor: '#e3e0ff', hill: ['#eabbee', '#b4cafa'], side: '#834abe', off: '#b77fd0',
+    water: '#f6dff2', shallow: '#f6dff2', deep: '#dabdf6', foam: '#ffffff', haze: '#ffdcbd',
+    road: '#382368', lane: '#ffbb68', kerb: '#d63fae',
+    across: ['#d08edf', '#e9a9d8', '#edc4e6'], back: ['#72ccdc', '#a9d6e2', '#cbdcee'],
     // The same lines at night, which only shine a little.
-    pinkish: ['#7c2c86', '#5a2273', '#3a175a'], bluish: ['#1f6488', '#1b4a72', '#182f58'],
+    pinkish: ['#742677', '#58216e', '#381757'], bluish: ['#245783', '#194367', '#182f58'],
     leaf: ['#5a2c90', '#6c3aa4', '#4e2482'], trunk: '#6a3a92', rib: ['#d0489f', '#8f5cf0', '#d0489f', '#2fa9b8'], marble: '#fff6fd', pool: '#4fd0de', deepend: '#1b5a8c',
     wall: ['#f6e6fb', '#ffd9ea', '#dccbff', '#ffe5d2'], roof: ['#ff5fa8', '#8f5cf0', '#ff9a5c', '#d44bd0'], accent: '#e0218a',
     case: ['#8f6fdc', '#b06be0', '#6f7be8', '#c86cc6'], dark: '#2a1452', jet: '#1a0b3d', glass: '#8e7bd0', metal: '#b9add6', chrome: '#e2dcf6',
@@ -87,15 +108,15 @@ export default {
     orc: '#ec1f97', blush: '#ff6fbf', brow: '#4a22a0', tusk: '#fff3df', mouth: '#8f0f62', hair: '#5a1f9c', gold: '#f2b134', denim: '#3f4fb0',
     pink: '#e0218a', cyan: '#12a3ae', violet: '#8a3ffc', yellow: '#ffc93d', orange: '#ff9a4d', warm: '#ff9f6b', white: '#fff6fd',
     sun: '#ffe9d2', sky: '#e2d2ff', smoke: '#fff2fb', light: '#ffd27a',
-    disc: ['#ffe66d', '#ffcd59', '#ffab4f', '#ff8a5a', '#ff6480', '#ff48a6', '#ee3fd0', '#b842ff'],
+    disc: ['#ffeb81', '#ffc650', '#ff9a48', '#ff7457', '#ff426d', '#ff2996', '#e62ccb', '#b842ff'],
     // Work is electric blue, because the theme paints it almost like a review.
     working: '#3d7dff', reviewing: '#22dbf0', ready: '#58f08c', planning: '#ffe14d',
     crew: ['#ff4f9a', '#22b8c6', '#ffb52e', '#8a5cff', '#ff7a4d', '#39b98a'],
   },
   night: {
-    ground: '#2b1763', seam: '#41268f', floor: '#1b0d43', hill: '#2c1768', side: '#1a0b45', off: '#4a2c8a',
-    water: '#150933', shallow: '#150933', deep: '#0f0628', foam: '#5fb4d6', haze: '#260c47',
-    road: '#0c0420', lane: '#ffe66d', kerb: '#4a2270',
+    ground: '#291b60', seam: '#42287c', floor: '#171043', hill: ['#612783', '#263e88'], side: '#211157', off: '#4a2c8a',
+    water: '#110c33', shallow: '#110c33', deep: '#090824', foam: '#5fb4d6', haze: '#30104d',
+    road: '#090621', lane: '#e59368', kerb: '#4a2270',
     leaf: ['#4a2488', '#552a94', '#40207c'], trunk: '#4a2a80', rib: ['#d83f9e', '#7c4fe0', '#b8388e', '#2a94b4'], marble: '#7c68b8', pool: '#1c5a94',
     wall: ['#4a2f8f', '#5a2a86', '#3d3496', '#55306f'], roof: ['#a8327a', '#5a35b0', '#a8543f', '#86308c'], accent: '#ff4fb8',
     case: ['#33248a', '#4a2390', '#2a2f8c', '#55257e'], dark: '#160a35', jet: '#120630', glass: '#1a1046', metal: '#6d62a0', chrome: '#a79ddc',
@@ -129,32 +150,33 @@ export default {
       });
     },
 
-    hall(kit, { level, busy, state }) {
-      const kind = kit.pick([0, 1, 2]);
-      if (state === 'planning') return plan(kit, kind);
-      halls[kind](kit, level, busy);
-      rim(kit, state);
-      kit.shade([5.2, 5.2], [0.2, 0.02, 0.2], 0.4);
-      if (!busy) return;
-      kit.light('pink', 4.4, [0.4, 1, 2.8], { strength: 0.42, day: 0 });
-      kit.light('violet', 4.4, [2.8, 1, 0.4], { strength: 0.5, day: 0 });
-    },
-
+    hall,
     wild: (kit, { room }) => wild(kit, room),
 
     // The band plays all night on a record as large as the square.
     landmark(kit, { done }) {
-      kit.post('jet', [4.7, 0.05], [0, 0, 0], { sides: 40 });
-      for (const radius of [4.62, 4.3, 3.96, 3.6, 3.26, 2.92]) kit.ring('groove', [radius, 0.05], [0, 0.05, 0], { sides: 40 });
       kit.group({ turn: FRONT }, () => {
+        record(kit);
         kit.post('side', [2.62, 0.22], [0, 0.04, 0], { sides: 28 });
         kit.post('dark', [2.56, 0.05], [0, 0.26, 0], { sides: 28 });
         kit.ring('pink', [2.6, 0.12], [0, 0.27, 0], { sides: 28, glow: 1.1 });
         // One lamp comes on at the edge of the stage for every run that merged.
         for (let i = 0; i < 25; i++) kit.dome(i < done ? 'yellow' : 'groove', [0.1, 0.12], spot(TURN + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 0.115, 2.36, 0.3), { sides: 6, detail: 2, glow: i < done ? 1.2 : 0 });
-        kit.group({ at: [0, 1.9, -1.35], tilt: -0.24 }, () => sun(kit, 2.45));
-        kit.light('pink', 9, [0, 1, 1.2], { strength: 0.6, day: 0 });
-        kit.light('orange', 5, [0, 2.2, -2], { strength: 0.4, halo: 4.6, day: 0 });
+        kit.group({ at: [0, 2.34, -1.68], tilt: -0.51 }, () => sun(kit, 2.64));
+        kit.light('pink', 9, [0, 1, 1.2], { strength: 0.48, day: 0 });
+        kit.light('orange', 6, [0, 1.5, -3.65], { strength: 0.36, halo: 4.9, day: 0.12 });
+        // A palm and a stack of speakers on either side of the sunset.
+        both(side => {
+          const tint = side < 0 ? 'cyan' : 'pink';
+          kit.group({ at: [side * 4.06, 0.06, -1.94], turn: -TURN - side * 0.62 }, () => palm(kit, side < 0 ? 4.82 : 4.48, 0.28));
+          kit.group({ at: [side * 3.16, 0.06, -2.45], turn: -side * 0.28 }, () => {
+            kit.box('groove', [1.1, 1.86, 0.85], [0, 0, 0], { round: 0.06 });
+            kit.box('jet', [1, 1.74, 0.06], [0, 0.06, 0.42]);
+            speaker(kit, 0.36, [0, 0.59, 0.46], true, tint);
+            speaker(kit, 0.22, [0, 1.35, 0.46], true, tint);
+            kit.box(tint, [0.84, 0.06, 0.06], [0, 1.73, 0.46], { glow: 1 });
+          });
+        });
         // The orc has the keys.
         kit.group({ at: [0, 0.3, 0.42] }, () => {
           kit.box('dark', [2.3, 0.9, 0.56], [0, 0, 0], { round: 0.05 });
@@ -164,7 +186,18 @@ export default {
           kit.group({ at: [0, 1.02, -0.26], turn: Math.PI }, () => keys(kit, 1.9, [0, 0, 0], true, { deep: 0.34, count: 14 }));
         });
         // They all sway to it, each in their own way.
-        kit.moving({ at: [0, 0.3, -0.32], scale: 2.7 }, one => orc(one, { jacket: 'white', shirt: 'cyan', legs: 'dark', hands: [[-0.2, 0.44, 0.2], [0.2, 0.44, 0.2]], fine: true }), (one, t) => {
+        kit.moving({ at: [0, 0.3, -0.32], scale: 2.7 }, one => {
+          orc(one, { jacket: 'white', shirt: 'cyan', legs: 'dark', hands: [[-0.2, 0.44, 0.2], [0.2, 0.44, 0.2]], fine: true });
+          // Headphones, just in front of those pointed ears.
+          tube(one, 'jet', Array.from({ length: 11 }, (_, i) => {
+            const angle = i * Math.PI / 10;
+            return [Math.cos(angle) * 0.23, 0.82 + Math.sin(angle) * 0.25, 0.035];
+          }), 0.05, {});
+          both(side => {
+            one.post('jet', [0.096, 0.09], [side * 0.18, 0.81, 0.07], { lean: -side * TURN, sides: 10 });
+            one.post('cyan', [0.078, 0.035], [side * 0.27, 0.81, 0.07], { lean: -side * TURN, sides: 10, glow: 0.9 });
+          });
+        }, (one, t) => {
           one.rotation.z = Math.sin(t * 1.4) * 0.05;
           one.position.y = Math.abs(Math.sin(t * 1.4)) * 0.018;
         });
@@ -187,9 +220,9 @@ export default {
 
     site, works, tower, signal, bunting, flag, ruin,
 
-    home(kit, { index, awake }) {
+    home(kit, { awake }) {
       kit.shade([1.7, 1.7], [0, 0.03, 0], 0.32);
-      arcade(kit, index, awake);
+      arcade(kit, awake);
     },
     worker(kit, { role, index }) {
       if (role === 'clearer') return cleaner(kit);

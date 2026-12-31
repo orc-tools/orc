@@ -1,7 +1,7 @@
 // The middle of town: the first terminal, as large as a house, with the orc in
 // it. Gary and Sheila sit at its keyboard. Each run that merged today fills one
 // more block of the bar under its face, up to 16 of them.
-import { block, dots, drum, FAINT, floor, front, FRONT, halo, keyboard, monitor } from './craft.js';
+import { block, dots, drum, FAINT, floor, front, FRONT, halo, keyboard, monitor, SIGNS, TURN } from './craft.js';
 import { LIDS, PORTRAIT, SPARKLE, typist } from './folk.js';
 import { tree } from './wilds.js';
 
@@ -38,6 +38,11 @@ export function landmark(kit, { done }) {
     block(kit, 'roof', [4.9, 1.24, 2.9], [0, 0.14, -1.42]);
     for (const side of [-1, 1]) for (const [y, wide] of [[0.98, 0.9], [0.74, 0.9], [0.4, 0.3]]) front(kit, y > 0.5 ? 'tube' : 'gold', [wide, 0.12], [side * 1.86, y, 0.04], y > 0.5 ? {} : { glow: 1 });
     monitor(kit, [4.7, 4, 2.8], [0, 1.4, -1.5], true, { glass: 'tube', draw: size => portrait(kit, size, done) });
+    // The prompt stamped into the lid.
+    kit.group({ at: [0, 5.41, -0.43], tilt: -TURN }, () => {
+      dots(kit, 'pen', SIGNS.prompt, 0.15, [-0.23, 0, 0]);
+      front(kit, 'pen', [0.54, 0.15], [0.34, 0, 0]);
+    });
 
     for (const side of [-1, 1]) {
       kit.group({ at: [side * 0.98, 0.14, 0.62], turn: side * -0.1, scale: 0.94 }, () => typist(kit, side > 0, [DESKTOP, REACH]));

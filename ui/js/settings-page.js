@@ -1,5 +1,6 @@
 // orc-ui: Settings screen form rendering, project settings, and persistence.
 
+import { decideDeployOffer, deployOfferText } from './chat-settings.js';
 import { applyUiConfig, refresh, setNewConvPendingProject, settingsCameFrom } from './activity.js';
 import { projectSettingsHash, settingsProjectForPath } from './settings-state.js';
 import { cachedConfigData, fetchConfigData, normPath } from './config-data.js';
@@ -28,6 +29,7 @@ import { accountLoginsHtml, mountAccountLogins } from './account-logins.js';
 import { reloadHiddenUsage } from './provider-usage.js';
 import { locationRow, mountProjectLocation } from './project-location.js';
 import { openAddProject } from './dialogs.js';
+import { projectActionsHtml, projectHidden, wireProjectActions } from './project-actions.js';
 import { githubRepoName, projectRepos } from './project-repos.js';
 import { attachPathComplete } from './path-complete.js';
 import { mountShortcutSettings, shortcutSettingsHtml } from './shortcut-settings.js';
@@ -294,6 +296,7 @@ function projectDetailControlsHtml(p, repos, defaultAction, defaultInstructions 
                 <p class="settings-hint" id="hint-proj-deploy">Runs in the project checkout once the merge reaches origin. Leave empty to deploy by hand.</p>
               </div>
             </details>
+            <div class="proj-suggest" data-deploy-offer role="status" hidden></div>
             <div class="proj-suggest" data-proj-suggest="deploy" role="status" aria-live="polite" hidden></div>
           </div>
           <details class="proj-item proj-folding proj-live-deployment" data-proj-live-deployment data-proj-folding="live">
@@ -383,7 +386,7 @@ function projectLiveDeploymentSummary(liveUrl, deployEnvironment) {
   return String(deployEnvironment ?? '').trim() || 'GitHub default';
 }
 
-function projectHeaderHtml(p) {
+function projectHeaderHtml(p, hidden) {
   const name = projectName(p);
   const runTotal = Number(p.runCount) || 0;
   const runSummary = `${new Intl.NumberFormat().format(runTotal)} run${runTotal === 1 ? '' : 's'}`;
@@ -396,6 +399,7 @@ function projectHeaderHtml(p) {
         </div>
         <code class="project-detail-path" translate="no">${esc(p.path)}</code>
       </div>
+      ${projectActionsHtml(hidden)}
     </div>`;
 }
 
@@ -637,6 +641,14 @@ export function projectMergeBranchFieldHtml(entry, merges) {
       </div>`;
 }
 
+// A change made straight to config.json waits for the form's own to be saved,
+// so neither is written over the other.
+async function settingsSettled() {
+  flushSettingsSave();
+  for (let tries = 0; settingsSaving && tries < 50; tries++) await new Promise(done => setTimeout(done, 100));
+  if (settingsDirty || settingsSaving) throw new Error('Your last change is not saved yet. Try again in a moment.');
+}
+
 function renderProjectSettingsForm(projectKey) {
   const config = settingsPendingConfig || settingsData.config;
   const project = settingsProjectForPath(projectKey, settingsData.projects);
@@ -648,10 +660,13 @@ function renderProjectSettingsForm(projectKey) {
   const back = {
     backHref: fromRun ? `#${settingsCameFrom}` : '#settings/projects',
     backLabel: fromRun ? 'Back to run settings' : 'Back to projects',
-    ...(project ? { projectHeaderHtml: projectHeaderHtml(project) } : {}),
+    ...(project ? { projectHeaderHtml: projectHeaderHtml(project, projectHidden(project, config.ui)) } : {}),
   };
   $('settings-view').innerHTML = settingsSkeletonHtml(body, projectKey, back);
-  if (project) wireProjectSettingsEvents(project);
+  if (project) {
+    wireProjectSettingsEvents(project);
+    wireProjectActions(document.querySelector('.project-detail-acts'), project, { settled: settingsSettled, reload: () => loadSettings() });
+  }
   const title = $('project-settings-title');
   title?.focus();
   announce(project ? `Settings, ${project.path}` : 'Settings, project not found');
@@ -951,7 +966,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     <fieldset class="settings-fieldset" id="settings-projects">
       <legend class="settings-label">Projects</legend>
       ${locationRow('settings-location')}
-      <p class="settings-hint" id="projects-hint">Open a project to change how it ships, its worktree and tickets, or to delete it.</p>
+      <p class="settings-hint" id="projects-hint">Open a project to start a run in it, rename or hide it, change how it ships, or delete it.</p>
       ${window.ORC_INSTANCE?.windows && !window.ORC_INSTANCE?.remote
         ? `<orc-button id="ubuntu-open" variant="ghost" size="compact">${config.ubuntuStorage?.disk ? 'Check Ubuntu storage' : 'Move projects to the new drive…'}</orc-button>` : ''}
       <div id="proj-toolbar">
@@ -961,7 +976,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
         </div>` : ''}
       </div>
       ${orderedProjects.length ? '<p id="proj-search-status" class="settings-note" role="status" aria-live="polite"></p>' : ''}
-      <ol id="settings-projects-list" role="list">${orderedProjects.length ? orderedProjects.map(project => projectIndexRowHtml(project, now, busiest)).join('') : '<li id="settings-projects-empty" class="settings-note">No projects yet. Add a repository path below.</li>'}</ol>
+      <ol id="settings-projects-list" role="list">${orderedProjects.length ? orderedProjects.map(project => projectIndexRowHtml(project, now, busiest, projectHidden(project, ui))).join('') : '<li id="settings-projects-empty" class="settings-note">No projects yet. Add a repository path below.</li>'}</ol>
       <div id="proj-add">
         <orc-input type="text" id="proj-add-path" placeholder="~/Projects/my-repo" aria-label="Folder path or GitHub link to add"></orc-input>
         <orc-button id="proj-add-btn" variant="ghost" size="compact">Add repo</orc-button>
@@ -1000,7 +1015,8 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     ${alertsHtml(ui)}
     </div>`, 'settings-sounds')}
     ${settingsPanelHtml('account', tab, settingsSectionsHtml('Account & devices sections', `
-    ${connectSettingsHtml()}
+    ${connectSettingsHtml(linkSettingsHtml())}
+    ${devicesSettingsHtml()}
     ${accountLoginsHtml(ui)}
     ${settingsSectionGroupHtml('account-services', 'Services', `
     ${githubSettingsHtml(config)}
@@ -1009,10 +1025,7 @@ export function renderSettingsForm({ focusPlugin = null } = {}) {
     </div>
     ${figmaCardHtml()}
     <div class="settings-plugin-accounts" data-plugin-accounts></div>
-    ${secretSettingsHtml()}`)}
-    ${settingsSectionGroupHtml('account-devices', 'Devices', `
-    ${devicesSettingsHtml()}
-    ${linkSettingsHtml()}`)}`), 'settings-sections settings-account')}
+    ${secretSettingsHtml()}`)}`), 'settings-sections settings-account')}
     ${settingsPanelHtml('orchestrate', tab, orchestratePanelHtml(), 'settings-panel-single settings-panel-wide settings-orchestrate')}
     ${settingsPanelHtml('integrations', tab, integrationsPanelHtml(config), 'settings-panel-single settings-panel-wide settings-integrations')}
     ${settingsPanelHtml('instructions', tab, instructionsPanelHtml(), 'settings-instructions')}
@@ -1635,6 +1648,34 @@ function wireProjectMergeBranch(markDirty) {
   }));
 }
 
+function showDeployOffer(offers) {
+  const slot = document.querySelector('[data-deploy-offer]');
+  if (!slot || !offers?.length) return;
+  const project = settingsProjectForPath(slot.closest('[data-project-settings-key]').dataset.projectSettingsKey, settingsData.projects);
+  const offer = offers.find(item => normPath(item.project) === normPath(project?.configKey || project?.key || project?.path));
+  if (!offer) return;
+  slot.pendingCommand = offer.command;
+  slot.innerHTML = `<span class="proj-suggest-text">${deployOfferText(offer)}</span>
+    <span class="proj-suggest-actions">
+      <orc-button type="button" variant="ghost" size="compact" data-decision="deploy">Deploy now</orc-button>
+      <orc-button type="button" variant="ghost" size="compact" data-decision="skip">Skip</orc-button>
+    </span>`;
+  slot.hidden = offer.command !== $('proj-deploy-command').value.trim();
+  slot.onclick = async event => {
+    const button = event.target.closest('[data-decision]');
+    if (!button) return;
+    try {
+      await decideDeployOffer(offer, button);
+      if (!slot.isConnected || !slot.contains(button)) return;
+      delete slot.pendingCommand;
+      slot.hidden = true;
+      if (button.dataset.decision === 'skip') $('proj-deploy-command').focus({ preventScroll: true });
+    } catch (error) {
+      paintSettingsStatus(error.message, 'warn');
+    }
+  };
+}
+
 function wireProjectSummaries(view) {
   const shipSelect = $('proj-ship-action');
   const shipHint = $('hint-proj-ship-action');
@@ -1654,6 +1695,8 @@ function wireProjectSummaries(view) {
   const deploySum = view.querySelector('[data-proj-summary="deploy"]');
   if (deployField && deploySum) {
     deployField.addEventListener('input', () => {
+      const slot = view.querySelector('[data-deploy-offer]');
+      slot.hidden = slot.pendingCommand !== deployField.value.trim();
       deploySum.textContent = projectDeploySummary(deployField.value);
     });
   }
@@ -1991,6 +2034,7 @@ export async function saveSettings() {
       settingsData.projects.forEach(project => { delete project.added; });
       renderList();
       setSettingsDirty(settingsRevision !== saveRevision);
+      if (body.deployOffers?.length) showDeployOffer(body.deployOffers);
       if (!settingsDirty) $('proj-main-server')?.dispatchEvent(new Event('settings-saved'));
       if (settingsDirty) paintSettingsStatus('Waiting to save…');
       // The answer saved; only the repository write failed.

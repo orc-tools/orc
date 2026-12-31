@@ -1,15 +1,16 @@
-"""A project's own page, under ~/.orc/project-pages/<id>/.
+"""A page on a project's board, and what the user chose for a project, each
+under ~/.orc/project-pages/<id>/.
 
-    project.json    what the user chose: logo, sidebar, sprint, model. Orc's own record.
+    project.json    what the user chose: logo, sidebar, sprint. Orc's own record.
     logo.png        the logo they picked, when they picked one.
     page/           index.html, the pictures beside it, and data.json, which names
-                    the project files and pictures the page shows.
-    PAGE-BRIEF.md   what the page's builder keeps about how the page should be.
-    .state/         builds, their history, undo, and what the page saved about itself.
+                    the files of the linked repos the page shows.
+    PAGE-BRIEF.md   what the page's maker keeps about how the page should be.
+    .state/         undo, and what the page saved about itself.
 
-A project goes by its folder's place under the home folder, so a page stays
-with its project when Settings files that folder under another spelling of it,
-and has the same id on every computer that keeps the project in the same place.
+Both go by a folder's place under the home folder: the project's own, or one
+for the page inside it. So an id is the same on every computer. A page from when
+every repo was a project goes by that repo's folder.
 
 Standard library only: orc-project imports this without Orc's server.
 """
@@ -43,17 +44,15 @@ DATA = "data.json"
 BRIEF = "PAGE-BRIEF.md"
 STATE = ".state"
 SAVED = "page-state.json"
-LOG = "log.jsonl"
 UNDO = "undo"
 REPLACED = "replaced"
-BUILD = "build"
-PENDING = "pending.json"
 
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 # One step of a path beside the page: no dot files, no way up.
 SEGMENT = re.compile(r"[^./\\\x00-\x1f\x7f][^/\\\x00-\x1f\x7f]{0,118}\Z")
 TEAM = re.compile(r"[A-Za-z0-9]{1,12}\Z")
-AGENTS = ("claude", "codex")
+# One of the drawings a vault can wear, by its name in vaults/icons.js.
+ICON = re.compile(r"[a-z][a-z-]{0,23}\Z")
 # What the page may show from its own folder. The page itself is shown only in its frame.
 FILE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
               ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml",
@@ -67,18 +66,15 @@ PAGE_FILES_MAX = 200
 SAVED_MAX_BYTES = 64 * 1024
 SAVED_KEY_MAX = 200
 BRIEF_MAX_BYTES = 256 * 1024
-NOTE_MAX = 300
 UNDO_KEPT = 20
-LOG_KEPT = 200
 # The project files a page shows, named in its data.json.
 SHOWN_FILES_MAX = 12
 SHOWN_FILE_BYTES = 96 * 1024
 SECRET_NAME = re.compile(r"secret|credential|password|token|private[-_.]?key|id_(?:rsa|ed25519)|\.(?:pem|key|p12|pfx)$", re.I)
 
 # What the user can choose, with what a project starts with. `sidebar` and
-# `sprint` None mean they never said, so a plugin's own project can start with
-# either on.
-CHOICES = {"sidebar": None, "sprint": None, "team": "", "agent": "", "model": "", "effort": ""}
+# `sprint` None mean they never said.
+CHOICES = {"sidebar": None, "sprint": None, "team": "", "icon": ""}
 
 
 def portable(path) -> str:
@@ -103,13 +99,15 @@ def _checked(field, value):
         raise campaign_store.invalid("%s is text." % field.capitalize())
     elif field == "team" and value and not TEAM.fullmatch(value):
         raise campaign_store.invalid("A team goes by its Linear key, such as FOR.")
-    elif field == "agent" and value not in ("", *AGENTS):
-        raise campaign_store.invalid("Claude or Codex builds a project's page.")
-    elif field == "model" and value and not campaign_store.MODEL_RE.fullmatch(value):
-        raise campaign_store.invalid("Choose a model from the list.")
-    elif field == "effort" and len(value) > 20:
-        raise campaign_store.invalid("Choose an effort from the list.")
+    elif field == "icon" and value and not ICON.fullmatch(value):
+        raise campaign_store.invalid("There is no such icon.")
     return value
+
+
+def key(root, slug, piece) -> str:
+    """What a page on the board of project `slug` is kept under. One built when
+    every repo was a project keeps its place, and its piece names it."""
+    return piece.get("source") or str(Path(root) / slug / "pages" / piece["id"])
 
 
 class Store:
@@ -169,12 +167,6 @@ class Store:
         """The path of the logo they picked, or None while the project wears its own."""
         return str(self.folder(project) / LOGO) if self.record(project)["logo"] else None
 
-    def move_model(self, project, old, new):
-        """Take a project's page to the model that replaced its own."""
-        with self._lock:
-            if self.record(project)["model"] == old:
-                self._write_record(project, {"model": new})
-
     def projects(self) -> list[str]:
         """The full path of every project that has a record."""
         found = []
@@ -185,6 +177,15 @@ class Store:
                 if isinstance(path, str) and page_id(path) == entry.name:
                     found.append(features.real(path))
         return found
+
+    def retire(self, project):
+        """Say this page's project was deleted. Its files stay."""
+        with self._lock:
+            self._write_record(project, {"retired": True})
+
+    def retired(self, project) -> bool:
+        saved = campaign_store._read_json(self.folder(project) / RECORD, {})
+        return isinstance(saved, dict) and saved.get("retired") is True
 
     # ---------- The page ----------
 
@@ -220,11 +221,10 @@ class Store:
         except OSError:
             return None
 
-    def file(self, identifier, relative) -> tuple[bytes, str]:
-        """A picture or clip beside the page `identifier` names, and its type."""
+    def file(self, project, relative) -> tuple[bytes, str]:
+        """A picture or clip beside a page, and its type."""
         kind = FILE_TYPES.get(os.path.splitext(relative)[1].lower())
-        project = next((path for path in self.projects() if page_id(path) == identifier), None)
-        body = self._inside(project, relative, FILE_MAX_BYTES) if project and kind else None
+        body = self._inside(project, relative, FILE_MAX_BYTES) if kind else None
         if body is None:
             raise campaign_store.not_found("Not found.")
         return body, kind
@@ -240,8 +240,8 @@ class Store:
 
     @staticmethod
     def _of_project(project, name) -> str | None:
-        """The project file `name` names, or None. A dot file, one whose name
-        says it holds a secret and anything outside the project stay unread,
+        """The file `name` names in the repo at `project`, or None. A dot file, one whose
+        name says it holds a secret and anything outside the repo stay unread,
         whatever the page asks for."""
         parts = name.split("/") if isinstance(name, str) else [""]
         if not all(SEGMENT.fullmatch(part) for part in parts):
@@ -253,37 +253,18 @@ class Store:
             return None
         return path
 
-    def shown_files(self, project) -> dict[str, str]:
-        """The text of the project files the page's data.json names."""
+    def shown_files(self, project, homes) -> dict[str, str]:
+        """The text of the files the page's data.json names, each from the first
+        of the linked repos at `homes` that has it."""
         names, shown = self._data(project).get("files"), {}
         for name in (names if isinstance(names, list) else [])[:SHOWN_FILES_MAX]:
-            path = self._of_project(project, name)
+            path = next((path for path in (self._of_project(home, name) for home in homes) if path and os.path.isfile(path)), None)
             with contextlib.suppress(OSError, TypeError):
                 with open(path, "rb") as handle:
                     text = handle.read(SHOWN_FILE_BYTES)
                 if b"\0" not in text:
                     shown[name] = text.decode("utf-8", "replace")
         return shown
-
-    def place(self, project, offered):
-        """Copy beside the page each picture it shows: one Orc offered its
-        builder ({address: path}), or a project file its data.json names. The
-        builder has no way to copy a file, so it cannot write anywhere else."""
-        wanted = self._data(project).get("pictures")
-        wanted = {name: self._of_project(project, path) for name, path in wanted.items()} if isinstance(wanted, dict) else {}
-        body = self._inside(project, INDEX, INDEX_MAX_BYTES)
-        text = body.decode("utf-8", "replace") if body else ""
-        for name, path in list({**offered, **wanted}.items())[:PAGE_FILES_MAX]:
-            parts = name.split("/")
-            if (not path or name not in text or os.path.splitext(name)[1].lower() not in FILE_TYPES
-                    or not all(SEGMENT.fullmatch(part) for part in parts)):
-                continue
-            target = self.folder(project).joinpath(PAGE, *parts)
-            with contextlib.suppress(OSError):
-                if os.path.getsize(path) <= FILE_MAX_BYTES and not target.exists() and target.parent.resolve().is_relative_to(
-                        (self.folder(project) / PAGE).resolve()):
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(path, target)
 
     def _page_files(self, project) -> list[tuple[str, int]]:
         home, found = self.folder(project) / PAGE, []
@@ -320,11 +301,6 @@ class Store:
                 shutil.rmtree(target.parent / old, ignore_errors=True)
         return name
 
-    def forget_snapshot(self, project, name):
-        """Drop a snapshot whose build changed nothing."""
-        if name in self._snapshots(project):
-            shutil.rmtree(self.state(project) / UNDO / name, ignore_errors=True)
-
     def undo(self, project):
         """Put the page back as it was before its last change. The page it
         replaces is kept once more, as a design can cost an hour of work."""
@@ -338,21 +314,10 @@ class Store:
                 os.replace(page, replaced)
             os.replace(self.state(project) / UNDO / names[-1], page)
 
-    def clear(self, project):
-        """Take the page away, so the project is back to choosing one. Undo brings it back."""
-        with self._lock:
-            self.snapshot(project)
-            shutil.rmtree(self.folder(project) / PAGE, ignore_errors=True)
-
-    def publish(self, project, source, note="") -> list[str]:
-        """Make a page that already exists this project's page: an HTML file,
-        or a folder laid out as page-guide.md says, or just its page folder.
-        `note` is the maker's line on it for the user. Undo brings the page it
+    def publish(self, project, source) -> list[str]:
+        """Show a page that already exists: an HTML file, or a folder laid out as
+        page-guide.md says, or just its page folder. Undo brings the page it
         replaces back. Returns the files that were left out."""
-        if (self.state(project) / BUILD / PENDING).exists():
-            raise campaign_store.CampaignError(409, "This page is being built in Orc. Wait for it to finish, or stop it there.", "busy")
-        if len(note) > NOTE_MAX:
-            raise campaign_store.invalid("Keep the note to %d characters." % NOTE_MAX)
         source = Path(source).expanduser()
         home = source if (source / INDEX).exists() or not (source / PAGE).is_dir() else source / PAGE
         index = home / INDEX if source.is_dir() else source
@@ -382,7 +347,6 @@ class Store:
                                          % (PAGE_FILES_MAX, PAGE_MAX_BYTES // 1024 // 1024))
         brief = (home.parent if home.name == PAGE else home) / BRIEF
         with self._lock:
-            first = not self.version(project)
             self.snapshot(project)
             page = self.folder(project) / PAGE
             shutil.rmtree(page, ignore_errors=True)
@@ -395,28 +359,9 @@ class Store:
             # Last, as its version is what tells Orc there is a new page to show.
             campaign_store._write_atomic(page / INDEX, body)
             self._write_record(project, {})
-            self.log(project, {"at": campaign_store.now_iso(), "prompt": "", "reply": note.strip() or "An agent made this page and put it here.",
-                               "outcome": "completed", "error": None, "first": first})
         return left
 
-    # ---------- What was asked, and what the page keeps about itself ----------
-
-    def log(self, project, entry):
-        with self._lock:
-            kept = self.history(project, LOG_KEPT - 1) + [entry]
-            text = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in kept)
-            campaign_store._write_atomic(self.state(project) / LOG, text.encode("utf-8"))
-
-    def history(self, project, limit=30) -> list[dict]:
-        """The page's last builds, oldest first."""
-        found = []
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            for line in (self.state(project) / LOG).read_text(encoding="utf-8").splitlines():
-                with contextlib.suppress(ValueError):
-                    entry = json.loads(line)
-                    if isinstance(entry, dict):
-                        found.append(entry)
-        return found[-limit:]
+    # ---------- What the page keeps about itself ----------
 
     def saved(self, project) -> dict[str, str]:
         """What the page last saved about itself (its localStorage): text under names."""
@@ -439,15 +384,12 @@ class Store:
             campaign_store._write_json(self.state(project) / SAVED, values)
 
 
-def png_from_url(value) -> bytes | None:
-    """The bytes of a data:image/png URL, which is how the window sends a
-    logo. None clears it."""
-    if value is None:
-        return None
+def picture_from_url(value) -> bytes:
+    """The bytes of a data:image/...;base64 URL, which is how the window sends a picture."""
     head, _, data = value.partition(",") if isinstance(value, str) else ("", "", "")
-    if head != "data:image/png;base64":
-        raise campaign_store.invalid("Send the logo as a PNG.")
+    if not re.fullmatch(r"data:image/[a-z+.-]+;base64", head):
+        raise campaign_store.invalid("Send a picture.")
     try:
         return base64.b64decode(data, validate=True)
     except (binascii.Error, ValueError):
-        raise campaign_store.invalid("That logo could not be read.") from None
+        raise campaign_store.invalid("That picture could not be read.") from None

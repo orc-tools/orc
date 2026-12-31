@@ -65,8 +65,8 @@ restrict scopes for stdio:
 
 ## Network access
 
-With the plugin on and the computer signed in to **Orc Connect**, the server is
-reachable at `https://mcp-<id>.orc.tools/mcp` with nothing else to turn on. The
+With the plugin on and the computer connected through **Orc Connect**, the
+default Connect address is `https://mcp-<id>.orc.tools/mcp`. The
 address answers from the internet, but a client gets no access until you approve
 it on this computer. To keep the server off Connect, turn off **Orc Connect**
 under **MCP server → Network**, or **Private MCP** under **Account & devices**.
@@ -96,7 +96,8 @@ own approvals and tokens.
 
 For manual setup, use the address shown under **MCP server → Network**. This
 route has its own MCP authentication. A phone approval gives no MCP permissions.
-[Orc Connect](orc-connect.md) explains upgrades and revocation.
+To remove a bot's access, use **Revoke** under **Computers & phones → MCP
+clients** on the host. Disconnecting a phone doesn't revoke a bot.
 
 LAN and Connect require OAuth consent or a revocable token. Outside the five-minute pairing window, OAuth uses an owner code.
 
@@ -112,10 +113,18 @@ LAN and Connect require OAuth consent or a revocable token. Outside the five-min
   orc-mcp token create --name my-bot --scopes orc:read,orc:write --state-dir ~/.orc/mcp/lan
   ```
 
-  Orc stores only a hash and writes the token once to `~/.orc/mcp/tokens/my-bot.token`. Use
-  `orc-mcp token list` and `orc-mcp token revoke my-bot` with the same
-  `--state-dir` to inspect or revoke tokens, or `orc-mcp auth revoke` to revoke
-  all OAuth grants and static tokens.
+  The database stores a hash. Orc writes the bearer token to
+  `~/.orc/mcp/tokens/my-bot.token` with read and write access for your user
+  only (mode `0600`). Tokens expire after 90 days by default. Set a shorter
+  lifetime with `--expires 12h` or `--expires 7d` when creating one.
+  Use `orc-mcp token list` or `orc-mcp token revoke my-bot` with the same
+  `--state-dir`. Revoking the token also removes its file.
+
+The example targets LAN. Connect has a separate directory,
+`~/.orc/mcp/connect/mcp-<id>.orc.tools`. Without `--state-dir`, token commands
+prefer an enabled LAN listener, then a registered Connect host, then
+`~/.orc/mcp`. Specify the directory when both are running. `orc-mcp auth
+revoke --state-dir <dir>` revokes all grants and tokens for that endpoint.
 
 For custom deployments behind your own reverse proxy or manual TLS listener,
 `orc-mcp http` accepts `--lan`, `--host`, `--port`, `--public-url`,
@@ -152,10 +161,13 @@ destination before repeating it.
 
 ## Operations and authority
 
-Clients discover live tools from `docs/mcp-operations.json`, covering runs,
-plans, gates, tasks, tickets, projects, pull requests, servers, skills, usage,
-Queue mode and run scheduling, everyday settings, themes, models, search,
-Orchestrate rules, instructions, bundled plugins, storage, and merge queue while
-enforcing Orc's run-state and delivery guards. Tool
-discovery filters to the caller's granted scopes and every call verifies scope
-requirements and host/origin boundaries before executing.
+Use the client's MCP tool list to see what it can call. `orc-mcp` reads the
+running app's catalog at `/api/mcp/operations` over its local bridge.
+[`mcp-operations.json`](mcp-operations.json) is a reference snapshot. Editing
+it doesn't add a tool or grant access.
+
+Tool discovery filters by granted scopes. Orc checks permissions again when
+the client calls a tool, including permissions required by particular arguments.
+For example, starting a build requires `orc:write`; requesting automatic
+delivery with `launchAction: "ship"` also requires `orc:deliver`. The same
+run-state and delivery checks apply as in the app.

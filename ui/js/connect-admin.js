@@ -186,7 +186,7 @@ const shellHtml = () => `<div class="connect-admin">
   <p class="connect-scope"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SECTIONS[1][2]}</svg>
     <span><strong>This affects everyone.</strong> Changes here apply to the whole Connect service. Your own devices are in <a href="#settings/account/connect">Account &amp; devices</a>.</span></p>
   <nav class="cp-rail" aria-label="Connect Admin">${SECTIONS.map(([id, label, icon]) => `<a class="cp-key" href="${sectionHash(id)}" data-admin-link="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg><span>${label}</span></a>`).join('')}</nav>
-  <div data-admin-state role="status"><p class="settings-hint">Loading Connect Admin…</p></div>
+  <div data-admin-state role="status"><p class="settings-hint is-waiting">Loading Connect Admin…</p></div>
   ${PARTS.map(([id, part, label]) => `<section class="connect-admin-part" data-section="${id}" data-part="${part}" aria-label="${label}" hidden></section>`).join('')}
 </div>`;
 

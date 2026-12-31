@@ -9,8 +9,8 @@
 import { fileUrl } from './core.js';
 import { reducedMotion } from './motion.js';
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
-import { CLOSE, RULER, between, boundsOf, compareSizes, differenceText, dotSpot, fitView, flattenLayers, gapsFor, isOff, layOutBoards, lookAt, partAt, relationOf, ticks, zoomAround } from './design-geometry.js';
-import { isOffLine, isSettled } from './design-talk.js';
+import { CLOSE, RULER, bandsFor, between, boundsOf, compareSizes, differenceText, dotSpot, fitView, flattenLayers, gapsFor, isOff, layOutBoards, lookAt, partAt, relationOf, ticks, zoomAround } from './design-geometry.js';
+import { isOffLine, isSettled, placesOf, titleOf } from './design-talk.js';
 import { safe } from './figma-actions.js';
 
 const DRAG = 4;
@@ -59,33 +59,36 @@ function paneHtml(side) {
     </section>`;
 }
 
-const VIEWS = [['both', 'Side by side'], ['figma', 'Figma'], ['built', 'Built']];
+const VIEWS = [['both', 'Side by side'], ['swipe', 'Swipe'], ['figma', 'Figma'], ['built', 'Built']];
 const viewsHtml = () => `<div class="fd-seg" role="group" aria-label="What to show">${VIEWS
   .map(([value, text]) => `<button type="button" data-view="${value}">${text}</button>`).join('')}</div>`;
 const zoomHtml = () => `<div class="fd-seg fd-zoom" role="group" aria-label="Zoom">
     <button type="button" data-zoom="out" aria-label="Zoom out">−</button>
     <button type="button" data-zoom="life" title="Zoom to 100%"></button>
     <button type="button" data-zoom="in" aria-label="Zoom in">+</button>
-    <button type="button" data-zoom="fit">Fit</button></div>`;
+    <button type="button" data-zoom="fit">Whole<span> frame</span></button></div>`;
 
 const LINKED = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.3 9.7l3.4-3.4"/><path d="M7.4 4.6l1-1a2.8 2.8 0 0 1 4 4l-1 1"/><path d="M8.6 11.4l-1 1a2.8 2.8 0 0 1-4-4l1-1"/></svg>';
 const togetherHtml = () => `<div class="fd-seg fd-move"><button type="button" class="fd-together" aria-label="Both sides move together" title="Both sides move together">${LINKED}</button></div>`;
 
-const NO_LINES = { lines: [], open: null, fixed: [], closed: false };
+// Figma lies over the built page in Swipe, up to this line.
+const swipeHtml = () => `<div class="fd-swipe" role="slider" tabindex="0" aria-label="How much of Figma to show" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3"/></svg></div>`;
+
+const NO_LINES = { lines: [], open: null, place: 0, fixed: [], closed: false };
 
 export function createBench(host, { runId, signal, sides = ['figma', 'built'], keep = runId, onLine = () => {}, onPart = () => {}, onFrame = () => {},
   onEmpty = () => {}, onHover = () => {}, onAim = () => {}, onAlt = () => {}, onGuides = () => {}, onPan = () => {} }) {
   // `whole` is set while the canvas shows the whole frame, so it still does
   // once the window changes size.
-  const kept = remembered.get(keep) || { show: 'both', together: true, active: null, views: {}, placed: false, whole: false };
+  const kept = remembered.get(keep) || { show: 'both', swipe: 50, together: true, active: null, views: {}, placed: false, whole: false };
   remembered.set(keep, kept);
   const guides = guidesOf(runId);
   const docked = sides.length === 1;
   const touch = matchMedia('(hover: none)').matches;
   let boards = [];
   let compact = false;
-  // The tab's lines: {lines, open, fixed, closed}, where `open` and `fixed` are
-  // keys, `fixed` holds what has just been put right, and `closed` is a run
+  // The tab's lines: {lines, open, place, fixed, closed}, where `open` and
+  // `fixed` are keys, `place` is which of the open line's places, `fixed` holds what has just been put right, and `closed` is a run
   // that takes no more comments.
   let talk = NO_LINES;
   // {from, to, line}: two pairs of parts, and the line they came from.
@@ -106,7 +109,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       ${togetherHtml()}
       ${zoomHtml()}
     </div>`}
-    <div class="fd-panes">${sides.map(paneHtml).join('')}</div>
+    <div class="fd-panes">${sides.map(paneHtml).join('')}${docked ? '' : swipeHtml()}</div>
     <div class="fd-read" role="status"></div>`;
   const panes = Object.fromEntries(sides.map(side => {
     const root = host.querySelector(`.fd-pane[data-side="${side}"]`);
@@ -121,13 +124,14 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   // ---------- what is on the canvas ----------
   // Always a frame the run links; the ones around it are only scenery.
   const active = () => boards.find(board => board.frame && board.key === kept.active) || boards[0] || null;
-  const viewKey = side => (kept.together || docked ? 'both' : side);
+  const joined = () => kept.together || docked || kept.show === 'swipe';
+  const viewKey = side => (joined() ? 'both' : side);
   const viewOf = side => kept.views[viewKey(side)] || { x: RULER, y: RULER, scale: 1 };
   const showing = () => {
     if (docked) return 'figma';
     return compact && kept.show === 'both' ? (active()?.frame?.built ? 'built' : 'figma') : kept.show;
   };
-  const shown = side => sides.includes(side) && (showing() === 'both' || showing() === side);
+  const shown = side => sides.includes(side) && (['both', 'swipe'].includes(showing()) || showing() === side);
   const shift = (box, board) => ({ ...box, x: box.x + board.x, y: box.y + board.y });
 
   function partsOf(board, side) {
@@ -215,7 +219,10 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
         : built && pictureUrl(runId, built.image, built.checkedAt);
       // The built picture is of the page's own root, which may be another size.
       const size = side === 'built' && board.elements.find(element => element.id === board.id)?.box || board;
-      const place = `left:${Number(board.x)}px;top:${Number(board.y)}px;width:${Number(size.width)}px;height:${Number(size.height)}px`;
+      // Figma's picture can have room round the frame, which is cut away.
+      const from = side === 'figma' && board.imageBox || { x: 0, y: 0, width: size.width, height: size.height };
+      const trim = [-from.y, from.x + from.width - size.width, from.y + from.height - size.height, -from.x].map(Number);
+      const place = `left:${Number(board.x + from.x)}px;top:${Number(board.y + from.y)}px;width:${Number(from.width)}px;height:${Number(from.height)}px${trim.some(edge => edge > 0) ? `;clip-path:inset(${trim.map(edge => `${edge}px`).join(' ')})` : ''}`;
       const near = board.frame ? '' : ' is-near';
       if (picture) {
         return `<img class="fd-board${near}" data-frame="${safe(board.key)}" style="${place}" src="${safe(picture)}" alt="${safe(board.name)}, ${side === 'figma' ? 'from Figma' : 'as built'}" draggable="false">`;
@@ -275,18 +282,24 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     const outline = (box, kind) => box && marks.push(`<i class="fd-box ${kind}" style="left:${view.x + box.x * view.scale}px;top:${view.y + box.y * view.scale}px;width:${box.width * view.scale}px;height:${box.height * view.scale}px"></i>`);
     const target = aimed();
     if (side === 'built' && here?.frame?.built) {
-      for (const line of missing()) outline(pairFor(line)?.from.figma.box, 'is-missing');
+      for (const { box } of missing()) outline(box, 'is-missing');
     }
-    const hot = over && over !== talk.open ? pairFor(lineOf(over)) : null;
-    for (const pair of hot ? partsIn(hot) : []) outline(pair[side]?.box, 'is-hover');
+    const hot = over && over !== talk.open ? pairsFor(lineOf(over)) : [];
+    for (const pair of hot.flatMap(partsIn)) outline(pair[side]?.box, 'is-hover');
     if (hover?.side === side && !over && !target && !same(hover.pair, picked?.from)) outline(hover.pair[side]?.box, 'is-hover');
-    if (target && !(picked.line && target === picked.to && !partsIn(picked).includes(target))) outline(target[side]?.box, 'is-to');
-    if (picked) outline(picked.from[side]?.box, 'is-from');
-    if (target) marks.push(gapsHtml(side, view, target));
+    // A size or gap on the list is shaded with its number; what you measure
+    // yourself is drawn as a line between two outlines.
+    const listed = picked?.line?.kind === 'size' && (!target || target === picked.to);
+    if (listed) marks.push(bandsHtml(side, view, picked));
+    else {
+      if (target) outline(target[side]?.box, 'is-to');
+      if (picked) outline(picked.from[side]?.box, 'is-from');
+      if (target) marks.push(gapsHtml(side, view, target));
+    }
     if (side === 'built') {
-      for (const pair of talk.fixed.map(key => pairFor(lineOf(key))).filter(Boolean)) {
-        for (const part of partsIn(pair)) outline(part.built?.box, 'is-good');
-        if (pair.to) marks.push(gapsHtml(side, view, pair.to, pair, ' is-good'));
+      for (const pair of talk.fixed.flatMap(key => pairsFor(lineOf(key)))) {
+        if (pair.line.kind === 'size') marks.push(bandsHtml(side, view, pair, ' is-good'));
+        else for (const part of partsIn(pair)) outline(part.built?.box, 'is-good');
       }
     }
     pane.marks.innerHTML = marks.join('');
@@ -298,44 +311,63 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
 
   // ---------- the tab's lines ----------
   const lineOf = key => talk.lines.find(line => line.key === key) || null;
-  const missing = () => talk.lines.filter(line => line.kind === 'missing' && !isSettled(line) && pairFor(line));
+  const missing = () => talk.lines.filter(line => line.kind === 'missing' && !isSettled(line))
+    .flatMap(line => pairsFor(line).map(({ from }) => ({ key: line.key, box: from.figma.box })));
 
-  // A line as parts to point at: its part, or both parts of its gap.
-  function pairFor(line) {
+  // A part as a line measures it: a divider is the line Figma draws in its box.
+  function partOf(board, id, line) {
+    const pair = pairById(board, id), drawn = line?.drawn?.[id];
+    return pair && drawn ? { ...pair, figma: { ...pair.figma, box: shift(drawn, board) } } : pair;
+  }
+
+  // A line as parts to point at: its part, or both parts of its gap, in each
+  // of its places.
+  function pairsFor(line) {
     const board = active();
-    const [first, second] = board && line ? line.layers.map(id => pairById(board, id)) : [];
-    return first ? { from: second || first, to: second ? first : null, line } : null;
+    if (!board || !line) return [];
+    return placesOf(line).flatMap(({ layers }, place) => {
+      const [first, second] = layers.map(id => partOf(board, id, line));
+      return first ? [{ from: second || first, to: second ? first : null, line, place }] : [];
+    });
+  }
+  function pairFor(line) {
+    const pairs = pairsFor(line);
+    return pairs.find(({ place }) => line.key === talk.open && place === talk.place) || pairs[0] || null;
   }
   // The padding of a card is about what is in it, not about the card.
   const partsIn = ({ from, to }) => (to && !relationOf((from.figma || from.built).box, (to.figma || to.built).box) ? [from, to] : [from]);
 
-  // Comments are pins on Figma's side, and each open difference a dot on the
-  // built side. The gap that is open is drawn, so it needs no dot.
+  // Every line has the number it has in the list: comments on Figma's side, and
+  // each open difference on the built side, once for each of its places. The
+  // size that is open is shaded, so it needs no pin.
   function buttonsOn(side) {
     const here = active();
     if (!here) return [];
     return talk.lines.flatMap(line => {
       if (side === 'figma') {
-        if (!line.number) return [];
+        if (!line.number || isOffLine(line)) return [];
         const box = here.layers.find(layer => layer.id === line.layers[0])?.box;
         const at = line.spot ? { x: here.x + Number(line.spot.x), y: here.y + Number(line.spot.y) } : box && { x: box.x + box.width, y: box.y };
         const name = `Comment ${line.number} from ${line.author || 'you'}`;
-        return at ? [{ line, at, name, text: String(line.number), look: `fd-pin${line.key === talk.open ? ' is-on' : ''}` }] : [];
+        return at ? [{ line, place: 0, at, name, text: String(line.number), look: `fd-pin${line.key === talk.open ? ' is-on' : ''}` }] : [];
       }
-      const pair = isOffLine(line) && !isSettled(line) && here.frame?.built && !(line.key === talk.open && line.kind === 'size') && pairFor(line);
-      return pair ? [{ line, at: dotSpot(line, pair.from, pair.to), name: line.label, text: '',
-        look: `fd-spot${line.asked ? ' is-asked' : ''}${line.key === over ? ' is-over' : ''}` }] : [];
+      if (!isOffLine(line) || isSettled(line) || !here.frame?.built) return [];
+      const pairs = pairsFor(line);
+      return pairs.filter(({ place }) => !(line.key === talk.open && line.kind === 'size' && place === talk.place)).map(({ from, to, place }) => ({
+        line, place, at: dotSpot(line, from, to), text: String(line.number || ''),
+        name: `${titleOf(line)}${pairs.length > 1 ? `, place ${place + 1} of ${pairs.length}` : ''}`,
+        look: `fd-pin is-off${line.asked ? ' is-asked' : ''}${line.key === over || line.key === talk.open ? ' is-on' : ''}` }));
     });
   }
 
   // They move and are never made again, so a press on one always counts.
   function paintPins(pane, view) {
-    const old = new Map([...pane.pins.children].map(node => [node.dataset.line, node]));
-    buttonsOn(pane.side).forEach(({ line, at, name, text, look }, index) => {
-      const node = old.get(line.key) || document.createElement('button');
-      old.delete(line.key);
+    const old = new Map([...pane.pins.children].map(node => [`${node.dataset.line} ${node.dataset.place}`, node]));
+    buttonsOn(pane.side).forEach(({ line, place, at, name, text, look }, index) => {
+      const key = `${line.key} ${place}`, node = old.get(key) || document.createElement('button');
+      old.delete(key);
       if (node.className !== look) node.className = look;
-      if (node.dataset.line !== line.key) Object.assign(node, { type: 'button' }).dataset.line = line.key;
+      if (!node.dataset.line) Object.assign(Object.assign(node, { type: 'button' }).dataset, { line: line.key, place });
       if (node.getAttribute('aria-label') !== name) node.setAttribute('aria-label', name);
       if (node.textContent !== text) node.textContent = text;
       node.style.translate = `${view.x + at.x * view.scale}px ${view.y + at.y * view.scale}px`;
@@ -346,15 +378,30 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
 
   const gapsTo = target => gapsFor(picked.from, target, target === picked.to ? picked.line : null);
 
-  function gapsHtml(side, view, target, pair = null, tone = '') {
-    const { measured, rows } = pair ? gapsFor(pair.from, target, pair.line) : gapsTo(target);
+  function bandsHtml(side, view, { from, to, line }, tone = '') {
+    const room = paneSize(side);
+    return bandsFor(line, from, to, side).map(({ down, value, off, box }) => {
+      const look = tone || (side === 'built' && off ? ' is-off' : '');
+      const x = view.x + box.x * view.scale, y = view.y + box.y * view.scale, width = box.width * view.scale, height = box.height * view.scale;
+      // The number stays in sight at the end of a band that runs off the pane,
+      // and on the edge of a part, clear of what is in it.
+      const at = down ? [Math.min(x + width, room.width) - 12, y + (to ? height / 2 : height)] : [x + width / 2, Math.max(y, RULER) + (to ? 12 : 0)];
+      // In Swipe only the start of Figma's band is sure to show.
+      if (down && side === 'figma' && showing() === 'swipe') at[0] = Math.max(x, RULER) + 48;
+      return `<i class="fd-band${to ? '' : ' is-part'}${look}" data-down="${down}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px"></i>
+        <b class="fd-pill is-band${look}" data-down="${down}" style="left:${at[0]}px;top:${at[1]}px">${Number(value)}</b>`;
+    }).join('');
+  }
+
+  function gapsHtml(side, view, target) {
+    const { measured, rows } = gapsTo(target);
     return (measured[side] || []).map(line => {
       const row = rows.find(entry => entry.side === line.side);
       if (!row) return '';
       const x = Math.min(line.x1, line.x2) * view.scale + view.x, y = Math.min(line.y1, line.y2) * view.scale + view.y;
       const width = Math.abs(line.x2 - line.x1) * view.scale, height = Math.abs(line.y2 - line.y1) * view.scale;
       const down = line.x1 === line.x2;
-      const off = tone || (side === 'built' && isOff(row) ? ' is-off' : '');
+      const off = side === 'built' && isOff(row) ? ' is-off' : '';
       return `<i class="fd-line${off}" style="left:${x}px;top:${y}px;width:${down ? 2 : width}px;height:${down ? height : 2}px"></i>
         <b class="fd-pill${off}" data-down="${down}" style="left:${x + width / 2}px;top:${y + height / 2}px">${Math.round(line.value)}</b>`;
     }).join('');
@@ -450,7 +497,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   // transition would leave the marks behind: they are in the window's pixels.
   function glide(goal, moving = sides.filter(shown), still = false) {
     cancelAnimationFrame(gliding);
-    const moves = (kept.together ? moving.slice(0, 1) : moving).map(side => ({ side, room: paneSize(side), from: viewOf(side) }))
+    const moves = (joined() ? moving.slice(0, 1) : moving).map(side => ({ side, room: paneSize(side), from: viewOf(side) }))
       .filter(({ room }) => room.width && room.height)
       .map(move => ({ ...move, to: goal(move.room, move.from) })).filter(move => move.to);
     if (still || docked || !kept.placed || reducedMotion()) {
@@ -468,7 +515,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
 
   function fit(only = null, still = false) {
     if (!active()) return;
-    glide(room => fitView(active(), room), only && !kept.together ? [only] : sides.filter(shown), still);
+    glide(room => fitView(active(), room), only && !joined() ? [only] : sides.filter(shown), still);
     kept.whole = true;
   }
 
@@ -557,7 +604,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     const { from, line } = picked;
     const target = aimed();
     if (line && (!target || target === picked.to)) {
-      if (line.kind === 'missing') return { name: line.label, bad: 'Missing from the build' };
+      if (line.kind === 'missing') return { name: line.label, bad: 'Missing from the page' };
       if (line.kind === 'impact') return { name: line.label, bad: 'Shared component' };
       if (line.kind === 'eye') return { name: line.label, quiet: 'Judged by eye' };
       if (!live) return { name: line.label, rows: [{ name: '', figma: line.figma, built: line.built }] };
@@ -619,8 +666,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   function missingAt(side, clientX, clientY) {
     if (side !== 'built') return null;
     const at = panes.built.canvas.getBoundingClientRect(), view = viewOf('built');
-    const boxes = missing().map(line => ({ key: line.key, box: pairFor(line).from.figma.box }));
-    return partAt(boxes, (clientX - at.left - view.x) / view.scale, (clientY - at.top - view.y) / view.scale)?.key || null;
+    return partAt(missing(), (clientX - at.left - view.x) / view.scale, (clientY - at.top - view.y) / view.scale)?.key || null;
   }
 
   function press(side, event) {
@@ -755,7 +801,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     });
     on('click', event => {
       const pin = event.target.closest('[data-line]');
-      if (pin) return void onLine(pin.dataset.line);
+      if (pin) return void onLine(pin.dataset.line, Number(pin.dataset.place));
       // A pointer drags a guide out; the keyboard puts one in the middle.
       const ruler = event.target.closest('.fd-ruler');
       if (ruler && !event.detail) middleGuide(side, ruler);
@@ -784,14 +830,16 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     const view = event.target.closest('[data-view]')?.dataset.view;
     const by = event.target.closest('[data-zoom]')?.dataset.zoom;
     if (view) {
+      // Swipe lays one side over the other, so both go to the same spot.
+      if (view === 'swipe' && !kept.together) kept.views.both = { ...viewOf('figma') };
       kept.show = view;
       drawShow();
-      fit();
+      if (kept.whole || !talk.open) fit(); else { paint(); look(talk.open); }
     } else if (by === 'fit') {
       apart();
       fit();
     } else if (by) {
-      for (const side of kept.together || docked ? sides.filter(shown).slice(0, 1) : sides.filter(shown)) {
+      for (const side of joined() ? sides.filter(shown).slice(0, 1) : sides.filter(shown)) {
         zoom(side, by === 'in' ? ZOOM : by === 'out' ? 1 / ZOOM : 1 / viewOf(side).scale);
       }
     }
@@ -815,6 +863,40 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   function drawShow() {
     host.querySelector('.fd-panes').dataset.show = showing();
     for (const button of host.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === showing()));
+    linked.closest('.fd-move').classList.toggle('is-away', showing() === 'swipe');
+  }
+
+  // ---------- Swipe ----------
+  const swipe = host.querySelector('.fd-swipe');
+  function setSwipe(percent) {
+    kept.swipe = Math.min(100, Math.max(0, percent));
+    const at = Math.round(kept.swipe);
+    swipe.parentElement.style.setProperty('--swipe', `${kept.swipe}%`);
+    swipe.setAttribute('aria-valuenow', String(at));
+    swipe.setAttribute('aria-valuetext', `${at}% Figma, ${100 - at}% built`);
+  }
+  if (swipe) {
+    const drag = event => {
+      const { left, width } = swipe.parentElement.getBoundingClientRect();
+      if (width) setSwipe(100 * (event.clientX - left) / width);
+    };
+    swipe.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      swipe.focus({ preventScroll: true });
+      swipe.setPointerCapture(event.pointerId);
+    }, { signal });
+    swipe.addEventListener('pointermove', event => { if (swipe.hasPointerCapture(event.pointerId)) drag(event); }, { signal });
+    swipe.addEventListener('keydown', event => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const by = event.shiftKey ? 10 : 2;
+      const to = { ArrowLeft: kept.swipe - by, ArrowRight: kept.swipe + by, Home: 0, End: 100 }[event.key];
+      if (to == null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSwipe(to);
+    }, { signal });
+    setSwipe(kept.swipe ?? 50);
   }
   const sized = new ResizeObserver(() => { if (kept.whole && !docked) fit(null, true); else paint(); });
   for (const pane of Object.values(panes)) sized.observe(pane.canvas);
@@ -835,9 +917,9 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     // The lines to draw and the one that is open. What you picked or measured
     // yourself stays until another line opens.
     setLines(next) {
-      const was = talk.open;
+      const { open, place } = talk;
       talk = { ...NO_LINES, ...next };
-      if (!docked && (talk.open !== was || !picked)) picked = pairFor(lineOf(talk.open));
+      if (!docked && (talk.open !== open || talk.place !== place || !picked)) picked = pairFor(lineOf(talk.open));
       else if (picked?.line) picked = { ...picked, line: lineOf(picked.line.key) || picked.line };
       drawRead();
       paint();
@@ -858,7 +940,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     // The running app's boxes by layer id, from the frame's own corner.
     setLive(boxes) {
       live = boxes;
-      const again = pair => pair && (pairById(pair.board, pair.id) || pair);
+      const again = pair => pair && (partOf(pair.board, pair.id, picked.line) || pair);
       if (picked) picked = { ...picked, from: again(picked.from), to: again(picked.to) };
       drawRead();
       paint();

@@ -1,5 +1,6 @@
 // What grows on the reef, and what sank there. Everything stands on y = 0. A
 // town has hundreds of these, so each is made of as few faces as it can be.
+import { dapple } from '/js/townlet-ground.js';
 import { between, chain, fish, FRONT, jelly, limb, scallop, spot, starfish, TAU, towards, TURN } from './cast.js';
 
 // ── Corals ───────────────────────────────────────────────────────────────────────────────────────
@@ -235,14 +236,103 @@ const large = [
   },
 ];
 
-/** One thing that grows where nobody lives, as large as the room it gets. */
-export const grow = (kit, room) => kit.pick(room > 1.6 ? large : small)(kit);
+/** Leave stretches of bare rock between the big colonies. */
+export function grow(kit, room) {
+  if (room > 1.6) {
+    const colony = kit.pick(large);
+    kit.group({ scale: kit.random(1.08, 1.36) }, () => colony(kit));
+  } else if (kit.chance(0.7)) {
+    kit.pick(small)(kit);
+  }
+}
+
+// ── Settlements ──────────────────────────────────────────────────────────────────────────────────
+
+// In each bay the tallest outcrop stands on the far side, opposite the house.
+// The near shore is for the crew, the signal clam and the other signs of work.
+const bays = [
+  // A stand of kelp beside a pale sandbar.
+  (kit, side) => {
+    dapple(kit, 'moss', 0, 4.48, [0, 0, 0], { sides: 12 });
+    dapple(kit, 'shoal', 1, 3.4, [-side, 0, 0.5], { sides: 9 });
+    dapple(kit, 'sand', 2, 2.6, [-side * 1.2, 0, -0.8], { sides: 10 });
+    dapple(kit, 'sand', 3, 1.78, [side * 0.1, 0, 2.4], { sides: 8 });
+    for (const [x, z, height] of [[2.2, -3.25, 2.1], [3, -2.7, 3.8], [3.6, -1.8, 2.7]]) {
+      kit.group({ at: [x * side, 0, z] }, () => kelp(kit, height * kit.random(0.88, 1.18)));
+    }
+    shoal(kit, 'fish.0', 5, [side * 2.8, 1.6, -1.6], 0.94, 0.48);
+    seaGlass(kit, [-side, 0, 0.8], [side * 0.62, 0, 4.1], 9);
+  },
+  // A salvage wharf. The planks end in a sheltered pool.
+  (kit, side) => {
+    dapple(kit, 'sand', 0, 3.68, [0, 0, -0.95], { sides: 13 });
+    dapple(kit, 'shoal', 1, 2.95, [-side * 1.16, 0, 1.48], { sides: 10 });
+    dapple(kit, 'shallow', 2, 2.26, [-side * 1.22, 0, 1.8], { sides: 11 });
+    kit.group({ at: [0, 0, 0.4], turn: -side * kit.random(0.28, 0.64) }, () => {
+      for (let i = 0; i < 9; i++) kit.box('driftwood', [kit.random(1.45, 1.7), 0.046, 0.39], [0, 0, i * 0.44], { turn: kit.random(-0.025, 0.025), shade: 0.9 + (i % 3) * 0.1 });
+      for (const x of [-0.72, 0.72]) {
+        kit.post('wood', [0.13, 0.5], [x, 0, 3.52], { sides: 6 });
+        kit.post('rope', [0.15, 0.12], [x, 0.3, 3.52], { sides: 6 });
+      }
+    });
+    kit.group({ at: [3.2 * side, 0, -2.1], turn: -FRONT, scale: 1.1 }, () => anchor(kit));
+    starfish(kit, 'amber', 0.62, [side * 1.2, 0.04, 3.5]);
+  },
+  // Rose terraces spill over the lip of the reef.
+  (kit, side) => {
+    dapple(kit, 'lilac', 0, 3.85, [side * 0.8, 0, -0.46], { sides: 11 });
+    dapple(kit, 'sand', 1, 3.1, [-side * 0.96, 0, 0.62], { sides: 12 });
+    for (const [x, z, wide, high] of [[2.62, -3, 1.32, 1.72], [3.6, -1.75, 1.16, 0.85], [3.96, -0.28, 0.76, 0.36]]) {
+      table(kit, high > 1 ? 'pink' : 'lilac', wide, high, [x * side, 0, z]);
+    }
+    kit.group({ at: [side * 2.62, 1.84, -3], turn: -FRONT }, () => seaFan(kit, 'magenta', 0.9));
+    for (const [x, z, size] of [[-2.25, 3.46, 0.72], [-1.2, 3.86, 0.48], [0.44, 4, 0.32]]) starfish(kit, 'pink', size, [side * x, 0.04, z], { turn: z });
+  },
+  // Warm springs. Each vent has a dark throat and a luminous lip.
+  (kit, side) => {
+    dapple(kit, 'stone', 0, 4.5, [0, 0, 0], { sides: 9 });
+    dapple(kit, 'path', 1, 3.3, [-side * 0.62, 0, -1], { sides: 10 });
+    for (const [x, z, radius] of [[2.62, -2.22, 1.6], [-1.9, 2.34, 1.78], [1.16, 3.16, 1.18]]) {
+      ['shoal', 'shallow', 'glimmer'].forEach((color, i) => dapple(kit, color, 2 + i, radius * (1 - i * 0.23), [side * x, 0, z], { sides: 9 }));
+    }
+    kit.group({ at: [side * 2.96, 0, -2.5], scale: kit.random(1.8, 2.55) }, () => pipes(kit, 'violet', 1));
+    kit.group({ at: [-side * 3.18, 0, -1.96] }, () => pipes(kit, 'magenta', 1.34));
+    kit.smoke('bubble', [side * 2.96, 2.45, -2.5], { size: 0.12, height: 1.8, count: 4, speed: 0.11, glow: 0.45 });
+  },
+  // The last standing colonnade of a drowned city, and its broken causeway.
+  (kit, side) => {
+    dapple(kit, 'sand', 0, 4.38, [0, 0, 0], { sides: 13 });
+    dapple(kit, 'path', 1, 2.7, [side * 1.56, 0, -1.1], { sides: 9 });
+    kit.group({ at: [side * 2.75, 0, -2.68], turn: -side * 0.46 }, () => {
+      for (const x of [-0.88, 0.88]) {
+        kit.post('wall', [0.33, 2.62, 0.25], [x, 0, 0], { sides: 8 });
+        for (const y of [0.12, 2.42]) kit.post('brass', [0.38, 0.14], [x, y, 0], { sides: 8 });
+      }
+      kit.box('wall', [2.82, 0.32, 0.94], [0, 2.56, 0]);
+      kit.gable('teal', [3.02, 0.64, 1.1], [0, 2.88, 0]);
+      kit.bar('brass', [-1.52, 2.9, 0.56], [1.52, 2.9, 0.56], 0.08);
+      kit.ball('pearl', 0.18, [0, 3.1, 0.54], { detail: 0, glow: 0.62 });
+      kit.group({ at: [side, 0, 0.42] }, () => redCoral(kit, 1.32, 'pink'));
+    });
+    for (let i = 0; i < 6; i++) kit.post('stone', [0.36, 0.06], [side * Math.sin(i * 0.8), 0, 0.56 + i * 0.73], { sides: 6, turn: i, shade: 1 + (i % 2) * 0.12 });
+    kit.group({ at: [-side * 2.8, 0, -2.2], turn: side * 0.6 }, () => jar(kit));
+  },
+];
+
+/** Ground is seeded by position. Draw the bay from the run's own kit, back at the plot centre. */
+export function bay(kit, side) {
+  kit.group({ at: [0.8, 0, 0.8], turn: FRONT }, () => kit.pick(bays)(kit, side));
+}
 
 // ── The reef itself ──────────────────────────────────────────────────────────────────────────────
 
 /** Bays and heads around a plot, so no two have the same coast: the way out from its middle for any angle. */
 export function coast(kit, radius) {
-  const heads = Array.from({ length: 4 }, (_, i) => ({ angle: ((i + kit.random(0.1, 0.9)) / 4) * TAU, far: radius - kit.random(1.4, 2), wide: kit.random(1.85, 2.35) }));
+  const count = kit.pick([3, 4, 5]);
+  const heads = Array.from({ length: count }, (_, i) => {
+    const wide = kit.random(1.25, 2.35);
+    return { angle: ((i + kit.random(0.16, 0.84)) / count) * TAU, far: kit.random(4.95, 5.84) - wide, wide };
+  });
   const reach = angle => heads.reduce((most, head) => {
     const [along, aside] = [Math.cos(angle - head.angle) * head.far, Math.sin(angle - head.angle) * head.far];
     return Math.abs(aside) < head.wide ? Math.max(most, along + Math.sqrt(head.wide ** 2 - aside ** 2)) : most;
@@ -259,7 +349,7 @@ export function crust(kit, reach) {
     const [far, y] = [reach(angle), kit.random(-0.62, -0.42)];
     if (i % 3 === 0) {
       const wide = kit.random(0.76, 1.1);
-      kit.post(color, [wide * 0.36, 0.44, wide], spot(angle, far - 0.16, y - 0.26), { sides: 7, turn: i });
+      kit.cone(color, [wide, 0.6], spot(angle, far - 0.16, y + 0.18), { sides: 8, turn: i, tilt: Math.PI, glow: 0.26 });
     } else if (i % 3 === 1) {
       const size = kit.random(0.46, 0.7);
       kit.ball(color, [size, size * 0.86, size], spot(angle, far - 0.12, y - 0.06), { detail: 0, turn: i });
@@ -287,7 +377,7 @@ export function net(kit, color, within) {
   const knots = new Map();
   const knot = (x, z) => {
     const name = `${x.toFixed(1)},${z.toFixed(1)}`;
-    if (!knots.has(name)) knots.set(name, { at: [x + kit.random(-0.36, 0.36), 0.036, z + kit.random(-0.36, 0.36)], wide: kit.random(0.14, 0.34) });
+    if (!knots.has(name)) knots.set(name, { at: [x + kit.random(-0.36, 0.36), 0.036, z + kit.random(-0.36, 0.36)], wide: kit.random(0.05, 0.18) });
     return knots.get(name);
   };
   const faces = [];
@@ -302,7 +392,9 @@ export function net(kit, color, within) {
           const [dx, , dz] = spot(angle, size * way);
           const other = knot(x + dx, z + dz);
           const end = between(at, other.at, 0.5);
-          return { end, angle: Math.atan2(end[2] - at[2], end[0] - at[0]), thin: within(other.at) ? (wide + other.wide) * 0.12 : 0 };
+          // Only the brightest knots join. Elsewhere the light tapers to a point.
+          const width = wide + other.wide;
+          return { end, angle: Math.atan2(end[2] - at[2], end[0] - at[0]), thin: width > 0.24 && within(other.at) ? width * 0.08 : 0 };
         }).sort((one, two) => one.angle - two.angle);
         const bays = threads.map(({ angle }, i) => {
           const next = threads[(i + 1) % 3].angle + (i === 2 ? TAU : 0);
@@ -324,6 +416,6 @@ export function net(kit, color, within) {
 export function seaGlass(kit, from, to, count) {
   for (let i = 0; i < count; i++) {
     const [x, , z] = between(from, to, (i + 0.5) / count);
-    kit.post(`seaglass.${i % 4}`, [0.14, 0.07, 0.1], [x + kit.random(-0.1, 0.1), 0.02, z + kit.random(-0.1, 0.1)], { turn: i, sides: 5 });
+    kit.cone(`seaglass.${i % 4}`, [0.16, 0.1], [x + kit.random(-0.1, 0.1), 0.02, z + kit.random(-0.1, 0.1)], { turn: i, sides: 5, glow: 0.55 });
   }
 }

@@ -52,8 +52,9 @@ model with `orc-record-model <run-dir> planning orchestrator <model> inherited`.
    the plan useless. Then publish one round per **Rounds** in
    `planning-session.md` (read it with `../_shared/question-form.md` and
    `../_shared/grill.md`), holding only the blocking questions, and write the
-   plan when the answers arrive. Everything else is an assumption the plan
-   states and the user overrules with a comment.
+   plan when the answers arrive. Treat explicit requirements and the user's
+   answers as settled. For remaining choices, propose a default the user can
+   overrule with a comment.
 
 ## The plan
 
@@ -65,8 +66,9 @@ changes for them, then holds these parts in this order:
 1. `## What will change` — the visible or behavioural changes, one bullet
    each, most important first.
 2. `## Mockup` — only for a visual change. See **Mockups**.
-3. `## What Orc assumed` — each choice you made for the user where the
-   request left one open, one bullet each, worded so they can overrule it.
+3. `## What Orc assumed` — one bullet per choice the user left open.
+   Name the default, why you recommend it and, when there's a trade-off,
+   what the alternative offers.
    A guess only production data can settle carries a check. See **Checks
    against real data**.
 4. `## Left out` — nearby work this plan does not do, with why in a few

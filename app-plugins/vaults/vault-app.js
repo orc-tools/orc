@@ -153,7 +153,7 @@ function saidHtml() {
   const from = vaultBuildSource(build);
   let body = '';
   if (build.state === 'building') {
-    body = `<p class="vault-app-said is-building" role="status"><span class="vault-app-pulse" aria-hidden="true"></span><strong>${from ? `${esc(from)} is building` : 'Building'}</strong> <span>${esc(build.activity || 'Working')}…</span></p>`;
+    if (!pageOwnsBox()) body = `<p class="vault-app-said is-building" role="status"><span class="vault-app-pulse" aria-hidden="true"></span><strong>${from ? `${esc(from)} is building` : 'Building'}</strong> <span>${esc(build.activity || 'Working')}…</span></p>`;
   } else if (build.outcome && shownAway !== build.endedAt && !(pageOwnsBox() && build.outcome === 'completed')) {
     const failed = build.outcome !== 'completed';
     body = `<p class="vault-app-said${failed ? ' is-error' : ''}" role="status">${esc(failed ? vaultBuildEndedLine(build) : build.reply || 'Done.')}
@@ -442,6 +442,11 @@ async function answerPage(asked, source) {
     tellLive(source);
     return;
   }
+  // As on the Vaults screen, Stop works however lately a save loaded the page.
+  if (asked.stop) {
+    if (navigator.userActivation?.isActive && building()) act('/stop', {});
+    return;
+  }
   const pressed = vaultPageGesture({ active: navigator.userActivation?.isActive, sinceOrcInput: now - ownInputAt, sinceShown: now - (pageShownAt.get(source) ?? now) });
   if (asked.compose !== undefined) {
     composeFromPage(asked, source, pressed);
@@ -455,10 +460,6 @@ async function answerPage(asked, source) {
     reply('Orc builds what this page sends only straight after you tap a button or press a key in it. Try it again.');
     return;
   }
-  if (asked.stop) {
-    if (building()) act('/stop', {});
-    return;
-  }
   if (asked.tooLong) {
     reply(VAULT_PAGE_TOO_LONG);
     return;
@@ -467,6 +468,10 @@ async function answerPage(asked, source) {
   while (busy && performance.now() < until) await new Promise(done => setTimeout(done, 100));
   if (busy) {
     reply('Orc is still taking your last message. Send this again in a moment.');
+    return;
+  }
+  if (asked.unqueue !== undefined) {
+    reply(await act('/unqueue', { id: asked.unqueue }) ? '' : notice);
     return;
   }
   const failed = await startBuild(asked.ask);

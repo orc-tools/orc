@@ -136,19 +136,14 @@ class OperationSpec:
 PLUGIN_OPERATIONS = {'prs.': 'pull-requests'}
 
 
-def _plugin_operations():
+def build_catalog(runtime):
     import app_plugins
-    merged = dict(PLUGIN_OPERATIONS)
+    plugin_ops = dict(PLUGIN_OPERATIONS)
     policy = app_plugins.catalog_policy()
     if policy is not None and hasattr(policy, 'plugin_operation_prefixes'):
-        merged.update(policy.plugin_operation_prefixes())
-    return merged
-
-
-def build_catalog(runtime):
+        plugin_ops.update(policy.plugin_operation_prefixes())
     specs = []
     seen_names = set()
-    plugin_ops = tuple(_plugin_operations().items())
 
     def add(name, method, route, props=None, required=(), scope='orc:read',
             description=None, native=False, binary=False, fixed=None):
@@ -163,7 +158,7 @@ def build_catalog(runtime):
                                    '. Uses the same validation and run-state guards as the Orc app.',
                                    method, route, schema(properties, (*path_keys, *required)),
                                    scope, native, binary, fixed or {},
-                                   next((plugin for prefix, plugin in plugin_ops
+                                   next((plugin for prefix, plugin in plugin_ops.items()
                                          if name.startswith(prefix)), None)))
 
     launch = dict(agent=enum(*runtime['NEW_CONV_AGENTS']), mode=enum(*runtime['NEW_CONV_MODES']),
@@ -287,7 +282,7 @@ def build_catalog(runtime):
         'pr-body': (dict(path=STRING, text=STRING), ('path', 'text')),
         'pr-body-update': (dict(digest={'type': 'string', 'pattern': '^[0-9a-f]{64}$'}), ('digest',)),
         'update-from-base': ({}, ()),
-        'pr-replies': (dict(card=STRING, body=STRING), ('card', 'body')),
+        'pr-replies': (dict(card=STRING, body=STRING, skipped=BOOLEAN), ('card',)),
         'pr-reply-post': (dict(card=STRING, round={'type': 'integer', 'minimum': 1}, body=STRING),
                           ('card', 'round', 'body')),
         'pr-review': (dict(target=STRING, body=STRING, kept=BOOLEAN, digest=STRING), ('target',)),
@@ -308,11 +303,12 @@ def build_catalog(runtime):
         'artifact-feedback-draft': (dict(action=enum('create', 'delete', 'clear', 'restore'), draft=OBJECT, draftId=STRING, id=STRING, artifactKey=STRING,
                                          draftIds=array(STRING)), ()),
         'artifact-feedback-submit': (dict(batchId=STRING, draftIds=array(STRING), overallNote=STRING), ()),
-        'worktree-app': (dict(action=enum('start', 'stop', 'restart', 'cleanup')), ('action',)),
+        'worktree-app': (dict(action=enum('start', 'stop', 'restart', 'cleanup'), serverId=STRING), ('action',)),
         'child-runs': (dict(list=BOOLEAN, items=array(STRING, 50), kind=enum('plan', 'build', 'review', 'question'),
                             project=STRING, plan=OBJECT, build=OBJECT,
                             persistentMinutes={'type': ['integer', 'null'], 'minimum': 1, 'maximum': 1440},
-                            shipWhenDone=BOOLEAN, images=array(STRING, 12), allowDuplicate=BOOLEAN), ()),
+                            shipWhenDone=BOOLEAN, images=array(STRING, 12), allowDuplicate=BOOLEAN,
+                            after=array(IDENTITY, 8), order=IDENTITY), ()),
         'detach-parent': (dict(undo=BOOLEAN), ()),
         'merge-branch': (dict(branch=STRING, pin=BOOLEAN), ()),
         'run-wait': (dict(action=enum('continue', 'stop')), ('action',)),
@@ -327,6 +323,7 @@ def build_catalog(runtime):
     }
     action_descriptions = {
         'planning-pick': 'Select a published design for Start run without sending feedback or starting work.',
+        'pr-replies': 'Save one drafted review reply: its text, or skipped true to leave it off the PR when the others post.',
         'pr-reply-post': 'Post one drafted review reply to GitHub, after the round\'s commits are pushed.',
         'restore': 'Undo Cancel: put a cancelled run back at the status it had, off the Settled shelf. '
                    'Its agent starts again on the next message.',
@@ -587,6 +584,8 @@ def build_catalog(runtime):
         add(prefix + '_delete', 'DELETE', route + '/{filename}', scope='orc:write')
     add('projects.icon', 'GET', '/api/project-icon', dict(project=STRING), ('project',), binary=True)
     add('gallery.read', 'GET', '/api/gallery-gif/{token}', binary=True)
+    if policy is not None and hasattr(policy, 'add_plugin_operations'):
+        policy.add_plugin_operations(add, runtime['app_plugin_service'])
     return {spec.name: spec for spec in specs}
 
 

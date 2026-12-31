@@ -81,6 +81,8 @@ def main(argv=None):
     propose.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     store = vault_store.Store(CONFIG_DIR, encryption_key=_cli_key)
+    if getattr(args, "vault", None):
+        args.vault = store.resolve(args.vault)
     try:
         if args.command == "list":
             vaults = store.list()

@@ -14,9 +14,7 @@ import project_settings
 import mcp_inspect
 import qa_access
 import qa_chat
-import qa_copies
 import qa_recordings
-import qa_reproduction
 import qa_greg_actions
 import qa_hub
 import qa_linked
@@ -88,77 +86,21 @@ def qa_pull_request(meta):
 class Service:
     def __init__(self, runtime):
         self.runtime = runtime
-        self.reproductions = qa_copies.Sessions(runtime)
         self.access = qa_access.Manager(runtime.get("RUNS"))
         self.tester = qa_tester.Manager(self, runtime.get("QA_TESTER_DIR") or "")
-
-    def link_comparisons(self, run_id, screens):
-        """Return local QA references only. This never creates a browser or a Ship offer."""
-        run = Path(self.runtime["RUNS"]) / run_id
-        if not screens or not (run.parent / ".qa-reproductions").is_dir():
-            return {}
-        meta = self.meta(run_id) or {}
-        branch = meta.get("branch")
-        if not branch or meta.get("status") == "cancelled":
-            return {}
-        project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
-        head = self.runtime["qa_run_head"](meta) if project else None
-        if not head or qa_reproduction.local_heads(project).get(branch) != head:
-            return {}
-        matched = {}
-        for screen in screens:
-            if not screen.get("before") or not screen.get("after"):
-                continue
-            fields = {"screen": screen["name"], "before": screen["before"], "after": screen["after"]}
-            link = qa_recordings.read(qa_recordings.index(run, project, branch, head, fields))
-            qa_id, token = link.get("run"), link.get("id")
-            if (not isinstance(qa_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", qa_id)
-                    or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)):
-                continue
-            qa = run.parent / qa_id
-            if qa.is_symlink() or (qa / "qa").is_symlink():
-                continue
-            source = self.meta(qa_id)
-            if (not is_reproduction(source) or source.get("status") == "cancelled"
-                    or self.runtime["configured_repo_cwd"](source.get("mainRepoPath")) != project):
-                continue
-            try:
-                info = qa_recordings.resolve(qa, project, qa_recordings.CHECKPOINT, token)
-                if (info["commits"][1] != head or info["branch"] != branch
-                        or any(info[k] != v for k, v in fields.items())):
-                    continue
-            except (qa_reproduction.Blocked, KeyError, TypeError, IndexError, AttributeError):
-                continue
-            screen["takeover"] = token
-            matched[token] = qa_id
-        return matched
 
     def reproduction_action(self, handler, run_id, meta, data):
         action = data.get("action")
         try:
             if action == "finish":
                 with qa_hub.run_lock(run_id):
-                    self.reproductions.stop(run_id)
                     self.runtime["settle_qa_run"](run_id, True)
-            elif action == "compare-branches" and meta.get("status") != "complete":
-                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
-                self.reproductions.compare(run_id, project, data.get("branch"))
-            elif action == "takeover":
-                if not handler._signed_in_device():
-                    return handler.json_error(403, "Open this comparison on a signed-in device.")
-                owner = (getattr(handler, "orc_device", None) or {}).get("id", "host")
-                project = self.runtime["configured_repo_cwd"](meta.get("mainRepoPath"))
-                try:
-                    result = self.reproductions.pairs.command(run_id, owner, project, data)
-                except (OSError, KeyError, TypeError, AttributeError):
-                    return handler.json_error(409, qa_recordings.STALE)
-                return handler.send_body(json.dumps(result).encode(), "application/json")
             elif action == "playback":
                 films = qa_recordings.load(Path(self.runtime["RUNS"]) / run_id, data.get("name"), data.get("id"))
                 return handler.send_body(json.dumps({"films": films}).encode(), "application/json")
             else:
                 return handler.json_error(400, "Unknown reproduction action.")
-        except qa_reproduction.Blocked as error:
+        except qa_recordings.Missing as error:
             return handler.json_error(409, str(error))
         return handler.send_body(json.dumps(self.qa_payload(run_id)).encode(), "application/json")
 
@@ -274,7 +216,7 @@ class Service:
                 qa_sessions.visit(run_dir)
         if is_reproduction(meta):
             return {"run": self._qa_run_view(run_id, meta),
-                    "reproduction": self.reproductions.view(run_id, meta)}
+                    "reproduction": qa_recordings.view(run_dir, meta.get("status"))}
         document = qa_steps.steps_for(run_dir, meta)
         linked = self.runtime["qa_linked_view"](run_id, meta)
         mcp = self.runtime["qa_linked_mcp"](run_id, meta, linked=linked["linked"] or {})
@@ -449,12 +391,9 @@ class Service:
     def serve_qa_terminal(self, handler, run_id):
         """A sandboxed PTY for a QA command step or a window-owned tab, or
         (`?fix=1`) the terminal of the setup fix the person started with Run it."""
-        origin = handler.headers.get("Origin")
-        if origin not in self.runtime["_page_origins"](handler.headers):
-            return handler.json_error(403, "the terminal only opens from this Orc page", False)
-        key = handler.headers.get("Sec-WebSocket-Key")
-        if (handler.headers.get("Upgrade") or "").lower() != "websocket" or not key:
-            return handler.json_error(400, "expected a WebSocket upgrade", False)
+        refusal = run_terminal.upgrade_refusal(handler, self.runtime["_page_origins"](handler.headers))
+        if refusal:
+            return handler.json_error(*refusal, False)
         run_dir = self.directory(run_id)
         meta = self.meta(run_id)
         if not meta:
@@ -483,13 +422,7 @@ class Service:
                 return handler.json_error(error.status, error.message, False)
         cols = run_terminal.clamp_size((query.get("cols") or [""])[0], 80, 2, 1000)
         rows = run_terminal.clamp_size((query.get("rows") or [""])[0], 24, 1, 500)
-        handler.send_response(101, "Switching Protocols")
-        handler.send_header("Upgrade", "websocket")
-        handler.send_header("Connection", "Upgrade")
-        handler.send_header("Sec-WebSocket-Accept", run_terminal.accept_key(key))
-        handler.end_headers()
-        handler.close_connection = True
-        ws = run_terminal.WebSocket(handler.rfile, handler.wfile, handler.connection)
+        ws = run_terminal.accept(handler)
         if fix_run is not None:
             # Outside the sandbox on purpose: a fix signs in, so it needs the
             # network and writes to the person's own config.
@@ -517,6 +450,18 @@ class Service:
                 with handler._held_by_device():
                     run_terminal.bridge(ws, shell, cols, rows, on_copy=run_terminal.copy_to_mac)
 
+    def serve_qa_live(self, handler, run_id):
+        """What Test it for me shows as it happens, and what the person does
+        there once they have taken control."""
+        refusal = run_terminal.upgrade_refusal(handler, self.runtime["_page_origins"](handler.headers))
+        if refusal:
+            return handler.json_error(*refusal, False)
+        test = self.tester.running(run_id)
+        if not test:
+            return handler.json_error(409, "Orc is not testing this.", False)
+        with contextlib.closing(run_terminal.accept(handler)) as ws, handler._held_by_device():
+            test.live.show(ws)
+
     def post_run_qa(self, handler, run_id):
         """One action from the QA window on one of the run's QA steps, answered
         with the window's fresh payload."""
@@ -538,17 +483,6 @@ class Service:
             if meta.get("status") == "cancelled":
                 return handler.json_error(409, "This QA run was cancelled.")
             return self.reproduction_action(handler, run_id, meta, data)
-        if data.get("action") == "open-takeover":
-            import ship_offer
-            token = data.get("id")
-            if not handler._signed_in_device():
-                return handler.json_error(403, "Open this comparison on a signed-in device.")
-            if not isinstance(token, str) or data.keys() != {"action", "id"}:
-                return handler.json_error(400, qa_reproduction.INVALID)
-            target = self.link_comparisons(run_id, ship_offer.screens(run_dir)).get(token)
-            if not target:
-                return handler.json_error(409, qa_recordings.STALE)
-            return handler.send_body(json.dumps({"runId": target, "id": token}).encode(), "application/json")
         action, step = data.get("action"), data.get("step")
         # The step as the window showed it. Run must have it: the command is
         # someone else's text, and only the text the person read may start.
@@ -712,7 +646,8 @@ class Service:
             if action == "send":
                 chat = qa_chat.send(
                     self.runtime["QA_CHAT_DIR"], run_id, session, data.get("text"), qa=self.qa_payload(run_id),
-                    where={"step": data.get("step"), "page": data.get("page")},
+                    where={"step": data.get("step"), "page": data.get("page"), "screen": data.get("screen"),
+                           "kept": data.get("kept") is True},
                     checkout=self.runtime["run_checkout_dir"](meta), defaults=defaults, diff=self.qa_chat_diff(run_id, meta),
                     host=host, guides=self.qa_greg_guides(meta))
             elif action == "stop":
@@ -734,13 +669,14 @@ class Service:
 
     def get_run_qa_chat(self, handler, run_id):
         """GET /api/runs/<id>/qa/chat?session=<window>: Greg's chat as that QA
-        window left it."""
+        window left it. The run's QA tab adds ``kept=1`` to hold on to it."""
         if not self.meta(run_id):
             return handler.json_error(404, "run not found", False)
-        session = parse_qs(handler.path.partition("?")[2]).get("session", [None])[0]
+        query = parse_qs(handler.path.partition("?")[2])
+        session = query.get("session", [None])[0]
         try:
             chat = qa_chat.state(self.runtime["QA_CHAT_DIR"], run_id, session, qa_chat.settings(self.runtime["read_config"]()[0]),
-                                 host=self.greg_host(run_id))
+                                 kept=query.get("kept") == ["1"], host=self.greg_host(run_id))
         except qa_chat.ChatError as error:
             return handler.json_error(error.status, error.message)
         return handler._respond(200, json.dumps(chat).encode(), "application/json", {"Cache-Control": "no-store"})
@@ -843,7 +779,7 @@ class Service:
     def get(self, handler, path):
         if not path.startswith("/api/runs/"):
             return False
-        for suffix in ("/qa/summary", "/qa/chat", "/qa/terminal", "/qa/api", "/qa"):
+        for suffix in ("/qa/summary", "/qa/chat", "/qa/terminal", "/qa/live", "/qa/api", "/qa"):
             if path.endswith(suffix):
                 run_id = path[len("/api/runs/"):-len(suffix)]
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -856,6 +792,8 @@ class Service:
                     handler.send_body(json.dumps(self.summary(run_id)).encode(), "application/json")
                 elif suffix == "/qa/terminal":
                     self.serve_qa_terminal(handler, run_id)
+                elif suffix == "/qa/live":
+                    self.serve_qa_live(handler, run_id)
                 elif suffix == "/qa/api":
                     self.get_run_qa_api(handler, run_id)
                 else:

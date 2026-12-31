@@ -3,6 +3,7 @@
 single-repository Orc run."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import pr_body_edits
 import pr_body_sync
 import pr_updates
 import pushed_history
+import run_pr_threads
 from review_context import HOOK_GIT_ENV, PR_URL
 from run_relationships import valid_run_id
 import zerohands_review
@@ -294,6 +296,47 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies, request=None
     return url
 
 
+@contextmanager
+def best_effort_card():
+    try:
+        yield
+    except OSError as error:
+        print(f"GitHub was updated, but Chat could not save the card: {error}", file=sys.stderr)
+
+
+@contextmanager
+def round_card(run_dir, args):
+    """The button writes its own card because it knows why it skipped a reviewer."""
+    if not args.feedback_commit or args.card_by_caller:
+        yield
+        return
+    path = run_dir / "meta.json"
+    before = read_meta(path)
+    unposted = run_pr_threads.unposted_replies(str(run_dir), before)
+    landed = already = False
+    try:
+        yield
+        landed = True
+    except AlreadyDelivered:
+        landed = already = True
+        raise
+    finally:
+        # A push can land even when its replies fail.
+        with best_effort_card():
+            meta = read_meta(path)
+            feedback = meta.get("prFeedback") or {}
+            pushed = (feedback.get("commit") == args.feedback_commit and feedback.get("state") == "pushed"
+                      and (before.get("prFeedback") or {}).get("state") != "pushed")
+            if landed or pushed:
+                request = zerohands_review.round_request(feedback) if args.request_review else {}
+                pr_updates.note_round(
+                    str(run_dir), linked_pr_url(meta), args.feedback_commit, args.action,
+                    unposted_before=unposted, unposted=run_pr_threads.unposted_replies(str(run_dir), meta),
+                    post_replies=args.post_replies, already=already,
+                    reviewer=(zerohands_review.request_name() or "The reviewer") if request else None,
+                    review_error=None if request.get("at") else request.get("error"))
+
+
 def update_body(run_dir, expected):
     """Put the run's current pr-body.md and screenshots on its open PR. The
     click names the digest its bar showed, so a body that changed since is
@@ -355,7 +398,8 @@ def publish_body(run_dir, repo, url, branch, current):
     if pr_body_sync.digest(run_dir) != current:
         raise DeliveryError("pr-body.md changed while the PR was updating; update it again.")
     pr_body_sync.record_current(run_dir, current, hosted=shown)
-    pr_updates.note(str(run_dir), "body-updated", url)
+    with best_effort_card():
+        pr_updates.note(str(run_dir), "body-updated", url)
 
 
 def publish_body_with_push(run_dir, repo, url, branch):
@@ -379,7 +423,7 @@ def publish_body_with_push(run_dir, repo, url, branch):
 
 def deliver(run_dir, args):
     path = run_dir / "meta.json"
-    with meta_lock(run_dir.parent, read_meta(path)):
+    with meta_lock(run_dir.parent, read_meta(path)), round_card(run_dir, args):
         meta = read_meta(path)
         if (args.feedback_commit and meta.get("runId") == run_dir.name
                 and feedback_delivered(run_dir, meta, args.feedback_commit, args.action, args.post_replies)):
@@ -447,6 +491,9 @@ def deliver(run_dir, args):
             # The PR's card offers Point at main once this branch lands.
             settled["prBase"] = base
         write_meta(path, settled, caller="orc-pr")
+        if not created:
+            with best_effort_card():
+                pr_updates.note_plain_push(str(run_dir), existing, head)
         return existing
 
 
@@ -466,6 +513,7 @@ def main():
     parser.add_argument("--request-review", metavar="COMMENT",
                         help="Push everything & re-review: post the review bot's request comment once the "
                              "feedback round's push and replies are on GitHub")
+    parser.add_argument("--card-by-caller", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not valid_run_id(args.run_id):
         parser.error("invalid run ID")

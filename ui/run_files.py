@@ -12,7 +12,8 @@ import os
 import re
 import stat
 import subprocess
-from typing import Any, BinaryIO
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, BinaryIO, Iterable
 from urllib.parse import quote
 
 MAX_ENTRIES = 2000
@@ -127,9 +128,12 @@ def remote_url(root: str, relative: str = "") -> dict[str, str]:
     prefix = _git_value(root, ["rev-parse", "--show-prefix"])
     inside = os.path.relpath(full, real_root).replace(os.sep, "/")
     path = (prefix + ("" if inside == "." else inside)).strip("/")
-    kind = "blob" if os.path.isfile(full) else "tree"
+    here = os.path.exists(full)
 
     def link(ref: str) -> str:
+        spec = f"refs/remotes/{remote}/{ref}:{path}"
+        is_file = os.path.isfile(full) if here else _git_value(root, ["cat-file", "-t", spec]) == "blob"
+        kind = "blob" if is_file else "tree"
         url = f"https://github.com/{match[1]}/{match[2]}/{kind}/{quote(ref, safe='/')}"
         return url + (f"/{quote(path, safe='/')}" if path else "")
 
@@ -137,10 +141,80 @@ def remote_url(root: str, relative: str = "") -> dict[str, str]:
         return {"url": link(pushed[1]), "ref": pushed[1], "state": "branch"}
     default = _default_branch(root, remote)
     if default is None:
+        if not here:
+            return {"url": "", "ref": "HEAD", "state": "missing"}
         return {"url": link("HEAD"), "ref": "HEAD", "state": "default"}
     if _has_object(root, f"refs/remotes/{remote}/{default}:{path}"):
         return {"url": link(default), "ref": default, "state": "default"}
     return {"url": "", "ref": default, "state": "missing"}
+
+
+def _default_branch_page(root: str, relative: str) -> dict[str, str] | None:
+    """The GitHub page for ``relative`` on a project's default branch, or
+    None when it is not there."""
+    default = _default_branch(root, "origin")
+    if default is None or not _has_object(root, f"refs/remotes/origin/{default}:./{relative}"):
+        return None
+    match = GITHUB_REMOTE.match(_git_value(root, ["remote", "get-url", "origin"]))
+    if not match:
+        return None
+    path = _git_value(root, ["rev-parse", "--show-prefix"]) + relative
+    return {"url": f"https://github.com/{match[1]}/{match[2]}/blob/{quote(default, safe='/')}/{quote(path, safe='/')}",
+            "ref": default, "state": "default"}
+
+
+def _path_inside(root: str, path: str) -> str | None:
+    full, real_root = os.path.realpath(path), os.path.realpath(root)
+    return os.path.relpath(full, real_root) if full.startswith(real_root + os.sep) else None
+
+
+LOCAL_PAGE = {"url": "", "ref": "", "state": "local"}
+
+
+def github_page(root: str | None, path: str, projects: Iterable[str] = (),
+                only_missing: bool = False, outside_ok=None) -> dict[str, str]:
+    """``remote_url`` for a path an agent named, which may belong to another
+    project. When the run's checkout does not have it, the one project whose
+    default branch does answers; matches in several repositories would be a
+    guess, so they count as none. ``only_missing`` answers ``state: local``,
+    with no GitHub lookup, for a file ``read_file`` can show; ``outside_ok``
+    means what it does there."""
+    if not isinstance(path, str) or "\0" in path:
+        raise FilesError(400, "invalid path")
+    path = os.path.expanduser(path)
+    if os.path.isabs(path):
+        if root and (inside := _path_inside(root, path)):
+            path, projects = inside, ()
+        else:
+            if only_missing and outside_ok is not None and outside_ok(os.path.realpath(path)):
+                return dict(LOCAL_PAGE)
+            for project in projects:
+                if inside := _path_inside(project, path):
+                    return remote_url(project, inside)
+            raise FilesError(404, "this file is not in one of your projects")
+    own = None
+    if root:
+        here = os.path.exists(resolve(root, path))
+        if here and only_missing:
+            return dict(LOCAL_PAGE)
+        try:
+            own = remote_url(root, path)
+        except FilesError:
+            if here:
+                raise
+        if own and (here or own["url"]):
+            return own
+    relative = os.path.normpath(path).replace(os.sep, "/")
+    if {".", "..", *HIDDEN_NAMES} & set(relative.split("/")):
+        raise FilesError(400, "invalid path")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pages = {page["url"]: page for page in pool.map(
+            lambda project: _default_branch_page(project, relative), projects) if page}
+    if len(pages) == 1:
+        return next(iter(pages.values()))
+    if own:
+        return own
+    raise FilesError(404, "this file is not on GitHub in any of your projects")
 
 
 def _ignored(root: str, relatives: list[str]) -> set[str]:

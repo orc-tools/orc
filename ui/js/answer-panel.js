@@ -27,7 +27,7 @@ export async function showAnswerPanel(run) {
   answerPanelKey = key;
   const sequence = ++answerPanelSequence;
   body.setAttribute('aria-busy', 'true');
-  body.innerHTML = `<p role="status">Loading ${meeting ? 'flashcard' : 'answer'}…</p>`;
+  body.innerHTML = `<p class="is-waiting" role="status">Loading ${meeting ? 'flashcard' : 'answer'}…</p>`;
   const text = await fetch(fileUrl(run.id, 'answer.md'), { cache: 'no-store' })
     .then(response => response.ok ? response.text() : null).catch(() => null);
   if (sequence !== answerPanelSequence) return;

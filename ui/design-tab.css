@@ -8,7 +8,11 @@
 
 .fd {
   --line: color-mix(in srgb, var(--border) 72%, transparent);
-  display: grid; grid-template-columns: 292px minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0;
+  /* The frames are the design's own white, so what is drawn on them keeps the
+     daylight blue, red and green in every theme, and a number has the same
+     colour in the list as on the picture. */
+  --on-design: #2d6983; --off-design: #b83f50; --good-design: #46702c; --on-design-text: #fff;
+  display: grid; grid-template-columns: clamp(292px, 25%, 340px) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0;
   background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums;
 }
 .fd [hidden] { display: none; }
@@ -34,9 +38,8 @@
 .fd-foot { padding: 10px 20px 12px; border-top: 1px solid var(--line); }
 .fd-foot orc-button { display: block; }
 .fd-foot orc-button::part(button) { width: 100%; justify-content: center; }
-.fd-rail h2 { font-size: 16px; line-height: 1.4; font-weight: 600; color: var(--heading); }
+.fd-rail h2 { font-size: 15px; line-height: 1.4; font-weight: 600; color: var(--heading); }
 .fd-rail h3 { display: flex; justify-content: space-between; margin: 14px 8px 4px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; font-weight: 600; color: var(--muted-strong); }
-.fd-lists > h3:first-child { margin-top: 0; }
 .fd-lists:focus { outline: 0; }
 .fd-rail h3 span { font-size: 12px; font-weight: 400; }
 .fd .fd-fold { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; font-weight: 600; }
@@ -44,6 +47,7 @@
 .fd-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
 .fd-verdict { margin-top: 2px !important; font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
 .fd-verdict b { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 1.5; font-weight: 600; }
+.fd-top .fd-verdict b { font-size: 20px; line-height: 1.45; }
 .fd-verdict b:not([class]), .fd-verdict b[class=""] { color: var(--heading); }
 .fd-lists > .fd-error { margin: 12px 8px 0; }
 .fd .fd-frame { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 6px 10px; border: 1px solid transparent; border-radius: 8px; font-size: 13.5px; }
@@ -53,24 +57,20 @@
 .fd .fd-frame[aria-current="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--heading); font-weight: 600; }
 
 /* A line, and what is said about it while it is open. */
-.fd .fd-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; width: 100%; padding: 6px 10px; border-radius: 8px; font-size: 13px; line-height: 1.55; }
-.fd-row.is-link .fd-link { padding: 0; }
-.fd-num, .fd .quiet, .fd-item small { color: var(--muted-strong); }
-.fd-item small { display: block; font-size: 13px; }
-.fd-num em { font-style: normal; font-weight: 600; color: var(--red-text); }
-.fd .fd-note { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; width: 100%; padding: 6px 10px; border-radius: 8px; font-size: 13px; line-height: 1.5; }
-.fd-note b, .fd-talk b { font-weight: 600; color: var(--heading); }
-.fd-note span span { display: block; }
+.fd .fd-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 10px; width: 100%; padding: 9px 10px; border-radius: 8px; font-size: 13px; line-height: 1.5; }
+.fd-row b, .fd-talk b { font-weight: 600; color: var(--heading); }
+.fd-row > :nth-child(n + 3) { grid-column: 1 / -1; }
+.fd-facts, .fd .quiet { color: var(--muted-strong); }
+.fd-facts em { font-style: normal; font-weight: 600; color: var(--red-text); }
+.fd-facts .quiet { font-weight: 400; }
 .fd-item:not(.now) .fd-words { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.fd .fd-item :is(.fd-row, .fd-note):hover, .fd .fd-item.is-over > button { background: color-mix(in srgb, var(--chip) 45%, transparent); }
+.fd .fd-item > .fd-row:hover, .fd .fd-item.is-over > button { background: color-mix(in srgb, var(--chip) 45%, transparent); }
 .fd .fd-item.now { margin: 2px 0; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.fd .fd-item.now > button { padding-top: 9px; background: none; }
-.fd .fd-item.now > .fd-row { color: var(--heading); font-weight: 600; }
-.fd-item.now > .fd-row > :last-child { font-weight: 400; }
-.fd-row .no { font-weight: 600; }
+.fd .fd-item.now > .fd-row { padding-bottom: 4px; background: none; }
+.fd-unread { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 13px; }
+.fd .fd-unread .fd-link { padding: 0; }
 .fd .fd-state:has(.status-spinner) { display: inline-flex; align-items: center; gap: 6px; }
 .fd-talk { display: grid; gap: 8px; padding: 0 10px 10px; font-size: 13px; line-height: 1.5; }
-.fd-note + .fd-talk { padding-left: 38px; }
 .fd-talk .fd-why { color: var(--muted-strong); }
 .fd-talk > p { white-space: pre-line; }
 .fd-picks { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -83,15 +83,22 @@
 .fd .fd-send:disabled { background: none; color: var(--muted-strong); cursor: default; }
 .fd .fd-send:enabled:active { transform: scale(.97); }
 .fd :is(.fd-num-pin, .fd-pin) {
-  display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border-radius: 50%;
-  background: var(--accent); color: var(--bg); font-size: 11px; font-style: normal; font-weight: 700; line-height: 1;
+  display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  background: var(--on-design); color: var(--on-design-text); font-size: 11px; font-style: normal; font-weight: 700; line-height: 1;
 }
+.fd :is(.fd-num-pin, .fd-pin).is-off { background: var(--off-design); }
 .fd .fd-num-pin.is-done { background: none; color: var(--green-text); }
+
+/* What differs in numbers and still looks the same, with how many and why. */
+.fd-ignored { display: grid; gap: 8px; padding: 2px 8px 0 !important; font-size: 13px; line-height: 1.5; color: var(--muted-strong); }
+.fd-ignored li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
+.fd-ignored b { font-weight: 600; color: var(--heading); }
 
 /* ---------- the bar, the panes and the line under them ---------- */
 .fd-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .fd-bar { display: flex; align-items: center; gap: 12px; padding: 14px 20px; }
 .fd-bar .fd-move { margin-left: auto; }
+.fd-move.is-away { visibility: hidden; }
 .fd-seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .fd .fd-seg button { padding: 4px 10px; border-radius: 6px; font-size: 12px; line-height: 16px; white-space: nowrap; color: var(--muted-strong); }
 .fd .fd-seg button:hover { color: var(--heading); }
@@ -105,9 +112,21 @@
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-animations-off]) .fd-again.is-busy svg { animation: pending-spin 900ms linear infinite; }
 }
-.fd-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1; min-height: 0; border-top: 1px solid var(--border); }
+.fd-panes { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1; min-height: 0; border-top: 1px solid var(--border); }
 .fd-panes:not([data-show="both"]) { grid-template-columns: minmax(0, 1fr); }
 .fd-panes[data-show="figma"] > [data-side="built"], .fd-panes[data-show="built"] > [data-side="figma"] { display: none; }
+/* Figma lies over the built page, cut off at the handle's line. */
+.fd-panes[data-show="swipe"] > .fd-pane { grid-area: 1 / 1; }
+.fd-panes[data-show="swipe"] > [data-side="figma"] { z-index: 1; clip-path: inset(0 calc(100% - var(--swipe)) 0 0); }
+.fd-panes[data-show="swipe"] > [data-side="figma"] .fd-cap-end { margin-left: 0; }
+.fd-panes[data-show="swipe"] > [data-side="built"] > .fd-cap { flex-direction: row-reverse; }
+.fd-panes[data-show="swipe"] > [data-side="built"] .fd-cap-end { margin: 0; }
+.fd-panes:not([data-show="swipe"]) > .fd-swipe { display: none; }
+.fd-swipe { position: absolute; z-index: 2; top: 0; bottom: 0; left: var(--swipe); width: 28px; margin-left: -14px; touch-action: none; cursor: ew-resize; }
+.fd-swipe::before { content: ""; position: absolute; inset: 0 13px; background: var(--accent); }
+.fd-swipe svg { position: absolute; top: 50%; left: 0; box-sizing: border-box; width: 28px; height: 28px; margin-top: -14px; padding: 6px; border-radius: 50%; background: var(--accent); color: var(--bg); }
+.fd .fd-swipe:focus-visible { outline: 0; }
+.fd-swipe:focus-visible svg { outline: 2px solid var(--accent); outline-offset: 2px; }
 .fd-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .fd-panes[data-show="both"] > .fd-pane + .fd-pane { border-left: 1px solid var(--border); }
 .fd-cap { display: flex; align-items: center; gap: 8px; height: 43px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; white-space: nowrap; color: var(--muted-strong); }
@@ -133,10 +152,7 @@
 .fd .fd-note-line { padding: 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted-strong); }
 
 /* ---------- one canvas ---------- */
-/* The frames are the design's own white, so what is drawn on them keeps the
-   daylight blue, red and green in every theme. */
 .fd-canvas {
-  --on-design: #2d6983; --off-design: #b83f50; --good-design: #46702c; --on-design-text: #fff;
   /* clip, not hidden: a hidden overflow still scrolls to show a focused dot. */
   position: relative; flex: 1; min-height: 0; overflow: clip; background: var(--code);
   touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab;
@@ -160,16 +176,22 @@
 .fd-line { background: var(--on-design); }
 .fd-pill { padding: 0 6px; border-radius: 4px; background: var(--on-design); color: var(--on-design-text); font: 600 12px/18px var(--orc-font-mono); translate: -50% 6px; }
 .fd-pill[data-down="true"] { translate: 8px -50%; }
+.fd-pill.is-band { translate: -50% 0; }
+.fd-pill.is-band[data-down="true"] { translate: -100% -50%; }
+.fd-band { background: color-mix(in srgb, var(--on-design) var(--shade, 26%), transparent); border: 0 solid var(--on-design); border-width: 0 1px; }
+.fd-band[data-down="true"] { border-width: 1px 0; }
+.fd-band.is-off { background: color-mix(in srgb, var(--off-design) var(--shade, 26%), transparent); border-color: var(--off-design); }
+.fd-band.is-part { --shade: 12%; }
+.fd-band.is-good { background: color-mix(in srgb, var(--good-design) var(--shade, 26%), transparent); border-color: var(--good-design); }
 :is(.fd-line, .fd-pill).is-off { background: var(--off-design); }
 .fd-box.is-good { outline-color: var(--good-design); }
 :is(.fd-line, .fd-pill).is-good { background: var(--good-design); }
-.fd .fd-pin { position: absolute; left: -9px; top: -9px; text-align: center; background: var(--on-design); color: var(--on-design-text); pointer-events: auto; }
-/* The dot is small on the picture and big enough to press. */
-.fd .fd-spot { position: absolute; left: -14px; top: -14px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%; pointer-events: auto; }
-.fd-spot::before { content: ""; width: 12px; height: 12px; border: 2px solid var(--on-design-text); border-radius: 50%; background: var(--off-design); transition: transform 140ms cubic-bezier(.2, .8, .2, 1); }
-.fd-spot.is-asked::before { background: var(--on-design); }
-.fd-spot:is(:hover, .is-over)::before { transform: scale(1.4); }
+.fd .fd-pin { position: absolute; left: -10px; top: -10px; text-align: center; pointer-events: auto; }
+/* A pin stays small on the picture and is big enough for a finger. */
+@media (pointer: coarse) { .fd-pin::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; } }
+.fd .fd-pin.is-asked { background: var(--on-design); }
 .fd .fd-pin.is-on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--on-design) 40%, transparent); }
+.fd .fd-pin.is-off.is-on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--off-design) 40%, transparent); }
 
 :is(.fd, .qa-beside-edge) .fd-ruler { position: absolute; left: 0; top: 0; overflow: hidden; border-radius: 0; background: var(--panel); color: var(--muted-strong); font: 400 11px/1 var(--orc-font-sans); touch-action: none; }
 :is(.fd, .qa-beside-edge) .fd-ruler[data-axis="x"] { right: 0; width: 100%; height: 20px; border-bottom: 1px solid var(--border); cursor: ns-resize; }
@@ -212,20 +234,19 @@
 .fd.compact .fd-top { order: 0; padding: 14px 16px 10px; background: var(--panel); }
 .fd.compact .fd-stage { position: sticky; top: 0; z-index: 1; order: 1; flex: none; height: var(--picture); border-block: 1px solid var(--border); background: var(--bg); }
 .fd.compact .fd-lists { order: 2; flex: 1 0 auto; padding: 10px 8px 16px; overflow: visible; background: var(--panel); }
-.fd.compact .fd-lists > h3:first-child { border-top: 0; padding-top: 0; }
 .fd.compact .fd-foot { position: sticky; bottom: 0; z-index: 1; order: 3; padding: 10px 16px max(12px, env(safe-area-inset-bottom)); background: var(--panel); }
 .fd.compact .fd-bar { justify-content: space-between; gap: 8px; padding: 8px 12px; }
-.fd.compact :is(.fd-move, [data-view="both"], .fd-cap, .fd-read) { display: none; }
+.fd.compact :is(.fd-move, [data-view="both"], [data-zoom="life"], [data-zoom="fit"] span, .fd-cap, .fd-read) { display: none; }
 .fd.compact .fd-panes { border-top: 0; }
 .fd.compact .fd-seg button { min-height: 36px; padding: 4px 14px; }
-.fd.compact :is(.fd-frame, .fd-row, .fd-note, .fd-fold) { min-height: 44px; align-items: center; }
-.fd.compact .fd-note { align-items: start; }
+.fd.compact :is(.fd-frame, .fd-row, .fd-fold) { min-height: 44px; }
+.fd.compact :is(.fd-frame, .fd-fold) { align-items: center; }
 .fd.compact .fd-item.now > button { min-height: 0; }
 .fd.compact :is(.fd-item, .fd-talk > p, .fd-reply) { scroll-margin: calc(var(--picture) + 7px) 0 84px; }
 .fd.compact orc-button::part(button) { min-height: 44px; padding-inline: 12px; }
 .fd.compact .fd-send { width: 34px; height: 34px; right: 1px; bottom: 1px; }
 @media (forced-colors: active) {
   .fd-pin, .fd-num-pin, .fd-pill { border: 1px solid CanvasText; }
-  .fd-spot::before { background: CanvasText; }
-  .fd-line { background: CanvasText; }
+  .fd-line, .fd-swipe::before { background: CanvasText; }
+  .fd-band { border-color: CanvasText; }
 }

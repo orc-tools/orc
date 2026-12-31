@@ -91,6 +91,7 @@ export function projectWizard(target, draft, say) {
   // Missing = still to decide, true = accepted, false = deliberately skipped.
   const answers = new Map(draft?.answers);
   let active = 0;
+  let reviewFrom = 0;
   const saved = draft?.setup || {};
   const local = draft && !draft.github;
   root.innerHTML = `
@@ -236,7 +237,7 @@ export function projectWizard(target, draft, say) {
     destination.title = destination.textContent;
     destination.hidden = false;
     const checking = remote() && !github.usable();
-    skip.hidden = !item || !active;
+    skip.hidden = !item || (!active && (checking || items.slice(1).every(key => answers.has(key))));
     confirm.disabled = item === 'repository' ? checking && !github.next() : item === 'deploy' && invalid;
     if (!item) {
       confirm.textContent = !remote() ? 'Create locally' : checking ? 'Review repository'
@@ -265,8 +266,8 @@ export function projectWizard(target, draft, say) {
       if (i === index) row.setAttribute('aria-current', 'step');
       else row.removeAttribute('aria-current');
     });
-    if (item && index) {
-      const names = { readme: 'README', deploy: 'hosting', database: 'database', openGraph: 'image', favicon: 'favicon' };
+    if (item) {
+      const names = { repository: 'optional steps', readme: 'README', deploy: 'hosting', database: 'database', openGraph: 'image', favicon: 'favicon' };
       skip.innerHTML = `Skip ${names[item]}<kbd aria-hidden="true">S</kbd>`;
     }
     say('');
@@ -281,6 +282,7 @@ export function projectWizard(target, draft, say) {
   function decide(include) {
     answers.set(items[active], include);
     const pending = items.findIndex(item => !answers.has(item));
+    if (pending < 0) reviewFrom = active;
     select(pending < 0 ? items.length : pending);
   }
 
@@ -323,7 +325,14 @@ export function projectWizard(target, draft, say) {
     say('');
     sync();
   };
-  skip.onclick = () => { if (!skip.hidden) decide(false); };
+  skip.onclick = () => {
+    if (skip.hidden) return;
+    if (active) return decide(false);
+    // Keep the chosen destination and any answers from before Back. Review
+    // still requires a separate press to create anything.
+    for (const key of items.slice(1)) if (!answers.has(key)) answers.set(key, false);
+    decide(true);
+  };
   root.onkeydown = event => {
     if (!items[active] || event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey
         || event.altKey || event.shiftKey || event.target.closest('orc-select, orc-checkbox, button')) return;
@@ -344,7 +353,7 @@ export function projectWizard(target, draft, say) {
     draft: () => ({ name: target.name, ...answer(), answers }),
     back() {
       if (!active) return false;
-      select(active - 1);
+      select(active === items.length ? reviewFrom : active - 1);
       return true;
     },
     advance() {

@@ -1,5 +1,5 @@
 import { announce, esc, openSignIn, toast, watchSignIn } from './core.js';
-import { ConnectSurface, PRESS_AFTER_MS, clockText, connectList, connectRow, connectState, timeText } from './connect-controls.js';
+import { ConnectSurface, PRESS_AFTER_MS, clockText, connectList, connectRow, connectState, drawPhoneQr, timeText } from './connect-controls.js';
 import { cloudAccountStatus, connectApi, connectOwner, loadCloud, publishCloud } from './connect-status.js';
 import { githubActivitySettings } from './integrations.js';
 import { personaImgHtml } from './persona.js';
@@ -27,20 +27,20 @@ export function githubSettingsHtml(config) {
 }
 
 const partHtml = key => key === 'account'
-  ? '<div class="connect-part" data-part="account"><p class="settings-hint connect-loading">Checking Orc Connect…</p></div>'
+  ? '<div class="connect-part" data-part="account"><p class="settings-hint connect-loading is-waiting">Checking Orc Connect…</p></div>'
   : `<div class="connect-part" data-part="${key}"></div>`;
 
 export const connectHtml = () => `<div class="connect-body" data-connect>${partHtml('account')}</div>`;
 
-const cardHtml = (id, key, legend, anchor, icon, attrs = '') => `<div class="settings-card" id="${id}" data-settings-anchor="${anchor}" data-section-icon="${icon}" data-connect${attrs}>
-    <fieldset class="settings-fieldset"><legend class="settings-label">${esc(legend)}</legend><div class="connect-body">${partHtml(key)}</div></fieldset></div>`;
+const cardHtml = (id, key, legend, anchor, icon, attrs = '', local = '') => `<div class="settings-card" id="${id}" data-settings-anchor="${anchor}" data-section-icon="${icon}" data-connect${attrs}>
+    <fieldset class="settings-fieldset"><legend class="settings-label">${esc(legend)}</legend><div class="connect-body">${local}${partHtml(key)}</div></fieldset></div>`;
 
-// Settings opens on the account card, then what it syncs. The computers and phones it connects sit with the other devices.
-export const connectSettingsHtml = () => cardHtml('connect-card', 'account', 'Orc Connect', 'connect', 'connect')
+// Local pairing stays usable even when the hosted account can't be reached.
+export const connectSettingsHtml = local => cardHtml('connect-card', 'account', 'Orc Connect', 'connect', 'connect', '', local)
   + cardHtml('connect-sync-card', 'sync', 'Settings sync', 'connect-sync', 'sync', ' hidden');
 export const devicesSettingsHtml = () => cardHtml('connect-phone-card', 'phone', 'Computers & phones', 'connect-phone', 'phone', ' hidden');
 
-const linkHint = 'Paired phones can open all your connected computers. Those computers can open each other on the same network.';
+const linkHint = 'Phones approved through your account can open all your connected computers. Wi-Fi pairing only opens this one.';
 const SYNC_LABEL = 'Sync settings and Swarm profiles';
 const usageNotice = 'By signing in, you agree to share anonymous usage data with Orc.';
 
@@ -65,7 +65,7 @@ function devicesPicture({ signedIn, remote, online, hostName, devices = [], peer
   const phone = phones.length
     ? { name: phones.length > 1 ? `${phones.length} phones` : phones[0].name, state: caption('Approved'), joined: true, linked: online }
     : { name: 'Your phone', state: caption('From anywhere') };
-  let other = { name: 'Other computer', state: caption('Same network') };
+  let other = { name: 'Other computer', state: caption('Same account') };
   if (others.length) {
     other = {
       name: others.length > 1 ? `${others.length} computers` : others[0].name,
@@ -84,10 +84,21 @@ function devicesPicture({ signedIn, remote, online, hostName, devices = [], peer
 }
 
 function accountHtml(ui, s, welcome) {
+  if (s.hostOnly && document.documentElement.classList.contains('orc-ios-app')) {
+    return '<a href="orc-connect://choose">Choose another connection</a>';
+  }
   if (s.hostOnly) return '<p class="settings-hint">Manage Orc Connect on this machine.</p>';
   if (s.unavailable) return `<p class="settings-hint">${esc(s.error)}</p>${ui.button('refresh', 'Retry')}${ui.note('account')}`;
   if (!s.signedIn) {
-    const signIn = ui.button('sign-in', 'Sign in to Orc Connect', { primary: !welcome }) + ui.note('account');
+    const button = ui.button('sign-in', 'Sign in to Orc Connect', { primary: !welcome && s.resumeAfterSignIn });
+    const signIn = button + ui.note('account');
+    const sync = ui.switch('sync', SYNC_LABEL, s.sync, 'Starts when you sign in. If your account already has settings, they replace the ones on this computer.');
+    if (s.resumeAfterSignIn) return `<div class="connect-words">
+        <h3>Your Orc Connect session expired</h3>
+        <p class="settings-hint">Sign in with the same account to reconnect this computer and restore access for approved phones.</p>
+        <div class="connect-row-actions">${button}${ui.button('sign-out', 'Disconnect this computer')}</div>
+        ${ui.note('account')}
+      </div>${sync}<p class="settings-hint connect-foot">${usageNotice}</p>`;
     const invitation = `<details data-invitation>
           <summary>Need an invitation?</summary>
           <div class="connect-part" data-options aria-live="polite"></div>
@@ -95,14 +106,14 @@ function accountHtml(ui, s, welcome) {
     if (welcome) return `<p class="settings-hint">Sign in with the account you use there to link the two${s.sync ? ' and sync your settings and Swarm profiles' : ''}. ${usageNotice}</p>${signIn}${invitation}`;
     return `<div class="connect-intro">
         <div class="connect-words">
-          <h3>Open Orc from your phone and your other computers</h3>
-          <p class="settings-hint">Sign in with the same account on each one. Orc works here without an account.</p>
+          <h3>From anywhere</h3>
+          <p class="settings-hint">Invite only. Sign in to reach this computer away from home and sync settings across computers.</p>
           ${signIn}
         </div>
         ${invitation}
         ${devicesPicture(s)}
       </div>
-      ${ui.switch('sync', SYNC_LABEL, s.sync, 'Starts when you sign in. If your account already has settings, they replace the ones on this computer.')}
+      ${sync}
       <p class="settings-hint connect-foot">${usageNotice}</p>`;
   }
   if (welcome) {
@@ -110,7 +121,7 @@ function accountHtml(ui, s, welcome) {
       <a href="#settings/account/connect">Manage account and devices</a>`;
   }
   const rows = [connectRow({
-    name: s.login, state: connectState('Signed in', 'on'), facts: ['Signing out unlinks these devices.'],
+    name: s.login, state: s.stale ? connectState('Can’t refresh', 'wait') : connectState('Signed in', 'on'), facts: ['Signing out leaves Wi-Fi pairings in place.'],
     actions: ui.button('sign-out', 'Sign out', { busy: 'Signing out…' }),
   })];
   if (s.owner) rows.push(connectRow({
@@ -119,8 +130,8 @@ function accountHtml(ui, s, welcome) {
   }));
   return `<div class="connect-intro">
       <div class="connect-words">
-        <h3 tabindex="-1">Your devices</h3>
-        <p class="settings-hint">${linkHint} <a href="#settings/account/linked-laptops">Linked laptops</a></p>
+        <h3 tabindex="-1">From anywhere</h3>
+        <p class="settings-hint">${linkHint}</p>
         <a class="settings-btn-inline" href="#settings/account/connect-phone">${s.remote ? 'Manage devices' : 'Connect this computer'}</a>
       </div>
       ${devicesPicture(s)}
@@ -295,15 +306,6 @@ function invitationHtml(ui, options) {
     : member && `GitHub checks ${member} and your verified primary email for an invitation. Its permission covers your other organizations too.`;
   return `${github ? `<p class="settings-hint">${github}</p>${ui.button('github', 'Check GitHub')}` : ''}
     ${options.requests ? `<p class="settings-hint">Enter your email in your browser for the owner to review.</p>${ui.button('request', 'Request access')}` : ''}`;
-}
-
-function drawPhoneQr(image, url) {
-  import('/vendor/orc-qr.min.js').then(mod => {
-    const code = (mod.default || mod)(0, 'M');
-    code.addData(url);
-    code.make();
-    image.src = code.createDataURL(6, 24);
-  }).catch(() => {});
 }
 
 const SWITCH_PROGRESS = {
@@ -525,7 +527,7 @@ export function mountConnect(host) {
   });
   host.addEventListener('click', event => {
     const control = event.target.closest('[data-connect] [data-action]:not([disabled])');
-    if (!control) return;
+    if (!control || control.closest('#link-card')) return;
     const { action, id } = control.dataset;
     if (action === 'add-phone') {
       addPhone = !control.parentElement.open;

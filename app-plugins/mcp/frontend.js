@@ -106,7 +106,7 @@ function mountSettings(slot, pluginSignal) {
   slot.innerHTML = `<fieldset class="settings-fieldset mcp-settings">
       <legend class="settings-label">Connect a client</legend>
       ${clientPicker()}
-      <div data-guide="grok" class="connect-body" data-mcp-bot data-part="mcp"><p class="settings-hint" role="status">Checking Orc Connect…</p></div>
+      <div data-guide="grok" class="connect-body" data-mcp-bot data-part="mcp"><p class="settings-hint is-waiting" role="status">Checking Orc Connect…</p></div>
       ${localGuide('claude')}${localGuide('codex')}
       <figure class="mcp-demo">
         <figcaption><span data-mcp-caption></span>

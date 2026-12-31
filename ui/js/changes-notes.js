@@ -30,7 +30,7 @@ function picturePath(image, id) {
   if (path) return path;
   const url = new URL(image.src);
   const remote = url.pathname.endsWith('/pull-request/asset') ? url.searchParams.get('src') : null;
-  const source = remote?.startsWith('https://github.com/user-attachments/') ? new URL(remote) : url;
+  const source = remote?.startsWith('https://github.com/') ? new URL(remote) : url;
   return source.pathname.slice(1);
 }
 
@@ -80,10 +80,7 @@ export function mountChangesNotes(root, live, run, state, changed, onFeedback) {
     draft: { read: () => readChatDraft(id), save: (text, attachments) => saveChatDraft(id, text, attachments), follow: followDraft },
     attachmentKey: notesAttachmentKey(id),
     chatHash: `#${encodeURIComponent(id)}/${CHAT_KEY}`,
-    projectName() {
-      const project = runProject(current);
-      return project.key === 'other' ? '' : project.label;
-    },
+    project: () => runProject(current),
     send: (prompt, skillInvocation, told) => sendFromBox(current, prompt, { from: 'Pull request', skillInvocation, ...told }),
     refresh: () => refresh({ force: true }),
     onFeedback,

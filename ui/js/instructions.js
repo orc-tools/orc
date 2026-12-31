@@ -158,7 +158,7 @@ export function foldDiff(rows) {
 
 function compareHtml(target) {
   if (!comparing || comparing.id !== target.id) return '';
-  if (comparing.loading) return '<div class="ins-compare"><p class="ins-quiet">Reading the file…</p></div>';
+  if (comparing.loading) return '<div class="ins-compare"><p class="ins-quiet is-waiting">Reading the file…</p></div>';
   if (comparing.error) return `<div class="ins-compare"><p class="ins-quiet">${esc(comparing.error)}</p></div>`;
   return instructionDiffHtml(snapshot.main.text, comparing.text, target.label);
 }
@@ -195,7 +195,7 @@ const INTRO_HTML = `<div class="ins-intro">
   </div>`;
 
 export function instructionsPanelHtml() {
-  return `${INTRO_HTML}<p class="ins-quiet">Reading your accounts…</p>`;
+  return `${INTRO_HTML}<p class="ins-quiet is-waiting">Reading your accounts…</p>`;
 }
 
 // A warning or a failure may wrap to a second line; the summary never does.

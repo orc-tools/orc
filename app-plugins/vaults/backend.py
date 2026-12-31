@@ -5,24 +5,27 @@ import functools
 import html
 import json
 import re
+import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import claude_accounts
 import connect_files
 import model_defaults
 import model_upgrades
+import orc_crypto
 import page_frame
 
-from . import vault_board, vault_build, vault_store, vault_sync, vault_widgets
+from . import vault_build, vault_references, vault_store, vault_sync, vault_work
 
 PREFIX = "/api/vaults"
-# The board's own routes start with a dot, which no vault's slug can, so a vault
-# called "board" or "manager" keeps all of its routes.
-BOARD = PREFIX + "/.board"
-MANAGER = PREFIX + "/.manager"
-MANAGER_UNDO = MANAGER + "/undo"
+CLOUDFLARE = PREFIX + '/.cloudflare'
+# What a new vault could draw on, before there is one. It starts with a dot, which
+# no vault's slug can, so a vault called "references" keeps all of its routes.
+REFERENCES = PREFIX + "/.references"
+PICTURE = re.compile(r"/api/vaults/(\.references|[a-z0-9-]+/references)/([0-9a-f]{16})")
 # A note is at most 256 KB, and JSON escaping can double it.
 BODY_LIMIT = 2 * vault_store.NOTE_MAX_BYTES + 16 * 1024
 NOTE = re.compile(r"/api/vaults/([a-z0-9-]+)/notes/(.+?)(/delete)?")
@@ -39,7 +42,7 @@ STANDALONE = re.compile(r"/vault/([a-z0-9-]+)(/manifest\.webmanifest)?")
 APP_FILES = {"vault-app.js": "text/javascript", "vault-app.css": "text/css", "vault-helpers.js": "text/javascript"}
 APP_FILE = re.compile(r"/vault-app/([a-z-]+\.(?:js|css))")
 HERE = Path(__file__).resolve().parent
-VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync|/wins|/talking-points)?")
+VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync|/references)?")
 HISTORY_SHOWN = 20
 # The orcVault bridge a page talks to Orc through (ui/page-script.js).
 LEAD = page_frame.bridge("orcVault")
@@ -119,23 +122,50 @@ class Service:
                                            notify=context.get("notify_vault"))
         config_dir = context.get("config_dir")
         self.sync = vault_sync.Sync(self.store, config_dir() if callable(config_dir) else context["home"] / ".orc",
-                                    building=self.builder.building)
-        # Other plugins' widgets, and the next 1:1, come through core; both
-        # are empty while the plugins behind them are off.
-        self.board = vault_board.Board(self.store, offered=context.get("plugin_vault_widgets"),
-                                       one_to_one=context.get("calendar_one_to_one"))
+                                    building=self.builder.building, changed=lambda: self._tell('vault-page', ''),
+                                    allowed=self._cloud_allowed)
+        provider = context.get("automation_provider", lambda _: None)
+        self.work = vault_work.Work(self.store, lambda: provider("campaigns"), self._may_join)
+        self.references = vault_references.References()
+        self.builder.about = self.work.about
+        self.builder.make_plugin = self.make_plugin
+        self.builder.asked = lambda slug: self._tell("vault-page", slug)
         self._stop = threading.Event()
         self._threads = []
-        self.builder.managed = lambda: bool(context.get("automation_provider", lambda _: None)("automations"))
+        self.builder.managed = lambda: bool(provider("automations"))
         may_run = context.get("run_schedules")
         if may_run is not None:
             self._start("vault-automations", self.builder.watch, lambda: bool(may_run()) and context["is_enabled"]())
         # Only Orc's own server on the real run store syncs, never a preview or a test.
         if context.get("allow_network"):
-            self._start("vault-sync", self.sync.watch, context["is_enabled"])
+            self._start("vault-sync", self.sync.watch, lambda: self._live() and context["is_enabled"]())
         pf = self._plugin_files()
         if pf is not None:
             pf.register("vaults", type("_VaultSyncAdapter", (), {"sync": lambda _s, c, st, b: self.sync_connect(c, st, b)})())
+
+    def _live(self):
+        return (self.context.get('allow_network') is True and not self.context.get('is_preview', lambda: False)()
+                and not self.context.get('is_demo', lambda: False)())
+
+    def _cloud_allowed(self):
+        return self._live() and self.context.get('vault_cloud', lambda: False)()
+
+    def _connect_id(self):
+        files = self._plugin_files()
+        if not files or not self._cloud_allowed():
+            return None
+        account = files.account
+        state = account.sync.account()
+        if not state or not state.get('owner') or not account.token or account.key_mismatch:
+            return None
+        key = self._encryption_key()
+        return orc_crypto.opaque_namespace('vaults:' + state['userId'], key) if key else None
+
+    def _may_join(self):
+        """Only the Orc that runs the user's schedules joins vaults and
+        projects: never a preview, and never the demo."""
+        may_run = self.context.get("run_schedules")
+        return bool(may_run and may_run()) and not self.context.get("is_demo", lambda: False)()
 
     def _encryption_key(self):
         getter = self.context.get("encryption_key")
@@ -151,8 +181,33 @@ class Service:
             pf.notify_changed("vaults")
 
     def sync_connect(self, client, state, base_dir):
+        changed = self._sync_tree(client, state, base_dir, None)
+        # Keep opted-in vaults out of the old automatic namespace, even on
+        # computers still running an older release. Pin each pass to one login.
+        account = client.account
+        token = getattr(account, 'token', None)
+        destination = self._connect_id()
+        if destination and token and client.key == self._encryption_key():
+            def api(path, data=None, method=None):
+                if token != account.token or not self._cloud_allowed() or not account.sync.account():
+                    raise ValueError('Orc Connect changed during vault sync. Try again.')
+                reply = account.call(token, method, path, data)
+                # A list can arrive after sign-out or a key change. Discard it
+                # before the file merger can restore anything on this computer.
+                if method == 'GET' and (token != account.token or destination != self._connect_id()):
+                    raise ValueError('Orc Connect changed during vault sync. Try again.')
+                return reply
+
+            private = connect_files.NamespaceClient(SimpleNamespace(api=api), client.key, 'vaults:' + destination)
+            tracked = state.setdefault('personal', {}).setdefault(destination, {})
+            changed |= self._sync_tree(private, tracked, base_dir / destination if base_dir else None, destination)
+        if changed:
+            self._tell('vault-page', '')
+        return changed
+
+    def _sync_tree(self, client, state, base_dir, destination):
         store = self.store
-        key = self._encryption_key()
+        key = client.key if destination else self._encryption_key()
 
         def is_building(slug):
             if not slug or not (store.root / slug / vault_store.META).is_file():
@@ -165,10 +220,10 @@ class Service:
         def list_local():
             out = []
             order_path = store.root / vault_store.STATE / vault_store.ORDER
-            if order_path.is_file():
+            if not destination and order_path.is_file():
                 out.append(".state/" + vault_store.ORDER)
             for slug in store.slugs():
-                if is_building(slug):
+                if skip(slug + '/' + vault_store.META):
                     continue
                 folder = store.root / slug
                 for name in (vault_store.META, vault_store.SOUL, vault_store.BRIEF):
@@ -179,7 +234,7 @@ class Service:
                 for ppath, _st in store._page_files(folder):
                     out.append(f"{slug}/{vault_store.PAGE}/{ppath}")
                 ps = store.root / vault_store.STATE / slug / vault_store.PAGE_STATE
-                if ps.is_file():
+                if not destination and ps.is_file():
                     out.append(f".state/{slug}/{vault_store.PAGE_STATE}")
             return sorted(out)
 
@@ -193,7 +248,7 @@ class Service:
                 slug = parts[0]
                 if any(p in ("", ".", "..") or p.startswith(".") for p in parts[1:]):
                     return None, None
-                return store.root.joinpath(*parts), slug
+                return store._inside(store.root, rel), slug
             return None, None
 
         def read_local(rel):
@@ -203,11 +258,21 @@ class Service:
             try:
                 return vault_store._read_bytes(target, key=key)
             except (OSError, ValueError):
+                if destination:
+                    raise  # Unreadable content is not a local deletion.
                 return None
 
         def write_local(rel, data):
             target, slug = _target_for(rel)
             if target is None or is_building(slug):
+                return
+            if destination:
+                with store._locked():
+                    if (store.root / slug).exists() and store.connect_id(slug) != destination:
+                        raise ValueError('A different vault now uses this name.')
+                    if not store.personal(slug):
+                        vault_store._write_json(store._state(slug) / 'personal', {'connect': destination})
+                    vault_store._write(target, data, key=key)
                 return
             vault_store._write(target, data, key=key)
 
@@ -219,6 +284,21 @@ class Service:
                 with contextlib.suppress(OSError):
                     target.unlink()
 
+        def skip(rel):
+            if destination:
+                slug, _, path = rel.partition('/')
+                if not vault_store.SLUG.fullmatch(slug) or (path != vault_store.META and not store.synced_path(path)):
+                    return True
+                if store.personal(slug):
+                    return store.connect_id(slug) != destination or is_building(slug)
+                return (store.root / slug).exists()
+            if rel == '.state/' + vault_store.ORDER:
+                # Deleted vaults can still be named in the last saved order.
+                known = set(store.slugs())
+                return any(slug not in known or store.personal(slug) for slug in store._order())
+            slug = rel.removeprefix('.state/').partition('/')[0]
+            return store.personal(slug) or is_building(slug)
+
         return connect_files.sync_file_tree(
             client,
             list_local=list_local,
@@ -227,6 +307,7 @@ class Service:
             delete_local=delete_local,
             state=state,
             base_dir=base_dir,
+            skip=skip,
         )
 
     def _start(self, name, target, may_run):
@@ -251,17 +332,32 @@ class Service:
             if frame:
                 mode = (parse_qs(urlsplit(handler.path).query).get("mode") or [None])[0]
                 return self.serve_frame(handler, frame[1], mode)
+            picture = PICTURE.fullmatch(path) if method == "GET" else None
+            if picture:
+                body, kind = self.references.picture(picture[2])
+                handler._respond(200, body, kind, {"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+                return True
+            if path == CLOUDFLARE and (not self._cloud_allowed() or not handler._secret_entry_local()):
+                raise vault_store.VaultError(403, 'Set up Cloudflare in the local Orc app on this computer.')
             if method == "GET":
                 status, payload = self.get(path)
+                if path == PREFIX and self._cloud_allowed() and handler._secret_entry_local():
+                    payload['cloudStorage'] = {'connect': self._connect_id()}
             else:
                 data = handler.read_json_object(BODY_LIMIT)
                 if data is None:
                     raise vault_store.invalid("Send a JSON object.")
+                if ((path == PREFIX and data.get('storage') in ('cloudflare', 'connect')) or
+                        (path.endswith('/sync') and data.get('enabled') is True and self.sync.available())):
+                    if not self._cloud_allowed() or not handler._secret_entry_local():
+                        raise vault_store.VaultError(403, 'Cloud vaults are unavailable here.')
                 status, payload = self.post(path, data)
                 # A change here goes to the other machines soon, not at the next minute.
                 if status == 200:
                     self.sync.nudge()
                     self._notify_sync()
+            if status == 200 and 'sync' in payload and self._cloud_allowed() and handler._secret_entry_local():
+                payload['sync']['canChoose'] = True
         except vault_store.VaultError as error:
             status, payload = error.status, error.payload()
         except OSError as error:
@@ -290,7 +386,7 @@ class Service:
         return self._send(handler, slug, body, kind)
 
     def serve_frame(self, handler, slug, mode=None):
-        name = self.store.detail(slug)["vault"]["name"]
+        name = self.store.name(slug)
         body, _kind = self.store.page_file(slug, vault_store.PAGE_INDEX)
         page = page_frame.framed(body, page_base(slug), "orcVault", LEAD, mode,
                                  self.store.page_state(slug), self.store.public_live(slug))
@@ -308,7 +404,7 @@ class Service:
             return True
         slug = match[1]
         try:
-            name = self.store.detail(slug)["vault"]["name"]
+            name = self.store.name(slug)
         except vault_store.VaultError as error:
             if match[2]:
                 raise
@@ -337,14 +433,20 @@ class Service:
         """Give a vault's page new live data, for an automation of Orc's own.
         No route leads here, so a page cannot."""
         self.store.set_live(slug, data)
-        self.context.get("broadcast_ui", lambda event: None)({"type": "vault-live", "slug": slug})
+        self._tell("vault-live", slug)
+
+    def _tell(self, kind, slug):
+        """Tell open windows a vault has something new to read."""
+        self.context.get("broadcast_ui", lambda event: None)({"type": kind, "slug": slug})
 
     def delete(self, slug):
-        """Move a vault to the trash, here and on every computer it syncs to."""
+        """Move a vault and its work to the trash, here and on every computer
+        it syncs to. The vault goes first: cut off there, its work is left
+        where it is and no vault is made for it again."""
         self.builder.stop(slug)
         self.sync.forget(slug)
         self.store.delete(slug)
-        self.board.forget()
+        self.work.delete(slug)
 
     def unused(self, slug, seal):
         """Whether a vault is as it was when ``seal`` was taken: nobody has put
@@ -361,15 +463,22 @@ class Service:
             return None
 
     def listed(self):
-        return [{**vault, "building": self.builder.building(vault["slug"])} for vault in self.store.list()]
+        self.work.join()
+        rows = self.work.rows()
+        return [{**vault, "building": self.builder.building(vault["slug"]), "work": rows.get(vault["slug"])}
+                for vault in self.store.list()]
 
     def detail(self, slug):
         """A vault as its page in Orc shows it: the store's detail, how its
         build stands and what it was last asked."""
         # First, as reading it records a build that has just ended.
         build = self.builder.status(slug)
-        return {**self.store.detail(slug), "build": build, "history": self.store.history(slug, HISTORY_SHOWN),
-                "accounts": claude_accounts.available(), "phoneUrl": self.phone_url(), "sync": self.sync.status(slug)}
+        sync = self.sync.status(slug)
+        connect = self.store.connect_id(slug)
+        if connect:
+            sync.update(connect=True, paused=connect != self._connect_id())
+        return {**self.store.detail(slug), "build": build, "work": self.work.rows().get(slug), "history": self.store.history(slug, HISTORY_SHOWN),
+                "accounts": claude_accounts.available(), "phoneUrl": self.phone_url(), "sync": sync}
 
     @staticmethod
     def default_model():
@@ -389,15 +498,18 @@ class Service:
         return found
 
     def listing(self):
-        """The Vaults page: the vaults, their widget board, and what the New
-        vault dialog starts on (the defaults) and offers (the logins)."""
+        """The Vaults page: the vaults, and what a new one starts on (the
+        defaults) and is offered (the templates, the repos and the logins)."""
         vaults = self.listed()
-        return {"vaults": vaults, "board": self.board.view(vaults), "templates": vault_store.templates(self.store.templates()),
+        return {"vaults": vaults, "waiting": [] if self._may_join() else self.work.waiting(),
+                "repos": self.work.repos(), "templates": vault_store.templates(self.store.templates()),
                 "root": str(self.store.root),
                 "defaults": {"model": self.default_model(), "effort": vault_store.DEFAULT_EFFORT},
                 "accounts": claude_accounts.available()}
 
     def get(self, path):
+        if path == CLOUDFLARE:
+            return 200, self.sync.destination()
         if path == PREFIX:
             return 200, self.listing()
         match = NOTE.fullmatch(path)
@@ -410,33 +522,26 @@ class Service:
         match = VAULT.fullmatch(path)
         if match and not match[2]:
             return 200, self.detail(match[1])
+        if match and match[2] == "/references":
+            self.store.state_dir(match[1])
+            return 200, self.references.read(*self.work.sources(match[1]))
         return None, None
 
     def post(self, path, data):
         store = self.store
+        if path == CLOUDFLARE:
+            only(data, 'account')
+            self.sync.setup(data.get('account'))
+            return 200, self.sync.destination()
         if path == PREFIX and "order" in data:
             only(data, "order")
             store.reorder(data["order"])
             return 200, {"vaults": self.listed()}
-        if path == BOARD:
-            only(data, *vault_board.CHANGE_FIELDS)
-            self.board.change(data, self.listed())
-            return 200, self.listing()
-        if path == MANAGER:
-            only(data, "prompt")
-            self.board.manage(data.get("prompt"), self.listed())
-            return 200, self.listing()
-        if path == MANAGER_UNDO:
-            only(data)
-            self.board.undo()
-            return 200, self.listing()
+        if path == REFERENCES:
+            only(data, "repos")
+            return 200, self.references.read(self.work.known_repos(data.get("repos")), [], [])
         if path == PREFIX:
-            only(data, "name", "template", "purpose", "model", "effort", "account")
-            check_account(data)
-            settings = {"model": self.default_model(),
-                        **{key: data[key] for key in ("model", "effort", "account") if key in data}}
-            created = store.create(data.get("name"), data.get("template") or "blank", data.get("purpose"), settings)
-            return 200, self.detail(created["vault"]["slug"])
+            return 200, self.create(data)
         match = PAGE_STATE.fullmatch(path)
         if match:
             only(data, "changes")
@@ -513,20 +618,6 @@ class Service:
         elif action == "/soul":
             only(data, "text", "baseMtime")
             store.save_soul(slug, data.get("text"), data.get("baseMtime"))
-        elif action in ("/wins", "/talking-points"):
-            # Typed into a widget on the Vaults page, which redraws from the list.
-            only(data, "text")
-            if action == "/wins":
-                vault_widgets.log_win(store, slug, data.get("text"), self.board.clock)
-                # The page takes the win up as it does an approved entry; one
-                # that cannot build now leaves it for the next build.
-                try:
-                    self.builder.absorb(slug)
-                except vault_store.VaultError:
-                    pass
-            else:
-                vault_widgets.add_talking_point(store, slug, data.get("text"), self.board.clock)
-            return 200, self.listing()
         elif action == "/notes":
             only(data, "path", "text")
             return 200, {"note": store.create_note(slug, data.get("path"), data.get("text") or "")}
@@ -535,7 +626,9 @@ class Service:
             if not isinstance(data.get("enabled"), bool) or not isinstance(data.get("join", False), bool):
                 raise vault_store.invalid("enabled and join are true or false.")
             if data["enabled"] and not self.sync.available():
-                raise vault_store.VaultError(409, "Set up your Cloudflare Worker first.", "no_worker")
+                raise vault_store.VaultError(409, "Set up Cloudflare storage first.", "no_worker")
+            if data['enabled'] and (not self._cloud_allowed() or store.connect_id(slug)):
+                raise vault_store.VaultError(403, 'This vault cannot use Cloudflare storage.')
             self.sync.set_enabled(slug, data["enabled"], data.get("join", False))
         elif action == "/delete":
             only(data, "confirm")
@@ -543,10 +636,75 @@ class Service:
                 raise vault_store.invalid("Deleting a vault needs confirm: true.")
             self.delete(slug)
             return 200, {"vaults": self.listed()}
-        else:
+        elif action is None:
             only(data, "name")
             store.rename(slug, data.get("name"))
+            self.work.rename(slug, store.name(slug))
+        else:
+            return None, None
         return 200, self.detail(slug)
+
+    def create(self, data):
+        """A new vault with what it draws on, and its first build started when
+        the user said what the page is for. Everything they gave is checked
+        before the vault is made. When a link cannot be saved or the build
+        cannot start, the vault stays and the reason is told: a second try
+        would find its name taken."""
+        only(data, "name", "template", "purpose", "model", "effort", "account", "prompt", "repos", "links",
+             "attachments", "storage", "destination")
+        storage = data.get('storage', 'local')
+        if storage not in ('local', 'cloudflare', 'connect') or (storage == 'local' and 'destination' in data):
+            raise vault_store.invalid('Choose a storage location for the vault.')
+        if storage != 'local' and not self._cloud_allowed():
+            raise vault_store.VaultError(403, 'Cloud vaults are unavailable here.')
+        connect = None
+        if storage == 'connect':
+            connect = self._connect_id()
+            if not connect or data.get('destination') != connect:
+                raise vault_store.VaultError(409, 'Check your Orc Connect account, Settings sync and encryption key.')
+        check_account(data)
+        repos, links = self.work.known_repos(data.get("repos")), vault_work.clean_links(data.get("links"))
+        prompt, attachments = data.get("prompt"), self.builder.check(data.get("prompt"), data.get("attachments"))
+        settings = {"model": self.default_model(),
+                    **{key: data[key] for key in ("model", "effort", "account") if key in data}}
+        avoid = self.work.kept_names()
+        if storage == 'cloudflare':
+            dest = self.sync.destination()
+            if (not dest.get('configured') or dest.get('mismatch') or not data.get('destination')
+                    or data['destination'] != (dest.get('worker') or dest.get('account'))):
+                raise vault_store.VaultError(409, 'Check your Cloudflare vault storage before creating this vault.')
+            name = vault_store.clean_name(data.get('name')).lower()
+            remote = self.sync.remote_vaults()
+            if any((row.get('name') or '').lower() == name for row in remote):
+                raise vault_store.VaultError(409, 'That vault is already in Cloudflare. Open it from Vaults or choose another name.')
+            avoid.update(row['slug'] for row in remote)
+        slug = self.store.create(data.get("name"), data.get("template") or "blank", data.get("purpose"),
+                                 settings, avoid, personal=True, connect=connect)["vault"]["slug"]
+        failed = None
+        sync_error = None
+        if storage == 'cloudflare':
+            try:
+                self.sync.set_enabled(slug, True)
+            except (vault_store.VaultError, OSError) as error:
+                sync_error = 'Saved locally. %s Retry in Settings → Other devices.' % error
+        try:
+            self.work.start(slug, repos, links)
+        except Exception as error:
+            print("vaults: %s: could not link: %s" % (slug, error), file=sys.stderr)
+            failed = "Could not save its repos and links: %s" % error
+        if prompt:
+            try:
+                self.builder.ask(slug, prompt, attachments=attachments)
+            except vault_store.VaultError as error:
+                failed = " ".join(filter(None, (failed, str(error))))
+        return {**self.detail(slug), "buildError": failed, "syncError": sync_error}
+
+    def make_plugin(self, slug, brief):
+        """Hand a plugin the page's builder asked for to the vault's chat,
+        which starts the run that builds it."""
+        self.work.join()
+        source = self.context.get("orc_source_project", lambda: None)()
+        self.work.chat(slug, vault_work.plugin_prompt(self.store.name(slug), brief, source))
 
     def deactivate(self):
         pf = self._plugin_files()

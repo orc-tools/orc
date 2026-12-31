@@ -71,10 +71,14 @@ Read and record the current frame and comments again before the final measuremen
    choose). `--wait-for '<css>'` waits for an element first, and
    `--storage-state <file>` opens a page behind a sign-in with a Playwright
    state file, kept outside the repository. It measures each matched element,
-   compares every size, padding and gap with Figma's, and lists each one more
-   than 1px apart: `Card padding left: 24 in Figma, 20 built`.
+   compares every size, padding and gap with Figma's, and lists each real
+   difference once, with all its `places`: `Card is 8px too tall`, 96 in Figma
+   and 104 built. `sameAsFigma.ignored` counts numbers that differ while the
+   page looks the same: `edge` (each edge within 1px, as a border leaves it),
+   `line` (a divider Figma keeps in a taller box) and `follows` (moved only by
+   another difference). Never ask the user about those.
 3. For each `component` difference and every shared component or spacing token changed in the diff, trace the definition and other callers. A matching name is a clue, not proof. Compare hard-coded values with the Figma component using `get_design_context` when the outline omits internals. Exercise another affected screen or variant, including when the linked frame matches. Say which uses you could not check.
-4. Fix local differences and measure again. Before changing shared defaults, name the affected screens on the line with `orc-figma say` and ask what to keep. Use `judge --impact` for a **verified** shared regression the measurements miss. It fails the check until settled. Recheck the affected screen before `say --settle done`. Compare `frame.png` with `built.png` after the last measurement: ordinary visual notes are advisory and a new measurement clears them.
+4. Fix local differences and measure again. Before changing shared defaults, name the affected screens on the line with `orc-figma say` and ask what to keep. Use `judge --impact` for a **verified** shared regression the measurements miss. It fails the check until settled. Recheck the affected screen before `say --settle done`. Compare `frame.png` with `built.png` after the last measurement, with extra care for each layer in `skip`, which nothing measured. Figma can leave an even margin round the frame in `frame.png`; ignore it. Ordinary visual notes are advisory and a new measurement clears them.
 
    ```bash
    orc-figma judge --run-dir <run> --frame '<link>' --layer <node id> --impact --note 'The shared button now clips the label on the receipt.'
@@ -95,16 +99,20 @@ corner radius are not measured, which is what step 4 is for.
 ## Settle each line with the user
 
 In the Design tab every difference, note and comment is a line the user can
-answer, and they can start one on any part. `check` and
+answer with Fix it or Keep it, and they can start one on any part. `check` and
 `orc-figma status --run-dir <run>` print each line's key.
 
 - **Ask** one short question with its answers, the recommended one first.
   `--choice` is an answer that changes something; `--keep` leaves it as built.
-  Give `--line` more than once when one question covers several lines:
+  A question is about one problem. Give `--line` more than once only when the
+  same change settles those lines, never to ask about everything at once.
+  `--title` renames a line when you can say what is wrong better than its
+  measurement does, in at most 60 characters a person outside the code would
+  understand:
 
   ```bash
   orc-figma say --run-dir <run> --frame '<link>' --line <key> \
-    --text 'Our spacing scale has no 24. Add a step, or keep 16?' --choice 'Add a 24 step' --keep 'Keep 16'
+    --title 'Too little space above the total' --text 'Our spacing scale has no 24. Add a step, or keep 16?' --choice 'Add a 24 step' --keep 'Keep 16'
   ```
 
   Never ask in Chat as well. When a turn ends with questions open, say so in

@@ -2,14 +2,19 @@
 // reads as its title and describes it on hover. A draft names a run as
 // `@` and its title, which becomes the run's id when it is sent.
 
-import { esc, presentRun, runCreated, runStarted, runs, stampInSentence, stateText } from './core.js';
-import { queryRank, runProject } from './filters.js';
+import { CHAT_KEY, connectedRunRoute, esc, inAppHash, isMergedToParent, plainRunId, presentRun, runById, runCreated, runStarted, runs, RUN_STATE_LABELS, stampInSentence, stateText } from './core.js';
+import { harnessMarkHtml, projectIconHtml, projectMonogramColor, queryRank, runAgeHtml, runProject, runProjectPath } from './filters.js';
 import { bindHoverCard } from './hover-card.js';
+import { gallerySnapshot, isAsleep, runLinkOwner, sidebarLaptops } from './linked-runs.js';
 
 // Run ids carry their start time (`fix-the-header-20261115-0941`), so only a
 // word holding one is looked up. A path or a URL names a file, not the run.
-export const RUN_REF = /(?<![\w./#@-])[A-Za-z0-9][\w.-]*\d{8}-\d{4}[\w.-]*/g;
+// Never turn the tail of a computer-qualified address into a local mention.
+export const RUN_REF = /(?<![\w./#@-])(?<!@[0-9a-f]{16}:)[A-Za-z0-9][\w.-]*\d{8}-\d{4}[\w.-]*(?![\w./-])/g;
 const RUN_ID = /^[A-Za-z0-9][\w.-]*\d{8}-\d{4}[\w.-]*$/;
+const LINKED_REF = /@[0-9a-f]{16}:[A-Za-z0-9][\w.-]{0,120}/;
+const LINKED_ID = new RegExp(`^${LINKED_REF.source}$`);
+const CHAT_REF = new RegExp(`(?<![\\w./#@-])${LINKED_REF.source}(?![\\w./-])|${RUN_REF.source}`, 'g');
 export const knownRun = id => runs.find(run => run.id === id) || null;
 
 // The run a RUN_REF word names. A sentence's full stop is not part of the id.
@@ -20,16 +25,104 @@ export function runRefIn(word, lookup = knownRun) {
 }
 
 export function runRefHtml(id, lookup = knownRun) {
-  const run = RUN_ID.test(id) ? lookup(id) : null;
-  return run ? `<a class="chat-run-ref" href="#${encodeURIComponent(run.id)}" data-run-ref="${esc(run.id)}">${esc(run.meta?.title || run.id)}</a>` : null;
+  const linked = LINKED_ID.test(id);
+  const run = !linked && RUN_ID.test(id) && lookup(id);
+  if (!linked && !run) return null;
+  return `<a class="chat-run-ref" href="#${linked ? id : encodeURIComponent(id)}" data-run-ref="${esc(id)}">${esc(run?.meta?.title || id)}</a>`;
 }
 
-// Wraps each known run id in already-escaped text that holds no tags.
+// A linked address is unambiguous even before its computer's list arrives.
 export function runRefsHtml(html, lookup = knownRun) {
-  return html.replace(RUN_REF, word => {
-    const ref = runRefIn(word, lookup);
-    return ref ? runRefHtml(ref.id, lookup) + word.slice(ref.id.length) : word;
+  return html.replace(CHAT_REF, word => {
+    const id = word.replace(/[.-]+$/, '');
+    const link = runRefHtml(id, lookup);
+    return link ? link + word.slice(id.length) : word;
   });
+}
+
+// Never search other computers to draw a badge. A click can resolve a
+// destination that isn't in the sidebar, just like any other Orc link.
+function runTarget(hash) {
+  const linked = connectedRunRoute(hash);
+  const id = plainRunId(linked?.hash || hash);
+  if (!id) return {};
+  const owner = linked && runLinkOwner(linked.owner);
+  if (!linked || owner?.current) return { id, run: runById(id) };
+  const visible = owner && !owner.connect && !owner.hidden && sidebarLaptops().some(item => item.id === owner.id);
+  const run = visible && gallerySnapshot(owner.id).find(row => row.originalId === id);
+  return { id, owner, run };
+}
+
+// The page of run `id` a link opens, '' for the run itself or its Chat, and
+// null for a link to anywhere else, the same id on another computer included.
+export function ownRunPage(href, id) {
+  const hash = inAppHash(href);
+  return hash && runPage(hash, id);
+}
+function runPage(hash, id) {
+  const linked = connectedRunRoute(hash);
+  if (linked && !runLinkOwner(linked.owner)?.current) return null;
+  const own = linked?.hash || hash;
+  if (plainRunId(own) !== id) return null;
+  const page = own.split('/').slice(1).join('/');
+  return page === CHAT_KEY ? '' : page;
+}
+
+// Markdown and whole transcript rows are cached. Refresh just the contents
+// of the original anchor so a late sidebar reply doesn't take focus away.
+// Which computer this is can arrive late too, and only then does an address
+// turn out to name `reading`, the run whose Chat this is: its link goes.
+export function syncRunRefs(root, reading) {
+  const now = Date.now();
+  for (const link of root.querySelectorAll('a.chat-run-ref[data-run-ref], a[data-run-link]')) {
+    const ownPage = runPage(link.hash, reading);
+    if (ownPage !== null) {
+      if (!ownPage) link.replaceWith(...link.childNodes);
+      continue;
+    }
+    const { id, run, owner } = runTarget(link.hash);
+    if (!run && !owner && link._runLabel === undefined) continue;
+    link._runLabel ??= link.innerHTML;
+    const named = link.dataset.runLink === 'named';
+    const preview = (run || owner) && link.parentElement.matches('p, li')
+      && [...link.parentNode.childNodes].every(node => node === link || (node.nodeType === 3 && !node.textContent.trim()));
+    const useTitle = !named || (preview && link._runLabel === 'Open run' && run?.meta?.title);
+    const title = useTitle ? esc(run?.meta?.title || id) : link._runLabel;
+    const asleep = isAsleep(owner);
+    const computer = owner ? `<span translate="no">${esc(owner.name)}</span>${asleep ? ' · Asleep' : ''}` : '';
+    let html = run || owner ? title : link._runLabel;
+    if (preview) {
+      const active = run && !asleep;
+      const state = active && presentRun(run, { now }).state;
+      let status = stateText(state);
+      if (state?.label === RUN_STATE_LABELS.working && !state.resting && !state.want && state.detail) status = state.detail;
+      if (state?.merged && !state.want) {
+        const target = isMergedToParent(run.meta) ? 'parent' : run.meta.mergeBranch;
+        if (target) status = `Merged to ${target}`;
+      }
+      const join = state?.key === 'working' && !state.want && !/[.!?]$/.test(status) ? 'on ' : '· ';
+      const where = computer ? ` <span>${status ? join : ''}${computer}</span>` : '';
+      const path = run && runProjectPath(run);
+      const project = path && runProject(run).label;
+      let icon;
+      if (owner) {
+        // A remote project path cannot supply a local favicon. Draw the link in its project colour.
+        const [day, night] = projectMonogramColor(project || owner.name);
+        icon = `<svg class="project-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" style="color:light-dark(${day},${night})" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 1v22" stroke-linecap="round"/>
+          <ellipse cx="12" cy="12" rx="12" ry="4.5" transform="rotate(32 12 12)"/>
+          <circle cx="12" cy="6.8" r="1.6" fill="currentColor" stroke="none"/></svg>`;
+      } else icon = projectIconHtml(path, project, { ask: false });
+      const end = active ? runAgeHtml(run, now) + harnessMarkHtml(run.meta || {}) : '';
+      html = `${icon}<span class="chat-run-body"><span class="chat-run-title">${title}</span>`
+        + `<span class="chat-run-detail">${status ? `<span>${esc(status)}</span>` : ''}${where}</span></span>${end}`;
+    } else if (computer) html += `<span class="chat-run-host"> · ${computer}</span>`;
+    if (html === link._runHtml) continue;
+    if (named && !link.hasAttribute('aria-label')) link.setAttribute('aria-label', link.textContent);
+    link.classList.toggle('chat-run-ref', !!(run || owner || link.dataset.runRef));
+    link.classList.toggle('chat-run-preview', !!preview);
+    link.innerHTML = link._runHtml = html;
+  }
 }
 
 // The run an `@` at `text[at - 1]` names by its title. The longest title wins,
@@ -108,23 +201,30 @@ export function runRefsKey(text) {
   return /\d{8}-\d{4}/.test(text) ? runRefsVersion : 0;
 }
 
-export function runCardHtml(run, now = new Date()) {
+export function runCardHtml(run, { compact = false } = {}) {
+  const now = new Date();
   const meta = run.meta || {};
-  const state = presentRun(run, { now: now.getTime() }).state;
   const started = new Date(runStarted(run) * 1000);
   const facts = [runProject(run).label,
-    Number.isNaN(started.getTime()) ? '' : `Started ${stampInSentence(started, now)}`];
+    Number.isNaN(started.getTime()) ? '' : `Started ${stampInSentence(started, now)}`].filter(Boolean).join(' · ');
+  const id = meta.title ? `<span class="chat-run-card-id">${esc(run.id)}</span>` : '';
+  if (compact) return esc(facts) + id;
+  const state = presentRun(run, { now: now.getTime() }).state;
   return `<strong class="chat-run-card-title">${esc(meta.title || run.id)}</strong>`
-    + (meta.title ? `<span class="chat-run-card-id">${esc(run.id)}</span>` : '')
+    + id
     + `<div class="chat-run-card-state"><span class="chat-run-card-dot" style="background:${esc(state.color)}"></span>${esc(stateText(state))}</div>`
     + (state.detail ? `<p>${esc(state.detail)}</p>` : '')
-    + `<div class="chat-hover-card-foot">${esc(facts.filter(Boolean).join(' · '))}</div>`;
+    + `<div class="chat-hover-card-foot">${esc(facts)}</div>`;
 }
 
 // Every chat renders through the same Markdown, so one listener serves them all.
 if (globalThis.document?.addEventListener) {
-  bindHoverCard(document, '[data-run-ref]', ref => {
-    const run = knownRun(ref.dataset.runRef);
-    return run ? runCardHtml(run) : '';
+  bindHoverCard(document, '[data-run-ref], a.chat-run-ref[data-run-link]', ref => {
+    const { run, owner } = runTarget(ref.hash);
+    if (!run || isAsleep(owner)) return '';
+    // Only repeat the title if the preview clipped it or used the author's link text.
+    const title = ref.querySelector('.chat-run-title');
+    const compact = title && title.textContent === (run.meta?.title || run.id) && title.scrollHeight <= title.clientHeight;
+    return runCardHtml(run, { compact });
   });
 }

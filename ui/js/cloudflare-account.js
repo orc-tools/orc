@@ -251,6 +251,9 @@ export function cardHtml(status) {
   </div>`;
 }
 
+// The last answer, drawn at once when Settings opens again.
+let known = null;
+
 export function mountCloudflare(card, signal) {
   card.innerHTML = `${STYLE}<fieldset class="settings-fieldset">
     <legend class="settings-label">Cloudflare</legend>
@@ -259,7 +262,7 @@ export function mountCloudflare(card, signal) {
   </fieldset>`;
   const host = card.querySelector('[data-cf-card]');
   const note = card.querySelector('[data-cf-note]');
-  let status = null;
+  let status = known;
   let waiting = false;
   // Each press of Connect starts a wait of its own, and ends the last one's.
   let wait = 0;
@@ -291,6 +294,7 @@ export function mountCloudflare(card, signal) {
   const landed = next => Boolean(next.signedIn && (!before?.signedIn || next.signedInAt !== before.signedInAt));
   const show = next => {
     status = next;
+    if (!next.failed) known = next;
     if (landed(status)) waiting = false;
     paint();
     clearTimeout(timer);
@@ -307,6 +311,8 @@ export function mountCloudflare(card, signal) {
     }
     // An answer from before the last change would undo it on screen.
     if (asOf !== edits && status) next = status;
+    // One failed read keeps the last answer on screen.
+    if (next.failed && known) next = known;
     if (!signal.aborted) show(next);
     return next;
   }

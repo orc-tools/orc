@@ -1,17 +1,11 @@
 // The next run that needs you: the one that has waited longest, and from a run
 // that is itself waiting, the one after it, so pressing again goes round them all.
-import { announce, runs } from './core.js';
-import { settledByHand } from './filters.js';
-import { isOrchestrationWorker, isPlanReady, isShipReady, needsAttention, runState } from './run-presentation.js';
+import { announce } from './core.js';
+import { runsWaitingOnYou } from './filters.js';
+import { isPlanReady, isShipReady, runState } from './run-presentation.js';
 import { shortcutMatches } from './shortcuts.js';
 
-const ASKING = ['blocked', 'ready'];
-
-export function runsWaitingOnYou(all = runs, settled = settledByHand(), now = Date.now()) {
-  return all.filter(({ id, meta }) => !(id in settled) && !isOrchestrationWorker(meta || {})
-    && needsAttention(meta || {}, now) && ASKING.includes(runState(meta, [], now).key))
-    .sort((a, b) => (a.mtime || 0) - (b.mtime || 0));
-}
+export { runsWaitingOnYou };
 
 export function nextForYou(from, waiting = runsWaitingOnYou()) {
   const next = waiting[(waiting.findIndex(run => run.id === from) + 1) % waiting.length];
@@ -27,10 +21,10 @@ export function waitWords({ meta }) {
   return state.key === 'ready' ? 'is ready for you' : 'needs you';
 }
 
-export function openNextForYou() {
+export function openNextForYou(notify = announce) {
   const next = nextForYou(decodeURIComponent(location.hash.slice(1).split('/')[0] || ''));
   if (next) location.hash = encodeURIComponent(next.id);
-  else announce('No other run needs you');
+  else notify('No other run needs you');
   return Boolean(next);
 }
 

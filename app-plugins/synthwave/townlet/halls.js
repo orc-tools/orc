@@ -1,10 +1,10 @@
-// What the runs live in: a stereo that gets another component at every level, a
-// tower of glass and neon, and a stack of synthesizers that plays by itself.
+// What the runs live in: the record shops, skyline and clubs of the strip.
 // They stay within 1.9 of their middle, because the crew walks around them, and
 // below 7 with whatever stands on the roof.
-import { solid } from '/js/townlet-draft.js';
+import { blown, crate, drawPlanLines, loop, solid } from '/js/townlet-draft.js';
 import { keys, knob, meter, speaker, spool } from './gear.js';
-import { both, FRONT, sides, TAU, tube, TURN } from './neon.js';
+import { both, facets, FRONT, plate, sides, track, tube, TURN } from './neon.js';
+import { arch } from './street.js';
 
 /** A door with light behind it. It stands on `at` and faces +z. */
 function door(kit, [x, y, z], [w, h], on) {
@@ -180,33 +180,223 @@ function synths(kit, level, busy) {
   });
 }
 
-export const halls = [stereo, tower, synths];
+// ── Record row ───────────────────────────────────────────────────────────────────────────────────
+
+// Leave the crew their path past the corners of a hall that stands at an angle.
+const facing = turn => ({ turn: FRONT + turn, scale: [0.95, 1, 0.95] });
+
+/** A jukebox you can walk into. The grille gets taller as more records go in. */
+function jukebox(kit, level, busy, tint, side) {
+  const high = 1.36 + 0.64 * level;
+  kit.group(facing(side * 0.24), () => {
+    kit.box('jet', [3.6, 0.23, 1.64]);
+    plate(kit, 'case', arch(1.72, high), 1.48, [0, 0.2, -0.74]);
+    for (const [r, z, color, lit] of [[1.6, 0.74, tint, busy], [1.39, 0.78, 'jet'], [1.25, 0.82, 'disc.1', busy], [1.12, 0.86, 'dark']]) {
+      plate(kit, color, arch(r, high), 0.05, [0, 0.2, z], { lit: lit && color });
+    }
+    speaker(kit, 0.86, [0, high + 0.2, 0.92], busy, 'pink');
+    for (let i = -4; i <= 4; i++) kit.box('gold', [0.09, high - 1.12, 0.06], [i * 0.22, 0.32, 0.92]);
+    kit.box('chrome', [2.36, 0.12, 0.16], [0, high - 0.76, 0.94]);
+    door(kit, [0, 0.2, 1], [0.68, 0.85], busy);
+    both(s => {
+      for (const y of [0.36, high - 0.64]) kit.box('chrome', [0.64, 0.15, 0.32], [s * 1.43, y, 0.8]);
+    });
+  });
+}
+
+const GLINT = facets([0.32, Math.PI + 0.32].flatMap(a => [...track(0.6, 1.48, a, a + 0.35), ...track(0.6, 1.48, a + 0.42, a + 0.51)]));
+
+/** A giant single leans against the roof of a round record shop. */
+function vinyl(kit, level, busy, tint, side) {
+  const roof = 0.58 + level * 0.62;
+  kit.post('wall', [1.68, roof], [0, 0, 0], { sides: 16 });
+  for (let i = 0; i < level; i++) {
+    const y = roof - i * 0.62;
+    kit.post('glass', [1.71, 0.36], [0, y - 0.49, 0], { sides: 16, lit: busy && (i % 2 ? tint : 'warm') });
+    kit.post('dark', [1.83, 0.1], [0, y - 0.1, 0], { sides: 16 });
+  }
+  kit.post(tint, [1.86, 0.1], [0, roof, 0], { sides: 16, lit: busy && tint });
+  kit.post('dark', [1.73, 0.04], [0, roof + 0.1, 0], { sides: 16 });
+  kit.group({ turn: FRONT }, () => {
+    for (let i = -4; i < 4; i++) kit.group({ turn: (i + 0.5) * TURN / 4 }, () => {
+      kit.box('wall', [0.1, roof - 0.1, 0.1], [0, 0, 1.71]);
+    });
+    door(kit, [0, 0, 1.75], [0.72, 0.98], busy);
+    kit.group({ at: [0, roof + 1.27, -0.22], turn: side * 0.3, tilt: TURN - 0.48 }, () => {
+      kit.post(tint, [1.64, 0.18], [0, 0, 0], { sides: 24, lit: busy && tint });
+      kit.post('jet', [1.54, 0.04], [0, 0.18, 0], { sides: 24 });
+      kit.mesh('glass', GLINT, [0, 0.23, 0], { shade: 1.8 });
+      kit.post('disc.4', [0.6, 0.05], [0, 0.22, 0], { sides: 16, glow: busy ? 0.8 : 0 });
+      kit.post('ivory', [0.22, 0.06], [0, 0.26, 0], { sides: 10 });
+      kit.post('jet', [0.11, 0.06], [0, 0.31, 0], { sides: 8 });
+    });
+  });
+}
+
+// ── The skyline ──────────────────────────────────────────────────────────────────────────────────
+
+/** Four towers stand like bars on the meter, with a listening booth down in front. */
+const BLOCKS = [[-1.44, 0, 0.52], [-0.48, -0.64, 1], [0.48, 0.1, 0.72], [1.44, -0.08, 0.39]];
+function skyline(kit, level, busy, tint, side) {
+  kit.group(facing(side * 0.19), () => {
+    BLOCKS.forEach(([x, z, share], i) => {
+      const high = (2.32 + level * 0.82) * share;
+      const color = [tint, 'disc.5', 'violet', 'disc.2'][i];
+      kit.group({ at: [x * side, 0, z] }, () => {
+        kit.box('case', [0.87, high, 1.12]);
+        kit.box('jet', [0.75, high - 0.2, 0.04], [0, 0.1, 0.56]);
+        for (let y = high - 0.5; y > 0.12; y -= 0.39) kit.box(color, [0.61, 0.21, 0.05], [0, y, 0.59], { lit: busy && color });
+        kit.box(color, [0.91, 0.14, 1.16], [0, high, 0], { lit: busy && color });
+        kit.box('metal', [0.53, 0.14, 0.72], [0, high + 0.14, 0]);
+      });
+    });
+    kit.box('wall', [2.06, 0.95, 0.74], [0, 0, 1.04]);
+    door(kit, [0, 0, 1.42], [0.6, 0.78], busy);
+    both(s => kit.window([0.42, 0.48], [s * 0.67, 0.23, 1.42], { lit: busy }));
+    kit.box(tint, [2.2, 0.12, 0.84], [0, 0.95, 1.04], { lit: busy && tint });
+  });
+}
+
+/** The local TV station. The robot on its screen goes to sleep with the crew. */
+function television(kit, level, busy, tint, side) {
+  const deck = 0.38 + level * 0.63;
+  kit.group(facing(side * 0.2), () => {
+    kit.box('case', [2.58, deck, 2.02]);
+    for (let i = 0; i < level; i++) kit.box('glass', [2.36, 0.32, 0.06], [0, deck - 0.48 - i * 0.63, 1.01], { lit: busy && 'warm' });
+    door(kit, [0, 0, 1.07], [0.58, 0.8], busy);
+    kit.group({ at: [0, deck - 0.08, 0.18], tilt: -0.24 }, () => {
+      kit.box('wall', [3.76, 2.34, 1.22], [0, 0, 0], { round: 0.16 });
+      kit.box('jet', [2.87, 1.98, 0.12], [-0.26, 0.18, 0.6], { round: 0.1 });
+      kit.box('glass', [2.58, 1.69, 0.08], [-0.26, 0.32, 0.7], { shade: 0.55 });
+      both(s => {
+        kit.box(tint, [0.34, busy ? 0.65 : 0.11, 0.05], [-0.26 + s * 0.59, 1.04, 0.76], { lit: busy && tint });
+        kit.bar('chrome', [0, 2.25, 0], [s * 1.02, 3.24, 0], 0.08);
+        kit.ball(tint, 0.12, [s * 1.02, 3.24, 0], { detail: 0, lit: busy && tint });
+      });
+      kit.box(tint, [0.53, 0.11, 0.05], [-0.26, 0.76, 0.76], { lit: busy && tint });
+      for (const y of [1.32, 1.86]) knob(kit, 0.22, [1.46, y, 0.62], 'dark');
+      for (let i = 0; i < 4; i++) kit.box('dark', [0.38, 0.08, 0.05], [1.46, 0.31 + i * 0.17, 0.61]);
+    });
+  });
+}
+
+// ── The clubs ────────────────────────────────────────────────────────────────────────────────────
+
+const peak = (wide, high) => [[-wide, 0], [0, high], [wide, 0]];
+
+/** A laser pyramid. Receding A-frames over a keyboard that spans the entrance. */
+function prism(kit, level, busy, tint, side) {
+  const high = 2.25 + level * 0.76;
+  kit.group(facing(side * 0.26), () => {
+    plate(kit, 'case', peak(1.78, high), 1.32, [0, 0, -0.66]);
+    for (let i = 0; i <= level; i++) {
+      const z = 0.68 - i * 1.36 / level;
+      const color = i % 2 ? 'pink' : tint;
+      tube(kit, color, peak(1.8, high).map(([x, y]) => [x, y + 0.04, z]), 0.13, { lit: busy && color });
+    }
+    plate(kit, 'jet', peak(1.6, high * 0.86), 0.06, [0, 0, 0.67]);
+    for (let i = 1; i < 6; i++) {
+      const y = 0.7 + (high * 0.82 - 0.7) * i / 6;
+      kit.box(`disc.${6 - i}`, [2.98 * (1 - y / (high * 0.82)), 0.15, 0.06], [0, y, 0.74], { glow: busy ? 0.9 : 0 });
+    }
+    kit.box('dark', [2.78, 0.69, 0.54], [0, 0, 0.99]);
+    keys(kit, 2.7, [0, 0.69, 1.26], busy);
+    door(kit, [0, 0, 1.27], [0.48, 0.59], busy);
+  });
+}
+
+/** The planetarium, with a ringed planet above the observation decks. */
+function planetarium(kit, level, busy, tint, side) {
+  const high = 0.7 + level * 0.55;
+  kit.post('dark', [1.64, 0.41, 1.28], [0, 0, 0], { sides: 10 });
+  kit.post('case', [1.26, high - 0.4, 0.72], [0, 0.4, 0], { sides: 10 });
+  for (let i = 0; i < level; i++) {
+    const radius = 1.54 - 0.12 * i;
+    kit.post('glass', [radius - 0.23, 0.3], [0, 0.95 + 0.55 * i, 0], { sides: 12, lit: busy && 'screen.2' });
+    kit.post('wall', [radius, 0.13, radius - 0.16], [0, 1.25 + 0.55 * i, 0], { sides: 12 });
+  }
+  kit.group({ turn: FRONT }, () => {
+    door(kit, [0, 0.03, 1.46], [0.58, 0.84], busy);
+    kit.post('metal', [0.18, 0.64], [0, high, 0], { sides: 8 });
+    kit.group({ at: [0, high + 1.49, 0], lean: side * 0.44, tilt: -0.26 }, () => {
+      kit.ball('roof', 1.16, [0, 0, 0], { detail: 2 });
+      // Both edges of each stripe follow the curve so it never sinks into the planet.
+      const radius = y => Math.sqrt(1.19 ** 2 - y * y);
+      for (const [y, color] of [[-0.62, 'pink'], [-0.39, 'disc.3'], [0.45, 'pink']]) {
+        kit.post(color, [radius(y), 0.12, radius(y + 0.12)], [0, y, 0], { sides: 20, lit: busy && color });
+      }
+      kit.ring(tint, [1.8, 0.2], [0, 0, 0], { sides: 20, lit: busy && tint });
+    });
+  });
+}
 
 // ── The plans ────────────────────────────────────────────────────────────────────────────────────
 
-/** The same three as a hologram: the boxes they will be made of, as [half their width, foot, top], and how far each one stands back. */
+/** The three stacks as a hologram: [half width, foot, top, setback]. */
 const PLANS = [
   [[1.7, 0.12, 1.74], [1.55, 1.74, 2.76], [1.55, 2.76, 3.62]],
   [[1.7, 0.12, 1.24], [1.3, 1.24, 2.34], [1.3, 2.34, 3.44]],
   [[1.85, 0.12, 0.86], [1.55, 0.86, 1.74, 0.3], [1.25, 1.74, 2.62, 0.6], [0.95, 2.62, 3, 0.9]],
 ];
 const square = (half, y) => [[-half, y, half], [half, y, half], [half, y, -half], [-half, y, -half], [-half, y, half]];
-const circle = (x, y, z, radius) => Array.from({ length: 13 }, (_, i) => [x + Math.cos((i / 12) * TAU) * radius, y, z + Math.sin((i / 12) * TAU) * radius]);
+
+function stack(kit, kind) {
+  for (const [half, foot, top, off = 0] of PLANS[kind]) {
+    kit.group({ at: [-off, 0, -off] }, () => {
+      kit.box('jet', [half * 2, top - foot, half * 2], [0, foot, 0], { clear: 0.55 });
+      for (const y of [foot, top]) tube(kit, 'planning', square(half, y), 0.075, { glow: 1 });
+      for (const [x, z] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) kit.bar('planning', [x * half, foot, z * half], [x * half, top, z * half], 0.075, { glow: 1 });
+    });
+  }
+  if (kind === 0) both(s => kit.group({ at: [s * 0.74, 3.64, -s * 0.74] }, () => tube(kit, 'planning', loop(0.72, 0, 12), 0.07, { glow: 1 })));
+  if (kind === 1) drawPlanLines(kit, [[-1.2, 3.67, 0], [1.2, 3.67, 0], [0, 5.62, 0], [-1.2, 3.67, 0]]);
+}
+
+/** Each venue travels with its own silhouette for the projector. */
+const glass = { glass: 'jet' };
+export const halls = [
+  [
+    [stereo, kit => stack(kit, 0)],
+    [vinyl, kit => {
+      blown(kit, [[1.68, 0], [1.68, 2.44]], [0, 1], glass);
+      kit.group({ at: [0, 3.71, -0.22], tilt: TURN - 0.48 }, () => drawPlanLines(kit, loop(1.64, 0), loop(0.6, 0)));
+    }],
+    [jukebox, kit => {
+      plate(kit, 'jet', arch(1.72, 3.28), 1.48, [0, 0, -0.74], { clear: 0.55 });
+      both(s => drawPlanLines(kit, arch(1.72, 3.28).map(([x, y]) => [x, y, s * 0.74])));
+      kit.group({ at: [0, 3.28, 0.78], tilt: TURN }, () => drawPlanLines(kit, loop(0.86, 0)));
+    }],
+  ],
+  [
+    [tower, kit => stack(kit, 1)],
+    [skyline, (kit, side) => BLOCKS.forEach(([x, z, share]) => crate(kit, [0.87, 4.78 * share, 1.12], [x * side, 0, z], glass))],
+    [television, kit => {
+      crate(kit, [2.58, 2.27, 2.02], [0, 0, 0], glass);
+      crate(kit, [3.76, 2.34, 1.22], [0, 2.27, 0], glass);
+      drawPlanLines(kit, [[-1.02, 5.6, 0], [0, 4.61, 0], [1.02, 5.6, 0]]);
+    }],
+  ],
+  [
+    [synths, kit => stack(kit, 2)],
+    [prism, kit => {
+      plate(kit, 'jet', peak(1.78, 4.53), 1.32, [0, 0, -0.66], { clear: 0.55 });
+      for (const z of [-0.66, 0, 0.66]) drawPlanLines(kit, peak(1.78, 4.53).map(([x, y]) => [x, y, z]));
+      crate(kit, [2.78, 0.69, 0.54], [0, 0, 0.99], glass);
+    }],
+    [planetarium, (kit, side) => {
+      blown(kit, [[1.64, 0], [1.1, 2.35]], [0, 1], glass);
+      kit.group({ at: [0, 3.84, 0], lean: side * 0.44 }, () => {
+        drawPlanLines(kit, loop(1.8, 0));
+        kit.group({ tilt: TURN }, () => drawPlanLines(kit, loop(1.16, 0)));
+      });
+    }],
+  ],
+];
 
 /** A hall that somebody is still thinking about. It turns slowly in the light of the projector. */
-export function plan(kit, kind) {
+export function plan(kit, sketch) {
   // Smoked glass and bold lines show better than a plan that can be seen through.
-  solid(kit, () => kit.moving({ at: [0, 0.42, 0], scale: 0.94 }, drawing => {
-    for (const [half, foot, top, off = 0] of PLANS[kind]) {
-      drawing.group({ at: [-off, 0, -off] }, () => {
-        drawing.box('jet', [half * 2, top - foot, half * 2], [0, foot, 0], { clear: 0.55 });
-        for (const y of [foot, top]) tube(drawing, 'planning', square(half, y), 0.075, { glow: 1 });
-        for (const [x, z] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) drawing.bar('planning', [x * half, foot, z * half], [x * half, top, z * half], 0.075, { glow: 1 });
-      });
-    }
-    if (kind === 0) for (const [x, y, z, radius] of [[-0.74, 3.64, 0.74, 0.72], [0.74, 3.64, -0.74, 0.72]]) tube(drawing, 'planning', circle(x, y, z, radius), 0.07, { glow: 1 });
-    if (kind === 1) tube(drawing, 'planning', [[-1.2, 3.67, 0], [1.2, 3.67, 0], [0, 5.62, 0], [-1.2, 3.67, 0]], 0.1, { glow: 1 });
-  }, (drawing, t) => {
+  solid(kit, () => kit.moving({ at: [0, 0.42, 0], scale: 0.94 }, sketch, (drawing, t) => {
     drawing.rotation.y = t * 0.12;
     drawing.position.y = Math.sin(t * 0.6) * 0.08;
   }));

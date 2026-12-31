@@ -520,7 +520,7 @@ export function mountDocumentNotes({ root, dock, runId, meta, source, changed, c
   let disposeDictation = null;
   if (changes) {
     bindPromptComposer(message);
-    disposeDictation = bindDictation(message, { owner: () => runId, changed: () => paintComposer(), projectName: changes.projectName });
+    disposeDictation = bindDictation(message, { owner: () => runId, changed: () => paintComposer(), project: changes.project });
     // The microphone joins the paperclip and Send, in Chat's order.
     composer.querySelector('[data-plan-note-attach]').before(...composer.querySelectorAll('.prompt-dictate'));
   }

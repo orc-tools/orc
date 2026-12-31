@@ -36,14 +36,26 @@ export function card(kit, color, corners, look = {}, thick = 0.05) {
   kit.slab(color, flat, thick, a.map((n, i) => n - up[i] * thick / 2), { ...look, turn, tilt });
 }
 
-/** A line printed on a sheet, from one spot to another. */
-export function print(kit, [x, z], [toX, toZ], { color = 'print', wide = 0.05, y = 0, ...look } = {}) {
-  kit.box(color, [wide, 0.016, Math.hypot(toX - x, toZ - z)], [(x + toX) / 2, y, (z + toZ) / 2], { ...look, turn: Math.atan2(toX - x, toZ - z) });
+/** The kit reads just the corners of each triangle and which way they face. */
+function mesh(position, normal) {
+  const read = all => ({ count: all.length, getX: i => all[i][0], getY: i => all[i][1], getZ: i => all[i][2] });
+  return { attributes: { position: read(position), normal: read(normal) } };
 }
 
-/** The same line in this many dashes, for a fold or an edge that nobody sees. */
-export function dashes(kit, from, to, count, look) {
-  for (let i = 0; i < count; i++) print(kit, between(from, to, (i + 0.2) / count), between(from, to, (i + 0.8) / count), look);
+/** One flat impression per ink. Raised edges on the fine rules would cast shadows of their own. */
+export function print(kit, paths, { color = 'print', wide = 0.05, y = 0.012, ...look } = {}) {
+  const corners = [];
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i++) {
+      const [[x, z], [u, v]] = [path[i - 1], path[i]];
+      const half = wide / (2 * Math.hypot(u - x, v - z));
+      const [dx, dz] = [(z - v) * half, (u - x) * half];
+      const a = [x + dx, 0, z + dz];
+      const c = [u - dx, 0, v - dz];
+      corners.push(a, [u + dx, 0, v + dz], c, a, c, [x - dx, 0, z - dz]);
+    }
+  }
+  kit.mesh(color, mesh(corners, Array(corners.length).fill([0, 1, 0])), [0, y, 0], look);
 }
 
 /** A sign drawn in one stroke, upright and facing +z. Its corners and ends are square, like the tick in Basics' send-off, unless it is `round`. */
@@ -66,10 +78,10 @@ export function tick(kit, color, size, look) {
 }
 
 /** A question mark, this tall. It stands on its dot. */
-export function ask(kit, color, size, look) {
+export function ask(kit, color, size) {
   const hook = [190, 160, 130, 100, 70, 40, 10, -20, -48].map(angle => spot((angle / 360) * TAU, 0.24)).map(([x, , y]) => [x, y + 0.67]);
-  stroke(kit, color, [...hook, [0.03, 0.42], [0, 0.3]].map(point => point.map(n => n * size)), 0.16 * size, { ...look, round: true });
-  stroke(kit, color, [[0, 0.1 * size]], 0.2 * size, { ...look, round: true });
+  stroke(kit, color, [...hook, [0.03, 0.44], [0, 0.36]].map(point => point.map(n => n * size)), 0.16 * size, { round: true });
+  stroke(kit, color, [[0, 0.09 * size]], 0.18 * size, { round: true });
 }
 
 /** A cross, this many units wide. */
@@ -126,8 +138,7 @@ export function boat(kit, color, look) {
 
 /**
  * A ball of paper, one unit from its middle to its rim, with a dent or a point
- * at every corner. The kit only reads the corners of a geometry and where they
- * face, so this needs no three.js.
+ * at every corner.
  */
 function crumpled(seed, rings, sides) {
   const corner = (ring, i) => {
@@ -150,8 +161,7 @@ function crumpled(seed, rings, sides) {
       }
     }
   }
-  const read = all => ({ count: all.length, getX: i => all[i][0], getY: i => all[i][1], getZ: i => all[i][2] });
-  return { attributes: { position: read(position), normal: read(normal) } };
+  return mesh(position, normal);
 }
 const [SMALL, LARGE] = [crumpled(1, 5, 7), crumpled(4, 7, 11)];
 

@@ -20,13 +20,16 @@ export function zoomAround(view, scale, x, y) {
 }
 
 // The whole box in the pane, never larger than life, with room for its label.
-export function fitView(box, pane) {
+// `largest` lets it go further.
+export function fitView(box, pane, largest = 1) {
   const left = RULER + 26, top = RULER + 44, edge = 26;
-  const scale = clampScale(Math.min(1, (pane.width - left - edge) / box.width, (pane.height - top - edge) / box.height));
+  const scale = clampScale(Math.min(largest, (pane.width - left - edge) / box.width, (pane.height - top - edge) / box.height));
   return { scale, x: left - box.x * scale, y: top - box.y * scale };
 }
 
 const CLOSER = 1.25;
+// Both pictures are taken at twice their size, so they are sharp up to here.
+const CLOSEST = 2;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 export function boundsOf(boxes) {
@@ -35,10 +38,10 @@ export function boundsOf(boxes) {
 }
 
 // A few parts up close, in the middle of the pane, but never past the frame's
-// own edges and never larger than life.
+// own edges.
 export function closeView(box, frame, pane) {
   const room = 24;
-  const { scale } = fitView({ x: 0, y: 0, width: box.width + room * 2, height: box.height + room * 2 }, pane);
+  const { scale } = fitView({ x: 0, y: 0, width: box.width + room * 2, height: box.height + room * 2 }, pane, CLOSEST);
   const start = fitView({ x: 0, y: 0, width: 1, height: 1 }, pane);
   const along = (axis, size) => {
     const space = pane[size] - start[axis] - 26, first = start[axis] - frame[axis] * scale;
@@ -174,6 +177,26 @@ export function dotSpot(line, from, to) {
   return { x: box.x + box.width, y: box.y };
 }
 
+// What to shade for an open line on one side: each gap from edge to edge of the
+// parts it is between, or the part whose own size is off. `down` is whether the
+// number is a height.
+export function bandsFor(line, from, to, side) {
+  const own = from[side]?.box;
+  if (!own || line.kind !== 'size') return [];
+  if (!to) return [{ down: line.what !== 'width', value: line[side], off: isOff(line), box: own }];
+  if (!to[side]) return [];
+  const { measured, rows } = gapsFor(from, to, line);
+  const around = boundsOf([own, to[side].box]);
+  return (measured[side] || []).flatMap(gap => {
+    const row = rows.find(entry => entry.side === gap.side);
+    if (!row) return [];
+    const down = gap.x1 === gap.x2;
+    const box = down ? { ...around, y: Math.min(gap.y1, gap.y2), height: Math.abs(gap.y2 - gap.y1) }
+      : { ...around, x: Math.min(gap.x1, gap.x2), width: Math.abs(gap.x2 - gap.x1) };
+    return [{ down, value: Math.round(gap.value), off: isOff(row), box }];
+  });
+}
+
 // Every layer of a frame with its box from the frame's own corner; Figma
 // gives each one from its parent's.
 export function flattenLayers(root) {
@@ -208,10 +231,10 @@ export function layOutBoards(frames) {
       let board = find(key);
       if (!board) {
         board = { key, id: item.id, name: item.name, x: origin.x + item.x, y: origin.y + item.y,
-          width: item.width, height: item.height, image: item.image, frame: null, from: frame };
+          width: item.width, height: item.height, image: item.image, imageBox: item.imageBox, frame: null, from: frame };
         boards.push(board);
       }
-      if (item.own) Object.assign(board, { frame, from: frame, name: frame.name, width: frame.width, height: frame.height, image: frame.image || board.image });
+      if (item.own) Object.assign(board, { frame, from: frame, name: frame.name, width: frame.width, height: frame.height, image: frame.image || board.image, imageBox: frame.image ? frame.imageBox : board.imageBox });
     }
   }
   // The frames Orc compares come first in the list; the others follow.

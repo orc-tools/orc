@@ -2,7 +2,7 @@ import { chatMounted, turnVersionsFor } from './chat.js';
 import { bindSidePanelEnlarge, bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
 import { DIFF_ICON, SIDE_PANEL_RESULT_SEEN_KEY, SIDE_PANEL_WIDTH_KEY, diffPanelBootHandled, diffPanelClampWidth, diffPanelMaxWidth,
-  boldInMessageBox, isLiveRun, registerDiffPanel, sidePanelAvailable, sidePanelSidebarWidth, storedSidePanelWidth } from './diff-panel-state.js';
+  boldInMessageBox, isLiveRun, isSidePanelTucked, registerDiffPanel, sidePanelAvailable, sidePanelSidebarWidth, storedSidePanelWidth, untuckSidePanel } from './diff-panel-state.js';
 export { DIFF_ICON, answerTabShown, sidePanelAvailable } from './diff-panel-state.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
 import { $, announce, esc, runById, runs, sessionActivity } from './core.js';
@@ -55,7 +55,7 @@ const SIDE_PANEL_GO = '<svg class="side-panel-chip-go" width="12" height="12" vi
 let diffPanelOpen = false;
 let diffPanelSync = () => {};
 let diffPanelToggle = () => {};
-export function isDiffPanelOpen() { return diffPanelOpen; }
+export function isDiffPanelOpen() { return diffPanelOpen && !isSidePanelTucked(); }
 // Called on every openRun pass so route and poll updates reach whichever tab is open.
 export function syncDiffPanel() { diffPanelSync(); }
 export function toggleDiffPanel() { diffPanelToggle(); }
@@ -363,7 +363,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   function syncChip(run, tabs) {
     const chip = $('links').querySelector('.side-panel-chip');
     if (!chip) return;
-    chip.setAttribute('aria-expanded', String(diffPanelOpen));
+    chip.setAttribute('aria-expanded', String(isDiffPanelOpen()));
     const shown = tabs.filter(tab => tab.shown);
     const changed = shown.some(tab => tab.view === 'diff') ? runDiffFiles(run) || [] : [];
     const files = changed.length;
@@ -460,7 +460,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   }
 
   // `why`, when given, goes under the note as a second, quieter line.
-  function note(text, { retry = false, why = '' } = {}) {
+  function note(text, { retry = false, why = '', waiting = false } = {}) {
     $('run-diff-summary').textContent = '';
     const viewed = $('run-diff-viewed');
     if (viewed) {
@@ -472,7 +472,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (jumpPanel) jumpPanel.hidden = true;
     $('run-diff-tools').innerHTML = '';
     diffMod?.clearDiffViews();
-    body.innerHTML = `<div class="run-diff-note" role="status"><p>${why ? `<strong>${text}</strong>` : text}</p>` +
+    body.innerHTML = `<div class="run-diff-note" role="status"><p${waiting ? ' class="is-waiting"' : ''}>${why ? `<strong>${text}</strong>` : text}</p>` +
       (why ? `<p class="run-diff-why">${esc(why)}</p>` : '') +
       (retry ? '<button type="button" data-diff-retry>Try again</button>' : '') + '</div>';
   }
@@ -529,7 +529,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       loadedRunId = run.id;
       loadedScope = scope;
       loadedEtag = null;
-      note('Loading saved changes…');
+      note('Loading saved changes…', { waiting: true });
       panel.setAttribute('aria-busy', 'true');
       const edit = editVersion === scope;
       editVersion = null;
@@ -581,7 +581,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       }
       paintedWarm = true;
     } else if (!jump && !sameScope && !revalidate) {
-      note('Loading diff…');
+      note('Loading diff…', { waiting: true });
     }
     if (!revalidate && !paintedWarm) panel.setAttribute('aria-busy', 'true');
     // Start loading the bundle in parallel on a fresh scope; steady polls wait
@@ -672,7 +672,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     lastAutoSyncState = autoSyncState();
     const run = currentRun();
     if (panelSlide && !panelSlide.open) {
-      if (panelSlide.runId === run?.id && !diffPanelOpen) return;
+      if (panelSlide.runId === run?.id && !isDiffPanelOpen()) return;
       stopPanelSlide();
     }
     // Leaving a run saves an edit in progress. Closing the panel or picking
@@ -695,7 +695,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       focused === $(`run-panel-tab-${tab.view}`) || $(`run-panel-${tab.view}`)?.contains(focused)))
       || (focused && !focused.isConnected);
     for (const tab of tabs) $(`run-panel-tab-${tab.view}`).hidden = !tab.shown;
-    const showRequested = diffPanelOpen && sidePanelAvailable(run);
+    const showRequested = isDiffPanelOpen() && sidePanelAvailable(run);
     const stylesReady = !showRequested || isStyleLoaded('/diff-panel.css');
     const show = showRequested && stylesReady;
     const view = show ? viewFor(run) : null;
@@ -722,7 +722,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       tabStrip.removeAttribute('data-fade-end');
       if (showRequested && !stylesReady) {
         loadStyles(['/diff-panel.css']).then(() => {
-          if (diffPanelOpen && sidePanelAvailable(currentRun())) {
+          if (isDiffPanelOpen() && sidePanelAvailable(currentRun())) {
             const shut = panel.hidden;
             diffPanelSync();
             // A press that waited for the sheet slides in once it lands; a
@@ -793,6 +793,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     const run = currentRun();
     if (!run) return;
     syncOpen(run);
+    untuckSidePanel();
     diffPanelOpen = open;
     if (!open) pendingPanelFocus = false;
     sourcePath = null;
@@ -805,7 +806,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (!run) { announce('Open a run to see its side panel.'); return; }
     if (!sidePanelAvailable(run)) return;
     syncOpen(run);
-    if (diffPanelOpen) {
+    if (isDiffPanelOpen()) {
       const hadFocus = panel.contains(document.activeElement);
       setOpen(false);
       if (panelSlides()) slidePanel(false);
@@ -1054,7 +1055,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   registerDiffPanel({
     openBranchFile,
-    isOpen: () => diffPanelOpen,
+    isOpen: isDiffPanelOpen,
     sync: () => diffPanelSync(),
     toggle: diffPanelToggle,
     hiddenFindCounts: (root, pattern) => diffHiddenFindCounts(root, pattern),

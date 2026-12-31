@@ -13,6 +13,7 @@ Adding, editing, removing and syncing an agent's servers change that agent's
 own config (changes.py). Those, opening, renaming and closing an environment,
 changing its servers, and signing in or out, happen only in Orc on this Mac,
 because they handle secrets and open a browser sign-in. Inspecting a server,
+asking its agents whether they are signed in to it (agent_sign_ins.py),
 chatting in an environment, and choosing which projects show, also answer
 paired devices.
 
@@ -31,6 +32,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import keychain_secrets
 import mcp_inspect
 import mcp_oauth
+from . import agent_sign_ins as agent_sign_ins_module
 from . import agents as agents_module
 from . import changes as changes_module
 from . import chats as chats_module
@@ -42,6 +44,7 @@ from . import tools as tools_module
 ROOT = '/api/mcp-client'
 SERVER = re.compile(r'/api/mcp-client/servers/([a-z0-9]{10})(?:/(remove|sign-in|sign-out))?')
 AGENT_SERVER = re.compile(r'/api/mcp-client/agent-servers(?:/([a-z0-9]{10})(?:/(remove|sync))?)?')
+AGENT_SIGN_INS = re.compile(r'/api/mcp-client/servers/([a-z0-9]{10})/agent-sign-ins')
 TAB = re.compile(r'[a-z0-9]{1,16}')
 TAB_CLOSE = re.compile(r'/api/mcp-client/tabs/([a-z0-9]{1,16})/close')
 ENVIRONMENT = re.compile(r'/api/mcp-client/environments/([a-z0-9]{8})(?:/(close|chats|picks|candidates))?')
@@ -67,6 +70,7 @@ class Service:
         home = context.get('home') or agents_module.Path.home()
         config_dir = context.get('config_dir')
         self.reader = agents_module.Reader(home, config_dir() if config_dir else None)
+        self.agent_sign_ins = agent_sign_ins_module.SignIns(home)
         self.projects = projects_module.Projects(context, self.reader)
         self.changes = changes_module.Changes(self.reader, config_dir() if config_dir else home / '.orc')
         self.environments = environments_module.Environments(context, self.store)
@@ -293,6 +297,16 @@ class Service:
             # A folder's agents load Global's servers too, so its list shows them.
             reply['inherited'] = [self.public(target, tab, notice=False) for target in self.targets(agents_module.GLOBAL)]
         return reply
+
+    def agents_signed_in(self, handler, server_id):
+        """Whether each agent that has a project's server is signed in to it.
+        An environment's chat gets Orc's sign-in, so its agents' own do not
+        matter there. The command runs on this Mac, so only Orc here gets it."""
+        project = self.query(handler)[1]
+        target = self.target(project, server_id)
+        if self.environment_of(project) is not None or target['transport'] != 'http':
+            return []
+        return self.agent_sign_ins.check(project, target['row']['members'], commands=handler._secret_entry_local())
 
     def setup_options(self, handler):
         """Find configured endpoints locally without connecting, touching an
@@ -547,6 +561,9 @@ class Service:
             environment = ENVIRONMENT.fullmatch(path)
             if method == 'GET' and environment and environment.group(2) == 'candidates':
                 return self.respond(handler, {'candidates': self.candidates(environment.group(1))})
+            asked = AGENT_SIGN_INS.fullmatch(path)
+            if method == 'GET' and asked:
+                return self.respond(handler, {'agents': self.agents_signed_in(handler, asked.group(1))})
             if method != 'POST':
                 handler.json_error(404, 'Orc has no such MCP client route.', False)
                 return True

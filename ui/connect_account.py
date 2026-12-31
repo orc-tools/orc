@@ -16,6 +16,7 @@ from urllib.parse import urlencode, parse_qs, urlsplit
 import cloud_account
 import cloud_worker
 import connect_files
+import connect_health
 import connect_instructions
 import connect_plugins
 import connect_inventory
@@ -25,6 +26,7 @@ import pr_relay
 
 ORIGIN = "https://connect.orc.tools"
 FEATURES = ("previews", "mcp", "notifications", "sharing")
+PAUSED_FIELDS = ("registration", "confirmed", "remote", "revoking", *FEATURES)
 # On unless someone turns them off, so an off has to outlive a sign-in.
 DEFAULT_ON = ("previews", "mcp")
 WORKING_LIMIT = 999  # The Worker refuses a larger count.
@@ -45,10 +47,10 @@ ACTIONS = {"rules", "approve", "decline", "retry", "withdraw", "revoke", "suspen
 
 
 class Error(ValueError):
-    def __init__(self, message, status=409):
+    def __init__(self, message, status=409, code=None):
         super().__init__(message)
         self.status = status
-        self.code = None
+        self.code = code
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -69,10 +71,12 @@ def request(token, method, path, data=None):
             return json.load(res)
     except urllib.error.HTTPError as exc:
         try:
-            message = json.load(exc).get("error")
-        except (ValueError, AttributeError):
-            message = None
-        raise Error(message or "Connect returned HTTP %d." % exc.code, exc.code) from exc
+            result = json.load(exc)
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            result = {}
+        raise Error(result.get("error") or "Connect returned HTTP %d." % exc.code, exc.code, result.get("code")) from exc
     except (OSError, ValueError) as exc:
         raise Error("Connect is offline. Check your connection and retry.", 503) from exc
 
@@ -164,11 +168,30 @@ class Sync(cloud_account.Cloud):
         return result
 
 
+def machine_id(root, *, create):
+    path = root / "connect/local-id"
+    if create and not path.is_file():
+        cloud_worker.write_json(path, secrets.token_hex(32))
+    salt = json.loads(path.read_text())
+    if sys.platform != "darwin":
+        return salt
+    # A whole-home restore can copy both local.json and the login keychain.
+    # Bind the local choice to this Mac without publishing its hardware ID.
+    try:
+        output = subprocess.check_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                                         timeout=4, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Error("Could not identify this machine. Retry sign-in.") from exc
+    identity = re.search(rb'"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"', output)
+    if not identity:
+        raise Error("Could not identify this machine. Retry sign-in.")
+    return hashlib.sha256(salt.encode() + identity[1]).hexdigest()
+
 class Account:
     def __init__(self, root, update, applied, host, *, call=request, keys=keychain_secrets, clock=time.time,
                  version=None, plugins=None, registry=None, plugins_changed=lambda: None, working=None,
                  offers=None, home=None, changed=lambda: None, pairings_changed=lambda: None,
-                 instructions_changed=lambda: None):
+                 instructions_changed=lambda: None, notify=lambda *_: None):
         self.registry, self.plugins_changed = registry, plugins_changed
         self.version, self.plugins, self.working = version, plugins, working
         # Plugins an organization offers (connect_offers.Offers), where this Orc can install them.
@@ -183,6 +206,8 @@ class Account:
         self.call, self.keys, self.clock = call, keys, clock
         self.host = host
         self.host.account = self
+        self.health = connect_health.Protection(self.root, self.machine, notify)
+        self.connecting = threading.Lock()
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.inventory_lock = threading.Lock()
@@ -206,7 +231,11 @@ class Account:
             try:
                 saved = json.loads(self.file.read_text())
                 self._migrate_keys(saved)
-                if saved.get("machine") == self.machine() and saved.get("userId"):
+                if paused := saved.get("pausedHost"):
+                    # A restored home cannot resume or close the original computer.
+                    if paused.get("installation") != connect_health.installation(self.machine()):
+                        saved.pop("pausedHost")
+                elif saved.get("machine") == self.machine() and saved.get("userId"):
                     token = keys.read(SESSION)
                     if token and saved.get("binding") == hashlib.sha256(token.encode()).hexdigest():
                         self.state, self.token = saved, token
@@ -261,23 +290,7 @@ class Account:
             self.keys.delete(HOST_KEY + entry["keyRef"])
 
     def machine(self):
-        path = self.root / "connect/local-id"
-        if not path.is_file():
-            cloud_worker.write_json(path, secrets.token_hex(32))
-        salt = json.loads(path.read_text())
-        if sys.platform != "darwin":
-            return salt
-        # A whole-home restore can copy both local.json and the login keychain.
-        # Bind the local choice to this Mac without publishing its hardware ID.
-        try:
-            output = subprocess.check_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
-                                             timeout=4, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Error("Could not identify this machine. Retry sign-in.") from exc
-        identity = re.search(rb'"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"', output)
-        if not identity:
-            raise Error("Could not identify this machine. Retry sign-in.")
-        return hashlib.sha256(salt.encode() + identity[1]).hexdigest()
+        return machine_id(self.root, create=True)
 
     def save(self):
         if self.locked:
@@ -290,8 +303,14 @@ class Account:
         return self.call(self.token, method or ("POST" if data is not None else "GET"), path, data)
 
     def bound(self, path, **fields):
+        if not self.state.get("remote"):
+            raise Error("Confirm this computer in Account & devices first.")
+        return self._host_call(path, **fields)
+
+    def _host_call(self, path, **fields):
+        # Only renewal may use the existing credential while recovering a cleared flag.
         registration = self.state.get("registration")
-        if not self.state.get("remote") or not registration:
+        if not registration or not (self.state.get("remote") or self.health.protects(self.state)):
             raise Error("Confirm this computer in Account & devices first.")
         return self.api("/v1/" + path, {**fields, "host": registration["host"], "key": self._host_key(registration)})
 
@@ -425,6 +444,7 @@ class Account:
         s = self.state
         return {
             "signedIn": bool(self.token), "login": s.get("login"), "owner": bool(s.get("owner")),
+            "resumeAfterSignIn": bool(s.get("pausedHost")),
             "userId": s.get("userId"), "hostName": cloud_account.machine_name(),
             # Signed out, this is what the next sign-in will do.
             "sync": bool(s.get("sync", not self.token)), "remote": bool(s.get("remote")),
@@ -432,7 +452,7 @@ class Account:
             "encryption": self.encryption_status(),
             "pluginFiles": self.plugin_files.status(),
             "features": {k: self.host.wants(k) for k in FEATURES},
-            "online": self.host.online(), "phoneUrl": self.host.phone_url(),
+            "online": self.host.online() and self.host.ready, "phoneUrl": self.host.phone_url() if self.host.ready else None,
             "pairings": [{k: p[k] for k in ("id", "name", "code", "expiresAt")} for p in self.pairings],
             "devices": [{"id": i, "name": p["name"], "at": p["at"]} for i, p in s.get("approved", {}).items()],
             "peers": [{k: p[k] for k in ("id", "name", "online")} for p in self.host.peers] if self.host.online() else [],
@@ -460,15 +480,25 @@ class Account:
             _, verifier, _ = self.pending
             self.pending = None
             result = self.call("", "POST", "/v1/exchange", {"ticket": query.get("ticket", [""])[0], "verifier": verifier})
-            self.sign_out()
+            machine = self.machine()
+            paused = self.state.get("pausedHost")
+            if paused and paused.get("installation") != connect_health.installation(machine):
+                self.state.pop("pausedHost")
+                paused = None
+            if not paused or paused.get("userId") != result["userId"]:
+                self.sign_out()
             token = result["token"]
             try:
                 self.keys.save(SESSION, token)
             except (ValueError, OSError):
                 raise Error(LOCKED) from None
             with self.sync.account_lock:
+                if paused := self.state.pop("pausedHost", None):
+                    # The next tick must resume with the original host key and
+                    # obtain a fresh lease before any phone can reach this host.
+                    self.state.update({k: paused[k] for k in PAUSED_FIELDS if k in paused})
                 self.state.update(userId=result["userId"], login=result["login"], owner=result["owner"],
-                                  machine=self.machine(), binding=hashlib.sha256(token.encode()).hexdigest())
+                                  machine=machine, binding=hashlib.sha256(token.encode()).hexdigest())
                 self.state.setdefault("sync", True)
                 self.token = token
                 connect_inventory.resume(self.state, self.registry)
@@ -477,11 +507,11 @@ class Account:
             self.wake.set()
             self.changed()
 
-    def sign_out(self):
+    def sign_out(self, *, expired=False):
         token = self.token
         with self.sync.account_lock:
             self.instructions.reset()
-            self.disable()
+            self.disable(expired=expired)
             if self.listener:
                 self.listener.stop()
                 self.listener = None
@@ -494,7 +524,7 @@ class Account:
             self.instructions.changed()
             self.changed()
             if token:
-                told = self._log_out(token)
+                told = expired or self._log_out(token)
                 try:
                     if not told:
                         # Other computers trust this one until Connect hears, so tick() keeps telling it.
@@ -560,6 +590,7 @@ class Account:
         return {**({"inventoryBoundary": saved["inventoryBoundary"]} if "inventoryBoundary" in saved else {}),
                 **({"suspendedInventory": suspended} if suspended else {}),
                 **({"suspendedProposals": proposals} if proposals else {}),
+                **({"pausedHost": saved["pausedHost"]} if "pausedHost" in saved else {}),
                 "cleanup": saved.get("cleanup", []), "signOuts": saved.get("signOuts", []),
                 **{key: False for key in (*DEFAULT_ON, "sync") if saved.get(key) is False}}
 
@@ -584,20 +615,33 @@ class Account:
                 self.state["signOuts"].remove(ref)
                 self.save()
 
-    def disable(self):
+    def disable(self, *, expired=False):
         # This path never waits on a network operation in tick or enable.
         with self.host.lock:
             self.epoch += 1
-            self._disable()
+            self._disable(expired)
 
-    def _disable(self):
+    def _disable(self, expired):
+        self.health.tunnel.reset()
+        if expired and self.state.get("remote") and connect_health.binding(self.state):
+            # Keep consent inert, including any revocations still to deliver.
+            # Never retain the login, open connections or local phone cookies.
+            self.state["registration"].setdefault("firstBinding", self.state["binding"])
+            self.state["pausedHost"] = {
+                "installation": connect_health.installation(self.state["machine"]),
+                "userId": self.state["userId"],
+                **{k: self.state[k] for k in PAUSED_FIELDS if k in self.state},
+            }
+        elif paused := self.state.pop("pausedHost", None):
+            self.state.setdefault("cleanup", []).append(paused["registration"])
         self.state["remote"] = False
         self.state.pop("confirmed", None)
         self.host.stop()
         pending = self.state.pop("registering", None)
         if registration := self.state.pop("registration", None):
             self.host.clear_devices()
-            self.state.setdefault("cleanup", []).append(registration)
+            if not self.state.get("pausedHost"):
+                self.state.setdefault("cleanup", []).append(registration)
         off = {key: False for key in DEFAULT_ON if self.state.get(key) is False}
         for key in (*FEATURES, "approved", "revoking"):
             self.state.pop(key, None)
@@ -622,7 +666,11 @@ class Account:
                 pending = self.state.get("registration") or self.state["registering"]
                 key = self._host_key(pending)
         if not register:
-            return self.bound("resume")
+            reply = self._host_call("resume")
+            if (not isinstance(reply, dict) or not isinstance(reply.get("token"), str) or not reply["token"]
+                    or not isinstance(reply.get("endpoints"), dict) or not reply["endpoints"].get("phone")):
+                raise Error("Connect could not resume this tunnel. Retry the connection.", 502)
+            return reply
         registration = self.api("/v1/hosts", {"consent": True, "key": key, "code": code,
                                                "name": cloud_account.machine_name()})
         self.api("/v1/join", {"host": registration["id"], "key": key, "code": code})
@@ -650,7 +698,7 @@ class Account:
             return
         for item in list(self.state.get("revoking", [])):
             try:
-                self.bound("revoke", id=item)
+                self._host_call("revoke", id=item)
             except Error as exc:
                 if exc.status != 404:
                     raise
@@ -660,22 +708,32 @@ class Account:
                 if item in self.state.get("revoking", []):
                     self.state["revoking"].remove(item)
                     self.save()
-        lease = self.bound("lease")
+        lease = self._host_call("lease")
         if self.epoch != epoch:
             return
-        if lease["host"] != bound["host"] or lease["account"] != self.state.get("userId"):
+        if (not isinstance(lease, dict) or not isinstance(lease.get("until"), (int, float))
+                or not lease["until"] > self.clock() or not isinstance(lease.get("devices"), list)
+                or not isinstance(lease.get("pairings"), list)):
+            raise Error("Connect returned an invalid or expired authorization.", 502)
+        if lease.get("host") != bound["host"] or lease.get("account") != self.state.get("userId"):
             raise Error("This authorization is for a different machine.")
         names = None
         if self.state.get("previews") and (registration or not self.host.endpoints.get("previews")):
             # Previews cannot hold up remote access. The next renewal asks again.
             with contextlib.suppress(Error):
-                names = self.bound("previews")["names"]
+                names = self._host_call("previews")["names"]
         with self.host.lock:
             if self.epoch != epoch or self.stopped:
                 return
+            if not self.state.get("remote"):
+                self.health.refresh()
+                if not registration or not self.health.protects(self.state):
+                    return
+                self.state["remote"] = True
+                self.save()
             if "phones" in lease:
                 self.sync_phones(lease["phones"])
-            self.host.renew(lease, registration)
+            self.host.renew(lease, registration, monitor=self.health.protects(self.state))
             if names and self.state.get("previews"):
                 self.host.endpoints["previews"] = names
             self.show_pairings(lease["pairings"])
@@ -741,6 +799,10 @@ class Account:
 
     def action(self, action, data):
         if self.token and (action == "sign-out" or (action == "remote" and data.get("enabled") is False)):
+            if action == "remote" and data.get("confirm") is not True:
+                self.health.refresh()
+                if self.health.protects(self.state):
+                    raise Error("This computer keeps remote access on. To stop it, sign out or confirm disconnection.")
             self.disable()
             if action == "remote":
                 self.changed()
@@ -890,7 +952,7 @@ class Account:
                             code = invitation.get("code")
                         if not self.state.get("confirmed") and not re.fullmatch("[0-9a-fA-F]{12}", str(code)):
                             raise Error("Enter the 12-character computer code.", 400)
-                        self.renew(self.prepare_host(self.epoch, code=code))
+                        self._connect(self.epoch, code=code, manual=True)
                         self.changed()
                     else:
                         self.disable()
@@ -972,7 +1034,34 @@ class Account:
                 raise ValueError()
         return {"users": users, "summary": summary, "live": live}
 
+    def _connect(self, epoch, *, code=None, manual=False):
+        if not self.connecting.acquire(blocking=False):
+            if manual:
+                raise Error("Already connecting. Check again shortly.")
+            return
+        try:
+            protected = self.health.protects(self.state)
+            retry = self.health.tunnel
+            restart = not self.host.running() or not self.state.get("remote")
+            if protected and restart and not manual and time.monotonic() < retry.retry_at:
+                return
+            registration = None
+            if protected and restart and (not self.state.get("remote") or self.host.process is not None):
+                retry.interrupted = True
+            if restart or code is not None or (manual and not protected):
+                registration = self.prepare_host(epoch, code=code)
+            if self.epoch == epoch:
+                self.renew(registration)
+        finally:
+            self.connecting.release()
+
+    def _wait_time(self):
+        if self.health.protects(self.state) and not self.host.running():
+            return max(1, self.health.tunnel.retry_at - time.monotonic())
+        return 42 if self.state.get("remote") else 120
+
     def tick(self):
+        self.health.refresh()
         self._finish_sign_outs()
         for entry in list(self.state.get("cleanup", [])):
             try:
@@ -999,18 +1088,23 @@ class Account:
             self.inventory_worker.start()
         if token != self.token or epoch != self.epoch:
             return
+        protected = self.health.protects(self.state)
         try:
-            if self.state.get("remote"):
+            if self.state.get("remote") or protected:
                 try:
-                    registration = None if self.host.running() else self.prepare_host(epoch)
-                    if self.epoch == epoch:
-                        self.renew(registration)
+                    self._connect(epoch)
                 except Error as exc:
-                    if exc.status == 404 and self.epoch == epoch:
+                    if exc.status != 404:
+                        raise
+                    with self.host.lock:
+                        if self.epoch != epoch:
+                            return
                         self.disable()
-                        self.changed()
-                        raise Error("This computer was removed. Enter a new code to reconnect.") from exc
-                    raise
+                        self.error = "This computer was removed. Enter a new code to reconnect."
+                        if protected:
+                            self.health.tunnel.failed(self.error, immediate=True)
+                    self.changed()
+                    return
             if token != self.token:
                 return
             if self.state.get("owner"):
@@ -1035,8 +1129,12 @@ class Account:
                 self.alerts = []
                 self.error = str(exc)
                 if isinstance(exc, Error) and exc.status in (401, 403):
-                    self.sign_out()
+                    self.sign_out(expired=exc.status == 401 and exc.code == "session_expired")
                     self.error = "Your session ended. Sign in again."
+                    if protected:
+                        self.health.tunnel.failed(self.error, immediate=True)
+                elif protected:
+                    self.health.tunnel.failed("Check your network and Account & devices. Orc will retry.")
 
     def start(self):
         def watch():
@@ -1044,11 +1142,13 @@ class Account:
                 self.wake.clear()
                 try:
                     self.tick()
-                except (OSError, ValueError, KeyError) as exc:
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     self.host.stop()
                     self.show_pairings([])
                     self.error = str(exc)
-                self.wake.wait(42 if self.state.get("remote") else 120)
+                    if self.health.protects(self.state):
+                        self.health.tunnel.failed("Check Account & devices. Orc will retry.")
+                self.wake.wait(self._wait_time())
         threading.Thread(target=watch, daemon=True, name="connect-watch").start()
 
     def close(self):

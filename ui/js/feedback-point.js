@@ -23,6 +23,10 @@ const KINDS = {
   h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', header: 'Header', footer: 'Footer', iframe: 'Page',
 };
 
+// Says the note box came or went. Orc.app's QA browser paints over the page, so
+// the QA window (js/qa-window.js) hides it while the box and its menus are up.
+const noteChanged = () => window.dispatchEvent(new Event('orc:feedback-note'));
+
 let session = null;
 
 const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
@@ -520,6 +524,7 @@ export async function startPointing(note) {
     unmount?.();
     layer.remove();
     session = null;
+    noteChanged();
     if (cameFrom?.isConnected && cameFrom !== document.body) cameFrom.focus({ preventScroll: true });
   };
 
@@ -533,6 +538,7 @@ export async function startPointing(note) {
     box.hidden = !show;
     noteButton.textContent = show ? 'Hide note' : 'Show note';
     draw();
+    noteChanged();
     (show ? box.querySelector('textarea, input') : layer)?.focus({ preventScroll: true });
   };
   noteButton.addEventListener('click', () => showNote(box.hidden));
@@ -756,7 +762,7 @@ export async function startPointing(note) {
     layer.popover = 'manual';
     layer.showPopover();
   }
-  // Command-K gives focus back to where it was as it closes.
-  requestAnimationFrame(() => { if (!signal.aborted) layer.focus({ preventScroll: true }); });
+  // Reclaim focus from Command-K, but not from a note picked before this frame.
+  requestAnimationFrame(() => { if (!signal.aborted) backToPointing(); });
   announce('Point at what’s off. Arrow keys move between parts, Enter picks one, Escape leaves.');
 }

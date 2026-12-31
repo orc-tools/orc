@@ -103,14 +103,14 @@
 }
 
 /* A phone keyboard in landscape can leave just 101px. Share one row between the
-   tabs, search (or Back) and Close so a whole match fits in the next. */
+   tabs, search (or Back), Find and Close so a whole match fits in the next. */
 @media (max-width: 700px) and (orientation: landscape),
        (max-height: 500px) and (pointer: coarse) and (orientation: landscape) {
   :root[data-phone-keyboard] #run-diff:not([hidden]):has(#run-panel-files:not([hidden])) {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto minmax(0, 1fr);
     background: var(--panel);
   }
-  :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-panel-head,
+  :root[data-phone-keyboard] #run-panel-head:has(~ #run-panel-files:not([hidden])),
   :root[data-phone-keyboard] #run-panel-files:not([hidden]) { display: contents; }
   :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-panel-tabs { margin: 0 0 0 5px; }
   :root[data-phone-keyboard] #run-diff:has(#run-panel-files:not([hidden])) #run-diff-close { align-self: center; margin-right: 8px; }

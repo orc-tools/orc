@@ -8,7 +8,7 @@ import { announce, esc } from './dom-text.js';
 import { pluginEnabled } from './harnesses.js';
 import { glideAll, placesOf } from './motion.js';
 import { hideNavButton, navItemsSnapshot, reorderNavItems, resetNavDefaults } from './sidebar-footer.js';
-import { hiddenNavIds, navLabelsOn, onNavPrefsChange, setNavLabelsOn, showNavItem } from './sidebar-nav-prefs.js';
+import { hiddenNavIds, navLabelsOn, onNavPrefsChange, setNavLabelsOn, setPluginPinned, showNavItem } from './sidebar-nav-prefs.js';
 
 const LABELS_HINT = 'Keep names beside each icon; also controlled by the expand button above Settings.';
 const GRIP_SVG = '<svg class="ribbon-grip" width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>';
@@ -64,8 +64,9 @@ function loadingNavItems() {
   const items = [
     runs, runs && !document.documentElement.hasAttribute('data-focus-mode') && plugin('qa-browser'),
     buttons.get('stats-btn'), buttons.get('run-gallery-btn'), plugin('evals'), !runs && feedback, plugin('calendar'), plugin('vaults'),
-    plugin('pull-requests', 'prs-btn', 'PRs'), plugin('postgres'), plugin('campaigns'),
+    plugin('pull-requests', 'prs-btn', 'PRs'), plugin('postgres'),
     plugin('automations'), plugin('datadog'), runs && feedback, plugin('mcp-client', 'mcp-client-btn', 'MCP'),
+    plugin('orc-hive', 'orc-hive-btn', 'Hive'), plugin('link-arcade'),
     ...utilities,
   ].filter(Boolean);
   const hiddenIds = new Set(hiddenNavIds());
@@ -94,7 +95,7 @@ function hiddenPillHtml(item, loading) {
   const icon = item.iconHtml ? `<span class="ribbon-icon" aria-hidden="true">${item.iconHtml}</span>` : '';
   const content = `<span class="ribbon-add-plus" aria-hidden="true">+</span>${icon}<span>${label}</span>`;
   if (loading) return `<span class="ribbon-available" aria-hidden="true">${content}</span>`;
-  return `<button type="button" class="ribbon-available" id="nav-ribbon-toggle-${id}" data-show-id="${id}">${content}</button>`;
+  return `<button type="button" class="ribbon-available" id="nav-ribbon-toggle-${id}" data-show-id="${id}"${item.pluginId ? ` data-plugin-id="${esc(item.pluginId)}"` : ''}>${content}</button>`;
 }
 
 // The rail often reports the order the editor already has. Leave the live
@@ -186,7 +187,9 @@ export function mountSidebarNavSettings() {
     if (!showBtn) return;
     const id = showBtn.dataset.showId;
     const label = showBtn.querySelector('span:last-child')?.textContent || id;
-    if (showNavItem(id)) announce(`Shown ${label} in navigation`);
+    const { pluginId } = showBtn.dataset;
+    if (pluginId) setPluginPinned(pluginId, true);
+    if (showNavItem(id) || pluginId) announce(`Shown ${label} in navigation`);
   }, { signal });
 
   // Keyboard Alt+Arrow reordering on movable pills inside the ribbon
@@ -290,6 +293,7 @@ export function mountSidebarNavSettings() {
   }, { signal });
 
   onNavPrefsChange(syncAll, { signal });
+  window.addEventListener('orc-plugins-changed', syncAll, { signal });
 
   const footer = $('sidebar-footer');
   if (footer) {

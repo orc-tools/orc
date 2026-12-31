@@ -5,13 +5,14 @@ import { checkoutPlugins, downloadPrivatePlugin } from './finder.js';
 import { canOpenPluginSettings, canSwitchPlugin, isPrivatePlugin, pluginSetup, pluginSignIn, hubPlugin, mutatePlugins, pluginOn, pluginSettingsWide, refreshAppPlugins, mountPluginSettingsCards, switchAction, themeOnlyPlugin } from './app-plugins.js';
 import { offeredBy, pluginOffers, reviewPluginOffer } from './connect-offers.js';
 import { confirmChange } from './confirm-change.js';
+import { loadingSceneHtml } from './loading-scene.js';
 import { cloudAccountStatus, loadCloud, connectApi, publishCloud } from './connect-status.js';
 import { revealSettingsAnchor, settingsAnchorFromHash, settingsSkeletonHtml, settingsTabFromHash } from './settings.js';
 
 const mounts = new WeakMap();
 // The hub lists tools, a plugin that also ships a theme included. Themes live
 // in Appearance, drawn by ui/js/theme-gallery.js.
-export const pluginSettingsHtml = () => '<section class="settings-card app-plugin-hub" id="app-plugin-settings" data-settings-anchor="plugin-hub" aria-labelledby="app-plugin-title"><h3 id="app-plugin-title" class="settings-label">Plugin hub</h3><p role="status">Loading plugins…</p></section>';
+export const pluginSettingsHtml = () => `<section class="settings-card app-plugin-hub" id="app-plugin-settings" data-settings-anchor="plugin-hub" aria-labelledby="app-plugin-title"><fieldset class="settings-fieldset"><legend id="app-plugin-title" class="settings-label">Plugin hub</legend>${loadingSceneHtml('plugins', 'Loading plugins…')}</fieldset></section>`;
 
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const INSTALL_ICON = `<svg ${ICON_ATTRS}><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg>`;
@@ -305,7 +306,7 @@ const summaries = new Map([
   ['rex', 'Open Orc terminal tabs in the Rex app on this computer.'],
   ['slack', 'Read review channels and request reviews from a pull request.'],
   ['stay-awake', 'Keep this computer awake while Orc runs.'],
-  ['vaults', 'Keep notes and prepare for meetings with help from your agents.'],
+  ['vaults', 'Keep a page, runs and notes together for anything you work on.'],
 ]);
 
 const connectHref = () => cloudAccountStatus()?.signedIn ? '#settings/account/connect-sync' : '#settings/account/connect';
@@ -318,7 +319,7 @@ function sharing() {
   const account = cloudAccountStatus();
   const sync = account?.pluginSync;
   if (sync && sync.supported !== false) return { sync, on: Object.keys(sync.scopes).length > 0 };
-  return { sync: null, on: false, unavailable: Boolean(sync || account?.unavailable) };
+  return { sync: null, on: false, checking: !account, unavailable: Boolean(sync || account?.unavailable) };
 }
 const away = (scope, sync) => Boolean(scope?.id && scope.id !== sync.machine);
 // Where a shareable plugin runs while the account keeps a list. One the list
@@ -560,10 +561,13 @@ export async function mountPluginSettings(focusPlugin = null) {
   function showSharing() {
     const control = card.querySelector('[data-plugin-share]');
     if (!control) return;
-    const { sync, on, unavailable } = sharing();
+    const { sync, on, checking, unavailable } = sharing();
     control.checked = on;
-    control.toggleAttribute('disabled', Boolean(unavailable));
-    card.querySelector('[data-plugin-share-hint]').textContent = unavailable ? 'Plugin sync is unavailable. Check Orc Connect and refresh plugins.'
+    control.toggleAttribute('disabled', Boolean(checking || unavailable));
+    const hint = card.querySelector('[data-plugin-share-hint]');
+    hint.classList.toggle('is-waiting', Boolean(checking));
+    hint.textContent = checking ? 'Checking Orc Connect…'
+      : unavailable ? 'Plugin sync is unavailable. Check Orc Connect and refresh plugins.'
       : !on ? 'Off, so each switch below changes this computer only.'
       : activeTab === 'private' ? 'On, but private plugins stay on this computer.'
       : state.plugins.some(plugin => canShare(plugin, state, sync) && placeOf(plugin, sync) !== 'all') ? 'On, except where a plugin below says otherwise.'
@@ -729,10 +733,24 @@ export async function mountPluginSettings(focusPlugin = null) {
     if (!ok) { render(); refocus(); }
     return ok;
   };
+  // One change at a time: the redraw after it turns these back on.
+  const lockControls = () => {
+    for (const control of card.querySelectorAll('button')) control.disabled = true;
+    for (const control of card.querySelectorAll('orc-switch, [data-plugin-place]')) control.toggleAttribute('disabled', true);
+  };
   // A switch reaches other computers only while its plugin runs on all of them.
   // Otherwise it changes this one, and a plugin kept on one computer is from
   // then on set on each, so the others stay as they are.
-  const switchPlugin = (plugin, on, options = {}) => {
+  const switchPlugin = async (plugin, on, options = {}) => {
+    // The account says how far this switch reaches, so a press waits for it.
+    if (state.canManage && !cloudAccountStatus()) {
+      if (busy) return;
+      busy = true;
+      lockControls();
+      await loadCloud();
+      busy = false;
+      if (signal.aborted) return;
+    }
     const { sync, on: shared } = sharing();
     const place = shared && canShare(plugin, state, sync) ? placeOf(plugin, sync) : 'each';
     if (place === 'all') return choose(plugin, on ? 'everywhere' : 'none', options);
@@ -795,8 +813,7 @@ export async function mountPluginSettings(focusPlugin = null) {
     shareError = '';
     const shared = sharing().on;
     hubMessage('');
-    for (const control of card.querySelectorAll('button')) control.disabled = true;
-    for (const control of card.querySelectorAll('orc-switch, [data-plugin-place]')) control.toggleAttribute('disabled', true);
+    lockControls();
     try {
       // The switch goes first: one Orc refuses then leaves the saved choice alone.
       if (!['scope', 'refresh'].includes(action)) state = await mutatePlugins(state, action, { id: pluginId });
@@ -1146,12 +1163,17 @@ export async function mountPluginSettings(focusPlugin = null) {
     returnToShare = false;
     focusHub('[data-plugin-share]');
   };
-  const accountKey = () => JSON.stringify([cloudAccountStatus()?.userId, cloudAccountStatus()?.pluginSync]);
+  // Waiting, signed out and a failed read all lack a user ID and plugin list.
+  const accountKey = () => {
+    const account = cloudAccountStatus();
+    return account && JSON.stringify([account.userId, account.pluginSync, account.unavailable]);
+  };
   let lastAccount = accountKey();
   document.addEventListener('orc:cloud-account', () => {
     showOffers();
-    if (lastAccount === accountKey()) return;
-    lastAccount = accountKey();
+    const key = accountKey();
+    if (lastAccount === key) return;
+    lastAccount = key;
     if (state && card.isConnected && !busy) renderKeepingFocus();
   }, { signal });
   window.addEventListener('orc-plugins-changed', () => {
@@ -1168,6 +1190,7 @@ export async function mountPluginSettings(focusPlugin = null) {
     wasPluginsTab = onPlugins;
     if (!onPlugins || !state) return;
     if (entered && !busy) { placedOn.clear(); render(); }
+    if (entered && state.canManage && !cloudAccountStatus()) loadCloud();
     checkSignIns();
     returnToSwitch();
     if (takeGitInstallRequest()) return;
@@ -1189,13 +1212,15 @@ export async function mountPluginSettings(focusPlugin = null) {
   });
   try {
     state = await refreshAppPlugins();
-    if (state.canManage && settingsTabFromHash() === 'plugins') await loadCloud();
     if (signal.aborted || !card.isConnected) return;
     const anchor = settingsTabFromHash() === 'plugins' ? settingsAnchorFromHash() : null;
     const targetId = focusPlugin || pluginIdFromAnchor(anchor);
     const targetPlugin = targetId && shownPlugins().find(plugin => plugin.id === targetId);
-    if (targetPlugin && isPrivatePlugin(targetPlugin)) activeTab = 'private';
+    // A plugin update may already have drawn the tabs during the refresh.
+    if (targetPlugin && isPrivatePlugin(targetPlugin)) selectTab('private');
     render();
+    // Offers and sharing join the list when the account answers (orc:cloud-account).
+    if (state.canManage && settingsTabFromHash() === 'plugins') loadCloud();
     checkSignIns();
     returnToSwitch();
     if (focusPlugin) {

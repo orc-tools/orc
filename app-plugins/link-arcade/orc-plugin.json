@@ -1,0 +1,9 @@
+{
+  "apiVersion": 3,
+  "id": "link-arcade",
+  "name": "Link Arcade",
+  "version": "1.3.0",
+  "description": "Paste links, pictures, clips and notes into one library. Group them into boards, try a sequence and talk it through with the model you choose.",
+  "icon": "icon.png",
+  "contributes": {"frontend": "frontend.js", "backend": "backend.py"}
+}

@@ -1,4 +1,5 @@
 import { iconButtonTooltip } from './control-tooltip.js';
+import { applySpellings, finishSpelling } from './dictation-spellings.js';
 import { placeDictationProgress } from './prompt-composer.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 
@@ -125,9 +126,9 @@ function liveDraft(session) {
 // Orc tidies the address in place (#run to #run/chat) without a hashchange,
 // so the draft's owner, not the address, decides whether the draft moved.
 function ownsDictationDraft(session) {
-  const { area, owner, visible } = session.binding;
+  const { area, owner, visible, project } = session.binding;
   return area.isConnected && !area.disabled && !area.readOnly && visible()
-    && owner() === session.owner && area.value === liveDraft(session);
+    && owner() === session.owner && project?.().key === session.project?.key && area.value === liveDraft(session);
 }
 
 // Preserve a typing session, but don't summon a software keyboard for a mic tap.
@@ -150,15 +151,16 @@ function writeDictation(session, text) {
   if (area !== document.activeElement && area.selectionEnd === area.value.length) area.scrollTop = area.scrollHeight;
 }
 
-function releaseDictation(session, message = '', result = null) {
+function releaseDictation(session, message = '', result = null, onDraft) {
   if (activeDictation !== session) return;
   activeDictation = null;
   session.observer.disconnect();
-  session.binding.paint('idle', message, result, Boolean(session.finishPromise));
+  session.binding.paint('idle', message, result, Boolean(session.finishPromise), onDraft);
   session.resolveFinish?.(Boolean(result));
 }
 
 export function cancelDictation(area, message = '') {
+  finishSpelling(area);
   const session = activeDictation;
   if (!session || (area && session.binding.area !== area)) return;
   releaseDictation(session, message);
@@ -212,8 +214,15 @@ function receiveDictationEvent(detail) {
     const text = typeof detail.text === 'string' ? detail.text.trim() : '';
     writeDictation(session, text);
     if (!text) return releaseDictation(session, 'No speech detected. Try again.');
+    // Send and the phone's spoken commands consume the original result. Only
+    // adjust confirmed words that are still in the editor after those hooks.
     releaseDictation(session, detail.endedByBrowser
-      ? 'The browser stopped listening. Press the microphone to keep dictating.' : '', detail);
+      ? 'The browser stopped listening. Press the microphone to keep dictating.' : '', detail, () => {
+      if (!session.finishPromise && !detail.unconfirmed && session.project?.key && session.project.key !== 'other'
+          && ownsDictationDraft(session) && !binding.area.hasAttribute('data-private-report')) {
+        applySpellings(binding, session.project.key, session.start + session.inserted.indexOf(text), text);
+      }
+    });
     focusForDictation(binding.area);
   } else if (detail.state === 'cancelled') {
     releaseDictation(session);
@@ -271,7 +280,7 @@ export function toggleDictationArea(area) {
   dictationBindings.get(area)?.toggle();
 }
 
-export function bindDictation(area, { owner = () => location.hash, changed = () => {}, visible = () => area.getClientRects().length, speech, projectName, ui = null } = {}) {
+export function bindDictation(area, { owner = () => location.hash, changed = () => {}, visible = () => area.getClientRects().length, speech, project, ui = null } = {}) {
   if ((!dictationBridge() && !browserSpeechRecognition() && !needsHttps()) || dictationBindings.has(area)) return;
   const surface = area.closest('.newconv-prompt');
   const actions = surface?.querySelector('.nc-actions, .chat-actions');
@@ -308,7 +317,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     iconButtonTooltip(button, { detail: () => shortcutHint('dictation') });
     placeDictationProgress(surface, actions, progress);
   }
-  const binding = { area, owner, visible, speech, paint(phase, message, result, requested) {
+  const binding = { area, owner, visible, speech, project, paint(phase, message, result, requested, onDraft) {
     const recording = phase === 'recording';
     const label = phase === 'idle' ? 'Dictate prompt' : 'Finish dictation';
     button.setAttribute('label', label);
@@ -321,7 +330,8 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     panel.hidden = working || !message;
     status.textContent = working ? '' : message;
     changed();
-    speech?.({ state: phase, message, result, requested });
+    const handled = speech?.({ state: phase, message, result, requested, onDraft });
+    if (!handled) onDraft?.();
   } };
   dictationBindings.set(area, binding);
   binding.paint('idle', '');
@@ -331,8 +341,9 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
   });
   availability.observe(area, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
   const onInput = () => {
-    if (activeDictation?.binding === binding && area.value === liveDraft(activeDictation)) return;
-    cancelDictation(area, 'Dictation cancelled because the draft changed.');
+    if (activeDictation?.binding === binding && area.value !== liveDraft(activeDictation)) {
+      cancelDictation(area, 'Dictation cancelled because the draft changed.');
+    }
   };
   area.addEventListener('input', onInput);
   binding.toggle = () => {
@@ -353,7 +364,7 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
     cancelDictation(null, 'Dictation cancelled.');
     const session = {
       binding, id: crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
-      owner: owner(), draftText: area.value,
+      owner: owner(), project: project?.(), draftText: area.value,
       start: area.selectionStart, end: area.selectionEnd, inserted: null, phase: 'preparing',
       bridge: dictationBridge() || browserDictationBridge(),
       transcribingMessage: window.orcAndroidDictation || document.documentElement.classList.contains('orc-ios-app')
@@ -367,8 +378,8 @@ export function bindDictation(area, { owner = () => location.hash, changed = () 
       attributeFilter: ['hidden', 'class', 'style', 'disabled', 'readonly'] });
     binding.paint('preparing', 'Preparing dictation…');
     const message = { action: 'start', id: session.id, locale: navigator.language };
-    if (document.documentElement.classList.contains('orc-ios-app') && !session.bridge.browser) {
-      const name = projectName?.()?.trim();
+    if (document.documentElement.classList.contains('orc-ios-app') && !session.bridge.browser && session.project?.key !== 'other') {
+      const name = session.project?.label?.trim();
       if (name && name.length <= 48 && !/[/\\\r\n]/.test(name)) message.projectName = name;
     }
     try { session.bridge.postMessage(message); }

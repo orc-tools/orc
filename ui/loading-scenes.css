@@ -1,0 +1,84 @@
+/* What a big screen shows while it reads (ui/js/loading-scene.js). Every scene
+   is a finished picture at rest, which is what reduced motion and Disable
+   animations show. Only transform and opacity move, so a slow read costs
+   nothing to draw. The first scene loads this sheet; ui/orc-aliases.css holds
+   the frame and its words, which show without it. */
+.loading-scene .ls-art { visibility: visible; }
+.ls-art svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.ls-art i { display: block; }
+
+.ls-tiles { display: flex; gap: 14px; color: var(--muted-strong); }
+.ls-tiles > span { position: relative; width: 46px; height: 46px; }
+.ls-tiles i { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; border-radius: 10px; }
+.ls-tiles i:has(> svg) { background: var(--chip); }
+.ls-tiles i:first-child { filter: grayscale(1); opacity: .35; }
+.ls-tiles i:last-child:has(> svg) { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); color: var(--accent-text); }
+.ls-tiles img { width: 100%; height: 100%; object-fit: contain; }
+
+.ls-days { display: flex; gap: 6px; }
+.ls-days > span { box-sizing: border-box; width: 34px; height: 56px; padding: 5px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.ls-days > span::before { content: attr(data-day); display: block; color: var(--muted-strong); font-size: 11px; font-weight: 600; line-height: 1.3; }
+.ls-days i { height: var(--h); margin: 4px 5px 0; border-radius: 3px; background: var(--accent); transform-origin: top; }
+
+.ls-tree { position: relative; width: 210px; height: 58px; color: var(--border); }
+.ls-tree svg { display: block; width: 210px; height: 58px; stroke-width: 2.5; }
+.ls-tree circle { fill: var(--bg); }
+.ls-branch { position: absolute; inset: 0; overflow: hidden; color: var(--accent); }
+.ls-branch circle { fill: currentColor; }
+
+.ls-steps { display: flex; gap: 34px; }
+.ls-steps > span { position: relative; display: grid; place-items: center; width: 46px; height: 46px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--heading); }
+.ls-steps > span + span::before { content: ''; position: absolute; right: 100%; top: 50%; width: 36px; height: 2px; margin-top: -1px; background: var(--border); }
+.ls-steps i { position: absolute; inset: -1px; border: 2px solid var(--accent); border-radius: inherit; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.ls-steps svg { position: relative; width: 22px; height: 22px; stroke-width: 1.85; }
+
+.ls-dial { width: 64px; height: 64px; color: var(--muted-strong); stroke-width: 2.5; }
+.ls-dial > circle { stroke: var(--border); fill: var(--panel); }
+.ls-dial g { transform-origin: 36px 36px; }
+.ls-dial .ls-hand { stroke: var(--accent); stroke-width: 4; }
+
+.ls-bars { display: flex; align-items: flex-end; gap: 7px; height: 56px; border-bottom: 2px solid var(--border); }
+.ls-bars i { width: 14px; height: var(--h); border-radius: 3px 3px 0 0; background: var(--accent); transform-origin: bottom; }
+
+.ls-lines { display: grid; gap: 9px; width: 156px; }
+.ls-lines > span { display: flex; align-items: center; gap: 10px; }
+.ls-lines svg { flex: none; width: 15px; height: 15px; stroke-width: 1.6; }
+.ls-lines rect { stroke: var(--border); }
+.ls-lines path { stroke: var(--accent); stroke-width: 2.2; }
+.ls-lines i { width: var(--w); height: 7px; border-radius: 4px; background: color-mix(in srgb, var(--heading) 20%, transparent); }
+
+.ls-chat { display: grid; gap: 8px; width: 170px; }
+.ls-chat i { width: var(--w); height: 15px; border-radius: 7px; background: color-mix(in srgb, var(--heading) 18%, transparent); }
+.ls-chat i:first-child { justify-self: end; background: var(--accent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) .ls-tiles > span { animation: ls-hop 2450ms ease-in-out calc(var(--i) * 210ms) infinite; }
+  :root:not([data-animations-off]) .ls-tiles i:last-child { animation: ls-wake 2450ms ease-in-out calc(var(--i) * 210ms) infinite backwards; }
+  :root:not([data-animations-off]) .ls-days i { animation: ls-drop 2400ms cubic-bezier(.2, .8, .2, 1) calc(var(--i) * 200ms) infinite backwards; }
+  :root:not([data-animations-off]) .ls-branch { animation: ls-reveal 2400ms linear infinite; }
+  :root:not([data-animations-off]) .ls-branch svg { animation: ls-hold 2400ms linear infinite; }
+  :root:not([data-animations-off]) .ls-steps i { animation: ls-wake 2100ms ease-in-out calc(var(--i) * 600ms) infinite backwards; }
+  :root:not([data-animations-off]) .ls-dial g { animation: ls-turn 3600ms cubic-bezier(.45, 0, .25, 1) infinite; }
+  :root:not([data-animations-off]) .ls-bars i { animation: ls-grow 2400ms cubic-bezier(.2, .8, .2, 1) calc(var(--i) * 120ms) infinite backwards; }
+  :root:not([data-animations-off]) .ls-lines path { animation: ls-show 2400ms ease-out calc(var(--i) * 420ms + 200ms) infinite backwards; }
+  :root:not([data-animations-off]) .ls-chat i { animation: ls-say 2700ms cubic-bezier(.2, .8, .2, 1) calc(var(--i) * 450ms) infinite backwards; }
+}
+@keyframes ls-hop { 0%, 46%, 100% { transform: none; } 14%, 26% { transform: translateY(-7px) scale(1.06); } }
+@keyframes ls-wake { 0%, 46%, 100% { opacity: 0; } 14%, 26% { opacity: 1; } }
+@keyframes ls-drop { 0% { transform: scaleY(0); opacity: 1; } 22%, 70% { transform: none; opacity: 1; } 90%, 100% { transform: none; opacity: 0; } }
+@keyframes ls-grow { 0% { transform: scaleY(0); opacity: 1; } 30%, 72% { transform: none; opacity: 1; } 92%, 100% { transform: none; opacity: 0; } }
+/* The branch draws itself by sliding its window open while the drawing stays
+   put: the two moves cancel out, so both must keep the same timing. */
+@keyframes ls-reveal { 0% { transform: translateX(-100%); opacity: 1; } 62%, 82% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes ls-hold { 0% { transform: translateX(100%); } 62%, 100% { transform: none; } }
+@keyframes ls-turn { 0%, 6% { transform: none; } 28%, 36% { transform: rotate(150deg); } 58%, 66% { transform: rotate(60deg); } 92%, 100% { transform: rotate(360deg); } }
+@keyframes ls-show { 0% { transform: scale(.4); opacity: 0; } 12%, 68% { transform: none; opacity: 1; } 84%, 100% { transform: none; opacity: 0; } }
+@keyframes ls-say { 0% { transform: translateY(8px); opacity: 0; } 14%, 68% { transform: none; opacity: 1; } 84%, 100% { transform: none; opacity: 0; } }
+
+@media (max-width: 480px) {
+  .ls-tiles { gap: 8px; }
+  .ls-tiles > span { width: 36px; height: 36px; }
+}
+@media (forced-colors: active) {
+  .ls-art { forced-color-adjust: none; }
+}

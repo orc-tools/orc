@@ -6,6 +6,7 @@ import os
 import re
 import threading
 
+import harnesses
 import local_review
 import run_lifecycle
 import run_relationships
@@ -117,6 +118,9 @@ class Service:
             return handler.json_error(409, "This copy is read-only. Open the continuation in Chat.", False)
         if (self.runtime["has_question_outcome"](meta)
                 and action not in ("link", "fork", "follow-up", "detach-parent")
+                # A separate launch leaves the published answer untouched.
+                and not (action == "child-runs" and meta.get("route") != "meeting-prep"
+                         and self.runtime["is_question_run"](meta, run_dir=run_dir))
                 # Focusing or closing its own pane leaves the answer intact:
                 # session_action writes nothing back for a question run.
                 # Shell tabs also leave the published answer intact.
@@ -231,7 +235,7 @@ class Service:
                 if self.runtime["merged_to_parent_read_only"](run_id):
                     return handler.json_error(
                         409, "run is read-only after merge to parent", False)
-                return handler.open_terminal(run_id, options)
+                return handler.open_terminal(self.runtime["run_terminal_page"](run_id, meta), options)
         if action == "terminal-tab":
             options = handler.read_json_object(64 * 1024)
             if options is None:
@@ -292,8 +296,8 @@ class Service:
             # It takes the run lock itself, once it has fetched.
             return handler.post_update_from_base(run_id)
         if action == "pr-replies":
-            with self.run_mutation_lock(run_id):
-                return handler.post_pr_reply(run_dir)
+            # It takes the run lock itself and lets go of it to finish a round.
+            return handler.post_pr_reply(run_id)
         if action == "pr-reply-post":
             # It takes the run lock itself and lets go of it before GitHub.
             return handler.post_one_pr_reply(run_id)
@@ -435,7 +439,7 @@ class Service:
                 commit = data["feedbackCommit"]
                 if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
                     return handler.json_error(409, "invalid feedback commit")
-                args = ["--feedback-commit", commit, "--action", data["action"]]
+                args = ["--feedback-commit", commit, "--action", data["action"], "--card-by-caller"]
                 if data.get("postReplies") is True:
                     args.append("--post-replies")
                 if rereview:
@@ -489,7 +493,12 @@ class Service:
             return handler.clarification_review_submit(run_id, data)
         if action == "question-set-submit":
             return handler.question_set_submit(run_id, data)
-        with self.run_mutation_lock(run_id):
+        # A detached cloud send has its own exclusive receipts and writes
+        # nothing to the source. Keep the repository available during network I/O.
+        choices = data.get("plan") if action == "child-runs" and isinstance(data, dict) else data
+        detached = (action in ("child-runs", "follow-up") and isinstance(choices, dict)
+                    and harnesses.takes_whole_runs(choices.get("agent")))
+        with contextlib.nullcontext() if detached else self.run_mutation_lock(run_id):
             if action not in ("link", "fork", "detach-parent") and self.runtime["merged_to_parent_read_only"](run_id):
                 return handler.json_error(
                     409, "run is read-only after merge to parent", False)

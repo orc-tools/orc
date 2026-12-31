@@ -274,6 +274,7 @@ def sync_file_tree(
     state: dict,
     base_dir: Path | None = None,
     merge_json=None,
+    skip=None,
 ) -> bool:
     """Sync a tree of small files (Markdown, JSON, small images) via Connect.
 
@@ -324,6 +325,10 @@ def sync_file_tree(
         orc_crypto.write_maybe_encrypted_bytes(bf, data, f"sync-base:{client.plugin_id}:{rel}", client.key)
 
     for rel in all_paths:
+        # A local-only file is outside the sync, not a local deletion. Leave
+        # even a same-named remote file and its tracked revision untouched.
+        if skip and skip(rel):
+            continue
         local_bytes = read_local(rel) if rel in local_paths else None
         if local_bytes is not None and len(local_bytes) > MAX_RAW_FILE_BYTES:
             continue

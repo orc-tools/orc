@@ -1,6 +1,7 @@
 // Only a draft thumbnail owns a replaceable reference. A picture from a
 // comparison or a sent message always starts a new attachment.
 import { runById, isReadOnlyRun } from './core.js';
+import { reportChunkLoadError } from './chunk-load.js';
 import { chatTabAvailable } from './chat-timeline.js';
 import { chatDraftPrompt, draftRunId, readChatDraft } from './chat.js';
 import { closeSidePanelSheet } from './panel-navigation.js';
@@ -86,12 +87,24 @@ function captionFor(target, marks) {
   return [`Marked up: ${target.source}`, ...notes].join('\n');
 }
 
-// Remember the exact insertion point and separator. A matching line the
-// user typed elsewhere does not belong to the attachment.
+// A matching line the user typed elsewhere does not belong to the attachment.
+// Follow a video block when edits above it move the timestamps, but only if
+// the whole block is intact and unambiguous. Never overwrite hand edits.
+function captionOffset(text, previous) {
+  if (previous?.offset == null) return -1;
+  const { offset, caption } = previous;
+  const end = offset + caption.length;
+  if (text.slice(offset, end) === caption && (end === text.length || text[end] === '\n')) return offset;
+  if (!previous.frames) return -1;
+  const draft = `\n${text}\n`, block = `\n${caption}\n`;
+  const found = draft.indexOf(block);
+  return found === draft.lastIndexOf(block) ? found : -1;
+}
+
 function changeCaption(text, previous, caption) {
-  let offset = previous?.offset;
-  const end = offset + (previous?.caption?.length || 0);
-  if (offset != null && text.slice(offset, end) === previous.caption && (end === text.length || text[end] === '\n')) {
+  const offset = captionOffset(text, previous);
+  if (offset >= 0) {
+    const end = offset + previous.caption.length;
     const start = !caption && previous.separator && text[offset - 1] === '\n' ? offset - 1 : offset;
     return { text: text.slice(0, start) + caption + text.slice(end), offset, separator: previous.separator };
   }
@@ -110,6 +123,37 @@ document.addEventListener('orc:attachment-removed', event => {
   field.value = changeCaption(field.value, saved, '').text;
   revisions.delete(event.detail);
   remember(field, revisions);
+});
+
+// Keep comments with the exact attachment, even when two recordings have the
+// same filename. The video is already in the draft, so only its caption changes.
+document.addEventListener('orc:preview-video', async event => {
+  const field = event.target;
+  if (!field.matches(DRAFT_BOXES)) return;
+  const { reference, name, video, signal } = event.detail;
+  const current = () => field.isConnected && !field.disabled && !field.readOnly
+    && window.orcTextareaAttachments(field).includes(reference);
+  if (!current()) return;
+  try {
+    const { frameComments } = await import('./video-comments.js');
+    if (signal.aborted || !current()) return;
+    const revisions = revisionsFor(field);
+    let saved = revisions.get(reference);
+    if (captionOffset(field.value, saved) < 0) saved = null;
+    frameComments(video, signal, saved?.frames || [], frames => {
+      if (!current()) return;
+      const caption = frames.length ? [`Video feedback · ${name}`,
+        ...frames.map(frame => `[${frame.stamp}] ${frame.text}`)].join('\n') : '';
+      const { text, offset, separator } = changeCaption(field.value, saved, caption);
+      finishFeedback(field, text);
+      saved = { frames, caption, offset, separator };
+      if (caption && !field.hasAttribute('data-private-report')) revisions.set(reference, saved);
+      else revisions.delete(reference);
+      remember(field, revisions);
+    });
+  } catch (error) {
+    if (!signal.aborted) reportChunkLoadError(error, { label: 'video comments' });
+  }
 });
 
 async function feedbackField({ runId, field }, signal, files) {

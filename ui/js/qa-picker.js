@@ -12,6 +12,8 @@
 //
 // Built on GET /api/qa/browser and POST /api/qa/fresh (ui/qa_browser.py).
 
+import { desktopWindowBridge } from './shortcuts.js';
+
 const PULL_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 const PROJECT_KEY = 'orcQaFreshProject';
 export const savedQaProject = () => stored(PROJECT_KEY);
@@ -42,10 +44,12 @@ function store(key, value) {
 // laptop's window (whose QA page is the other laptop's, which Orc.app's own
 // QA pane can't load), open it in this tab instead: a popup on a phone added
 // to the Home Screen leaves the app for Safari. Each such device can choose
-// a window of its own, and remembers that choice.
+// a window of its own, and remembers that choice. The desktop app cannot: it
+// would send that window to the person's browser.
 const OWN_WINDOW_KEY = 'orcQaOwnWindow';
 export const qaOpensInPlaceByDefault = () => Boolean(window.ORC_INSTANCE?.remote || window.ORC_LINK_VIEW);
-export const qaOwnWindow = () => !qaOpensInPlaceByDefault() || stored(OWN_WINDOW_KEY) === '1';
+export const qaCanChooseOwnWindow = () => qaOpensInPlaceByDefault() && !desktopWindowBridge();
+export const qaOwnWindow = () => !qaOpensInPlaceByDefault() || (qaCanChooseOwnWindow() && stored(OWN_WINDOW_KEY) === '1');
 export const setQaOwnWindow = on => store(OWN_WINDOW_KEY, on ? '1' : '0');
 
 export function pullRequestKey(text) {

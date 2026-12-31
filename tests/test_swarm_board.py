@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ui"))
+import orchestration
 import swarm_board
 
 
@@ -221,6 +222,74 @@ class SwarmBoardTests(unittest.TestCase):
             # Traversal outside run_dir/allowed_roots is refused.
             self.assertIsNone(swarm_board.resolve_reel_media(run_dir, frames[2]["id"]))
             self.assertIsNone(swarm_board.resolve_reel_media(run_dir, "../etc/passwd"))
+
+    def test_worker_pictures_stay_on_the_reel_after_their_files_go(self):
+        png = b"\x89PNG\r\n\x1a\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            runs = root / "runs"
+            scratch = root / "scratch" / "lead" / "files"
+            worktree = root / "worktree"
+            for folder in (runs / "lead", runs / "worker", worktree):
+                folder.mkdir(parents=True)
+            for folder in (scratch.parent.parent, scratch.parent, scratch):
+                folder.mkdir(mode=0o700)
+            metas = {
+                "lead": {"runId": "lead", "status": "running"},
+                "worker": {"runId": "worker", "route": "orchestration-worker", "repoPath": str(worktree),
+                           "orchestrationWorker": {"parentRunId": "lead", "taskId": "t1", "role": "design"}},
+            }
+            service = orchestration.Service({"RUNS": str(runs), "CONFIG_DIR": str(root), "run_meta": metas.get})
+            shot, line = scratch / "lane" / "road.png", worktree / "wagon.png"
+            shot.parent.mkdir()
+            shot.write_bytes(png + b"road")
+            line.write_bytes(png + b"wagon")
+
+            def reel():
+                posts = swarm_board.read_board(runs / "lead")
+                roots = swarm_board.media_roots(runs, "lead", metas["lead"])
+                found = [swarm_board.resolve_reel_media(runs / "lead", frame["id"], allowed_roots=roots)
+                         for frame in swarm_board._collect_reel_frames(posts)]
+                return [path and path.read_bytes() for path in found]
+
+            # A board from before Orc kept copies still shows scratch pictures.
+            swarm_board.post_message(runs / "lead", "old", "Earlier", screenshot=str(shot))
+            self.assertEqual(reel(), [png + b"road"])
+            (runs / "lead" / swarm_board.BOARD_FILE).unlink()
+
+            service.swarm_board_post("worker", {
+                "text": "Both ready.\nScreenshot: wagon.png | The wagon", "screenshot": str(shot)})
+            # Mentioned teammates get this text in their own checkout.
+            sent = swarm_board.extract_screenshots(swarm_board.read_board(runs / "lead")[0]["text"])
+            self.assertEqual(Path(sent[0]["path"]).read_bytes(), png + b"wagon")
+            self.assertTrue(Path(sent[0]["path"]).is_absolute())
+            shot.write_bytes(png + b"road two")
+            service.swarm_board_post("worker", {"text": "Repainted", "screenshot": str(shot)})
+            shot.unlink()
+            line.unlink()
+            self.assertEqual(reel(), [png + b"road", png + b"wagon", png + b"road two"])
+
+            # A picture that cannot be kept is refused, and the next try works.
+            outside = root / "secret.png"
+            outside.write_bytes(png)
+            linked = worktree / "linked.png"
+            linked.symlink_to(outside)
+            shot.write_bytes(b"")
+            for bad in (str(outside), "linked.png", str(shot), "gone.png", "notes.txt"):
+                with self.subTest(bad), self.assertRaisesRegex(ValueError, "screenshot"):
+                    service.swarm_board_post("worker", {"text": "Look", "screenshot": bad})
+            with self.assertRaisesRegex(ValueError, "screenshot"):
+                service.swarm_board_post("worker", {"text": "Screenshot: gone.png | Lost"})
+            self.assertEqual(len(swarm_board.read_board(runs / "lead")), 2)
+            shot.write_bytes(png + b"retry")
+            service.swarm_board_post("worker", {"text": "Look", "screenshot": str(shot)})
+            self.assertEqual(reel()[-1], png + b"retry")
+
+            # A worker's closing report is never lost over a picture.
+            report = f"Done.\nScreenshot: gone.png | Lost\nScreenshot: `{shot}` | Kept"
+            kept = swarm_board.keep_text_screenshots(
+                runs / "lead", report, service._media_roots("worker", "lead"), strict=False)
+            self.assertIn(f"Screenshot: gone.png | Lost\nScreenshot: {runs / 'lead' / 'media' / 'progress'}/", kept)
 
     def test_native_gemini_swarm_policy_tools_and_snapshot(self):
         import delegation_policy

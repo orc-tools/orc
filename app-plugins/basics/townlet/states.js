@@ -1,28 +1,32 @@
 // How Basics shows what a run is doing. The desk lends the tools, and a run
 // that wants something speaks in signs: a question, a tick or a cross.
-import { reach, wreck } from './halls.js';
+import { wreck } from './halls.js';
 import { ask, card, cross, FRONT, pencil, print, tick, TURN } from './paper.js';
 
 /** A ruler that lies along z, from one end to the other. */
 export function ruler(kit, wide, [from, to], y = 0) {
   kit.box('wall', [wide, 0.07, to - from], [0, y, (from + to) / 2]);
+  const ticks = [];
   for (let i = 1; i * 0.2 < to - from - 0.05; i++) {
-    const long = i % 5 ? 0.2 : 0.42;
-    kit.box('lead', [wide * long, 0.02, 0.035], [wide * (0.5 - long / 2), y + 0.065, from + i * 0.2]);
+    const z = from + i * 0.2;
+    ticks.push([[wide * (i % 5 ? 0.27 : 0.04), z], [wide * 0.5, z]]);
   }
-  kit.box('roof', [wide * 0.16, 0.02, to - from - 0.1], [wide * -0.36, y + 0.065, (from + to) / 2]);
+  print(kit, ticks, { color: 'lead', wide: 0.045, y: y + 0.08 });
+  print(kit, [[[-wide * 0.36, from], [-wide * 0.36, to]]], { color: 'roof', wide: wide * 0.16, y: y + 0.08 });
+  for (const z of [from + 0.06, to - 0.06]) kit.box('brass', [wide + 0.02, 0.09, 0.12], [0, y, z]);
 }
 
 /** A sheet to draw on, dark enough for the yellow of a plan. */
 export function site(kit) {
   const half = 2.75;
   kit.box('plan', [half * 2, 0.05, half * 2], [0, 0, 0]);
+  const grid = [];
   for (let i = -3; i <= 3; i++) {
-    print(kit, [i * 0.76, -half + 0.2], [i * 0.76, half - 0.2], { color: 'chalk', wide: 0.035, y: 0.05 });
-    print(kit, [-half + 0.2, i * 0.76], [half - 0.2, i * 0.76], { color: 'chalk', wide: 0.035, y: 0.05 });
+    grid.push([[i * 0.76, -half + 0.2], [i * 0.76, half - 0.2]], [[-half + 0.2, i * 0.76], [half - 0.2, i * 0.76]]);
   }
+  print(kit, grid, { color: 'chalk', wide: 0.045, y: 0.062 });
   const frame = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(corner => corner.map(n => n * (half - 0.2)));
-  frame.forEach((from, i) => print(kit, from, frame[(i + 1) % 4], { color: 'planning', wide: 0.08, y: 0.055, glow: 0.8 }));
+  print(kit, [[...frame, frame[0]]], { color: 'planning', wide: 0.08, y: 0.07, glow: 0.8 });
   // A set square and a ruler, where the crew looks at the plan.
   kit.group({ at: [2.1, 0.05, 2.1], turn: 0.5 }, () => {
     const [a, b, c] = [[-0.62, 0.5], [0.78, 0.5], [-0.62, -0.8]];
@@ -33,9 +37,9 @@ export function site(kit) {
 
 /** A crane made of a pencil in a reel of thread, a ruler and a paper clip. */
 export function works(kit, { level }) {
-  const kind = kit.pick([0, 1, 2]);
-  const top = reach[kind][level - 1] + 1.9;
-  kit.group({ at: [2.5, 0, -1.9] }, () => {
+  // The crane has a different seed from the hall. Clear the tallest fold at each level.
+  const top = 4.9 + level * 0.72;
+  kit.group({ at: [2.94, 0, -1.9] }, () => {
     kit.post('wood', [0.66, 0.13], [0, 0, 0], { sides: 16 });
     kit.post('roof', [0.5, 0.5], [0, 0.13, 0], { sides: 16 });
     kit.post('wood', [0.66, 0.13], [0, 0.63, 0], { sides: 16 });
@@ -61,7 +65,7 @@ export function works(kit, { level }) {
   });
   // What the crew still has to cut, and the glue.
   for (let i = 0; i < 4; i++) kit.box(i === 3 ? 'roof' : 'wall', [1, 0.07, 0.8], [2.3, i * 0.07, 2.15], { turn: 0.3 - i * 0.12 });
-  kit.group({ at: [-1.6, 0, 2.75] }, () => {
+  kit.group({ at: [1.36, 0, 3.1] }, () => {
     kit.spun('wall', [[0.32, 0], [0.34, 0.06], [0.34, 0.72], [0.16, 0.92]], [0, 0, 0], { sides: 12 });
     kit.post('working', [0.35, 0.34], [0, 0.2, 0], { sides: 12, glow: 0.4 });
     kit.cone('working', [0.17, 0.46], [0, 0.92, 0], { sides: 10, glow: 0.4 });
@@ -103,7 +107,7 @@ export function signal(kit) {
       sign.group({ at: [0, 4, 0] }, () => {
         sign.box('waiting', [3, 2.3, 0.5], [0, 0, 0], { round: 0.24, glow: 0.92 });
         sign.slab('waiting', [[-1, 0], [-0.3, 0], [-1.15, 0.66]], 0.4, [0, 0.06, -0.2], { tilt: TURN, glow: 0.92 });
-        sign.group({ at: [0, 0.56, 0.26] }, () => ask(sign, 'white', 1.62, { glow: 1 }));
+        sign.group({ at: [0, 0.56, 0.26] }, () => ask(sign, 'lead', 1.62));
       });
     }, (sign, t) => {
       sign.scale.y = 1 + Math.sin(t * 1.3) * 0.03;
@@ -111,7 +115,7 @@ export function signal(kit) {
     });
   });
   kit.light('waiting', 9, [1, 1.4, 0.9], { strength: 1.2, day: 0.3 });
-  kit.light('waiting', 1, [0.7, 5.1, 0.6], { strength: 0.75, halo: 3.2, day: 0.25 });
+  kit.light('waiting', 1, [0.7, 5.1, 0.6], { strength: 0.34, halo: 2.4, day: 0.1 });
 }
 
 /** Paper pennants, and the tick that ends each send-off. */

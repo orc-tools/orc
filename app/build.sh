@@ -148,7 +148,7 @@ else
 fi
 
 echo "==> Compiling Swift sources"
-swiftc -O "$APP_DIR/main.swift" "$APP_DIR/orc-window.swift" "$APP_DIR/feedback-recorder.swift" "$APP_DIR/feedback-replay.swift" -o "$MACOS_DIR/Orc"
+swiftc -O "$APP_DIR"/*.swift -o "$MACOS_DIR/Orc"
 
 echo "==> Code signing"
 if ! sign_with_local_identity; then

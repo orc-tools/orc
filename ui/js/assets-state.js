@@ -1,6 +1,7 @@
 import { fileUrl, keepRecent } from './core.js';
 import { diffFiles, isClip, mediaKind, runFolderClips } from './chat-timeline.js';
 import { checkoutPathOnDisk } from './finder.js';
+import { NOTION_MARK_SVG } from './agent-marks.js';
 
 // serve.py's media route: one changed file, with Range so a player can seek.
 // With `blob` it is the version git holds under that id, not the checkout's.
@@ -152,6 +153,50 @@ export function loadRunReadmes(run) {
             && decodeURIComponent(location.hash.slice(1).split('/')[0]) === run.id) loadRunReadmes(run);
       }, 4000 * entry.failures);
     });
+}
+
+// The Notion pages the run's agent created (notion_docs.py). The server reads
+// them from the transcript, so nothing in the run's own row says when one
+// appears: the open run asks again while its agent works.
+const NOTION_TTL = 3000;
+const notionRuns = new Map(); // runId -> { docs, until, pending, texts }
+export function loadRunNotionDocs(run) {
+  const entry = notionRuns.get(run.id) || { docs: [], until: 0, pending: false, texts: new Map() };
+  keepRecent(notionRuns, run.id, entry, RUN_PATCHES_MAX);
+  if (entry.pending || Date.now() < entry.until) return;
+  entry.pending = true;
+  fetch(`/runs/${encodeURIComponent(run.id)}/notion-docs`, { cache: 'no-store' })
+    .then(response => (response.ok ? response.json() : null)).catch(() => null).then(docs => {
+      entry.pending = false;
+      entry.until = Date.now() + NOTION_TTL;
+      // A failed read keeps the pages already listed.
+      if (!Array.isArray(docs) || JSON.stringify(docs) === JSON.stringify(entry.docs)) return;
+      entry.docs = docs;
+      runPatchListeners.forEach(fn => fn(run.id));
+    });
+}
+
+const runNotionDocs = run => (notionRuns.get(run?.id)?.docs || [])
+  .map(doc => ({ path: `notion:${doc.id}`, media: 'notion', doc }));
+
+// { text, failed } for a page's Markdown as the run last left it, fetched once
+// per revision. `text` is null until it arrives; the panel redraws when it does.
+export function notionText(run, doc, { retry = false } = {}) {
+  const texts = notionRuns.get(run.id)?.texts;
+  if (!texts) return { text: null, failed: true };
+  const known = texts.get(doc.id);
+  if (known && known.revision === doc.revision && !(retry && known.failed)) return known;
+  const entry = { text: null, failed: false, revision: doc.revision };
+  texts.set(doc.id, entry);
+  fetch(`/runs/${encodeURIComponent(run.id)}/notion-docs/${doc.id}`, { cache: 'no-store' })
+    .then(response => (response.ok ? response.text() : null)).catch(() => null).then(text => {
+      entry.text = text;
+      entry.failed = text === null;
+      runPatchListeners.forEach(fn => fn(run.id));
+    });
+  // Keep the last text on screen while the edited one loads.
+  if (known?.text) entry.text = known.text;
+  return entry;
 }
 
 // What shots/manifest.json records: each mockup -> after pair for runMockups,
@@ -330,7 +375,7 @@ export function recordAssetMove(run, asset, to) {
   assetMoves.set(run.id, moves);
 }
 
-export const assetGroup = asset => (asset.prShot ? 'pr' : asset.mockup ? 'mockups' : asset.linked ? 'linked' : 'files');
+export const assetGroup = asset => (asset.media === 'notion' ? 'notion' : asset.prShot ? 'pr' : asset.mockup ? 'mockups' : asset.linked ? 'linked' : 'files');
 
 export const runAssets = run => {
   const known = runPatches.get(run?.id);
@@ -340,7 +385,8 @@ export const runAssets = run => {
   const prShots = runPrShots(run, mockupBuiltPaths);
   const linked = [...(assetsTab.linked.get(run?.id)?.values() || [])];
   const ordered = [...media.filter(file => !file.removed), ...runFolderClips(run?.files),
-    ...runAnswerPictures(run), ...prShots, ...mockups, ...media.filter(file => file.removed), ...linked];
+    ...runAnswerPictures(run), ...prShots, ...mockups, ...media.filter(file => file.removed),
+    ...runNotionDocs(run), ...linked];
   const byPath = new Map();
   for (const asset of ordered) {
     if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
@@ -361,6 +407,7 @@ export const ASSET_ICONS = {
   audio: ASSET_ICON('<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>'),
   video: ASSET_ICON('<rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/>'),
   image: ASSET_ICON('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>'),
+  notion: NOTION_MARK_SVG,
   play: ASSET_ICON('<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>'),
   pause: ASSET_ICON('<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>'),
   prev: ASSET_ICON('<path d="M6 5v14"/><path d="M19 5 9 12l10 7z" fill="currentColor"/>'),

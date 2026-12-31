@@ -18,7 +18,6 @@ import subprocess
 import json
 import time
 
-import command_suggestions
 import rails_helpers
 from worktree_pool import clonefile_apfs as _clonefile_apfs
 
@@ -103,6 +102,8 @@ def detect_server(repo: Path, config: dict | None = None) -> dict:
         result["reason"] = ("orc-devd runs this repo's worktrees and wires "
                             "them to their run's other repos")
         return result
+    # Creating a worktree reads saved settings without needing command detection.
+    import command_suggestions
     suggestion = command_suggestions.dev_command(repo)
     if suggestion is None:
         result["reason"] = (

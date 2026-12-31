@@ -15,7 +15,7 @@ import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-me
 import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, esc, fileUrl, isOtherComputerWindow, isReadOnlyRun, isShipReady, powerMode, relativeStamp, runs, previewThemeMode, setFocusRunDestination, setPowerMode, setThemeMode, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
 import { clearMergeQueue, openAddProject, openLinkPr, openNewProject, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
 import { openNextForYou } from './next-for-you.js';
-import { askIconsOnScreen, groupedPlanBuild, openAdjacentRun, projectIconHtml, projectMonogramHtml, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
+import { askIconsOnScreen, earlierTitleText, groupedPlanBuild, openAdjacentRun, projectIconHtml, projectMonogramHtml, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
 import { canJoinWindows, canSplitTab, focusNextWindow, hasDesktopWindows, joinWindows, openInNewWindow, openNewWindow, splitTab } from './desktop-windows.js';
 import { runAction, runActionCopy, runActionItems } from './run-actions.js';
 import { renderedRunTabs } from './artifact.js';
@@ -32,6 +32,8 @@ import { setSettingsFoldValue } from './settings-sections.js';
 import { saveUiSetting } from './ui-setting.js';
 import { openYearInReview, skillsCommands } from './secondary-screens.js';
 import { feedbackPoints, giveFeedback } from './feedback.js';
+import { reportChunkLoadError } from './chunk-load.js';
+import { logReviewAction } from './trace-sift.js';
 import { focusSettingsHeading } from './settings.js';
 import { launchLaptops, laptops, runLink, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode } from './linked-runs.js';
 import { requestSettingsSpotlight, settingsProjectForPath } from './settings-state.js';
@@ -50,7 +52,7 @@ import {
   savedCustomAccent, savedFunMode, setBasicsAccent,
 } from './fun-modes.js';
 import { fileManagerName, showInFileManagerLabel } from './platform.js';
-import { themeListed, themeName, themeReady } from './theme-preview.js';
+import { themeListed, themeName } from './theme-preview.js';
 
 const paletteIcons = {
   ...SETTINGS_SEARCH_ICON_MAP,
@@ -257,20 +259,20 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
   function demoRows() {
     const open = {
-      label: 'Open demo', sub: demo.running ? 'Running · open it again' : 'Orc over a made-up Orc Park · nothing is saved',
+      label: 'Open demo', searchOnly: true, sub: demo.running ? 'Running · open it again' : 'Orc over a made-up Orc Park · nothing is saved',
       action: () => { closePalette(); demoCommand(false); },
     };
     const download = {
-      label: 'Download demo', sub: 'Zip a copy that runs on another Mac into Downloads',
+      label: 'Download demo', searchOnly: true, sub: 'Zip a copy that runs on another Mac into Downloads',
       action: () => { closePalette(); downloadDemo(); },
     };
     return demo.running
-      ? [open, { label: 'Stop demo', sub: 'Stop it and delete its data', action: () => { closePalette(); demoCommand(true); } }, download]
+      ? [open, { label: 'Stop demo', searchOnly: true, sub: 'Stop it and delete its data', action: () => { closePalette(); demoCommand(true); } }, download]
       : [open, download];
   }
   function installerRow() {
     return {
-      label: 'Open installer', sub: 'Build and open the Mac installer · right-click to preview it',
+      label: 'Open installer', searchOnly: true, sub: 'Build and open the Mac installer · right-click to preview it',
       action: () => { closePalette(); openInstaller(false); },
       menu: [{
         label: 'Open without making changes', sub: 'A preview to click through to the end',
@@ -367,7 +369,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
   function exportInstallerRow() {
     return {
-      label: 'Export installer…', track: 'Export installer',
+      label: 'Export installer…', track: 'Export installer', searchOnly: true,
       keywords: ['Export installer', 'Default theme', 'Private plugin', ...installerPrivatePlugins.map(item => item.name)],
       sub: installerPrivatePlugins.length ? 'Pick its theme and private plugins for one zip to send · right-click to preview'
         : 'Pick the theme it starts on for one zip to send · right-click to preview',
@@ -806,9 +808,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   const runLabel = r => (r.meta || {}).title || (r.meta || {}).sourceRef || runName(r);
 
   // The folder name is the row's tooltip, and a query still matches it.
-  function runRow(r, { project = false } = {}) {
+  function runRow(r, { project = false, q = '' } = {}) {
     return {
-      optionKey: `run:${r.id}`, run: r, glyph: 'run', label: runLabel(r), track: 'Open run', sub: runSummary(r, { project }), title: r.id,
+      optionKey: `run:${r.id}`, run: r, glyph: 'run', label: runLabel(r), track: 'Open run',
+      sub: [earlierTitleText(r, q), runSummary(r, { project })].filter(Boolean).join(' · '), title: r.id,
       action: () => {
         closePalette();
         // A paired plan redirects before it paints a heading. Send the one-shot
@@ -1109,6 +1112,21 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       action: () => { location.hash = `${encodeURIComponent(id)}/${CHAT_KEY}`; closePalette(); },
     }];
   }
+  function runCopyRows(run, urls) {
+    const id = run.id, meta = run.meta || {};
+    const rows = [
+      copyRow('Copy run id', id),
+      copyPromptRow(run),
+      copyRow(SESSION_ID_LABELS[String(meta.harness || '').toLowerCase()] || 'Copy session id',
+        resumeId(meta), 'no session id recorded'),
+      copyRow('Copy branch', meta.branch, 'no branch yet'),
+      copyRow('Copy path', meta.repoPath || meta.mainRepoPath, 'no path recorded'),
+    ];
+    if (privateOrigin && !meta.remote) rows.push(copyRow('Copy private phone link', `${privateOrigin}/#${encodeURIComponent(id)}`));
+    rows.push(copyRow('Copy run link', runLink(id)));
+    if (urls.length) rows.push(copyRow('Copy PR URL', urls[0]));
+    return rows;
+  }
   function currentRunRows(run) {
     const id = run.id, meta = run.meta || {};
     const { urls } = resolvePrUrls(meta);
@@ -1127,6 +1145,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       hint: !item.sub && hints[item.key],
       sub: item.sub || undefined,
       disabled: item.disabled || undefined,
+      searchOnly: item.danger,
       keywords: [item.label],
       track: item.paletteLabel || item.label,
       action: () => { closePalette(); runAction(id, item.key); },
@@ -1139,16 +1158,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     rows.push({ label: 'Change status…', glyph: 'gauge', action: () => resetTier('status') });
     rows.push(linkRunRow(run));
     rows.push(...shared.filter(item => item.danger).map(sharedRow));
-    rows.push(copyRow('Copy run id', id));
     rows.push(viewPromptRow(run));
-    rows.push(copyPromptRow(run));
-    rows.push(copyRow(SESSION_ID_LABELS[String(meta.harness || '').toLowerCase()] || 'Copy session id',
-      resumeId(meta), 'no session id recorded'));
-    rows.push(copyRow('Copy branch', meta.branch, 'no branch yet'));
-    rows.push(copyRow('Copy path', meta.repoPath || meta.mainRepoPath, 'no path recorded'));
-    if (privateOrigin && !meta.remote) rows.push(copyRow('Copy private phone link', `${privateOrigin}/#${encodeURIComponent(id)}`));
-    rows.push(copyRow('Copy run link', runLink(id)));
-    if (urls.length) rows.push(copyRow('Copy PR URL', urls[0]));
+    // Searching by name skips the picker.
+    if (query.trim()) rows.push(...runCopyRows(run, urls));
+    rows.push({ label: 'Copy from run…', glyph: 'copy', hint: 'Choose a link, ID, prompt, branch or path', action: () => resetTier('copy-run') });
     // The tabs the run's strip shows while it is open; otherwise its main pages.
     const strip = renderedRunTabs();
     const tabs = strip?.id === id
@@ -1212,11 +1225,12 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
   function pluginSettingsRow(plugin) {
     const words = String(plugin.name || '').trim().split(/\s+/).filter(Boolean);
-    const targetHash = `settings/plugin/${encodeURIComponent(plugin.id)}`;
+    const tab = plugin.settingsTab;
+    const targetHash = tab ? `settings/${tab.id}` : `settings/plugin/${encodeURIComponent(plugin.id)}`;
     return {
-      label: `Open ${plugin.name} settings`,
-      glyph: 'plugins', previewId: `plugin-${plugin.id}`,
-      sub: plugin.contributes?.theme ? 'Theme settings' : 'Plugin settings',
+      label: `Open ${plugin.name} settings`, searchOnly: true,
+      glyph: 'plugins', previewId: tab?.id || `plugin-${plugin.id}`,
+      sub: tab ? `Settings → ${tab.label}` : plugin.contributes?.theme ? 'Theme settings' : 'Plugin settings',
       track: 'Open plugin settings',
       keywords: [
         'open plugin settings',
@@ -1262,7 +1276,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
   function mcpOwnerRows() {
     const ownerRow = {
-      label: 'Show owner code',
+      label: 'Show owner code', searchOnly: true,
       sub: 'Approve an MCP client or bot',
       keywords: MCP_OWNER_KEYWORDS,
       action: showOwnerCode,
@@ -1279,7 +1293,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       ...ownerRow, disabled: true, sub: NEEDS_MCP_NETWORK,
       title: 'Turn on Orc Connect or Local network in MCP server settings to create an owner code.',
     }, {
-      label: 'Open MCP server settings',
+      label: 'Open MCP server settings', searchOnly: true,
       sub: pluginOn ? 'Choose how clients reach Orc' : 'Turn on the MCP server plugin',
       track: 'Open plugin settings',
       keywords: [...MCP_OWNER_KEYWORDS, 'open mcp server settings', 'network access', ...(mcpPlugin()?.keywords || [])],
@@ -1314,7 +1328,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       { label: 'Turn Fast mode on or off', sub: 'For this conversation', shortcut: 'fast-mode', needs: 'orcRunFastModeShortcut', keywords: ['fast mode', 'toggle fast'], action: inComposer('orcRunFastModeShortcut', 'Fast mode') },
       { label: 'Raise the effort', shortcut: 'effort-up', needs: 'orcStepEffort', keywords: ['effort', 'more effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', 1) },
       { label: 'Lower the effort', shortcut: 'effort-down', needs: 'orcStepEffort', keywords: ['effort', 'less effort', 'thinking'], action: inComposer('orcStepEffort', 'Effort', -1) },
-      ...(currentRun() ? [{ label: 'Stop the agent', shortcut: 'stop-agent', needs: 'orcStopChat', sub: 'Stops this run’s turn and keeps your draft', keywords: ['stop', 'interrupt', 'halt'], action: call('orcStopChat') }] : []),
+      ...(currentRun() ? [{ label: 'Stop the agent', searchOnly: true, shortcut: 'stop-agent', needs: 'orcStopChat', sub: 'Stops this run’s turn and keeps your draft', keywords: ['stop', 'interrupt', 'halt'], action: call('orcStopChat') }] : []),
       { label: 'Start or stop dictation', shortcut: 'dictation', needs: 'orcToggleDictation', keywords: ['dictation', 'voice', 'speak', 'microphone'], action: call('orcToggleDictation') },
       { label: 'Open project settings', shortcut: 'project-settings', needs: 'orcOpenProjectSettings', keywords: ['project settings', 'repo settings'], action: call('orcOpenProjectSettings') },
       { label: 'Open the next run that needs you', shortcut: 'next-needs-you', keywords: ['needs you', 'waiting', 'attention', 'next'], action: () => { closePalette(); openNextForYou(); } },
@@ -1502,7 +1516,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       } },
     ];
   }
-  function rootCommandRows() {
+  function rootCommandRows(q = '') {
     // Two project rows, two different actions: 'Filter by project…' narrows the
     // sidebar roster, 'Switch project…' changes which project home describes.
     const cmds = [
@@ -1527,7 +1541,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     });
     cmds.push({ label: 'New conversation', glyph: 'compose', shortcut: 'new-conversation', hint: 'Open the composer to start a run', action: () => { location.hash = 'new'; closePalette(); } });
     cmds.push({ label: 'Open merge queue', glyph: 'queue', hint: 'See which branches are waiting to merge', previewList: queuePreview, action: () => openQueueCommand() });
-    cmds.push({ label: 'Clear merge queue', glyph: 'clear', hint: 'Remove queued merges for a project', previewList: queuePreview, action: () => openQueueCommand(true) });
+    cmds.push({ label: 'Clear merge queue', searchOnly: true, glyph: 'clear', hint: 'Remove queued merges for a project', previewList: queuePreview, action: () => openQueueCommand(true) });
     cmds.push({ ...openGithubRow(), glyph: 'branch' });
     const focusOn = focusModeOn();
     cmds.push({
@@ -1546,7 +1560,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     ]) {
       const disabled = !offered && id === 'set-default-fast';
       cmds.push({
-        label, glyph: 'bolt', previewId: 'account-fast-mode', keywords, disabled,
+        label, searchOnly: true, glyph: 'bolt', previewId: 'account-fast-mode', keywords, disabled,
         sub: disabled ? 'Turn on Offer Fast mode first' : `Codex · ${on ? 'On' : 'Off'}`,
         actionLabel: on ? 'Turn off' : 'Turn on',
         action: () => changeSetting(id, !on),
@@ -1572,14 +1586,12 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     });
     const openThemes = id => openPage(id ? `themes/${id}` : 'themes', route);
     cmds.push({ label: 'Themes', glyph: 'appearance', previewId: 'appearance-themes', sub: 'See each one full screen and pick', keywords: ['toggle theme', 'browse themes', 'random theme', 'appearance', 'skin'], action: () => openThemes() });
-    cmds.push({ ...defaultThemeRow(), glyph: 'appearance', previewId: `theme-${defaultTheme()}` });
+    cmds.push({ ...defaultThemeRow(), searchOnly: true, glyph: 'appearance', previewId: `theme-${defaultTheme()}` });
     if (paintedFunMode() === 'basics' && !focusOn) cmds.push({ label: 'Basics accent…', glyph: 'appearance', sub: 'Pick the colour Basics uses', action: openBasicsAccentTier });
-    // Every theme on that page is found by its name. The ones never added stay
-    // out of the list while nothing is typed.
+    // Browse once through Themes, or jump straight to any theme by name.
     for (const plugin of (globalThis.ORC_APP_PLUGINS?.plugins || []).filter(themeListed)) {
-      if (!query && !themeReady(plugin)) continue;
       const { id, description } = plugin.contributes.theme;
-      cmds.push({ label: `${themeName(plugin)} theme`, glyph: 'appearance', previewId: `theme-${id}`, sub: description, keywords: id === 'bricks' ? ['lego'] : [], track: 'Theme', action: () => openThemes(id) });
+      cmds.push({ label: `${themeName(plugin)} theme`, searchOnly: true, glyph: 'appearance', previewId: `theme-${id}`, sub: description, keywords: id === 'bricks' ? ['lego'] : [], track: 'Theme', action: () => openThemes(id) });
     }
     cmds.push({
       label: 'Give Orc feedback', shortcut: 'give-feedback', track: 'Give feedback',
@@ -1587,14 +1599,40 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       keywords: ['give feedback', 'bug', 'report', 'suggestion', 'idea', 'contact', 'point'],
       action: () => { closePalette(); giveFeedback(); },
     });
+    const reviewLog = logReviewAction();
+    if (reviewLog) cmds.push({
+      label: 'Paste log as bug evidence', sub: 'Choose clues locally before adding them to this draft',
+      keywords: ['trace sift', 'stack', 'error', 'redact', 'mask', 'support'],
+      action: () => { closePalette(); reviewLog(); },
+    });
+    cmds.push({
+      label: 'Find existing work', sub: 'Runback · Paste a handoff, ticket, PR or Amp thread',
+      keywords: ['runback', 'linear', 'link', 'slack', 'github', 'duplicate'],
+      action: () => {
+        closePalette();
+        import('./runback.js').then(mod => mod.openRunback()).catch(error => reportChunkLoadError(error, { label: 'Runback' }));
+      },
+    });
+    cmds.push({
+      label: 'Measure a screenshot', sub: 'Calipers · Check spacing, colours and contrast',
+      keywords: ['calipers', 'pixels', 'ruler', 'spacing', 'distance guides', 'insets', 'eyedropper', 'colour picker', 'color picker', 'contrast'],
+      action: () => {
+        closePalette();
+        import('./calipers.js').then(mod => mod.openCalipers()).catch(error => reportChunkLoadError(error, { label: 'Calipers' }));
+      },
+    });
     for (const command of [...skillsCommands(), ...pluginCommands()]) cmds.push({ ...command, action: () => { closePalette(); command.action(); } });
     cmds.push({ label: 'Ready to ship', sub: 'Every finished build, with its before and after pictures and its merge button', keywords: ['review', 'merge', 'before', 'after'], action: () => { location.hash = 'ready'; closePalette(); } });
     cmds.push({ label: 'Gallery', sub: 'A wall of pictures from your past runs', keywords: ['pictures', 'screenshots', 'past runs', 'favourites', 'browse'], action: () => { location.hash = 'run-gallery'; closePalette(); } });
     cmds.push({ label: 'View activity', sub: 'When you worked, where runs ended up and how long they took', action: () => { location.hash = 'stats'; closePalette(); } });
-    cmds.push({ label: 'Year in review', sub: 'Your day, week, month or year in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview(); } });
-    cmds.push({ label: 'Day in review', sub: 'Today in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('day'); } });
-    cmds.push({ label: 'Week in review', sub: 'This week in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('week'); } });
-    cmds.push({ label: 'Month in review', sub: 'This month in Orc as shareable cards and a GIF', action: () => { closePalette(); openYearInReview('month'); } });
+    // The dialog has its own period picker. Without a named period it resumes the last one.
+    const periods = ['day', 'week', 'month', 'year'];
+    const period = periods.find(kind => q.startsWith(kind));
+    cmds.push({
+      label: 'Activity in review…', glyph: 'calendar', hint: 'Pick a day, week, month or year to share',
+      keywords: periods.map(kind => `${kind} in review`),
+      action: () => { closePalette(); openYearInReview(period); },
+    });
     cmds.push({ label: 'View server logs', sub: 'Live output of each dev server', keywords: ['servers', 'logs', 'output', 'rails', 'mcp'], action: () => { location.hash = 'servers/logs'; closePalette(); } });
     if (offersOpenPageInBrowser()) cmds.push({
       label: 'Open this page in your browser', sub: 'Pick up right where you are, in a browser tab',
@@ -1610,7 +1648,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       sub: 'Your CLAUDE.md, AGENTS.md and GEMINI.md across every account',
     }, 'settings/instructions'));
     cmds.push({
-      label: 'Sync instructions', glyph: 'instructions', previewId: 'instructions-accounts',
+      label: 'Sync instructions', searchOnly: true, glyph: 'instructions', previewId: 'instructions-accounts',
       sub: 'Write the main copy into every account that is missing it or out of date',
       action: () => { closePalette(); syncInstructionsFromCommand(); },
     });
@@ -1621,7 +1659,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     }, 'settings/orchestrate'));
     cmds.push(...shortcutCommandRows());
     cmds.push({ label: 'Open changelog', sub: 'What changed in each Orc release', keywords: ['release notes', 'what’s new', 'version'], action: () => { location.hash = 'changelog'; closePalette(); } });
-    cmds.push({ label: 'Add plugin…', sub: 'Install from a Git link', keywords: ['install plugin', 'plugin from git'], action: () => { closePalette(); requestPluginGitInstall(); } });
+    cmds.push({ label: 'Add plugin…', searchOnly: true, sub: 'Install from a Git link', keywords: ['install plugin', 'plugin from git'], action: () => { closePalette(); requestPluginGitInstall(); } });
     cmds.push({ label: 'Browse plugins', glyph: 'plugins', previewId: 'plugins-hub', sub: 'Manage plugins in Settings', action: () => { location.hash = 'settings/plugins'; closePalette(); } });
     // While the MCP server cannot be reached, its settings row already sits beside the greyed command.
     for (const plugin of configurablePlugins()) {
@@ -1649,10 +1687,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         action: () => { closePalette(); setLinkRunListMode(isCombined ? 'separate' : 'combined'); },
       });
     }
-    cmds.push({ label: 'Back up runs', sub: 'Download every run as a zip', action: () => { closePalette(); backupRuns(); } });
+    cmds.push({ label: 'Back up runs', searchOnly: true, sub: 'Download every run as a zip', action: () => { closePalette(); backupRuns(); } });
     if (window.ORC_SHOW_ANIMATIONS_GALLERY === true) {
       cmds.push({
-        label: 'View send-offs', sub: 'Every theme\u2019s Open PR and merge scenes', track: 'View animations',
+        label: 'View send-offs', searchOnly: true, sub: 'Every theme\u2019s Open PR and merge scenes', track: 'View animations',
         keywords: ['send offs', 'sendoffs', 'character animations', 'view animations', 'yeet'],
         action: () => { location.hash = 'gallery'; closePalette(); },
       });
@@ -1660,7 +1698,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     if (installerAvailable) cmds.push(installerRow(), exportInstallerRow());
     if (installerPrivatePlugins.length) {
       cmds.push({
-        label: 'Download private plugin…', sub: 'Pick one to zip into Downloads',
+        label: 'Download private plugin…', searchOnly: true, sub: 'Pick one to zip into Downloads',
         keywords: ['Download private plugins', ...installerPrivatePlugins.map(item => item.name)],
         action: () => resetTier('private-plugin'),
       });
@@ -2115,7 +2153,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       ? normPath(ncCurrentProject()).toLowerCase()
       : project && !exactProjectName(project.label) ? project.key : '';
     const onNoProject = home ? !ncHasProject() : project?.key === 'other';
-    const pinned = home && window.orcComposerTarget?.();
+    // A computer chosen above the list is where the pick runs. Otherwise the
+    // draft stays on the computer it is already set to.
+    const picked = linkedSwitchEnabled() ? activeSwitchFilter() : null;
+    const pinned = picked || (home && window.orcComposerTarget?.());
     const current = launchLaptops.find(item => item.current);
     const preferred = !pinned && linkedSwitchEnabled() && launchComputer(ncProjects());
     const computer = pinned || (home && preferred && launchLaptops.find(item => item.id === preferred.id)) || current;
@@ -2124,8 +2165,8 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     const canUnplace = linked
       ? (home || localActions) && (pinned || !onNoProject || !ncProjects().length)
       : pinned || (ncProjects().length ? !onNoProject : !switchFailed);
-    const noProject = canUnplace ? noProjectRow(linked && home ? computer : pinned) : null;
-    return { home, currentPath, noProject, localActions, pinned, computer, current, preferred };
+    const noProject = canUnplace && !picked?.asleep ? noProjectRow(linked && home ? computer : pinned) : null;
+    return { home, currentPath, noProject, localActions, picked, pinned, computer, current, preferred };
   };
   const isCurrentCopy = (copy, currentPath) => Boolean(
     copy.computer.current && currentPath && copy.project.path && normPath(copy.project.path).toLowerCase() === currentPath
@@ -2154,7 +2195,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       sub: computer ? `Run on ${computer.name}` : 'Works in a folder of its own, with no branch',
       action() {
         closePalette();
-        if (computer) ncChooseLaunchProject({ computer, noProject: true, manual: true });
+        if (computer) ncChooseLaunchProject({ computer, noProject: true, manual: true, remember: Boolean(activeSwitchFilter()) });
         else ncSwitchProject('');
       },
     };
@@ -2194,16 +2235,13 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     if (noProject) sorted.push(noProject);
     return sorted;
   }
-  function linkedSwitchProjectRows({ currentPath, current, pinned, preferred }) {
-    const filter = activeSwitchFilter();
-    const showingAll = !filter;
+  function linkedSwitchProjectRows({ currentPath, current, picked, pinned, preferred }) {
     const local = ncProjects().map(project => ({ ...project, name: ncProjectName(project.path) }));
     const groups = launchProjectGroups(local, current);
     const result = [];
     for (const group of groups) {
       const { copies } = group;
-      // The filter narrows search results. It never changes where a run starts.
-      const matches = filter ? copies.filter(item => item.computer.id === filter.id) : copies;
+      const matches = picked ? copies.filter(item => item.computer.id === picked.id) : copies;
       if (!matches.length) continue;
       // History can pick a computer, never one of several folders on it.
       const computer = pinned || (latestProjectCopy(copies, preferred?.id) || copies[0]).computer;
@@ -2217,7 +2255,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         result.push({ ...currentHomeRow(copy.project), label: name });
         continue;
       }
-      const cloneTarget = !pinned && showingAll && exactCopy && localCloneRepo(group.repo, copy.project.launchKey, copies, knownProjects())
+      const cloneTarget = !pinned && exactCopy && localCloneRepo(group.repo, copy.project.launchKey, copies, knownProjects())
         ? current?.name : null;
       const isCurrent = !resolve && isCurrentCopy(copy, currentPath);
       const reason = onTarget.length ? copyUnavailableReason(copy, isCurrent) : '';
@@ -2228,7 +2266,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       else if (isCurrent) sub = 'Current';
       else if (reason) sub = `${computer.name} · ${reason}`;
       else if (resolve) sub = `Choose folder on ${computer.name}…`;
-      else if (!pinned && filter?.id === computer.id) sub = detail;
+      else if (picked) sub = detail;
       result.push({
         // Preserve a local highlight when the first linked list arrives.
         optionKey: path && !resolve ? 'local:' + path : `copy:${computer.id}:${group.key}`,
@@ -2249,9 +2287,9 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
             toast(`${name} on ${computer.name} · ${reason}. Your draft is here.`, { tone: 'error' });
             return;
           }
-          if (resolve) return ncChooseLaunchProject({ computer, origin: copy.project, manual: true, chooseFolder: onTarget.length > 1 });
+          if (resolve) return ncChooseLaunchProject({ computer, origin: copy.project, manual: true, remember: Boolean(picked), chooseFolder: onTarget.length > 1 });
           ncChooseLaunchProject({
-            computer, manual: Boolean(pinned),
+            computer, manual: Boolean(pinned), remember: Boolean(picked),
             project: copy.project,
             key: copy.project.checkoutKey || copy.project.launchKey,
           });
@@ -2331,9 +2369,13 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     if (!remote && repo.project) return `Check on ${name}…`;
     return `Clone to ${name}…`;
   }
-  function githubProjectOption(repo, github, { home, computer }) {
+  // The composer owns a pick made from home or for another computer. From
+  // anywhere else a repo opens or adds its folder on this one.
+  const composerPicks = ({ home, picked }) => home || Boolean(picked && !picked.current);
+  function githubProjectOption(repo, github, context) {
+    const { computer, picked } = context;
     const size = repoSize(repo);
-    const composer = home && window.orcPickComposerRepo;
+    const composer = composerPicks(context) && window.orcPickComposerRepo;
     const action = composer && githubAction(repo, computer);
     return {
       optionKey: 'repo:' + repo.name.toLowerCase(),
@@ -2345,7 +2387,8 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       sub: (!composer && repo.project) || [repo.private && 'Private', size && `About ${size}`, action].filter(Boolean).join(' · '),
       action() {
         closePalette();
-        if (composer) composer(repo, github, computer);
+        if (composer) composer(repo, github, computer, Boolean(picked));
+        else if (repo.project && picked) ncChooseLaunchProject({ computer: picked, project: { path: repo.project }, manual: true, remember: true });
         else if (repo.project) ncSwitchProject(repo.project);
         else openAddProject(repo.name, repo, github);
       },
@@ -2377,12 +2420,13 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
 
   function switchProjectGroups(local, above, context) {
     const { home, pinned, noProject, localActions } = context;
+    const viaComposer = composerPicks(context);
     const linked = linkedSwitchEnabled();
     const github = repoSearch?.github;
     const repos = new Map();
     // A full reference identifies a repo even if this computer cannot search
     // GitHub. The destination will check its own access before offering a clone.
-    const slug = home && githubRepoName(query);
+    const slug = viaComposer && githubRepoName(query);
     if (slug) repos.set(slug.toLowerCase(), { name: slug });
     for (const repo of github?.repos || []) {
       if (repo.name && (!slug || repo.name.toLowerCase() === slug.toLowerCase())) repos.set(repo.name.toLowerCase(), repo);
@@ -2405,7 +2449,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       } else projects.push(row);
       repos.delete(key);
     }
-    if (!home) {
+    if (!viaComposer) {
       const paths = new Set(projects.filter(row => row.path).map(row => normPath(row.path).toLowerCase()));
       paths.add(normPath(ncCurrentProject()).toLowerCase());
       for (const [key, repo] of repos) {
@@ -2419,7 +2463,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       actions.push(noProject);
     }
     if (localActions) {
-      const add = addProjectRow(query, github, pinned);
+      const add = addProjectRow(query, github, home && pinned);
       // With no local match, the placeholder gives way to the first real match.
       if (remote.length && !projects.length) add.optionKey = 'add-another';
       actions.push(add);
@@ -2648,7 +2692,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   function buildGroups(switchContext) {
     const q = query.trim().toLowerCase();
     // A match at the start of the label, then at the start of a word, beats one
-    // inside a word: typing "view" means View activity, not Year in review.
+    // inside a word: typing "view" means View activity, not Activity in review.
     // The sort is stable, so declaration order still breaks ties.
     const textRank = text => {
       const l = text.toLowerCase();
@@ -2669,13 +2713,14 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     };
     // Among equally good matches, the commands used most recently lead.
     const recent = recentCommands();
-    const recency = row => { const at = recent.indexOf(recentKey(row)); return at === -1 ? Infinity : at; };
+    // Even an old history entry must not put Clear ahead of Open for "merge queue".
+    const recency = row => { const at = row.searchOnly ? -1 : recent.indexOf(recentKey(row)); return at === -1 ? Infinity : at; };
     const filterRows = list => q
       ? list.map(row => ({ row, rank: row.projectRank ?? matchRank(row), used: recency(row) }))
         .filter(x => x.rank !== Infinity)
         .sort((a, b) => a.rank - b.rank || (a.used === b.used ? 0 : a.used < b.used ? -1 : 1))
         .map(({ row }) => row)
-      : list;
+      : list.filter(row => !row.searchOnly);
     // Back is navigation, not a result, so it survives every query — filtering
     // it out would strand a mouse user in a sub-tier with nothing to click.
     // At the floor there is nothing above to go back to, so the row would
@@ -2685,7 +2730,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     if (tier === 'runs') {
       // With a query, Back follows the results, so the best match is the one
       // selected and Enter opens it.
-      const results = projectGroups(q ? titledRuns(q) : runs, q, runRow, RUN_ROWS);
+      const results = projectGroups(q ? titledRuns(q) : runs, q, r => runRow(r, { q }), RUN_ROWS);
       if (q) results.push(...insideGroups(q));
       const back = { label: results.length ? null : q ? 'No matching runs' : 'No runs yet', rows: above };
       return q ? [...results, back] : [back, ...results];
@@ -2724,6 +2769,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       })));
     }
     if (tier === 'basics-accent') return subTier(basicsAccentRows());
+    if (tier === 'copy-run') {
+      const run = currentRun();
+      return subTier(run ? runCopyRows(run, resolvePrUrls(run.meta || {}).urls) : []);
+    }
     if (tier === 'status') {
       const run = currentRun();
       return subTier(run ? statusRows(run) : []);
@@ -2748,7 +2797,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     // active run's own group keeps commands like Link PR one keystroke away.
     const activeRun = currentRun();
     const groups = [];
-    const commands = rootCommandRows();
+    const commands = rootCommandRows(q);
     // A late plugin or availability check can shift every command below it.
     // Keep the highlighted command, even if two plugins use the same label.
     const occurrences = new Map();
@@ -2757,20 +2806,24 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       occurrences.set(command.label, count);
       command.optionKey = `command:${count}:${command.label}`;
     }
-    // With nothing typed, the few commands used last lead, by the same names.
+    // Promote recent commands from the visible list instead of duplicating them.
+    let matches = filterRows(commands);
     if (!q) {
-      const used = recent.slice(0, RECENT_ROWS).map(key => commands.find(row => recentKey(row) === key)).filter(Boolean);
-      if (used.length) groups.push({ label: 'Recently used', rows: used.map(row => ({ ...row, optionKey: `recent:${recentKey(row)}` })) });
+      const used = recent.map(key => matches.find(row => recentKey(row) === key)).filter(Boolean).slice(0, RECENT_ROWS);
+      if (used.length) {
+        groups.push({ label: 'Recently used', rows: used });
+        matches = matches.filter(row => !used.includes(row));
+      }
     }
     if (activeRun) groups.push({ label: 'Current run', rows: filterRows(currentRunRows(activeRun)) });
-    groups.push({ label: 'Commands', rows: filterRows(commands) });
+    groups.push({ label: 'Commands', rows: matches });
     const preferredSetting = q === 'plugins' ? 'plugins-hub' : null;
     const settings = { label: 'Settings', rows: settingRows(q, preferredSetting) };
     if (preferredSetting && settings.rows[0]?.setting.id === preferredSetting) groups.unshift(settings);
     else groups.push(settings);
     // Typing at the root also finds a few runs by title, short of Search runs.
     if (q) groups.push({ label: 'Runs', rows: runs.map(r => ({ r, rank: queryRank(r, q) })).filter(x => x.rank >= 0)
-      .sort((a, b) => a.rank - b.rank).slice(0, ROOT_RUN_ROWS).map(({ r }) => runRow(r, { project: true })) });
+      .sort((a, b) => a.rank - b.rank).slice(0, ROOT_RUN_ROWS).map(({ r }) => runRow(r, { project: true, q })) });
     return groups.filter(g => g.rows.length);
   }
   function paintProjectActions(context) {
@@ -2853,7 +2906,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     } else if (detailed) {
       const count = tier === 'runs' ? rows.filter(row => row.run).length
         : tier === 'favourite' ? rows.filter(row => row.picture).length
-        : rows.filter(row => !row.optionKey?.startsWith('recent:')).length;
+        : rows.length;
       const truncated = groups.some(g => g.key === 'more') || rowsById.has('key:inside-more');
       $('cmdk-count').textContent = !count && rowsById.has('key:inside-status') ? 'Searching…'
         : tier === 'favourite' && !query.trim() ? ''
@@ -2914,6 +2967,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       : tier === 'theme' ? 'Toggle dark mode'
       : tier === 'private-plugin' ? 'Download private plugin'
       : tier === 'basics-accent' ? 'Basics accent'
+      : tier === 'copy-run' ? 'Copy from run'
       : tier === 'status' ? 'Change status' : tier === 'link-type' ? 'Link run…'
       : tier === 'link-ticket' ? 'Link run — Ticket'
       : tier === 'link-target' ? `Link run — ${LINK_TYPE_LABELS[linkFlowType] || ''}` : '';
@@ -2930,6 +2984,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       : tier === 'merge-queue' || tier === 'clear-merge-queue' ? 'Search projects for merge queue'
       : tier === 'open-github' ? 'Search projects to open on GitHub'
       : tier === 'basics-accent' ? 'Filter Basics accent colours'
+      : tier === 'copy-run' ? 'Search what to copy from this run'
       : 'Search runs or commands');
   }
   // Rows built from runs, tickets, projects or saved views carry a `track`
@@ -2938,7 +2993,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     const row = rowByOptionId(id);
     if (!row || row.disabled || !row.action) return;
     trackUsage('palette.command', `Palette › ${row.track || row.label}`, { tier });
-    if (tier === 'root' && rootCommandRows().some(command => recentKey(command) === recentKey(row))) rememberCommand(row);
+    if (row.optionKey?.startsWith('command:') && !row.searchOnly) rememberCommand(row);
     // Remember the command, not its index: running it can change the recent order.
     const parent = { tier, query, label: row.label, optionKey: row.optionKey };
     row.action();

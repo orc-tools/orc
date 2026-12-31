@@ -107,7 +107,7 @@ function pinball(kit, on) {
 }
 
 /** An arch this wide to each side, whose round top starts at this height. */
-const arch = (half, high) => [[-half, 0], [half, 0], ...Array.from({ length: 9 }, (_, i) => [Math.cos((i / 8) * Math.PI) * half, high + Math.sin((i / 8) * Math.PI) * half])];
+export const arch = (half, high) => [[-half, 0], [half, 0], ...Array.from({ length: 9 }, (_, i) => [Math.cos((i / 8) * Math.PI) * half, high + Math.sin((i / 8) * Math.PI) * half])];
 
 /** A jukebox, 0.96 wide and 1.6 tall. */
 function jukebox(kit, on) {
@@ -123,8 +123,8 @@ function jukebox(kit, on) {
 }
 
 /** The home of one of the crew: a cabinet, a pinball machine or a jukebox. Its lights are on while they are at work. */
-export function arcade(kit, index, on) {
-  [cabinet, pinball, jukebox][index % 3](kit, on);
+export function arcade(kit, on) {
+  kit.pick([cabinet, pinball, jukebox])(kit, on);
   if (on) kit.light('crew', 1.9, [0.2, 0.7, 0.8], { strength: 0.75, halo: 0.7, day: 0 });
 }
 

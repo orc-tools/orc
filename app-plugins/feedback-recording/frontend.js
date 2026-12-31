@@ -1630,7 +1630,7 @@ function listSectionHtml({ key, title, items, seeAll, empty }) {
 
 // Recordings made in Orc come first; Wispr Flow's meetings and notes after.
 function sessionListHtml(list) {
-  if (list === null) return '<p class="settings-hint">Loading…</p>';
+  if (list === null) return '<p class="settings-hint is-waiting">Loading…</p>';
   if (!list.length) return '<p class="settings-hint feedback-list-empty">No recordings yet.</p>';
   const fromWispr = list.filter(isWisprItem);
   return listSectionHtml({
@@ -1674,7 +1674,7 @@ function renderAll() {
   listEl.setAttribute('aria-labelledby', `feedback-all-tab-${allFilter}`);
   const shown = list.filter(item => allMatches(item, allFilter));
   listEl.innerHTML = sessions === null
-    ? '<p class="settings-hint">Loading…</p>'
+    ? '<p class="settings-hint is-waiting">Loading…</p>'
     : shown.length ? dayGroupsHtml(shown, { idPrefix: 'feedback-all-day', level: 2 })
       : `<p class="settings-hint feedback-list-empty">${allQuery.trim() ? 'No recordings match that search.' : 'No recordings yet.'}</p>`;
   listEl.scrollTop = prevListScroll;
@@ -3165,11 +3165,11 @@ export function activate({ signal, base, commands, settings: registerSettings, v
         ? [{ label: 'Open feedback recorder', sub: 'Show the floating Record button', keywords: ['feedback', 'record', 'recorder', 'recording', 'floating', 'button', 'open'], action: () => post({ type: 'openRecorder' }) }]
         : []),
       { label: 'Open feedback recordings', sub: 'Review saved recordings with their transcript', keywords: ['feedback', 'recordings', 'playtest'], action: () => { location.hash = VIEW_HASH; } },
-      { label: 'Set up feedback recording', sub: 'Shortcut, sources and microphone', keywords: ['feedback', 'record', 'recording', 'playtest'], action: () => openSetup() },
+      { label: 'Set up feedback recording', searchOnly: true, sub: 'Shortcut, sources and microphone', keywords: ['feedback', 'record', 'recording', 'playtest'], action: () => openSetup() },
       { label: 'Record a call', sub: 'Zoom or Slack huddle with consent and speaker labels', keywords: ['feedback', 'call', 'zoom', 'slack', 'audio'], action: () => openCallAudioFlow() },
       wispr.connected
-        ? { label: 'Refresh Wispr Flow', sub: 'Sync recent Wispr meetings and Scratchpad notes', keywords: ['wispr', 'flow', 'refresh', 'sync'], action: () => { location.hash = VIEW_HASH; refreshWisprNow(); } }
-        : { label: 'Connect Wispr Flow', sub: 'Sign in with Wispr Flow in your browser', keywords: ['wispr', 'flow', 'connect', 'sign in'], action: () => { location.hash = VIEW_HASH; connectWispr(); } },
+        ? { label: 'Refresh Wispr Flow', searchOnly: true, sub: 'Sync recent Wispr meetings and Scratchpad notes', keywords: ['wispr', 'flow', 'refresh', 'sync'], action: () => { location.hash = VIEW_HASH; refreshWisprNow(); } }
+        : { label: 'Connect Wispr Flow', searchOnly: true, sub: 'Sign in with Wispr Flow in your browser', keywords: ['wispr', 'flow', 'connect', 'sign in'], action: () => { location.hash = VIEW_HASH; connectWispr(); } },
     ];
     if (canRecordVoice()) {
       items.push(voice

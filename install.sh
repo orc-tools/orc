@@ -26,15 +26,16 @@ fi
 setup_headless() {
   local cli answer
   echo "Setting up Orc for this Linux user. Orc will start at boot where systemd allows it."
-  bash "$1" --skip-health-checks
+  ORC_INSTALL_HEADLESS=1 bash "$1" --skip-health-checks
   cli="$HOME/.local/bin/orc"
-  echo "Orc installed. Starting it without a window…"
+  echo "Starting Orc without a window…"
   if [ "$(command -v orc || :)" != "$cli" ]; then
     echo 'For orc commands in this shell, run: export PATH="$HOME/.local/bin:$PATH"'
   fi
   "$cli" start
   "$cli" status
-  echo "Add a project with: orc projects add /path/to/project"
+  echo "In your project folder, run: orc projects add ."
+  echo 'Then try: orc run "Explain this project"'
   # The installer may have consumed stdin. Only ask on an interactive terminal.
   if [ -t 1 ] && { test -r /dev/tty && : </dev/tty; } 2>/dev/null; then
     echo "A linked computer has full access to Orc. Use a trusted network or VPN on port 4177."
@@ -254,11 +255,16 @@ if [ "$VERBOSE" = false ]; then
   # Public preflight must see the untouched home, including on a failed install.
   INSTALL_LOG="$(mktemp "${TMPDIR:-/tmp}/orc-install-XXXXXXXX")"
   printf 'Orc: %s in progress. Details: %s\n' "$MODE" "$INSTALL_LOG"
+  first_install=false
+  if [ ! -e "$ORC_HOME/config.json" ]; then first_install=true; fi
   if ORC_INSTALL_AUTOMATIC="$AUTOMATIC_INSTALL" ORC_INSTALL_COMMIT="$INSTALL_COMMIT" bash "$REPO_DIR/install.sh" --verbose ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >"$INSTALL_LOG" 2>&1; then
-    if [ "$MODE" = "install" ]; then
+    if [ "$MODE" = "install" ] && [ -z "${ORC_INSTALL_HEADLESS:-}" ]; then
       next='Open it with' start='orc-ui open'
       if [ "$(uname)" = Linux ] && [ -z "${WSL_DISTRO_NAME:-}" ]; then
         next='Run it in the background with' start='orc start'
+        if $first_install; then echo 'After starting Orc, run orc status for sign-in instructions.'; fi
+      elif $first_install; then
+        echo 'In Orc, connect one AI account and choose a folder or start a new project. GitHub is optional.'
       fi
       # The new PATH entry only reaches the next shell.
       command -v "${start%% *}" >/dev/null || start="~/.local/bin/$start"
@@ -612,8 +618,6 @@ print_integration_setup() {
         *"$server"*) missing_mcp+=("$server") ;;
       esac
     done
-  else
-    note "claude CLI not found — install Claude Code, then re-run ./install.sh for the MCP setup steps"
   fi
 
   gh_health="$(github_cli_health)"
@@ -630,7 +634,7 @@ print_integration_setup() {
   fi
 
   item ""
-  item "One-time MCP setup:"
+  item "Optional integrations:"
   item ""
   mcp_table "${setup_rows[@]}"
   item ""
@@ -1651,7 +1655,7 @@ fi
 # sources instead. The cache lives in the mutable $RUNTIME_HOME, never inside a
 # release, which is sealed read-only.
 APP_CACHE_DIR="$RUNTIME_HOME/appcache"
-APP_SOURCE_FILES=(app/main.swift app/orc-window.swift app/feedback-recorder.swift app/feedback-replay.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
+APP_SOURCE_FILES=(app/main.swift app/orc-window.swift app/qa-popup.swift app/feedback-recorder.swift app/feedback-replay.swift app/swipe-web-view.swift app/Info.plist app/build.sh assets/orc-desktop-icon-1024.png)
 app_key=""
 
 app_cache_key() {

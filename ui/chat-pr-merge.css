@@ -51,6 +51,24 @@
 .chat-pr-comment-foot .address-split:hover > .chat-pr-address:not([aria-disabled="true"]),
 .chat-pr-comment-foot .address-split:is(:hover, [open])::part(trigger) { background: var(--main-fill-hover); }
 
+/* A quiet toolbar under the queue. Clips can still share the queue's line. */
+.chat-delivery[data-queue-line] { margin-bottom: 0; }
+.chat-ship-media:not([hidden]) ~ .chat-delivery[data-queue-line] { order: 2; flex: 1 1 320px; width: auto; margin-bottom: 8px; }
+.chat-steps-row:has(> [data-queue-line]) { gap: 4px; margin-bottom: 4px; }
+.chat-steps-row:has(> [data-queue-line]) > .chat-checks[data-folded] { flex: 0 0 auto; max-width: 100%; margin: 0 auto 0 0; }
+.chat-steps-row:has(> [data-queue-line]) .chat-checks-card[data-state="main"][data-folded] { border-color: transparent; background: none; }
+.chat-steps-row:has(> [data-queue-line]) .chat-checks-card[data-state="main"][data-folded] h2 { font-size: 12px; font-weight: 500; color: var(--muted-strong); }
+.chat-steps-row:has(> [data-queue-line]) .chat-checks-card[data-folded] .chat-card-dot { box-shadow: none; }
+.chat-steps-row:has(> [data-queue-line]) .chat-checks-card .chat-card-fold svg { transform: none; }
+.chat-steps-row:has(> [data-queue-line]) .chat-checks-card .chat-card-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.chat-steps-row:has(> [data-queue-line]) .chat-ship-diff { margin-bottom: 0; }
+.chat-steps-row:has(> [data-queue-line]) .chat-ship-pr { margin: 8px 0; }
+.chat-steps-row:has(> [data-queue-line]) :is(.chat-ship-files, .chat-ship-pr:not([aria-expanded="true"])) { border-color: transparent; color: var(--text); background: none; }
+.chat-steps-row:has(> [data-queue-line]) :is(.chat-checks-card[data-state="main"][data-folded], .chat-ship-files, .chat-ship-pr):hover { background: var(--chip); }
+@container (max-width: 640px) {
+  .chat-steps-row:has(> [data-queue-line]) > .chat-checks[data-folded] { flex-basis: 100%; }
+}
+
 /* Merge queue dialog (#queue-dialog, opened on demand from dialogs.js). */
 #queue-dialog .settings-hint { margin-bottom: 12px; }
 #queue-list { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto;

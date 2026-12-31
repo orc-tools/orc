@@ -659,7 +659,7 @@ function compareFacts(run, redraw) {
 }
 
 function compareDiffHtml(facts, run) {
-  if (facts.loading) return '<p class="evals-note" role="status">Loading the diff…</p>';
+  if (facts.loading) return '<p class="evals-note is-waiting" role="status">Loading the diff…</p>';
   if (!facts.patch) return `<p class="evals-note">No diff yet. A candidate publishes its diff when it reaches Ship.</p>`;
   if (!facts.patch.length) return '<p class="evals-note">This candidate changed no files.</p>';
   let budget = COMPARE_LINES;
@@ -680,7 +680,7 @@ function compareDiffHtml(facts, run) {
 }
 
 function compareShotsHtml(facts, runId) {
-  if (facts.loading) return '<p class="evals-note" role="status">Loading screenshots…</p>';
+  if (facts.loading) return '<p class="evals-note is-waiting" role="status">Loading screenshots…</p>';
   if (!facts.shots.length) return '<p class="evals-note">This candidate saved no screenshots.</p>';
   return `<div class="evals-shots">${facts.shots.map(shot => `<figure class="evals-shot">`
     + `<a href="${esc(fileUrl(runId, shot.after))}" target="_blank" rel="noopener"><img src="${esc(fileUrl(runId, shot.after))}" alt="${esc(shot.flow ? `After: ${shot.flow}` : 'After')}" loading="lazy"></a>`

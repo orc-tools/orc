@@ -48,10 +48,11 @@ apps and discards unsaved video; it leaves saved recordings alone.
 Press **Ctrl+Shift+8** in a chosen window, or use **⌘K** (**Ctrl+K** on
 Windows) in Orc and choose **Save replay of …**. Change the global key in
 **Settings → Keyboard shortcuts → Save instant replay**. Orc writes no replay
-media until you save. It keeps H.264 in memory at 20 fps, up to 1600 × 900,
-with a 3 Mb/s target. The compressed history is capped at 0.5 MiB per second
-per app (60 MiB at two minutes), plus encoder and capture surfaces. The
-picker shows current usage. Busy scenes or slow hardware can shorten a clip.
+media until you save. It targets 60 fps at up to 1920 × 1080, preserving the
+window’s aspect ratio. Orc encodes H.264 at a target of 12 Mb/s and keeps up
+to 2 MiB of compressed video per second per app in memory (240 MiB at two
+minutes), plus the encoder and capture surfaces. The picker shows current
+usage. Busy scenes or slow hardware can shorten a clip.
 
 The saved replay opens in Recordings. Play it, step a frame at a time, **Export
 MP4**, or add local comments. Select a comment's time to jump back to it.

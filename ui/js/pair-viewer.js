@@ -11,7 +11,7 @@
 import { $, announce, esc, holdInert, runById } from './core.js';
 import { projectIconHtml } from './filters.js';
 import { takesMarkup } from './image-feedback.js';
-import { isImageMenuOpen, openImageMenu, closeImageMenu } from './image-menu.js';
+import { isImageMenuOpen, closeImageMenu } from './image-menu.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { comparePictures } from './picture-changes.js';
 import { pairExportMenu, pictureZoom, restorePictureFocus, screenItems, sideLabels, WIDE_RATIO } from './picture-pairs.js';
@@ -591,7 +591,7 @@ function pictureMenu(event) {
   const pane = panes.find(({ figure }) => figure.contains(event.target)) || panes.at(-1);
   if (!pane?.size) return;
   drag = null;
-  openImageMenu(event, swapped && pane.swap ? pane.swap : pane.img, stage);
+  pairExport.openContext(event, swapped && pane.swap ? pane.swap : pane.img, stage);
 }
 stage.addEventListener('contextmenu', pictureMenu);
 

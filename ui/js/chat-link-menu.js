@@ -5,6 +5,7 @@ import { revealDiffPanel } from './panel-navigation.js';
 import { $, esc, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileActions, filesPanelAvailable, runFileAction, openRunFile } from './files-panel.js';
+import { linkLines, openOnGithub } from './file-links.js';
 import { assetPathOnDisk } from './assets-state.js';
 import { openRunAsset } from './secondary-screens.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel } from './finder.js';
@@ -62,6 +63,7 @@ function fileLinkRows(link, run, revealInFinder) {
     inCheckout && filesPanelAvailable() && { label: 'Open in sidebar', run: () => { openRunFile(run.id, path); revealDiffPanel('files'); } },
     onDisk && { label: revealInFileManagerLabel(), run: () => revealInFinder(onDisk, link.dataset.knownFolder) },
     ...(inCheckout ? fileActions().map(action => ({ label: `Open in ${action.name}`, run: () => runFileAction(run.id, path, action.id) })) : []),
+    inCheckout && { label: 'Open on GitHub', run: () => openOnGithub(run.id, path, linkLines(link)) },
     { label: 'Copy path', copy: onDisk || path, copied: 'Copied path' },
   ].filter(Boolean);
 }

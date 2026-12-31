@@ -5,12 +5,12 @@ import { fetchConfigData } from '/js/config-data.js';
 import { QA_CHAT_DEFAULT, QA_CHAT_EFFORTS, qaChatChoice } from '/js/launch-options.js';
 import { claudeModelOptionsHtml, syncClaudeModelOptions } from '/js/claude-model-options.js';
 import { subscribeModelCatalog, syncModelCatalog } from '/js/model-catalog.js';
-import { qaOpensInPlaceByDefault, qaOwnWindow, setQaOwnWindow } from '/js/qa-picker.js';
+import { qaCanChooseOwnWindow, qaOwnWindow, setQaOwnWindow } from '/js/qa-picker.js';
 import { settingsRowHtml } from '/js/settings-sections.js';
 import { saveUiSetting } from '/js/ui-setting.js';
 import { mountRecordingSettings } from './recording.js';
 
-const ownWindowHtml = () => qaOpensInPlaceByDefault() ? `<orc-switch class="settings-check" id="set-qa-own-window" label="Open QA in its own window" aria-describedby="hint-qa-own-window" ${qaOwnWindow() ? 'checked' : ''}></orc-switch>
+const ownWindowHtml = () => qaCanChooseOwnWindow() ? `<orc-switch class="settings-check" id="set-qa-own-window" label="Open QA in its own window" aria-describedby="hint-qa-own-window" ${qaOwnWindow() ? 'checked' : ''}></orc-switch>
       <p class="settings-hint" id="hint-qa-own-window">Off, QA opens in this tab. Saved on this device only.</p>` : '';
 
 const pageHtml = chosen => `<div class="settings-sections settings-column"><div class="settings-sections-main">
@@ -26,7 +26,7 @@ const pageHtml = chosen => `<div class="settings-sections settings-column"><div 
     <div class="settings-card" data-settings-anchor="auto-qa"><fieldset class="settings-fieldset" id="qa-recording">
       <legend class="settings-label">Auto-QA</legend>
       <div data-recording-fields></div>
-      <p class="settings-hint settings-foot" role="status">Loading recording settings…</p>
+      <p class="settings-hint settings-foot is-waiting" role="status">Loading recording settings…</p>
     </fieldset></div>
   </div></div>`;
 

@@ -8,31 +8,34 @@ import { refresh, restoreFailedLaunchPrompt, bindChatNavigation, openRun, openSt
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import './account-toggle.js';
 import './fast-toggle.js';
-import { undoSettingChange } from './chat-settings.js';
+import { decideDeployOffer, deployOfferText, undoSettingChange } from './chat-settings.js';
 import { makeEvalsSite, publishedLocalEval, siteRunLinks } from './evals-state.js';
 import { syncStack } from './stack-health.js';
 import { syncContinuation } from './build-continuation.js';
 import { SHIP_ACTION_SETTINGS_HASH, requestDeployCommandEdit, requestDevServerSetup, requestLiveDeploymentEdit } from './settings-state.js';
 import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
-import { $, CHAT_KEY, ORDER, PLANNING_PAGE, announce, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, keepRecent, linkHtml, mediaRoute, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, pushedMerge, mergeWrappingUp, repeatPressGuard, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText, submitKey, touchKeyboard } from './core.js';
+import { $, CHAT_KEY, ORDER, PLANNING_PAGE, announce, artifactPageUnloading, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, keepRecent, linkHtml, mediaRoute, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, pushedMerge, mergeWrappingUp, repeatPressGuard, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText, submitKey, touchKeyboard } from './core.js';
 import { bindPrivateReport, hasPendingAttachments, stageReportFiles } from './private-report.js';
 import { ATTACH_LABEL, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { bindLogReview } from './trace-sift.js';
 import { fileChipHtml } from './attachment-file.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
 import { bindChatSkills, bindSkillRefs, skillRefsHtml } from './chat-skills-state.js';
-import { knownRun, runRefHtml, runRefsHtml, runRefsKey } from './run-refs.js';
+import { knownRun, ownRunPage, runRefHtml, runRefsHtml, runRefsKey, syncRunRefs } from './run-refs.js';
+import { pressHold } from './press-hold.js';
 import { linearBadgeHtml, linearIssue } from './linear-issues.js';
 import { selectReview } from './review-panel.js';
-import { openQueueDialog, postOpenTerminal, resumeId } from './dialogs.js';
+import { openAddProject, openQueueDialog, postOpenTerminal, resumeId } from './dialogs.js';
 import { descriptionOpen, openBranchFile, toggleDiffPanel } from './diff-panel-state.js';
-import { openRunFile, fileReferencePath, fileReferenceLines } from './files-panel.js';
+import { fileReferencePath, fileReferenceLines } from './files-panel.js';
+import { linkLines, openFileLink, openMissingOnGithub } from './file-links.js';
 import { bindChatLinkMenu } from './chat-link-menu.js';
 import { installUpdateNow } from './desktop-update.js';
 import { activeRequest, buildProgressHtml, deployAttemptKey, deployFixRequest, deployRowHtml, deploySetupHtml, isDeployFixTurn, isDeploySetupTurn, openDeployLog, openDeploySetup, orcUpdateHtml } from './deploy-card.js';
 import { addedReceipt } from './automation-card.js';
 import { toggleWatch, watchRowHtml } from './watch-card.js';
 import { selectingTextIn } from './chat-card.js';
-import { FEEDBACK_HANDOFF, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentKind, attachmentUrl, chatRows, chatTabAvailable, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, uncertainReply, windowStart, workLabel, workLogState } from './chat-timeline.js';
+import { FEEDBACK_HANDOFF, openedRunsAt, ROWS_EARLIER, ROWS_SHOWN, TURN_OUTLINE_MIN, activeTurnIndex, attachmentKind, attachmentUrl, chatRows, chatTabAvailable, chatTurnOutline, chatWorking, earlierToggleKey, failedExit, filePathParts, formatDuration, formatElapsed, hasDetail, mediaKind, mergeBadgeLabel, mediaReferencePath, pairedChatRows, pausedLabel, runFolderClips, splitAttachments, stepToggleKey, summarizeWork, uncertainReply, windowStart, workLabel, workLogState } from './chat-timeline.js';
 import { firstOffsetAfter } from './vertical-offsets.js';
 import { EFFORT_NAMES, JOBS, JOB_VERBS, PICTURE_TOOLS, jobRole } from './orchestrate-routes.js';
 import { harnessMark, modelAgent } from './agent-marks.js';
@@ -42,6 +45,7 @@ import { createLaunchSelection, launchModelFor } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
 import { agentWorking, awaitsPrMerge, doneSinceReply, draftingWord, isDesignRun, isLocalReviewRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isExternalConversation, isMerged, isPlanReady, isPlanRevealPending, isPlanningClosed, isPlanningComplete, isPlanningRun, isSidebarDone, limitResumeText, manualStepsDue, openManualSteps, pairedPlanOf, planStepsLeft, planStopReason, planningWorkStarted, hasOpenPullRequest, prBodyPending, reviewOver, prHasUnpushedCommits, prAddressBlocker, prRoundBlocker, prUnpushedText, prAddressChoice, prAddressRequest, prSuggestionsRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleNote, shotsStaleText, showsWaitingOnYou, stalledRun, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { openedRunsOf } from './opened-runs-model.js';
 import { backgroundPart, createRunBanner } from './run-banner.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
 import { feedbackBatchModel, feedbackBatchPreview, openNoteImages, planNotesCount, planNotesTurn, sentNotesHtml } from './plan-notes-model.js';
@@ -54,10 +58,11 @@ import { subagentRowHtml, subagentSummary } from './chat-subagents.js';
 import { trackUsage } from './usage-tracking.js';
 import { keepToastsClearOf } from './toast.js';
 import { offerUndo, refusedForGood } from './undo-history.js';
+import { requestClone } from './project-repos.js';
 import { applyManualStepsCount, doStepsRequest, effectiveOpenSteps, fixHereRequest, isDoStepsRequest, manualStepsCard, releaseManualStepsHold } from './manual-steps-state.js';
 import { renderSecretRequests } from './secrets.js';
 import { pendingQuestionKey, markSentQuestions, releaseSentQuestions, settleSentQuestions } from './answer-mode-state.js';
-import { REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
+import { REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard, savePrRoundEdits } from './pr-review-state.js';
 import { rebuildBar, syncDeliveryWidth, watchDeliveryFrame } from './delivery-frame.js';
 import { hasDescription } from './run-results.js';
 import { PR_PANEL, prPanelOwnsDelivery, prPanelSheet, shipActionsAvailable, shipActionsKey } from './pr-panel-state.js';
@@ -89,6 +94,69 @@ function loadManualSteps() {
     manualStepsLoading = null;
     throw err;
   }));
+}
+
+// The rows of the runs this conversation opened, read once there are two.
+let openedRunsMod = null;
+let openedRunsLoading = null;
+function loadOpenedRuns() {
+  return openedRunsLoading ??= import('./opened-runs.js').then(async mod => {
+    await mod.openedStylesReady();
+    openedRunsMod = mod;
+  }).catch(err => {
+    openedRunsLoading = null;
+    throw err;
+  });
+}
+
+// Another run's news moves these rows, and does not redraw this Chat by itself.
+document.addEventListener('orc:runs', () => {
+  if (mounted?.root.isConnected && (mounted.opened || openedRunsOf(mounted.runId, runs).length > 1)) renderChat();
+});
+for (const event of ['orc:runs', 'orc:launch-laptops', 'orc:linked-runs']) {
+  document.addEventListener(event, () => {
+    if (mounted?.list.isConnected && !chatPressed()) syncRunRefs(mounted.list, mounted.runId);
+  });
+}
+
+// A render between a press on a reply's link and its release would cost the
+// click, so the rows wait for the release.
+let pressedList = null;
+let pressedRender = false;
+const chatPress = pressHold({
+  after: () => {
+    pressedList = null;
+    if (!mounted?.list.isConnected) return;
+    if (pressedRender) renderChat();
+    syncRunRefs(mounted.list, mounted.runId);
+  },
+});
+const chatPressed = () => chatPress.held && pressedList === mounted?.list;
+document.addEventListener('pointerdown', event => {
+  if (!mounted?.list.contains(event.target) || !chatPress.press(event)) return;
+  pressedList = mounted.list;
+  pressedRender = false;
+}, true);
+
+// False while there are fewer than two, or their module is still on its way.
+function syncOpenedRuns(run) {
+  const several = openedRunsOf(run.id, runs).length > 1;
+  if (!several) {
+    mounted.opened?.dispose();
+    mounted.opened = null;
+    return false;
+  }
+  if (!openedRunsMod) {
+    loadOpenedRuns().then(() => { if (mounted?.runId === run.id) renderChat(); }).catch(() => {});
+    return false;
+  }
+  const { scroller, session } = mounted;
+  if (mounted.opened) mounted.opened.update();
+  else mounted.opened = openedRunsMod.createOpenedRuns(run.id, {
+    onDraw: () => scroller._chatFollowEnd?.(),
+    onToggle: () => { session.follow = false; },
+  });
+  return true;
 }
 
 let runChecksMod = null;
@@ -345,6 +413,7 @@ function unmountChat() {
     previous.list.remove();
     // The walkthrough and its controls belong to this mount, not the cache.
     previous.resultRow.remove();
+    previous.opened?.element.remove();
     // A return visit starts at the latest window. Keep those nodes, not
     // thousands more that Find or Show earlier temporarily brought in.
     while (previous.list.childElementCount > ROWS_SHOWN) previous.list.firstElementChild.remove();
@@ -358,6 +427,7 @@ function unmountChat() {
   setLiveChatRun(null);
   keepToastsClearOf(null);
   previous.dispose();
+  previous.opened?.dispose();
   previous.resultText?.controller.abort();
   previous.resultPictures?.controller.abort();
   dropPictures(previous);
@@ -369,6 +439,24 @@ function unmountChat() {
   syncTicker(false);
 }
 
+// The cards a run's Chat borrows for the questions waiting on it, back in
+// their own place before `#content`, so that nothing redrawn takes them along.
+export function parkQuestionCards() {
+  const shell = $('content-shell');
+  for (const id of ['pending-q', 'answer-card']) {
+    if ($(id).parentElement !== shell) shell.insertBefore($(id), $('content'));
+  }
+}
+
+/** Takes the mounted Chat away, for a screen that showed one outside a run's own page. */
+export function closeChat() {
+  const root = mounted?.root;
+  parkQuestionCards();
+  unmountChat();
+  root?.remove();
+}
+
+/** Shows `run`'s Chat in `container`: a run's own page, or a project's. One is on screen at a time. */
 export function mountChat(run, container) {
   const session = sessionFor(run.id);
   if (chatMounted(run.id) && mounted.root.parentElement === container) {
@@ -378,7 +466,9 @@ export function mountChat(run, container) {
     schedulePoll(0);
     return;
   }
-  unmountChat();
+  // Two would share the ids of everything in them.
+  if (mounted && mounted.root.parentElement !== container) closeChat();
+  else unmountChat();
   setLiveChatRun(run.id, { live: isLiveSseRun(run) });
   session.revealedMessage = null;
   session.shownFrom = undefined;
@@ -468,14 +558,16 @@ export function mountChat(run, container) {
   const composer = root.querySelector('.chat-composer');
   const stepsRow = root.querySelector('.chat-steps-row');
   const turnNav = createTurnNav(scroller, turn => mounted.rowById.get(turn.rowId), jumpToChatTurn);
-  const tabbar = $('tabbar');
+  // Only a run's own page has the bar and the cards for its questions.
+  const ownPage = container === $('content');
+  const tabbar = ownPage && $('tabbar');
   if (tabbar) {
     tabbar.querySelectorAll(':scope > .chat-turns-nav').forEach(node => node.remove());
     tabbar.append(turnNav.element);
   } else {
     body.prepend(turnNav.element);
   }
-  scroller.append(questions, $('answer-card'));
+  if (ownPage) scroller.append(questions, $('answer-card'));
   // Attachments belong to this run's draft, not to whichever Chat the
   // shared textarea id happens to be in next.
   $('chat-prompt').dataset.orcAttachmentKey = chatAttachmentKey(run.id);
@@ -573,8 +665,7 @@ export function focusChatComposer() {
 }
 
 function chatOnScreen() {
-  return !!mounted && mounted.root.isConnected && !$('content').hidden
-    && !!mounted.root.offsetParent;
+  return !!mounted && mounted.root.isConnected && !!mounted.root.offsetParent;
 }
 
 // ---------- polling ----------
@@ -796,6 +887,7 @@ function applyPayload(session, data, stepsKey) {
     swarmWorkers: Number(data.swarmWorkers) || 0,
     secretRequests: Array.isArray(data.secretRequests) ? data.secretRequests : [],
     manualSteps: Array.isArray(data.manualSteps) ? data.manualSteps : [],
+    cloneOffers: data.cloneOffers || [],
     fixHere: data.fixHere === true,
     checks: Array.isArray(data.checks) ? data.checks : [],
     mergeConfirmation: data.mergeConfirmation || null,
@@ -1028,6 +1120,13 @@ function chatPageLink(href, text) {
   if (/^media\/[^/]+-mockup\.html?$/i.test(route.path) || /^open in browser$/i.test(text)) return linkHtml(href, text);
   return `<a href="${esc(url.pathname + url.search + url.hash)}" data-text-stage="page" aria-haspopup="dialog">${text}</a>`;
 }
+// A run named in its own Chat is the page the reader is on: its words stay and
+// lead nowhere, and a link to one of its pages needs no card about the run.
+const otherRun = id => (id === mounted?.runId ? null : knownRun(id));
+function chatLinkHtml(href, text, runLink) {
+  const page = mounted ? ownRunPage(href, mounted.runId) : null;
+  return page === '' ? text : linkHtml(href, text, page === null ? { runLink } : {});
+}
 function localHtmlPath(value) {
   return /^(?:\.\/)?[\w-][\w ./-]*\.html?$/i.test(value)
     && !value.split('/').some(part => part === '..' || part === '.git');
@@ -1166,8 +1265,9 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         try { text = this.parser.parseInline(token.tokens); }
         finally { linkDepth -= 1; }
         const href = safeHref(token.href);
-        // A bare Linear issue link reads as its badge; a link given words keeps them.
-        const issue = href && !token.raw.startsWith('[') && linearIssue(href);
+        // A bare link reads as its badge; a link given words keeps them.
+        const bare = !token.raw.startsWith('[');
+        const issue = href && bare && linearIssue(href);
         if (issue) return linearBadgeHtml(issue);
         const page = chatPageLink(token.href, text);
         if (page) return page;
@@ -1177,15 +1277,16 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         }
         const asset = !href && mounted && chatMediaPath(token.href);
         if (asset) return chatAssetLink(asset, token.text.trim() === token.href.trim() ? null : text);
+        if (href) return chatLinkHtml(href, text, bare ? 'bare' : 'named');
         const file = mounted && fileReferencePath(token.href);
         const folder = mounted && !file && finderPath(token.href);
-        return href ? linkHtml(href, text) : file ? chatFileLink(file, text, fileReferenceLines(token.href))
+        return file ? chatFileLink(file, text, fileReferenceLines(token.href))
           : folder ? finderLinkHtml(folder, text) : text;
       },
       text(token) {
         const html = marked.Renderer.prototype.text.call(this, token);
         if (!mounted || linkDepth || token.tokens) return html;
-        const linked = runRefsHtml(html);
+        const linked = runRefsHtml(html, otherRun);
         return finderTextHtml(user ? skillRefsHtml(linked, transcriptSkill) : linked);
       },
       codespan(token) {
@@ -1199,12 +1300,12 @@ function markdownParser(breaks, followups = false, user = false, runnable = true
         if (mounted && /^\/(?!\/)[^\r\n]+\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(value)) {
           return chatImageHtml(`/api/runs/${encodeURIComponent(mounted.runId)}/chat-image?path=${encodeURIComponent(value)}`, value.split('/').pop(), { source: value });
         }
-        const run = runRefHtml(value);
+        const run = runRefHtml(value, otherRun);
         if (run) return run;
         const href = safeHref(value);
         const page = chatPageLink(value, code);
         if (page) return page;
-        if (href && !/\s/.test(value)) return linkHtml(href, code);
+        if (href && !/\s/.test(value)) return chatLinkHtml(href, code, 'bare');
         if (mounted && localHtmlPath(value)) {
           return `<a href="#${encodeURIComponent(mounted.runId)}/__chat__" data-chat-html="${esc(value)}" title="Open in browser">${code}</a>`;
         }
@@ -1841,7 +1942,7 @@ function walkthroughRowHtml({ id, item }, { expanded, runId }) {
     }
     const rows = session.walkthroughLog.rows;
     const key = rows?.find(row => row.requestId === item.id)?.step.key;
-    body = !rows ? 'Loading discussion…' : !key ? 'Could not load this discussion. Close and reopen to retry.'
+    body = !rows ? '<p class="is-waiting">Loading discussion…</p>' : !key ? 'Could not load this discussion. Close and reopen to retry.'
       : walkthroughTranscript(rows.filter(row => row.step.key === key), chatImageHtml);
   }
   return `<div class="chat-row chat-row-user chat-row-walkthrough">
@@ -1875,7 +1976,7 @@ function notesHandoffHtml(item, runId, batchId, context) {
     : '';
   const body = !open ? ''
     : batch ? `${batch.overallNote ? `<p class="chat-notes-overall">${esc(batch.overallNote)}</p>` : ''}${sentNotesHtml(runId, batch.items, { pages: true })}`
-    : entry?.loading ? '<p class="chat-notes-loading">Loading your notes…</p>'
+    : entry?.loading ? '<p class="chat-notes-loading is-waiting">Loading your notes…</p>'
     : `<div class="chat-md">${markdownHtml(item.text.trim(), { breaks: true })}</div>`;
   return `<div class="chat-row chat-row-user chat-row-notes" data-part="transcript-message" data-message-id="${esc(item.id)}" data-notes-run="${esc(runId)}" data-notes-batch="${esc(batchId)}">
     <button type="button" class="chat-system-badge chat-notes-badge chat-toggle" data-toggle="${esc(key)}" data-focus-key="toggle:${esc(key)}" aria-expanded="${open}" title="Sent by Orc · ${open ? 'hide' : 'show'} your notes">${ICONS.notes}<span class="chat-notes-label">${esc(label)}</span>${previewHtml}${ICONS.chevron}</button>
@@ -1899,10 +2000,13 @@ function flashcardPromptHtml(prompt) {
 // the agent reads it.
 function noteCardHtml(item) {
   const note = item.note;
-  const from = note.label || note.from || 'another run';
+  const label = note.label || note.from || 'another run';
+  // Linked notes arrive with the address itself as the sender label.
+  const address = label === note.from && label.startsWith('@') && runRefHtml(label);
+  const from = address || esc(label);
   const head = note.kind === 'answer' ? `${from} answered your note`
     : note.kind === 'ask' ? `${from} asks` : `Note from ${from}`;
-  const link = note.from ? `<a href="#${encodeURIComponent(note.from)}">${esc(head)}</a>` : esc(head);
+  const link = note.from && !address ? `<a href="#${encodeURIComponent(note.from)}" data-run-link="named">${head}</a>` : head;
   return `<div class="chat-note">
       <div class="chat-note-head">${ICONS.info}<span>${link}</span></div>
       ${note.question ? `<p class="chat-note-question">${esc(note.question)}</p>` : ''}
@@ -2205,6 +2309,7 @@ function rowSpecKey(row, context) {
 
 function rowSpec(row, context) {
   if (row.kind === 'result') return { id: row.id, node: mounted.resultRow };
+  if (row.kind === 'opened-runs') return { id: row.id, node: mounted.opened.element };
   if (row.kind === 'offers') {
     return { id: row.id, className: 'chat-row chat-row-offers',
       parts: offerParts(context.offers.list, context.offers.state, { pill: offerPillHtml() }) };
@@ -2714,6 +2819,7 @@ function reconcileRows(list, rows) {
     }
     if (inserted) {
       existing.set(id, element);
+      syncRunRefs(element, mounted?.runId);
       observeMedia?.(element);
     }
   });
@@ -3496,7 +3602,7 @@ async function sendRound(run, session, { action, body, message, label, before })
   session.pushing = action === 'pr-push';
   if (inRound) notePrRoundPush(run, 'sending', body);
   repaintChat(run.id);
-  let reply = { error: await before?.() };
+  let reply = { error: (inRound && await savePrRoundEdits(run)) || await before?.() };
   if (!reply.error && direct) {
     reply = await postPress(run.id, 'send-answers', { action, feedbackCommit: commit, ...body });
     if (chatMounted(run.id)) schedulePoll(0);
@@ -3590,11 +3696,18 @@ async function fixRedMain(runId, session, { repaint, onScreen }) {
 }
 
 // Whether this run's own agent can take work: not once the run is done,
-// cancelled, merging or read-only.
-const canWorkInRun = (run, mode) => !isSidebarDone(run.meta || {}, run.files || [])
+// cancelled, merging or read-only. Review fixes waiting on their push leave the
+// phase at done while the PR is still open, so that run can.
+const canWorkInRun = (run, mode) => (!isSidebarDone(run.meta || {}, run.files || []) || prPushPending(run.meta || {}))
   && !['cancelled', 'merging', 'merging-to-parent'].includes(run.meta?.status)
   && !isReadOnlyRun(run.meta || {})
   && (mode === 'idle' || mode === 'working');
+
+// Whether the run's agent already has a message that `matches`: sent, queued or
+// what its turn is working on.
+const agentHasRequest = (session, items, working, matches) =>
+  [...session.outbox.filter(entry => ['sent', 'steered'].includes(entry.state)), ...(session.data.queued || [])]
+    .some(entry => matches(entry.text)) || (working && !!activeRequest(items, matches));
 
 // Where a run's failed checks can be fixed, for Chat's card and for
 // Checks in Pull request, where Chat may not be on screen. `send(text, usage)`
@@ -3859,7 +3972,11 @@ function settingChangeRowHtml(row) {
       item.liveUrl && `<span>URL <code translate="no">${esc(item.liveUrl)}</code></span>`,
       item.deployEnvironment && `<span>Environment <code translate="no">${esc(item.deployEnvironment)}</code></span>`,
     ].filter(Boolean).join('') : ''));
-  return receiptRowHtml({ text: esc(item.line || ''), actions: edit + receiptUndoHtml(row, 'undo-setting', 'change'), detail, at: item.at });
+  const offer = deployCommand && !item.undoneAt && item.deployOffer;
+  const prompt = offer ? `<span>${deployOfferText(offer)}</span><span class="chat-setting-actions">
+    <button type="button" class="chat-action" data-chat-action="deploy-offer" data-change="${esc(item.id)}" data-decision="deploy">Deploy now</button>
+    <button type="button" class="chat-action" data-chat-action="deploy-offer" data-change="${esc(item.id)}" data-decision="skip">Skip</button></span>` : '';
+  return receiptRowHtml({ text: esc(item.line || ''), actions: edit + receiptUndoHtml(row, 'undo-setting', 'change'), detail: detail + prompt, at: item.at });
 }
 
 // Inline receipt for cross-run control actions (`orc-run`, ui/run_control.py).
@@ -3869,7 +3986,7 @@ function runActionTextHtml(item) {
   let text = esc(item.line || '');
   if (item.role === 'target' && item.callerRunId) {
     const label = esc(item.callerTitle || item.callerRunId);
-    const link = `<a href="#${esc(encodeURIComponent(item.callerRunId))}">${label}</a>`;
+    const link = `<a href="#${esc(encodeURIComponent(item.callerRunId))}" data-run-link="named">${label}</a>`;
     if (text.startsWith(label)) return link + text.slice(label.length);
     return `${link}: ${text}`;
   }
@@ -3879,7 +3996,7 @@ function runActionTextHtml(item) {
   for (const target of targets) {
     const label = esc(target.title || target.runId);
     if (label && !links.has(label)) {
-      links.set(label, `<a href="#${esc(encodeURIComponent(target.runId))}">${label}</a>`);
+      links.set(label, `<a href="#${esc(encodeURIComponent(target.runId))}" data-run-link="named">${label}</a>`);
     }
   }
   if (!links.size) return text;
@@ -3990,7 +4107,18 @@ function slackAskAction(action, button) {
     chatList()?.querySelector(`[data-pr="${CSS.escape(card)}"] [data-chat-action="slack-ask"]`)?.focus({ preventScroll: true });
     return;
   }
+  if (action === 'slack-ask-edit-label' || action === 'slack-ask-label') {
+    if (draft.sending) return;
+    if (action === 'slack-ask-label') draft.override = button.dataset.label;
+    draft.editLabel = action === 'slack-ask-edit-label' && !draft.editLabel;
+    renderChat();
+    chatList()?.querySelector(`[data-pr="${CSS.escape(card)}"] [data-chat-action="slack-ask-edit-label"]`)?.focus({ preventScroll: true });
+    return;
+  }
   if (action === 'slack-ask-pick') {
+    draft.editLabel = false;
+    if (draft.override) draft.override = null;
+    draft.route = draft.routes?.find(route => route.team === button.dataset.team);
     draft.channel = button.dataset.channel;
     section.querySelector('[data-slack-channel]').value = `#${draft.channel}`;
     renderChat();
@@ -4161,7 +4289,7 @@ async function postSlackAsk(url, section, draft) {
   draft.sending = true;
   renderChat();
   trackUsage('chat.slack-ask-post', 'Chat › Post review ask to Slack');
-  const { error } = await postReviewAsk(url, channel, text);
+  const { error } = await postReviewAsk(url, channel, text, draft.route, draft.head, draft.override);
   draft.sending = false;
   // Cancelled, or cancelled and opened again, while it was sending.
   const current = slackDraft(url) === draft;
@@ -4289,6 +4417,7 @@ function syncDeliveryBar(delivery) {
   if (!mounted.glide) recordChatScroll(scroller, session);
   syncComposer();
   syncDeliveryWidth(delivery);
+  if (delivery.hasAttribute('data-queue-line')) loadStyle('/chat-pr-merge.css');
   const layoutChanged = syncChatLayout();
   if (session.follow) scrollToEnd(false, { layoutChanged });
   else syncChatJump();
@@ -4453,6 +4582,10 @@ function renderNextInStack(root, run, session, busy) {
 // Returns whether the agent is working, which also paces the poll.
 function renderChat(options) {
   if (!mounted) return false;
+  if (chatPressed()) {
+    pressedRender = true;
+    return mounted.lastRenderActive;
+  }
   const { root, session, run, runId, scroller, list } = mounted;
   const chatHash = `#${encodeURIComponent(runId)}/${CHAT_KEY}`;
   if (location.hash === `${chatHash}?steps`) {
@@ -4536,7 +4669,6 @@ function renderChat(options) {
     runId, agent: chatAgentName(meta), requests: session.data.secretRequests || [],
     onSettled: settleChatCard,
   });
-  const bannerWaiting = syncBannerExtensions();
   // A finished flashcard's delivery is the card in Calendar, where Open PR would be.
   root.querySelector('.chat-flashcard').hidden = !(calendarAvailable() && flashcardMeeting(meta) && isQuestionRun(run));
   const items = orderedItems(session);
@@ -4551,6 +4683,22 @@ function renderChat(options) {
       sessionIdle: waitingOnBackground || (isHeadlessRun(meta) && meta.sessionActivity === 'idle') });
   const working = liveTurn || waitingOnBackground;
   mounted.view = { working, starting, mode: composerMode(run, session, working, starting) };
+  // One card per pull request, read again while its checks or review run.
+  const { cards: prCards, leftover: looseBuilds } = groupPullRequests(session.data.prUpdates || [], session.data.buildProgress || []);
+  const { details: prDetails, confirmed } = followPullRequests(runId, prCards, {
+    active: !isMerged(meta) && meta.status !== 'cancelled' && !['closed', 'merged'].includes(meta.prState),
+    repaint: () => { if (mounted?.runId === runId) renderChat(); },
+  });
+  // Settling would strand commits the PR is still missing, so push them first.
+  const push = prHasUnpushedCommits(meta);
+  // A turn since the refusal may have settled what it named.
+  if (working && session.updatingBase?.error) session.updatingBase = null;
+  // A review round waiting on its push says it on its own card instead.
+  const staleNote = prRoundCardPending(run) ? '' : shotsStaleNote(meta);
+  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName(), { unpushed: prUnpushedText(meta), meta, move: session.pointing, shotsStale: staleNote,
+    update: updatePress(meta, { unpushed: push, last: session.updatingBase,
+      sending: session.sending || session.outbox.length > 0 || (session.data.queued || []).length > 0 }) });
+  const bannerWaiting = syncBannerExtensions(prCardStatuses, items);
   const waitingOnYou = !!meta.pendingQuestion || (session.data.secretRequests || []).length > 0 || bannerWaiting;
   const planTarget = chatPlanTarget(run);
   const planning = !planTarget && chatPlanning(run, { working,
@@ -4589,8 +4737,7 @@ function renderChat(options) {
   const canDoSteps = !ready && !isSettledByHand(runId) && !isReadOnlyRun(meta)
     && !['cancelled', 'merging', 'merging-to-parent'].includes(meta.status)
     && ['idle', 'answered', 'working'].includes(mounted.view.mode);
-  const doingSteps = [...session.outbox.filter(entry => ['sent', 'steered'].includes(entry.state)), ...(session.data.queued || [])]
-    .some(entry => isDoStepsRequest(entry.text)) || (working && !!activeRequest(items, isDoStepsRequest));
+  const doingSteps = agentHasRequest(session, items, working, isDoStepsRequest);
   const checks = session.data.checks || [];
   const showChecks = chatChecksReady(meta, run.files || []);
   const hasLinear = checks.some(check => check?.linearFindings?.length);
@@ -4602,7 +4749,7 @@ function renderChat(options) {
     mounted.checksCard = { open: false, fold() {} };
   } else if (runChecksMod) {
     mounted.checksCard = runChecksMod.renderChecksCard(checksHost, { runId, checks, working,
-      show: showChecks,
+      show: showChecks, mergeQueued: meta.mergeQueued,
       onToggle: renderChat,
       onHid: (check, step) => offerChatUndo({ key: `check:${runId}:${check.id || check.label}`, runId,
         title: `Hid the check “${check.label}”`, back: `The check “${check.label}” is back`, ...step }),
@@ -4673,21 +4820,6 @@ function renderChat(options) {
       }).catch(() => { if (!manualStepsMod) stepsHost.hidden = true; });
     }
   }
-  // One card per pull request, read again while its checks or review run.
-  const { cards: prCards, leftover: looseBuilds } = groupPullRequests(session.data.prUpdates || [], session.data.buildProgress || []);
-  const { details: prDetails, confirmed } = followPullRequests(runId, prCards, {
-    active: !isMerged(meta) && meta.status !== 'cancelled' && !['closed', 'merged'].includes(meta.prState),
-    repaint: () => { if (mounted?.runId === runId) renderChat(); },
-  });
-  // Settling would strand commits the PR is still missing, so push them first.
-  const push = prHasUnpushedCommits(meta);
-  // A turn since the refusal may have settled what it named.
-  if (working && session.updatingBase?.error) session.updatingBase = null;
-  // A review round waiting on its push says it on its own card instead.
-  const staleNote = prRoundCardPending(run) ? '' : shotsStaleNote(meta);
-  const prCardStatuses = prStatuses(prCards, prDetails, reviewRequestName(), { unpushed: prUnpushedText(meta), meta, move: session.pointing, shotsStale: staleNote,
-    update: updatePress(meta, { unpushed: push, last: session.updatingBase,
-      sending: session.sending || session.outbox.length > 0 || (session.data.queued || []).length > 0 }) });
   const repaintCard = () => { if (mounted?.runId === runId) renderChat(); };
   const currentDeploy = chatDeployment(meta.deploy, session.data.deploy);
   // A follow-up on a landed build doesn't invalidate its saved evidence.
@@ -4750,6 +4882,7 @@ function renderChat(options) {
   const settingUpDeploys = session.requestedDeploySetup || (session.data.deploySetup && isDeploySetupTurn(items));
   let rows = chatRows(items, {
     cache: session.timelineCache ??= { completed: new WeakMap() },
+    opensSelf: href => ownRunPage(href, runId) === '',
     // Until its Chat has been read, a run opened midway is not known to be starting.
     working: liveTurn && (session.loaded || starting || launch.state === 'needs-trust'),
     expanded: session.expanded, agentName: agent, startDetail: startDetail(run),
@@ -4773,7 +4906,10 @@ function renderChat(options) {
       ? publishedAnswerFor(run)?.text || null : null,
     detailed: true,
     mergeConfirmation: session.data.mergeConfirmation,
-    resultAt: hasResult ? meta.mergedAt || meta.broughtToMainAt || session.data.mergeConfirmation?.at || meta.shipReadyAt || '' : null,
+    // shipReadyAt records the first review, even after a retry. While still
+    // at the gate, keep the current result under the latest reply.
+    resultAt: !hasResult ? null : meta.status === 'awaiting-gate' ? ''
+      : meta.mergedAt || meta.broughtToMainAt || session.data.mergeConfirmation?.at || meta.shipReadyAt || '',
     prCards: prCardStatuses,
     settingChanges: session.data.settingChanges || [],
     runActions: session.data.runActions || [],
@@ -4794,6 +4930,7 @@ function renderChat(options) {
     const planItems = orderedItems(paired.part);
     rows = pairedChatRows(chatRows(planItems, {
       cache: paired.part.timelineCache ??= { completed: new WeakMap() },
+      opensSelf: href => ownRunPage(href, paired.plan.id) === '',
       expanded: session.expanded, agentName: planAgent, supported: paired.part.supported,
       transcriptState: paired.part.loaded ? 'ready' : 'waiting', detailed: true,
       autoMergeChanges: paired.part.autoMergeChanges || [],
@@ -4884,6 +5021,7 @@ function renderChat(options) {
   if (mounted.offers) {
     rows.splice(rows.findIndex(row => row.id === mounted.offers.rowId) + 1, 0, { kind: 'offers', id: 'offers' });
   }
+  if (syncOpenedRuns(run)) rows.splice(openedRunsAt(rows), 0, { kind: 'opened-runs', id: 'opened-runs' });
   const first = firstShownRow(session, rows);
   const shown = first ? [{ kind: 'earlier', id: 'earlier' }, ...rows.slice(first)] : rows;
   // A merge notice among rows the reader asked to see again is not news.
@@ -4891,25 +5029,30 @@ function renderChat(options) {
   const windowMoved = list.children.length > 0 && mounted.firstRow !== firstRow;
   mounted.firstRow = firstRow;
   const specs = shown.map(row => rowSpec(row, context));
-  if (session.tail) {
-    // The same size as the Show earlier messages row that takes its place.
-    specs.unshift({ id: 'loading-earlier', html: `<div class="chat-row chat-row-divider chat-row-earlier" role="status">
-      <span class="chat-fold is-loading">Loading earlier messages…</span></div>` });
-  }
+  // Beside a build's pictures, what needs review goes above the last reply.
+  const pictured = meta.status === 'awaiting-gate' && mounted.resultCard;
+  const extras = [];
   if (ready) {
     for (const item of checks.filter(check => check.deployment && check.status !== 'pass')) {
-      specs.push({ id: 'deployment-' + item.id, html: `<div class="chat-row deployment-chat">
+      (pictured ? extras : specs).push({ id: 'deployment-' + item.id, html: `<div class="chat-row deployment-chat">
         <strong>${esc(item.deployment.headline)}</strong> ${esc(item.detail)}
         <a href="#${encodeURIComponent(runId)}/${PR_PANEL}">Review deployment safety</a></div>` });
     }
   }
   const findings = hasLinear && runChecksMod?.linearFindingsHtml(checks);
-  if (findings) {
+  if (findings) extras.push({
+    id: 'linear-findings', html: `<div class="chat-row chat-row-linear" aria-live="polite">${findings}</div>`,
+  });
+  if (extras.length) {
     const reply = shown.findLastIndex(row => row.kind === 'assistant' && row.terminal);
     const beforeReply = !liveTurn && reply > shown.findLastIndex(row => row.kind === 'user');
-    specs.splice(beforeReply ? reply : specs.length, 0, {
-      id: 'linear-findings', html: `<div class="chat-row chat-row-linear" aria-live="polite">${findings}</div>`,
-    });
+    const fallback = pictured ? shown.findIndex(row => row.kind === 'result') : -1;
+    specs.splice(beforeReply ? reply : fallback < 0 ? specs.length : fallback, 0, ...extras);
+  }
+  if (session.tail) {
+    // The same size as the Show earlier messages row that takes its place.
+    specs.unshift({ id: 'loading-earlier', html: `<div class="chat-row chat-row-divider chat-row-earlier" role="status">
+      <span class="chat-fold is-loading">Loading earlier messages…</span></div>` });
   }
   if (publishedLocalEval(meta) && !working && !transferLocked) {
     specs.push({ id: 'evals-site', html: `<div class="chat-row"><div class="chat-callout-actions">
@@ -5022,12 +5165,11 @@ function renderChat(options) {
   const active = working || agentsRunning || deploying;
   mounted.lastRenderActive = active;
   syncChatTicker();
-  syncStampTicker(!!root.querySelector('[data-stamp]'));
+  syncStampTicker(!!root.querySelector('[data-stamp], .chat-run-ref, [data-run-link]'));
   return active;
 }
 
-// "Just now" moves on to "5 minutes ago" while Chat stays open: a time with
-// data-stamp (the Deploy card's) is reworded every half minute.
+// Keep the Deploy card's timestamp and run preview ages current in an idle Chat.
 function syncStampTicker(stamped) {
   // A running timer is kept, so a Chat that refreshes every few seconds
   // still reaches its next tick.
@@ -5037,6 +5179,7 @@ function syncStampTicker(stamped) {
   if (!stamped) return;
   stampTimer = setInterval(() => {
     if (!chatOnScreen()) { clearInterval(stampTimer); stampTimer = 0; return; }
+    if (!chatPressed()) syncRunRefs(mounted.list, mounted.runId);
     mounted.root.querySelectorAll('time[data-stamp]').forEach(element => {
       element.textContent = relativeStamp(new Date(element.dateTime));
     });
@@ -5632,6 +5775,18 @@ function runOffers(rows, { open, controls }) {
   const state = offerState(session, item.id);
   const list = shownOffers(item.text || '', { lexer: parser && (text => parser.lexer(text)), controls,
     done: doneSinceReply(run.meta || {}, item.at), plan: planStepsLeft(run.meta || {}, item.at), picked: state.picked });
+  if (session.data.cloneOffers.length) {
+    const asked = Date.parse(rows.findLast(row => row.kind === 'user')?.item.at);
+    const clones = session.data.cloneOffers.filter(clone => asked <= Date.parse(clone.at)
+      && Date.parse(clone.at) <= Date.parse(item.at) && /^[a-f0-9]{16}$/.test(clone.target));
+    if (clones.length) {
+      const remaining = list.filter(offer => !/^cloned[.!]?$/i.test(offer.words));
+      list.splice(0, list.length, ...clones.map(clone => {
+        const words = state.cloning === clone.at ? `Cloning to ${clone.name}…` : `Clone ${clone.repo} to ${clone.name} and retry`;
+        return { words, send: words, clone };
+      }), ...remaining);
+    }
+  }
   if (!list.length || state.sent) return null;
   if (putAway(OFFERS_CLOSED_KEY, session.runId) === item.id) {
     mounted.offersClosed = item.id;
@@ -5719,6 +5874,7 @@ function closeOffers() {
   trackUsage('chat.close-offers', 'Chat › Close suggested replies');
   focusReplyBox();
   state.open = false;
+  state.cloneAttempt = null;
   setPutAway(OFFERS_CLOSED_KEY, runId, replyId);
   offerChatUndo({ key: `offers:${runId}`, runId, title: closedOffersTitle(list, state), back: 'The suggested replies are back',
     // A later message leaves nothing to bring back.
@@ -5757,10 +5913,50 @@ function offerChatUndo({ key, runId, changesOpen, title, back, restore, again, s
     blocked: () => (isSettledByHand(runId) ? 'Un-settle this run first, then undo.' : '') });
 }
 
+async function cloneAndRetry(runId, session, offers, clone) {
+  const { state } = offers;
+  if (state.cloning || session.sending) return;
+  const { repo, target, launchKey } = clone;
+  const attempt = state.cloneAttempt = Symbol();
+  const current = () => state.cloneAttempt === attempt && session.replyOffer === state && !state.sent
+    && session.data.cloneOffers.some(item => item.at === clone.at && item.target === target && item.launchKey === launchKey)
+    && !session.outbox.length && chatMounted(runId) && mounted.offers?.state === state;
+  const resume = async result => {
+    if (!launchKey || result.project?.launchKey !== launchKey || (result.computer && result.computer.id !== target)) {
+      return showToast('The computer did not confirm the requested checkout.');
+    }
+    if (!current()) {
+      return showToast('Project ready. The conversation changed. Ask Orc to retry the blocked runs.');
+    }
+    const error = await sendCardMessage(runId, session,
+      `${repo} is ready on linked computer ${target}. Retry only the launches blocked by that missing project, with the original choices. Skip confirmed starts.`,
+      ['chat.clone-retry', 'Chat › Clone and retry']);
+    if (error) showToast(error);
+    else state.sent = true;
+  };
+  state.cloning = clone.at;
+  renderChat({ syncScroll: false });
+  try {
+    const { status, result } = await requestClone({ repo, target });
+    if (!current()) return;
+    if (result.code === 'clone-dir-needed') {
+      return openAddProject(repo, null, null, { computer: { id: target, name: clone.name } }, resume);
+    }
+    if (status !== 200 || result.error) throw new Error(result.error || 'Could not clone the project.');
+    await resume(result);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    state.cloning = false;
+    if (chatMounted(runId)) renderChat({ syncScroll: false });
+  }
+}
+
 function sendOffer(index) {
   const { runId, run, session, offers } = mounted;
   const offer = offers?.list[index];
-  if (!offer) return;
+  if (!offer || offers.state.cloning) return;
+  if (offer.clone) return cloneAndRetry(runId, session, offers, offer.clone);
   focusReplyBox();
   sendButtonMessage(runId, session, offerReply(offer, offers.state, offerSetupWords(offers.state)),
     ['chat.reply-offer', 'Chat › Press a reply button'], { generation: run.meta?.externalRun?.generation });
@@ -5923,7 +6119,7 @@ function syncComposer() {
 // Plugins add buttons to the composer's action row through
 // extendChatComposer(render). `render` gets {runId, mode, meta, live, slot, setStatus,
 // setPlanStart, showAutoMerge} when Chat mounts and whenever the run's mode,
-// phase or status changes; it owns its own elements in `slot`, and
+// harness, phase or status changes; it owns its own elements in `slot`, and
 // setStatus(text, tone, action) puts a lasting line under the prompt ('' clears
 // it), ending in a link for `action`: { label, about, run }.
 // setPlanStart(true) says this run's plan starts its build by itself, and
@@ -5974,7 +6170,7 @@ function syncComposerExtensions(force = false) {
   const meta = run.meta || {};
   const prUrls = Array.isArray(meta.prUrls) ? meta.prUrls.join(',') : '';
   const key = [
-    view.mode, meta.phase, meta.status, Boolean(meta.mergeQueued),
+    view.mode, meta.harness, meta.phase, meta.status, Boolean(meta.mergeQueued),
     meta.mainRepoPath || '', meta.mergeBranch || '', meta.baseBranch || '',
     meta.defaultBranch || '', meta.prUrl || '', prUrls,
     meta.source === 'pr' ? meta.sourceUrl || '' : '',
@@ -6007,20 +6203,26 @@ function settleChatCard() {
 }
 
 // Plugins add cards above the composer through extendChatBanners(render).
-// `render` gets {runId, agent, meta, data, slot, onSettled} whenever Chat
-// draws and owns its elements inside `slot`; returning `{waitingOnYou: true}`
-// marks the conversation as waiting on the user. The returned function unregisters.
+// `render` gets {runId, agent, meta, data, pullRequests, slot, onSettled, askAgent, agentAsked}
+// whenever Chat draws and owns its elements inside `slot`; returning `{waitingOnYou: true}`
+// marks the conversation as waiting on the user. `askAgent(text, usage)` sends this
+// run's agent a message and resolves to '' or why it did not go; it is null when
+// the run cannot take work. `agentAsked(matches)` says whether the agent has such a
+// message now: on its way, queued or being worked on. The returned function unregisters.
 const bannerExtensions = new Set();
 
-function syncBannerExtensions() {
+function syncBannerExtensions(pullRequests, items) {
   if (!mounted) return false;
-  const { runId, root, run, session } = mounted;
+  const { runId, root, run, session, view } = mounted;
   const slot = root.querySelector('.chat-plugin-banners');
   if (!slot) return false;
   let waiting = false;
   const context = {
     runId, agent: chatAgentName(run.meta), meta: run.meta || {}, data: session.data || {},
-    slot, onSettled: settleChatCard,
+    pullRequests, slot, onSettled: settleChatCard,
+    askAgent: canWorkInRun(run, view.mode) ? (text, usage) => sendCardMessage(runId, session, text, usage) : null,
+    agentAsked: matches => session.outbox.some(entry => entry.state === 'sending' && matches(entry.text))
+      || agentHasRequest(session, items, view.working, matches),
   };
   for (const render of bannerExtensions) {
     if (render(context)?.waitingOnYou) waiting = true;
@@ -6034,7 +6236,9 @@ export function extendChatBanners(render) {
   if (mounted?.root.isConnected) renderChat();
   return () => {
     bannerExtensions.delete(render);
-    if (mounted?.root.isConnected) renderChat();
+    // Disposing plugins on pagehide must not start requests for the other
+    // banners. WebKit rejects those requests as the page goes away.
+    if (!artifactPageUnloading && mounted?.root.isConnected) renderChat();
   };
 }
 
@@ -6262,6 +6466,28 @@ async function sendCardMessage(runId, session, text, usage) {
   return accepted ? '' : error || 'Orc could not confirm this was sent. Check the chat before you try again.';
 }
 export const sendCheckFix = (runId, text, usage) => sendCardMessage(runId, sessionFor(runId), text, usage);
+
+const refreshPictures = 'Retake all outdated walkthrough screenshots at the current branch commit. Keep the original Before pictures, update the walkthrough and its captions, and leave the code unchanged. Do not push, merge or open a pull request.';
+
+export function canRefreshPictures(run) {
+  return run && !isSettledByHand(run.id) && !isMerged(run.meta) && !run.meta.broughtToMainAt
+    && !run.meta.mergeQueued && !['merged', 'closed'].includes(run.meta.prState)
+    && canWorkInRun(run, composerMode(run, null, agentWorking(run.meta), !!launchAttempts.forRun(run.id)?.starting));
+}
+
+export function requestPictures(run) {
+  if (!canRefreshPictures(run)) return 'This run can no longer take work.';
+  const session = sessionFor(run.id);
+  if (session.switching) return 'Wait for the session to finish switching, then try again.';
+  if (session.unconfirmed || session.data.queueUncertain) return UNCONFIRMED;
+  if (session.requestingPictures) return session.requestingPictures;
+  const matches = text => text === refreshPictures;
+  if ([...session.outbox, ...(session.data.queued || [])].some(entry => matches(entry.text))
+      || (agentWorking(run.meta) && activeRequest(orderedItems(session), matches))) return '';
+  session.requestingPictures = sendCardMessage(run.id, session, refreshPictures, ['chat.refresh-pictures', 'Walkthrough › Refresh screenshots'])
+    .finally(() => { session.requestingPictures = null; });
+  return session.requestingPictures;
+}
 
 // The deploy cards' Retry deploy, Dismiss and Don't ask: one POST each, then a poll so
 // the card, the done bar and the sidebar follow the new record.
@@ -6698,6 +6924,25 @@ async function chatAction(action, button) {
   if (action === 'offer-setup') { toggleOfferSetup(); return; }
   if (action === 'offer-close') { closeOffers(); return; }
   if (action === 'switch-model') { openChatSwitcher(); return; }
+  if (action === 'deploy-offer') {
+    const entry = session.data.settingChanges?.find(item => item.id === button.dataset.change);
+    if (!entry?.deployOffer) return;
+    try {
+      await decideDeployOffer(entry.deployOffer, button);
+      delete entry.deployOffer;
+      if (chatMounted(runId)) {
+        renderChat();
+        schedulePoll(0);
+        if (button.dataset.decision === 'skip') {
+          document.querySelector(`[data-change="${CSS.escape(entry.id)}"]`)?.closest('.chat-setting-change')
+            ?.querySelector('.chat-setting-edit')?.focus({ preventScroll: true });
+        }
+      }
+    } catch (error) {
+      showToast(error.message);
+    }
+    return;
+  }
   if (action === 'undo-setting') { undoChatSetting(runId, button); return; }
   if (action === 'undo-run-action') { undoRunControlAction(runId, button); return; }
   if (action === 'undo-automation') { undoAddedAutomation(runId, button); return; }
@@ -6917,11 +7162,12 @@ function wireChat(root, session) {
       if (section && draft) finishSlackLink(section, draft);
       return;
     }
-    // Escape anywhere else in the form cancels it, as the Cancel button does.
+    // Close the label choices before dismissing the whole draft.
     const askSection = event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && slackAskSection(event.target);
     if (askSection) {
       event.preventDefault();
-      askSection.querySelector('[data-chat-action="slack-ask-cancel"]')?.click();
+      const pencil = askSection.querySelector('[data-chat-action="slack-ask-edit-label"][aria-expanded="true"]');
+      (pencil || askSection.querySelector('[data-chat-action="slack-ask-cancel"]'))?.click();
     }
   });
   root.addEventListener('paste', event => {
@@ -6940,6 +7186,10 @@ function wireChat(root, session) {
     const draft = field && slackDraft(field.dataset.slackChannel);
     if (!draft) return;
     draft.channel = channelOf(field.value);
+    draft.editLabel = false;
+    if (draft.override) draft.override = null;
+    const matches = draft.routes?.filter(route => route.channel === draft.channel);
+    draft.route = matches?.length === 1 ? matches[0] : undefined;
     renderChat();
   });
   // The toolbar keeps the box's selection: a press never takes focus.
@@ -7000,13 +7250,21 @@ function wireChat(root, session) {
   const sideBox = sideChat.querySelector('.newconv-prompt');
   const disposeLinkMenu = bindChatLinkMenu(root, () => chatMounted(runId) ? mounted.run : run, revealInFinder);
   bindPromptComposer(prompt);
+  bindLogReview(prompt, () => {
+    const { meta } = mounted.run;
+    const setup = sessionSetup(session, mounted.run);
+    const account = session.data.agentAccount || meta.agentAccount || meta.claudeAccount;
+    const agent = chatAgentName(meta);
+    const model = sessionModelBadge(meta, session.data).text || agent;
+    return {
+      key: [mounted.runId, rescueExpectedOwner(meta), setup.agent, setup.model, account],
+      label: ['Chat', !model.startsWith(agent) && agent, model, meta.title || runId],
+    };
+  });
   bindPrivateReport(prompt);
   const disposeDictation = bindDictation(prompt, {
     owner: () => runId, changed: syncComposer,
-    projectName: () => {
-      const project = runProject(mounted.run);
-      return project.key === 'other' ? '' : project.label;
-    },
+    project: () => runProject(chatMounted(runId) ? mounted.run : run),
   });
   // bindDictation prepends the mic; plugin buttons go in front of it.
   const pluginActions = root.querySelector('.chat-plugin-actions');
@@ -7202,6 +7460,7 @@ function wireChat(root, session) {
         body: JSON.stringify({ editor: 'browser', path: htmlLink.dataset.chatHtml }),
       }).then(async response => {
         const result = await response.json();
+        if (!response.ok && await openMissingOnGithub(runId, htmlLink.dataset.chatHtml, null, () => chatMounted(runId))) return;
         if (!response.ok) throw new Error(result.error || 'Could not open the page');
         announce('Opened in your browser');
       }).catch(error => announce(error.message));
@@ -7348,9 +7607,7 @@ function wireChat(root, session) {
     const file = event.target.closest('[data-chat-file]');
     if (file) {
       event.preventDefault();
-      const [start, end] = (file.dataset.chatFileLines || '').split('-').map(Number);
-      openRunFile(runId, file.dataset.chatFile, start ? { start, end } : null);
-      revealDiffPanel('files');
+      openFileLink(runId, file.dataset.chatFile, linkLines(file), () => chatMounted(runId));
       return;
     }
     const action = event.target.closest('[data-chat-action]');

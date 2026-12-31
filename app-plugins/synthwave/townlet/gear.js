@@ -6,20 +6,24 @@ import { both, plate, TAU, TURN } from './neon.js';
 export function cassette(kit, label) {
   kit.box('tape', [1.15, 0.74, 0.16], [0, 0, 0], { round: 0.04 });
   kit.box('white', [1, 0.42, 0.03], [0, 0.24, 0.08]);
-  kit.box(label, [1, 0.13, 0.035], [0, 0.5, 0.082]);
-  kit.box(label, [1, 0.06, 0.035], [0, 0.26, 0.082]);
-  kit.box('dark', [0.6, 0.17, 0.05], [0, 0.35, 0.08]);
-  both(side => kit.post('white', [0.066, 0.03], [side * 0.18, 0.435, 0.13], { tilt: TURN, sides: 6, shade: 1.1 }));
+  kit.box(label, [1, 0.13, 0.035], [0, 0.5, 0.082], { glow: 0.36 });
+  kit.box(label, [1, 0.06, 0.035], [0, 0.26, 0.082], { glow: 0.36 });
+  kit.box('jet', [0.7, 0.2, 0.05], [0, 0.34, 0.08]);
+  both(side => {
+    kit.post('white', [0.08, 0.03], [side * 0.21, 0.44, 0.105], { tilt: TURN, sides: 8, glow: 0.4 });
+    kit.post('jet', [0.04, 0.01], [side * 0.21, 0.44, 0.135], { tilt: TURN, sides: 6 });
+  });
   plate(kit, 'tape', [[-0.38, 0], [0.38, 0], [0.32, 0.17], [-0.32, 0.17]], 0.05, [0, 0, 0.08], { shade: 1.3 });
 }
 
 /** The cone of a speaker, with a neon tube around it. */
 export function speaker(kit, radius, at, on, tint = 'pink') {
-  kit.group({ at }, () => {
-    kit.post('dark', [radius, 0.05], [0, 0, 0], { tilt: TURN, sides: 14 });
-    kit.ring(tint, [radius * 1.06, 0.13], [0, 0, 0.03], { tilt: TURN, sides: 14, lit: on && tint });
-    kit.ring('metal', [radius * 0.8, radius * 0.2], [0, 0, 0.06], { tilt: TURN, sides: 14 });
-    kit.post('metal', [radius * 0.3, 0.1, radius * 0.18], [0, 0, 0.05], { tilt: TURN, sides: 8 });
+  kit.group({ at, scale: radius, tilt: TURN }, () => {
+    kit.post('jet', [1, 0.1], [0, 0, 0], { sides: 14 });
+    kit.ring(tint, [1.06, 0.16], [0, 0.09, 0], { sides: 14, lit: on && tint });
+    kit.post('metal', [0.81, 0.12, 0.62], [0, 0.1, 0], { sides: 14 });
+    kit.post('dark', [0.64, 0.04], [0, 0.2, 0], { sides: 14 });
+    kit.post('chrome', [0.3, 0.12, 0.18], [0, 0.24, 0], { sides: 8 });
   });
 }
 

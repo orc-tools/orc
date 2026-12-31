@@ -387,8 +387,22 @@
   display: none;
 }
 
-.orch-role-fast[hidden] {
+.orch-role-fast[hidden],
+.orch-role-reset[hidden] {
   display: none;
+}
+
+/* Its room is always kept, so a reset coming or going moves nothing. */
+.orch-worker-rows .orch-role-identity {
+  position: relative;
+  padding-right: 40px;
+}
+
+.orch-role-reset {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
 }
 
 .orch-role-effort {
@@ -414,6 +428,12 @@
 .orch-effort-range .orch-effort-select::part(trigger) {
   padding-inline: 6px;
   gap: 4px;
+}
+
+/* The Orchestrator already has an effort. Only show a separate range
+   when the profile has a Reviewer that takes one. */
+.orch-lead-rows .orch-effort-range:has([disabled]) {
+  display: none;
 }
 
 .orch-effort-dash,
@@ -576,11 +596,14 @@
   .orch-preset, .orch-presets-add, .orch-presets-more, .orch-presets-act,
   .orch-preset-icon, .orch-preset-sleep-delete, .orch-model-select::part(trigger),
   .orch-effort-select::part(trigger), .orch-effort-select::part(option),
-  .orch-model-select::part(option), .orch-role-fast::part(button) {
+  .orch-model-select::part(option), .orch-role-fast::part(button), .orch-role-reset::part(button) {
     min-height: 44px;
   }
-  .orch-presets-more, .orch-role-fast::part(button) {
+  .orch-presets-more, .orch-role-fast::part(button), .orch-role-reset::part(button) {
     min-width: 44px;
+  }
+  .orch-worker-rows .orch-role-identity {
+    padding-right: 52px;
   }
   .orch-preset.is-renaming input, .orch-presets-share textarea {
     font-size: 16px;

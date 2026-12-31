@@ -69,10 +69,9 @@ MAX_BODY_LINES = 6
 # Said once so the default instructions and orc-pr-body-lint agree on its words.
 CODE_REVIEW_ONLY = "Code review only: there is nothing to test by hand"
 
-DEFAULT_PR_BODY_INSTRUCTIONS = f"""Write one plain-language description for Orc and GitHub. Start with a ## headline naming the outcome. In one sentence of up to {MAX_CONTEXT_WORDS} words, say who benefits, what changed and why it matters.
-Put any screenshots next, under ### Screenshots. Under ### How to try it, give {MIN_QA_STEPS}–{MAX_QA_STEPS} short numbered steps using everyday actions and expected results. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead.
-Keep limitations and risks visible after the steps, then checks and any essential setup or technical notes. When a step needs data that's hard to get, put the seed command or file in a collapsed <details> block beside that step. Use <details> nowhere else.
-Aim for about {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots and seed data. Omit implementation history and details already clear from the diff.
+DEFAULT_PR_BODY_INSTRUCTIONS = f"""Start with a ## headline describing what changed. Explain why it was needed in one sentence of up to {MAX_CONTEXT_WORDS} words.
+Under ### QA, give reviewers short steps to try the change on their own development host: usually {MIN_QA_STEPS}–{MAX_QA_STEPS}, and more when each one checks something different. When there is nothing to test by hand, write the single line "{CODE_REVIEW_ONLY}" instead.
+Aim for a body of about {MAX_BODY_LINES} lines, excluding headings, template scaffolding, checklists, screenshots, extra QA steps and a QA step's test data in a collapsed <details> block. Omit file-by-file descriptions and implementation history.
 When needed, give follow-ups, scope exclusions, risks or related fixes one visible line each. Separate distinct follow-up tasks with a semicolon."""
 
 

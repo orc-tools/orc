@@ -82,6 +82,7 @@
     var(--orbit-sky) 50% 0 / cover no-repeat fixed,
     var(--orbit-star-tile) 0 0 / 480px 480px fixed,
     var(--orbit-star-dust) 0 0 / 340px 340px fixed;
+  --orbit-map: var(--orbit-pattern); --orbit-map-blend: multiply;
   --orbit-home-plate: var(--orbit-engraving);
   --orbit-margin-plate: var(--orbit-engraving);
   /* A run's lamp: printed as an inked dot by day, lit by night. */
@@ -139,6 +140,11 @@
     --orbit-radius: 10px; --orc-radius-sm: 6px; --orc-radius-md: 10px;
     --orbit-pattern: radial-gradient(ellipse 70% 70% at 20% 0%, rgb(27 42 107 / .55), transparent 100%);
     --orbit-stars: var(--orbit-night-sky);
+    /* Fit the galaxy to the map pane, even beside a wide roster. */
+    --orbit-map:
+      var(--orbit-sky) 66% bottom / max(105%, 116cqh) auto no-repeat,
+      var(--orbit-star-tile), var(--orbit-star-dust), var(--orbit-pattern);
+    --orbit-map-blend: lighten;
     --orbit-home-plate: none;
     --orbit-margin-plate: var(--orbit-ring-front), var(--orbit-shade), var(--orbit-globe), var(--orbit-ring-back);
     --orbit-lamp-on: 0 0 6px color-mix(in srgb, currentColor 48%, transparent);
@@ -191,6 +197,10 @@
   --orbit-radius: 10px; --orc-radius-sm: 6px; --orc-radius-md: 10px;
   --orbit-pattern: radial-gradient(ellipse 70% 70% at 20% 0%, rgb(27 42 107 / .55), transparent 100%);
   --orbit-stars: var(--orbit-night-sky);
+  --orbit-map:
+    var(--orbit-sky) 66% bottom / max(105%, 116cqh) auto no-repeat,
+    var(--orbit-star-tile), var(--orbit-star-dust), var(--orbit-pattern);
+  --orbit-map-blend: lighten;
   --orbit-home-plate: none;
   --orbit-margin-plate: var(--orbit-ring-front), var(--orbit-shade), var(--orbit-globe), var(--orbit-ring-back);
   --orbit-lamp-on: 0 0 6px color-mix(in srgb, currentColor 48%, transparent);
@@ -452,9 +462,10 @@
   background: color-mix(in srgb, var(--accent) 86%, var(--heading));
 }
 
-/* The margin plates belong to the chat pane, not the window. A sidebar
-   resize or an open diff can leave too little sky for either of them. */
-:root[data-orbit] #empty::before, :root[data-orbit] .chat::after {
+/* Fit the planet to its pane, not the window. A sidebar resize or an
+   open diff can leave too little sky for it in Chat. */
+:root[data-orbit] #empty::before, :root[data-orbit] .chat::after,
+:root[data-orbit] [data-part="factory-stage"] .townlet::before {
   aspect-ratio: 500 / 332;
   background-image: var(--orbit-margin-plate); background-size: contain; background-repeat: no-repeat;
   pointer-events: none;
@@ -678,6 +689,45 @@
 /* The stars run down the window's right edge, which is where the Factory
    tab's roster stands, so it rises over them as well. */
 :root[data-orbit] .factory-roster { z-index: 1; }
+
+/* The solo launch leaves the top left corner free. A crew can have a
+   tower up there, so reserve some sky for the rings. When the camera
+   closes in on a pick, give the whole frame back to the stations. */
+:root[data-orbit] [data-part="factory-stage"]:has(~ .factory-roster .factory-agent) {
+  --orbit-headroom: min(19%, 20cqw); --orbit-plate-width: 44cqh;
+}
+:root[data-orbit] .factory-ticket[hidden] ~ .townlet {
+  grid-template-rows: var(--orbit-headroom, 0) minmax(0, 1fr); background: var(--bg);
+}
+:root[data-orbit] .factory-ticket[hidden] ~ .townlet::before {
+  content: ""; z-index: 2; grid-area: 1 / 1; align-self: start; position: relative;
+  left: -1%; top: -1.5cqh; width: min(68cqw, var(--orbit-plate-width, 57cqh));
+}
+/* Townlet paints an opaque sky. Blend in the stars or graph paper, below
+   the labels, and keep the centre of the map clear of the bright nebula. */
+:root[data-orbit] [data-part="factory-stage"] .townlet::after {
+  content: ""; z-index: 1; pointer-events: none;
+  position: absolute; inset: 0; background: var(--orbit-map); mix-blend-mode: var(--orbit-map-blend);
+  --orbit-clearance: radial-gradient(ellipse 51% 42% at 50% 53%, transparent 32%, black 94%);
+  -webkit-mask-image: var(--orbit-clearance);
+  mask-image: var(--orbit-clearance);
+}
+
+/* In a narrow pane a corner ticket can cover the station's name. Dock it
+   below the map and leave at least half the height for the camera. */
+:root[data-orbit] [data-part="factory-stage"] {
+  container-type: inline-size; display: flex; flex-direction: column;
+}
+@container (max-width: 880px) {
+  :root[data-orbit] [data-part="factory-stage"] > .townlet {
+    position: relative; order: -1; flex: 1; min-height: 0;
+  }
+  :root[data-orbit] [data-part="factory-stage"] > .factory-ticket {
+    position: static; flex: none; width: auto; max-height: 50%;
+    border: 0; border-radius: 0; box-shadow: none; background: var(--panel);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+}
 
 /* A click fires a thruster: sparks thrown out and a puff that spreads. */
 .orbit-spark {

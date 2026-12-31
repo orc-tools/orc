@@ -25,15 +25,17 @@ import {
   ASSET_ICONS, assetGroup, assetPathOnDisk, assetUrl, assetsTab,
   clipUrl, clockTime, hasAssets, hasStreamCatalog, loadRunDiffFiles,
   mediaUrl, onRunDiffFiles, recordAssetMove, runAssets, runDiffFiles,
-  resolveRunAsset,
+  notionText, resolveRunAsset,
 } from './assets-state.js';
+import { notionMarkdown } from './notion-markdown.js';
+import { outsideMarkdownHtml } from './user-markdown.js';
 export {
   ASSET_ICONS, assetPathOnDisk, clipUrl, clockTime, hasAssets,
   loadRunDiffFiles, mediaUrl, onRunDiffFiles, runDiffFiles,
 };
 
-const KIND_NAMES = { audio: 'Audio', video: 'Video', image: 'Image' };
-const GROUP_LABELS = { files: 'Changed files', pr: 'PR screenshots', mockups: 'Mockups', linked: 'Opened from chat' };
+const KIND_NAMES = { audio: 'Audio', video: 'Video', image: 'Image', notion: 'Notion' };
+const GROUP_LABELS = { files: 'Changed files', pr: 'PR screenshots', mockups: 'Mockups', notion: 'Notion docs', linked: 'Opened from chat' };
 const SEEK_STEP = 5;
 const FRAME_HOLD_DELAY_MS = 320;
 const FRAME_HOLD_INTERVAL_MS = 75;
@@ -492,6 +494,23 @@ function streamStageOverlayHtml(session) {
   </div>`;
 }
 
+// A Notion page as the run last left it. Notion does not let its own pages be
+// framed, so this draws the Markdown the agent wrote.
+function notionStageHtml(run, { doc }) {
+  if (!doc.preview) return '<p class="assets-doc-note">Orc has no copy of this page to preview.</p>';
+  const { text, failed } = notionText(run, doc);
+  if (text === null) {
+    return failed
+      ? '<p class="assets-doc-note" role="status">Couldn’t load the preview. <button type="button" class="assets-fullscreen" data-assets-action="retry-notion">Try again</button></p>'
+      : '<p class="assets-doc-note is-waiting" role="status">Loading preview…</p>';
+  }
+  const html = outsideMarkdownHtml(notionMarkdown(text), { newTab: true, refs: false, formatting: true, tableClass: 'assets-doc-table' });
+  return `<article class="md assets-doc" tabindex="0" aria-label="${esc(`${doc.title}, preview`)}">${html ?? `<pre>${esc(text)}</pre>`}</article>`;
+}
+
+const notionNote = doc => (!doc.preview ? 'Notion'
+  : doc.partial ? 'Preview from this run. Some of its later edits are missing.' : 'Preview as this run left it');
+
 function stageHtml(asset, runId, streamState) {
   if (!asset) {
     const hostLabel = streamState?.host ? ` from ${streamState.host}` : '';
@@ -501,6 +520,7 @@ function stageHtml(asset, runId, streamState) {
     </div>`;
   }
   if (asset.isLiveStream) return streamStageOverlayHtml(asset.streamSession);
+  if (asset.media === 'notion') return notionStageHtml(assetsTab.run, asset);
   const name = esc(asset.path.split('/').pop());
   const pictures = stagePictures(asset, runId);
   if (isImagePair(asset)) {
@@ -533,7 +553,7 @@ function assetMatchesFilter(asset, query, category, targets) {
     }
   }
   if (!query) return true;
-  const hay = `${asset.flow || ''} ${asset.path}`.toLowerCase();
+  const hay = `${asset.flow || ''} ${asset.doc?.title || ''} ${asset.path}`.toLowerCase();
   return hay.includes(query);
 }
 
@@ -593,6 +613,10 @@ function recordedAssetRowHtml(asset, selected, runId, playing) {
     const pairLabel = asset.before ? 'Before / After' : 'After';
     meta = [asset.media === 'video' ? KIND_NAMES.video : '', resTag, pairLabel, Number.isFinite(seconds) ? clockTime(seconds) : ''].filter(Boolean).join(' · ');
     title = asset.before ? `${asset.before.path} → ${asset.after.path}` : asset.after.path;
+  } else if (asset.media === 'notion') {
+    name = title = [asset.doc.icon, asset.doc.title].filter(Boolean).join(' ');
+    folder = '';
+    meta = KIND_NAMES.notion;
   } else {
     name = asset.path.split('/').pop();
     folder = asset.path.slice(0, -name.length).replace(/\/$/, '');
@@ -675,7 +699,7 @@ function listHtml(assets, selected, run, playing, streamState) {
     streamState?.available && (visibleTargets.length > 0 || (streamState.loading && !streamState.targets.length)),
   );
   if (!showStreamSection) {
-    const showGroups = assets.some(asset => asset.prShot);
+    const showGroups = assets.some(asset => asset.prShot || asset.media === 'notion');
     let lastGroup = null;
     const rows = assets.map(asset => {
       const group = assetGroup(asset);
@@ -701,7 +725,7 @@ function listHtml(assets, selected, run, playing, streamState) {
   const changed = targets.filter(target => target.changed === true);
   const other = targets.filter(target => target.changed !== true && target.id !== active);
   const filteredAssets = assets.filter(asset => {
-    if (asset.isLiveStream && changed.some(target => target.id === active)) return false;
+    if (asset.media === 'notion' || (asset.isLiveStream && changed.some(target => target.id === active))) return false;
     return assetMatchesFilter(asset, query, category, streamState.targets);
   });
   const parts = [];
@@ -726,9 +750,15 @@ function listHtml(assets, selected, run, playing, streamState) {
     heading('Live &amp; recorded');
     for (const asset of filteredAssets) parts.push(recordedAssetRowHtml(asset, selected, runId, playing));
   }
+  const notion = category === 'all'
+    ? assets.filter(asset => asset.media === 'notion' && assetMatchesFilter(asset, query, category, streamState.targets)) : [];
+  if (notion.length) {
+    heading(GROUP_LABELS.notion);
+    for (const asset of notion) parts.push(recordedAssetRowHtml(asset, selected, runId, playing));
+  }
   if (streamState.loading && !streamState.targets.length) {
     heading('Stream from checkout');
-    parts.push('<li class="assets-list-empty" role="status">Loading stream catalog…</li>');
+    parts.push('<li class="assets-list-empty is-waiting" role="status">Loading stream catalog…</li>');
   } else if (other.length) {
     heading('Stream from checkout', changed.length ? '' : fpsBtn);
     for (const target of other) parts.push(checkoutRowHtml(target, streamState));
@@ -992,14 +1022,14 @@ function renderAssets() {
   const catalogAvailable = Boolean(streamState?.available || hasStreamCatalog(run));
 
   if (!assets.length && !catalogAvailable) {
-    body.innerHTML = '<p class="run-diff-note" role="status">No images, audio or video in this run.</p>';
+    body.innerHTML = '<p class="run-diff-note" role="status">No images, audio, video or Notion docs in this run.</p>';
     body.append(review.root);
     return;
   }
 
   if (!assets.length && catalogAvailable) {
     if (!streamState?.loaded && !streamState?.error) {
-      body.innerHTML = '<p class="assets-empty-note" role="status">Loading stream catalog…</p>';
+      body.innerHTML = '<p class="assets-empty-note is-waiting" role="status">Loading stream catalog…</p>';
       return;
     }
     const { visible: visibleTargets, hiddenCount } = checkoutTargetsForState(streamState);
@@ -1079,14 +1109,22 @@ function renderAssets() {
       ? ((live ? playing.media : null) || nativeFsVideo)
       : (selected?.media === 'audio' && live ? playing.media : null));
 
-  const stageKey = selected
+  const notion = selected?.media === 'notion' ? selected.doc : null;
+  const notionCopy = notion?.preview ? notionText(run, notion) : null;
+  const stageKey = notion
+    ? `${selected.path}:${notion.preview}:${notionCopy?.failed}:${notionCopy?.text ?? ''}`
+    : selected
     ? `${selected.path}:${selected.isLiveStream ? `${selected.streamSession.state}:${livePlayerEntry?.hasFrame ? 'video' : 'card'}` : (media ? 'live' : 'idle')}:${selected.built?.path || ''}:${selected.before?.path || ''}`
     : `empty:${streamState?.host || ''}:${streamState?.fps || ''}`;
 
   if (stage.dataset.key !== stageKey || (media && !stage.contains(media))) {
     stage.dataset.key = stageKey;
     stage.dataset.kind = !selected ? 'video' : (pair ? 'pair' : selected.media);
+    // An edit to the page on screen keeps the reader's place.
+    const scroll = notion && stage.dataset.shown === selected.path ? stage.querySelector('.assets-doc')?.scrollTop : 0;
     stage.innerHTML = stageHtml(selected, run.id, streamState);
+    stage.dataset.shown = selected?.path || '';
+    if (scroll) stage.querySelector('.assets-doc')?.scrollTo(0, scroll);
     if (selected && selected.media === 'image' && !pair) {
       const zoom = stage.querySelector('.assets-zoom');
       const img = zoom?.querySelector('img');
@@ -1140,7 +1178,12 @@ function renderAssets() {
   const clipSelected = Boolean(selected && isClip(selected));
 
   const imageMeta = body.querySelector('.assets-image-meta');
-  imageMeta.hidden = !isImage;
+  imageMeta.hidden = !isImage && !notion;
+  imageMeta.querySelector('[data-zoom]').hidden = !isImage;
+  if (notion) {
+    body.querySelector('.assets-index').textContent = `${index + 1} / ${assets.length}`;
+    body.querySelector('.assets-pin-images').replaceChildren();
+  }
   if (isImage) {
     body.querySelector('.assets-index').textContent = `${index + 1} / ${assets.length}`;
     const imagePins = body.querySelector('.assets-pin-images');
@@ -1152,6 +1195,7 @@ function renderAssets() {
 
   const toggle = body.querySelector('.assets-toggle');
   const running = live && !playing.paused;
+  toggle.hidden = Boolean(notion);
   toggle.disabled = !clipSelected || (selected?.isLiveStream && selected.streamSession?.state === 'starting');
   toggle.innerHTML = running ? ASSET_ICONS.pause : ASSET_ICONS.play;
   toggle.setAttribute('aria-label', running ? 'Pause' : 'Play');
@@ -1194,6 +1238,7 @@ function renderAssets() {
   const nowPath = body.querySelector('.assets-now-path');
   const open = body.querySelector('.assets-now-open');
   const stopBtn = body.querySelector('.assets-now-stop');
+  nowPath.classList.toggle('chat-mono', !notion);
 
   if (!selected) {
     nowName.textContent = 'No stream active';
@@ -1208,6 +1253,13 @@ function renderAssets() {
     open.hidden = true;
     open.removeAttribute('href');
     stopBtn.hidden = false;
+  } else if (notion) {
+    nowName.textContent = notion.title;
+    nowPath.textContent = notionNote(notion);
+    open.textContent = 'Open in Notion';
+    open.hidden = false;
+    open.href = notion.url;
+    stopBtn.hidden = true;
   } else {
     const name = selected.prShot ? selected.flow : selected.path.split('/').pop();
     nowName.textContent = name;
@@ -1217,6 +1269,7 @@ function renderAssets() {
       : selected.sourceRun ? `Run ${selected.sourceRun}: ${selected.path}`
       : selected.mockup ? `Mockup: ${selected.path}`
       : selected.runFolder ? `Run folder: ${selected.path}` : selected.path;
+    open.textContent = 'Open mockup';
     open.hidden = !selected.page;
     if (selected.page) open.href = fileUrl(selected.page.run, selected.page.path);
     else open.removeAttribute('href');
@@ -2244,6 +2297,12 @@ window.addEventListener('orc-plugins-changed', () => {
     const actionBtn = event.target.closest('[data-assets-action]');
     const action = actionBtn?.dataset.assetsAction;
     if (!action) return;
+    if (action === 'retry-notion') {
+      notionText(assetsTab.run, selectedAsset(combinedAssets(assetsTab.run)).doc, { retry: true });
+      renderAssets();
+      view.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'toggle' || event.target.matches('.assets-fs-stage video')) toggleAsset();
     else if (action === 'prev') stepAsset(-1);
     else if (action === 'next') stepAsset(1);
@@ -2320,6 +2379,8 @@ window.addEventListener('orc-plugins-changed', () => {
   });
   view.addEventListener('keydown', event => {
     if (!assetsTab.run || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    // The page's own text scrolls with the arrow keys.
+    if (event.target.closest('.assets-doc') && event.key !== '[' && event.key !== ']') return;
     if (event.target.closest('.assets-filter-input, .assets-review, [data-inspect-target], [data-pin-image]')) return;
     const assets = combinedAssets(assetsTab.run);
     if (!assets.length) return;

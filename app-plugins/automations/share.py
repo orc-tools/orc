@@ -76,7 +76,7 @@ STEPS = {
     "notion": {"under": "page", "title": WORDS, "parts": PARTS}}
 # "" is a link in a Slack message, which does nothing else.
 BUTTONS = {
-    "": {"url": "link"}, "result": {}, "link": {"url": "link"}, "later": {"wait": PLAIN}, "copy": TEXT,
+    "": {"url": "link"}, "result": {}, "link": {"url": "link"}, "later": {"wait": PLAIN}, "copy": TEXT, "terminal": {"command": WORDS},
     "run": {**TEXT, "project": "project"}, "compose": {**TEXT, "project": "project"}, "automation": {"automation": "automation"},
     "on": {"automations": ["automation"], "until": PLAIN}, "header": {"channel": "channel", "pattern": WORDS}}
 # What somebody needs signed in for each kind to work.

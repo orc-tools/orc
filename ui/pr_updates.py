@@ -315,17 +315,38 @@ def note(run_dir, kind, url=None, now=None, push=None):
         return card
 
 
+def note_round(run_dir, url, commit, action, *, unposted_before, unposted, post_replies=False,
+               already=False, reviewer=None, review_error=None):
+    """Add the card for a review round that reached the PR, from the round's
+    button (ui/serve.py) or from chat (bin/orc-pr): its commit, the replies it
+    posted, those still waiting, and whether the review bot was asked."""
+    push = {"commit": str(commit or "")[:7], "already": already,
+            "replies": max(0, unposted_before - unposted) if post_replies else 0,
+            "repliesLeft": unposted if action != "pr-replies" else 0,
+            "reviewer": reviewer, "reviewError": review_error}
+    return note(run_dir, "replies-posted" if action == "pr-replies" else "pushed", url, push=push)
+
+
+def note_plain_push(run_dir, url, commit):
+    """Clear the PR's failed pushes after a push with no review round. A push
+    with none to clear leaves no card, as before."""
+    if any(card["kind"] == "push-failed" and key_for_url(card["url"]) == key_for_url(url) for card in view(run_dir)):
+        note(run_dir, "pushed", url, push={"commit": commit[:7]})
+
+
 def github_alert(run_dir, pr_url, kind, message, url, key, event_at=None, bot=None, risk=None):
+    """Return whether this delivery added a new card, even across retries."""
     with _editing(run_dir) as data:
         items = data.get("items") or []
         if any(item.get("id") == key for item in items):
-            return
+            return False
         now = _now()
         card = {"id": key, "kind": kind, "message": message, "prUrl": pr_url, "url": url,
                 "at": event_at or now, "number": int(pr_url.rsplit("/", 1)[1])}
         if bot:
             card.update(who=bot, bot=True, risk=risk)
         _save_updates(run_dir, data, items, [card], now)
+        return True
 
 
 def acknowledge(run_dir):

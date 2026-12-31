@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Iterable, NamedTuple
 
 from run_lifecycle import SHIP_GATE_PHASES
 import github_cli
@@ -50,6 +50,14 @@ REPO_IMAGE_RE = re.compile(
     r"https://github\.com/([\w.-]+/[\w.-]+)/(?:blob|raw)/((?:[\w.@+~-]|%20|/)+\.(?:png|jpe?g|gif|webp))"
     r"(?:\?raw=(?:true|1))?", re.I)
 ASSET_MAX_BYTES = 20 * 1024 * 1024
+# What every response carrying one of these pictures is served with.
+ASSET_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": "inline",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "private, max-age=86400",
+}
 ALLOWED_ASSET_TYPES = {
     "image/png": "image/png",
     "image/jpeg": "image/jpeg",
@@ -72,11 +80,11 @@ _reading: dict[str, Future] = {}
 _lock = threading.Lock()
 
 
-def recent_detail(url):
+def recent_detail(url, max_age=FULL_READ_SECONDS):
     """The panel's recent read, without fetching GitHub on a run scan or save."""
     with _lock:
         hit = _cache.get(url)
-        if hit and time.time() - hit[0] < FULL_READ_SECONDS:
+        if hit and time.time() - hit[0] < max_age:
             return hit[1]
     return None
 
@@ -201,6 +209,18 @@ def _login(actor: Any) -> str | None:
     return actor.get("login") if isinstance(actor, dict) else None
 
 
+# A job GitHub skips before working its name out keeps the workflow file's
+# expression as its name, with or without the braces.
+UNRESOLVED_NAME_RE = re.compile(r"\$\{\{|\b(?:github|matrix|needs|inputs)\.[\w.-]+\s*(?:[!=]=|&&|\|\|)")
+
+
+def check_name(name: str | None, workflow: str | None) -> str:
+    """What to call a check: its workflow's name when its own was never filled in."""
+    if name and not UNRESOLVED_NAME_RE.search(name):
+        return name
+    return workflow or "Check"
+
+
 def _check(item: dict[str, Any]) -> dict[str, Any]:
     # CheckRun reports status + conclusion; a legacy StatusContext reports state
     if item.get("__typename") == "StatusContext":
@@ -217,7 +237,7 @@ def _check(item: dict[str, Any]) -> dict[str, Any]:
         outcome = "skipped"
     else:
         outcome = "fail"
-    return {"name": item.get("name") or item.get("workflowName") or "Check",
+    return {"name": check_name(item.get("name"), item.get("workflowName")),
             "outcome": outcome, "url": safe_web_url(item.get("detailsUrl"))}
 
 
@@ -662,6 +682,17 @@ def run_review_posts(urls: list[str], posts: dict[str, Any]) -> list[dict[str, A
                 item["by"] = post["by"]
             result.append(item)
     return result
+
+
+def review_ask_state(open_urls: Iterable[str], posts: list[dict[str, Any]] | None) -> str | None:
+    """How far the Slack review asks for a run's open PRs have got: "waiting"
+    until someone reacts to one, then "picked-up". None when none is posted, so
+    a post about a PR that already merged says nothing about the others."""
+    keys = {key_for_url(url) for url in open_urls if isinstance(url, str)}
+    states = {post["state"] for post in posts or [] if key_for_url(post["prUrl"]) in keys}
+    if not states:
+        return None
+    return "waiting" if states == {"waiting"} else "picked-up"
 
 
 def review_pr_key(meta: dict[str, Any]) -> str | None:

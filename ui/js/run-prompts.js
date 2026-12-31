@@ -83,7 +83,7 @@ function openPicture(run, items, at) {
   afterGoingTo(run.id, () => window.postMessage({ type: 'orc-lightbox', items, i: at }, location.origin));
 }
 
-// With several builds ready, their pop-ups lead to Ready to ship, where they
+// With several builds ready, their pop-ups lead to Waiting on you, where they
 // can all be looked through. review-prompts.js counts the ones on screen.
 let readyCount = 0;
 export const countReady = count => { readyCount = count; };
@@ -182,10 +182,11 @@ export function carryNote({ gate, slot, run }) {
   saveSessionDraft(planDraftKey(run.id), { ...draft, message: planDraftJoin(draft?.message, text) });
   forgetNote(slot);
 }
-const noteWords = ({ note }) => (note?.isConnected ? note.innerText : note?.textContent || '').trim();
+export const noteWords = ({ note }) => (note?.isConnected ? note.innerText : note?.textContent || '').trim();
 
-function noteBox(shown, placeholder, redraw) {
+export function noteBox(shown, redraw, submit) {
   if (shown.note) return shown.note;
+  const placeholder = 'What should change?';
   const box = shown.note = document.createElement('div');
   box.className = 'toast-message toast-note';
   box.contentEditable = 'plaintext-only';
@@ -204,7 +205,7 @@ function noteBox(shown, placeholder, redraw) {
   box.addEventListener('keydown', event => {
     if (!submitKey(event) || event.shiftKey) return;
     event.preventDefault();
-    if (noteWords(shown)) box.closest('.toast').querySelector('.toast-action').click();
+    if (!event.repeat && noteWords(shown)) submit(box);
   });
   return box;
 }
@@ -214,7 +215,7 @@ function planPopup(shown, redraw) {
   const read = { label: 'Read it', open: runHash(run) };
   const says = { title: `Plan ready: ${titleOf(run)}`, content: facts.content, detail: facts.first };
   if (facts.readOnly) return { ...says, actions: [read] };
-  const field = noteBox(shown, 'What should change?', redraw);
+  const field = noteBox(shown, redraw, box => box.closest('.toast').querySelector('.toast-action').click());
   const words = noteWords(shown);
   // A flip here shows until the facts are read again, which includes it.
   const on = facts.flipped ?? planShipOn({ found: facts.ship });

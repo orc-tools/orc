@@ -28,7 +28,7 @@ LOG_ROUTE = ROUTE + "/log"
 DEPLOY_ROUTE = ROUTE + "/deploy"
 FIRST_ROUTE = ROUTE + "/first-deploy"
 HANDOVER_ROUTE = ROUTE + "/handover"
-ACTIONS = ("connect", "resume", "disconnect", "refresh", "choose-account", "deploy-after-merge", "save-client")
+ACTIONS = ("connect", "connect-vaults", "resume", "disconnect", "refresh", "choose-account", "deploy-after-merge", "save-client")
 SCAN_SECONDS = 10 * 60
 # Opening the card reads the account again when the last read is this old.
 CARD_SCAN_SECONDS = 60
@@ -305,6 +305,8 @@ class Service:
                 handler.json_error(400, "Send a JSON object.", False)
             elif self._pretend():
                 handler.json_error(409, "Use Cloudflare from Orc itself, not from a preview.", False)
+            elif path == ROUTE and data.get('action') == 'connect-vaults' and not self.context.get('vault_cloud', lambda: False)():
+                handler.json_error(403, 'Cloud vaults are unavailable on this computer.', False)
             elif path == FIRST_ROUTE:
                 if (not self._live() or not self.context.get("owns_native_app")
                         or not self.context["project_owner_request"](handler)):
@@ -346,12 +348,15 @@ class Service:
                 raise cloudflare_link.CloudflareError("This Orc stays off the network.")
             link.resume()
             self.scan()
-        elif action == "connect":
+        elif action in ("connect", "connect-vaults"):
             if port != cloudflare_link.PORT:
                 raise cloudflare_link.CloudflareError("Cloudflare signs in only to Orc on port %d." % cloudflare_link.PORT)
             if not self._live():
                 raise cloudflare_link.CloudflareError("This Orc stays off the network.")
-            extra["signInUrl"] = link.start()
+            scopes = cloudflare_link.SCOPES
+            if action == "connect-vaults":
+                scopes += (cloudflare_link.VAULT_SCOPE,)
+            extra["signInUrl"] = link.start(scopes)
         elif action == "disconnect":
             if not link.disconnect():
                 extra["warning"] = "Orc forgot the sign-in, but could not reach Cloudflare to end it there."

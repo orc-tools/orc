@@ -1,3 +1,4 @@
+import { openImageMenu } from './image-menu.js';
 import { comparePictures } from './picture-changes.js';
 import { longPage, WIDE_RATIO } from './picture-pairs.js';
 import { reducedMotion } from './motion.js';
@@ -36,6 +37,34 @@ export function chooseSlider(on) {
 export const SLIDER_BUTTON = `<button type="button" class="slide-compare" aria-pressed="false" hidden
   title="Drag a line between Before and After.">Slider</button>`;
 
+// A mouse drags the small copies along. Touch and trackpads scroll them already.
+// Only a press on a copy counts, so the scrollbar keeps its own drag.
+function dragToScroll(nav) {
+  let drag = null;
+  nav.addEventListener('pointerdown', event => {
+    drag = null;
+    if (event.pointerType !== 'mouse' || event.button !== 0 || event.ctrlKey || !event.target.closest('button')) return;
+    drag = { x: event.clientX, left: nav.scrollLeft, moved: false };
+  });
+  nav.addEventListener('pointermove', event => {
+    if (!drag || !(event.buttons & 1)) return;
+    const dx = event.clientX - drag.x;
+    if (!drag.moved) {
+      if (Math.abs(dx) <= 4 || nav.scrollWidth <= nav.clientWidth) return;
+      drag.moved = true;
+      nav.setPointerCapture(event.pointerId);
+      nav.dataset.dragging = '';
+    }
+    nav.scrollLeft = drag.left - dx;
+  });
+  nav.addEventListener('lostpointercapture', () => { delete nav.dataset.dragging; });
+  // The click that ends a drag picks nothing. One from the keyboard has no detail.
+  nav.addEventListener('click', event => {
+    if (drag?.moved && event.detail) event.stopPropagation();
+    drag = null;
+  }, true);
+}
+
 // A bar for each picture, or a small copy of it when `sources` has them.
 // Returns what marks the one on show.
 export function slideSteps(nav, titles, sources) {
@@ -56,6 +85,7 @@ export function slideSteps(nav, titles, sources) {
     }
     return button;
   }));
+  if (sources) dragToScroll(nav);
   let current;
   // Move only the strip: scrollIntoView would move the page under the card, or
   // pan it above a phone keyboard.
@@ -152,6 +182,16 @@ export function mountSlide(host, { before, after, label, says = [], rest, animat
   frame.onpointerup = event => {
     if (frame.hasPointerCapture(event.pointerId)) move(event);
   };
+  range.onkeydown = event => {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event);
+  };
+  frame.oncontextmenu = showMenu;
+  function showMenu(event) {
+    if (!drawn || items.length !== 2 || pointing) return;
+    const img = event.target === range ? items[1].img : event.target.closest('img');
+    if (!img) return;
+    openImageMenu(event, img, range.disabled ? null : range, { before, after });
+  }
   range.oninput = () => { stop(); set(range.valueAsNumber); };
 
   function arrange() {
@@ -200,7 +240,13 @@ export function mountSlide(host, { before, after, label, says = [], rest, animat
   const resize = new ResizeObserver(layout);
   async function draw() {
     await Promise.all(items.map(async ({ img }) => {
-      try { await img.decode(); } catch { /* A broken side leaves the other usable. */ }
+      try {
+        await img.decode();
+      } catch {
+        // Moving a slide through Chat's template can interrupt decoding
+        // while the image is still loading. Wait for the actual result.
+        if (!img.complete) await new Promise(resolve => { img.onload = img.onerror = resolve; });
+      }
     }));
     if (destroyed) return false;
     for (const item of [...items]) {

@@ -1,9 +1,9 @@
 /* Background work and the Swarm board. The first worker count and its
    space above the reply box are part of Chat's initial layout in chat.css. */
 .run-banner [hidden], .run-banner[hidden] { display: none; }
-.run-banner > :not([hidden]) ~ .run-banner-swarm { border-top: 1px solid var(--border); }
+.run-banner > :not([hidden]) ~ :is(.run-banner-wait, .run-banner-swarm) { border-top: 1px solid var(--border); }
 .run-banner-tasks-waiting { padding-top: 0; }
-.run-banner > [hidden] + [hidden] + .run-banner-tasks-waiting { padding-top: 8px; }
+.run-banner > [hidden] + [hidden] + [hidden] + .run-banner-tasks-waiting { padding-top: 8px; }
 .run-banner svg { flex: none; }
 .run-banner a { color: var(--heading); text-decoration: none; }
 .run-banner a:hover, .run-banner-row:is(a):hover .run-banner-name { color: var(--accent-text); }

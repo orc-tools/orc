@@ -58,8 +58,10 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
       field.setAttribute('aria-expanded', 'false');
     });
   };
-  const render = (nextItems, keepActive = false) => updateList(() => {
-    const kept = active;
+  const render = nextItems => updateList(() => {
+    // GitHub becoming available can refresh the folders as well as append
+    // repos. Keep the selected folder, even if its position changed.
+    const selected = items[active]?.path;
     items = nextItems;
     list.replaceChildren(...items.map(({ path, repo }, i) => {
       const option = document.createElement('li');
@@ -81,7 +83,7 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
     }));
     list.hidden = !items.length;
     field.setAttribute('aria-expanded', String(Boolean(items.length)));
-    setActive(keepActive ? kept : -1);
+    setActive(selected ? items.findIndex(item => item.path === selected) : -1);
   });
   const fill = ({ path, repo }, { descend = false } = {}) => {
     if (repo) {
@@ -102,6 +104,7 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
     return [];
   };
   const suggest = async () => {
+    clearTimeout(timer);
     const prefix = orcInput.value;
     const mine = ++request;
     if (!field.matches(':focus') || !enabled()) return close();
@@ -120,7 +123,7 @@ export function attachPathComplete(orcInput, { after = orcInput, repos = null, o
         if (!paths.length) repos.empty?.(name);
         return;
       }
-      render([...paths, ...found.map(repo => ({ repo }))], true);
+      render([...paths, ...found.map(repo => ({ repo }))]);
       return;
     }
     const found = await folders(prefix);

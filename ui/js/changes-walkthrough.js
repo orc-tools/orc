@@ -9,7 +9,8 @@ import { mediaKind } from './chat-timeline.js';
 import { SLIDER_BUTTON, chooseSlider, mountSlide, sliderChosen, slideSteps } from './picture-slide.js';
 import { enlargeSidePanel } from './panel-navigation.js';
 import { prPanelSheet } from './pr-panel-state.js';
-import { mediaSource, outdated, slidePicture, walkthroughCount, walkthroughSlides } from './qa-launch.js';
+import { bindStalePictures, STALE_PICTURES, staleReason } from './walkthrough-stale.js';
+import { mediaSource, slidePicture, walkthroughCount, walkthroughSlides } from './qa-launch.js';
 
 // The tallest picture beside Chat, and the least one enlarged gets.
 const TALLEST = 340, LEAST = 240;
@@ -30,7 +31,7 @@ export function walkthroughPictures(run, data) {
     return {
       label: slidePicture(slide), title, name: pair?.new ? 'New' : pair ? 'After' : slide.label,
       before: pair?.before ? mediaSource(run, pair.before) : null, after: mediaSource(run, pair ? pair.after : file),
-      says: says(title, pair), stale: Boolean(pair && outdated(run, pair)),
+      says: says(title, pair), stale: staleReason(run, pair),
     };
   });
 }
@@ -41,7 +42,7 @@ function savedPictures(run, failed) {
   const { key, shots, promise } = runShotManifest(run);
   const saved = run.files.filter(({ path }) => path.startsWith('shots/after/') && mediaKind(path) === 'image').map(({ path }) => path);
   if (!key || !saved.length) return null;
-  const picture = (title, after, before) => ({ label: after, title, name: 'After', says: [], stale: false,
+  const picture = (title, after, before) => ({ label: after, title, name: 'After', says: [], stale: '',
     before: before ? versionedFileUrl(run.id, before) : null, after: versionedFileUrl(run.id, after) });
   if (shots.length) {
     return shots.filter(shot => saved.includes(shot.afterPath))
@@ -99,11 +100,12 @@ export function mountWalkthrough(run, view, last) {
     ? `<button type="button" class="changes-tour-retry" data-retry-tour title="Couldn’t load the walkthrough">${RETRY}Retry</button>`
     : `<button type="button" class="changes-tour-full" ${state === 'ready' ? `data-walkthrough="${esc(run.id)}" aria-haspopup="dialog"` : 'disabled'} aria-label="Full screen">${FULL}<span>Full screen</span></button>`;
   const heading = chat ? '<div class="changes-tour-say" aria-live="polite"><h3></h3> <span></span></div>' : '<h3 aria-live="polite"></h3>';
-  const node = section(run, `<header>${heading}<span class="tour-stale" hidden>Outdated</span>${SLIDER_BUTTON}${more}
+  const node = section(run, `<header>${heading}${STALE_PICTURES}${SLIDER_BUTTON}${more}
       ${chat ? '' : `<button type="button" class="changes-tour-grow" aria-label="Enlarge" title="Show the pictures over Chat">${GROW}<span>Enlarge</span></button>`}</header>
     <div class="changes-tour-stage"></div>
     <nav aria-label="Pictures"></nav>`, chat ? 'What changed' : undefined);
   const get = selector => node.querySelector(selector);
+  const warning = bindStalePictures(node, run.id);
   const stage = get('.changes-tour-stage'), toggle = get('.slide-compare'), nav = get('nav');
   const full = get('.changes-tour-full'), grow = get('.changes-tour-grow');
   const mark = slideSteps(nav, pictures.map(({ title }) => title), pictures.map(({ after }) => after));
@@ -138,7 +140,7 @@ export function mountWalkthrough(run, view, last) {
     const { title, label, name, before, after, says, stale } = pictures[at];
     get('h3').textContent = chat ? sentence(title) : title;
     if (chat) get('.changes-tour-say > span').textContent = says[1] || '';
-    get('.tour-stale').hidden = !stale;
+    warning.show(stale);
     toggle.hidden = !before;
     if (full) full.dataset.walkthroughPicture = label;
     const following = pictures[at + 1];
@@ -158,13 +160,18 @@ export function mountWalkthrough(run, view, last) {
     if (following?.before) new Image().src = following.before;
   }
 
+  function choose(at) {
+    chosen = true;
+    show(at);
+  }
+
   node.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (button === toggle) {
       chooseSlider(!comparing);
       compare(!comparing);
     } else if (grow && button === grow) enlargeSidePanel(true);
-    else if (button?.dataset.goto) show(Number(button.dataset.goto));
+    else if (button?.dataset.goto) choose(Number(button.dataset.goto));
     else if (state === 'ready' && event.target.closest('.picture-slide:not(.split) .slide-media')) {
       if (chat || prPanelSheet?.matches) return full?.click();
       // Back to Chat returns focus to what had it.
@@ -188,8 +195,14 @@ export function mountWalkthrough(run, view, last) {
   const find = label => pictures.findIndex(picture => picture.label === label);
   // The summary can name a picture differently from the run's own list.
   const same = pictures.findIndex(({ after }) => after === last?.source);
+  const kept = find(last?.picture) < 0 ? same : find(last.picture);
+  // Whether the reader picked what shows. Chat opens on a comparison, and only
+  // a picture they picked keeps one with no Before in its place.
+  let chosen = kept >= 0 && Boolean(last.chosen);
+  const start = !chat || chosen || pictures[kept]?.before ? kept : pictures.findIndex(({ before }) => before);
   return {
     node,
+    get chosen() { return chosen; },
     get picture() { return pictures[index].label; },
     get source() { return pictures[index].after; },
     get height() { return sized ? stage.offsetHeight : 0; },
@@ -197,17 +210,18 @@ export function mountWalkthrough(run, view, last) {
     follow(label, on) {
       if (on !== comparing) compare(on);
       const at = find(label);
-      if (at >= 0) show(at);
+      if (at >= 0) choose(at);
     },
-    ready: show(Math.max(0, find(last?.picture) < 0 ? same : find(last.picture))),
+    ready: show(Math.max(0, start)),
     // `held` had focus in the card this one replaced. Focus goes to the same
     // control here, or to the nearest one that shows.
     takeFocus(held) {
-      const part = ['.slide-compare', '.changes-tour-grow', '[data-goto]', 'input'].find(selector => held.matches(selector));
+      const part = ['.tour-stale', '.tour-refresh', '.slide-compare', '.changes-tour-grow', '[data-goto]', 'input'].find(selector => held.matches(selector));
       const target = node.contains(held) ? held : part && get(part === '[data-goto]' ? '[data-goto][aria-current="true"]' : part);
       (shows(target) ? target : [grow, full].find(shows))?.focus({ preventScroll: true });
     },
     destroy() {
+      warning.destroy();
       slide?.destroy();
       slide = null;
       resize.disconnect();

@@ -88,11 +88,11 @@ export function loadStyle(href, { retryOnError = false } = {}) {
   return promise;
 }
 
-export function loadStyles(hrefs) {
+export function loadStyles(hrefs, options) {
   const list = Array.isArray(hrefs) ? hrefs : [hrefs];
   if (!list.length) return Promise.resolve();
   if (list.every(isStyleLoaded)) return Promise.resolve();
-  return Promise.all(list.map(loadStyle));
+  return Promise.all(list.map(href => loadStyle(href, options)));
 }
 
 // Puts another build's sheets in place of the page's own, without a reload:

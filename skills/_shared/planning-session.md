@@ -64,9 +64,10 @@ with four differences from Clarification:
    prerequisites are already settled. A question whose wording depends on an
    unanswered question waits for the next round. There is no cap of four.
 2. **Every question is answerable outside its options.** Every `single` or
-   `multi` question sets `other: true`; the form sets `notes: true`; the
-   recommended option comes first and is marked `recommended: true`, with a
-   one-line reason in its `description`. Other options carry a label only.
+   `multi` question sets `other: true`; the form sets `notes: true`. Label
+   each option by what happens if the user picks it. Put the recommendation
+   first with `recommended: true`. Its `description` gives the benefit and
+   any downside in one line. Other options carry a label only.
 3. **Plain send.** The page posts the serialized answers to the session; there
    is no review envelope or digest-bound intent. Set `"prefix": "Planning"` in
    the questions file so the pasted block reads `Planning answers (<run-id>)`.
@@ -77,8 +78,9 @@ with four differences from Clarification:
    questions starts at 11. Round 1 omits it. Cite answers by number, as Q12.
 
 Facts are never asked. A question the repository, docs, or a bounded research
-subagent can answer is answered by research between rounds. Only genuine
-user-judgment calls reach the form. Probe with concrete edge-case scenarios,
+subagent can answer is answered by research between rounds. Ask only about
+decisions the request and earlier answers leave for the user to make.
+Probe with concrete edge-case scenarios,
 split an overloaded term the moment it appears, and never answer a question
 on the user's behalf.
 

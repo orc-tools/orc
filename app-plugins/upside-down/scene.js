@@ -1,30 +1,22 @@
-// The Upside Down cast for Yeet and PR opened: a kid
-// out in the woods after dark with a torch in one hand and a walkie-talkie in
-// the other. Bare trees stand round, a string of lights sags between them and
-// falters, spores drift up, and the gate glows red in the trunk of a tree
-// behind. For Yeet a monster from the other side claws the page open and
-// comes through it, and the kid hurls the page at it and knocks it back
-// through the gate as it snaps shut. The kid raises the PR on the
-// walkie-talkie until the lights answer. Every scene hits the beats
-// ui/js/scene-poses.js times its overlay to.
+// In the woods the kid hurls the page back through the gate. At the relay
+// station the kid calls until the lights answer. Both scenes follow the
+// page and caption beats in ui/js/scene-poses.js.
 import {
   AdditiveBlending, BoxGeometry, BufferGeometry, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CircleGeometry,
   Color, ConeGeometry, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, IcosahedronGeometry,
   InstancedMesh, LatheGeometry, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
   MeshStandardMaterial, Object3D, OctahedronGeometry, PlaneGeometry, PointLight, Points, PointsMaterial, Quaternion,
-  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
+  RepeatWrapping, SphereGeometry, SpotLight, Sprite, SpriteMaterial, SRGBColorSpace, TorusGeometry, TubeGeometry, Vector2, Vector3,
 } from 'three';
 import { back, clamp, createStage, fall, keys, mix, out, pulse, range, smooth, whip, wobble } from '../../ui/yeet/stage.js';
-import { bendLimb, contactShadow, createFlecks, fling, keysV, paint, sample, wrap } from '../../ui/yeet/cast.js';
+import { bendLimb, createFlecks, fling, keysV, paint, sample, wrap } from '../../ui/yeet/cast.js';
 import { createPageMask, screenPoint } from '../../ui/yeet/tear.js';
 import { SCENES } from '../../ui/js/scene-poses.js';
 import { createFactory } from '../../ui/yeet/factory.js';
 import factorySkin from './factory.js';
 
 const NEON = 0xff2d3f;
-const BARK = 0x0b0f18;
 const BULBS = [0xff3b4a, 0xffc857, 0x4fd08a, 0x5aa9ff];
-const SPORE_SPAN = 9;
 const HAT = 0xd9482c;
 const MUSTARD = 0xf2b53a;
 const PAPER = '#f3e8c9';
@@ -33,18 +25,16 @@ const RED_PEN = '#c8102e';
 const fract = x => x - Math.floor(x);
 // The gate's tree: an old trunk, broad enough to hold it, close enough to
 // read and well clear of the kid and the word.
-const HOST = { x: -4.6, z: -8.6, height: 7.4, girth: 1.8 };
-// How thick a trunk `height` tall is at `y`.
-const girthAt = (height, y, girth = 1) => height * girth * (.06 - .05 * y / height);
+const HOST = { x: -3.85, z: -4.8, height: 10 };
+const girthAt = y => .94 - .062 * y;
 // The gate sits on the face of that trunk.
-const GATE = new Vector3(HOST.x, 2.3, HOST.z + girthAt(HOST.height, 2.3, HOST.girth));
+const GATE = new Vector3(HOST.x, 2, HOST.z + girthAt(2));
 
-const FACE = { blink: 0, smile: .4, jaw: 0, brow: 0, lookX: 0, lookY: 0, wide: 0, worry: 0 };
+const FACE = { smile: .4, jaw: 0, brow: 0, lookX: 0, lookY: 0, wide: 0, worry: 0 };
 const mood = values => ({ ...FACE, ...values });
 
-// Mouth flaps for a line spoken over [a, b]: open on the syllables, never
-// quite shut between them.
-const chatter = (t, a, b, rate = 17) => smooth(range(t, a, a + .06)) * (1 - smooth(range(t, b - .08, b))) * (.3 + .55 * Math.abs(Math.sin((t - a) * rate)) * (.7 + .3 * Math.sin((t - a) * rate * .37)));
+// The lids snap shut faster than they open.
+const blinkAt = (t, at) => smooth(range(t, at - .055, at)) * (1 - smooth(range(t, at + .008, at + .11)));
 
 const cachedCanvases = new Map();
 function cachedTexture(key, width, height, draw, srgb = true) {
@@ -76,114 +66,50 @@ function chase(signal, t, stiffness = 240, damping = 8, lead = .6) {
 }
 const bound = (x, most) => Math.max(-most, Math.min(most, x));
 
-// Moonlight and the gate's red in place of the swamp green.
-function dress({ scene, key, glow }) {
+// Cool light through the trees or the window. Leave room for the torch
+// and the red gate to register even on stages without environment lighting.
+function dress({ scene, key, glow }, indoors) {
+  scene.environmentIntensity = .12;
   scene.traverse(light => {
     if (light.isHemisphereLight) {
-      light.color.set(0xd6dcff);
-      light.groundColor.set(0x2a1620);
-    } else if (light.isDirectionalLight && light !== key && light.position.z < 0) light.color.set(0xff5a64);
-    else if (light.isAmbientLight) light.color.set(0xd8d4f0);
+      light.color.set(0x879ed7);
+      light.groundColor.set(indoors ? 0x6b3825 : 0x261626);
+    } else if (light.isDirectionalLight && light !== key) {
+      const rim = light.position.z < 0;
+      light.position.set(5, rim ? 3 : 1, rim ? -6 : 5);
+      light.color.set(rim ? 0x80d6ff : 0xa3c2ed);
+      light.intensity = rim ? 4.2 : .38;
+    } else if (light.isAmbientLight) light.intensity = .08;
   });
-  key.color.set(0xeef0ff);
+  key.position.set(-6, 4, 4);
+  key.color.set(indoors ? 0xffbe83 : 0xadcfff);
+  key.intensity = indoors ? 1.85 : 1.1;
   glow.color.set(NEON);
 }
 
-// Two sheets of spores, placed by stride so every replay runs the same. Each
-// rises through the span and fades at its ends, half a span out of step with
-// the other, so the air is never empty and nothing pops.
-function spores(offset, map) {
-  const positions = [];
-  for (let i = 0; i < 110; i++) {
-    const n = i + offset * 57;
-    positions.push(((n * 0.618034) % 1 - 0.5) * 26, ((n * 0.754877) % 1) * SPORE_SPAN, -1 - ((n * 0.569840) % 1) * 12);
-  }
+// Dust in the beam, ash in the clearing. Place each mote from time rather
+// than integrating its velocity, so a scrubbed frame matches a live one.
+function spores(scene, map, indoors) {
+  const count = indoors ? 85 : 260;
+  const positions = new Float32BufferAttribute(new Float32Array(count * 3), 3);
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  return new Points(geometry, new PointsMaterial({
-    color: 0xcfdcf5, map, size: 0.2 + offset * 0.08, sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, toneMapped: false,
+  geometry.setAttribute('position', positions);
+  const motes = new Points(geometry, new PointsMaterial({
+    color: indoors ? 0xffddac : 0xdaedff, map, size: indoors ? .085 : .14,
+    transparent: true, depthWrite: false, toneMapped: false, blending: AdditiveBlending,
   }));
-}
-
-// Bark: pale with dark grooves running up it, so a trunk catches the moon in
-// streaks instead of as one flat band.
-function grooves() {
-  const texture = cachedTexture('grooves', 256, 512, (ctx, w, h) => {
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 46; i++) {
-      const x = fract(i * 0.618034) * w, from = fract(i * 0.377) * h, length = (0.25 + fract(i * 0.829) * 0.6) * h, width = 3 + fract(i * 0.27) * 8;
-      // Each groove fades in and out along its length, and runs off the
-      // bottom of the canvas onto the top.
-      for (const top of [from, from - h]) {
-        const groove = ctx.createLinearGradient(0, top, 0, top + length);
-        groove.addColorStop(0, 'rgba(0,0,0,0)');
-        groove.addColorStop(.5, 'rgba(0,0,0,' + (0.2 + fract(i * 0.531) * 0.35) + ')');
-        groove.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = groove;
-        ctx.fillRect(x, top, width, length);
-      }
+  motes.frustumCulled = false;
+  scene.add(motes);
+  return (t, light) => {
+    const wind = indoors ? t * .25 : t + 1.4 * smooth(range(t, HIT, SHUT + .65));
+    for (let i = 0; i < count; i++) {
+      const drift = wind * (.23 + fract(i * .394) * .35);
+      positions.setXYZ(i, (fract(i * .618034) - .5) * 21 + .42 * Math.sin(i + drift * 2) - drift,
+        fract(i * .754877) * 11 - drift * .8 + .23 * Math.sin(i * 7 + wind), 6 - fract(i * .56984) * 15);
     }
-  });
-  texture.wrapS = texture.wrapT = RepeatWrapping;
-  texture.repeat.set(2, 2);
-  return texture;
-}
-
-// A bare tree: a trunk that bends on its way up to a point and spreads into
-// roots at the foot, and four boughs with two twigs each. `bend` is how far
-// the trunk wanders, and `girth` how stout it is; the tree the gate is in
-// stands straight.
-function tree(bark, x, z, height, turn, bend = 1, girth = 1) {
-  const trunk = new Group();
-  // A stout trunk is seen close to: it takes more faces to stay round, and
-  // more rings for its roots to spread smoothly.
-  const stem = new CylinderGeometry(girthAt(height, height, girth), girthAt(height, 0, girth), height, ...(girth > 1 ? [20, 36] : [12, 10])).translate(0, height / 2, 0);
-  const spot = stem.getAttribute('position');
-  for (let i = 0; i < spot.count; i++) {
-    const along = spot.getY(i) / height;
-    // Roots in front of the gate would stand out of its glow.
-    const foot = (1 - along) ** 16 * (bend ? 1 : .3);
-    const flare = 1 + foot * (0.55 + 0.3 * Math.sin(Math.atan2(spot.getZ(i), spot.getX(i)) * 3 + turn));
-    spot.setX(i, spot.getX(i) * flare + Math.sin(along * 2.6 + turn) * height * 0.014 * bend * along);
-    spot.setZ(i, spot.getZ(i) * flare + Math.cos(along * 1.9 + turn * 2) * height * 0.01 * bend * along);
-  }
-  stem.computeVertexNormals();
-  trunk.add(new Mesh(stem, bark));
-  for (let i = 0; i < 4; i++) {
-    const bough = new Group();
-    bough.position.y = height * (0.44 + i * 0.13);
-    bough.rotation.set(0, turn + i * 2.4, 0.95 - i * 0.14 + fract(turn + i * 0.37) * 0.2);
-    const length = height * (0.4 - i * 0.06);
-    const thick = height * 0.02 * girth * (1 - i * 0.14);
-    bough.add(new Mesh(new CylinderGeometry(thick * 0.12, thick, length, 6).translate(0, length / 2, 0), bark));
-    [[0.5, -0.85, 0.46], [0.76, 0.7, 0.3]].forEach(([at, tip, share], n) => {
-      const reach = length * share;
-      const twig = new Mesh(new CylinderGeometry(thick * 0.04, thick * 0.42 * (1 - at * 0.4), reach, 5).translate(0, reach / 2, 0), bark);
-      twig.position.y = length * at;
-      twig.rotation.set(0, n * 1.3 + i, tip);
-      bough.add(twig);
-    });
-    trunk.add(bough);
-  }
-  trunk.position.set(x, 0, z);
-  return trunk;
-}
-
-// The trees round the clearing, each a little paler the further back it
-// stands, and a row of flat shapes far behind them that closes the woods in.
-function woods(barkMap) {
-  const stand = new Group();
-  const near = new Color(BARK), far = new Color(0x1a2138);
-  const spots = [[-6.8, -4.5, 6.2], [HOST.x, HOST.z, HOST.height], [-8.6, -9.5, 8], [5.6, -4.2, 5.8], [7.6, -7.5, 7.6], [4.4, -10.5, 8.4], [9.4, -11, 7], [-2.4, -13, 9], [1.8, -13.5, 8.6]];
-  spots.forEach(([x, z, height], i) => {
-    const bark = new MeshStandardMaterial({ color: near.clone().lerp(far, clamp((-z - 4) / 10)), map: barkMap, roughness: 0.95 });
-    const host = x === HOST.x;
-    stand.add(tree(bark, x, z, height, i * 1.7, host ? 0 : 1, host ? HOST.girth : 1));
-  });
-  const shade = new MeshBasicMaterial({ color: 0x11172a, transparent: true, opacity: 0.8 });
-  for (let i = 0; i < 9; i++) stand.add(tree(shade, -13 + i * 3.3 + fract(i * 0.618) * 1.6, -17.5 - fract(i * 0.377) * 4, 9 + fract(i * 0.829) * 3, i * 2.1));
-  return stand;
+    positions.needsUpdate = true;
+    motes.material.opacity = (indoors ? .38 : .65) * light;
+  };
 }
 
 // A soft round falloff, for the gate's glow and the bulbs' halos: a plane
@@ -221,41 +147,55 @@ function mist(map) {
   };
 }
 
-// The string of lights, sagging between two trees from `ends` down to `low`
-// at `z`. Each bulb has its own material so it can falter on its own, a cap
-// where it meets the wire, and a halo that sits just in front of it, so the
-// glass burns hottest in the middle. The host's word covers everything above
-// about y 2.6 once it lands, so a scene whose lights answer under the word
-// hangs them lower.
-function lights(glowMap, { ends = 4.3, low = 3.2, z = -4.2, count = 15 } = {}) {
+// Tinted glass stays on the wire even when the filament dies. The light
+// that spills onto the floor follows the same pulse as the bulb above it.
+function lights(scene, glowMap) {
   const string = new Group();
   const wire = [];
   const bulbs = [];
+  const z = -1.6, count = 19;
   const socket = new MeshStandardMaterial({ color: 0x1c2420, roughness: 0.6 });
-  const glass = new SphereGeometry(0.11, 16, 12);
-  const cap = new CylinderGeometry(0.045, 0.06, 0.09, 8);
+  const glass = new SphereGeometry(.067, 16, 12);
+  const cap = new CylinderGeometry(.04, .048, .11, 8);
   for (let i = 0; i < count; i++) {
     const along = i / (count - 1);
-    const x = -6.6 + along * 13.2;
-    const y = ends - Math.sin(along * Math.PI) * (ends - low);
+    const x = -6.8 + along * 13.6;
+    const y = 4.6 - Math.sin(along * Math.PI) * 1.43 + .08 * Math.sin(along * 16);
     wire.push(x, y, z);
     if (i === 0 || i === count - 1) continue;
     const colour = BULBS[i % BULBS.length];
-    const material = new MeshBasicMaterial({ color: colour, toneMapped: false });
+    const material = new MeshStandardMaterial({ color: 0x161316, emissive: colour, roughness: .2 });
     const bulb = new Mesh(glass, material);
-    bulb.scale.y = 1.4;
-    bulb.position.set(x, y - 0.17, z);
+    bulb.scale.y = 1.85;
+    bulb.position.y = -.16;
     const holder = new Mesh(cap, socket);
-    holder.position.set(x, y - 0.03, z);
+    holder.position.set(x, y - .04, z);
+    holder.rotation.z = .45 * Math.sin(i * 2.65);
     const halo = new Sprite(new SpriteMaterial({ map: glowMap, color: colour, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }));
-    halo.position.set(x, y - 0.17, z + 0.16);
-    string.add(bulb, holder, halo);
-    bulbs.push({ bulb, material, halo, colour, phase: i * 1.91, along });
+    halo.position.set(0, -.16, .12);
+    holder.add(bulb, halo);
+    const spill = new Mesh(new PlaneGeometry(.9, 4.5), new MeshBasicMaterial({ map: glowMap, color: colour, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }));
+    spill.rotation.x = -Math.PI / 2;
+    spill.position.set(x, .01, 1.45);
+    string.add(holder, spill);
+    bulbs.push({ material, halo, spill, phase: i * 1.91 });
   }
   const line = new BufferGeometry();
   line.setAttribute('position', new Float32BufferAttribute(wire, 3));
-  string.add(new Line(line, new LineBasicMaterial({ color: 0x3c4a44 })));
-  return { string, bulbs };
+  string.add(new Line(line, new LineBasicMaterial({ color: 0x090c0b })));
+  scene.add(string);
+  return (t, power) => {
+    bulbs.forEach(({ material, halo, spill, phase }, i) => {
+      const start = COPY + i * SWEEP;
+      const falter = Math.sin(t * 6.3 + phase) * Math.sin(t * 13.7 + phase * 2.3);
+      const lit = t < COPY ? power * (.65 - .56 * smooth(range(falter, .42, .85)))
+        : smooth(range(t, start, start + .065)) * (.92 + .8 * pulse(t, start, start + .26));
+      material.emissiveIntensity = lit * 2.6;
+      halo.material.opacity = .6 * lit;
+      halo.scale.setScalar(.52 + lit * .48);
+      spill.material.opacity = .14 * lit;
+    });
+  };
 }
 
 // The gate's lips, raw while it burns and scabbed over once it has cooled.
@@ -263,14 +203,14 @@ const RAW = 0x4a1118;
 const SCAB = 0x1d0b0f;
 // How tall the gate is, half its width as it stands, and how many times that
 // the beast can force it.
-const TALL = 2;
-const WIDE = .23;
+const TALL = 2.65;
+const WIDE = .29;
 const GAPE = 1.6;
 // The way the gate faces, out of the trunk.
 const FACING = new Vector3(0, 0, 1);
 // The host trunk's thickness `y` above the middle of the gate, and how far its
 // bark stands out there, `x` across from the middle.
-const hostGirth = y => girthAt(HOST.height, GATE.y + y, HOST.girth);
+const hostGirth = y => girthAt(GATE.y + y);
 const barkAt = (x, y) => Math.sqrt(Math.max(0, hostGirth(y) ** 2 - x * x)) - hostGirth(0);
 // The most its roots spread the trunk there, as a share of its thickness.
 const footSpread = y => .26 * (1 - (GATE.y + y) / HOST.height) ** 16;
@@ -542,62 +482,156 @@ function gate(glowMap) {
   };
 }
 
-// The woods, the mist, the lights, the spores and the gate, and one call that
-// sets them for time `t`. `falter` is how often the bulbs dip (0 burns
-// steady), `flare` swells every bulb, `level(bulb, i)` dims or lights one bulb
-// on its own, `open` and `surge` are how wide the gate is and how hard it
-// strains, `cool` is how far a shut gate has cooled, and `jolt` shudders its
-// lips.
-function createSet(scene, string = {}) {
+// Letter the host's actual status, including queued merges. Draw once at
+// large size, then let the camera move past it on the landing beat.
+function titleCard(word, portrait) {
+  const text = word.toUpperCase();
+  const split = portrait && text.length > 14 ? text.lastIndexOf(' ', Math.ceil(text.length / 2)) : -1;
+  const lines = split > 0 ? [text.slice(0, split), text.slice(split + 1)] : [text];
+  return paint(1792, lines.length === 1 ? 416 : 660, (ctx, w, h) => {
+    const family = getComputedStyle(document.documentElement).getPropertyValue('--upside-down-serif') || 'Georgia, serif';
+    ctx.font = `bold 260px ${family}`;
+    const widest = Math.max(...lines.map(line => ctx.measureText(line).width));
+    const size = Math.min(260, 260 * (w - 220) / widest);
+    ctx.font = `bold ${size}px ${family}`;
+    const width = widest * size / 260;
+    const { actualBoundingBoxAscent, actualBoundingBoxDescent } = ctx.measureText(text);
+    const leading = (lines.length - 1) * size;
+    const y = (h + actualBoundingBoxAscent - actualBoundingBoxDescent - leading) / 2;
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = '#ff1324';
+    ctx.fillStyle = '#210309';
+    for (const [blur, line, color] of [[48, 14, '#970512'], [14, 9, '#ff2132'], [4, 4, '#ff9581']]) {
+      ctx.shadowBlur = blur;
+      ctx.lineWidth = line;
+      ctx.strokeStyle = color;
+      lines.forEach((label, i) => ctx.strokeText(label, w / 2, y + i * size));
+    }
+    ctx.shadowBlur = 0;
+    lines.forEach((label, i) => ctx.fillText(label, w / 2, y + i * size));
+    ctx.fillStyle = '#ff554b';
+    ctx.shadowBlur = 12;
+    for (const side of [-1, 1]) ctx.fillRect((w - width) / 2, h / 2 + side * (leading / 2 + size * .39 + 20), width, 4);
+  });
+}
+
+// Keep the backdrop behind the retreating page mask. Its horizon stays
+// above the actors' feet, even in the taller framing of a narrow window.
+function createSet(stage, spec, word = spec.title) {
+  const { scene, camera, canvas, warm, dispose } = stage;
+  const indoors = spec === SCENES.pr;
+  dress(stage, indoors);
+  scene.add(camera);
+  const images = [];
+  const artwork = file => {
+    const image = new Image();
+    image.src = new URL(file, import.meta.url).href;
+    images.push(image.decode());
+    return image;
+  };
+  const load = file => {
+    const map = new CanvasTexture(artwork(file));
+    map.colorSpace = SRGBColorSpace;
+    return map;
+  };
+  const plane = new PlaneGeometry(1, 1);
+  const map = load(indoors ? 'relay.webp' : 'woods.webp');
+  const backdrop = new Mesh(plane, new MeshBasicMaterial({ map, toneMapped: false }));
+  if (!indoors) {
+    // The roots occupy the gate's depth, so they move against the distant
+    // trees as the camera closes on the throw. Keep the top out of shot.
+    const trunk = new Mesh(plane, new MeshBasicMaterial({ map: load('roots.webp'), transparent: true, toneMapped: false, depthWrite: false }));
+    const height = Math.max(HOST.height, 3.8 + (camera.position.z - HOST.z) * .33);
+    trunk.scale.set(5.9, height, 1);
+    trunk.position.set(HOST.x - .17, height / 2 - 1.05, HOST.z);
+    scene.add(trunk);
+  }
+  const depth = 56, span = 2 * Math.tan(camera.fov * Math.PI / 360);
+  const width = Math.max(camera.aspect, indoors ? 1.43 : 1.65);
+  const lift = .1 * (1 - range(camera.aspect, .35, .8));
   const glowMap = falloff();
-  const barkMap = grooves();
-  const air = [spores(0, glowMap), spores(1, glowMap)];
-  const { string: wire, bulbs } = lights(glowMap, string);
-  const portal = gate(glowMap);
-  const fog = mist(glowMap);
-  scene.add(woods(barkMap), ...fog.banks, wire, portal.crack, ...air);
+  const air = spores(scene, glowMap, indoors);
+  // A light attached to the distant mast or the storm cloud, so even a
+  // tight crop and a moving camera keep its glow on the source.
+  const beacon = new Mesh(plane, new MeshBasicMaterial({ map: glowMap, color: NEON, transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false }));
+  beacon.position.set(indoors ? .064 : -.13, indoors ? .323 : .29, .05);
+  beacon.scale.set(indoors ? .065 : .56, indoors ? .095 : .63, 1);
+  backdrop.add(beacon);
+  const lettering = titleCard(word, camera.aspect < 1);
+  const card = new Mesh(plane, new MeshBasicMaterial({ map: lettering, transparent: true, depthWrite: false, depthTest: false, toneMapped: false }));
+  card.renderOrder = 10;
+  card.position.set(0, span * .33, -1);
+  camera.add(backdrop, card);
+  let disposed = false;
   return {
-    bulbs,
-    textures: [glowMap, barkMap],
-    update(t, { falter = .4, flare = 0, level = null, open = 1, surge = 0, cool = 1, jolt = 0, haze = 1 } = {}) {
-      air.forEach((sheet, n) => {
-        const phase = (t * 0.045 + n * 0.5) % 1;
-        sheet.position.y = (phase - 0.5) * 3;
-        sheet.position.x = Math.sin(t * 0.2 + n * 2) * 0.4;
-        sheet.material.opacity = Math.sin(phase * Math.PI) * 0.75 * haze;
+    glowMap, portrait: artwork('portrait.webp'),
+    update(t, push, power, flash) {
+      const size = span * depth * (1.035 + push * .045);
+      backdrop.scale.set(width * size, (1 + 2 * lift) * size, 1);
+      backdrop.position.set((.25 - camera.position.x) * 1.7, lift * size + (2.7 - camera.position.y) * 1.5, -depth);
+      backdrop.material.color.setRGB(power + flash * .5, power, .19 + .81 * power);
+      beacon.material.opacity = flash;
+      air(t, power + .4 * flash);
+      const { word, reveal } = spec.pose(t);
+      // The PR doors clip the whole canvas, so fade the lettering before
+      // they close across it.
+      const opacity = word.opacity * (reveal ? 1 - smooth(range(reveal[1], 0, 12)) : 1);
+      const scale = span * Math.min(camera.aspect * .87, 1.08) * (.94 + .06 * out(range(t, spec.lands, spec.lands + 1.25)));
+      card.visible = opacity > 0;
+      card.material.opacity = opacity;
+      card.scale.set(scale, scale * lettering.image.height / lettering.image.width, 1);
+    },
+    play(render, textures) {
+      const ready = Promise.all(images).then(() => {
+        if (!disposed) return warm(() => render(0));
       });
-      const heat = Math.max(clamp(open), 1 - cool);
-      fog.drift(t, heat);
-      const threshold = mix(1.01, .3, falter);
-      bulbs.forEach((bulb, i) => {
-        // Mostly lit, with the odd dip: two slow waves out of step with each other.
-        const wave = Math.sin(t * 5.3 + bulb.phase) * Math.sin(t * 1.7 + bulb.phase * 2.3);
-        const lit = (wave > threshold ? .15 : 1) * (level ? level(bulb, i) : 1);
-        bulb.material.color.setHex(bulb.colour).multiplyScalar(Math.max(.12, lit));
-        bulb.bulb.scale.set(1 + flare * .35, 1.4 * (1 + flare * .35), 1 + flare * .35);
-        bulb.halo.material.opacity = clamp(lit) * (.42 + flare * .3);
-        bulb.halo.scale.setScalar(.85 + flare * .45);
-      });
-      portal.pose(t, open, surge, heat, jolt);
+      return { ready, canvas, render, masksPage: !indoors, dispose() { disposed = true; dispose(textures); } };
     },
   };
 }
 
-// Walkie-talkie static, solid flecks for dirt and sparks, and the dice.
+// Soften and spread the shadow as a foot leaves the ground. Unlike a
+// shadow map, this contact cue also survives software rendering.
+function ground(scene, map, root, width, feet = []) {
+  const shadow = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ map, color: 0x02020a, transparent: true, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2;
+  scene.add(shadow);
+  const contacts = feet.map(() => {
+    const patch = new Mesh(shadow.geometry, shadow.material.clone());
+    scene.add(patch);
+    return patch;
+  });
+  return () => {
+    const { x, y, z } = root.position;
+    shadow.position.set(x, .02, z + .05);
+    shadow.visible = root.visible;
+    shadow.scale.set(width + y, width * .7 + y, 1);
+    shadow.material.opacity = .96 * (1 - clamp(y * 1.7));
+    contacts.forEach((patch, i) => {
+      const foot = feet[i];
+      foot.localToWorld(patch.position.set(0, 0, .062));
+      const lift = patch.position.y;
+      patch.position.y = .008;
+      patch.rotation.set(-Math.PI / 2, root.rotation.y + foot.rotation.y, 0, 'YXZ');
+      patch.scale.set(.48 + lift, .82 + lift, 1);
+      patch.material.opacity = .95 * (1 - clamp(lift * 6));
+    });
+  };
+}
+
+// Walkie-talkie static and hot fragments of the gate.
 function burstParts() {
   const white = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
   const cyan = new MeshBasicMaterial({ color: 0x9fe8ff, toneMapped: false });
   const red = new MeshBasicMaterial({ color: 0xff4a5a, toneMapped: false });
   const ember = new MeshBasicMaterial({ color: 0xffb0a0, toneMapped: false });
   const gold = new MeshBasicMaterial({ color: 0xffd36a, toneMapped: false });
-  const green = new MeshBasicMaterial({ color: 0x7dffa8, toneMapped: false });
-  const soil = [0x4a3526, 0x6b4d33, 0x3a2b20].map(color => new MeshBasicMaterial({ color }));
   return {
-    static: { geometry: new BoxGeometry(1, .18, .18), materials: [white, cyan, white], size: .09 },
-    ember: { geometry: new OctahedronGeometry(1, 0), materials: [red, ember, red], size: .08 },
-    spark: { geometry: new OctahedronGeometry(1, 0), materials: [gold, white, green], size: .06 },
-    cinder: { geometry: new OctahedronGeometry(1, 0), materials: [white, ember, white], size: .045 },
-    dirt: { geometry: new IcosahedronGeometry(1, 0), materials: soil, size: .06 },
+    static: { geometry: new BoxGeometry(1, .18, .18), materials: [white, cyan, white], size: .026 },
+    ember: { geometry: new OctahedronGeometry(1, 0), materials: [red, ember, red], size: .034 },
+    spark: { geometry: new OctahedronGeometry(1, 0), materials: [gold, white, ember], size: .022 },
+    cinder: { geometry: new OctahedronGeometry(1, 0), materials: [white, ember, white], size: .018 },
   };
 }
 
@@ -667,11 +701,13 @@ function trunkSkin(from, to, half, deep, nudge, swell, rows = 26, sides = 32) {
 
 const UPPER_ARM = .32;
 const FORE_ARM = .3;
-const THIGH = .4;
-const SHIN = .4;
+const THIGH = .38;
+const SHIN = .38;
 const HIP = .9;
 // From the floor to where the shin enters the trainer's collar.
 const ANKLE = .17;
+// Distance from the wrist to the middle of the walkie-talkie.
+const RADIO_GRIP = .058;
 
 // One limb of two bones for bendLimb, each lying along +x from its joint and
 // tapering from `r0` at the mount through `r1` at the joint to `r2`. `shaft`
@@ -694,39 +730,121 @@ function jointedLimb(parent, upper, fore, side, [r0, r1, r2], material, { shaft 
   return { side, mount, shoulder, elbow, grip, upper, fore };
 }
 
-// The kid, after the one of the show's search party in the trucker cap: a
-// red, white and blue cap with a tall foam front and a curved bill, perched on
-// a mop of brown curls, a blue jacket with a cord collar worn open over a green
-// T-shirt, brown cord trousers and striped trainers, with a rucksack on.
-// Posed by where the hands and feet go: every limb is two bones solved by IK,
-// as Spooky's skeleton is, so feet stay planted while the body moves.
-const KID_AHEAD = new Vector3(0, 0, 1);
+// The search party's radio operator. The hands and feet lead each pose,
+// with the curls, cap and canvas pack following a beat behind.
 const kidChance = n => fract(Math.sin(n * 127.1 + 311.7) * 43758.5453);
+
+// The top square of the atlas is skin. The strip underneath holds the lips,
+// iris and lids. Bend the two halves of a feature round the same opening so
+// the lashes meet in a blink and the corners of the mouth never come apart.
+function kidPortrait(atlas) {
+  const map = paint(512, 512, () => {});
+  const ctx = map.image.getContext('2d');
+  ctx.translate(256, 0);
+  const eye = ctx.createRadialGradient(95, 200, 3, 95, 200, 46);
+  eye.addColorStop(0, '#f4e0ce');
+  eye.addColorStop(.65, '#d9c4b3');
+  eye.addColorStop(1, '#a26852');
+  const teeth = ctx.createLinearGradient(-62, 0, 62, 0);
+  teeth.addColorStop(0, '#7f4b43');
+  teeth.addColorStop(.4, '#f0dfc8');
+  teeth.addColorStop(.6, '#f0dfc8');
+  teeth.addColorStop(1, '#7f4b43');
+  function contour(source, start, width, edge) {
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      const row = side < 0 ? 512 : 560;
+      for (let i = 0; i < width; i += 4) {
+        const dx = side < 0 ? i : width - i - 4;
+        const x = start + dx, y = edge(x + 2, side);
+        ctx.drawImage(atlas, source + dx, row, 4, 48, x, side < 0 ? y - 48 : y, 4, 48);
+        ctx.lineTo(x + 2, y);
+      }
+    }
+    ctx.clip();
+  }
+  function draw({ blink, smile, jaw, brow, lookX, lookY, wide, worry }) {
+    // The throw is posed once, before decoding, to find the release point.
+    if (!atlas.naturalWidth) return;
+    ctx.drawImage(atlas, 0, 0, 512, 512, -256, 0, 512, 512);
+    const grin = Math.max(0, smile);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(side, 1);
+      const shut = clamp(blink * (1.06 + .12 * grin));
+      const top = -17 - 6 * wide - 5 * lookY - 4 * Math.min(0, brow) + 2 * side * worry;
+      const bottom = 11 - grin * 5 - 3 * lookY;
+      contour(256, 22, 160, (x, lid) => {
+        const u = (x - 96) / 45;
+        const arch = Math.max(0, 1 - u * u);
+        return 203 - 4 * u + arch * mix(lid < 0 ? top * (1 - .18 * u) : bottom, 7 - 5 * grin, shut);
+      });
+      ctx.fillStyle = eye;
+      ctx.fillRect(40, 155, 114, 70);
+      const x = 93 + side * lookX * 11, y = 200 - lookY * 7 - 2 * grin;
+      ctx.drawImage(atlas, 192, 512, 64, 64, x - 26, y - 23, 52, 46);
+      const shadow = ctx.createLinearGradient(0, 203 + top, 0, 199);
+      shadow.addColorStop(0, '#351610ad');
+      shadow.addColorStop(1, '#35161000');
+      ctx.fillStyle = shadow;
+      ctx.fillRect(40, 155, 114, 70);
+      ctx.fillStyle = '#fff9e9';
+      ctx.beginPath();
+      ctx.arc(x - side * 7, y - 5, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.scale(.97 + .12 * grin - .24 * jaw * (1 - grin), 1);
+    const gap = 1 + 26 * jaw + 8 * grin ** 2;
+    contour(0, -96, 192, (x, lip) => {
+      const u = bound(x / 72, 1), arch = 1 - u * u;
+      return 347 - 12 * smile * u * u + 3 * u * grin - 4 * grin
+        + (lip < 0 ? -.27 : .73) * gap * arch;
+    });
+    ctx.fillStyle = '#381520';
+    ctx.fillRect(-80, 304, 160, 92);
+    ctx.fillStyle = '#9b4543';
+    ctx.beginPath();
+    ctx.ellipse(0, 354 + gap * .69, 42, 14, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.fillStyle = teeth;
+    for (let i = -4; i < 4; i++) {
+      const x = (i + .5) * 15;
+      ctx.beginPath();
+      ctx.roundRect(x - 7.5, 322 - .0025 * x * x, 15, 23 + 2 * grin, 3);
+      ctx.fill();
+    }
+    ctx.restore();
+    map.needsUpdate = true;
+  }
+  return { map, draw };
+}
 
 // Corduroy: wide wales down the leg with a dark groove between them.
 function paintCord() {
   const map = paint(64, 16, (ctx, w, h) => {
-    ctx.fillStyle = '#6e4a28';
+    ctx.fillStyle = '#74563e';
     ctx.fillRect(0, 0, w, h);
     for (let i = 0; i < 4; i++) {
       const x = i * w / 4, shade = ctx.createLinearGradient(x, 0, x + w / 4, 0);
-      shade.addColorStop(0, 'rgba(36,18,6,.32)');
-      shade.addColorStop(.3, 'rgba(255,220,170,.1)');
+      shade.addColorStop(0, 'rgba(36,18,6,.2)');
+      shade.addColorStop(.3, 'rgba(255,220,170,.08)');
       shade.addColorStop(.7, 'rgba(0,0,0,0)');
-      shade.addColorStop(1, 'rgba(36,18,6,.32)');
+      shade.addColorStop(1, 'rgba(36,18,6,.2)');
       ctx.fillStyle = shade;
       ctx.fillRect(x, 0, w / 4, h);
     }
   });
   map.wrapS = map.wrapT = RepeatWrapping;
-  map.repeat.set(7, 1);
+  map.repeat.set(10, 1);
   return map;
 }
 
 // The mesh at the back of the cap: blue net with the dark showing through.
 function paintCapMesh() {
   const map = paint(32, 32, (ctx, w, h) => {
-    ctx.fillStyle = '#2a4fc0';
+    ctx.fillStyle = '#315583';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = 'rgba(8,14,56,.55)';
     for (const [x, y] of [[8, 8], [24, 24]]) {
@@ -736,63 +854,128 @@ function paintCapMesh() {
     }
   });
   map.wrapS = map.wrapT = RepeatWrapping;
-  map.repeat.set(9, 4);
+  map.repeat.set(24, 6);
   return map;
 }
 
-// One curl: a lock coiled out from its middle, thinning to a point at both
-// ends. It lies in its own xy and stands a little way out along z.
+// A tapered lock, bending away from the head and turning back at the tip.
 function curlShape() {
-  return gridSkin(22, 6, (u, v, out) => {
-    const turn = u * 3.2 * Math.PI, round = v * Math.PI * 2;
-    const thick = .2 * Math.sin(Math.PI * (.08 + u * .88)) ** .5;
-    const reach = mix(.2, 1, u) + Math.cos(round) * thick;
-    out.set(Math.cos(turn) * reach, Math.sin(turn) * reach, (1 - u) * .5 - Math.sin(round) * thick);
+  return gridSkin(19, 7, (u, v, out) => {
+    const turn = u * Math.PI * 2.66, round = v * Math.PI * 2 + u * 1.8;
+    const thick = .46 * Math.sin(Math.PI * u) ** .55 * (1 - .48 * u);
+    out.set(.4 * Math.sin(turn) + Math.cos(round) * thick,
+      1 - 2.16 * u - .19 * Math.sin(turn), .27 * Math.sin(u * Math.PI) - .24 * Math.cos(turn) + Math.sin(round) * thick * .63);
   });
 }
 
-function createKid() {
-  const lambert = (color, extra = {}) => new MeshStandardMaterial({ color, roughness: .82, emissive: color, emissiveIntensity: .12, ...extra });
+// Keep the six face UVs for the radio grille, but let the rim light roll
+// around the edges of the casing and the stuffed pockets of the rucksack.
+function softBox(w, h, d, r) {
+  const shape = new BoxGeometry(w, h, d, 10, 12, 8);
+  const pos = shape.getAttribute('position'), normals = shape.getAttribute('normal');
+  const at = new Vector3(), inside = new Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    at.fromBufferAttribute(pos, i);
+    inside.set(bound(at.x, w / 2 - r), bound(at.y, h / 2 - r), bound(at.z, d / 2 - r));
+    at.sub(inside).normalize();
+    normals.setXYZ(i, at.x, at.y, at.z);
+    inside.addScaledVector(at, r);
+    pos.setXYZ(i, inside.x, inside.y, inside.z);
+  }
+  return shape;
+}
+
+function createKid(scene, camera, atlas) {
+  const lambert = (color, extra = {}) => new MeshStandardMaterial({ color, roughness: .82, emissive: color, emissiveIntensity: .045, ...extra });
+  const denim = cachedTexture('denim', 256, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#bbbfc7';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 3800; i++) {
+      ctx.fillStyle = i % 2 ? '#ffffff36' : '#0e1e3550';
+      ctx.fillRect(kidChance(i) * w, kidChance(i + .3) * h, 1, 2);
+    }
+  });
   const cordMap = paintCord(), meshMap = paintCapMesh();
   const seatMap = cordMap.clone();
-  seatMap.repeat.set(13, 1);
+  seatMap.repeat.set(19, 1);
   seatMap.needsUpdate = true;
-  const textures = [cordMap, seatMap, meshMap];
-  const skin = lambert(0xdba27c, { roughness: .7, emissiveIntensity: .12 });
-  const tee = lambert(0x2f7a48, { emissiveIntensity: .1 });
-  const teeDark = lambert(0x235c36, { emissiveIntensity: .1 });
-  const coat = lambert(0x28458c, { side: DoubleSide });
-  const coatDark = lambert(0x1b2f66, { side: DoubleSide });
-  const coatLight = lambert(0x2f509c, { side: DoubleSide });
-  const cord = lambert(0xbb8d50, { side: DoubleSide });
+  const skin = lambert(0xd99b79, { roughness: .74, emissiveIntensity: .075 });
+  const jersey = cachedTexture('jersey', 256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#53736b';
+    ctx.fillRect(0, 0, w, h);
+    for (const [y, height, color] of [[63, 4, '#d2c9a4'], [71, 13, '#bd5433'], [84, 9, '#dc9638'], [93, 8, '#edd69e'], [106, 4, '#213d4b'], [245, 3, '#344a44']]) {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, y, w, height);
+    }
+    ctx.globalAlpha = .27;
+    ctx.drawImage(denim.image, 0, 0, w, h);
+    const shade = ctx.createRadialGradient(128, 110, 5, 128, 110, 54);
+    shade.addColorStop(0, '#1d182900');
+    shade.addColorStop(1, '#1d1829');
+    ctx.globalAlpha = .48;
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const tee = lambert(0xffffff, { map: jersey, emissiveMap: jersey });
+  const teeDark = lambert(0x37483a);
+  const coat = lambert(0x688dab, { map: denim, side: DoubleSide });
+  const coatDark = lambert(0x243c56, { side: DoubleSide });
+  const coatLight = lambert(0x7395af, { map: denim, side: DoubleSide });
+  const cord = lambert(0xb58d60, { map: denim, side: DoubleSide });
   const cords = new MeshStandardMaterial({ map: cordMap, roughness: .9, emissive: 0xffffff, emissiveMap: cordMap, emissiveIntensity: .1 });
   const seatCords = new MeshStandardMaterial({ map: seatMap, roughness: .9, emissive: 0xffffff, emissiveMap: seatMap, emissiveIntensity: .1 });
   const cordsDark = lambert(0x50341a, { emissiveIntensity: .1 });
-  const white = lambert(0xf1eee6, { emissiveIntensity: .16 });
-  const rubber = lambert(0xe2dccd, { emissiveIntensity: .12 });
-  const navy = lambert(0x2a4a9e);
+  const white = lambert(0xcfc6ac, { map: denim });
+  const rubber = lambert(0x887763);
+  const navy = lambert(0x253e62);
   const red = lambert(0xa81c1c, { emissiveIntensity: .1 });
   const brass = lambert(0xd0a44a);
-  const hairDark = new MeshStandardMaterial({ color: 0xffffff, roughness: .86, emissive: 0x2e1a0c, emissiveIntensity: .3 });
-  const hairLight = new MeshStandardMaterial({ color: 0xffffff, roughness: .62, emissive: 0x53341a, emissiveIntensity: .24 });
-  const capWhite = lambert(0xece7da, { emissiveIntensity: .1, side: DoubleSide });
+  const strands = cachedTexture('strands', 128, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#afa09a';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 130; i++) {
+      ctx.strokeStyle = i % 3 ? '#fbe1b463' : '#2c1615bb';
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.bezierCurveTo(i - 5, 45, i + 5, 90, i + 2, h);
+      ctx.stroke();
+    }
+  });
+  const hairDark = lambert(0xffffff, { map: strands, roughness: .97, emissive: 0x301912 });
+  const hairLight = lambert(0xffffff, { map: strands, roughness: .95, emissive: 0x6c361f, emissiveIntensity: .09 });
+  // Sun-faded camp patch on the foam front, stitched round the edge.
+  const patch = cachedTexture('camp', 384, 256, (ctx, w, h) => {
+    ctx.drawImage(denim.image, 0, 0, w, h);
+    ctx.translate(w / 2, 171);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 89, 56, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#233751';
+    ctx.lineWidth = 16;
+    ctx.stroke();
+    ctx.strokeStyle = '#d7c39a';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.clip();
+    ['#c2472e', '#e06f39', '#ffb94e', '#f6d884'].forEach((ink, i) => {
+      ctx.fillStyle = ink;
+      ctx.fillRect(-90, -58 + 19 * i, 180, 19);
+    });
+    ctx.fillStyle = '#263650';
+    ctx.beginPath();
+    ctx.moveTo(-90, 0);
+    for (const [x, y] of [[-63, -12], [-39, 6], [-7, -29], [31, 10], [52, -9], [90, 7], [90, 60], [-90, 60]]) ctx.lineTo(x, y);
+    ctx.fill();
+    ctx.fillStyle = '#d7c39a';
+    ctx.fillRect(-52, 25, 104, 5);
+  });
+  const capWhite = lambert(0xffefd6, { map: patch, side: DoubleSide });
   const capBlue = new MeshStandardMaterial({ map: meshMap, roughness: .8, side: DoubleSide, emissive: 0xffffff, emissiveMap: meshMap, emissiveIntensity: .12 });
-  const capBand = lambert(0x1f3c98);
-  const capRed = lambert(0xa81c1c, { emissiveIntensity: .1, vertexColors: true, side: DoubleSide });
-  const pack = lambert(0x6f7440);
-  const packDark = lambert(0x8b5a2b);
-  const strapDark = lambert(0x4e3520);
-  const dark = new MeshBasicMaterial({ color: 0x1c1420 });
-  const lashLine = new MeshBasicMaterial({ color: 0x2a1a12 });
-  const irisRim = new MeshBasicMaterial({ color: 0x3a2212 });
-  const irisBrown = new MeshBasicMaterial({ color: 0x7a4b24 });
-  const eyeBall = new MeshStandardMaterial({ color: 0xf2ece2, roughness: .35, emissive: 0xf2ece2, emissiveIntensity: .42 });
-  const eyeWhite = new MeshBasicMaterial({ color: 0xfbfaf6 });
-  const mouthInside = new MeshBasicMaterial({ color: 0x5a1820 });
-  const tongueRed = new MeshBasicMaterial({ color: 0xd4606a });
-  const blush = new MeshBasicMaterial({ color: 0xf0816c, transparent: true, opacity: .24, depthWrite: false });
-  const mouthLine = new MeshBasicMaterial({ color: 0x3c1a18 });
-  const shadowy = mesh => { mesh.castShadow = true; return mesh; };
+  const capBand = lambert(0x213755);
+  const capRed = lambert(0xbd3528, { map: denim, emissiveIntensity: .06, vertexColors: true, side: DoubleSide });
+  const pack = lambert(0x878c5d, { map: denim });
+  const packDark = lambert(0x465039, { map: denim });
+  const strapDark = lambert(0x76412b, { roughness: .56 });
+  const shadowy = mesh => { mesh.castShadow = mesh.receiveShadow = true; return mesh; };
   const at = new Vector3();
 
   const root = new Group();
@@ -800,8 +983,9 @@ function createKid() {
   hips.position.y = HIP;
   root.add(hips);
   // The seat of the trousers, closed underneath.
-  hips.add(shadowy(new Mesh(trunkSkin(-.045, .1,
-    easeThrough([[0, 0], [.1, .2], [.3, .236], [.6, .244], [.8, .222], [1, .19]]), easeThrough([[0, 0], [.1, .12], [.3, .165], [.6, .176], [.8, .168], [1, .16]]), null, null, 16, 28), seatCords)));
+  hips.add(shadowy(new Mesh(trunkSkin(-.071, .1,
+    easeThrough([[0, 0], [.16, .154], [.4, .218], [.6, .22], [1, .19]]),
+    easeThrough([[0, 0], [.16, .098], [.4, .139], [.6, .149], [1, .132]]), null, null, 18, 28), seatCords)));
   const spine = new Group();
   spine.position.y = .04;
   hips.add(spine);
@@ -809,9 +993,11 @@ function createKid() {
   chest.position.y = .1;
   spine.add(chest);
 
-  // The T-shirt, hanging to the hip, with a ribbed neck.
-  chest.add(shadowy(new Mesh(trunkSkin(-.165, .535,
-    easeThrough([[0, .242], [.2, .236], [.6, .218], [.86, .2], [1, .1]]), easeThrough([[0, .198], [.2, .197], [.6, .178], [.86, .155], [1, .09]]), null, null, 20, 30), tee)));
+  // The shirt bunches just above the waistband.
+  chest.add(shadowy(new Mesh(trunkSkin(-.149, .535,
+    easeThrough([[0, .232], [.16, .235], [.3, .203], [.6, .211], [.86, .2], [1, .1]]),
+    easeThrough([[0, .188], [.18, .194], [.28, .168], [.6, .175], [.86, .14], [1, .09]]), null,
+    (u, a) => 1 + .028 * Math.sin(13 * a + u * 6) + .05 * (1 - u) ** 2 * Math.cos(45 * u + 3 * a), 40, 48), tee)));
   const neckline = new Mesh(new TorusGeometry(.094, .02, 8, 20), teeDark);
   neckline.rotation.x = Math.PI / 2;
   neckline.position.y = .535;
@@ -821,16 +1007,20 @@ function createKid() {
   // The jacket over it: open down the front and wider open at the hem, with
   // a dark band down each front edge and round the hem, a patch pocket low on
   // each side with a snap on its flap, and a pointed cord collar.
-  const COAT_FROM = -.085, COAT_TO = .53;
-  const coatHalf = easeThrough([[0, .268], [.3, .268], [.62, .258], [.86, .262], [1, .15]]);
-  const coatDeep = easeThrough([[0, .226], [.3, .232], [.62, .214], [.86, .2], [1, .125]]);
-  const gape = u => mix(.62, .4, smooth(u));
+  const COAT_FROM = -.045, COAT_TO = .53;
+  const coatHalf = easeThrough([[0, .251], [.13, .269], [.38, .239], [.69, .258], [.86, .268], [1, .15]]);
+  const coatDeep = easeThrough([[0, .211], [.12, .233], [.35, .195], [.62, .214], [.86, .19], [1, .125]]);
+  const gape = u => .39 + .2 * (1 - u) + .055 * Math.cos(7 * u);
   // A spot on the jacket `a` round from the front at height `y`, `lift` off it.
   const onCoat = (a, y, lift, out) => {
     const u = clamp((y - COAT_FROM) / (COAT_TO - COAT_FROM));
+    // Folds run into the open hem and bunch under the straps. The pocket
+    // flaps and stitching use the same surface as the fabric.
+    lift += .011 * Math.sin(13 * a + 4 * u) + .009 * Math.sin(5 * a + 22 * u);
+    lift += .006 * Math.cos(28 * a - 7 * u) * (1 - u);
     return out.set(Math.sin(a) * (coatHalf(u) + lift), y, Math.cos(a) * (coatDeep(u) + lift));
   };
-  chest.add(shadowy(new Mesh(gridSkin(30, 34, (u, v, out) => {
+  chest.add(shadowy(new Mesh(gridSkin(32, 68, (u, v, out) => {
     const open = gape(u);
     onCoat(mix(open, Math.PI * 2 - open, v), mix(COAT_FROM, COAT_TO, u), 0, out);
   }, { closed: false }), coat)));
@@ -841,11 +1031,18 @@ function createKid() {
       out.x += Math.cos(a) * Math.sin(round) * .024;
       out.z -= Math.sin(a) * Math.sin(round) * .024;
     }), coatDark));
-    chest.add(new Mesh(gridSkin(4, 6, (u, v, out) => onCoat(side * mix(.78, 1.2, v), mix(-.03, .1, u), .005, out), { closed: false }), coatLight));
-    chest.add(new Mesh(gridSkin(2, 6, (u, v, out) => onCoat(side * mix(.76, 1.22, v), mix(.075, .125, u), .01, out), { closed: false }), coatDark));
+    chest.add(new Mesh(gridSkin(9, 8, (u, v, out) => onCoat(side * mix(.74, 1.29, v), mix(.004, .146, u), .007, out), { closed: false }), coatLight));
+    chest.add(new Mesh(gridSkin(4, 8, (u, v, out) => onCoat(side * mix(.72, 1.3, v), mix(.092 + .042 * Math.abs(v - .5), .159, u), .016, out), { closed: false }), coatDark));
     const snap = new Mesh(new SphereGeometry(.012, 8, 6), brass);
-    onCoat(side * .99, .088, .015, snap.position);
+    onCoat(side * 1.01, .115, .022, snap.position);
     chest.add(snap);
+    for (let i = 0; i < 5; i++) {
+      const stud = new Mesh(snap.geometry, brass);
+      const u = .1 + i * .18;
+      onCoat(side * (gape(u) + .03), mix(COAT_FROM - .02, COAT_TO - .05, u), .016, stud.position);
+      stud.scale.setScalar(.74);
+      chest.add(stud);
+    }
   });
   chest.add(new Mesh(gridSkin(40, 6, (u, v, out) => {
     const open = gape(0) - .03, round = v * Math.PI * 2;
@@ -855,23 +1052,30 @@ function createKid() {
   chest.add(shadowy(new Mesh(gridSkin(44, 8, (u, v, out) => {
     const a = mix(.46, Math.PI * 2 - .46, u), far = Math.min(a, Math.PI * 2 - a);
     // Slim round the back, a long point at each end in front.
-    const drop = .012 + .09 * smooth(clamp((1.25 - far) / .8));
+    const drop = .015 + .117 * smooth(clamp((1.15 - far) / .69));
     onCoat(a, COAT_TO - drop, .016, at);
-    const roll = Math.sin(Math.PI * v) * .028;
+    const roll = Math.sin(Math.PI * v) * .044;
     out.set(mix(Math.sin(a) * .112, at.x, v) + Math.sin(a) * roll * .6, mix(.578, at.y, v) + roll, mix(Math.cos(a) * .1 - .006, at.z, v) + Math.cos(a) * roll * .6);
   }, { closed: false }), cord)));
 
   const rucksack = new Group();
-  rucksack.position.set(0, .27, -.31);
-  const bag = shadowy(new Mesh(new BoxGeometry(.38, .42, .18), pack));
-  const flap = new Mesh(new BoxGeometry(.4, .16, .2), packDark);
-  flap.position.y = .16;
-  const pocket = new Mesh(new BoxGeometry(.25, .15, .06), packDark);
-  pocket.position.set(0, -.08, -.11);
-  rucksack.add(bag, flap, pocket);
+  rucksack.position.set(0, .27, -.296);
+  const bag = shadowy(new Mesh(softBox(.401, .454, .223, .097), pack));
+  const flap = shadowy(new Mesh(softBox(.416, .178, .253, .066), packDark));
+  flap.position.y = .152;
+  const pocket = new Mesh(softBox(.282, .157, .09, .041), packDark);
+  pocket.position.set(0, -.086, -.116);
+  const welt = new Mesh(softBox(.365, .076, .208, .035), strapDark);
+  welt.position.y = -.183;
+  rucksack.add(bag, flap, pocket, welt);
   chest.add(rucksack);
   [-1, 1].forEach(side => {
-    const path = new CatmullRomCurve3([[.15, .44, -.24], [.19, .5, -.13], [.21, .508, 0], [.215, .455, .12], [.215, .33, .134], [.225, .22, .126], [.266, .17, .05], [.25, .15, -.1], [.185, .12, -.215]]
+    const tab = new Mesh(softBox(.036, .23, .02, .009), strapDark);
+    tab.position.set(side * .097, .08, -.133);
+    const buckle = new Mesh(new BoxGeometry(.052, .028, .024), brass);
+    buckle.position.set(side * .097, .036, -.143);
+    rucksack.add(tab, buckle);
+    const path = new CatmullRomCurve3([[.15, .44, -.24], [.178, .51, -.13], [.184, .541, 0], [.181, .455, .161], [.183, .33, .18], [.202, .22, .147], [.25, .157, .05], [.245, .15, -.1], [.15, .12, -.239]]
       .map(([x, y, z]) => new Vector3(side * x, y, z)));
     const along = new Vector3(), away = new Vector3(), wide = new Vector3();
     chest.add(shadowy(new Mesh(gridSkin(48, 6, (u, v, out) => {
@@ -881,132 +1085,64 @@ function createKid() {
       wide.crossVectors(along, away).normalize();
       away.crossVectors(wide, along).normalize();
       const round = v * Math.PI * 2;
-      out.addScaledVector(wide, Math.cos(round) * .03).addScaledVector(away, -Math.sin(round) * .009);
+      out.addScaledVector(wide, Math.cos(round) * .036).addScaledVector(away, -Math.sin(round) * .012);
     }), strapDark)));
   });
 
   const neck = new Group();
   neck.position.y = .52;
   chest.add(neck);
-  neck.add(new Mesh(new CylinderGeometry(.07, .082, .13, 12).translate(0, .04, 0), skin));
+  neck.add(shadowy(new Mesh(new CylinderGeometry(.076, .091, .19, 18).translate(0, .07, 0), lambert(0xab6a51))));
   const head = new Group();
-  head.position.y = .07;
+  head.position.set(0, .107, .025);
+  head.scale.set(.729, .715, .73);
   neck.add(head);
-  // One skin for the head: a ball above the eyes, fuller below them, with
-  // round cheeks and a soft chin.
-  const HEAD_X = .274, HEAD_Y = .28, HEAD_Z = .262, CROWN = .25;
-  const headRing = y => {
-    const s = Math.max(-1, Math.min(1, (y - CROWN) / HEAD_Y)), round = Math.sqrt(1 - s * s);
-    return s < 0 ? round ** .64 : round;
-  };
-  const headHalf = y => HEAD_X * headRing(y) * (1 + .09 * Math.exp(-(((y - .115) / .1) ** 2)));
-  const headDeep = y => HEAD_Z * headRing(y);
-  // How far forward the face is at `x` across and `y` up.
-  const faceZ = (x, y) => headDeep(y) * Math.sqrt(Math.max(0, 1 - (x / headHalf(y)) ** 2));
-  head.add(shadowy(new Mesh(gridSkin(30, 40, (u, v, out) => {
+  // Shape the cheeks, eye sockets, bridge and chin in one continuous skin
+  // so the light travels over the planes of the face when he turns.
+  const CROWN = .223, HEAD_Y = .302;
+  const headRing = y => Math.sqrt(Math.max(0, 1 - ((y - CROWN) / HEAD_Y) ** 2));
+  const headHalf = y => .238 * headRing(y) * (.98 + .02 * smooth(range(y, .02, .17)));
+  const headDeep = y => .253 * headRing(y);
+  const portrait = kidPortrait(atlas);
+  const jaw = [], cheeks = [], brows = [], furrow = [];
+  const skull = gridSkin(76, 108, (u, v, out) => {
     const y = CROWN + Math.sin((u - .5) * Math.PI) * HEAD_Y, a = (v - .5) * Math.PI * 2;
-    out.set(Math.sin(a) * headHalf(y), y, Math.cos(a) * headDeep(y));
-  }), skin)));
-  // The face. Eyes are balls set into the head, so only a cap of each shows
-  // and it follows the round of the face; a skin lid comes down over the top
-  // of each and a lower one rises when he grins.
-  const EYE_X = .107, EYE_Y = .2, EYE_R = .066, EYE_TOE = .3, BROW_Y = .3, NOSE_Y = .15, MOUTH_Y = .092;
+    const x = Math.sin(a) * headHalf(y), front = Math.max(0, Math.cos(a));
+    const swell = (cx, cy, rx, ry) => Math.exp(-(((Math.abs(x) - cx) / rx) ** 2 + ((y - cy) / ry) ** 2));
+    const cheek = swell(.142, .136, .09, .088), brow = swell(.101, .298, .092, .038);
+    const eye = .017 * swell(.102, .23, .053, .032) - .026 * swell(.098, .231, .079, .05);
+    const nose = .023 * swell(0, .197, .034, .083) + .035 * swell(0, .146, .038, .029) + .018 * swell(.039, .128, .023, .021);
+    const lips = .016 * swell(0, .064, .068, .018) + .012 * swell(0, .034, .059, .014);
+    const chin = .107 * (1 - smooth(range(y, -.08, .144))) + .017 * swell(0, -.017, .083, .031);
+    out.set(x, y, chin + Math.cos(a) * headDeep(y) + (.041 * cheek + .016 * brow + eye + nose + lips) * front);
+    const drop = (1 - smooth(range(y, -.03, .09))) * smooth(range(out.z, -.06, .16));
+    jaw.push(0, -.025 * drop, -.009 * drop);
+    const lift = front * (cheek + .5 * swell(.092, .06, .042, .045));
+    cheeks.push(.067 * x * lift, .014 * lift, .012 * lift);
+    brows.push(0, .022 * brow * front, 0);
+    furrow.push(0, .023 * front * swell(.052, .288, .056, .035), 0);
+  });
+  const surface = skull.getAttribute('position'), uv = skull.getAttribute('uv');
+  for (let i = 0; i < surface.count; i++) {
+    // Project from the front, with the eyes centred at y=.23 on the sculpt.
+    const front = Math.abs(uv.getX(i) - .5) <= .25;
+    uv.setXY(i, .5 + surface.getX(i) / .56, front ? 1 - (.48 - surface.getY(i)) / .64 : 0);
+  }
+  skull.morphTargetsRelative = true;
+  skull.morphAttributes.position = [jaw, cheeks, brows, furrow].map(data => new Float32BufferAttribute(data, 3));
+  const face = shadowy(new Mesh(skull, lambert(0xffffff, { map: portrait.map, emissiveMap: portrait.map, emissiveIntensity: .105, roughness: .74 })));
+  head.add(face);
   [-1, 1].forEach(side => {
     const ear = new Mesh(new SphereGeometry(.055, 10, 8), skin);
-    ear.position.set(side * (headHalf(.2) + .002), .2, -.01);
+    ear.position.set(side * headHalf(.185), .185, .032);
     ear.scale.set(.5, 1, .8);
     head.add(ear);
   });
-  const nose = new Mesh(new SphereGeometry(.033, 14, 10), lambert(0xd0906e, { roughness: .6 }));
-  nose.position.set(0, NOSE_Y, faceZ(0, NOSE_Y) + .006);
-  nose.scale.set(1, .82, .9);
-  head.add(nose);
-  // A cap of the unit ball round +z, out to `angle` from it, standing `lift` proud.
-  const cap = (angle, lift) => new SphereGeometry(1 + lift, 24, 10, 0, Math.PI * 2, 0, angle).rotateX(Math.PI / 2);
-  const ballShape = new SphereGeometry(1, 28, 18);
-  const upperShape = new SphereGeometry(1.05, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-  const lowerShape = new SphereGeometry(1.04, 28, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-  // The lash line: round the front of the lid's rim, thinning to the corners.
-  const lashShape = gridSkin(24, 6, (u, v, out) => {
-    const a = (u - .5) * Math.PI * .7, round = v * Math.PI * 2, thick = .06 * Math.cos(a / .7) ** .7 + .004;
-    const reach = 1.06 + Math.cos(round) * thick * .5;
-    out.set(Math.sin(a) * reach, Math.sin(round) * thick, Math.cos(a) * reach);
-  }, { flip: true });
-  const eyes = [-1, 1].map(side => {
-    const eye = new Group();
-    // The ball's middle is behind the skin, on the line out through the eye.
-    const out = new Vector3(Math.sin(side * EYE_TOE), 0, Math.cos(side * EYE_TOE));
-    eye.position.set(side * EYE_X, EYE_Y, faceZ(EYE_X, EYE_Y)).addScaledVector(out, -EYE_R * .24);
-    eye.rotation.y = side * EYE_TOE;
-    const gaze = new Group();
-    const rim = new Mesh(cap(.76, .012), irisRim);
-    const colour = new Mesh(cap(.66, .02), irisBrown);
-    const middle = new Mesh(cap(.37, .028), dark);
-    const shine = new Mesh(new SphereGeometry(.13, 10, 8), eyeWhite);
-    shine.position.set(.26, .3, .9);
-    const glint = new Mesh(new SphereGeometry(.06, 8, 6), eyeWhite);
-    glint.position.set(-.22, -.26, .96);
-    gaze.add(rim, colour, middle, shine, glint);
-    const upper = new Group(), lower = new Group();
-    const lash = new Mesh(lashShape, lashLine);
-    upper.add(new Mesh(upperShape, skin), lash);
-    lower.add(new Mesh(lowerShape, skin));
-    eye.add(new Mesh(ballShape, eyeBall), gaze, upper, lower);
-    head.add(eye);
-    return { eye, gaze, upper, lower, lash, side };
-  });
-  // A brow: thick towards the nose, tapering out, arched.
-  const browShape = new SphereGeometry(1, 16, 8).scale(.054, .016, .012);
-  const browSpots = browShape.getAttribute('position');
-  for (let i = 0; i < browSpots.count; i++) {
-    const x = browSpots.getX(i);
-    browSpots.setY(i, browSpots.getY(i) * (1 - x * 5) - x * x * 5);
-  }
-  browShape.computeVertexNormals();
-  const browHair = lambert(0x4e2f18, { emissiveIntensity: .1 });
-  const browZ = faceZ(EYE_X + .004, BROW_Y) + .008;
-  const brows = [-1, 1].map(side => {
-    const bar = new Mesh(browShape, browHair);
-    bar.scale.x = side;
-    head.add(bar);
-    return { bar, side };
-  });
-  const mouthZ = faceZ(0, MOUTH_Y) + .006;
-  // Shut: a line that curls, and a row of teeth over it when he beams.
-  const grin = new Group();
-  const lip = new Mesh(new TorusGeometry(.06, .0095, 6, 20, Math.PI).rotateZ(Math.PI), mouthLine);
-  const beam = new Group();
-  const row = new Mesh(new CircleGeometry(.058, 18, Math.PI, Math.PI), eyeWhite);
-  row.position.z = -.004;
-  const top = new Mesh(new BoxGeometry(.134, .012, .014), mouthLine);
-  beam.add(row, top);
-  grin.add(lip, beam);
-  // Open: the dark of the mouth, top teeth and a tongue.
-  // A lens on the face in two halves, so the top can flatten into a laugh:
-  // the row of top teeth covers that half, and the tongue lies in the bottom.
-  const maw = new Group();
-  const roof = new Group();
-  const teeth = new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), eyeWhite);
-  // A little smaller than the roof and proud of it, so the dark of the mouth
-  // rims the row.
-  teeth.scale.set(.94, .88, 1.12);
-  roof.add(new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), mouthInside), teeth);
-  const tongue = new Mesh(new SphereGeometry(1.03, 24, 6, 0, Math.PI * 2, Math.PI - .95, .95), tongueRed);
-  maw.add(roof, new Mesh(new SphereGeometry(1, 24, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), mouthInside), tongue);
-  head.add(grin, maw);
-  const cheeks = [-1, 1].map(side => {
-    const cheek = new Mesh(new SphereGeometry(1, 12, 8), blush);
-    cheek.position.set(side * .186, .112, faceZ(.186, .112) + .008);
-    cheek.rotation.y = side * .7;
-    head.add(cheek);
-    return cheek;
-  });
 
-  // The mop: dark lumps of hair with lighter curls coiled over them, in
-  // rows from under the cap down to the nape, out past the ears, with a
-  // fringe showing under the bill.
+  // The curls fall down from under the cap. Vary their lengths and sweep
+  // around a darker underlayer, keeping the roots tucked into the head.
   const lumpShape = new SphereGeometry(1, 12, 9), coilShape = curlShape();
-  const DARKS = [0x3a200e, 0x422612, 0x321a0a], LIGHTS = [0x5e3a1c, 0x6c4524, 0x4f3016, 0x7c5430];
+  const DARKS = [0x48291d, 0x573528, 0x4a2a1d], LIGHTS = [0x714634, 0x925838, 0x623e2e, 0x9d694a];
   const place = new Object3D(), tone = new Color();
   // `spots` are [x, y, z, size]; curls face away from `heart`.
   const mopOf = (spots, heart, seed) => {
@@ -1015,24 +1151,19 @@ function createKid() {
     spots.forEach(([x, y, z, r], i) => {
       place.position.set(x, y, z);
       place.rotation.set(0, 0, 0);
-      place.scale.setScalar(r);
+      place.scale.set(r, r * 1.23, r);
       place.updateMatrix();
       mass.setMatrixAt(i, place.matrix);
       mass.setColorAt(i, tone.set(DARKS[i % DARKS.length]));
-      for (let k = 0; k < (r > .06 ? 3 : 2); k++) locks.push([x, y, z, r, seed + i * 7 + k * 13]);
+      for (let k = 0; k < (r > .06 ? 4 : 3); k++) locks.push([x, y, z, r, seed + i * 7 + k * 13]);
     });
     const coils = new InstancedMesh(coilShape, hairLight, locks.length);
     locks.forEach(([x, y, z, r, n], i) => {
-      at.set(x - heart.x, y - heart.y, z - heart.z).normalize();
-      at.x += (kidChance(n) - .5) * 1.3;
-      at.y += (kidChance(n + 1) - .5) * 1.3;
-      at.z += (kidChance(n + 2) - .5) * 1.3;
-      at.normalize();
-      place.position.set(x, y, z).addScaledVector(at, r * .78);
-      place.quaternion.setFromUnitVectors(KID_AHEAD, at);
-      place.rotateZ(kidChance(n + 3) * 6.28);
-      const size = r * (.6 + kidChance(n + 4) * .3);
-      place.scale.set(size, size, size * 1.15);
+      const turn = Math.atan2(x - heart.x, z - heart.z) + (kidChance(n) - .5) * 1.6;
+      place.position.set(x + Math.sin(turn) * r * .75, y, z + Math.cos(turn) * r * .75);
+      place.rotation.set(kidChance(n + 1) * .5 - .4, turn, (kidChance(n + 2) - .5) * 1.9, 'YXZ');
+      const size = r * (.41 + kidChance(n + 4) * .77);
+      place.scale.set(size, r * (.7 + kidChance(n + 3) * .77), size);
       place.updateMatrix();
       coils.setMatrixAt(i, place.matrix);
       coils.setColorAt(i, tone.set(LIGHTS[Math.floor(kidChance(n + 5) * LIGHTS.length)]));
@@ -1054,43 +1185,43 @@ function createKid() {
       }
     }
   };
-  ring(.418, .16, .72, 4, .04, .01);
-  ring(.4, .86, Math.PI, 9, .056, .03);
-  ring(.325, 1, Math.PI, 10, .068, .024);
-  ring(.245, 1.2, Math.PI, 9, .074, .018);
-  ring(.165, 1.3, Math.PI, 8, .07, .016);
-  ring(.09, 1.5, Math.PI, 6, .062, .012);
-  ring(.03, 1.95, Math.PI, 4, .05, .012);
+  ring(.369, .07, .87, 6, .038, -.027);
+  ring(.344, .08, .75, 5, .032, -.009);
+  ring(.335, .95, Math.PI, 9, .045, .005);
+  ring(.29, .98, Math.PI, 10, .055, .018);
+  ring(.225, 1.23, Math.PI, 9, .061, .012);
+  ring(.155, 1.44, Math.PI, 8, .064, .016);
+  ring(.095, 1.62, Math.PI, 7, .062, .032);
+  ring(.044, 1.82, Math.PI, 6, .058, .056);
   const mop = new Group();
   mop.add(...mopOf(spots, new Vector3(0, CROWN, 0), 0));
   head.add(mop);
 
-  // The cap, perched on the curls: a foam front that stands up tall and
-  // straight, a lower mesh back, a button on top and a bill that tips down
-  // and curves at the sides, darker underneath.
-  const CAP_RX = .262, CAP_RZ = .276, PANEL = .86;
+  // All five panels meet at the top button. Pinch the fabric at the seams.
+  const CAP_RX = .259, CAP_RZ = .265, PANEL = .86;
   const crown = (u, a, out) => {
     const front = smooth(clamp((Math.cos(a) + .15) / .85)), turn = u * Math.PI / 2;
-    const inward = Math.cos(turn) ** mix(.8, .36, front);
-    out.set(Math.sin(a) * CAP_RX * inward, mix(.168, .235, front) * Math.sin(turn), Math.cos(a) * CAP_RZ * inward + front * .03 * Math.sin(u * Math.PI));
+    const seam = Math.max(0, Math.cos(4 * (a - PANEL) / (Math.PI - PANEL) * Math.PI)) ** 6;
+    const inward = Math.cos(turn) ** mix(.79, .5, front) * (1 - .018 * seam * (1 - front));
+    out.set(Math.sin(a) * CAP_RX * inward, .19 * Math.sin(turn), Math.cos(a) * CAP_RZ * inward + front * .017 * Math.sin(u * Math.PI));
   };
   const beanie = new Group();
-  beanie.position.set(0, .445, 0);
+  beanie.position.set(0, .385, 0);
   beanie.rotation.x = -.06;
   const panel = shadowy(new Mesh(gridSkin(12, 16, (u, v, out) => crown(u, mix(-PANEL, PANEL, v), out), { closed: false }), capWhite));
-  const net = shadowy(new Mesh(gridSkin(12, 30, (u, v, out) => crown(u, mix(PANEL, Math.PI * 2 - PANEL, v), out), { closed: false }), capBlue));
+  const net = shadowy(new Mesh(gridSkin(12, 64, (u, v, out) => crown(u, mix(PANEL, Math.PI * 2 - PANEL, v), out), { closed: false }), capBlue));
   const band = new Mesh(gridSkin(30, 6, (u, v, out) => {
     const a = mix(PANEL, Math.PI * 2 - PANEL, u), round = v * Math.PI * 2, reach = .004 + Math.cos(round) * .009;
     out.set(Math.sin(a) * (CAP_RX + reach), .014 - Math.sin(round) * .018, Math.cos(a) * (CAP_RZ + reach));
   }), capBand);
-  const BILL = 1.1, REACH = .245;
+  const BILL = 1.1, REACH = .204;
   const billShape = gridSkin(20, 12, (u, v, out) => {
     // Round the edge: over the top from the cap to the tip, then back under.
     const a = mix(-BILL, BILL, u), across = Math.cos(a / BILL * Math.PI / 2);
     const s = v <= .5 ? v * 2 : 2 - v * 2;
     const reach = s * REACH * across ** .55;
-    let y = -reach * .3 - (Math.sin(a) / Math.sin(BILL)) ** 2 * .075 * smooth(clamp(reach / .08));
-    if (v > .5) y -= .02 * Math.sqrt(1 - s ** 6);
+    let y = -reach * .22 - (Math.sin(a) / Math.sin(BILL)) ** 2 * .066 * smooth(clamp(reach / .08));
+    if (v > .5) y -= .015 * Math.sqrt(1 - s ** 6);
     out.set(Math.sin(a) * (CAP_RX + .006 + s * .014 * across), y + .004, Math.cos(a) * (CAP_RZ + .004) + reach);
   }, { closed: false });
   const shades = [];
@@ -1098,73 +1229,141 @@ function createKid() {
   billShape.setAttribute('color', new Float32BufferAttribute(shades, 3));
   const bill = shadowy(new Mesh(billShape, capRed));
   const button = new Mesh(new SphereGeometry(.024, 10, 6), capBand);
-  button.position.set(0, .226, .004);
+  button.position.set(0, .19, .004);
   button.scale.y = .55;
   beanie.add(panel, net, band, bill, button);
   head.add(beanie);
   // The scenes still shake `bobble`: a tuft of curls that sticks out under
   // the back of the cap and bounces when his head snaps round.
   const bobble = new Group();
-  bobble.position.set(0, .35, -.262);
+  bobble.position.set(0, .224, -.278);
   bobble.add(...mopOf([[-.05, 0, -.03, .055], [.055, .01, -.02, .052], [0, -.05, -.04, .058], [0, .02, -.062, .046]], new Vector3(0, 0, .25), 900));
   head.add(bobble);
 
-  // Sleeves with some cloth in them: fuller at the shoulder, easing to the
-  // elbow, and the forearm stopping short of the cuff. Knees turn their
-  // ball's poles along the leg, so the cord's ribs run on down it.
-  const sleeve = length => length === UPPER_ARM
-    ? boneSkin(UPPER_ARM, u => mix(.096, .08, smooth(u)) + .008 * Math.sin(Math.PI * u), 8, 12)
-    : boneSkin(FORE_ARM - .05, u => mix(.08, .074, u) + .01 * Math.sin(Math.PI * Math.min(1, u * 1.15)), 8, 12);
+  // Spiral the folds into the inside of the elbow and knee. Leave the
+  // outside smoother, where the cloth pulls taut over the joint.
+  const cloth = (length, from, to) => boneSkin(length === FORE_ARM ? length - .05 : length, (u, a) => {
+    const fullness = Math.sin(Math.PI * u);
+    const creases = Math.sin(32 * u + 2 * Math.sin(a)) + .66 * Math.cos(18 * u - 3 * a);
+    const bunch = smooth(range(u, .3, .85)) * (.7 + .3 * Math.cos(a));
+    return mix(from, to, smooth(u)) + fullness * (.012 + .004 * Math.cos(5 * a + 3 * u))
+      + .01 * creases * bunch * (1 - smooth(range(u, .87, 1)));
+  }, 26, 20);
   const knee = r => new SphereGeometry(r, 16, 10).rotateZ(-Math.PI / 2);
   const arms = [-1, 1].map(side => {
-    const arm = jointedLimb(chest, UPPER_ARM, FORE_ARM, side, [.09, .078, .066], coat, { shaft: sleeve });
-    arm.mount.position.set(side * .27, .43, 0);
-    arm.mount.add(new Mesh(new SphereGeometry(.098, 14, 10), coat));
-    const cuff = new Mesh(new CylinderGeometry(.068, .071, .06, 12).rotateZ(-Math.PI / 2), coatDark);
+    const arm = jointedLimb(chest, UPPER_ARM, FORE_ARM, side, [.1, .079, .063], coat, { shaft: cloth });
+    arm.mount.position.set(side * .247, .43, 0);
+    arm.mount.add(shadowy(new Mesh(new SphereGeometry(.101, 16, 12), coat)));
+    const cuff = new Mesh(new CylinderGeometry(.061, .073, .068, 16).rotateZ(-Math.PI / 2), coatDark);
     cuff.position.x = FORE_ARM - .04;
     arm.elbow.add(cuff);
-    const hand = shadowy(new Mesh(new SphereGeometry(.07, 14, 10), skin));
-    hand.scale.set(1.1, .86, 1);
-    const fingers = new Mesh(new SphereGeometry(.052, 10, 8), skin);
-    fingers.position.set(.042, -.004, 0);
-    fingers.scale.set(1, .8, 1.1);
-    const thumb = new Mesh(new SphereGeometry(.03, 8, 6), skin);
-    thumb.position.set(.012, .03, .056);
-    arm.grip.add(hand, fingers, thumb);
+    const wrist = new Mesh(new CapsuleGeometry(.044, .039, 3, 10).rotateZ(Math.PI / 2), skin);
+    wrist.position.x = -.015;
+    arm.grip.add(wrist);
     return arm;
   });
+
+  // The wrist follows the arm solver. The fingers turn with the object
+  // itself so they don't slide through the radio as he brings it to his lips.
+  const { torch, shine, textures: torchTextures } = createTorch(scene, camera);
+  const radio = createWalkie();
+  root.add(torch, radio.walkie);
+  const radioHand = new Group();
+  radio.walkie.add(radioHand);
+  const palm = new SphereGeometry(1, 12, 8);
+  const finger = (parent, radius, points) => {
+    const path = new CatmullRomCurve3(points.map(p => new Vector3(...p)));
+    const shape = new TubeGeometry(path, 12, radius, 7);
+    const positions = shape.getAttribute('position');
+    // Round knuckles, slimmer tips. Keep the underside on the prop.
+    const centre = new Vector3();
+    for (let row = 0; row <= 12; row++) {
+      const u = row / 12;
+      path.getPointAt(u, centre);
+      const taper = .23 * u - .09 * Math.sin(2 * Math.PI * u) ** 6;
+      for (let i = row * 8; i < (row + 1) * 8; i++) {
+        at.fromBufferAttribute(positions, i).lerp(centre, taper);
+        positions.setXYZ(i, at.x, at.y, at.z);
+      }
+    }
+    const tip = new Mesh(palm, skin);
+    tip.scale.setScalar(radius * .8);
+    tip.position.copy(path.points.at(-1));
+    parent.add(shadowy(new Mesh(shape, skin)), tip);
+  };
+  const left = new Mesh(palm, skin);
+  left.scale.set(.037, .061, .071);
+  left.position.set(-.055, -.01, -.006);
+  torch.add(left);
+  finger(torch, .022, [[-.065, .005, -.032], [-.057, .045, -.024], [-.03, .065, .02], [-.01, .074, .04]]);
+  const right = new Mesh(palm, skin);
+  right.scale.set(.08, .073, .037);
+  right.position.set(.014, -.009, -.065);
+  radioHand.add(right);
+  finger(radioHand, .023, [[-.02, -.03, -.075], [-.074, .01, -.057], [-.097, .04, -.03], [-.11, .073, .003]]);
+  for (let i = 0; i < 4; i++) {
+    const z = .046 - i * .031, y = .048 - i * .031;
+    const reach = (i - 1) ** 2 * .006;
+    finger(torch, .017 - i * .0009, [[-.055, -.01, z], [-.041, -.055, z], [.012, -.067, z], [.061, -.024, z], [.059, .029 - reach, z - .006]]);
+    finger(radioHand, .018 - .001 * i, [[.048, y, -.067], [.091, y, -.04], [.099, y + .006 - i * .004, .022], [.076, y + .013 - i * .006, .054], [.025 + reach, y + .018 - i * .007, .055]]);
+  }
+
+  // The right hand is free until he draws the radio in the clearing.
+  const reach = new Group();
+  reach.visible = false;
+  arms[1].grip.add(reach);
+  const pad = new Mesh(palm, skin);
+  pad.scale.set(.064, .033, .064);
+  pad.position.x = .023;
+  reach.add(pad);
+  finger(reach, .021, [[0, 0, .021], [.022, .023, .068], [.044, .053, .094], [.06, .082, .103]]);
+  const fingers = Array.from({ length: 4 }, (_, i) => {
+    const knuckle = new Group();
+    knuckle.position.set(.052, 0, .041 - i * .027);
+    const length = [.073, .082, .076, .058][i];
+    finger(knuckle, .015, [[0, 0, 0], [length * .55, .005, 0], [length, .033, 0]]);
+    reach.add(knuckle);
+    return knuckle;
+  });
   const legs = [-1, 1].map(side => {
-    const leg = jointedLimb(root, THIGH, SHIN, side, [.13, .114, .106], cords, { joint: knee });
-    leg.shoulder.add(new Mesh(knee(.13), cords));
-    const hem = new Mesh(new CylinderGeometry(.112, .112, .05, 14).rotateZ(-Math.PI / 2), cordsDark);
-    hem.position.x = SHIN - .035;
+    const leg = jointedLimb(root, THIGH, SHIN, side, [.116, .095, .083], cords, { shaft: cloth, joint: knee });
+    leg.shoulder.add(new Mesh(knee(.116), cords));
+    const hem = new Mesh(new CylinderGeometry(.091, .094, .035, 18).rotateZ(-Math.PI / 2), cordsDark);
+    hem.position.x = SHIN - .01;
     leg.elbow.add(hem);
     return leg;
   });
-  const feet = legs.map(leg => {
+  // High tops: a flat sole that plants on the floor and a continuous
+  // upper from the wide toe box to the ankle, with laces over the instep.
+  const outline = (u, a) => 1 - .077 * Math.cos(4 * a);
+  const tread = trunkSkin(0, 0, u => .078 * u, u => .157 * u, () => .062, outline, 1, 28);
+  const soles = trunkSkin(0, .046,
+    easeThrough([[0, .078], [.25, .094], [.84, .095], [1, .089]]),
+    easeThrough([[0, .157], [.25, .181], [.84, .181], [1, .17]]), () => .062, outline, 8, 28);
+  const trainers = trunkSkin(.037, .205,
+    easeThrough([[0, .09], [.25, .089], [.63, .076], [1, .079]]),
+    easeThrough([[0, .17], [.27, .158], [.67, .102], [1, .084]]),
+    easeThrough([[0, .062], [.27, .056], [.67, .009], [1, -.006]]),
+    (u, a) => 1 - .088 * Math.cos(4 * a) * (1 - u), 20, 28);
+  const feet = legs.map(() => {
     const foot = new Group();
-    const tread = shadowy(new Mesh(new CapsuleGeometry(.082, .15, 4, 12).rotateX(Math.PI / 2), rubber));
-    tread.scale.set(1, .36, 1);
-    tread.position.set(0, .03, .05);
-    const upper = shadowy(new Mesh(new SphereGeometry(.1, 14, 10), white));
-    upper.scale.set(.8, .64, 1.5);
-    upper.position.set(0, .078, .06);
-    const ankle = shadowy(new Mesh(new CylinderGeometry(.08, .09, .11, 12), white));
-    ankle.position.set(0, .13, -.012);
-    const toe = new Mesh(new SphereGeometry(.066, 12, 8), rubber);
-    toe.scale.set(1.08, .6, 1);
-    toe.position.set(0, .066, .178);
-    foot.add(tread, upper, ankle, toe);
+    foot.add(new Mesh(tread, rubber), shadowy(new Mesh(soles, rubber)), shadowy(new Mesh(trainers, white)));
     [-1, 1].forEach(edge => {
-      const stripe = new Mesh(new BoxGeometry(.012, .03, .15), navy);
-      stripe.position.set(edge * .079, .085, .05);
-      stripe.rotation.x = -.3;
+      const stripe = new Mesh(new BoxGeometry(.013, .025, .138), navy);
+      stripe.position.set(edge * .078, .09, .046);
+      stripe.rotation.x = .35;
       foot.add(stripe);
     });
-    const tab = new Mesh(new BoxGeometry(.05, .05, .012), red);
-    tab.position.set(0, .125, -.1);
-    foot.add(tab);
-    foot.scale.setScalar(1.18);
+    for (let i = 0; i < 3; i++) {
+      const lace = new Mesh(new CapsuleGeometry(.007, .088, 3, 8).rotateZ(Math.PI / 2), navy);
+      lace.position.set(0, .104 + i * .019, .174 - i * .031);
+      foot.add(lace);
+    }
+    const trim = new Mesh(new TorusGeometry(.08, .009, 6, 20).rotateX(Math.PI / 2), red);
+    trim.position.set(0, .152, .002);
+    trim.scale.z = 1.2;
+    foot.add(trim);
+    foot.scale.setScalar(1.085);
     root.add(foot);
     return foot;
   });
@@ -1173,7 +1372,17 @@ function createKid() {
   const pole = new Vector3();
   const point = new Vector3();
   return {
-    root, hips, spine, chest, neck, head, beanie, bobble, arms, legs, feet, textures,
+    root, hips, spine, chest, neck, head, beanie, bobble, arms, legs, feet, torch, shine, radio,
+    textures: [cordMap, seatMap, meshMap, ...torchTextures, ...radio.textures],
+    catchPage(drawn, curl) {
+      radioHand.visible = drawn;
+      reach.visible = !drawn;
+      fingers.forEach((knuckle, i) => { knuckle.rotation.z = curl * (1 + i * .09); });
+    },
+    // Rest the paper on the palm, rather than burying the wrist in it.
+    inPalm(target) {
+      return reach.localToWorld(target.set(.047, .148, 0));
+    },
     // What hangs off him, a beat behind his moves: `bounce` is how far it has
     // been thrown up (down when negative), `swing` and `side` how far it
     // trails his nod and his turn.
@@ -1191,69 +1400,45 @@ function createKid() {
     // Call once the hips, spine and chest are set: hands are solved in the
     // chest's space, from targets given in the kid's own.
     settle() {
-      legs.forEach(leg => leg.mount.position.set(hips.position.x + leg.side * .12, hips.position.y - .05, hips.position.z));
+      legs.forEach(leg => leg.mount.position.set(hips.position.x + leg.side * .12, hips.position.y - .018, hips.position.z));
       root.updateMatrixWorld(true);
     },
-    // A hand to a point in the kid's space, elbow out and down.
-    hand(arm, target, poleY = -1) {
+    // As the walkie comes up, aim the grille at the moving mouth and
+    // let the elbow tuck under the wrist instead of sticking out sideways.
+    hand(arm, target, toMouth) {
       toEnd.copy(target);
+      if (toMouth) {
+        root.worldToLocal(head.localToWorld(point.set(0, .05, .26)));
+        point.x += .221;
+        point.y -= .122;
+        point.z += .112;
+        toEnd.lerp(point, toMouth);
+      }
       chest.worldToLocal(root.localToWorld(toEnd)).sub(arm.mount.position);
-      pole.set(arm.side * .8, poleY, -.35);
+      pole.set(arm.side * (.8 - .5 * toMouth), -1, -.35);
       bendLimb(arm, toEnd, pole);
     },
-    // A foot to a point in the kid's space, knee forward. `pitch` tips the
-    // toe down.
-    step(leg, target, toe = 0, pitch = null) {
+    // Footprints stay on the floor as the hips turn above them. Turn the
+    // knee partway with the shoe and point the toe down in the air.
+    step(leg, target, toe) {
       const foot = feet[legs.indexOf(leg)];
-      foot.position.copy(target);
-      foot.rotation.set(pitch ?? -Math.min(.7, target.y * 2), toe, 0, 'YXZ');
-      toEnd.copy(target).sub(leg.mount.position);
-      toEnd.y += ANKLE;
-      pole.set(leg.side * .2, 0, 1);
+      foot.position.copy(target).applyAxisAngle(pole.set(0, 1, 0), -root.rotation.y);
+      const pitch = Math.min(.68, target.y * 2.3 + root.position.y * .9);
+      foot.rotation.set(pitch, toe - root.rotation.y, 0, 'YXZ');
+      toEnd.set(0, ANKLE, 0).applyEuler(foot.rotation).add(foot.position).sub(leg.mount.position);
+      pole.set(Math.sin(foot.rotation.y * .6) + leg.side * .07, 0, Math.cos(foot.rotation.y * .6));
       bendLimb(leg, toEnd, pole);
     },
     // Where a hand is, in the kid's space.
     grip(arm, target = point) {
       return root.worldToLocal(arm.grip.getWorldPosition(target));
     },
-    face({ blink, smile, jaw: open, brow, lookX, lookY, wide, worry = 0 }) {
-      const beaming = Math.max(0, smile - .45) / .55;
-      eyes.forEach(({ eye, gaze, upper, lower, lash, side }) => {
-        // The lids' front edges, as angles above the line of sight.
-        const rest = mix(.8, 1.02, wide) - .1 * Math.max(0, -brow) * (1 - wide);
-        // Shut, the lids meet low; shut with a grin, the lower one comes up to
-        // meet the upper and the line between them arches.
-        const meet = mix(-.9, .3, beaming), shut = Math.min(1, blink * mix(1, 1.4, beaming));
-        // A shut eye sinks back, so its lids lie nearly flush with the face.
-        eye.scale.set(EYE_R * (1 + wide * .06), EYE_R * 1.12 * (1 + wide * .12), EYE_R * .5 * (1 - .42 * shut));
-        lash.scale.y = 1 + 2.2 * shut;
-        upper.rotation.x = -mix(rest, meet - .03, shut);
-        lower.rotation.x = -mix(mix(-1.12, -.84, beaming), meet + .03, shut);
-        gaze.rotation.set(-lookY * .26, lookX * .36 - side * .12, 0);
-        gaze.visible = shut < .9;
-      });
-      brows.forEach(({ bar, side }) => {
-        // Raised, a brow lifts and its inner end lifts most; knitted, the
-        // inner end comes down over the eye; worried, the inner end goes up
-        // and the outer end drops.
-        const raise = Math.max(0, brow), knit = Math.max(0, -brow);
-        bar.position.set(side * (EYE_X + .004), BROW_Y + raise * .03 - knit * .018 + wide * .012 + worry * .004, browZ);
-        bar.rotation.set(0, side * .32, side * (.3 * knit - (.1 + .14 * wide) * raise - .26 * worry - .03));
-      });
-      const gaping = open > .1;
-      maw.visible = gaping;
-      grin.visible = !gaping;
-      // Smiling, the top of the open mouth flattens: a D on its side.
-      const flat = smooth(clamp(smile / .3)), tall = (.018 + .085 * open) * mix(1, 1.22, flat);
-      roof.scale.y = mix(1, .3, flat);
-      maw.position.set(0, MOUTH_Y - open * .026 + tall * (1 - roof.scale.y) * .5, mouthZ);
-      maw.scale.set(.046 + .034 * Math.max(0, smile) + .026 * open, tall, .03);
-      teeth.visible = smile > .2;
-      const sad = Math.max(0, -smile), arch = smile < 0 ? Math.min(-.25, smile * .6) : Math.max(.25, smile);
-      grin.position.set(0, MOUTH_Y + .016 - .02 * Math.max(0, smile) - (smile < 0 ? .012 - .06 * arch : 0), mouthZ + .012);
-      grin.scale.set(.75 + .5 * Math.abs(smile) - .25 * sad, arch, 1);
-      beam.visible = smile > .35;
-      cheeks.forEach(cheek => cheek.scale.set(.054, .034, .016).multiplyScalar(.8 + .35 * Math.max(0, smile)));
+    face(expression) {
+      face.morphTargetInfluences[0] = expression.jaw;
+      face.morphTargetInfluences[1] = Math.max(0, expression.smile);
+      face.morphTargetInfluences[2] = expression.brow;
+      face.morphTargetInfluences[3] = expression.worry;
+      portrait.draw(expression);
     },
   };
 }
@@ -1329,7 +1514,7 @@ function createTorch(scene, camera) {
       beam.rotation.z = Math.atan2(-at.x, at.y);
       spot.position.copy(lens.getWorldPosition(at));
       aim.position.copy(torch.localToWorld(at.set(0, 0, 4)));
-      spot.intensity = 26 * power;
+      spot.intensity = 15 * power;
     },
   };
 }
@@ -1358,7 +1543,8 @@ function createWalkie() {
   const black = new MeshStandardMaterial({ color: 0x1e1e24, roughness: .6, emissive: 0x1e1e24, emissiveIntensity: .25 });
   const walkie = new Group();
   walkie.rotation.order = 'YXZ';
-  const box = new Mesh(new BoxGeometry(.17, .32, .085), [shell, shell, shell, shell, front, shell]);
+  const box = new Mesh(softBox(.17, .32, .085, .019), [shell, shell, shell, shell, front, shell]);
+  walkie.scale.setScalar(.9);
   box.position.y = .07;
   box.castShadow = true;
   const knob = new Mesh(new CylinderGeometry(.025, .025, .04, 10), black);
@@ -1431,38 +1617,24 @@ function paperBall(title) {
     ctx.fillStyle = RED_PEN;
     ctx.fillRect(150, 196, 86, 44);
   });
-  const ball = new Mesh(new IcosahedronGeometry(.17, 1), new MeshStandardMaterial({ map: texture, roughness: .95, flatShading: true, emissive: 0xffffff, emissiveMap: texture, emissiveIntensity: .1 }));
+  // Pinch the sheet into uneven folds. Vertices shared by adjacent facets
+  // must get the same displacement, including at the texture seam.
+  const crumple = new IcosahedronGeometry(.14, 2);
+  const points = crumple.getAttribute('position');
+  const vertex = new Vector3();
+  for (let i = 0; i < points.count; i++) {
+    vertex.fromBufferAttribute(points, i);
+    const fold = Math.sin(vertex.x * 61 + vertex.z * 33) * Math.cos(vertex.y * 88 - vertex.z * 42);
+    vertex.multiplyScalar(.865 + fold * .122);
+    points.setXYZ(i, vertex.x, vertex.y, vertex.z);
+  }
+  const ball = new Mesh(crumple, new MeshStandardMaterial({ map: texture, roughness: .95, flatShading: true, emissive: 0xffffff, emissiveMap: texture, emissiveIntensity: .1 }));
   ball.castShadow = true;
   return { ball, texture };
 }
 
-// A soft ring that spreads from `at` and fades, facing the camera.
-function ripple(scene, color) {
-  const map = paint(128, 128, (ctx, w) => {
-    const band = ctx.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2);
-    band.addColorStop(.5, 'rgba(255,255,255,0)');
-    band.addColorStop(.78, 'rgba(255,255,255,.35)');
-    band.addColorStop(.86, 'rgba(255,255,255,1)');
-    band.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = band;
-    ctx.fillRect(0, 0, w, w);
-  });
-  const ring = new Sprite(new SpriteMaterial({ map, color, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }));
-  ring.visible = false;
-  scene.add(ring);
-  return (age, at, size = 3, life = .6) => {
-    ring.visible = age > 0 && age < life;
-    if (!ring.visible) return;
-    ring.position.copy(at);
-    // The band sits at 0.86 of the sprite's half width.
-    ring.scale.setScalar((.15 + out(clamp(age / life)) * size) * 2 / .86);
-    ring.material.opacity = (1 - clamp(age / life)) ** 1.5;
-  };
-}
-
-// The kid's whole pose for a frame, from one object of numbers, so each scene
-// only writes tracks. Hands and feet are points in the kid's space.
-const STANCE = { x: 0, y: 0, z: 0, yaw: 0, size: 1.12, crouch: 0, sway: 0, lean: 0, twist: 0, tilt: 0, nod: 0, turn: 0, cock: 0 };
+// Hands turn with the body. Foot targets are offsets along the stage axes.
+const STANCE = { x: 0, y: 0, z: 0, yaw: 0, size: 1.12, crouch: 0, sway: 0, lean: 0, twist: 0, tilt: 0, nod: 0, turn: 0, cock: 0, toMouth: 0 };
 function poseKid(kid, p, hands, feet, toes = [-.15, .15]) {
   const { root, hips, spine, chest, neck, head } = kid;
   root.position.set(p.x, p.y, p.z);
@@ -1475,8 +1647,9 @@ function poseKid(kid, p, hands, feet, toes = [-.15, .15]) {
   neck.rotation.set(p.nod * .3 - p.lean * .5, p.turn * .4, p.cock * .3);
   head.rotation.set(p.nod * .7, p.turn * .6, p.cock * .7);
   kid.settle();
-  if (feet) kid.legs.forEach((leg, i) => kid.step(leg, feet[i], toes[i]));
-  if (hands) kid.arms.forEach((arm, i) => kid.hand(arm, hands[i]));
+  kid.legs.forEach((leg, i) => kid.step(leg, feet[i], toes[i]));
+  kid.hand(kid.left, hands[0], 0);
+  kid.hand(kid.right, hands[1], p.toMouth);
   root.updateMatrixWorld(true);
 }
 
@@ -1484,6 +1657,8 @@ function poseKid(kid, p, hands, feet, toes = [-.15, .15]) {
 function carry(kid, prop, arm, turn) {
   kid.grip(arm, prop.position);
   prop.rotation.set(turn[0], turn[1], turn[2]);
+  if (arm === kid.right) prop.translateZ(RADIO_GRIP);
+  else prop.translateX(.045);
 }
 
 // The monster from the other side, after the show's creature: lanky and
@@ -1997,7 +2172,7 @@ const STRANDS = 16;
 // at the room (1.0-1.5), and the kid jumps out of its skin (0.95-1.15), shakes
 // (1.15-1.55) and steels itself (1.55-1.85) while the beast lopes off round
 // it (1.6-2.3). The kid holds a hand out for the page (1.85-2.4), catches the
-// ball (2.48), bounces it once (2.55-2.72) and winds up (2.72-2.93) as the
+// ball (2.48), draws it back and plants the front foot (2.88) as the
 // beast rears over it (2.6), hurls it (2.93) down the beast's throat (3.04),
 // which throws the beast back through the gate, unclips the walkie-talkie
 // (3.05-3.15), turns back and reports in as the gate snaps shut (3.32), then
@@ -2005,25 +2180,33 @@ const STRANDS = 16;
 const Y = {
   // Well off to one side while the beast is at the page, then two steps in
   // to where the page comes down.
-  x: [[0, 2.3], [1.55, 2.3], [1.9, 1.05], [2.72, 1.05], [2.93, .9], [3.3, 1.0]],
-  yaw: [[0, -.3], [.4, -.75], [.85, -.5], [.95, -.1, out], [1.5, -.2], [1.7, -.45], [1.9, .15], [2.45, .2], [2.6, .05], [2.72, -1.45], [2.82, -1.6], [RELEASE, -2.2, whip], [3.08, -2.05], [3.27, -.22, out], [3.42, -.4], [3.75, -.28], [4.08, -.34], [4.26, -.08, out], [4.5, -.12], [4.7, -.05]],
-  y: [[.92, 0], [1.02, .17, out], [1.14, 0, fall], [3.33, 0], [3.38, .035, out], [3.45, 0, fall], [4.14, 0], [4.28, .21, out], [4.43, 0, fall]],
-  crouch: [[0, .03], [.9, .03], [1.0, -.04], [1.15, .2, out], [1.5, .17], [1.7, .05], [2.42, .04], [2.5, .14, out], [2.62, .04], [2.72, .1], [2.85, .16], [RELEASE, .04, whip], [3.05, .14], [3.24, .03, out], [3.33, .04], [3.36, -.01], [3.46, .12, out], [3.58, .04], [3.98, .05], [4.12, .24], [4.2, -.02, out], [4.4, 0], [4.47, .22, out], [4.6, .03], [4.72, .07], [4.9, .05]],
-  lean: [[0, .1], [.85, .18], [.95, -.18, out], [1.15, .05], [1.55, .08], [1.75, -.04], [2.4, .05], [2.72, -.1], [2.85, -.28], [RELEASE, .45, whip], [3.05, .38], [3.26, -.04, out], [3.4, .08], [3.6, .02], [3.98, .04], [4.12, .2], [4.24, -.2, out], [4.4, -.06], [4.48, .16, out], [4.64, -.02], [4.8, .02]],
-  twist: [[2.62, 0], [2.85, .8], [RELEASE, -.9, whip], [3.1, -.6], [3.3, 0]],
-  tilt: [[1.15, 0], [1.3, .08], [1.45, -.06], [1.55, 0], [2.72, 0], [2.85, -.15], [RELEASE, .2, whip], [3.2, 0], [4.1, 0], [4.26, -.1], [4.5, .04], [4.68, 0]],
-  nod: [[0, .05], [.95, -.25], [1.2, .05], [1.62, .3], [1.72, -.1], [1.82, .1], [2.42, .2], [2.6, .3], [2.72, 0], [RELEASE, .1], [3.3, .1], [3.36, .28, out], [3.48, -.08], [3.6, .04], [3.98, .04], [4.12, .26], [4.24, -.3, out], [4.4, -.12], [4.49, .22, out], [4.64, -.04], [4.8, 0]],
+  x: [[0, 2.3], [1.44, 2.3], [2.03, 1.05], [2.48, 1.05], [2.72, 1.14], [3.02, .83], [3.46, 1]],
+  yaw: [[0, -.3], [.4, -.6], [.85, -.48], [1.13, -.2], [1.5, -.28], [1.72, -.42], [2.07, .09], [2.38, .12], [2.55, -.1], [2.81, -1.24], [3.015, -1.81], [3.43, -.29], [3.92, -.24], [4.35, -.08]],
+  y: [[.965, 0], [1.055, .066, out], [1.145, 0, fall], [4.16, 0], [4.325, .17, out], [4.49, 0, fall]],
+  crouch: [[0, .04], [.94, .066], [1.02, .004], [1.14, .03], [1.22, .156, out], [1.52, .11], [1.63, .093], [1.745, .176], [1.96, .024], [2.22, .044], [2.43, .025], [2.55, .109], [2.73, .043], [2.83, .084], [RELEASE, .066], [3.055, .151], [3.33, .027], [3.46, .092], [3.75, .035], [3.96, .046], [4.065, .162], [4.17, 0], [4.47, .009], [4.586, .18, out], [4.81, .03], [5, .048]],
+  lean: [[0, .1], [.83, .15], [1.056, -.12], [1.26, .067], [1.61, .1], [1.86, .026], [2.48, .065], [2.795, -.126], [3.008, .301], [3.31, .015], [3.5, .084], [3.8, .025], [4.086, .142], [4.264, -.126], [4.435, -.054], [4.61, .125], [4.85, .02]],
+  twist: [[1.43, 0], [1.7, .17], [1.99, -.14], [2.29, 0], [2.57, .1], [2.795, .48], [2.982, -.62], [3.31, .045], [3.78, -.1], [4.11, .08], [4.47, 0]],
+  tilt: [[1.11, 0], [1.32, .045], [1.52, -.05], [1.76, .074], [2.04, 0], [2.51, -.062], [2.79, -.126], [2.987, .133], [3.26, 0], [4.07, 0], [4.32, -.086], [4.55, .04], [4.83, 0]],
+  nod: [[0, .05], [1.085, -.2], [1.38, -.08], [1.61, .084], [1.96, -.05], [2.28, .014], [2.54, .262], [2.76, -.05], [3.03, -.28], [3.28, .067], [3.44, .165], [3.65, -.05], [3.96, .027], [4.1, .133], [4.32, -.19], [4.49, -.1], [4.63, .116], [4.85, -.02]],
   // The head follows the beast: round to the tear, then after it as it goes by.
-  turn: [[0, -.4], [.4, -.7], [.85, -.3], [.95, 0, out], [1.5, -.1], [1.78, -.7], [2.0, 0], [2.45, .2], [2.6, .1], [2.72, 0], [2.85, -.4], [RELEASE, -.2], [3.2, -.5], [3.33, .24, out], [3.46, .06], [3.6, -.3], [3.76, -.34], [3.87, .14, out], [4.1, .12], [4.5, 0]],
+  turn: [[0, -.4], [.4, -.7], [.85, -.3], [1.15, 0], [1.46, -.09], [1.69, -.49], [1.98, .1], [2.46, .29], [2.56, .22], [2.755, -.74], [2.94, .083], [3.1, .52], [3.33, .17], [3.45, .08], [3.69, -.398], [3.95, .19], [4.19, .12], [4.5, 0]],
   // Torch hand: low and ahead, flung up at the scare, pointed at the beast
   // through the wind-up, punched high at the end.
   left: [[0, -.3, 1.12, .34], [.95, -.3, 1.12, .34], [1.05, -.4, 1.42, .3, out], [1.5, -.36, 1.22, .36], [1.85, -.3, 1.0, .25], [2.45, -.32, 1.0, .2], [2.72, -.4, 1.25, .45], [RELEASE, -.4, 1.1, .3], [3.2, -.36, 1.02, .22], [3.36, -.44, 1.2, .3, out], [3.5, -.38, .98, .24], [3.68, -.46, 1.16, .2], [3.86, -.36, 1.0, .26], [4.0, -.36, 1.04, .24], [4.12, -.4, .84, .06], [4.23, -.22, 2.14, .14, out], [4.36, -.28, 2.02, .2], [4.48, -.34, 1.76, .28, out], [4.64, -.28, 2.0, .22], [4.8, -.3, 1.94, .24]],
   // Throwing hand: offered out for the page, cocked back high, whipped
   // through and down, to the clip on the jacket, then up beside the mouth.
-  right: [[0, .34, .92, .08], [.95, .34, .92, .08], [1.05, .45, 1.45, .25, out], [1.5, .36, 1.05, .22], [1.85, .36, .95, .1], [2.1, .48, 1.3, .5], [2.42, .5, 1.36, .5], [2.5, .46, 1.24, .46, out], [2.62, .42, 1.32, .44], [2.72, .4, 1.5, .1], [2.86, .34, 1.85, -.32], [RELEASE, -.12, 1.45, .58, whip], [3.04, -.18, .95, .42], [3.13, .16, 1.32, .24], [3.3, .4, 1.5, .4, out], [3.37, .42, 1.42, .44], [3.5, .4, 1.5, .4], [4.0, .4, 1.5, .4], [4.12, .36, 1.3, .34], [4.24, .62, 1.72, .22, out], [4.4, .52, 1.5, .3], [4.48, .44, 1.28, .34, out], [4.64, .42, 1.42, .3], [4.8, .4, 1.38, .3]],
-  // Front foot: lifts for the wind-up and plants out towards the beast.
-  footL: [[0, -.14, 0, .02], [1.55, -.14, 0, .02], [1.64, -.2, .1, .02], [1.73, -.14, 0, .02, fall], [2.72, -.14, 0, .02], [2.86, -.12, .2, .12], [RELEASE, -.2, 0, .3, fall], [3.25, -.2, 0, .3], [3.4, -.14, .1, .1], [3.5, -.14, 0, .02, fall], [4.14, -.14, 0, .02], [4.28, -.18, .2, .02, out], [4.43, -.17, 0, .05, fall]],
-  footR: [[0, .14, 0, -.02], [.95, .14, 0, -.02], [1.02, .16, .1, -.02], [1.14, .18, 0, -.02, fall], [1.72, .18, 0, -.02], [1.81, .1, .1, -.02], [1.9, .14, 0, -.02, fall], [2.9, .14, 0, -.02], [3.0, .18, 0, -.02], [3.1, .16, .12, .05], [3.2, .14, 0, 0, fall], [4.14, .14, 0, 0], [4.28, .2, .26, -.06, out], [4.43, .17, 0, -.02, fall]],
+  right: [[0, .34, .92, .08], [.95, .34, .92, .08], [1.05, .45, 1.45, .25, out], [1.5, .36, 1.05, .22], [1.85, .36, .95, .1], [2.1, .48, 1.3, .5], [2.42, .5, 1.36, .5], [2.5, .46, 1.24, .46, out], [2.62, .42, 1.32, .44],
+    [2.708, .53, 1.48, -.09], [2.79, .55, 1.77, -.34], [2.857, .654, 1.85, .162, fall], [RELEASE, .1, 1.59, .81, u => u],
+    [2.982, -.096, 1.253, .76, u => u], [3.049, -.14, .99, .489, out], [3.13, .14, 1.02, .3], [3.33, .37, 1.37, .42], [4, .35, 1.4, .37], [4.101, .38, 1.18, .3], [4.347, .53, 1.72, .26], [4.58, .41, 1.23, .31], [4.8, .39, 1.37, .3]],
+  toMouth: [[3.21, 0], [3.47, 1], [3.96, 1], [4.147, 0]],
+  speech: [[3.47, 0], [3.56, .48], [3.64, .05], [3.75, .75], [3.86, .16], [3.92, .36], [4.03, 0]],
+  curl: [[0, .56], [1.82, .46], [2.27, -.16], [2.46, -.12], [2.56, .235], [2.898, .235], [RELEASE, -.17], [3.05, -.06], [3.13, .51]],
+  // The x keys are footprints in the clearing. Push off the back shoe,
+  // plant the other before the arm comes through, then step back around.
+  footL: [[0, 2.09, 0, -.045], [1.48, 2.09, 0, -.045], [1.64, 1.45, .137, .093], [1.8, .865, 0, .09], [2.66, .865, 0, .09], [2.773, .831, .102, -.06], [2.88, .615, 0, -.17], [3.243, .615, 0, -.17], [3.352, .72, .078, -.02], [3.46, .812, 0, .078], [4.17, .812, 0, .078], [4.34, .81, .096, -.055], [4.49, .79, 0, .064]],
+  footR: [[0, 2.47, 0, .069], [.968, 2.47, 0, .069], [1.06, 2.5, .073, .015], [1.145, 2.48, 0, .012], [1.668, 2.48, 0, .012], [1.816, 1.78, .153, -.153], [2.014, 1.257, 0, -.045], [2.48, 1.257, 0, -.045], [2.57, 1.313, .046, .049], [2.664, 1.27, 0, .158], [3.012, 1.27, 0, .158], [3.146, 1.168, .116, .067], [3.27, 1.202, 0, -.056], [4.16, 1.202, 0, -.056], [4.312, 1.23, .145, -.15], [4.49, 1.216, 0, -.036]],
+  toeL: [[1.48, -.46], [1.8, -.21], [2.66, -.21], [2.88, -1.61], [3.243, -1.61], [3.46, -.38], [4.17, -.38], [4.49, -.17]],
+  toeR: [[1.668, -.075], [2.014, .17], [2.48, .17], [2.664, -.65], [3.012, -.65], [3.27, .09]],
   face: [
     [0, mood({ smile: -.1, worry: 0.6, lookX: -.6 })],
     [.4, mood({ smile: -.2, worry: 0.8, lookX: -1 })],
@@ -2031,29 +2214,27 @@ const Y = {
     [.95, mood({ jaw: .9, smile: -.3, brow: 1, wide: 1, lookX: -.2, lookY: .5 }), whip],
     [1.2, mood({ jaw: .55, smile: -.4, brow: .9, wide: .8, lookX: -.2, lookY: .5 })],
     [1.5, mood({ jaw: .15, smile: -.5, brow: -.8, wide: .3, lookX: -.5 })],
-    [1.62, mood({ smile: -.2, brow: -.9, blink: .7 })],
-    [1.75, mood({ smile: .3, brow: -.7, lookX: 0 })],
-    [1.95, mood({ smile: .5, brow: .4, jaw: .3, lookX: .6, lookY: .5 })],
-    [2.42, mood({ smile: .6, brow: .5, jaw: .2, lookX: .7, lookY: .6 })],
-    [2.55, mood({ smile: .7, brow: -.3, lookX: .5, lookY: -.4 })],
-    [2.72, mood({ smile: .5, brow: -.9, lookX: -1 })],
-    [2.88, mood({ smile: -.2, brow: -1, jaw: .3, lookX: -1 })],
-    [RELEASE, mood({ jaw: .9, smile: .2, brow: -.8, lookX: -1 }), whip],
-    [3.15, mood({ jaw: .3, smile: .4, brow: .3, wide: .4, lookX: -1, lookY: .2 })],
-    [3.28, mood({ smile: .8, brow: .5, lookX: -.6 })],
+    [1.75, mood({ smile: -.15, brow: -.6, lookX: .3 })],
+    [1.95, mood({ smile: 0, brow: .16, jaw: .13, lookX: .56, lookY: .5 })],
+    [2.35, mood({ smile: .07, brow: .36, jaw: .22, lookX: .67, lookY: .55 })],
+    [2.49, mood({ smile: 0, brow: -.3, lookX: .48, lookY: -.81 })],
+    [2.608, mood({ smile: -.1, brow: -.51, lookX: -.91, lookY: .21 })],
+    [2.79, mood({ smile: -.23, brow: -.74, jaw: .12, lookX: -.43, lookY: .21 })],
+    [RELEASE, mood({ jaw: .7, smile: 0, brow: -.57, lookX: -.24 }), whip],
+    [3.15, mood({ jaw: .25, smile: 0, brow: .18, wide: .35, lookX: -.58, lookY: .23 })],
+    [3.28, mood({ smile: .17, brow: .35, lookX: -.6 })],
     // The slam makes him start and flinch; then he tells it, with a look
     // back at the gate that his eyes begin.
     [SHUT, mood({ smile: .2, brow: .9, wide: 1, lookX: -.8 }), whip],
-    [3.38, mood({ smile: -.2, brow: -.4, blink: 1 })],
-    [3.5, mood({ smile: .9, brow: .8, wide: .3, lookX: .1 })],
-    [3.58, mood({ smile: .9, brow: .5, lookX: -.9 })],
-    [3.76, mood({ smile: 1, brow: .9, wide: .2, lookX: -.7 })],
-    [3.85, mood({ smile: 1, brow: .7, lookX: .2 })],
-    [4.0, mood({ smile: 1, brow: .5, lookX: 0 })],
-    [4.12, mood({ smile: 1, brow: -.5, blink: .5 })],
-    [4.23, mood({ jaw: .95, smile: 1, brow: 1, blink: 1 }), out],
-    [4.45, mood({ jaw: .7, smile: 1, brow: .9, blink: 1 })],
-    [4.6, mood({ jaw: .45, smile: 1, brow: .7 })],
+    [3.406, mood({ smile: -.12, brow: -.24 })],
+    [3.52, mood({ smile: .28, brow: .4, wide: .2, lookX: .2 })],
+    [3.616, mood({ smile: .36, brow: .5, lookX: -.81 })],
+    [3.738, mood({ smile: .56, brow: .62, lookX: -.49 })],
+    [3.86, mood({ smile: .68, brow: .41, lookX: .33 })],
+    [4.048, mood({ smile: .89, brow: .22, lookY: -.1 })],
+    [4.298, mood({ jaw: .91, smile: 1, brow: .72, lookY: .48 })],
+    [4.51, mood({ jaw: .65, smile: .94, brow: .52 })],
+    [4.75, mood({ jaw: .21, smile: .83, brow: .39 })],
   ],
 };
 
@@ -2062,13 +2243,13 @@ const Y = {
 const B = {
   // How far in front of the camera it stands, in the stage's `near`s.
   depth: [[0, 1.5], [.8, 1.16], [LUNGE, 1.02, fall], [1.05, .8, out], [1.5, .86]],
-  // Round by its right, away from us, then back round to face the kid.
-  yaw: [[1.5, 0], [1.74, 3.45, out], [2.1, 3.45], [2.36, 1.26]],
+  // The head finds the thrower first; the shoulders follow as it backs off.
+  yaw: [[1.37, 0], [1.64, .46], [1.98, .82], [2.35, 1.34], [2.65, 1.17], [HIT, 1.26]],
   crouch: [[0, .12], [.8, .12], [LUNGE, .34], [1.05, 0, out], [1.5, .06], [1.66, .3], [2.3, .26], [2.5, .2], [2.64, -.04, out], [2.95, 0]],
   lean: [[0, .32], [.8, .38], [LUNGE, .7], [1.06, -.16, out], [1.5, -.08], [1.68, .7], [2.25, .7], [2.45, .3], [2.64, -.2, out], [2.95, -.12], [HIT + .06, -.9, out]],
   // Which way the bud points, whatever the back is doing: up is negative.
   face: [[0, .1], [.8, 0], [1.05, -.12, out], [1.5, -.05], [1.7, .1], [2.3, 0], [2.64, -.1], [2.95, -.05]],
-  turn: [[1.36, 0], [1.5, .9, out], [1.7, 0]],
+  turn: [[1.32, 0], [1.58, .83, out], [1.98, .38], [2.4, -.08], [2.92, .08]],
   bloom: [[.96, 0], [1.02, .2], [1.1, 1.12, out], [1.2, 1], [1.5, .96], [1.68, .12], [2.5, .1], [2.6, 1.1, out], [2.72, 1], [HIT, .9], [HIT + .08, .35], [3.3, .2]],
   // A wrist in the beast's own space, mirrored for the other arm: out wide
   // for the roar, low on the run, up over the kid, flung out by the hit.
@@ -2085,29 +2266,58 @@ function trailing(tracks, t) {
   return { bounce: (chase(height, t) - height(t)) * 9, swing: (chase(tip, t) - tip(t)) * 2.4, side: (chase(spin, t, 150, 8) - spin(t)) * .8 };
 }
 
-function createGateScene(container, title) {
+function createGateScene(container, title, word) {
   const stage = createStage(container);
-  const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
-  dress(stage);
-  scene.add(camera);
+  const { scene, camera, glow, renderer } = stage;
+  // In portrait, leave room for the tree and follow the creature towards it
+  // only once the kid has stepped in from the opposite edge.
+  const pan = 1 - smooth(range(camera.aspect, .74, 1.12));
+  camera.position.z = Math.max(camera.position.z, 10.8 / camera.aspect);
+  camera.lookAt(0, 2.05, 0);
+  // The invisible shadow catcher crosses the paper in a tall window. It
+  // mustn't cut off the smouldering edge where it meets the ground.
+  stage.floor.material.depthWrite = false;
   const tear = SCENES.yeet;
+  const set = createSet(stage, tear, word);
   const mask = createPageMask(camera, tear);
-  const set = createSet(scene);
-  const kid = createKid();
+  // A smouldering edge on each half. These ribbons ride the masks in
+  // paper coordinates, so the claws pass in front of them as they pull.
+  const char = paint(128, 512, (ctx, w, h) => {
+    const edge = ctx.createLinearGradient(0, 0, w, 0);
+    edge.addColorStop(0, '#ffe0af');
+    edge.addColorStop(.045, '#ff5026');
+    edge.addColorStop(.14, '#c20b18cb');
+    edge.addColorStop(.42, '#5c030678');
+    edge.addColorStop(1, '#37020600');
+    ctx.fillStyle = edge;
+    for (let y = 0; y < h; y++) {
+      ctx.globalAlpha = .65 + .21 * Math.sin(y * .23) + kidChance(y) * .14;
+      ctx.fillRect(0, y, w, 1);
+    }
+  });
+  const burn = new MeshBasicMaterial({ map: char, transparent: true, side: DoubleSide, depthWrite: false, toneMapped: false });
+  const steps = tear.seam.length - 1;
+  mask.sheet.children.forEach((paper, i) => {
+    const strip = gridSkin(steps, 1, (u, v, point) => {
+      point.set(tear.seam[Math.round(u * steps)] + (i ? 1 : -1) * v * 6, 50 - u * 100, .012);
+    }, { closed: false });
+    paper.add(new Mesh(strip, burn));
+  });
+  const portal = gate(set.glowMap);
+  const fog = mist(set.glowMap);
+  scene.add(...fog.banks, portal.crack);
+  const kid = createKid(scene, camera, set.portrait);
   const beast = createBeast();
   scene.add(kid.root, beast.root);
-  const { torch, shine, textures: torchTextures } = createTorch(scene, camera);
-  const radio = createWalkie();
-  kid.root.add(torch, radio.walkie);
+  const { torch, shine, radio } = kid;
   const { ball, texture } = paperBall(title);
   scene.add(ball);
-  const textures = [...set.textures, ...kid.textures, ...beast.textures, ...torchTextures, ...radio.textures, texture];
+  const textures = [...kid.textures, ...beast.textures, texture];
   const trail = Array.from({ length: 5 }, (_, i) => new Mesh(ball.geometry, new MeshBasicMaterial({ color: 0xffe6e0, transparent: true, opacity: .3 - i * .05, depthWrite: false })));
   scene.add(...trail);
-  const shadow = contactShadow(scene, .3, 0x05030a);
-  const flareMap = falloff();
-  textures.push(flareMap);
-  const glare = color => new Sprite(new SpriteMaterial({ map: flareMap, color, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }));
+  const shadow = ground(scene, set.glowMap, kid.root, 2.1, kid.feet);
+  const beastShadow = ground(scene, set.glowMap, beast.root, 3.3);
+  const glare = color => new Sprite(new SpriteMaterial({ map: set.glowMap, color, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }));
   // The flash as the gate shuts, in the air in front of it.
   const flare = glare(0xffd8dc);
   flare.position.copy(GATE).add(FACING);
@@ -2116,7 +2326,6 @@ function createGateScene(container, title) {
   rift.scale.set(6.5, 8, 1);
   scene.add(flare, rift);
   const strands = createStrands(scene, STRANDS);
-  const ring = ripple(scene, 0xffc0c8);
   const parts = burstParts();
   const embers = createFlecks(scene, 40, [parts.ember, parts.cinder]);
   const crackle = createFlecks(scene, 16, [parts.static]);
@@ -2144,12 +2353,12 @@ function createGateScene(container, title) {
   const toCamera = new Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
   // Once through the page the beast stands this far from the camera: its
   // open head fills the middle of a window of any shape.
-  const near = Math.min(9.8, Math.max(3.4, 8.2 / camera.aspect));
+  const near = Math.min(11.25, Math.max(3.4, 8.2 / camera.aspect));
   const standoff = t => near * keys(t, B.depth);
   // The unseen page stays between the beast's body and its claws until the
-  // beast is through it, then falls back through the woods, so the scene
-  // comes out over the page as every theme's does.
-  const pageDepth = t => t < LUNGE ? standoff(t) - 1.15 : mix(standoff(LUNGE) + 1, 45, smooth(range(t, LUNGE, 1.4)));
+  // beast is through it. Let it fall behind the actors but stay in front
+  // of the roots, so the tree never appears pasted over the page.
+  const pageDepth = t => t < LUNGE ? standoff(t) - 1.15 : mix(standoff(LUNGE) + 1, camZ + 1, smooth(range(t, LUNGE, 1.4)));
   const gap = (t, along) => mask.edge(t, 1, along, 0, edge).x - mask.edge(t, -1, along, 0, edge).x;
   // Each strand gives once the tear is as wide as it is long, in percent of
   // the screen: the time that happens, found once.
@@ -2165,38 +2374,26 @@ function createGateScene(container, title) {
   });
 
   function pose(t) {
-    for (const key of ['x', 'yaw', 'y', 'crouch', 'lean', 'twist', 'tilt', 'nod', 'turn']) p[key] = keys(t, Y[key]);
+    for (const key of ['x', 'yaw', 'y', 'crouch', 'lean', 'twist', 'tilt', 'nod', 'turn', 'toMouth']) p[key] = keys(t, Y[key]);
     p.z = 1.5;
     const shake = pulse(t, 1.12, 1.58);
     p.sway = Math.sin(t * 47) * .012 * shake;
     p.tilt += Math.sin(t * 39) * .03 * shake;
-    // Reporting in, he talks with all of him: a dip and a nod on each word,
-    // his weight from one foot to the other, and breath in between.
-    const telling = smooth(range(t, 3.46, 3.56)) * (1 - smooth(range(t, 3.92, 4.02)));
-    const word = Math.max(pulse(t, 3.48, 3.64), pulse(t, 3.66, 3.82), pulse(t, 3.84, 3.99)) * telling;
-    const shift = Math.sin((t - 3.46) * 4.6) * telling;
-    p.crouch += .035 * word;
-    p.nod += .14 * word;
-    p.lean += .03 * word + Math.sin(t * 5.2) * .012;
-    p.sway += .03 * shift;
-    p.tilt += .07 * shift;
-    p.twist += .1 * shift;
+    p.lean += Math.sin(t * 5.2) * .012;
+    p.sway += .05 * pulse(t, 2.35, 2.618) - .043 * pulse(t, 3.48, 4.03);
+    p.nod += .057 * pulse(t, 3.705, 3.94);
     keysV(t, Y.left, hands[0]);
     keysV(t, Y.right, hands[1]);
     // The torch sweeps the woods while the kid creeps about.
     hands[0].x += Math.sin(t * 2.2) * .06 * (1 - range(t, .85, .95));
     hands[0].y += Math.sin(t * 50) * .01 * shake;
-    // Gimme fingers while the page flies in.
-    hands[1].y += Math.sin(t * 20) * .04 * pulse(t, 2.05, 2.42);
-    hands[1].x += Math.sin(t * 15) * .05 * pulse(t, 4.15, 4.4);
-    hands[1].y += .03 * word;
-    hands[0].z += .06 * word;
     keysV(t, Y.footL, feet[0]);
     keysV(t, Y.footR, feet[1]);
-    poseKid(kid, p, hands, feet);
+    for (const foot of feet) foot.x = (foot.x - p.x) / p.size;
+    poseKid(kid, p, hands, feet, [keys(t, Y.toeL), keys(t, Y.toeR)]);
     const f = sample(Y.face, t, face);
-    f.jaw = Math.max(f.jaw, chatter(t, 3.46, 4.04));
-    f.blink = Math.max(f.blink, pulse(t, .62, .72), pulse(t, 3.8, 3.9));
+    f.jaw = Math.max(f.jaw, keys(t, Y.speech));
+    f.blink = Math.max(blinkAt(t, .67), blinkAt(t, 1.53), blinkAt(t, 3.402), blinkAt(t, 4.56));
     kid.face(f);
     kid.bobble.rotation.set(wobble(t, .95, 14, 4) * .5 + wobble(t, RELEASE, 12, 4) * .4 + wobble(t, 4.3, 14, 4) * .4, 0, wobble(t, 2.9, 10, 4) * .4);
     // His curls, cap and rucksack trail his jumps, nods and turns, and settle.
@@ -2210,15 +2407,16 @@ function createGateScene(container, title) {
 
   function poseBeast(t) {
     const away = gone(t), back = thrown(t), gallop = away * Math.PI * 4, running = Math.sin(away * Math.PI);
-    b.size = mix(1, 1.3, away) * (1 - smooth(range(t, 3.2, 3.3)));
+    b.size = mix(1, 1.3, away) * (1 - smooth(range(t, HIT + .04, 3.3)));
     b.x = mix(mix(camX, DEN.x, away), GATE.x, back);
     b.z = mix(mix(camZ - standoff(t), DEN.z, away), GATE.z, back);
-    b.y = Math.abs(Math.sin(gallop / 2)) * .3 + back * (GATE.y - 1.3 * b.size) + Math.sin(back * Math.PI) * 1.5;
+    b.y = back * (GATE.y - 1.3 * b.size) + Math.sin(back * Math.PI) * .7;
     b.yaw = keys(t, B.yaw);
-    b.pitch = -back * 2.6;
+    b.pitch = -back * .72;
     const roar = pulse(t, 1.02, 1.5) + pulse(t, 2.6, 2.95);
-    b.roll = Math.sin(t * 43) * .03 * roar;
+    b.roll = Math.sin(gallop) * .07 * running + Math.sin(t * 29) * .02 * roar;
     for (const key of ['crouch', 'lean', 'turn', 'bloom']) b[key] = keys(t, B[key]);
+    b.crouch += Math.sin(gallop) ** 2 * .12 * running + .09 * pulse(t, 2.25, 2.48);
     b.nod = keys(t, B.face) - b.lean;
     // It heaves as it roars, its chest pumping, and its head trails its body:
     // when the back swings, the bud lags and catches up.
@@ -2243,6 +2441,10 @@ function createGateScene(container, title) {
       wrist.z += i * .1;
       wrist.y += Math.sin(t * 40 + i) * .03 * roar;
       wrist.z += side * Math.sin(gallop) * .45 * running;
+      // Reach past the jaw rather than blocking it with the near forearm.
+      const reach = smooth(range(t, 2.46, 2.66)) * (1 - smooth(range(t, 2.95, HIT + .08)));
+      wrist.y -= reach * (i ? .12 : .53);
+      wrist.z += reach * (i ? .1 : .78);
       beast.root.localToWorld(wrist);
       if (held > 0) {
         // Each claw punches through the page on its own beat, hooks over the
@@ -2268,15 +2470,17 @@ function createGateScene(container, title) {
       // sliding forward on planted feet.
       const lunge = smooth(range(t, .78 + i * .1, .98 + i * .1)) * (1 - smooth(range(t, 1.3, 1.6)));
       const lift = pulse(t, .78 + i * .1, .98 + i * .1) * .25;
-      beast.step(leg, stride[i].set(leg.side * .2, Math.max(0, Math.cos(swing)) * .3 * running + back * .5 + lift, Math.sin(swing) * .5 * running + back * .7 + lunge * .55));
+      beast.step(leg, stride[i].set(leg.side * (.27 + .12 * running), Math.max(0, Math.cos(swing)) * .32 * running + back * .5 + lift, leg.side * .15 - Math.sin(swing) * .52 * running + back * .7 + lunge * .55));
     });
   }
 
   function render(t) {
     // The camera moves first: the page and the claws on it are placed from it.
-    const quake = pulse(t, SHUT, SHUT + .3) * .05 + pulse(t, .1, .3) * .015 + pulse(t, .5, .9) * .02 + pulse(t, 1, 1.45) * .045 + pulse(t, HIT, HIT + .16) * .03;
-    camera.position.x = camX + Math.sin(t * 90) * quake;
-    camera.position.y = camY + Math.sin(t * 75) * quake * .7;
+    const push = smooth(range(t, 1.48, 2.92)) - .7 * out(range(t, HIT, 3.63));
+    const recoil = .09 * wobble(t, LUNGE, 24, 7) + .06 * wobble(t, HIT, 26, 8) + .12 * wobble(t, SHUT, 21, 8);
+    camera.position.x = camX - .18 * push - .86 * pan * gone(t) + recoil * .32;
+    camera.position.y = camY - .19 * push + recoil;
+    camera.position.z = camZ - 1.45 * push + recoil * 1.7;
     camera.updateMatrixWorld();
 
     pose(t);
@@ -2289,22 +2493,32 @@ function createGateScene(container, title) {
 
     // The walkie-talkie hangs on the jacket until the throwing hand fetches it.
     const drawn = t >= 3.13;
-    if (drawn) {
-      carry(kid, radio.walkie, kid.right, [-.2, -1.25, .12]);
-      radio.walkie.position.y -= .04;
-    } else {
+    kid.catchPage(drawn, keys(t, Y.curl));
+    if (t < 3.21) {
       kid.chest.localToWorld(holster.set(.17, .03, .26));
       kid.root.worldToLocal(holster);
       radio.walkie.position.copy(holster);
       radio.walkie.rotation.set(-.1, .5, -.15);
+      // Meet the clip with the wrist before switching the hand meshes.
+      if (t > 3.046) {
+        const pickup = smooth(range(t, 3.046, 3.13)) * (1 - smooth(range(t, 3.13, 3.21)));
+        radio.walkie.translateZ(-RADIO_GRIP);
+        kid.hand(kid.right, hands[1].lerp(radio.walkie.position, pickup), 0);
+        radio.walkie.position.copy(holster);
+      }
     }
-    radio.aerial(.25 + .75 * out(range(t, 3.14, 3.26)), wobble(t, 3.14, 16, 4) * .9 + Math.sin(t * 7) * .06 + wobble(t, 4.3, 16, 4) * .5, wobble(t, 3.2, 12, 4) * .5 + Math.sin(t * 5) * .04);
-    radio.lamp(chatter(t, 3.46, 4.04) > 0 ? 1 : 0);
+    if (drawn) {
+      const lift = smooth(range(t, 3.13, 3.39));
+      carry(kid, radio.walkie, kid.right, [-.1 + p.nod * .35 * lift, mix(.5, -1.68, lift) + .9 * smooth(range(t, 4, 4.3)), mix(-.15, -.055, lift)]);
+    }
+    radio.aerial(.25 + .75 * smooth(range(t, 3.255, 3.445)), wobble(t, 3.32, 16, 4) * .63 + Math.sin(t * 7) * .06 + wobble(t, 4.3, 16, 4) * .5, wobble(t, 3.32, 12, 4) * .35 + Math.sin(t * 5) * .04);
+    radio.lamp(p.toMouth);
 
     poseBeast(t);
     beast.root.visible = t < 3.3;
-    mask.sheet.visible = t < 1.4;
+    mask.sheet.visible = t < 2.65;
     mask.update(t, pageDepth(t));
+    burn.opacity = smooth(range(t, .035, .18)) * (1 - smooth(range(t, 1.38, 2.42)));
     const skin = pageDepth(Math.min(t, LUNGE - .01)) - .03;
     snaps.forEach((strand, i) => {
       screenPoint(camera, mask.edge(t, -1, strand.along, 0, edge).x, edge.y, skin, at);
@@ -2313,24 +2527,26 @@ function createGateScene(container, title) {
     });
     const away = gone(t);
     rift.position.set(camX, 2.5, camZ - standoff(t) - 2.4);
-    rift.material.opacity = (.55 + .2 * Math.sin(t * 31)) * (1 - smooth(range(t, 1.45, 1.9)));
+    rift.material.opacity = (.35 + .12 * Math.sin(t * 12)) * (1 - smooth(range(t, 1.45, 1.9)));
     rift.visible = t < 1.9;
     fling(breach, t - .16, screenPoint(camera, 50, 50, skin, at), 3, .05, .2, .8);
     fling(spit, t - 1.08, maw, 4.5, .1, .5, .7);
 
-    // The page comes in from the host's crumple, lands in the hand, bounces
-    // once, and goes from the throw straight down the beast's throat.
+    // Once caught, the paper stays in his hand through the wind-up.
     const caught = range(t, 2.3, 2.48);
     ball.visible = t > 2.3 && t < HIT;
     if (t < RELEASE) {
-      kid.right.grip.getWorldPosition(at);
+      kid.inPalm(at);
       ball.position.lerpVectors(SWOOP, at, smooth(caught));
-      ball.position.y += Math.sin(caught * Math.PI) * .35 + .3 * pulse(t, 2.56, 2.72) * (1 - range(t, 2.72, 2.75));
+      ball.position.y += Math.sin(caught * Math.PI) * .35;
       ball.scale.setScalar(back(range(t, 2.3, 2.46), 2));
-      ball.rotation.set(t * 2 + caught * 4, t * 1.4, 0);
+      kid.right.grip.getWorldQuaternion(ball.quaternion);
+      ball.rotateX(4 * (caught - 1));
     } else {
       flight(t, ball.position);
-      ball.rotation.set(t * 11, t * 14, t * 6);
+      ball.scale.setScalar(1);
+      ball.quaternion.copy(releaseTurn);
+      ball.rotateX((t - RELEASE) * 19);
     }
     trail.forEach((ghost, i) => {
       const when = t - (i + 1) * .014;
@@ -2344,27 +2560,22 @@ function createGateScene(container, title) {
     const shut = whip(range(t, SHUT, SHUT + .07));
     const open = (1 - shut) * (1 + .5 * pulse(t, 3.2, SHUT));
     const strain = .8 * pulse(t, .1, 1.5) + pulse(t, HIT, SHUT);
-    set.update(t, {
-      falter: t < SHUT ? Math.max(.35 + .5 * range(t, 2.6, 3.25), .95 * (1 - range(t, 1.5, 1.9))) : 0,
-      flare: pulse(t, SHUT, 3.9) * .9 + pulse(t, 1, 1.4) * .7,
-      open, surge: strain,
-      // The scar burns on down its seam for a second, and the lips shudder
-      // from the slam.
-      cool: out(range(t, SHUT + .07, SHUT + 1.1)),
-      jolt: wobble(t, SHUT + .07, 38, 7),
-      haze: 1 - .5 * range(t, SHUT, 4),
-    });
+    const heat = 1 - out(range(t, SHUT + .07, SHUT + 1.1));
+    const storm = .62 * pulse(t, .82, 1.23) + .36 * pulse(t, 1.28, 1.64) + .88 * pulse(t, HIT, SHUT + .22);
+    set.update(t, push, .66 + .39 * storm, storm);
+    stage.key.intensity = 1.1 + storm * 1.25;
+    portal.pose(t, open, strain, heat, wobble(t, SHUT + .07, 38, 7));
+    fog.drift(t, heat + .4 * storm);
     const age = t - SHUT;
     flare.visible = age > -.1 && age < .6;
     flare.scale.setScalar(2 + 5 * out(clamp((age + .1) / .25)) * (1 - clamp(age / .6)));
     flare.material.opacity = (1 - clamp(age / .6)) ** 2 * .6;
-    ring(age, GATE, 3.4, .6);
     fling(embers, age, GATE, 7, .2, .8, 1.1);
     kid.root.localToWorld(speaker.copy(radio.walkie.position).add(at.set(0, .1, 0)));
-    fling(crackle, t - SHUT, speaker, 2.2, .6, .4, .6);
+    fling(crackle, t - SHUT, speaker, .86, .6, .4, .29);
 
-    shadow.position.set(kid.root.position.x, .015, kid.root.position.z + .05);
-    shadow.scale.set(.75, .48, 1).multiplyScalar(1 - clamp(kid.root.position.y * 2) * .3);
+    shadow();
+    beastShadow();
     // The red lights the beast from behind while it is at the page, then
     // goes back to the gate.
     glow.position.set(mix(camX, -1.8, away), mix(2.7, 2.4, away), mix(camZ - standoff(t) - 1.3, -2.5, away));
@@ -2373,7 +2584,8 @@ function createGateScene(container, title) {
   }
 
   pose(RELEASE);
-  const origin = kid.right.grip.getWorldPosition(new Vector3());
+  const origin = kid.inPalm(new Vector3());
+  const releaseTurn = kid.right.grip.getWorldQuaternion(new Quaternion());
   poseBeast(1.08);
   const maw = beast.head.localToWorld(new Vector3(0, 0, .45));
   poseBeast(HIT);
@@ -2385,7 +2597,7 @@ function createGateScene(container, title) {
     target.y += Math.sin(s * Math.PI) * .25;
     return target;
   }
-  return { ready: warm(() => render(0)), canvas, render, masksPage: true, dispose: () => dispose(textures) };
+  return set.play(render, textures);
 }
 
 // PR opened. Two tries on the walkie-talkie get nothing but static; on the
@@ -2395,57 +2607,57 @@ const COPY = 3.05;
 const SWEEP = .042;
 
 const R = {
-  yaw: [[0, -.25], [.5, .2], [.9, -.1], [1.55, .05], [2.05, -.15], [2.4, -.05], [2.9, -.2], [COPY, -.1], [3.6, .1], [4.4, 0]],
-  // Low hops with the knees tucked up, so the face stays under the word.
-  y: [[3.56, 0], [3.68, .1, out], [3.82, 0, fall], [3.92, 0], [4.04, .08, out], [4.18, 0, fall]],
-  crouch: [[0, .04], [.9, .04], [1.0, .1], [1.5, .06], [1.6, .03], [2.05, .03], [2.2, .1], [2.4, .05], [2.85, .08], [COPY, .14], [3.12, .05], [3.5, .05], [3.56, .16], [3.66, 0], [3.82, .14], [3.92, .08], [4.0, 0], [4.18, .12], [4.35, .04]],
-  lean: [[0, .12], [.9, .05], [1.0, .15], [1.5, .1], [1.6, -.05], [2.05, -.05], [2.4, .22], [2.85, .1], [2.95, -.08], [COPY, .14], [3.5, .05], [3.66, -.15], [3.82, .05], [4.04, -.12], [4.3, 0]],
-  tilt: [[1.6, 0], [1.75, .12], [2.0, .1], [2.1, 0], [2.85, 0], [2.95, -.1], [3.2, .05], [3.5, 0]],
-  nod: [[0, .15], [.6, .2], [.9, -.05], [1.0, .2], [1.5, .1], [1.62, -.35], [2.0, -.4], [2.1, .15], [2.4, .25], [2.85, .1], [2.95, -.35], [COPY, .1], [3.25, -.3], [3.5, -.1], [3.66, -.25], [4.3, 0]],
-  turn: [[0, -.6], [.35, .6], [.7, -.3], [.9, 0], [1.62, .3], [2.0, -.3], [2.1, 0], [2.85, 0], [2.95, -.2], [COPY, -.5], [3.5, .5], [3.6, 0], [4.4, 0]],
+  yaw: [[0, -.2], [.62, .09], [1.27, -.08], [1.84, .04], [2.42, -.12], [3.32, -.15], [3.8, .12], [4.4, .03]],
+  // Hold still for the answer, then spring up once and absorb the landing.
+  y: [[3.65, 0], [3.8, .135, out], [3.95, 0, fall]],
+  crouch: [[0, .04], [.93, .028], [1.14, .064], [1.48, .045], [1.84, .013], [2.02, .02], [2.23, .084], [2.56, .032], [2.98, .066], [3.39, .012], [3.56, .15], [3.66, 0], [3.94, .012], [4.045, .155, out], [4.29, .022], [4.49, .04]],
+  lean: [[0, .1], [.84, .03], [1.18, .1], [1.51, .075], [1.86, -.024], [2.01, 0], [2.23, .135], [2.69, .075], [2.99, .115], [3.4, -.044], [3.58, .084], [3.76, -.089], [4.06, .13], [4.31, 0]],
+  tilt: [[1.48, 0], [1.84, .078], [2.18, -.038], [2.48, 0], [2.9, -.034], [3.29, .037], [3.63, -.044], [3.92, .031], [4.31, 0]],
+  nod: [[0, .08], [.71, .14], [.97, .055], [1.22, .105], [1.51, .033], [1.76, -.32], [1.97, -.29], [2.22, .23], [2.49, .085], [2.75, .014], [3.04, .11], [3.28, -.31], [3.58, -.19], [3.77, -.26], [4.07, .076], [4.34, -.044]],
+  turn: [[0, -.48], [.47, .37], [.83, .12], [1.45, .18], [1.73, .26], [1.96, -.12], [2.25, .21], [2.89, .18], [3.08, .07], [3.26, -.4], [3.66, .42], [4.14, .035]],
+  sway: [[0, -.052], [.76, .038], [1.29, .02], [1.82, -.047], [2.36, .042], [3.04, .036], [3.57, -.036], [3.89, 0], [4.07, -.049], [4.35, .014]],
   // Torch hand: sweeps low, then up at the lights while listening, raps
   // the walkie-talkie, and is flung up for joy.
-  left: [[0, -.32, 1.1, .32], [.9, -.32, 1.1, .32], [1.6, -.34, 1.15, .3], [1.75, -.4, 1.45, .3], [2.0, -.38, 1.5, .3], [2.12, .02, 1.5, .36], [2.18, .06, 1.42, .36], [2.24, .02, 1.5, .36], [2.32, -.3, 1.2, .3], [2.85, -.32, 1.15, .3], [2.95, -.42, 1.45, .3], [COPY, -.34, 1.2, .32], [3.5, -.34, 1.2, .32], [3.66, -.42, 2.0, .2, out], [3.82, -.38, 1.7, .25], [4.04, -.42, 2.05, .2, out], [4.3, -.36, 1.6, .26]],
-  // Walkie hand: low, up to the mouth, out in front to listen, shaken,
-  // close for the second try, out again, back for the call, up for joy.
-  right: [[0, .32, 1.0, .18], [.6, .32, 1.05, .22], [.95, .22, 1.6, .32], [1.5, .22, 1.6, .32], [1.62, .22, 1.45, .48], [2.05, .22, 1.45, .48], [2.4, .18, 1.62, .3], [2.85, .18, 1.62, .3], [2.95, .24, 1.45, .5], [COPY - .04, .2, 1.62, .32], [3.5, .2, 1.62, .32], [3.66, .4, 2.0, .2, out], [3.82, .36, 1.7, .25], [4.04, .42, 2.05, .2, out], [4.3, .32, 1.55, .3]],
+  left: [[0, -.32, 1.1, .32], [.9, -.32, 1.06, .32], [1.51, -.34, 1.14, .3], [1.85, -.4, 1.45, .35], [2.0, -.35, 1.4, .36], [2.155, .04, 1.36, .42], [2.22, -.02, 1.41, .43], [2.46, -.3, 1.13, .32], [2.88, -.32, 1.08, .27], [3.22, -.38, 1.25, .37], [3.54, -.41, 1.07, .21], [3.76, -.36, 2.06, .19, out], [3.92, -.41, 1.92, .26], [4.1, -.46, 1.39, .32], [4.32, -.4, 1.51, .29]],
+  right: [[0, .32, 1.0, .18], [.6, .32, 1.05, .22], [1.2, .28, 1.45, .37], [1.81, .31, 1.34, .48], [2.17, .24, 1.3, .48], [2.6, .29, 1.4, .39], [3.12, .32, 1.36, .44], [3.5, .39, 1.32, .37], [3.61, .45, 1.2, .29], [3.81, .48, 1.86, .24, out], [4.05, .4, 1.26, .34], [4.32, .33, 1.36, .34]],
+  toMouth: [[.64, 0], [.98, 1], [1.48, 1], [1.75, 0], [2.26, 0], [2.46, 1], [3.08, 1], [3.42, 0]],
+  // Separate the syllables from the head movement. The last call cuts
+  // short when the first bulb lights; his smile follows the recognition.
+  speech: [[.98, 0], [1.05, .47], [1.13, .11], [1.23, .76], [1.34, 0], [1.4, .32], [1.49, 0], [2.42, 0], [2.53, .84], [2.64, .12], [2.7, .53], [2.81, 0], [2.93, 0], [3.032, .58], [3.13, 0]],
   face: [
-    [0, mood({ smile: -.1, worry: 0.5, lookX: -1 })],
-    [.35, mood({ smile: -.1, worry: 0.5, lookX: 1 })],
-    [.7, mood({ smile: 0, worry: 0.3, lookX: -.4 })],
-    [.9, mood({ smile: .3, brow: .3 })],
-    [1.5, mood({ smile: .2, brow: .2 })],
-    [1.62, mood({ smile: -.3, worry: 0.6, lookY: 1, lookX: .3 })],
-    [2.0, mood({ smile: -.5, worry: 0.8, lookY: .9, lookX: -.5 })],
-    [2.12, mood({ smile: -.6, worry: 1, blink: .6 })],
-    [2.32, mood({ smile: -.3, worry: 0.6, lookY: -.2 })],
-    [2.85, mood({ smile: -.2, worry: 0.4 })],
-    [2.95, mood({ smile: -.4, brow: .9, wide: 1, lookY: 1 })],
-    [COPY, mood({ smile: .6, brow: .9, wide: .6, lookY: .6, lookX: -1 })],
-    [3.5, mood({ smile: .9, brow: .8, wide: .5, lookY: .6, lookX: 1 })],
-    [3.6, mood({ smile: 1, brow: 1, jaw: .8, wide: .3 })],
-    [4.0, mood({ smile: 1, brow: .9, jaw: .7, blink: .7 })],
-    [4.4, mood({ smile: 1, brow: .6, jaw: .4 })],
+    [0, mood({ smile: -.1, worry: .45, lookX: -.5 })],
+    [.3, mood({ smile: -.1, worry: .5, lookX: .7 })],
+    [.78, mood({ smile: 0, worry: .32, lookX: .55, lookY: -.7 })],
+    [1.03, mood({ smile: .06, brow: .25, lookX: .12, lookY: -.16 })],
+    [1.46, mood({ smile: .16, brow: .38, lookX: .12 })],
+    [1.56, mood({ smile: .09, brow: .4, lookX: .35, lookY: .86 })],
+    [1.8, mood({ smile: -.15, worry: .54, lookY: .48, lookX: -.23, jaw: .13 })],
+    [1.98, mood({ smile: -.3, worry: .7, lookY: .43, lookX: -.38 })],
+    [2.13, mood({ smile: -.4, brow: -.51, lookX: .65, lookY: -.79 })],
+    [2.34, mood({ smile: -.24, worry: .47, lookX: .45, lookY: -.43 })],
+    [2.77, mood({ smile: -.08, brow: -.2, worry: .61, lookX: .14 })],
+    [COPY, mood({ smile: -.12, worry: .63, brow: .22, lookX: .16 })],
+    [3.13, mood({ smile: -.08, brow: .61, wide: .7, lookY: .87, lookX: -.85, jaw: .15 })],
+    [3.27, mood({ smile: .11, jaw: .27, brow: .86, wide: .82, lookY: .58, lookX: -.28 })],
+    [3.37, mood({ smile: .38, jaw: .18, brow: .73, wide: .52, lookY: .6, lookX: .83 })],
+    [3.56, mood({ smile: .87, brow: .5, jaw: .35, lookY: .55, lookX: .63 })],
+    [3.8, mood({ smile: .98, brow: .51, jaw: .83, lookY: .38, lookX: .24 })],
+    [4.06, mood({ smile: .8, jaw: .38 })],
+    [4.4, mood({ smile: .9, brow: .4, jaw: .14, lookY: .55 })],
   ],
 };
 
-function createCallScene(container) {
+function createCallScene(container, _title, word) {
   const stage = createStage(container);
-  const { canvas, scene, camera, glow, renderer, dispose, warm } = stage;
-  dress(stage);
-  // Low enough to show under the two-line word as the lights answer.
-  const set = createSet(scene, { ends: 2.45, low: 1.9, z: -2.6, count: 17 });
-  const kid = createKid();
+  const { scene, camera, glow, renderer } = stage;
+  const set = createSet(stage, SCENES.pr, word);
+  const bulbs = lights(scene, set.glowMap);
+  const kid = createKid(scene, camera, set.portrait);
   scene.add(kid.root);
-  const { torch, shine, textures: torchTextures } = createTorch(scene, camera);
-  const radio = createWalkie();
-  kid.root.add(torch, radio.walkie);
-  const textures = [...set.textures, ...kid.textures, ...torchTextures, ...radio.textures];
-  const shadow = contactShadow(scene, .3, 0x05030a);
+  const { torch, shine, radio, textures } = kid;
+  const shadow = ground(scene, set.glowMap, kid.root, 2.25, kid.feet);
   const parts = burstParts();
-  const fizz = [1.62, 2.95].map(() => createFlecks(scene, 18, [parts.static]));
-  const answer = createFlecks(scene, 40, [parts.spark, parts.static]);
-  const joy = createFlecks(scene, 30, [parts.spark]);
+  const fizz = [1.62, 2.95].map(() => createFlecks(scene, 10, [parts.static]));
 
   const hands = [new Vector3(), new Vector3()];
   const feet = [new Vector3(), new Vector3()];
@@ -2453,81 +2665,72 @@ function createCallScene(container) {
   const face = { ...FACE };
   const speaker = new Vector3();
   const lift = new Vector3(0, .12, 0);
-  const camY = camera.position.y;
-  const talking = t => Math.max(chatter(t, .98, 1.48), chatter(t, 2.42, 2.84, 21), chatter(t, COPY, 3.55));
+  const { x: camX, y: camY, z: camZ } = camera.position;
 
   function render(t) {
-    for (const key of ['yaw', 'y', 'crouch', 'lean', 'tilt', 'nod', 'turn']) p[key] = keys(t, R[key]);
-    p.x = .5;
+    const push = smooth(range(t, .35, 2.93)) - .85 * smooth(range(t, COPY, 3.98));
+    camera.position.set(camX + push * .32, camY - .46 * push, camZ - 2.65 * push);
+    camera.updateMatrixWorld();
+    for (const key of ['yaw', 'y', 'crouch', 'lean', 'tilt', 'nod', 'turn', 'sway', 'toMouth']) p[key] = keys(t, R[key]);
+    p.x = .28;
     p.z = 1.7;
+    p.twist = .25 * keys(t - .085, R.turn);
+    p.cock = .112 * pulse(t, 1.53, 2.13) - .078 * pulse(t, 3.13, 3.6);
+    p.nod += .018 * Math.sin(t * 5);
     keysV(t, R.left, hands[0]);
     keysV(t, R.right, hands[1]);
     const rattle = pulse(t, 2.08, 2.32);
     hands[1].x += Math.sin(t * 60) * .035 * rattle;
     hands[0].x += Math.sin(t * 2.6) * .06 * (1 - range(t, .8, .95));
-    // Up on the toes for the second, urgent try.
-    const toes = pulse(t, 2.4, 2.86);
-    p.y += .04 * toes * Math.abs(Math.sin(t * 9));
-    const tuck = Math.max(pulse(t, 3.6, 3.82), pulse(t, 3.96, 4.18));
-    feet[0].set(-.15, tuck * .3, .02 - tuck * .12);
-    feet[1].set(.15, tuck * .3, -.02 - tuck * .12);
+    const tuck = pulse(t, 3.68, 3.94);
+    feet[0].set(-.18, tuck * .035, .1 - tuck * .046);
+    feet[1].set(.17, tuck * .115, -.1 - tuck * .12);
     poseKid(kid, p, hands, feet);
     const f = sample(R.face, t, face);
-    f.jaw = Math.max(f.jaw, talking(t));
-    f.blink = Math.max(f.blink, pulse(t, .5, .6), pulse(t, 2.6, 2.7));
+    f.jaw = Math.max(f.jaw, keys(t, R.speech));
+    f.blink = Math.max(blinkAt(t, .58), blinkAt(t, 2.065), blinkAt(t, 4.01));
     kid.face(f);
-    kid.bobble.rotation.set(wobble(t, 3.68, 12, 4) * .5 + wobble(t, 4.04, 12, 4) * .5, 0, Math.sin(t * 60) * .1 * rattle);
+    kid.bobble.rotation.set(wobble(t, 3.62, 12, 4) * .35 + wobble(t, 3.94, 15, 5) * .41, 0, Math.sin(t * 60) * .1 * rattle);
     // His curls, cap and rucksack trail his jumps, nods and turns, and settle.
     kid.loose(trailing(R, t));
 
     // Held out to listen, turned to the mouth to talk.
-    const toMouth = Math.max(smooth(range(t, .9, 1.0)) * (1 - smooth(range(t, 1.5, 1.62))), smooth(range(t, 2.35, 2.42)) * (1 - smooth(range(t, 2.86, 2.95))), smooth(range(t, COPY - .1, COPY)) * (1 - smooth(range(t, 3.55, 3.66))));
-    carry(kid, radio.walkie, kid.right, [mix(-.15, .12, toMouth), mix(-.35, -1.2, toMouth), mix(.08, .12, toMouth) + Math.sin(t * 60) * .15 * rattle]);
+    carry(kid, radio.walkie, kid.right, [mix(-.15, -.095 + p.nod * .35, p.toMouth), mix(-.35, -1.7, p.toMouth), mix(.08, -.06, p.toMouth) + Math.sin(t * 60) * .15 * rattle]);
     const raised = out(range(t, .62, .82));
     radio.aerial(.22 + .78 * raised, wobble(t, .72, 18, 4) * 1.1 + wobble(t, 2.08, 22, 3) * .8 + wobble(t, 3.68, 14, 4) * .6 + wobble(t, 4.04, 14, 4) * .6 + Math.sin(t * 6) * .05, wobble(t, .8, 14, 5) * .4 + Math.sin(t * 4.3) * .05);
     const heard = range(t, COPY, COPY + .05);
     const fuzz = pulse(t, 1.6, 2.05) + pulse(t, 2.95, COPY);
-    radio.lamp(Math.max(talking(t) > 0 ? 1 : 0, fuzz * (Math.sin(t * 70) > 0 ? 1 : .2), heard * (1 - range(t, 3.6, 4))), heard);
+    radio.lamp(Math.max(p.toMouth, fuzz * (Math.sin(t * 70) > 0 ? 1 : .2), heard * (1 - range(t, 3.6, 4))), heard);
 
     const aim = range(t, 1.62, 1.75) * (1 - range(t, 2.0, 2.12)) + pulse(t, 2.92, COPY);
-    const joyUp = Math.max(pulse(t, 3.6, 3.85), pulse(t, 3.98, 4.26));
+    const joyUp = pulse(t, 3.56, 4.17);
     carry(kid, torch, kid.left, [mix(.3, -.75, aim) - joyUp * 1.2 + Math.sin(t * 2.2) * .05 * (1 - range(t, .8, .95)), mix(-.3 + Math.sin(t * 1.4) * .4 * (1 - range(t, .8, .95)), .1, aim) + .6 * pulse(t, 2.1, 2.3), 0]);
-    shine(1);
+    shine(1 - .32 * fuzz);
 
-    // The lights falter as the kid waits, go out as it holds its breath, and
-    // answer one by one from the left on COPY, then flare together.
-    const count = set.bulbs.length;
-    set.update(t, {
-      falter: t < COPY ? .4 + .5 * pulse(t, 1.55, 2.1) + .2 * range(t, 2.3, 2.85) : 0,
-      level: (bulb, i) => t < 2.9 ? 1 : t < COPY ? 1 - smooth(range(t, 2.9, 2.98)) * .95 : smooth(range(t, COPY + i * SWEEP, COPY + i * SWEEP + .04)) * (1 + .6 * pulse(t, COPY + i * SWEEP, COPY + i * SWEEP + .25)),
-      flare: pulse(t, COPY + count * SWEEP, COPY + count * SWEEP + .55) * 1.1 + pulse(t, 3.95, 4.3) * .4,
-      open: .8, surge: pulse(t, 2.9, COPY) * .4,
-    });
+    // The power cuts out before the reply. As it travels across the wire,
+    // the same pool of light sweeps over the kid and across the floor.
+    const reply = range(t, COPY, COPY + 16 * SWEEP);
+    const power = 1 - smooth(range(t, 2.63, 2.89)) + smooth(reply);
+    bulbs(t, power);
+    set.update(t, push, .08 + .75 * power, .72 * pulse(t, 1.42, 1.92) + .9 * pulse(t, 2.78, 3.27));
+    stage.key.intensity = .24 + 1.61 * power;
+    glow.color.set(t < COPY ? NEON : 0xffc084);
+    glow.position.set(mix(-5, 5, reply), 3.15, .52);
+    glow.intensity = t < COPY ? 3 + fuzz * 5 : 19 * Math.sin(reply * Math.PI);
 
     kid.root.localToWorld(speaker.copy(radio.walkie.position).add(lift));
-    fizz.forEach((burst, i) => fling(burst, t - [1.62, 2.95][i], speaker, 2.2, .5, .6, .6));
-    fling(answer, t - COPY, speaker, 4.5, .9, 1.2, 1);
-    kid.root.localToWorld(speaker.set(0, 1.9, .3));
-    fling(joy, t - 3.62, speaker, 5, 1.2, 2, 1.1);
-
-    shadow.position.set(kid.root.position.x, .015, kid.root.position.z + .05);
-    shadow.scale.set(.75, .48, 1).multiplyScalar(1 - clamp(kid.root.position.y * 2) * .3);
-    const bright = pulse(t, COPY + count * SWEEP, COPY + count * SWEEP + .6);
-    glow.color.set(t < COPY ? NEON : 0xffd890);
-    glow.position.set(0, 3, -1.5);
-    glow.intensity = 5 + Math.sin(t * 2.1) + bright * 18;
-    const quake = pulse(t, COPY + count * SWEEP, COPY + count * SWEEP + .3) * .03 + pulse(t, 3.8, 3.95) * .03;
-    camera.position.x = .25 + Math.sin(t * 90) * quake;
-    camera.position.y = camY + Math.sin(t * 75) * quake;
+    fizz.forEach((burst, i) => fling(burst, t - [1.62, 2.95][i], speaker, .86, .5, .6, .29));
+    shadow();
     renderer.render(scene, camera);
   }
-  return { ready: warm(() => render(0)), canvas, render, dispose: () => dispose(textures) };
+  return set.play(render, textures);
 }
 
 export default {
   factory: (container, options) => createFactory(container, factorySkin, options),
   yeet: createGateScene, pr: createCallScene,
   look: {
+    drawsWord: true,
     words: { yeet: 'GATE CLOSED.', pr: 'PR, DO YOU COPY?' },
     background: 'radial-gradient(ellipse at 50% 60%,light-dark(#fbe9c8,#3a0f1c) 0%,light-dark(#e6c39c,#0d1424) 50%,light-dark(#a9a0b8,#03050a) 100%)',
     ink: 'light-dark(#1d1410,#f4f6fb)',

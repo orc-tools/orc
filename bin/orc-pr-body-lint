@@ -56,6 +56,8 @@ PER_FILE_BULLET = re.compile(
 )
 PLACEHOLDER = re.compile(r"\b(?:TBD|TODO|FIXME)\b|\?{3,}", re.IGNORECASE)
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z(`\"'\[])")
+QA_STEP = re.compile(r"^(?:[-*]|\d+[.)])\s+\S")
+TRIM = "trim it unless the user asked for more"
 CHECKLIST_ITEM = re.compile(r"^([-*]\s+\[)[ xX](\]\s*)(.+)$")
 LINK = re.compile(r"\[[^\]]+\]\([^)]+\)")
 LOCAL_WORKTREE_HOST = re.compile(r"https?://(?:[\w.-]+\.localhost|localhost|127\.0\.0\.1)(?::\d+)?", re.IGNORECASE)
@@ -107,12 +109,24 @@ def checklist_items(lines: list[str]) -> dict[str, str]:
 
 
 def explainer_lines(lines: list[str], sections: list[tuple[str, int, int]]) -> list[str]:
-    """Return the Context section, or the headline's own section, minus scaffolding."""
-    body = section_body(lines, sections, CONTEXT_HEADINGS)
-    if not body and sections and lines[0].startswith("## "):
-        title, start, end = sections[0]
-        if title not in QA_HEADINGS + EXEMPT_FROM_BODY:
-            body = lines[start + 1:end]
+    """Return the Context section, or the headline's own section, minus scaffolding.
+
+    A repo template's empty Context is often followed by the headline as its own
+    ## section, so the explainer is read from there."""
+    body = explainer_prose(section_body(lines, sections, CONTEXT_HEADINGS))
+    if body or not sections:
+        return body
+    after_context = next((index + 1 for index, section in enumerate(sections)
+                          if section[0] in CONTEXT_HEADINGS), 0)
+    for title, start, end in sections[after_context:after_context + 1] + sections[:1]:
+        if lines[start].startswith("## ") and title not in QA_HEADINGS + EXEMPT_FROM_BODY:
+            body = explainer_prose(lines[start + 1:end])
+            if body:
+                return body
+    return []
+
+
+def explainer_prose(body: list[str]) -> list[str]:
     text = re.sub(r"<!--.*?-->", "", "\n".join(body), flags=re.DOTALL)
     return [
         line.strip() for line in text.splitlines()
@@ -128,27 +142,24 @@ def check_context(body_lines: list[str], errors: list[str]) -> None:
     context = " ".join(body_lines)
     words = len(context.split())
     if words > MAX_CONTEXT_WORDS:
-        errors.append(f"context {words} words > {MAX_CONTEXT_WORDS}")
+        errors.append(f"context {words} words > {MAX_CONTEXT_WORDS}: {TRIM}")
     sentences = [part for part in SENTENCE_SPLIT.split(context.strip()) if part.strip()]
     if len(sentences) > 1:
-        errors.append(f"context is {len(sentences)} sentences, must be 1")
+        errors.append(f"context is {len(sentences)} sentences, must be 1: {TRIM}")
     for line in body_lines:
         if PER_FILE_BULLET.match(line.strip()):
             errors.append(f'per-file breakdown line: "{line.strip()[:70]}"')
 
 
 def check_qa(qa_lines: list[str], errors: list[str]) -> None:
-    steps = [
-        line for line in qa_lines
-        if re.match(r"^(?:[-*]|\d+[.)])\s+\S", line.strip())
-    ]
+    steps = [line for line in qa_lines if QA_STEP.match(line.strip())]
     if not steps:
         if [line.strip().rstrip(".") for line in qa_lines] == [CODE_REVIEW_ONLY]:
             return
         errors.append("no QA steps found")
         return
     if len(steps) > MAX_QA_STEPS:
-        errors.append(f"{len(steps)} QA steps > {MAX_QA_STEPS}")
+        errors.append(f"{len(steps)} QA steps > {MAX_QA_STEPS}: keep each one that checks something different")
     if len(steps) < MIN_QA_STEPS:
         errors.append(f"{len(steps)} QA step(s) < {MIN_QA_STEPS}")
 
@@ -161,6 +172,7 @@ def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], er
         index for title, start, end in sections if title in QA_HEADINGS for index in range(start, end)
     }
     counted = 0
+    steps = 0
     in_details = False
     for index, line in enumerate(lines):
         stripped = line.strip()
@@ -184,9 +196,15 @@ def check_body_budget(lines: list[str], sections: list[tuple[str, int, int]], er
         # Template intro tips (a bare link line) are exempt scaffolding.
         if LINK.fullmatch(stripped):
             continue
+        # Steps past the usual number have their own warning; counting them here
+        # too would push a useful step out to make the body shorter.
+        if index in qa_lines and QA_STEP.match(stripped):
+            steps += 1
+            if steps > MAX_QA_STEPS:
+                continue
         counted += 1
     if counted > MAX_BODY_LINES:
-        errors.append(f"body {counted} lines > {MAX_BODY_LINES} (excl. headings, checklist, screenshots)")
+        errors.append(f"body {counted} lines > {MAX_BODY_LINES} (excl. headings, checklist, screenshots, extra QA steps): {TRIM}")
 
 
 def find_run_dir(pr_body: Path) -> Path | None:
@@ -297,7 +315,7 @@ def check_default_style(lines: list[str], warnings: list[str]) -> None:
     if not titles & set(CONTEXT_HEADINGS) and not lines[0].startswith("## "):
         warnings.append("no Context (or headline) section found")
     if not titles & set(QA_HEADINGS):
-        warnings.append("no QA section found (use ### How to try it)")
+        warnings.append("no QA section found (use ### QA)")
 
     if titles & set(CONTEXT_HEADINGS) or lines[0].startswith("## "):
         check_context(explainer_lines(lines, sections), warnings)

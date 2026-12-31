@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -49,9 +50,20 @@ def snapshot(repo, tree):
     # A local clone borrows Git objects but has its own index, refs and test records.
     with tempfile.TemporaryDirectory(prefix="orc-regressions-") as folder:
         root = Path(folder).resolve()
-        _checked(root, "git", "clone", "-q", "--shared", "--no-checkout", "--", str(Path(repo).resolve()), ".")
-        _checked(root, "git", "read-tree", "--reset", "-u", tree)
         common = Path(_checked(repo, "git", "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        clone = ("git", "clone", "-q", "--shared", "--no-checkout", "--", str(Path(repo).resolve()), ".")
+        shallow = common / "shallow"
+        if shallow.is_file():
+            # Git ignores --shared for a shallow repository: it copies every reachable
+            # object and misses the uncommitted tree. Lend the objects during the clone
+            # and after it, and keep the list of commits where history stops.
+            objects = _checked(repo, "git", "rev-parse", "--path-format=absolute", "--git-path", "objects")
+            _checked(root, "env", f"GIT_ALTERNATE_OBJECT_DIRECTORIES={objects}", *clone)
+            (root / ".git/objects/info/alternates").write_text(objects + "\n")
+            shutil.copyfile(shallow, root / ".git/shallow")
+        else:
+            _checked(root, *clone)
+        _checked(root, "git", "read-tree", "--reset", "-u", tree)
         # Match bin/test in a linked worktree, including its preinstalled static checks.
         for local, source in ((".git/orc-lint", common / "orc-lint"),
                               ("node_modules", Path(repo).resolve() / "node_modules")):

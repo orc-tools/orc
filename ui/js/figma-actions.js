@@ -1,4 +1,4 @@
-// What Chat's Figma card and the Design tab send: connecting the run's login,
+// What Chat's Figma sign-in line and the Design tab send: connecting the run's login,
 // asking the run to read a frame, and what you say on a line of the design.
 import { esc } from './core.js';
 

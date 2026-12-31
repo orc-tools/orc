@@ -1,6 +1,10 @@
 """Opt-in notifications from settled run transitions and approved vault rules."""
-from collections import deque
+from contextlib import contextmanager, ExitStack
+import fcntl
+import json
+import os
 import queue
+import re
 import secrets
 import time
 import sys
@@ -12,6 +16,7 @@ import run_unread
 
 LABELS = {"attention": "Input is needed", "plan": "Plan is ready", "answered": "Question answered",
           "ship": "Ready to merge", "finished": "Run finished", "merged": "Merged"}
+LIMIT = 50
 
 
 # Vault alerts start on: unlike run alerts, Settings saves them switched off.
@@ -129,12 +134,33 @@ def run_event(meta, previous):
     return ("attention", actions) if actions else None
 
 
+def client_alert(item):
+    """Only the desktop knows about a saved download or a plugin's browser
+    alert. Never take an automation's actions or a waiting post from a page."""
+    if not isinstance(item, dict) or not re.fullmatch(r"app-[a-f0-9-]{32,64}", str(item.get("id"))):
+        raise ValueError
+    row = dict(id=item["id"], ts=time.time())
+    if item.get("kind") == "download":
+        name, path, size = item.get("name"), item.get("path"), item.get("size")
+        if not (isinstance(name, str) and name and isinstance(path, str) and path.startswith("/")
+                and os.path.basename(path) == name and type(size) is int and 0 <= size <= 2**53):
+            raise ValueError
+        return dict(row, kind="download", name=name, path=path, size=size)
+    if not all(isinstance(item.get(k, ""), str) for k in ("title", "message", "url", "detail")):
+        raise ValueError
+    if not ("title" in item and "message" in item and re.match(
+            r"#|https://github\.com/[\w.-]+/[\w.-]+/(?:pull|actions|commit)/", item.get("url", ""))):
+        raise ValueError
+    return dict(row, title=item["title"], message=item["message"], url=item["url"], detail=item.get("detail", ""))
+
+
 class Notifications:
     """One observer per server. The first snapshot establishes a quiet baseline."""
 
-    def __init__(self, broadcast, push, linked=lambda: False):
+    def __init__(self, broadcast, push, linked=lambda: False, *, path=None, save=None):
         self.linked = linked
-        self.recent = deque(maxlen=50)
+        self.path, self.save = path, save
+        self.memory = {}
         self.broadcast = broadcast
         self.push = push
         self.previous = None
@@ -192,17 +218,107 @@ class Notifications:
         for title, message, url, quiet in pending:
             self.send(title, message, url, settings, quiet=quiet)
 
-    def remember(self, title, message, url, detail=""):
-        # Only the source computer can act on a prompt or an automation.
-        with self.lock:
-            self.recent.appendleft(dict(id=secrets.token_hex(12), ts=time.time(), title=title,
-                                        message=message, url=url, detail=detail or ""))
+    def _read(self):
+        if not self.path:
+            return self.memory
+        try:
+            with open(self.path) as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    @contextmanager
+    def _edit(self):
+        # Read under the lock, even when an older window started the request.
+        # Two Orc processes can briefly share the run store during a restart.
+        with self.lock, ExitStack() as stack:
+            if self.path:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+                guard = stack.enter_context(open(self.path + ".lock", "a"))
+                fcntl.flock(guard, fcntl.LOCK_EX)
+            state = self._read().copy()
+            yield state
+            state["revision"] = state.get("revision", 0) + 1
+            if not self.path:
+                self.memory = state
+            elif not self.save(self.path, state):
+                raise OSError("Could not save notifications")
+
+    def remember(self, title, message, url, detail="", *, event=None, event_id=None):
+        # Only the source computer can act on a prompt or an automation. A
+        # linked-only summary must never switch on its local counterpart.
+        row = dict(id=event_id or secrets.token_hex(12), ts=time.time(), title=title,
+                   message=message, url=url, detail=detail or "")
+        linked = event is None or self.linked()
+        try:
+            with self._edit() as state:
+                if linked:
+                    state["linked"] = [row, *state.get("linked", [])[:LIMIT - 1]]
+                if event is not None and dict(state.get("marks", [])).get("self:" + row["id"]) != "remove":
+                    local = dict(row, design=event["design"]) if "design" in event else row
+                    state["rows"] = [local, *state.get("rows", [])[:LIMIT - 1]]
+            if event is not None:
+                event.update(id=row["id"], ts=row["ts"], revision=state["revision"])
+        except (OSError, ValueError) as error:
+            # A full disk must not stop live delivery or a phone alert.
+            print("Orc could not keep a notification: %s" % error, file=sys.stderr)
 
     def linked_alerts(self):
-        with self.lock:
-            return list(self.recent)
+        return self._read().get("linked", [])
 
-    def send(self, title, message, url, settings, detail="", quiet=False, design=None, ask=None):
+    def inbox(self, *, marks_only=False):
+        state = self._read()
+        marks = dict(state.get("marks", []))
+        if marks_only:
+            # A switched window reads the summaries through the existing link,
+            # never this computer's local rows, file paths or action buttons.
+            shared = {"self:" + row["id"] for row in state.get("linked", [])}
+            marks = {k: v for k, v in marks.items() if not k.startswith("self:") or k in shared}
+        return dict(revision=state.get("revision", 0), marks=marks,
+                    rows=[] if marks_only else state.get("rows", []))
+
+    def change(self, data, *, marks_only=False):
+        action, keys = data.get("action"), data.get("keys")
+        if action == "add" and not marks_only:
+            items = data.get("items")
+            if not isinstance(items, list) or not 1 <= len(items) <= LIMIT:
+                raise ValueError
+            additions = [client_alert(item) for item in items]
+        elif (action not in ("read", "unread", "remove") or not isinstance(keys, list) or not keys
+              or not all(isinstance(k, str) and re.fullmatch(r"(?:self|[0-9a-f]{16}):[\w.-]{1,128}", k) for k in keys)):
+            raise ValueError
+        with self._edit() as state:
+            rows = state.get("rows", [])
+            marks = dict(state.get("marks", []))
+            if action == "add":
+                # Another window may have reported, read or dismissed it first.
+                known = {r["id"] for r in rows}
+                for row in additions:
+                    if row["id"] not in known and marks.get("self:" + row["id"]) != "remove":
+                        rows = [row, *rows[:LIMIT - 1]]
+                        known.add(row["id"])
+                state["rows"] = rows
+            else:
+                shared = {"self:" + r["id"] for r in state.get("linked", [])}
+                for key in keys:
+                    if marks_only and key.startswith("self:") and key not in shared:
+                        raise ValueError
+                    # A late read or a stale feed must not revive a dismissal.
+                    if marks.get(key) == "remove":
+                        continue
+                    marks.pop(key, None)
+                    if action != "unread":
+                        marks[key] = action
+                if action == "remove":
+                    state["rows"] = [r for r in rows if marks.get("self:" + r["id"]) != "remove"]
+                # Keep marks for the current lists plus a bounded tail for
+                # sleeping computers and repeated client reports.
+                keep = shared | {"self:" + r["id"] for r in rows}
+                state["marks"] = [(k, v) for i, (k, v) in enumerate(marks.items()) if k in keep or i >= len(marks) - 1000]
+        self.broadcast({"type": "notification-inbox", "revision": state["revision"]})
+
+    def send(self, title, message, url, settings, detail="", quiet=False, design=None, ask=None, *, event_id=None):
         """``quiet`` goes to the bell's list with no pop-up on the page, which
         has one of its own for it. The phone is told either way. ``design`` is
         how somebody laid their automation's notification out (Automations'
@@ -220,8 +336,13 @@ class Notifications:
         if design:
             event["design"] = {key: value for key, value in design.items() if key != "phone"}
             phone = design.get("phone", phone)
-        if self.linked():
-            self.remember(title, message, url, detail)
+        # Automations owns waiting posts locally. A linked computer still
+        # gets the same plain summary, never the action itself.
+        if design and design.get("post"):
+            if self.linked():
+                self.remember(title, message, url, detail)
+        else:
+            self.remember(title, message, url, detail, event=event, event_id=event_id)
         self.broadcast(event)
         if not phone:
             return

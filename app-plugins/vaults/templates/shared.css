@@ -83,6 +83,8 @@ a { color: inherit; text-underline-offset: .2em; }
 #chat-turns li + li { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 #conversation { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #conversation p + p { color: var(--muted); margin-top: 3px; }
+.turn-actions { display: flex; gap: 14px; }
+.turn-actions button { padding: 4px 0; border: 0; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .composer {
   display: flex; align-items: end; gap: 8px; padding: 6px; border-radius: 14px;
   background: var(--input-bg, var(--surface));
@@ -106,7 +108,7 @@ a { color: inherit; text-underline-offset: .2em; }
 @media (max-width: 600px) {
   .sheet { padding-block: 20px 25px; }
   .composer textarea { font-size: 16px; }
-  .composer button, .action, #chat-history { min-height: 44px; }
+  .composer button, .action, #chat-history, .turn-actions button { min-height: 44px; }
   .chat { padding-top: 6px; }
   .chat-heading { margin-bottom: 2px; }
 }

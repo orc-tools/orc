@@ -132,7 +132,7 @@ function linePath(points) {
 export function trendSvg(ctx, width) {
   const data = ctx.breakdown;
   const timed = data.rows.filter(row => row.timed);
-  if (!timed.length) return `<p class="act-plot-empty">${ctx.timesLoaded ? 'No finished runs with a working time here yet.' : 'Reading run times…'}</p>`;
+  if (!timed.length) return `<p class="act-plot-empty${ctx.timesLoaded ? '' : ' is-waiting'}">${ctx.timesLoaded ? 'No finished runs with a working time here yet.' : 'Reading run times…'}</p>`;
   const facet = ctx.breakdownGroup;
   const focus = breakdownFocus(data, facet, ctx.filters);
   const phone = width < 620;
@@ -179,13 +179,13 @@ function slowerHtml(ctx) {
     ? `<ul class="act-flags">${items.map((item, index) => `<li><p><b>${esc(item.label)}</b> in ${esc(item.project.label)} now typically takes <b>${formatShortDuration(item.recent)}</b>, up from ${formatShortDuration(item.before)}. ${changeHtml(item.change)} slower</p>
         ${index === 0 ? '<img src="/assets/persona/pip.webp" alt="" width="112" height="72">' : ''}
         <button type="button" class="settings-btn-inline" data-speedup="${index}" data-focus="speedup:${esc(item.key)}">Start a run to speed it up</button></li>`).join('')}</ul>`
-    : `<p class="act-plot-empty act-flags-none">${ctx.checksLoaded ? 'No check has slowed down. Checks show here once they run a quarter longer than the month before.' : 'Reading check times…'}</p>`;
+    : `<p class="act-plot-empty act-flags-none${ctx.checksLoaded ? '' : ' is-waiting'}">${ctx.checksLoaded ? 'No check has slowed down. Checks show here once they run a quarter longer than the month before.' : 'Reading check times…'}</p>`;
   return `<section class="act-panel act-slower" aria-labelledby="act-slower-title">${head}${body}</section>`;
 }
 
 function checkRowsHtml(ctx) {
   const { rows, more } = ctx.checks.table;
-  if (!rows.length) return `<p class="act-plot-empty">${ctx.checksLoaded ? 'No checks ran in this selection.' : 'Reading check times…'}</p>`;
+  if (!rows.length) return `<p class="act-plot-empty${ctx.checksLoaded ? '' : ' is-waiting'}">${ctx.checksLoaded ? 'No checks ran in this selection.' : 'Reading check times…'}</p>`;
   const head = '<div class="act-row act-row-head" role="row"><span role="columnheader">Check</span><span role="columnheader"><span class="sr-only">Each time it ran</span></span><span class="act-num" role="columnheader">Typical</span><span class="act-num" role="columnheader">Last 30 days</span></div>';
   const body = rows.map((row, index) => {
     const picked = ctx.checks.picked?.key === row.key;
@@ -204,7 +204,7 @@ function spendHtml(ctx) {
   const spend = ctx.checks.spend;
   const bars = items => items.map(item => `<li><span>${esc(item.name)}</span><b>${esc(item.value)}</b><div class="act-cost-bar" aria-hidden="true"><i style="width:${f(item.share * 100)}%"></i></div></li>`).join('');
   const head = `<div><h3 id="act-spend-title">Where the time went</h3><p class="act-hint">Time agents spent waiting on checks${spend.total ? `, ${formatShortDuration(spend.perRun)} in a typical run` : ''}.</p></div>`;
-  if (!spend.total) return `<section class="act-panel act-costs" aria-labelledby="act-spend-title">${head}<p class="act-plot-empty">${ctx.checksLoaded ? 'No check times recorded here yet.' : 'Reading check times…'}</p></section>`;
+  if (!spend.total) return `<section class="act-panel act-costs" aria-labelledby="act-spend-title">${head}<p class="act-plot-empty${ctx.checksLoaded ? '' : ' is-waiting'}">${ctx.checksLoaded ? 'No check times recorded here yet.' : 'Reading check times…'}</p></section>`;
   const checks = spend.checks.map(item => ({ name: `${item.label} · ${item.project.label}`, value: formatTotal(item.seconds), share: item.share }));
   const ended = spend.ended.map(item => ({ name: { pass: 'Passed', skip: 'Skipped', fail: 'Failed' }[item.status], value: item.count.toLocaleString('en-GB'), share: item.share }));
   return `<section class="act-panel act-costs" aria-labelledby="act-spend-title">${head}

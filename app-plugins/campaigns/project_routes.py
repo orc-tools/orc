@@ -1,8 +1,8 @@
-"""A project's page over HTTP: everything under /api/campaigns/projects/<id>/.
+"""A project over HTTP: its board, the pages on it, its chats, its logo and
+its team's sprint.
 
-The id is project_pages.page_id's, so no address holds a path from this
-computer. What a page draws from (its live data) is read here too: the
-project's runs, features, commits, Linear sprint and the files it names.
+A page goes by project_pages.page_id's id, so no address holds a path from this
+computer. What a page draws from (its live data) is read here too.
 """
 from __future__ import annotations
 
@@ -12,15 +12,17 @@ import subprocess
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 import page_frame
 
-from . import campaign_store, features, linear_sprint, project_builder, project_pages, project_references
+from . import board, campaign_store, features, linear_sprint, project_pages
 from .campaign_store import CampaignError
 
-PREFIX = "/api/campaigns/projects/"
-ROUTE = re.compile(r"/api/campaigns/projects/([a-z0-9][a-z0-9-]*-[0-9a-f]{10})(?:/(.+))?")
+PAGES = "/api/campaigns/projects/"
+PAGE = re.compile(r"/api/campaigns/projects/([a-z0-9][a-z0-9-]*-[0-9a-f]{10})/(.+)")
+PROJECT = re.compile(r"/api/campaigns/([a-z0-9][a-z0-9-]*)/(board|chats|choose|logo|pictures|sprint)(?:/([^/]+))?")
 # The orcProject bridge a page talks to Orc through (ui/page-script.js).
 LEAD = page_frame.bridge("orcProject")
 RUNS_MAX = 40
@@ -29,9 +31,7 @@ GIT_SECONDS = 6
 COMMITS_KEPT_SECONDS = 20
 SPRINT_KEPT_SECONDS = 2 * 60
 SPRINT_RETRY_SECONDS = 30
-HISTORY_SHOWN = 12
-# What the page's builder is shown of the live data: enough to see its shape.
-SHORT = 8
+CHAT_NAME_MAX = 80
 PR_NUMBER = re.compile(r"/(?:pull|merge_requests)/(\d+)")
 LABELS = {"needs-you": "Needs you", "working": "Working", "ready": "Ready to ship", "merged": "Merged",
           "done": "Done", "failed": "Failed"}
@@ -109,83 +109,111 @@ class Sprints:
 
 
 class Pages:
-    """`service` is the Projects plugin's: its store of features, its config and its context."""
+    """`service` is the Vault work plugin's: its store, its config and its context."""
 
     def __init__(self, service):
         self.service = service
         self.store = project_pages.Store(service.config_dir)
-        self.builder = project_builder.Builder(self.store, notify=self._built)
-        self.references = project_references.References()
+        self.boards = board.Boards(service.store)
         self.sprints = Sprints(service._linear_token, self._tell)
         self._git, self._seen = {}, None
 
     # ---------- Which project ----------
 
-    def project(self, identifier) -> dict:
-        """The listed project an address names, as {path, name, id}."""
-        found = next((row for row in self.service._project_rows() if project_pages.page_id(row["path"]) == identifier), None)
+    def key(self, slug) -> str:
+        """What a project's own choices and logo are kept under."""
+        return str(self.service.store.root / slug)
+
+    def page_key(self, slug, piece) -> str:
+        return project_pages.key(self.service.store.root, slug, piece)
+
+    def _pages(self):
+        """Every page of Orc's own on a board, as (slug, piece, key)."""
+        for slug in self.service.store.slugs():
+            for piece in self.boards.pieces(slug):
+                if piece["type"] == "page" and not piece.get("vault"):
+                    yield slug, piece, self.page_key(slug, piece)
+
+    def _page(self, identifier):
+        found = next((row for row in self._pages() if project_pages.page_id(row[2]) == identifier), None)
         if found is None:
-            raise campaign_store.not_found("Orc has no project at this address.")
-        return {**found, "id": identifier}
+            raise campaign_store.not_found("Orc has no page at this address.")
+        return found
 
-    def _tell(self, identifier=""):
-        """Tell open windows a page has something new to read."""
-        self.service.context.get("broadcast_ui", lambda event: None)({"type": "project-page", "id": identifier})
-
-    def _built(self, project, message):
-        identifier = project_pages.page_id(project)
-        with contextlib.suppress(CampaignError):
-            row = self.project(identifier)
-            self.service._notify(row["name"], message, "#campaigns/" + quote(row["path"], safe=""))
-        self._tell(identifier)
+    def _tell(self, slug=""):
+        """Tell open windows a project has something new to read."""
+        self.service.context.get("broadcast_ui", lambda event: None)({"type": "project-page", "id": slug})
 
     def settle(self):
-        """Record each build that ended with nobody watching, and show what an
-        agent put in place with orc-project."""
+        """Show open windows what an agent changed with orc-project."""
         seen = {}
-        for project in self.store.projects():
-            self.builder.settle(project)
-            seen[project] = (self.store.version(project), self.store.record(project))
+        for slug in self.service.store.slugs():
+            with contextlib.suppress(OSError):
+                seen[slug] = ((self.service.store.root / slug / campaign_store.CAMPAIGN_JSON).stat().st_mtime_ns,
+                              str(self.store.record(self.key(slug))))
+            with contextlib.suppress(OSError):
+                seen[slug] = (seen.get(slug), (self.service.store.root / slug / board.BOARD).stat().st_mtime_ns)
         if self._seen not in (None, seen):
             self._tell()
         self._seen = seen
 
-    def listed(self) -> list[dict]:
-        """Every project with what the user chose for it, for the sidebar and
-        for a plugin that brings a project's page."""
+    def shown(self, slug) -> dict:
+        """What the user chose for a project."""
+        record = self.store.record(self.key(slug))
+        return {key: record[key] for key in ("sidebar", "sprint", "logo", "icon")}
+
+    # ---------- What a board and its pages draw from ----------
+
+    def _own(self, slug, chats=False, home=""):
+        """The project's runs, or its chats, newest first, as (id, meta, when).
+        With `home`, a repo's folder, every run that works in it counts too."""
+        linked = set(self.service.store.load_meta(slug).get("linkedRuns") or [])
         found = []
-        for row in self.service._project_rows():
-            record = self.store.record(row["path"])
-            found.append({**row, "id": project_pages.page_id(row["path"]), "real": features.real(row["path"]),
-                          "page": bool(self.store.version(row["path"])),
-                          **{key: record[key] for key in ("sidebar", "sprint", "logo")}})
+        for run_id, run, mtime in self.service.store.run_summaries(self.service._runs_path()):
+            is_chat = run.get("route") == campaign_store.CHAT_ROUTE
+            own = run.get("campaign") == slug or run_id in linked or (
+                home and not run.get("noProject") and features.real(run.get("mainRepoPath") or run.get("repoPath")) == home)
+            if own and is_chat == chats and run.get("route") != "orchestration-worker":
+                found.append((mtime, run_id, run))
+        return [(run_id, run, datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"))
+                for at, run_id, run in sorted(found, key=lambda row: (row[0], row[1]), reverse=True)]
+
+    def runs(self, slug, home="") -> list[dict]:
+        found = []
+        for run_id, run, at in self._own(slug, home=home):
+            state = run_state(run)
+            if not state:
+                continue
+            number = PR_NUMBER.search(str(run.get("prUrl") or ""))
+            found.append({"id": run_id, "title": str(run.get("title") or run_id), "state": state, "label": LABELS[state],
+                          "href": "#" + quote(run_id, safe=""), "at": at,
+                          "repo": str(run.get("mainRepoPath") or run.get("repoPath") or ""),
+                          "pr": {"number": int(number[1]), "url": run["prUrl"]} if number else None})
+        return found[:RUNS_MAX]
+
+    def run_folders(self, slug) -> list[dict]:
+        """The project's runs, newest first, as {title, folder}."""
+        root = self.service._runs_path()
+        return [{"title": str(run.get("title") or run_id), "folder": str(root / run_id)}
+                for run_id, run, _at in self._own(slug) if run.get("status") != "cancelled"]
+
+    def chats(self, slug) -> list[dict]:
+        return [{"id": run_id, "title": str(run.get("title") or "Chat"), "at": at}
+                for run_id, run, at in self._own(slug, chats=True) if run.get("status") != "cancelled"]
+
+    def _commits(self, repo) -> dict:
+        until, found = self._git.get(repo, (0, None))
+        if time.monotonic() >= until:
+            found = git_facts(repo)
+            self._git[repo] = (time.monotonic() + COMMITS_KEPT_SECONDS, found)
         return found
 
-    # ---------- What a page draws from ----------
-
-    def runs(self, project) -> list[dict]:
-        """The project's runs, newest first."""
-        names, found = self.service.feature_names(), []
-        for run_id, run, path in self.service.store._run_metadata(self.service._runs_path()):
-            home = run.get("mainRepoPath") or run.get("repoPath")
-            state = run_state(run)
-            if not home or features.real(home) != project or not state or run.get("noProject") or run.get("route") == "orchestration-worker":
-                continue
-            with contextlib.suppress(OSError):
-                number = PR_NUMBER.search(str(run.get("prUrl") or ""))
-                feature = run.get("campaign") if run.get("campaign") in names["slugs"] else names["runs"].get(run_id)
-                found.append({"id": run_id, "title": str(run.get("title") or run_id), "state": state, "label": LABELS[state],
-                              "href": "#" + quote(run_id, safe=""),
-                              "at": datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds"),
-                              "pr": {"number": int(number[1]), "url": run["prUrl"]} if number else None,
-                              "feature": feature or None, "folder": str(path.parent)})
-        return sorted(found, key=lambda run: run["at"], reverse=True)
-
-    def features(self, project) -> list[dict]:
-        """The project's features, soonest deadline first."""
+    def _features(self, home, besides) -> list[dict]:
+        """The projects that link the repo at `home`, soonest deadline first,
+        without the one the page itself is in."""
         found = []
         for row in self.service.store.list(self.service._runs_path()):
-            if project not in {features.real(repo) for repo in row.get("repos") or []}:
+            if row["slug"] == besides or home not in {features.real(repo) for repo in row.get("repos") or []}:
                 continue
             linear, counts = row.get("linear") or {}, row["runCounts"]
             issues = linear.get("issuesTotal") or 0
@@ -195,75 +223,111 @@ class Pages:
                           "finished": bool(row.get("done")), "deadline": (row.get("deadline") or {}).get("date")})
         return found
 
-    def _commits(self, project) -> dict:
-        until, found = self._git.get(project, (0, None))
-        if time.monotonic() >= until:
-            found = git_facts(project)
-            self._git[project] = (time.monotonic() + COMMITS_KEPT_SECONDS, found)
-        return found
+    def live(self, slug, piece) -> dict:
+        """What orcProject.live holds, as page-guide.md describes it. A page
+        built when every repo was a project draws from that repo, and still
+        gets the features and the path it was written for."""
+        source = features.real(piece.get("source"))
+        found = self._live(slug, self.page_key(slug, piece), source)
+        if not source:
+            return found
+        names = self.service.feature_names()
+        features_of = {run_id: run["campaign"] if run.get("campaign") in names["slugs"] else names["runs"].get(run_id)
+                       for run_id, run, _at in self._own(slug, home=source)}
+        return {**found, "project": {**found["project"], "path": source}, "features": self._features(source, slug),
+                "runs": [{**run, "feature": features_of.get(run["id"])} for run in found["runs"]]}
 
-    def live(self, row) -> dict:
-        """What orcProject.live holds, as page-guide.md describes it."""
-        project, record, sprint = features.real(row["path"]), self.store.record(row["path"]), None
-        git = self._commits(project)
+    def _live(self, slug, key, source) -> dict:
+        meta, record, sprint = self.service.store.load_meta(slug), self.store.record(self.key(slug)), None
+        homes = [features.real(repo) for repo in meta["repos"]]
+        if source:
+            homes = [source, *(home for home in homes if home != source)]
+        git = self._commits(homes[0]) if homes else {"branch": "", "commits": []}
         if record["sprint"] and self.service.context.get("allow_network"):
             sprint = self.sprints.kept(record["team"])
-        return {"project": {"name": row["name"], "path": row["path"], "branch": git["branch"]},
-                "runs": [{key: value for key, value in run.items() if key != "folder"} for run in self.runs(project)[:RUNS_MAX]],
-                "features": self.features(project), "commits": git["commits"], "files": self.store.shown_files(project),
-                "sprint": {key: value for key, value in sprint.items() if key != "teams"} if sprint else None}
+        return {"project": {"name": meta["name"], "repos": [Path(home).name for home in homes], "branch": git["branch"]},
+                "runs": self.runs(slug, source), "commits": git["commits"], "files": self.store.shown_files(key, homes),
+                "sprint": {name: value for name, value in sprint.items() if name != "teams"} if sprint else None}
 
-    def _short(self, live) -> dict:
-        """The live data for the builder: a few of each, and which files there are."""
-        sprint = live["sprint"]
-        return {**live, "runs": live["runs"][:SHORT], "features": live["features"][:SHORT], "commits": live["commits"][:SHORT],
-                "files": sorted(live["files"]),
-                "sprint": sprint and {**sprint, "columns": [{**column, "issues": column["issues"][:2]} for column in sprint["columns"]]}}
+    def detail(self, slug) -> dict:
+        """A project's board as the window shows it."""
+        meta, pieces, pages = self.service.store.load_meta(slug), self.boards.pieces(slug), {}
+        for piece in pieces:
+            if piece["type"] == "page" and not piece.get("vault"):
+                key = self.page_key(slug, piece)
+                pages[piece["id"]] = {"id": project_pages.page_id(key), "version": self.store.version(key),
+                                      "canUndo": self.store.can_undo(key), "live": self.live(slug, piece)}
+        names = {features.real(row["path"]): row for row in self.service.project_rows()}
+        repos = [{"path": repo, "key": names.get(features.real(repo), {}).get("path", ""),
+                  "name": names.get(features.real(repo), {}).get("name") or Path(repo).name} for repo in meta["repos"]]
+        return {"project": {"slug": slug, "name": meta["name"], "repos": repos, "vault": meta.get("vault") or "", **self.shown(slug)},
+                "pieces": pieces, "pages": pages, "runs": self.runs(slug), "chats": self.chats(slug),
+                "canUndo": self.boards.can_undo(slug)}
 
-    def detail(self, row) -> dict:
-        """A project's page as the window shows it."""
-        project = row["path"]
-        # First, as reading it records a build that has just ended.
-        build, record = self.builder.status(project), self.store.record(project)
-        return {"project": {**row, "real": features.real(project)}, "version": self.store.version(project), "build": build,
-                "canUndo": self.store.can_undo(project), "history": self.store.history(project, HISTORY_SHOWN),
-                "selection": self.builder.selection(project), "logo": record["logo"],
-                "choices": {key: record[key] for key in ("sidebar", "sprint", "team")},
-                "linear": bool(self.service._read_secret("LINEAR_API_KEY")), "live": self.live(row)}
+    # ---------- Pages from when every repo was a project ----------
 
-    def _references(self, row) -> dict:
-        project = features.real(row["path"])
-        found = self.references.kept(project)
-        return found or self.references.read(project, self.runs(project), [item["name"] for item in self.features(project)],
-                                             self.service.context.get("project_icon", lambda path: None)(project))
+    def unplaced(self) -> list[str]:
+        """The repos whose own page is on no board yet."""
+        records = features.real(self.service.store.root)
+        found = [path for path in self.store.projects()
+                 if self.store.version(path) and not Path(path).is_relative_to(records) and not self.store.retired(path)]
+        if not found:
+            return []
+        placed = {features.real(piece["source"]) for slug in self.service.store.slugs()
+                  for piece in self.boards.pieces(slug) if piece.get("source")}
+        return [path for path in found if path not in placed]
 
-    def start_facts(self, row) -> dict:
-        """What the empty page shows and offers: the project's pictures and
-        words, and the wizard's choices with what this project has for each."""
-        found, live = self._references(row), self.live(row)
-        return {"references": project_references.public(found), "wizard": project_builder.wizard(),
-                "has": {"features": bool(live["features"]), "pictures": bool(found["pictures"]), "commits": bool(live["commits"]),
-                        "sprint": bool(self.store.record(row["path"])["sprint"])}}
+    def retire(self, slug):
+        """Leave the pages on this board where they are, for good."""
+        for piece in self.boards.pieces(slug):
+            if piece.get("source"):
+                self.store.retire(piece["source"])
+
+    def bring(self):
+        """Give each such page a project of its own, with the page as one large
+        piece. The page stays where it is, so nothing that feeds it stops. A
+        project made for one says so, and is found again if this was cut off."""
+        names = {features.real(row["path"]): row["name"] for row in self.service.project_rows()}
+        store = self.service.store
+        for path in self.unplaced():
+            source, name = project_pages.portable(path), names.get(path) or Path(path).name
+            slug = next((slug for slug in store.slugs() if store.load_meta(slug).get("broughtFrom") == source), None)
+            if slug is None:
+                slug = store.create(name, repos=[path], brought_from=source)["campaign"]["slug"]
+            record, logo = self.store.record(source), self.store.logo(source)
+            self.store.choose(self.key(slug), **{key: record[key] for key in ("sidebar", "sprint", "team") if record[key]})
+            if logo:
+                self.store.set_logo(self.key(slug), Path(logo).read_bytes())
+            # Last, as the piece is what says this page has its place.
+            self.boards.add(slug, "page", {"title": name, "source": source, "x": 40, "y": board.GAP}, first=True)
 
     # ---------- Addresses ----------
 
     def respond(self, handler, path, query) -> bool:
         """Answer the addresses that send a file rather than JSON."""
-        match = ROUTE.fullmatch(path)
-        rest = unquote(match[2] or "") if match else ""
+        own = PROJECT.fullmatch(path)
+        if own and own[2] == "pictures" and own[3]:
+            body, kind = self.boards.picture(own[1], own[3])
+            handler._respond(200, body, kind, {"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
+            return True
+        if own and own[2] == "logo":
+            logo = self.store.logo(self.key(own[1]))
+            if not logo:
+                raise campaign_store.not_found("This project has no logo.")
+            handler._respond(200, Path(logo).read_bytes(), "image/png", {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+            return True
+        match = PAGE.fullmatch(path)
+        rest = unquote(match[2]) if match else ""
         if rest == "frame":
-            row = self.project(match[1])
-            mode, base = (query.get("mode") or [None])[0], "%s%s/page/" % (PREFIX, match[1])
-            page = page_frame.framed(self.store.index(row["path"]), base, "orcProject", LEAD, mode,
-                                     self.store.saved(row["path"]), self.live(row))
-            body, kind = page_frame.frame("%s page" % row["name"], page, mode), "text/html"
+            slug, piece, key = self._page(match[1])
+            mode, base = (query.get("mode") or [None])[0], "%s%s/page/" % (PAGES, match[1])
+            page = page_frame.framed(self.store.index(key), base, "orcProject", LEAD, mode, self.store.saved(key), self.live(slug, piece))
+            body, kind = page_frame.frame(piece.get("title") or "Page", page, mode), "text/html"
         elif rest.startswith("page/"):
-            body, kind = self.store.file(match[1], rest[len("page/"):])
-        elif rest.startswith("references/"):
-            body, kind = self.references.picture(self._references(self.project(match[1])), rest[len("references/"):])
+            body, kind = self.store.file(self._page(match[1])[2], rest[len("page/"):])
         else:
             return False
-        headers = page_frame.headers(handler.headers.get("Host"), "%s%s/page/" % (PREFIX, match[1]))
+        headers = page_frame.headers(handler.headers.get("Host"), "%s%s/page/" % (PAGES, match[1]))
         if kind.startswith("video/"):
             # WebKit plays a video only from a server that answers byte ranges.
             handler.deliver(body, kind, extra_headers=headers)
@@ -272,80 +336,98 @@ class Pages:
         return True
 
     def get(self, path) -> tuple[int, dict] | None:
-        if path == PREFIX + "index":
-            return 200, {"projects": self.listed()}
-        match = ROUTE.fullmatch(path)
-        if not match:
+        if path == PAGES + "index":
+            return 200, {"projects": [{"slug": slug, "name": self.service.store.load_meta(slug)["name"], **self.shown(slug)}
+                                      for slug in self.service.store.slugs()]}
+        match = PROJECT.fullmatch(path)
+        if not match or match[3]:
             return None
-        row = self.project(match[1])
-        if not match[2]:
-            return 200, self.detail(row)
-        if match[2] == "start":
-            return 200, self.start_facts(row)
+        if match[2] == "board":
+            return 200, self.detail(match[1])
         if match[2] == "sprint":
-            return 200, self.sprints.read(self.store.record(row["path"])["team"])
+            self.service.store.load_meta(match[1])
+            return 200, self.sprints.read(self.store.record(self.key(match[1]))["team"])
         return None
 
-    def _idle(self, project):
-        if self.builder.building(project):
-            raise CampaignError(409, "This page is still building. Stop it, or wait for it to finish.", "busy")
-
-    def _build(self, row, data):
-        """Start a build: the wizard's first page, or a change the user asked for."""
-        project = row["path"]
-        chosen = data.get("selection")
-        if chosen is not None:
-            if not isinstance(chosen, dict) or set(chosen) - {"agent", "model", "effort"}:
-                raise campaign_store.invalid("Choose a model from the list.")
-            self.store.choose(project, **{key: value or "" for key, value in chosen.items()})
-        note = data.get("prompt")
-        if note is not None and not isinstance(note, str):
-            raise campaign_store.invalid("Say what the page should show or change.")
-        note, prompt = (note or "").strip(), None
-        if "choices" in data:
-            prompt = project_builder.first_prompt(data["choices"], note)
-            if "sprint" in (data["choices"] or {}).get("sections", []):
-                self.store.choose(project, sprint=True)
-        found = self._references(row)
-        self.builder.start(project, name=row["name"], prompt=prompt or note, asked=note if prompt else None,
-                           facts={"tagline": found["tagline"], "live": self._short(self.live(row))}, pictures=found["pictures"])
-
     def post(self, path, data) -> tuple[int, dict] | None:
-        match = ROUTE.fullmatch(path)
-        if not match:
-            return None
-        row, action = self.project(match[1]), match[2]
-        project = row["path"]
-
         def only(*allowed):
             extra = set(data) - set(allowed)
             if extra:
                 raise campaign_store.invalid("Unexpected field: " + ", ".join(sorted(extra)))
 
-        if action == "state":
-            only("changes")
-            self.store.save(project, data.get("changes"))
-            return 200, {}
-        if action == "choose":
-            only("sidebar", "sprint", "team", "logo")
+        page = PAGE.fullmatch(path)
+        if page:
+            slug, _piece, key = self._page(page[1])
+            if page[2] == "state":
+                only("changes")
+                self.store.save(key, data.get("changes"))
+                return 200, {}
+            if page[2] != "undo":
+                return None
+            only()
+            self.store.undo(key)
+            return 200, self.detail(slug)
+        match = PROJECT.fullmatch(path)
+        if not match or match[3]:
+            return None
+        slug, action = match[1], match[2]
+        self.service.store.load_meta(slug)
+        if action == "board":
+            only("op", "id", "type", "fields", "item", "done")
+            self._change(slug, data)
+        elif action == "pictures":
+            only("picture")
+            return 200, {"picture": self.boards.keep_picture(slug, project_pages.picture_from_url(data.get("picture")))}
+        elif action == "chats":
+            only("prompt", "agent", "model", "effort")
+            return 200, {"runId": self.start_chat(slug, data)}
+        elif action == "choose":
+            only("sidebar", "sprint", "team", "icon", "logo")
+            key = self.key(slug)
             if "logo" in data:
-                self.store.set_logo(project, project_pages.png_from_url(data["logo"]))
-            self.store.choose(project, **{key: value for key, value in data.items() if key != "logo"})
-        elif action == "build":
-            only("prompt", "choices", "selection")
-            self._build(row, data)
-        elif action == "stop":
-            only()
-            self.builder.stop(project)
-        elif action == "undo":
-            only()
-            self._idle(project)
-            self.store.undo(project)
-        elif action == "clear":
-            only()
-            self._idle(project)
-            self.store.clear(project)
+                self.store.set_logo(key, project_pages.picture_from_url(data["logo"]) if data["logo"] else None)
+            self.store.choose(key, **{name: value for name, value in data.items() if name != "logo"})
         else:
             return None
-        self._tell(row["id"])
-        return 200, self.detail(row)
+        self._tell(slug)
+        return 200, self.detail(slug)
+
+    def _change(self, slug, data):
+        op, name, fields = data.get("op"), data.get("id"), data.get("fields", {})
+        if not isinstance(fields, dict):
+            raise campaign_store.invalid("Say what to change.")
+        if op == "add":
+            if {"vault", "source"} & set(fields):
+                raise campaign_store.invalid("A vault's page is on its Overview.")
+            self.boards.add(slug, data.get("type"), fields)
+        elif op == "change":
+            if {"vault", "source"} & set(fields):
+                raise campaign_store.invalid("A page stays the page it is.")
+            self.boards.change(slug, name, fields)
+        elif op == "tick":
+            self.boards.tick(slug, name, data.get("item"), data.get("done"))
+        elif op == "raise":
+            self.boards.raise_piece(slug, name)
+        elif op == "remove":
+            self.boards.remove(slug, name)
+        elif op == "restore":
+            self.boards.restore(slug, name)
+        elif op == "undo":
+            self.boards.undo(slug)
+        else:
+            raise campaign_store.invalid("Unsupported change to a board.")
+
+    def start_chat(self, slug, data) -> str:
+        """Start one of the project's chats: a run with no repo, that stays open."""
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise campaign_store.invalid("Say something to start a chat.")
+        launch = self.service.context.get("campaign_run")
+        if not callable(launch):
+            raise CampaignError(503, "Orc cannot start a chat right now.", "unavailable")
+        reply = launch({"repo": "", "mode": "orc", "prompt": prompt.strip(), "orchestration": False,
+                        **{key: data[key] for key in ("agent", "model", "effort") if data.get(key)}},
+                       meta_fields={"campaign": slug, "route": campaign_store.CHAT_ROUTE})
+        if not reply.get("runId"):
+            raise CampaignError(400, reply.get("error") or "Orc could not start this chat.", "launch_failed")
+        return reply["runId"]

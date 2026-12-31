@@ -76,8 +76,14 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
       byRun.set(runId, attempt);
     }
     if (startPrompt) attempt.startPrompt = copy(startPrompt);
-    const record = run?.meta?.status === 'escalated' && run.meta.launchFailure
-      ? { state: 'failed', error: run.meta.launchFailure.error } : launch;
+    const savedFailure = run?.meta?.status === 'escalated' && run.meta.launchFailure;
+    // Once the run's own row has shown the failure and dropped it, a turn since
+    // means the agent is there to talk to. Chat's older answer may still say failed.
+    const recovered = attempt.savedFailure && !savedFailure && (headlessTurnRunning(run?.meta)
+      || run?.meta?.headlessTurn?.outcome === 'completed');
+    if (savedFailure) attempt.savedFailure = true;
+    const record = savedFailure ? { state: 'failed', error: savedFailure.error } : recovered ? null : launch;
+    if (recovered) settle(attempt, 'started', null, 'session');
     canonical(attempt, record);
     // A server restarted under this launch has lost its record and answers
     // "unknown". The run's own row then has the last word: a headless turn
@@ -155,6 +161,7 @@ export function createLaunchAttempts({ fetch: send = (...args) => globalThis.fet
         attempt.state = observed.state;
         attempt.error = observed.error;
         attempt.reason = observed.reason;
+        attempt.savedFailure = observed.savedFailure;
         cancel(attempt.deadline);
       }
       if (data.run) optimistic.set(data.run.id, { run: copy(data.run), at: now() });

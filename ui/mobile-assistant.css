@@ -1,4 +1,4 @@
-.nc-assistant, .nc-voice-type { display: none; }
+.nc-assistant, .nc-voice-type, .nc-view-options { display: none; }
 
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .nc-assistant:not(:empty, [hidden]) {
@@ -76,6 +76,7 @@
     inset: -4%; border-radius: inherit; border: 2px solid var(--accent);
   }
   .nc-orb-mic { width: max(26px, 21%); }
+  .nc-orb-mic svg { display: block; width: 100%; }
   :where(.nc-orb-art:not([hidden])) + .nc-orb-mic { display: none; }
   /* Keep the portrait and the five bars in proportion when a question
      shrinks the button to make room for the answers. */
@@ -144,6 +145,59 @@
     .nc-assistant[data-voice-only]:has(.nc-voice-choices:not(:empty)) .nc-voice-transcript { margin-top: 4px; }
     .nc-assistant[data-voice-only]:has(.nc-voice-choices:not(:empty)) .nc-voice-type { grid-column: span 1 / 1; align-self: start; }
   }
+
+  /* The first visit uses the orb's space, without covering the rest of Orc. */
+  .nc-title:has(+ .nc-assistant:not([hidden]) .nc-first-view:not([hidden])),
+  .nc-assistant[data-voice-only] .nc-first-view:not([hidden]) ~ * { display: none; }
+  .nc-assistant:has(.nc-first-view:not([hidden])) {
+    grid-template: auto / minmax(0, 1fr); align-content: center; padding-block: 0 44px;
+  }
+  .nc-first-view { width: min(100%, 380px); }
+  .nc-first-view h2 { margin: 16px 0 20px; font-size: 20px; font-weight: 600; color: var(--heading); text-wrap: balance; }
+  .nc-first-view p { margin: 14px auto 0; font-size: 13px; color: var(--muted-strong); text-wrap: balance; }
+  .nc-view-options { display: flex; align-items: center; gap: 8px; }
+  .nc-view-options button {
+    flex: 1; min-width: 0; min-height: 44px; padding: 8px; font: inherit; font-size: 15px;
+    border: 1px solid var(--control-border); border-radius: var(--orc-radius-md); color: var(--heading);
+    background: var(--panel); cursor: var(--orc-cursor-pointer, pointer);
+  }
+  .nc-view-options button:is(:hover, :active, [aria-pressed="true"]) {
+    color: var(--accent-text); border-color: var(--accent); background: var(--chip);
+  }
+  .nc-first-view button { padding: 0 0 12px; font-weight: 600; border-radius: 12px; }
+  .nc-view-preview {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    height: clamp(128px, 26dvh, 200px); padding: 8px; margin-bottom: 10px; pointer-events: none;
+    border-radius: 11px 11px 0 0; border-bottom: 1px solid var(--border); background: var(--bg);
+    color: var(--heading); font-size: 11px; font-weight: 500;
+  }
+  .nc-preview-orb {
+    position: relative; display: grid; place-items: center; width: min(76%, 16dvh, 112px); aspect-ratio: 1; border-radius: 50%;
+  }
+  .nc-preview-prompt {
+    display: flex; flex-direction: column; justify-content: space-between; text-align: left;
+    width: 100%; height: min(100%, 112px); padding: 8px; font-weight: 400; color: var(--muted-strong);
+    border: 1px solid var(--composer-border-color, var(--control-border)); border-radius: 8px; background: var(--composer-bg, var(--panel));
+  }
+  .nc-preview-prompt > span:first-child::before {
+    content: ''; display: inline-block; vertical-align: text-bottom; width: 2px; height: 1.2em; margin-right: 2px; background: var(--accent);
+  }
+  .nc-preview-actions { display: flex; align-items: center; gap: 6px; }
+  .nc-preview-actions svg { width: 14px; height: 14px; }
+  .nc-preview-actions svg:first-child { margin-right: auto; }
+  .nc-preview-actions b { padding: 5px 8px; border-radius: 4px; background: var(--orc-green); color: var(--orc-button-text, var(--bg)); font-weight: 600; }
+  @media (max-height: 500px) {
+    .nc-startbar:has(.nc-assistant:not([hidden]) .nc-first-view:not([hidden])) { padding-top: 0; }
+    .nc-assistant:has(.nc-first-view:not([hidden])) { padding-bottom: 0; }
+    .nc-first-view h2 { margin: 0 0 8px; }
+    .nc-view-preview { height: clamp(90px, 29dvh, 128px); margin-bottom: 6px; gap: 4px; }
+    .nc-first-view button { padding-bottom: 6px; }
+    .nc-first-view p { margin-top: 8px; }
+  }
+  #home-settings .nc-view-options { gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
+  #home-settings .nc-view-options strong { margin-right: auto; color: var(--heading); }
+  #home-settings .nc-view-options button { flex: none; font-size: inherit; padding-inline: 8px; border: 1px solid var(--border); }
+  #home-settings .nc-view-options [aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
 }
 @media (prefers-reduced-motion: reduce) {
   .nc-assistant .nc-orb, .nc-assistant .nc-orb *, .nc-orb::before, .nc-orb::after { transition: none; }

@@ -20,10 +20,9 @@ function setNote(next) {
 
 export function listThreads({ signal, threads, view, base, signIn }) {
   let current = '';
-  let fromComputer = '';
   let visible = [];
   const observations = new Map();
-  const news = watchNews({ signal, open: openHere });
+  const news = watchNews({ signal, open: openThread });
   let chat;
   let mounting;
   const close = () => {
@@ -40,8 +39,7 @@ export function listThreads({ signal, threads, view, base, signIn }) {
     hash: 'amp-thread', subroutes: true, hide: close,
     async show(hash) {
       current = hash;
-      pendingSelection = current !== fromComputer;
-      fromComputer = '';
+      pendingSelection = true;
       selectCurrent();
       const pending = mounting ||= import('./thread-chat.js');
       const module = await pending;
@@ -76,11 +74,8 @@ export function listThreads({ signal, threads, view, base, signIn }) {
     }
   }
 
-  // Opens a thread beside the list that is showing, instead of its own.
-  function openHere(id) {
-    const hash = 'amp-thread/' + id;
-    if (!selected()) fromComputer = hash;
-    location.hash = hash;
+  function openThread(id) {
+    location.hash = 'amp-thread/' + id;
   }
 
   function showWaiting() {
@@ -98,7 +93,7 @@ export function listThreads({ signal, threads, view, base, signIn }) {
     const index = visible.indexOf(id);
     const next = [...visible.slice(index + 1), ...visible.slice(0, Math.max(0, index))]
       .find(other => rows.get(other)?.attention?.canReply && !rows.get(other).stale);
-    chat.navigate(visible.length, next && !note ? () => openHere(next) : null, rows.get(id));
+    chat.navigate(visible.length, next && !note ? () => openThread(next) : null, rows.get(id));
   }
 
   // Keep a newer chat observation even if its tab closes before a slow page
@@ -146,7 +141,6 @@ export function listThreads({ signal, threads, view, base, signIn }) {
     observations.clear();
     visible = [];
     stalePage = false;
-    fromComputer = '';
     lastPage = 0;
     failedOffset = 0;
     nextOffset = null;

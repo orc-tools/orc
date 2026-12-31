@@ -7,6 +7,29 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v4.240.0 (2026-12-31)
+
+- Vaults and Projects are now one Vaults screen. Each vault is drawn as a clear plastic folder that opens into its page, and a project is a board you fill by asking its own chat, with linked repos. Plugins can keep a folder there, and Link Arcade keeps one of your newest saves.
+- Review replies can be read, edited and skipped in the round card. A skipped reply keeps its draft for later, and a push stops if a skip did not save.
+- Linked computers can do more. Chat offers to clone a missing linked project and then resumes the blocked launch, and you can pick a linked computer to build a settled plan. Ship when done goes to that computer.
+- Orc warns you before you start or ship a run ahead of one it should follow. Runs hear how the runs they opened are going, and Chat lists those runs as rows under the reply.
+- Test it for me now runs live, with Take control and Resume. The QA tab also gets the run header's room, keeps the QA walkthrough, and asks how to QA a run first. Notifications and dialogs show over the QA browser, and its pop-ups open in their own window.
+- The Design tab shows a count of open comments. Its list is now numbered, lists each real difference once, skips size changes that only differ on paper, and has Swipe.
+- File links in Chat open on GitHub when the file is not checked out. Any HTML page that cannot open falls back to GitHub too.
+- You can stop individual running apps from the Servers menu.
+- Runback and Calipers are built in, Hive and Link Arcade are published, and Orc Forge and Runestone Live are removed. Your phone gets normal dictation back.
+- Orc Connect can recover its tunnel on Mac and Windows without depending on Tailscale. It restores authorised tunnels and tells you when a connection fails.
+- Setup can offer a one-time deployment of your latest pushed merge.
+- The Swarm page can reset a single model override from its own row.
+- The comparison slider can copy both labelled pictures at once.
+- Walkthroughs explain when their pictures are outdated and can ask the agent to refresh them.
+- The sidebar says Up for review once a run's PR is posted in Slack, and In review once it is picked up on GitHub.
+- Pull request pages show a run's related links at the top. Repeated and skipped checks fold together, and pictures from private repositories load.
+- Notion docs a run created are listed and previewed in Assets.
+- An automation button can open a terminal with a command.
+- The Waiting questions and review comments card can be minimised. The usage pop-out moved from the sidebar into the row tooltip, and the Paste log button is gone from the new conversation tray.
+- Many smaller fixes, including: sent messages kept through reloads, Amp runs selected when you open a thread from an alert, and swipes between runs counting every time on the Mac.
+
 ## v4.207.0 (2026-12-28)
 
 - Gallery lets you look back through past runs by their pictures. It is one wall of pictures, each project has a timeline, and it can include linked computers and Amp results.

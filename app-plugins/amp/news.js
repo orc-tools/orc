@@ -73,14 +73,13 @@ export function watchNews({ signal, open }) {
     shown?.toast?.dismiss();
   }
 
-  // The bell lists each once in this window, also after a reload.
-  function ring({ row, news, detail }) {
-    const key = `orcAmpBell:${scope}:${row.id}`;
-    try {
-      if (sessionStorage.getItem(key) === news.key) return;
-      sessionStorage.setItem(key, news.key);
-    } catch { /* A reload may list it again. */ }
-    receiveNotification({ title: `Amp · ${row.title}`, message: SAYS[news.kind].bell, detail, url: '#' + hashOf(row.id), quiet: true });
+  // Every open window can spot the same news. Give Orc the same id for it,
+  // without putting the account or the text of a reply in the id.
+  async function ring({ row, news, detail }) {
+    const key = new TextEncoder().encode(JSON.stringify([scope, row.id, news.key]));
+    const digest = await crypto.subtle.digest('SHA-256', key);
+    const clientId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    receiveNotification({ clientId, title: `Amp · ${row.title}`, message: SAYS[news.kind].bell, detail, url: '#' + hashOf(row.id), quiet: true });
   }
 
   function draw(shown) {

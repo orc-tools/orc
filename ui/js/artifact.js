@@ -10,7 +10,7 @@ import { loadFile } from './artifact-content.js';
 import { requestControlSection } from './control.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor } from './core.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor, showMainView } from './core.js';
 import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene, syncSettledRuns } from './filters.js';
 import { showToast } from './toast.js';
 import { batchNextLink } from './sidebar-batches.js';
@@ -23,7 +23,7 @@ import { landingTab, recordPlanReveal, revealedMeta } from './plan-reveal.js';
 import { selectReview } from './review-panel.js';
 import { EVALS_REPORT } from './evals-state.js';
 import { isPlanRevealPending, isPlanTabHidden, isPlanningComplete, isProjectRedirect, planOf, presentRun, runGroupOf } from './run-presentation.js';
-import { chatMounted, sessionTakesChat, updateChatRun } from './chat.js';
+import { chatMounted, parkQuestionCards, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
 import { appChipsHtml } from './app-chips.js';
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
@@ -196,11 +196,22 @@ const runTitleRoom = typeof ResizeObserver === 'function' ? new ResizeObserver(f
 function fitRunTitle() {
   const tools = $('links').querySelector('.run-tools');
   const shell = $('head').parentElement;
-  if (tools?.offsetWidth) shell.style.setProperty('--run-tools-width', `${Math.ceil(tools.getBoundingClientRect().width)}px`);
-  // Turns and Share take room beside the tabs in the landscape header.
-  shell.style.setProperty('--run-tabs-width', `${Math.ceil($('tabbar').getBoundingClientRect().width)}px`);
   const text = $('title').querySelector('.run-title-text');
-  if (text) text.title = text.scrollWidth > text.clientWidth ? text.textContent : '';
+  // Read everything first: a write in between lays the whole page out again.
+  const room = {
+    ...(tools?.offsetWidth && { '--run-tools-width': tools.getBoundingClientRect().width }),
+    // Turns and Share take room beside the tabs in the landscape header.
+    '--run-tabs-width': $('tabbar').getBoundingClientRect().width,
+    // What the title and the tabs would like, for the one row QA folds them to.
+    ...(text && { '--run-title-width': text.scrollWidth + 1 }),
+    '--run-tab-list-width': $('tabs').scrollWidth,
+  };
+  const cut = text && text.scrollWidth > text.clientWidth;
+  for (const [name, width] of Object.entries(room)) {
+    const value = `${Math.ceil(width)}px`;
+    if (shell.style.getPropertyValue(name) !== value) shell.style.setProperty(name, value);
+  }
+  if (text) text.title = cut ? text.textContent : '';
 }
 // A rename shows at once, before the next poll repaints the header.
 export function setRunTitleText(title) {
@@ -210,11 +221,13 @@ export function setRunTitleText(title) {
   text.textContent = title;
   fitRunTitle();
 }
+// Observing reports each size once this frame is laid out and before it is drawn.
+// Measuring here instead laid out the chat being left, which made opening the
+// next run hitch in WebKit.
 function watchRunTitleRoom() {
-  fitRunTitle();
-  if (!runTitleRoom) return;
+  if (!runTitleRoom) return fitRunTitle();
   runTitleRoom.disconnect();
-  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabbar')]) {
+  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabbar'), $('tabs')]) {
     if (node) runTitleRoom.observe(node);
   }
 }
@@ -432,8 +445,10 @@ export function openRun(id, file, opts) {
     if (!opts || !opts.retried) {
       const requestedHash = location.hash;
       loadingRunId = id;
+      // Another screen may have cleared the pane. A run on screen stays until this one arrives.
+      if ($('content').hidden) showMainView('empty');
       if (typeof renderEmptyStateSlot === 'function') {
-        renderEmptyStateSlot($('empty'), { kind: 'no-run', message: 'Loading run…', hasDiff: false, runId: id });
+        renderEmptyStateSlot($('empty'), { kind: 'no-run', message: 'Loading run…', loading: true, hasDiff: false, runId: id });
       } else {
         $('empty').textContent = 'Loading run…';
       }
@@ -744,7 +759,7 @@ export function openRun(id, file, opts) {
     ? tabKey : openingTab(meta, tabs, run.files);
 
   $('head').toggleAttribute('data-branch', paths.includes('diff.patch'));
-  syncDiffPanel();
+  syncDiffPanel(`${id}/${current}`, current === QA_KEY);
   if (diffLink) revealDiffPanel();
   if (prBodyLink && !recap) {
     // The hash drops the link, so later polls pass without one. pr-panel.js
@@ -758,12 +773,7 @@ export function openRun(id, file, opts) {
   }
 
   // Keep the shared question nodes outside content before a tab or run replaces them.
-  if ((current !== CHAT_KEY || !chatMounted(id)) && $('pending-q').parentElement !== $('content-shell')) {
-    $('content-shell').insertBefore($('pending-q'), $('content'));
-  }
-  if ((current !== CHAT_KEY || !chatMounted(id)) && $('answer-card').parentElement !== $('content-shell')) {
-    $('content-shell').insertBefore($('answer-card'), $('content'));
-  }
+  if (current !== CHAT_KEY || !chatMounted(id)) parkQuestionCards();
   syncAnswerMode(run);
   syncAnswerCard(current === CHAT_KEY ? run : null);
 
@@ -934,6 +944,27 @@ let paintedTabBar;
 export const renderedRunTabs = () => lastRenderedRunTabs;
 let lastEmptySlotData = null;
 
+// A tab's number goes in after its name, in every theme's own tab bar. It
+// changes in place, so the button keeps keyboard focus.
+function paintTabBadges(tabs) {
+  let moved = false;
+  for (const button of $('tabs').querySelectorAll('button')) {
+    const badge = tabs.find(tab => tab.key === button.dataset.key)?.badge;
+    let mark = button.querySelector('.tab-badge');
+    if ((mark?.dataset.says || '') === (badge?.says || '')) continue;
+    moved = true;
+    if (!badge) { mark.remove(); continue; }
+    if (!mark) {
+      mark = document.createElement('span');
+      mark.className = 'tab-badge';
+      button.append(mark);
+    }
+    mark.dataset.says = badge.says;
+    mark.innerHTML = `<span aria-hidden="true">${esc(String(badge.count))}</span><span class="sr-only">, ${esc(badge.says)}</span>`;
+  }
+  if (moved) requestAnimationFrame(() => restoreTabIndicator(true));
+}
+
 function paintRunTabButtons(id, tabs, current) {
   lastRenderedRunTabs = { id, tabs, current };
   const tabBtn = t =>
@@ -951,7 +982,10 @@ function paintRunTabButtons(id, tabs, current) {
   // panel below it in WebKit. Plugin icons are cloned separately from the HTML.
   const icons = tabs.map(tab => tab.icon?.outerHTML);
   if (paintedTabBar?.id === id && paintedTabBar.html === html
-      && icons.every((icon, i) => icon === paintedTabBar.icons[i])) return;
+      && icons.every((icon, i) => icon === paintedTabBar.icons[i])) {
+    paintTabBadges(tabs);
+    return;
+  }
   paintedTabBar = { id, html, icons };
   const tabList = $('tabs');
   tabList.innerHTML = html;
@@ -970,6 +1004,7 @@ function paintRunTabButtons(id, tabs, current) {
       moveTabHoverIndicator(b);
     };
   });
+  paintTabBadges(tabs);
   tabList.onpointerleave = () => hideTabHoverIndicator();
   tabList.onfocusout = () => requestAnimationFrame(() => restoreTabIndicator());
   requestAnimationFrame(() => {
@@ -987,7 +1022,7 @@ function syncMountedThemeSlots() {
   }
   if ($('empty') && !$('empty').hidden && typeof renderEmptyStateSlot === 'function') {
     renderEmptyStateSlot($('empty'), loadingRunId
-      ? { kind: 'no-run', message: 'Loading run…', hasDiff: false, runId: loadingRunId }
+      ? { kind: 'no-run', message: 'Loading run…', loading: true, hasDiff: false, runId: loadingRunId }
       : { kind: 'no-run', message: 'Select a run', hasDiff: false, runId: null });
   }
   if ($('content') && !$('content').hidden && lastEmptySlotData && typeof renderEmptyStateSlot === 'function') {
@@ -1066,9 +1101,13 @@ function requestArtifactLoad(run, key) {
   // Remove the outgoing offset synchronously. The rendered owner remains the
   // old key until a guarded DOM commit, so this reset cannot save under the
   // destination key while its response is still in flight.
-  if (!restoreScroll) $('content').scrollTop = 0;
-  if (!restoreScroll) $('content-shell').scrollTop = 0;
+  // A chat scrolls inside itself, so nothing of it can be saved. Leave it until
+  // the next one is in: laying out the chat being left made the switch hitch.
+  const resetScroll = () => { $('content').scrollTop = $('content-shell').scrollTop = 0; };
+  const leavingChat = !!$('content').querySelector(':scope > .chat');
+  if (!restoreScroll && !leavingChat) resetScroll();
   loadFile(run, key, load);
+  if (!restoreScroll && leavingChat) resetScroll();
 }
 
 let stateNoteRunId = null;
@@ -1206,5 +1245,7 @@ export function runGroupLineHtml(id, meta) {
 
 bindRunNavigation(openRun);
 
-watchMainTabs(() => lastRenderedRunTabs && {
-  run: runById(lastRenderedRunTabs.id), tabs: lastRenderedRunTabs.tabs });
+watchMainTabs(() => lastRenderedRunTabs && { run: runById(lastRenderedRunTabs.id), tabs: lastRenderedRunTabs.tabs }, tabs => {
+  lastRenderedRunTabs.tabs = tabs;
+  paintTabBadges(tabs);
+});

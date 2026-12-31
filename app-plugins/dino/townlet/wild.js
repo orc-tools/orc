@@ -1,25 +1,27 @@
-// What grows, steams and grazes where nobody builds.
-import { egg, FRONT, limb, LONG_NECK, longNeck, longNeckBody, skull, spot, TAU, TRIKE_NECK, trikeBody, trikeHead } from './cast.js';
+// What grows, steams and grazes in the caldera.
+import { egg, FRONT, hatchling, limb, LONG_NECK, longNeck, longNeckBody, skull, spot, TAU, TRIKE_NECK, trikeBody, trikeHead } from './cast.js';
 
-/** Leaves around the top of a stem. They rise by `rise` and then bend down. */
-function crown(kit, at, count, long, color, rise) {
-  for (let i = 0; i < count; i++) {
-    kit.group({ at, turn: (i / count) * TAU + (i % 2) * 0.16, tilt: -rise - (i % 3) * 0.09 }, () => {
-      const look = { shade: 0.9 + (i % 3) * 0.1 };
-      kit.slab(color, [[-0.05, 0], [-0.15, 0.56], [0.15, 0.56], [0.05, 0]].map(([x, z]) => [x * long, z * long]), 0.035, [0, 0, 0], look);
-      kit.group({ at: [0, 0, 0.54 * long], tilt: rise + 0.42 }, () => kit.slab(color, [[-0.15, 0], [0, 0.52], [0.15, 0]].map(([x, z]) => [x * long, z * long]), 0.03, [0, 0, 0], look));
+/** Alternate long, drooping fronds with younger ones reaching up to the light. */
+export function crown(kit, at, long, color, rise) {
+  for (let i = 0; i < 8; i++) {
+    const young = i % 2;
+    const turn = (i / 8) * TAU + kit.random(-0.12, 0.12);
+    const scale = long * kit.random(0.94, 1.14) * (young ? 0.78 : 1);
+    kit.group({ at, turn, scale, tilt: -rise - young * 0.46 }, () => {
+      kit.slab(color, [[0, -0.04], [-0.19, 0.49], [0.17, 0.49]], 0.035, [0, 0, 0], { shade: young ? 1.17 : 0.8 });
+      kit.slab(color, [[-0.19, 0], [-0.14, 0.34], [0.07, 0.69], [0.21, 0.22], [0.17, 0]], 0.03, [0, 0, 0.47], { tilt: rise + 0.46, shade: young ? 1.36 : 1.04 });
     });
   }
 }
 
-const fern = (kit, size, color) => kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.03 }, () => crown(kit, [0, 0.05, 0], 9, 0.95, color, 0.72));
+const fern = (kit, size, color) => kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.03 }, () => crown(kit, [0, 0.05, 0], 0.95, color, 0.72));
 
 /** A thick stem in scales, with a cone in its crown. */
 export function cycad(kit, size) {
   kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.02 }, () => {
     for (let i = 0; i < 4; i++) kit.post('trunk', [0.24, 0.22, 0.17], [0, i * 0.2, 0], { sides: 7, turn: i * 0.4, shade: 0.9 + (i % 2) * 0.18 });
-    crown(kit, [0, 0.82, 0], 10, 1.05, 'leaf.1', 0.62);
-    kit.ball('flower.0', [0.14, 0.26, 0.14], [0, 1, 0], { detail: 0 });
+    crown(kit, [0, 0.82, 0], 1.05, 'leaf.1', 0.62);
+    kit.ball('flower.0', [0.16, 0.32, 0.16], [0, 1.12, 0], { detail: 0 });
   });
 }
 
@@ -28,7 +30,7 @@ export function treeFern(kit, size) {
     const lean = kit.random(-0.14, 0.14);
     limb(kit, 'trunk', [0, 0, 0], [lean * 0.6, 1, 0], [0.13, 0.09], { sides: 6 });
     limb(kit, 'trunk', [lean * 0.6, 0.96, 0], [lean * 2, 1.9, 0], [0.095, 0.075], { sides: 6 });
-    crown(kit, [lean * 2, 1.86, 0], 10, 1.2, 'leaf', 0.42);
+    crown(kit, [lean * 2, 1.86, 0], 1.2, 'leaf', 0.42);
   });
 }
 
@@ -68,17 +70,31 @@ function boulder(kit) {
   kit.ball('rock', [0.27, 0.22, 0.25], [0.48, 0.07, 0.24], { detail: 0, turn: 1, shade: 1.14 });
 }
 
+/** An amethyst with a dark root and a pale, faceted point. */
+export function crystal(kit, at, tall, wide, lean) {
+  kit.group({ at, lean, scale: [wide, tall, wide] }, () => {
+    kit.post('hide', [1, 0.28, 0.85], [0, 0, 0]);
+    kit.post('gem', [0.85, 0.46, 0.82], [0, 0.28, 0], { glow: 0.26 });
+    kit.cone('flower.2', [0.82, 0.26], [0, 0.74, 0], { glow: 0.42 });
+  });
+}
+
 export const small = [
-  kit => treeFern(kit, kit.random(0.72, 0.98)),
+  kit => treeFern(kit, kit.random(0.62, 1.26)),
   kit => cycad(kit, kit.random(0.72, 0.95)),
   kit => fern(kit, kit.random(0.75, 1.05), kit.pick(['leaf.0', 'leaf.2', 'leaf.3'])),
-  kit => monkeyPuzzle(kit, kit.random(0.66, 0.92)),
+  kit => monkeyPuzzle(kit, kit.random(0.54, 1.12)),
   horsetails,
   kit => {
     boulder(kit);
     kit.group({ at: [-0.42, 0, 0.42] }, () => fern(kit, 0.6, 'leaf.2'));
   },
-  kit => obsidian(kit, kit.random(0.7, 0.95)),
+  kit => obsidian(kit, kit.random(0.7, 1.2)),
+  kit => {
+    crystal(kit, [0, 0, 0], kit.random(1.1, 2.1), 0.35, -0.16);
+    crystal(kit, [-0.28, 0, 0], 0.92, 0.26, 0.42);
+    kit.post('rock', [0.34, 0.38, 0.22], [0.24, 0, 0.26]);
+  },
 ];
 
 /** The print of a rex, three long toes and a heel. `more` makes them wider. */
@@ -87,16 +103,76 @@ const print = more => [
   { turn: 0, outline: Array.from({ length: 9 }, (_, i) => [Math.cos((i / 9) * TAU) * (0.46 + more), Math.sin((i / 9) * TAU) * (0.42 + more) - 0.2]) },
 ];
 
+/** The yard faces the viewer. Leave the two flanks free for the signal and tower. */
+export function yard(kit, surface, side) {
+  const bank = [[-3, -1.8], [-1.8, -3.54], [1.28, -3.69], [3.36, -2.24], [3.14, 0.25], [3.77, 1.9], [2.16, 3.72], [-0.7, 3.05], [-2.71, 1.32]];
+  kit.slab(surface, bank.map(([x, z]) => [side * x * kit.random(0.82, 1.07), z * kit.random(0.86, 1.07)]), 0.035);
+  if (surface === 'meadow') {
+    kit.post('leaf.0', [1.98, 0.041], [side * 1.92, 0, 1.45], { sides: 9, shade: 0.85 });
+    kit.group({ at: [side * 2.35, 0, 1.68] }, () => fern(kit, 1.08, 'leaf.2'));
+    kit.group({ at: [side * 2.92, 0, -2.3] }, () => treeFern(kit, kit.random(0.87, 1.4)));
+    for (let i = 0; i < 5; i++) {
+      const x = -side * (0.52 + 0.12 * i * i);
+      kit.post('stone', [kit.random(0.3, 0.45), 0.082 + i * 0.008], [x, 0, 0.72 + i * 0.46], { turn: i, shade: kit.random(1.02, 1.28) });
+    }
+  } else if (surface === 'sand') {
+    // A meandering trail of three-toed prints across the flats.
+    for (const [x, z, turn] of [[0.58, 2.82, 2], [1.77, 2.54, 2.48], [2.27, 1.4, 2.74]]) {
+      kit.group({ at: [side * x, 0, z], turn: side * turn, scale: [0.46, 1, 0.46] }, () => {
+        for (const toe of print(0.055)) kit.group({ turn: toe.turn }, () => kit.slab('ground', toe.outline, 0.043, [0, 0, 0], { shade: 0.72 }));
+      });
+    }
+  } else if (surface === 'cinder') {
+    for (let i = 0; i < 6; i++) {
+      const x = i * 0.72 - 0.8;
+      kit.post('soil', [0.51, 0.055 + i * 0.01], [side * x, 0, 0.74 + i * 0.38 + Math.sin(i) * 0.36], { shade: kit.random(1.16, 1.58) });
+    }
+    kit.group({ at: [side * 2.96, 0, -2.1] }, () => obsidian(kit, 1.58));
+  } else {
+    // A rib sticks out a little further than the one before it.
+    for (let i = 0; i < 5; i++) {
+      const x = side * (1.12 + 0.54 * i);
+      const z = 2.68 - i * 0.22;
+      limb(kit, 'ivory', [x, 0, z], [x - side * 0.11, 0.45 + i * 0.18, z - 0.42], [0.19, 0.035], { sides: 5 });
+    }
+  }
+}
+
+/** Mineral terraces around the deep blue vent of a hot spring. */
+export function pool(kit) {
+  const bank = [[-1.94, -0.36], [-1.52, -1.12], [-0.85, -1.24], [-0.2, -1.7], [0.68, -1.63], [1.42, -1.06], [1.84, -0.4], [1.71, 0.42], [0.92, 0.8], [0.6, 1.56], [-0.52, 1.82], [-1.33, 1.2], [-1.4, 0.56]];
+  [['sand', 1], ['spring.0', 0.93], ['spring.1', 0.82], ['spring.2', 0.75], ['spring.3', 0.66], ['spring.4', 0.42]].forEach(([color, scale], i) => {
+    const outline = bank.map(([x, z]) => [x * scale, z * scale]);
+    kit.slab(color, outline, 0.05 + i * 0.012, [i * 0.055, 0, -i * 0.06], { turn: i * 0.06, glow: i >= 3 ? 0.17 : 0 });
+  });
+  for (const [x, z, wide] of [[-0.46, 0.46, 0.48], [-0.18, 0.59, 0.2], [0.72, -0.78, 0.32]]) kit.box('ivory', [wide, 0.018, 0.06], [x, 0.111, z], { turn: FRONT, glow: 0.28 });
+}
+
 export const large = [
-  // A hot spring, in every colour that likes the heat.
+  // A staircase of basalt, with a tree fern on the highest step.
   kit => {
-    [['sand', 1.95], ['spring.0', 1.68], ['spring.1', 1.46], ['spring.2', 1.24], ['spring.3', 1.04], ['spring.4', 0.68]].forEach(([color, wide], i) => {
-      kit.post(color, [wide, 0.05 + i * 0.012], [Math.sin(i) * 0.05, 0, Math.cos(i * 2) * 0.05], { sides: 13, turn: i * 0.3 });
-    });
-    kit.smoke('smoke', [0, 0.1, 0], { size: 0.42, height: 2, count: 4, speed: 0.09 });
+    const height = kit.random(1.65, 3.15);
+    for (const [x, z, rise] of [[-1.48, -0.24, 0.48], [-0.45, -0.8, 1], [0.66, -0.62, 0.72], [1.46, 0.2, 0.44], [0.28, 0.56, 0.32], [-0.88, 0.57, 0.61], [-0.33, 1.42, 0.16]]) {
+      const y = rise * height;
+      kit.post('rock', [0.82, y, 0.69], [x, 0, z], { shade: 0.82 + rise * 0.34 });
+      kit.post('meadow', [0.73, 0.16, 0.64], [x, y - 0.04, z], { shade: 0.96 + rise * 0.23 });
+    }
+    kit.group({ at: [-0.45, height + 0.1, -0.8] }, () => treeFern(kit, 0.86));
+    kit.group({ at: [-0.33, height * 0.16 + 0.1, 1.42] }, () => fern(kit, 0.72, 'leaf.1'));
+  },
+  // The first of a clutch of giant eggs to hatch.
+  kit => {
+    kit.post('crop', [2.08, 0.13, 1.86], [0, 0, 0], { sides: 10 });
+    kit.group({ at: [-0.82, 0.11, -0.55], lean: 0.17 }, () => egg(kit, 1.61, 'calm.1'));
+    kit.group({ at: [1.03, 0.11, -0.16], lean: -0.12 }, () => egg(kit, 1.27, 'calm.1'));
+    kit.group({ at: [-0.12, 0.12, 0.86], scale: 2.1 }, () => hatchling(kit, 'calm.1'));
+  },
+  kit => {
+    pool(kit);
+    kit.smoke('smoke', [0.26, 0.1, -0.3], { size: 0.3, height: 1.7, count: 4, speed: 0.09 });
     kit.group({ at: [-1.6, 0, 0.9] }, () => fern(kit, 0.8, 'leaf.2'));
     kit.group({ at: [1.5, 0, -1.3] }, () => cycad(kit, 0.9));
-    for (const [x, z, size] of [[1.7, 0.7, 0.26], [-0.7, 1.75, 0.2], [-1.6, -0.9, 0.3]]) kit.ball('stone', [size, size * 0.7, size], [x, size * 0.3, z], { detail: 0 });
+    for (const [x, z, size] of [[1.52, 0.49, 0.34], [1.06, 0.72, 0.21], [-0.7, 1.63, 0.2], [-1.52, -0.88, 0.44], [-1, -1.18, 0.29]]) kit.ball('stone', [size, size * 0.7, size], [x, size * 0.3, z], { detail: 0 });
   },
   // Someone heavy was here when the ground was still soft.
   kit => {

@@ -729,6 +729,17 @@ orc-effort-slider { display: block; width: 100%; min-width: 170px; height: 34px;
 .nc-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 7px; }
 .prompt-dictation-panel { display: flex; align-items: center; gap: 10px; padding: 8px 14px; color: var(--muted-strong); font-size: 12px; }
 .prompt-dictation-panel > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.newconv-prompt .prompt-spelling {
+  align-self: flex-start; max-width: 100%; padding: 5px 14px; border: 0; background: none;
+  color: var(--accent-text); font: inherit; font-size: 12px; font-weight: 600; overflow-wrap: anywhere;
+  cursor: var(--orc-cursor-pointer, pointer); text-underline-offset: 2px;
+}
+.nc-startbar .prompt-spelling { padding-inline: 18px; }
+.prompt-spelling:hover { text-decoration: underline; }
+.prompt-spelling:focus-visible { outline: var(--orc-focus-ring); outline-offset: -2px; border-radius: 6px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .newconv-prompt .prompt-spelling { min-height: 44px; }
+}
 /* Preparing, downloading and transcribing sit in the composer's bar, so the
    composer keeps its height. The message gives way first, down to its
    spinner, and ends in "…" with its full text as a title; only then does the

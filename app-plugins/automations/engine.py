@@ -9,6 +9,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 
+import run_terminal
 import sqlite_cache
 import webhooks
 
@@ -224,7 +225,7 @@ def hours(row, first="09:00", last="18:00"):
 def does(part, projects):
     """A notification's or a banner's button, checked: what it says, what it does and what that needs."""
     label, kind = part["label"], part.get("does") or "result"
-    require(kind in ("result", "link", "run", "compose", "automation", "on", "header", "later", "copy"), "Choose what the button does.")
+    require(kind in ("result", "link", "run", "compose", "automation", "on", "header", "later", "copy", "terminal"), "Choose what the button does.")
     made = {"type": "button", "label": label, "does": kind}
     if kind in ("run", "copy", "compose"):
         made["text"] = clean(part.get("text") or "", 4000)
@@ -235,6 +236,11 @@ def does(part, projects):
         require(made["project"] in projects or kind == "compose" and not made["project"], f"Choose a project for “{label}”.")
     if kind == "link":
         made["url"] = link(part, ("https://", "#"))
+    if kind == "terminal":
+        # Typed as it was written: no field is filled in, so nobody else's words reach a shell.
+        made["command"] = clean(part.get("command") or "", 4000)
+        require(made["command"], f"Write the command “{label}” types.")
+        require(run_terminal.typeable(made["command"]), f"The command “{label}” types holds a character a terminal can’t show.")
     if kind == "automation":
         made["automation"] = clean(part.get("automation") or "", 300)
         require(made["automation"], f"Choose the automation “{label}” runs.")

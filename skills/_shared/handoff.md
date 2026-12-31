@@ -41,15 +41,14 @@ rules: a task whose role is routed runs on that route's agent and model
 whatever target you pass, at an effort inside the route's range, so pass only
 `options.effort` for it. A route marked `unavailable` cannot run here: do that
 work inline and report it. Change routes only at the user's request, with
-`orc-routes` or the board in Settings →
-Orchestrate.
+`orc-routes` or the board in Settings → Swarm.
 
 For a role with no route, choose an available model and effort from that
 run's provider; the selected parent agent/account/model stays in control. Use
 the cheapest listed model at low effort for mechanical work such as search,
 running tests and reading their output; a cheaper capable model for research
-or drafting; a stronger model for implementation and judgment; and independent
-read-only review tasks when that evidence matters. Use actual catalogue IDs; no
+or drafting; a stronger model for implementation and judgment. Review the
+combined change yourself. Use actual catalogue IDs; no
 native role presets or cross-provider fallback. Omitting the model selects the
 service default, not necessarily the parent.
 

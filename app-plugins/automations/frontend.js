@@ -1,6 +1,7 @@
 import { confirmChange } from '/js/confirm-change.js';
 import { $, announce } from '/js/core.js';
 import { askAutomations, noticeStyle, pressNotice } from '/js/laid-out-notice.js';
+import { loadingSceneHtml } from '/js/loading-scene.js';
 import { glideFrom } from '/js/motion.js';
 import { answerPost, syncPosts, watchBoxes } from '/js/post-card.js';
 import { playChoice } from '/js/sound.js';
@@ -190,7 +191,9 @@ export function activate({signal,base,commands,view}) {
         else find(focused.dataset.filter ? '[data-filter][aria-pressed=true]' : '.list [aria-pressed=true]')?.focus({preventScroll:true});
       }
     } catch (err) {
-      if (id === requestId) message(err.message);
+      if (id !== requestId) return;
+      if (find('.loading-scene')) root.innerHTML = '<p class="message" role="status"></p>';
+      message(err.message);
     } finally {
       if (id === requestId && !root.hidden && page !== 'new') timer = setTimeout(() => load(true), going() ? 2000 : 9000);
     }
@@ -271,7 +274,7 @@ export function activate({signal,base,commands,view}) {
       if (!describe && (!page || page === 'templates')) focus = opener;
       opener = null;
     }
-    root.innerHTML = '<p class="message" role="status">Loading automations…</p>';
+    root.innerHTML = loadingSceneHtml('automations', 'Loading automations…');
     load(false, focus);
     if (describe) talk.open();
   }
@@ -773,7 +776,7 @@ export function activate({signal,base,commands,view}) {
     // A team's key names no project.
     if (key === 'scope') Object.assign(obj, {value:'', valueName:''});
     if (key === 'does' && obj.type === 'change') obj.parts ||= [{type:'text', text:''}];
-    else if (key === 'does') Object.assign(obj, {run:{text:'', project:draft.project || ''}, compose:{text:'', project:draft.project || ''}, on:{automations:[], until:DAY.to}, header:{channel:'', pattern:HEADER_LINE}, link:{url:''}, automation:{automation:''}, later:{wait:'1h'},
+    else if (key === 'does') Object.assign(obj, {run:{text:'', project:draft.project || ''}, compose:{text:'', project:draft.project || ''}, on:{automations:[], until:DAY.to}, header:{channel:'', pattern:HEADER_LINE}, link:{url:''}, automation:{automation:''}, later:{wait:'1h'}, terminal:{command:''},
       copy:{text:lastWords(draft,openAction())}}[el.value]);
     if (el.tagName === 'ORC-SELECT') {
       if (key === 'auth') { delete obj.secret; delete obj.header; }

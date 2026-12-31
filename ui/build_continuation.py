@@ -201,7 +201,19 @@ class Service:
                   and not any(item.get("runId") == run_id for item in waiting.get("runs", [])),
                   "Another run is waiting on this build. Resolve the wait here before continuing.")
 
-    def source(self, run_id, pending=None):
+    def manual_pause(self, run_id):
+        """Only a manual pause is stable: the scheduler may release other holds."""
+        queue = self.app["read_follow_ups"](run_id)
+        check(not any(queue.get(k) for k in ("items", "handed", "uncertain")),
+              "Clear queued messages and confirm delivery before moving this build.")
+        if queue.get("runPause") == "manual":
+            check(queue.get("runPausedAt"))
+            return queue["runPausedAt"]
+        check(not (queue.get("runPause") or queue.get("focusPaused")),
+              "Resume this scheduled run or pause it manually before moving it.")
+        return None
+
+    def source(self, run_id, pending=None, *, allow_active=False):
         app = self.app
         meta = app["run_meta"](run_id)
         directory = self.runs / run_id
@@ -225,13 +237,14 @@ class Service:
               and tree.get("enabled") and tree.get("managedByOrc") and tree.get("adapter") == "generic"
               and tree.get("path") == meta.get("repoPath") and not tree.get("handedTo"),
               "Continue here. Moving requires one repository in an isolated Orc worktree.")
-        queue = app["read_follow_ups"](run_id)
+        paused_at = self.manual_pause(run_id)
         turn = headless_session.turn_state(str(directory), meta=meta) or {}
-        check(turn.get("state") == "idle" and not run_checks.running(str(directory))
+        active = turn.get("state") == "running"
+        check((turn.get("state") == "idle" or (allow_active and active and not paused_at))
+              and not run_checks.running(str(directory))
               and run_id not in app["BASE_UPDATES"] and not app["pending_question"](meta, str(directory))
               and not app["_root_server_running"](run_id, meta)
               and (tree.get("operation") or {}).get("state") not in ("requested", "running")
-              and not any(queue.get(k) for k in ("items", "delivering", "uncertain", "runPause", "focusPaused"))
               and not app["run_is_merge_queued"](run_id, meta)
               and not run_tasks.has_live_descendants(app["CONFIG_DIR"], run_id)
               and not run_tasks.pending_count(app["CONFIG_DIR"], run_id),
@@ -242,6 +255,13 @@ class Service:
         key = app["launch_project_key"](app["repo_origin_url"](repo))
         check(key and app["configured_repo_cwd"](repo) == repo, "Configure this project with a Git origin first.")
         check_tree(repo, path, meta["branch"], base)
+        material = {"runId": run_id, "launchKey": key, "base": base, "agent": meta["harness"],
+                    "turn": turn["turn"]}
+        if active:
+            # Check the destination before offering Pause. Never snapshot a live turn.
+            return meta, {**material, "pauseTurn": turn["turn"]}
+        if paused_at:
+            material["pausedAt"] = paused_at
         brief = context(directory, meta)
         try:
             snapshot = continuation_git.capture(path, base)
@@ -249,9 +269,7 @@ class Service:
             raise peer_link.LinkError(409, str(exc)) from exc
         check(snapshot["history"] or snapshot["summary"]["paths"],
               "There are no eligible code changes. Make a change here before continuing.")
-        material = {"runId": run_id, "launchKey": key, "base": base, "agent": meta["harness"],
-                    "checkout": digest([repo, path, meta["branch"]]),
-                    "brief": brief, "git": snapshot, "turn": turn["turn"]}
+        material.update(checkout=digest([repo, path, meta["branch"]]), brief=brief, git=snapshot)
         check(len(json.dumps(material)) < LIMIT - 4096, "This build is too large to move. Continue here.")
         return meta, material
 
@@ -267,14 +285,24 @@ class Service:
                 return previous
             check(action in ("confirm", "recover"), UNCERTAIN)
             return self.resolve(run_id, previous)
-        check(action in ("preview", "confirm"), "No transfer is pending. Preview the build again.")
+        check(action in ("preview", "pause", "confirm"), "No transfer is pending. Preview the build again.")
         target, _ = linked_launch.selection({"target": data.get("target"), "launchKey": ""})
         peer = self.link.find(target) if target != "self" else None
         check(peer, "Choose another linked computer.")
-        meta, material = self.source(run_id)
+        meta, material = self.source(run_id, allow_active=action in ("preview", "pause"))
         selection = {k: material[k] for k in ("launchKey", "base", "agent")}
         destination = self.ask(peer, "inspect", selection)
         check(destination.get("checkoutKey") and destination.get("project"))
+        if action == "pause":
+            check(type(data.get("turn")) is int and data["turn"] == material.get("pauseTurn"))
+            check(self.app["run_meta"](run_id) == meta)
+            error = self.app["set_run_pause"](run_id, "manual", expected_turn=data["turn"])
+            if error:
+                raise peer_link.LinkError(*error)
+            self.app["invalidate_runs_body"](queue_changed=True)
+            return {"paused": True}
+        if "pauseTurn" in material:
+            return {"pauseTurn": material["pauseTurn"]}
         material["checkoutKey"] = destination["checkoutKey"]
         fingerprint = peer["fingerprint"]
         identity = digest([fingerprint, name(peer), material])
@@ -289,6 +317,7 @@ class Service:
             brief = material["brief"]
             return {**selection, "name": name(peer), "project": destination["project"],
                     "requestId": ticket, "expires": expiry, "proof": proof,
+                    "paused": "pausedAt" in material,
                     "summary": material["git"]["summary"], "messages": len(brief["messages"]),
                     "decisions": len(brief["decisions"]), "excludedText": brief["excluded"]}
         check(data.get("confirmed") is True and expiry >= time.time()
@@ -299,7 +328,7 @@ class Service:
         with self.app["run_mutation_lock"](run_id), self.app["follow_up_lock"](run_id), \
                 headless_session.control_lock(directory), headless_session.after_exit(directory) as idle:
             check(idle and self.app["run_meta"](run_id) == meta
-                  and not self.app["read_follow_ups"](run_id).get("items"))
+                  and self.manual_pause(run_id) == material.get("pausedAt"))
             self.check_idle(run_id)
             meta.update(status="paused", continuation=pending)
             save_continuation(self.app, run_id, meta)

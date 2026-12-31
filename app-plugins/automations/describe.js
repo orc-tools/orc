@@ -43,7 +43,7 @@ export function forEditor(rule) {
 function laidOut(a, rule, data) {
   const button = part => {
     const {does = 'result'} = part, project = data.projects[part.project] || part.project?.split('/').pop();
-    const more = {link: part.url, copy: part.text, later: WAITS[part.wait || '1h'], run: `${project}: ${part.text}`,
+    const more = {link: part.url, copy: part.text, terminal: part.command, later: WAITS[part.wait || '1h'], run: `${project}: ${part.text}`,
       compose: part.text, on: (part.automations || []).map(id => data.rules?.find(r => r.id === id)?.title || id).join(', '), header: `#${part.channel}, ${part.pattern || HEADER_LINE}`,
       automation: data.rules?.find(r => r.id === part.automation)?.title || part.automation}[does];
     return `“${part.label}” ${DOES[does][0].toLowerCase() + DOES[does].slice(1)}${more ? `: ${more}` : ''}`;

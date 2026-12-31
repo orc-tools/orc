@@ -5,6 +5,7 @@ import { $, announce, esc, isConflictResolutionPending, isQuestionRun, runs } fr
 import { costCurrency, exchangeRate, formatCostNow, formatWholeCostNow } from './currency.js';
 import { runProject, runProjectPath } from './filters.js';
 import { effortLabel } from './launch-options.js';
+import { loadingSceneHtml } from './loading-scene.js';
 import { modelLabel, recordedModel } from './run-presentation.js';
 import { prefillNewConversation } from './panel-navigation.js';
 import { checkFigures, checkRows, checkSamples, checkSpend, slowerChecks } from './activity-checks-model.js';
@@ -433,7 +434,7 @@ function pageHtml() {
   const title = `<h2 tabindex="-1" data-focus="heading">Activity</h2>${machinePicker('act-machine', machines, machineId)}
     ${status ? `<span class="settings-hint" role="status">${esc(status)} ${retry}</span>` : ''}`;
   if (!state.any) {
-    return `<div class="act"><header class="act-head">${title}</header>${status ? '' : firstRunHtml()}</div>`;
+    return `<div class="act"><header class="act-head">${title}</header>${status ? (retry ? '' : loadingSceneHtml('activity', 'Loading your activity…')) : firstRunHtml()}</div>`;
   }
   const rangeControl = `<orc-segmented id="act-range" label="Date range" value="${filters.range}">${
     RANGES.map(range => `<button type="button" value="${range.key}">${range.label}</button>`).join('')}</orc-segmented>`;
@@ -548,7 +549,7 @@ function paceSvg(width, height) {
   const timed = rows.filter(row => row.seconds > 0);
   if (!timed.length) {
     plots.pace = null;
-    return `<p class="act-plot-empty">${!feedReady(times) ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
+    return `<p class="act-plot-empty${feedReady(times) ? '' : ' is-waiting'}">${!feedReady(times) ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
   }
   const lanesCount = Math.min(6, new Set(timed.map(row => row[facet].key)).size);
   const rowHeight = Math.max(27, Math.min(height > PLOT_HEIGHTS.lower.usual ? 64 : 46, Math.floor((height - 28) / lanesCount)));

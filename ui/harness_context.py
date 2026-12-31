@@ -135,9 +135,12 @@ def ship_when_done_context(meta, run_dir, config_dir=None):
         return guidance + destination + (
             f"Run {run_id} is at local Ship review. Use `orc-delivery-authority review` again "
             "after any requested edits to republish local build evidence. Never push, merge, or open a PR yourself.")
+    boundary = ("Never push, merge this run into another branch, or open a PR yourself."
+                if meta.get("orchestration") is True or meta.get("nativeSwarm") is True else
+                "Never push, merge, or open a PR yourself.")
     return guidance + destination + (
         f"At the end of Build for run {run_id}, run `orc-delivery-authority review` to validate "
-        "local build evidence and open local Ship review. Never push, merge, or open a PR yourself.")
+        f"local build evidence and open local Ship review. {boundary}")
 
 
 def no_project(meta):
@@ -151,6 +154,10 @@ def no_project_context(meta, run_dir=None):
     if not no_project(meta):
         return ""
     folder = meta.get("workspace") or "its own folder"
+    if meta.get("route") == run_relationships.PROJECT_CHAT_ROUTE:
+        return ("[orc hook] Run `%s` is a project's own chat. Follow %s. Its folder, for what you make on the way, "
+                "is %s. It stays open: it never branches, publishes an answer, settles or opens a gate."
+                % (meta.get("runId"), skill_commands.SKILLS / "_shared/project-chat.md", folder))
     # A plan, review or prep keeps its own route's ending; only a run that
     # does the work settles itself.
     ending = ("Its route ends as it always does: a plan opens its plan gate, and Start work on "
@@ -673,7 +680,8 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
     work = {"text": message, **({"takeOver": True} if (question or reopenable) else {})}
     work_curl = curl % (rid, shlex.quote(json.dumps(work)))
     child_request = {"text": message, "newRun": True}
-    if run_chat.needs_follow_up_task(message):
+    # Work unrelated to an answer often belongs to another project than the question.
+    if question or run_chat.needs_follow_up_task(message):
         child_request.update(task="<agreed task>", project="<configured project>")
     child_curl = curl % (rid, shlex.quote(json.dumps(child_request)))
     quiz_curl = curl % (rid, shlex.quote(json.dumps({"text": message, "mode": "orc-plan-session"})))
@@ -745,7 +753,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         ).format(curl=work_curl, child_curl=child_curl, continued=continued_text)
     else:
         work_section = (
-            "- WORK: the message asks you to make {work_scope}, on its own or mixed "
+            "- {work_label}: the message asks you to make {work_scope}, on its own or mixed "
             "with a question. That includes a bare go-ahead such as \"do it\" for a "
             "change you described. {start} with this command:\n"
             "  {curl}\n"
@@ -773,17 +781,39 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
             work_scope=("a repository, configuration, branch, run-state, document, "
                         "ticket, comment, deployment, or other external change" if question
                         else "a change to the project's files, however small"),
-            start="Continue it in this run, or forward it to an active child," if question
+            work_label="RELATED WORK" if question else "WORK",
+            start=("Use this when the change is what the original question was about, such as "
+                   "\"fix it\" after \"why is this broken?\", or a change to what the answer "
+                   "made. Continue it in this run, or forward it to an active child,") if question
             else "Start or forward it",
             curl=work_curl,
             continued=continued_text if question else "",
         )
+    if question:
+        work_section += (
+            "- SEPARATE WORK: the message asks for such a change, but not one the original "
+            "question was about, such as fixing a tool you only used or noticed while "
+            "answering. Test it: would this run's title above still describe the run once "
+            "the work is done? If not, it is separate. Judge a bare go-ahead (\"do it for "
+            "me\") by the proposal it accepts, not by being said in this chat. Do not ask "
+            "whether to separate it: start it as a run of its own, unless the user "
+            "already asked to keep it in this run. Fill in the task and project as "
+            "described below, then run:\n"
+            "  {child_curl}\n"
+            "  It links back to this answer, which keeps its title and stays answered. Print "
+            "[Open run](http://127.0.0.1:4173/#<childRunId>) and stop. An explicit launch "
+            "choice goes in this JSON too.\n"
+        ).format(child_curl=child_curl)
     return (
         "[orc hook] {kind} follow-up on run `{rid}` — {title}\n"
         "  {label}{answer}\n"
         "  message: {message}\n"
         "{boundary} Classify the message yourself using the "
         "Classification rule in {question_runs}{in_chat_rule}:\n"
+        "- REQUESTED AMP RUNS: {amp_runs}Leave this answer or merge intact and stop.\n"
+        "- REQUESTED RUNS ON ANOTHER COMPUTER: when the user explicitly asks for these, "
+        "use this route before the work commands below. {linked_runs}Leave this chat intact. "
+        "Report the run IDs and any failures, then stop.\n"
         "{in_chat}"
         "{work_section}"
         "  For separate work, keep the original text and attachments. Set newRun to true, "
@@ -801,7 +831,7 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         "http://127.0.0.1:4173/#<childRunId>/planning/planning.html and stop:\n"
         "  {quiz_curl}\n"
         "  Launch choices, forwarding to an active child, and errors work as "
-        "for WORK.\n"
+        "for {quiz_like}.\n"
         "- QUESTION: anything read-only evidence can answer. Answer it here, "
         "in this conversation, without editing answer.md, pr-body.md, or meta.json. "
         "A how-to, where, or why question is a QUESTION even when its answer "
@@ -811,7 +841,10 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         rid=rid,
         title=(target_meta or {}).get("title", ""),
         message=message,
+        amp_runs=delegation_policy.AMP_RUNS.replace("<this-run-id>", rid),
+        linked_runs=delegation_policy.LINKED_RUNS.replace("<this-run-id>", rid),
         quiz_curl=quiz_curl,
+        quiz_like="RELATED WORK" if question else "WORK",
         kind="ANSWERED-QUESTION" if question else "MERGED-RUN",
         in_chat=in_chat,
         in_chat_rule="" if question else (
@@ -819,17 +852,17 @@ def answer_follow_up_context(meta, text, *, run_dir=None, config_dir=None):
         work_section=work_section,
         label="answer:  " if question else "summary: ",
         answer=os.path.join(target_dir, "answer.md" if question else "pr-body.md"),
-        boundary=("Do not create or resume another run. Write nothing into this run "
-                  "except a DIAGRAM below, until the WORK command below returns "
-                  "`continued`." if question else
+        boundary=("Create or resume another run only through a command below. Write nothing "
+                  "into this run except a DIAGRAM or SKETCH below, until the RELATED WORK "
+                  "command below returns `continued`." if question else
                   "Do not create or resume another run. Write nothing into this run "
                   "until the reopen command below returns `continued`." if reopenable else
                   "Do not adopt, resume, or create a run, and write nothing into this run."),
         costly=("Tentative ideas, brainstorming, or describing how a change could work "
                 "(such as \"yeah maybe...\" or \"what if...\") without a clear request to "
                 "build now stay QUESTION: discuss the idea and ask before starting work. "
-                "A WORK message turns this answer into a change run that joins the queue, "
-                "so when intent is unclear, answer and ask." if question else
+                "RELATED WORK turns this answer into a change run that joins the queue and "
+                "SEPARATE WORK starts another run, so when intent is unclear, answer and ask." if question else
                 "A small fix reopens this run into the queue and a larger ask may start a "
                 "separate run, so when intent is unclear, answer and ask, and when the "
                 "change touches no project files, keep it IN-CHAT." if reopenable else

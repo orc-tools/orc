@@ -52,6 +52,10 @@ main:has(#head:not([hidden])) {
   background: color-mix(in srgb, var(--red) 10%, transparent);
   border-radius: 8px;
 }
+#conn a {
+  display: inline-flex; align-items: center; min-height: 44px; margin-block: -6px;
+  padding-inline: 6px; color: var(--accent-text); font-weight: 600;
+}
 /* Pinned to the logo's corner, over the dev-servers badge when both warn,
    so the header keeps its layout when the warning comes and goes. */
 #orc-version-warning, #dev-servers-badge {
@@ -315,12 +319,11 @@ main:has(#head:not([hidden])) {
 #head span.linear-ticket { cursor: default; }
 #title .linear-ticket { margin-left: 8px; }
 #head .linear-ticket svg { width: 1em; height: 1em; flex-shrink: 0; }
-#links a.pr-link, #links a.slack-review, #links a.harness-thread { display: inline-flex; align-items: center; gap: 4px; }
+#links a.pr-link, #links a.slack-review, #links a.harness-thread, #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
 #links a.pr-link.is-prior { opacity: .72; }
 #links a.pr-link.is-prior:hover, #links a.pr-link.is-prior:focus-visible { opacity: 1; }
 #links a.harness-thread svg { width: 1em; height: 1em; flex-shrink: 0; }
-#links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
-#links .worktree-app-chip svg, #links .qa-chip svg { flex-shrink: 0; }
+#links :is(.worktree-app-chip, .qa-chip) svg { flex-shrink: 0; }
 /* The Servers chip (ui/js/app-chips.js): a dot per server, green when it is
    up and red when it is down, and a menu with what each one offers. */
 #links .worktree-app-chip { gap: 6px; }
@@ -334,9 +337,11 @@ main:has(#head:not([hidden])) {
 #servers-chip-menu { min-width: 240px; }
 #servers-chip-menu.orc-menu :is(button, a)[role="menuitem"] { flex-direction: row; align-items: center; gap: 10px; }
 #servers-chip-menu [role="menuitem"] > svg { flex: none; color: var(--muted-strong); }
-#servers-chip-menu .servers-menu-label { flex: 1; min-width: 0; }
-#servers-chip-menu .servers-menu-state { font-size: 12px; color: var(--muted-strong); }
-#servers-chip-menu .servers-menu-state[data-app-state="offline"] { color: var(--red-text); }
+#servers-chip-menu a + button[role] { padding-left: 20px; }
+.servers-menu-app { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+.servers-menu-label { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.servers-menu-state { font-size: 12px; color: var(--muted-strong); }
+.servers-menu-state[data-app-state="offline"] { color: var(--red-text); }
 /* header link badges (related/blocked-by/superseded-by) — the icon is the
    subtle "this is a link" cue; the type label text carries the meaning, so
    nothing here depends on color alone. */
@@ -371,6 +376,9 @@ main:has(#head:not([hidden])) {
 #head #links .side-panel-chip[aria-expanded="true"] {
   background: color-mix(in srgb, var(--heading) 11%, transparent); color: var(--heading);
 }
+/* The first file count replaces the icon. Keep the press on the button so
+   WebKit still sends a click if that happens between down and up. */
+#head #links .side-panel-chip > * { pointer-events: none; }
 /* The side panel button says what the panel holds beside its icon. A phone
    keeps the icon, with the file count as a badge. */
 #head #links .side-panel-chip.labelled {
@@ -872,13 +880,6 @@ main:has(> #content-find), .run-panel-view:has(> #content-find) { position: rela
    disabled state and the coarse-pointer target size */
 @media (pointer: coarse) {
   #content-find { width: min(366px, calc(100% - 64px)); padding: 3px; }
-}
-@media (max-width: 640px) {
-  #content-find { right: 10px; width: calc(100% - 20px); }
-  #content-find-count {
-    position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0;
-    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
-  }
 }
 /* Focus mode (ui/js/focus-mode.js) keeps the run's title, tabs and pull
    request, the side panel's toggle and anything waiting on the person. */

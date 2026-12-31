@@ -204,6 +204,15 @@
   flex: none; padding: 5px 10px; border-top: 1px solid var(--border);
   background: var(--panel); color: var(--muted-strong); font-size: 11px; font-weight: 500; line-height: 1.3;
 }
+/* A Notion page reads in the player's place and scrolls inside it. */
+.assets-stage[data-kind="notion"] { height: min(56vh, 640px); background: var(--panel); }
+.assets-doc { align-self: stretch; flex: 1; min-width: 0; overflow: auto; padding: 16px max(20px, calc((100% - 832px) / 2)); border: 0; }
+.assets-doc:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.assets-doc > :first-child { margin-top: 0; }
+.assets-doc blockquote { margin-inline: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--code); }
+.assets-doc blockquote > :last-child { margin-bottom: 0; }
+.assets-doc-table { overflow-x: auto; }
+.assets-doc-note { margin: 0; padding: 16px; color: var(--muted-strong); font-size: 12.5px; }
 .assets-stage :is(video, img) { display: block; width: 100%; height: 100%; object-fit: contain; }
 .assets-stage video[hidden], .assets-stage img[hidden] { display: none; }
 .assets-stage-stream {
@@ -240,10 +249,10 @@
 .assets-transport { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
 .assets-transport .diff-tool:disabled { opacity: .45; cursor: default; background: none; }
 /* An image has no clock; swap the scrubber gap for position and full screen. */
-.assets-transport[data-kind="image"] :is(.assets-time, .assets-scrubber, .assets-duration, .assets-frame-step, .assets-volume-wrap, .assets-speed-wrap, .assets-video-fullscreen) { display: none; }
+.assets-transport:is([data-kind="image"], [data-kind="notion"]) :is(.assets-time, .assets-scrubber, .assets-duration, .assets-frame-step, .assets-volume-wrap, .assets-speed-wrap, .assets-video-fullscreen) { display: none; }
 .assets-transport[data-kind="audio"] :is(.assets-frame-step, .assets-video-fullscreen) { display: none; }
 .assets-frame-step { user-select: none; -webkit-user-select: none; }
-.assets-frame-step[hidden], .assets-volume-wrap[hidden], .assets-speed-wrap[hidden], .assets-video-fullscreen[hidden], .assets-now-stop[hidden], .assets-filter-bar[hidden] { display: none; }
+.assets-toggle[hidden], .assets-fullscreen[hidden], .assets-frame-step[hidden], .assets-volume-wrap[hidden], .assets-speed-wrap[hidden], .assets-video-fullscreen[hidden], .assets-now-stop[hidden], .assets-filter-bar[hidden] { display: none; }
 .assets-image-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .assets-image-meta[hidden] { display: none; }
 .assets-index { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1508,7 +1517,7 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
   background: var(--panel); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0;
 }
 /* Pictures with no description head the panel only when that says something. */
-.pr-content > .pr-body-bar:not(:has(.run-outcome, [data-annotate]:not([hidden], [data-waiting]))) { display: none; }
+.pr-content > .pr-body-bar:not(:has(.run-outcome, .related-links, [data-annotate]:not([hidden], [data-waiting]))) { display: none; }
 .pr-body-title { margin: 0 auto 0 0; font-size: 12px; font-weight: 600; color: var(--heading); }
 .pr-body-save:empty { display: none; }
 .pr-body-save { color: var(--muted-strong); font-size: 11px; }
@@ -1556,6 +1565,21 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
 #run-pr-body .pr-body-bar { align-items: flex-start; flex-wrap: wrap; border: none; background: none; padding: 0; gap: 4px 12px; margin-bottom: 6px; }
 #run-pr-body .pr-body-title { font-size: 18px; line-height: 1.4; }
 #run-pr-body .pr-body-bar .run-outcome { flex-basis: 100%; order: 2; }
+/* What the run is about: its ticket, design, pages and pull requests. */
+.related-links { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.pr-body-bar .related-links { flex-basis: 100%; order: 3; margin-block: 4px 8px; }
+.pr-head .related-links { margin-top: 8px; }
+.related-links li { display: flex; min-width: 0; max-width: 100%; }
+.related-links .pr-chip { box-sizing: border-box; min-width: 0; min-height: 28px; max-width: 20rem; gap: 6px; padding: 3px 10px; font-size: 12.5px; }
+.related-links .pr-chip > svg { flex: none; width: 14px; height: 14px; }
+.related-links .pr-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.related-links .pr-chip > b { flex: none; font-weight: 600; }
+.related-links button.pr-chip { font-family: inherit; color: var(--muted-strong); background: none; cursor: var(--orc-cursor-pointer, pointer); }
+.related-links button.pr-chip:hover { color: var(--accent-text); border-color: var(--accent); }
+.related-links button.pr-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .related-links .pr-chip { min-height: 44px; }
+}
 .run-outcome a { color: var(--accent-text); text-underline-offset: 2px; }
 .run-outcome a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 #run-pr-body .pr-body-actions { position: relative; z-index: 1; display: flex; flex: none; align-items: center; gap: 2px; margin-right: -10px; }
@@ -1650,6 +1674,7 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
 }
 .slide-thumbs span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slide-thumbs button:hover { color: var(--heading); }
+.slide-thumbs[data-dragging], .slide-thumbs[data-dragging] button { cursor: grabbing; }
 .slide-thumbs [aria-current="true"] { color: var(--heading); font-weight: 600; }
 .slide-thumbs [aria-current="true"] img { outline: 0; box-shadow: 0 0 0 2px var(--accent); }
 .changes-tour-start { flex: none; border: 0; border-radius: 999px; background: var(--accent); color: var(--bg); }
@@ -1671,6 +1696,9 @@ details[open] > .diff-file-head .diff-chevron { transform: rotate(90deg); }
 /* The arrows say enough where a name needs the room. */
 @container changes-tour (max-width: 400px) {
   .changes-tour > header > button > span { display: none; }
+  .changes-tour > header:has(.tour-warning:not([hidden])) { flex-wrap: wrap; }
+  .changes-tour > header:has(.tour-warning:not([hidden])) > :is(h3, .changes-tour-say) { flex-basis: 100%; margin-right: 0; }
+  .changes-tour .tour-warning { margin-right: auto; }
 }
 @container pull-request (max-width: 420px) {
   #run-pr-body .pr-body-bar .pr-body-title { flex-basis: 184px; }

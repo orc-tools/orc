@@ -311,7 +311,13 @@ export function mountHomeActions(container, { root, prompt, available, onTrigger
       onDelete() { remove(action, expected); },
       onClose() {
         editor = null;
-        if (!root.hidden) focus(returnId);
+        if (root.hidden) return;
+        focus(returnId);
+        // WebKit can keep Home inert through close. Retry only if the
+        // reader hasn't focused something else or opened another editor.
+        requestAnimationFrame(() => {
+          if (!root.hidden && !editor && document.activeElement === document.body) focus(returnId);
+        });
       },
     });
   }

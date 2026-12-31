@@ -80,7 +80,7 @@ function repoResults(catalog, draft, loading) {
     groups.push(`<fieldset class="prs-repo-group"><legend>${label}</legend>${rows.join('')}</fieldset>`);
   }
   if (groups.length) return groups.join('');
-  return `<p class="prs-setup-note">${loading ? 'Loading repositories…' : 'Enter an organization or owner/repo to add it directly.'}</p>`;
+  return `<p class="prs-setup-note${loading ? ' is-waiting' : ''}">${loading ? 'Loading repositories…' : 'Enter an organization or owner/repo to add it directly.'}</p>`;
 }
 
 function repositoryStep(draft) {

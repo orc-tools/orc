@@ -5,7 +5,6 @@
 import { toast } from './core.js';
 import { nextInStackHash, nextInStackText } from './chat.js';
 import { rememberSettle, syncSettledRuns, undoSettle } from './filters.js';
-import { onLiveEvent } from './live-events.js';
 import { nextForYou, waitWords } from './next-for-you.js';
 import { slackOffer } from './pr-review-card.js';
 
@@ -64,8 +63,4 @@ export async function noticeFinished(event) {
   if (shown) shown.update(content);
   // A run that finishes as this closes is not in it yet, and gets its own.
   else shown = toast(content.title, { ...content, onDismiss: () => { shown = null; finished = finished.filter(row => !told.includes(row)); } });
-}
-
-export function startFinishNotices() {
-  onLiveEvent('run-finished', noticeFinished);
 }

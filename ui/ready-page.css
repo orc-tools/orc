@@ -1,9 +1,8 @@
-/* Ready to ship (#ready, js/ready-page.js): a row for each finished build, its
-   words beside its Before and After. */
+/* Waiting on you (#ready, js/ready-page.js). Builds have room for evidence. */
 #ready-view { flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
 #ready-view[hidden], #ready-view [hidden] { display: none; }
 #ready-view :is(h2, h3, h4, p, figure) { margin: 0; }
-#ready-view :is(button, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#ready-view :is(button, a, .toast-note):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .ready-head { display: flex; align-items: center; gap: 10px; min-height: 60px; box-sizing: border-box; padding: 0 24px; border-bottom: 1px solid var(--border); }
 /* It takes the focus so the page's keys work and a screen reader starts here. */
 .ready-head h2 { color: var(--heading); font-size: 20px; font-weight: 700; outline: none !important; }
@@ -15,12 +14,18 @@
 .ready-row[aria-current] { background: color-mix(in srgb, var(--heading) 5%, transparent); }
 .ready-words { min-width: 0; overflow-wrap: anywhere; }
 .ready-words:has(+ [hidden]) { grid-column: 1 / -1; max-width: 640px; }
+.ready-row.ready-compact { padding-block: 14px 16px; }
+.ready-compact .ready-words:has(+ [hidden]) { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; max-width: none; }
+.ready-compact .ready-info { flex: 1 1 320px; min-width: 0; }
+.ready-reason { color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
+.ready-words .toast-note { box-sizing: border-box; min-height: 44px; margin: 0 0 10px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
 .ready-project { display: flex; align-items: center; gap: 8px; height: 26px; color: var(--muted-strong); font-size: 13px; line-height: 20px; }
 #ready-view .ready-words h3 { margin: 2px 0 8px; color: var(--heading); font-size: 16px; font-weight: 600; line-height: 1.4; text-wrap: balance; }
 .ready-summary { font-size: 13px; line-height: 1.55; text-wrap: pretty; }
 #ready-view .ready-proof { display: grid; margin: 12px 0 16px; color: var(--muted-strong); font-size: 13px; line-height: 21px; font-variant-numeric: tabular-nums; }
 .ready-proof .proof-add { color: var(--green-text); }
 .ready-proof .proof-cut { color: var(--red-text); }
+.ready-proof .proof-order { display: block; color: var(--orange-text); text-wrap: pretty; }
 #ready-view :is(.ready-why, .ready-error) { margin: -4px 0 16px; font-size: 13px; line-height: 1.5; }
 .ready-why { color: var(--orange-text); }
 .ready-error { color: var(--red-text); }
@@ -31,8 +36,8 @@
 }
 .ready-button:hover:not(:disabled) { background: var(--button-hover); }
 .ready-button:disabled { opacity: .6; cursor: default; }
-.ready-row[aria-current] .ready-ship { border-color: transparent; background: var(--orc-green, var(--green)); color: var(--orc-button-text, var(--bg)); }
-.ready-row[aria-current] .ready-ship:hover:not(:disabled) { background: color-mix(in srgb, var(--orc-green, var(--green)) 88%, var(--heading)); }
+.ready-row[aria-current] .ready-button:first-child:not(:only-child), .ready-compact[aria-current] .ready-next { border-color: transparent; background: var(--orc-green, var(--green)); color: var(--orc-button-text, var(--bg)); }
+.ready-row[aria-current] .ready-button:first-child:not(:only-child):hover:not(:disabled), .ready-compact[aria-current] .ready-next:hover { background: color-mix(in srgb, var(--orc-green, var(--green)) 88%, var(--heading)); }
 .ready-pictures { min-width: 0; }
 .ready-pictures header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 26px; }
 #ready-view h4 { margin-right: auto; overflow: hidden; color: var(--heading); font-size: 14px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
@@ -79,6 +84,9 @@
    captions, even when a long screen name or branch needs another line. */
 @media (max-width: 700px), (pointer: coarse) {
   .ready-button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .ready-words .toast-note { font-size: 16px; }
+  .ready-row[data-done] .ready-words { height: auto; min-height: 48px; flex-wrap: wrap; gap: 4px 10px; padding-block: 8px; }
+  .ready-row[data-done] .ready-project { max-width: 100%; white-space: normal; height: auto; }
   .ready-pictures header { height: auto; min-height: 26px; flex-wrap: wrap; gap: 0 8px; }
   #ready-view h4 { flex: 1 1 130px; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.4; }
   .ready-pictures header:has(.slide-compare) { row-gap: 4px; }

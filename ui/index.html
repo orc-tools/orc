@@ -83,6 +83,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
      renders. It defines custom properties only, so it can load before the
      palette it aliases. -->
 <link rel="stylesheet" href="/orc-aliases.css">
+<link rel="stylesheet" href="/loading-scenes.css">
 <!-- The residual artifact-banner rules, shared with the gate pages ui/serve.py
      renders. -->
 <link rel="stylesheet" href="/md-callouts.css">
@@ -110,6 +111,7 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/figma.css">
 <link rel="stylesheet" href="/design-tab.css">
 <link rel="stylesheet" href="/run-banner.css">
+<link rel="stylesheet" href="/opened-runs.css">
 <link rel="stylesheet" href="/laid-out-notice.css">
 <link rel="stylesheet" href="/shell-base.css">
 <link rel="stylesheet" href="/run-sidebar.css">
@@ -124,11 +126,13 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
 <link rel="stylesheet" href="/ready-page.css">
 <link rel="stylesheet" href="/run-gallery.css">
 <link rel="stylesheet" href="/feedback-point.css">
+<link rel="stylesheet" href="/runback.css">
 <link rel="stylesheet" href="/run-terminal.css">
 <link rel="stylesheet" href="/run-content.css">
 <link rel="stylesheet" href="/evals-panel.css">
 <link rel="stylesheet" href="/evals-site.css">
 <link rel="stylesheet" href="/image-markup.css">
+<link rel="stylesheet" href="/calipers.css">
 <link rel="stylesheet" href="/diff-panel.css">
 <link rel="stylesheet" href="/files-browser.css">
 <link rel="stylesheet" href="/sidebar-footer.css">
@@ -157,14 +161,13 @@ window.ORC_OFFER_PERMISSIONS = false; window.ORC_PERMISSION_DEFAULT = "auto";
      painted one load before first paint, and ui/js/app-plugins.js loads any
      other when it is picked or previewed. -->
 <template id="app-plugin-styles"><!-- app-plugin-styles --></template>
-<!-- Match hidePluginViews before first paint, including a plugin whose view has yet to register
-     and both the Projects library and project folders. -->
+<!-- Match hidePluginViews before first paint, including a plugin whose view has yet to register. -->
 <script>
 try {
   const plugins = window.ORC_APP_PLUGINS?.plugins || [];
   const hash = location.hash.slice(1), head = hash.split('/', 1)[0];
   const page = plugins.find(p => p.id === head && p.enabled && p.state === 'enabled' && !p.error);
-  if (hash === 'welcome' || head === 'ready' || head === 'run-gallery' || page?.wideView || /^campaigns(?:\/?$|\/(?:~|%2F))/i.test(hash)) {
+  if (hash === 'welcome' || head === 'ready' || head === 'run-gallery' || page?.wideView) {
     window.ORC_WIDE_START = hash;
     document.documentElement.setAttribute('data-sidebar-collapsed', '');
   }
@@ -216,7 +219,10 @@ try {
   <p id="sidebar-status" hidden></p>
   <div id="sidebar-view-slot" hidden></div>
   <div id="list-frame"><div id="search-filter-picker" hidden><p id="search-filter-head" class="search-filter-head"></p><div id="search-filter-list" class="search-filter-list" role="listbox" aria-labelledby="search-filter-head"></div><p id="search-filter-empty" class="search-filter-empty" role="status" hidden></p></div><div id="list" data-part="run-list"></div></div>
-  <section id="sidebar-usage" aria-label="Subscription usage" hidden><div data-usage-summary></div></section>
+  <section id="sidebar-usage" aria-label="Subscription usage" hidden>
+    <button id="usage-head" type="button" aria-expanded="false" aria-controls="usage-summary"><span class="chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span>Usage</button>
+    <div id="usage-summary" data-usage-summary></div>
+  </section>
   <nav id="sidebar-footer" data-part="sidebar-footer" aria-label="Orc">
     <button type="button" id="rail-brand" data-rail-chrome aria-label="About Orc" aria-haspopup="dialog" aria-expanded="false" aria-controls="rail-about" title="About Orc"><img id="rail-logo-icon" data-persona="gary" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" width="24" height="24" draggable="false"><span class="rail-brand-word" translate="no"><span class="logo-slash">/</span>orc</span></button>
     <span id="rail-sep-top" class="rail-sep" data-rail-chrome aria-hidden="true"></span>
@@ -229,7 +235,7 @@ try {
     <button type="button" id="rail-expand-btn" data-rail-chrome aria-expanded="false" aria-label="Expand navigation" title="Expand navigation"><svg class="rail-expand-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 17 5-5-5-5M13 17l5-5-5-5"/></svg><span class="footer-caption" aria-hidden="true">Minimize</span></button>
   </nav>
 </aside>
-<orc-dialog id="continue-build-dialog" heading="Continue on another computer">
+<orc-dialog id="continue-build-dialog" heading="Move to another machine">
   <div class="move-build dialog-stack">
     <strong id="continue-build-title"></strong>
     <orc-select id="continue-build-target" label="Computer"></orc-select>
@@ -298,6 +304,12 @@ try {
   <div id="shell-nav">
     <button type="button" id="sidebar-toggle" aria-controls="run-sidebar" aria-expanded="false" aria-label="Runs" title="Runs"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     <a id="new-shortcut" href="#new" aria-label="Create" title="Create"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg></a>
+    <orc-menu id="phone-actions" label="Quick actions" trigger-label="Quick actions" size="compact" no-chevron>
+      <svg slot="trigger" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+      <button type="button" role="menuitem" id="phone-commands">Command palette</button>
+      <button type="button" role="menuitem" id="phone-find">Find on page</button>
+      <button type="button" role="menuitem" id="phone-next">Next run that needs you</button>
+    </orc-menu>
   </div>
   <div id="conn" role="status" hidden>Viewer disconnected — retrying…</div>
   <div id="ui-stale" role="status" hidden><span>Orc has updated. Reload to use the new version.</span><orc-button id="ui-stale-reload" variant="primary" size="compact">Reload</orc-button></div>
@@ -394,6 +406,7 @@ try {
       <button type="button" role="tab" id="run-panel-tab-files" hidden data-view="files" aria-controls="run-panel-files" aria-selected="false" tabindex="-1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H9a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7Z"/><path d="M15 2v5h5"/><path d="M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8"/></svg>Files</button>
     </div>
     <button type="button" id="run-panel-back" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>Back to Chat</button>
+    <orc-icon-button id="run-panel-find" label="Find in side panel" size="compact"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></orc-icon-button>
     <orc-icon-button id="run-diff-maximize" label="Maximize side panel" size="compact"><svg data-icon="maximize" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><svg data-icon="restore" hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></orc-icon-button>
     <orc-icon-button id="run-diff-close" label="Close side panel" size="compact"><svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M204.24,195.76a6,6,0,1,1-8.48,8.48L128,136.49,60.24,204.24a6,6,0,0,1-8.48-8.48L119.51,128,51.76,60.24a6,6,0,0,1,8.48-8.48L128,119.51l67.76-67.75a6,6,0,0,1,8.48,8.48L136.49,128Z"/></svg></orc-icon-button>
   </div>
@@ -914,18 +927,20 @@ try {
 </orc-dialog>
 <div id="pair-viewer" role="dialog" aria-modal="true" aria-labelledby="pair-viewer-title" hidden></div>
 <div id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title lb-label">
-  <div class="lb-bar"><h2 id="lightbox-title"></h2>
-    <div class="lb-zoom" role="group" aria-label="Zoom" title="Pinch, or + and −, to zoom · two-finger scroll or drag to pan · 0 to fit · right-click or Shift+F10 for the picture's menu">
-      <button type="button" class="lb-zoom-out" aria-label="Zoom out">−</button>
-      <button type="button" class="lb-zoom-level" aria-label="Zoom 100%. Fit the picture">100%</button>
-      <button type="button" class="lb-zoom-in" aria-label="Zoom in">+</button>
-    </div>
-    <orc-switch class="lb-annotate" label="Annotate" hidden></orc-switch>
-    <button type="button" class="lb-notes-toggle" aria-expanded="false" aria-controls="lb-notes" hidden><span class="lb-dot" aria-hidden="true"></span><span class="lb-notes-count"></span></button>
-    <button type="button" class="markup-cancel">Cancel</button>
-    <button type="button" class="markup-save">Add to Chat</button>
-    <button id="lightbox-close" type="button">Close</button></div>
-  <div class="lb-which" hidden><div class="lb-seg" role="group" aria-label="Which picture"></div><span class="lb-count" aria-live="polite"></span></div>
+  <div class="lb-controls">
+    <div class="lb-bar"><h2 id="lightbox-title"></h2>
+      <div class="lb-zoom" role="group" aria-label="Zoom" title="Pinch, or + and −, to zoom · two-finger scroll or drag to pan · 0 to fit · right-click or Shift+F10 for the picture's menu">
+        <button type="button" class="lb-zoom-out" aria-label="Zoom out">−</button>
+        <button type="button" class="lb-zoom-level" aria-label="Zoom 100%. Fit the picture">100%</button>
+        <button type="button" class="lb-zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <orc-switch class="lb-annotate" label="Annotate" hidden></orc-switch>
+      <button type="button" class="lb-notes-toggle" aria-expanded="false" aria-controls="lb-notes" hidden><span class="lb-dot" aria-hidden="true"></span><span class="lb-notes-count"></span></button>
+      <button type="button" class="markup-cancel">Cancel</button>
+      <button type="button" class="markup-save">Add to Chat</button>
+      <button id="lightbox-close" type="button">Close</button></div>
+    <div class="lb-which" hidden><div class="lb-seg" role="group" aria-label="Which picture"></div><span class="lb-count" aria-live="polite"></span></div>
+  </div>
   <div class="lb-stage"><img alt="" tabindex="0" aria-describedby="lightbox-image-help"><div class="lb-pins" aria-hidden="true"></div><span id="lightbox-image-help" class="sr-only">Press Shift+F10 or the Context Menu key for image actions. With Annotate on, press Enter to leave a note on the middle of the picture.</span></div>
   <button class="lb-nav lb-prev" type="button" aria-label="Previous image" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
   <button class="lb-nav lb-next" type="button" aria-label="Next image" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
@@ -945,6 +960,7 @@ try {
     <button type="button" data-tool="pan" title="Pan" aria-label="Pan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/></svg><span>Pan</span></button>
     <button type="button" class="markup-undo" title="Undo" aria-label="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2"/></svg></button>
     <button type="button" class="markup-redo" title="Redo" aria-label="Redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4 6 6-6 6m6-6H10a7 7 0 0 0-7 7v2"/></svg></button>
+    <button type="button" class="calipers-start" title="Measure distances, pick colours and check contrast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 15 13-13 7 7-13 13z M6 11l3 3 M9 8l2 2 M12 5l3 3"/></svg><span>Measure</span></button>
   </div>
   <orc-button class="lb-use" variant="primary" title="Drag to move · Right-click to reset position" hidden></orc-button>
   <div class="lb-badge"><span class="lb-tip lb-tip-keys"></span><span class="lb-tip lb-tip-touch"></span><span class="lb-hint"><span class="lb-hint-keys">←&nbsp;→&nbsp;to switch</span><span class="lb-hint-touch">Swipe to switch</span></span></div>

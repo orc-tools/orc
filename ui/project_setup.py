@@ -245,6 +245,9 @@ def has_prior_non_cancelled_run(
     root = Path(runs_dir)
     if not root.is_dir():
         return False
+    # Thousands of runs can share a handful of paths. Resolve each spelling
+    # only once in this scan, keeping aliases and secondary repositories.
+    seen: set[str] = set()
     for meta_path in root.glob("*/meta.json"):
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -265,8 +268,12 @@ def has_prior_non_cancelled_run(
             for item in repositories:
                 if isinstance(item, dict) and isinstance(item.get("mainRepoPath"), str):
                     candidates.append(item["mainRepoPath"])
-        if any(matches_repo(raw_repo, target, home) for raw_repo in candidates):
-            return True
+        for raw_repo in candidates:
+            if raw_repo in seen:
+                continue
+            seen.add(raw_repo)
+            if matches_repo(raw_repo, target, home):
+                return True
     return False
 
 

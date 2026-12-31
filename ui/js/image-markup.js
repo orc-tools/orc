@@ -1,5 +1,7 @@
 import { imagePoint, movedMark, paintMarkup, exportPicture } from './markup-canvas.js';
+import { reportChunkLoadError } from './chunk-load.js';
 import { markupTarget, putInDraft } from './image-feedback.js';
+import { gifSource } from './image-menu.js';
 import { isStyleLoaded, loadStyle } from './lazy-css.js';
 
 const instructions = {
@@ -15,6 +17,7 @@ export function setupMarkup(viewer, image, layer, panBy, close) {
   const title = find('#lightbox-title');
   const tools = find('.markup-tools');
   const buttons = tools.querySelectorAll('[data-tool]');
+  const measure = find('.calipers-start');
   const save = find('.markup-save');
   const cancel = find('.markup-cancel');
   const undo = find('.markup-undo'), redo = find('.markup-redo');
@@ -28,6 +31,7 @@ export function setupMarkup(viewer, image, layer, panBy, close) {
       button.disabled = !image.complete || !image.naturalWidth || Boolean(session?.saving);
       button.setAttribute('aria-pressed', String(button.dataset.tool === session?.tool));
     }
+    measure.disabled = !image.complete || !image.naturalWidth || Boolean(gifSource(image.src));
   }
 
   function show(item, origin) {
@@ -228,6 +232,10 @@ export function setupMarkup(viewer, image, layer, panBy, close) {
     session.tool = button.dataset.tool;
     session.selected = -1;
     render();
+  });
+  measure.addEventListener('click', () => {
+    import('./calipers.js').then(mod => mod.openCalipers(image))
+      .catch(error => reportChunkLoadError(error, { label: 'Calipers' }));
   });
   input.addEventListener('blur', () => { if (session) session.typing = null; });
   input.addEventListener('input', () => {

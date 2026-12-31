@@ -239,7 +239,7 @@ function statusHtml(connection, view) {
 function sideHtml(connection, view) {
   let list = '';
   if (view.tablesError) list = `<p class="pg-error pg-side-note">${esc(view.tablesError)}</p>`;
-  else if (!view.tables) list = '<p class="pg-lead pg-side-note">Reading tables…</p>';
+  else if (!view.tables) list = '<p class="pg-lead pg-side-note is-waiting">Reading tables…</p>';
   else {
     const needle = view.filter.trim().toLowerCase();
     const shown = view.tables.filter(table => !needle || table.name.toLowerCase().includes(needle));
@@ -301,7 +301,7 @@ function gridHtml(columns, rows, { sortable = false, view = null } = {}) {
 function rowsHtml(view) {
   const rows = view.rows;
   const sorted = rows?.sortedBy?.length ? `Sorted by ${rows.sortedBy.join(', ')}${view.descending ? ', descending' : ''}` : 'Not sorted';
-  let main = '<p class="pg-lead pg-pad">Reading rows…</p>';
+  let main = '<p class="pg-lead pg-pad is-waiting">Reading rows…</p>';
   if (view.rowsError) main = `<p class="pg-error pg-pad" role="alert">${esc(view.rowsError)}</p>`;
   else if (rows && !rows.rows.length) main = `<p class="pg-lead pg-pad">${view.where ? 'No row matches that filter.' : 'This table has no rows.'}</p>`;
   else if (rows) main = '<div class="pg-grid-slot"></div>';
@@ -330,7 +330,7 @@ function rowsHtml(view) {
 function structureHtml(view) {
   const data = view.structure;
   if (view.structureError) return `<p class="pg-error pg-pad" role="alert">${esc(view.structureError)}</p>`;
-  if (!data) return '<p class="pg-lead pg-pad">Reading structure…</p>';
+  if (!data) return '<p class="pg-lead pg-pad is-waiting">Reading structure…</p>';
   const columns = data.columns.map(column => [
     column.name, column.type, column.nullable ? 'yes' : 'no', column.default ?? '', column.primaryKey ? 'primary key' : '',
   ]);

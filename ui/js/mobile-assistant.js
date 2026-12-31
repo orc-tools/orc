@@ -8,19 +8,6 @@ import { focusPhonePrompt } from './phone-shell.js';
 import { personaImgHtml } from './persona.js';
 import { reducedMotion } from './motion.js';
 
-// A plugin can take the idle Runestone. Dictation keeps its own microphone,
-// including the next tap when it has a question or a draft to confirm.
-let conversationProvider, refreshProvider;
-export function provideMobileConversation(mount) {
-  conversationProvider = mount;
-  refreshProvider?.();
-  return () => {
-    if (conversationProvider !== mount) return;
-    conversationProvider = null;
-    refreshProvider?.();
-  };
-}
-
 // A partial can ask the recognizer to finish, never to start a run. Only a
 // final utterance at the end of the draft can give that instruction.
 const startCommand = /(?:^|\s)start (?:the |this )?run[.!]*$/i;
@@ -36,15 +23,24 @@ export function mountMobileAssistant(view, selection, { current, context, switch
   const prompt = view.querySelector('#nc-prompt');
   const mic = view.querySelector('.prompt-dictate');
   const assistant = view.querySelector('.nc-assistant');
+  const microphone = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+    <rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10v1.5a7 7 0 0 0 14 0V10M12 19v3"/>
+  </svg>`;
+  const orbArt = `<span class="nc-orb-art" aria-hidden="true">
+    ${personaImgHtml('gary', 170)}
+    <span class="nc-orb-wave"><i></i><i></i><i></i><i></i><i></i></span>
+  </span><span class="nc-orb-mic">${microphone}</span>`;
+  const keyboard = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+    <rect x="2" y="5" width="20" height="14" rx="3"/>
+    <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>
+    <path class="nc-voice-down" d="m9 21 3 2 3-2"/>
+  </svg>`;
+  const views = (voice = '', chat = '') => `<button type="button" value="voice">${voice}Voice first</button>
+    <button type="button" value="chat">${chat}Chat first</button>`;
   assistant.innerHTML = `
+    <div class="nc-first-view" role="group" aria-labelledby="nc-first-question" hidden></div>
     <button type="button" class="nc-orb" aria-label="Dictate prompt" aria-describedby="nc-voice-status">
-      <span class="nc-orb-art" aria-hidden="true">
-        ${personaImgHtml('gary', 170)}
-        <span class="nc-orb-wave"><i></i><i></i><i></i><i></i><i></i></span>
-      </span>
-      <svg class="nc-orb-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
-        <rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10v1.5a7 7 0 0 0 14 0V10M12 19v3"/>
-      </svg>
+      ${orbArt}
     </button>
     <div class="nc-voice-caption">
       <div id="nc-voice-status" role="status" aria-atomic="true"></div>
@@ -52,21 +48,38 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       <div class="nc-voice-choices"></div>
     </div>
     <button type="button" class="nc-voice-type" aria-controls="nc-prompt">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-        <rect x="2" y="5" width="20" height="14" rx="3"/>
-        <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>
-        <path class="nc-voice-down" d="m9 21 3 2 3-2"/>
-      </svg>
+      ${keyboard}
       <span></span>
     </button>`;
+  let preferred;
+  try { preferred = localStorage.getItem('orcPhoneStartView'); } catch {}
+  if (preferred !== 'voice' && preferred !== 'chat') preferred = null;
+  const first = assistant.querySelector('.nc-first-view');
+  if (mic && !preferred) {
+    const voicePreview = `<span class="nc-view-preview" aria-hidden="true">
+      <span class="nc-preview-orb">${orbArt}</span>
+      Tap to talk
+    </span>`;
+    const chatPreview = `<span class="nc-view-preview" aria-hidden="true">
+      <span class="nc-preview-prompt">
+        <span>Describe the task…</span>
+        <span class="nc-preview-actions">${keyboard}${microphone}<b>Build</b></span>
+      </span>
+    </span>`;
+    first.innerHTML = `
+      <h2 id="nc-first-question">How do you want to start?</h2>
+      <div class="nc-view-options">${views(voicePreview, chatPreview)}</div>
+      <p>Change this anytime in Home screen settings.</p>`;
+  }
   const orb = assistant.querySelector('.nc-orb');
-  const art = orb.querySelector('.nc-orb-art');
-  const face = art.querySelector('img');
   // The same image gets a new source on theme changes and reconnects.
-  const showFace = () => { art.hidden = !face.naturalWidth; };
-  face.addEventListener('load', showFace);
-  face.addEventListener('error', showFace);
-  showFace();
+  for (const art of assistant.querySelectorAll('.nc-orb-art')) {
+    const face = art.querySelector('img');
+    const showFace = () => { art.hidden = !face.naturalWidth; };
+    face.addEventListener('load', showFace);
+    face.addEventListener('error', showFace);
+    showFace();
+  }
   const bars = orb.querySelectorAll('.nc-orb-wave i');
   const levels = Array(bars.length).fill(0);
   const status = assistant.querySelector('#nc-voice-status');
@@ -75,40 +88,47 @@ export function mountMobileAssistant(view, selection, { current, context, switch
   const type = assistant.querySelector('.nc-voice-type');
   const actions = view.querySelector('.nc-actions');
   const send = view.querySelector('#nc-send');
-  const active = () => !view.hidden && assistant.getClientRects().length && !prompt.disabled && !prompt.readOnly;
+  const active = () => first.hidden && !view.hidden && assistant.getClientRects().length && !prompt.disabled && !prompt.readOnly;
   let phase = 'idle', question, pendingSend, ready, revision = 0;
   let recording, stopTimer, fade;
-  let conversation, resting = false, writing = false;
+  let writing = false;
   let changedChoices = false;
   // Typing that began while this loaded keeps its keyboard and caret.
-  let editing = prompt.closest('.newconv-prompt').matches(':focus-within');
+  let editing = preferred === 'chat' || prompt.closest('.newconv-prompt').matches(':focus-within');
 
-  function releaseConversation() {
-    conversation?.dispose();
-    conversation = null;
-  }
-  function syncConversation() {
-    if (!resting || !assistant.hasAttribute('data-voice-only')) return releaseConversation();
-    conversation ??= conversationProvider?.({
-      assistant, prompt, mic, send, current, context, optionsFor, choose,
-      controls: () => selection.controlState,
-      meter: level => level ? speech({ state: 'level', level }) : clearMeter(),
-      write(text) {
-        writing = true;
-        try { write(text); } finally { writing = false; }
-      },
-      start: () => active() && !context().local && !send.disabled && start({ voice: true }),
-    });
+  if (mic) {
+    const settings = view.querySelector('#home-settings');
+    settings.querySelector('header').insertAdjacentHTML('afterend', `
+      <div class="nc-view-options" role="group" aria-label="Default view">
+        <strong>Default view</strong>${views()}
+      </div>`);
+    const options = settings.querySelectorAll('.nc-view-options button');
+    function markPreferred() {
+      for (const option of options) option.setAttribute('aria-pressed', String(option.value === preferred));
+    }
+    markPreferred();
+    for (const button of [...first.querySelectorAll('button'), ...options]) {
+      button.onclick = () => {
+        preferred = button.value;
+        try { localStorage.setItem('orcPhoneStartView', preferred); } catch {}
+        markPreferred();
+        if (phase === 'idle') edit();
+        // WebKit drops focus on a pointer click. Keep Escape inside settings.
+        if (settings.contains(button)) button.focus({ preventScroll: true });
+        else if (editing) focusPhonePrompt(prompt);
+        else orb.focus();
+      };
+    }
   }
 
   // The editor owns the only draft. Its read-only preview follows speech and
   // restored drafts, without opening the keyboard or hiding attached context.
   function syncDraft() {
     // An undefined force would toggle voice-only on each edit without a mic.
-    const canFold = Boolean(mic || conversationProvider) && !context().local && !window.orcTextareaUploading?.(prompt);
+    const canFold = Boolean(mic) && !context().local && !window.orcTextareaUploading?.(prompt);
     const folded = canFold && !editing;
+    first.hidden = !folded || Boolean(preferred);
     assistant.toggleAttribute('data-voice-only', folded);
-    syncConversation();
     type.hidden = !canFold;
     type.setAttribute('aria-expanded', String(!folded));
     if (folded && type.parentElement !== assistant) assistant.append(type);
@@ -122,21 +142,20 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       transcript.scrollTop = transcript.scrollHeight;
     }
   }
-  function edit(open) {
+  function edit(open = preferred === 'chat') {
     editing = open;
     syncDraft();
   }
   type.addEventListener('click', () => {
     const open = !editing;
-    if (open) cancelDictation(prompt);
+    // Keep the finished take so edits in the phone editor can teach spellings.
+    if (open && (recording || phase !== 'idle')) cancelDictation(prompt);
     edit(open);
     if (open) focusPhonePrompt(prompt);
     else orb.focus();
   });
 
   function show(line, items = [], { voiceOnly = false } = {}) {
-    resting = false;
-    releaseConversation();
     status.parentElement.toggleAttribute('data-voice-hint', voiceOnly);
     status.textContent = line;
     if (items.length) prompt.blur();
@@ -152,18 +171,14 @@ export function mountMobileAssistant(view, selection, { current, context, switch
     revision++;
     question = ready = pendingSend = null;
     show('Tap to talk', [], { voiceOnly: true });
-    resting = phase === 'idle';
-    syncConversation();
   }
   function clear() {
-    if (phase !== 'idle' || conversation?.active) return;
+    if (phase !== 'idle') return;
     if (changedChoices) {
       changedChoices = false;
       selection.clearDraftChoices();
     }
-    // The composer also calls clear on a refresh of an already empty draft.
-    // Leave a mounted provider's connection status and retry message intact.
-    if (!conversation) reset();
+    reset();
   }
   function write(text) {
     if (text === prompt.value) return;
@@ -176,9 +191,7 @@ export function mountMobileAssistant(view, selection, { current, context, switch
   });
   window.addEventListener('hashchange', reset);
   orb.addEventListener('click', () => {
-    if (!active()) return;
-    if (conversation) conversation.toggle();
-    else mic?.click();
+    if (active()) mic?.click();
   });
   // Both Gary and the editor use this microphone. Capture the draft
   // before dictation starts, so a spoken answer can leave it intact.
@@ -189,8 +202,6 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       return cancelDictation(prompt);
     }
     if (phase !== 'idle') return;
-    resting = false;
-    releaseConversation();
     recording = { text: prompt.value, question };
     if (question) prompt.setSelectionRange(prompt.value.length, prompt.value.length);
   }, { capture: true });
@@ -202,7 +213,7 @@ export function mountMobileAssistant(view, selection, { current, context, switch
     bars.forEach(bar => bar.style.removeProperty('--peak'));
   }
 
-  function speech({ state, result, requested, text, level, message }) {
+  function speech({ state, result, requested, text, level, message, onDraft }) {
     // Lazy binding paints an initial idle state before it replays the tap.
     if (state === 'idle' && phase === 'idle' && !result && !message) return;
     if (state !== 'idle' && !active()) return;
@@ -255,7 +266,8 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       return matches.length === 1 ? answer(matches[0], launch) : retry();
     }
     if (command) write(prompt.value.trimEnd().replace(startCommand, '').replace(/[,]$/, '').trimEnd());
-    check(launch, true);
+    check(launch, true, {}, onDraft);
+    return true;
   }
 
   function optionsFor(kind) {
@@ -280,7 +292,7 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       && (kind !== 'model' || state.agent === option.agent);
   }
 
-  async function check(launch = null, spoken = false, answers = {}) {
+  async function check(launch = null, spoken = false, answers = {}, onDraft) {
     const draft = prompt.value;
     const ticket = ++revision;
     const valid = () => ticket === revision && active() && prompt.value === draft && phase === 'idle';
@@ -351,6 +363,12 @@ export function mountMobileAssistant(view, selection, { current, context, switch
       } else if (!choose(kind, option)) return show(`Check the ${kind} before starting.`);
     }
     if (Object.keys(terms).length) write(task);
+    else if (!launch && onDraft) {
+      // Treat a spelling as part of the transcript, not a new edit that
+      // clears the voice summary or changes a launch instruction.
+      writing = true;
+      try { onDraft(); } finally { writing = false; }
+    }
     ready = prompt.value;
     if (launch && !send.disabled && start(launch)) return;
     if (!task) return show('What would you like to do?');
@@ -362,7 +380,6 @@ export function mountMobileAssistant(view, selection, { current, context, switch
     show([summary, 'Tap and say “start run”'].filter(Boolean).join('\n'), [], { voiceOnly: true });
   }
 
-  refreshProvider = () => { releaseConversation(); syncDraft(); };
   syncDraft();
   reset();
   return { active, speech, clear, edit, syncDraft, review: () => check(null, true), submit(options) {

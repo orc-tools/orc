@@ -1,0 +1,11 @@
+{
+  "apiVersion": 2,
+  "id": "orc-hive",
+  "name": "Hive",
+  "version": "1.0.0",
+  "description": "A living city of everything Orc is doing, with a board of what it uses. Made for a second monitor.",
+  "icon": "icon.png",
+  "adoptOnUpgrade": true,
+  "onByDefault": true,
+  "contributes": {"frontend": "frontend.js", "backend": "backend.py"}
+}

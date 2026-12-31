@@ -417,7 +417,7 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
   .deployment-chat a { color: var(--accent-text); }
 }
 
-:is(button,a).walkthrough-start {
+button.walkthrough-start {
   display: inline-flex; align-items: center; justify-content: center; gap: 9px;
   max-width: 100%; min-height: 34px; padding: 6px 12px; box-sizing: border-box;
   border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 8px;
@@ -430,7 +430,7 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
 .walkthrough-start:is(:hover, :focus-visible) .walkthrough-count { color: var(--text); }
 .run-qa .stage > .walkthrough-start { margin-bottom: 12px; }
 @media (max-width: 700px), (pointer: coarse) {
-  :is(button,a).walkthrough-start { min-height: 44px; }
+  button.walkthrough-start { min-height: 44px; }
 }
 
 /* plain-text logs (decisions.log) */

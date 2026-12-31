@@ -1244,7 +1244,7 @@ export function skillsCommands() {
       action: openSkills,
     },
     {
-      label: 'Add skill from link',
+      label: 'Add skill from link', searchOnly: true,
       sub: 'Paste a GitHub repo, skills.sh URL, or owner/repo shorthand',
       action: () => {
         if (active && !state.detailSlug) {
@@ -1258,7 +1258,7 @@ export function skillsCommands() {
     },
     ...(canManage(state) ? [
       {
-        label: 'Fix all my skills',
+        label: 'Fix all my skills', searchOnly: true,
         sub: 'Merv links what is missing, removes duplicates and applies updates, and asks before replacing anything you wrote',
         action: async () => {
           if (!active || state.detailSlug) openSkills();
@@ -1266,7 +1266,7 @@ export function skillsCommands() {
         },
       },
       {
-        label: 'Check skill updates',
+        label: 'Check skill updates', searchOnly: true,
         sub: 'Probe upstream GitHub repositories and URLs for newer skill versions',
         action: async () => {
           if (!active || state.detailSlug) openSkills();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PostToolUse hook for a headless Claude turn: hand it the Chat messages the
-person sent while it was working.
+"""PostToolUse hook for headless turns: hand Claude its Chat messages and
+Codex its notes from other runs while they work.
 
 Print mode reads its prompt once, so a message sent mid-turn would otherwise
 wait for the turn to end or interrupt it. A warm worker gets the message on
@@ -42,20 +42,33 @@ def read_json(path):
     return value if isinstance(value, dict) else None
 
 
-def hand_over_steers(run_dir, hand_over):
+def hand_over_steers(run_dir, hand_over, *, codex_session=None):
     """Pass the queued messages meant for the running turn to ``hand_over``
     and remove them from the queue."""
     path = os.path.join(run_dir, FOLLOW_UPS_FILE)
     if not os.path.exists(path):
         return
-    meta = read_json(os.path.join(run_dir, "meta.json")) or {}
     with follow_up_queue.lock(run_dir):
+        meta = read_json(os.path.join(run_dir, "meta.json")) or {}
         state = read_json(path)
         if not state or follow_up_queue.projection(state) != "ready" or meta.get("orchestrationQueueHeld"):
             return
         items = [item for item in state.get("items") or [] if isinstance(item, dict)]
         steers = [item for item in items
                   if item.get("steer") is True and isinstance(item.get("text"), str)]
+        if codex_session is not None:
+            steers = [item for item in steers if item.get("source") == "orc-note"]
+            if not steers:
+                return
+            # A spawned Codex agent can inherit the hook. Only the run's own
+            # thread may take its notes, never a child or an old session.
+            import headless_session
+            import run_notes
+            turn = headless_session.running_turn(run_dir)
+            if (not turn or turn.get("harness") != "codex"
+                    or headless_session.codex_thread_id(run_dir, first_turn=turn["turn"]) != codex_session):
+                return
+            steers = [item for item in steers if run_notes.parse_marker(item["text"])]
         if not steers:
             return
         before = {"lastError": state["lastError"]} if "lastError" in state else {}
@@ -73,12 +86,30 @@ def context(messages, run_dir=None):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("usage: orc-chat-steer <run-dir>", file=sys.stderr)
+    codex_session = None
+    if len(argv) == 3 and argv[2] == "--codex":
+        try:
+            event = json.load(sys.stdin)
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse" or not event.get("session_id"):
+            return 0
+        codex_session = event["session_id"]
+    elif len(argv) != 2:
+        print("usage: orc-chat-steer <run-dir> [--codex]", file=sys.stderr)
         return 2
+
+    def hand_over(messages):
+        if codex_session:
+            import run_notes
+            text = run_notes.CODEX_NOTES + json.dumps(messages, ensure_ascii=False)
+        else:
+            text = context(messages, argv[1])
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}),
+              flush=True)
+
     try:
-        hand_over_steers(argv[1], lambda messages: print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PostToolUse", "additionalContext": context(messages, argv[1])}}), flush=True))
+        hand_over_steers(argv[1], hand_over, codex_session=codex_session)
     except OSError as error:
         # A hook error must not fail the agent's tool call; the message stays queued.
         print("orc-chat-steer: %s" % error, file=sys.stderr)

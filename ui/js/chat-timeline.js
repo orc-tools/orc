@@ -446,15 +446,19 @@ function groupItems(group) {
 // Agents end replies with an "Open in Orc.app" link so a terminal reader can
 // jump to the run. Read in Orc, that link leads back to where the reader is,
 // so the Chat drops lines holding nothing else. Links to answer.md stay: they
-// open the answer panel. Lines inside a code fence stay too.
-const APP_LINK_LINE = /^\s*\[Open in Orc(?:\.app)?\]\(\s*<?([^)\s>]+)>?\s*\)\s*$/i;
-export function withoutAppLinks(text) {
+// open the answer panel. Lines inside a code fence stay too. `opensSelf` says
+// whether a link leads to the run being read, whatever words the agent gave it.
+const LINK_LINE = /^\s*(?:\[([^\]]*)\]\(\s*)?<?(https?:\/\/[^)\s>]+)>?\s*\)?\s*$/i;
+const APP_LINK_LABEL = /^Open in Orc(?:\.app)?$/i;
+export function withoutAppLinks(text, opensSelf = () => false) {
   let fenced = false;
   const lines = String(text || '').split('\n');
   const kept = lines.filter(line => {
     if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
-    const link = !fenced && APP_LINK_LINE.exec(line);
-    return !link || /\/answer\.md$/i.test(link[1]);
+    const link = !fenced && LINK_LINE.exec(line);
+    if (!link) return true;
+    const [, label, href] = link;
+    return !opensSelf(href) && (!APP_LINK_LABEL.test(label || '') || /\/answer\.md$/i.test(href));
   });
   return kept.length === lines.length ? text : kept.join('\n').trim();
 }
@@ -472,14 +476,14 @@ export function isBuildSyncNudge(item) {
 
 const shownItemCache = new WeakMap();
 
-function shownItemOf(item) {
+function shownItemOf(item, opensSelf) {
   if (!item || typeof item !== 'object') return item;
   if (shownItemCache.has(item)) return shownItemCache.get(item);
   let out = item;
   if (isBuildSyncNudge(item)) {
     out = item.steer ? null : { id: item.id, kind: 'handoff', at: item.at };
   } else if (item.kind === 'assistant' && item.text) {
-    const text = withoutAppLinks(item.text);
+    const text = withoutAppLinks(item.text, opensSelf);
     if (text !== item.text) out = text ? { ...item, text } : null;
   }
   shownItemCache.set(item, out);
@@ -488,7 +492,7 @@ function shownItemOf(item) {
 
 const noticeTurns = new WeakSet();
 
-function turnsFromItems(items, cache) {
+function turnsFromItems(items, cache, opensSelf) {
   if (cache && cache.items === items && Array.isArray(cache.turns)) {
     return cache.turns;
   }
@@ -521,7 +525,7 @@ function turnsFromItems(items, cache) {
     }
   };
   for (let i = startIdx; i < items.length; i += 1) {
-    const item = shownItemOf(items[i]);
+    const item = shownItemOf(items[i], opensSelf);
     if (!item) continue;
     if (item.kind === 'model-switch') {
       pushTurn();
@@ -865,6 +869,16 @@ function placeBuilds(deploy, builds, hidden) {
   return { beside, apart };
 }
 
+// Where the rows of the runs a conversation opened go: under its newest reply.
+// A turn still at work grows below them, so they stay still meanwhile.
+export function openedRunsAt(rows) {
+  const working = rows.findLastIndex(row => row.kind === 'working');
+  const asked = working < 0 ? -1 : rows.findLastIndex((row, at) => at < working && row.kind === 'user');
+  if (asked >= 0 && rows.slice(0, asked).some(row => row.kind === 'assistant' && row.terminal)) return asked;
+  const unsent = rows.findIndex(row => row.kind === 'outbox' || row.kind === 'queued');
+  return unsent < 0 ? rows.length : unsent;
+}
+
 export function chatRows(items, {
   working = false, expanded = new Set(), startPrompt = null, launch = null,
   queued = [], outbox = [], supported = true, transcriptState = 'ready',
@@ -873,9 +887,10 @@ export function chatRows(items, {
   permissionFallback = null, detailed = true, now = Date.now(), prCards = [], settingChanges = [], runActions = [], watches = [], addedAutomations = [],
   autoMergeChanges = [], mergeConfirmation = null, resultAt = null, walkthroughs = [], startDetail = '',
   deploy = null, fixingDeploy = false, orcUpdate = null, deploySetup = null, buildProgress = [], pauses = [], cache = null,
+  opensSelf,
 } = {}) {
   const liveLabel = fixingDeploy ? { label: 'Fixing deployment' } : {};
-  const turns = turnsFromItems(items, cache);
+  const turns = turnsFromItems(items, cache, opensSelf);
   const rows = [];
   if (permissionFallback) {
     const names = { bypass: 'bypass permissions', auto: 'auto mode', default: 'Manual mode' };

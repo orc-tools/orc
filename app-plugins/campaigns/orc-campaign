@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read and update Orc Projects (~/.orc/campaigns/<slug>/).
+"""Read and update what a vault's runs are given (~/.orc/campaigns/<slug>/).
 
   orc-campaign list [--json]
   orc-campaign show <slug> [--json]
@@ -23,19 +23,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "ui"))
 import campaign_store  # noqa: E402
-try:
-    import orc_crypto  # noqa: E402
-except ImportError:
-    orc_crypto = None
-
-
-def _cli_key():
-    if os.environ.get("ORC_DISABLE_ENCRYPTION") or orc_crypto is None:
-        return None
-    try:
-        return orc_crypto.read_key()
-    except Exception:
-        return None
 
 CONFIG_DIR = pathlib.Path(os.environ.get("ORC_HOME", "~/.orc")).expanduser()
 
@@ -53,10 +40,10 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_list = sub.add_parser("list", help="list all projects")
+    p_list = sub.add_parser("list", help="list every vault's record")
     p_list.add_argument("--json", action="store_true")
 
-    p_show = sub.add_parser("show", help="show project context, decisions, diagrams, and runs")
+    p_show = sub.add_parser("show", help="show a vault's context, decisions, diagrams, and runs")
     p_show.add_argument("slug")
     p_show.add_argument("--json", action="store_true")
 
@@ -84,20 +71,22 @@ def main(argv=None):
     p_diag.add_argument("--file")
     p_diag.add_argument("--json", action="store_true")
 
-    p_link = sub.add_parser("link-run", help="link an Orc run ID to this project")
+    p_link = sub.add_parser("link-run", help="link an Orc run ID to this vault")
     p_link.add_argument("slug")
     p_link.add_argument("run_id")
     p_link.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
-    store = campaign_store.Store(CONFIG_DIR, encryption_key=_cli_key)
+    store = campaign_store.Store(CONFIG_DIR, encryption_key=campaign_store.read_key)
+    if getattr(args, "slug", None):
+        args.slug = store.resolve(args.slug)
     try:
         if args.command == "list":
             rows = store.list()
             if args.json:
                 print(json.dumps({"campaigns": rows}, indent=2, ensure_ascii=False))
             elif not rows:
-                print("No campaigns yet. Create one in Orc under Projects (#campaigns).")
+                print("No vaults yet.")
             else:
                 for row in rows:
                     counts = row.get("runCounts") or {}

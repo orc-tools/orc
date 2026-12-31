@@ -2,12 +2,13 @@ import { mountPluginPreference } from './connect-status.js';
 import { registerMainTab } from './plugin-main-tabs.js';
 import { registerRunTab } from './plugin-run-tabs.js';
 import { clearPluginThreads, setPluginThreads } from './plugin-threads.js';
-import { clearPluginViewGroups, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
+import { clearPluginViewGroups, pluginViewGroup, registerViewGroup, syncPluginViewGroups, viewGroupFamily } from './plugin-view-groups.js';
 import { afterFirstPaint, foldSidebarForPage, setSidebarView, showMainView } from './core.js';
 import { availableThemes, defaultTheme, chooseFunMode, paintedFunMode, pendingFunMode, previewFunMode, savedFunMode, setThemeLoader } from './fun-modes.js';
 import { clearThemeComponents, registerThemeComponents, unregisterThemeComponents } from './theme-components.js';
 import { setBuiltinSignedIn, setClaudeSignedIn, setCodexSignedIn } from './harnesses.js';
 import { liveEventsConnected, onLiveEvent } from './live-events.js';
+import { DEFAULT_NAV_ORDER, pluginButtonId } from './sidebar-nav-prefs.js';
 
 const active = new Map();
 const destinations = new Map();
@@ -22,6 +23,11 @@ const pairedSettings = new Set();
 const settingsSlots = new Map();
 const wideSettings = new Set();
 const views = new Map();
+// What each package shows as its folder on the Vaults page.
+const folders = new Map();
+let foldersMade = 0;
+export const PLUGIN_FOLDERS_CHANGED = 'orc-plugin-folders';
+const foldersChanged = () => window.dispatchEvent(new Event(PLUGIN_FOLDERS_CHANGED));
 const assetsExplorers = new Map();
 const feedbackNotes = new Map();
 const planToolRenderers = new Set();
@@ -77,7 +83,42 @@ export const canOpenPluginSettings = (plugin, state = globalThis.ORC_APP_PLUGINS
 export const pluginSetup = id => settingsCards.get(id)?.setup;
 export const pluginSignIn = id => settingsCards.get(id)?.signedIn;
 export const configurablePlugins = (state = globalThis.ORC_APP_PLUGINS) =>
-  (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state) && !pluginSetup(plugin.id)?.needed);
+  (state?.plugins || []).filter(plugin => canOpenPluginSettings(plugin, state) && !pluginSetup(plugin.id)?.needed)
+    .map(plugin => {
+      // Packages built into Orc have no Plugin hub row to lead to their settings.
+      const tab = plugin.hidden && settingsCards.get(plugin.id)?.tab;
+      return tab ? { ...plugin, settingsTab: tab } : plugin;
+    });
+
+// A package's picture as a sidebar button draws it. The sidebar's menus copy an
+// icon's <svg> and nothing else, so the picture goes inside one.
+export const pictureIcon = src => `<svg class="footer-picture" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><image href="${src}" width="24" height="24"/></svg>`;
+const ownIcon = plugin => (plugin.icon ? plugin.base + plugin.icon : '');
+
+/**
+ * The running packages with something of their own to open that is not one of
+ * Orc's tools (DEFAULT_NAV_ORDER), for the Vaults page and the sidebar to
+ * list: a screen, or the settings of one the user installed. `buttonId` is the
+ * sidebar button it brings, or '' when it brings none. `folder` is what it
+ * shows on the Vaults page, or null.
+ */
+export function pluginScreens(state = globalThis.ORC_APP_PLUGINS) {
+  const tools = new Set(DEFAULT_NAV_ORDER), taken = new Set();
+  return (state?.plugins || []).flatMap(plugin => {
+    if (!active.has(plugin.id) || !hubPlugin(plugin)) return [];
+    const view = views.get(plugin.id);
+    const folder = folders.get(plugin.id) || null;
+    const group = pluginViewGroup(plugin.id);
+    // The one Vaults draws for a pinned plugin is not the plugin's own.
+    const button = !group && view && [...document.querySelectorAll('#sidebar-footer > [href]')]
+      .find(item => item.id && item.id !== pluginButtonId(plugin.id) && item.getAttribute('href') === `#${view.hash}`);
+    const buttonId = group?.buttonId || button?.id || '';
+    if (tools.has(buttonId) || taken.has(buttonId) || (!buttonId && plugin.bundled && !folder)) return [];
+    if (buttonId) taken.add(buttonId);
+    const href = group?.href || (view ? `#${view.hash}` : canOpenPluginSettings(plugin, state) ? `#settings/plugin/${encodeURIComponent(plugin.id)}` : '');
+    return href ? [{ id: plugin.id, name: plugin.name, icon: ownIcon(plugin), href, buttonId, folder, badge: group?.badge || 0, updateReady: Boolean(plugin.git?.latest) }] : [];
+  });
+}
 
 const matchesView = (view, hash) => view.hash === hash || Boolean(view.subroutes && String(hash || '').startsWith(view.hash + '/'));
 const resolveSidebar = view => (typeof view?.sidebar === 'function' ? view.sidebar() : view?.sidebar) || null;
@@ -257,9 +298,9 @@ function pluginContext(plugin, running) {
       else accountCards.delete(plugin.id);
       if (active.has(plugin.id)) syncAccountSlots();
     },
-    settings: (mount, { wide = false, paired = false, setup, signedIn } = {}) => {
+    settings: (mount, { wide = false, paired = false, setup, signedIn, tab } = {}) => {
       if (controller.signal.aborted) return;
-      settingsCards.set(plugin.id, { mount, setup, signedIn });
+      settingsCards.set(plugin.id, { mount, setup, signedIn, tab });
       if (paired) pairedSettings.add(plugin.id);
       if (wide) wideSettings.add(plugin.id);
     },
@@ -271,7 +312,24 @@ function pluginContext(plugin, running) {
         if (activeSidebarPluginId === plugin.id) applySidebarView(null, null);
       }
     },
-    viewGroup: spec => registerViewGroup(plugin.id, spec, controller.signal),
+    // Its folder on the Vaults page: see app-plugins/README.md.
+    folder({ hue, chroma, draw } = {}) {
+      if (!Number.isFinite(hue) || typeof draw !== 'function') throw new Error('Invalid folder');
+      const folder = { made: ++foldersMade, hue, chroma: Number.isFinite(chroma) ? chroma : null, draw, status: null, count: '', updatedAt: '' };
+      if (!controller.signal.aborted) {
+        folders.set(plugin.id, folder);
+        foldersChanged();
+      }
+      return {
+        update({ status = folder.status, count = folder.count, updatedAt = folder.updatedAt } = {}) {
+          Object.assign(folder, { status, count, updatedAt });
+          if (folders.get(plugin.id) === folder) foldersChanged();
+        },
+      };
+    },
+    // Keep the sidebar drawing. The package picture is a fallback for plugins without one.
+    viewGroup: spec => registerViewGroup(plugin.id, !spec?.icon && plugin.icon && !DEFAULT_NAV_ORDER.includes(spec?.buttonId)
+      ? { ...spec, icon: pictureIcon(ownIcon(plugin)) } : spec, controller.signal),
     assetsExplorer: spec => {
       if (controller.signal.aborted) return;
       if (!spec) {
@@ -336,6 +394,7 @@ async function stopPlugin(id, running) {
   pairedSettings.delete(id);
   wideSettings.delete(id);
   views.delete(id);
+  folders.delete(id);
   if (activeSidebarPluginId === id) applySidebarView(null, null);
   assetsExplorers.delete(id);
   feedbackNotes.delete(id);
@@ -539,7 +598,8 @@ export function applyAppPlugins(state, { deferNonThemes = null, settleStartup = 
       }
     }
     syncAccountSlots();
-    mountPluginSettingsCards(document.getElementById('settings-body'));
+    mountPluginSettingsCards(document.querySelector('#settings-view:not([hidden]) > .settings-tab-view:not([hidden])')
+      || document.getElementById('settings-body'));
     if (settleStartup) finishStartup();
     window.dispatchEvent(new Event('orc-plugin-status'));
     window.dispatchEvent(new Event('orc-plugins-changed'));
@@ -633,6 +693,15 @@ export const canSwitchPlugin = (plugin, state) => Boolean(!plugin.required && !p
 // A switch's action: off keeps the package and its data.
 export const switchAction = (plugin, on) => (!on ? 'disable' : plugin?.installed ? 'enable' : 'add');
 export async function startAppPlugins({ deferNonThemes } = {}) {
+  // Run pictures can paint before deferred frontends start. Each media
+  // filter removes its own guard once it has applied the user's settings.
+  for (const plugin of window.ORC_APP_PLUGINS.plugins) {
+    if (plugin.holdMedia !== true || !plugin.enabled || plugin.state !== 'enabled' || plugin.error || !plugin.contributes?.frontend) continue;
+    const guard = document.createElement('style');
+    guard.dataset.mediaGuard = plugin.id;
+    guard.textContent = 'img, video, iframe, .cv-frame { visibility: hidden !important; }';
+    document.head.append(guard);
+  }
   const defer = deferNonThemes !== undefined
     ? (isCoreBootHash() ? deferNonThemes : null)
     : (isCoreBootHash() ? new Promise(resolve => afterFirstPaint(resolve, { timeout: 600 })) : null);
@@ -660,7 +729,7 @@ export async function startAppPlugins({ deferNonThemes } = {}) {
     clearThemeComponents();
     clearPluginViewGroups();
     clearPluginThreads();
-    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, assetsExplorers, feedbackNotes]) registry.clear();
+    for (const registry of [active, commands, statuses, accountCards, settingsCards, pairedSettings, wideSettings, views, folders, assetsExplorers, feedbackNotes]) registry.clear();
     // A reloading webview can keep drawing this document until the next one paints.
     previewFunMode(theme);
   });

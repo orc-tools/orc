@@ -69,13 +69,13 @@ export function planBuildChoices(state, permissionMode, timeLimitHours = 0) {
   };
 }
 
-// Quiet read-only profile line under the unified Build with picker while
-// a saved Swarm profile is active: "<Profile> profile · <N> workers", or
-// "<Profile> profile" with no worker suffix when zero workers are routed.
+// Name the assigned Implementer and Reviewer under Build with. Count only
+// the remaining worker roles.
 export function planLeadCaption(preset, state) {
   if (!preset || !preset.lead || !preset.name || !state?.agent) return '';
   const workers = typeof preset.workers === 'number' && preset.workers > 0 ? preset.workers : 0;
   return [`${preset.name} profile`, preset.implementer?.name && `${preset.implementer.name} writes code`,
+    preset.reviewer?.name && `${preset.reviewer.name} reviews`,
     workers && `${workers} ${workers === 1 ? 'worker' : 'workers'}`].filter(Boolean).join(' · ');
 }
 
@@ -84,7 +84,7 @@ const ROW_HTML = `
   <div class="plan-builds-row" role="group" aria-labelledby="{id}">
     <span class="plan-builds-field" id="{id}-swarm-label">Swarm profile</span>
     <orc-select class="plan-builds-swarm" aria-label="Swarm profile"></orc-select>
-    <span class="plan-builds-field" id="{id}-model-label">Coordinator</span>
+    <span class="plan-builds-field" id="{id}-model-label">Orchestrator</span>
     <orc-model-picker class="plan-builds-model" aria-labelledby="{id}-model-label" floating></orc-model-picker>
     <span class="plan-builds-field" id="{id}-effort-label" data-plan-effort-label>Effort</span>
     <div class="plan-builds-effort-row" data-plan-effort-row>
@@ -143,7 +143,7 @@ const BAR_HTML = `
 // of drop-downs and toggles. `destination`, the
 // launch options of a linked computer, draws the row from that computer's
 // agents, models, accounts and presets, and never changes this window's own.
-export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelId, label = 'Builds with', labelHidden = false, presetLeadEffort = true, unifiedSwarm = false, bar = false }) {
+export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelId, label = 'Builds with', labelHidden = false, followProfile = false, presetLeadEffort = !followProfile, unifiedSwarm = false, bar = false }) {
   unifiedSwarm ||= bar;
   let alive = true;
   let selection = null;
@@ -153,6 +153,8 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
   let planMode = '';
   const computer = destination ? launchHostOf(destination) : undefined;
   const onComputer = read => computer ? withLaunchHost(computer, read) : read();
+  const makeSelection = options => computer ? selectionOnHost(computer, options) : createLaunchSelection(options);
+  const withCatalogue = state => computer ? { ...state, catalogue: onComputer(() => hostCatalogue(computer)) } : state;
   const presets = () => computer?.presets || launchPresets();
   let userPickedEffort = false;
   // The row's own time limit, or null for the one the composer saved for
@@ -189,6 +191,7 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
   let swarmKey = '';
   let pickedSwarm = presetId || 'automatic';
   const effectiveSwarm = () => {
+    if (followProfile) return selection?.selectedPreset || 'automatic';
     const all = presets();
     if (!all.length && !computer) return pickedSwarm;
     const awake = all.filter(p => !p.sleeping);
@@ -197,7 +200,7 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
 
   const render = () => { if (selection) onComputer(draw); };
   function draw() {
-    const state = { ...selection.snapshot(), ...computer && { catalogue: hostCatalogue(computer) } };
+    const state = withCatalogue(selection.snapshot());
     // The preset's own route while Start plans or designs, else the lead.
     const controls = planMode ? selection.controlState : state;
     const profiles = presets().filter(p => !p.sleeping);
@@ -302,18 +305,18 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
       if (!alive || selection) return;
       started = recorded();
     }
-    const options = { storage: null, capabilities, presetAgent: started.agent, accounts, ownPreset: true };
-    selection = computer ? selectionOnHost(computer, options) : createLaunchSelection(options);
+    const options = { storage: null, capabilities, presetAgent: started.agent, accounts, ownPreset: true, followProfile };
+    selection = makeSelection(options);
     selection.setPlanMode(planMode);
-    const model = draft && ncAgents().includes(draft.agent) && launchModelFor(draft.agent, draft.model);
-    if (model) {
+    const model = draft && onComputer(() => ncAgents().includes(draft.agent) && launchModelFor(draft.agent, draft.model));
+    if (model || (followProfile && draft?.preset && draft.preset !== 'automatic')) {
       userPickedEffort = true;
       const { agent, effort, fast, preset } = draft;
       pickedSwarm = typeof preset === 'string'
         ? preset
         : (draft.orchestration === false ? 'automatic' : (presetId || 'automatic'));
       const restorePreset = pickedSwarm && pickedSwarm !== 'automatic' ? pickedSwarm : undefined;
-      selection.restore({ agent, model, effort, fast, preset: restorePreset, account: draft.account || started.account,
+      selection.restore({ agent, model: model || draft.model, effort, fast, preset: restorePreset, account: draft.account || started.account,
         claudeAccount: (agent === 'claude' && draft.account) || started.claudeAccount });
       limit = keptLimit(draft.timeLimitHours);
       if (typeof draft.skipPermissions === 'boolean') skipPermissions = draft.skipPermissions;
@@ -328,7 +331,7 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
     host.dispatchEvent(new CustomEvent('plan-builds-ready', { bubbles: true }));
   }
 
-  const save = () => onPick?.({ ...selection.settings, preset: effectiveSwarm(), account: selection.snapshot().account, ...limit !== null && { timeLimitHours: limit },
+  const save = () => onPick?.({ ...selection.settings, preset: selection.pendingPreset || effectiveSwarm(), account: selection.snapshot().account, ...limit !== null && { timeLimitHours: limit },
     ...skipPermissions !== null && { skipPermissions } });
   const pick = choice => {
     if (!selection) return;
@@ -408,8 +411,10 @@ export function mountPlanBuilds(host, { destination, meta, draft, onPick, labelI
   else fetchConfigData().then(open).catch(() => {});
 
   return {
+    onComputer,
+    withCatalogue,
     evalSelection() {
-      const copy = createLaunchSelection({ storage: null, capabilities, presetAgent: selection.value.agent, ownPreset: true });
+      const copy = makeSelection({ storage: null, capabilities, presetAgent: selection.value.agent, ownPreset: true });
       copy.restore(selection.settings);
       copy.choose({ evals: true });
       return copy;

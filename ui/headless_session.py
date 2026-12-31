@@ -22,6 +22,7 @@ import copy
 import errno
 import fcntl
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -252,15 +253,18 @@ def merge_settings(extra, addition):
     return ["--settings", json.dumps(addition), *extra]
 
 
+def _steer_command(run_dir):
+    return "[ ! -e %s ] || exec %s %s" % (
+        shlex.quote(os.path.join(run_dir, "follow-ups.json")),
+        shlex.quote(STEER_HOOK), shlex.quote(os.fspath(run_dir)))
+
+
 def claude_hook_settings(run_dir, extra):
     """``extra`` with one combined per-turn PreToolUse guard (worktree check,
     settings file check, and optional AWS allowlist) plus the PostToolUse hook
     that hands the turn Chat messages sent while it works. Merges into any
     existing JSON ``--settings`` value."""
-    steer_command = "[ ! -e %s ] || exec %s %s" % (
-        shlex.quote(os.path.join(run_dir, "follow-ups.json")),
-        shlex.quote(STEER_HOOK), shlex.quote(run_dir))
-    steer_hook = {"hooks": [{"type": "command", "command": steer_command}]}
+    steer_hook = {"hooks": [{"type": "command", "command": _steer_command(run_dir)}]}
     pre_command = [
         "exec", shlex.quote(sys.executable), "-S",
         shlex.quote(HOOK_POLICY), "pre-tool", "--harness", "claude",
@@ -305,6 +309,19 @@ def turn_argv(agent, *, session_id=None, resume=False, cwd=None, extra_args=(),
                 *claude_directory_args(claude_config_dir), *extra]
     if agent == "codex":
         exec_args = codex_exec_args(extra)
+        if run_dir and not any(_has_codex_config_key(extra, key) for key in ("hooks", "hooks.PostToolUse", "hooks.state")):
+            # Trust only this run's command in the session-flags layer. Codex
+            # fingerprints the normalized declaration as sorted compact JSON.
+            # Keep the full notes inline so the rollout records each receipt.
+            hook = {"type": "command", "command": _steer_command(run_dir) + " --codex",
+                    "timeout": 10, "async": False, "additionalContextLimit": 0}
+            identity = {"event_name": "post_tool_use", "hooks": [hook]}
+            digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
+                                               separators=(",", ":")).encode()).hexdigest()
+            fields = ",".join(key + "=" + json.dumps(value, ensure_ascii=False) for key, value in hook.items())
+            exec_args += ["-c", "hooks.PostToolUse=[{hooks=[{%s}]}]" % fields,
+                          "-c", 'hooks.state={"/<session-flags>/config.toml:post_tool_use:0:0"='
+                                '{trusted_hash="sha256:%s"}}' % digest]
         if resume:
             if not session_id:
                 raise HeadlessError("a resumed Codex turn needs a thread id", "no_session")

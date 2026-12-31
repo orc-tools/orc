@@ -519,14 +519,18 @@ export function renderChecksCard(host, options) {
   const summary = checksSummary(onlyLinked ? linked : failed);
   const key = checksFoldKey(runId);
   const preference = cardPreference(key);
-  const listed = onlyLinked ? preference.shownWhenDone : !preference.minimized;
-  const flip = () => flipCardPreference(key, onlyLinked ? 'shownWhenDone' : 'minimized');
+  // Once queued, keep main's failures out of the way. Opening them here
+  // must not change whether a new failure in this run opens for review.
+  const field = onlyLinked ? 'shownWhenDone'
+    : options.mergeQueued && summary.state === 'main' ? 'shownAtShip' : 'minimized';
+  const listed = field === 'minimized' ? !preference.minimized : preference[field];
+  const flip = () => flipCardPreference(key, field);
   // A header with links keeps the full lane even with its details closed.
   const compact = !listed && !linked.length;
   const mainFix = onlyLinked && linked.some(check => check.onMain && check.status === 'fixing');
   const fixes = checkFixes(failed, options);
   const result = { open: listed, fold() { if (listed) flip(); } };
-  const signature = JSON.stringify([runId, view, hiddenCount, summary.state, preference, fixes]);
+  const signature = JSON.stringify([runId, view, hiddenCount, summary.state, field, preference, fixes]);
   if (host.dataset.signature === signature) return result;
   const paint = () => {
     host.dataset.signature = signature;

@@ -1,10 +1,12 @@
 """Detached launches. Only Amp owns the workspace and thread."""
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
 import json
 import re
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 import harnesses
@@ -124,7 +126,7 @@ def sent(config_dir):
     return found
 
 
-def _dispatch(service, data, argv, cwd):
+def _dispatch(service, data, argv, cwd, claim_guard):
     config_dir = service.context["config_dir"]()
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or re.search(r"[\x00\ud800-\udfff]", prompt):
@@ -153,7 +155,7 @@ def _dispatch(service, data, argv, cwd):
     # must never cause another launch. Persist no prompt or attachment names:
     # the thread and its project are all Write PR needs.
     try:
-        with path.open("x") as claim:
+        with claim_guard, path.open("x") as claim:
             claim.write(digest + "\n")
     except FileExistsError:
         lines = path.read_text().splitlines()
@@ -175,7 +177,33 @@ def _dispatch(service, data, argv, cwd):
     return _receipt(thread)
 
 
-def request(service, data, *, check):
+def chat_runs(service, opener, repo, items, choices, claim_guard):
+    """Check the batch once, then revalidate that same selection on every send."""
+    selection = {"repo": repo, "model": choices.get("model", amp_headless.AMP_LAUNCH_MODES[0]),
+                 "effort": choices.get("effort", "high"), "fast": choices.get("fast", False)}
+    checked = request(service, selection, check=True)
+    if not isinstance(checked, dict) or not checked.get("scope"):
+        raise ValueError("Amp did not confirm the project and account.")
+    results = []
+    for task in items:
+        # Reuse the composer's durable claim across both Chat routes, even if
+        # the caller lost the reply or retries just part of a batch.
+        identity = json.dumps(["orc-chat", opener, repo, task])
+        draft = {**selection, "prompt": task, "attachments": [], "scope": checked["scope"],
+                 "requestId": str(uuid.uuid5(uuid.NAMESPACE_URL, identity))}
+        try:
+            result = request(service, draft, check=False, claim_guard=claim_guard(opener))
+            thread = result.get("id") if isinstance(result, dict) else None
+            if (not isinstance(thread, str) or not amp_headless.AMP_THREAD_ID.fullmatch(thread)
+                    or result != _receipt(thread)):
+                raise ValueError(UNKNOWN)
+        except ValueError as error:
+            result = {"error": str(error) or UNKNOWN}
+        results.append(result)
+    return results
+
+
+def request(service, data, *, check, claim_guard=None):
     ctx = service.context
     harness = harnesses.reader("amp")
     if (not service.allow_network or not harness or not ctx["is_enabled"]()
@@ -194,7 +222,7 @@ def request(service, data, *, check):
                 return {"scope": scope}
             if data["scope"] != scope or not ctx["is_enabled"]():
                 raise ValueError("The account or project changed. Choose Amp again.")
-            result = _dispatch(service, data, argv, cwd)
+            result = _dispatch(service, data, argv, cwd, claim_guard or contextlib.nullcontext())
         service.threads_dirty.set()
         return result
     except OSError:

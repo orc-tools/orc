@@ -1,4 +1,5 @@
 import { $, CHAT_KEY, announce, esc, externalizeLinks, fileUrl, runs } from '/js/core.js';
+import { loadingSceneHtml } from '/js/loading-scene.js';
 import { stripFrontMatter } from '/js/markdown-render.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { CALENDAR_GLYPH, connectForm, connectSteps, mountConnections } from './connections.js';
@@ -891,7 +892,7 @@ function prepHtml(view) {
       ${runId ? `<div class="cal-prep-foot">${runLink(runId, 'Open prep run')}</div>` : ''}`;
   }
   const card = view.card;
-  const body = !card || card.state === 'loading' ? '<p class="cal-prep-status">Loading the flashcard…</p>'
+  const body = !card || card.state === 'loading' ? '<p class="cal-prep-status is-waiting">Loading the flashcard…</p>'
     : card.state === 'failed' ? '<p class="cal-error">Could not load the flashcard. Open the prep run to read it.</p>'
       : `<article class="cal-card md" aria-labelledby="calendar-prep-title">${card.html}</article>`;
   return `${heading}${body}<div class="cal-prep-foot">${runLink(runId, 'Open prep run')}${prepButton('Regenerate', { track: 'Regenerate flashcard' })}</div>`;
@@ -1191,7 +1192,7 @@ function shellHtml() {
     <div id="calendar-legend" class="cal-legend" role="group" aria-label="Calendars shown" hidden></div>
     <orc-callout id="calendar-error" class="cal-status" variant="yellow" live hidden></orc-callout>
     <div class="cal-stage">
-      <div id="calendar-body" class="cal-main" aria-busy="true"><p class="cal-loading">Loading your calendar…</p></div>
+      <div id="calendar-body" class="cal-main" aria-busy="true">${loadingSceneHtml('calendar', 'Loading your calendar…')}</div>
       <aside id="calendar-panel" class="cal-panel" aria-labelledby="calendar-panel-title" hidden>
         <button type="button" class="cal-icon-btn cal-panel-close" data-panel-action="close" aria-label="Close meeting details" title="Close (Esc)">${CLOSE_ICON}</button>
         <div id="calendar-panel-top"></div>

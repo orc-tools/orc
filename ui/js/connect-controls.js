@@ -7,6 +7,15 @@ import { announce, esc } from './dom-text.js';
 // How long a request is on screen before a press can answer it.
 export const PRESS_AFTER_MS = 500;
 
+export function drawPhoneQr(image, url) {
+  return import('/vendor/orc-qr.min.js').then(mod => {
+    const code = (mod.default || mod)(0, 'M');
+    code.addData(url);
+    code.make();
+    image.src = code.createDataURL(6, 24);
+  }).catch(() => { image.alt = 'Couldn’t draw the QR code. Try again.'; });
+}
+
 export function timeText(seconds) {
   return seconds ? new Date(typeof seconds === 'string' ? seconds : seconds * 1000).toLocaleString(undefined, {
     month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',

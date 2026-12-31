@@ -7,7 +7,7 @@ import {
   rexJaw, rexTail, skull, spot, TAU, TURN,
 } from './cast.js';
 import { bone, halls, lamp, nest, plans } from './halls.js';
-import { cycad, large, small, treeFern } from './wild.js';
+import { cycad, large, small, treeFern, yard } from './wild.js';
 
 /** The lava lies this far below the slabs. */
 const LAVA = -0.85;
@@ -15,9 +15,22 @@ const LAVA = -0.85;
 /** How high the scaffolding has to reach at each level. */
 const builtTo = [1.5, 2.4, 3, 3.6, 4];
 
+function drawHall(kit, { level, busy, state }, kind) {
+  if (state === 'planning') return solid(kit, plans[kind]);
+  kit.shade([5.2, 5.2], [0.2, 0.05, 0.2], 0.45);
+  halls[kind](kit, level, busy);
+  if (!busy) return;
+  kit.light('light', 4.6, [0.6, 1, 2.6], { strength: 0.85, day: 0 });
+  kit.light('light', 4.2, [2.7, 1, 0], { strength: 0.75, day: 0 });
+}
+
 export const agents = {
   backdrop: time => `url("${new URL(time === 'day' ? '../caldera-day.webp' : '../caldera.webp', import.meta.url)}") center -145% / 100% 74% no-repeat`,
   night: { water: '#281722', hide: '#9379a9' },
+  // The small round islands in Agents have room for the original halls only.
+  hall(kit, place) {
+    drawHall(kit, place, kit.pick([0, 1, 2]));
+  },
   edge(kit) {
     for (let i = 0; i < 3; i++) kit.post('rock', [.7, kit.random(.6, 1.9)], spot(i * 2.1, .81, -.68), { sides: 6 });
   },
@@ -44,11 +57,11 @@ export default {
   around: 'water',
   air: { day: 'dust', night: 'sparks' },
   travel: { wagon: 'air', roamer: 'road' },
-  light: { from: [-0.5, 0.7, 0.52] },
+  light: { from: [-0.42, 0.78, 0.58], sky: 1.08 },
   day: {
-    ground: '#bfa394', meadow: '#9aa45f', soil: '#54454f', rock: '#776573', sand: '#dcc0a2', path: '#dac2a6',
-    leaf: ['#5f9160', '#3f8069', '#93a552', '#c77b4a'], trunk: '#6d4d40', crop: '#d9b26a', flower: ['#ff8f6b', '#f6e3a8', '#d9a6e0'],
-    water: '#8c3420', shallow: '#ff7f26', deep: '#45303a', foam: '#ffc555',
+    ground: '#b59782', ash: '#948185', meadow: '#848e55', soil: '#443543', rock: '#6b5c70', cinder: '#925959', sand: '#e3be92', path: '#dab691',
+    leaf: ['#57925c', '#288477', '#aabc4c', '#e57741'], trunk: '#664539', crop: '#d9b26a', flower: ['#ff8f6b', '#f6e3a8', '#d9a6e0'],
+    water: '#8e291b', shallow: '#ff731b', deep: '#3a2530', foam: '#ffce62',
     wall: '#e2c59b', beam: '#573a31', wood: '#a06f4b', stone: '#a5929a', door: '#5a3128', glass: '#4a3a44', metal: '#5c5561',
     roof: ['#8d72c4', '#4f93b5', '#cf5a38', '#6f9a52'], cloth: ['#f0dcb4', '#c4814f', '#e0b27c'],
     skin: ['#7db548', '#6aa142', '#93c15c', '#5e9340'], vest: '#ff8a35',
@@ -56,51 +69,65 @@ export default {
     // The accent of the theme is as orange as a run that needs you, and its yellow is close to that. So work is blue and a plan a clearer yellow, by night too
     working: '#8ab0ff', planning: '#ffd23f',
     // Of its own
-    hide: '#71648a', belly: '#d3ae9b', plate: '#ff8a35', honey: '#ffbd57', soot: '#221a26', ivory: '#f7ecd2', maw: '#3a1c28', tongue: '#d96855',
+    hide: '#78699f', belly: '#e5b597', plate: '#ff6730', honey: '#ffbd57', soot: '#221a26', ivory: '#f7ecd2', maw: '#3a1c28', tongue: '#d96855',
     calm: ['#a48ad2', '#74a9cc', '#8fae78'], cool: '#74a9cc', wing: '#9b7f97', hair: '#5a3a29', lava: '#ff7a26', amber: '#f2a03a', gem: '#b98cf0',
     spring: ['#d9743a', '#e8b64a', '#7fb58a', '#3fb3b8', '#2380a3'], plan: '#ffd873',
   },
   night: {
-    ground: '#3f3546', meadow: '#38452f', soil: '#221b27', rock: '#332a38', sand: '#4d3d41', path: '#5a4a4c',
-    leaf: ['#2c5236', '#1f463d', '#4c5a2c', '#6d3f28'], trunk: '#3a2924', crop: '#7a5f38', flower: ['#a85a48', '#a3966f', '#8a6694'],
-    water: '#5e1a12', shallow: '#ff7420', deep: '#170e13', foam: '#ffb84f', haze: '#120d11', sky: '#9a8fb4', sun: '#cfc6e6', smoke: '#5a4e58',
+    ground: '#514151', ash: '#413851', meadow: '#415646', soil: '#2c1f2c', rock: '#51405a', cinder: '#823d45', sand: '#675058', path: '#735658',
+    leaf: ['#357959', '#28716c', '#728742', '#aa542b'], trunk: '#493038', crop: '#906342', flower: ['#de6748', '#e2c582', '#8a6694'],
+    water: '#631317', shallow: '#ff5914', deep: '#170e1c', foam: '#ffc363', haze: '#160f20', sky: '#a3a5db', sun: '#d7cbff', smoke: '#756477',
     wall: '#8a7258', beam: '#2c1e1b', wood: '#5d422f', stone: '#4b4150', door: '#38201b', glass: '#1c151c', metal: '#38333e',
     roof: ['#54427d', '#2c5b75', '#8a3a26', '#42602f'], cloth: ['#9a8a6c', '#74502f', '#8d6d4a'],
-    skin: ['#5a8a3a', '#4c7a35', '#6b9446', '#44702f'], hide: '#463d57', belly: '#8a6b62', ivory: '#b9ab95', maw: '#1c0d14', tongue: '#8a4438',
-    calm: ['#6c5a94', '#456f8c', '#5c7a4c'], cool: '#456f8c', wing: '#5d4a5e', hair: '#38261d', soot: '#120d14',
-    spring: ['#8a4722', '#94702b', '#46705a', '#1f7478', '#12506b'], working: '#8ab0ff', planning: '#ffd23f',
+    skin: ['#5a8a3a', '#4c7a35', '#6b9446', '#44702f'], hide: '#736799', belly: '#c38f75', ivory: '#d3bf9e', maw: '#1c0d14', tongue: '#8a4438',
+    calm: ['#8971b9', '#5589ad', '#739665'], cool: '#5589ad', wing: '#895e79', hair: '#38261d', soot: '#120d14',
+    spring: ['#8a4722', '#94702b', '#46705a', '#278f94', '#105984'], working: '#8ab0ff', planning: '#ffd23f',
   },
   parts: {
     ground(kit, { wild }) {
+      const surface = wild ? kit.pick(['rock', 'meadow', 'ash', 'cinder']) : 'ground';
       kit.tile('soil', 1.1, -1.2, { grow: -0.1 });
-      kit.tile('ground', 0.34, -0.34, { grow: 0.02, round: 0.08 });
-      // The columns that the slab is made of, along the three sides that can be seen.
+      kit.tile(surface, 0.34, -0.34, { grow: 0.02, round: 0.1, shade: kit.random(0.9, 1.06) });
+      // A seam opens between two columns. Leave a gap in the lower shelf for its spill.
+      const split = kit.pick([0, 1, 2]);
       for (let side = 0; side < 3; side++) {
-        kit.group({ turn: -side * (Math.PI / 3) }, () => {
-          for (let i = 0; i < 6; i++) kit.post('rock', [0.5, 1.3 + kit.random(-0.16, 0.05)], [4.62, -1.3, (i - 2.5) * 0.88], { shade: kit.random(0.8, 1.08) });
-          for (let i = 0; i < 5; i++) kit.post('soil', [0.48, 1.3 + kit.random(-0.78, -0.26)], [5.26, -1.3, (i - 2) * 0.88], { shade: kit.random(0.8, 1.12) });
+        const angle = side * Math.PI / 3;
+        kit.group({ at: spot(angle, 4.62), turn: -angle }, () => {
+          const gap = side === split || (wild && kit.chance(0.4)) ? kit.pick([-2, -1, 1, 2]) : null;
+          for (let i = 0; i < 6; i++) {
+            const lip = gap !== null && Math.abs(i - 2.5 - gap) === 0.5;
+            kit.post(lip ? 'cinder' : 'rock', [0.5, kit.random(0.82, lip ? 0.98 : 1.15)], [0, -1, (i - 2.5) * 0.88], { shade: kit.random(0.74, 1.18) });
+          }
+          for (let i = -2; i <= 2; i++) {
+            if (i === gap || kit.chance(0.32)) continue;
+            kit.post('soil', [0.48, kit.random(0.32, 0.78)], [0.64, -1, i * 0.88], { shade: kit.random(0.9, 1.4) });
+          }
+          if (gap === null) return;
+          kit.group({ at: [0.22, 0, gap * 0.88], turn: -Math.sign(gap) * 0.22, scale: [kit.random(0.72, 1.14), 1, kit.random(0.66, 1.24)] }, () => {
+            // A fork in the cooling crust narrows to a point inland.
+            kit.slab('soil', [[0, -0.19], [-0.72, 0.18], [-0.58, 0.36], [0, 0.14]], 0.034);
+            kit.slab('lava', [[0, -0.1], [-0.65, 0.21], [-0.58, 0.3], [0, 0.08]], 0.038, [0, 0, 0], { glow: 0.92 });
+            kit.slab('lava', [[-0.56, 0.22], [-1.14, 0.04], [-1.21, 0.1], [-0.61, 0.3]], 0.036, [0, 0, 0], { glow: 0.76 });
+            kit.slab('plate', [[-1.11, 0.04], [-1.87, 0.39], [-1.15, 0.13]], 0.034, [0, 0, 0], { glow: 0.61 });
+            kit.slab('plate', [[-0.58, 0.23], [-0.89, 0.86], [-0.51, 0.24]], 0.036, [0, 0, 0], { glow: 0.56 });
+            kit.bar('lava', [0, 0, 0], [0.42, LAVA, 0.06], 0.18, { glow: 0.84 });
+            kit.bar('ember', [0.08, 0.04, 0], [0.5, LAVA, 0.06], 0.06, { glow: 0.95 });
+            kit.post('lava', [0.29, 0.08, 0.19], [0.44, LAVA - 0.035, 0.06], { sides: 5, glow: 0.72 });
+          });
         });
       }
-      for (let i = 0; i < 5; i++) dapple(kit, 'ground', i, kit.random(0.9, 1.5), spot(kit.random(0, TAU), kit.random(0.8, 3.6)), { shade: kit.random(0.92, 1.09) });
-      for (let i = 0; i < 4; i++) dapple(kit, 'meadow', i, kit.random(0.6, 1.2), spot(kit.random(0, TAU), kit.random(2.9, 4)), { from: 0.026, sides: 8, turn: i });
-      for (let i = 0; i < 12; i++) kit.cone(`leaf.${i % 3}`, [0.07, kit.random(0.18, 0.38)], spot(kit.random(0, TAU), kit.random(2.8, 4.4)), { sides: 3 });
-      // Cracks that glow, where the slab is thinnest.
-      for (let crack = 0; crack < (wild ? 3 : 1); crack++) {
-        let [angle, far] = [wild ? kit.random(0, TAU) : kit.random(2.4, 5), 4.7];
-        let last = spot(angle, far, 0.02);
-        for (let i = 0; i < 4; i++) {
-          [angle, far] = [angle + kit.random(-0.13, 0.13), far - kit.random(0.3, 0.55)];
-          const next = spot(angle, far, 0.02);
-          kit.bar('lava', last, next, 0.12 - i * 0.022, { glow: 0.75 });
-          last = next;
-        }
-      }
-      if (wild) return;
-      kit.post('path', [2.75, 0.04], [-0.75, 0, -0.75]);
-      kit.post('path', [2.1, 0.045], [1.1, 0, 1.1], { shade: 0.97 });
-      for (let i = 0; i < 7; i++) {
-        const [x, , z] = spot(kit.random(0, TAU), kit.random(0.4, 1.9));
-        kit.post('stone', [kit.random(0.16, 0.28), 0.07], [1.2 + x, 0, 1.2 + z], { shade: kit.random(0.95, 1.15) });
+      for (let i = 0; i < 4; i++) dapple(kit, surface, i, kit.random(1.25, 2.1), spot(kit.random(0, TAU), kit.random(1, 2.6)), { shade: kit.random(0.79, 1.15), turn: i });
+      // Grass takes root in little pockets of moss, clear of the doors.
+      const start = kit.random(0, TAU);
+      for (let i = 0; i < (wild ? 4 : 2); i++) {
+        const at = spot(start + i * TURN + kit.random(-0.45, 0.45), kit.random(3, 3.55));
+        const size = kit.random(0.8, 1.15);
+        kit.group({ at, turn: i, scale: [size, 1, size] }, () => {
+          dapple(kit, 'meadow', i, 0.73, [0, 0, 0], { from: 0.024, shade: 0.92 });
+          dapple(kit, 'meadow', i, 0.49, [0.6, 0, 0.28], { from: 0.026, sides: 5, shade: 1.16 });
+          for (const j of [-1, 0, 1]) kit.cone(`leaf.${j + 1}`, [0.14, kit.random(0.36, 0.68)], [j * 0.14, 0, 0], { sides: 3, lean: -j * 0.56 });
+          if (i % 2) kit.cone('flower.1', [0.11, 0.27], [0.44, 0.09, 0.22], { sides: 4, lean: -0.45 });
+        });
       }
     },
 
@@ -125,30 +152,34 @@ export default {
 
     landmark(kit) {
       kit.group({ turn: FRONT }, () => {
-        // The caldera: a pool of lava with columns around it, the tallest at the back.
+        // The broken rim of the caldera rises behind the rex.
         kit.post('soil', [2.55, 0.3], [0, 0, 0], { sides: 18 });
-        kit.post('lava', [2.1, 0.05], [0, 0.29, -0.1], { sides: 18, glow: 0.85 });
-        kit.post('ember', [1.2, 0.03], [-0.25, 0.33, -0.7], { sides: 13, glow: 0.8 });
+        kit.post('plate', [2.28, 0.05], [0, 0.29, -0.04], { sides: 18, glow: 0.85 });
+        kit.post('lava', [1.91, 0.03], [-0.18, 0.32, -0.22], { sides: 13, glow: 0.95 });
         for (let i = 0; i < 26; i++) {
           const angle = (i / 26) * TAU;
           const back = Math.max(0, -Math.sin(angle));
-          const tall = 0.5 + back ** 1.4 * 2.3 + kit.random(-0.12, 0.34) * (0.4 + back);
-          kit.post(back > 0.3 ? 'stone' : 'rock', [0.33, tall], spot(angle, 2.36), { shade: kit.random(0.92, 1.18) });
-          if (back > 0.45) kit.post('rock', [0.33, tall + kit.random(0.2, 0.6)], spot(angle + 0.12, 2.86), { shade: kit.random(0.9, 1.15) });
+          const tall = 0.48 + back * (1.82 - Math.cos(angle) * 0.63) + kit.random(-0.14, 0.38) * (0.4 + back);
+          kit.post('rock', [0.39, tall, kit.random(0.26, 0.4)], spot(angle, 2.38), { shade: kit.random(0.92, 1.32) });
+          if (back > 0.32) kit.post('soil', [0.48, tall + kit.random(0.24, 1.2), 0.34], spot(angle + 0.12, 2.88), { shade: kit.random(0.95, 1.38) });
         }
-        // It falls into the pool from between the columns.
-        for (const [x, y, wide] of [[-0.62, 2.35, 0.4], [-0.98, 1.7, 0.2]]) {
-          kit.bar('lava', [x, y, -2.05], [x + 0.02, 0.3, -1.84], wide, { glow: 0.9 });
-          kit.bar('ember', [x - 0.05, y, -1.92], [x - 0.02, 0.3, -1.68], wide * 0.4, { glow: 1 });
-          kit.ball('ember', [wide * 0.9, 0.12, wide * 0.7], [x, 0.36, -1.62], { detail: 0, glow: 0.9 });
+        // Lava fans out where it hits the pool. Keep the falls either side of the head.
+        for (const [x, z, wide, drop] of [[-1.86, -0.3, 0.67, 1.96], [1.71, -0.42, 0.51, 1.25]]) {
+          kit.group({ at: [x, 0.35, z], scale: [wide, 1, drop], tilt: -TURN - 0.34 }, () => {
+            kit.slab('lava', [[-0.57, 0], [-0.33, 0.26], [-0.45, 0.86], [-0.31, 1], [0.27, 1], [0.38, 0.87], [0.2, 0.42], [0.52, 0]], 0.32, [0, 0, 0], { glow: 0.92 });
+            kit.slab('ember', [[-0.37, 0], [-0.1, 0.22], [-0.24, 0.81], [0, 0.96], [0.06, 0.64], [0, 0.34], [0.26, 0]], 0.03, [0, -0.02, 0], { glow: 1 });
+          });
+          kit.ball('ember', [wide * 0.72, 0.09, wide], [x, 0.35, z], { detail: 0, glow: 0.88 });
+          kit.ball('honey', [wide * 0.42, 0.06, wide * 0.64], [x * 0.89, 0.35, z + wide * 0.74], { detail: 0, glow: 0.87 });
         }
-        kit.smoke('smoke', [0.5, 0.5, -1.2], { size: 0.5, height: 4.4, count: 5, speed: 0.07 });
-        kit.smoke('ember', [-0.5, 0.35, -0.9], { size: 0.09, height: 2, count: 6, speed: 0.2, glow: 1 });
-        kit.light('lava', 7.4, [0, 0.8, -0.3], { strength: 0.85, day: 0.16, flicker: 0.05 });
-        kit.light('lava', 3, [-0.3, 1.5, -1.9], { strength: 0.7, halo: 5, day: 0.1, flicker: 0.05 });
+        kit.smoke('smoke', [1.6, 0.5, -1.2], { size: 0.36, height: 3.8, count: 5, speed: 0.07 });
+        kit.smoke('ember', [-1.7, 0.35, -0.5], { size: 0.075, height: 3.4, count: 8, speed: 0.13, glow: 1 });
+        kit.light('lava', 6.4, [0.96, 0.68, -0.3], { strength: 0.8, day: 0.16, flicker: 0.05 });
+        kit.light('lava', 4, [-1.72, 1.1, -0.6], { strength: 0.82, halo: 3.6, day: 0.16, flicker: 0.05 });
         // The ledge, and who it belongs to.
         kit.slab('stone', [[-1.1, 1.95], [0.1, 2.4], [1.5, 2.15], [2.15, 1.2], [1.7, 0.1], [0.6, -0.45], [-0.7, -0.3], [-1.3, 0.7]], 0.62, [0, 0, 0], { round: 0.09, shade: 1.12 });
-        kit.group({ at: [0.1, 0.62, 0.62], turn: -0.62, scale: 1.45 }, () => {
+        kit.shade([2.85, 1.82], [0.14, 0.63, 0.61], 0.55);
+        kit.group({ at: [0.16, 0.62, 0.64], turn: -0.68, scale: 1.58 }, () => {
           rexBody(kit);
           kit.moving({ at: REX_NECK }, head => rexHead(head, () => {
             head.moving({ at: [0, 0.08, 0.2] }, jaw => jaw.group({ at: [0, -0.08, -0.2] }, () => rexJaw(jaw)), (jaw, t) => {
@@ -250,14 +281,18 @@ export default {
       for (let i = 0; i < 6; i++) kit.post(i % 2 ? 'rock' : 'stone', [0.24, 1.3], [-2.6 + (i % 3) * 0.44 + (i > 2 ? 0.22 : 0), i > 2 ? 0.58 : 0.2, 1.95], { tilt: TURN, shade: 0.94 + i * 0.03 });
     },
 
-    hall(kit, { level, busy, state }) {
-      const kind = kit.pick([0, 1, 2]);
-      if (state === 'planning') return solid(kit, plans[kind]);
-      kit.shade([5.2, 5.2], [0.2, 0.05, 0.2], 0.45);
-      halls[kind](kit, level, busy);
-      if (!busy) return;
-      kit.light('light', 4.6, [0.6, 1, 2.6], { strength: 0.85, day: 0 });
-      kit.light('light', 4.2, [2.7, 1, 0], { strength: 0.75, day: 0 });
+    hall(kit, place) {
+      // The ground seed belongs to the map, the hall seed to the run. Pick the
+      // whole layout here, in the same order for a plan and all five levels.
+      const family = kit.pick([0, 1, 2]);
+      const surface = kit.pick(['meadow', 'sand', 'cinder', 'ash']);
+      const kind = family + kit.pick([0, 3, 6]);
+      const side = kit.pick([-1, 1]);
+      const offset = side * kit.random(0.12, 0.39);
+      const turn = (kind < 3 ? 0 : FRONT) + kit.random(-0.31, 0.31);
+      const height = kit.random(0.91, 1.09);
+      if (place.state !== 'planning') kit.group({ at: [0.8, 0, 0.8], turn: FRONT }, () => yard(kit, surface, side));
+      kit.group({ at: [-offset, 0, offset], turn, scale: [1, height, 1] }, () => drawHall(kit, place, kind));
     },
 
     // A long-neck lifts the heavy things. It is as tall as the hall needs.
@@ -412,10 +447,11 @@ export default {
       kit.light('failed', 3.8, [1.8, 0.7, 2], { strength: 0.8, day: 0.08 });
     },
 
-    home(kit, { index, awake }) {
+    home(kit, { awake }) {
       kit.shade([1.7, 1.7], [0, 0.05, 0], 0.34);
       const glow = awake ? 'light' : false;
-      if (index % 3 === 0) {
+      const kind = kit.pick(['egg', 'hide', 'hut']);
+      if (kind === 'egg') {
         // An egg in a nest, for the youngest.
         kit.spun('crop', [[0.42, 0], [0.7, 0.2], [0.56, 0.26], [0, 0.16]], [0, 0, 0], { sides: 9 });
         kit.group({ at: [0, 0.1, 0] }, () => {
@@ -425,7 +461,7 @@ export default {
         });
         kit.box('beam', [0.32, 0.42, 0.1], [0, 0.18, 0.44]);
         kit.box('door', [0.22, 0.34, 0.12], [0, 0.18, 0.46], { lit: glow });
-      } else if (index % 3 === 1) {
+      } else if (kind === 'hide') {
         // Hide over a few ribs.
         kit.post('crew', [0.62, 1.05], [0, 0, -0.62], { tilt: TURN, sides: 12 });
         for (const z of [-0.64, -0.14, 0.38]) kit.post('ivory', [0.665, 0.09], [0, 0, z], { tilt: TURN, sides: 12 });

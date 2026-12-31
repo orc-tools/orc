@@ -5,21 +5,23 @@ import { reflectRunChange } from './panel-navigation.js';
 const contributions = new Map();
 let mounted = null;
 
-const changed = () => window.dispatchEvent(new Event('orc-main-tabs-changed'));
+// Draws the open run again if a tab was added or removed, and only the badges
+// when those are all that changed.
+export const mainTabsChanged = () => window.dispatchEvent(new Event('orc-main-tabs-changed'));
 
-export function registerMainTab(plugin, { id, label, icon, when, opens, mount }, signal) {
+export function registerMainTab(plugin, { id, label, icon, badge, when, opens, mount }, signal) {
   if (signal?.aborted) return;
   const key = `__${plugin}-${id}__`;
   if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(id) || contributions.has(key)
       || typeof label !== 'string' || !label.trim() || typeof mount !== 'function'
-      || [when, opens].some(check => check != null && typeof check !== 'function')) throw new Error('Invalid or duplicate main tab');
-  contributions.set(key, { key, label, icon, when, opens, mount });
+      || [badge, when, opens].some(check => check != null && typeof check !== 'function')) throw new Error('Invalid or duplicate main tab');
+  contributions.set(key, { key, label, icon, badge, when, opens, mount });
   signal?.addEventListener('abort', () => {
     if (mounted?.key === key) unmountMainTab();
     contributions.delete(key);
-    changed();
+    mainTabsChanged();
   }, { once: true });
-  changed();
+  mainTabsChanged();
 }
 
 function available(tab, run) {
@@ -27,8 +29,15 @@ function available(tab, run) {
   catch (error) { console.warn('Could not check main tab', tab.key, error); return false; }
 }
 
+// A tab's `badge(run)` gives `{ count, says }`, a number after its name and that
+// number in words, or null for none.
+function badgeOf(tab, run) {
+  try { return tab.badge?.(run) || null; }
+  catch (error) { console.warn('Could not read main tab badge', tab.key, error); return null; }
+}
+
 export const mainTabsFor = run => [...contributions.values()].filter(tab => available(tab, run))
-  .map(({ key, label, icon }) => ({ key, label, icon, plugin: true }));
+  .map(tab => ({ key: tab.key, label: tab.label, icon: tab.icon, badge: badgeOf(tab, run), plugin: true }));
 
 // The tab a run opens on in place of Chat or its plan, for a package that
 // says one of its runs does.
@@ -79,12 +88,15 @@ export function updateMainTab(run, key) {
   return true;
 }
 
-// `open` gives the run on screen and the tabs drawn for it.
-export function watchMainTabs(open) {
+// `open` gives the run on screen and the tabs drawn for it, and `paintBadges`
+// takes those tabs with their new badges.
+export function watchMainTabs(open, paintBadges) {
   window.addEventListener('orc-main-tabs-changed', () => {
     const { run, tabs } = open() || {};
     if (!run) return;
-    const drawn = tabs.filter(tab => tab.plugin).map(tab => tab.key);
-    if (String(drawn) !== String(mainTabsFor(run).map(tab => tab.key))) reflectRunChange(run.id);
+    const now = mainTabsFor(run);
+    const keys = list => list.map(tab => tab.key).join();
+    if (keys(tabs.filter(tab => tab.plugin)) !== keys(now)) reflectRunChange(run.id);
+    else paintBadges(tabs.map(tab => now.find(({ key }) => key === tab.key) || tab));
   });
 }

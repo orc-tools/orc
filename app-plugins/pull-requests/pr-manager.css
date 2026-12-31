@@ -323,8 +323,23 @@ label.prs-linked-title { cursor: var(--orc-cursor-pointer, pointer); }
 .prs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 12.5px; }
 .prs-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .prs-when { margin-left: auto; font-size: 11.5px; color: var(--muted-strong); white-space: nowrap; }
-.prs-more { margin-top: 8px; font-size: 12.5px; }
-.prs-more::part(summary) { color: var(--accent-text); font-size: 12px; margin-bottom: 7px; }
+.prs-checks { gap: 6px; }
+.prs-checks li { align-items: flex-start; line-height: 1.45; }
+.prs-checks .prs-icon { flex: none; margin-top: 2px; color: var(--prs-tone); }
+.prs-check-name { flex: 1; min-width: 0; }
+.prs-check-name a { color: var(--text); text-decoration: none; }
+.prs-check-name a:hover { color: var(--accent-text); text-decoration: underline; }
+.prs-check-times, .prs-check-state { color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.prs-check-state { flex: none; font-size: 11.5px; line-height: 1.6; }
+.prs-checks > [data-tone="fail"] .prs-check-state { color: var(--red-text); font-weight: 600; }
+.prs-check-fold { font-size: 12.5px; }
+.prs-checks + .prs-check-fold, .prs-check-fold + .prs-check-fold { margin-top: 8px; }
+.prs-check-fold::part(summary) { width: 100%; color: var(--text); }
+.prs-check-fold [slot="summary"] { display: inline-flex; align-items: center; gap: 6px; }
+.prs-check-fold [slot="summary"] .prs-icon { color: var(--prs-tone); }
+.prs-check-fold .prs-checks { padding: 8px 0 4px 16px; }
+/* The fold's own words say how these ended. */
+.prs-check-fold .prs-check-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .prs-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin: 0 0 10px; font-size: 12.5px; align-items: baseline; }
 .prs-facts dt { color: var(--muted-strong); }
 .prs-facts dd { margin: 0; overflow-wrap: anywhere; }

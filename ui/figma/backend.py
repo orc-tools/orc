@@ -1,6 +1,6 @@
-"""Orc's Figma, the server half: what Chat's Figma card and a run's Design tab
-show, Connect Figma, and the Figma check's measurements under
-Checks.
+"""Orc's Figma, the server half: what a run's Design tab shows and the
+number on it, Chat's sign-in line, Connect Figma, and the Figma check's
+measurements under Checks.
 
 Orc does not read a run's frames: the run's agent does, with Figma's MCP server,
 and keeps what it read with ``orc-figma`` (``figma_design.py``). This only reads
@@ -42,9 +42,10 @@ class Service:
         return bool(self.context.get("is_preview", lambda: False)() or self.context.get("is_demo", lambda: False)())
 
     def card(self, run_id):
-        """GET /api/figma/runs/<id>: Chat's Figma card. ``signIn`` is set while
-        the run waits for Figma, which it does only when its agent said so: a
-        login that was never connected holds nothing up."""
+        """GET /api/figma/runs/<id>: the number on the Design tab and Chat's
+        sign-in line. ``signIn`` is set while the run waits for Figma, which it
+        does only when its agent said so: a login that was never connected
+        holds nothing up."""
         run_dir, meta = self._run(run_id)
         if run_dir is None:
             return None
@@ -61,8 +62,6 @@ class Service:
             data["signIn"] = {**{key: said.get(key) for key in ("reason", "at")}, **state}
         else:
             data["signIn"] = None
-            state = self.logins.state(agent, account, meta.get("repoPath"))
-        data["connected"] = state["state"] in ("connected", "lapsed", "unknown")
         return data
 
     def design(self, run_id):

@@ -36,10 +36,11 @@ orc-vault propose --vault <id> --file <note.md> --text '<markdown>' --reason '<w
 - Write the entry so it stands alone: in the user's voice, dated
   (YYYY-MM-DD) when that matters, short, with links.
 - Leave out `--run-dir` outside an Orc run.
-- The entry waits for the user's approval on the vault's screen in Orc. Tell
+- The entry waits for the user's approval on the vault's Notes tab in Orc. Tell
   them it is waiting, with the link the command prints. Once approved it is
   added to the note, and the vault's page takes it up on its own.
 
 Never write, move or delete files under `~/.orc/vaults` yourself, including
 a vault's page, and never propose changes to a `SOUL.md`. The user changes a
-vault by talking to its page in Orc.
+vault in its chat in Orc. When they ask you to change its page or its board,
+use the project-pages skill.

@@ -53,8 +53,8 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     return data;
   }
 
-  function note(text, retry = false) {
-    return `<div class="run-diff-note" role="status"><p>${esc(text)}</p>` +
+  function note(text, { retry = false, waiting = false } = {}) {
+    return `<div class="run-diff-note" role="status"><p${waiting ? ' class="is-waiting"' : ''}>${esc(text)}</p>` +
       (retry ? '<button type="button" data-files-retry>Try again</button>' : '') + '</div>';
   }
 
@@ -82,7 +82,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     let data;
     try { data = await listing(id, state, path); } catch (error) {
       if (seq !== paintSeq) return;
-      if (!path) { body.innerHTML = note(`Couldn't list this run's files: ${error.message}`, true); return; }
+      if (!path) { body.innerHTML = note(`Couldn't list this run's files: ${error.message}`, { retry: true }); return; }
       list.innerHTML = `<li class="files-error" style="--files-depth:${depth}">${esc(error.message)}</li>`;
       return;
     }
@@ -104,7 +104,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     const list = document.createElement('ul');
     list.className = 'files-tree';
     list.setAttribute('aria-label', 'Files');
-    if (!state.listings.has('')) body.innerHTML = note('Loading files…');
+    if (!state.listings.has('')) body.innerHTML = note('Loading files…', { waiting: true });
     await paintDirectory(id, state, '', list, 0, seq);
     if (seq !== paintSeq || body.querySelector('[data-files-retry]')) return;
     body.replaceChildren(list);
@@ -116,7 +116,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     crumb.textContent = state.root;
     let data;
     try { data = await fetchJson(apiUrl(id, 'files', { q: state.query })); } catch (error) {
-      if (seq === paintSeq) body.innerHTML = note(`Couldn't search this run's files: ${error.message}`, true);
+      if (seq === paintSeq) body.innerHTML = note(`Couldn't search this run's files: ${error.message}`, { retry: true });
       return;
     }
     if (seq !== paintSeq) return;
@@ -139,10 +139,10 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     const seq = ++paintSeq;
     const path = state.file;
     showFilePath(path);
-    body.innerHTML = note('Loading file…');
+    body.innerHTML = note('Loading file…', { waiting: true });
     let data;
     try { data = await fetchJson(apiUrl(id, 'file', { path })); } catch (error) {
-      if (seq === paintSeq) body.innerHTML = note(`Couldn't open ${path}: ${error.message}`, true);
+      if (seq === paintSeq) body.innerHTML = note(`Couldn't open ${path}: ${error.message}`, { retry: true });
       return;
     }
     if (seq !== paintSeq) return;
@@ -156,7 +156,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
     setOpenDisabled(!!data.outside);
     paintRemote(id, state, data.outside ? null : data.path);
     if (data.image) {
-      body.innerHTML = note('Loading image…');
+      body.innerHTML = note('Loading image…', { waiting: true });
       const image = new Image();
       image.alt = data.path;
       image.className = 'file-image';
@@ -169,7 +169,7 @@ export function mountBrowser({ signal, actions, execute, stylesReady }) {
         body.scrollTop = 0;
       };
       image.onerror = () => {
-        if (seq === paintSeq) body.innerHTML = note(`Couldn't preview ${data.path}. The image may be damaged or unsupported by this browser.`, true);
+        if (seq === paintSeq) body.innerHTML = note(`Couldn't preview ${data.path}. The image may be damaged or unsupported by this browser.`, { retry: true });
       };
       image.src = data.image;
       return;

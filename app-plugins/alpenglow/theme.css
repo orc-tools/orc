@@ -88,7 +88,7 @@
    space the computer name and sidebar button leave for the heading. */
 :root[data-alpenglow] #sidebar-runs-heading {
   font: 600 20px/1.15 var(--alpenglow-display); letter-spacing: -.02em;
-  flex: 1 0 2.6em; container-type: inline-size; white-space: nowrap;
+  min-width: 2.6em; flex: 1 0 auto; container-type: inline-size; white-space: nowrap;
 }
 @container (min-width: 76px) {
   :root[data-alpenglow] #sidebar-runs-heading::after {
@@ -202,6 +202,54 @@
 }
 .alpenglow-aboard .alpenglow-landscape { transform: scale(1.065); }
 .alpenglow-aboard .alpenglow-viaduct { transform: translateY(30vh) scale(1.18); opacity: 0; }
+
+/* The skyline moves the selected station lower. Where the corner ticket
+   would reach its label, dock it below the map as on a phone. */
+@media (min-width: 601px) {
+  :root[data-alpenglow] [data-part="factory-stage"] {
+    container-type: inline-size; display: flex; flex-direction: column;
+  }
+  @container (max-width: 880px) {
+    :root[data-alpenglow] [data-part="factory-stage"] > .townlet {
+      position: relative; order: -1; flex: 1; min-height: 0;
+    }
+    :root[data-alpenglow] [data-part="factory-stage"] > .factory-ticket {
+      position: static; flex: none; width: auto; max-height: 50%;
+      border: 0; border-radius: 0; box-shadow: none; background: var(--panel);
+    }
+  }
+}
+/* The sun or moon reserves the sky above the map. When an open ticket
+   leaves little height, give it all back to the camera. */
+:root[data-alpenglow] [data-part="factory-stage"] .townlet {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+:root[data-alpenglow] [data-part="factory-stage"] .townlet::before,
+:root[data-alpenglow] [data-part="factory-stage"] .townlet::after {
+  content: ""; z-index: 1; pointer-events: none;
+  --alpenglow-horizon: 27cqh;
+}
+@container (max-height: 320px) {
+  :root[data-alpenglow] [data-part="factory-stage"] .townlet::before,
+  :root[data-alpenglow] [data-part="factory-stage"] .townlet::after { --alpenglow-horizon: 0px; }
+}
+/* Slice Home's 1536 × 1024 print along the waterline and either side
+   of the valley. Let the valley widen, not the peak or the village.
+   The shoreline at 60% lands exactly on the top of the canvas. */
+:root[data-alpenglow] [data-part="factory-stage"] .townlet::before {
+  position: absolute; inset: calc(var(--alpenglow-horizon) * -.44) 0 auto;
+  height: calc(var(--alpenglow-horizon) * 2.4);
+  border-image: var(--alpenglow-print) 826 570 0 492 fill / 60% min(37%, 31cqh) 0 min(32%, 27cqh);
+  --alpenglow-shore: linear-gradient(black 63%, transparent 74%),
+    radial-gradient(ellipse 31% 40% at 90% 60%, #000b, transparent);
+  -webkit-mask-image: var(--alpenglow-shore);
+  mask-image: var(--alpenglow-shore);
+}
+:root[data-alpenglow] [data-part="factory-stage"] .townlet::after {
+  grid-area: 1 / 1; height: var(--alpenglow-horizon);
+  background: var(--alpenglow-orb) 81% 16% / min(8cqw, 7cqh) auto no-repeat;
+}
+
 :root[data-alpenglow] .nc-startbar { max-width: clamp(620px, 76%, 820px); }
 :root[data-alpenglow] .nc-title {
   font: 600 clamp(26px, 2.52vw, 40px)/1.18 var(--alpenglow-display);

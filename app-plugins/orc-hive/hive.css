@@ -1,0 +1,35 @@
+/* Hive: the town fills whatever it is in. Townlet draws it and its board in the
+   colours of the world; these are the few things that Orc puts around it. */
+#orc-hive-view { flex: 1; min-width: 0; min-height: 0; }
+.hive {
+  --townlet-font: var(--orc-font-sans);
+  --townlet-digits: var(--orc-font-mono);
+  position: relative; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+}
+.hive-tools {
+  position: absolute; z-index: 2; top: 12px; left: 12px; right: 12px; pointer-events: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.hive-tools > orc-select, .hive-split { pointer-events: auto; }
+/* The top 28 points of a standalone window belong to its drag strip. */
+main.hive .hive-tools { top: 40px; }
+.hive-tools orc-select { max-width: min(240px, 100%); }
+.hive-tools orc-select[hidden] { display: none; }
+.hive-tools orc-select::part(trigger) { min-height: 30px; border-radius: 8px; color: var(--heading); }
+.hive-split::part(button) { border: 1px solid var(--border); background: var(--panel); color: var(--heading); }
+.hive-split:hover::part(button) { background: var(--orc-button-hover); }
+.hive-tools > .hive-notice {
+  margin: 0 auto; padding: 6px 12px; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text);
+  font: 13px/1.5 var(--orc-font-sans);
+}
+
+.hive-arrival {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none; background: var(--bg);
+  grid-template-columns: 100%; min-height: 0; gap: 0; font-family: var(--orc-font-sans);
+}
+.hive-island {
+  width: min(100%, 76vh, 410px); aspect-ratio: 1.45;
+  -webkit-mask-image: radial-gradient(closest-side, black 60%, transparent);
+  mask-image: radial-gradient(closest-side, black 60%, transparent);
+}

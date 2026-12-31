@@ -28,6 +28,8 @@ func orcPageURL(_ value: String) -> URL? {
 func orcHome(of page: URL) -> URL {
     var home = URLComponents(url: page, resolvingAgainstBaseURL: false)
     home?.fragment = nil
+    // A page can keep its used ticket in its address, and is still the same Orc.
+    home?.query = nil
     return home?.url ?? page
 }
 
@@ -325,12 +327,12 @@ extension AppDelegate {
         openWindow(at: currentWindow.home, asTab: true)
     }
 
-    /// ⌘`: Orc's windows in the order they opened, tabs included, then the QA ones and the plugins'.
+    /// ⌘`: Orc's windows in the order they opened, tabs included, then the QA ones, their pop-ups and the plugins'.
     @objc func focusNextWindow(_ sender: Any?) {
         let orc = orcWindows.sorted { $0.number < $1.number }.filter(\.isOpen).map(\.window)
         let qa = qaWindows.values.sorted { $0.runId < $1.runId }.map(\.window)
         let plugins = pluginWindows.sorted { $0.key < $1.key }.map(\.value.window)
-        let others = (qa + plugins).filter { $0.isVisible && !$0.isMiniaturized }
+        let others = (qa + qaPopups.map(\.window) + plugins).filter { $0.isVisible && !$0.isMiniaturized }
         windowAfter(NSApp.keyWindow, in: orc + others)?.makeKeyAndOrderFront(nil)
     }
 

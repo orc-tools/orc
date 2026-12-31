@@ -31,6 +31,7 @@ NON_BUILD_ROUTES = frozenset({
     "evals",
     "meeting-prep",
     "qa",
+    "project-chat",
     "orchestration-worker",
 })
 

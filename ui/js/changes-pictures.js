@@ -1,12 +1,11 @@
 // Present media comparisons in the reading copy. The editor, clipboard,
 // mixed-content tables and the Markdown that goes to GitHub keep the original.
-import { esc, toast } from './core.js';
+import { esc } from './core.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { comparisonKey as pathOf, comparisonMedia, videoLink } from './changes-media.js';
 import { videoComparison } from './changes-video.js';
 import { foldPictures, isPictureHeading, openRowOf } from './changes-sections.js';
 import { longPage, openPairs, pairsChanged, tableScreens, WIDE_RATIO } from './picture-pairs.js';
-import { openQaWindow, reserveQaWindow } from './qa-launch.js';
 import { runTitle } from './ship-offer.js';
 
 function comparisons(table) {
@@ -30,37 +29,6 @@ function comparisons(table) {
     }
   }
   return tableScreens(table, null, { videoLinks: true }).screens;
-}
-
-function tryBoth(section, runId, token) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.tabIndex = 0;
-  button.innerHTML = `Try both<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>`;
-  section.querySelector('.changes-head').append(button);
-  button.addEventListener('click', async event => {
-    event.stopPropagation();
-    if (button.hasAttribute('aria-busy')) return;
-    button.focus({ preventScroll: true });
-    const reserved = reserveQaWindow();
-    button.setAttribute('aria-busy', 'true');
-    try {
-      const response = await fetch('/runs/' + encodeURIComponent(runId) + '/qa', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'open-takeover', id: token }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.runId || result.id !== token) throw new Error();
-      if (!section.isConnected) return reserved?.close();
-      await openQaWindow(result.runId, reserved, token, 'takeover');
-    } catch {
-      reserved?.close();
-      toast('Couldn’t open this recording. Compare again in QA.');
-    } finally {
-      button.removeAttribute('aria-busy');
-    }
-  });
 }
 
 export const pictureCaption = (screen, side) => {
@@ -298,21 +266,6 @@ export function changesPictures(run, content, { manifest = true, sessions = new 
       if (seen.has(pathOf(screen.after)) || (after && seen.has(pathOf(after.url)))) continue;
       group ??= insertGallery(opened);
       add(group, screen);
-    }
-    // Attach QA actions to the existing Markdown pairs, even when the
-    // evidence refers to them with a different cache-busting query.
-    const takeovers = evidence?.filter(item => item.takeover && item.before && item.after);
-    if (takeovers?.length) {
-      for (const [node, entry] of pictures) {
-        if (entry.takeover) continue;
-        const { screen } = entry;
-        const linked = screen.before && takeovers.find(item => item.name === screen.name
-          && pathOf(item.after) === pathOf(screen.after) && pathOf(item.before) === pathOf(screen.before));
-        if (linked) {
-          entry.takeover = linked.takeover;
-          tryBoth(node, run.id, entry.takeover);
-        }
-      }
     }
     index();
   }

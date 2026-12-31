@@ -97,6 +97,8 @@ def store(root):
             completion TEXT DEFAULT '', observed TEXT DEFAULT '',
             issued INTEGER DEFAULT 0, received INTEGER DEFAULT 0, predecessor TEXT, recheck INTEGER DEFAULT 0)""")
         db.execute("CREATE INDEX IF NOT EXISTS watches_due ON watches(state, due)")
+        db.execute("""CREATE TABLE IF NOT EXISTS wakeups (
+            watch TEXT PRIMARY KEY REFERENCES watches(id) ON DELETE CASCADE)""")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
             watch TEXT REFERENCES watches(id) ON DELETE CASCADE,
             seq INTEGER, stage TEXT, completion TEXT, PRIMARY KEY(watch, seq))""")
@@ -109,6 +111,18 @@ def store(root):
                 DELETE FROM tells WHERE watch=NEW.id;
             END""")
         yield db
+
+
+def wakes_chat(root, note):
+    """Only the watching computer opts in. Check at delivery so unwatch also
+    silences a milestone still in the inbox. Free-form tells have no sequence."""
+    token, _, seq = (note.get("eventId") or "").partition(":")
+    if not seq.isdecimal():
+        return False
+    with store(root) as db:
+        row = db.execute("""SELECT peer, subject FROM watches JOIN wakeups ON watch=id
+            WHERE id=? AND watcher=? AND side!='sender'""", (token, note["toRunId"])).fetchone()
+        return bool(row and address(row["peer"], row["subject"]) == note["fromRunId"])
 
 
 def forget(root, peer):
@@ -146,7 +160,8 @@ def listing(root, run, *, opened=False, warnings=None):
         receiving = row["side"] != "sender"
         other = address(row["peer"], row["subject"] if receiving else row["watcher"])
         if opened:
-            if row["opened"]:
+            # A run opened here is read from its own metadata.
+            if row["opened"] and row["peer"]:
                 stage = row["state"] if row["state"] in ("stopping", "stopped") else row["stage"] or row["state"]
                 result[other] = {"runId": other, "kind": row["opened"], "title": "", "stage": stage}
         elif row["state"] in ("active", "pending"):
@@ -212,7 +227,7 @@ class Service:
                    (token, watcher, subject, peer, side, key, opened, state, previous, predecessor))
         return token
 
-    def watch(self, watcher, target, *, opened="", project=None):
+    def watch(self, watcher, target, *, opened="", project=None, wake=False):
         computer, subject = split_address(target)
         owner = self.local_run(watcher)
         if owner.get("status") == "cancelled":
@@ -230,12 +245,17 @@ class Service:
         else:
             meta = self.local_run(subject)
             stage = self._stage(meta)
-            if watcher == subject or self._project(subject, meta) != project:
+            # A run may open work in any project, and still hears how it goes.
+            if watcher == subject or (not opened and self._project(subject, meta) != project):
                 raise ValueError("Choose another run in the same project.")
         with store(self.root) as db:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute("""SELECT * FROM watches WHERE watcher=? AND subject=? AND peer=?
                 AND side!='sender' ORDER BY rowid DESC LIMIT 1""", (watcher, subject, peer)).fetchone()
+            if wake and prior and prior["state"] in ("active", "pending"):
+                # A pending recheck can still reuse the original subscription.
+                db.execute("""INSERT OR IGNORE INTO wakeups SELECT id FROM watches
+                    WHERE id IN (?, ?) AND state IN ('active','pending')""", (prior["id"], prior["predecessor"]))
             if prior and peer and prior["state"] in ("pending", "active"):
                 # A registration reply can be lost while the other Orc is already
                 # collecting events. Resolve that registration before checking again.
@@ -245,6 +265,8 @@ class Service:
             if prior and not computer and self._covers(db, prior, stage, finished):
                 return prior["stage"] or prior["state"]
             token = self._subscribe(db, watcher, subject, peer, key, opened, prior)
+            if wake:
+                db.execute("INSERT INTO wakeups VALUES (?)", (token,))
             if not peer:
                 self._observe(db, token, stage, finished)
         return "pending" if peer else "active"
@@ -252,11 +274,13 @@ class Service:
     def command(self, data):
         run, target, action = data.get("runId"), data.get("to"), data.get("action")
         if action == "watch":
-            return {"state": self.watch(run, target)}
+            return {"state": self.watch(run, target, wake=data.get("wake") is True)}
         computer, other = split_address(target)
         meta = self.local_run(run)
         with store(self.root) as db:
             if action == "unwatch":
+                db.execute("""DELETE FROM wakeups WHERE watch IN (SELECT id FROM watches
+                    WHERE watcher=? AND subject=? AND substr(peer,1,16)=? AND side!='sender')""", (run, other, computer))
                 db.execute("""UPDATE watches SET state=CASE WHEN state='done' THEN state
                     WHEN peer='' THEN 'stopped' ELSE 'stopping' END, recheck=0, due=0
                     WHERE watcher=? AND subject=? AND substr(peer,1,16)=? AND side!='sender'
@@ -391,7 +415,10 @@ class Service:
             if row["side"] == "sender":
                 sender, target = target, sender
             message = data.get("message")
-            if (self.local_run(target).get("status") in run_lifecycle.SETTLED or not isinstance(message, str)
+            status = self.local_run(target).get("status")
+            # A run hears from the runs it opened after it has finished.
+            hears = row["side"] == "receiver" and row["opened"] and status != "cancelled"
+            if (status in run_lifecycle.SETTLED and not hears or not isinstance(message, str)
                     or not re.fullmatch("[a-f0-9]{32}", message)):
                 raise ValueError("The run cannot take this note.")
             note = run_notes.watch_note(self.root, address(peer, sender), target, data.get("text"), token + message)
@@ -413,7 +440,8 @@ class Service:
         if stage != "building":
             sender = address(row["peer"], row["subject"])
             text = READY.get(stage) or ENDED[stage]
-            run_notes.watch_note(self.root, sender, row["watcher"], text, f"{row['id']}:{seq}")
+            run_notes.watch_note(self.root, sender, row["watcher"], text, f"{row['id']}:{seq}",
+                                 opened=bool(row["opened"]))
         self._record(db, row, seq, stage, finished)
 
     @staticmethod
@@ -503,8 +531,9 @@ class Service:
             if db.execute(rechecks).fetchone():
                 db.execute("BEGIN IMMEDIATE")
                 for prior in db.execute(rechecks).fetchall():
-                    self._subscribe(db, prior["watcher"], prior["subject"], prior["peer"],
-                                    prior["project"], prior["opened"], prior)
+                    token = self._subscribe(db, prior["watcher"], prior["subject"], prior["peer"],
+                                            prior["project"], prior["opened"], prior)
+                    db.execute("INSERT INTO wakeups SELECT ? FROM wakeups WHERE watch=?", (token, prior["id"]))
             rows = db.execute("""SELECT * FROM watches WHERE state IN ('active','pending','stopping')
                 AND (due<=? OR state='active')""", (now,)).fetchall()
             for row in rows:

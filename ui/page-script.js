@@ -78,7 +78,8 @@
   // A page that holds its own box talks to Orc through window.orcPage:
   // ask(text) builds as Orc's box would, straight after a click or key of the
   // user's in the page, or waits to build next while one runs, and resolves
-  // with whether Orc took it; stop() ends a build; onState(fn) hears whether it is
+  // with whether Orc took it; unqueue(id) takes one of a vault's waiting
+  // messages back and answers as ask does; stop() ends a build; onState(fn) hears whether it is
   // building and the conversation so far, at once and after each change.
   // Only Orc, the window at the top, is heard.
   //
@@ -104,36 +105,52 @@
   // so when Orc turns an ask down the words go back in the box they came from
   // if it is still empty. That box is the one the user last typed in.
   var typedIn = null;
+  // How much of the page's foot Orc's chat lies over. A page that scrolls gets
+  // that much more to scroll, so its last lines come out from under the chat;
+  // one that fits is left as it is.
+  var covered = 0;
+  var makeRoom = function () {
+    var at = scrollY;
+    root.style.removeProperty('padding-bottom');
+    if (covered && root.scrollHeight > innerHeight) root.style.setProperty('padding-bottom', covered + 'px');
+    // Measured without the room, a page at its end was moved up.
+    if (scrollY !== at) scrollTo({ top: at, behavior: 'instant' });
+  };
+  addEventListener('load', function () {
+    makeRoom();
+    // A page often draws its rows once it has heard from Orc.
+    if (window.ResizeObserver && document.body) new ResizeObserver(makeRoom).observe(document.body);
+  });
+  addEventListener('resize', makeRoom);
   document.addEventListener('input', function (e) {
     var box = e.target;
     if (box && (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT')) typedIn = box;
   }, true);
   var waiting = {};
   var asks = 0;
+  // Sends `message` with an id of its own and resolves with Orc's answer to it.
+  var sayAndHear = function (message) {
+    return new Promise(function (resolve) {
+      message.orcPageAskId = ++asks;
+      waiting[asks] = resolve;
+      say(message);
+    });
+  };
   window.orcPage = {
     // Resolves with {ok: true} once Orc takes the ask, or {ok: false, error}.
     ask: function (text) {
-      var id = ++asks;
       var box = typedIn;
       var typed = box ? box.value : '';
-      return new Promise(function (resolve) {
-        waiting[id] = function (answer) {
-          if (!answer.ok && box && typed && !box.value) {
-            box.value = typed;
-            box.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          resolve(answer);
-        };
-        say({ orcPageAsk: String(text == null ? '' : text), orcPageAskId: id });
+      return sayAndHear({ orcPageAsk: String(text == null ? '' : text) }).then(function (answer) {
+        if (!answer.ok && box && typed && !box.value) {
+          box.value = typed;
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return answer;
       });
     },
-    compose: function (item) {
-      var id = ++asks;
-      return new Promise(function (resolve) {
-        waiting[id] = resolve;
-        say({ orcPageCompose: String(item == null ? '' : item), orcPageAskId: id });
-      });
-    },
+    compose: function (item) { return sayAndHear({ orcPageCompose: String(item == null ? '' : item) }); },
+    unqueue: function (id) { return sayAndHear({ orcPageUnqueue: String(id == null ? '' : id) }); },
     get live() { return live; },
     onLive: function (fn) {
       if (typeof fn !== 'function') return;
@@ -174,6 +191,12 @@
       if (JSON.stringify(data.orcPageLive) === JSON.stringify(live)) return;
       live = data.orcPageLive;
       for (var k = 0; k < hearLive.length; k++) try { hearLive[k](live); } catch (x) {}
+      return;
+    }
+    if (typeof data.orcPageCovered === 'number') {
+      if (data.orcPageCovered === covered) return;
+      covered = data.orcPageCovered;
+      makeRoom();
       return;
     }
     if (!data.orcPageState) return;

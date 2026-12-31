@@ -6,7 +6,7 @@ import VideoToolbox
 // One independent, video-only history per opted-in executable. No writer or
 // feedback session exists until the user asks for a particular window's replay.
 struct ReplayBuffer {
-    static let fps = 20
+    static let fps = 60
     static let lengths = [15, 30, 60, 120, 300]
     let seconds: Int
     private struct Group {
@@ -36,7 +36,7 @@ struct ReplayBuffer {
     // arbitrarily old still or a clip whose first frames can't be decoded.
     mutating func trim(at time: TimeInterval) {
         while let first = groups.first, time - first.start >= Double(seconds)
-                || count > seconds * Self.fps || bytes > seconds * 512 * 1024 {
+                || count > seconds * Self.fps || bytes > seconds * 2 * 1024 * 1024 {
             count -= first.samples.count
             bytes -= first.bytes
             groups.removeFirst()
@@ -118,10 +118,24 @@ final class ReplayEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: ReplayBuffer.fps,
             kVTCompressionPropertyKey_ExpectedFrameRate: ReplayBuffer.fps,
-            kVTCompressionPropertyKey_AverageBitRate: 3_000_000,
+            kVTCompressionPropertyKey_AverageBitRate: 12_000_000,
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_Main_AutoLevel,
         ]
         guard VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary) == noErr else { throw failed }
+    }
+
+    static func configuration(for size: CGSize) -> SCStreamConfiguration {
+        let scale = min(2, 1920 / max(1, size.width), 1080 / max(1, size.height))
+        let config = SCStreamConfiguration()
+        config.width = max(2, Int(size.width * scale / 2) * 2)
+        config.height = max(2, Int(size.height * scale / 2) * 2)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(ReplayBuffer.fps))
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.showsCursor = true
+        config.capturesAudio = false
+        config.queueDepth = 4
+        if #available(macOS 14.0, *) { config.scalesToFit = true; config.ignoreShadowsSingleWindow = true }
+        return config
     }
 
     // ScreenCaptureKit can go idle on a still window. Sample the latest
@@ -137,7 +151,7 @@ final class ReplayEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         source.setEventHandler { [weak self] in
             if let self, let image = self.latest { self.encode(image) }
         }
-        source.schedule(deadline: .now(), repeating: .milliseconds(1000 / ReplayBuffer.fps))
+        source.schedule(deadline: .now(), repeating: 1.0 / Double(ReplayBuffer.fps))
         timer = source
         source.resume()
     }
@@ -209,17 +223,7 @@ private final class ReplayWindow {
                 guard let window = available.windows.first(where: {
                     $0.windowID == number && $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.isOnScreen
                 }) else { throw FeedbackFailure("This window can’t be captured. Reopen it to try again.") }
-                let size = window.frame.size
-                let scale = min(2, 1600 / max(1, size.width), 900 / max(1, size.height))
-                let config = SCStreamConfiguration()
-                config.width = max(2, Int(size.width * scale / 2) * 2)
-                config.height = max(2, Int(size.height * scale / 2) * 2)
-                config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(ReplayBuffer.fps))
-                config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                config.showsCursor = true
-                config.capturesAudio = false
-                config.queueDepth = 4
-                if #available(macOS 14.0, *) { config.scalesToFit = true; config.ignoreShadowsSingleWindow = true }
+                let config = ReplayEncoder.configuration(for: window.frame.size)
                 let output = try ReplayEncoder(width: config.width, height: config.height, seconds: seconds)
                 encoder = output
                 let capture = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: output)

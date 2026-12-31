@@ -6,6 +6,7 @@ import { choiceItemHtml } from './push-split.js';
 import { PR_ADDRESS_CHOICES, agentWorking, hasOpenPullRequest, prAddressChoice, prPushPending, prRepliesPending, prRoundBlocker, prRoundText } from './run-presentation.js';
 import { commentBodyHtml, commentHunkHtml, commentPlace } from './review-comment.js';
 import { slackAskHtml, slackRowHtml } from './chat-slack-ask.js';
+import { slide, slideAttrs } from './chat-card.js';
 
 // The PR card at the foot of Chat: one card per pull request the run has,
 // saying where it stands now in four rows (Pushed, Checks, Review, Deploy;
@@ -251,11 +252,6 @@ function reviewFoldHtml(row, status, open) {
 // What the closed row shows of the steps: a dot each, in the step's colour.
 const marksHtml = (review, key) => `<span class="chat-pr-marks" data-toggle="${esc(key)}" aria-hidden="true">${review.steps.map(step => `<span class="chat-pr-dot" data-tone="${esc(step.tone)}"></span>`).join('')}</span>`;
 
-// A fold that slides open: `data-open` sizes it, `data-settled` lets what it
-// holds spill out (a menu) once it has stopped moving. togglePrFold moves both
-// in place, so only the person's own click animates, never a repaint.
-const slideAttrs = open => (open ? ' data-open data-settled' : '');
-
 function rowHtml(row, status, actions) {
   const reviewKey = `pr-review:${status.key}`;
   const reviewOpen = Boolean(row.review) && actions.expanded.has(reviewKey);
@@ -403,21 +399,6 @@ export function togglePrFold(toggle, expanded) {
   return true;
 }
 
-const SLIDE_MS = 360;
-function slide(fold, open) {
-  if (!fold) return;
-  fold.removeAttribute('data-settled');
-  fold.toggleAttribute('data-open', open);
-  if (!open) return;
-  // Settled once it has stopped moving; a person who asked for less motion
-  // has no transition to wait for, and a timer covers the missed event.
-  const settle = () => { if (fold.hasAttribute('data-open')) fold.setAttribute('data-settled', ''); };
-  const timer = setTimeout(settle, SLIDE_MS);
-  fold.addEventListener('transitionend', event => {
-    if (event.target === fold && event.propertyName === 'grid-template-rows') { clearTimeout(timer); settle(); }
-  }, { once: true });
-}
-
 // One PR's card. `canAddress` offers Address feedback, with `blocker` saying
 // why it is off for people's comments and `roundBlocker` for every other
 // round, and `answering` how its last press went; `expanded` holds the open
@@ -441,7 +422,7 @@ export function prCardHtml(status, { expanded = new Set(), canAddress = false, b
   const head = `<span class="chat-pr-title">${esc(title)}</span>${status.repo ? `<span class="chat-pr-repo">${esc(status.repo)}</span>` : ''}${mark}${summaryHtml(status)}`;
   return `<div class="chat-row chat-row-pr-card" data-pr="${esc(status.key)}">
   <section class="chat-pr-card${minimized ? ' is-minimized' : ''}" aria-label="${esc(label)}">
-    <div class="chat-pr-head"><button type="button" class="chat-pr-head-toggle" data-toggle="${esc(minKey)}" tabindex="-1" aria-hidden="true">${head}</button>${linkHtml(status.url ? { url: status.url, label: 'View PR' } : null, `pr:${status.key}:open`, 'chat-pr-open')}<button type="button" class="chat-pr-min" data-toggle="${esc(minKey)}" data-focus-key="toggle:${esc(minKey)}" aria-expanded="${!minimized}" aria-label="${minimized ? 'Show' : 'Minimize'} ${esc(title)}">${DOWN}</button></div>
+    <div class="chat-pr-head"><button type="button" class="chat-pr-head-toggle" data-toggle="${esc(minKey)}" tabindex="-1" aria-hidden="true">${head}</button>${linkHtml(status.url ? { url: status.url, label: 'View PR on GitHub' } : null, `pr:${status.key}:open`, 'chat-pr-open')}<button type="button" class="chat-pr-min" data-toggle="${esc(minKey)}" data-focus-key="toggle:${esc(minKey)}" aria-expanded="${!minimized}" aria-label="${minimized ? 'Show' : 'Minimize'} ${esc(title)}">${DOWN}</button></div>
     <div class="chat-pr-slide chat-pr-body"${slideAttrs(!minimized)}><div class="chat-pr-slide-in">
     <dl class="chat-pr-facets">${status.rows.map(row => rowHtml(row, status, actions)).join('')}${slackRow}</dl>${asking}${status.comments ? commentsHtml(status, status.comments, actions) : ''}${mergeLineHtml(status)}${status.suggestions ? suggestionsHtml(status, status.suggestions, actions, expanded) : ''}${status.historyLabel ? `
     <button type="button" class="chat-pr-fold chat-toggle" data-toggle="${esc(fold)}" data-focus-key="toggle:${esc(fold)}" aria-expanded="${open}"><span class="chat-pr-fold-label">${esc(status.historyLabel)}</span><span class="chat-pr-fold-chevron" aria-hidden="true">${DOWN}</span></button>${open ? historyHtml(status, actions) : ''}` : ''}

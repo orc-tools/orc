@@ -15,6 +15,18 @@ export function flat(list) {
   return { attributes: { position: read(([x, z]) => [x, 0, z]), normal: read(() => [0, 1, 0]) } };
 }
 
+/** Layers of inlay between the dance tiles and the shadows of the buildings. */
+export function inlay(kit, color, layer, rectangles, look) {
+  kit.mesh(color, flat(rectangles), [0, 0.027 + layer * 0.003, 0], look);
+}
+
+/** The boards around the pools and sun decks. */
+export function boards(kit, x, z, width, depth) {
+  const count = Math.round(depth / 0.48);
+  inlay(kit, 'wood', 0, [[x, z, width, depth]], { shade: 1.26 });
+  inlay(kit, 'beam', 1, Array.from({ length: count - 1 }, (_, i) => [x, z + depth * ((i + 1) / count - 0.5), width, 0.045]));
+}
+
 // ── Letters ──────────────────────────────────────────────────────────────────────────────────────
 
 /** The letters of the theme's own typeface that a hotel needs. */
@@ -104,10 +116,13 @@ export function sofa(kit, wide) {
 
 /** A standing lamp. By night it lights the floor a little. */
 export function lamp(kit, tall) {
-  kit.box('metal', [0.36, 0.08, 0.36]);
-  kit.box('metal', [0.08, tall - 0.3, 0.08], [0, 0.06, 0]);
-  kit.box('shade', [0.5, 0.26, 0.5], [0, tall - 0.4, 0], { lit: 'glim' });
-  kit.box('shade', [0.34, 0.12, 0.34], [0, tall - 0.14, 0], { lit: 'glim', shade: 1.1 });
+  kit.box('enamel', [0.46, 0.1, 0.46]);
+  kit.box('brass', [0.32, 0.1, 0.32], [0, 0.1, 0]);
+  kit.box('brass', [0.1, tall - 0.56, 0.1], [0, 0.2, 0]);
+  kit.box('brass', [0.56, 0.07, 0.56], [0, tall - 0.5, 0]);
+  kit.box('shade', [0.48, 0.36, 0.48], [0, tall - 0.43, 0], { lit: 'glim' });
+  kit.box('enamel', [0.54, 0.08, 0.54], [0, tall - 0.07, 0]);
+  kit.box('brass', [0.16, 0.1, 0.16], [0, tall, 0]);
   kit.light('light', 2.2, [0, 0.8, 0], { strength: 0.42, day: 0 });
 }
 
@@ -158,9 +173,12 @@ export function key(kit, tag) {
 /** A front desk with a star on it, this wide and this deep. It faces +z. */
 export function desk(kit, wide, deep) {
   kit.box('beam', [wide, 0.96, deep]);
+  kit.box('brass', [wide + 0.08, 0.08, deep + 0.08], [0, 0.06, 0]);
+  kit.box('brass', [wide + 0.08, 0.06, deep + 0.08], [0, 0.9, 0]);
   kit.box('paper', [wide + 0.14, 0.1, deep + 0.14], [0, 0.96, 0]);
-  for (let x = 0.72; x < wide / 2 - 0.3; x += 0.7) both(side => kit.box('wood', [0.5, 0.66, 0.06], [side * x, 0.14, deep / 2]));
-  star(kit, 'brass', 0.56, [0, 0.16, deep / 2 + 0.03], { lean: 0 });
+  for (let x = 0.72; x < wide / 2 - 0.3; x += 0.7) both(side => kit.box('wood', [0.5, 0.62, 0.06], [side * x, 0.2, deep / 2]));
+  kit.box('enamel', [0.78, 0.76, 0.08], [0, 0.14, deep / 2]);
+  star(kit, 'brass', 0.6, [0, 0.22, deep / 2 + 0.05], { lean: 0 });
 }
 
 /** The bell on every front desk. */

@@ -146,12 +146,6 @@
 :root[data-headliner] .nc-project-switch:is(:hover, :focus-visible) { color: var(--headliner-blue); }
 :root[data-headliner] .nc-startbar { --headliner-shadow-depth: 6px; max-width: min(820px, max(620px, 78%)); }
 :root[data-headliner] .nc-startbar .newconv-prompt { --composer-shadow: 5px var(--headliner-shadow-depth) 0 var(--headliner-shadow); }
-/* Give the gallery captions a quiet patch of paper over the stage lights. */
-:root[data-headliner] .nc-startbar > section {
-  margin-top: 16px; padding: 8px 12px 6px; background: var(--panel);
-  border: 2px solid var(--headliner-line); border-radius: var(--composer-radius);
-  box-shadow: 5px 6px 0 var(--headliner-shadow);
-}
 :root[data-headliner] .nc-tray {
   background: var(--headliner-door); color: var(--text); border: 2px solid var(--headliner-ink);
   border-top: var(--headliner-shadow-depth, 0px) solid transparent;
@@ -197,6 +191,57 @@
 :root[data-headliner] .nc-note-state { color: var(--headliner-ink); }
 :root[data-headliner] .nc-note-state::before { background: var(--headliner-ink); }
 :root[data-headliner] .nc-note-title { font-weight: 700; }
+
+/* On a narrow stage the corner ticket would cover the selected record's
+   label. Give it a row of its own, as on a phone. */
+:root[data-headliner] [data-part="factory-stage"] {
+  container-type: inline-size; display: flex; flex-direction: column;
+}
+@container (max-width: 880px) {
+  :root[data-headliner] [data-part="factory-stage"] > .townlet {
+    position: relative; order: -1; flex: 1; min-height: 0;
+  }
+  :root[data-headliner] [data-part="factory-stage"] > .factory-ticket {
+    position: static; flex: none; width: auto; max-height: clamp(108px, 100% - 200px, 50%);
+    border: 0; border-radius: 0; box-shadow: none; background: var(--panel);
+  }
+}
+/* Townlet frames the pick using the map's height before the ticket opens.
+   Leave room for the camera on short phones, then use the solo split.
+   An implicit second row lets either pane still expand to full height. */
+@media (max-width: 900px) and (orientation: portrait) {
+  :root[data-headliner] #content > :has(> [data-part="factory-roster"][hidden]) {
+    grid-template-rows: minmax(min(52%, 260px), 2fr); grid-auto-rows: minmax(0, 3fr);
+  }
+  :root[data-headliner] #content > :has(> [data-part="factory-stage"] > .factory-ticket:not([hidden])) {
+    grid-template-rows: minmax(0, 3fr); grid-auto-rows: minmax(0, 2fr);
+  }
+}
+/* Townlet fits the records between the two trusses. The stage print and
+   the pit reach the edges, above the canvas but below the labels. */
+:root[data-headliner] [data-part="factory-stage"] .townlet {
+  box-sizing: border-box; padding-inline: 5%;
+}
+:root[data-headliner] [data-part="factory-stage"] .townlet::before,
+:root[data-headliner] [data-part="factory-stage"] .townlet::after {
+  content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  -webkit-mask-image: var(--headliner-mask);
+  mask-image: var(--headliner-mask);
+}
+:root[data-headliner] [data-part="factory-stage"] .townlet::before {
+  background: url("./pit.webp") center bottom / 100% min(16cqw, 16cqh) no-repeat,
+    var(--headliner-print) center / 100% 100% no-repeat;
+  --headliner-mask: linear-gradient(90deg, black 7%, transparent 12% 88%, black 93%),
+    radial-gradient(ellipse 63% 55%, transparent 72%, black 92%),
+    linear-gradient(transparent 74%, black 90%);
+}
+:root[data-headliner] [data-part="factory-stage"] .townlet::after {
+  background: conic-gradient(at 11% 13%, transparent 112deg, var(--headliner-pink) 112deg 120deg,
+      transparent 120deg 140deg, var(--headliner-blue) 140deg 151deg, transparent 151deg),
+    conic-gradient(at 89% 13%, transparent 209deg, var(--headliner-pink) 209deg 220deg,
+      transparent 220deg 240deg, var(--headliner-blue) 240deg 248deg, transparent 248deg);
+  --headliner-mask: linear-gradient(#0005 14%, transparent 35%);
+}
 
 /* The stage is one illustration with two rigs of lights. Use the stage's
    own height and width, even in a split window or with the rail open. */

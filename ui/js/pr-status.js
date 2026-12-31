@@ -531,7 +531,7 @@ function baseRow(landed, move) {
 
 // ---------- history ----------
 function historyEntry(item, prUrl) {
-  // A link that only opens the PR again is left to the card's View PR.
+  // A link that only opens the PR again is left to the card's View PR on GitHub link.
   const own = https(item.url) && item.url !== prUrl ? item.url : '';
   const base = { at: item.at, id: item.id, link: own, tone: 'quiet' };
   const info = item.push || {};

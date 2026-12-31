@@ -145,6 +145,9 @@ export function secretSettingsHtml() {
   </div>`;
 }
 
+// The last list of names, drawn at once when Settings opens again.
+let known = null;
+
 export async function mountSecretSettings() {
   const list = document.getElementById('secrets-list');
   if (!list) return;
@@ -214,7 +217,10 @@ export async function mountSecretSettings() {
       status.textContent = `Couldn’t read saved secrets: ${failure.message}`;
       return;
     }
-    if (!list.isConnected) return;
+    known = data;
+    if (list.isConnected) paint(data);
+  };
+  const paint = data => {
     const local = data.canEnter !== false;
     document.getElementById('secret-add').hidden = !local;
     if (!local) status.textContent = 'Enter secrets in Orc on this computer. They never travel over the network.';
@@ -293,5 +299,6 @@ export async function mountSecretSettings() {
       status.textContent = `Not deleted: ${failure.message}`;
     }
   };
+  if (known) paint(known);
   await load();
 }

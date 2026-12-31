@@ -6,7 +6,6 @@ meetings.
 """
 import json
 import subprocess
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import connect_files
@@ -35,8 +34,6 @@ def _merge_slots(base, local, remote):
     return {'slots': merged}
 
 MEETINGS = '/api/calendar/meetings'
-# How long the Vaults page reuses a calendar read.
-BOARD_READ_SECONDS = 30
 POSTS = frozenset(('/api/calendar/connect', '/api/calendar/disconnect', '/api/calendar/open-both'))
 # What Google sign-in left behind before Calendar became read-only: a refresh
 # token per account slot, the person's own sign-in app's secret, and config.json's
@@ -87,9 +84,6 @@ class Service:
             list_names=lambda: [entry['name'] for entry in keychain_secrets.saved(self.config)],
             store=self.config / 'calendar-cache', is_enabled=context['is_enabled'],
             encryption_key=self._encryption_key)
-        # What the Vaults page last read, by window: its list is asked every
-        # few seconds during a build, and each read asks the Keychain.
-        self._board_reads = {}
         pf = self._plugin_files()
         if pf is not None:
             pf.register('calendar', self)
@@ -130,7 +124,6 @@ class Service:
                     self.save(calendar_source.slot_name(slot), url)
             for slot in set(current) - set(wanted):
                 self.delete(calendar_source.slot_name(slot))
-            self._board_reads.clear()
 
         return connect_files.sync_json_doc(
             client, 'feeds.json',
@@ -141,12 +134,10 @@ class Service:
         )
 
     def save(self, name, value):
-        self._board_reads.clear()
         keychain_secrets.save(name, value)
         keychain_secrets.remember(self.config, name)
 
     def delete(self, name):
-        self._board_reads.clear()
         keychain_secrets.delete(name)
         keychain_secrets.forget(self.config, name)
 
@@ -246,62 +237,11 @@ class Service:
         """Whether an automation could read a calendar. This asks the Keychain, so not on every poll."""
         return self._readable() and self.source.connected()
 
-    # --- the Vaults page ----------------------------------------------------
-
     # None reads "today" in this Mac's own time zone; a test sets a ZoneInfo.
     zone = None
 
     def _readable(self):
         return self.context['is_enabled']() and self.context.get('allow_network', False)
-
-    def _runs(self):
-        """Every run's stored meta, [{"id", "meta"}], to find prep runs in."""
-        run_metas = self.context.get('run_metas')
-        return run_metas() if run_metas else []
-
-    def _found(self, start, end):
-        """The calendars' events from ``start`` to ``end``, read at most once
-        every BOARD_READ_SECONDS, or None while no calendar can be read."""
-        now = time.monotonic()
-        kept = self._board_reads.get((start, end))
-        if kept and now - kept[0] < BOARD_READ_SECONDS:
-            return kept[1]
-        found = self._read(start, end)
-        self._board_reads = {(start, end): (now, found), **{key: value for key, value in self._board_reads.items()
-                                                            if now - value[0] < BOARD_READ_SECONDS}}
-        return found
-
-    def _read(self, start, end):
-        try:
-            found = self.source.events(start, end)
-        except (calendar_source.CalendarError, keychain_secrets.SecretError, OSError, subprocess.SubprocessError):
-            return None
-        return found if found['connected'] else None
-
-    def vault_widgets(self):
-        """What Calendar offers the Vaults page: Today's meetings, with a
-        Prep button on each one left. Nothing while no calendar can be read."""
-        if not self._readable():
-            return []
-        now = self.source.now()
-        found = self._found(*calendar_source.local_day(now, self.zone))
-        if found is None:
-            return []
-        return [calendar_source.today_widget(found, now, self.zone, self._runs(),
-                                             calendar_source.local_zone_name(self.zone))]
-
-    def next_one_to_one(self):
-        """The next 1:1 from today through the week ahead, with where its
-        flashcard stands, for the Vaults page's 1:1 prep. None while no
-        calendar can be read, or when there is no 1:1 coming."""
-        if not self._readable():
-            return None
-        now = self.source.now()
-        start = calendar_source.local_day(now, self.zone)[0]
-        found = self._found(start, start + calendar_source.ONE_TO_ONE_AHEAD)
-        if found is None:
-            return None
-        return calendar_source.next_one_to_one(found, now, self._runs(), calendar_source.local_zone_name(self.zone))
 
     def post(self, handler, path, data):
         if path.endswith('/connect'):

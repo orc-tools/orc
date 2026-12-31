@@ -7,6 +7,7 @@
 .login-meter-top strong { margin-left: auto; color: var(--heading); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 :is(.login-meter, .login-window).usage-exhausted strong { color: var(--red-text); }
 .login-meter-passed { margin-left: auto; color: var(--muted-strong); font-size: 12px; white-space: nowrap; }
+.login-meter-waiting .login-meter-top { color: var(--muted-strong); }
 /* The wrapper draws the bar: WebKit paints a <meter> its own green whatever
    is asked of it. The meter fills the wrapper, unseen, for assistive tech. */
 .login-bar { position: relative; display: block; height: 6px; overflow: hidden; border-radius: 999px; background: var(--accent-soft); }
@@ -110,22 +111,16 @@
 #sidebar-usage[hidden], #sidebar-usage.usage-detached, #sidebar-usage:has(> [data-usage-summary]:empty) { display: none; }
 #sidebar-usage { position: relative; flex-shrink: 0; padding: 7px 12px; border-top: 1px solid var(--border); }
 #sidebar-usage [data-usage-summary] { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 5px; font-size: 11.5px; }
-/* Use the blank end of the headings line. Short lists have no headings, so
-   make space beside the first account instead of adding another line. */
-.usage-pop-out, .usage-pop-in {
+/* The pop-in button sits in the floating window; popping out lives in each row's tooltip. */
+.usage-pop-in {
   position: absolute; z-index: 1; top: 4px; left: 7px; display: flex; align-items: center; justify-content: center; gap: 4px;
   height: 20px; padding: 0 5px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong);
   font: inherit; font-size: 11px; cursor: var(--orc-cursor-pointer, pointer);
 }
-:is(.usage-pop-out, .usage-pop-in):hover { background: var(--button-hover); color: var(--heading); }
-:is(.usage-pop-out, .usage-pop-in):focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
-.usage-pop-out:disabled { cursor: progress; }
-#sidebar-usage:not(:has(.usage-row)) .usage-pop-out { display: none; }
-@media (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
-  .usage-pop-out + [data-usage-summary] > :is(.usage-name, .usage-row):first-child { padding-left: 22px; }
-}
+.usage-pop-in:hover { background: var(--button-hover); color: var(--heading); }
+.usage-pop-in:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 @media (max-width: 700px), (pointer: coarse) {
-  .usage-pop-out { display: none; }
+  .usage-tip-pop-out { display: none; }
 }
 body.usage-window { display: block; overflow: auto; background: var(--panel); }
 .usage-window #sidebar-usage { padding: 9px 12px; border: 0; }
@@ -154,8 +149,11 @@ body.usage-window { display: block; overflow: auto; background: var(--panel); }
 .usage-tip-corner { float: right; display: flex; align-items: flex-start; gap: 6px; margin: 1px 0 8px 12px; }
 .usage-tip-toggles { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .usage-tip-settings { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; margin: -4px -5px -4px 0; border-radius: 6px; color: var(--muted-strong); }
-.usage-tip-settings:hover { background: var(--accent-soft); color: var(--heading); }
-.usage-tip-settings:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.usage-tip-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.usage-tip-pop-out { display: flex; align-items: center; gap: 5px; margin: -3px -5px -3px auto; padding: 3px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font: inherit; font-size: 11px; cursor: var(--orc-cursor-pointer, pointer); }
+:is(.usage-tip-settings, .usage-tip-pop-out):hover { background: var(--accent-soft); color: var(--heading); }
+:is(.usage-tip-settings, .usage-tip-pop-out):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.usage-opening .usage-tip-pop-out { cursor: progress; opacity: .55; }
 .usage-tip-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 1px 0; border: 0; background: none; color: var(--muted-strong); font: inherit; font-size: 11px; text-align: right; cursor: var(--orc-cursor-pointer, pointer); }
 .usage-tip-toggle:hover { color: var(--heading); }
 .usage-tip-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
@@ -284,5 +282,9 @@ body.usage-window { display: block; overflow: auto; background: var(--panel); }
   .login-strip-actions { row-gap: 8px; }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  #sidebar-usage { padding-inline: 16px; }
+  /* Open upwards so the same tap closes it and no tooltip lands under the pointer. */
+  :where(#run-sidebar) #sidebar-usage { display: flex; flex-direction: column-reverse; padding: 0; }
+  #sidebar-usage #usage-head { display: flex; min-height: 44px; }
+  #usage-summary { margin: 8px 16px 0; }
+  #usage-head[aria-expanded="false"] + #usage-summary { display: none; }
 }

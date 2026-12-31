@@ -2,7 +2,7 @@
 // nodes across visits (in particular the media player and its event bindings).
 import { $, isQuestionRun, reviewsForRun, runById } from './core.js';
 import { isFlashcardRun, isLocalReviewRun } from './run-presentation.js';
-import { hasAssets, hasRunShots, clearRunReadmes, loadRunReadmes, runReadmes, onRunDiffFiles, runDiffFiles } from './assets-state.js';
+import { hasAssets, hasRunShots, clearRunReadmes, loadRunReadmes, runReadmes, loadRunNotionDocs, onRunDiffFiles, runDiffFiles } from './assets-state.js';
 import { hasDiagram, hasTechDoc, showDiagramPanel, showTechDocPanel } from './markdown-panel.js';
 import { showAnswerPanel } from './answer-panel.js';
 import { showReviewPanel } from './review-panel.js';
@@ -29,19 +29,25 @@ const hasRevision = meta => meta.branch || meta.mergeCommit || meta.mergeMainTra
 const hasCheckout = meta => hasRevision(meta) || meta.repositories?.some(hasRevision);
 
 // The first README can be the change that makes the tab appear, without
-// changing any run metadata. Only the open run needs discovery.
+// changing any run metadata. So can a Notion page the agent creates. Only the
+// open run needs discovery.
 let discovery;
-function discover(run) {
+function discover(run, readmes) {
   clearInterval(discovery);
-  loadRunReadmes(run);
-  if (!hasCheckout(run.meta) || ['merged', 'merged-to-parent', 'cancelled', 'complete'].includes(run.meta.status)) return;
+  if (readmes) loadRunReadmes(run);
+  loadRunNotionDocs(run);
+  const settled = ['merged', 'merged-to-parent', 'cancelled', 'complete'].includes(run.meta.status);
+  // A page made just before the run settled needs one more look.
+  const last = settled && run.activity !== 'running';
   const id = run.id;
   discovery = setInterval(() => {
     const latest = runById(id);
     if (!latest || decodeURIComponent(location.hash.slice(1).split('/')[0]) !== id) {
       clearInterval(discovery);
     } else if (!document.hidden) {
-      loadRunReadmes(latest);
+      if (readmes && !settled && hasCheckout(latest.meta)) loadRunReadmes(latest);
+      loadRunNotionDocs(latest);
+      if (last) clearInterval(discovery);
     }
   }, 4000);
 }
@@ -50,9 +56,8 @@ export function addResultTabs(run, tabs, chat, file) {
   runDiffFiles(run);
   const available = hasCheckout(run.meta) || run.files.some(file => ['diff.patch', 'delivery-authority.json'].includes(file.path));
   if (!available) clearRunReadmes(run.id);
-  if (available && !isLocalReviewRun(run.meta) && !isFlashcardRun(run) && !isQuestionRun(run)
-      && (prPanelShowing() || !prPanelAvailable(run))) discover(run);
-  else clearInterval(discovery);
+  discover(run, available && !isLocalReviewRun(run.meta) && !isFlashcardRun(run) && !isQuestionRun(run)
+    && (prPanelShowing() || !prPanelAvailable(run)));
   const add = (key, label) => tabs.push({ key, label });
   if (chat && isQuestionRun(run)) add('__answer__', isFlashcardRun(run) ? 'Flashcard' : 'Answer');
   if (hasAssets(run) || file === ASSETS) add(ASSETS, 'Assets');

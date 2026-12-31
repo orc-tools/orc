@@ -7,8 +7,12 @@
   const conversation = byId('conversation');
   const presets = document.querySelectorAll('[data-draft], [data-ask]');
   const bridge = window.orcVault;
+  // Each save of a build loads the page afresh, so what is in the box is kept.
+  const DRAFT = 'chat-draft';
+  let kept = localStorage.getItem(DRAFT) || '';
+  draft.value = kept;
   let state;
-  let sent;
+  let sending = false;
   let previousTurns;
   // A template names its box in its own words on <main>: data-placeholder,
   // data-chat-title and data-send-label.
@@ -18,17 +22,58 @@
   if (own.sendLabel) byId('chat-send-label').textContent = own.sendLabel;
 
   function controls() {
-    send.disabled = !state || state.building || !draft.value.trim();
-    send.hidden = !!state?.building;
+    if (draft.value !== kept) {
+      kept = draft.value;
+      if (kept) localStorage.setItem(DRAFT, kept);
+      else localStorage.removeItem(DRAFT);
+    }
+    send.disabled = !state || sending || !draft.value.trim();
     stop.hidden = !state?.building;
-    draft.disabled = !!state?.building;
     for (const preset of presets) preset.disabled = !state || state.building;
   }
 
-  function submit() {
+  function openConversation(open) {
+    conversation.hidden = !open;
+    history.setAttribute('aria-expanded', String(open));
+    if (open) conversation.scrollTop = conversation.scrollHeight;
+  }
+
+  // Sent while the page builds, a message waits its turn in the conversation.
+  async function submit() {
     if (send.disabled) return;
-    sent = { text: draft.value.trim(), at: state.turns.at(-1)?.at };
-    bridge.ask(sent.text);
+    const text = draft.value.trim();
+    if (state.building) openConversation(true);
+    sending = true;
+    controls();
+    const { ok } = await bridge.ask(text);
+    sending = false;
+    if (ok && draft.value.trim() === text) draft.value = '';
+    controls();
+  }
+
+  // Takes a waiting message back, into the box again when `edit` is set.
+  async function unqueue(turn, edit) {
+    const { ok } = await bridge.unqueue(turn.id);
+    if (!ok) return;
+    if (edit) {
+      draft.value = [turn.asked, draft.value.trim()].filter(Boolean).join('\n\n');
+      controls();
+    }
+    draft.focus();
+  }
+
+  function queueButtons(turn) {
+    const buttons = document.createElement('span');
+    buttons.className = 'turn-actions';
+    // A message's files cannot come back into the box, so one with files is only removed.
+    for (const label of turn.attachments?.length ? ['Remove'] : ['Edit', 'Remove']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => unqueue(turn, label === 'Edit'));
+      buttons.append(button);
+    }
+    return buttons;
   }
 
   function showTurns(turns) {
@@ -45,6 +90,7 @@
       reply.textContent = turn.reply;
       if (turn.failed) reply.className = 'failed';
       row.append(who, ask, reply);
+      if (turn.queued) row.append(queueButtons(turn));
       return row;
     });
     byId('chat-turns').replaceChildren(...rows);
@@ -53,11 +99,7 @@
     conversation.scrollTop = conversation.scrollHeight;
   }
 
-  history.addEventListener('click', () => {
-    conversation.hidden = !conversation.hidden;
-    history.setAttribute('aria-expanded', String(!conversation.hidden));
-    if (!conversation.hidden) conversation.scrollTop = conversation.scrollHeight;
-  });
+  history.addEventListener('click', () => openConversation(conversation.hidden));
   draft.addEventListener('input', controls);
   draft.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -84,10 +126,6 @@
   bridge.onState(next => {
     state = next;
     const last = state.turns.at(-1);
-    if (sent && last?.asked === sent.text && (last.pending || last.at !== sent.at)) {
-      if (draft.value.trim() === sent.text) draft.value = '';
-      sent = null;
-    }
     showTurns(state.turns);
     const status = byId('chat-status');
     status.classList.toggle('failed', !!state.error || !!last?.failed);

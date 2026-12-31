@@ -1,8 +1,5 @@
-"""What makes a stored record a feature: the Linear projects it links, its
-deadline, whether it is done, and where it sits under each project.
-
-A project is a repository Orc runs work in. A feature is a named piece of
-work inside one, such as "Anonymous access", and can span two projects.
+"""What a stored project works out from what it links: its deadline and
+whether it is done, from its Linear projects, and what each repo has running.
 
 Standard library only, like the store that imports it.
 """
@@ -129,33 +126,18 @@ def real(path) -> str:
     return os.path.realpath(os.path.expanduser(str(path))) if path else ""
 
 
-def overview(projects: list[dict], features: list[dict], runs: list[dict], hidden=()) -> list[dict]:
-    """One row for each project on the Projects screen.
+def repos(rows: list[dict], runs: list[dict], hidden=()) -> list[dict]:
+    """One row for each repo Orc works in, with what is moving there.
 
-    `projects` are {path, name} in list order, and a row adds `real`, the
-    folder's full path, which is how a feature names its projects; `features` are list rows;
-    `runs` are {repo, working, needsYou, at} for every run; `hidden` are
-    the paths taken off the list.
+    `rows` are {path, name} in list order, `runs` are {repo, working, needsYou,
+    at} for every run, and `hidden` are the paths taken off the switcher.
     """
-    hidden_real = {real(path) for path in hidden}
-    rows = []
-    for project in projects:
-        home = real(project["path"])
-        mine = [feature for feature in features
-                if not feature.get("done") and home in {real(repo) for repo in feature.get("repos") or []}]
-        dated = sorted((feature for feature in mine if feature.get("deadline")), key=by_deadline)
+    hidden_real, found = {real(path) for path in hidden}, []
+    for row in rows:
+        home = real(row["path"])
         here = [run for run in runs if run["repo"] == home]
-        rows.append({
-            "path": project["path"],
-            "real": home,
-            "name": project["name"],
-            "features": len(mine),
-            "nextDeadline": {"slug": dated[0]["slug"], "name": dated[0]["name"],
-                             "date": dated[0]["deadline"]["date"]} if dated else None,
-            "undated": mine[0]["name"] if mine and not dated else "",
-            "working": sum(1 for run in here if run["working"]),
-            "needsYou": sum(1 for run in here if run["needsYou"]),
-            "lastRunAt": max((run["at"] for run in here), default=""),
-            "hidden": home in hidden_real,
-        })
-    return rows
+        found.append({**row, "real": home, "hidden": home in hidden_real,
+                      "working": sum(1 for run in here if run["working"]),
+                      "needsYou": sum(1 for run in here if run["needsYou"]),
+                      "lastRunAt": max((run["at"] for run in here), default="")})
+    return found

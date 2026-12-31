@@ -4,7 +4,6 @@
 // at work keeps the lights on.
 // Only the sides that face the viewer (+x and +z) get doors and windows.
 import { blown, crate, drawPlanLines as draft, gabled, GLOW, patch, solid } from '/js/townlet-draft.js';
-import { dapple } from '/js/townlet-ground.js';
 
 const TURN = Math.PI / 2;
 const FRONT = Math.PI / 4;
@@ -18,6 +17,24 @@ const spot = (angle, far, y = 0) => [Math.cos(angle) * far, y, Math.sin(angle) *
 const between = (from, to, share) => from.map((v, i) => v + (to[i] - v) * share);
 
 // ── What the town is made of ─────────────────────────────────────────────────────────────────────
+
+/** Single-sided detail, drawn flat on the ground unless tilted towards the camera. */
+function paint(kit, color, points, at, look) {
+  kit.mesh(color, { attributes: {
+    position: { count: points.length, getX: i => points[i][0], getY: () => 0, getZ: i => points[i][1] },
+    normal: { getX: () => 0, getY: () => 1, getZ: () => 0 },
+  } }, at, look);
+}
+const quad = (a, b, c, d) => [a, b, c, a, c, d];
+
+// Linked islands share plot coordinates and random seeds, but each painted island has its own
+// bank of colours. Keep the bank size (133 slots) coprime to three so neighbours get different
+// districts. The same probe gives us the turn that faces a landmark towards the camera.
+function island(kit) {
+  kit.box('panel', [1, 1, 1]);
+  const { color, matrix } = kit.drawing.pieces.pop();
+  return { district: color % 3, front: FRONT + Math.atan2(matrix[2], matrix[0]) };
+}
 
 /** A wire that sags from one hook to the next. `bulb` draws what hangs from it at each point. */
 function wire(kit, from, to, count, sag, bulb) {
@@ -180,63 +197,179 @@ function bus(kit, lit) {
 
 // ── What grows and stands about ──────────────────────────────────────────────────────────────────
 
+/** A skirt of leaf litter, with a few bright leaves still on top. */
+function litter(kit, size) {
+  const edge = [0.65, 0.47, 0.73, 0.62, 0.52, 0.77, 0.58, 0.46, 0.61, 0.43].map((radius, i) => {
+    const [x, , z] = spot(i * TAU / 10, size * radius);
+    return [x, z];
+  });
+  paint(kit, 'leaf', edge.flatMap((p, i) => [[0, 0], edge[(i + 1) % edge.length], p]), [0, 0.033, 0], { shade: 0.56 });
+  for (let i = 0; i < 3; i++) {
+    paint(kit, `flower.${i}`, quad([-0.18, 0], [0, 0.12], [0.16, 0], [0.03, -0.12]), spot(i * 2.4 + 0.6, size * 0.62, 0.038), { turn: i });
+  }
+}
+
 /** A maple in its autumn colours. */
 function maple(kit, size) {
   kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.016 }, () => {
-    kit.post('trunk', [0.13, 1.2, 0.08], [0, 0, 0], { sides: 5 });
-    for (const angle of [0.3, 2.5, 4.4]) kit.bar('trunk', [0, 0.85, 0], spot(angle, 0.42, 1.35), 0.07);
-    kit.ball('leaf', [0.72, 0.62, 0.72], [0, 1.75, 0]);
-    kit.ball('leaf', [0.46, 0.4, 0.46], [0.46, 1.42, 0.3], { detail: 0, shade: 0.93 });
-    kit.ball('leaf', [0.44, 0.38, 0.44], [-0.4, 1.46, 0.36], { detail: 0, shade: 1.06 });
-    kit.ball('leaf', [0.42, 0.34, 0.42], [0.14, 2.2, -0.1], { detail: 0, shade: 1.12 });
+    kit.post('trunk', [0.15, 1.65, 0.07], [0, 0, 0], { sides: 5 });
+    // Rust underneath, sun on the upper boughs. Leave a notch between the two sides.
+    const [lower, crown] = kit.pick([['leaf.1', 'leaf.0'], ['leaf.3', 'leaf.2'], ['leaf', 'leaf']]);
+    for (const [i, angle] of [0.3, 2.5, 4.4].entries()) {
+      const tip = spot(angle, 0.6, 1.35 + i * 0.19);
+      kit.bar('trunk', [0, 0.72 + i * 0.13, 0], tip, 0.09);
+      kit.ball(lower, [0.62, 0.44, 0.58], tip, { detail: 0, shade: 0.8 + i * 0.14, turn: angle });
+      kit.ball(i ? crown : lower, [0.43, 0.32, 0.45], spot(angle + 0.32, 0.57, tip[1] + 0.31), { detail: 0, shade: 1.08 });
+    }
+    kit.ball(lower, [0.81, 0.73, 0.74], [0, 1.95, 0], { detail: 0, shade: 1.16 });
+    kit.ball(crown, [0.68, 0.47, 0.54], [-0.18, 2.4, 0.03], { detail: 0, shade: 1.24, lean: 0.23 });
   });
-  kit.post('leaf', [0.62 * size, 0.03], [0.1, 0, 0.14], { sides: 7, shade: 0.92 });
+  litter(kit, size);
 }
 
 /** A tree that has lost all of its leaves. They lie around it. */
 function bare(kit, size) {
   kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.012 }, () => {
     kit.spun('trunk', [[0.24, 0], [0.13, 0.22], [0.1, 1.2], [0.03, 2.35]], [0, 0, 0], { sides: 5 });
-    for (let i = 0; i < 5; i++) {
-      const [angle, y] = [i * 2.4 + 0.4, 0.8 + i * 0.27];
-      const long = 0.86 - i * 0.12;
-      const tip = spot(angle, long, y + long * 0.8);
-      kit.bar('trunk', [0, y, 0], tip, 0.075 - i * 0.008);
-      const from = between([0, y, 0], tip, 0.55);
-      kit.bar('trunk', from, [from[0] + Math.cos(angle + 0.9) * 0.34, from[1] + 0.42, from[2] + Math.sin(angle + 0.9) * 0.34], 0.045);
+    for (let i = 0; i < 4; i++) {
+      const [angle, y] = [i * 2.4 + 0.4, 0.76 + i * 0.36];
+      const long = 1.02 - i * 0.15;
+      const fork = spot(angle, long * 0.58, y + kit.random(0.24, 0.5));
+      kit.bar('trunk', [0, y, 0], fork, 0.11 - i * 0.012);
+      kit.bar('trunk', fork, spot(angle + 0.24, long, fork[1] + 0.14), 0.058);
+      kit.bar('trunk', fork, spot(angle - 0.45, long * 0.7, fork[1] + 0.47), 0.05);
     }
   });
-  for (let i = 0; i < 3; i++) kit.ball('leaf', [0.34, 0.09, 0.3], spot(i * 2.1 + 0.5, 0.3 * size, 0.01), { detail: 0, shade: 0.9 + i * 0.08 });
+  litter(kit, size);
 }
 
 /** The oldest tree in town, with the gate in its trunk. It faces +z. */
-function gateTree(kit) {
+function gateTree(kit, district) {
+  const [lower, crown] = [['leaf.1', 'leaf.0'], ['leaf.0', 'leaf.2'], ['pine', 'leaf.2']][district];
   kit.spun('trunk', [[1.35, 0], [1.02, 0.25], [0.88, 0.8], [0.8, 2.1], [0.6, 3], [0.42, 3.7], [0.1, 4.3]], [0, 0, 0], { sides: 9 });
   for (const angle of [0.1, 0.75, 2.4, 3.1]) kit.bar('trunk', spot(angle, 0.8, 0.45), spot(angle, 1.75, -0.06), 0.34, { sides: 5, shade: 0.92 });
-  for (const [i, [angle, y, far, up]] of [[0.2, 2.6, 1.9, 1.2], [2.94, 2.6, 1.95, 1.1], [3.9, 3, 1.5, 1.5], [5.5, 3.1, 1.5, 1.4], [1.6, 3.3, 0.8, 1.5]].entries()) {
+  for (const [i, [angle, y, far, up]] of [[0.1, 2.6, 2.35, 1.42], [2.98, 2.6, 2.52, 1.12], [3.9, 3, 1.9, 1.85], [5.5, 3.1, 1.8, 1.32], [1.6, 3.3, 0.8, 1.5]].entries()) {
     const [elbow, tip, twig] = [spot(angle, far * 0.55, y + up * 0.3), spot(angle + 0.2, far, y + up), spot(angle - 0.45, far * 0.95, y + up * 0.7)];
-    kit.bar('trunk', [0, y - 0.15, 0], elbow, 0.34, { sides: 5 });
-    kit.bar('trunk', elbow, tip, 0.17, { sides: 5 });
+    kit.bar('trunk', [0, y - 0.15, 0], elbow, 0.46, { sides: 5 });
+    kit.bar('trunk', elbow, tip, 0.25, { sides: 5 });
     kit.bar('trunk', elbow, twig, 0.12);
-    // What is left of its leaves.
-    kit.ball(`leaf.${i % 2}`, [0.74, 0.34, 0.66], [tip[0], tip[1] + 0.12, tip[2]], { shade: 0.94 + i * 0.04 });
-    kit.ball('leaf.1', [0.5, 0.24, 0.46], twig, { detail: 0, shade: 0.9 + i * 0.05 });
+    // A ragged canopy. Black runners hang from the low branches.
+    kit.ball(lower, [1.08, 0.52, 0.87], tip, { detail: 0, shade: 0.84 + i * 0.09, turn: angle });
+    kit.ball(crown, [0.79, 0.48, 0.75], [tip[0] * 0.76, tip[1] + 0.39, tip[2]], { detail: 0, shade: 1.12 });
+    kit.ball(lower, [0.73, 0.41, 0.62], twig, { detail: 0, shade: 0.78 });
+    if (i < 2) {
+      const [x, y, z] = tip;
+      const out = Math.sign(x);
+      kit.ball('leaf.3', [0.63, 0.37, 0.54], [x * 0.57, y - 0.04, z], { detail: 0, shade: 0.92 });
+      kit.ball(crown, [0.45, 0.31, 0.42], [x + out * 0.63, y + 0.25, z], { detail: 0 });
+      tendril(kit, [tip, [x + out * 0.52, y - 0.34, z], [x + out * 0.68, y - 0.96, z], [x + out * 0.46, y - 1.32, z]], 0.13);
+      tendril(kit, [elbow, [x * 0.8, y - 0.68, z], [x, y - 0.95, z], [x * 0.96, y - 1.53, z]], 0.1);
+    }
   }
-  kit.ball('leaf.0', [0.95, 0.42, 0.85], [0, 5.1, -0.1], { shade: 1.08 });
+  kit.ball(crown, [1.45, 0.73, 1.14], [-0.18, 5.18, -0.28]);
+  kit.ball('leaf.2', [0.91, 0.48, 0.79], [-0.58, 5.63, -0.24], { detail: 0, shade: 1.12 });
   // The wound in its trunk: the lips, what burns behind them, and the sinews across.
-  const lens = (wide, tall) => Array.from({ length: 14 }, (_, i) => {
-    const across = Math.cos((i / 14) * TAU);
-    return [across * Math.sqrt(Math.abs(across)) * wide, Math.sin((i / 14) * TAU) * tall];
+  const bend = y => 0.09 * Math.sin(y * 4);
+  const lens = (wide, tall) => Array.from({ length: 20 }, (_, i) => {
+    const across = Math.cos((i / 20) * TAU);
+    const y = Math.sin((i / 20) * TAU) * tall;
+    return [across * Math.sqrt(Math.abs(across)) * wide + bend(y), y];
   });
   kit.slab('flesh', lens(0.74, 1.2), 0.2, [0, 1.42, 0.76], { tilt: TURN - 0.05 });
   kit.slab('gate', lens(0.55, 1), 0.06, [0, 1.42, 0.95], { tilt: TURN - 0.05, glow: 0.85 });
-  kit.slab('heat', lens(0.2, 0.68), 0.04, [0, 1.42, 1], { tilt: TURN - 0.05, glow: 1 });
+  kit.slab('heat', lens(0.14, 0.82), 0.04, [0, 1.42, 1], { tilt: TURN - 0.05, glow: 1 });
   for (const [left, right] of [[2.05, 1.86], [1.62, 1.8], [1.4, 1.2], [0.98, 1.12]]) {
-    const lip = y => 0.6 * (1 - (y - 1.42) ** 2) ** 0.75;
-    kit.bar('flesh', [-lip(left), left, 1.02], [lip(right), right, 1.02], 0.055);
+    const lip = (y, side) => [bend(y - 1.42) + side * 0.6 * (1 - (y - 1.42) ** 2) ** 0.75, y, 1.05];
+    kit.bar('flesh', lip(left, -1), lip(right, 1), 0.055);
   }
   tendril(kit, [[-0.6, 1.9, 0.8], [-0.82, 2.6, 0.5], [-0.5, 3.2, 0.45], [-0.7, 3.8, 0.2]], 0.17);
   tendril(kit, [[0.6, 1.8, 0.8], [0.86, 2.3, 0.35], [0.66, 3, 0.35], [0.2, 3.5, 0.42]], 0.16);
+}
+
+// The moon is just off centre, leaving a hot crescent at the lower left.
+function eclipse(kit) {
+  kit.group({ at: [0, 6.25, -3.42], tilt: -0.58 }, () => {
+    kit.post('corona', [2.28, 0.1], [0, 0, 0], { sides: 48, tilt: TURN, glow: 0.95 });
+    kit.post('heat', [2.11, 0.06], [0, 0, 0.1], { sides: 48, tilt: TURN, glow: 1 });
+    kit.post('eclipse', [1.95, 0.09], [0.07, 0.08, 0.17], { sides: 48, tilt: TURN });
+    kit.light('corona', 4, [0, 0, -0.16], { strength: 0.4, day: 0.12 });
+    // Uneven tongues of fire behind the disc.
+    const rays = [];
+    for (let i = 0; i < 44; i++) {
+      const a = TAU * i / 44;
+      const point = (offset, radius) => [Math.cos(a + offset) * radius, Math.sin(a + offset) * radius];
+      rays.push(point(-0.12, 2.1), point(0.08, 2.14), point(-0.11, kit.random(2.2, 2.84)));
+    }
+    paint(kit, 'gate', rays, [0, 0, -0.03], { tilt: TURN, glow: 0.8 });
+    // A flock of bats breaks the edge of the sun.
+    for (const [x, y, size, lean] of [[-2.55, 0.35, 0.52, 0.18], [-2.14, 0.9, 0.33, -0.16], [-1.6, 1.15, 0.62, -0.38], [1.65, -0.2, 0.4, 0.3], [2.4, 0.32, 0.64, -0.22]]) {
+      kit.group({ at: [x, y, 0.36], scale: size, lean }, () => {
+        for (const s of [-1, 1]) {
+          kit.bar('eclipse', [0, 0, 0], [s * 0.45, 0.46, 0], 0.16);
+          kit.bar('eclipse', [s * 0.45, 0.46, 0], [s * 0.98, 0.35, 0], 0.1);
+        }
+      });
+    }
+  });
+}
+
+/** The station clock broke free of its tower, scattering its hour marks. */
+function clock(kit) {
+  kit.group({ at: [0, 6.3, -3.15], tilt: -0.55, lean: -0.17 }, () => {
+    kit.post('beam', [2.24, 0.34], [0, 0, -0.33], { sides: 32, tilt: TURN });
+    kit.post('dusk', [2.04, 0.04], [0, 0, 0.02], { sides: 32, tilt: TURN });
+    kit.ring('brass', [2.2, 0.23], [0, 0, 0.08], { sides: 32, tilt: TURN, lit: 'brass' });
+    kit.ring('brass', [1.32, 0.06], [0, 0, 0.09], { sides: 28, tilt: TURN, lit: 'brass' });
+    for (let i = 0; i < 12; i++) {
+      kit.group({ lean: i * TAU / 12 }, () => {
+        const slipped = i === 8 || i === 9;
+        kit.box('brass', [i % 3 ? 0.11 : 0.22, 0.46, 0.12], [0, slipped ? 2.55 : 1.46, 0.1], { lit: 'heat', lean: slipped ? 0.45 : 0 });
+        kit.box('wood', [0.35, 0.32, 0.3], [0, 2.14, -0.19], { shade: 1.3 });
+      });
+    }
+    for (const end of [[-0.92, 0.68, 0.22], [0.42, 1.6, 0.22]]) kit.bar('brass', [0, 0, 0.22], end, 0.17, { lit: 'heat' });
+    kit.ball('brass', 0.25, [0, 0, 0.23], { glow: 0.9 });
+    kit.light('violet', 4, [0, 0, -0.4], { strength: 0.45, day: 0.12 });
+  });
+}
+
+/** A piece of the next street, lifted into the sky whole. The roof points down. */
+function skyHouse(kit) {
+  kit.group({ at: [0, 8.1, -3.5], turn: -0.26, tilt: -0.7, lean: Math.PI - 0.16, scale: 1.42 }, () => {
+    kit.post('soil', [1.04, 0.86, 1.96], [0, -1.12, 0], { sides: 8 });
+    kit.post('pine', [2, 0.25], [0, -0.26, 0], { sides: 8 });
+    floor(kit, [0, 0, 0], [2.6, 1.7], 'ice', { door: true, tall: 1.4 });
+    kit.gable('wall', [1.7, 1.32, 2.6], [0, 1.4, 0], { turn: TURN });
+    for (const side of [-1, 1]) {
+      kit.bar('ice', [side * 1.57, 1.24, 0.92], [0, 2.82, 0.92], 0.14, { lit: 'ice' });
+      kit.box('roof.1', [2.2, 0.12, 2], [side * 0.78, 2, 0], { lean: -side * FRONT });
+    }
+    kit.post('ice', [0.24, 0.1], [0, 1.96, 0.84], { sides: 10, tilt: TURN, lit: 'ice' });
+    kit.box('brick', [0.43, 1.55, 0.43], [-0.76, 1.62, -0.42]);
+    for (const x of [-1.36, -0.5, 0.8, 1.44]) {
+      tendril(kit, [[x, -0.16, 0.62], [x * 1.24, -0.81, 0.42], [x * 1.37, -1.35, 0.7]], 0.12);
+    }
+    kit.light('ice', 4.6, [0, 0.6, 0.65], { strength: 0.55, day: 0.12 });
+  });
+}
+
+// Shards of the hillside hang between the roots and the tear in the sky.
+function breach(kit, district, done) {
+  const light = ['corona', 'violet', 'ice'][district];
+  [eclipse, clock, skyHouse][district](kit);
+  for (const side of [-1, 1]) {
+    const spine = [[2.1, 0, -1.85], [3.34, 1.28, -1.8], [3.03, 2.12, -2.3], [3.78, 3.65, -2.42], [3.35, 4.05, -2.68], [3.52, 4.9, -2.94], [2, 5.91, -3.22]];
+    const bolt = spine.map(([x, y, z]) => [side * (x + kit.random(-0.28, 0.28)), y + kit.random(-0.3, 0.3), z]);
+    bolt.slice(1).forEach((to, i) => kit.bar(light, bolt[i], to, 0.058, { lit: light }));
+    for (let i = 0; i < 8; i++) {
+      const [x, y, z] = bolt[i % 6];
+      const r = kit.random(0.2, 0.45) * (i > 3 ? 0.66 : 1);
+      kit.ball('basalt', [r, r * 1.6, r], [x + kit.random(-0.48, 0.48), y + 0.3, z + 0.25], { detail: 0, lean: side * -0.56, turn: i });
+    }
+    for (let i = 0; i < 7 + Math.min(12, done); i++) {
+      kit.ball(light, kit.random(0.03, 0.08), [side * kit.random(2.1, 4.2), kit.random(1.4, 6.9), kit.random(-3.2, -1.8)], { detail: 0, lit: light });
+    }
+  }
 }
 
 /** A pumpkin of a few round ribs, without a face. */
@@ -268,13 +401,44 @@ function pole(kit) {
   kit.box('beam', [1.15, 0.09, 0.09], [0, 2.85, 0], { turn: FRONT });
   kit.box('beam', [0.8, 0.07, 0.07], [0, 2.5, 0], { turn: FRONT });
   for (const side of [-0.5, -0.24, 0.24, 0.5]) kit.post('stone', [0.05, 0.13], [side * 0.72, 2.94, side * -0.72], { sides: 5 });
+  // A few of the old sodium lamps still work.
+  if (kit.chance(0.55)) {
+    kit.bar('metal', [0, 1.94, 0], [0.52, 2.38, 0], 0.08);
+    kit.bar('metal', [0, 2.38, 0], [0.82, 2.38, 0], 0.09);
+    kit.post('metal', [0.23, 0.14, 0.12], [0.81, 2.23, 0], { sides: 7 });
+    kit.ball('ivory', [0.2, 0.23, 0.2], [0.81, 2.11, 0], { detail: 0, lit: 'sodium' });
+    kit.light('sodium', 2.65, [0.81, 2.11, 0], { strength: 0.38, day: 0 });
+  }
+}
+
+function pine(kit, size, at = [0, 0, 0]) {
+  kit.group({ at, scale: size, sway: 0.012 }, () => {
+    kit.post('trunk', [0.16, 1, 0.1], [0, 0, 0], { sides: 5 });
+    for (let i = 0; i < 4; i++) {
+      kit.cone('pine', [1.04 - 0.16 * i, 1.76], [0, 0.48 + i * 0.59, 0], { sides: 7, turn: i * 0.4, shade: 0.79 + i * 0.23 });
+    }
+  });
 }
 
 const small = [
-  kit => maple(kit, kit.random(0.86, 1.14)),
-  kit => maple(kit, kit.random(0.72, 0.95)),
-  kit => bare(kit, kit.random(0.85, 1.1)),
-  kit => bare(kit, kit.random(0.7, 0.95)),
+  kit => maple(kit, kit.random(0.93, 1.38)),
+  kit => maple(kit, kit.random(0.75, 1.08)),
+  kit => bare(kit, kit.random(0.8, 1.24)),
+  kit => pine(kit, kit.random(0.76, 1.23)),
+  kit => {
+    pine(kit, 0.82, [-0.32, 0, 0.18]);
+    pine(kit, 0.56, [0.48, 0, -0.25]);
+  },
+  kit => {
+    // A cluster of strange mushrooms growing out of the shale.
+    kit.ball('rock', [0.72, 0.52, 0.68], [-0.16, 0, -0.15], { detail: 0 });
+    for (let i = 0; i < 3; i++) {
+      const h = 0.26 + i * 0.15;
+      const at = spot(i * 2.32, 0.62);
+      kit.post('ivory', [0.07, h], at, { sides: 4 });
+      kit.cone('vine', [h * 0.66, h * 0.5], [at[0], h, at[2]], { sides: 6, lit: 'neon' });
+    }
+  },
   pole,
   kit => {
     pumpkin(kit, 0.9);
@@ -336,23 +500,136 @@ function flat(kit, [x, y, z], [w, d], color = 'brick') {
   kit.box('stone', [0.18, 0.06, d + 0.2], [x + w / 2, y + 0.22, z]);
 }
 
-/** The ground, torn open along these points and widest in the middle. By night something seeps out, dimly: bright red is for a run that failed. */
-function rift(kit, points, wide = 0.3, color = 'crack', look = { lit: 'seep' }) {
-  const banks = grow => points.map(([x, z], i) => {
+/** Charred banks, a red seam and a hairline of fire. Only a failed run burns in daylight. */
+function rift(kit, points, wide, state = 'wild') {
+  const failed = state === 'failed';
+  const path = points.map(([x, z], i) => {
     const [[fromX, fromZ], [toX, toZ]] = [points[i - 1] ?? points[i], points[i + 1] ?? points[i]];
-    const half = (wide / 2) * (0.1 + Math.sin((i / (points.length - 1)) * Math.PI)) + grow;
-    const share = half / Math.hypot(toX - fromX, toZ - fromZ);
-    const [dx, dz] = [(fromZ - toZ) * share, (toX - fromX) * share];
-    return [[x + dx, z + dz], [x - dx, z - dz]];
+    const length = Math.hypot(toX - fromX, toZ - fromZ);
+    const dx = (toX - fromX) / length, dz = (toZ - fromZ) / length;
+    const half = (0.02 + Math.sin((i / (points.length - 1)) * Math.PI)) * (i % 2 ? 0.38 : 0.58);
+    return { half, offset: (across, along = 0) => [x + along * dx - across * dz, z + along * dz + across * dx] };
   });
-  for (const [paint, height, grow, shine] of [['rot', 0.035, 0.09, {}], [color, 0.05, 0, look]]) {
-    const at = banks(grow);
-    at.slice(1).forEach(([left, right], i) => kit.slab(paint, [at[i][0], left, right, at[i][1]], height, [0, 0, 0], shine));
+  const seam = failed ? { glow: 0.95 } : { lit: state === 'wild' && 'seep' };
+  const layers = [['rot', wide + 0.12], [failed ? 'gate' : 'crack', wide * 0.72, seam]];
+  if (failed || state === 'wild') layers.push([failed ? 'heat' : 'tendril', wide * 0.2, failed ? { glow: 0.85 } : { lit: 'coal' }]);
+  for (const [i, [color, width, look]] of layers.entries()) {
+    const banks = path.map(({ half, offset }) => [offset(half * width), offset(-half * width)]);
+    const faces = banks.slice(1).flatMap(([left, right], j) => quad(banks[j][0], left, right, banks[j][1]));
+    if (points.length >= 5) {
+      const { offset } = path[Math.floor(path.length / 2)];
+      const bend = offset(0.53, 0.23), edge = offset(0.53, 0.23 + width * 0.2);
+      faces.push(...quad(offset(0, -width * 0.25), bend, edge, offset(0, width * 0.25)), bend, offset(0.96, 0.08), edge);
+    }
+    paint(kit, color, faces, [0, 0.042 + i * 0.006, 0], look);
   }
 }
 
 /** What stands on empty land where there is room for more than a tree. */
 const large = [
+  // A flooded quarry. The last boat is still tied to the jetty.
+  kit => {
+    const shore = [[-2.2, 0.12], [-1.76, 1.19], [-0.35, 1.85], [1.35, 1.53], [2.12, 0.48], [1.76, -1], [0.19, -1.73], [-1.4, -1.42]];
+    kit.slab('sand', shore, 0.085);
+    kit.slab('pond', shore.map(([x, z]) => [0.92 * x, 0.88 * z]), 0.1);
+    for (const [i, [x, z]] of shore.entries()) {
+      if (i === 2 || i === 3) continue;
+      const h = 0.22 + kit.random(0, z < 0 ? 1.36 : 0.33);
+      kit.ball('rock', [0.86, h, 0.66], [x, 0, z], { detail: 0, shade: 0.84 + i * 0.06 });
+    }
+    pine(kit, 0.98, [-1.25, 0.6, -1.36]);
+    pine(kit, 0.62, [0.82, 0.4, -1.56]);
+    for (let i = 0; i < 6; i++) kit.box('wood', [0.78, 0.14, 0.23], [0.83, 0.13, 0.61 + i * 0.26], { shade: i % 2 ? 0.95 : 1.08 });
+    for (const x of [0.45, 1.2]) kit.post('beam', [0.08, 0.54], [x, 0.02, 0.65], { sides: 5 });
+    kit.group({ at: [-0.48, 0.11, 0.38], turn: -0.38 }, () => {
+      kit.ball('red', [0.84, 0.19, 0.31], [0, 0.04, 0], { detail: 0 });
+      kit.box('beam', [0.96, 0.06, 0.32], [0, 0.17, 0]);
+      for (const x of [-0.28, 0.28]) kit.box('timber', [0.1, 0.09, 0.44], [x, 0.19, 0]);
+    });
+    for (const [x, z, w] of [[-0.48, -0.55, 0.8], [0.25, -0.32, 0.46], [-1, 0.94, 0.38], [0.86, 0.28, 0.66]]) {
+      paint(kit, 'foam', quad([-w / 2, 0], [0, 0.06], [w / 2, 0], [0, -0.04]), [x, 0.11, z]);
+    }
+    kit.light('ice', 2.45, [0, 0.36, -0.45], { day: 0, strength: 0.45 });
+  },
+  // The fire lookout, above the treeline. A warm window on all four sides.
+  kit => {
+    for (const side of [-1, 1]) {
+      for (const z of [-1, 1]) {
+        kit.bar('beam', [side, 0, z], [side * 0.62, 3.76, z * 0.62], 0.2);
+        kit.bar('wood', [side, 0.34, z], [-side * 0.72, 2.8, z * 0.72], 0.1);
+      }
+      kit.bar('wood', [side, 0.34, -1], [side * 0.72, 2.8, 0.72], 0.1);
+    }
+    kit.box('wood', [2.8, 0.24, 2.5], [0, 3.2, 0]);
+    kit.box('red', [1.96, 0.48, 1.72], [0, 3.44, 0]);
+    kit.box('glass', [1.9, 0.7, 1.65], [0, 3.92, 0], { lit: 'sodium' });
+    for (const x of [-0.92, -0.32, 0.32, 0.92]) for (const z of [-0.8, 0.8]) kit.box('trim', [0.09, 0.74, 0.09], [x, 3.91, z]);
+    kit.hip('roof.1', [2.62, 0.85, 2.4], [0, 4.6, 0]);
+    kit.post('metal', [0.05, 1.58], [-0.74, 5, 0], { sides: 4 });
+    kit.flag('red', [0.85, 0.49], [-0.71, 6.02, 0]);
+    pine(kit, 0.86, [-1.25, 0, -0.76]);
+    pine(kit, 0.55, [1.3, 0, 0.4]);
+    kit.light('sodium', 2.3, [0, 4.18, 0.88], { day: 0, strength: 0.3, halo: 1.45 });
+  },
+  // The fair closed years ago. Every other carriage still lights up.
+  kit => {
+    kit.post('soil', [2.16, 0.1], [0, 0, 0], { sides: 10 });
+    const hub = [0, 2.94, 0];
+    for (const z of [-0.44, 0.44]) for (const s of [-1, 1]) kit.bar('red', [s * 1.35, 0, z], [0, 2.94, z], 0.18);
+    kit.ring('brass', [2.17, 0.1], hub, { sides: 24, tilt: TURN, lit: 'sodium' });
+    kit.ring('red', [1.62, 0.11], hub, { sides: 24, tilt: TURN });
+    for (let i = 0; i < 12; i++) {
+      const x = 2.17 * Math.cos(i * TAU / 12), y = 2.94 + 2.17 * Math.sin(i * TAU / 12);
+      const color = `bulb.${i % 4}`;
+      kit.bar('metal', hub, [x, y, 0], 0.066);
+      kit.box(color, [0.58, 0.32, 0.52], [x, y - 0.45, 0.04]);
+      kit.box('glass', [0.5, 0.25, 0.48], [x, y - 0.14, 0.04], { lit: i % 2 === 0 && color });
+      kit.box('trim', [0.64, 0.08, 0.58], [x, y + 0.1, 0.04]);
+    }
+    kit.post('neon', [0.52, 1.16], [0, 2.94, -0.58], { sides: 10, tilt: TURN });
+    kit.post('brass', [0.26, 0.12], [0, 2.94, 0.59], { sides: 8, tilt: TURN, lit: 'brass' });
+    kit.light('neon', 3.2, [0, 1.2, 0.58], { strength: 0.52, day: 0 });
+  },
+  // Nobody at camp. The fire is still burning and they left a bike behind.
+  kit => {
+    pine(kit, kit.random(0.7, 1.1), [-1.26, 0, -1.06]);
+    pine(kit, 0.58, [0.05, 0, -1.2]);
+    kit.gable('cloth', [1.68, 1.4, 1.76], [0.98, 0, -0.3], { turn: TURN });
+    kit.gable('brow', [0.08, 1, 0.92], [0.98, 0, 0.54], { turn: TURN });
+    kit.group({ at: [-1.46, 0.02, 0.25], turn: 0.52, lean: 0.34 }, () => bike(kit, 'red'));
+    kit.group({ at: [-0.18, 0, 1] }, () => {
+      for (let i = 0; i < 7; i++) kit.ball('rock', 0.18, spot(i * TAU / 7, 0.56, 0.11), { detail: 0 });
+      kit.fire([0, 0.12, 0], 0.62);
+    });
+  },
+  // Three films in rotation at the drive-in.
+  kit => {
+    for (const x of [-1.52, 1.52]) kit.bar('beam', [x, 0, -0.82], [x, 3.6, -0.82], 0.18);
+    kit.box('trim', [4.25, 2.46, 0.22], [0, 1.12, -0.79]);
+    kit.box('dusk', [3.94, 2.18, 0.08], [0, 1.26, -0.66]);
+    const film = kit.pick(['sunset', 'saucer', 'saturn']);
+    if (film === 'sunset') {
+      kit.post('brass', [0.64, 0.04], [0.45, 2.52, -0.61], { sides: 16, tilt: TURN, lit: 'sodium' });
+      for (const [x, h, z] of [[1.08, 1, -0.54], [-0.86, 1.36, -0.49], [0.05, 0.72, -0.43]]) {
+        kit.gable('neon', [0.05, h, 1.78], [x, 1.28, z], { turn: TURN, lit: 'neon' });
+      }
+    } else if (film === 'saucer') {
+      kit.gable('ice', [0.05, 1.48, 1.64], [0, 1.28, -0.55], { turn: TURN, lit: 'ice' });
+      kit.ball('denim', [0.59, 0.52, 0.07], [0, 2.7, -0.56], { detail: 0 });
+      kit.ball('violet', [1.35, 0.26, 0.04], [0, 2.7, -0.46], { detail: 0, lit: 'violet' });
+    } else {
+      kit.post('ice', [0.81, 0.04], [0, 2.34, -0.61], { sides: 16, tilt: TURN, lit: 'screen' });
+      kit.bar('neon', [-1.53, 1.75, -0.52], [1.53, 2.93, -0.52], 0.21, { lit: 'neon' });
+      kit.post('brass', [0.21, 0.04], [-1.34, 2.91, -0.61], { sides: 8, tilt: TURN, lit: 'brass' });
+    }
+    for (const x of [-0.88, 0.88]) {
+      kit.box(x < 0 ? 'red' : 'denim', [1.05, 0.46, 1.76], [x, 0.13, 1.1]);
+      kit.box('glass', [0.88, 0.36, 0.94], [x, 0.58, 1.22]);
+      kit.box('trim', [0.94, 0.08, 0.98], [x, 0.93, 1.22]);
+      for (const dx of [-0.34, 0.34]) kit.box('red', [0.21, 0.14, 0.08], [x + dx, 0.3, 1.99], { lit: 'coal' });
+    }
+    kit.light('violet', 2.9, [0, 1.6, 0.42], { day: 0, strength: 0.45 });
+  },
   // A house that stands on its roof. By day it is only odd.
   kit => {
     kit.shade([3.4, 3.4], [0, 0.03, 0], 0.4);
@@ -508,7 +785,8 @@ const halls = [
     kit.box('glass', [0.46, 0.86, 0.08], [-0.45, 0.12, 0.91], { lit: busy });
     // The marquee over the door, with a row of bulbs under it.
     kit.box('neon', [2.3, 0.34, 0.5], [-0.45, 1.12, 1.12]);
-    kit.box('trim', [2.36, 0.06, 0.56], [-0.45, 1.46, 1.12]);
+    kit.box('trim', [2.36, 0.06, 0.56], [-0.45, 1.46, 1.12], { lit: busy && 'screen' });
+    kit.box('cloth.0', [2.32, 0.065, 0.52], [-0.45, 1.22, 1.12], { lit: busy && 'neon' });
     for (let i = 0; i < 7; i++) kit.ball('bulb.1', 0.06, [-1.44 + i * 0.33, 1.08, 1.34], { detail: 0, lit: busy && 'bulb.1' });
     if (upper) {
       kit.box('brick', [2.5, 1.2, 2.2], [-0.45, 1.55, -0.2], { shade: 1.05 });
@@ -535,7 +813,7 @@ const halls = [
     if (level >= 4) {
       kit.group({ at: [0.98, 1.3, 1.08], turn: FRONT }, () => {
         kit.box('neon', [0.68, 3.1, 0.2]);
-        for (const side of [-0.36, 0.36]) kit.box('trim', [0.07, 3.16, 0.24], [side, -0.03, 0]);
+        for (const side of [-0.36, 0.36]) kit.box('trim', [0.07, 3.16, 0.24], [side, -0.03, 0], { lit: busy && 'neon' });
         [...'ARCADE'].forEach((letter, i) => write(kit, letter, [-0.16, 2.62 - i * 0.49, 0.12], 0.34, 'trim', { lit: busy && 'trim' }));
         kit.ball('bulb.1', 0.2, [0, 3.3, 0], { lit: busy && 'bulb.1' });
       });
@@ -673,49 +951,424 @@ const plans = [
   },
 ];
 
+// ── The side streets ─────────────────────────────────────────────────────────────────────────────
+
+// Yards face the viewer. The house is at zero, the pavement at z = 6. Leave the two sides
+// clear for the water tower and the wall of lights, and the near edge for the crew.
+function paving(kit, color, [w, d], at, look) {
+  paint(kit, color, quad([-w / 2, -d / 2], [-w / 2, d / 2], [w / 2, d / 2], [w / 2, -d / 2]), at, look);
+}
+
+// Turning a plan end-on brings the far slope into view, too.
+function frontGable(kit, [w, h, d], at) {
+  kit.group({ at, turn: -TURN }, () => {
+    gabled(kit, [d, h, w], [0, 0, 0], { glass });
+    draft(kit, [[d / 2, 0, -w / 2], [-d / 2, 0, -w / 2], [-d / 2, h, 0]]);
+  });
+}
+
+// A fishing cabin on the quarry. The glass goes all the way up to the ridge.
+const cabin = {
+  yard(kit) {
+    const shore = [[-3.4, 0.3], [-3.15, 2.6], [-1.6, 3.65], [0.6, 3.35], [2.68, 2.45], [2.82, 0.32], [1.6, -1.4], [-1.8, -1.55]];
+    kit.slab('sand', shore, 0.035);
+    kit.slab('pond', shore.map(([x, z]) => [x * 0.94, z * 0.91]), 0.041);
+    for (const [x, z, w] of [[-2.5, 1.5, 0.78], [-1.25, 2.2, 0.52], [-1.82, 2.67, 0.82], [1, 1.84, 0.58], [1.6, 2.34, 0.47]]) {
+      paving(kit, 'foam', [w, 0.056], [x, 0.046, z], { shade: 0.86 });
+    }
+    for (let i = 0; i < 13; i++) paving(kit, 'wood', [1.08, 0.29], [0, 0.048, 1.66 + i * 0.32], { shade: i % 2 ? 1 : 1.14 });
+    for (const x of [-0.53, 0.53]) for (const z of [1.9, 3.3]) kit.post('beam', [0.09, 0.47], [x, 0, z]);
+    kit.group({ at: [-2.04, 0.14, 1.75], turn: -0.42 }, () => {
+      kit.ball('red', [0.96, 0.2, 0.38], [0, 0, 0], { detail: 0 });
+      kit.box('beam', [1.2, 0.04, 0.36], [0, 0.14, 0]);
+      for (const x of [-0.34, 0.34]) kit.box('timber', [0.13, 0.07, 0.46], [x, 0.17, 0]);
+    });
+  },
+  plan(kit) {
+    frontGable(kit, [3.5, 3.9, 2.8], [0, 0.25, 0]);
+    crate(kit, [0.48, 4.15, 0.52], [-1.12, 0, -0.53], { glass });
+    draft(kit, [[0, 0.26, 1.42], [0, 4.12, 1.42]], [[-1.16, 1.54, 1.42], [1.16, 1.54, 1.42]]);
+  },
+  build(kit, level, busy) {
+    const h = 2.85 + 0.33 * level;
+    const roof = kit.pick(['roof.1', 'pine', 'roof.0']);
+    kit.box('beam', [3.65, 0.26, 3.02]);
+    kit.gable('wood', [2.62, h, 3.42], [0, 0.26, 0], { turn: TURN });
+    kit.gable('glass', [0.08, h * 0.86, 2.96], [0, 0.29, 1.32], { turn: TURN, lit: busy });
+    for (const side of [-1, 1]) {
+      const eave = [side * 1.8, 0.15, 1.44];
+      kit.box(roof, [Math.hypot(h, 1.8), 0.17, 2.94], [side * 0.88, h / 2 + 0.16, 0], { lean: -side * Math.atan2(h, 1.8) });
+      kit.bar('timber', eave, [0, h + 0.37, 1.44], 0.17);
+      kit.box('beam', [0.1, h * 0.56, 0.1], [side * 0.54, 0.26, 1.38]);
+    }
+    kit.box('beam', [0.12, h, 0.12], [0, 0.26, 1.4]);
+    kit.box('timber', [2.4, 0.12, 0.12], [0, 0.26 + h * 0.34, 1.4]);
+    doorway(kit, [0, 0.26, 1.45], 0, busy);
+    if (level >= 2) {
+      kit.box('brick', [0.48, h + 0.4, 0.52], [-1.12, 0, -0.53]);
+      kit.box('stone', [0.62, 0.16, 0.66], [-1.12, h + 0.4, -0.53]);
+    }
+    if (level >= 3) lights(kit, [-1.26, 1.45, 1.56], [1.26, 1.45, 1.56], 8, { on: busy });
+    if (level >= 4) {
+      kit.gable(roof, [1.28, 1.08, 1.38], [1.14, 1.45, 0]);
+      sash(kit, [1.78, 1.56, 0], TURN, busy);
+    }
+    if (level >= 5) pine(kit, 1.22, [-1.54, 0, -1.56]);
+  },
+};
+
+// A barn with a silver grain silo. The crop rows stop at the wheel tracks.
+const barn = {
+  yard(kit) {
+    const hay = kit.chance(0.4);
+    for (const s of [-1, 1]) {
+      paving(kit, 'sand', [0.29, 5.44], [s * 0.45, 0.035, 3]);
+      for (let i = 0; i < 4; i++) {
+        const z = 1.1 + i * 0.84;
+        paving(kit, 'soil', [2.76, 0.68], [s * 2.19, 0.035, z]);
+        paving(kit, 'crop', [2.74, hay ? 0.49 : 0.12], [s * 2.19, 0.04, z - 0.12], { shade: 0.87 });
+      }
+      if (hay) {
+        for (const [x, z] of [[1.48, 1.96], [1.69, 2.76]]) {
+          kit.box('crop', [1.03, 0.55, 0.62], [s * x, 0, z], { shade: 1.18 });
+          for (const dx of [-0.31, 0.31]) kit.box('wood', [0.08, 0.57, 0.64], [s * x + dx, 0, z]);
+        }
+        continue;
+      }
+      for (const [x, z] of [[1.22, 1.86], [1.82, 1.92], [1.4, 2.74], [2.04, 2.62]]) {
+        kit.ball('pumpkin', [0.29, 0.24, 0.28], [s * x, 0.22, z], { detail: 0, shade: kit.random(0.85, 1.28) });
+        kit.box('stem', [0.08, 0.14, 0.08], [s * x, 0.42, z], { lean: s * 0.2 });
+      }
+    }
+  },
+  plan(kit) {
+    crate(kit, [2.66, 1.96, 2.3], [-0.48, 0, 0], { glass });
+    frontGable(kit, [2.94, 1.38, 2.6], [-0.48, 1.96, 0]);
+    kit.group({ at: [1.57, 0, -0.48] }, () => blown(kit, [[0.59, 0], [0.59, 3.98], [0.42, 4.4], [0.03, 4.58]], [1], { glass }));
+    draft(kit, [[-1.14, 0, 1.2], [0.18, 1.37, 1.2]], [[0.18, 0, 1.2], [-1.14, 1.37, 1.2]]);
+  },
+  build(kit, level, busy) {
+    const h = level < 3 ? 1.62 : 2.06;
+    const [wall, roof] = kit.pick([['wood', 'pine'], ['red', 'roof.1'], ['red', 'roof.2']]);
+    kit.box(wall, [2.66, h, 2.3], [-0.48, 0, 0]);
+    kit.gable(wall, [2.3, 1.38, 2.66], [-0.48, h, 0], { turn: TURN });
+    kit.box(roof, [0.2, 0.11, 2.65], [-0.48, h + 1.34, 0]);
+    for (const s of [-1, 1]) {
+      kit.box(roof, [2.18, 0.14, 2.65], [-0.48 + s * 0.75, h + 0.55, 0], { lean: -s * FRONT });
+      kit.bar('trim', [-0.48, h + 1.39, 1.34], [-0.48 + s * 1.54, h - 0.15, 1.34], 0.14);
+      kit.box('trim', [0.13, h, 0.13], [-0.48 + s * 1.3, 0, 1.14]);
+      kit.bar('trim', [-0.48 + s * 0.67, 0.1, 1.25], [-0.48 - s * 0.67, 1.38, 1.25], 0.105);
+      sash(kit, [0.86, 0.57, s * 0.55], TURN, busy);
+    }
+    kit.box('door', [1.45, 1.4, 0.1], [-0.48, 0.03, 1.16]);
+    kit.box('trim', [2.75, 0.12, 0.13], [-0.48, h - 0.14, 1.2]);
+    sash(kit, [-0.48, h + 0.12, 1.16], 0, busy, [0.54, 0.54]);
+    if (level >= 2) {
+      const top = 2.84 + level * 0.38;
+      kit.post('tank', [0.59, top], [1.57, 0, -0.48], { sides: 10 });
+      kit.dome('metal', [0.62, 0.6], [1.57, top, -0.48], { sides: 10, detail: 3 });
+      for (let i = 1; i <= 4; i++) kit.post('metal', [0.61, 0.1], [1.57, top * i / 4 - 0.13, -0.48], { sides: 10 });
+    }
+    if (level >= 4) {
+      kit.box('trim', [0.59, 0.85, 0.59], [-0.48, h + 1.02, -0.52]);
+      kit.box('glass', [0.5, 0.31, 0.61], [-0.48, h + 1.49, -0.52], { lit: busy });
+      kit.hip(roof, [0.94, 0.72, 0.94], [-0.48, h + 1.87, -0.52]);
+    }
+    if (level >= 5) kit.bar('metal', [-0.48, h + 2.45, -0.52], [1.58, 5.46, -0.48], 0.17);
+  },
+};
+
+// The all-night diner. A coffee cup big enough to see from the highway.
+const diner = {
+  yard(kit) {
+    paving(kit, 'tar', [6.8, 5.2], [0, 0.034, 0.95]);
+    paving(kit, 'trim', [5.12, 1.28], [0, 0.038, 2.36]);
+    for (let row = 0; row < 4; row++) {
+      const tiles = [];
+      for (let x = row % 2; x < 16; x += 2) tiles.push(...quad([x, 0], [x, 1], [x + 1, 1], [x + 1, 0]));
+      paint(kit, 'tyre', tiles.map(([x, z]) => [x * 0.32, z * 0.32]), [-2.56, 0.042, 1.72 + row * 0.32]);
+    }
+    paving(kit, 'red', [5.12, 0.16], [0, 0.038, 3.08]);
+  },
+  plan(kit) {
+    crate(kit, [3.96, 1.42, 2.14], [0, 0, 0], { glass });
+    crate(kit, [4.36, 0.27, 2.58], [0, 1.42, 0], { glass });
+    kit.group({ at: [-0.76, 1.93, 0] }, () => {
+      blown(kit, [[0.57, 0], [0.86, 1.13]], [0, 1], { glass });
+      draft(kit, [[0.75, 0.9, 0], [1.33, 0.86, 0], [1.32, 0.36, 0], [0.65, 0.16, 0]]);
+    });
+  },
+  build(kit, level, busy) {
+    const w = level >= 2 ? 4 : 3.2;
+    const h = level >= 4 ? 1.86 : 1.42;
+    kit.box('red', [w, h, 2.14]);
+    kit.box('glass', [w + 0.02, h - 0.62, 2.16], [0, 0.48, 0], { lit: busy && 'light' });
+    for (let i = 0; i <= 6; i++) kit.box('trim', [0.08, h - 0.4, 2.21], [w * (i / 6 - 0.5), 0.41, 0]);
+    doorway(kit, [0, 0, 1.14], 0, busy);
+    for (const [i, color] of ['trim', 'neon', 'trim'].entries()) {
+      kit.box(color, [w + 0.46, 0.11, 2.65], [0, h + i * 0.11, 0], { lit: busy && (i === 1 ? 'neon' : 'screen') });
+    }
+    kit.box(kit.pick(['pond', 'red', 'denim']), [w - 0.35, 0.23, 1.84], [0, h + 0.33, 0]);
+    kit.group({ at: [-0.63, h + 0.56, -0.04], turn: FRONT, scale: level >= 3 ? 1.22 : 0.94 }, () => {
+      kit.post('red', [0.92, 0.1], [0, 0, 0], { sides: 12 });
+      kit.post('ivory', [0.49, 0.94, 0.78], [0, 0.09, 0], { sides: 12, lit: busy && 'sodium' });
+      kit.post('beam', [0.64, 0.035], [0, 1.03, 0], { sides: 12 });
+      kit.ring('ivory', [0.35, 0.14], [0.81, 0.56, 0], { tilt: TURN, sides: 10, lit: busy && 'sodium' });
+      if (level >= 5) for (const x of [-0.25, 0.18]) {
+        kit.bar('trim', [x, 1.2, 0], [x + 0.22, 1.69, 0], 0.13, { lit: busy && 'screen' });
+        kit.bar('trim', [x + 0.22, 1.69, 0], [x, 2.14, 0], 0.13, { lit: busy && 'screen' });
+      }
+    });
+  },
+};
+
+// The school gym. The clock above the court still says ten past ten.
+const school = {
+  yard(kit) {
+    paving(kit, 'brick', [5.26, 2.9], [0, 0.035, 2.6]);
+    for (const s of [-1, 1]) {
+      paving(kit, 'cap', [1.26, 1.12], [s * 1.76, 0.039, 2.6]);
+      paving(kit, 'stripe', [4.86, 0.08], [0, 0.043, 2.6 + s * 1.23]);
+      paving(kit, 'stripe', [0.08, 2.46], [s * 2.39, 0.043, 2.6]);
+    }
+    paving(kit, 'stripe', [0.08, 2.46], [0, 0.043, 2.6]);
+    kit.post('stripe', [0.64, 0.044], [0, 0, 2.6], { sides: 16 });
+    kit.post('brick', [0.54, 0.047], [0, 0, 2.6], { sides: 16 });
+  },
+  plan(kit) {
+    crate(kit, [4.1, 1.88, 1.9], [0, 0, -0.26], { glass });
+    crate(kit, [1.22, 3.81, 1.32], [0, 0, 0.62], { glass });
+    draft(kit, [[-0.7, 3.81, 1.36], [0, 4.95, 0.62], [0.7, 3.81, 1.36]]);
+    kit.post('planning', [0.4, 0.08], [0, 3.14, 1.28], { tilt: TURN, sides: 12, ...GLOW });
+  },
+  build(kit, level, busy) {
+    const top = 2.71 + level * 0.36;
+    const w = level < 2 ? 3.24 : 4.1;
+    const h = level < 3 ? 1.32 : 1.92;
+    kit.box('brick', [w, h, 1.9], [0, 0, -0.26]);
+    kit.hip('roof.1', [w + 0.3, 0.7, 2.24], [0, h, -0.26], { ridge: 0.69 });
+    kit.box('brick', [1.22, top, 1.32], [0, 0, 0.62], { shade: 1.13 });
+    for (const y of [top - 1.21, top - 0.13]) kit.box('trim', [1.4, 0.14, 1.5], [0, y, 0.62]);
+    kit.hip('pine', [1.58, 1.16, 1.72], [0, top, 0.62]);
+    for (const turn of [0, TURN]) kit.group({ at: [0, top - 0.6, 0.62], turn }, () => {
+      kit.post('ivory', [0.42, 0.1], [0, 0, 0.6], { tilt: TURN, sides: 12, lit: busy });
+      for (const x of [-0.19, 0.29]) kit.bar('brow', [0, 0, 0.73], [x, 0.16, 0.73], 0.078);
+    });
+    doorway(kit, [0, 0, 1.3], 0, busy);
+    for (const s of [-1, 1]) {
+      for (const y of level >= 3 ? [0.29, 1.13] : [0.43]) sash(kit, [s * (w / 4 + 0.32), y, 0.7], 0, busy, [w / 2 - 0.87, 0.56]);
+      if (level >= 4) kit.box('trim', [0.11, h, 0.1], [s * (w / 2 - 0.08), 0, 0.7]);
+    }
+    if (level >= 5) kit.bar('brass', [0, top + 1.09, 0.62], [0, top + 1.74, 0.62], 0.1);
+  },
+};
+
+// The county observatory, with a star chart set into the paving stones.
+const observatory = {
+  yard(kit) {
+    kit.post('basalt', [3.52, 0.034], [0, 0, 0.62], { sides: 20 });
+    kit.post('metal', [3.21, 0.038], [0, 0, 0.62], { sides: 20 });
+    kit.post('dusk', [3.11, 0.041], [0, 0, 0.62], { sides: 20 });
+    kit.group({ at: [0, 0.045, 0.62] }, () => {
+      for (let i = 0; i < 12; i++) {
+        const point = (a, r) => [Math.cos(a) * r, Math.sin(a) * r];
+        const a = i * TAU / 12;
+        paint(kit, i % 3 ? 'metal' : 'brass', [point(a + 0.15, 1.7), point(a, 3), point(a - 0.15, 1.7)]);
+      }
+    });
+  },
+  plan(kit) {
+    blown(kit, [[1.58, 0], [1.58, 1.9], [1.26, 2.76], [0.72, 3.18], [0.02, 3.35]], [0, 1], { glass });
+    draft(kit, [[0, 2.4, 0], [2.14, 4.3, 0]], [[0.14, 2, 0], [2.44, 4, 0]]);
+  },
+  build(kit, level, busy) {
+    const h = 0.78 + level * 0.38;
+    kit.post('denim', [1.58, h], [0, 0, 0], { sides: 12 });
+    kit.post('glass', [1.6, 0.42], [0, h - 0.6, 0], { sides: 12, lit: busy && 'ice' });
+    for (let i = -1; i < 6; i++) kit.box('concrete', [0.15, 0.55, 0.15], spot((i + 0.5) * TAU / 12, 1.56, h - 0.64));
+    kit.post('metal', [1.7, 0.2], [0, h - 0.1, 0], { sides: 12 });
+    kit.dome('trim', [1.58, 1.46], [0, h + 0.1, 0], { sides: 12, detail: 4 });
+    kit.group({ scale: [1, 1, 0.29] }, () => kit.dome('dusk', [1.63, 1.52], [0, h + 0.11, 0], { sides: 12, detail: 4 }));
+    kit.group({ at: [0, h + 0.44, 0], lean: -0.93 }, () => {
+      const length = 2.3 + level * 0.24;
+      kit.post('denim', [0.32, length, 0.37], [0, 0, 0], { sides: 8 });
+      for (const y of [length - 0.7, length - 0.18]) kit.post('brass', [0.43, 0.18], [0, y, 0], { sides: 8 });
+      kit.post('glass', [0.33, 0.04], [0, length, 0], { sides: 8, lit: busy && 'ice' });
+    });
+    if (level >= 2) doorway(kit, [0, 0, 1.6], 0, busy);
+    if (level >= 4) {
+      kit.post('denim', [0.69, 1.55], [-1.61, 0, 0.6], { sides: 8 });
+      kit.dome('trim', [0.74, 0.69], [-1.61, 1.55, 0.6], { sides: 8 });
+    }
+  },
+};
+
+// A sawtooth roof, striped chimneys and the freight spur beside the mill.
+const mill = {
+  yard(kit) {
+    paving(kit, 'rock', [6.6, 5.1], [0, 0.035, 0.85]);
+    for (let i = -7; i <= 7; i++) paving(kit, 'beam', [0.25, 1.38], [i * 0.5, 0.038, 2.76]);
+    for (const z of [2.32, 3.2]) paving(kit, 'metal', [7.4, 0.13], [0, 0.043, z], { shade: 1.36 });
+    for (const x of [-2.95, -2.34]) {
+      kit.box('box', [0.56, 0.56, 0.56], [x, 0, 1.55]);
+      kit.box('beam', [0.11, 0.58, 0.58], [x, 0, 1.55]);
+    }
+  },
+  plan(kit) {
+    crate(kit, [3.7, 1.74, 2.32], [0, 0, 0], { glass });
+    for (const x of [-1.22, 0, 1.22]) draft(kit, [[x - 0.61, 1.74, 1.16], [x + 0.61, 2.56, 1.16], [x + 0.61, 1.74, 1.16]]);
+    for (const x of [-1.4, -0.46]) kit.group({ at: [x, 0, -1.28] }, () => blown(kit, [[0.37, 0], [0.25, 4.85]], [1], { sides: 8, glass }));
+  },
+  build(kit, level, busy) {
+    const h = level >= 3 ? 1.74 : 1.32;
+    kit.box('brick', [3.68, h, 2.32]);
+    for (const x of [-1.22, 0, 1.22]) {
+      kit.wedge('brick', [2.32, 0.82, 1.22], [x, h, 0], { turn: -TURN });
+      kit.box('roof.1', [1.49, 0.12, 2.5], [x, h + 0.42, 0], { lean: 0.59 });
+      kit.box('glass', [0.06, 0.52, 2.12], [x + 0.61, h + 0.1, 0], { lit: busy && 'ice' });
+      if (x) sash(kit, [x, 0.45, 1.17], 0, busy && 'sodium', [0.73, h - 0.72]);
+    }
+    kit.box('metal', [1.11, 1.22, 0.09], [0, 0, 1.16]);
+    for (let i = 0; i < 4; i++) kit.box('beam', [1.08, 0.07, 0.08], [0, 0.24 + i * 0.25, 1.2]);
+    for (let i = 0; i < (level >= 2 ? 2 : 1); i++) {
+      const x = -1.4 + i * 0.97, top = 3.43 + level * 0.47 - i * 0.81;
+      kit.post('brick', [0.42, top, 0.28], [x, 0, -1.26], { sides: 8 });
+      for (const y of [top - 1.2, top - 0.62]) kit.post('trim', [0.33, 0.25], [x, y, -1.26], { sides: 8 });
+      kit.post('tyre', [0.35, 0.15], [x, top, -1.26], { sides: 8 });
+      if (!i && busy) kit.smoke('smoke', [x, top + 0.13, -1.26], { size: 0.38, height: 1.86, count: 5, speed: 0.1 });
+    }
+  },
+};
+
+const house = {
+  build: halls[0], plan: plans[0],
+  yard(kit) {
+    for (let i = 0; i < 7; i++) paving(kit, 'path', [1.13, 0.48], [-0.53 * Math.sin(i * 0.58), 0.035, 1.8 + i * 0.61]);
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 4; i++) kit.box('trim', [0.18, 0.62, 0.11], [s * (1.14 + i * 0.32), 0, 3.14]);
+      kit.box('trim', [1.17, 0.12, 0.1], [s * 1.62, 0.31, 3.06]);
+    }
+  },
+};
+
+const arcade = {
+  build: halls[1], plan: plans[1],
+  yard(kit) {
+    paving(kit, 'road', [6.46, 5.84], [0, 0.034, 1.27]);
+    for (let i = -2; i <= 2; i++) paving(kit, 'stripe', [0.085, 2.15], [i * 1.34, 0.039, 2.91], { turn: 0.28 });
+    paving(kit, 'kerb', [5.6, 0.34], [0, 0.043, 1.66]);
+  },
+};
+
+const lab = {
+  build: halls[2], plan: plans[2],
+  yard(kit) {
+    kit.post('concrete', [3.05, 0.035], [0, 0, 0.15], { sides: 8 });
+    paving(kit, 'road', [2.25, 3.8], [0, 0.039, 3.96]);
+    for (const s of [-1, 1]) for (let i = 0; i < 7; i++) paving(kit, 'lane', [0.43, 0.22], [s * 0.88, 0.043, 2.48 + i * 0.51], { turn: s * 0.55 });
+  },
+};
+
+// Each street has its own night lighting.
+const streets = [
+  { lots: [house, cabin, barn], porch: 'light', side: 'sodium' },
+  { lots: [arcade, diner, school], porch: 'violet', side: 'screen' },
+  { lots: [lab, observatory, mill], porch: 'lab', side: 'ice' },
+];
+
+function hall(kit, { level, busy, state }, miniature = false) {
+  // Both the plan and the finished building start with the same run-seeded choices. The
+  // soil belongs to the map cell; the yard belongs to the run and travels with its hall.
+  const { lots, porch, side } = kit.pick(streets);
+  const lot = kit.pick(lots);
+  const facing = miniature ? {} : { turn: kit.random(-0.08, 0.5), scale: [1, kit.random(0.92, 1.15), 1] };
+  if (state === 'planning') return kit.group(facing, () => solid(kit, lot.plan));
+  if (!miniature) kit.group({ turn: FRONT }, lot.yard);
+  kit.shade([5.4, 5.2], [0.2, 0.05, 0.2], 0.4);
+  kit.group(facing, () => lot.build(kit, level, busy));
+  if (!busy) return;
+  kit.light(porch, 4.6, [0.6, 1, 2.6], { strength: 0.85, day: 0 });
+  kit.light(side, 4.2, [2.7, 1, 0], { strength: 0.75, day: 0 });
+}
+
 export const agents = {
-  scale: 1.18,
+  scale: 1.08,
+  monument: 1,
+  // At level four the arcade has its neon sign and the lab its dish.
+  hall: (kit, place) => hall(kit, { ...place, level: 4 }, true),
   backdrop: time => time === 'night' ? `url("${new URL('../storm.webp', import.meta.url)}") center top / cover no-repeat` : '',
+  day: { water: '#538886', ripple: '#7fa9a1', glint: '#ffdb8c', ground: '#acaa62' },
+  night: { water: '#0b1830', ripple: '#1b3557', glint: '#4598c7', pine: '#18435b' },
+  underlay(kit) {
+    // The roads meet halfway between plots even where the worker's yard shrinks.
+    kit.tile('road', 0.06, ROAD - 0.06, { grow: 0.95 });
+    const lane = [-3.6, -1.8, 0, 1.8, 3.6].flatMap(z =>
+      quad([5.31, z - 0.4], [5.31, z + 0.4], [5.41, z + 0.4], [5.41, z - 0.4]));
+    for (let side = 0; side < 4; side++) paint(kit, 'lane', lane, [0, ROAD + 0.01, 0], { turn: side * TURN });
+    kit.group({ turn: FRONT }, () => {
+      for (let i = 0; i < 24; i++) {
+        const [x, , z] = spot(kit.random(0, TAU), kit.random(7.4, 12));
+        kit.box('ripple', [kit.random(0.65, 2.4), 0.02, 0.11], [x, -0.86, z]);
+        kit.box(kit.chance(0.35) ? 'glint' : 'ripple', [kit.random(0.2, 0.9), 0.02, 0.08], [x + 0.3, -0.86, z + 0.32]);
+      }
+    });
+  },
+  edge(kit) {
+    kit.post('rock', [2, 0.62, 1.65], [0, -0.9, 0], { sides: 7 });
+    kit.post('ground', [1.72, 0.12], [0, -0.31, 0], { sides: 7 });
+    pine(kit, kit.random(0.8, 1.28), [-0.5, -0.2, 0]);
+    pine(kit, 0.58, [0, -0.2, -1.05]);
+    kit.group({ at: [0.72, -0.2, 0.48] }, () => maple(kit, 0.82));
+  },
   verge(kit) {
-    rift(kit, [[-.85, 4.1], [1.76, 3.35], [2.1, 3.6], [3.7, 1.8], [4, -.44]], .35);
-    for (const x of [-3.88, -.58]) kit.post('trunk', [.08, 1.8], [x, 0, 2]);
-    lights(kit, [-3.88, 1.8, 2], [-.58, 1.8, 2], 6);
+    rift(kit, [[-0.85, 4.1], [1.76, 3.35], [2.1, 3.6], [3.7, 1.8], [4, -0.44]], 0.45);
+    for (const x of [-3.88, -0.58]) kit.post('trunk', [0.08, 1.8], [x, 0, 2]);
+    lights(kit, [-3.88, 1.8, 2], [-0.58, 1.8, 2], 6, { size: 0.12, sag: 0.32 });
+    kit.group({ at: [-3.25, 0, 2.67], turn: FRONT }, () => carved(kit, 1.26, 0));
+    pumpkin(kit, 0.86, [-2.36, 0, 2.88]);
   },
 };
 
 export default {
-  around: 'land',
+  around: 'space',
   air: { day: 'petals', night: 'sparks' },
   light: { from: [-0.52, 0.62, 0.56] },
   day: {
-    ground: '#a9a75f', meadow: '#bab66f', soil: '#7d5d47', rock: '#a39c8d', sand: '#cfc39c', path: '#d8ceb4',
-    leaf: ['#cf6f2c', '#b5402b', '#dc9f36', '#a56a33'], trunk: '#5b4637', crop: '#d9b65c', flower: ['#dd7b2e', '#c03f2b', '#e6b040'],
-    water: '#c8ab60', shallow: '#8a847a', deep: '#a18a4b', foam: '#fff7e0',
+    ground: '#94a46f', meadow: '#a3b17a', soil: '#725344', rock: '#a39c8d', sand: '#cfc39c', path: '#e1cfad',
+    grove: ['#90a663', '#aeb76d', '#84985b'], moor: ['#ae855c', '#bd9057', '#af9c69'], glen: ['#70997b', '#6a9b83', '#79aa81'],
+    pine: '#266353', basalt: '#524857', pond: '#429697', eclipse: '#231728', dusk: '#382040',
+    corona: '#ff5528', brass: '#ffbe53', violet: '#d68bff', ice: '#77eaff',
+    leaf: ['#d95826', '#b83027', '#ec9a2c', '#bd532c'], trunk: '#54372c', crop: '#d9b65c', flower: ['#e97c29', '#bb3825', '#ffc356'],
+    water: '#497d87', shallow: '#7ec4ba', deep: '#223956', foam: '#fff7e0',
     wall: ['#f4ead0', '#c6d4c4', '#e9c99b', '#bdcbd7'], beam: '#5b4434', wood: '#a57b52', stone: '#bbb3a3', door: '#8a3b2c', glass: '#5c7683', metal: '#757c82',
     roof: ['#8e4a37', '#46606c', '#6d5948', '#7a6a3c'], cloth: ['#f3ead4', '#d9a25a', '#8aa3ad'],
-    light: '#ffd98a', smoke: '#f1eadb', sun: '#ffe9c4', sky: '#dcdccb', haze: '#eadfc3', accent: '#e8434f',
+    light: '#ffd98a', sodium: '#eda863', smoke: '#f1eadb', sun: '#ffedce', sky: '#cfdeec', haze: '#ffe6c4', accent: '#e8434f',
     // Pale, so that the outline of a plan shows on the grass
     planning: '#ffe08f',
     // Pale as a torch, by night too: the theme's own blue for In review looks just like the one for Building
     reviewing: '#7ff5ff',
     // Of its own
-    road: '#7b766e', kerb: '#cdc5b2', lane: '#e9c25a', stripe: '#f4eedd', brick: '#a5553f', trim: '#fffaf0',
-    wire: '#3c463c', bulb: ['#ff3b4a', '#ffc857', '#4fd08a', '#5aa9ff'], vine: '#a8432b', crack: '#4d3629', gate: '#ff2d3f', seep: '#8e1b31',
+    road: '#68636a', kerb: '#d3c8b3', lane: '#f8c765', stripe: '#f4eedd', brick: '#a5553f', trim: '#fffaf0',
+    wire: '#3c463c', bulb: ['#ff3b4a', '#ffc857', '#4fd08a', '#5aa9ff'], vine: '#a8432b', crack: '#382526', gate: '#ff2d3f', seep: '#71112a', coal: '#c22a30',
     pumpkin: '#e2822b', stem: '#5f6b34', red: '#c2412f', tar: '#6d665f', tyre: '#2c2825', concrete: '#c9c4b6', neon: '#b83a72', screen: '#7fe3ef', lab: '#cfeaff',
     rot: '#4a3c34', tendril: '#6a4438', heat: '#ffd9a0', hide: '#a39287', flesh: '#c2473f', ivory: '#f6ecd6', brow: '#2b211c',
     hair: ['#6b4226', '#4a3020', '#a4602f'], denim: '#4a6a90', cap: '#3a64b4', pack: '#9a6f3a', walkie: '#33363c', suit: '#f1eee6',
     paper: '#f3e9c9', timber: '#cf9f5c', truck: '#e8b23f', bus: '#edb02f', tank: '#c3d6d8', box: '#c0925c',
   },
   night: {
-    ground: '#2a3a58', meadow: '#324468', soil: '#151b2f', rock: '#2f3b58', sand: '#1b2438', path: '#2f3d5a',
-    leaf: ['#3a2740', '#40233a', '#2c3558', '#242f4e'], trunk: '#080b16', crop: '#4a4258', flower: ['#4a2a35', '#3d2030', '#54404a'],
-    water: '#1c1830', shallow: '#151e33', deep: '#2a0f20', foam: '#cfdcf5',
+    ground: '#2c485e', meadow: '#33536a', soil: '#141b30', rock: '#2f3b58', sand: '#1b2438', path: '#46546c',
+    grove: ['#273f62', '#36476a', '#263958'], moor: ['#543357', '#513659', '#60384c'], glen: ['#205669', '#1f5361', '#225a66'],
+    pine: '#14314a', basalt: '#16162a', pond: '#175174', eclipse: '#09051e', dusk: '#261535',
+    corona: '#ff462e', brass: '#ffb439', violet: '#c06fff', ice: '#70dbff',
+    gate: '#ff253c', coal: '#c32a38', seep: '#721331', sodium: '#efa95f', bulb: ['#ff3b4a', '#ffc857', '#4fd08a', '#5aa9ff'],
+    leaf: ['#59324f', '#502441', '#325375', '#283e64'], trunk: '#080b16', crop: '#4a4258', flower: ['#7e4552', '#55233a', '#59738b'],
+    water: '#141d39', shallow: '#1b384d', deep: '#460e29', foam: '#bdcde8',
     wall: ['#7286b0', '#5f78a0', '#7c7fa8', '#6680ad'], beam: '#1b2238', wood: '#465680', stone: '#43516f', door: '#141a2c', glass: '#10182a', metal: '#6a7894',
     roof: ['#3a3052', '#28405c', '#33324f', '#353a58'], cloth: ['#8797c0', '#8a7a6a', '#5a75a0'],
-    light: '#ffd58a', smoke: '#4a5676', sun: '#b9c4ff', sky: '#6a78b8', haze: '#3a0f1f', accent: '#cfdcf5',
+    light: '#ffd58a', smoke: '#4a5676', sun: '#b4ddff', sky: '#748abf', haze: '#45122a', accent: '#cfdcf5',
     // The theme's own blue and yellow for the night are close to a review and to a run that needs you
     planning: '#ffe08f', working: '#58aeed', reviewing: '#b6fbff',
-    road: '#111a2b', kerb: '#36435f', lane: '#7a6a48', stripe: '#5a6a8c', brick: '#6a4a68', trim: '#93a8cc',
+    road: '#101830', kerb: '#485d7b', lane: '#94815c', stripe: '#7c97af', brick: '#6a4a68', trim: '#93a8cc',
     wire: '#2c3a4a', vine: '#04060c', crack: '#05070e', pumpkin: '#a35a30', stem: '#3d4a38',
     red: '#7a2f42', tar: '#1c2438', tyre: '#070910', concrete: '#6f7fa3', neon: '#8f2f6a', screen: '#6fe0ff', lab: '#bfe2ff',
     rot: '#0a0c18', tendril: '#0d0f1d', heat: '#ffe2b8', hide: '#77718a', flesh: '#8f2a3c', ivory: '#cdd3e6', brow: '#090c18',
@@ -724,35 +1377,75 @@ export default {
   },
   parts: {
     // A block with its pavement, and the half of each street that belongs to it.
-    ground(kit, { wild }) {
-      kit.tile('road', 0.06, ROAD - 0.06, { grow: 0.95 });
+    ground(kit, { wild, centre }) {
+      // Only Agents supplies centre, on its square plots. In Hive the asphalt needs sharp
+      // corners, or a triangle of the field shows through every three-way junction.
+      const square = centre !== undefined;
+      if (!square) kit.post('road', [5.6 + 0.95 / Math.cos(Math.PI / 6), 0.06], [0, ROAD - 0.06, 0], { sides: 6 });
       kit.tile('kerb', 0.2, ROAD - 0.02, { grow: 0.36, round: 0.05 });
       kit.tile('soil', 0.6, -0.68, { grow: 0.02 });
-      kit.tile('ground', 0.2, -0.2, { grow: 0.1, round: 0.08 });
-      // The three sides that can be seen. The neighbours paint the line of the other three.
-      for (let side = 0; side < 3; side++) {
-        kit.group({ turn: -side * (Math.PI / 3) }, () => {
-          for (let i = 0; i < 4; i++) kit.box('lane', [0.09, 0.012, 0.72], [5.8, ROAD, (i - 1.5) * 1.6]);
+      const local = square ? 'ground' : ['grove', 'moor', 'glen'][island(kit).district];
+      const turf = square ? local : kit.pick([local, local, 'grove', 'moor', 'glen']);
+      kit.tile(turf, 0.2, -0.2, { grow: 0.1, round: 0.08 });
+      // The neighbours paint the other half of the lines.
+      const sides = square ? 2 : 3;
+      const marks = square ? [-4, -2.4, -0.8, 0.8, 2.4, 4] : [-2.4, -0.8, 0.8, 2.4];
+      const stripes = (w, h) => marks.flatMap(z => quad([-w, z - h], [-w, z + h], [w, z + h], [w, z - h]));
+      const lane = stripes(0.05, 0.37), joints = stripes(0.1, 0.03);
+      for (let side = 0; side < sides; side++) {
+        kit.group({ turn: -side * (Math.PI / sides) }, () => {
+          if (!square) paint(kit, 'lane', lane, [5.8, ROAD + 0.012, 0]);
+          paint(kit, 'stone', joints, [square ? 5 : 5.05, ROAD + 0.186, 0], { shade: 0.7 });
         });
       }
       for (let i = 0; i < 6; i++) {
-        const at = spot(kit.random(0, TAU), kit.random(1, 4));
-        dapple(kit, 'meadow', i, kit.random(0.5, 1.2), at, { sides: 8, turn: at[0] });
+        const at = spot(kit.random(0, TAU), kit.random(1, 3.5), 0.012 + i * 0.002);
+        const r = kit.random(0.55, 1.45);
+        const rim = [[-1, 0], [-0.52, 0.5], [0.27, 0.68], [1, 0.2], [0.72, -0.4], [-0.66, -0.54]].map(([x, z]) => [x * r, z * r]);
+        paint(kit, turf, rim.flatMap((p, j) => [p, rim[(j + 1) % rim.length], [0, 0]]), at, { turn: at[0], shade: i % 2 ? 1.1 : 0.91 });
       }
-      for (let i = 0; i < 16; i++) kit.box(`flower.${i % 3}`, [0.19, 0.03, 0.12], spot(kit.random(0, TAU), kit.random(0.8, 4.6), 0.015), { turn: i * 1.3 });
+      // The wind sweeps the fallen leaves into little drifts.
+      for (let i = 0; i < 16; i++) {
+        const at = spot(kit.random(0, TAU), kit.random(0.8, 4.5), 0.03);
+        paint(kit, `flower.${i % 3}`, [
+          ...quad([-0.15, 0], [0, 0.09], [0.13, -0.04], [-0.03, -0.08]),
+          ...quad([0.15, 0.1], [0.23, 0.24], [0.29, 0.16], [0.24, 0.08]),
+          [-0.36, 0.13], [-0.34, 0.22], [-0.22, 0.16],
+        ], at, { turn: i * 1.3 });
+      }
       if (wild) {
         // Where nobody works, the ground has begun to open.
         if (kit.chance(0.42)) kit.group({ turn: -kit.pick([0, 1, 2]) * (Math.PI / 3) }, () => {
           const along = kit.random(-1.4, 1.4);
-          const path = [4.8, 4.3, 3.7, 3.1, 2.5, 1.9].map((far, i) => [far, along + (i % 2 ? 0.3 : -0.26) * kit.random(0.7, 1.2)]);
-          rift(kit, path, 0.34);
+          const path = [4.8, 4.25, 3.95, 3.2, 2.85, 1.9].map((far, i) => [far, along + (i % 2 ? 0.35 : -0.28) * kit.random(0.3, 1.2)]);
+          rift(kit, path, 0.29);
         });
         return;
       }
-      // The yard, and the way from the door to the street.
+      // The small Agents map keeps its shared yard and straight path.
+      if (!square) return;
       kit.post('path', [2.8, 0.035], [-0.8, 0, -0.8], { sides: 8, turn: Math.PI / 8 });
       kit.box('path', [1.3, 0.04, 3.4], [2.05, 0, 2.05], { turn: FRONT, shade: 0.98 });
       for (let i = 0; i < 3; i++) kit.box('path', [1.3, 0.012, 0.05], [1.4 + i * 0.66, 0.036, 1.4 + i * 0.66], { turn: FRONT, shade: 0.8 });
+      // The same woods and power lines as on the far shore. Leave the two
+      // front corners free for the agent's water tower and wall of lights.
+      kit.group({ turn: FRONT }, () => {
+        for (const side of [-1, 1]) {
+          pine(kit, kit.random(0.94, 1.32), [side * 3.6, 0, -2.16]);
+          pine(kit, 0.72, [side * 4.68, 0, -1.48]);
+          kit.group({ at: [side * 2.49, 0, -3.75] }, () => maple(kit, kit.random(0.87, 1.26)));
+          if (!centre) continue;
+          kit.group({ at: [side * 4.68, 0, 0.22] }, () => bare(kit, 1.1));
+          rift(kit, [[side * 1.42, 1.4], [side * 2.44, 2.36], [side * 3.2, 1.9], [side * 3.8, 2.27], [side * 4.48, 1.88]], 0.68);
+        }
+        if (!centre) return;
+        kit.group({ at: [-3.88, 0, 1.75], turn: -FRONT }, pole);
+        kit.group({ at: [-1.28, 0, 4.64], turn: -FRONT }, pole);
+        lights(kit, [-3.88, 2.9, 1.75], [-1.28, 2.9, 4.64], 7, { sag: 0.5, size: 0.11 });
+        kit.group({ at: [2.3, 0, 3.46], turn: 1.94, scale: 1.48 }, () => bike(kit, 'red'));
+        carved(kit, 1.32, 1, [1.19, 0, 4.52]);
+        pumpkin(kit, 0.91, [1.92, 0, 4.32]);
+      });
     },
 
     // Steps down to the pavement, and a zebra crossing.
@@ -760,26 +1453,38 @@ export default {
       for (const [edge, way] of [[0, 1], [length, -1]]) {
         for (let i = 0; i < 3; i++) kit.box('stone', [1.3, 0.24, 0.24], [0, -0.26 - i * 0.2, edge + way * (0.18 + i * 0.17)], { shade: 1.06 - i * 0.05 });
       }
-      for (let i = 0; i < 4; i++) kit.box('stripe', [0.2, 0.014, length - 1.02], [(i - 1.5) * 0.36, ROAD, length / 2]);
+      const stripes = [-0.54, -0.18, 0.18, 0.54].flatMap(x => quad([x - 0.1, 0.51], [x - 0.1, length - 0.51], [x + 0.1, length - 0.51], [x + 0.1, 0.51]));
+      paint(kit, 'stripe', stripes, [0, ROAD + 0.02, 0]);
     },
 
     wild(kit, { room }) {
-      kit.pick(room > 1.6 ? large : small)(kit);
+      const { district, front } = island(kit);
+      const choices = room > 1.6 ? large : small;
+      const draw = choices[Math.floor(((kit.random() + district / 3) % 1) * choices.length)];
+      if (choices === small) draw(kit);
+      else kit.group({ turn: front + kit.random(-0.42, 0.42) }, draw);
     },
 
     // The gate, in the oldest tree in town. One of the kids got there first.
-    landmark(kit) {
+    landmark(kit, { done }) {
+      const { district } = island(kit);
       kit.post('kerb', [2.55, 0.12], [0, 0, 0], { sides: 18 });
       kit.post('ground', [2.42, 0.06], [0, 0.1, 0], { sides: 18, shade: 1.06 });
       kit.group({ at: [0, 0.16, 0], turn: FRONT }, () => {
+        breach(kit, district, done);
         kit.post('rot', [1.5, 0.02], [0, 0, -0.1], { sides: 11 });
-        kit.group({ at: [0, 0, -0.85] }, () => gateTree(kit));
+        kit.group({ at: [0, 0, -0.85] }, () => gateTree(kit, district));
         for (const path of [
-          [[-0.3, 0.3, 0.15], [-0.65, 0.06, 0.7], [-0.4, 0.05, 1.5], [-0.8, 0.03, 2.2]],
-          [[0.3, 0.3, 0.15], [0.3, 0.06, 1], [0.75, 0.05, 1.7], [0.5, 0.03, 2.3]],
+          [[-0.3, 0.68, 0.15], [-0.65, 0.12, 0.7], [-0.4, 0.05, 1.5], [-0.8, 0.03, 2.2]],
+          [[0.3, 0.68, 0.15], [0.3, 0.12, 1], [0.75, 0.05, 1.7], [0.5, 0.03, 2.3]],
           [[0.7, 0.3, -0.2], [1.35, 0.06, -0.1], [1.8, 0.05, -0.4], [2.35, 0.03, -0.1]],
           [[-0.7, 0.3, -0.2], [-1.4, 0.06, 0], [-1.85, 0.05, -0.4], [-2.35, 0.03, -0.1]],
-        ]) tendril(kit, path, 0.2);
+        ]) {
+          tendril(kit, path, 0.22);
+          // A thread of heat runs along the tops of the roots.
+          const vein = path.map(([x, y, z], i) => [x, y + 0.1 - i * 0.012, z + 0.04]);
+          vein.slice(1).forEach((to, i) => kit.bar('vine', vein[i], to, 0.055, { lit: 'coal' }));
+        }
         kit.light('gate', 4.2, [0, 1.3, 0.7], { strength: 0.9, halo: 2.6, day: 0.12, flicker: 0.12 });
 
         kit.group({ at: [1.4, 0, 0.45], turn: -0.22, scale: 1.18 }, () => monster(kit, (at, draw) => kit.moving(at, draw, (face, t) => {
@@ -843,15 +1548,7 @@ export default {
       });
     },
 
-    hall(kit, { level, busy, state }) {
-      const kind = kit.pick([0, 1, 2]);
-      if (state === 'planning') return solid(kit, plans[kind]);
-      kit.shade([5.4, 5.2], [0.2, 0.05, 0.2], 0.4);
-      halls[kind](kit, level, busy);
-      if (!busy) return;
-      kit.light('light', 4.6, [0.6, 1, 2.6], { strength: 0.85, day: 0 });
-      kit.light('light', 4.2, [2.7, 1, 0], { strength: 0.75, day: 0 });
-    },
+    hall,
 
     // The power company sent its truck, and somebody goes up in the bucket.
     works(kit, { level }) {
@@ -1011,7 +1708,7 @@ export default {
       kit.post('soil', [2.5, 0.05], [0, 0, 0], { sides: 9, shade: 0.7 });
       kit.group({ at: [0, 0.05, 0], turn: FRONT }, () => {
         const torn = [[0.1, -1.7], [-0.2, -0.9], [0.15, -0.1], [-0.15, 0.7], [0.25, 1.3], [-0.1, 1.9], [0.15, 2.7]];
-        rift(kit, torn, failed ? 1 : 0.6, failed ? 'gate' : 'crack', failed ? { glow: 0.95 } : {});
+        rift(kit, torn, failed ? 1 : 0.6, state);
         for (const side of [-1, 1]) {
           // Each half leans away from the other.
           kit.group({ at: [side * 1.02, -0.12, -0.25], lean: side * -0.27, tilt: 0.07, scale: size }, () => {
@@ -1048,13 +1745,14 @@ export default {
 
     home(kit, { index, awake }) {
       kit.shade([1.8, 1.8], [0, 0.05, 0], 0.34);
-      if (index % 3 === 0) {
+      const shelter = (index + island(kit).district + kit.pick([0, 1, 2])) % 3;
+      if (shelter === 0) {
         // A tent in the yard.
         kit.gable('crew', [1.1, 0.95, 1.15], [0, 0, 0], { turn: TURN });
         kit.gable('crew', [1.14, 0.1, 0.2], [0, 0.88, 0], { turn: TURN, shade: 0.8 });
         kit.gable('brow', [0.04, 0.66, 0.6], [0, 0.02, 0.55], { turn: TURN, lit: awake });
         for (const side of [-1, 1]) kit.bar('wire', [side * 0.55, 0.12, 0.5], [side * 0.78, 0, 0.66], 0.035);
-      } else if (index % 3 === 1) {
+      } else if (shelter === 1) {
         // A caravan with a round back.
         kit.box('trim', [0.86, 0.62, 1.3], [0, 0.16, 0], { round: 0.16 });
         kit.box('crew', [0.9, 0.2, 1.24], [0, 0.3, 0]);

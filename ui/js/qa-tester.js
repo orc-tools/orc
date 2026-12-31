@@ -33,7 +33,9 @@ export function testerButton(tester, steps, attributes) {
 }
 
 export function testerWords(tester, steps) {
-  if (tester?.state === 'testing') return `Step ${Math.min(tester.done + 1, tester.total)} of ${tester.total} · ${tester.doing}`;
+  if (tester?.state === 'testing') {
+    return `Step ${Math.min(tester.done + 1, tester.total)} of ${tester.total} · ${tester.control === 'yours' ? 'You have control' : tester.doing}`;
+  }
   if (testing(tester)) return tester.doing;
   const failed = count(steps, 'failed');
   const left = leftForYou(steps);

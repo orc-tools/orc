@@ -9,7 +9,7 @@ import { $, esc, focusTemporarily } from './core.js';
 import { harnessMark } from './agent-marks.js';
 import { accountDetailText, accountFactsHtml, defaultLoginNoteHtml, accountFolderHtml, accountInstallHtml, accountParts, accountStateHtml, addAccountButtonHtml, agentAccounts, cancelAccountRename, mountAgentAccounts, removedAccountsHtml, SIGN_IN_NOTE } from './agent-accounts.js';
 import { checkCliCompatNow, cliCompatCheckError, cliCompatCheckedText, cliCompatHeadingHtml, cliCompatLines, cliCompatStatus, cliCompatTextHtml, refreshCliCompat } from './cli-compat.js';
-import { allowanceHtml, hideUsage, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageHidden, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWindowsHtml } from './provider-usage.js';
+import { allowanceHtml, hideUsage, isPluginUsage, mountUsageSettings, refreshProviderUsage, showSidebarUsage, usageExhausted, usageHidden, usageLoginKey, usageMeterHtml, usageName, usageSnapshot, usageStripHtml, usageWaitingHtml, usageWindowsHtml } from './provider-usage.js';
 import { scheduleSettingsSave, settingsAnchorFromHash } from './settings.js';
 import { settingsSectionGroupHtml } from './settings-sections.js';
 import { settingsViewActive } from './settings-state.js';
@@ -177,11 +177,13 @@ function agentLogins(agent, accounts, providers) {
 const loginReady = login => login.row ? login.row.state === 'ready' : login.usage?.status === 'available';
 
 function loginMiddleHtml({ row, usage }, agent, usageState) {
-  if (usage?.status === 'available' || (usage && !usageState.failed && (!row || row.state === 'ready'))) return usageMeterHtml(usage);
+  const ready = !row || row.state === 'ready';
+  if (usage?.status === 'available' || (usage && !usageState.failed && ready)) return usageMeterHtml(usage);
   const waiting = usageState.failed ? 'Usage unavailable. Check everything again to retry.'
-    : usageState.providers ? 'Usage is not reported for this login.' : 'Checking usage…';
+    : 'Usage is not reported for this login.';
   // A paired browser cannot sign a login in: that happens on the host.
-  const text = !row || row.state === 'ready' ? waiting
+  if (ready && !usageState.failed && !usageState.providers) return usageWaitingHtml();
+  const text = ready ? waiting
     : row.signingIn ? SIGN_IN_NOTE
       : accountDetailText(row) || (remote() ? 'Manage this login in Orc on the host machine.' : (STATE_HINT[row.state] || STATE_HINT.error)(agent));
   return `<p class="login-note">${esc(text)}</p>${row?.state === 'missing' ? accountInstallHtml(row) : ''}`;
@@ -290,8 +292,9 @@ function needsHtml(needs, loading, noneReady) {
   return `<orc-status-dot tone="yellow"></orc-status-dot><strong>${needs.length === 1 ? '1 login needs you' : `${needs.length} logins need you`}</strong><span>${esc(shown)}</span>`;
 }
 
-function checkedText(usageState, accounts) {
+function checkedText(usageState, accounts, compat) {
   if (usageState.checking || accounts?.refreshing) return 'Checking…';
+  if (compat?.running) return 'Checking agent CLIs…';
   if (usageState.failed) return 'Could not check usage';
   if (usageState.providers?.some(provider => provider.stale)) return 'Latest check failed; showing earlier results';
   if (usageState.checkedAt === null) return '';
@@ -302,7 +305,7 @@ function checkedText(usageState, accounts) {
 function paintCompatStatus(status) {
   const note = root.querySelector('[data-cli-compat-status]');
   const error = cliCompatCheckError();
-  const text = error || (status?.error ? cliCompatCheckedText(status) : status?.running ? 'Checking the agent CLIs. This takes about a minute.' : '');
+  const text = error || (status?.error ? cliCompatCheckedText({ ...status, running: false }) : '');
   note.className = `settings-note${error ? ' error' : status?.error ? ' warn' : ''}`;
   note.textContent = text;
 }
@@ -392,7 +395,7 @@ function render() {
     `<li data-cli-compat-cli="${esc(line.cli)}"${line.detail ? ` title="${esc(line.detail)}"` : ''}><strong>${esc(line.label)}</strong>${cliCompatHeadingHtml(line)}</li>`).join(''));
 
   setHtml(root.querySelector('[data-logins-needs]'), needsHtml(needs, !accounts && !usageState.providers, accounts?.anyReady === false));
-  root.querySelector('[data-logins-checked]').textContent = checkedText(usageState, accounts);
+  root.querySelector('[data-logins-checked]').textContent = checkedText(usageState, accounts, status);
   paintCompatStatus(status);
 
   const rows = (usageState.providers || []).filter(isPluginUsage);

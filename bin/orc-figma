@@ -10,7 +10,7 @@
                    --state done|not-met|needs-you --note <text>
   orc-figma say --run-dir <run> --frame <link|node id> --text <text>
                 (--line <key> [--line <key>] | --layer <node id>)
-                [--choice <answer>] [--keep <answer>] [--settle kept|done]
+                [--title <a few plain words>] [--choice <answer>] [--keep <answer>] [--settle kept|done]
   orc-figma needs-sign-in --run-dir <run> [--reason <text>]
   orc-figma status --run-dir <run>
 
@@ -78,8 +78,9 @@ def report(folder, slug):
 
 def open_lines(folder, slug):
     """What is left to settle, with the key `say` takes."""
-    fields = ("key", "kind", "label", "figma", "built", "layers", "component", "comment")
-    return [{key: line[key] for key in fields if line.get(key) is not None}
+    fields = ("key", "kind", "label", "title", "figma", "built", "layers", "component", "comment")
+    return [{**{key: line[key] for key in fields if line.get(key) is not None},
+             **({"places": [place["layers"] for place in line["places"]]} if len(line.get("places") or []) > 1 else {})}
             for line in design.lines(folder, slug) if line["state"] == "open"]
 
 
@@ -278,7 +279,7 @@ def check(args):
                                             "checkedAt": design.now()})
     status, detail = report(folder, slug)
     print(json.dumps({"ok": True, "frame": slug, "check": status, "detail": detail,
-                      "differences": [row for row in result["rows"] if not row["match"]],
+                      "sameAsFigma": design.sizes_of(result),
                       "missing": result["missing"], "lines": open_lines(folder, slug)}, indent=2))
 
 
@@ -327,7 +328,7 @@ def judge(args):
 def say(args):
     folder = run_dir(args.run_dir)
     slug = design.resolve_frame(folder, args.frame)
-    design.say(folder, slug, args.text, keys=args.line or (), layer=args.layer, choices=args.choices or (), settle=args.settle)
+    design.say(folder, slug, args.text, keys=args.line or (), layer=args.layer, choices=args.choices or (), settle=args.settle, title=args.title)
     status, detail = report(folder, slug)
     print(json.dumps({"ok": True, "frame": slug, "check": status, "detail": detail}))
 
@@ -397,6 +398,7 @@ def main(argv=None):
     about.add_argument("--line", action="append")
     about.add_argument("--layer")
     one.add_argument("--text", required=True)
+    one.add_argument("--title", help="what is wrong in a few plain words, in place of the measured name")
     one.add_argument("--choice", dest="choices", action=Answer)
     one.add_argument("--keep", dest="choices", action=Answer)
     one.add_argument("--settle", choices=design.SETTLED)

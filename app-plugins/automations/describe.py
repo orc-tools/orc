@@ -35,7 +35,8 @@ actions is a list of 1-8 steps, each {"type", "text"}:
   (run another one, with its "automation" id), "on" (turn others on until a time today, with their "automations" ids and
   "until": "18:00"), "header" (show what would change in the first line of a Slack channel's topic, then set it, with
   "channel" and "pattern", such as "{me} {from} - {to} {zone}"), "later" (remind again, with "wait": "1h", "3h" or
-  "tomorrow") or "copy" (with "text"). Optional: "tone" ("info", "success" or "error"), "stays":"close" to keep it up
+  "tomorrow"), "copy" (with "text") or "terminal" (type a shell "command" into a new terminal and leave it for the person
+  to run; {{fields}} are not filled in there). Optional: "tone" ("info", "success" or "error"), "stays":"close" to keep it up
   until closed, "phone" true or false. Add only the buttons the person asked for
 - "banner": show a large banner on Orc's prompt screen for part of today, with "title", "parts" and buttons as a laid-out
   "remind" has them, "from":"09:00" and "to":"18:00". Use it for something that matters all day

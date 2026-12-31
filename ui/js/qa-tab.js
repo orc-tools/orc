@@ -1,11 +1,18 @@
-// The run's QA tab reads saved evidence. Only an explicit handoff opens the app.
-import { CHAT_KEY, versionedFileUrl } from './core.js';
+// The run's QA tab first asks how to test the run: a tool, or its QA steps beside
+// the live app. Anything else goes to Greg, in the box under it. The saved evidence
+// is a guide behind that question, and all there is until the run can be tested
+// live. Only a press here opens the app.
+import { announce, CHAT_KEY, submitKey, versionedFileUrl } from './core.js';
 import { chatTabAvailable } from './chat-timeline.js';
-import { extraPictures, GUIDE_DONE, guidePosition, mediaSource, openQaWindow, outdated, qaAvailable, qaInPlace, walkthroughButtonHtml, walkthroughKey, walkthroughSlides } from './qa-launch.js';
+import { extraPictures, guidePosition, mediaSource, openQaWindow, outdated, qaAvailable, qaInPlace, qaTabView, walkthroughButtonHtml, walkthroughKey, walkthroughSlides } from './qa-launch.js';
 import { hasDescription } from './run-results.js';
+import { autoGrow } from './prompt-composer.js';
+import { createGregChat } from './qa-greg-chat.js';
+import { isQaRun } from './run-presentation.js';
 import { apiJson, mediaUrl } from './qa-director-player.js';
 import { ORC_WORDS, orcResult } from './qa-tester.js';
 import { escapeHtml as esc, inlineMarkdown as md } from './qa-step-text.js';
+import { qaToolsHtml } from './qa-tools.js';
 
 const status = { pass: 'Passed', fail: 'Failed', skip: 'Skipped', running: 'Running' };
 const tone = value => value === 'pass' ? 'yes' : value === 'fail' ? 'no' : 'muted';
@@ -56,6 +63,28 @@ function checksList(run, checks) {
     ${checks.map(c => checkDetails(run, c)).join('')}</section>` : '';
 }
 
+const BACK_TO_START = '<button class="back-to-start" data-start>‹  QA options</button>';
+const liveHere = run => qaInPlace()?.session()?.runId === run.id;
+
+function startHtml(run, { steps, source }) {
+  const count = value => steps.filter(s => s.result.verdict === value).length;
+  const tally = [[steps.length, steps.length === 1 ? 'step' : 'steps'], [count('pass'), 'passed'], [count('fail'), 'failed']]
+    .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(' · ');
+  const load = liveHere(run) && qaInPlace().session().stepsOpened ? 'Resume QA steps' : source === 'pr-body' ? 'Load QA steps from PR' : 'Load QA steps';
+  return `<h2 tabindex="-1">How do you want to QA this?</h2>
+    <div class="qa-home-box">${qaToolsHtml({ attr: 'data-launch' })}
+      ${steps.length ? `<div class="qa-home-note"><p>${tally}</p><orc-button class="qa-home-go" size="compact" data-launch="steps">${load}</orc-button></div>`
+        : `<p class="qa-home-note">${isQaRun(run.meta) && run.meta.status === 'running' ? 'Orc is still writing the QA steps.' : 'This run has no QA steps.'} Open a tool to test it yourself.</p>`}</div>
+    <div role="status"></div>`;
+}
+
+// The way to the saved guide, under everything else.
+function guideLink({ steps, checks, pictures }) {
+  const saved = [(pictures.length || steps.some(s => s.result.shots?.length || s.recordings?.length)) && 'pictures', checks.length && 'build checks']
+    .filter(Boolean).join(' and ');
+  return saved || steps.length ? `<button data-guide>${saved ? `See saved ${saved}` : 'Read the steps without the app'}</button>` : '';
+}
+
 function rail(run, { steps, checks, pictures }, current) {
   if (!steps.length) return '';
   const other = extraPictures({ steps, pictures });
@@ -74,6 +103,7 @@ function rail(run, { steps, checks, pictures }, current) {
     </span></button>`;
   const edge = steps.filter(s => s.group === 'edge');
   return `<section class="rail" aria-label="QA journey">
+    ${qaAvailable(run) ? BACK_TO_START : ''}
     ${progress(steps, current)}
     ${steps.filter(s => s.group !== 'edge').map(item).join('')}
     ${edge.length ? '<h3>Edge cases</h3>' + edge.map(item).join('') : ''}
@@ -139,7 +169,7 @@ function actions(run, steps, step) {
       <button data-note>${step.result.note ? 'Edit' : 'Add'} note</button></div>
     ${navigation(run, steps, step)}
   </div>
-  <form hidden><textarea aria-label="Step note" rows="3" maxlength="2000">${esc(step.result.note)}</textarea>
+  <form class="note-form" hidden><textarea aria-label="Step note" rows="3" maxlength="2000">${esc(step.result.note)}</textarea>
     <button class="go">Save note</button> <button type="button" data-cancel>Cancel</button></form>`;
 }
 
@@ -166,14 +196,14 @@ function terminal(step, pair) {
 
 function stage(run, { steps, pictures, checks }, step, pair) {
   const live = qaInPlace();
-  const resume = live?.session()?.runId === run.id && live.session().stepId === (step?.id || null);
-  const launch = qaAvailable(run) ? `<button class="go" data-launch>${resume ? 'Resume live' : 'Try it live'}${live ? '' : '  ↗'}</button>` : '';
+  const resume = liveHere(run) && live.session().stepId === (step?.id || null);
+  const launch = qaAvailable(run) ? `<button class="go" data-launch="steps">${resume ? 'Resume live' : 'Try it live'}${live ? '' : '  ↗'}</button>` : '';
   if (!step) {
     const gallery = pictures.map(p => comparison(run, p)).join('');
     const hint = checks.length || gallery
       ? 'This run has no QA steps yet. You can review the saved evidence below.'
       : 'This run has no QA steps, build checks or screenshots yet.';
-    return `<div class="topline"><h2>QA</h2>${launch}</div><p class="muted">${hint}</p>${checksList(run, checks)}${gallery}`;
+    return `${qaAvailable(run) ? BACK_TO_START : ''}<div class="topline"><h2>QA</h2>${launch}</div><p class="muted">${hint}</p>${checksList(run, checks)}${gallery}`;
   }
   const { result } = step;
   const tests = checks.filter(c => linked(step, c));
@@ -219,6 +249,12 @@ export function mountQa(run, container) {
   let data, current, signature, revision = 0, writing = false;
   const comparisons = new Map();
   let selected;
+  // A run that could not be tested live yet stays on its guide when it can.
+  // The guide lasts for this visit and a reload. The next visit asks again.
+  let guide = !qaAvailable(run) || qaTabView(run.id) === 'guide';
+  if (guide) qaTabView(run.id, '');
+  let launched = 'steps', openings = 0;
+  const asking = () => !guide && qaAvailable(run);
   const get = selector => root.querySelector(selector);
   function message(text, error = false) {
     const el = get('[role=status]');
@@ -229,7 +265,7 @@ export function mountQa(run, container) {
       if (el.textContent === text) el.textContent = '';
     }, 2500);
   }
-  const draft = () => get('form:not([hidden]) textarea');
+  const draft = () => get('.note-form:not([hidden]) textarea');
   const reviewing = () => root.inert || draft() || get('dialog[open]') || [...root.querySelectorAll('video')].some(v => !v.paused);
   // Evidence-only runs may have QA without a pull request description.
   const offerWalkthrough = () => !hasDescription(run) && !!walkthroughKey(run);
@@ -255,7 +291,66 @@ export function mountQa(run, container) {
     else if (box.bottom > bounds.bottom - gap) pane.scrollTop += box.bottom - bounds.bottom + gap;
   }
 
+  // Greg answers what is typed under the question. Opening a tool or the steps
+  // carries the conversation on in his card there.
+  let greg = null, start = null;
+  const growBox = input => autoGrow(input, { maxHeight: 160 });
+  function mountStart() {
+    greg ??= createGregChat({
+      runId: run.id, announce, inline: true, scroller: root,
+      placeholder: 'Ask, or say what to test…',
+      where: () => ({ screen: 'start' }),
+      isActive: () => root.isConnected && asking() && !root.inert,
+      perform: openCard,
+      stepsChanged: () => refresh(),
+      submits: submitKey,
+      onInput: growBox,
+      onPaint: () => {
+        start.classList.toggle('talking', greg.talking());
+        greg.paint();
+      },
+    });
+    if (start) return;
+    start = document.createElement('section');
+    start.className = 'start';
+    start.innerHTML = '<div class="choices"></div><div class="talk"></div><div class="saved"></div>';
+    start.children[1].append(greg.messages, greg.form);
+    greg.paint();
+    greg.load();
+    requestAnimationFrame(() => growBox(greg.input));
+  }
+
+  // What Greg offers to open, on its press.
+  function openCard({ kind, path: page, step, tab }) {
+    if (kind === 'step' && !data.steps.some(s => s.id === step)) return 'That step is not in the list any more.';
+    if (kind === 'page') openLive('browser', { page });
+    else if (kind === 'step') openLive('steps', { step });
+    else openLive(tab.toLowerCase());
+    return null;
+  }
+
+  function drawStart(next) {
+    const focused = root.contains(document.activeElement) && document.activeElement.dataset.launch;
+    data = next;
+    current = null;
+    root.classList.remove('evidence-only', 'show-list');
+    root.classList.add('asking');
+    mountStart();
+    start.firstElementChild.innerHTML = startHtml(run, data);
+    start.lastElementChild.innerHTML = guideLink(data);
+    if (!start.isConnected) root.replaceChildren(start);
+    if (focused) get(`[data-launch="${focused}"]`)?.focus({ preventScroll: true });
+  }
+
+  function showGuide(on) {
+    guide = on;
+    draw(data, on);
+    if (!on) get('h2').focus({ preventScroll: true });
+  }
+
   function draw(next, moved = false) {
+    if (asking()) return drawStart(next);
+    root.classList.remove('asking');
     selected ??= guidePosition(run.id, next.steps);
     const step = next.steps.find(s => s.id === selected) || next.steps[0];
     const same = !moved && step && step.hash === current?.hash;
@@ -313,7 +408,9 @@ export function mountQa(run, container) {
       if (!response.ok) throw new Error(next.error || 'Could not load QA.');
       const versions = next.pictures.map(p => [p.before, p.after].filter(Boolean).map(file => versionedFileUrl(run.id, file)));
       const stamp = JSON.stringify([next, qaAvailable(run), offerWalkthrough(), run.meta.shotsStale, versions]);
+      const first = !data;
       if (change || stamp !== signature) draw(next);
+      if (first) returnToLive();
       signature = stamp;
       if (change?.action === 'note') message(change.note.trim() ? 'Note saved.' : 'Note removed.');
       else if (change?.action === 'link-shot') {
@@ -328,6 +425,39 @@ export function mountQa(run, container) {
     } finally {
       if (mine === revision) writing = false;
     }
+  }
+
+  // The live app covers this tab. Its steps get a rail, and a tool the whole width.
+  function openLive(view, { resume = false, step = current?.id, page = null } = {}) {
+    const host = qaInPlace();
+    const tool = view === 'steps' ? null : view;
+    if (!host) {
+      const first = data.steps.find(s => !s.result.verdict) || data.steps[0];
+      return openQaWindow(run.id, null, tool ? null : step || first?.id, tool, page);
+    }
+    launched = view;
+    qaTabView(run.id, view);
+    // A second press while the first still loads takes over from it.
+    const mine = ++openings;
+    const forget = () => { if (mine === openings) qaTabView(run.id, ''); };
+    return host.open(run.id, {
+      ...(!resume && { step, tool, page, rail: tool ? 'folded' : 'shown' }),
+      guide: root, guideLabel: guide ? 'Back to guide' : 'Back to QA options',
+    }).then(open => {
+      if (!open) forget();
+    }).catch(() => {
+      forget();
+      message('Could not open live QA. Try again.', true);
+    });
+  }
+
+  // Coming back to the tab, or reloading it, returns to the live view left open.
+  // Another run's session is never put away for it.
+  function returnToLive() {
+    const view = qaTabView(run.id);
+    const session = qaInPlace()?.session();
+    if (!view || !asking() || !qaInPlace() || (session && session.runId !== run.id)) return;
+    openLive(view, { resume: Boolean(session) });
   }
 
   async function compareCommand({ id, hash }) {
@@ -386,7 +516,7 @@ export function mountQa(run, container) {
   root.addEventListener('click', event => {
     // The shell enlarges picture links. Dismiss the modal so it doesn't cover the viewer.
     event.target.closest('.run-pictures figure a')?.closest('dialog').close();
-    const button = event.target.closest('button');
+    const button = event.target.closest('button, orc-button');
     if (!button || writing) return;
     const { step, mode, verdict } = button.dataset;
     if (mode) return changeMode(button.closest('.compare'), mode);
@@ -403,7 +533,7 @@ export function mountQa(run, container) {
     if (button.hasAttribute('data-link')) return refresh({ action: 'link-shot', label: button.dataset.link });
     if (button.hasAttribute('data-unlink')) return refresh({ action: 'unlink-shot', label: button.dataset.unlink });
     if (button.hasAttribute('data-done')) {
-      guidePosition(run.id, data.steps, GUIDE_DONE);
+      guidePosition(run.id, data.steps, data.steps[0].id); // Next time starts over.
       location.hash = `${encodeURIComponent(run.id)}/${CHAT_KEY}`;
       return;
     }
@@ -414,21 +544,20 @@ export function mountQa(run, container) {
       return;
     }
     if (button.hasAttribute('data-launch')) {
-      const host = qaInPlace();
-      if (!host) return openQaWindow(run.id, null, current?.id);
-      get('form')?.setAttribute('hidden', '');
+      get('.note-form')?.setAttribute('hidden', '');
       root.querySelectorAll('video').forEach(v => v.pause());
       button.focus({ preventScroll: true });
-      return host.open(run.id, { step: current?.id, guide: root }).catch(() => message('Could not open live QA. Try again.', true));
+      return openLive(button.dataset.launch);
     }
+    if (button.matches('[data-guide], [data-start]')) return showGuide(button.hasAttribute('data-guide'));
     if (button.hasAttribute('data-cancel')) {
       message('');
-      get('form').reset();
-      get('form').hidden = true;
+      get('.note-form').reset();
+      get('.note-form').hidden = true;
       revealNote({ focus: true });
     } else if (button.hasAttribute('data-note')) {
       message('');
-      get('form').hidden = false;
+      get('.note-form').hidden = false;
       revealNote({ focus: true });
     } else if (step || verdict != null) {
       if (step) {
@@ -446,6 +575,7 @@ export function mountQa(run, container) {
     if (!event.detail?.runId || event.detail.runId === run.id) {
       signature = null;
       refresh();
+      greg?.load();
     }
   };
   root.onLiveStep = id => {
@@ -453,7 +583,15 @@ export function mountQa(run, container) {
     selected = id;
     guidePosition(run.id, data.steps, id);
   };
+  root.onLiveClosed = () => {
+    qaTabView(run.id, '');
+    get(`[data-launch="${launched}"]`)?.focus({ preventScroll: true });
+  };
   document.addEventListener('orc:qa-refresh', onQaRefresh);
+  const keepGuide = () => {
+    if (guide && root.isConnected && qaAvailable(run) && !qaTabView(run.id)) qaTabView(run.id, 'guide');
+  };
+  window.addEventListener('pagehide', keepGuide);
   const resize = new ResizeObserver(() => {
     root.classList.toggle('compact', root.clientWidth < 730);
     if (root.clientWidth >= 730) root.classList.remove('show-list');
@@ -462,7 +600,13 @@ export function mountQa(run, container) {
   resize.observe(root);
   root.updateQa = next => { run = next; };
   async function poll() {
-    if (!root.isConnected) { resize.disconnect(); document.removeEventListener('orc:qa-refresh', onQaRefresh); return; }
+    if (!root.isConnected) {
+      resize.disconnect();
+      document.removeEventListener('orc:qa-refresh', onQaRefresh);
+      window.removeEventListener('pagehide', keepGuide);
+      greg?.dispose();
+      return;
+    }
     if (!document.hidden && root.getClientRects().length) await refresh();
     setTimeout(poll, 3000);
   }

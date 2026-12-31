@@ -81,6 +81,7 @@
   margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
+.toast-review-route { display: block; }
 .toast-body > [hidden], .toast-lead > [hidden] { display: none; }
 /* The words, which open what the card is about when it has somewhere to go
    (`open` in js/toast.js). Its title is then the button. */

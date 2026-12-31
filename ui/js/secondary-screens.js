@@ -381,7 +381,7 @@ export const updateFactoryRun = run => factory?.updateFactoryRun(run);
 export const unmountFactory = () => factory?.unmountFactory();
 
 export function openYearInReview(kind) {
-  return Promise.all([import('./year-in-review.js'), loadStyles(['/activity.css'])])
+  return Promise.all([import('./year-in-review.js'), loadStyles(['/activity.css'], { retryOnError: true })])
     .then(([module]) => module.openYearInReview(kind))
     .catch(error => reportChunkLoadError(error, { label: 'Year in Review' }));
 }
@@ -453,6 +453,7 @@ export function bindSettingsSearch() {
 
 const SKILLS_HASH = 'settings/skills';
 export const WELCOME_DONE_KEY = 'orc.welcome.done';
+export const WELCOME_PROJECT_KEY = 'orc.welcome.project';
 
 let serversMod = null;
 let serversLoading = null;
@@ -519,7 +520,7 @@ export function skillsCommands() {
       action: () => { location.hash = SKILLS_HASH; },
     },
     {
-      label: 'Add skill from link',
+      label: 'Add skill from link', searchOnly: true,
       sub: 'Paste a GitHub repo, skills.sh URL, or owner/repo shorthand',
       action: () => runLoaded('Add skill from link'),
     },
@@ -527,12 +528,12 @@ export function skillsCommands() {
   if (window.ORC_APP_PLUGINS?.canManage ?? true) {
     cmds.push(
       {
-        label: 'Fix all my skills',
+        label: 'Fix all my skills', searchOnly: true,
         sub: 'Merv links what is missing, removes duplicates and applies updates, and asks before replacing anything you wrote',
         action: () => runLoaded('Fix all my skills'),
       },
       {
-        label: 'Check skill updates',
+        label: 'Check skill updates', searchOnly: true,
         sub: 'Probe upstream GitHub repositories and URLs for newer skill versions',
         action: () => runLoaded('Check skill updates'),
       },
@@ -728,7 +729,8 @@ let answerCardSyncGen = 0;
 function loadAnswerMode() {
   return answerModeMod ? Promise.resolve(answerModeMod) : (answerModeLoading ??= Promise.all([
     import('./answer-mode.js'),
-    loadStyles(['/answer-mode.css']),
+    // The second draws a comment's words and code on the review round's card.
+    loadStyles(['/answer-mode.css', '/chat-pr-merge.css']),
   ]).then(([mod]) => {
     answerModeMod = mod;
     return mod;
@@ -802,13 +804,18 @@ export function hideWelcome() {
   const view = $('welcome-view');
   if (view) view.hidden = true;
 }
-/** Where Orc opens on a computer with no runs: Welcome until there is a project, or someone skipped it. */
+/** A folder chosen on Welcome doesn't finish setup if the login is still pending. */
 export async function firstPage() {
   if (window.ORC_INSTANCE?.remote) return 'new';
-  try { if (localStorage.getItem(WELCOME_DONE_KEY)) return 'new'; } catch {}
+  let pending;
+  try {
+    if (localStorage.getItem(WELCOME_DONE_KEY)) return 'new';
+    pending = localStorage.getItem(WELCOME_PROJECT_KEY);
+  } catch {}
   try {
     const data = await fetchConfigData();
-    return Object.keys(data?.config?.repos || {}).length ? 'new' : 'welcome';
+    const projects = Object.keys(data?.config?.repos || {});
+    return !projects.length || projects.includes(pending) ? 'welcome' : 'new';
   } catch {
     return 'new';
   }

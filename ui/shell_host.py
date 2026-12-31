@@ -574,10 +574,6 @@ class ShellHostServer:
                 shell = self._spawn(owner, index, cwd, env=req.get("env"), argv=req.get("argv"),
                                     environ=req.get("environ"))
                 meta = shell.metadata()
-            command = req.get("command")
-            enter = req.get("enter", True)
-            if command:
-                shell.write((command + ("\n" if enter else "")).encode("utf-8"))
             send_json_frame(conn, {"ok": True, "index": index, "shell": meta})
             return
 

@@ -486,7 +486,7 @@ export function renderControlCenter(run, scrollTop = readScroll(run.id + '/' + C
 
   const root = page.querySelector('[data-waterfall-run]');
   const firstRead = readWaterfall(run.id);
-  Promise.all([import('./waterfall.js'), loadStyles(['/waterfall.css'])]).then(([mod]) => {
+  Promise.all([import('./waterfall.js'), loadStyles(['/waterfall.css'], { retryOnError: true })]).then(([mod]) => {
     if (!root.isConnected) return;
     // The shared loader also resolves on error, and even a failed link can
     // have a sheet. Check that the chart's own rules reached this fieldset.
@@ -532,12 +532,12 @@ $('wt-cleanup-confirm').onclick = async () => {
 
 // Asks the server to start, stop or clean up the run's worktree app. The work
 // runs on the server; the run's worktree.operation says how it went.
-export async function requestWorktreeApp(id, action) {
+export async function requestWorktreeApp(id, action, serverId) {
   let res;
   try {
     res = await fetch(`/runs/${encodeURIComponent(id)}/worktree-app`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action })
+      body: JSON.stringify({ action, serverId })
     });
   } catch { res = null; }
   if (res?.ok) return { ok: true };

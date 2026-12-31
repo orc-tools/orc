@@ -3,7 +3,7 @@
 
 import { defaultCostCurrency, validCostCurrency } from './currency.js';
 import { $, announce, esc, powerModeOf, POWER_MODES, RUN_MODE_LABEL, themeMode } from './core.js';
-import { canOpenPluginSettings, hubPlugin, pluginOn } from './app-plugins.js';
+import { canOpenPluginSettings, configurablePlugins, hubPlugin, pluginOn } from './app-plugins.js';
 import { pluginEnabled } from './harnesses.js';
 import { qaBrowserEnabled } from './qa-launch.js';
 import { modelLabel, prPushActionLabel, prPushActions } from './run-presentation.js';
@@ -989,11 +989,11 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'orchestrate',
       sectionLabel: 'Swarm',
       title: 'Swarm',
-      snippet: 'Profiles for the model picker, and which model does each job when a run delegates',
+      snippet: 'Choose an Orchestrator, Implementer and optional Reviewer',
       pill: '',
       pillTone: 'muted',
       keywords: ['swarm', 'profiles', 'profile', 'orchestrate', 'orchestration', 'routes', 'route board', 'presets', 'preset', 'multi-agent', 'workers', 'delegate', 'delegation', 'lead', 'implementer', 'implementation', 'helpers', 'research', 'review', 'design', 'images', 'pictures', 'nano banana', 'image generation', 'test', 'effort', 'orc-routes'],
-      controlsText: 'New profile Export Import Planner Coordinator Implementer Worker models Research Review Design Images Test General Effort',
+      controlsText: 'New profile Export Import Orchestrator Implementer Reviewer Model overrides Reset Planner Coordinator Worker models Research Design Images Test General Effort',
       icon: SETTINGS_SEARCH_ICON_MAP.orchestrate,
       href: '#settings/orchestrate',
       anchor: null,
@@ -1003,7 +1003,7 @@ export function buildSettingsIndex(overrides = {}) {
       preview: {
         kind: 'tab-summary',
         legend: 'Swarm',
-        hint: 'Each Swarm profile in the model picker launches a run led by its lead. Choose which model handles each role and set how hard it may think.',
+        hint: 'The Orchestrator plans and reviews. The Implementer writes and tests the code. Add a Reviewer for an independent check.',
         button: 'Open Swarm',
       },
     },
@@ -1252,10 +1252,10 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'account',
       sectionLabel: 'Account & devices',
       title: 'Orc Connect',
-      snippet: 'Sign in, sync settings, instructions and Swarm profiles, or connect a phone',
+      snippet: 'Pair a phone or computer on the same Wi-Fi, or sign in for access from anywhere',
       pill: '',
       pillTone: 'muted',
-      keywords: ['devices', 'connected devices', 'sessions', 'sign out', 'revoke', 'phone', 'browser', 'computer', 'machine', 'pair'],
+      keywords: ['devices', 'connected devices', 'sessions', 'sign out', 'revoke', 'phone', 'browser', 'computer', 'machine', 'pair', 'wifi', 'wi-fi', 'qr', 'iphone', 'android'],
       controlsText: 'Orc Connect Computers and phones Connect this computer Computer code Add computer Remote access Localhost previews Private MCP Phone notifications Public plan links Settings sync Sync the main copy of agent instructions Sync now Share usage details',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
       href: '#settings/account/connect',
@@ -1267,10 +1267,16 @@ export function buildSettingsIndex(overrides = {}) {
         kind: 'status-card',
         legend: 'Orc Connect',
         status: 'Account and approved devices',
-        hint: 'Choose what to sync and which devices can connect.',
-        actions: ['Sign in to Orc Connect'],
+        hint: 'Use the same Wi-Fi without an account. Access from anywhere is invite only.',
+        actions: ['Pair a phone', 'Sign in to Orc Connect'],
       },
     },
+    ...configurablePlugins(pluginState).filter(plugin => plugin.settingsTab).map(({ name, description, settingsTab: tab }) => ({
+      id: tab.id, section: tab.id, sectionLabel: tab.label, title: name, snippet: description,
+      keywords: tab.keywords, icon: tab.icon, href: `#settings/${tab.id}`, tab: tab.id,
+      jumpNote: `Opens ${tab.label}.`, openLabel: `Open ${tab.label} →`,
+      preview: { kind: 'status-card', legend: tab.label, status: name, hint: description, actions: [] },
+    })),
     ...(connectOwner() ? [{
       id: 'connect-admin',
       section: 'connect-admin',
@@ -1309,7 +1315,7 @@ export function buildSettingsIndex(overrides = {}) {
       href: '#settings/account/linked-laptops',
       anchor: 'linked-laptops',
       tab: 'account',
-      jumpNote: 'Jumps straight to Account & devices and highlights Linked laptops.',
+      jumpNote: 'Opens Wi-Fi pairing in Orc Connect.',
       openLabel: 'Open in Account & devices →',
       preview: {
         kind: 'status-card',

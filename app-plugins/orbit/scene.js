@@ -339,10 +339,10 @@ function createAstronaut(ink) {
   dot.scale.setScalar(.022);
   head.add(streak, dot);
   for (const side of [-1, 1]) {
-    const puck = inked(new Mesh(new CylinderGeometry(.12, .12, .09, 20), trim), ink, 1.1);
-    puck.rotation.z = Math.PI / 2;
-    puck.position.set(side * .49, HELMET, 0);
-    head.add(puck);
+    const earpiece = inked(new Mesh(new CylinderGeometry(.12, .12, .09, 20), trim), ink, 1.1);
+    earpiece.rotation.z = Math.PI / 2;
+    earpiece.position.set(side * .49, HELMET, 0);
+    head.add(earpiece);
   }
   const antenna = new Group();
   antenna.position.set(-.2, HELMET + .44, -.06);

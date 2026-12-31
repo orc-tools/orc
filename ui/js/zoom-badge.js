@@ -3,10 +3,9 @@
 // after each change, and the buttons ask it for the next one, so the badge
 // never shows in a browser, which has its own. The QA window shows it too.
 
+import { floatRect, overBrowser } from './over-browser.js';
 import { speak } from './toast.js';
 
-// Fires when the badge comes or goes, so the QA pane can make room for it.
-export const ZOOM_BADGE_EVENT = 'orc:zoom-badge';
 const ZOOM_BADGE_MS = 3000;
 const ZOOM_BADGE_FADE_MS = 150;
 const ZOOM_BADGE_RADIUS = 6;
@@ -86,7 +85,7 @@ function showZoomBadge({ level, canZoomIn, canZoomOut }) {
   // The keyboard keeps its place when the button it pressed runs out.
   if (focused?.disabled) root.querySelector('button:enabled')?.focus();
   speak(`Zoom ${percent}`);
-  window.dispatchEvent(new Event(ZOOM_BADGE_EVENT));
+  badgeMoved();
   waitToHideZoomBadge();
 }
 
@@ -103,16 +102,13 @@ function waitToHideZoomBadge() {
 function hideZoomBadge() {
   if (zoomBadge.hidePopover && zoomBadge.matches(':popover-open')) zoomBadge.hidePopover();
   zoomBadge.hidden = true;
-  window.dispatchEvent(new Event(ZOOM_BADGE_EVENT));
+  badgeMoved();
 }
 
-// Where the badge is, in the page's CSS px, or null while it is hidden.
-export function zoomBadgeCutout() {
-  if (!zoomBadge?.isConnected || zoomBadge.hidden) return null;
-  const { x, y, width, height } = zoomBadge.getBoundingClientRect();
-  if (!width || !height) return null;
-  return { x, y, width, height, radius: ZOOM_BADGE_RADIUS * height / zoomBadge.offsetHeight };
-}
+const badgeMoved = overBrowser(() => {
+  if (!zoomBadge?.offsetHeight) return [];
+  return floatRect(zoomBadge, ZOOM_BADGE_RADIUS * zoomBadge.getBoundingClientRect().height / zoomBadge.offsetHeight);
+});
 
 window.addEventListener('orc-zoom', event => {
   if (event.detail?.level > 0) showZoomBadge(event.detail);

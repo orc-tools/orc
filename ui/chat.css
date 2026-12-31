@@ -57,14 +57,6 @@
 .chat-outcome > p { max-width: 72ch; margin: 4px 0 0; }
 .chat-outcome > .changes-tour { margin-top: 0; }
 .chat-outcome > .run-outcome:not([hidden]) ~ .changes-tour { margin-top: 16px; }
-.chat-guide { margin-top: 12px; color: var(--muted-strong); font-size: 13px; }
-.chat-guide .walkthrough-start { text-decoration: none; background: var(--accent); color: var(--bg); }
-.chat-guide .walkthrough-start:hover { color: var(--bg); background: var(--accent-text); }
-.chat-guide .guide-count, .guide-report > span { margin-left: 8px; }
-.guide-report { padding-block: 12px 4px; border-top: 1px solid var(--border); }
-.guide-report > strong { color: var(--heading); font-size: 14px; }
-.guide-report p { margin: 6px 0 0; white-space: pre-wrap; }
-.guide-report p strong { color: var(--red-text); }
 .chat-row { min-width: 0; contain: layout style; }
 /* Layout containment makes a row the box its fixed-position children place
    against, so the PR card's Address feedback menu (a fixed layer placed from
@@ -891,7 +883,7 @@ a.chat-handoff:hover { background: color-mix(in srgb, var(--job) 22%, var(--bg))
 /* Ask for review's form, under the rows while it is open. */
 .chat-pr-ask { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; border-top: 1px solid var(--border); }
 .chat-pr-ask-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.chat-pr-ask-label { font-size: 12px; color: var(--muted-strong); }
+.chat-pr-ask-label, .chat-pr-ask-hint, .chat-pr-ask-note { font-size: 12px; color: var(--muted-strong); }
 .chat-pr-ask-channels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .chat-pr-ask-channel, .chat-pr-ask-url {
   width: min(240px, 100%); padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px;
@@ -899,13 +891,13 @@ a.chat-handoff:hover { background: color-mix(in srgb, var(--job) 22%, var(--bg))
 }
 .chat-pr-ask-url { flex: 1; width: auto; }
 .chat-pr-ask-channel:focus-visible, .chat-pr-ask-url:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
-.chat-pr-ask-hint { font-size: 12px; color: var(--muted-strong); }
 .chat-pr-ask-pick {
   padding: 1px 10px; border: 1px solid var(--border); border-radius: 999px; background: none;
   color: var(--text); font: inherit; font-size: 12px; cursor: var(--orc-cursor-pointer, pointer);
 }
-.chat-pr-ask-pick:hover { border-color: var(--accent); color: var(--heading); }
-.chat-pr-ask-note { margin: 2px 0 0; font-size: 12px; color: var(--muted-strong); }
+.chat-pr-ask-pick:is(:hover, [aria-pressed="true"]) { border-color: var(--accent); color: var(--heading); }
+.chat-pr-ask-pick[aria-pressed="true"] { background: var(--chip); }
+.chat-pr-ask-note { margin: 2px 0 0; }
 .chat-pr-ask-box { position: relative; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .chat-pr-ask-box:focus-within { border-color: var(--focus); }
 .chat-pr-ask-editor {
@@ -1399,6 +1391,8 @@ a.chat-handoff:hover { background: color-mix(in srgb, var(--job) 22%, var(--bg))
 }
 .run-banner > * { margin: 0; padding: 8px 14px; }
 .run-banner strong { font-weight: 600; color: var(--heading); }
+.run-banner-order { color: var(--orange-text); text-wrap: pretty; }
+.run-banner .run-banner-order a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .run-banner-head { position: relative; display: flex; align-items: center; gap: 10px; }
 .run-banner-figures { flex: none; margin-left: auto; white-space: nowrap; }
 .run-banner-swarm { --row-height: 24px; padding-block: 0; }
@@ -1643,19 +1637,35 @@ a.chat-handoff:focus-visible,
 @media (forced-colors: active) {
   .chat-skill-mark mark.is-linear::before { forced-color-adjust: none; background: CanvasText; }
 }
+.chat-run-ref, .chat-md a.chat-run-ref {
+  display: inline-block; max-width: 100%; overflow-wrap: anywhere; padding: 1px 5px; border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-text) 9%, transparent);
+  font-size: .95em; line-height: 1.4; color: var(--accent-text); text-decoration: none;
+}
+.chat-run-ref:hover, .chat-md a.chat-run-ref:hover { background: color-mix(in srgb, var(--heading) 5%, transparent); text-decoration: none; }
+.chat-run-host { color: var(--muted-strong); font-weight: 400; }
+/* A run on a line of its own reads like the surrounding reply. */
+a.chat-run-ref.chat-run-preview {
+  display: flex; align-items: center; gap: 10px; width: 480px; padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--heading) 9%, transparent); border-radius: 8px;
+  background: none; color: var(--muted-strong); font-size: 12.5px; line-height: 18px;
+}
+.chat-run-preview .project-icon { align-self: flex-start; width: 20px; height: 20px; font-size: 10px; pointer-events: none; }
+.chat-run-body { flex: 1; min-width: 0; }
+.chat-run-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  color: var(--heading); font-size: 14px; line-height: 20px; text-wrap: balance;
+}
+.chat-run-detail { display: flex; gap: 4px; }
+.chat-run-detail > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-run-preview .run-age { font-size: 13px; }
+.chat-run-preview .harness-mark { padding: 5px; border: inherit; border-radius: 50%; }
 .chat-hover-card {
   position: fixed; z-index: 1000; box-sizing: border-box; max-width: min(320px, calc(100vw - 16px));
   padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--panel); color: var(--text); box-shadow: var(--float-shadow);
   font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none;
 }
-.chat-run-ref, .chat-md a.chat-run-ref {
-  padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--accent-text) 24%, var(--border));
-  border-radius: 999px; background: color-mix(in srgb, var(--accent-text) 7%, var(--panel));
-  font-size: .95em; color: var(--accent-text); text-decoration: none;
-  -webkit-box-decoration-break: clone; box-decoration-break: clone;
-}
-.chat-run-ref:hover, .chat-md a.chat-run-ref:hover { background: color-mix(in srgb, var(--accent-text) 16%, var(--panel)); text-decoration: none; }
 .chat-run-card-title { display: block; font-size: 13px; }
 .chat-run-card-id { display: block; margin-top: 2px; font-family: var(--orc-font-mono); font-size: 11px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .chat-run-card-state { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-weight: 600; }
@@ -1954,8 +1964,8 @@ orc-split-button .push-choice-settings { padding-inline-start: 29px; color: var(
 }
 .chat-ship-media, .chat-ship-diff, .chat-ship-pr { order: 1; flex: none; min-width: 0; max-width: 100%; margin: 0 0 8px; }
 .chat-delivery[data-queue-notice] { flex: 1 1 100%; width: 100%; }
-/* A queued conflict's one line fills the rest of the row, beside the run's clips. */
-.chat-delivery[data-queue-notice][data-queue-line] { flex: 1 1 320px; width: auto; }
+/* Give a queued conflict the whole lane, above the toolbar in chat-pr-merge.css. */
+.chat-delivery[data-queue-line] { order: -1; }
 /* While the run merges, a disabled Merging… button holds the Ship buttons'
    place: the frame's height, at the end of the line. */
 .chat-delivery:has(> .ship-merging) {
@@ -1990,7 +2000,7 @@ orc-split-button .push-choice-settings { padding-inline-start: 29px; color: var(
    sets --chat-float to the row's height, which the timeline pads its end by.
    Keep the buttons clear of an expanded walkthrough transcript and its pictures. */
 .chat-composer > .chat-lane { position: relative; }
-.chat:not([data-composer-overflow]):not(:has(> .chat-reviews:not([hidden]), .chat-walkthrough-log)) .chat-composer > .chat-lane:not(:has(> .chat-plan-bar:not([hidden]))) .chat-steps-row:has(.chat-delivery:not([hidden])):not(:has(> :is(.chat-checks, .chat-steps):not([hidden], [data-folded]))) {
+.chat:not([data-composer-overflow]):not(:has(> .chat-reviews:not([hidden]), .chat-walkthrough-log)) .chat-composer > .chat-lane:not(:has(> .chat-plan-bar:not([hidden]))) .chat-steps-row:has(.chat-delivery:not([hidden], [data-queue-line])):not(:has(> :is(.chat-checks, .chat-steps):not([hidden], [data-folded]))) {
   position: absolute; left: 0; right: 0; bottom: 100%; z-index: var(--ship-layer, 1); pointer-events: none;
 }
 /* A docked terminal can push the menu up over the tabs. Raise Chat above

@@ -16,10 +16,12 @@ import re
 import secrets
 
 import model_defaults
+import run_scratch
 
 BOARD_FILE = "swarm-board.json"
 PLAN_FILE = "swarm-plan.json"
 LOCK_FILE = ".swarm-board.lock"
+KEPT_SCREENSHOTS = Path("media") / "progress"
 MAX_POSTS = 500
 MAX_TEXT = 8000
 MAX_THREADS = 8
@@ -74,13 +76,112 @@ def is_image_path(value):
     return Path(cleaned).suffix.lower() in IMAGE_EXTENSIONS
 
 
+def media_roots(runs, run_id, meta):
+    """Folders a run's agents may save a reel picture in: its checkout, its own
+    folder, the main checkout and its scratch folder."""
+    runs = Path(runs)
+    meta = meta if isinstance(meta, dict) else {}
+    roots = [meta.get("repoPath"), runs / run_id, meta.get("mainRepoPath")]
+    try:
+        roots.append(run_scratch.files(runs, run_id))
+    except (OSError, ValueError):
+        pass
+    return [root for root in roots if root]
+
+
+def locate_image(raw, roots):
+    """The image file ``raw`` names, when it really sits inside one of ``roots``."""
+    resolved_roots = []
+    for root in roots:
+        try:
+            resolved = Path(root).resolve()
+            if resolved.is_dir():
+                resolved_roots.append(resolved)
+        except OSError:
+            continue
+    candidates = [Path(raw)] if os.path.isabs(raw) else [root / raw for root in resolved_roots]
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            if not is_image_path(str(resolved)) or not resolved.is_file():
+                continue
+        except OSError:
+            continue
+        if any(resolved.is_relative_to(root) for root in resolved_roots):
+            return resolved
+    return None
+
+
+def _is_image_data(data):
+    return (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
+            or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+
+
+def keep_screenshot(run_dir, raw, roots):
+    """Copy a posted picture into the run folder and return its full path,
+    which teammates reading the post from another checkout can open.
+
+    Workers save pictures in scratch folders and worktrees that are cleaned up
+    or that the reel cannot read, so the run keeps its own copy. The name comes
+    from the contents: posting twice keeps one file, and a picture saved again
+    under the same name is a new frame.
+    """
+    raw = str(raw).strip()
+    if not is_image_path(raw):
+        raise ValueError(f"the screenshot must be a .png, .jpg or .webp file: {raw}")
+    found = locate_image(raw, roots)
+    if found is None:
+        raise ValueError(
+            f"could not find the screenshot {raw}. Save it in the run folder, the worktree or the "
+            "folder orc-scratch prints, then post again")
+    data = found.read_bytes()
+    if not _is_image_data(data):
+        raise ValueError(f"the screenshot {raw} is empty or is not a picture. Save it again, then post again")
+    target = Path(run_dir).absolute() / KEPT_SCREENSHOTS / (
+        hashlib.sha256(data).hexdigest()[:16] + found.suffix.lower())
+    if not target.is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return str(target)
+
+
+def keep_text_screenshots(run_dir, text, roots, *, strict=True):
+    """Point each `Screenshot:` line in ``text`` at the run's own copy.
+
+    With ``strict`` off, a line whose picture cannot be kept stays as written.
+    """
+    def keep(match):
+        raw = _line_path(match)
+        if not is_image_path(raw):
+            return match.group(0)
+        try:
+            kept = keep_screenshot(run_dir, raw, roots)
+        except (OSError, ValueError):
+            if strict:
+                raise
+            return match.group(0)
+        start, end = (at - match.start() for at in match.span(1))
+        return match.group(0)[:start] + kept + match.group(0)[end:]
+
+    return SCREENSHOT_LINE_RE.sub(keep, text) if isinstance(text, str) else text
+
+
+def _line_path(match):
+    return match.group(1).strip().strip("`\"'")
+
+
 def extract_screenshots(text):
     """Parse `Screenshot: <path> | <caption>` lines from a board post."""
     if not isinstance(text, str) or "screenshot:" not in text.lower():
         return []
     found = []
     for match in SCREENSHOT_LINE_RE.finditer(text):
-        raw_path = match.group(1).strip().strip("`\"'")
+        raw_path = _line_path(match)
         if not is_image_path(raw_path):
             continue
         caption = (match.group(2) or "").strip()
@@ -561,28 +662,7 @@ def resolve_reel_media(run_dir, frame_id, *, allowed_roots=(), posts=None, plan=
     target = next((f for f in _collect_reel_frames(all_posts, active_plan) if f["id"] == frame_id), None)
     if target is None:
         return None
-    raw = target["path"]
-    roots = []
-    for root in (run_dir, *allowed_roots):
-        if not root:
-            continue
-        try:
-            resolved_root = Path(root).resolve()
-            if resolved_root.is_dir():
-                roots.append(resolved_root)
-        except OSError:
-            continue
-    candidates = [Path(raw)] if os.path.isabs(raw) else [root / raw for root in roots]
-    for candidate in candidates:
-        try:
-            resolved = candidate.resolve()
-        except OSError:
-            continue
-        if resolved.suffix.lower() not in IMAGE_EXTENSIONS or not resolved.is_file():
-            continue
-        if any(resolved.is_relative_to(root) for root in roots):
-            return resolved
-    return None
+    return locate_image(target["path"], [root for root in (run_dir, *allowed_roots) if root])
 
 
 _THREAD_STATE_ORDER = {

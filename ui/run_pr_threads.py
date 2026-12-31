@@ -85,6 +85,12 @@ def _of_this_round(feedback: dict[str, Any], entry: dict[str, Any]) -> bool:
     return posted is None or pushed is None or posted >= pushed - 1
 
 
+def is_skipped(feedback: dict[str, Any], reply: dict[str, Any]) -> bool:
+    """Whether the user holds this reply back. The round posts the others and
+    finishes without it, and its draft stays to be posted alone later."""
+    return reply.get("skipped") is True and posted_entry(feedback, reply) is None
+
+
 def _reply(plan: dict[str, Any] | None, card: str) -> dict[str, Any] | None:
     return next((reply for reply in (plan or {}).get("replies") or []
                  if isinstance(reply, dict) and card_id(reply.get("card")) == card), None)
@@ -111,15 +117,55 @@ def _round_open(feedback: Any) -> bool:
             and not feedback.get("repliesPostedAt"))
 
 
+def _open_reply(feedback: dict[str, Any], reply: dict[str, Any]) -> bool:
+    """Whether this reply can still change or post. A skipped one can after its
+    round finished too, once the round's commits are on the PR."""
+    return posted_entry(feedback, reply) is None and (
+        _round_open(feedback) or feedback.get("state") == "pushed" and is_skipped(feedback, reply))
+
+
+def can_post(run_dir: str, meta: dict[str, Any], card: str) -> bool:
+    """Whether the round's reply for `card` can go to GitHub on its own now."""
+    feedback = meta.get("prFeedback")
+    reply = _reply(_read_json(os.path.join(run_dir, REPLIES_FILE)), card)
+    return (isinstance(feedback, dict) and reply is not None
+            and feedback.get("state") == "pushed" and _open_reply(feedback, reply))
+
+
 def unposted_replies(run_dir: str, meta: dict[str, Any]) -> int:
-    """How many of the round's written replies are not on the PR yet."""
+    """How many of the round's written replies still wait to post. One the user
+    skipped does not wait."""
     feedback = meta.get("prFeedback")
     plan = _read_json(os.path.join(run_dir, REPLIES_FILE))
     if not isinstance(feedback, dict) or not isinstance(plan, dict):
         return 0
     return sum(1 for reply in plan.get("replies") or []
                if isinstance(reply, dict) and card_id(reply.get("card")) and _text(reply.get("body"))
-               and posted_entry(feedback, reply) is None)
+               and posted_entry(feedback, reply) is None and not is_skipped(feedback, reply))
+
+
+def _draw_reply(meta: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+    """One reply as the page draws it. It posts on its own once the push is
+    out, so it never cites a commit the PR lacks, and not while the agent
+    works, as the page's push button."""
+    feedback = meta["prFeedback"]
+    posted = posted_entry(feedback, reply)
+    editable = _open_reply(feedback, reply)
+    return {
+        "body": _text(reply.get("body")),
+        "postedUrl": _link(posted.get("url")) if posted else "",
+        "posted": posted is not None,
+        "editable": editable,
+        "postable": editable and feedback.get("state") == "pushed" and meta.get("status") != "running",
+        "skipped": is_skipped(feedback, reply),
+        "skippable": editable and _round_open(feedback),
+    }
+
+
+def reply_model(run_dir: str, meta: dict[str, Any], card: str) -> dict[str, Any] | None:
+    """The round's reply for `card` as the page draws it, or None without one."""
+    reply = _reply(_read_json(os.path.join(run_dir, REPLIES_FILE)), card)
+    return _draw_reply(meta, reply) if reply and isinstance(meta.get("prFeedback"), dict) else None
 
 
 def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
@@ -132,10 +178,6 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
     replies = {card_id(reply.get("card")): reply for reply in plan.get("replies") or []
                if isinstance(reply, dict) and card_id(reply.get("card"))
                and _text(reply.get("body"))}
-    editable = _round_open(feedback)
-    # A reply posts on its own once the push is out, so it never cites a commit
-    # the PR lacks, and not while the agent works, as the page's push button.
-    postable = editable and feedback.get("state") == "pushed" and meta.get("status") != "running"
     threads = []
     for thread in plan["threads"]:
         if not isinstance(thread, dict):
@@ -160,16 +202,8 @@ def model(run_dir: str, meta: dict[str, Any]) -> dict[str, Any] | None:
             "verdict": _text(thread.get("verdict")),
             "reply": None,
         }
-        reply = replies.get(card)
-        if reply is not None:
-            posted = posted_entry(feedback, reply)
-            entry["reply"] = {
-                "body": reply["body"].strip(),
-                "postedUrl": _link(posted.get("url")) if posted else "",
-                "posted": posted is not None,
-                "editable": editable and posted is None,
-                "postable": postable and posted is None,
-            }
+        if card in replies:
+            entry["reply"] = _draw_reply(meta, replies[card])
         threads.append(entry)
     if not threads:
         return None
@@ -216,14 +250,17 @@ def _is_posting(run_dir: str, card: str) -> bool:
     return False
 
 
-def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
-    """Write one edited draft into pr-replies.json. Returns an HTTP status and,
-    when the save is refused, the reason to show beside the draft."""
+def save_reply(run_dir: str, card: Any, body: Any = None, skipped: Any = None) -> tuple[int, str | None]:
+    """Write one draft's edit into pr-replies.json: its text, whether the user
+    skips it, or both. Returns an HTTP status and, when the save is refused,
+    the reason to show beside the draft."""
     if not isinstance(card, str) or not card:
         return 400, "card must be a string"
-    if not isinstance(body, str) or not body.strip():
+    if skipped is not None and not isinstance(skipped, bool):
+        return 400, "skipped must be true or false"
+    if (body is not None or skipped is None) and (not isinstance(body, str) or not body.strip()):
         return 400, "A reply cannot be empty."
-    if len(body) > REPLY_MAX_CHARS:
+    if body is not None and len(body) > REPLY_MAX_CHARS:
         return 400, "A reply cannot be longer than %d characters." % REPLY_MAX_CHARS
     path = os.path.join(run_dir, REPLIES_FILE)
     with edit_lock(run_dir):
@@ -235,14 +272,20 @@ def save_reply(run_dir: str, card: Any, body: Any) -> tuple[int, str | None]:
         meta = _read_json(os.path.join(run_dir, "meta.json")) or {}
         feedback = meta.get("prFeedback")
         plan = _read_json(path)
-        if plan is None or not _round_open(feedback):
-            return 409, "This round's replies are already posted."
         reply = _reply(plan, card)
+        if plan is None or not isinstance(feedback, dict) or not (
+                _round_open(feedback) or reply and skipped is None and _open_reply(feedback, reply)):
+            return 409, "This round's replies are already posted."
         if reply is None:
             return 404, "No draft reply for card %s." % card
         if posted_entry(feedback, reply) is not None:
             return 409, "This reply is already posted."
-        reply["body"] = body.strip()
+        if body is not None:
+            reply["body"] = body.strip()
+        if skipped:
+            reply["skipped"] = True
+        elif skipped is False:
+            reply.pop("skipped", None)
         fd, temp_name = tempfile.mkstemp(
             dir=run_dir, prefix=".pr-replies.", suffix=".tmp")
         try:
@@ -350,10 +393,12 @@ THREAD_CSS = rb"""
   .prt-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 12px;
     border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-strong); }
   .prt-save { margin-left: auto; }
-  .prt-foot:has(.prt-post) > .prt-save { margin-left: 0; }
-  .prt-foot:has(.prt-post) { align-items: center; }
-  .prt-foot:has(.prt-post) > :first-child { flex-grow: 1; }
-  .prp-btn.prt-post { min-height: 28px; margin-left: auto; padding: 6px 11px; font-size: 12.5px; }
+  .prt-foot:has(.prp-btn) > .prt-save { margin-left: 0; }
+  .prt-foot:has(.prp-btn) { align-items: center; }
+  .prt-foot:has(.prp-btn) > :first-child { flex: 1 1 14rem; }
+  .prt-foot .prp-btn { min-height: 28px; padding: 6px 11px; font-size: 12.5px; }
+  .prt-draft.prt-skipped .prt-bubble { border-color: var(--border); }
+  .prt-skipped textarea { color: var(--muted-strong); }
   .prt-save.prt-error { color: var(--red-text); }
   .prt-push { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
     background: var(--panel); }
@@ -566,13 +611,22 @@ PAGE_INJECT = THREAD_CSS + rb"""
     return out.wrap;
   }
 
+  function draftHint(reply) {
+    var edits = reply.editable ? ' Edits save as you type.' : '';
+    if (reply.skipped) {
+      return (reply.postable ? 'Skipped, so it stays off the PR until you post it.' : 'Skipped, so it won\u2019t post.') + edits;
+    }
+    return (reply.postable ? postLabel + ' posts every pending reply.' : 'Posts when you click ' + postLabel + '.') + edits;
+  }
+
   function draft(thread, where) {
     var reply = thread.reply;
     if (reply.posted) return postedReply(reply);
     var out = replyRow();
     out.wrap.classList.add('prt-draft');
     var meta = out.meta;
-    meta.appendChild(el('span', 'prt-badge prt-pending', 'Pending'));
+    if (reply.skipped) out.wrap.classList.add('prt-skipped');
+    meta.appendChild(reply.skipped ? el('span', 'prt-badge', 'Skipped') : el('span', 'prt-badge prt-pending', 'Pending'));
     var id = 'prt-reply-' + thread.card.replace(/[^A-Za-z0-9_-]/g, '-');
     var label = el('label', 'sr-only', 'Reply to ' + (thread.author || 'the reviewer') + ' on ' + where);
     label.htmlFor = id;
@@ -581,11 +635,7 @@ PAGE_INJECT = THREAD_CSS + rb"""
     field.value = reply.body;
     field.readOnly = !reply.editable;
     var foot = el('div', 'prt-foot');
-    var hint = el('span', '', reply.postable
-      ? postLabel + ' posts every pending reply. Edits save as you type.'
-      : reply.editable
-      ? 'Posts when you click ' + postLabel + '. Edits save as you type.'
-      : 'Posts when you click ' + postLabel + '.');
+    var hint = el('span', '', draftHint(reply));
     hint.id = id + '-hint';
     var status = el('span', 'prt-save');
     status.setAttribute('role', 'status');
@@ -601,7 +651,14 @@ PAGE_INJECT = THREAD_CSS + rb"""
       field.style.height = 'auto';
       field.style.height = field.scrollHeight + 'px';
     }
-    requestAnimationFrame(fit);
+    // A page that loads again starts hidden with no width, so the box is
+    // measured once it has one, and again when it changes.
+    var width = 0;
+    new ResizeObserver(function () {
+      if (!field.clientWidth || field.clientWidth === width) return;
+      width = field.clientWidth;
+      fit();
+    }).observe(field);
     if (!reply.editable) return out.wrap;
 
     var saved = reply.body, timer = null;
@@ -614,7 +671,11 @@ PAGE_INJECT = THREAD_CSS + rb"""
       timer = null;
       var body = field.value.trim();
       if (body === saved) return;
-      if (!body) { say('A reply cannot be empty. The last saved text will post.', true); return; }
+      if (!body) {
+        say('A reply cannot be empty. ' + (reply.skipped ? 'The last saved text is kept.'
+          : 'The last saved text will post' + (reply.skippable ? ' unless you skip it.' : '.')), true);
+        return;
+      }
       say('Saving\u2026');
       send(data.saveUrl, { card: thread.card, body: body }, 'Could not save the reply.').then(function () {
         saved = body;
@@ -633,6 +694,7 @@ PAGE_INJECT = THREAD_CSS + rb"""
       field.readOnly = true;
       // aria-disabled, not disabled, so the button keeps the focus.
       button.setAttribute('aria-disabled', 'true');
+      if (skip) skip.setAttribute('aria-disabled', 'true');
       button.textContent = 'Posting\u2026';
       say('');
       send(data.postUrl, { card: thread.card, round: data.round, body: body }, 'The reply did not post.')
@@ -647,21 +709,55 @@ PAGE_INJECT = THREAD_CSS + rb"""
           posting = false;
           field.readOnly = false;
           button.removeAttribute('aria-disabled');
+          if (skip) skip.removeAttribute('aria-disabled');
           button.textContent = 'Post reply';
           say(error.message || 'The reply did not post.', true);
         });
     }
-    var posting = false, button = null;
-    if (reply.postable) {
-      button = el('button', 'prp-btn prt-post', 'Post reply');
-      button.type = 'button';
-      button.setAttribute('aria-describedby', id + '-to');
-      var to = el('span', 'sr-only', 'To ' + (thread.author || 'the reviewer') + ' on ' + where);
-      to.id = id + '-to';
-      button.addEventListener('click', post);
-      foot.appendChild(button);
-      foot.appendChild(to);
+    // Text still being typed goes along; a box left empty keeps its saved text.
+    function toggleSkip() {
+      if (posting) return;
+      clearTimeout(timer);
+      timer = null;
+      var change = { card: thread.card, skipped: !reply.skipped }, body = field.value.trim();
+      if (body && body !== saved) change.body = body;
+      posting = true;
+      field.readOnly = true;
+      skip.setAttribute('aria-disabled', 'true');
+      if (button) button.setAttribute('aria-disabled', 'true');
+      say('');
+      send(data.saveUrl, change, 'Could not save the reply.').then(function (payload) {
+        var focused = out.wrap.contains(document.activeElement);
+        thread.reply = payload.reply;
+        var next = draft(thread, where);
+        out.wrap.replaceWith(next);
+        announcer.textContent = 'Reply to ' + (thread.author || 'the reviewer') + ' on ' + where
+          + (payload.reply.posted ? ' was already posted.' : payload.reply.skipped ? ' skipped.' : ' will post.');
+        var target = next.querySelector('.prt-skip, .prt-post, .prt-meta a');
+        if (focused && target) target.focus();
+      }).catch(function (error) {
+        posting = false;
+        field.readOnly = false;
+        skip.removeAttribute('aria-disabled');
+        if (button) button.removeAttribute('aria-disabled');
+        say(error.message || 'Could not save the reply.', true);
+      });
     }
+    function footButton(name, text, press) {
+      var made = el('button', 'prp-btn ' + name, text);
+      made.type = 'button';
+      made.setAttribute('aria-describedby', id + '-to');
+      made.addEventListener('click', press);
+      foot.appendChild(made);
+      return made;
+    }
+    // One change at a time: a post or a skip under way holds the other.
+    var posting = false, button = null, skip = null;
+    if (reply.skippable) skip = footButton('prt-skip', reply.skipped ? 'Undo skip' : 'Skip', toggleSkip);
+    if (reply.postable) button = footButton('prt-post', 'Post reply', post);
+    var to = el('span', 'sr-only', 'To ' + (thread.author || 'the reviewer') + ' on ' + where);
+    to.id = id + '-to';
+    foot.appendChild(to);
     field.addEventListener('input', function () {
       fit();
       clearTimeout(timer);

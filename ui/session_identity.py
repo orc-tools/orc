@@ -29,23 +29,28 @@ def codex_first_turn(meta, run_dir, launch=None):
     return max(turns)
 
 
+def recovery_paused(meta):
+    """An unreadable rescue has no safe session to recover, just like a pending one."""
+    rescue = meta.get("sessionRescue")
+    return rescue is not None and (not isinstance(rescue, dict)
+                                   or rescue.get("state") in ("stopping", "preparing", "failed"))
+
+
 def headless_codex_thread(meta, run_dir):
     """The thread a headless Codex run's own turns started, for a run whose
     launch hook never recorded it, or None. A run queue can interrupt the
     launch turn before that hook runs, and later turns are chat messages it
     ignores. A rescue or compaction handoff's logs count from its first turn,
     and a rescue still swapping sessions has no owner to recover yet."""
-    rescue = meta.get("sessionRescue") or {}
     if (meta.get("harness") != "codex" or meta.get("codexThreadId")
             or not headless_session.is_headless(meta)
-            or rescue.get("state") in ("stopping", "preparing", "failed")):
+            or recovery_paused(meta)):
         return None
     return headless_session.codex_thread_id(run_dir, first_turn=codex_first_turn(meta, run_dir))
 
 
 def _restore_headless_launch(meta, run_dir):
-    rescue = meta.get("sessionRescue") or {}
-    if rescue.get("state") in ("stopping", "preparing", "failed"):
+    if recovery_paused(meta):
         return meta
     need_backend = (meta.get("outcome") == "question" and not meta.get("sessionBackend")
                     and not meta.get("herdrPane"))

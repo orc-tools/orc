@@ -190,6 +190,12 @@ export const waitRunNames = (wait, name = run => run.title || run.runId) => {
   const last = names.pop();
   return names.length ? `${names.join(', ')} ${wait.need === 'all' ? 'and' : 'or'} ${last}` : last;
 };
+// Work the user could take on now, though runs it should follow have not landed
+// (`mergeFirst`, ui/run_order.py): "Should go after “A”, which is still being built".
+// A warning only: Start work and Ship still work. `name` draws each run.
+export const orderWarning = (meta, name = run => `“${run.title}”`) => (meta?.status === 'awaiting-gate'
+  && meta.phase !== 'clarification' && meta.mergeFirst?.length
+  ? `Should go after ${meta.mergeFirst.map(run => `${name(run)}, which ${run.says}`).join(', and after ')}` : '');
 // A v4 run that built a branch and went idle short of Ship has no delivery
 // path: the Yeet and Merge buttons render only at phase=ship,status=awaiting-gate.
 // Background work that resumes the run by itself is not that stop, and nor is
@@ -202,7 +208,7 @@ export const shipGateMissing = (meta, working) => !!meta && !working
 
 // Routes that build nothing, as ui/run_relationships.py names them
 // (tests/test-run-presentation.js compares the two).
-const NON_BUILD_ROUTES = ['planning-session', 'local-review', 'evals', 'meeting-prep', 'qa'];
+const NON_BUILD_ROUTES = ['planning-session', 'local-review', 'evals', 'meeting-prep', 'qa', 'project-chat'];
 export const isBuildRun = meta => !!meta && meta.outcome !== 'question' && !NON_BUILD_ROUTES.includes(meta.route);
 // Planning sessions (skills/_shared/planning-session.md) are keyed on their
 // route stamp, never on lifecycleVersion: they have no Plan, Build or Ship.
@@ -243,6 +249,8 @@ export function isSeparateFollowUp(parent, child) {
 // A QA run walks one pull request (QA_ROUTE in ui/serve.py): its app starts,
 // a child run reviews the code and its own agent writes the QA steps.
 export const isQaRun = meta => !!meta && meta.route === 'qa';
+// A chat on a project's board (skills/_shared/project-chat.md). It stays open.
+export const isProjectChat = meta => !!meta && meta.route === 'project-chat';
 // A read-only review of a pull request (always mode=flag; older runs on disk
 // may carry mode=repair).
 export const isExternalReview = meta => isLocalReviewRun(meta) && meta.review?.mode === 'flag';
@@ -383,7 +391,7 @@ const planLaunchedWork = meta => Array.isArray(meta.relationshipChildren)
 const addedPlanWork = meta => isPlanningComplete(meta) && meta.planProgress?.addedWork === true && !isPlanRevising(meta);
 export const planningWorkStarted = meta => isPlanningComplete(meta) && !addedPlanWork(meta)
   && meta.status === 'awaiting-gate' && !meta.pendingQuestion && !meta.questionCount && !meta.waitingOnYou
-  && planLaunchedWork(meta);
+  && (!!meta.linkedPlanBuild || planLaunchedWork(meta));
 // When Start work on a plan went out and its build run is not listed yet: a
 // launch row the host is still launching (ui/serve.py), or the one Start work
 // holds in the meantime (ui/js/plan-starts.js). The newest one's time, in ms.
@@ -1104,15 +1112,25 @@ export function runState(meta, files = [], now = Date.now(), options = {}) {
     return { ...busy(meta, restingDetail(own)), resting: own };
   }
   const review = prReview(meta);
-  if (!review || !['done', 'idle', 'ready'].includes(own.key)) return own;
+  if (!review) return own;
+  const reviewing = review.reviewing && now < Date.parse(review.reviewingUntil) && !own.merged
+    && !meta.broughtToMainAt && !review.attention ? `${review.reviewing} reviewing` : '';
+  if (own.countsSteps && reviewing) return { ...own, label: reviewing };
+  if (!['done', 'idle', 'ready'].includes(own.key)) return own;
   if (review.attention) return state('blocked', 'Something happened on the pull request. Open Chat to read it.', 'Needs you', 'PR update');
   // While the review bot has the PR there is nothing for you to do yet, so it
   // stands in for Done and PR approved.
-  if (now < Date.parse(review.reviewingUntil) && !own.merged && !meta.broughtToMainAt
-      && (own.key === 'done' || review.state === 'approved')) {
-    return state('paused', `${review.reviewing} is reviewing the pull request. Nothing for you to do yet.`, `${review.reviewing} reviewing`);
+  if (reviewing && (own.key === 'done' || review.state === 'approved')) {
+    return state('paused', `${review.reviewing} is reviewing the pull request. Nothing for you to do yet.`, reviewing);
   }
   if (review.state === 'approved') return state('ready', 'The pull request is approved and not merged yet.', 'Ready', 'PR approved');
+  // Posted in Slack for review (review_ask_state in ui/run_pull_request.py):
+  // the run is still done, and its label says who has the PR now.
+  if (review.posted && review.state !== 'changes_requested' && own.key === 'done' && !own.merged && !meta.broughtToMainAt) {
+    return review.posted === 'waiting' && review.state !== 'picked-up'
+      ? state('done', 'Posted in Slack for review. No one has picked it up yet.', 'Up for review')
+      : state('done', 'Someone has picked up the review.', 'In review');
+  }
   return own;
 }
 // What a theme draws a run as. A merged run with steps left reads as needing
@@ -1199,6 +1217,10 @@ function ownRunState(meta, files = [], now = Date.now(), { pending = false } = {
   }
   if (isQuestionRun(meta, files)) return state(meta.sessionActivity === 'running' ? 'working' : 'idle', 'Answered');
   if (meta.parentCompletion && isOpenConversation(meta, files)) return state('idle', 'Child work completed');
+  if (isPlanningComplete(meta) && meta.linkedPlanBuild) {
+    const { name, runId } = meta.linkedPlanBuild;
+    return runId ? state('started', 'Started on ' + name) : state('blocked', 'Check the start on ' + name);
+  }
   if (isPlanningClosed(meta)) return state('done', 'Planned');
   // The plan's own row stands in for its build until that run is listed.
   if (planStartingSince(meta, now) !== null) return state('working', 'Orc is launching a run to build this plan.', 'Starting');

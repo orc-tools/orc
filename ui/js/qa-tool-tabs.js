@@ -15,7 +15,7 @@ function mcpFrame(runId) {
   return { element: frame };
 }
 
-export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, updateCutouts, isActive = () => true }) {
+export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, updateCutouts, isActive = () => true, oneRow = () => false, appButton = null }) {
   const ac = new AbortController();
   const { signal } = ac;
   const qa = { id: 'qa', label: 'QA step' };
@@ -88,9 +88,14 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
     const closeBtn = document.createElement('button');
     closeBtn.setAttribute('aria-label', 'Close ' + item.label);
     closeBtn.textContent = '×';
+    // Preview labels include branch names. Keep them out of usage events.
+    if (item.preview) {
+      button.dataset.track = 'Switch preview tab';
+      closeBtn.dataset.track = 'Close preview tab';
+    }
     group.append(closeBtn);
     item._group = group;
-    const closeTab = () => {
+    const closeTab = ({ focus = true } = {}) => {
       if (!items.has(item.id)) return;
       items.delete(item.id);
       if (active === item) {
@@ -102,11 +107,12 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
       onClose(item);
       group.remove();
       place(lastToolbar);
-      if (strip.hidden && data()?.reproduction?.paired && item.returnTo) return;
-      if (strip.hidden && data()?.reproduction) document.querySelector('[data-copy="watch"], [data-copy="comparison"]')?.focus();
-      else (strip.hidden ? trigger : active.button).focus();
+      if (!focus) return;
+      const alone = items.size === 1;
+      if (alone && data()?.reproduction) document.querySelector('[data-copy="watch"], [data-copy="comparison"]')?.focus();
+      else (alone ? trigger : active.button).focus();
     };
-    closeBtn.onclick = closeTab;
+    closeBtn.onclick = () => closeTab();
     item._close = closeTab;
   }
 
@@ -119,8 +125,34 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
     qa.button.parentNode.hidden = hidden;
   }
 
+  // One row holds the steps button, the tabs and the app's state beside the
+  // address. A tool with no toolbar of its own gets the strip for them.
+  function placeInRow(toolbar) {
+    const row = toolbar || strip;
+    const address = toolbar?.querySelector('.qa-url');
+    const focused = document.activeElement;
+    strip.hidden = Boolean(toolbar);
+    list.hidden = items.size === 1;
+    if (peek.parentNode !== row) row.prepend(peek);
+    if (list.parentNode !== row || picker.parentNode !== row) {
+      row.insertBefore(list, address || null);
+      row.insertBefore(picker, address || null);
+    }
+    const appPlace = address || row;
+    if (appButton.parentNode !== appPlace) {
+      if (address) address.prepend(appButton);
+      else row.append(appButton);
+    }
+    // Moving a control drops the keyboard from it.
+    if (focused !== document.activeElement && row.contains(focused)) focused.focus({ preventScroll: true });
+  }
+
   function place(toolbar) {
     lastToolbar = toolbar;
+    if (oneRow()) return placeInRow(toolbar || active.toolbar);
+    if (list.parentNode !== strip) strip.prepend(list);
+    list.hidden = false;
+    appButton?.remove();
     strip.hidden = items.size === 1;
     if (data()?.reproduction) return;
     const parent = strip.hidden ? toolbar : strip;
@@ -136,11 +168,11 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
   };
   // `focus: false` leaves the keyboard where it is, as when Greg opens a tab
   // while his chat is open. `path` is the page of the app a Browser tab starts on.
-  function open(kind, { focus = true, path = null } = {}) {
+  function open(kind, { focus = true, path = null, preview = null } = {}) {
     const id = crypto.randomUUID();
     const count = (counts.get(kind) || 0) + 1;
-    counts.set(kind, count);
-    const tab = { id, kind, path, label: count === 1 ? kind : kind + ' ' + count };
+    if (!preview) counts.set(kind, count);
+    const tab = { id, kind, path, preview, label: preview || (count === 1 ? kind : kind + ' ' + count) };
     if (kind === 'MCP') Object.assign(tab, mcpFrame(runId));
     if (kind === 'API') Object.assign(tab, createApiClient({ runId }));
     if (kind === 'Terminal') Object.assign(tab, createShellTab({ runId, tabId: id, data: data() }));
@@ -154,16 +186,22 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
     }
     return tab;
   }
-  // The tab of this kind already open, else a new one.
-  function reveal(kind) {
-    const existing = [...items.values()].find(item => item.kind === kind);
-    if (!existing) return open(kind);
+  // Inactive tabs retain their last page. An exact match can also be the
+  // original QA step, so a round trip never needs to reload it.
+  function pageAt(url) {
+    return [...items.values()].find(item => item !== active && !(item === qa && qaHidden)
+      && (item.browser?.nativeState?.url || item.browser?.pageTarget?.url) === url);
+  }
+  function reveal(kind, options) {
+    const existing = options?.path ? pageAt(options.path) : [...items.values()].find(item => item.kind === kind);
+    if (!existing) return open(kind, options);
     select(existing);
     existing.button.focus();
     existing.focus?.();
     return existing;
   }
-  function openCustom({ id, label, element, dispose, focus, selectTab = true } = {}) {
+  // `takeFocus: false` brings the tab to the front and leaves the keyboard alone.
+  function openCustom({ id, label, element, dispose, focus, selectTab = true, takeFocus = true } = {}) {
     if (!id || !element) return null;
     const existing = items.get(id);
     if (existing) {
@@ -180,16 +218,18 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
     addButton(tab);
     if (selectTab) {
       select(tab);
-      tab.button?.focus();
-      tab.focus?.();
+      if (takeFocus) {
+        tab.button?.focus();
+        tab.focus?.();
+      }
     } else {
       element.hidden = true;
       place(lastToolbar);
     }
     return tab;
   }
-  function closeTabById(id) {
-    items.get(id)?._close?.();
+  function closeTabById(id, options) {
+    items.get(id)?._close?.(options);
   }
   choices.onclick = event => {
     const kind = event.target.closest('button')?.textContent;
@@ -216,5 +256,5 @@ export function createToolTabs({ pane, peek, runId, data, onSelect, onClose, upd
   window.addEventListener('pagehide', event => {
     if (!event.persisted) dispose();
   }, { signal });
-  return { place, open, reveal, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, hideQa, selectQa: () => select(qa), dispose };
+  return { place, open, reveal, pageAt, openCustom, close: closeTabById, get: id => items.get(id) || null, get active() { return active; }, qa, hideQa, selectQa: () => select(qa), dispose };
 }

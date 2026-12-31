@@ -612,10 +612,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // the window whose page showed each one.
     var floatingPanels: [String: PluginFloatingPanel] = [:]
     let floatingPanelWindows = NSMapTable<NSString, OrcWindow>.strongToWeakObjects()
-    // Downloads in flight, by WKDownload, and the files they saved this
-    // session: Show in Finder reveals only those.
+    // Restored bell entries can ask to reveal a file. Only a completed
+    // WKDownload can add a path to the app's list, never a web page.
     private var pendingDownloads: [ObjectIdentifier: PendingDownload] = [:]
-    private var savedDownloads: Set<String> = []
+    private static let downloadsKey = "OrcSavedDownloads"
+    private var savedDownloads = UserDefaults.standard.object(forKey: AppDelegate.downloadsKey) as? [String] ?? []
 
     init(existingInstance: NSRunningApplication? = nil) {
         self.existingInstance = existingInstance
@@ -690,20 +691,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // the app is when the page's copy of it can be stale.
     func applicationDidBecomeActive(_ notification: Notification) {
         for target in orcWindows {
-            target.webView.evaluateJavaScript(Self.swipeFallbackScript, completionHandler: nil)
+            target.webView.evaluateJavaScript(SwipeWebView.fallbackScript, completionHandler: nil)
         }
         restartDaemonIfGone()
     }
 
     func applicationDidHide(_ notification: Notification) {
         orcWindows.forEach(notifyWindowQuiet)
-    }
-
-    // WebKit's own back/forward swipe (allowsBackForwardNavigationGestures)
-    // only runs when the Mac's "Swipe between pages" trackpad setting is on.
-    // When it is off, ui/js/swipe-nav.js reads the swipe from wheel events.
-    private static var swipeFallbackScript: String {
-        "window.orcSwipeFallback = \(!NSEvent.isSwipeTrackingFromScrollEventsEnabled);"
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1031,7 +1025,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forMainFrameOnly: false
         ))
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.swipeFallbackScript,
+            source: SwipeWebView.fallbackScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -2168,7 +2162,9 @@ extension AppDelegate: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         guard let entry = pendingDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
         let path = entry.destination.path
-        savedDownloads.insert(path)
+        // The bell keeps at most 50 alerts, including downloads.
+        savedDownloads = [path] + savedDownloads.prefix(49)
+        UserDefaults.standard.set(savedDownloads, forKey: Self.downloadsKey)
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
         announceDownload(
             ["state": "saved", "name": entry.destination.lastPathComponent, "path": path, "size": size],
@@ -2203,8 +2199,8 @@ extension AppDelegate: WKDownloadDelegate {
         qaWindow.webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
-    /// Show in Finder, from any Orc window or a QA window's page, for a file a
-    /// download saved this session. A linked computer's page answers from its
+    /// Show in Finder, from any Orc window or a QA window's page, for a file
+    /// Orc saved. A linked computer's page answers from its
     /// own loopback port, and the file is on this Mac all the same.
     func receiveDownloadMessage(_ message: WKScriptMessage, body: [String: Any]) {
         let origin = message.frameInfo.securityOrigin
@@ -2591,18 +2587,40 @@ func qaCutoutsContain(_ cutouts: [QACutout], _ point: CGPoint) -> Bool {
     cutouts.contains { $0.hit && qaCutoutPath($0).contains(point) }
 }
 
+/// The cutouts with none over another, for macOS 12, whose paths cannot be
+/// subtracted: the later of two keeps only the strips the earlier leaves it.
+func qaApartCutouts(_ cutouts: [QACutout]) -> [QACutout] {
+    cutouts.enumerated().flatMap { index, cutout -> [QACutout] in
+        var parts = [cutout.rect]
+        for earlier in cutouts[..<index] {
+            parts = parts.flatMap { part -> [CGRect] in
+                let shared = part.intersection(earlier.rect)
+                guard !shared.isEmpty else { return [part] }
+                return [
+                    CGRect(x: part.minX, y: part.minY, width: part.width, height: shared.minY - part.minY),
+                    CGRect(x: part.minX, y: shared.maxY, width: part.width, height: part.maxY - shared.maxY),
+                    CGRect(x: part.minX, y: shared.minY, width: shared.minX - part.minX, height: shared.height),
+                    CGRect(x: shared.maxX, y: shared.minY, width: part.maxX - shared.maxX, height: shared.height),
+                ].filter { !$0.isEmpty }
+            }
+        }
+        return parts == [cutout.rect] ? [cutout] : parts.map { QACutout(rect: $0, radius: 0) }
+    }
+}
+
 /// What the pane still paints: its bounds less every painting cutout, filled
 /// with the even-odd rule. Subtracting first keeps two overlapping cutouts
 /// both open, which even-odd alone would paint back in.
 func qaPaneMaskPath(bounds: CGRect, cutouts: [QACutout]) -> CGPath {
-    let holes = CGMutablePath()
-    cutouts.filter(\.paint).forEach { holes.addPath(qaCutoutPath($0)) }
+    let painting = cutouts.filter(\.paint)
     if #available(macOS 13.0, *) {
+        let holes = CGMutablePath()
+        painting.forEach { holes.addPath(qaCutoutPath($0)) }
         return CGPath(rect: bounds, transform: nil).subtracting(holes, using: .winding)
     }
     let path = CGMutablePath()
     path.addRect(bounds)
-    path.addPath(holes)
+    qaApartCutouts(painting).forEach { path.addPath(qaCutoutPath($0)) }
     return path
 }
 
@@ -3081,10 +3099,19 @@ extension AppDelegate {
         }
     }
 
+    /// Every window a page in a QA browser opened.
+    var qaPopups: [QAPopup] {
+        (orcWindows.compactMap(\.embeddedQASession) + qaWindows.values.sorted { $0.runId < $1.runId }).flatMap(\.popups)
+    }
+
     // ⌘R reloads the key QA window's pane, or its page when no pane shows;
     // in the main window with a visible embedded QA pane, it reloads that pane.
-    // A plugin's window reloads its own page.
+    // A plugin's window reloads its own page, and so does a pop-up.
     @objc func reloadKeyWindow(_ sender: Any?) {
+        if let popup = qaPopups.first(where: { $0.window === NSApp.keyWindow }) {
+            popup.webView.reload()
+            return
+        }
         if let key = NSApp.keyWindow, let pluginWindow = pluginWindows.values.first(where: { $0.window === key }) {
             pluginWindow.reload()
             return
@@ -3392,6 +3419,8 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         return pane
     }
     var hasVisiblePane: Bool { !closed && visiblePane != nil }
+    // The windows the tested pages opened.
+    private(set) var popups: [QAPopup] = []
     private unowned let app: AppDelegate
     private let onClose: (QAWindowController) -> Void
     // The last `viewport` message, kept until the pane exists. Like the
@@ -3741,6 +3770,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         guard !closed else { return }
         webView.pageZoom = level
         for pane in browserTabs.values { pane.show(at: level) }
+        for popup in popups { popup.webView.pageZoom = level }
         placePane()
     }
 
@@ -3949,6 +3979,7 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         closeChat(group: group)
         titleObservation?.invalidate()
         titleObservation = nil
+        for popup in popups { popup.close() }
         browserTabs.values.forEach(removePane)
         browserTabs.removeAll()
         gregOverlay.removeFromSuperview()
@@ -3995,10 +4026,33 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     // MARK: Navigation
 
-    /// A new-window request from the visible pane stays in that pane.
-    private func loadInPane(_ url: URL?, from source: WKWebView) {
-        guard source === visiblePane, let url, qaPaneURL(url.absoluteString) != nil else { return }
-        source.load(URLRequest(url: url))
+    private func popup(for webView: WKWebView) -> QAPopup? {
+        popups.first { $0.webView === webView }
+    }
+
+    /// The page showing in the browser, or one of its pop-ups: a page in a
+    /// tab behind may not put a window or a dialog in front of the tester.
+    private func isShowing(_ source: WKWebView) -> Bool {
+        !closed && (source === visiblePane || popup(for: source) != nil)
+    }
+
+    /// WebKit loads the address into the web view this returns.
+    private func openPopup(
+        _ url: URL?, from source: WKWebView, configuration: WKWebViewConfiguration, features: WKWindowFeatures
+    ) -> WKWebView? {
+        guard isShowing(source), qaPopupOpens(url) else { return nil }
+        let popup = QAPopup(configuration: configuration, features: features, opener: source, zoom: zoom) { [weak self] closed in
+            self?.popups.removeAll { $0 === closed }
+        }
+        popup.webView.navigationDelegate = self
+        popup.webView.uiDelegate = self
+        popups.append(popup)
+        popup.window.makeKeyAndOrderFront(nil)
+        return popup.webView
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        popup(for: webView)?.close()
     }
 
     func webView(
@@ -4006,17 +4060,19 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if webView is QAPaneWebView {
+        if webView !== self.webView {
             // The highlight belongs to the page that is going.
             if navigationAction.targetFrame?.isMainFrame == true, webView === visiblePane {
                 inspectorOverlay.clear()
             }
-            guard navigationAction.targetFrame == nil else {
-                decisionHandler(navigationAction.shouldPerformDownload ? .cancel : .allow)
-                return
+            // Opening a pop-up again by its name loads into the window already
+            // there, which may be behind this one.
+            if let popup = popup(for: webView), navigationAction.targetFrame?.isMainFrame == true,
+               navigationAction.sourceFrame.webView !== webView {
+                popup.window.makeKeyAndOrderFront(nil)
             }
-            loadInPane(navigationAction.request.url, from: webView)
-            decisionHandler(.cancel)
+            // An allowed new-window request goes on to createWebViewWith.
+            decisionHandler(navigationAction.shouldPerformDownload ? .cancel : .allow)
             return
         }
         // The QA page: subframes load as usual; the page itself never leaves.
@@ -4046,12 +4102,15 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        // The QA page's downloads save through the app; a file the pane
-        // cannot show is dropped.
+        // The QA page's downloads save through the app; a file the tested
+        // page cannot show is dropped, with the window opened only for it.
         if navigationResponse.canShowMIMEType {
             decisionHandler(.allow)
         } else {
-            decisionHandler(webView is QAPaneWebView ? .cancel : .download)
+            decisionHandler(webView === self.webView ? .download : .cancel)
+            if let popup = popup(for: webView), webView.backForwardList.currentItem == nil {
+                DispatchQueue.main.async { popup.close() }
+            }
         }
     }
 
@@ -4088,24 +4147,25 @@ final class QAWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     // MARK: Panels
 
-    // Navigation policy above handles target=_blank links; window.open
-    // reaches only this callback.
+    // Navigation policy above handles the QA page's target=_blank links; its
+    // window.open and every new window of a tested page come here.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if webView is QAPaneWebView {
-            loadInPane(navigationAction.request.url, from: webView)
-        } else if let url = navigationAction.request.url {
+        if webView !== self.webView {
+            return openPopup(navigationAction.request.url, from: webView, configuration: configuration, features: windowFeatures)
+        }
+        if let url = navigationAction.request.url {
             app.follow(qaLinkDestination(url, runId: runId, serverPort: port))
         }
         return nil
     }
 
     private func canPresentPanel(from source: WKWebView) -> Bool {
-        !closed && (source === webView || source === visiblePane)
+        !closed && (source === webView || isShowing(source))
     }
 
     func webView(
@@ -4273,7 +4333,7 @@ private extension NSObject {
 
 /// The run page's web view. A folder dropped on it types its path into the
 /// composer or terminal under the pointer instead of reaching the page.
-final class PathDropWebView: WKWebView {
+final class PathDropWebView: SwipeWebView {
     /// The drag being tracked and its paths, so moves within one drag do not
     /// stat the files again.
     private var dragPaths: (sequence: Int, paths: [String])?

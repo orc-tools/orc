@@ -292,7 +292,7 @@ function drawSections(body, sections) {
 }
 
 const racks = () => modelRacks(cachedConfigData()?.launchEffort, () => true);
-const routeName = route => (route ? routePhrase(racks(), route) : 'The Coordinator');
+const routeName = route => (route ? routePhrase(racks(), route) : 'The Orchestrator');
 
 function render() {
   const root = view();

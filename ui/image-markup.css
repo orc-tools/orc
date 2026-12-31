@@ -3,6 +3,7 @@
 #lightbox .markup-tools:not([hidden]) ~ .lb-badge,
 #lightbox:not(.marking) .markup-tools :is([data-tool="pan"], .markup-undo, .markup-redo),
 #lightbox .markup-tools[hidden],
+#lightbox.marking .markup-tools .calipers-start,
 #lightbox .markup-footer [hidden] { display: none; }
 #lightbox.marking { top: var(--phone-top, 0px); height: var(--phone-height, auto); }
 #lightbox.marking .lb-stage { cursor: default; }
@@ -62,6 +63,9 @@
   #lightbox.marking .lb-zoom { display: flex; height: 44px; }
   #lightbox.marking .lb-zoom .lb-zoom-level { display: none; }
   #lightbox.marking :is(.markup-save, .markup-cancel) { padding-inline: 8px; }
+}
+@media (max-width: 360px) {
+  #lightbox:not(.marking) .markup-tools button { min-width: calc((100vw - 24px) / 5); }
 }
 @media (max-height: 400px) {
   #lightbox.marking .lb-bar h2 { flex: 1; white-space: nowrap; }

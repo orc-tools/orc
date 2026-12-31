@@ -1,7 +1,7 @@
 // The mark for a wait Orc can count: a ring with one piece per job, clockwise
 // from the top. The words beside it say the same, so screen readers skip it.
 // Its colours are .counted-ring's, in shell-base.css.
-const ORDER = ['done', 'working', 'waiting', 'stopped', 'failed'];
+const ORDER = ['done', 'asks', 'working', 'waiting', 'stopped', 'failed'];
 const RADIUS = 9.5;
 const STROKE = 3.2;
 const TURN = 2 * Math.PI;

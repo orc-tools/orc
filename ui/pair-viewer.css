@@ -23,6 +23,7 @@
 .pv-proof { flex: 1; min-width: 0; overflow: hidden; color: var(--muted-strong); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .proof-add { color: var(--green-text); }
 .proof-cut { color: var(--red-text); }
+.proof-order { color: var(--orange-text); }
 .pv-zoom { flex: none; display: flex; height: 30px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .pv-zoom button { min-width: 30px; padding: 0 8px; border: 0; background: none; color: var(--text); }
 .pv-zoom [data-pv="fit"] { min-width: 56px; border-inline: 1px solid var(--border); color: var(--heading); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }

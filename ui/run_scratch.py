@@ -27,6 +27,11 @@ def folder(runs, name, create=False):
     return private(base / name, create)
 
 
+def files(runs, name):
+    """The folder a run's agents save intermediate files in, when there is one."""
+    return private(folder(runs, name) / "files")
+
+
 def stamp(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink]
 

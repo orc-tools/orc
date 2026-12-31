@@ -10,16 +10,16 @@ description: >
 Apply `../_shared/plain-language.md`. Take the first matching route; each
 names the files it needs:
 
-1. **Reserved routes & follow-ups.**
-   - `meta.route == "orchestration-worker"` with `orchestrationWorker`: read
-     `../_shared/orchestration-worker.md` and stop.
-   - `meta.route == "evals"` with `evals`: read `../_shared/evals.md` and stop.
-   - `meta.route == "meeting-prep"` with `inputs/meeting.json`: read
-     `../_shared/meeting-prep.md` and stop.
-   - `meta.route == "qa"` with `inputs/qa.json`: read `../_shared/qa-run.md`
-     and stop.
-   - `--answer-follow-up <run-id>`: adopts nothing; read
-     `../_shared/question-follow-up.md` and stop.
+1. **Reserved routes & follow-ups.** Read the file each names, and stop:
+   - `meta.route == "orchestration-worker"` with `orchestrationWorker`:
+     `../_shared/orchestration-worker.md`.
+   - `meta.route == "evals"` with `evals`: `../_shared/evals.md`.
+   - `meta.route == "meeting-prep"` with `inputs/meeting.json`:
+     `../_shared/meeting-prep.md`.
+   - `meta.route == "qa"` with `inputs/qa.json`: `../_shared/qa-run.md`.
+   - `meta.route == "project-chat"` with `campaign`: `../_shared/project-chat.md`.
+   - `--answer-follow-up <run-id>`: adopts nothing;
+     `../_shared/question-follow-up.md`.
    - Explicit standalone request to bootstrap a separate project at a named
      path: run `orc-init <path> --defaults --mode orc --task <task> --harness
      <codex|claude>`, cancel the bootstrap stub (`status=cancelled`,

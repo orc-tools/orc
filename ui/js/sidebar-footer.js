@@ -4,19 +4,19 @@
 // buttons can be reordered by drag (or Settings ribbon), and non-pinned items
 // can be hidden via right-click or Settings.
 
-import { hideEmbeddedQa } from './qa-host.js';
+import { hideEmbeddedQa, showRunList } from './qa-host.js';
 import { isQaPageHash } from './qa-launch.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import { $, foldSidebar, PANE_MOTION, runById, runs } from './core.js';
-import { pluginViewHasSidebar } from './app-plugins.js';
+import { pictureIcon, pluginScreens, pluginViewHasSidebar } from './app-plugins.js';
 import { announce, esc } from './dom-text.js';
 import { DESKTOP_MEDIA, PHONE_MEDIA } from './layout-media.js';
 import { reducedMotion } from './motion.js';
 import { offerUndo } from './undo-history.js';
 import {
-  hiddenNavIds, hideNavItem, navLabelsOn, onNavPrefsChange,
-  PINNED_NAV_IDS, setHiddenNavIds, setNavLabelsOn, showNavItem, UTILITY_NAV_IDS,
+  DEFAULT_NAV_ORDER, hiddenNavIds, hideNavItem, navLabelsOn, onNavPrefsChange,
+  pinnedPluginIds, PINNED_NAV_IDS, pluginButtonId, setHiddenNavIds, setNavLabelsOn, showNavItem, UTILITY_NAV_IDS,
 } from './sidebar-nav-prefs.js';
 
 const footer = $('sidebar-footer');
@@ -30,24 +30,20 @@ const navMenu = $('nav-item-menu');
 const FOOTER_ORDER_KEY = 'orcSidebarFooterOrder';
 const RAIL_SEPS_KEY = 'orcSidebarRailSeps';
 const RAIL_SEP_PREFIX = '__rail_sep__:';
-// Start from the drawer order. The left rail pins Settings and Stay awake
-// with CSS, and ranked() brings Gallery up beside Activity.
-const DEFAULT_NAV_ORDER = [
-  'runs-btn', 'qa-browser-btn', 'settings-btn', 'stats-btn', 'evals-btn', 'calendar-btn', 'vaults-btn',
-  'prs-btn', 'postgres-btn', 'campaigns-btn', 'run-gallery-btn', 'automations-btn',
-  'datadog-btn', 'feedback-btn', 'mcp-client-btn', 'stay-awake',
-];
+// A new sidebar starts in DEFAULT_NAV_ORDER. The left rail pins Settings and
+// Stay awake with CSS, and ranked() brings Gallery up beside Activity.
 const defaultRank = new Map(DEFAULT_NAV_ORDER.map((id, index) => [id, index]));
 const arrivalOrder = new Map();
-// The left rail groups its destinations: core views, then workspace tools,
-// then integrations and every other plugin, then the user's own projects.
+// The left rail groups its destinations: core views, then workspace tools
+// with what the user pinned under Vaults, then integrations.
 const RAIL_GROUPS = [
   ['runs-btn', 'qa-browser-btn', 'stats-btn', 'run-gallery-btn', 'evals-btn'],
-  ['calendar-btn', 'vaults-btn', 'prs-btn', 'campaigns-btn', 'postgres-btn'],
+  ['calendar-btn', 'vaults-btn', 'prs-btn', 'postgres-btn'],
 ];
 const railGroupOf = new Map(RAIL_GROUPS.flatMap((ids, group) => ids.map(id => [id, group])));
-const isProject = item => item.hasAttribute('data-project');
-const railGroup = item => (isProject(item) ? RAIL_GROUPS.length + 1 : railGroupOf.get(item.id) ?? RAIL_GROUPS.length);
+// A vault, or a plugin with no button of its own, that the user put in the sidebar.
+const isPin = item => /^(?:vault|plugin)-btn-/.test(buttonKey(item));
+const railGroup = item => (isPin(item) ? railGroupOf.get('vaults-btn') : railGroupOf.get(item.id) ?? RAIL_GROUPS.length);
 const DRAG_SLOP = 4;
 const HOLD_MS = 350;
 const HOLD_SLOP = 8;
@@ -85,18 +81,18 @@ function savedOrder() {
   } catch { return []; }
 }
 
-// Unlike a disabled plugin, the retired Servers button will never come back.
-// Drop just that id from the saved order and hidden list, keeping separators.
-const retiredButton = 'servers-btn';
+// Unlike a disabled plugin's, these buttons will never come back. Drop just
+// their ids from the saved order and hidden list, keeping separators.
+const isRetired = key => key === 'servers-btn' || key === 'campaigns-btn' || key.startsWith('project-btn-');
 const previousOrder = savedOrder();
-if (previousOrder.includes(retiredButton)) {
-  const kept = previousOrder.filter(key => key !== retiredButton);
+if (previousOrder.some(isRetired)) {
+  const kept = previousOrder.filter(key => !isRetired(key));
   try {
     if (kept.length) localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify(kept));
     else localStorage.removeItem(FOOTER_ORDER_KEY);
   } catch {}
 }
-showNavItem(retiredButton);
+hiddenNavIds().filter(isRetired).forEach(showNavItem);
 
 function hasCustomSeps() {
   try {
@@ -244,17 +240,23 @@ function syncGroupSeps() {
 
 // Plugins put their buttons straight after Activity, and an order can have been
 // saved before Gallery existed. Until it is moved, Gallery follows Activity on
-// the rail. A phone's short row keeps its room for what is already there.
+// the rail. A phone's short row keeps its room for what is already there. What
+// the user pins follows Vaults until they move it, in the order it was pinned.
 function ranked(nodes, rank = new Map()) {
   const entries = nodes.map((item, index) => ({ item, index, rank: rank.get(nodeKey(item)) ?? Infinity }));
   const entry = id => entries.find(({ item }) => item.id === id);
+  const vaults = entry('vaults-btn');
+  if (vaults) {
+    const pins = entries.filter(({ item, rank: at }) => at === Infinity && isPin(item));
+    pins.forEach((pin, at) => Object.assign(pin, { rank: vaults.rank, index: vaults.index + (at + 1) / (pins.length + 1) }));
+  }
   const gallery = entry('run-gallery-btn'), activity = entry('stats-btn');
   if (isLeftRail() && gallery?.rank === Infinity && activity) Object.assign(gallery, { rank: activity.rank, index: activity.index + .5 });
-  return entries.sort((a, b) => a.rank - b.rank || isProject(a.item) - isProject(b.item) || a.index - b.index).map(({ item }) => item);
+  return entries.sort((a, b) => (a.rank === b.rank ? 0 : a.rank - b.rank) || a.index - b.index).map(({ item }) => item);
 }
 
 // Buttons and separators the saved order names take their places; new plugin
-// buttons join at the end, a project's after them. More stays last before the rail utility separator.
+// buttons join at the end. More stays last before the rail utility separator.
 function applyOrder() {
   for (const item of buttons()) {
     const key = buttonKey(item);
@@ -455,13 +457,11 @@ function syncActiveDestination() {
     // The longest address wins: a project with its own button is also under Projects.
     let longest = 0;
     for (const item of items) {
-      for (const address of [item.getAttribute('href'), item.dataset.address]) {
-        const at = (address || '').replace(/^#/, '');
-        if (at.length > longest && (hash === at || hash.startsWith(`${at}/`))) [matched, longest] = [item, at.length];
-      }
+      const at = (item.getAttribute('href') || '').replace(/^#/, '');
+      if (at.length > longest && (hash === at || hash.startsWith(`${at}/`))) [matched, longest] = [item, at.length];
     }
   }
-  if (!matched && isLeftRail() && !isServerLogsHash(hash)) matched = runsBtn;
+  if (!matched && isLeftRail() && !isServerLogsHash(hash) && !document.documentElement.hasAttribute('data-qa-steps')) matched = runsBtn;
   for (const item of items) {
     const active = item === matched;
     if (active) {
@@ -508,8 +508,12 @@ function layout() {
   }
   if (!savedOrder().length && !hasCustomSeps() && !drag?.active) {
     const out = item => 'overflowed' in item.dataset;
+    // On the rail a button in More keeps its place, so one that comes back is
+    // still among its own group and the dividers hold. A phone's row moves
+    // them to the end for dragging.
+    const order = rail ? defaultButtons(items) : [...items.filter(item => !out(item)), ...items.filter(out)];
     // The same rule applyOrder() uses: two answers would move Gallery for ever.
-    arrange(ranked([...items.filter(item => !out(item)), ...items.filter(out)]));
+    arrange(ranked(order));
   }
   // A group the More menu took leaves no divider of its own behind.
   syncGroupSeps();
@@ -588,6 +592,7 @@ footer?.addEventListener('click', event => {
   hideEmbeddedQa({ restoreFocus: false, restoreHash: false });
 });
 window.addEventListener('orc:qa-visibility', () => syncActiveDestination());
+document.addEventListener('orc:qa-steps', () => syncActiveDestination());
 
 expandBtn?.addEventListener('click', toggleNavLabelsAnimated);
 
@@ -618,8 +623,9 @@ runsBtn?.addEventListener('click', () => {
     // A session opened from the QA page returns there; Runs goes on to a run.
     if (!isQaPageHash(location.hash.slice(1))) return;
   }
+  const swapped = showRunList();
   if (document.documentElement.hasAttribute('data-sidebar-collapsed')) {
-    foldSidebar(false, { save: true });
+    foldSidebar(false, { save: !swapped });
   }
   const hash = location.hash.slice(1);
   const onNonRun = isQaPageHash(hash) || hash === 'settings' || hash.startsWith('settings/') || hash === 'stats' || hash.startsWith('stats/')
@@ -884,8 +890,12 @@ const dragListeners = {
   },
   pointerup(event) {
     if (event.pointerId !== drag.pointerId) return;
-    if (drag.active) swallowClick();
-    endDrag(true);
+    const { active, touch, item, row, startX, startY, x, y } = drag;
+    // Held and let go where it was, a button stays put and may have more to show.
+    const held = active && touch && Math.hypot(x - startX, y - startY) < HOLD_SLOP;
+    if (active) swallowClick();
+    endDrag(!held);
+    if (held) item.dispatchEvent(new CustomEvent('orc:nav-held', { detail: { anchor: row?.isConnected ? row : item } }));
   },
   pointercancel(event) {
     if (event.pointerId === drag.pointerId) endDrag(false);
@@ -1182,6 +1192,14 @@ function visualButtonOrder(items) {
   return [...top, ...main, ...utilities];
 }
 
+// Plugins with something to open and no button, for the user to pin.
+function pluginsToPin() {
+  const kept = new Set(pinnedPluginIds());
+  return pluginScreens().filter(plugin => !plugin.buttonId && !kept.has(plugin.id)).map(({ id, name, icon }) => ({
+    id: pluginButtonId(id), pluginId: id, label: name, pinned: false, utility: false, iconHtml: icon ? pictureIcon(esc(icon)) : '',
+  }));
+}
+
 export function navItemsSnapshot() {
   const hiddenSet = new Set(hiddenNavIds());
   const all = visualButtonOrder(buttons());
@@ -1197,7 +1215,7 @@ export function navItemsSnapshot() {
   };
   return {
     shown: all.filter(item => !hiddenSet.has(buttonKey(item))).map(describe),
-    hidden: all.filter(item => hiddenSet.has(buttonKey(item)) && !PINNED_NAV_IDS.has(buttonKey(item))).map(describe),
+    hidden: [...all.filter(item => hiddenSet.has(buttonKey(item)) && !PINNED_NAV_IDS.has(buttonKey(item))).map(describe), ...pluginsToPin()],
   };
 }
 
@@ -1238,15 +1256,18 @@ function hasCustomNavigation() {
   return Boolean(savedOrder().length || hasCustomSeps() || hiddenNavIds().length);
 }
 
-function arrangeDefaultNavigation() {
-  for (const sep of movableSeps()) sep.remove();
-  const restored = buttons().map((item, index) => {
+function defaultButtons(items) {
+  return items.map((item, index) => {
     const key = buttonKey(item);
     const canon = defaultRank.get(key);
     const arrival = arrivalOrder.get(key) ?? index;
-    return { item, canon: canon ?? DEFAULT_NAV_ORDER.length, arrival };
-  }).sort((a, b) => a.canon - b.canon || isProject(a.item) - isProject(b.item) || a.arrival - b.arrival).map(({ item }) => item);
-  arrange(restored);
+    return { item, canon: canon ?? (isPin(item) ? defaultRank.get('vaults-btn') + .5 : DEFAULT_NAV_ORDER.length), arrival };
+  }).sort((a, b) => a.canon - b.canon || a.arrival - b.arrival).map(({ item }) => item);
+}
+
+function arrangeDefaultNavigation() {
+  for (const sep of movableSeps()) sep.remove();
+  arrange(defaultButtons(buttons()));
 }
 
 function restoreDefaultNavigation() {
@@ -1343,4 +1364,4 @@ new MutationObserver(records => {
       layout();
     });
   }
-}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep', 'data-project', 'data-address'] });
+}).observe(footer, { childList: true, subtree: true, attributeFilter: ['label', 'aria-label', 'data-caption', 'href', 'title', 'data-keep'] });

@@ -1,0 +1,322 @@
+/* An open vault: its bar, its page, the star field a new one is made in, its
+   team's sprint and its dialogs. Its board and chat are in board.css. */
+#vaults-view { flex-direction: column; }
+
+/* ---- The bar ---- */
+.plugin-group-tabbar.is-project { gap: 16px; min-height: 44px; padding: 0 12px 0 8px; }
+.is-project .plugin-group-tabs { margin: 0; scrollbar-width: none; }
+.is-project .plugin-group-tabs::-webkit-scrollbar { display: none; }
+.pp-lead, .pp-tail { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
+.pp-tail { margin-left: auto; }
+.pp-tail > div { display: contents; }
+#vaults-view .pp-lead #vaults-title {
+  margin: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; font-weight: 600; line-height: 1.3; color: var(--heading);
+}
+.pp-back { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted-strong); }
+.pp-back:hover { color: var(--heading); background: var(--chip); }
+.pp-more::part(trigger) { width: 30px; height: 30px; padding: 0; justify-content: center; border-color: transparent; background: none; }
+.pp-more::part(trigger):hover, .pp-more[open]::part(trigger) { background: var(--chip); color: var(--text); }
+.pp-tail .cmp-btn svg { width: 14px; height: 14px; }
+.pp-tail .cmp-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
+
+.pp-repos::part(trigger) { max-width: 220px; height: 30px; min-height: 0; }
+.pp-repos [slot=trigger] { display: inline-flex; align-items: center; gap: 4px; }
+.pp-repos [slot=trigger] > span:last-child { margin-left: 3px; }
+.pp-repos .project-icon { flex: none; width: 18px; height: 18px; border-radius: 4px; }
+.pp-repos button .project-icon { margin-right: 8px; }
+.pp-error { margin: 0; font-size: 13px; color: var(--red-text); }
+.pp-error:empty { display: none; }
+
+/* ---- The page and the sky over it. Space is dark in both modes, so a page in
+   light mode arrives as daylight. ---- */
+.pp-stage {
+  --pp-sky: color-mix(in srgb, var(--bg) 58%, black);
+  --pp-star: var(--heading);
+  --pp-blue: var(--accent);
+  --pp-cyan: var(--cyan, var(--accent));
+  --pp-cloud: var(--purple, var(--accent));
+  --pp-line: var(--border);
+}
+:root[data-theme="light"] .pp-stage {
+  --pp-sky: color-mix(in srgb, var(--heading) 72%, black);
+  --pp-star: var(--bg);
+  --pp-blue: color-mix(in srgb, var(--accent) 45%, var(--bg));
+  --pp-cyan: color-mix(in srgb, var(--cyan, var(--accent)) 45%, var(--bg));
+  --pp-cloud: color-mix(in srgb, var(--purple, var(--accent)) 75%, var(--bg));
+}
+.vault-stage, .vault-board, .vault-room { position: absolute; inset: 0; }
+:is(.vault-stage, .vault-board)[hidden] { display: none; }
+.vault-stage { overflow: auto; }
+.vault-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
+.vault-frame.is-loading { visibility: hidden; }
+.vault-stage-empty { display: grid; justify-items: center; gap: 8px; box-sizing: border-box; max-width: 480px; min-height: 100%; margin: 0 auto; padding: 24px 20px 240px; align-content: center; text-align: center; text-wrap: balance; }
+#vaults-view .vault-stage-empty h2 { margin-top: 10px; font-size: 20px; }
+#vaults-view .vault-stage-empty p { color: var(--muted-strong); }
+.vault-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.vault-problem { position: absolute; inset: 40% 24px auto; text-align: center; color: var(--red-text); }
+
+/* ---- The star field, over the page until there is one ---- */
+.vault-room { z-index: 4; overflow: hidden; background: var(--pp-sky); }
+.pp-sky, .pp-sky canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pp-sky { background: radial-gradient(circle at 50% 36%, color-mix(in srgb, var(--pp-blue) 22%, var(--pp-sky)), var(--pp-sky) 62%); }
+
+/* The place ahead: the vault itself, with its icon where the stars come from. */
+.pp-ahead, .pp-dawn { position: absolute; top: 50%; left: 50%; width: 0; height: 0; }
+.pp-ahead > div { position: absolute; top: -36px; left: 0; width: max-content; max-width: min(520px, 88cqw); transform: translateX(-50%); display: grid; justify-items: center; text-align: center; }
+.pp-ahead > div::before {
+  content: ''; position: absolute; inset: -56px -96px -44px; z-index: -1;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--pp-sky) 84%, transparent) 55%, transparent);
+}
+/* It keeps the stars off the words, so without a sky there is nothing to shade. */
+.pp-sky:empty + .pp-ahead > div::before { opacity: 0; }
+.pp-ahead .pp-logo { display: grid; width: 72px; height: 72px; }
+#vaults-view .pp-ahead h2 { margin-top: 18px; font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--pp-star); text-wrap: balance; }
+#vaults-view .pp-ahead p { margin-top: 6px; max-width: 48ch; font-size: 14px; color: color-mix(in srgb, var(--pp-star) 74%, var(--pp-sky)); text-wrap: balance; }
+.pp-logo, #vaults-view .pp-ahead :is(h2, p, .vc-name), .pp-ahead > div::before { transition: transform .9s cubic-bezier(.5, 0, .2, 1), opacity .35s ease-out; }
+.is-flying .pp-logo { transform: scale(.4); }
+#vaults-view .is-flying .pp-ahead :is(h2, p, .vc-name), .is-flying .pp-ahead > div::before { opacity: 0; transform: translateY(8px); }
+.is-arriving .pp-logo { transform: scale(3); opacity: 0; transition: transform 1.1s cubic-bezier(.7, 0, .9, .5), opacity .4s .6s ease-in; }
+
+/* The way out opens, lit at its edge, until it is the page's own background.
+   It covers the sky by then, so only the light has to fade. */
+.pp-dawn::before {
+  content: ''; position: absolute; top: -120vmax; left: -120vmax; width: 240vmax; height: 240vmax; border-radius: 50%;
+  background: radial-gradient(closest-side, var(--bg) 70%, color-mix(in srgb, var(--pp-blue) 60%, var(--pp-star)) 80%, color-mix(in srgb, var(--pp-blue) 40%, transparent) 86%, transparent);
+  transform: scale(0); animation: pp-dawn .62s .53s cubic-bezier(.6, 0, .9, .5) both;
+}
+.has-arrived :is(.pp-sky, .pp-ahead) { visibility: hidden; }
+.has-arrived .pp-dawn { opacity: 0; transition: opacity .6s ease-out; }
+.pp-stage:has(> .has-arrived) .vault-frame { animation: pp-settle .7s cubic-bezier(.2, .8, .2, 1); }
+@keyframes pp-dawn { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes pp-settle { from { transform: scale(1.04); } to { transform: none; } }
+.is-arriving { background: none; }
+
+/* ---- The console: what a new vault is made from, and how its build goes ---- */
+.pp-console {
+  position: absolute; bottom: 24px; left: 0; right: 0; z-index: 5; box-sizing: border-box; margin-inline: auto;
+  display: grid; gap: 12px; width: min(700px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 16px;
+  /* No transform at rest: the menus in it are placed against the window. */
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: var(--float-shadow);
+  animation: pp-rise .4s cubic-bezier(.2, .8, .2, 1);
+}
+@keyframes pp-rise { from { opacity: 0; transform: translateY(20px); } }
+#vaults-view .pp-console textarea {
+  box-sizing: border-box; width: 100%; min-height: 40px; max-height: 160px; padding: 9px 12px; resize: none; overflow: auto;
+  border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; line-height: 1.45;
+}
+/* One row below the words, so pictures never cover the draft or crowd out Chat. */
+#vaults-view .orc-attachment-tray {
+  position: static; max-width: none; padding: 8px 16px; gap: 12px; align-items: center;
+  flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; pointer-events: auto;
+}
+#vaults-view .orc-attachment:has(img) { width: 76px; height: 52px; }
+#vaults-view .orc-attachment-preview:has(img) { width: 76px !important; height: 52px !important; border-radius: 6px !important; }
+#vaults-view .orc-attachment-preview img, #vaults-view .chat-attachment img { object-fit: contain; }
+@media (max-width: 700px), (pointer: coarse) {
+  #vaults-view .orc-attachment-tray .orc-attachment:has(img) { display: flex; width: auto; height: 44px; }
+  #vaults-view .orc-attachment-tray .orc-attachment-preview:has(img) {
+    width: 64px !important; height: 44px !important; border-radius: 6px 0 0 6px !important;
+  }
+  #vaults-view .orc-attachment:has(img) .orc-attachment-remove {
+    position: relative; inset: auto; width: 44px; height: 44px !important; opacity: 1;
+    border-inline-start: 0 !important; border-radius: 0 6px 6px 0 !important;
+  }
+}
+.pp-foot { display: flex; align-items: center; gap: 12px; }
+.pp-model { flex: 0 1 auto; min-width: 0; min-height: 36px; }
+.pp-model orc-model-picker { max-width: 260px; }
+.pp-fine { margin-left: auto; font-size: 12px; color: var(--muted-strong); white-space: nowrap; }
+.pp-go {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 40px; padding: 0 18px; cursor: pointer;
+  border: 0; border-radius: 8px; background: var(--accent); color: var(--bg); font: inherit; white-space: nowrap;
+}
+.pp-go svg { width: 18px; height: 18px; transition: transform .25s cubic-bezier(.2, .8, .2, 1); }
+.pp-go:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--heading)); }
+.pp-go:hover:not(:disabled) svg { transform: translate(2px, -2px); }
+.pp-go:disabled { opacity: .5; cursor: default; }
+.pp-flight { display: flex; align-items: center; gap: 14px; width: min(480px, calc(100% - 32px)); padding: 12px 14px 12px 16px; }
+.pp-flight .status-spinner { width: 16px; height: 16px; }
+.pp-flight p { flex: 1; min-width: 0; display: grid; font-size: 12px; line-height: 1.45; color: var(--muted-strong); }
+.pp-flight strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-flight time { font-size: 13px; color: var(--muted-strong); }
+
+/* ---- New vault ---- */
+.vault-create { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.vc-icon { display: grid; }
+#vaults-view .vc-name {
+  box-sizing: border-box; width: min(460px, 84cqw); margin-top: 14px; padding: 2px 8px; border: 0; border-bottom: 2px solid color-mix(in srgb, var(--pp-star) 34%, transparent); border-radius: 0;
+  background: none; color: var(--pp-star); font: inherit; font-size: 24px; font-weight: 700; line-height: 1.35; text-align: center; text-overflow: ellipsis;
+  --placeholder: color-mix(in srgb, var(--pp-star) 62%, var(--pp-sky));
+}
+#vaults-view .vc-name::placeholder { color: var(--placeholder); opacity: 1; }
+#vaults-view .vc-name:focus-visible { outline: none; border-bottom-color: var(--pp-blue); }
+.is-flying .vc-name { pointer-events: none; }
+/* The name sits over the form at 36.5% of the stage. Leave it reachable
+   when Cloudflare, attachments or an error make the form taller. */
+#vault-new-form {
+  width: min(560px, calc(100% - 32px)); max-height: calc(63.5% - 170px);
+  overflow-y: auto; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
+}
+.vc-refs, .vc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.vc-refs { max-height: 124px; margin: -3px; padding: 3px; overflow-y: auto; }
+.vc-chips:empty { display: none; }
+.vc-chip {
+  display: inline-flex; align-items: center; gap: 7px; box-sizing: border-box; max-width: 100%; height: 30px; padding: 0 3px 0 9px;
+  border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--text);
+}
+.vc-chip > span:not(.project-icon) { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-chip > svg { width: 14px; height: 14px; color: var(--accent-text); }
+.vc-chip > button { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
+.vc-chip > button:hover { background: var(--chip); color: var(--heading); }
+.vc-chip > button svg { width: 11px; height: 11px; }
+.vault-create .project-icon { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.vc-add::part(trigger) { height: 30px; min-height: 0; padding: 0 11px; border: 1px dashed var(--border); border-radius: 8px; background: none; color: var(--text); font-size: 13px; }
+.vc-add::part(trigger):hover { border-color: var(--accent); }
+:is(.vc-add, .vc-templates) [slot=trigger] { display: inline-flex; align-items: center; gap: 7px; font-weight: 400; }
+.vc-add svg { width: 14px; height: 14px; }
+.vc-add button { display: flex; align-items: center; gap: 9px; }
+.vc-templates { margin-left: auto; }
+.vc-templates::part(trigger) { height: 30px; min-height: 0; padding-inline: 8px; border-color: transparent; background: none; color: var(--muted-strong); font-size: 13px; }
+.vc-templates::part(trigger):hover { color: var(--heading); }
+.vc-template { display: grid; max-width: 300px; white-space: normal; }
+.vc-template b { font-weight: 600; color: var(--heading); }
+.vc-template small { font-size: 12px; color: var(--muted-strong); }
+.vc-link { display: flex; gap: 8px; }
+.vc-link[hidden] { display: none; }
+.vc-link input { flex: 1; min-width: 0; box-sizing: border-box; height: 36px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.vc-storage, .vc-cloud { display: flex; align-items: center; gap: 12px; color: var(--muted-strong); font-size: 13px; }
+.vc-storage { flex-wrap: wrap; }
+.vc-cloud { flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.vc-storage[hidden], .vc-cloud[hidden] { display: none; }
+.vc-cloud span { flex: 1 1 320px; }
+.vc-cloud a { color: var(--accent-text); }
+.vault-create .pp-foot { flex-wrap: wrap; }
+#vault-new-form .pp-error { font-size: 13px; }
+
+@container stage (max-width: 620px) or (max-height: 800px) {
+  .vault-create .pp-ahead { top: 32%; }
+  #vault-new-form { max-height: calc(81.5% - 180px); }
+}
+@container stage (max-height: 580px) {
+  .vault-create .pp-ahead :is(.pp-logo, p) { display: none; }
+  #vault-new-form { max-height: calc(81.5% - 64px); }
+}
+@container stage (max-width: 620px) {
+  .pp-console { bottom: 12px; padding: 12px; }
+  /* Room for a hint of two lines, which WebKit leaves out of a box's height. */
+  #vaults-view .pp-console textarea { min-height: 68px; }
+  .pp-foot { flex-wrap: wrap; }
+  .pp-fine { display: none; }
+  .pp-go { margin-left: auto; }
+  #vaults-view .pp-ahead :is(h2, .vc-name) { font-size: 20px; }
+}
+@container stage (max-height: 520px) { #vaults-view .pp-ahead p { display: none; } }
+
+/* ---- The tabs that scroll ---- */
+.vault-pane { flex: 1; }
+:is(.vault-pane, .pp-sprint)[hidden] { display: none; }
+.vault-pane > div { box-sizing: border-box; max-width: 1240px; margin-inline: auto; padding: 22px 3.4% 0; }
+.vault-pane > div:empty { display: none; }
+.vault-pane > div:last-child { padding-bottom: 54px; }
+.vault-kept > .vault-sections { margin-top: 0; }
+
+/* ---- The sprint ---- */
+.pp-sprint { flex: 1; }
+.sp-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+#vaults-view .sp-page > section > h2 { margin-bottom: 12px; }
+.sp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted-strong); }
+.sp-head h2 { font-size: 20px; }
+.sp-done { margin-left: auto; }
+.sp-done b { color: var(--heading); }
+.sp-progress { flex: 0 0 100%; display: flex; gap: 2px; height: 8px; margin-top: 4px; border-radius: 4px; overflow: hidden; }
+.sp-progress i { background: color-mix(in srgb, var(--muted) 32%, transparent); }
+.sp-progress .is-started { background: var(--accent); }
+.sp-progress .is-completed { background: var(--green); }
+.sp-facts { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-strong); }
+.sp-facts > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-priority { flex: none; }
+.sp-priority.is-urgent { color: var(--orange); }
+.sp-title { color: var(--heading); text-decoration: none; }
+.sp-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+#vaults-view .sp-next { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0 32px; margin: 0; padding: 0; list-style: none; }
+.sp-next > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 10px 0; grid-column: 2; }
+.sp-next > li + li + li { border-top: 1px solid color-mix(in srgb, var(--border) 64%, transparent); }
+.sp-next > li > button { grid-area: 1 / 2 / span 2; }
+.sp-next .sp-first {
+  grid-area: 1 / 1 / span 4; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px;
+  padding: 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.sp-first .sp-title { font-size: 18px; font-weight: 600; line-height: 1.3; text-wrap: balance; }
+.sp-first .sp-facts { max-width: 100%; margin-bottom: 6px; }
+.sp-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(232px, 1fr); gap: 20px; margin-top: 12px; overflow-x: auto; }
+.sp-board.is-projects { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.sp-column { min-width: 0; }
+#vaults-view .sp-column h3 { display: flex; align-items: baseline; gap: 8px; padding-bottom: 8px; font-size: 13px; border-bottom: 1px solid var(--border); }
+.sp-column h3 .pf-num { font-weight: 400; color: var(--muted-strong); }
+#vaults-view .sp-column ul { padding: 0; list-style: none; }
+.sp-column > p { padding: 10px 0; font-size: 13px; }
+.sp-column summary { padding: 8px 0; font-size: 12px; color: var(--muted-strong); cursor: pointer; }
+.sp-issue { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 0; font-size: 13px; line-height: 1.4; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.sp-issue .sp-title { grid-column: 1 / -1; }
+.sp-issue:not(.is-mine) .sp-title { color: var(--text); }
+.sp-issue.is-mine .sp-title { font-weight: 600; }
+.sp-issue .sp-who { grid-area: 2 / 2; }
+.sp-issue > button { position: absolute; right: 0; bottom: 6px; opacity: 0; }
+.sp-issue:hover > button, .sp-issue > button:focus-visible { opacity: 1; }
+.sp-issue:is(:hover, :focus-within) .sp-who { visibility: hidden; }
+.sp-who { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--chip); color: var(--text); font-size: 11px; line-height: 1; }
+.sp-who.is-mine { background: var(--accent); color: var(--bg); }
+.sp-who.is-nobody { background: none; border: 1px dashed var(--border); box-sizing: border-box; }
+.sp-page .pf-view button { width: auto; padding: 0 10px; font-size: 13px; }
+/* Before Linear is connected, and when it does not answer. */
+.sp-problem { display: grid; justify-items: center; gap: 8px; max-width: 420px; margin: 14vh auto 0; text-align: center; color: var(--muted-strong); }
+#vaults-view .sp-problem h2 { font-size: 18px; }
+.sp-problem .cmp-btn { margin-top: 10px; }
+@media (hover: none) { .sp-issue > button { display: none; } .sp-issue .sp-who { visibility: visible !important; } }
+@container projects (max-width: 760px) {
+  #vaults-view .sp-next { grid-template-columns: minmax(0, 1fr); }
+  .sp-next > li, .sp-next .sp-first { grid-column: 1; grid-row: auto; }
+}
+
+/* ---- Name and icon, and the question before a vault is deleted ---- */
+#vault-look-dialog, #vault-delete-dialog { --orc-dialog-max-width: 480px; --orc-dialog-body-padding: 12px 16px 20px; font-size: 14px; }
+#vault-delete-dialog p { margin: 0 0 12px; line-height: 1.5; }
+#vault-look-dialog fieldset { min-width: 0; margin: 0 0 18px; padding: 0; border: 0; }
+#vault-look-dialog legend { margin-bottom: 8px; padding: 0; font-size: 13px; color: var(--muted-strong); }
+#vault-look-dialog orc-switch { display: block; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--border) 64%, transparent); }
+.vl-name { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.vl-name input { flex: 1; min-width: 0; box-sizing: border-box; height: 40px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.vl-now { display: grid; flex: none; }
+.vl-glyphs { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 6px; margin-bottom: 12px; }
+.vl-pick { display: grid; place-items: center; height: 40px; padding: 0; border: 0; border-radius: 10px; background: none; cursor: var(--orc-cursor-pointer, pointer); }
+.vl-pick:hover { background: var(--chip); }
+.vl-pick[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.vl-upload { position: relative; }
+.vl-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pp-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* On a phone the tabs take a line of their own, so the name has room. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .plugin-group-tabbar.is-project { flex-wrap: wrap; gap: 0 8px; padding: 0 6px 0 4px; }
+  .is-project .plugin-group-tabs { order: 1; flex: 0 0 100%; padding: 0 4px 6px; }
+  .is-project .plugin-group-tab { min-height: 36px; }
+  .pp-lead { flex: 1; }
+  #vaults-view .pp-lead #vaults-title { max-width: none; }
+  .pp-tail { gap: 2px; }
+  .pp-tail .cmp-btn span:not(.status-spinner) { display: none; }
+  .pp-tail .cmp-btn { padding: 0; width: 32px; height: 32px; border-color: transparent; background: none; }
+}
+@media (pointer: coarse) {
+  .pp-back, .pp-tail .cmp-btn, .pp-more::part(trigger) { min-width: 44px; min-height: 44px; }
+}
+@media (pointer: coarse) {
+  #vaults-view .pp-console textarea, #vaults-view .vc-name, .vc-link input, .vl-name input { font-size: 16px; }
+  .vc-chip, .vc-add::part(trigger) { height: 44px; }
+  .vc-chip > button { width: 40px; height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pp-console, .pp-stage:has(> .has-arrived) .vault-frame, .pp-dawn::before { animation: none; }
+  .pp-logo, #vaults-view .pp-ahead :is(h2, p, .vc-name), .pp-go svg { transition: none; }
+}

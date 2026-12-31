@@ -7,7 +7,10 @@ behavior.
 
 ## Delivery consent
 
-A push, merge, PR, merge-queue entry, PR reply, or Notion/document publication
+During Build, only the coordinator may merge reviewed commits from this run's workers into the run's own local feature branch without separate approval. This does not authorize delivery.
+
+Any other merge (including a local merge into main or a parent run), push,
+PR, merge-queue entry, PR reply, or Notion/document publication
 happens only when the user's own explicit act names it: a Ship button, a
 direct instruction, composer Ship `inputs/launch-delivery.json`, or a requested
 CI fix on the run's open PR. That act authorizes exactly the action it names,
@@ -67,6 +70,8 @@ push with no round on record follows the same setting (`orc-pr`, **Push with no
 review round**).
 **Push comments** consent sends the replies a pushed round has not posted yet.
 **Post reply** consent, under one reply, sends that reply alone.
+A reply the user skipped (`"skipped": true`) is outside every consent but its
+own **Post reply** or a chat request that names it.
 An answer or note given in the round's Answer mode questions is never push or
 reply consent, whatever it says.
 Nothing resolves a thread the push did not fix,

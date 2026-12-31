@@ -9,7 +9,26 @@ import { applyNavAttrs } from './sidebar-nav-prefs.js';
 export { PANE_MOTION };
 import { PHONE_MEDIA } from './layout-media.js';
 import { shortcutHint } from './shortcuts.js';
+import { showToast } from './toast.js';
 import { resolvePrUrls } from './pr-badge.js';
+
+// Check the address before the first poll and before any sidebar, tab or
+// router listener reads it. A broken escape is a link error, not a lost server.
+// Run artifact paths are literal filenames and can contain a bare percent sign.
+function checkRouteEncoding() {
+  const hash = window.location?.hash?.slice(1);
+  if (!hash?.includes('%')) return;
+  const head = hash.split('/', 1)[0];
+  try {
+    decodeURIComponent(/^(new|ready|run-gallery|themes|tickets|qa|factory-atlas)$/.test(head) ? hash : head);
+  } catch {
+    history.replaceState(history.state, '', '#new');
+    showToast('Couldn’t read this link. Check the address and try again.');
+  }
+}
+checkRouteEncoding();
+window.addEventListener('popstate', checkRouteEncoding, true);
+window.addEventListener('hashchange', checkRouteEncoding, true);
 
 export function $(id) { return document.getElementById(id); }
 
@@ -576,11 +595,15 @@ export function inAppLinkLabel(hash, text) {
   if (!/^Open$/i.test(stripped)) return stripped;
   return hash.endsWith('/answer.md') ? 'View answer' : 'Open run';
 }
-// `text` is HTML the caller has already escaped.
-export function linkHtml(href, text) {
+// `text` is HTML the caller has already escaped. Chat marks run destinations
+// for a live preview only after the usual in-app URL and label rewrites.
+export function linkHtml(href, text, { runLink } = {}) {
   const hash = inAppHash(href);
   const label = rewriteLocalLinkLabel(href, text);
-  if (hash) return `<a href="${esc(hash)}">${inAppLinkLabel(hash, label)}</a>`;
+  if (hash) {
+    const ref = runLink && (connectedRunRoute(hash) || plainRunId(hash)) ? ` data-run-link="${esc(runLink)}"` : '';
+    return `<a href="${esc(hash)}"${ref}>${inAppLinkLabel(hash, label)}</a>`;
+  }
   const resolved = remoteLocalHref(href);
   if (resolved !== href) {
     return `<a href="${esc(resolved)}" target="_blank" rel="noopener">${label}</a>`;
@@ -752,6 +775,9 @@ let pageFold = window.ORC_WIDE_START ? true : null;
 const narrowWindow = window.matchMedia('(max-width: 900px)');
 const panelSqueezesRun = window.matchMedia('(max-width: 1279px)');
 let sidePanelOpen = false;
+// QA's steps are in the run list's place (qa-host.js), so its column stays open
+// whatever the fold. Nothing is saved: the list comes back as it was.
+let qaStepsShown = false;
 const sidebarFoldChoice = () => { try { return localStorage.getItem(SIDEBAR_FOLD_KEY); } catch { return null; } };
 const windowFoldsSidebar = () => narrowWindow.matches || (sidePanelOpen && panelSqueezesRun.matches);
 
@@ -762,7 +788,7 @@ function setSidebarCollapsed(collapsed) {
   const runsBtn = $('runs-btn');
   const list = $('list');
   const changed = document.documentElement.hasAttribute('data-sidebar-collapsed') !== collapsed;
-  runsBtn?.setAttribute('aria-expanded', String(!collapsed));
+  runsBtn?.setAttribute('aria-expanded', String(!collapsed && !qaStepsShown));
   if (changed && collapsed) foldedListScroll = list.scrollTop;
   document.documentElement.toggleAttribute('data-sidebar-collapsed', collapsed);
   if (changed && !collapsed) list.scrollTop = foldedListScroll;
@@ -865,6 +891,7 @@ export function foldSidebar(collapse, { save = false } = {}) {
 }
 // Focus mode folds it too, over any saved choice, and saves nothing.
 function sidebarFolds() {
+  if (qaStepsShown) return false;
   if (document.documentElement.hasAttribute('data-focus-mode')) return true;
   const choice = sidebarFoldChoice();
   return pageFold ?? (choice === '1' || (choice !== '0' && windowFoldsSidebar()));
@@ -899,6 +926,7 @@ narrowWindow.addEventListener('change', syncSidebarFold);
 panelSqueezesRun.addEventListener('change', syncSidebarFold);
 document.addEventListener('orc:side-panel', event => { sidePanelOpen = !!event.detail?.open; syncSidebarFold(); });
 document.addEventListener('orc:focus-mode', syncSidebarFold);
+document.addEventListener('orc:qa-steps', event => { qaStepsShown = event.detail.shown; syncSidebarFold(); });
 window.addEventListener('orc:nav-prefs-change', () => {
   stopSidebarMotion();
   setSidebarCollapsed(document.documentElement.hasAttribute('data-sidebar-collapsed'));

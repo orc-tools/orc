@@ -254,7 +254,7 @@ const AREAS = {
   'content-find': 'Find', 'run-terminal': 'Terminal',
   'run-panel-head': 'Side panel', 'run-panel-diff': 'Diff', 'run-panel-files': 'Files',
   'answer-mode': 'Answer mode', 'answer-card': 'Answer mode', 'run-panel-answer': 'Answer', 'run-panel-diagram': 'Diagram', 'run-panel-techdoc': 'Tech doc', 'run-panel-review': 'Review',
-  'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'ready-view': 'Ready to ship', 'run-gallery-view': 'Run gallery', 'settings-view': 'Settings',
+  'run-panel-pr': 'Pull request', 'run-diff': 'Side panel', 'stats-view': 'Activity', 'ready-view': 'Waiting on you', 'run-gallery-view': 'Run gallery', 'settings-view': 'Settings',
   'changelog-view': 'Changelog', 'new-view': 'New conversation', 'qa-home': 'QA page',
   'theme-page-view': 'Themes', 'theme-creator-view': 'Theme creator', 'servers-view': 'Server logs', 'calendar-view': 'Calendar', 'pr-manager-view': 'Pull requests', 'gallery-view': 'Gallery',
   'restore-sessions': 'Restore sessions', 'toast-region': 'Toast', 'conn': 'Connection', 'cmdk': 'Palette',

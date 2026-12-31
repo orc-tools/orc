@@ -83,6 +83,7 @@ STATES = ("queued", "running", "deployed", "failed")
 PENDING_STATES = ("queued", "running")
 # What queued a deploy the user asked for themselves, rather than a merge.
 ASKED_VIAS = ("chat", "retry")
+APPROVAL_FIELDS = ("approvedCommit", "approvedCommand")
 # What a plugin's tracker says of the site it deploys, kept on the run's record.
 SITE_FIELDS = ("liveUrl", "provider", "site", "detailsUrl")
 LOG_NAME = "deploy.log"
@@ -515,7 +516,9 @@ def request(meta, via, config_dir=None, clock=time.time, *, branch=None):
     target = target_for(meta, config_dir, branch=branch, asked=via in ASKED_VIAS)
     if not target:
         return False
-    meta["deploy"] = {"state": "queued", "via": via, "requestedAt": iso_now(clock)}
+    previous = record(meta) if via in ASKED_VIAS and failed(meta) else {}
+    meta["deploy"] = {"state": "queued", "via": via, "requestedAt": iso_now(clock),
+                      **{key: previous[key] for key in APPROVAL_FIELDS if key in previous}}
     for key in ("workerId", "releaseId"):
         if target.get(key):
             meta["deploy"][key] = target[key]
@@ -624,7 +627,7 @@ def _last_line(result, fallback):
     return lines[-1] if lines else fallback
 
 
-def prepare_checkout(repo, branch_hint=None, merged_commit=None):
+def prepare_checkout(repo, branch_hint=None, merged_commit=None, *, approved_commit=None):
     """Bring the project's checkout level with origin on its default branch
     and return ``(branch, short commit)``. Raises DeployError rather than
     deploy anything but origin's copy of that branch: a checkout on another
@@ -643,12 +646,15 @@ def prepare_checkout(repo, branch_hint=None, merged_commit=None):
                               % (current or "a detached HEAD", branch, branch))
         if _git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
             raise DeployError("The project's checkout has uncommitted changes. Commit or discard them and retry.")
-        if _git(repo, "remote", "get-url", "origin").returncode == 0:
+        has_origin = _git(repo, "remote", "get-url", "origin").returncode == 0
+        if has_origin:
             remote = "refs/remotes/origin/%s" % branch
             fetched = _git(repo, "fetch", "--quiet", "origin", "+refs/heads/%s:%s" % (branch, remote))
             if fetched.returncode:
                 raise DeployError("Could not fetch origin: %s" % _last_line(fetched, "git fetch failed"))
             head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            if approved_commit and _git(repo, "rev-parse", remote).stdout.strip() != approved_commit:
+                raise DeployError("The approved merge is no longer the latest. Check the latest merge.")
             behind = _git(repo, "merge-base", "--is-ancestor", head, remote).returncode == 0
             ahead = _git(repo, "merge-base", "--is-ancestor", remote, head).returncode == 0
             if behind and not ahead:
@@ -659,6 +665,8 @@ def prepare_checkout(repo, branch_hint=None, merged_commit=None):
             elif not behind:
                 raise DeployError("%s has commits origin/%s does not. Push or drop them and retry."
                                   % (branch, branch))
+        if approved_commit and (not has_origin or _git(repo, "rev-parse", "HEAD").stdout.strip() != approved_commit):
+            raise DeployError("Could not verify the approved merge against origin.")
         if isinstance(merged_commit, str) and merged_commit.strip() and _git(
                 repo, "merge-base", "--is-ancestor", merged_commit.strip(), "HEAD").returncode:
             raise DeployError("%s does not hold this run's merge %s yet." % (branch, merged_commit.strip()[:7]))
@@ -958,7 +966,11 @@ class Runner:
         attempt = uuid.uuid4().hex
         try:
             with self._merge_lock(repo):
-                branch, commit = self.prepare(repo, branch_hint, leader_meta.get("mergeCommit"))
+                pin = {"approved_commit": queued["approvedCommit"]} if queued.get("approvedCommit") else {}
+                branch, commit = self.prepare(repo, branch_hint, leader_meta.get("mergeCommit"), **pin)
+                if pin and (argv or command != queued.get("approvedCommand")
+                            or target != target_for(leader_meta, self.config_dir, branch=branch, asked=True)):
+                    raise DeployError("The approved deploy command changed. Check the latest settings.")
                 if target.get("workerId") and target != target_for(
                         leader_meta, self.config_dir, branch=branch,
                         asked=any(item[2].get("via") in ASKED_VIAS for item in waiting)):
@@ -1042,7 +1054,8 @@ class Runner:
             current = record(meta)
             if current != expected:
                 return False
-            kept = {key: current[key] for key in ("via", "requestedAt", "releaseId", "workerId") if key in current}
+            keys = ("via", "requestedAt", "releaseId", "workerId", *APPROVAL_FIELDS)
+            kept = {key: current[key] for key in keys if key in current}
             meta["deploy"] = {**kept, **{key: value for key, value in fields.items() if value is not None}}
             return True
         return self._update(run_id, change)

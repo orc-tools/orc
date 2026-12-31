@@ -721,6 +721,9 @@ class Service:
                     result["chat"] = export.result()
             yield binary, result, current
 
+    def launch_whole_runs(self, opener, repo, items, choices, claim_guard):
+        return amp_launch.chat_runs(self, opener, repo, items, choices, claim_guard)
+
     def handle(self, handler, method, path):
         if path in ("/api/amp-launch/check", "/api/amp-launch") and method == "POST":
             if not handler._signed_in_device():

@@ -2673,6 +2673,12 @@
       "reason": "Recent alert summaries are for the notification bell on directly linked computers."
     },
     {
+      "method": "GET,POST",
+      "route": "/api/notifications",
+      "classification": "local-only",
+      "reason": "The desktop bell keeps alert history, download paths and read or removed marks on this computer."
+    },
+    {
       "method": "POST",
       "route": "/api/private-plugins/download",
       "classification": "local-only",
@@ -2884,6 +2890,12 @@
     },
     {
       "method": "POST",
+      "route": "/api/deploy-offer",
+      "classification": "local-only",
+      "reason": "Only the local user can approve or skip publishing an earlier merge after enabling deployment."
+    },
+    {
+      "method": "POST",
       "route": "/api/desktop-update/check",
       "classification": "local-only",
       "reason": "Checking for desktop updates polls this computer's own runtime source; only its local app may start it."
@@ -3041,6 +3053,7 @@
       "/api/model-catalog",
       "/api/needs-you/",
       "/api/new-conversation/",
+      "/api/notifications",
       "/api/path-complete",
       "/api/priority-runs",
       "/api/project-icon",
@@ -3088,6 +3101,7 @@
       "/assets/theme-creator/agent-scene.webp",
       "/assets/theme-creator/send-offs.webp",
       "/branch-changes",
+      "/calipers.css",
       "/chat",
       "/chat-deploy-dialogs.css",
       "/chat-file",
@@ -3126,6 +3140,7 @@
       "/laid-out-notice.css",
       "/landing-actions.js",
       "/laptop-cover.js",
+      "/loading-scenes.css",
       "/manifest.webmanifest",
       "/markdown-editor.css",
       "/marked.min.js",
@@ -3180,6 +3195,7 @@
       "/run-prompts.css",
       "/run-sidebar.css",
       "/run-terminal.css",
+      "/runback.css",
       "/runs/",
       "/runs/%s/%s",
       "/runs/%s/pr-replies",
@@ -3249,6 +3265,7 @@
       "/api/demo/download",
       "/api/demo/open",
       "/api/demo/stop",
+      "/api/deploy-offer",
       "/api/desktop-update/check",
       "/api/desktop-update/install-now",
       "/api/desktop-update/install-release",
@@ -3272,6 +3289,7 @@
       "/api/model-visibility",
       "/api/navigate",
       "/api/new-conversation",
+      "/api/notifications",
       "/api/power-mode",
       "/api/presence",
       "/api/priority-runs",
@@ -3310,6 +3328,7 @@
       "/api/usage/events",
       "/api/webhooks/test",
       "/delete",
+      "/open-terminal",
       "/orchestrator",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-decision",
       "/runs/([A-Za-z0-9][A-Za-z0-9_.-]*)/check-fix",

@@ -21,7 +21,7 @@ export function rememberReviewCard(cache, id, entry) {
   cache.set(id, entry);
   for (const [oldId, old] of cache) {
     if (cache.size <= RECENT_CARDS) break;
-    if (oldId !== id && !old.editing && !old.saving && !old.posting && !old.sent && !old.prompted) cache.delete(oldId);
+    if (oldId !== id && !old.editing && !old.saving && !old.posting && !old.sent && !old.prompted && !old.view?.edits.size) cache.delete(oldId);
   }
 }
 
@@ -130,12 +130,21 @@ export function prRoundCardPending(run) {
 }
 
 let prRoundPushHandler = null;
-export function registerPrRoundPush(handler) {
+let prRoundSaveHandler = null;
+export function registerPrRoundPush(handler, saveEdits) {
   prRoundPushHandler = handler;
+  prRoundSaveHandler = saveEdits;
 }
 
 export function notePrRoundPush(run, state, opts) {
   prRoundPushHandler?.(run, state, opts);
+}
+
+// Saves the replies still being edited on the round's card, so a push never
+// posts older words than the ones on screen. Resolves to why one did not save,
+// or ''.
+export async function savePrRoundEdits(run) {
+  return await prRoundSaveHandler?.(run) || '';
 }
 
 export function repaintPrRoundCard(runId) {

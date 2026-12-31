@@ -1,74 +1,68 @@
-# Projects
+# Vault work
 
-Every repository you work in is a project, and each project has a page of its
-own: its home, with its logo, its name and a button in the sidebar when you
-want one. Projects is part of Orc and cannot be turned off.
+What is behind each [vault](../vaults/README.md) besides its page: the board,
+the runs, the linked repos and the decisions. It was the Projects screen, and
+before that campaigns, which is why its folder, commands and addresses still
+say so. It is part of Orc and cannot be turned off.
 
-Open **Projects** from the sidebar, or press `⌘K` and type the project's name.
+## The board
 
-## Build a project's page
+Each thing on a board is a piece: a note, a list, a table, a picture, a page,
+the vault's runs or its linked repos. Drag a piece to move it and drag its
+corner to resize it. Double-click a note, a list or a table to change it.
+Scroll to move around the board, and pinch or use the buttons at its corner to
+zoom.
 
-A project without a page opens on a sky with its own pictures and words going
-past, and one sentence that already says a whole page: what it is for, what it
-shows and how it looks. Press **Build the page**, or press a part of the
-sentence to change it first. The one model you pick beside the button builds
-the page. It starts on the newest Opus at high effort.
+**The chat** at the foot of the board does the rest. Ask it to add or change a
+piece, to answer from the linked repos, or to start a run. It is an ordinary
+Orc chat, so it runs on the model you pick, and a vault can have several.
+Fold it away when you want the board to yourself.
 
-The build is one turn of your own Claude Code or Codex. It reads the project
-and never changes it. Orc hands it screenshots from the project's runs, images
-from its README and docs, and what Orc knows about its runs, features, commits
-and sprint. You can leave while it works: Orc tells you when the page is ready.
+**Undo** brings back what a change to the board replaced, whoever made it.
 
-**Edit page** opens a box to change anything about it, with **Undo**. The menu
-beside **New run** has **Start the page over**, which Undo brings back too.
+## Runs, notes and repos
 
-## Logo, name, sidebar and sprint
+- **Runs** lists the vault's runs. One started from the vault or from its
+  chat joins by itself, and so does one from an issue of a Linear project you
+  link there.
+- **Notes** holds the vault's context, decisions and diagrams. Every run of
+  the vault is given them.
+- **Linked repos** are references: the chat reads them, and a page can show
+  their files. Linking one changes nothing in it.
 
-**Project settings**, in the same menu, has them all:
+**Name and icon**, in the menu at the end of the bar, also turns on a tab for
+your team's Linear sprint (it needs a Linear key under Settings → Account →
+Secrets).
 
-- **Logo:** the project's own icon, an image from its folder or a file of
-  yours. It shows wherever Orc shows the project.
-- **Name:** the name in Orc. The folder keeps its own.
-- **Show in the sidebar** gives the project a button in Orc's sidebar.
-- **Show your team's Linear sprint** adds a **Sprint** tab: what to pick up
-  next, then the sprint's issues by state or by Linear project. The team is
-  the one whose running sprint holds most of your open issues, so everyone
-  sees their own. The menu at the top picks another. It needs a Linear key
-  under Settings → Account → Secrets.
+## Projects from before
 
-**Features** holds the project's named pieces of work, each with its runs,
-brief and deadline. They can come from Linear projects.
+Each project is a vault now, with its name, repos, board, runs and notes. Its
+old address opens that vault on the same tab, and its page is one piece on the
+board as it was.
 
-## Bring something you already have
-
-Tell your agent, in the project: "migrate this over to a project in Orc". The
-`project-pages` skill shows it how to move a dashboard, a local web app or a
-plugin's screens, and it puts the page in place with `orc-project`:
+## From a terminal
 
 ```bash
-orc-project guide                    # what a page is made of and what it can do
-orc-project publish page/ --note "The release board, moved over."
-orc-project set --sidebar on --logo logo.png
+orc-project list                                   # every vault and its id
+orc-project add note --project tidy-shed --text "Measure the shelf"
+orc-project guide                                  # what a page is made of
+orc-project publish page/ --project tidy-shed --title "Shelf plan"
 ```
 
-`orc-project --help` lists the rest. Undo brings back the page a published one
-replaced.
+`orc-project --help` lists the rest, and the `project-pages` skill shows an
+agent how to move something you already have onto a board.
 
-An Orc plugin that has screens for a project keeps them: it names the
-project's folder in its `viewGroup` calls ([the plugin guide](../README.md)),
-and those screens become the project's home, with its name, logo and menu over
-them.
+## Where it is kept and what a page can reach
 
-## Where a page lives and what it can reach
-
-Each page has a folder under `~/.orc/project-pages/`, on this computer.
-`project_pages.py` lists what is in it, and `page-guide.md` is what the
-page's builder is told.
+A vault's record is a folder under `~/.orc/campaigns/`: `board.json` holds its pieces
+(`board.py`). Its pages and logo are under `~/.orc/project-pages/`
+(`project_pages.py`), and `page-guide.md` is what an agent that makes a page is
+told. With Orc Connect, boards and notes follow you to your other computers;
+pictures and pages stay on the one they were added on.
 
 A page runs in the same sandbox as a vault's (`ui/page_frame.py`): no network,
 no access to Orc or to other pages, and links that ask before they open a new
-site. Orc gives it the project's live data and the text of up to 12 project
-files it names in `data.json`. Dot files, files whose name says they hold a
-secret and anything outside the project stay unread. It can ask Orc for two
-things, both from your own click: a new conversation with text filled in for
-you to send, and a change to itself.
+site. Orc gives it the vault's live data and the text of up to 12 files it
+names from the linked repos. Dot files, files whose name says they hold a
+secret and anything outside those repos stay unread. It can put words in the
+vault's chat, from your own click, and you send them.

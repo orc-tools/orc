@@ -31,7 +31,7 @@ TARGET = object_schema({
 # A coordinator picks a task's role from these words alone, so each says what
 # work the role takes and what orchestration.py lets its worker write.
 ROLES = {
-    "implementation": "writes the code for work whose design is settled, in the files you declare",
+    "implementation": "writes and tests the code for work whose design is settled, in the files you declare",
     "research": "reads code, docs or history and reports back; read-only",
     "review": "checks a change and reports findings without editing it; read-only",
     "design": ("works out how something should look or fit together, such as a UI layout, visual "
@@ -74,8 +74,8 @@ TOOLS = [
          "from its current commit, with the commits of any tasks it needs, and does not copy uncommitted changes. Prefer async for independent "
          "work. Child completion automatically notifies the parent, so continue useful work or end "
          "the turn instead of polling. Wait timeout is a parent wait budget and does not cancel the "
-         "child. Keep the returned taskId after waitTimedOut. Delegate at most one review task per run; "
-         "fix its findings yourself rather than starting another review round. Use a distinct "
+         "child. Keep the returned taskId after waitTimedOut. Review the result yourself; delegate "
+         "at most one review task per run for a second opinion. Use a distinct "
          "clientRequestId per task, stable across retries. Runtime permissions inherit; request "
          "only modes advertised by the selected provider.",
          {"task": string_schema("Complete brief, ownership, constraints and expected result."),
@@ -209,7 +209,7 @@ TOOLS = [
           "handoffLabel": string_schema("Optional short label shown on the map arrow for handoffs."),
           "file": string_schema("Optional repository-relative file this note refers to."),
           "thread": string_schema("Optional outcome thread ID this update belongs to."),
-          "screenshot": string_schema("Optional path to a UI progress screenshot (.png/.jpg/.webp) inside the run or worktree."),
+          "screenshot": string_schema("Optional path to a UI progress screenshot (.png/.jpg/.webp) in the run folder, the worktree or the folder orc-scratch prints. Orc keeps its own copy."),
           "screenshotCaption": string_schema("Optional short caption (<=120 chars) for the Progress reel.")},
          ("text",)),
     tool("swarm_plan_set",

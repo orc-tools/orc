@@ -14,14 +14,14 @@ function spruce(kit, size) {
   });
 }
 
-/** A tree with a round crown, and a stud on top of it. */
+/** Round crowns, some in blossom, with a cluster of three studs on top. */
 function tree(kit, size) {
   kit.group({ scale: size }, () => {
     kit.post('trunk', [0.15, 0.7], [0, 0, 0], { sides: 6 });
-    kit.post('leaf', [0.62, 0.28, 0.8], [0, 0.6, 0], { sides: 10, shade: 0.9 });
-    kit.post('leaf', [0.8, 0.34], [0, 0.88, 0], { sides: 10 });
-    kit.post('leaf', [0.68, 0.34, 0.5], [0, 1.22, 0], { sides: 10, shade: 1.1 });
-    kit.post('leaf', [0.17, 0.12], [0, 1.56, 0], { sides: 8, shade: 1.18 });
+    kit.post('crown', [0.62, 0.28, 0.8], [0, 0.6, 0], { sides: 8, shade: 0.76 });
+    kit.post('crown', [0.8, 0.34], [0, 0.88, 0], { sides: 8 });
+    kit.post('crown', [0.68, 0.34, 0.54], [0, 1.22, 0], { sides: 8, shade: 1.16 });
+    for (let i = 0; i < 3; i++) kit.post('crown', [0.14, 0.12], spot(i * TAU / 3, 0.3, 1.56), { shade: 1.32 });
   });
 }
 
@@ -58,7 +58,11 @@ export const large = [
   kit => {
     kit.post('sand', [1.86, 0.17], [0, 0, 0], { sides: 14 });
     kit.post('pond', [1.6, 0.18], [0, 0.01, 0], { sides: 14 });
-    for (let i = 0; i < 6; i++) kit.post('pond', [0.17, 0.05], spot(i * 2.2, 0.56 + (i % 3) * 0.38, 0.18), { sides: 8, shade: 1.14 });
+    for (const angle of [0.4, 2.8, 4.6]) {
+      kit.post('meadow', [0.2, 0.06], spot(angle, 1.32, 0.19), { sides: 8 });
+      kit.post('flower.0', [0.11, 0.11], spot(angle, 1.32, 0.25));
+      kit.box('printed', [0.34, 0.02, 0.08], spot(angle + 0.7, 1.18, 0.19), { turn: -angle - 0.7 + TURN });
+    }
     kit.moving({ at: [0, 0.14, 0] }, duck, (swimmer, t) => {
       const angle = t * 0.12;
       swimmer.position.set(Math.sin(angle) * 0.72, Math.sin(t * 1.3) * 0.02, Math.cos(angle) * 0.72);
@@ -90,7 +94,7 @@ export const large = [
           upright(ride, i % 2 ? 'white' : 'red', [[-0.66, 0], [0.66, 0], [0, 1.72]], 0.05, [0, 1.42, 1.56], { tilt: TURN - 1.17 });
         });
       }
-      ride.ball('yellow', 0.14, [0, 2.12, 0], { detail: 0 });
+      ride.ball('yellow', 0.14, [0, 2.12, 0], { detail: 0, lit: 'light' });
     }, (ride, t) => {
       ride.rotation.y = t * 0.16;
     });

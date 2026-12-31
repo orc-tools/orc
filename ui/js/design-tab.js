@@ -11,8 +11,8 @@ import { qaInPlace } from './qa-launch.js';
 import { agentWorking } from './run-presentation.js';
 import { createBench } from './design-bench.js';
 import { mountDesignDock, realAppHtml } from './design-dock.js';
-import { answersFor, frameSays, headline, isOffLine, isSettled, letDecide, messageFor, recordFor, rowSays, tally } from './design-talk.js';
-import { ANSWERS, askRun, componentHint, postFigma, safe, sayOnDesign } from './figma-actions.js';
+import { answersFor, factsOf, frameSays, headline, ignoredOf, isOffLine, isSettled, letDecide, messageFor, placesOf, recordFor, rowSays, tally, titleOf } from './design-talk.js';
+import { ANSWERS, askRun, postFigma, safe, sayOnDesign } from './figma-actions.js';
 
 const COMPACT = 730;
 // A run changes many times a minute while it works.
@@ -29,6 +29,8 @@ const LINGER_MS = 1500;
 const FIELD = { low: 34, high: 132 };
 // The most lines one press answers, as figma_design.py takes them.
 const SAYS_MAX = 200;
+// Fewer than this are as quick to answer one by one.
+const DECIDE_MIN = 3;
 const FINISHED = ['merged', 'cancelled'];
 
 const pending = new Set(['waiting', 'terminal']);
@@ -41,6 +43,11 @@ const SPINNER = '<i class="status-spinner" aria-hidden="true"></i>';
 
 const stamp = at => (at ? relativeStamp(new Date(at)).replace(/^Just now$/, 'just now') : '');
 
+// Whether the sizes you can ignore are unfolded, on every run and after a reload.
+const IGNORED_KEY = 'orc-design-ignored';
+let ignoredOpen = true;
+try { ignoredOpen = localStorage.getItem(IGNORED_KEY) !== 'closed'; } catch {}
+
 // What you have open, typed and sent on each run, kept while Orc is open, so
 // leaving the tab loses nothing and a send that fails still finds its words.
 const remembered = new Map();
@@ -48,6 +55,7 @@ function memoryOf(runId) {
   if (!remembered.has(runId)) {
     remembered.set(runId, {
       open: new Map(),      // each frame's open line; null once you closed it
+      place: 0,             // which of the open line's places is on show
       drafts: new Map(),    // what is typed on a line and not sent
       fresh: new Map(),     // parts you pressed that the run has no line for yet
       sending: new Map(),   // what is on its way, by line
@@ -64,10 +72,12 @@ function memoryOf(runId) {
 // ---------- the list beside the canvases ----------
 const said = (who, text) => `<p><b>${safe(who)}</b> ${safe(text)}</p>`;
 
-function saysHtml(says) {
-  if (!says) return '';
-  if (says.figma != null) return `<span class="fd-num">${safe(says.figma)}, built <em>${safe(says.built)}</em></span>`;
-  return `<span class="fd-state ${says.tone}">${says.busy ? SPINNER : ''}${says.says}</span>`;
+const stateHtml = ({ tone, says, busy }) => `<span class="fd-state ${tone}">${busy ? SPINNER : ''}${says}</span>`;
+
+function factsHtml(line) {
+  const { figma, built, says } = factsOf(line);
+  const numbers = figma == null ? '' : `${safe(figma)} in Figma, <em${isSettled(line) ? ' class="quiet"' : ''}>${safe(built)}</em> built.`;
+  return `<span class="fd-facts">${[numbers, says].filter(Boolean).join(' ')}</span>`;
 }
 
 // Who a comment is from and its words. One of yours, or a question of the
@@ -79,19 +89,16 @@ function noteOf(line, agent) {
 }
 
 function rowHtml(line, { turn, open, agent }) {
-  const says = rowSays(line, turn, open);
-  const why = !open && line.why ? `<small>${safe(line.why)}</small>` : '';
-  if (isOffLine(line)) {
-    const hint = line.component && !isSettled(line) ? `<small>${safe(componentHint(line.component))}</small>` : '';
-    return `<button type="button" class="fd-row" data-line="${safe(line.key)}" aria-expanded="${open}"><span>${safe(line.label)}${hint}${why}</span>${saysHtml(says)}</button>`;
-  }
-  const { by, text } = noteOf(line, agent);
+  const off = isOffLine(line), { by, text } = off ? {} : noteOf(line, agent);
   const [tone, answer] = ANSWERS[line.answer?.state] || [];
-  const state = says ? saysHtml(says) : answer ? `<span class="fd-state ${tone}">${answer}</span>` : '';
-  return `<button type="button" class="fd-note" data-line="${safe(line.key)}" aria-expanded="${open}"><i class="fd-num-pin${line.number ? '' : ' is-done'}" aria-hidden="true">${line.number || TICK}</i><span><span class="fd-words"><b>${safe(by)}</b> ${safe(text)}</span>${why}${state}</span></button>`;
+  const state = rowSays(line, turn, open) || (!off && answer ? { tone, says: answer } : null);
+  return `<button type="button" class="fd-row${off ? '' : ' fd-note'}" data-line="${safe(line.key)}" aria-expanded="${open}">
+    <i class="fd-num-pin${line.number ? '' : ' is-done'}${off ? ' is-off' : ''}" aria-hidden="true">${line.number || TICK}</i>
+    <span class="fd-words">${off ? `<b>${safe(titleOf(line))}</b>` : `<b>${safe(by)}</b> ${safe(text)}`}</span>
+    ${off ? factsHtml(line) : ''}${!open && line.why ? `<span class="fd-facts">${safe(line.why)}</span>` : ''}${state ? stateHtml(state) : ''}</button>`;
 }
 
-function talkHtml(line, { turn, agent, runId, closed, more, error }) {
+function talkHtml(line, { turn, agent, runId, closed, more, error, place }) {
   // The agent's note on a comment, until it has said more on the line.
   const note = line.answer?.note && !line.talk.some(entry => entry.by === 'run') ? said(agent, line.answer.note) : '';
   const talk = line.kind === 'part' ? line.talk.slice(1) : line.talk;
@@ -100,7 +107,9 @@ function talkHtml(line, { turn, agent, runId, closed, more, error }) {
   const wait = turn === 'asked'
     ? `<p class="fd-wait" role="status">${SPINNER}${safe(agent)} ${last?.by === 'you' && !last.picked ? 'is answering…' : 'is on it'}${more ? '<button type="button" class="fd-link" data-act="next">Next</button>' : ''}</p>`
     : turn === 'chat' ? `<p class="fd-wait"><a href="#${encodeURIComponent(runId)}/__chat__">Answered in Chat</a></p>` : '';
-  return `<div class="fd-talk">${line.isNew && line.size ? `<p class="fd-why">${safe(line.size)}</p>` : ''}
+  const places = placesOf(line).length;
+  const step = places > 1 ? `<p class="fd-wait">Showing place ${place + 1} of ${places}<button type="button" class="fd-link" data-act="place">Show the next</button></p>` : '';
+  return `<div class="fd-talk">${step}${line.isNew && line.size ? `<p class="fd-why">${safe(line.size)}</p>` : ''}
     ${(line.replies || []).map(reply => said(reply.author, reply.message)).join('')}${note}
     ${talk.map(entry => said(entry.by === 'you' ? 'You' : agent, entry.text)).join('')}
     ${picks.length ? `<div class="fd-picks">${picks.map((pick, index) => `<orc-button size="compact" variant="${index ? 'ghost' : 'primary'}" data-pick="${index}">${safe(pick.text)}</orc-button>`).join('')}</div>` : ''}
@@ -109,11 +118,11 @@ function talkHtml(line, { turn, agent, runId, closed, more, error }) {
 }
 
 const wordsFor = line => (isSettled(line) ? 'Changed your mind? Say so…' : line.isNew ? 'What should change here?'
-  : line.talk.some(entry => entry.by === 'you') ? 'Reply…' : 'Or say why…');
+  : line.talk.some(entry => entry.by === 'you') ? 'Reply…' : 'Or say something else…');
 
 function unreadHtml(links, asked) {
   if (!links.length) return '';
-  return `<h3>Not read yet</h3><div class="fd-off">${links.map(link => `<div class="fd-row is-link"><a href="${safe(link.url)}" target="_blank" rel="noopener">${safe(link.nodeId ? `${link.fileName || 'Figma file'}, frame ${link.nodeId}` : `${link.fileName || 'Figma file'}, the whole file`)}</a>
+  return `<h3>Not read yet</h3><div class="fd-off">${links.map(link => `<div class="fd-unread"><a href="${safe(link.url)}" target="_blank" rel="noopener">${safe(link.nodeId ? `${link.fileName || 'Figma file'}, frame ${link.nodeId}` : `${link.fileName || 'Figma file'}, the whole file`)}</a>
     <button type="button" class="fd-link" data-act="read" data-url="${safe(link.url)}"${asked(link) ? ' aria-disabled="true">Asked' : '>Read it'}</button></div>`).join('')}</div>`;
 }
 
@@ -237,7 +246,8 @@ export function mountDesignTab({ run, slot, signal }) {
   function openRealApp() {
     const { frame } = here();
     const path = pageOf(here());
-    const line = [openNow()].find(item => item && isOffLine(item));
+    const now = openNow();
+    const line = now && isOffLine(now) ? { ...now, places: placesOf(now).slice(memory.place, memory.place + 1) } : null;
     qaInPlace()?.open(run.id, { beside: { path, width: frame.built.width,
       mount: beside => mountDesignDock({ ...beside, runId: run.id, slug: frame.slug, line }) } });
   }
@@ -287,8 +297,9 @@ export function mountDesignTab({ run, slot, signal }) {
   function groups(lines) {
     const settled = lines.filter(line => isSettled(line) && !lingering.has(line.key));
     const live = lines.filter(line => !settled.includes(line));
-    const notes = live.filter(line => !isOffLine(line)).map((line, index) => ({ ...line, number: index + 1 }));
-    return { off: live.filter(isOffLine), notes, settled: [...settled.filter(isOffLine), ...settled.filter(line => !isOffLine(line))] };
+    // What is off comes first, then the comments, with one run of numbers.
+    const list = [...live.filter(isOffLine), ...live.filter(line => !isOffLine(line))].map((line, index) => ({ ...line, number: index + 1 }));
+    return { list, settled: [...settled.filter(isOffLine), ...settled.filter(line => !isOffLine(line))] };
   }
 
   // ---------- drawing the list ----------
@@ -300,41 +311,45 @@ export function mountDesignTab({ run, slot, signal }) {
     paintAgain();
     const count = countOf(frame);
     noteSettled(frame, count.lines);
-    const { off, notes, settled } = groups(count.lines);
-    listed = [...off, ...notes, ...settled];
+    const { list, settled } = groups(count.lines);
+    listed = [...list, ...settled];
     // With nothing open, the first line that is yours opens itself.
     let open = memory.open.get(frame.slug);
     const lost = open !== null && !listed.some(line => line.key === open);
     if (lost) {
       open = listed.find(line => count.yours.some(item => item.key === line.key))?.key;
       if (open) memory.open.set(frame.slug, open); else memory.open.delete(frame.slug);
+      memory.place = 0;
     }
+    if (memory.place >= placesOf(listed.find(line => line.key === open) || {}).length) memory.place = 0;
     const itemHtml = line => {
       const turn = count.turns.get(line.key);
       const isOpen = line.key === open;
       return `<li class="fd-item${isOpen ? ' now' : ''}" data-key="${safe(line.key)}">${rowHtml(line, { turn, open: isOpen, agent: agent() })}${isOpen
-        ? talkHtml(line, { turn, agent: agent(), runId: run.id, closed: closed(), error: memory.errors.get(line.key), more: count.yours.length > 0 }) : ''}</li>`;
+        ? talkHtml(line, { turn, agent: agent(), runId: run.id, closed: closed(), place: memory.place, error: memory.errors.get(line.key), more: count.yours.length > 0 }) : ''}</li>`;
     };
-    const list = (id, title, lines) => (lines.length ? `<h3 id="${id}">${title}</h3><ul>${lines.map(itemHtml).join('')}</ul>` : '');
-    const openNotes = notes.filter(line => !isSettled(line) && !line.isNew).length;
+    const foldHtml = (id, act, title, isOpen, body) => `<h3 id="${id}"><button type="button" class="fd-fold" data-act="${act}" aria-expanded="${isOpen}">${title}${DOWN}</button></h3>${isOpen ? body : ''}`;
+    const ignored = ignoredOf(frame.sizes);
     const linked = bench.boards().filter(item => item.frame);
     const frameHtml = item => {
       const { tone, says } = frameSays(item.frame.status, item === board ? count : countOf(item.frame));
       return `<button type="button" class="fd-frame" data-board="${safe(item.key)}" aria-current="${item === board}"><span>${safe(item.name)}</span><small class="${tone}">${says}</small></button>`;
     };
-    const top = headline(frame.status, count, { agent: agent(), when: stamp(frame.built?.checkedAt), finished: closed(), commentsIssue: frame.commentsIssue });
-    const decide = closed() || count.yours.length < 2 ? '' : count.begun || count.yours.length < count.left.length ? 'the rest' : `all ${count.yours.length}`;
+    const top = headline(frame.status, count, { agent: agent(), when: stamp(frame.built?.checkedAt), finished: closed(), commentsIssue: frame.commentsIssue, sizes: frame.sizes });
+    const decide = closed() || count.yours.length < DECIDE_MIN ? '' : count.begun || count.yours.length < count.left.length ? 'the rest' : `all ${count.yours.length}`;
     drawParts([
       ['.fd-top', `<h2>${safe(board.name)}</h2><p class="fd-verdict"><b class="${top.tone}">${top.tone === 'on' ? SPINNER : ''}${safe(top.says)}</b>${safe(top.under)}</p>`],
       ['.fd-lists', `${linked.length > 1 ? `<div class="fd-frames" role="group" aria-label="Frames">${linked.map(frameHtml).join('')}</div>` : ''}
-        ${list('fd-off', 'What’s off', off)}${list('fd-notes', `Comments <span>${openNotes ? `${openNotes} open` : ''}</span>`, notes)}
-        ${settled.length ? `<h3 id="fd-settled"><button type="button" class="fd-fold" data-act="settled" aria-expanded="${memory.settledOpen}">Settled <span>${settled.length}</span>${DOWN}</button></h3>${memory.settledOpen ? `<ul>${settled.map(itemHtml).join('')}</ul>` : ''}` : ''}
+        ${list.length ? `<ul>${list.map(itemHtml).join('')}</ul>` : ''}
+        ${settled.length ? foldHtml('fd-settled', 'settled', `Settled <span>${settled.length}</span>`, memory.settledOpen, `<ul>${settled.map(itemHtml).join('')}</ul>`) : ''}
+        ${ignored.length ? foldHtml('fd-ignored', 'ignored', `${ignored.reduce((sum, { count: some }) => sum + some, 0)} you can ignore`, ignoredOpen,
+    `<ul class="fd-ignored">${ignored.map(({ count: some, says }) => `<li><b>${some}</b><span>${says}</span></li>`).join('')}</ul>`) : ''}
         ${unreadHtml(data.links, asked)}<p class="fd-error" role="alert"${error ? '' : ' hidden'}>${safe(error)}</p>`],
       ['.fd-foot', decide && `<orc-button variant="ghost" data-act="all">Let ${safe(agent())} decide ${decide}</orc-button>`],
     ]);
-    bench.setLines({ open: open || null, closed: closed(), fixed: listed.filter(line => line.state === 'fixed' && lingering.has(line.key)).map(line => line.key),
+    bench.setLines({ open: open || null, place: memory.place, closed: closed(), fixed: listed.filter(line => line.state === 'fixed' && lingering.has(line.key)).map(line => line.key),
       lines: listed.map(line => ({ ...line, author: noteOf(line, agent()).by, asked: count.turns.get(line.key) === 'asked' })) });
-    if (lost && open && drawn) bench.look(open);
+    if (lost && open) bench.look(open);
     drawn = true;
     if (count.left.length > count.yours.length) later(ON_IT_MS);
   }
@@ -386,7 +401,7 @@ export function mountDesignTab({ run, slot, signal }) {
     field.dataset.key = key;
     if (field.value !== draft && field.value.trim() !== draft.trim()) field.value = draft;
     field.placeholder = wordsFor(line);
-    field.setAttribute('aria-label', `${line.label}: ${wordsFor(line).replace('…', '')}`);
+    field.setAttribute('aria-label', `${titleOf(line)}: ${wordsFor(line).replace('…', '')}`);
     drawField();
   }
 
@@ -409,7 +424,8 @@ export function mountDesignTab({ run, slot, signal }) {
   // ---------- what a press does ----------
   const openNow = () => listed.find(line => line.key === memory.open.get(here()?.frame.slug));
 
-  function openLine(key, { type = false, stay = false } = {}) {
+  function openLine(key, { type = false, stay = false, place = 0 } = {}) {
+    memory.place = place;
     memory.open.set(here().frame.slug, key);
     if (listed.some(line => line.key === key && isSettled(line) && !lingering.has(key))) memory.settledOpen = true;
     paintRail();
@@ -441,9 +457,9 @@ export function mountDesignTab({ run, slot, signal }) {
   // A part with a line of its own opens it; any other gets a comment of yours.
   function pressPart(pair) {
     const { slug, built: page } = here().frame;
-    const own = listed.find(line => line.layers.length === 1 && line.layers[0] === pair.id
-      && (line.kind === 'part' || (isOffLine(line) && !isSettled(line))));
-    if (own) return openLine(own.key, { type: true });
+    const placeIn = line => placesOf(line).findIndex(({ layers }) => layers.length === 1 && layers[0] === pair.id);
+    const own = listed.find(line => placeIn(line) >= 0 && (line.kind === 'part' || (isOffLine(line) && !isSettled(line))));
+    if (own) return openLine(own.key, { type: true, place: placeIn(own) });
     const key = `new:${pair.id}`;
     const size = part => part && `${Math.round(part.box.width)} × ${Math.round(part.box.height)}`;
     const figma = size(pair.figma), built = size(pair.built);
@@ -561,7 +577,7 @@ export function mountDesignTab({ run, slot, signal }) {
         <section class="fd-stage"></section>`;
       bench = createBench(find('.fd-stage'), {
         runId: run.id, signal,
-        onLine: key => openLine(key, { type: listed.some(line => line.key === key && !isOffLine(line)) }),
+        onLine: (key, place) => openLine(key, { place, type: listed.some(line => line.key === key && !isOffLine(line)) }),
         onPart: pressPart,
         onFrame: showFrame,
         onEmpty: letGo,
@@ -627,8 +643,19 @@ export function mountDesignTab({ run, slot, signal }) {
     if (action === 'send') return send();
     if (action === 'next') return next(memory.open.get(here().frame.slug));
     if (action === 'all') return decideAll();
+    if (action === 'place') {
+      const { key, ...line } = openNow();
+      memory.place = (memory.place + 1) % placesOf(line).length;
+      paintRail();
+      return bench.look(key);
+    }
     if (action === 'settled') {
       memory.settledOpen = !memory.settledOpen;
+      return paintRail();
+    }
+    if (action === 'ignored') {
+      ignoredOpen = !ignoredOpen;
+      try { localStorage.setItem(IGNORED_KEY, ignoredOpen ? 'open' : 'closed'); } catch {}
       return paintRail();
     }
     if (button.getAttribute('aria-disabled') === 'true') return;

@@ -768,7 +768,7 @@ export function wireReview(root, session, state, { render, update, playClip, sho
     });
     host.querySelector('orc-model-picker').removeAttribute('presets');
     host.querySelector('.plan-builds-swarm')?.setAttribute('title', 'Swarm profile');
-    host.querySelector('.plan-builds-model')?.setAttribute('title', 'Coordinator');
+    host.querySelector('.plan-builds-model')?.setAttribute('title', 'Orchestrator');
     host.querySelector('.plan-builds-effort')?.setAttribute('title', 'Effort');
     const computers = availableComputers(fallbackComputers);
     if (showComputerPicker(review, computers)) {

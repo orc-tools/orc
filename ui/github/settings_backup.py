@@ -212,11 +212,12 @@ def summary(doc):
     theme = doc.get('theme') if valid_theme(doc.get('theme')) else None
     if theme:
         theme = app_plugins.saved_theme(theme)
+    retired = app_plugins.retired_theme_ids()
     mapped_plugins = []
     for item in plugins:
         if isinstance(item, str) and THEME_ID.fullmatch(item):
             canonical = app_plugins.RENAMED_BUNDLED.get(item, item)
-            if canonical not in app_plugins.RETIRED_THEMES and canonical not in mapped_plugins:
+            if canonical not in retired and canonical not in mapped_plugins:
                 mapped_plugins.append(canonical)
     return {'savedAt': doc.get('savedAt'), 'machine': doc.get('machine'),
             'theme': theme, 'plugins': mapped_plugins}

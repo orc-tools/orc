@@ -85,19 +85,91 @@ export function lines(half, step, wide) {
   return [flat(at.map(z => [0, z, half * 2, wide])), flat(at.map(x => [x, 0, wide, half * 2]))];
 }
 
+// ── The record ───────────────────────────────────────────────────────────────────────────────────
+
+/** Flat bands cut into the vinyl. The thin ones catch two fans of light from the stage. */
+export const track = (inside, outside, start = 0, end = TAU) => {
+  const steps = Math.ceil((end - start) * 48 / TAU);
+  const angle = i => start + (end - start) * i / steps;
+  return Array.from({ length: steps }, (_, i) => quad([
+    spot(angle(i), inside), spot(angle(i + 1), inside), spot(angle(i + 1), outside), spot(angle(i), outside),
+  ])).flat();
+};
+
+// ── Forecourts ───────────────────────────────────────────────────────────────────────────────────
+
+// All the paving lies between the seams and the crew's shadows. Each colour is one flat mesh.
+const TILES = Array.from({ length: 100 }, (_, i) => [(i % 10 - 4.5) * 0.8, (Math.floor(i / 10) - 4.5) * 0.8, 0.73, 0.73]);
+const DANCE = [0, 1, 2].map(n => flat(TILES.filter((_, i) => (i % 10 + Math.floor(i / 10) * 3) % 5 === n)));
+const NOTES = Array.from({ length: 21 }, (_, i) => (i - 10.5) * Math.PI / 21 + FRONT);
+const IVORIES = facets(NOTES.flatMap(a => track(2.66, 4.32, a, a + 0.138)));
+const SHARPS = facets(NOTES.flatMap((a, i) => [1, 1, 0, 1, 1, 1, 0][i % 7] ? track(2.6, 3.62, a + 0.1, a + 0.18) : []));
+const ORBITS = facets([2.9, 3.24, 4.1].flatMap(r => track(r, r + 0.08)));
+const BEATS = facets(Array.from({ length: 32 }, (_, i) => track(i % 4 ? 3.64 : 3.46, 3.91, i * TAU / 32, (i + 0.68) * TAU / 32)).flat());
+// Three lanes sweep round the corner from one street to the other.
+const LANES = [2.9, 3.44, 3.92].map((r, i) => {
+  const width = 0.45 - i * 0.08;
+  return facets([
+    ...strip([-4.55, 0, r], [0, 0, r], width), ...track(r - width / 2, r + width / 2, 0, TURN),
+    ...strip([r, 0, 0], [r, 0, -4.55], width),
+  ]);
+});
+
+/** From the hall back to the middle of its block. This group's own seed keeps the paving independent of the number of floors. */
+export function forecourt(kit, tint, busy) {
+  kit.group({ at: [0.8, 0.014, 0.8] }, () => {
+    const accent = { glow: busy ? 0.28 : 0, shade: busy ? 1 : 0.52 };
+    switch (kit.pick(['dance', 'piano', 'orbit', 'lanes'])) {
+      case 'dance':
+        kit.mesh('floor', DANCE[0]);
+        kit.mesh('seam', DANCE[1]);
+        kit.mesh(tint, DANCE[2], [0, 0, 0], { glow: busy ? 0.14 : 0, shade: 0.38 });
+        break;
+      case 'piano':
+        kit.mesh('marble', IVORIES);
+        kit.mesh('jet', SHARPS, [0, 0.003, 0]);
+        break;
+      case 'orbit':
+        kit.mesh(tint, ORBITS, [0, 0, 0], accent);
+        kit.mesh('marble', BEATS);
+        break;
+      case 'lanes':
+        kit.group({ turn: kit.pick([-TURN, 0, TURN]) }, () => {
+          LANES.forEach((lane, i) => kit.mesh(['violet', tint, 'pink'][i], lane, [0, 0, 0], accent));
+        });
+        break;
+    }
+  });
+}
+
+const GROOVES = facets([2.85, 3.1, 3.46, 3.72, 4.08, 4.21, 4.48].flatMap(r => track(r, r + 0.045)));
+const RIM = facets(track(4.56, 4.65));
+const SHINE = facets([0, Math.PI].flatMap(start => [
+  ...track(2.68, 4.55, start + 0.04, start + 0.29),
+  ...track(2.68, 4.55, start + 0.33, start + 0.39),
+]));
+
+export function record(kit) {
+  kit.post('jet', [4.7, 0.05], [0, 0, 0], { sides: 48 });
+  kit.mesh('groove', SHINE, [0, 0.055, 0]);
+  kit.mesh('groove', GROOVES, [0, 0.06, 0], { shade: 1.75 });
+  kit.mesh('violet', RIM, [0, 0.06, 0], { glow: 0.65 });
+}
+
 // ── The sun ──────────────────────────────────────────────────────────────────────────────────────
 
 /** Where the bands of the sun start and end, as shares of how wide it is to each side. The gaps get wider on their way down. */
-const BANDS = [[1, 0.74], [0.74, 0.5], [0.5, 0.27], [0.21, 0.02], [-0.06, -0.21], [-0.31, -0.43], [-0.55, -0.64], [-0.77, -0.83]];
+const BANDS = [[1, 0.73], [0.73, 0.46], [0.46, 0.26], [0.22, 0.04], [-0.03, -0.18], [-0.27, -0.39], [-0.5, -0.6], [-0.74, -0.81]];
 
 /** The setting sun around its middle. It faces +z. */
 export function sun(kit, radius) {
   BANDS.forEach(([top, foot], i) => {
+    const [from, to] = [Math.acos(foot), Math.acos(top)];
     const edge = Array.from({ length: 6 }, (_, k) => {
-      const y = foot + ((top - foot) * k) / 5;
-      return [Math.sqrt(Math.max(0, 1 - y * y)) * radius, y * radius];
+      const angle = from + (to - from) * k / 5;
+      return [Math.sin(angle) * radius, Math.cos(angle) * radius];
     });
-    const corners = top === 1 ? [...edge.slice(0, 5), [radius * 0.16, radius * 0.99]] : edge;
-    plate(kit, `disc.${i}`, [...corners, ...corners.map(([x, y]) => [-x, y]).reverse()], 0.12, [0, 0, 0], { glow: 1 });
+    const other = top === 1 ? edge.slice(0, -1) : edge;
+    plate(kit, `disc.${i}`, [...edge, ...other.map(([x, y]) => [-x, y]).reverse()], 0.09, [0, 0, 0], { glow: 1 });
   });
 }

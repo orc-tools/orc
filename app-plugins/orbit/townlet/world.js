@@ -17,16 +17,45 @@ const circle = (count, draw, from = 0) => {
   for (let i = 0; i < count; i++) draw(from + (i / count) * TAU, i);
 };
 
+function surface(corners) {
+  const read = key => ({ count: corners.length, getX: i => corners[i][key][0], getY: i => corners[i][key][1], getZ: i => corners[i][key][2] });
+  return { attributes: { position: read('position'), normal: read('normal') } };
+}
+
 // ── The moon ─────────────────────────────────────────────────────────────────────────────────────
 
 const boulder = (kit, [x, y, z], size, shade = 1) => kit.ball('rock', [size, size * 0.78, size * 0.9], [x, y + size * 0.3, z], { detail: 0, turn: x * 5 + z * 3, shade });
 
-function crater(kit, [x, y, z], size) {
-  const sides = size > 0.4 ? 13 : 9;
-  kit.post('rim', [size * 1.26, 0.08, size * 1.05], [x, y, z], { sides, turn: x });
-  kit.post('crater', [size * 0.97, 0.086], [x, y, z], { sides, turn: x });
-  // The side leans far in, so that it is as light as the top. Upright, it showed as a dotted line by night.
-  if (size > 0.4) kit.post('crater', [size * 0.62, 0.012, size * 0.62 - 0.05], [x + size * 0.15, y + 0.08, z - size * 0.15], { sides: 11, turn: z, shade: 1.1 });
+// A broken lip of thrown rock. The gentle outer slope and steep inner wall
+// catch the sun on opposite sides. The floor is a fan, with no hidden base.
+const impact = (() => {
+  const heights = [0.14, 0.18, 0.25, 0.16, 0.11, 0.19, 0.15, 0.23, 0.31, 0.21, 0.14, 0.22];
+  const lip = heights.map((height, i) => {
+    const angle = -i * TAU / heights.length;
+    const ridge = spot(angle, 0.91 + height * 0.4, height);
+    return {
+      foot: { position: spot(angle, 1.1 + height * 1.3), normal: [0, 1, 0] },
+      outer: { position: ridge, normal: spot(angle, height * 4, 1) },
+      inner: { position: ridge, normal: spot(angle, -1.2, 1) },
+      floor: { position: spot(angle, 0.74 + height * 0.28, 0.07), normal: spot(angle, -0.7, 1) },
+    };
+  });
+  const centre = { position: [0, 0.05, 0], normal: [0, 1, 0] };
+  const rim = [], floor = [];
+  lip.forEach((a, i) => {
+    const b = lip[(i + 1) % lip.length];
+    rim.push(a.foot, b.foot, a.outer, a.outer, b.foot, b.outer);
+    rim.push(a.inner, b.inner, a.floor, a.floor, b.inner, b.floor);
+    floor.push(a.floor, b.floor, centre);
+  });
+  return { rim: surface(rim), floor: surface(floor) };
+})();
+
+function crater(kit, at, size) {
+  kit.group({ at, turn: at[0] + at[2], scale: [size, Math.min(size, 1.2), size * 0.94] }, () => {
+    kit.mesh('rim', impact.rim, [0, 0, 0], { shade: 0.91 });
+    kit.mesh('crater', impact.floor);
+  });
 }
 
 /** Ice from the tail of a passing object. */
@@ -219,8 +248,10 @@ function airlock(kit, at, turn, busy) {
   kit.group({ at, turn }, () => {
     kit.box('hull', [0.8, 0.74, 0.62], [0, 0, 0.31], { round: 0.12 });
     kit.box('roof', [0.62, 0.05, 0.5], [0, 0.73, 0.3]);
+    kit.box('metal', [0.58, 0.07, 0.25], [0, 0, 0.74]);
     kit.box('door', [0.44, 0.5, 0.05], [0, 0.04, 0.62]);
     kit.box('glass', [0.26, 0.12, 0.03], [0, 0.34, 0.655], { lit: busy });
+    kit.box('stripe', [0.52, 0.065, 0.1], [0, 0.56, 0.6]);
   });
 }
 
@@ -231,25 +262,46 @@ function bubble(kit, at, size, tall, inside) {
     kit.post('roof', [size + 0.13, 0.08], [0, 0.1, 0], { sides: 16 });
     kit.post('garden', [size - 0.04, 0.03], [0, 0.26, 0], { sides: 16 });
     kit.group({ at: [0, 0.29, 0] }, inside);
-    kit.dome('pane', [size, tall], [0, 0.26, 0], { sides: 12, detail: 4, clear: 0.7 });
-    // The ribs are what makes it a dome from far away.
+    kit.dome('pane', [size, tall], [0, 0.26, 0], { sides: 12, detail: 3, smooth: true, clear: 0.75 });
+    // Meet the six ribs at the same latitude as the glazing.
     const rib = (angle, up) => spot(angle, Math.cos(up) * size, 0.26 + Math.sin(up) * tall);
     circle(6, angle => {
-      for (let i = 0; i < 3; i++) kit.bar('hull', rib(angle, (i / 3) * TURN), rib(angle, ((i + 1) / 3) * TURN), 0.06);
+      for (let i = 0; i < 3; i++) kit.bar('hull', rib(angle, (i / 3) * TURN), rib(angle, ((i + 1) / 3) * TURN), 0.065, { glow: 0.18 });
     }, TAU / 24);
-    kit.ring('hull', [Math.cos(0.62) * size, 0.07], [0, 0.26 + Math.sin(0.62) * tall, 0], { sides: 12 });
+    kit.ring('hull', [Math.cos(TURN / 3) * size, 0.07], [0, 0.26 + 0.5 * tall, 0], { sides: 12, turn: TAU / 24, glow: 0.18 });
+    kit.post('metal', [size * 0.2, 0.1, size * 0.14], [0, 0.2 + tall, 0], { sides: 12 });
+    kit.post('pane', [size * 0.11, 0.025], [0, 0.3 + tall, 0], { sides: 10, glow: 0.7 });
   });
 }
 
 function tree(kit, [x, z], size, color = 'leaf') {
   kit.post('trunk', [0.05 * size, 0.4 * size], [x, 0, z], { sides: 5 });
-  kit.ball(color, [0.3 * size, 0.36 * size, 0.3 * size], [x, 0.62 * size, z], { detail: 0 });
+  kit.ball(color, [0.31 * size, 0.4 * size, 0.31 * size], [x, 0.6 * size, z], { detail: 0, glow: 0.32 });
 }
 
-/** Each kind of hall gets a list of what every level adds. */
-const halls = [
-  // A garden under glass.
-  (kit, level, busy) => {
+// Keep each blueprint with the building it grows into. The film behind the
+// lines is pale by day, dark by night.
+const glass = 'film';
+
+/** Glass on a rim, with its ribs. */
+function dome(kit, at, size, tall = size) {
+  const arc = Array.from({ length: 6 }, (_, i) => [Math.cos((i / 5) * TURN) * size, 0.26 + Math.sin((i / 5) * TURN) * tall]);
+  kit.group({ at }, () => {
+    blown(kit, [[size + 0.1, 0.05], [size + 0.1, 0.26], ...arc], [0, 1, 4], { sides: 16, glass });
+    for (const turn of [-0.6, 0, 0.6]) draft(kit, arc.map(([out, y]) => spot(FRONT + turn, out, y)));
+  });
+}
+
+const garden = {
+  plan(kit) {
+    dome(kit, [0, 0, 0], 1.5);
+    dome(kit, [-1.28, 0, 1.42], 0.82);
+    kit.group({ at: spot(FRONT, 1.42), turn: FRONT }, () => {
+      crate(kit, [0.86, 0.8, 0.62], [0, 0.05, 0.31], { glass });
+      patch(kit, [0.44, 0.56], [0, 0.1, 0.63]);
+    });
+  },
+  build(kit, level, busy) {
     bubble(kit, [0, 0, 0], 1.5, 1.5, () => {
       kit.post('hull', [0.32, 0.66], [-0.28, 0, -0.28], { sides: 9 });
       kit.post('glass', [0.335, 0.16], [-0.28, 0.32, -0.28], { sides: 9, lit: busy });
@@ -286,8 +338,88 @@ const halls = [
       dish(kit, 0.52, { at: [-1.3, 4.2, -1.2], turn: FRONT });
     }
   },
-  // A rocket on its pad.
-  (kit, level, busy) => {
+};
+
+// An orchard above the water tanks. The tallest tree reaches into the crown.
+const orchard = {
+  plan(kit) {
+    blown(kit, [[1.3, 0.1], [0.9, 0.45], [0.9, 1.42]], [0, 2], { glass });
+    dome(kit, [0, 1.42, 0], 1.22, 2.08);
+    for (const side of [-1, 1]) draft(kit, [[0, 1.5, 0], [side * 1.65, 0.16, side * -1.65]]);
+  },
+  build(kit, level, busy) {
+    const floor = 0.5 + (level - 1) * 0.46;
+    kit.post('hull', [1.34, 0.5, 0.9], [0, 0, 0], { sides: 12 });
+    for (let i = 1; i < level; i++) {
+      const y = i * 0.46;
+      kit.post('roof', [0.92, 0.52], [0, y, 0], { sides: 12 });
+      kit.post('glass', [0.94, 0.22], [0, y + 0.12, 0], { sides: 12, lit: busy });
+    }
+    bubble(kit, [0, floor, 0], 1.22, 2.08, () => {
+      tree(kit, [-0.16, -0.2], 1.92, 'leaf.1');
+      circle(5, (a, i) => tree(kit, [0.74 * Math.cos(a), 0.74 * Math.sin(a)], 0.9 + i * 0.11, i % 2 ? 'leaf.2' : 'flower'));
+    });
+    airlock(kit, spot(FRONT, 1.01), FRONT, busy);
+    for (const side of [-1, 1]) {
+      const x = side * 1.34;
+      kit.bar('hull', [x, 0.14, -x], [x * 0.5, floor, -x * 0.5], 0.17);
+      kit.post('roof', [0.48, 0.26], [x, 0, -x], { sides: 8 });
+      if (level >= 3) solar(kit, 2, [0.52, 1.08], [x, 0.48, -x], { turn: FRONT, tilt: 0.52 });
+    }
+  },
+};
+
+// Two low growing houses and a laboratory joined by pressure tubes.
+const nursery = {
+  plan(kit) {
+    for (const side of [-1, 1]) dome(kit, [side, 0, -side], 0.91);
+    kit.group({ at: [0, 0, -0.1] }, () => blown(kit, [[0.51, 0.1], [0.51, 2.15], [0, 2.5]], [1], { glass }));
+  },
+  build(kit, level, busy) {
+    kit.group({ turn: FRONT }, () => {
+      kit.post('hull', [0.58, 1.15], [0, 0, 0], { sides: 10 });
+      kit.post('glass', [0.6, 0.28], [0, 0.64, 0], { sides: 10, lit: busy });
+      airlock(kit, [0, 0, 0.5], 0, busy);
+      for (const side of [-1, 1]) {
+        const x = side * 1.51;
+        kit.bar('metal', [0, 0.42, 0], [x, 0.42, 0], 0.48, { sides: 8 });
+        bubble(kit, [x, 0, 0], 0.91, 0.96, () => {
+          for (const u of [-0.4, 0, 0.4]) tree(kit, [u, 0], 0.88 - Math.abs(u) * 0.45, side < 0 ? 'flower' : 'leaf.1');
+        });
+      }
+      if (level >= 2) {
+        kit.bar('metal', [0, 0.46, 0], [0, 0.46, -1.34], 0.52, { sides: 8 });
+        bubble(kit, [0, 0, -1.34], 0.86, 1.3, () => tree(kit, [0, 0], 1.2));
+      }
+      if (level >= 3) {
+        kit.post('hull', [0.43, 1], [0, 1.15, 0], { sides: 10 });
+        kit.post('glass', [0.45, 0.26], [0, 1.68, 0], { sides: 10, lit: busy });
+      }
+      kit.dome('roof', [0.56, 0.32], [0, level >= 3 ? 2.15 : 1.15, 0]);
+      if (level >= 4) {
+        kit.bar('metal', [0, 2.4, 0], [0, 3.02, 0], 0.12);
+        solar(kit, 4, [0.56, 0.82], [0, 2.95, 0], { tilt: 0.48 });
+      }
+      if (level >= 5) for (const x of [-1.25, 1.25]) dish(kit, 0.58, { at: [x, 2.98, 0], turn: x });
+    });
+  },
+};
+
+const rocket = {
+  plan(kit) {
+    draft(kit, loop(2, 0.1, 8));
+    kit.group({ at: [0.32, 0, 0.32] }, () => {
+      blown(kit, [[0.38, 0.3], [0.62, 0.62], [0.62, 1.7], [0.62, 2.75], [0.5, 2.95], [0.5, 3.75], [0.38, 4.35], [0.2, 4.9], [0, 5.4]], [1, 2, 3, 5], { sides: 14, glass });
+      circle(4, turn => kit.group({ turn }, () => draft(kit, [[0.62, 1.75, 0], [1.2, 0.95, 0], [1.2, 0.15, 0], [0.62, 0.62, 0]])));
+      kit.group({ turn: FRONT }, () => {
+        for (const y of [2.2, 3.35]) dot(kit, 0.17, [0, y, y > 3 ? 0.5 : 0.62]);
+      });
+    });
+    // The tower that it leans on.
+    const floors = [0.1, 1.05, 2, 2.95, 3.9];
+    draft(kit, ...[-1.5, -0.95].map(x => [[x, 0.1, 0.3], [x, 3.9, 0.3]]), floors.map((y, i) => [i % 2 ? -0.95 : -1.5, y, 0.3]), ...floors.slice(2).map(y => [[-1.5, y, 0.3], [-0.2, y, 0.3]]));
+  },
+  build(kit, level, busy) {
     kit.post('stone', [2, 0.2], [0, 0, 0], { sides: 8 });
     kit.post('path', [1.72, 0.03], [0, 0.2, 0], { sides: 8 });
     kit.group({ at: [0.32, 0.23, 0.32] }, () => {
@@ -295,18 +427,24 @@ const halls = [
       circle(4, angle => kit.bar('metal', spot(angle, 0.98), spot(angle, 0.56, 0.52), 0.12), FRONT);
       kit.ring('metal', [0.62, 0.15], [0, 0.52, 0], { sides: 14 });
       circle(3, angle => kit.post('boot', [0.22, 0.34, 0.12], spot(angle, 0.27, 0.17), { sides: 9 }), 0.5);
-      circle(4, angle => kit.group({ at: [0, 0.5, 0], turn: angle }, () => kit.wedge('roof', [0.09, 1.05, 0.5], [0, 0, 0.8])));
-      kit.post('hull', [0.57, 1.05], [0, 0.5, 0], { sides: 14 });
-      kit.post('roof', [0.585, 0.16], [0, 1.3, 0], { sides: 14 });
+      kit.post('hull', [0.57, 1.05], [0, 0.5, 0], { sides: 16 });
+      // Roll markings between the fins, like the black bars on a Saturn booster.
+      circle(4, turn => kit.group({ turn }, () => {
+        kit.wedge('roof', [0.12, 1.06, 0.56], [0, 0.5, 0.8]);
+        kit.box('stripe', [0.13, 0.1, 0.54], [0, 0.5, 0.8]);
+        kit.box('boot', [0.22, 0.61, 0.04], spot(FRONT, 0.55, 0.58), { turn: FRONT });
+      }));
+      kit.post('stripe', [0.59, 0.13], [0, 1.3, 0], { sides: 16, glow: 0.18 });
       if (level >= 2) {
-        kit.post('hull', [0.57, 1], [0, 1.55, 0], { sides: 14 });
-        kit.post('boot', [0.58, 0.07], [0, 1.72, 0], { sides: 14 });
-        kit.post('boot', [0.58, 0.07], [0, 2.32, 0], { sides: 14 });
+        kit.post('hull', [0.57, 1], [0, 1.55, 0], { sides: 16 });
+        kit.post('boot', [0.58, 0.08], [0, 1.72, 0], { sides: 16 });
+        kit.post('boot', [0.58, 0.08], [0, 2.32, 0], { sides: 16 });
+        porthole(kit, spot(FRONT, 0.55, 2.06), 0.135, FRONT, busy);
       }
       if (level >= 3) {
         kit.post('boot', [0.57, 0.22, 0.48], [0, 2.55, 0], { sides: 14 });
         kit.post('hull', [0.48, 0.85], [0, 2.77, 0], { sides: 14 });
-        kit.post('roof', [0.495, 0.12], [0, 3.3, 0], { sides: 14 });
+        kit.post('stripe', [0.495, 0.1], [0, 3.3, 0], { sides: 14, glow: 0.18 });
       }
       if (level >= 4) {
         kit.post('hull', [0.48, 0.5, 0.45], [0, 3.62, 0], { sides: 14 });
@@ -323,7 +461,7 @@ const halls = [
           kit.group({ at: [side * 0.62, 0.3, side * -0.62] }, () => {
             kit.post('boot', [0.2, 0.2, 0.13], [0, 0, 0], { sides: 9 });
             kit.post('hull', [0.27, 2.2], [0, 0.18, 0], { sides: 11 });
-            kit.post('roof', [0.285, 0.12], [0, 1.9, 0], { sides: 11 });
+            kit.post('stripe', [0.285, 0.12], [0, 1.9, 0], { sides: 11 });
             kit.cone('roof', [0.27, 0.62], [0, 2.38, 0], { sides: 11 });
           });
         }
@@ -333,10 +471,86 @@ const halls = [
     // The gantry grows along with it.
     lattice(kit, 'gantry', [-1.22, 0.23, 0.3], 0.62, level + 1);
     for (let i = 0; i < Math.min(level, 4); i++) kit.box('gantry', [0.76, 0.1, 0.26], [-0.6, 1.4 + i * 0.95, 0.3], { shade: 1.1 });
-    kit.ball('light', 0.09, [-1.22, 0.32 + (level + 1) * 0.9, 0.3], { detail: 0, glow: 1, blink: 0.3 });
+    kit.box('hull', [0.78, 0.12, 0.78], [-1.22, 0.23 + (level + 1) * 0.9, 0.3]);
+    kit.ball('light', 0.11, [-1.22, 0.42 + (level + 1) * 0.9, 0.3], { detail: 0, glow: 1, blink: 0.3 });
   },
-  // A station with a wheel to live in.
-  (kit, level, busy) => {
+};
+
+// A delta-wing shuttle on an inclined launch rail. The plan and both skins
+// of the wing share the same swept outline.
+const rail = { at: [0.55, 0.54, 0.55], turn: FRONT - 0.49, tilt: -0.57 };
+const wing = [[0.32, 0.4], [2.03, 0.14], [2.03, 0.65], [0.32, 2.65]];
+const shuttle = {
+  plan(kit) {
+    kit.group(rail, () => {
+      blown(kit, [[0.52, 0.12], [0.52, 2.8], [0.4, 3.45], [0, 4.24]], [0, 1], { glass });
+      for (const side of [-1, 1]) draft(kit, wing.map(([x, y]) => [x * side, y, 0]));
+      patch(kit, [0.58, 0.22], [0, 3, 0.46]);
+    });
+  },
+  build(kit, level, busy) {
+    kit.post('metal', [1.55, 0.18], [0, 0, 0], { sides: 8 });
+    kit.bar('gantry', [0, 0.16, -0.7], [0, 1.8, -0.7], 0.45);
+    kit.group(rail, () => {
+      kit.box('boot', [0.76, 3.7, 0.25], [0, -0.14, -0.61]);
+      kit.spun('hull', [[0.58, 0.24], [0.5, 1.46], [0.5, 2.85], [0.42, 3.4], [0.2, 3.93]], [0, 0, 0], { sides: 12 });
+      kit.post('boot', [0.21, 0.31, 0.065], [0, 3.92, 0], { sides: 12 });
+      kit.post('roof', [0.51, 0.16], [0, 2.45, 0], { sides: 12 });
+      kit.ball('boot', [0.4, 0.3, 0.2], [0, 3.04, 0.38]);
+      kit.box('pane', [0.57, 0.14, 0.1], [0, 3.01, 0.51], { lit: busy, round: 0.04 });
+      for (const side of [-1, 1]) {
+        kit.slab('boot', wing.map(([x, y]) => [side * x, -y]), 0.14, [0, 0, -0.07], { tilt: TURN });
+        kit.slab('hull', wing.map(([x, y]) => [side * x * 0.96, -y * 0.89]), 0.09, [0, 0.1, 0.05], { tilt: TURN });
+        kit.box('stripe', [0.18, 0.5, 0.24], [side * 1.9, 0.2, 0.01]);
+        kit.post('boot', [0.24, 0.36, 0.16], [side * 0.26, -0.05, 0], { sides: 8 });
+        if (level >= 3) {
+          kit.post('roof', [0.21, 1.44], [side * 0.69, 0.1, 0.15], { sides: 8 });
+          kit.cone('hull', [0.21, 0.64], [side * 0.69, 1.54, 0.15], { sides: 8 });
+        }
+      }
+      if (level >= 2) kit.slab('roof', [[-0.3, 0.44], [-0.1, 1.35], [-0.43, 1.35], [-1.55, 0.44]], 0.12, [-0.06, 0, 0], { lean: -TURN });
+      if (level >= 4) star(kit, [0, 1.92, 0.51], 0.36);
+      if (busy) kit.smoke('smoke', [0.36, 0, 0.4], { size: 0.22, height: 0.8, count: 4, speed: 0.13 });
+    });
+    if (level >= 5) {
+      lattice(kit, 'gantry', [-1.42, 0, 0.24], 0.48, 4);
+      kit.bar('hull', [-1.42, 3.52, 0.24], [0.06, 3.52, -0.82], 0.19);
+    }
+  },
+};
+
+// Two sounding rockets share one service tower.
+const twins = {
+  plan(kit) {
+    for (const x of [-0.74, 0.74]) kit.group({ at: [x, 0, -x] }, () => {
+      blown(kit, [[0.42, 0.14], [0.42, 2.38], [0.34, 2.96], [0, 3.81]], [0, 1, 2], { glass });
+      for (const side of [-1, 1]) draft(kit, [[side * 0.28, 1.16, -side * 0.28], [side * 0.6, 0.21, -side * 0.6], [0, 0.21, 0]]);
+    });
+  },
+  build(kit, level, busy) {
+    const height = 1.18 + level * 0.49;
+    kit.group({ turn: FRONT }, () => {
+      kit.box('boot', [3.82, 0.18, 1.84], [0, 0, 0]);
+      lattice(kit, 'metal', [0, 0.18, -0.42], 0.52, level + 1, 0.56);
+      kit.box('gantry', [2.24, 0.15, 0.45], [0, height - 0.58, -0.3]);
+      for (const x of [-1.05, 1.05]) {
+        kit.post('roof', [0.79, 0.18], [x, 0.18, 0], { sides: 8 });
+        kit.post('boot', [0.34, 0.32, 0.21], [x, 0.36, 0], { sides: 8 });
+        kit.post('hull', [0.44, height - 0.5, 0.38], [x, 0.54, 0], { sides: 12 });
+        kit.post('stripe', [0.41, 0.19], [x, height - 0.25, 0], { sides: 12 });
+        kit.spun('roof', [[0.38, 0], [0.31, 0.54], [0, 1.18]], [x, height, 0], { sides: 12 });
+        for (const side of [-1, 1]) kit.slab('roof', [[0, 0.1], [side * 0.75, 0.1], [side * 0.38, 1.1], [0, 1.1]], 0.12, [x, 0.24, 0.06], { tilt: -TURN });
+        if (level >= 2) porthole(kit, [x, height - 0.62, 0.38], 0.14, 0, busy);
+        if (level >= 4) kit.post('boot', [0.44, 0.25], [x, 1.26, 0], { sides: 12 });
+      }
+      if (busy) kit.smoke('smoke', [-0.8, 0.36, 0.47], { size: 0.24, height: 0.86, count: 5, speed: 0.13 });
+    });
+  },
+};
+
+// A station with a wheel to live in.
+const station = {
+  build(kit, level, busy) {
     kit.post('stone', [1.35, 0.14], [0, 0, 0], { sides: 12 });
     kit.spun('hull', [[0.95, 0], [0.74, 0.34], [0.74, 1.72]], [0, 0.14, 0], { sides: 12 });
     kit.post('glass', [0.755, 0.24], [0, 0.72, 0], { sides: 12, lit: busy });
@@ -349,7 +563,10 @@ const halls = [
         kit.bar('metal', spot(angle, 0.7, 1.5), spot(angle, 1.55, 1.5), 0.17);
         kit.bar('metal', spot(angle + 0.3, 1.72, 1.35), spot(angle + 0.3, 1.86), 0.09);
       }, 0.2);
-      for (let i = 0; i < 13; i++) kit.ball('glass', 0.085, spot(i * 0.22 - 0.54, 1.955, 1.53), { detail: 0, lit: busy });
+      for (let i = -5; i <= 5; i++) {
+        const angle = FRONT + i * TAU / 22;
+        kit.box('glass', [0.29, 0.13, 0.065], spot(angle, 1.94, 1.46), { turn: TURN - angle, lit: busy });
+      }
     }
     if (level >= 3) {
       kit.post('metal', [0.1, 0.7], [0, 2.22, 0], { sides: 7 });
@@ -370,47 +587,7 @@ const halls = [
       for (const angle of [0, 1.57]) kit.ball('light', 0.1, spot(angle, 1.72, 1.86), { detail: 0, glow: 1, blink: 0.3 });
     }
   },
-];
-/** How high the crane has to reach at each level. */
-const builtTo = [2, 2.7, 3.5, 4.4, 4.9];
-
-// ── The same three as a plan ─────────────────────────────────────────────────────────────────────
-
-/** What they are made of. By day it is as pale as the paper, because their lines are dark there. */
-const glass = 'film';
-
-/** Glass on a rim, with its ribs. */
-function dome(kit, at, size) {
-  const arc = Array.from({ length: 6 }, (_, i) => [Math.cos((i / 5) * TURN) * size, 0.26 + Math.sin((i / 5) * TURN) * size]);
-  kit.group({ at }, () => {
-    blown(kit, [[size + 0.1, 0.05], [size + 0.1, 0.26], ...arc], [0, 1, 4], { sides: 16, glass });
-    for (const turn of [-0.6, 0, 0.6]) draft(kit, arc.map(([out, y]) => spot(FRONT + turn, out, y)));
-  });
-}
-
-const plans = [
-  kit => {
-    dome(kit, [0, 0, 0], 1.5);
-    dome(kit, [-1.28, 0, 1.42], 0.82);
-    kit.group({ at: spot(FRONT, 1.42), turn: FRONT }, () => {
-      crate(kit, [0.86, 0.8, 0.62], [0, 0.05, 0.31], { glass });
-      patch(kit, [0.44, 0.56], [0, 0.1, 0.63]);
-    });
-  },
-  kit => {
-    draft(kit, loop(2, 0.1, 8));
-    kit.group({ at: [0.32, 0, 0.32] }, () => {
-      blown(kit, [[0.38, 0.3], [0.62, 0.62], [0.62, 1.7], [0.62, 2.75], [0.5, 2.95], [0.5, 3.75], [0.38, 4.35], [0.2, 4.9], [0, 5.4]], [1, 2, 3, 5], { sides: 14, glass });
-      circle(4, turn => kit.group({ turn }, () => draft(kit, [[0.62, 1.75, 0], [1.2, 0.95, 0], [1.2, 0.15, 0], [0.62, 0.62, 0]])));
-      kit.group({ turn: FRONT }, () => {
-        for (const y of [2.2, 3.35]) dot(kit, 0.17, [0, y, y > 3 ? 0.5 : 0.62]);
-      });
-    });
-    // The tower that it leans on.
-    const floors = [0.1, 1.05, 2, 2.95, 3.9];
-    draft(kit, ...[-1.5, -0.95].map(x => [[x, 0.1, 0.3], [x, 3.9, 0.3]]), floors.map((y, i) => [i % 2 ? -0.95 : -1.5, y, 0.3]), ...floors.slice(2).map(y => [[-1.5, y, 0.3], [-0.2, y, 0.3]]));
-  },
-  kit => {
+  plan(kit) {
     blown(kit, [[0.98, 0.05], [0.76, 0.42], [0.76, 1.95], [0.5, 2.26], [0, 2.36]], [0, 2], { sides: 14, glass });
     // The wheel.
     kit.ring(glass, [1.72, 0.44], [0, 1.4, 0], { sides: 22, clear: 0.5 });
@@ -429,7 +606,94 @@ const plans = [
     });
     kit.group({ at: spot(FRONT, 0.76), turn: FRONT }, () => patch(kit, [0.44, 0.66], [0, 0.1, 0.1]));
   },
-];
+};
+
+// A centrifuge tipped towards the sky. The cabins go on in opposite pairs.
+const axle = { at: [0, 2.08, 0], turn: FRONT, tilt: 1.19 };
+const centrifuge = {
+  plan(kit) {
+    kit.group(axle, () => {
+      kit.ring(glass, [1.75, 0.36], [0, 0, 0], { sides: 20, clear: 0.5 });
+      draft(kit, loop(1.94, 0, 20), loop(1.56, 0, 20), loop(0.42, 0, 10));
+      circle(6, a => draft(kit, [spot(a, 0.42), spot(a, 1.56)]));
+    });
+    for (const x of [-1, 1]) draft(kit, [[x, 0.08, -x], [0, 2.08, 0]]);
+  },
+  build(kit, level, busy) {
+    for (const x of [-1, 1]) {
+      kit.post('roof', [0.62, 0.26], [x, 0, -x], { sides: 8 });
+      kit.bar('metal', [x, 0.25, -x], [0, 2.08, 0], 0.28);
+      if (level >= 4) solar(kit, 2, [0.54, 1.14], [x, 0.5, -x], { turn: FRONT, tilt: 0.44 });
+    }
+    kit.group(axle, () => {
+      kit.post('roof', [0.48, 1.18], [0, -0.5, 0], { sides: 12 });
+      kit.post('hull', [0.37, 0.12], [0, 0.68, 0], { sides: 12 });
+      kit.post('glass', [0.25, 0.06], [0, 0.8, 0], { sides: 10, lit: busy });
+      kit.ring('hull', [1.75, 0.34], [0, 0, 0], { sides: 24 });
+      if (level >= 3) kit.ring('roof', [1.51, 0.14], [0, 0, 0], { sides: 24 });
+      circle(6, (a, i) => {
+        kit.bar('hull', spot(a, 0.32), spot(a, 1.7), 0.12);
+        if (i % 3 >= level) return;
+        kit.post('roof', [0.34, 0.58], spot(a, 1.75, -0.26), { sides: 8 });
+        kit.post('glass', [0.24, 0.08], spot(a, 1.75, 0.32), { sides: 8, lit: busy });
+      });
+      if (level >= 5) kit.ring('gold', [2.03, 0.1], [0, 0, 0], { sides: 24 });
+    });
+  },
+};
+
+// Aim away from the review tower and the crane, both on the right.
+const barrel = { at: [0, 2.12, 0], turn: FRONT - 1.12, tilt: 0.9 };
+const observatory = {
+  plan(kit) {
+    blown(kit, [[1.52, 0.1], [1.1, 0.48], [1.1, 1.26]], [0, 2], { glass });
+    kit.group(barrel, () => blown(kit, [[0.52, -1.14], [0.58, 0.44], [0.74, 0.65], [0.74, 2.06]], [0, 2, 3], { glass }));
+  },
+  build(kit, level, busy) {
+    kit.post('hull', [1.52, 0.44, 1.16], [0, 0, 0], { sides: 12 });
+    kit.post('glass', [1.16, 0.46], [0, 0.44, 0], { sides: 12, lit: busy });
+    kit.post('roof', [1.28, 0.38, 1.06], [0, 0.9, 0], { sides: 12 });
+    airlock(kit, spot(FRONT, 1.12), FRONT, busy);
+    kit.group({ turn: barrel.turn }, () => {
+      for (const x of [-0.72, 0.72]) {
+        kit.box('hull', [0.26, 0.98, 0.6], [x, 1.24, 0]);
+        kit.post('gold', [0.35, 0.48], [x - 0.24, 2.12, 0], { lean: -TURN, sides: 10 });
+      }
+    });
+    kit.group(barrel, () => {
+      const end = 0.96 + level * 0.36;
+      kit.post('hull', [0.56, 1.72], [0, -1.14, 0], { sides: 14 });
+      kit.post('roof', [0.6, 0.19], [0, -1.28, 0], { sides: 14 });
+      kit.post('hull', [0.72, end - 0.52], [0, 0.52, 0], { sides: 14 });
+      kit.post('roof', [0.76, 0.24], [0, end - 0.2, 0], { sides: 14 });
+      kit.post('boot', [0.62, 0.05], [0, end, 0], { sides: 14 });
+      kit.dome('planet', [0.47, 0.1], [0, end + 0.05, 0], { sides: 12, glow: 0.24 });
+      kit.ball('lamp', 0.086, [0.17, end + 0.12, -0.16], { detail: 0, glow: 0.8 });
+      if (level >= 3) {
+        kit.post('metal', [0.15, 1.42], [0, -0.47, -0.79], { sides: 8 });
+        kit.post('roof', [0.19, 0.24], [0, 0.91, -0.79], { sides: 8 });
+      }
+    });
+    if (level >= 4) for (const x of [-1, 1]) {
+      kit.post('metal', [0.11, 0.74], [1.4 * x, 0, -1.4 * x]);
+      dish(kit, level === 5 ? 0.66 : 0.45, { at: [1.4 * x, 0.74, -1.4 * x], turn: barrel.turn });
+    }
+  },
+};
+
+/** How high the crane has to reach at each level. */
+const builtTo = [2, 2.7, 3.5, 4.4, 4.9];
+
+function drawHall(kit, { level, busy, state }, design) {
+  if (state === 'planning') return solid(kit, design.plan);
+  kit.shade([5.4, 5.2], [0.2, 0.06, 0.2], 0.42);
+  design.build(kit, level, busy);
+  if (!busy) return;
+  // By night the lamps of the base have nearly the cyan of a review, so all other work is lit in blue.
+  const lamp = state === 'reviewing' ? 'light' : 'working';
+  kit.light(lamp, 4.6, [0.6, 1, 2.6], { strength: 0.6, day: 0 });
+  kit.light(lamp, 4.2, [2.7, 1, 0], { strength: 0.52, day: 0 });
+}
 
 // ── Who lives here ───────────────────────────────────────────────────────────────────────────────
 
@@ -462,13 +726,12 @@ const garyHead = (() => {
       if (i < rings.length - 1) corners.push(above[j], below[next], above[next]);
     }
   }
-  const read = key => ({ count: corners.length, getX: i => corners[i][key][0], getY: i => corners[i][key][1], getZ: i => corners[i][key][2] });
-  return { attributes: { position: read('position'), normal: read('normal') } };
+  return surface(corners);
 })();
 
 /** The face on Orbit's mission patch, looking along +z. The pivot is between his ears. */
 function gary(kit) {
-  kit.group({ scale: [1, 1, 0.88] }, () => kit.mesh('skin.0', garyHead));
+  kit.group({ scale: [1, 1, 0.88] }, () => kit.mesh('skin.0', garyHead, [0, 0, 0], { glow: 0.16 }));
   kit.cone('brow', [0.21, 0.35], [0, -0.41, 0.95], { sides: 4, turn: FRONT });
   // The smile follows the curve of the chin and disappears behind the tusks.
   const smile = x => [x, -0.69 + x * x, 0.8 - 0.22 * x * x];
@@ -479,12 +742,12 @@ function gary(kit) {
     kit.cone('skin.3', [0.15, 0.49], [side * 1.01, -0.08, 0.17], { sides: 6, lean: side * -0.58, tilt: -0.2, shade: 0.8 });
     kit.group({ at: [side * 0.44, -0.035, 0.83], turn: side * 0.36 }, () => {
       kit.ball('brow', [0.214, 0.21, 0.09], [0, 0, 0], { detail: 2, smooth: true });
-      kit.ball('ivory', [0.19, 0.19, 0.11], [0, 0, 0.035], { detail: 2, smooth: true });
+      kit.ball('ivory', [0.19, 0.19, 0.11], [0, 0, 0.035], { detail: 2, smooth: true, glow: 0.25 });
       kit.ball('monolith', [0.11, 0.115, 0.05], [-side * 0.05, 0, 0.135], { detail: 2, smooth: true });
       kit.ball('ivory', 0.031, [-side * 0.05 - 0.03, 0.043, 0.18], { smooth: true, glow: 0.8 });
     });
     kit.box('brow', [0.76, 0.235, 0.22], [side * 0.46, 0.17, 0.82], { round: 0.045, turn: side * 0.45, lean: side * 0.24 + 0.05, shade: 0.74 });
-    kit.spun('ivory', [[0.09, 0], [0.12, 0.04], [0.034, 0.36], [0, 0.4]], [side * 0.36, -0.71, 0.8], { sides: 9, lean: side * -0.32, tilt: 0.35 });
+    kit.spun('ivory', [[0.09, 0], [0.12, 0.04], [0.034, 0.36], [0, 0.4]], [side * 0.36, -0.71, 0.8], { sides: 9, lean: side * -0.32, tilt: 0.35, glow: 0.25 });
   }
 }
 
@@ -547,46 +810,98 @@ const satellites = [
   }),
 ];
 
+// Landing lights, seen from the cockpit. Keep the deck below the shadows of
+// the crew and the four projectors that draw a plan over it.
+const pads = [
+  // A compass rose and the apron that leads to the crew quarters.
+  kit => {
+    kit.post('metal', [2.8, 0.04, 2.74], [0, 0, 0], { sides: 24 });
+    kit.post('path', [2.05, 0.042, 1.99], [0, 0, 2.7], { sides: 18, shade: 0.91 });
+    kit.post('mark', [2.55, 0.044, 2.53], [0, 0, 0], { sides: 24 });
+    kit.post('path', [2.46, 0.048, 2.43], [0, 0, 0], { sides: 24 });
+    circle(12, (angle, i) => {
+      const turn = TURN - angle;
+      kit.box('light', [i % 3 ? 0.14 : 0.54, 0.05, 0.1], spot(angle, 2.63, 0.045), { turn, lit: true });
+      kit.box('mark', [i % 3 ? 0.07 : 0.18, 0.016, i % 3 ? 0.2 : 0.42], spot(angle, 2.24, 0.045), { turn });
+    });
+    for (let i = 0; i < 3; i++) for (const side of [-1, 1]) kit.box('mark', [0.52, 0.014, 0.12], [side * 0.22, 0.044, 3.5 + i * 0.38], { turn: side * -0.5 });
+  },
+  // A strip with piano keys at the threshold and a broken centre line.
+  kit => {
+    kit.box('soil', [4.1, 0.032, 7.3], [0, 0, 1.12]);
+    kit.box('track', [3.5, 0.038, 7.3], [0, 0, 1.12]);
+    for (const side of [-1, 1]) {
+      kit.box('rim', [0.09, 0.04, 7.3], [side * 1.66, 0, 1.12]);
+      for (let i = 0; i < 6; i++) kit.box('light', [0.16, 0.07, 0.34], [side * 1.9, 0, i * 1.32 - 2.18], { lit: true });
+      for (let i = 0; i < 4; i++) kit.box('hull', [0.16, 0.042, 0.68], [side * (0.42 + 0.3 * i), 0, 4.18]);
+    }
+    for (let i = 0; i < 3; i++) kit.box('hull', [0.12, 0.042, 0.47], [0, 0, 2.24 + 0.87 * i]);
+  },
+  // A cluster of pressure pads with a short, striped gangway.
+  kit => {
+    for (const side of [-1, 1]) {
+      kit.post('roof', [1.69, 0.024], [side * 1.35, 0, 0], { sides: 12 });
+      kit.post('path', [1.5, 0.03], [side * 1.35, 0, 0], { sides: 12 });
+      for (let i = -1; i <= 1; i++) kit.box('light', [0.14, 0.06, 0.47], [side * (2.93 - Math.abs(i) * 0.22), 0, i * 0.78], { turn: -side * i * 0.52, lit: true });
+    }
+    kit.box('metal', [1.76, 0.034, 3.3], [0, 0, 2.62]);
+    for (let i = 0; i < 6; i++) kit.box('path', [1.5, 0.04, 0.33], [0, 0, 2.14 + 0.38 * i]);
+    kit.post('rim', [2.1, 0.046], [0, 0, 0], { sides: 12 });
+  },
+  // A six-sided docking plate, with a clamp at every joint.
+  kit => {
+    kit.post('roof', [3.04, 0.036], [0, 0, 0]);
+    kit.post('stone', [2.75, 0.044], [0, 0, 0]);
+    circle(6, turn => kit.group({ turn }, () => {
+      kit.box('boot', [1.28, 0.07, 0.46], [0, 0, 2.46]);
+      kit.box('light', [0.92, 0.08, 0.14], [0, 0, 2.55], { lit: true });
+      kit.box('hull', [0.22, 0.05, 0.46], [0, 0, 1.92]);
+    }), TAU / 12);
+    for (const x of [-0.62, 0.62]) kit.box('track', [0.24, 0.022, 2.2], [x, 0, 3.41]);
+  },
+];
+
 const parts = {
   ground(kit, { wild }) {
-    kit.tile('soil', 0.36, -1, { grow: -0.42 });
-    kit.tile('soil', 0.3, -0.72, { grow: -0.2, shade: 1.1 });
-    kit.tile('rock', 0.2, -0.48, { grow: -0.02 });
-    kit.tile('ground', 0.32, -0.32, { grow: 0.14, round: 0.15 });
-    // Loose rock along the three sides that can be seen.
-    for (let side = 0; side < 3; side++) {
-      kit.group({ turn: -side * (Math.PI / 3) }, () => {
-        for (let i = 0; i < 3; i++) kit.ball('rock', [0.34, kit.random(0.16, 0.3), kit.random(0.3, 0.7)], [4.74, kit.random(-0.62, -0.4), kit.random(-2.4, 2.4)], { detail: 0, shade: kit.random(0.86, 1.04) });
-      });
-    }
-    for (let i = 0; i < 5; i++) {
-      const at = spot(kit.random(0, TAU), kit.random(1, 4.1));
-      kit.post('meadow', [kit.random(0.5, 1.3), 0.012 + i * 0.002], at, { sides: 9, turn: at[0] });
-    }
-    for (let i = 0; i < (wild ? 8 : 4); i++) crater(kit, spot(kit.random(0, TAU), kit.random(wild ? 0.6 : 3.2, 4), i * 0.002), kit.random(0.16, 0.56));
-    for (let i = 0; i < 9; i++) boulder(kit, spot(kit.random(0, TAU), kit.random(2.8, 4.6)), kit.random(0.05, 0.12));
-    if (wild) return;
-    // Two pads with their marks, and lights around the large one. The small one lies on top, so that its thin side faces away.
-    kit.post('path', [2.75, 0.04], [-0.75, 0, -0.75], { sides: 28 });
-    kit.post('path', [2.05, 0.045], [1.15, 0, 1.15], { sides: 24, shade: 0.97 });
-    kit.group({ at: [-0.75, 0.045, -0.75] }, () => {
-      kit.post('mark', [2.53, 0.006, 2.51], [0, 0, 0], { sides: 28 });
-      kit.post('path', [2.47, 0.011, 2.44], [0, 0, 0], { sides: 28 });
-      circle(12, angle => kit.box('mark', [0.05, 0.016, 0.22], spot(angle, 2.3), { turn: TURN - angle }));
-      circle(12, angle => kit.ball('light', 0.055, spot(angle, 2.68, 0.05), { detail: 0, lit: true }), TAU / 24);
+    const land = kit.pick(['ground', 'ground', 'rock', 'rim', 'stone']);
+    const depth = kit.pick([1, 1.4, 1.85]);
+    kit.tile('soil', depth - 0.6, -depth, { grow: -0.38 });
+    kit.tile('rock', 0.42, -0.66, { grow: -0.06 });
+    kit.tile('rim', 0.26, -0.34, { grow: 0.14, round: 0.1 });
+    kit.tile(land, 0.24, -0.24, { grow: 0.06, round: 0.16, shade: kit.random(0.88, 1.04) });
+    // Keep the high ground behind the buildings, clear of the crew and signs.
+    const angle = wild ? kit.random(0, TAU) : FRONT + kit.pick([-1, 1]) * kit.random(2.4, 2.8);
+    kit.group({ at: spot(angle, 4.05), turn: TURN - angle }, () => {
+      if (land === 'rock') {
+        // A broken stack of hexagonal basalt columns.
+        for (const [x, z, rise] of [[-0.96, 0, 0.5], [-0.32, 0.31, 1.4], [0.32, 0, 0.95], [0.96, 0.26, 0.44], [-0.34, -0.38, 0.62]]) {
+          kit.post('soil', [0.44, rise * kit.random(0.74, 1.24), 0.36], [x, 0, z], { shade: kit.random(1.12, 1.45) });
+        }
+      } else if (land === 'rim') {
+        kit.group({ scale: [1.72, 1, 0.66] }, () => kit.post('ice', [1, 0.018, 0.94], [0, 0, 0], { sides: 8 }));
+        for (const x of [-0.98, -0.25, 0.24, 0.86]) kit.cone('ice', [0.36, kit.random(0.55, 1.56)], [x, 0, kit.random(-0.22, 0.22)], { sides: 5, lean: -x * 0.48, glow: 0.22 });
+      } else if (land === 'stone') {
+        crater(kit, [-0.53, 0, 0], 0.7);
+        crater(kit, [0.6, 0, 0.16], 0.38);
+      } else {
+        boulder(kit, [0, 0, 0], kit.random(0.4, 0.88));
+        for (const x of [-1.2, -0.61, 0.52, 0.95]) boulder(kit, [x, 0, kit.random(-0.42, 0.42)], kit.random(0.14, 0.42));
+      }
     });
-    for (let i = 0; i < 7; i++) for (const side of [-0.17, 0.17]) kit.group({ at: [2.1 + i * 0.3, 0.05, 2.1 + i * 0.3], turn: FRONT }, () => kit.box('track', [0.13, 0.012, 0.24], [side, 0, 0]));
+    circle(wild ? 3 : 2, a => crater(kit, spot(a, kit.random(wild ? 3.5 : 4.1, 4.25)), kit.random(0.18, 0.46)), angle + 1.15);
+    for (let i = 0; i < 4; i++) boulder(kit, spot(kit.random(0, TAU), kit.random(wild ? 2.8 : 4, 4.6)), kit.random(0.06, 0.18));
+    if (!wild) kit.group({ at: [-0.8, 0, -0.8], turn: FRONT + kit.random(-0.38, 0.38) }, kit.pick(pads));
   },
 
   // A corridor to walk through without a suit.
   bridge(kit, { length }) {
     const [from, long] = [-0.75, length + 1.5];
-    kit.box('metal', [0.62, 0.07, long - 0.02], [0, 0.04, from + long / 2]);
-    for (let i = 0; i < 7; i++) kit.box('light', [0.24, 0.02, 0.1], [0, 0.11, from + ((i + 0.5) / 7) * long], { lit: true });
+    kit.box('boot', [0.62, 0.07, long - 0.02], [0, 0.04, from + long / 2]);
+    for (const x of [-0.32, 0.32]) kit.box('mark', [0.08, 0.06, long - 0.4], [x, 0.19, from + long / 2], { lit: 'pane' });
     for (let i = 1; i < 5; i++) kit.ring('hull', [0.44, 0.09], [0, 0.42, from + 0.15 + (i / 5) * (long - 0.3)], { tilt: TURN, sides: 10 });
     for (const z of [from, from + long - 0.3]) {
       kit.post('hull', [0.54, 0.3], [0, 0.42, z], { tilt: TURN, sides: 10 });
-      kit.post('roof.1', [0.55, 0.1], [0, 0.42, z + 0.1], { tilt: TURN, sides: 10 });
+      kit.post('solar', [0.55, 0.12], [0, 0.42, z + 0.09], { tilt: TURN, sides: 10 });
       kit.post('door', [0.36, 0.34], [0, 0.42, z - 0.02], { tilt: TURN, sides: 10 });
     }
     kit.post('pane', [0.42, long - 0.3], [0, 0.42, from + 0.15], { tilt: TURN, sides: 10, clear: 0.66 });
@@ -602,14 +917,17 @@ const parts = {
     circle(16, angle => kit.ball('light', 0.06, spot(angle, 2.44, 0.14), { detail: 0, lit: true }));
     kit.group({ at: [0, 0.1, 0], turn: FRONT }, () => {
       kit.spun('hull', [[2.1, 0], [2.26, 0.18], [2.14, 0.72], [1.72, 0.88]], [0, 0, 0], { sides: 24 });
-      kit.spun('stripe', [[2.25, 0], [2.2, 0.28]], [0, 0.26, 0], { sides: 24 });
+      kit.spun('stripe', [[2.26, 0], [2.2, 0.24]], [0, 0.28, 0], { sides: 24, glow: 0.22 });
+      kit.spun('boot', [[2.19, 0], [2.17, 0.08]], [0, 0.58, 0], { sides: 24 });
+      for (let i = -3; i <= 3; i++) kit.box('light', [0.22, 0.07, 0.06], spot(TURN + i * 0.26, 2.17, 0.585), { turn: -i * 0.26, lit: true });
       // His badge.
       kit.group({ at: spot(1.05, 2.15, 0.42), turn: TURN - 1.05, tilt: -0.2 }, () => {
         kit.post('gold', [0.4, 0.1], [0, 0, 0], { tilt: TURN, sides: 18 });
         kit.post('solar', [0.32, 0.1], [0, 0, 0.03], { tilt: TURN, sides: 18 });
         star(kit, [0, 0, 0.13], 0.25);
       });
-      kit.ring('hull', [1.56, 0.34], [0, 0.9, 0], { sides: 24 });
+      kit.ring('metal', [1.56, 0.34], [0, 0.9, 0], { sides: 24 });
+      kit.ring('hull', [1.56, 0.21], [0, 1.04, 0], { sides: 24 });
       kit.post('boot', [1.46, 0.04], [0, 0.9, 0], { sides: 24 });
       // Face the visor up towards the camera. Its dark lining keeps the solar
       // panels behind him from showing through the glass as he looks around.
@@ -620,7 +938,17 @@ const parts = {
           head.rotation.x = Math.sin(t * 0.61) * 0.04;
         });
         kit.ball('pane', 1.84, [0, 0, 0], { detail: 3, smooth: true, clear: 0.91 });
-        kit.ring('hull', [1.8, 0.14], [0, 0, 0], { sides: 48, tilt: TURN });
+        // A light inside the pressure seal, with the two radio housings outside.
+        kit.ring('hull', [1.82, 0.21], [0, 0, 0], { sides: 48, tilt: TURN, glow: 0.22 });
+        kit.ring('metal', [1.74, 0.08], [0, 0, 0.28], { sides: 48, tilt: TURN, lit: 'pane' });
+        for (const side of [-1, 1]) {
+          kit.group({ at: [side * 1.84, -0.12, 0], lean: -side * TURN }, () => {
+            kit.post('boot', [0.56, 0.19], [0, -0.08, 0], { sides: 16 });
+            kit.post('hull', [0.47, 0.32, 0.36], [0, 0.1, 0], { sides: 16 });
+            kit.post('stripe', [0.46, 0.09, 0.43], [0, 0.18, 0], { sides: 16 });
+            kit.post('light', [0.28, 0.04], [0, 0.42, 0], { sides: 12, lit: true });
+          });
+        }
         // Keep the reflections translucent so they cast no shadow on his forehead.
         const shine = { glow: 0.8, clear: 0.05 };
         const glint = angle => [1.51 * Math.cos(angle), 1.51 * Math.sin(angle), 1.07];
@@ -629,10 +957,13 @@ const parts = {
         for (let i = 0; i < 3; i++) kit.bar('pane', glint(5.4 + i * 0.1), glint(5.505 + i * 0.1), 0.05, { glow: 0.75, clear: 0.38 });
       });
       kit.moving({ at: [0, 2.3, 0], lean: 0.3, tilt: 0.06 }, way => {
-        way.ring('gold', [2.5, 0.07], [0, 0, 0], { sides: 44, glow: 0.4 });
-        way.group({ at: [2.5, 0, 0], lean: -0.5 }, () => {
-          way.ball('planet', 0.4, [0, 0, 0], { detail: 2 });
-          way.ring('gold', [0.62, 0.09], [0, 0, 0], { sides: 20 });
+        way.ring('gold', [2.72, 0.065], [0, 0, 0], { sides: 48, glow: 0.72 });
+        way.group({ at: [2.72, 0, 0], lean: -0.65, tilt: -0.4 }, () => {
+          way.ball('planet', 0.45, [0, 0, 0], { detail: 2, smooth: true, glow: 0.22 });
+          way.spun('pane', [[0.46, 0], [0.436, 0.1], [0.406, 0.18]], [0, 0.04, 0], { sides: 20, glow: 0.34 });
+          way.spun('solar', [[0.406, 0], [0.441, 0.08]], [0, -0.22, 0], { sides: 20 });
+          way.ring('gold', [0.68, 0.11], [0, 0, 0], { sides: 24, glow: 0.55 });
+          way.ring('ivory', [0.8, 0.04], [0, 0, 0], { sides: 24, glow: 0.62 });
         });
       }, (way, t) => {
         way.rotation.y = t * 0.16;
@@ -683,16 +1014,12 @@ const parts = {
     kit.light('planning', 3.4, [0, 0.3, 0], { strength: 0.35, day: 0 });
   },
 
-  hall(kit, { level, busy, state }) {
-    const kind = kit.pick([0, 1, 2]);
-    if (state === 'planning') return solid(kit, plans[kind]);
-    kit.shade([5.4, 5.2], [0.2, 0.06, 0.2], 0.42);
-    halls[kind](kit, level, busy);
-    if (!busy) return;
-    // By night the lamps of the base have nearly the cyan of a review, so all other work is lit in blue.
-    const lamp = state === 'reviewing' ? 'light' : 'working';
-    kit.light(lamp, 4.6, [0.6, 1, 2.6], { strength: 0.6, day: 0 });
-    kit.light(lamp, 4.2, [2.7, 1, 0], { strength: 0.52, day: 0 });
+  hall(kit, place) {
+    // The first draw still picks the run's original family. Pick the layout
+    // and bearing before looking at its state, so the blueprint survives a build.
+    const family = kit.pick([[garden, orchard, nursery], [rocket, shuttle, twins], [station, centrifuge, observatory]]);
+    const design = kit.pick(family);
+    kit.group({ turn: kit.random(-0.38, 0.38) }, () => drawHall(kit, place, design));
   },
 
   works(kit, { level }) {
@@ -885,10 +1212,11 @@ const parts = {
     kit.light('failed', 3.6, [1.9, 0.6, 1.9], { strength: 0.8, day: 0.08 });
   },
 
-  home(kit, { index, awake }) {
+  home(kit, { awake }) {
     kit.shade([1.7, 1.7], [0, 0.05, 0], 0.34);
     const glow = awake ? 'light' : false;
-    if (index % 3 === 0) {
+    const kind = kit.pick(['capsule', 'can', 'bubble']);
+    if (kind === 'capsule') {
       // A capsule that already made its trip.
       kit.post('boot', [0.62, 0.12, 0.68], [0, 0, 0], { sides: 12 });
       kit.post('crew', [0.68, 0.76, 0.27], [0, 0.12, 0], { sides: 12 });
@@ -896,7 +1224,7 @@ const parts = {
       kit.post('metal', [0.24, 0.14, 0.2], [0, 0.88, 0], { sides: 10 });
       kit.box('hull', [0.36, 0.42, 0.06], [0, 0.18, 0.55], { tilt: -0.5 });
       kit.box('glass', [0.24, 0.28, 0.04], [0, 0.25, 0.55], { tilt: -0.5, lit: glow });
-    } else if (index % 3 === 1) {
+    } else if (kind === 'can') {
       // A can on legs.
       for (const z of [-0.42, 0.34]) for (const x of [-0.3, 0.3]) kit.bar('metal', [x * 0.7, 0.4, z], [x * 1.4, 0, z], 0.07);
       kit.post('crew', [0.46, 1.05], [0, 0.58, -0.58], { tilt: TURN, sides: 12 });
@@ -1015,29 +1343,59 @@ const parts = {
 
 /** By day the base is a plate in a flight manual. By night it is out there. */
 export const agents = {
-  backdrop: () => `url("${new URL('../sky.webp', import.meta.url)}") 56% center / cover no-repeat`,
+  // Fade stray rocks at the top of the canvas into the sky above it.
+  backdrop: () => 'linear-gradient(var(--bg), transparent 13%)',
   night: { water: '#070b1c' },
+  // Each berth gets a complete craft, including the boosters and nose cone.
+  // Scale the tall ones back into the area the nameplate makes selectable.
+  scale: 1.08,
+  hall(kit, place) {
+    parts.hall(kit, { ...place, level: 5, state: place.state === 'queued' ? 'planning' : place.state });
+  },
   edge(kit) {
-    boulder(kit, [0, 0, 0], kit.random(.42, 1.15));
-    boulder(kit, [-1.4, .2, .37], .36);
+    // Fragments trailing a cratered asteroid.
+    kit.group({ scale: kit.random(.65, 1.24), tilt: -.24 }, () => {
+      kit.spun('rock', [[.7, -.74], [1.42, -.18], [1.26, .46], [.89, .72], [0, .72]], [0, 0, 0], { sides: 7 });
+      crater(kit, [-.16, .72, 0], .49);
+      for (const x of [1.38, 1.96, 2.4, 3.1]) boulder(kit, [x, kit.random(-.3, .42), kit.random(-.8, .8)], kit.random(.1, .44));
+    });
   },
   ground(kit, { centre }) {
-    kit.spun('boot', [[0, -1.5], [2.75, -1.5], [4.2, -.62], [4.2, -.2], [3.96, 0], [0, 0]], [0, 0, 0], { sides: 16 });
-    kit.post('metal', [4.12, .22], [0, -.26, 0], { sides: 16 });
-    kit.post('ground', [3.82, .1], [0, -.1, 0], { sides: 16 });
-    kit.ring('light', [3.42, .085], [0, .065, 0], { glow: .75, sides: 32 });
-    circle(12, a => kit.group({ turn: a }, () => {
-      kit.box('rim', [1.35, .35, .32], [0, -.33, 4.03]);
-      kit.box('light', [1.12, .08, .08], [0, -.19, 4.2], { glow: .94 });
+    kit.spun('boot', [[2.75, -1.5], [4.45, -.7], [4.45, -.21], [4.2, -.08]], [0, 0, 0], { sides: 24 });
+    kit.post('metal', [4.25, .21], [0, -.25, 0], { sides: 24 });
+    kit.post('ground', [3.98, .1], [0, -.1, 0], { sides: 24 });
+    kit.ring('light', [3.64, .075], [0, .04, 0], { glow: .75, sides: 36 });
+    circle(24, (turn, i) => kit.group({ turn }, () => {
+      kit.box('mark', [i % 3 ? .07 : .21, .015, i % 3 ? .22 : .43], [0, 0, 3.31]);
+      kit.box('hull', [1.06, .35, .54], [0, -.31, 4.23]);
+      if (i % 3) kit.box('light', [.85, .1, .07], [0, -.21, 4.5], { glow: .94 });
+      else kit.box('stripe', [.38, .4, .56], [0, -.32, 4.23]);
     }));
-    if (!centre) kit.group({ at: [3.4, .03, .55], turn: FRONT, scale: .92 }, rover);
+    if (centre) return;
+    kit.group({ at: [3.06, .03, -1.32], turn: TURN }, rover);
+    kit.group({ at: [-1.3, 0, -3.16], turn: FRONT, scale: 1.2 }, kit.pick(machines));
+  },
+  // A pressurised passage with a lit spine and two locking collars.
+  bridge(kit, { length }) {
+    kit.post('hull', [.64, length + 1.4], [0, .29, -.7], { tilt: TURN, sides: 12 });
+    kit.post('glass', [.66, length - .8], [0, .29, .4], { tilt: TURN, sides: 12 });
+    for (const x of [-.46, .46]) kit.box('light', [.09, .1, length], [x, .73, length / 2], { glow: .8 });
+    for (const z of [.3, length - .3]) {
+      kit.ring('boot', [.69, .21], [0, .29, z], { tilt: TURN, sides: 12 });
+      kit.ring('gold', [.78, .08], [0, .29, z], { tilt: TURN, sides: 12 });
+    }
+    for (let i = 1; i < 4; i++) kit.ring('hull', [.68, .12], [0, .29, length * i / 4], { tilt: TURN, sides: 12 });
   },
   landmark(kit) {
     parts.landmark(kit);
     kit.group({ turn: FRONT }, () => {
       for (const side of [-1, 1]) {
-        kit.bar('metal', [0, .52, 0], [side * 3.82, .84, 0], .18);
-        solar(kit, 3, [1.52, 2.12], [side * 2.94, .93, 0], { tilt: .65 });
+        // The arrays hinge on a boom behind the visor, clear of the airlocks.
+        kit.bar('hull', [0, .72, -.9], [side * 5.12, .72, -.9], .18);
+        kit.bar('gold', [side * 1.6, .82, -.9], [side * 3, .82, -.9], .23);
+        for (const z of [-1, 1]) {
+          solar(kit, 5, [.68, 1.24], [side * 3.97, .78 - z * .39, -.9 + z * .61], { tilt: .57 });
+        }
       }
     });
   },
@@ -1050,35 +1408,35 @@ export default color => {
     ? { planning: '#ffe7a3', film: '#111a35', working: '#4c9fff', failed: '#ff6078' }
     : { planning: '#b58a00', film: '#fbf7ec', working: '#3481f0', failed: '#f0566a' };
   return {
-    around: night ? 'space' : 'land',
+    around: night ? 'space' : 'grid',
     air: { day: 'none', night: 'sparks' },
     travel: 'air',
-    light: { from: [-0.6, 0.62, 0.5] },
-    look: night ? {} : { edges: { color: 'line', width: 1.1, strength: 0.6 } },
+    light: { from: [-0.52, 0.66, 0.6] },
+    look: night ? {} : { edges: { color: 'line', width: 1, strength: 0.48 } },
     day: {
-      ground: '#d3d6d4', meadow: '#dfe2df', soil: '#868a8c', rock: '#aeb3b3', stone: '#bcc1c0', path: '#eceade',
-      water: '#efe6d0', shallow: '#efe6d0', deep: '#dfd2b0',
-      roof: ['#1f5f7a', '#6b4f9c', '#2f8279', '#4d5b76'], accent: '#1f5f7a', door: '#1f5f7a', glass: '#3f7d93', metal: '#98a09b',
+      ground: '#d5d9d7', soil: '#5e7280', rock: '#96a8b0', stone: '#a3b5bc', path: '#f6efdd',
+      water: '#f6efdd', shallow: '#abc4cd', deep: '#e4d6b9', foam: '#fff8e6',
+      roof: ['#1f5f7a', '#6b4f9c', '#2f8279', '#4d5b76'], accent: '#1f5f7a', door: '#1f5f7a', glass: '#3f7d93', metal: '#738e9b',
       leaf: ['#5d8a4a', '#79a350', '#3f7a5f'], trunk: '#7a5a3f', flower: ['#e58a7a', '#ffffff', '#f0c04a'],
       skin: ['#6fae44', '#5f9a3f', '#86bb57', '#4f8436'], vest: '#ff7a2f',
       light: '#2f9fb8', smoke: '#f1eee4', sun: '#fffdf6', sky: '#ffffff', haze: '#efe6d0',
       // Of its own
-      line: '#2a2620', hull: '#fbf7ec', pane: '#a9d5de', rim: '#e7e9e6', crater: '#b3b8b8', ice: '#9fd3df', solar: '#1f4f7a', planet: '#2f6f9a',
-      stripe: '#d8480f', gold: '#dba63e', boot: '#4a463f', track: '#b0b4b2', mark: '#9fb6bc', monolith: '#1d1a17',
+      line: '#172b39', hull: '#fffaf0', pane: '#a9d5de', rim: '#ecebe2', crater: '#94a7af', ice: '#9fd3df', solar: '#1f4f7a', planet: '#2f6f9a',
+      stripe: '#d8480f', gold: '#dba63e', boot: '#26394b', track: '#8d9da3', mark: '#729ca9', monolith: '#1d1a17',
       garden: '#7f9d56', gantry: '#1f5f7a', rig: '#dba63e', lamp: '#ffffff', hair: '#6b4330', brow: '#2c4a2e', ivory: '#fff8e6',
       ...signs,
     },
     night: {
-      ground: '#4b5069', meadow: '#565c77', soil: '#1c2138', rock: '#3c4260', stone: '#464c69', path: '#333a57',
-      water: '#1d2150', shallow: '#26355a', deep: '#050812', foam: '#e8f0ff',
-      roof: ['#27518a', '#54439a', '#226a72', '#3a4a78'], accent: '#62d6e8', door: '#27518a', glass: '#111a35', metal: '#59658c',
-      leaf: ['#3f7a5a', '#5a8f5a', '#2f6a5f'], trunk: '#4a3f52', flower: ['#c0708a', '#a9b4dc', '#c79a5a'],
+      ground: '#485275', soil: '#161c39', rock: '#384361', stone: '#697ca1', path: '#2a3654',
+      water: '#182459', shallow: '#26355a', deep: '#030613', foam: '#e8f0ff',
+      roof: ['#235aaa', '#5d4db7', '#187c87', '#335788'], accent: '#62d6e8', door: '#27518a', glass: '#111a35', metal: '#819ac0',
+      leaf: ['#4eac80', '#88c568', '#379a91'], trunk: '#4a3f52', flower: ['#ed8399', '#c9c7f1', '#f2c778'],
       skin: ['#5f9a48', '#50863f', '#73a655', '#41703a'], crew: ['#b9463d', '#3274b0', '#bd8d26', '#7452ac', '#2c8767', '#bb648d'],
-      light: '#8be4fb', smoke: '#56628c', sun: '#d3dcff', sky: '#a5b3e8', haze: '#070b1c',
+      light: '#8be4fb', smoke: '#56628c', sun: '#f6f2ff', sky: '#9cb5f5', haze: '#070b1c',
       // Of its own
-      hull: '#98a4cf', pane: '#6fb4d6', rim: '#646b8a', crater: '#333955', ice: '#5fb6d8', solar: '#234a8f', planet: '#3f7fd0',
-      stripe: '#b8502a', gold: '#b08a4a', boot: '#20284a', track: '#323c60', mark: '#4a7a98', monolith: '#0a0d1a',
-      garden: '#355a48', gantry: '#33508a', rig: '#7a86b4', lamp: '#dff4ff', hair: '#5a3f3a', brow: '#1d3326', ivory: '#d9dcf0',
+      hull: '#c7d6f3', pane: '#74c7e9', rim: '#65739a', crater: '#242d50', ice: '#71d2ee', solar: '#2856ad', planet: '#3f7fd0',
+      stripe: '#ed6940', gold: '#e9b85b', boot: '#152044', track: '#253355', mark: '#6193bf', monolith: '#0a0d1a',
+      garden: '#355a48', gantry: '#4167a8', rig: '#95aad2', lamp: '#dff4ff', hair: '#5a3f3a', brow: '#1d3326', ivory: '#d9dcf0',
       ...signs,
     },
     parts,

@@ -3,6 +3,7 @@
 // renderers; any missing, incomplete or throwing slot falls back to stock HTML.
 
 import { paintedFunMode } from './fun-modes.js';
+import { loadingSceneHtml } from './loading-scene.js';
 
 var themeCompRegistry;
 var themeCompWarned;
@@ -222,24 +223,26 @@ export function mountSidebarHeadSlot(data = {}) {
 export function renderEmptyStateSlot(target, data = {}) {
   if (!target) return '';
   const stock = data?.message || 'Select a run';
+  const paintStock = () => {
+    if (data.loading) target.innerHTML = loadingSceneHtml('run', stock);
+    else target.textContent = stock;
+    return target.outerHTML || '';
+  };
   target.setAttribute?.('data-part', 'empty-state');
   const active = typeof paintedFunMode === 'function' ? paintedFunMode() : null;
   const fn = active ? themeCompMap().get(active)?.emptyState : null;
   if (!fn) {
-    target.textContent = stock;
-    return target.outerHTML || '';
+    return paintStock();
   }
   let node;
   try {
     node = fn({ themeId: active, ...data });
   } catch (error) {
     themeCompWarnOnce(active, 'emptyState', error?.message || String(error));
-    target.textContent = stock;
-    return target.outerHTML || '';
+    return paintStock();
   }
   if (node == null) {
-    target.textContent = stock;
-    return target.outerHTML || '';
+    return paintStock();
   }
   if (typeof node === 'object' && node.nodeType) {
     target.replaceChildren(node);

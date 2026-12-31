@@ -75,7 +75,7 @@ export function mountSettings(slot, { signal: pluginSignal, read, save, presets 
   }
 
   async function load() {
-    slot.innerHTML = '<p class="settings-hint" role="status">Loading file actions…</p>';
+    slot.innerHTML = '<p class="settings-hint is-waiting" role="status">Loading file actions…</p>';
     try {
       value = await read();
       if (signal.aborted) return;

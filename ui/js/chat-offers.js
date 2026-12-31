@@ -96,7 +96,7 @@ export function offerParts(offers, state, { pill }) {
     const label = offerLabel(offer, offer.ticks ? picked : undefined);
     const off = offer.ticks && !picked.length;
     const title = off ? 'Tick at least one first' : offer.send === offer.words ? '' : offer.send;
-    return `<orc-button class="chat-offer-send" variant="${variant}" size="compact" data-chat-action="offer" data-offer="${index}" data-focus-key="offer:${index}"${title ? ` title="${esc(title)}"` : ''}${off ? ' disabled' : ''}>${esc(label)}</orc-button>`;
+    return `<orc-button class="chat-offer-send" variant="${variant}" size="compact" data-chat-action="offer" data-offer="${index}" data-focus-key="offer:${index}"${title ? ` title="${esc(title)}"` : ''}${off || state.cloning ? ' disabled' : ''}>${esc(label)}</orc-button>`;
   }).join('');
   const close = closeButtonHtml(offers.length);
   const single = offers.length === 1;

@@ -423,7 +423,7 @@ export function mountAgentAccounts(host) {
           window.addEventListener('orc:account-sign-in', () => { if (status.textContent === RECONNECT_NOTE) say(''); }, { once: true });
         } else sayWaiting();
       } else {
-        say('Checking…');
+        // The Agents heading says Checking… beside this button, where a line here would push every card down.
         await loadAgentAccounts(true);
         say('');
         announce('Accounts checked');

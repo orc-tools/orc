@@ -2,7 +2,7 @@
 
 Each job of the practice benchmark is one a Swarm profile routes, so the
 setup that did best at it is worth routing there. An ordinary eval says one
-thing: which setup did the whole task best, which is the Coordinator's job.
+thing: which setup did the whole task best, the Implementer's job when set.
 
 A change is suggested only for a clear lead, or for the same quality at clearly
 less money. Nothing is applied here: the page saves what the user picks through
@@ -16,7 +16,7 @@ from . import eval_report
 
 # The benchmark job each role is judged by, and how the page names the role.
 ROLES = (("build", "implementation"), ("review", "review"), ("tests", "test"), ("design", "design"))
-ROLE_NAMES = {"lead": "Coordinator", "implementation": "Implementer", "review": "Review", "test": "Test", "design": "Design"}
+ROLE_NAMES = {"lead": "Orchestrator", "implementation": "Implementer", "review": "Reviewer", "test": "Test", "design": "Design"}
 CHEAPER = 0.85
 DID = {"score": "scored %s of 5", "build": "built %s rules right", "review": "found %s planted bugs",
        "tests": "caught %s broken copies", "design": "matched the design %s"}
@@ -100,8 +100,7 @@ def _price(item, than, benchmark):
 def suggest(row, key, role, routes):
     """One change to who does a profile's ``role``, or None when it stands."""
     route = routes.get(role)
-    # A job nobody is routed for is the Coordinator's.
-    used = route or routes.get("lead")
+    used = route or orchestrate_rules.lead_route(routes)
     scored, close = _scores(row, key), _close(row, key)
     if len(scored) < 2 or not any(score for _item, score in scored.values()):
         return None
@@ -139,7 +138,7 @@ def advise(row, presets):
         return []
     found = []
     for preset in presets:
-        routes = preset["routes"]
+        routes = {**preset["routes"], **orchestrate_rules.task_routes(preset)}
         builder = "implementation" if "implementation" in routes else "lead"
         jobs = [(key, builder if role == "implementation" else role) for key, role in ROLES] if row["benchmark"] else [("score", builder)]
         changes = [change for change in (suggest(row, key, role, routes) for key, role in jobs) if change]

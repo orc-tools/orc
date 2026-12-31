@@ -4,6 +4,7 @@ import http.client
 import os
 import platform
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -131,13 +132,34 @@ class Connector:
             except (OSError, tarfile.TarError, EOFError) as exc:
                 raise Error("Orc could not save the connector. Check disk space and permissions, then retry.") from exc
 
-    def launch(self, token):
+    @staticmethod
+    def metrics_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    @staticmethod
+    def connected(port):
+        # A direct loopback request. No proxies, credentials or redirects.
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            client.request("GET", "/ready")
+            return client.getresponse().status == 200
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            client.close()
+
+    def launch(self, token, *, metrics=None):
         # Registration can take time. Recheck locally before handing over
         # the token, without a download while the shutdown lock is held.
         try:
             if not self.ready(target()):
                 raise Error("The connector changed during setup. Retry the connection.")
-            return subprocess.Popen([self.path, "tunnel", "--no-autoupdate", "run"],
+            args = [self.path, "tunnel", "--no-autoupdate"]
+            if metrics is not None:
+                args.extend(["--metrics", f"127.0.0.1:{metrics}"])
+            return subprocess.Popen([*args, "run"],
                 env={"PATH": os.defpath, "TUNNEL_TOKEN": token}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as exc:

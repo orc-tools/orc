@@ -2,8 +2,8 @@
 // The town turns each of these its own way, so none of them has a front.
 import { butterfly, circle, drop, round, spot, strand, TAU, TURN } from './cast.js';
 
-/** The light that lies on top of everything here. */
-const cap = (kit, color, [wide, tall], [x, y, z]) => kit.dome(color, [wide * 0.62, tall * 0.42], [x, y + tall * 0.64, z], { sides: 10, detail: 2, smooth: true, shade: 1.24 });
+/** Match the twelve sides of the crown so the edge of the highlight stays smooth. */
+const cap = (kit, color, [wide, tall], [x, y, z]) => kit.dome(color, [wide * 0.38, tall * 0.11], [x, y + tall * 0.91, z], { sides: 12, detail: 2, smooth: true, shade: 1.52 });
 
 export function tree(kit, size, color = 'leaf', at = [0, 0, 0]) {
   kit.group({ at: [at[0], at[1] + 0.001, at[2]], scale: size, sway: 0.012 }, () => {
@@ -23,7 +23,7 @@ function poplar(kit, size) {
 
 /** A bush is half a ball. */
 function bush(kit, color, size, [x, , z]) {
-  kit.dome(color, [size, size * 0.92], [x, 0, z], { sides: 11, detail: 3, smooth: true });
+  kit.dome(color, [size, size * 0.92], [x, 0, z], { sides: 12, detail: 3, smooth: true });
   if (size > 0.32) cap(kit, color, [size, size * 0.92], [x, 0, z]);
 }
 
@@ -63,9 +63,12 @@ export const small = [
 export const large = [
   // A pond. The fish have all the time in the world.
   kit => {
-    kit.post('rim', [1.92, 0.07], [0, 0, 0], { sides: 26 });
-    kit.post('aqua', [1.74, 0.078], [0, 0, 0], { sides: 26 });
-    kit.post('sheen', [1.22, 0.084], [-0.16, 0, -0.16], { sides: 22 });
+    kit.post('rim', [1.92, 0.07], [0, 0, 0], { sides: 26, lit: '#307eac' });
+    kit.post('tint', [1.78, 0.078], [0, 0, 0], { sides: 26 });
+    kit.post('aqua', [1.48, 0.084], [-0.12, 0, -0.12], { sides: 26, shade: 1.32, lit: '#11658a' });
+    for (const [angle, arc] of [[1.5, 1.48], [4.1, 0.94]]) {
+      strand(kit, 'sheen', 6, t => spot(angle + arc * t, 1.57, 0.09), 0.06, { glow: 0.62 });
+    }
     for (const [angle, far, size] of [[0.4, 1.3, 0.28], [1.1, 1.42, 0.2], [3.5, 1.25, 0.26]]) {
       kit.post('leaf.0', [size, 0.02], spot(angle, far, 0.09), { sides: 9, shade: 1.15 });
       kit.ball('flower.0', [size * 0.4, size * 0.3, size * 0.4], spot(angle, far, 0.14), { detail: 0 });
@@ -83,13 +86,23 @@ export const large = [
     });
     for (const [angle, size] of [[2.3, 0.4], [2.7, 0.28], [5.4, 0.34]]) bush(kit, 'leaf', size, spot(angle, 1.9));
   },
+  // The fountain catches its own reflection in a bead of water.
+  kit => {
+    kit.post('rim', [1.9, 0.18], [0, 0, 0], { sides: 24 });
+    kit.post('tint', [1.72, 0.19], [0, 0, 0], { sides: 24 });
+    kit.post('aqua', [1.42, 0.2], [0, 0, 0], { sides: 24, lit: '#11658a' });
+    kit.spun('wall', [[0.6, 0.2], [0.24, 0.56], [0.18, 1.1], [0.95, 1.38], [0.96, 1.5]], [0, 0, 0], { sides: 16 });
+    kit.post('aqua', [0.88, 0.1], [0, 1.42, 0], { sides: 16 });
+    circle(6, angle => strand(kit, 'sheen', 6, t => spot(angle, 0.7 + t * 0.82, 1.52 + t - 2.32 * t * t), 0.09, { sides: 5 }));
+    drop(kit, [0, 2.02, 0], 0.54);
+  },
   // It turns whichever way the wind blows.
   kit => {
     kit.dome('ground', [1.6, 0.42], [0, -0.02, 0], { sides: 22, detail: 3, smooth: true });
     kit.post('rim', [0.36, 0.12], [0, 0.36, 0], { sides: 14 });
     kit.post('wall', [0.1, 3.7, 0.06], [0, 0.42, 0], { sides: 8 });
     kit.moving({ at: [0, 1.4, 0] }, rotor => {
-      for (const y of [0, 2.5]) rotor.post('aqua', [0.16, 0.12], [0, y, 0], { sides: 10 });
+      for (const y of [0, 2.5]) rotor.post('aqua', [0.16, 0.12], [0, y, 0], { sides: 10, lit: '#75e9ff' });
       circle(3, angle => {
         // Each blade bends out and twists on its way up.
         const blade = share => spot(angle + share * 1.3, 0.1 + Math.sin(share * Math.PI) ** 0.8 * 0.8, 0.06 + share * 2.5);
@@ -120,7 +133,7 @@ export const large = [
     const rib = (angle, up) => spot(angle, Math.cos(up) * 1.46, 0.14 + Math.sin(up) * 1.74);
     circle(6, angle => strand(kit, 'wall', 4, share => rib(angle, share * TURN), 0.06));
     kit.ring('wall', [Math.cos(0.6) * 1.46, 0.07], [0, 0.14 + Math.sin(0.6) * 1.74, 0], { sides: 12 });
-    kit.ball('gold', 0.12, [0, 1.92, 0], { smooth: true });
+    kit.ball('gold', 0.12, [0, 1.92, 0], { smooth: true, lit: true });
   },
   // Where the butterflies go.
   kit => {
@@ -128,6 +141,17 @@ export const large = [
     tulips(kit, 19, 1.5);
     butterfly(kit, 'aqua', 0.5, { at: [0.2, 1.25, 0.1], turn: 0.8 }, 0.9);
     bush(kit, 'leaf.0', 0.42, [-1.55, 0, -0.9]);
+  },
+  // A desktop daisy, big enough for the morning dew to rest on its petals.
+  kit => {
+    kit.dome('ground', [1.65, 0.32], [0, 0, 0], { sides: 16, detail: 3, smooth: true });
+    kit.bar('leaf.2', [0, 0.3, 0], [0, 1.6, 0], 0.18);
+    const color = kit.pick(['petal', 'page']);
+    circle(8, turn => kit.group({ turn }, () => {
+      kit.ball(color, [0.42, 0.22, 0.88], [0, 1.62, 0.98], { tilt: -0.2, smooth: true });
+    }));
+    kit.dome('gold', [0.64, 0.6], [0, 1.56, 0], { sides: 16, detail: 4, smooth: true });
+    drop(kit, [0.04, 2.02, 1.16], 0.23);
   },
   // A leaf, the morning after.
   kit => {

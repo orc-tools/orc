@@ -74,7 +74,7 @@ def agents():
                                  if hasattr(module, "tool_free_argv")))
 
 
-def ask(agent, model, prompt, pictures=(), *, timeout):
+def ask(agent, model, prompt, pictures=(), *, timeout, account=None):
     """One answer from ``agent``, with no tools and no saved session, or "" when
     it gave none. ``pictures`` holds image bytes, for an agent in SEES_PICTURES.
     Raises ValueError for a choice the agent cannot run, OSError when its CLI
@@ -83,7 +83,7 @@ def ask(agent, model, prompt, pictures=(), *, timeout):
         cwd = Path(folder, "empty")
         cwd.mkdir(mode=0o700)
         if agent in SEES_PICTURES:
-            argv, env = launch(agent, None, model)
+            argv, env = launch(agent, account, model)
             paths = []
             for number, body in enumerate(pictures, 1):
                 kind = (staged_images.image_type(body) or "image/jpeg").split("/")[1]
@@ -91,6 +91,8 @@ def ask(agent, model, prompt, pictures=(), *, timeout):
                 paths[-1].write_bytes(body)
             if paths:
                 prompt = with_pictures(agent, argv, prompt, paths)
+        elif account:
+            raise ValueError("This agent cannot choose an account for a tool-free turn.")
         elif agent in agents():
             module = harnesses.get(agent)
             argv, env = module.tool_free_argv(headless_session.agent_binary(agent), cwd, model), _environment()

@@ -384,9 +384,8 @@ def create_tab(path, workspace, cwd, label=None, command=None, env=None, enter=T
         def send(text):
             call(path, "pane.send_text", {"pane_id": pane_id, "text": text})
         try:
-            if not command.startswith(run_terminal.PASTE_START):
-                send(command + ("\r" if enter else ""))
-            elif not run_terminal.paste_in_tab(lambda: read_pane(path, pane_id, 5), send, command):
+            if not run_terminal.send_to_tab(lambda: shell_pid(path, pane_id), lambda: read_pane(path, pane_id, 5),
+                                            send, command, enter):
                 raise run_terminal.PasteRefused("the shell does not hold a paste", tab_id, pane_id)
         except HerdrError as error:
             raise CommandUnconfirmed(str(error), tab_id, pane_id) from error
@@ -610,6 +609,18 @@ def run_command(orc_dir, scope, cwd, command, label, env=None, workspace_label=N
     return create_tab(path, workspace, cwd, label=_short(label) or None, command=command, env=env, enter=enter)
 
 
+def process_info(path, pane_id):
+    return call(path, "pane.process_info", {"pane_id": pane_id}).get("process_info") or {}
+
+
+def shell_pid(path, pane_id):
+    """The pid of the pane's shell, or None while herdr cannot say."""
+    try:
+        return process_info(path, pane_id).get("shell_pid")
+    except HerdrError:
+        return None
+
+
 def read_pane(path, pane_id, lines):
     """The pane's recent output as plain text, wrapped lines joined."""
     read = call(path, "pane.read", {"pane_id": pane_id, "source": "recent_unwrapped", "lines": lines})
@@ -684,7 +695,7 @@ def busy(orc_dir, tab_id=None, workspace_id=None):
                  if (tab_id and p.get("tab_id") == tab_id)
                  or (workspace_id and p.get("workspace_id") == workspace_id)]
         for pane in panes:
-            info = call(path, "pane.process_info", {"pane_id": pane["pane_id"]}).get("process_info") or {}
+            info = process_info(path, pane["pane_id"])
             shell, foreground = info.get("shell_pid"), info.get("foreground_process_group_id")
             if not shell or foreground != shell:
                 return True

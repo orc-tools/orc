@@ -19,7 +19,7 @@ const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 8);
 // An uploaded icon is drawn to this square and saved as a PNG.
 const ICON_SIZE = 64;
 const ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-// The Presets glyph, for a preset with neither Planner nor Coordinator routed.
+// The Presets glyph, for a preset with neither Planner nor Orchestrator routed.
 const TREE = '<svg class="orch-preset-tree" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v6M5 16v-6h14v6"/><circle cx="12" cy="3" r="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg>';
 // Crescent moon for a sleeping preset whose required model/agent is unavailable here.
 const MOON = '<svg class="orch-sleep-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
@@ -165,14 +165,13 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
       : `<span class="orch-preset-number" aria-hidden="true">${index + 1}</span>`;
   };
 
-  // The Icon choices for the preset shown: its planner's agent (falling back
-  // to the coordinator's when Planner is unplugged), every agent the composer
+  // The Icon choices for the preset shown: its planning agent, every agent the composer
   // offers, and an uploaded image once there is one.
   let iconKey = null;
   function paintIcons(preset) {
     const chosen = savedIcon(preset.icon), defaultAgent = presetDefaultAgent(preset);
     const choices = [
-      { value: '', label: defaultAgent ? `Planner's agent (${agentName(defaultAgent)})` : "Planner's agent", text: "Planner's agent",
+      { value: '', label: defaultAgent ? `Automatic (${agentName(defaultAgent)})` : 'Automatic', text: 'Automatic',
         picture: defaultAgent ? iconHtml({ agent: defaultAgent }) : TREE },
       ...ncAgentOptions().map(([agent, label]) => ({ value: `agent:${agent}`, label, picture: iconHtml({ agent }) })),
       ...chosen?.image ? [{ value: 'image', label: 'Uploaded image', picture: iconHtml(chosen) }] : [],
@@ -265,7 +264,7 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     part('hint').hidden = true;
     const full = presets.length >= max;
     part('add').disabled = full || Boolean(draft);
-    part('add').title = full ? `Swarm keeps up to ${max} profiles` : 'Starts as a copy of the profile shown';
+    part('add').title = full ? `Swarm keeps up to ${max} profiles` : 'Copy only the Orchestrator and Implementer';
     paintSync();
   }
 
@@ -606,7 +605,9 @@ export function mountPresets(slot, { signal, saved, saveRules, changed, shown, s
     if (saved.presets.length >= max || draft) return;
     const from = current();
     if (!from) return;
-    draft = { id: newId(), name: freshName(saved.presets), routes: structuredClone(from.routes) };
+    const { lead = from.routes.planner, implementation } = from.routes;
+    const routes = { ...lead && { lead }, ...implementation && { implementation } };
+    draft = { id: newId(), name: freshName(saved.presets), routes };
     setStatus('');
     rename(draft.id);
   }

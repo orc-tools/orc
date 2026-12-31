@@ -68,8 +68,8 @@ export const special = {ci: 'Recover failing CI', main: 'Check my merges', revie
 export const templates = {blank: 'Custom instructions', webhook: 'Run webhook', prep: '1:1 prep', meeting: 'Meeting notes', goals: 'Goal evidence',
   release: 'Codex releases', linear: 'Linear updates', remind: 'Reminder', models: 'New models', watch: 'Watch a pull request', ...special};
 // What a notification's button can do, and how long Reminds me later waits.
-export const DOES = {result: 'Opens this result', link: 'Opens a link', run: 'Starts an Orc run', compose: 'Fills in a prompt', automation: 'Runs an automation',
-  on: 'Turns automations on for today', header: 'Sets a Slack header',   later: 'Reminds me later', copy: 'Copies the text'};
+export const DOES = {result: 'Opens this result', link: 'Opens a link', terminal: 'Opens a terminal with a command', run: 'Starts an Orc run', compose: 'Fills in a prompt', automation: 'Runs an automation',
+  on: 'Turns automations on for today', header: 'Sets a Slack header', later: 'Reminds me later', copy: 'Copies the text'};
 // The line a Set header button writes until somebody changes it, and the hours of a working day.
 export const HEADER_LINE = '{me} {from} - {to} {zone}', DAY = {from: '09:00', to: '18:00'};
 // Which messages of a channel and which issues of a team a Collect block reads.
@@ -182,7 +182,7 @@ export const relative = at => {
   return minutes < 1 ? 'Just now' : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : dateText(at);
 };
 export const scope = (rule, data) => {
-  if (rule.campaignName) return rule.campaignName + ' project';
+  if (rule.campaignName) return rule.campaignName + ' vault';
   const first = rule.actions[0];
   if (first.type === 'webhook') return 'Webhook · ' + (rule.trigger.repos.join(', ') || 'All repositories');
   if (first.vault) return (data.vaults[first.vault] || first.vault) + ' vault';

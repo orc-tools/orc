@@ -1,5 +1,6 @@
 import { LINEAR_MARK_SVG, SLACK_MARK_SVG } from '/js/agent-marks.js';
 import { $, announce, esc } from '/js/core.js';
+import { loadingSceneHtml } from '/js/loading-scene.js';
 import { showToast, toast } from '/js/toast.js';
 import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
 import { cachedConfigData, fetchConfigData } from '/js/config-data.js';
@@ -12,9 +13,11 @@ import {
 } from './board-lists.js';
 import { approveReason, foldSections, groupLabel, ownReason, reviewReason, reviewedReason, rowUnits, shortNames } from './board-rows.js';
 import { ARCHIVED_TAB, archiveEntry, archivedEntry, archivedRows, prKey, withPending } from './archive.js';
+import { checkCount, checkGroups } from './pr-checks.js';
 import { mountBoardSetup, slackBlocked } from './board-setup.js';
 import { mountReviewSettings, reviewSettingsHtml } from './review-settings.js';
 import { bindDragReorder, bindLongPress, openListEditor } from './list-editor.js';
+import { prImageUrl } from '/js/pr-images.js';
 import { hideContextMenu, placeContextMenu, bindContextMenu } from '/js/context-menu.js';
 import {
   ADVANCED_FIELDS, MENU_GROUPS, activeCount, chips, emptyFilters, hasTag, listsReviewRequests, matchesFilters, matchesRunFilters, menuOptions,
@@ -34,11 +37,10 @@ const REVIEWING_POLL_MS = 15000;
 const DAY_MS = 86400000;
 const TEAM_KEY = 'orc.prManager.team';
 const TAB_KEY = 'orc.prManager.tab';
-const PASSED_CHECKS_SHOWN = 6;
 // The description and conversation are GitHub-rendered HTML written by anyone
 // who can comment, so they get no scripts, no connections and no plugins.
 // Images and video stay because PR descriptions are mostly screenshots.
-const DESCRIPTION_CSP = "default-src 'none'; img-src https: data:; media-src https:; style-src 'unsafe-inline'";
+const DESCRIPTION_CSP = `default-src 'none'; img-src https: data: ${location.origin}; media-src https:; style-src 'unsafe-inline'`;
 const DESCRIPTION_SANDBOX = 'allow-same-origin allow-popups allow-popups-to-escape-sandbox';
 const FRAME_TOKENS = ['--text', '--heading', '--muted-strong', '--accent', '--accent-text', '--border', '--code', '--panel', '--bg', '--chip',
   '--green', '--green-text', '--red', '--red-text', '--yellow', '--yellow-text', '--purple', '--purple-text'];
@@ -127,13 +129,6 @@ const REVIEW_STATES = {
   APPROVED: ['Approved', 'ok'], CHANGES_REQUESTED: ['Changes requested', 'fail'], COMMENTED: ['Commented', 'neutral'],
   DISMISSED: ['Dismissed', 'neutral'], PENDING: ['Pending', 'neutral'],
 };
-const CHECK_STATES = {
-  SUCCESS: ['Passed', 'ok'], FAILURE: ['Failed', 'fail'], ERROR: ['Failed', 'fail'], TIMED_OUT: ['Timed out', 'fail'],
-  STARTUP_FAILURE: ['Failed', 'fail'], CANCELLED: ['Cancelled', 'fail'], ACTION_REQUIRED: ['Action required', 'warn'], STALE: ['Stale', 'warn'],
-  SKIPPED: ['Skipped', 'neutral'], NEUTRAL: ['Neutral', 'neutral'],
-  PENDING: ['Running', 'active'], IN_PROGRESS: ['Running', 'active'], QUEUED: ['Queued', 'active'], EXPECTED: ['Expected', 'active'],
-};
-const CHECK_ORDER = { fail: 0, warn: 1, active: 2, neutral: 3, ok: 4 };
 const DECISIVE_REVIEWS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 
 let active = false;
@@ -915,13 +910,15 @@ function editList(id) {
   });
 }
 
-function headingHtml() {
+const LOADING_TEXT = 'Loading pull requests…';
+
+function headingHtml(status = LOADING_TEXT) {
   return `<div class="prs-heading">${shaped('blob', icon('pr'), 'prs-crest')}<div><h2 id="pr-manager-title" tabindex="-1">Pull requests</h2>
-      <p class="prs-note"><span id="prs-status" role="status">Loading pull requests…</span><span id="prs-status-more"></span></p></div></div>`;
+      <p class="prs-note"><span id="prs-status" role="status">${status}</span><span id="prs-status-more"></span></p></div></div>`;
 }
 
 function loadingShell() {
-  return `<div class="prs-wrap"><header class="prs-header">${headingHtml()}</header></div>`;
+  return `<div class="prs-wrap"><header class="prs-header">${headingHtml('')}</header>${loadingSceneHtml('pull-requests', LOADING_TEXT)}</div>`;
 }
 
 function dashboardShell() {
@@ -1449,7 +1446,7 @@ const slackStale = () => slackOn() && !!snapshot?.fetchedAt && staleSince(snapsh
 // One line for both sources. The one that fell behind is named.
 function statusText() {
   if (loadError) return 'Could not load pull requests. What you see is from the last update.';
-  if (!snapshot || (snapshot.refreshing && !snapshot.fetchedAt)) return 'Loading pull requests…';
+  if (!snapshot || (snapshot.refreshing && !snapshot.fetchedAt)) return LOADING_TEXT;
   if (refreshing()) return 'Refreshing…';
   if (!snapshot.fetchedAt) return 'Not loaded yet.';
   return staleSince(githubReadAt()) ? `GitHub last read ${sinceText(githubReadAt())}` : `Up to date ${sinceText(githubReadAt())}`;
@@ -2017,8 +2014,9 @@ function renderDashboard() {
   const empty = (id, searchText, quiet) => (hidden(id) ? filteredEmpty(hidden(id), labels[id])
     : searching ? emptyHtml(searchText, '', 'search') : quiet);
   // A line you wrote shows even over an empty list; Orc's own lines only over rows.
-  const fill = (id, parts, emptied, orcLine = '', foot = '') => {
+  const fill = (id, parts, quiet, orcLine = '', foot = '') => {
     if (!byId.has(id)) return;
+    const emptied = loading ? loadingSceneHtml('pull-requests', 'Reading GitHub for the first time…') : quiet;
     const entry = byId.get(id);
     const line = descriptionHtml(entry, orcLine);
     const yours = typeof entry.description === 'string' ? line : '';
@@ -2027,19 +2025,19 @@ function renderDashboard() {
   for (const entry of entries) count(entry.id, labels[entry.id], lists.counts[entry.id]);
 
   fill('now', nowParts(lists),
-    loading ? '' : empty('now', 'Nothing that needs you matches your search.',
+    empty('now', 'Nothing that needs you matches your search.',
       emptyHtml('Nothing needs you right now.', ' No merges, conflicts, new feedback, runs to open, re-reviews, reviews you owe, quiet reviews to chase or review posts to pick up.', 'clear')));
 
   const days = snapshot.slack?.lookbackDays;
   const checked = ` Checked ${channelNames()}${days ? ` for the last ${plural(days, 'day')}` : ''}`;
   const slack = slackOn();
   fill('stale', flatParts(lists.stale, staleRow),
-    loading ? '' : empty('stale', 'No stale Slack posts match your search.',
+    empty('stale', 'No stale Slack posts match your search.',
       emptyHtml('No stale review posts.', `${checked}: every post from 4+ days ago has a 👀 or ✅.`, 'clear')),
     `Posted in ${channelNames()} 4+ days ago with no 👀 or ✅ yet, oldest first. Every team, yours included.`);
 
   fill('team-reviews', teamParts(lists.team),
-    loading ? '' : !team ? emptyHtml('Pick your team to list its review requests here.', '', 'watch')
+    !team ? emptyHtml('Pick your team to list its review requests here.', '', 'watch')
       : empty('team-reviews', `No ${esc(team)} review requests match your search.`, emptyHtml(`No open ${esc(team)} review requests.`, `${checked}.`, 'watch')),
     `Posted in ${channelNames()}. Oldest first in each group.`);
 
@@ -2049,7 +2047,7 @@ function renderDashboard() {
   fill('waiting', [yourReviewsPart('waiting', yours),
     part(requested, reviewRow, 'requested from you', { id: 'prs-group-requested', shape: 'bubble', title: 'Requested from you' }),
     part(open, reviewRow, 'open to all', { id: 'prs-group-queue', shape: 'ticket', title: 'Open to all', hint: `Tagged All in ${channelNames()} and not picked up yet, oldest first.` })],
-    loading ? '' : empty('waiting', 'No waiting pull requests match your search.',
+    empty('waiting', 'No waiting pull requests match your search.',
       emptyHtml('Nothing waiting for a reviewer.', slack ? `${checked} and your GitHub review requests.` : ' Checked your GitHub review requests.', 'watch')));
 
   const { needs, rest: others } = groupReviews(lists.reviewed, reviewOf, reviewedStatus);
@@ -2062,7 +2060,7 @@ function renderDashboard() {
 
   for (const [id, rows] of Object.entries(lists.custom)) {
     fill(id, customParts(byId.get(id), rows),
-      loading ? '' : empty(id, `Nothing in ${labels[id]} matches your search.`,
+      empty(id, `Nothing in ${labels[id]} matches your search.`,
         emptyHtml('Nothing matches this list right now.', ' Right-click its tab to edit its filters.', 'clear')),
       '', loading ? '' : draftsNoteHtml(byId.get(id), lists.drafts[id]));
   }
@@ -2307,8 +2305,18 @@ summary { cursor: var(--orc-cursor-pointer, pointer); }
 ul.contains-task-list { list-style: none; padding-left: 4px; }`;
 }
 
+// GitHub's HTML with each picture only a signed-in session can load read
+// through Orc. The parsed document is inert: nothing in it loads or runs.
+function withPrImages(bodyHtml, prUrl) {
+  const doc = new DOMParser().parseFromString(bodyHtml, 'text/html');
+  for (const image of doc.querySelectorAll('img[src]')) {
+    image.setAttribute('src', prImageUrl(image.getAttribute('src'), prUrl, '/api/prs/asset'));
+  }
+  return doc.body.innerHTML;
+}
+
 function frameDoc(bodyHtml, css = '') {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${DESCRIPTION_CSP}"><base target="_blank"><style>${themeCss()}${css}</style></head><body>${bodyHtml}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${DESCRIPTION_CSP}"><base target="_blank"><style>${themeCss()}${css}</style></head><body>${withPrImages(bodyHtml, detail?.url)}</body></html>`;
 }
 
 // Same-origin without scripts lets this parent measure the document; a
@@ -2571,42 +2579,37 @@ function reviewersHtml(pr) {
   return rows.length ? `<ul class="prs-list">${rows.join('')}</ul>` : emptyHtml('No reviewers yet.');
 }
 
-function checkRows(pr) {
-  return (pr.checks || []).map(check => {
-    const state = String(check.state || '').toUpperCase();
-    const [text, tone] = CHECK_STATES[state] || [state ? state[0] + state.slice(1).toLowerCase().replace(/_/g, ' ') : 'Unknown', 'neutral'];
-    return { ...check, text, tone };
-  }).sort((a, b) => CHECK_ORDER[a.tone] - CHECK_ORDER[b.tone]);
-}
-
 function checkItem(check) {
   const href = safeWebUrl(check.url);
   const name = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(check.name)}</a>` : `<span>${esc(check.name)}</span>`;
-  return `<li>${pill(esc(check.text), check.tone)} ${name}</li>`;
+  const times = check.count > 1 ? ` <span class="prs-check-times">×${check.count}</span>` : '';
+  return `<li data-tone="${check.tone}">${icon(check.tone)}<span class="prs-check-name">${name}${times}</span> <span class="prs-check-state">${esc(check.text)}</span></li>`;
+}
+
+function checkFold(rows, tone, word) {
+  if (!rows.length) return '';
+  return `<orc-accordion class="prs-check-fold" data-tone="${tone}"><span slot="summary">${icon(tone)}${checkCount(rows)} ${word}</span><ul class="prs-list prs-checks">${rows.map(checkItem).join('')}</ul></orc-accordion>`;
 }
 
 function checksHtml(pr) {
-  const checks = checkRows(pr);
-  if (!checks.length) return emptyHtml('No checks reported.');
-  const passed = checks.filter(check => check.tone === 'ok');
-  const rest = checks.filter(check => check.tone !== 'ok');
-  if (passed.length <= PASSED_CHECKS_SHOWN || !rest.length) return `<ul class="prs-list">${checks.map(checkItem).join('')}</ul>`;
-  return `<ul class="prs-list">${rest.map(checkItem).join('')}</ul>
-    <orc-accordion class="prs-more" label="Show ${plural(passed.length, 'passed check')}"><ul class="prs-list">${passed.map(checkItem).join('')}</ul></orc-accordion>`;
+  const { open, passed, skipped } = checkGroups(pr.checks);
+  if (!open.length && !passed.length && !skipped.length) return emptyHtml('No checks reported.');
+  return `${open.length ? `<ul class="prs-list prs-checks">${open.map(checkItem).join('')}</ul>` : ''}${checkFold(passed, 'ok', 'passed')}${checkFold(skipped, 'neutral', 'skipped')}`;
 }
 
 function checksSummary(pr) {
-  const checks = checkRows(pr);
-  if (!checks.length) return ['neutral', 'No checks reported'];
-  const count = tone => checks.filter(check => check.tone === tone).length;
+  const groups = checkGroups(pr.checks);
+  const count = tone => groups.open.filter(check => check.tone === tone).length;
   const failed = count('fail');
   const running = count('active');
-  const passed = count('ok');
+  const passed = checkCount(groups.passed);
+  const skipped = checkCount(groups.skipped);
+  if (!groups.open.length && !passed && !skipped) return ['neutral', 'No checks reported'];
   const parts = [failed && `${failed} failing`, count('warn') && `${count('warn')} need action`, running && `${running} running`, passed && `${passed} passed`].filter(Boolean);
   const tone = failed ? 'fail' : count('warn') ? 'warn' : running ? 'active' : passed ? 'ok' : 'neutral';
   if (pr.checkStatus === 'failure' && !failed) return ['fail', ['GitHub reports a failure', ...parts].join(', ')];
-  if (tone === 'ok' && passed === checks.length) return ['ok', passed === 1 ? 'Passed' : `All ${passed} passed`];
-  return [tone, parts.join(', ') || plural(checks.length, 'check')];
+  if (tone === 'ok' && !groups.open.length && !skipped) return ['ok', passed === 1 ? 'Passed' : `All ${passed} passed`];
+  return [tone, parts.join(', ') || (skipped ? `${skipped} skipped` : plural(groups.open.length, 'check'))];
 }
 
 function reviewsSummary(pr) {
@@ -2774,7 +2777,7 @@ function parseDetailPath(segments) {
 async function loadDetail() {
   const target = parseDetailPath(detailPath.split('/').slice(1));
   if (!target) return renderDetailError('Pull request not found.', false);
-  $('prs-detail-body').innerHTML = '<p class="prs-note" role="status">Loading pull request…</p>';
+  $('prs-detail-body').innerHTML = '<p class="prs-note is-waiting" role="status">Loading pull request…</p>';
   const controller = new AbortController();
   request = controller;
   try {
@@ -3088,7 +3091,7 @@ function wireReviewDialog(dialog) {
 
 async function loadReviewDialog(setup) {
   const body = setup.dialog.querySelector('.prs-review-body');
-  body.innerHTML = '<p class="prs-note" role="status">Loading pull request…</p>';
+  body.innerHTML = '<p class="prs-note is-waiting" role="status">Loading pull request…</p>';
   try {
     const response = await fetch(`/api/prs/pr?url=${encodeURIComponent(setup.url)}`, { cache: 'no-store' });
     const data = await response.json().catch(() => ({}));

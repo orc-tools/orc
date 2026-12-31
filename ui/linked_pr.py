@@ -249,4 +249,4 @@ def cli_delivery_supported(meta):
     return (meta.get("lifecycleVersion") == 4 and len(meta.get("prUrls") or []) <= 1
             and meta.get("delivery") is None and len(meta.get("repositories") or []) <= 1
             and meta.get("route") not in {"orchestration-worker", "local-review",
-                                          "meeting-prep", "evals", "planning-session"})
+                                          "meeting-prep", "evals", "planning-session", "project-chat"})

@@ -38,6 +38,7 @@ import slack_search
 from slack_read import permalink
 import zerohands_review
 from run_pull_request import (
+    ASSET_HEADERS as ASSET_HEADERS,
     LINEAR_LINK_RE,
     LINEAR_REF_RE,
     PR_LINK_RE,
@@ -339,7 +340,7 @@ DETAIL_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
       commitCount: commits { totalCount }
       checkRollup: commits(last: 1) { nodes { commit { statusCheckRollup { state
         contexts(first: 100) { nodes { __typename
-          ... on CheckRun { name conclusion status detailsUrl }
+          ... on CheckRun { name conclusion status detailsUrl checkSuite { workflowRun { workflow { name } } } }
           ... on StatusContext { context state targetUrl } } } } } } }
       %s
     }
@@ -374,6 +375,18 @@ REQUEST_REVIEW_MUTATION = """mutation($id: ID!, $user: ID!) {
   requestReviews(input: {pullRequestId: $id, userIds: [$user], union: true}) {
     pullRequest { id }
   }
+}"""
+REVIEW_LABEL_QUERY = """query($owner: String!, $name: String!, $number: Int!, $label: String!) {
+  repository(owner: $owner, name: $name) {
+    label(name: $label) { id name }
+    pullRequest(number: $number) {
+      id url state isDraft viewerDidAuthor headRefOid
+      labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+    }
+  }
+}"""
+ADD_REVIEW_LABEL = """mutation($id: ID!, $label: ID!) {
+  addLabelsToLabelable(input: {labelableId: $id, labelIds: [$label]}) { labelable { ... on PullRequest { id } } }
 }"""
 # How long a merge waits, look by look, for GitHub to say whether a pull
 # request it just pointed at another branch can merge there.
@@ -1733,6 +1746,10 @@ def resolve_tickets(records, fallback_workspace=None):
     for record in records:
         body = record.pop("body", "")
         record["ticket"] = ticket_for(body, record["headRef"], record["title"], workspace)
+        # Keep the first ticket for display, but never choose an audience from
+        # the order of links to different Linear teams.
+        if len({m[2].split('-')[0].upper() for m in LINEAR_LINK_RE.finditer(body)}) > 1:
+            record["multipleTicketTeams"] = True
         links = [key_for_url(url) for url in body_pull_links(body, record["url"])]
         if links:
             record["bodyLinks"] = links
@@ -2728,11 +2745,14 @@ def detect_team(posts, authors, viewer):
 
 
 def viewer_team(opts, posts, authors, viewer):
-    """Your team: the one you typed yourself into, else the tag you post under."""
+    """Your team and where the suggestion came from."""
     low = (viewer or "").lower()
     typed = next((team["name"] for team in opts.get("teams") or []
                   if low and low in {login.lower() for login in team["members"]}), None)
-    return typed or detect_team(posts, authors, viewer)
+    if typed:
+        return typed, f"Your team in Pull requests settings is {typed}."
+    detected = detect_team(posts, authors, viewer)
+    return detected, f"Your PRs are most often tagged {detected} in Slack." if detected else None
 
 
 def ask_buttons(opts, posts, team):
@@ -2882,7 +2902,7 @@ def assemble(state, opts, refreshing, now=None, approved=()):
         "github": {k: state["github"].get(k) for k in ("ok", "error", "fetchedAt")},
         "slack": {**slack_metadata(state, opts),
                   # What the settings start from: your buttons, or Orc's own.
-                  "asks": ask_buttons(opts, posts, viewer_team(opts, posts, authors, viewer)),
+                  "asks": ask_buttons(opts, posts, viewer_team(opts, posts, authors, viewer)[0]),
                   "ownAsks": bool(opts.get("slackAsks"))},
         "team": {"detected": detect_team(posts, authors, viewer),
                  "tags": sorted({link["tag"] for post in posts for link in post["links"] if link["tag"]}),
@@ -3315,7 +3335,7 @@ class Manager:
 
     def vault_summary(self):
         """What the Pull requests screen last fetched, assembled as the screen
-        would show it, for a widget elsewhere in Orc. It never starts a
+        would show it, for ``automation_summary``. It never starts a
         refresh, of GitHub or of Slack: the screen and the watch loop do that.
         None until onboarding is complete and the screen has fetched once."""
         opts, _config = self.options()
@@ -3796,6 +3816,17 @@ class Manager:
             self._details.pop(url, None)
             return {"runId": run_id}
 
+    def asset(self, url, src):
+        """A picture the PR at `url` shows that only a signed-in github.com
+        session can load, as (bytes, content type)."""
+        match = PR_URL_RE.fullmatch(url or "")
+        if not match:
+            raise PrManagerError(400, "Use a GitHub pull request URL like https://github.com/owner/repo/pull/1.")
+        try:
+            return run_pull_request.fetch_asset(src, repository="%s/%s" % (match[1], match[2]))
+        except run_pull_request.PullRequestError as error:
+            raise PrManagerError(error.status, error.message) from None
+
     def _detail(self, url):
         match = PR_URL_RE.fullmatch(url or "")
         if not match:
@@ -3936,6 +3967,55 @@ class Manager:
         self._details.pop(url, None)
         return {"requested": True}
 
+    def _review_routes(self, key):
+        import harness_context
+        registry = harness_context._plugin_registry(self.config_dir)
+        repo = key.split("#")[0]
+        return next((rules[repo] for _, rules in registry.contributions("reviewRoutes") if repo in rules), [])
+
+    def _label_review(self, url, channel, label, head, channel_label):
+        """Check the original channel pairing even when the author picked a
+        different configured label. A retry may already have the right label."""
+        key = key_for_url(url)
+        routes = self._review_routes(key)
+        paired = label if channel_label is None else channel_label
+        if (not any(r["channel"] == channel and r["githubLabel"] == paired for r in routes)
+                or not any(r["githubLabel"] == label for r in routes)):
+            raise PrManagerError(409, "This label and channel are no longer offered. Reopen Ask for review.")
+        owner, name, number = PR_URL_RE.fullmatch(url).groups()
+        try:
+            data, errors = graphql(REVIEW_LABEL_QUERY, {"owner": owner, "name": name, "number": int(number),
+                                                       "label": label}, "actions")
+            repo = data.get("repository") or {}
+            pr, target = repo.get("pullRequest") or {}, repo.get("label") or {}
+            if errors:
+                raise SourceError(_first_error(errors))
+            if not (pr.get("id") and pr.get("viewerDidAuthor") and pr.get("state") == "OPEN"
+                    and not pr.get("isDraft") and key_for_url(pr.get("url")) == key):
+                raise PrManagerError(409, "Only your own open, non-draft PRs can be labelled for review.")
+            if head and pr.get("headRefOid") != head:
+                raise PrManagerError(409, "This PR has new commits. Check the latest review before posting.")
+            if not target.get("id") or target.get("name") != label:
+                raise PrManagerError(409, 'GitHub could not find the label “%s”. Nothing posted.' % label)
+            labels = pr.get("labels") or {}
+            if not isinstance(labels.get("nodes"), list) or (labels.get("pageInfo") or {}).get("hasNextPage"):
+                raise PrManagerError(409, "Could not verify all GitHub labels. Nothing posted.")
+            current = {node["name"].casefold() for node in _nodes(labels)}
+            for route in routes:
+                other = route["githubLabel"]
+                if other != label and other.casefold() in current:
+                    raise PrManagerError(409, 'This PR already has “%s”. Check its GitHub labels before posting.' % other)
+            if label.casefold() in current:
+                return
+            data, errors = graphql(ADD_REVIEW_LABEL, {"id": pr["id"], "label": target["id"]}, "actions")
+            self._details.pop(url, None)
+            run_pull_request.forget({key})
+            saved = (data.get("addLabelsToLabelable") or {}).get("labelable") or {}
+            if errors or saved.get("id") != pr["id"]:
+                raise SourceError(_first_error(errors))
+        except SourceError as error:
+            raise PrManagerError(502, 'GitHub could not confirm “%s”. Nothing posted. %s' % (label, error)) from None
+
     def ask_review_offer(self, url):
         """What Ask for review on a run's PR card offers for `url`: whether
         Orc can post (`state` ready, or sign-in, or off), the review channels
@@ -3965,17 +4045,37 @@ class Manager:
             post = pr_posts(state, opts).get(key)
             read_at = state["github"].get("fetchedAt")
         authors = {k: record.get("author") or "" for k, record in records.items()}
-        team = viewer_team(opts, posts, authors, data.get("viewer") or "")
+        team, reason = viewer_team(opts, posts, authors, data.get("viewer") or "")
         channels = list(opts["slackChannels"])
         last = opts[ASK_CHANNEL]
         record = records.get(key) or {}
         waits = record.get("state") == "OPEN" and pr_next.awaits_ask(record, post)
-        return {"state": "ready", "channels": channels, "channel": last or (channels[0] if channels else ""),
-                "lastUsed": last is not None, "team": team, "title": record.get("title") or None,
-                "asks": ask_buttons(opts, posts, team), "waitsAt": record.get("headOid") if waits else None,
-                "readAt": read_at}
+        offer = {"state": "ready", "channels": channels, "channel": last or (channels[0] if channels else ""),
+                 "lastUsed": last is not None, "team": team, "title": record.get("title") or None,
+                 "asks": ask_buttons(opts, posts, team), "waitsAt": record.get("headOid") if waits else None,
+                 "readAt": read_at}
+        routes = self._review_routes(key)
+        if not routes:
+            return offer
+        ticket = record.get("ticket") if opts["linearTickets"] and not record.get("multipleTicketTeams") else None
+        prefix = (ticket or {}).get("ref", "").split("-")[0]
+        ticket_team = next((r["team"] for r in routes if prefix in r.get("linearPrefixes", [])), None)
+        if ticket_team:
+            reason = f'Linear ticket {ticket["ref"]} matches the {prefix} prefix for {ticket_team}.'
+        suggested = ticket_team or team
+        choices = [{"team": r["team"], "channel": r["channel"], "githubLabel": r["githubLabel"],
+                    "label": "Ask everyone" if r["team"].lower() == "all" else "Ask " + r["team"],
+                    "message": "*%s:* %s" % (r["team"], ASK_PR)} for r in routes]
+        selected = next((r for r in choices if r["team"].casefold() == (suggested or "").casefold()), None)
+        if selected:
+            selected["reason"] = reason
+        # The pop-up has room for the recommendation and everyone. The card
+        # also lets the author pick a different team, even on a shared channel.
+        asks = ([selected] if selected else []) + [r for r in choices if r != selected and r["team"].lower() == "all"]
+        return {**offer, "routes": choices, "asks": asks, "lastUsed": False, "head": record.get("headOid"),
+                "team": selected["team"] if selected else None, "channel": selected["channel"] if selected else ""}
 
-    def ask_review(self, url, channel, text, update_config):
+    def ask_review(self, url, channel, text, update_config, github_label=None, head=None, channel_label=None):
         """Post `text` to #`channel` as the viewer, after they pressed Post on
         a run's PR card, then show the post on the card at once and remember
         the channel for the next ask. Nothing else calls this."""
@@ -3995,7 +4095,8 @@ class Manager:
             if existing is not None:
                 raise PrManagerError(409, asked_already(existing, self.clock()))
             read = slack_channels(state, opts).get(name) or {}
-            return {"channel": name, "channelId": (read.get("data") or {}).get("channelId")}
+            return {"channel": name, "channelId": (read.get("data") or {}).get("channelId"),
+                    "githubLabel": github_label, "channelLabel": channel_label, "url": url, "head": head}
 
         asked = self._post_once(link, opts, key, text.strip(), "askedPosts", check)
 
@@ -4062,13 +4163,16 @@ class Manager:
                                      % ("nudge" if field == "nudges" else "review ask"))
             self._asking.add(key)
         try:
+            label = to.get("githubLabel")
+            if label is not None:
+                self._label_review(to["url"], to["channel"], label, to["head"], to["channelLabel"])
             try:
                 ts, link_url, channel_id = _direct(link, lambda: post_direct(
                     link, opts, to["channel"], to["channelId"], text, to.get("thread")))
-            except SlackNotConnected as error:
-                raise PrManagerError(409, str(error)) from None
             except SourceError as error:
-                raise PrManagerError(409 if SLACK_CANNOT_POST in str(error) else 502, str(error)) from None
+                status = 409 if isinstance(error, SlackNotConnected) or SLACK_CANNOT_POST in str(error) else 502
+                applied = 'GitHub has “%s”. Check #%s before retrying. ' % (label, to["channel"]) if label else ''
+                raise PrManagerError(status, applied + str(error)) from None
             workspace = re.sub(r"^https?://", "", opts.get("slackWorkspaceUrl") or "").strip("/")
             posted = {"channel": to["channel"], "channelId": channel_id, "ts": ts, "postedAt": iso(self.clock()),
                       "permalink": link_url or permalink(workspace, channel_id, ts)
@@ -4422,7 +4526,9 @@ def check_row(item):
         return {"name": item.get("context") or "Status", "state": item.get("state") or "PENDING",
                 "url": safe_web_url(item.get("targetUrl"))}
     completed = (item.get("status") or "").upper() == "COMPLETED"
-    return {"name": item.get("name") or "Check",
+    run = (item.get("checkSuite") or {}).get("workflowRun") or {}
+    workflow = (run.get("workflow") or {}).get("name")
+    return {"name": run_pull_request.check_name(item.get("name"), workflow), "workflow": workflow,
             "state": (item.get("conclusion") or "UNKNOWN") if completed else "PENDING",
             "url": safe_web_url(item.get("detailsUrl"))}
 

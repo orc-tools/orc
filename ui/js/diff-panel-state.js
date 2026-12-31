@@ -102,6 +102,14 @@ function activeRun() {
   return id && !$('head')?.hidden ? runById(id) : null;
 }
 
+// QA wants the run's whole width. Opening its tab folds the panel away without
+// closing it for the run, so it is back on the next tab. Opening it by hand
+// while in QA keeps it until QA is opened again.
+let sidePanelTab = null;
+let sidePanelTucked = false;
+export const isSidePanelTucked = () => sidePanelTucked;
+export function untuckSidePanel() { sidePanelTucked = false; }
+
 export function isDiffPanelOpen() {
   return diffPanelImpl ? diffPanelImpl.isOpen() : false;
 }
@@ -115,7 +123,12 @@ export function diffHiddenFindCounts(root, pattern) {
   return diffPanelImpl ? diffPanelImpl.hiddenFindCounts(root, pattern) : new Map();
 }
 
-export function syncDiffPanel() {
+// `tab` is the run's tab on screen, and `tuck` whether it folds the panel.
+export function syncDiffPanel(tab = sidePanelTab, tuck = false) {
+  if (tab !== sidePanelTab) {
+    sidePanelTab = tab;
+    sidePanelTucked = tuck;
+  }
   if (diffPanelImpl) {
     diffPanelImpl.sync();
     return;
@@ -124,7 +137,7 @@ export function syncDiffPanel() {
   if (!run || !sidePanelAvailable(run)) return;
   let storedOpen = false;
   try { storedOpen = localStorage.getItem(OPEN_KEY + run.id) === '1'; } catch {}
-  if (storedOpen) {
+  if (storedOpen && !sidePanelTucked) {
     holdSidePanelSpace();
     loadDiffPanel().then(impl => impl?.sync()).catch(() => {});
     return;

@@ -7,7 +7,7 @@ import { connectHtml, mountConnect } from './cloud-account.js';
 import { fetchConfigData } from './config-data.js';
 import { harnessMark } from './agent-marks.js';
 import { ncSwitchProject } from './panel-navigation.js';
-import { WELCOME_DONE_KEY } from './secondary-screens.js';
+import { WELCOME_DONE_KEY, WELCOME_PROJECT_KEY } from './secondary-screens.js';
 
 // The account people know, the app Orc runs for it and the plans that include
 // that app. Orc Installer asks the same (installer/web/js/chapters-setup.js).
@@ -20,6 +20,7 @@ const GEMINI = { id: 'gemini', name: 'Gemini', agent: 'Gemini' };
 const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Done"><path d="m3 8.5 3.5 3.5L13 4.5"/></svg>';
 
 let projects = [];      // configured project keys and any added here
+let chosen = '';        // the last folder picked on Welcome, even before signing in
 let shown = '';         // the account rows on screen, so a poll that changed nothing repaints nothing
 const said = new Map(); // each account's last state, so a change is announced once
 
@@ -47,7 +48,7 @@ function accountHtml({ id, name, agent, plans }, row, nextUp) {
     note = `${doing} ${agent}, the app Orc uses for it. This can take a few minutes.`;
     next = accountStateHtml('muted', `${doing}…`, true);
   } else if (row.signingIn) {
-    note = SIGN_IN_NOTE;
+    note = window.ORC_INSTANCE?.windows ? 'Finish signing in through the Ubuntu window. This updates on its own.' : SIGN_IN_NOTE;
     next = `${accountStateHtml('yellow', 'Waiting…', true)}${elsewhere ? '' : cancelSignInHtml(row, name)}`;
   } else if (elsewhere) {
     note = 'Set this up in Orc on that computer.';
@@ -58,12 +59,13 @@ function accountHtml({ id, name, agent, plans }, row, nextUp) {
     next = installButtonHtml(row, agent);
   } else {
     if (state === 'error' && row.detail) note = `Orc could not check it: ${esc(row.detail)}`;
+    else if (said.get(id) === 'unfinished') note = 'Sign-in didn’t finish. Select Sign in to try again.';
     next = `<button type="button" class="settings-btn-inline agent-account-primary" data-account-sign-in data-provider="${esc(row.provider)}" data-account="${esc(row.account)}" aria-label="Sign in to ${name}">Sign in</button>`;
   }
   return `<li class="welcome-account" data-provider="${id}"${nextUp ? ' data-next' : ''} aria-labelledby="welcome-account-${id}">
       <span class="agent-account-mark" aria-hidden="true">${harnessMark(id)?.[1] || ''}</span>
       <div class="welcome-account-text">
-        <h4 id="welcome-account-${id}">${name}</h4>
+        <h4 id="welcome-account-${id}">${name}${state !== 'ready' && !elsewhere ? ` <span class="settings-hint">via ${agent}</span>` : ''}</h4>
         ${note ? `<p class="settings-hint">${note}</p>` : ''}
       </div>
       <div class="welcome-account-next">${next}</div>
@@ -75,11 +77,14 @@ function accountHtml({ id, name, agent, plans }, row, nextUp) {
 function announceAccounts(accounts) {
   for (const { id, name, agent } of accounts) {
     const row = loginOf(id);
-    const now = row?.installing ? 'installing' : row?.installFailed ? 'failed' : row?.state;
     const before = said.get(id);
+    const now = row?.installing ? 'installing' : row?.installFailed ? 'failed'
+      : row?.signingIn ? 'waiting'
+      : row?.state === 'signin' && (before === 'waiting' || before === 'unfinished') ? 'unfinished' : row?.state;
     said.set(id, now);
     if (before === undefined || before === now) continue;
     if (now === 'ready') announce(`${name} is signed in.`);
+    else if (now === 'unfinished') announce(`${name} sign-in didn’t finish. You can try again.`);
     else if (now === 'failed') announce(row.installFailed);
     else if (before === 'installing' && now === 'signin') announce(`${agent} is installed. Sign in next.`);
   }
@@ -90,13 +95,13 @@ function paintAccounts() {
   // An existing Gemini login takes the place of the one-account hint.
   const gemini = loginOf('gemini')?.state === 'ready';
   const accounts = gemini ? [GEMINI, ...ACCOUNTS] : ACCOUNTS;
+  announceAccounts(accounts);
   // One already installed here has only to be signed in to, so it goes first.
   const installed = accounts.some(({ id }) => ['signin', 'error'].includes(loginOf(id)?.state));
   const html = accounts.map(account => {
     const row = loginOf(account.id);
     return accountHtml(account, row, !connected() && (row?.state !== 'missing' || !installed));
   }).join('');
-  announceAccounts(accounts);
   if (html === shown) return;
   shown = html;
   $('welcome-account-hint').hidden = gemini;
@@ -119,9 +124,12 @@ function paint() {
   const ai = connected(), project = projects.length > 0;
   $('welcome-step-ai').toggleAttribute('data-done', ai);
   $('welcome-step-project').toggleAttribute('data-done', project);
-  $('welcome-project-note').textContent = project
-    ? `${projects.length === 1 ? projectName(projects[0]) : `${projects.length} projects`} added.`
-    : isOtherComputerWindow() ? 'Pick the folder you want to work in.' : 'Use any folder or let Orc create one.';
+  const note = $('welcome-project-note');
+  if (projects.length > 1) note.textContent = `${projects.length} projects added.` + (chosen ? ` Selected: ${chosen}` : '');
+  else if (project) note.textContent = `${projectName(projects[0])} added.`;
+  else if (isOtherComputerWindow()) note.textContent = 'Pick the folder you want to work in.';
+  else if (window.ORC_INSTANCE?.windows) note.textContent = 'Orc works on a copy of your Windows folder in Ubuntu. The original stays where it is.';
+  else note.textContent = 'Use a folder or start fresh. GitHub is optional.';
   $('welcome-lede').textContent = ai && project ? 'You’re ready. Tell Orc what you want built or fixed.'
     : `${ai || project ? 'One step left' : 'Two steps'}, then tell Orc what you want built or fixed.`;
   $('welcome-continue').textContent = ai && project ? 'Start' : 'Skip for now';
@@ -143,13 +151,25 @@ async function loadProjects() {
     const saved = Object.keys((await fetchConfigData({ fresh: true }))?.config?.repos || {});
     // A folder added while this request was in flight may not be in its reply.
     projects = [...new Set([...saved, ...projects.slice(count)])];
+    if (!chosen) {
+      try { chosen = localStorage.getItem(WELCOME_PROJECT_KEY); } catch {}
+    }
+    if (!projects.includes(chosen)) chosen = '';
   } catch {
     return;
   }
   paint();
 }
 
-const done = () => { try { localStorage.setItem(WELCOME_DONE_KEY, '1'); } catch {} };
+function finish() {
+  try {
+    localStorage.setItem(WELCOME_DONE_KEY, '1');
+    localStorage.removeItem(WELCOME_PROJECT_KEY);
+  } catch {}
+  if (chosen) ncSwitchProject(chosen);
+  else location.hash = 'new';
+  chosen = '';
+}
 
 function build(view) {
   view.innerHTML = `<div class="welcome-wrap">
@@ -179,7 +199,7 @@ function build(view) {
       ${connectHtml()}
     </details>`}
   </div>`;
-  $('welcome-continue').addEventListener('click', () => { done(); location.hash = 'new'; });
+  $('welcome-continue').addEventListener('click', finish);
   $('welcome-new-project')?.addEventListener('click', () => window.orcOpenNewProject?.());
   $('welcome-add-project').addEventListener('click', () => window.orcOpenAddProject?.());
   const connect = view.querySelector('.welcome-connect');
@@ -199,11 +219,10 @@ function build(view) {
   document.addEventListener('orc:project-added', ({ detail: { key } }) => {
     if (view.hidden) return;
     if (!projects.includes(key)) projects.push(key);
+    chosen = key;
     paint();
-    if (!connected()) return;
-    // Nothing is left to set up: on to the first run, in this project.
-    done();
-    ncSwitchProject(key);
+    if (connected()) return finish();
+    try { localStorage.setItem(WELCOME_PROJECT_KEY, key); } catch {}
   });
   window.addEventListener('focus', () => { if (!view.hidden) check(); });
 }

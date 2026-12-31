@@ -486,21 +486,23 @@ orc-chip[hidden] { display: none; }
      the hint on this small layer leaves the sidebar menus' stacking alone. */
   will-change: opacity;
 }
-#settled-head {
-  display: flex; align-items: center; justify-content: var(--settled-head-justify, flex-start);
+#settled-head { display: flex; }
+#usage-head { display: none; }
+#settled-head, #usage-head {
+  align-items: center; justify-content: var(--settled-head-justify, flex-start);
   gap: 6px; width: calc(100% - 16px); margin: 0 8px; padding: 6px 10px;
   border: none; border-radius: 6px; background: none; cursor: var(--orc-cursor-pointer, pointer); text-align: left;
   color: var(--muted-strong); font: 600 12px/1.2 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-#settled-head:hover { background: color-mix(in srgb, var(--heading) 6%, transparent); color: var(--heading); }
-#settled-head:focus-visible, .settled-more:focus-visible, .search-more:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-#settled-head .chevron { display: flex; align-items: center; }
-#settled-head .chevron svg {
+:is(#settled-head, #usage-head):hover { background: color-mix(in srgb, var(--heading) 6%, transparent); color: var(--heading); }
+:is(#settled-head, #usage-head):focus-visible, .settled-more:focus-visible, .search-more:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+:is(#settled-head, #usage-head) .chevron { display: flex; align-items: center; }
+:is(#settled-head, #usage-head) .chevron svg {
   width: 12px; height: 12px; fill: none; stroke: currentColor;
   stroke-linecap: round; stroke-linejoin: round; stroke-width: 2;
 }
 /* closed, the chevron points up to where the drawer opens; open, down to close it */
-#settled-head[aria-expanded="false"] .chevron svg { transform: rotate(180deg); }
+:is(#settled-head, #usage-head)[aria-expanded="false"] .chevron svg { transform: rotate(180deg); }
 /* inline-block, so a settled run landing can tick the count over */
 .settled-count { display: inline-block; font-weight: 500; font-variant-numeric: tabular-nums; }
 .settled-more, .search-more {
@@ -1082,15 +1084,10 @@ a.state-tag[data-task-wait]:focus-visible { outline: 2px solid var(--focus); out
   }
   /* The menu button takes a column beside the first two lines, never the end
      of the title. Below the project and title, the tags get the full width. */
-  .run-options { display: grid; min-width: 44px; min-height: 44px; opacity: 1; border-radius: 8px; }
   .run:has(.run-options) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; }
   .run-actions:has(.run-options) { position: static; grid-area: 1 / 2 / 3; align-self: start; margin: -4px -6px 0 0; }
   .run:has(.run-project) :is(.sub, .run-where), .run-warning { grid-column: 1 / -1; }
   .run .sub { align-items: center; }
-  /* WebKit can snap a tap on the age to the menu button. Give the whole row to
-     the run link, with its independent actions above it. */
-  .run:has(.run-options) .run-link::after { content: ''; position: absolute; inset: 0; }
-  .sub-tags :is(a, button), .run-plan-link { z-index: 1; }
 }
 /* fork runs nest under their parent, stacked-branch style */
 /* the card itself steps in, and the elbow hangs in the gutter it leaves,

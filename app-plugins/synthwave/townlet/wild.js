@@ -1,6 +1,6 @@
-// What there is where nobody lives: hills that rise out of the grid, a pool here
-// and there, and palms with the light of the city along their leaves.
-import { both, facets, FRONT, quad, strip, TAU, tube } from './neon.js';
+// What there is where nobody lives: hills that rise out of the grid, pools,
+// tunnels and palms with the light of the city along their leaves.
+import { both, facets, FRONT, quad, spot, strip, TAU, tube, TURN } from './neon.js';
 
 /** The same numbers every time, so a hill never changes its mind. */
 const dice = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -135,6 +135,30 @@ function pool(kit) {
   kit.light('deepend', 3.4, [0, 0.5, 0], { strength: 0.6, day: 0 });
 }
 
+/** A stretch of highway disappearing into a tunnel, in forced perspective. */
+function tunnel(kit) {
+  const line = [[-1, 0], [-1, 0.87], [-0.56, 1.31], [0.56, 1.31], [1, 0.87], [1, 0]];
+  kit.group({ turn: kit.pick([0, TURN]) }, () => {
+    kit.slab('road', [[-1.65, 2], [1.65, 2], [0.64, -2], [-0.64, -2]], 0.05);
+    for (let i = 0; i < 5; i++) {
+      const [z, r] = [1.6 - i * 0.8, 1.55 - i * 0.21];
+      tube(kit, 'trunk', line.map(([x, y]) => [x * r, y * r, z]), 0.11, { lit: `rib.${i % 4}` });
+      kit.box('marble', [0.08, 0.02, 0.34], [0, 0.05, z]);
+    }
+  });
+}
+
+/** What remains of a colonnade around a fountain. */
+function ruins(kit) {
+  kit.post('marble', [2.18, 0.12], [0, 0, 0], { sides: 12 });
+  kit.post('pool', [1.38, 0.03], [0, 0.12, 0], { sides: 12, lit: 'deepend' });
+  kit.mesh('foam', RIPPLES, [0, 0.16, 0], { lit: 'bluish.0' });
+  for (let i = -2; i <= 2; i++) {
+    const a = FRONT + Math.PI + i * TAU / 8;
+    kit.group({ at: spot(a, 1.78, 0.12), turn: -a }, () => column(kit));
+  }
+}
+
 /** The town puts what is wild anywhere, and turns it. This leads back to the middle of the block, in line with its streets. */
 function middle(kit) {
   kit.box('dark', [1, 1, 1]);
@@ -143,16 +167,18 @@ function middle(kit) {
   return { at: [-x * cos - z * sin, 0, x * sin - z * cos], turn: Math.atan2(sin, cos) };
 }
 
-/** @param {number} room about 1 for whatever is small, 2.4 for a hill or a pool */
+/** @param {number} room about 1 for whatever is small, 2.4 for the middle of an empty block */
 export function wild(kit, room) {
   if (room > 1.5) {
     const [place, kind] = [middle(kit), kit.random()];
     kit.group(place, () => {
       if (kind >= 0.8) return pool(kit);
-      const [ground, across, along] = HILLS[Math.floor(kind * 5)];
-      kit.mesh('hill', ground, [0, 0.005, 0]);
-      kit.mesh('across.0', across, [0, 0, 0], { lit: 'pinkish.0' });
-      kit.mesh('back.0', along, [0, 0, 0], { lit: 'bluish.0' });
+      if (kind >= 0.65) return ruins(kit);
+      if (kind >= 0.5) return tunnel(kit);
+      const [ground, across, along] = kit.pick(HILLS);
+      kit.mesh(kind < 0.25 ? 'hill.0' : 'hill.1', ground, [0, 0.005, 0]);
+      kit.mesh('across.0', across, [0, 0, 0], { lit: 'rib.2' });
+      kit.mesh('back.0', along, [0, 0, 0], { lit: 'rib.3' });
     });
     return;
   }

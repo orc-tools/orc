@@ -15,7 +15,7 @@ function stored(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
-export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, openRun, onLayout = () => {}, onSwap = null, isActive = () => true, embedded = false, railId = 'qa-rail' }) {
+export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, openRun, onLayout = () => {}, onSwap = null, isActive = () => true, embedded = false, savesFold = () => true, railId = 'qa-rail' }) {
   let menu = null;
   const ac = new AbortController();
   const { signal } = ac;
@@ -141,7 +141,12 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
       if (menu && !menu.contains(event.target)) closeMenu();
       return;
     }
-    if (target.matches('[data-qa-fold]')) setFolded(!folded());
+    if (target.matches('[data-qa-fold]')) {
+      const focused = target === document.activeElement;
+      setFolded(!folded(), { save: savesFold() });
+      // The pressed button hides. Its partner takes the keyboard, so P and F still work.
+      if (focused) [...root.querySelectorAll('[data-qa-fold]')].find(button => button.getClientRects().length)?.focus();
+    }
     else if (target.matches('[data-qa-switch]')) openMenu(currentRun);
     else if (target.matches('[data-qa-another]')) openAnother();
     else {
@@ -176,6 +181,8 @@ export function createQaSwitcher({ root, pane, runId, escapeHtml, native, post, 
       return `<button type="button" class="qa-icon-btn qa-fold-btn" data-qa-fold aria-label="${label}" title="${label}" aria-controls="${railId}" aria-expanded="true">${SIDEBAR_ICON}</button>`;
     },
     closeMenu,
+    // Shows or folds the steps for this opening, leaving the saved choice alone.
+    showRail(shown) { setFolded(!shown, { save: false }); },
     dispose() {
       closeMenu();
       ac.abort();

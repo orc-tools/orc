@@ -6,7 +6,7 @@
 [data-prompt-first] .nc-startbar:not(.qa-home *) {
   max-width: 788px; padding-top: clamp(44px, 10vh, 116px);
 }
-[data-prompt-first] .nc-title { margin-bottom: 24px; }
+[data-prompt-first] .nc-title:not(.qa-home *) { margin-bottom: 24px; }
 .home-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 :is(.home-actions, .home-context, .home-message, .home-controls, .home-preview, .home-media-head, .home-tile, .home-filters) :is(button, a), .home-media > button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -258,7 +258,7 @@
 [data-home-density="3"] .nc-mist { transform: scaleY(1.5); transform-origin: bottom; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   [data-prompt-first] .nc-startbar:not(.qa-home *) { padding-top: 40px; }
-  [data-prompt-first] .nc-title { margin-bottom: 14px; }
+  [data-prompt-first] .nc-title:not(.qa-home *) { margin-bottom: 14px; }
   /* Give the settings row back to the draft until the keyboard closes. */
   :root[data-phone-keyboard] .home-controls { display: none; }
   :root:not([data-phone-keyboard]) #new-view[data-prompt-first]:not([data-qa]) > .nc-scroll { height: calc(100% - 54px - var(--orc-safe-bottom, 0px)); }

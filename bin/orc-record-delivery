@@ -39,7 +39,7 @@ import run_tasks  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/]+/[^/]+/pull/\d+/?")
 MAX_SUMMARY_CHARS = 240
-NON_BUILD_ROUTES = {"planning-session", "local-review", "evals", "meeting-prep", "qa", "orchestration-worker"}
+NON_BUILD_ROUTES = {"planning-session", "local-review", "evals", "meeting-prep", "qa", "project-chat", "orchestration-worker"}
 NO_DIFF_FORBIDDEN_FIELDS = (
     "prUrl", "prUrls", "delivery", "broughtToMainAt", "mergeCommit", "mergedAt",
 )

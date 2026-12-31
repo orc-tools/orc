@@ -25,7 +25,7 @@ function markdownPanel(path, bodyId, noun, label) {
       panelRunId = run.id;
       panelText = null;
       body.setAttribute('aria-busy', 'true');
-      body.innerHTML = `<p role="status">Loading ${noun}…</p>`;
+      body.innerHTML = `<p class="is-waiting" role="status">Loading ${noun}…</p>`;
     }
     const text = await fetch(fileUrl(run.id, path), { cache: 'no-store' })
       .then(response => response.ok ? response.text() : null).catch(() => null);

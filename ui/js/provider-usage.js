@@ -11,29 +11,10 @@ import { loadStyle } from './lazy-css.js';
 import { laptopLabel, laptops, readLinkedUsage, sidebarLaptop, sidebarLaptops } from './linked-runs.js';
 import { bindManualResets, manualExpiryText, manualResets, manualResetsClick, manualResetsHtml, manualResetsInput, manualResetsKey, manualResetsRevision, setRemindersOn } from './manual-resets.js';
 import { observeUsageForEarlyReset, startEarlyResetWatcher } from './early-reset-celebration.js';
-
-const NUMBER_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
-const CORE_PROVIDERS = new Set(['claude', 'codex', 'agy']);
-
-// A row an enabled plugin adds through its backend's usage(refresh) hook. It
-// names itself, counts credits in whole numbers, and reports when they refill,
-// so it has no renewal day to set.
-function isPluginRow(provider) {
-  return !CORE_PROVIDERS.has(provider.provider);
-}
-
-// Extra Claude logins are named by their config folder: ~/.claude-two reads
-// as "Claude 2". A name given in Settings → Account wins.
-function providerName(provider) {
-  if (typeof provider.name === 'string' && provider.name) return provider.name;
-  if (typeof provider.account === 'string' && provider.account) {
-    const base = provider.provider === 'codex' ? 'Codex' : 'Claude';
-    const suffix = provider.account.replace(/^\.(?:claude|codex)-/, '');
-    return `${base} ${NUMBER_WORDS[suffix.toLowerCase()] ?? suffix}`;
-  }
-  if (isPluginRow(provider)) return provider.label;
-  return { claude: 'Claude', agy: 'Gemini' }[provider.provider] || 'Codex';
-}
+import {
+  CORE_PROVIDERS, accountKey, batteryHtml, besideWindow, excludable, excluded, headlineWindow, isHeadline, isPluginRow,
+  providerName, reportedWindows, rowLimits, usageColumns, usageLimits, windowKey, windowState,
+} from './usage-limits.js';
 
 // "Thu Nov 12th": the locale's own format with a short weekday, the comma after
 // the weekday dropped, and an ordinal day in English. withMonth false gives
@@ -72,17 +53,6 @@ function resetText(value) {
   return `resets in ${hours ? `${hours}h ` : ''}${minutes % 60}m`;
 }
 
-function isWeekly(window) {
-  return typeof window?.label === 'string' &&
-    (window.label === 'Weekly' || window.label.startsWith('Weekly · ') || window.label.endsWith(' · Weekly'));
-}
-
-// The window the sidebar bar shows: a weekly allowance for the agent
-// subscriptions, a plugin's first window.
-function isHeadline(provider, window) {
-  return isPluginRow(provider) ? window === provider.windows?.[0] : isWeekly(window);
-}
-
 // A model-specific weekly window, such as "Weekly · Fable", can run out while
 // the account's own weekly allowance has plenty left. It can be left out of
 // the headline; it still shows in the tooltip and the login's card. The host
@@ -93,18 +63,6 @@ const savingWindows = new Map();
 // Before the host kept these choices, each browser kept its own here.
 const LEGACY_EXCLUDED_KEY = 'orc-usage-excluded-windows';
 let legacyMoved = false;
-
-function windowKey(provider, window) {
-  return `${accountKey(provider)}|${window.label}`;
-}
-
-function excludable(window) {
-  return isWeekly(window) && window.label !== 'Weekly';
-}
-
-function excluded(provider, window) {
-  return excludable(window) && (provider.excludedThere || excludedWindows).has(windowKey(provider, window));
-}
 
 // A reply without the list, such as from an Orc older than this package,
 // leaves the choices as they are.
@@ -206,40 +164,6 @@ export function reloadHiddenUsage(config) {
   applySavedConfig(config);
 }
 
-function reportedWindows(provider) {
-  return (Array.isArray(provider.windows) ? provider.windows : []).filter(window => Number.isFinite(window?.remainingPercent));
-}
-
-function lowestWindow(provider, include) {
-  return reportedWindows(provider).filter(include)
-    .reduce((lowest, window) => !lowest || window.remainingPercent < lowest.remainingPercent ? window : lowest, null);
-}
-
-function isFableWindow(window) {
-  return window.label === 'Weekly · Fable';
-}
-
-function headlineWindow(provider, separateFable = false) {
-  return lowestWindow(provider, window => isHeadline(provider, window) &&
-    !(separateFable && isFableWindow(window)) && !excluded(provider, window));
-}
-
-// A plugin's second allowance, drawn to the right of its first when the plugin
-// marks it `sidebar: true`.
-function besideWindow(provider) {
-  if (!isPluginRow(provider)) return null;
-  return reportedWindows(provider).find(window => window.sidebar === true && !isHeadline(provider, window)) || null;
-}
-
-function fiveHourWindow(provider) {
-  if (globalThis.ORC_SHOW_FIVE_HOUR_LIMITS === false || isPluginRow(provider)) return null;
-  return lowestWindow(provider, window => {
-    if (window.label === '5-hour') return true;
-    if (typeof window.label !== 'string' || !window.label.endsWith(' · 5-hour')) return false;
-    return !excluded(provider, { label: window.label.replace(/5-hour$/, 'Weekly') });
-  });
-}
-
 function shortResetText(value) {
   const at = new Date(value).getTime();
   if (!value || !Number.isFinite(at)) return '';
@@ -247,10 +171,6 @@ function shortResetText(value) {
   if (minutes >= 24 * 60) return weekdayDate(value, {}, false);
   const hours = Math.floor(minutes / 60);
   return `${hours ? `${hours}h ` : ''}${minutes % 60}m`;
-}
-
-function usageLevel(remaining) {
-  return remaining > 50 ? 'high' : remaining >= 20 ? 'medium' : 'low';
 }
 
 // Where Claude resets can always be used, whatever Orc can do with them.
@@ -310,10 +230,6 @@ function planText(provider) {
 
 function emailText(provider) {
   return typeof provider.email === 'string' ? provider.email : '';
-}
-
-function accountKey(provider) {
-  return provider.account ? `${provider.provider}:${provider.account}` : provider.provider;
 }
 
 // The key of a login's card in Settings → Account, which is also the key of
@@ -426,23 +342,16 @@ function tooltipResetText(value) {
 
 function windowToggleHtml(provider, window, label = window.label.replace(/^Weekly · | · Weekly$/g, '')) {
   if (!excludable(window)) return '';
-  const on = !excluded(provider, window);
+  const on = !excluded(provider, window, excludedWindows);
   return `<button type="button" class="usage-tip-toggle" role="switch" aria-checked="${on}" data-usage-window-toggle="${esc(windowKey(provider, window))}"
     data-track="Count usage window in sidebar" aria-label="${esc(`Count ${window.label} in the ${providerName(provider)} sidebar bar`)}"
     title="${esc(`Count ${window.label} in the sidebar bar`)}"><span class="usage-switch" aria-hidden="true"></span>${esc(label)}</button>`;
 }
 
-// WebKit can drop author styles from a meter's track and paint its grey
-// default, so the wrapper draws the battery and a meter inside it stays for
-// assistive tech.
-function batteryHtml(remaining, inside = '') {
-  return `<span class="usage-battery" style="--usage-fill: ${remaining}%"${inside ? '' : ' aria-hidden="true"'}>${inside}</span>`;
-}
-
 function tooltipWindowHtml(provider, window, primary) {
   const { remaining, elapsed: passed, percent: left, level } = windowState(window);
   const comma = '<span class="sr-only">, </span>';
-  const state = level + (excluded(provider, window) ? ' usage-tip-excluded' : '');
+  const state = level + (excluded(provider, window, excludedWindows) ? ' usage-tip-excluded' : '');
   return `<span class="usage-tip-window${primary ? ' usage-tip-primary' : ''}${state}"><span class="usage-tip-label">${esc(window.label)}</span>${passed
     ? `<span class="usage-tip-passed">${comma}reset passed; awaiting next check</span>`
     : `${batteryHtml(remaining)}<span class="usage-tip-percent">${comma}${esc(left)}%<span class="sr-only"> left</span></span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
@@ -485,9 +394,10 @@ function tooltipHtml(provider, id, headline) {
     : '';
   const settings = provider.readOnly ? '' : `<a class="usage-tip-settings" href="${esc(settingsHref(provider))}" data-usage-settings data-track="Open account settings"
     aria-label="${esc(`${name} account settings`)}" title="Account settings">${GEAR_ICON}</a>`;
+  const popOut = canPopOut && !provider.readOnly ? `<button type="button" class="usage-tip-pop-out" data-usage-pop-out aria-label="Pop out usage" title="Pop out usage">${POP_OUT_ICON}<span aria-hidden="true">Pop out</span></button>` : '';
   return `<div class="usage-tooltip" id="${id}" role="tooltip"><span class="usage-tip-corner">${toggles ? `<span class="usage-tip-toggles">${toggles}</span>` : ''}${settings}</span><strong>${esc(titleWithComputer(provider))}</strong>${emailText(provider) ? `<span class="usage-tooltip-email">${esc(emailText(provider))}</span>` : ''}
     ${mcpText(provider) ? `<span class="usage-tooltip-email">${esc(mcpText(provider))}</span>` : ''}
-    ${usage}<div class="usage-tip-meta">${rows ? `<div class="usage-tip-rows">${rows}</div>` : ''}${resets.card}${checkedHtml}</div></div>`;
+    ${usage}<div class="usage-tip-meta">${rows ? `<div class="usage-tip-rows">${rows}</div>` : ''}${resets.card}${checkedHtml || popOut ? `<div class="usage-tip-foot">${checkedHtml}${popOut}</div>` : ''}</div></div>`;
 }
 
 const editingRenewals = new Set();
@@ -807,27 +717,11 @@ async function redeemReset({ account = '', usageKey = 'codex', provider = 'codex
   }
 }
 
-const WEEK_LABEL = '<span class="usage-week">Weekly</span><span class="usage-week-short">Wk</span>';
-
-function sidebarLimit(name, window, label = '') {
-  const { remaining, elapsed, level, percent } = windowState(window, 0);
-  const value = elapsed ? '<span class="usage-row-unavailable">Reset<span class="usage-passed"> passed</span></span>'
-    : batteryHtml(remaining, `<meter min="0" max="100" value="${remaining}" aria-label="${esc(name + ' allowance remaining, ' + window.label)}" aria-valuetext="${esc(percent)}% left"></meter><span class="usage-row-percent" aria-hidden="true">${esc(percent)}</span>`);
-  return `<span class="usage-limit${level}${elapsed ? ' usage-limit-passed' : ''}">${label ? `<span class="usage-period">${label}</span>` : ''}${value}</span>`;
-}
-
 function sidebarReset(window) {
   if (windowState(window).elapsed) return '';
   const reset = shortResetText(window.resetsAt);
   return `<span class="usage-row-reset">${reset ? `<span class="sr-only">resets ${/m$/.test(reset) ? 'in ' : ''}</span>${esc(reset)}` : 'Reset unknown'}</span>`;
 }
-
-// Headings and cells use the same order, including blanks for missing limits.
-const SIDEBAR_COLUMNS = [
-  ['fable', 'Fable'],
-  ['short', '5h'],
-  ['headline', 'Weekly'],
-];
 
 // Cached figures and other computers' figures are for display only. Only a
 // live reply from this computer can populate Settings or enable resets.
@@ -973,19 +867,8 @@ function syncLinked() {
 }
 
 function sidebarSummaryHtml(rows, dense, floating = false) {
-  const drawn = rows.map(provider => {
-    const available = provider.status === 'available';
-    const separateFable = dense && available && provider.provider === 'claude';
-    return {
-      provider,
-      headline: available && headlineWindow(provider, separateFable),
-      fable: separateFable && lowestWindow(provider, window => isFableWindow(window) && !excluded(provider, window)),
-      short: available && fiveHourWindow(provider),
-      beside: available && besideWindow(provider),
-    };
-  });
-  const columns = dense ? SIDEBAR_COLUMNS.filter(([key]) =>
-    drawn.some(row => !isPluginRow(row.provider) && row[key])) : [];
+  const drawn = rows.map(provider => usageLimits(provider, excludedWindows, dense));
+  const columns = dense ? usageColumns(drawn) : [];
   const headings = columns.length ? `<div class="usage-headings" aria-hidden="true">${columns.map(([, label]) =>
     `<span>${label}</span>`).join('')}</div>` : '';
   let above = '';
@@ -999,20 +882,6 @@ function sidebarSummaryHtml(rows, dense, floating = false) {
     above = name;
     return heading + providerRowHtml(row, dense, columns, floating);
   }).join('');
-}
-
-// Each battery in a row, left to right: a plugin's own one or two, a cell
-// under every heading, or in a short list the limits with their names.
-function rowLimits({ provider, headline, fable, short, beside }, dense, columns) {
-  const name = providerName(provider);
-  if (isPluginRow(provider)) return headline ? [headline, beside].filter(Boolean).map(window => sidebarLimit(name, window)) : [];
-  if (dense) {
-    const row = { headline, fable, short };
-    return headline || fable || short
-      ? columns.map(([key]) => row[key] ? sidebarLimit(name, row[key]) : '<span aria-hidden="true"></span>') : [];
-  }
-  if (short) return [sidebarLimit(name, short, '5h'), headline ? sidebarLimit(name, headline, WEEK_LABEL) : ''];
-  return headline ? [sidebarLimit(name, headline)] : [];
 }
 
 // A login's name, and its computer when it is not on all of them.
@@ -1067,16 +936,6 @@ function hasHeadlineWindows(provider) {
     provider.windows.some(window => isHeadline(provider, window) && typeof window.remainingPercent === 'number' && Number.isFinite(window.remainingPercent));
 }
 
-function windowState(window, maximumFractionDigits = 1) {
-  const remaining = Math.max(0, Math.min(100, window.remainingPercent));
-  const elapsed = Boolean(window.resetsAt) && new Date(window.resetsAt).getTime() <= Date.now();
-  return {
-    remaining, elapsed,
-    percent: new Intl.NumberFormat(undefined, { maximumFractionDigits }).format(remaining),
-    level: elapsed ? '' : ` usage-level-${usageLevel(remaining)}${remaining === 0 ? ' usage-exhausted' : ''}`,
-  };
-}
-
 const sentence = text => text.charAt(0).toUpperCase() + text.slice(1);
 
 // WebKit, which Orc.app renders in, paints a <meter> its own green whatever
@@ -1089,15 +948,23 @@ function usageBarHtml(remaining, percent, label) {
 // A login with nothing left in the window its bar shows needs the user: to
 // wait, switch login or spend a reset.
 function usageExhausted(provider) {
-  const headline = provider?.status === 'available' ? headlineWindow(provider) : null;
+  const headline = provider?.status === 'available' ? headlineWindow(provider, excludedWindows) : null;
   return Boolean(headline) && headline.remainingPercent <= 0 && !windowState(headline).elapsed;
+}
+
+// Holds the place of a login's meter, line for line, until its usage arrives.
+function usageWaitingHtml() {
+  return `<div class="login-meter login-meter-waiting">
+    <div class="login-meter-top"><span>Checking usage…</span></div>
+    <span class="login-bar" style="--usage-fill: 0%" aria-hidden="true"></span>
+    <div class="login-meter-foot" aria-hidden="true"><div class="login-dots"><span>&nbsp;</span><span>&nbsp;</span></div></div></div>`;
 }
 
 // The middle of a login's card: the window its sidebar bar shows, when that
 // resets and when the plan renews.
 function usageMeterHtml(provider) {
   const name = providerName(provider);
-  const headline = provider.status === 'available' ? headlineWindow(provider) : null;
+  const headline = provider.status === 'available' ? headlineWindow(provider, excludedWindows) : null;
   const renewal = renewalSettingHtml(provider);
   if (!headline) {
     const note = provider.status === 'available' && hasHeadlineWindows(provider)
@@ -1123,7 +990,7 @@ function usageWindowsHtml(provider) {
   if (!windows.length) return '';
   // A plain agy weekly allowance is already in the summary. Model limits
   // still need their switches, even if there is only one.
-  const headline = provider.provider === 'agy' ? headlineWindow(provider) : null;
+  const headline = provider.provider === 'agy' ? headlineWindow(provider, excludedWindows) : null;
   const details = windows.filter(window => window !== headline || excludable(window));
   if (!details.length) return '';
   const name = providerName(provider);
@@ -1131,7 +998,7 @@ function usageWindowsHtml(provider) {
     const { remaining, percent, elapsed, level } = windowState(window);
     const when = elapsed ? 'reset passed; check again' : resetText(window.resetsAt);
     const toggle = windowToggleHtml(provider, window, 'Counts in headline');
-    return `<div class="login-window${level}${excluded(provider, window) ? ' usage-window-excluded' : ''}">
+    return `<div class="login-window${level}${excluded(provider, window, excludedWindows) ? ' usage-window-excluded' : ''}">
       <span class="login-window-label">${esc(window.label)}</span>
       ${usageBarHtml(remaining, percent, `${name} ${window.label} allowance remaining`)}
       <strong${toggle ? ` title="${esc(sentence(when))}"` : ''}>${esc(percent)}% left${toggle ? `<span class="sr-only">, ${esc(when)}</span>` : ''}</strong>
@@ -1158,7 +1025,7 @@ function allowanceWindowHtml(provider, window, { title = window.label, left = ''
 // sits in the Other allowances card.
 function allowanceHtml(provider) {
   const available = provider.status === 'available';
-  const headline = available ? headlineWindow(provider) : null;
+  const headline = available ? headlineWindow(provider, excludedWindows) : null;
   const beside = headline && besideWindow(provider);
   const balance = available ? balanceValue(provider) : null;
   const plan = planText(provider) ? `<span class="agent-account-plan" translate="no">${esc(planText(provider))}</span>` : '';
@@ -1224,30 +1091,27 @@ function visibleInSidebar(provider) {
 // The original page owns the one-minute poll, including linked computers.
 // Move the summary only after the other window says it can display it.
 let usageWindow = null;
+// Set once this window can pop usage out; each row's tooltip then carries the button.
+let canPopOut = false;
+const POP_OUT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14"/></svg>';
 function bindUsageWindow(panel) {
   const native = window.webkit?.messageHandlers?.orcFloatingPanel;
   if (native ? isOtherComputerWindow() : isOrcApp() && !window.orcNativeWindow?.usagePopup) return;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'usage-pop-out';
-  button.title = 'Pop out usage';
-  button.setAttribute('aria-label', button.title);
-  button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14"/></svg>';
-  panel.prepend(button);
+  canPopOut = true;
   const id = 'orc-usage';
-  let popup, timeout, closed;
+  let popup, timeout, closed, busy = false;
   function dock(focus = false) {
     clearTimeout(timeout);
     clearInterval(closed);
-    if (native && button.disabled) native.postMessage({ action: 'close', id });
+    if (native && busy) native.postMessage({ action: 'close', id });
     popup?.close();
     popup = usageWindow = null;
-    button.disabled = false;
-    panel.classList.remove('usage-detached');
-    if (focus) button.focus({ preventScroll: true });
+    busy = false;
+    panel.classList.remove('usage-detached', 'usage-opening');
+    if (focus) panel.querySelector('.usage-row')?.focus({ preventScroll: true });
   }
   function receive(type) {
-    if (!button.disabled) return;
+    if (!busy) return;
     if (type === 'dock') return dock(true);
     if (type !== 'ready') return;
     if (panel.hidden) return dock();
@@ -1269,9 +1133,11 @@ function bindUsageWindow(panel) {
     if (popup && event.source === popup && event.origin === location.origin) receive(event.data?.type);
   });
   window.addEventListener('pagehide', () => dock());
-  button.onclick = () => {
+  panel.addEventListener('click', event => {
+    if (!event.target.closest('[data-usage-pop-out]') || busy) return;
     const height = panel.offsetHeight + (panel.querySelector('[data-usage-summary] > .usage-headings') ? 4 : 26);
-    button.disabled = true;
+    busy = true;
+    panel.classList.add('usage-opening');
     timeout = setTimeout(() => {
       dock(true);
       showToast('Could not open the usage window.');
@@ -1287,7 +1153,7 @@ function bindUsageWindow(panel) {
       }
       closed = setInterval(() => { if (popup.closed) dock(true); }, 500);
     }
-  };
+  });
 }
 
 function renderUsage() {
@@ -1518,17 +1384,27 @@ bindManualResets({ find: key => providers?.find(item => accountKey(item) === key
 
 export const mountUsageSettings = mountSettings;
 export const refreshProviderUsage = refreshUsage;
-export { allowanceHtml, isPluginRow as isPluginUsage, providerName as usageName, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageStripHtml, usageWindowsHtml };
+export { allowanceHtml, isPluginRow as isPluginUsage, providerName as usageName, showSidebarUsage, usageExhausted, usageLoginKey, usageMeterHtml, usageStripHtml, usageWaitingHtml, usageWindowsHtml };
 
 // What the last check found: `providers` is null until the first one ends,
 // and `checkedAt` is when it did, by this browser's clock.
 export function usageSnapshot() {
-  return { providers, failed, checking: Boolean(request), checkedAt };
+  return { providers, failed, checking: Boolean(request), checkedAt, hiddenUsage: [...hiddenUsage], excludedWindows: [...excludedWindows] };
 }
 
 export function startProviderUsage() {
   const panel = document.getElementById('sidebar-usage');
   bindUsageWindow(panel);
+  const head = document.getElementById('usage-head');
+  const key = 'orcPhoneUsageExpanded';
+  try {
+    if (localStorage.getItem(key) === '1') head.setAttribute('aria-expanded', 'true');
+  } catch { /* Storage unavailable: start folded. */ }
+  head.onclick = () => {
+    const expanded = head.getAttribute('aria-expanded') !== 'true';
+    head.setAttribute('aria-expanded', String(expanded));
+    try { localStorage.setItem(key, expanded ? '1' : '0'); } catch { /* Keep the choice for this page. */ }
+  };
   loadStyle('/provider-usage.css').then(() => {
     usageStyled = true;
     showSidebarUsage(window.ORC_SHOW_USAGE !== false);

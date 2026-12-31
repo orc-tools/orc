@@ -38,6 +38,11 @@ Orc asks for these scopes:
 | `workers-scripts.metadata_read`, `workers-ci.read` | sites, builds and build logs |
 | `workers-scripts.edit`, `workers-ci.write` | deploying, and starting a build you ask for |
 | `workers-routes.write`, `zone.read` | the addresses Wrangler publishes with a deploy |
+| `d1.write` (optional) | creating or joining `orc-vaults` and syncing [personal vaults](../app-plugins/vaults/README.md#on-your-other-computers) |
+
+Only the owner's Cloudflare sign-in from **New vault** asks for D1 Write. This
+permission covers D1 databases in the authorized account. Orc pins vault
+sync to the account and database you set up, even if you change accounts.
 
 ## Using a different OAuth client
 
@@ -57,7 +62,8 @@ clients, create a client with:
 - redirect URL `http://127.0.0.1:4173/api/cloudflare/callback`
 - exactly the scopes above. The form shows them as ticks: Workers **Metadata
   Read** and **Edit**, Workers CI **Read** and **Edit**, Workers Routes
-  **Edit**, Account Settings **Read** and Zone **Read**
+  **Edit**, Account Settings **Read** and Zone **Read**. Allow D1 **Write**
+  as an optional scope for personal vault storage
 
 Test with members of the registering account first. To allow other users,
 add the app logo and client URL, verify the domain and have the owner

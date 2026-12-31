@@ -301,12 +301,18 @@ body.answer-mode-open #run-terminal.terminal-staged :is(#run-terminal-maximise, 
   background: var(--card-bg, var(--panel)); box-shadow: var(--card-shadow, none);
 }
 .am-invite-head {
-  display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-height: 46px;
+  padding: 6px 10px 6px 16px; border-bottom: 1px solid var(--border);
+  cursor: var(--orc-cursor-pointer, pointer);
   background: color-mix(in srgb, var(--orange) 10%, var(--panel));
 }
 .am-invite-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px color-mix(in srgb, var(--orange) 22%, transparent); }
+.am-invite.is-minimized .am-invite-head { border-bottom-color: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations-off]) .am-invite-head { transition: border-color .2s; }
+}
 .am-invite-head strong { font-size: 15px; color: var(--heading); }
-.am-invite-head > span:last-child { margin-left: auto; font-size: 13px; color: var(--muted-strong); }
+.am-invite-head strong + span { margin-left: auto; white-space: nowrap; font-size: 13px; color: var(--muted-strong); }
 .am-invite-first { padding: 14px 16px 4px; }
 .am-invite-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-strong); }
 .am-invite-first > p { margin: 6px 0 0; font-size: 17px; font-weight: 600; line-height: 1.4; color: var(--heading); }
@@ -566,6 +572,44 @@ body.answer-mode-open #run-terminal.terminal-staged :is(#run-terminal-maximise, 
 .prr-wrap-gap { flex: 1 1 0; }
 .prr-head .prr-wrap-gap { margin-left: -10px; }
 .prr-foot .prr-wrap-gap { margin-left: -14px; }
+
+/* The round's comments: a row each, which opens in place. */
+.prr-comments { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--border); }
+.prr-comments > li + li { border-top: 1px solid var(--border); }
+.prr-comment::part(summary) { width: 100%; gap: 10px; padding: 10px 16px; border-radius: 0; outline-offset: -2px; }
+.prr-comment::part(chevron) { width: 14px; color: var(--muted-strong); }
+.prr-comment::part(label) { flex: 1; }
+.prr-comment-row { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.prr-comment-status { flex: none; min-width: 76px; }
+.prr-comment-text { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted-strong); }
+.prr-comment-text strong { font-weight: 600; color: var(--heading); }
+.prr-comment-row .prr-at { color: var(--muted-strong); }
+.prr-comment.has-title[open] .prr-comment-start { display: none; }
+.prr-comment-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 2px 16px 16px 40px; }
+.prr-comment-said { display: grid; gap: 3px; }
+.prr-comment-by { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.prr-comment-by strong { font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.prr-github { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; text-underline-offset: 3px; }
+.prr-comment-cap { margin: 0 0 4px; font-size: 13px; color: var(--muted-strong); }
+.prr-answer { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.prr-answer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-bottom: 2px; }
+.prr-reply-name, .prr-comment .prr-reply-label { font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--heading); }
+.prr-answer-presses { display: flex; align-items: center; margin: -3px -7px -3px auto; }
+.prr-answer-presses .prr-github { margin-right: 7px; }
+.prr-reply-press {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 7px; border: 0; border-radius: 6px;
+  background: none; font: inherit; font-size: 13px; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
+}
+.prr-reply-press:hover:not(:disabled) { color: var(--accent-text, var(--accent)); }
+.prr-reply-press:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.prr-reply-press:disabled { opacity: .6; cursor: default; }
+.prr-answer.is-skipped .chat-pr-comment-body { color: var(--muted-strong); }
+@media (max-width: 600px) {
+  .prr-comment-row { flex-wrap: wrap; gap: 4px 10px; }
+  .prr-comment-row .prr-at { margin-left: auto; }
+  .prr-comment-text { flex-basis: 100%; order: 3; }
+  .prr-comment-open { padding-left: 16px; }
+}
 
 /* Your review of someone else's PR (pr-review-card.js): the note, each drafted
    comment and the review's one GitHub write. */
@@ -838,6 +882,8 @@ textarea.am-other-input::placeholder, .am-ask textarea::placeholder { white-spac
   .am-invite-actions { flex-wrap: wrap; }
 }
 @media (max-width: 700px), (pointer: coarse) {
+  /* The full touch target spends the head's own padding, so it stays as low. */
+  .am-invite-head .chat-card-fold { min-width: 44px; min-height: 44px; margin-block: -6px; }
   .am-body {
     --am-editor-height: clamp(52px, calc(var(--phone-height, 100vh) * .4), 9em);
   }

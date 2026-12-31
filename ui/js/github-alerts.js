@@ -1,6 +1,8 @@
 import { openSignIn } from './core.js';
 
 const endpoint = '/api/github/alerts';
+// The last answer, drawn at once when Settings opens again.
+let known = null;
 
 export function mountAlerts(card, signal) {
   card.innerHTML = `<h3 class="integration-heading">Pull request alerts</h3>
@@ -45,6 +47,8 @@ export function mountAlerts(card, signal) {
     return data;
   }
   function preferences(data) {
+    known = data;
+    webhook.hidden = !data.available;
     for (const toggle of switches) {
       toggle.toggleAttribute('disabled', !data.available);
       toggle.checked = !!data.preferences?.[toggle.dataset.alert];
@@ -63,7 +67,6 @@ export function mountAlerts(card, signal) {
     const data = await request();
     if (signal.aborted || id !== generation) return;
     preferences(data);
-    webhook.hidden = !data.available;
     if (!expanded) return;
     find('[data-connect-webhook]').textContent = data.ready
       ? 'Orc Connect is ready on this computer. Choose the account that owns the repositories you want to follow.'
@@ -142,6 +145,7 @@ export function mountAlerts(card, signal) {
     secret.value = '';
     card.replaceChildren();
   }, { once: true });
+  if (known) preferences(known);
   poll();
   return poll;
 }

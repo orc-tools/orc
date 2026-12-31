@@ -299,7 +299,8 @@ class Alerts:
             options["ask"] = ask
         elif run and run.get("prompted"):
             options["quiet"] = True
-        self.ctx["notify_plugin"](title, event.message, link, **options)
+        # The same news can lead to a local run here and a GitHub URL elsewhere.
+        self.ctx["notify_plugin"](title, event.message, link, event_id="github-" + digest, **options)
 
     def review_ask(self, event, snapshot):
         """The ask for a person's review that comes with the reviewer's pass

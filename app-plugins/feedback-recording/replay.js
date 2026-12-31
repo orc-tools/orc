@@ -94,8 +94,9 @@ export function openReplayDialog(dialog, state, keys, post) {
     }
   };
   const updateLimit = () => {
-    const cap = Number(length.value || state.seconds) / 2;
-    const hint = state.enabled && cap * 2 !== state.seconds ? 'Changing the length clears unsaved video.' : 'Busy scenes may shorten the replay.';
+    const seconds = Number(length.value || state.seconds);
+    const cap = seconds * 2;
+    const hint = state.enabled && seconds !== state.seconds ? 'Changing the length clears unsaved video.' : 'Busy scenes may shorten the replay.';
     dialog.querySelector('[data-replay-limit]').textContent = `Up to ${cap} MiB of compressed video per app${selected.length > 1 ? ` (${cap * selected.length} MiB total)` : ''}, plus the encoder. ${hint}`;
   };
   const updateList = () => {

@@ -48,13 +48,12 @@ orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout> --print-instructions
 ```
 
 Respect saved instructions (Settings → Projects → Delivery) and user edits.
-Where possible, explain who benefits, what changed and why in everyday words.
-Follow with pictures, `### How to try it` (actions and expected results or the
-printed code review line), visible limitations, checks and essential technical
-notes. Omit AI footers.
+Follow the printed instructions for content, order and length, and omit AI
+footers. After a review round, rewrite the body for the whole change instead of
+adding a line per fix. Leave out what stayed the same and why the PR is its size.
 
-Fix lint errors. Trim warnings unless the user asked for more, then note the
-trade-off briefly. Length never blocks Ship.
+Fix lint errors. Trim long prose, not useful QA steps, unless the user asked
+for more. Length never blocks Ship.
 
 ```bash
 orc-pr-body-lint <run-dir>/pr-body.md --repo <checkout>

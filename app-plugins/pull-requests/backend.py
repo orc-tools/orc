@@ -5,15 +5,14 @@ import json
 import re
 import threading
 import time
-import zlib
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import model_defaults
 import model_upgrades
 
 from . import pr_manager
 
-GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/repos", "/api/prs/run-repos", "/api/prs/ask-review",
+GET_ROUTES = ("/api/prs", "/api/prs/pr", "/api/prs/asset", "/api/prs/repos", "/api/prs/run-repos", "/api/prs/ask-review",
               "/api/prs/slack-people")
 POST_ROUTES = ("/api/prs/refresh", "/api/prs/review", "/api/prs/review-batch", "/api/prs/merge", "/api/prs/onboarding", "/api/prs/lists",
                "/api/prs/archive", "/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done",
@@ -30,66 +29,18 @@ def _read_disk_config(config_dir):
         return {}, None, str(error)
 
 
-# ---------- The widget it offers the Vaults page ----------
+# ---------- The pull requests that involve you, for an automation ----------
 
-WIDGET_ID = "pull-requests"
-NEEDS_YOU_SHOWN = 5
-WAITING_SHOWN = 3
-# Characters vault_board drops from widget text, so the text sent survives
-# its check unchanged.
+# Characters that are not to be seen, and would hide what a title says.
 HIDDEN_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 TITLE_MAX = 120
 STRONG_MAX = 60
-META_MAX = 160
-NEVER_FETCHED = "Open Pull requests once to fill this in."
 
 
 def _line(text, limit, fallback=""):
     """``text`` as one line of plain text, cut to ``limit`` characters."""
     text = " ".join(HIDDEN_CHARS.sub("", text if isinstance(text, str) else "").split()) or fallback
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
-
-
-def pr_href(row):
-    """The Orc route that opens one pull request on the Pull requests screen,
-    built as the screen's own prHash() builds it."""
-    repo = "/".join(quote(part, safe="!*'()") for part in str(row.get("repo") or "").split("/"))
-    return "#prs/%s/%s" % (repo, quote(str(row.get("number")), safe="!*'()"))
-
-
-def age(stamp, now):
-    """How long ago an iso() stamp was, in a few words, or None."""
-    then = pr_manager._epoch(stamp)
-    if then is None:
-        return None
-    seconds = max(0, now - then)
-    if seconds < 60:
-        return "just now"
-    if seconds < 3600:
-        return "%d min ago" % (seconds // 60)
-    if seconds < 86400:
-        return "%d h ago" % (seconds // 3600)
-    if seconds < 2 * 86400:
-        return "yesterday"
-    return "%d days" % (seconds // 86400)
-
-
-def _where(row, now, stamp):
-    """"<repo> #<number> · <age>", the age left off when the stamp is missing."""
-    parts = ["%s #%s" % (str(row.get("repo") or "").split("/")[-1], row.get("number"))]
-    when = age(stamp, now)
-    if when:
-        parts.append(when)
-    review = row.get("zerohands") or {}
-    if review.get("approved"):
-        parts.append("Zerohands approved")
-    if review.get("risk"):
-        parts.append("%s risk" % review["risk"])
-    return " \u00b7 ".join(parts)
-
-
-def _hue(login):
-    return zlib.crc32(login.lower().encode()) % 360
 
 
 def _reviewer(row):
@@ -151,61 +102,6 @@ def involving(summary):
 
 def _title(row):
     return _line(row.get("title"), TITLE_MAX, "#%s" % row.get("number"))
-
-
-def vault_widget(summary, now):
-    """The Pull requests widget for the Vaults page, from what
-    Manager.vault_summary() returned, in the shape vault_board.clean_offered
-    checks. With nothing fetched yet it still offers itself, saying how to
-    fill it in."""
-    widget = {"id": WIDGET_ID, "name": "Pull requests",
-              "about": "What needs you, what waits on others, and how many are open",
-              "icon": "pull-request", "size": "2x2",
-              "link": {"label": "Open pull requests", "href": "#prs"}}
-    if summary is None:
-        return {**widget, "lead": {"text": "Pull requests"}, "empty": NEVER_FETCHED}
-    found = involving(summary)
-    needs, waiting = [], []
-    for pull in found:
-        row, mark, href = pull["row"], pull["mark"], pr_href(pull["row"])
-        if mark in ("you", "bad", "ready"):
-            review = mark == "you"
-            needs.append({"title": _title(row), "strong": _line(pull["says"], STRONG_MAX),
-                          "meta": _line(_where(row, now, review and row.get("waitingSince") or row.get("updatedAt")), META_MAX),
-                          "mark": mark, "href": href,
-                          "action": {"label": "Review", "href": href, "primary": True} if review
-                          else {"label": "See checks" if pull["failing"] else "Open", "href": href}})
-        elif mark == "wait":
-            reviewer = _reviewer(row)
-            waiting.append({"title": _title(row),
-                            "meta": _line("%s \u00b7 %s" % (pull["says"], _where(row, now, row.get("updatedAt"))), META_MAX),
-                            "face": {"initial": reviewer[0].upper() if reviewer else "?",
-                                     "hue": _hue(reviewer or str(row.get("author") or ""))},
-                            "href": href})
-    all_failing = all(pull["failing"] for pull in found if pull["mark"] == "bad")
-    bar = []
-    for tone, label in (("you", "%d to review"), ("bad", "%d failing" if all_failing else "%d to fix"),
-                        ("ready", "%d ready to merge"), ("wait", "%d waiting on others")):
-        count = sum(pull["mark"] == tone for pull in found)
-        if count:
-            bar.append({"tone": tone, "count": count, "label": label % count})
-    count = len(needs)
-    lead = {"text": "Nothing needs you"} if not count else \
-        {"count": count, "text": "pull request needs you" if count == 1 else "pull requests need you"}
-    lead["meta"] = "%d open" % sum(part["count"] for part in bar)
-    widget["lead"] = lead
-    if bar:
-        widget["bar"] = bar
-    groups = []
-    if needs:
-        groups.append({"title": None, "rows": needs[:NEEDS_YOU_SHOWN]})
-    if waiting:
-        groups.append({"title": "Waiting on others", "rows": waiting[:WAITING_SHOWN]})
-    if groups:
-        widget["groups"] = groups
-    else:
-        widget["empty"] = "No open pull requests."
-    return widget
 
 
 # What Review in Orc starts on (PR_REVIEW_DEFAULT in ui/js/launch-options.js),
@@ -291,6 +187,9 @@ class Service:
                 elif path == "/api/prs/pr":
                     detail = manager.detail((query.get("url") or [""])[0])
                     handler.send_body(json.dumps(detail).encode(), "application/json")
+                elif path == "/api/prs/asset":
+                    body, content_type = manager.asset((query.get("url") or [""])[0], (query.get("src") or [""])[0])
+                    handler._respond(200, body, content_type, pr_manager.ASSET_HEADERS)
                 else:
                     repos = manager.repositories(
                         (query.get("q") or [""])[0],
@@ -363,7 +262,8 @@ class Service:
             if path == "/api/prs/ask-review":
                 url, channel, text = (data.get(key) for key in ("url", "channel", "text"))
                 result = self._active_manager().ask_review(url if isinstance(url, str) else "", channel, text,
-                                                           self.context["update_config"])
+                                                           self.context["update_config"], data.get("githubLabel"),
+                                                           data.get("head"), data.get("channelLabel"))
                 handler.send_body(json.dumps(result).encode(), "application/json")
                 return True
             if path in ("/api/prs/reviewer", "/api/prs/eyes", "/api/prs/done", "/api/prs/nudge"):
@@ -517,13 +417,6 @@ class Service:
                     pull["repo"], pull["number"], pull["start"]["reason"]))
             picked.append(pull)
         return picked
-
-    def vault_widgets(self, clock=time.time):
-        """The one widget Pull requests offers the Vaults page, from what the
-        Pull requests screen last fetched. It never asks GitHub or Slack."""
-        if not self.context["is_enabled"]():
-            return []
-        return [vault_widget(self._active_manager().vault_summary(), clock())]
 
     def ready(self):
         """Whether an automation could list your pull requests. GitHub isn't asked."""

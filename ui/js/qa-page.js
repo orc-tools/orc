@@ -15,19 +15,11 @@ import {
   BROWSER_ICON, fetchQaBrowser, mountPickerList, pickerFieldHtml, readyToTest, savedQaProject, saveQaProject,
   SEARCH_LABEL, startFresh, statusWord, stepsWord, switcherGroups,
 } from './qa-picker.js';
+import { qaToolsHtml } from './qa-tools.js';
 
 const icon = (paths, size = 18, width = 1.6) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
-const SCREEN = '<rect x="3" y="4" width="18" height="16" rx="2"/>';
 const SEARCH_ICON = icon('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>', 15, 1.8);
 const CHEVRON = icon('<path d="m6 9 6 6 6-6"/>', 12, 2);
-
-// Each tool, and its line on the main checkout and on a run.
-const TOOL_CARDS = [
-  ['browser', 'Browser', 'The app, in a tab', 'This run’s app', icon(`${SCREEN}<path d="M3 9h18"/><path d="M6 6.5h.01M8.5 6.5h.01"/>`)],
-  ['terminal', 'Terminal', 'A sandboxed shell', 'A shell in its worktree', icon(`${SCREEN}<path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>`)],
-  ['mcp', 'MCP', 'Call its tools', 'Call its tools', icon('<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>')],
-  ['api', 'API', 'Send it requests', 'Send it requests', icon('<path d="M4 8h15l-3.5-3.5"/><path d="M20 16H5l3.5 3.5"/>')],
-];
 
 const page = {
   home: null, shown: false, target: null,
@@ -82,8 +74,7 @@ function toolsHtml() {
   const run = page.target !== null;
   const busy = run ? '' : page.busy;
   const off = busy || !page.data || (run ? !targetRun() : !mainProject());
-  return `<div class="qa-home-tools" role="group" aria-label="Open">${TOOL_CARDS.map(([tool, name, onMain, onRun, svg]) =>
-    `<button type="button" class="qa-home-tool" data-qa-tool="${tool}"${off ? ' disabled' : ''}>${svg}<b>${name}</b><small>${busy === tool ? 'Opening…' : run ? onRun : onMain}</small></button>`).join('')}</div>`;
+  return qaToolsHtml({ attr: 'data-qa-tool', onRun: run, off, busy });
 }
 
 function rowHtml({ attrs, number = '', title, meta, next = false }) {

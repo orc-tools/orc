@@ -13,6 +13,7 @@ import socket
 import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 from typing import Any
@@ -89,41 +90,119 @@ def holds_pastes(shell: str) -> bool:
     return bool(version) and (int(version[1]), int(version[2])) >= (5, 1)
 
 
+def _wait_until(ready, timeout) -> bool:
+    deadline = time.monotonic() + timeout
+    while not ready():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _tty_of(pid) -> str | None:
+    try:
+        name = subprocess.run(["ps", "-o", "tty=", "-p", str(int(pid))], capture_output=True, text=True,
+                              timeout=2, check=False).stdout.strip()
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return "/dev/" + name if name and "?" not in name else None
+
+
+def _tty_echoes(path: str) -> bool | None:
+    """Whether the terminal at `path` prints typed keys itself, or None when
+    it cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        return bool(termios.tcgetattr(fd)[3] & termios.ECHO)
+    except termios.error:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _in_background(send) -> None:
+    """Runs `send` without holding up the tab it types into. Nothing runs from
+    it, so a failure only leaves the prompt empty."""
+    def attempt():
+        try:
+            send()
+        except Exception as error:  # a plugin's provider raises its own kinds
+            print("orc-ui: could not type into a new terminal tab: %s" % error, file=sys.stderr)
+    threading.Thread(target=attempt, name="orc-type-at-prompt", daemon=True).start()
+
+
+def send_to_tab(shell_pid, read, send, command: str, enter=True, timeout=4) -> bool:
+    """Sends `command` to a multiplexer's new tab once its shell is at the
+    prompt. Sent sooner, the terminal prints it and the prompt prints it again.
+    A shell turns the terminal's own echo off while it edits a line, so startup
+    output is never mistaken for a prompt. Where the terminal of `shell_pid()`
+    cannot be read, any text from `read` counts. A shell that never gets there
+    is still sent a single line, and one without `enter` is typed after this
+    returns. False when it does not hold a paste."""
+    tty = None
+
+    def at_prompt():
+        nonlocal tty
+        tty = tty or _tty_of(shell_pid())
+        echoes = _tty_echoes(tty) if tty else None
+        return bool(read().strip()) if echoes is None else not echoes
+
+    def type_line():
+        _wait_until(at_prompt, timeout)
+        send(command + ("\r" if enter else ""))
+    if command.startswith(PASTE_START):
+        _wait_until(at_prompt, timeout)
+        return paste_in_tab(read, send, command)
+    if enter:
+        type_line()
+    else:
+        _in_background(type_line)
+    return True
+
+
 def paste_in_tab(read, send, paste: str, timeout=4) -> bool:
     """Sends `paste` to a multiplexer's new tab once its shell is seen to hold
     one. `read` returns only the tab's text, so a harmless word is pasted
     first: a shell that takes pastes shows it at the prompt with no marker
     before it. False, with no line sent, when that never shows, as when a
     startup file asks a question or starts an older bash."""
-    deadline = time.monotonic() + timeout
-    # Text that lands before the prompt is echoed above it as well.
-    while not read().strip() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    send(as_paste(PASTE_PROBE))
-    deadline = time.monotonic() + timeout
-    while True:
+    def held():
         before, shown, _ = read().rpartition(PASTE_PROBE)
-        if shown and not before.endswith("~"):
-            send("\x7f" * len(PASTE_PROBE) + paste)
-            return True
-        if time.monotonic() >= deadline:
-            send("\x15")
-            return False
-        time.sleep(0.05)
+        return bool(shown) and not before.endswith("~")
+    send(as_paste(PASTE_PROBE))
+    taken = _wait_until(held, timeout)
+    send("\x7f" * len(PASTE_PROBE) + paste if taken else "\x15")
+    return taken
+
+
+def _takes_pastes(shell) -> bool:
+    output = bytes(shell.output)
+    return output.rfind(PASTES_ON) > output.rfind(PASTES_OFF)
 
 
 def paste_at_prompt(shell, text: str, timeout=5) -> bool:
     """Pastes `text` at a new shell's prompt, unrun. False, with nothing sent,
     when the shell never says it takes pastes: each line would run."""
-    deadline = time.monotonic() + timeout
-    while True:
-        output = bytes(shell.output)
-        if output.rfind(PASTES_ON) > output.rfind(PASTES_OFF):
-            shell.send(as_paste(text))
-            return True
-        if time.monotonic() >= deadline or shell.proc.poll() is not None:
-            return False
-        time.sleep(0.05)
+    _wait_until(lambda: _takes_pastes(shell) or shell.proc.poll() is not None, timeout)
+    if not _takes_pastes(shell):
+        return False
+    shell.send(as_paste(text))
+    return True
+
+
+def type_at_prompt(shell, text: str, timeout=5) -> None:
+    """Sends `text` once a new shell shows its prompt, so the terminal does not
+    print it above the prompt as well. A shell that never says it is ready is
+    sent it anyway."""
+    says_ready = holds_pastes(os.environ.get("SHELL") or "/bin/sh")
+
+    def at_prompt():
+        return _takes_pastes(shell) if says_ready else bool(bytes(shell.output).strip())
+    _wait_until(lambda: at_prompt() or shell.proc.poll() is not None, timeout)
+    shell.send(text)
 
 
 def shell_index(value: Any) -> int | None:
@@ -313,6 +392,27 @@ class WebSocket:
                 return None
             if fin:
                 return opcode, message
+
+
+def upgrade_refusal(handler, origins) -> tuple[int, str] | None:
+    """Why this request may not become a WebSocket, or None when it may: a
+    page on another site can open one here, so its origin has to be Orc's."""
+    if handler.headers.get("Origin") not in origins:
+        return 403, "this only opens from this Orc page"
+    if (handler.headers.get("Upgrade") or "").lower() != "websocket" or not handler.headers.get("Sec-WebSocket-Key"):
+        return 400, "expected a WebSocket upgrade"
+    return None
+
+
+def accept(handler) -> WebSocket:
+    """Answers a request `upgrade_refusal` passed, and takes its connection."""
+    handler.send_response(101, "Switching Protocols")
+    handler.send_header("Upgrade", "websocket")
+    handler.send_header("Connection", "Upgrade")
+    handler.send_header("Sec-WebSocket-Accept", accept_key(handler.headers.get("Sec-WebSocket-Key")))
+    handler.end_headers()
+    handler.close_connection = True
+    return WebSocket(handler.rfile, handler.wfile, handler.connection)
 
 
 def terminal_cwd(meta: dict[str, Any]) -> str | None:
@@ -635,17 +735,19 @@ def get_shell(run_id, index=1, cwd=None, env=None, argv=None, environ=None):
 
 def new_shell(run_id, cwd, command=None, env=None, enter=True):
     """(index, shell) of the run's next free shell, running `command` when
-    given, or only typing it at the prompt when `enter` is false."""
+    given, or only typing it at the prompt, after this returns, when `enter`
+    is false."""
+    index, shell = _open_shell(run_id, cwd, env)
+    if command and enter:
+        type_at_prompt(shell, command + "\n")
+    elif command:
+        _in_background(lambda: type_at_prompt(shell, command))
+    return index, shell
+
+
+def _open_shell(run_id, cwd, env):
     if _HOST_DIR:
-        request = {
-            "op": "new",
-            "owner": run_id,
-            "cwd": cwd,
-            "command": command,
-            "env": env,
-            "enter": enter,
-            "environ": dict(os.environ),
-        }
+        request = {"op": "new", "owner": run_id, "cwd": cwd, "env": env, "environ": dict(os.environ)}
         reply = _rpc(request, start=True)
         if not reply or not reply.get("ok"):
             raise OSError((reply or {}).get("error") or "could not start shell")
@@ -653,10 +755,7 @@ def new_shell(run_id, cwd, command=None, env=None, enter=True):
     with _SHELL_LOCK:
         used = set(shell_indexes(run_id))
         index = next(i for i in range(1, len(used) + 2) if i not in used)
-        shell = get_shell(run_id, index, cwd, env)
-        if command:
-            shell.send(command + ("\n" if enter else ""))
-        return index, shell
+        return index, get_shell(run_id, index, cwd, env)
 
 
 def shell_by_id(identity):

@@ -77,7 +77,7 @@ export async function loadFile(run, key, load) {
   }
   if (key === QA_KEY) {
     try {
-      const [qa] = await Promise.all([import('./qa-tab.js'), loadStyles(['/qa-tab.css'])]);
+      const [qa] = await Promise.all([import('./qa-tab.js'), loadStyles(['/qa-window.css', '/qa-tab.css', '/qa-page.css'])]);
       if (commitArtifactRender(load)) qa.mountQa(run, c);
     } catch (error) {
       await showTabLoadError(c, error, { label: 'QA', canWrite: () => artifactLoadCanWrite(load) });
@@ -242,7 +242,7 @@ export async function loadFile(run, key, load) {
     if (outgoing && outgoing.dataset.planHighlightKey !== lk) { outgoing.remove(); outgoing = null; }
     c.setAttribute('aria-busy', 'true');
     if (!outgoing) {
-      c.innerHTML = `<div id="empty" role="status">Loading artifact…</div>`;
+      c.innerHTML = `<div id="empty" class="is-waiting" role="status">Loading artifact…</div>`;
       c.scrollTop = 0;
     }
     // iframe is same-origin (served by serve.py) — restore its scroll on load

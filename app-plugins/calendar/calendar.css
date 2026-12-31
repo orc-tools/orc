@@ -60,7 +60,6 @@
 .cal-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
 .cal-main[aria-busy="true"] .cal-timegrid,
 .cal-main[aria-busy="true"] .cal-month { cursor: progress; }
-.cal-loading { color: var(--muted-strong); font-size: 13px; padding: 24px 20px; margin: 0; }
 
 /* Day and week: one scroller holds the sticky day headers, the all-day row and
    the 24-hour grid so their columns can never drift apart. */

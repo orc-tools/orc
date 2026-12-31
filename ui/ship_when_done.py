@@ -397,6 +397,15 @@ def _remove(path):
         pass
 
 
+@contextlib.contextmanager
+def watch_run(run_id):
+    """One broken run must not abort every subsequent delivery on every tick."""
+    try:
+        yield
+    except Exception as error:
+        print('Ship when done %s: %r' % (run_id, error), file=sys.stderr)
+
+
 class Service:
     def __init__(self, context):
         self.context = context
@@ -549,8 +558,9 @@ class Service:
         """Why this run cannot offer or turn on Ship when done."""
         if meta.get('noProject'):
             return 'Ship when done needs a project'
-        if (any(meta.get(key) for key in ('continuation', 'continuedFrom', 'continuationImport'))
-                or meta.get('route') == 'external' or self.context['is_review_run'](meta)):
+        if any(meta.get(key) for key in ('continuation', 'continuedFrom', 'continuationImport')):
+            return 'Linked continuations require manual Ship.'
+        if meta.get('route') == 'external' or self.context['is_review_run'](meta):
             return 'A review run never ships, so it has no Ship when done.'
         return None
 
@@ -603,16 +613,17 @@ class Service:
             allowed = set(names)
             choices = (name for name in active if name in allowed)
         for run_id in choices:
-            attempt_path = os.path.join(self._run_dir(run_id), ATTEMPT_FILE)
-            skip_digest = _read(attempt_path).get('digest')
-            wanted = lambda run_id=run_id: self.enabled(run_id)
-            result = self.context['ship_at_landing_stop'](
-                run_id, skip_digest=skip_digest, wanted=wanted)
-            if result is None and self.context.get('start_plan_at_plan_stop'):
-                result = self.context['start_plan_at_plan_stop'](
+            with watch_run(run_id):
+                attempt_path = os.path.join(self._run_dir(run_id), ATTEMPT_FILE)
+                skip_digest = _read(attempt_path).get('digest')
+                wanted = lambda run_id=run_id: self.enabled(run_id)
+                result = self.context['ship_at_landing_stop'](
                     run_id, skip_digest=skip_digest, wanted=wanted)
-            if result is not None:
-                self.record_attempt(run_id, result)
+                if result is None and self.context.get('start_plan_at_plan_stop'):
+                    result = self.context['start_plan_at_plan_stop'](
+                        run_id, skip_digest=skip_digest, wanted=wanted)
+                if result is not None:
+                    self.record_attempt(run_id, result)
 
     def record_attempt(self, run_id, result):
         """Keep how the last try ended: Chat shows its error, and the same

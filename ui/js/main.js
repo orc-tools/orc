@@ -13,6 +13,7 @@ import './run-menu.js';
 import './project-order.js';
 import './sidebar-footer.js';
 import './focus-mode.js';
+import { onLiveEvent } from './live-events.js';
 // Paints the sidebar logo's face. Nothing else in core imports it now the
 // assistant, which also draws faces, is a plugin.
 import './persona.js';
@@ -140,7 +141,10 @@ if (!window.ORC_INSTANCE?.remote && !window.ORC_LINK_VIEW) {
     if (detail.owner) import('./cloud-account.js').then(mod => mod.initConnectAlerts());
   });
   afterFirstPaint(loadCloud);
-  afterFirstPaint(() => { import('./finish-notice.js').then(mod => mod.startFinishNotices()).catch(() => {}); });
+  // A finish is only sent once. Listen now, even if its notice loads later.
+  onLiveEvent('run-finished', event => {
+    import('./finish-notice.js').then(mod => mod.noticeFinished(event)).catch(() => {});
+  });
   // A preview starts nothing, so it offers no review buttons either.
   if (!window.ORC_INSTANCE?.preview) afterFirstPaint(() => { import('./review-prompts.js').then(mod => mod.startReviewPrompts()).catch(() => {}); });
 }
@@ -156,6 +160,7 @@ startOrchestrate();
 startModelUpgrades();
 startFilesBrowser();
 startShipWhenDone();
+afterFirstPaint(() => { import('./runback.js').then(mod => mod.startRunback()).catch(() => {}); });
 startStorageWarning();
 startHostTheme();
 startChatSettings();

@@ -323,7 +323,7 @@ export const checkedFile = ({said, why, connect}) => said ? e(said) : `${e(why)}
 
 // The one block of an automation that is changed somewhere else.
 function fixed(rule, state) {
-  const project = rule.campaign ? `<p>It belongs to the ${e(rule.campaignName)} project. <a href="#campaigns/${e(rule.campaign)}/automations">Change it there</a></p>` : '';
+  const project = rule.campaign ? `<p>It belongs to the ${e(rule.campaignName)} vault. <a href="#campaigns/${e(rule.campaign)}/automations">Change it there</a></p>` : '';
   return state.at === 'trigger' ? `<p>${e(when(rule))}</p>${project}` : `<div class="output-text">${e(rule.actions[0].text)}</div>${project}`;
 }
 

@@ -1513,7 +1513,8 @@ def sync(repo):
                     return {**result, 'conflict': conflict_details(repo, head, upstream, conflicts), 'reason': (
                         f'Merging GitHub’s {branch} hit conflicts in {conflict_summary(conflicts)}. Nothing changed.')}
                 if error:
-                    return {**result, 'reason': f'Merging GitHub’s {branch} failed: {error}'}
+                    return {**result, 'mergeTarget': upstream,
+                            'reason': f'Merging GitHub’s {branch} failed: {error}'}
             set_pull_block(None)
             result['received'] = int(git(repo, 'rev-list', '--count', f'{start}..{upstream}') or 0)
             result['pushed'] = int(git(repo, 'rev-list', '--count', '--no-merges', f'{upstream}..HEAD') or 0)

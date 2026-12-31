@@ -1,10 +1,11 @@
 {
   "apiVersion": 3,
   "id": "campaigns",
-  "name": "Projects",
-  "version": "4.0.0",
-  "description": "Part of Orc. Gives every repository you work in a page of its own, designed by an agent you pick, with its features, deadlines, runs and your team's Linear sprint.",
+  "name": "Vault work",
+  "version": "6.0.0",
+  "description": "Part of Orc. The board, runs, repos and notes behind each vault.",
   "required": true,
+  "wideView": true,
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",

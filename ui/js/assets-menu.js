@@ -68,6 +68,12 @@ const splitName = name => {
 // A removed asset has no file, so it only copies its path. A mockup keeps
 // its name, since Orc pairs it with what was built by name.
 function assetRows(run, asset, hooks) {
+  if (asset.media === 'notion') {
+    return [
+      { label: 'Open in Notion', run: () => window.open(asset.doc.url, '_blank', 'noopener') },
+      { label: 'Copy link', copy: asset.doc.url, copied: 'Copied link' },
+    ];
+  }
   const home = assetHome(run, asset);
   if (asset.external) {
     return [

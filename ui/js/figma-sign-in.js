@@ -1,4 +1,4 @@
-// One login's Figma sign-in in words, the same in Settings, Chat's card and the
+// One login's Figma sign-in in words, the same in Settings, Chat's line and the
 // Design tab: a tone, what it is, and what to do about it.
 export function signInWords({ state, error, canConnect = true }) {
   if (state === 'connected') return { tone: 'ok', label: 'Connected', error };

@@ -10,6 +10,9 @@ const NAME_MAX = 80;
 
 export const isSettled = line => SETTLED.includes(line.state);
 export const isOffLine = line => ['missing', 'size', 'impact', 'eye'].includes(line.kind);
+export const titleOf = line => line.title || line.label;
+// The same difference can be in several places, each with its own layers.
+export const placesOf = line => (line.places?.length ? line.places : [line]);
 const lastOf = line => line.talk[line.talk.length - 1] || null;
 const spoke = line => line.talk.some(entry => entry.by === 'you');
 
@@ -44,15 +47,31 @@ export function tally(lines, state) {
 const VERDICTS = { pass: ['yes', 'Matches'], fail: ['no', 'Not close enough'], running: ['', 'Not checked yet'] };
 export const verdictOf = status => VERDICTS[status] || VERDICTS.running;
 
-// The words under the frame's name. The verdict is the check's own, so the tab
-// and Ship say the same. `when` is how long ago the page was measured.
-export function headline(status, count, { agent, when = '', finished = false, commentsIssue }) {
+// Why a size whose number differs from Figma's still looks the same, by the
+// `why` that compare() in figma_design.py gives it.
+const IGNORED = {
+  edge: 'Within 1px on every side, usually because of a border',
+  line: 'Beside a divider that Figma keeps in a taller box and the page draws as a line. The line is in the same place',
+  follows: 'Bigger or smaller only because of something else that is off',
+};
+export const ignoredOf = sizes => Object.keys(IGNORED).filter(why => sizes?.ignored?.[why]).map(why => ({ count: sizes.ignored[why], says: IGNORED[why] }));
+
+function sizesSay({ same = 0, total = 0 } = {}) {
+  if (!total) return '';
+  return `${same === total ? `All ${total}` : `${same} of ${total}`} sizes look the same as Figma.`;
+}
+
+// The words under the frame's name: how much is left for you, or once nothing
+// is, the check's own verdict, so the tab and Ship say the same. `when` is how
+// long ago the page was measured.
+export function headline(status, count, { agent, when = '', finished = false, commentsIssue, sizes }) {
   const [tone, says] = verdictOf(status);
   const left = count.left.length;
   if (commentsIssue) return { tone: 'no', says: commentsIssue, under: finished ? 'This run finished without a full comment review.' : 'Read the frame again to check every thread.' };
   if (finished) return { tone, says, under: "This run has finished, so it can't take changes." };
   if (count.yours.length) {
-    return { tone, says, under: count.begun ? `${left} left to settle` : `${left} thing${left === 1 ? '' : 's'} to settle` };
+    return { tone: '', says: count.begun ? `${left} left to look at` : `${left} thing${left === 1 ? '' : 's'} to look at`,
+      under: sizesSay(sizes) || (when ? '' : 'Not checked yet.') };
   }
   if (left) return { tone: 'on', says: `${agent} is on it`, under: 'This updates as it works.' };
   if (!when) return { tone, says, under: 'The run measures the built page against this frame before Ship.' };
@@ -61,7 +80,7 @@ export function headline(status, count, { agent, when = '', finished = false, co
 
 // A frame's row, when the run links more than one.
 export function frameSays(status, count) {
-  if (count.yours.length) return { tone: status === 'fail' ? 'no' : 'you', says: `${count.left.length} to settle` };
+  if (count.yours.length) return { tone: status === 'fail' ? 'no' : 'you', says: `${count.left.length} to look at` };
   if (count.left.length) return { tone: 'on', says: 'On it' };
   const [tone, says] = verdictOf(status);
   return { tone, says };
@@ -75,10 +94,8 @@ export function answersFor(line) {
   const asked = [...line.talk].reverse().find(entry => entry.by === 'run' && !entry.stale);
   if (asked?.choices?.length) return asked.choices;
   if (asked && /\?\s*$/.test(asked.text)) return [];
-  if (line.kind === 'size') return [{ text: `Make it ${line.figma}` }, { text: `Keep ${line.built}`, keep: true }];
   if (line.kind === 'missing') return [{ text: 'Build it' }, { text: 'Leave it out', keep: true }];
-  if (line.kind === 'impact') return [{ text: 'Fix it' }, { text: 'Keep it', keep: true }];
-  if (line.kind === 'eye') return [{ text: 'Match Figma' }, { text: 'Keep it', keep: true }];
+  if (isOffLine(line)) return [{ text: 'Fix it' }, { text: 'Keep it', keep: true }];
   if (line.kind === 'comment' && line.answer?.state !== 'needs-you') return [{ text: 'Do it' }, { text: 'Leave it', keep: true }];
   return [];
 }
@@ -93,21 +110,33 @@ export const letDecide = line => {
 // short, and a comment in Figma is never repeated.
 function nameOf(line) {
   if (line.kind === 'comment') return 'a Figma comment';
-  const name = String(line.label || '').replace(/[“”"]/g, "'").replace(/\s+/g, ' ').trim();
+  const name = String(titleOf(line) || '').replace(/[“”"]/g, "'").replace(/\s+/g, ' ').trim();
   return `“${name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name}”`;
 }
 
 // The message a press sends: a line of it for each line of the tab.
 // `hook_context` in figma_design.py finds each key in it.
 export const messageFor = says => says.map(({ line, choice, text }) =>
-  `About ${nameOf(line)} in the design (${line.layer || line.key}): ${choice?.text || text}`).join('\n');
+  `About ${nameOf(line)} in the design (${line.layer || line.key}): ${choice ? withNumbers(line, choice.text) : text}`).join('\n');
+// An answer the agent did not offer itself says which numbers you saw.
+const withNumbers = (line, text) => (line.kind !== 'size' || line.talk.some(entry => entry.choices?.some(choice => choice.text === text)) ? text
+  : `${text} (${line.figma} in Figma, ${line.built} built)`);
 
 // The same, for the run to keep, with the numbers you agreed to.
 export const recordFor = says => says.map(({ line, choice, text }) => ({
   ...(line.layer ? { layer: line.layer } : { line: line.key }), ...(choice ? { choice } : { text }),
   ...(choice?.keep && line.kind === 'size' && { figma: line.figma, built: line.built }) }));
 
-// The word at the end of a line's row.
+// What is known about a line, under its title.
+export function factsOf(line) {
+  const count = placesOf(line).length;
+  const places = count > 1 ? `In ${count} places.` : '';
+  if (line.unmeasured) return { says: 'Not measured last time.' };
+  if (line.kind === 'size') return { figma: line.figma, built: line.built, says: places };
+  return { says: { missing: 'Missing from the page.', impact: 'A shared component.', eye: 'Compared by eye.' }[line.kind] || '' };
+}
+
+// Where a line stands, when there is something to say about it.
 export function rowSays(line, turn, open) {
   if (line.state === 'fixed') return { tone: 'yes', says: 'Fixed' };
   if (line.state === 'done') return { tone: 'yes', says: 'Done' };
@@ -115,9 +144,5 @@ export function rowSays(line, turn, open) {
   if (!open && turn === 'asked') return { tone: 'on', says: 'On it', busy: true };
   if (!open && turn === 'chat') return { tone: 'you', says: 'Answered in Chat' };
   if (!open && turn === 'yours' && spoke(line)) return { tone: 'you', says: 'Your turn' };
-  if (line.unmeasured) return { tone: 'quiet', says: 'Not measured' };
-  if (line.kind === 'missing') return { tone: 'no', says: 'Missing' };
-  if (line.kind === 'impact') return { tone: 'no', says: 'Shared component' };
-  if (line.kind === 'size') return { figma: line.figma, built: line.built };
   return null;
 }

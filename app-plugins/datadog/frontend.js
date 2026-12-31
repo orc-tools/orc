@@ -26,7 +26,7 @@ export function activate({ signal, base, commands, settings, view }) {
   section.setAttribute('aria-labelledby', 'dd-title');
   section.hidden = true;
   section.innerHTML = `<header><h1 id="dd-title" tabindex="-1">${logo} Datadog</h1></header>
-    <div class="dd-content"><div id="dd-message" role="alert"></div><div id="dd-body">Loading…</div></div>`;
+    <div class="dd-content"><div id="dd-message" role="alert"></div><div id="dd-body"><p class="is-waiting" role="status">Loading…</p></div></div>`;
   $('settings-view').before(section);
   const body = $('dd-body');
   const message = $('dd-message');

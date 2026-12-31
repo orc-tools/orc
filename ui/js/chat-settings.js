@@ -7,7 +7,7 @@
 // it too.
 
 import { applyUiConfig } from './panel-navigation.js';
-import { afterFirstPaint } from './core.js';
+import { afterFirstPaint, esc } from './core.js';
 import { fetchConfigData } from './config-data.js';
 import { isStyleLoaded } from './lazy-css.js';
 import { pullHostTheme } from './host-theme.js';
@@ -147,4 +147,25 @@ export function startChatSettings() {
   }, POLL_MS);
   window.addEventListener('focus', () => poll());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+}
+
+export function deployOfferText(offer) {
+  return `Earlier merges may still be unpublished. Deploy <bdi>${esc(offer.branch)}@${esc(offer.commit.slice(0, 7))}</bdi> now? Skipping keeps future deploys on.`;
+}
+
+export async function decideDeployOffer(offer, button) {
+  const buttons = button.parentElement.querySelectorAll('button, orc-button');
+  buttons.forEach(el => { el.disabled = true; });
+  try {
+    const res = await fetch('/api/deploy-offer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: offer.project, token: offer.token, decision: button.dataset.decision }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not save the deployment choice.');
+    if (body.runId) location.hash = encodeURIComponent(body.runId);
+  } catch (error) {
+    buttons.forEach(el => { el.disabled = false; });
+    throw error;
+  }
 }

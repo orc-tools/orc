@@ -15,19 +15,35 @@ const spot = (angle, far, y = 0) => [Math.cos(angle) * far, y, Math.sin(angle) *
 
 // ── What grows and lives in the bog ──────────────────────────────────────────────────────────────
 
+// Start at the notch so the triangles fan out from the stem, leaving the water visible.
+const lily = [[0.08, 0], [0.89, -0.36], [0.34, -0.94], [-0.44, -0.87], [-1, -0.16], [-0.8, 0.6], [-0.05, 0.98], [0.69, 0.72], [0.98, 0.18]];
+
 function pad(kit, at, size, flower = false) {
-  kit.post('lily', [size, 0.035], at, { sides: 9, turn: at[0] });
-  if (!flower) return;
-  kit.ball('flower.0', [size * 0.5, size * 0.34, size * 0.5], [at[0], at[1] + size * 0.2, at[2]], { detail: 0 });
-  kit.ball('flower.2', size * 0.2, [at[0], at[1] + size * 0.48, at[2]], { detail: 0 });
+  kit.group({ at, turn: at[0] + at[2], scale: size }, () => {
+    kit.slab('lily', lily, 0.09, [0, 0, 0], { shade: flower ? 1.15 : 0.94 });
+    if (!flower) return;
+    for (let i = 0; i < 5; i++) {
+      kit.cone('flower.0', [0.29, 0.7], [-0.14, 0.18, 0], { sides: 4, tilt: 0.92, turn: i * TAU / 5, shade: 1 + (i % 2) * 0.3 });
+    }
+    kit.dome('flower.2', [0.22, 0.22], [-0.14, 0.36, 0], { sides: 5, detail: 1, glow: 0.45 });
+  });
+}
+
+function tuft(kit, at, height, turn) {
+  for (const lean of [-0.72, 0.06, 0.65]) {
+    kit.cone(lean > 0.5 ? 'moss' : 'leaf.2', [height * 0.23, height * (1 - Math.abs(lean) * 0.32)], at, { sides: 3, turn, lean });
+  }
 }
 
 function reeds(kit, count, spread) {
   kit.group({ at: [0, 0.001, 0], sway: 0.06 }, () => {
     for (let i = 0; i < count; i++) {
       const [x, z, tall] = [kit.random(-spread, spread), kit.random(-spread, spread), kit.random(0.7, 1.3)];
-      kit.post('leaf.2', [0.03, tall], [x, 0, z], { sides: 3 });
-      if (i % 3) kit.post('trunk', [0.06, 0.26], [x, tall - 0.16, z], { sides: 5 });
+      if (i % 3 === 0) tuft(kit, [x, 0, z], tall * 0.68, i);
+      else {
+        kit.post('leaf.2', [0.04, tall], [x, 0, z], { sides: 3 });
+        kit.post('trunk', [0.075, 0.34, 0.06], [x, tall - 0.16, z], { sides: 4, shade: 1.3 });
+      }
     }
   });
 }
@@ -60,13 +76,13 @@ const beard = (kit, at, long) => kit.cone('moss', [0.075, long], at, { sides: 4,
 /** A tree on its roots, with a flat round crown. */
 function mangrove(kit, size) {
   kit.group({ at: [0, 0.001, 0], scale: size, sway: 0.018 }, () => {
-    for (let i = 0; i < 4; i++) kit.bar('trunk', spot(i * TURN + 0.4, 0.46), spot(i * TURN + 0.4, 0.06, 0.66), 0.1, { shade: 0.92 });
-    kit.post('trunk', [0.14, 0.85, 0.1], [0, 0.5, 0], { sides: 5 });
-    kit.ball('leaf', [0.92, 0.5, 0.92], [0, 1.5, 0]);
-    kit.ball('leaf', [0.6, 0.42, 0.6], [0.16, 1.92, -0.06], { shade: 1.12 });
-    kit.ball('leaf', [0.44, 0.32, 0.44], [0.62, 1.3, 0.42], { detail: 0, shade: 0.94 });
-    kit.ball('leaf', [0.4, 0.3, 0.4], [-0.5, 1.26, 0.6], { detail: 0, shade: 0.98 });
-    for (const [x, z, long] of [[0.3, 0.72, 0.6], [0.74, 0.1, 0.45], [-0.2, 0.8, 0.42], [0.62, 0.62, 0.5]]) beard(kit, [x, 1.2, z], long);
+    for (let i = 0; i < 4; i++) kit.bar('trunk', spot(i * TURN + 0.4, 0.52), spot(i * TURN + 0.4, 0.08, 0.71), 0.16, { sides: 3 });
+    kit.post('trunk', [0.19, 0.9, 0.11], [0, 0.48, 0], { sides: 5, lean: 0.16 });
+    kit.ball('leaf', [1.02, 0.59, 0.96], [-0.12, 1.56, 0], { shade: 0.86 });
+    kit.ball('leaf', [0.81, 0.5, 0.73], [-0.28, 1.97, -0.09], { detail: 0, shade: 1.36 });
+    kit.ball('leaf', [0.63, 0.42, 0.6], [0.55, 1.64, 0.32], { detail: 0, shade: 1.15 });
+    kit.ball('leaf', [0.52, 0.37, 0.55], [-0.55, 1.4, 0.52], { detail: 0 });
+    for (const [x, z, long] of [[0.3, 0.71, 0.65], [0.84, 0.1, 0.54], [-0.43, 0.85, 0.73], [0.58, 0.68, 0.47]]) beard(kit, [x, 1.48, z], long);
   });
 }
 
@@ -96,23 +112,29 @@ function willow(kit) {
 }
 
 function mushrooms(kit) {
-  for (const [x, z, size] of [[0, 0, 1], [0.34, 0.18, 0.66], [-0.24, 0.3, 0.52], [0.1, 0.46, 0.36]]) {
-    kit.post('ivory', [0.09 * size, 0.42 * size, 0.07 * size], [x, 0, z], { sides: 6 });
-    kit.dome('cap', [0.3 * size, 0.26 * size], [x, 0.38 * size, z], { sides: 8 });
-    for (const [angle, far, y] of [[0.2, 0.2, 0.52], [1.1, 0.23, 0.48], [0.75, 0.06, 0.62], [1.9, 0.2, 0.52]]) {
+  for (const [x, z, size] of [[0, 0, 1], [0.34, 0.18, 0.66], [-0.24, 0.3, 0.52]]) {
+    kit.post('ivory', [0.1 * size, 0.42 * size, 0.07 * size], [x, 0, z], { sides: 4 });
+    kit.dome('cap', [0.34 * size, 0.27 * size], [x, 0.38 * size, z], { sides: 6, detail: 2 });
+    for (const [angle, far, y] of [[0.2, 0.2, 0.55], [1.5, 0.23, 0.52], [3.7, 0.08, 0.61]]) {
       const [dx, , dz] = spot(angle, far * size);
-      kit.ball('spore', 0.052 * size, [x + dx, y * size, z + dz], { detail: 0, lit: 'spore' });
+      kit.dome('spore', [0.083 * size, 0.075 * size], [x + dx, y * size, z + dz], { sides: 4, detail: 1, lit: 'spore' });
     }
   }
   kit.light('spore', 1.5, [0.1, 0.4, 0.2], { strength: 0.6, day: 0 });
 }
 
 const small = [
-  kit => mangrove(kit, kit.random(0.82, 1.12)),
-  kit => mangrove(kit, kit.random(0.7, 0.95)),
-  kit => cypress(kit, kit.random(0.72, 1)),
-  kit => reeds(kit, 9, 0.5),
+  kit => mangrove(kit, kit.random(0.74, 1.24)),
   kit => {
+    for (const [x, z, h] of [[-0.42, 0, 0.53], [0.12, 0.3, 0.35], [0.46, -0.32, 0.64]]) {
+      kit.ball('leaf', [0.58, h, 0.53], [x, h * 0.5, z], { detail: 0, shade: 1 + x * 0.35 });
+      kit.ball('flower.0', 0.14, [x, h * 1.35, z], { detail: 0 });
+    }
+  },
+  kit => cypress(kit, kit.random(0.55, 1.32)),
+  kit => reeds(kit, 6, 0.5),
+  kit => {
+    if (kit.chance(0.4)) return kit.group({ scale: kit.random(1.1, 1.65) }, mushrooms);
     kit.post('trunk', [0.42, 0.42, 0.34], [0, 0, 0], { sides: 8 });
     kit.post('crop', [0.3, 0.02], [0, 0.42, 0], { sides: 8 });
     kit.group({ at: [0.42, 0, 0.34], scale: 0.8 }, mushrooms);
@@ -127,9 +149,21 @@ const small = [
 
 /** A dark pool with water lilies on it. */
 function pool(kit, wide) {
-  kit.post('sand', [wide + 0.22, 0.05], [0, 0, 0], { sides: 11 });
-  kit.post('water', [wide, 0.05], [0, 0.02, 0], { sides: 11, turn: 0.3 });
-  for (let i = 0; i < 7; i++) pad(kit, spot(i * 1.9 + 0.3, wide * (0.3 + (i % 3) * 0.24), 0.07), kit.random(0.17, 0.3), i % 3 === 1);
+  kit.post('sand', [wide + 0.18, 0.04], [0, 0, 0], { sides: 11 });
+  kit.post('shallow', [wide, 0.05], [0, 0, 0], { sides: 11, turn: 0.3 });
+  kit.post('water', [wide * 0.85, 0.06], [-0.12, 0, 0.08], { sides: 10 });
+  for (const [angle, size] of [[0, 0.36], [0.56, 0.23], [2.45, 0.29], [2.99, 0.4], [3.58, 0.2]]) {
+    pad(kit, spot(angle, wide * 0.82, 0.065), size, size > 0.3);
+  }
+}
+
+/** A stretch of open water. Keep both banks below the buildings' contact shadows. */
+function inlet(kit, at, width, depth, turn) {
+  kit.group({ at, turn, scale: [width, 1, depth] }, () => {
+    dapple(kit, 'sand', 0, 1.09, [0, 0, 0], { from: 0.031, sides: 9 });
+    dapple(kit, 'shallow', 1, 1.03, [0, 0, 0], { from: 0.033, sides: 9 });
+    dapple(kit, 'water', 2, 0.9, [0.035, 0, -0.04], { from: 0.035, sides: 9, turn: 0.18 });
+  });
 }
 
 const large = [
@@ -150,7 +184,25 @@ const large = [
   // A willow on a rise.
   kit => {
     kit.ball('meadow', [2, 0.34, 1.9], [0, -0.05, 0]);
-    kit.group({ at: [-0.2, 0.2, -0.2] }, () => willow(kit));
+    kit.group({ at: [-0.2, 0.2, -0.2], scale: kit.random(0.84, 1.34) }, willow);
+  },
+  // A spring beneath the remains of a moss-grown stone arch.
+  kit => {
+    inlet(kit, [0, 0, 0], 2.1, 1.65, -0.45);
+    const high = kit.random(1.6, 2.6);
+    const broken = kit.chance(0.4);
+    for (const side of [-1, 1]) {
+      kit.post('rock', [0.61, broken && side > 0 ? 0.7 : high, 0.38], [side * 1.12, 0, 0], { sides: 5, lean: side * 0.09 });
+      kit.ball('stone', [0.7, 0.38, 0.58], [side * 1.24, 0.12, 0.24], { detail: 0 });
+      pad(kit, [side * 0.52, 0.04, side * 0.9], 0.38, side > 0);
+    }
+    kit.group({ at: broken ? [-0.23, high / 2, 0] : [0, high - 0.12, 0], lean: broken ? -0.73 : 0 }, () => {
+      kit.box('stone', [3, 0.48, 0.86], [0, 0, 0], { round: 0.12 });
+      kit.ball('moss', [1.65, 0.32, 0.62], [-0.15, 0.45, 0], { detail: 0 });
+      tuft(kit, [0.56, 0.64, 0], 0.72, 1);
+    });
+    if (broken) kit.group({ at: [1.4, 0, -0.64] }, () => reeds(kit, 6, 0.48));
+    else for (const x of [-0.73, -0.44, 0.66]) beard(kit, [x, high + 0.28, 0.46], kit.random(0.6, 1.35));
   },
   // A grove, with something that glows in the middle of it.
   kit => {
@@ -187,10 +239,11 @@ const large = [
 // ── How the bog builds ───────────────────────────────────────────────────────────────────────────
 
 /** A lantern that hangs from a hook. */
-function lantern(kit, [x, y, z], lit = true, color = 'light') {
-  kit.bar('beam', [x, y, z], [x, y + 0.16, z], 0.03);
-  kit.post(color, [0.085, 0.17, 0.1], [x, y - 0.14, z], { sides: 6, lit: lit && color });
-  kit.cone('beam', [0.13, 0.08], [x, y + 0.02, z], { sides: 6 });
+function lantern(kit, [x, y, z], lit = true) {
+  kit.bar('beam', [x, y, z], [x, y + 0.2, z], 0.04);
+  kit.post('light', [0.1, 0.24, 0.14], [x, y - 0.22, z], { sides: 6, lit });
+  kit.cone('beam', [0.18, 0.12], [x, y + 0.02, z], { sides: 6 });
+  kit.post('timber', [0.08, 0.06, 0.13], [x, y - 0.28, z], { sides: 6 });
 }
 
 /** A round window in its frame. */
@@ -232,15 +285,19 @@ function tusks(kit, at, size, turn = 0) {
 }
 
 /** A roof that curls up at its eaves, with moss on it. */
-function curled(kit, [x, y, z], [w, d], height, ridge = 0) {
-  kit.hip('roof', [w + 0.74, height * 0.34, d + 0.74], [x, y, z], { ridge, shade: 0.86 });
-  kit.hip('roof', [w + 0.36, height, d + 0.36], [x, y + 0.1, z], { ridge, shade: 1.04 });
+function curled(kit, [x, y, z], [w, d], height) {
+  kit.box('beam', [w + 0.7, 0.08, d + 0.7], [x, y - 0.07, z]);
+  kit.hip('roof', [w + 0.82, height * 0.38, d + 0.82], [x, y + 0.01, z], { shade: 0.74 });
+  kit.hip('roof', [w + 0.34, height * 0.69, d + 0.34], [x, y + height * 0.1, z]);
+  kit.hip('roof', [w * 0.69, height * 0.69, d * 0.69], [x, y + height * 0.38, z], { shade: 1.24 });
   for (const [sx, sz] of [[-1, 1], [1, 1], [1, -1]]) {
-    kit.bar('beam', [x + sx * (w / 2 + 0.2), y + 0.03, z + sz * (d / 2 + 0.2)], [x + sx * (w / 2 + 0.52), y + 0.26, z + sz * (d / 2 + 0.52)], 0.09);
+    const tip = [x + sx * (w / 2 + 0.52), y + 0.28, z + sz * (d / 2 + 0.52)];
+    kit.bar('beam', [x + sx * (w / 2 + 0.23), y + 0.02, z + sz * (d / 2 + 0.23)], tip, 0.12, { sides: 4 });
+    kit.cone('timber', [0.1, 0.18], tip, { sides: 4 });
   }
-  kit.ball('moss', [0.34, 0.12, 0.26], [x + w * 0.26, y + height * 0.42, z + d * 0.24], { detail: 0 });
-  beard(kit, [x - w * 0.2, y + 0.05, z + d / 2 + 0.3], 0.3);
-  beard(kit, [x + w / 2 + 0.3, y + 0.05, z - d * 0.16], 0.36);
+  kit.ball('moss', [0.34, 0.12, 0.21], [x - w * 0.2, y + 0.07, z + d / 2 + 0.26], { detail: 0 });
+  beard(kit, [x - w * 0.2, y + 0.08, z + d / 2 + 0.39], 0.37);
+  beard(kit, [x - w * 0.2 - 0.16, y + 0.08, z + d / 2 + 0.36], 0.23);
 }
 
 /** One floor of boards between its corner posts. */
@@ -257,10 +314,10 @@ function storey(kit, [x, y, z], [w, d], busy, { door = false, tall = 0.95 } = {}
   if (door) doorway(kit, [x - (count - 1) * 0.46, y, z + d / 2], 0, busy);
 }
 
-/** A deck on stilts, with a rail along the front. */
+/** A deck on stilts. */
 function deck(kit, [x, y, z], [w, d]) {
   for (const [sx, sz] of [[-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]]) {
-    kit.bar('beam', [x + sx * (w / 2 - 0.1), 0, z + sz * (d / 2 - 0.1)], [x + sx * (w / 2 - 0.18), y, z + sz * (d / 2 - 0.18)], 0.15, { sides: 6 });
+    kit.bar('beam', [x + sx * (w / 2 - 0.1), 0, z + sz * (d / 2 - 0.1)], [x + sx * (w / 2 - 0.18), y - 0.1, z + sz * (d / 2 - 0.18)], 0.15, { sides: 5 });
   }
   kit.box('wood', [w, 0.13, d], [x, y - 0.13, z]);
   kit.box('beam', [w + 0.06, 0.07, d + 0.06], [x, y - 0.17, z]);
@@ -279,10 +336,105 @@ function chimney(kit, at, height, busy) {
   if (busy) kit.smoke('smoke', [x, y + height + 0.1, z], { size: 0.28, height: 2.5, count: 5, speed: 0.11 });
 }
 
-/** Each kind of hall gets a list of what every level adds. */
-const halls = [
-  // A pagoda on stilts.
-  (kit, level, busy) => {
+/** The approach to a house follows its turn, rather than the grid. */
+function stones(kit, turn) {
+  const bend = kit.random(-0.92, 0.92);
+  kit.group({ turn }, () => {
+    for (let i = 0; i < 6; i++) {
+      const x = Math.sin(i * 0.65) * bend;
+      kit.post('stone', [kit.random(0.21, 0.29), 0.08], [x, 0, 1.55 + i * 0.55], { sides: 5, turn: i, shade: kit.random(0.85, 1.16) });
+    }
+  });
+}
+
+function jetty(kit, at, turn) {
+  kit.group({ at, turn }, () => {
+    for (let i = 0; i < 8; i++) kit.box('wood', [1.14 - i % 3 * 0.06, 0.1, 0.26], [0, 0.025, i * 0.29], { shade: 1 - i % 3 * 0.08 });
+    for (const x of [-0.48, 0.48]) {
+      kit.post('beam', [0.1, 0.47], [x, 0, 0], { sides: 5 });
+      kit.post('timber', [0.11, 0.075], [x, 0.32, 0], { sides: 5 });
+    }
+  });
+}
+
+const waterside = [
+  // A pair of net sheds, sharing one long wharf. Either one can grow taller.
+  (kit, level, busy, plan) => {
+    const side = kit.pick([-1, 1]);
+    kit.group({ turn: FRONT - 0.18 }, () => {
+      if (plan) crate(kit, [4.6, 0.18, 2.2], [0, 0.55, 0], { glass });
+      else {
+        inlet(kit, [0, 0, 0.65], 3.55, 1.95, -0.2);
+        deck(kit, [0, 0.72, 0], [4.6, 2.2]);
+        steps(kit, [0, 0.72, 1.08]);
+        jetty(kit, [0, 0, 2.05], 0);
+        pad(kit, [-1.65, 0.04, 1.72], 0.55, true);
+        pad(kit, [1.71, 0.04, 1.48], 0.37);
+        // A fishing net drying in front of the taller shed.
+        kit.group({ at: [side * 1.35, 0.72, 0.94] }, () => {
+          for (const x of [-0.7, 0.7]) kit.post('beam', [0.06, 0.87], [x, 0, 0]);
+          for (const y of [0.18, 0.46, 0.74]) kit.box('crop', [1.47, 0.045, 0.045], [0, y, 0]);
+          for (let i = -2; i <= 2; i++) kit.box('crop', [0.045, 0.62, 0.045], [i * 0.24, 0.16, 0.02]);
+        });
+      }
+      for (const sign of [-1, 1]) {
+        const tall = sign === side ? 1 + level * 0.37 : 1 + Math.max(0, level - 3) * 0.32;
+        kit.group({ at: [sign * 1.24, 0.72, -0.16] }, () => {
+          if (plan) {
+            crate(kit, [1.52, tall, 1.48], [0, 0, 0], { glass });
+            return swept(kit, tall, 1.52, 1.16);
+          }
+          storey(kit, [0, 0, 0], [1.52, 1.48], busy, { door: sign !== side, tall });
+          if (tall > 1.9) {
+            kit.box('beam', [1.68, 0.12, 1.64], [0, tall - 0.83, 0]);
+            porthole(kit, [0, tall - 0.46, 0.74], 0.21, 0, busy);
+          }
+          curled(kit, [0, tall, 0], [1.52, 1.48], sign === side ? 1.48 : 0.86);
+        });
+      }
+    });
+  },
+  // A houseboat. The reeds of its fan sail follow the same ribs in the plan.
+  (kit, level, busy, plan) => {
+    const top = 3.25 + level * 0.48;
+    kit.group({ turn: FRONT + kit.pick([-0.28, 0.28]) }, () => {
+      if (plan) {
+        draft(kit, [[-2.58, 0.86, 0], [-1.74, 0.12, 0.86], [1.72, 0.12, 0.86], [2.58, 0.86, 0], [-2.58, 0.86, 0]], [[0.36, 0.7, 0], [0.36, top + 0.38, 0]]);
+        crate(kit, [1.9, 1, 1.38], [-0.84, 0.7, 0], { glass });
+      } else {
+        inlet(kit, [0, 0, 0.5], 3.66, 2.48, 0);
+        jetty(kit, [0.86, 0, 0.96], 0.3);
+        for (const [x, z] of [[-2.25, 1.18], [-1.61, 1.53], [1.96, -0.96]]) pad(kit, [x, 0.04, z], x < -2 ? 0.55 : 0.32, x < -2);
+        const hull = [[-2.62, 0], [-1.61, 0.94], [1.52, 0.94], [2.66, 0], [1.52, -0.94], [-1.61, -0.94]];
+        kit.slab('wood', hull, 0.6, [0, 0, 0]);
+        kit.slab('beam', hull, 0.12, [0, 0.6, 0]);
+        for (const x of [-1.18, -0.38, 0.42, 1.22]) kit.post('timber', [0.12, 0.06], [x, 0.36, 0.94], { sides: 6, tilt: TURN });
+        storey(kit, [-0.84, 0.72, 0], [1.9, 1.38], busy, { door: true });
+        kit.hip('roof', [2.48, 0.54, 1.94], [-0.84, 1.66, 0], { ridge: 0.65 });
+        kit.post('beam', [0.09, top - 0.34], [0.36, 0.72, 0]);
+        kit.bar('wood', [1.96, 0.68, 0], [2.77, 1.53, 0], 0.18);
+        lantern(kit, [2.57, 1.18, 0.05], busy);
+        if (level >= 3) chimney(kit, [-1.48, 1.86, 0], 0.82, busy);
+      }
+      const edge = [[0.36, 1.26], [1.94, 1.52], [2.28, top * 0.64], [2.04, top * 0.87], [0.36, top + 0.15]];
+      kit.slab(plan ? glass : 'cloth.0', edge, 0.06, [0, 0, -0.04], { tilt: -TURN, clear: plan ? 0.5 : 0 });
+      const corners = edge.map(([x, y]) => [x, y, 0]);
+      if (plan) return draft(kit, corners, [corners[0], corners[2]]);
+      kit.slab('roof', [[0.36, top - 0.57], [2.04, top * 0.87], [0.36, top + 0.15]], 0.07, [0, 0, 0.01], { tilt: -TURN });
+      for (let i = 1; i < corners.length; i++) {
+        kit.bar('timber', corners[i - 1], corners[i], 0.085);
+        if (i === 2 || i === 3) kit.bar('wood', [0.36, 1.26 + (i - 1) * 0.58, 0], corners[i], 0.065);
+      }
+    });
+  },
+  // A pagoda on stilts, with a landing in the lilies.
+  (kit, level, busy, plan) => {
+    if (plan) return plans.pagoda(kit);
+    inlet(kit, [0.44, 0, 0.51], 3.32, 2.74, kit.random(-0.66, 0.66));
+    jetty(kit, [-0.44, 0, 2.54], 0.46);
+    pad(kit, [1.02, 0.04, 2.29], 0.46, true);
+    pad(kit, [1.64, 0.04, 2.09], 0.29);
+    pad(kit, [2.63, 0.04, -0.18], 0.38);
     const floors = level >= 4 ? 3 : level >= 2 ? 2 : 1;
     const wide = floor => 2.35 - floor * 0.36;
     const y = 0.72;
@@ -300,6 +452,13 @@ const halls = [
       deck(kit, [1.55, 0.5, 1.1], [1.25, 1.35]);
       storey(kit, [1.55, 0.5, 1.1], [0.95, 0.95], busy, { tall: 0.8 });
       curled(kit, [1.55, 1.3, 1.1], [0.95, 0.95], 0.85);
+    } else {
+      // The open porch, before the side room takes its place.
+      for (const [x, z] of [[0, 1.52], [1.52, 1.52], [1.52, 0], [1.52, -1.52]]) {
+        kit.box('beam', [0.1, 0.32, 0.1], [x, y, z]);
+      }
+      kit.box('wood', [1.66, 0.09, 0.12], [0.76, y + 0.31, 1.52], { shade: 1.25 });
+      kit.box('wood', [0.12, 0.09, 3.04], [1.52, y + 0.31, -0.06], { shade: 1.25 });
     }
     if (level >= 5) {
       kit.post('beam', [0.07, 0.95], [0, top + 1.3, 0]);
@@ -310,8 +469,29 @@ const halls = [
       kit.ball('ember', 0.09, [0, top + 1.48, 0], { detail: 0 });
     }
   },
+];
+
+/** The white spots sit on the slope of the cap, above its pale gills. */
+function toadstool(kit, at, scale, color) {
+  kit.group({ at, scale }, () => {
+    kit.post('cap', [1.24, 0.25, 1.85], [0, -0.18, 0], { sides: 12 });
+    kit.dome(color, [1.96, 1.34], [0, 0, 0], { sides: 12, detail: 4, shade: 1.22 });
+    for (let i = 0; i < 10; i++) {
+      const near = i % 2 === 0;
+      kit.group({ turn: i * TAU / 10 }, () => {
+        kit.ball('ivory', near ? [0.22, 0.1, 0.22] : [0.3, 0.1, 0.3], [0, near ? 0.56 : 1.11, near ? 1.67 : 0.95], { detail: 0, tilt: near ? 1 : 0.41 });
+      });
+    }
+    kit.ball('ivory', [0.24, 0.09, 0.24], [0.15, 1.32, 0], { detail: 0 });
+  });
+}
+
+const woodland = [
   // A hollow tree.
-  (kit, level, busy) => {
+  (kit, level, busy, plan) => {
+    if (plan) return plans.hollow(kit);
+    kit.post('soil', [2.33, 0.035], [0, 0, 0], { sides: 9, shade: 1.36 });
+    stones(kit, FRONT);
     const tall = level >= 5 ? 4 : level >= 3 ? 3.1 : 1.75;
     kit.spun('trunk', [[1.85, 0], [1.4, 0.22], [1.15, 0.75], [1, 1.75], ...(tall > 2 ? [[0.86, 2.6], [0.92, tall]] : [])], [0, 0, 0], { sides: 9 });
     for (const angle of [-0.5, 0.25, 1.35, 2.1, 3.3, 4.4]) kit.bar('trunk', spot(angle, 1, 0.6), spot(angle, 2.2, -0.05), 0.4, { sides: 5, shade: 0.92 });
@@ -321,11 +501,12 @@ const halls = [
     });
     porthole(kit, [0.36, 1.35, 1.02], 0.2, 0.34, busy);
     porthole(kit, [1.04, 1.28, 0.24], 0.2, 1.3, busy);
-    kit.cone('roof', [1.62, 0.5], [0, tall - 0.06, 0], { sides: 9, shade: 0.88 });
-    kit.cone('roof', [1.25, 1.5], [0, tall + 0.08, 0], { sides: 9 });
-    kit.ball('moss', [0.4, 0.16, 0.34], [0.44, tall + 0.62, 0.42], { detail: 0 });
-    kit.ball('ember', 0.09, [0, tall + 1.62, 0], { detail: 0 });
-    for (const angle of [0.1, 0.75, 1.4]) beard(kit, spot(angle, 1.45, tall), 0.36);
+    for (const [i, radius] of [1.65, 1.31, 0.91, 0.53].entries()) {
+      kit.cone('roof', [radius, 0.65 + i * 0.09], [0, tall - 0.06 + i * 0.27, 0], { sides: 9, turn: i * 0.36, shade: 0.74 + i * 0.17 });
+    }
+    kit.ball('moss', [0.4, 0.16, 0.34], [0.6, tall + 0.18, 0.98], { detail: 0 });
+    kit.ball('ember', 0.12, [0, tall + 1.68, 0], { detail: 0 });
+    for (const angle of [0.25, 0.98, 1.14, 1.4]) beard(kit, spot(angle, 1.47, tall), 0.42);
     chimney(kit, [-0.62, tall + 0.3, 0.3], 0.95, busy);
     if (level >= 2) {
       // A shed that leans on it.
@@ -357,8 +538,102 @@ const halls = [
       for (const [x, z] of [[1.5, 0.55], [0.55, 1.5]]) lantern(kit, [x, tall - 0.2, z], busy);
     }
   },
+  // The small caps sprout beside the big one, leaving a path to its door.
+  (kit, level, busy, plan) => {
+    const tall = 1.25 + 0.48 * level;
+    const stem = [[1.22, 0], [0.93, 0.46], [0.74, tall - 0.62], [1.28, tall]];
+    if (plan) {
+      blown(kit, stem, [], { glass });
+      blown(kit, [[1.96, tall], [1.66, tall + 0.72], [0.95, tall + 1.16], [0, tall + 1.34]], [0], { glass });
+      return kit.group({ turn: FRONT }, () => patch(kit, [0.54, 0.8], [0, 0.12, 1.05]));
+    }
+    const color = kit.pick(['roof.2', 'roof.3']);
+    const side = kit.pick([-1, 1]);
+    kit.post('leaf.1', [2.7, 0.033], [0, 0, 0], { sides: 8 });
+    stones(kit, FRONT + side * 0.32);
+    kit.spun('cap', stem, [0, 0, 0], { sides: 10 });
+    kit.group({ turn: FRONT }, () => {
+      kit.box('wood', [0.8, 1.08, 0.46], [0, 0, 0.86]);
+      doorway(kit, [0, 0.12, 1.1], 0, busy);
+      for (const sign of [-1, 1]) {
+        const x = sign * 1.79;
+        const size = sign === side ? 0.36 : 0.49;
+        const y = size * (1.65 + 0.27 * level);
+        kit.post('cap', [size * 0.94, y, size * 0.6], [x, 0, 0.5], { sides: 7 });
+        toadstool(kit, [x, y, 0.5], size, color);
+        tuft(kit, [x, 0.04, 1.04], 0.49, sign);
+      }
+    });
+    const radius = 0.93 - 0.19 * (0.88 - 0.46) / (tall - 0.62 - 0.46);
+    for (const turn of [-0.22, 1.78]) kit.group({ turn }, () => porthole(kit, [0, 0.88, radius - 0.025], 0.22, 0, busy));
+    if (level >= 3) porthole(kit, [0.55, tall - 1.1, 0.55], 0.27, FRONT, busy);
+    toadstool(kit, [0, tall, 0], 1, color);
+  },
+  // A cabin high in a forked tree, with a ladder hanging off the balcony.
+  (kit, level, busy, plan) => {
+    const floor = 1.34 + 0.42 * level;
+    const side = kit.pick([-1, 1]);
+    const fork = [[0, 0, 0], [-0.38, floor * 0.58, 0], [0.92, floor, 0]];
+    const branch = [[-0.38, floor * 0.58, 0], [side * 1.68, floor + 0.74, -0.72], [side * 1.68, floor + 2.16, -0.72]];
+    if (plan) {
+      draft(kit, fork, branch);
+      crate(kit, [3.04, 0.16, 2.68], [0, floor - 0.16, 0], { glass });
+      crate(kit, [2, 1.2, 1.72], [0, floor, 0], { glass });
+      return swept(kit, floor + 1.2, 1.92, 1.1);
+    }
+    kit.ball('meadow', [2.38, 0.46, 1.96], [0, -0.12, 0], { detail: 0 });
+    kit.group({ at: [-0.46, 0, 0.22] }, () => stones(kit, 0.12));
+    for (const angle of [0, 1.24, 2.62, 4.3]) kit.bar('trunk', spot(angle, 1.72), fork[1], 0.45, { sides: 5 });
+    for (const [base, joint, tip] of [fork, branch]) {
+      kit.bar('trunk', base, joint, 0.74, { sides: 6 });
+      kit.bar('trunk', joint, tip, 0.53, { sides: 5 });
+    }
+    kit.bar('trunk', fork[1], [-1.05, floor, 0], 0.48, { sides: 5 });
+    kit.box('beam', [3.04, 0.16, 2.68], [0, floor - 0.16, 0]);
+    for (const [x, z] of [[0.05, 1.24], [1.4, 1.24], [1.4, -1.24]]) kit.post('wood', [0.06, 0.47], [x, floor, z]);
+    kit.box('timber', [1.49, 0.08, 0.09], [0.72, floor + 0.44, 1.24]);
+    kit.box('timber', [0.09, 0.08, 2.56], [1.4, floor + 0.44, 0]);
+    storey(kit, [0, floor, 0], [2, 1.72], busy, { door: true, tall: 1.2 });
+    curled(kit, [0, floor + 1.2, 0], [2, 1.72], 1.1);
+    for (const x of [-0.82, -0.1]) kit.bar('crop', [x, 0, 1.94], [x, floor, 1.34], 0.075);
+    for (let y = 0.2; y < floor; y += 0.34) kit.box('wood', [0.92, 0.08, 0.15], [-0.46, y, 1.94 - 0.6 * y / floor]);
+    kit.group({ at: branch[2], sway: 0.02 }, () => {
+      kit.ball('leaf.1', [1.22, 0.87, 1.32], [0, 0, 0]);
+      kit.ball('leaf.0', [1.15, 0.78, 1.18], [-side * 0.4, 0.63, 0], { detail: 0, shade: 1.18 });
+      for (const angle of [0.34, 1.25, 1.52, 2.58]) beard(kit, spot(angle, 1, -0.12), kit.random(0.7, 1.54));
+    });
+    lantern(kit, [1.38, floor - 0.32, 1.21], busy);
+  },
+];
+
+function field(kit, at, turn) {
+  kit.group({ at, turn }, () => {
+    kit.box('soil', [2.24, 0.08, 1.28], [0, 0, 0]);
+    const gourds = kit.chance(0.5);
+    for (let i = -2; i <= 2; i++) {
+      if (gourds) {
+        kit.ball('roof.2', kit.random(0.19, 0.27), [i * 0.43, 0.21, i % 2 ? 0.04 : -0.26], { detail: 0, shade: 1.3 });
+      } else {
+        kit.box('crop', [0.32, kit.random(0.21, 0.44), 1.18], [i * 0.43, 0, 0], { shade: kit.random(0.85, 1.18) });
+      }
+      tuft(kit, [i * 0.43, 0.12, 0.42], 0.56, 0);
+    }
+  });
+}
+
+/** The whole wheel turns as one piece, and stops when the crew rests. */
+function millWheel(kit, at, busy, draw) {
+  if (busy) kit.moving({ at }, draw, (wheel, t) => { wheel.rotation.z = t * 0.28; });
+  else kit.group({ at }, draw);
+}
+
+const farmland = [
   // A longhouse with tusks on its gables, roof upon roof.
-  (kit, level, busy) => {
+  (kit, level, busy, plan) => {
+    if (plan) return plans.longhouse(kit);
+    kit.post('path', [2.42, 0.035], [0, 0, 0], { sides: 8 });
+    field(kit, [-0.93, 0, 3.12], 0.37);
+    stones(kit, 0.27);
     /** Boards that overlap like scales, on both sides of a ridge along x. */
     const shingles = (at, [long, wide], height, dormers = []) => {
       kit.group({ at }, () => {
@@ -379,7 +654,8 @@ const halls = [
             kit.gable('roof', [0.8, 0.32, 0.72], [0, 0.46, 0.02], { turn: TURN, shade: 0.94 });
           });
         }
-        kit.box('beam', [long + 0.6, 0.12, 0.17], [0, height + 0.04, 0]);
+        kit.box('beam', [long + 0.6, 0.15, 0.2], [0, height + 0.04, 0]);
+        for (const x of [-long / 2, long / 2]) kit.box('timber', [0.13, 0.2, 0.23], [x, height + 0.02, 0]);
         kit.ball('moss', [0.5, 0.12, 0.26], [-long * 0.2, height * 0.5, wide * 0.29], { detail: 0, tilt: steep });
         tusks(kit, [long / 2 + 0.22, height, 0], 0.5 + wide * 0.17, TURN);
         porthole(kit, [long / 2 + 0.01, height * 0.36, 0], Math.min(0.2, wide * 0.12), TURN, busy);
@@ -416,11 +692,90 @@ const halls = [
       kit.ball('ember', 0.1, [0, 6.05, 0], { detail: 0, glow: 0.5 });
     }
   },
+  // A watermill straddling a narrow millpond. Its wheel dips into the water.
+  (kit, level, busy, plan) => {
+    const top = 1.49 + level * 0.34;
+    const axle = [1.23, 1.08, 0.87];
+    kit.group({ turn: FRONT - 0.27 }, () => {
+      if (plan) {
+        crate(kit, [2.4, top, 2.02], [-0.76, 0, 0], { glass });
+        gabled(kit, [3.02, 1.45, 2.6], [-0.76, top, 0], { glass });
+        return kit.group({ at: axle }, () => {
+          kit.ring('planning', [1.12, 0.12], [0, 0, 0], { tilt: TURN, sides: 12, ...GLOW });
+          draft(kit, [[-1.1, 0, 0], [1.1, 0, 0]], [[0, -1.1, 0], [0, 1.1, 0]]);
+        });
+      }
+      inlet(kit, [1.03, 0, 0.87], 2.25, 2.06, 0.46);
+      pad(kit, [1.48, 0.04, 2.2], 0.43, true);
+      jetty(kit, [-0.72, 0, 1.33], 0.24);
+      kit.box('stone', [2.63, 0.32, 2.32], [-0.76, 0, 0]);
+      storey(kit, [-0.76, 0.3, 0], [2.4, 2.02], busy, { door: true, tall: top - 0.3 });
+      if (level >= 3) {
+        kit.box('beam', [2.6, 0.13, 2.16], [-0.76, top - 0.94, 0]);
+        for (const x of [-1.31, -0.21]) framedWindow(kit, [x, top - 0.74, 1.01], 0, busy);
+      }
+      kit.gable('roof', [3.02, 1.45, 2.6], [-0.76, top, 0]);
+      kit.box('beam', [3.25, 0.18, 0.21], [-0.76, top + 1.37, 0]);
+      kit.box('wood', [0.82, 0.63, 0.8], [-0.72, top + 0.18, 0.82]);
+      kit.gable('roof', [1.18, 0.49, 1.12], [-0.72, top + 0.8, 0.86], { turn: TURN, shade: 1.25 });
+      porthole(kit, [-0.72, top + 0.56, 1.22], 0.22, 0, busy);
+      kit.ball('moss', [0.53, 0.14, 0.26], [-1.74, top + 0.1, 1.21], { detail: 0 });
+      beard(kit, [-1.66, top + 0.06, 1.33], 0.46);
+      chimney(kit, [-1.42, top + 0.3, -0.43], 1.46, busy);
+      kit.box('beam', [1.7, 0.2, 0.24], [0.64, 0.97, 0]);
+      kit.post('wood', [0.17, 1.38], [1.23, 1.08, 0], { sides: 7, tilt: TURN });
+      millWheel(kit, axle, busy, wheel => {
+        wheel.ring('beam', [0.94, 0.18], [0, 0, 0.33], { tilt: TURN, sides: 12 });
+        wheel.post('timber', [0.25, 0.15], [0, 0, 0.32], { tilt: TURN, sides: 8 });
+        for (let i = 0; i < 10; i++) wheel.group({ lean: i * TAU / 10 }, () => {
+          wheel.box('wood', [0.12, 0.93, 0.14], [0, 0, 0.31]);
+          wheel.box('timber', [0.36, 0.13, 0.8], [0, 0.99, 0]);
+        });
+      });
+    });
+  },
+  // A wind pump on a stone footing, with canvas over four wooden spars.
+  (kit, level, busy, plan) => {
+    const top = 2.74 + level * 0.4;
+    const tower = [[1.57, 0], [1.32, 0.44], [0.88, top], [1.36, top + 0.08], [0, top + 1.38]];
+    const axle = [0, top - 0.46, 1.6];
+    if (plan) blown(kit, tower, [1, 3], { glass });
+    else {
+      kit.post('path', [2.33, 0.036], [0, 0, 0], { sides: 9 });
+      field(kit, [2.35, 0, 0.68], TURN - 0.28);
+      stones(kit, FRONT);
+      kit.spun('wall', tower.slice(0, 3), [0, 0, 0], { sides: 10 });
+      kit.post('stone', [1.68, 0.48, 1.38], [0, 0, 0], { sides: 10 });
+      kit.post('beam', [1.3, 0.14], [0, 1.46, 0], { sides: 10 });
+      kit.cone('roof', [1.47, 1.46], [0, top, 0], { sides: 10 });
+      kit.cone('roof', [1.14, 1.48], [0, top + 0.25, 0], { sides: 10, shade: 1.2 });
+      kit.group({ turn: FRONT }, () => doorway(kit, [0, 0.43, 1.28], 0, busy));
+      const slope = (1.32 - 0.88) / (top - 0.44);
+      const radius = 1.32 - slope * (1.83 - 0.44);
+      for (const turn of [-0.16, 0.83, 1.8]) kit.group({ turn }, () => {
+        kit.group({ at: [0, 1.83, radius], tilt: -Math.atan(slope) }, () => framedWindow(kit, [0, 0, 0], 0, busy));
+      });
+    }
+    kit.group({ turn: FRONT - 0.24 }, () => {
+      if (!plan) kit.post('beam', [0.19, 1], [0, top - 0.46, 0.76], { tilt: TURN });
+      millWheel(kit, axle, busy, wheel => {
+        wheel.post(plan ? 'planning' : 'timber', [0.27, 0.28], [0, 0, 0], { tilt: TURN, sides: 8, glow: plan });
+        for (let i = 0; i < 4; i++) wheel.group({ lean: 0.56 + i * TURN }, () => {
+          if (plan) return draft(wheel, [[0, 0, 0], [0, 2.13, 0], [0.56, 2.13, 0], [0.4, 0.67, 0], [0, 0.67, 0]]);
+          wheel.box('beam', [0.13, 2.24, 0.13], [0, 0, 0]);
+          wheel.box('cloth.0', [0.52, 1.51, 0.08], [0.29, 0.59, 0]);
+          for (const y of [0.62, 1.32, 2.04]) wheel.box('wood', [0.65, 0.07, 0.08], [0.26, y, 0.05]);
+          wheel.box('roof', [0.52, 0.21, 0.09], [0.29, 1.8, 0]);
+        });
+      });
+    });
+  },
 ];
+
 /** How high the scaffolding has to reach at each level. */
 const builtTo = [1.7, 2.5, 3, 3.6, 3.9];
 
-// ── The same three as a plan ─────────────────────────────────────────────────────────────────────
+// ── Outlines for the more intricate buildings ────────────────────────────────────────────────────
 
 /** What they are made of. */
 const glass = 'door';
@@ -433,8 +788,8 @@ function swept(kit, y, wide, height, narrow = 0) {
   draft(kit, ...ribs, ribs.map(rib => rib[1]));
 }
 
-const plans = [
-  kit => {
+const plans = {
+  pagoda(kit) {
     const [deck, wide, narrow] = [0.72, 2.35, 1.7];
     kit.box(glass, [3.3, 0.13, 3.3], [0, deck - 0.13, 0], { clear: 0.5 });
     draft(kit, [[-1.65, deck, 1.65], [1.65, deck, 1.65], [1.65, deck, -1.65]], ...[[-1.5, 1.5], [0, 1.5], [1.5, 1.5], [1.5, 0], [1.5, -1.5]].map(([x, z]) => [[x, 0.05, z], [x, deck, z]]));
@@ -450,7 +805,7 @@ const plans = [
       });
     }
   },
-  kit => {
+  hollow(kit) {
     const tall = 3;
     blown(kit, [[1.5, 0.05], [1.16, 0.4], [1.02, 1], [0.94, 2], [1, tall]], [], { glass });
     // Its roots, and a branch on each side.
@@ -463,7 +818,7 @@ const plans = [
     kit.group({ turn: FRONT }, () => patch(kit, [0.56, 0.86], [0, 0.1, 1.16]));
     for (const [turn, y] of [[0.3, 1.25], [1.27, 1.25], [FRONT, 2.1]]) kit.group({ turn }, () => dot(kit, 0.21, [0, y, 0.98]));
   },
-  kit => {
+  longhouse(kit) {
     crate(kit, [3.1, 1.05, 1.95], [0, 0.05, 0], { glass });
     gabled(kit, [3.5, 1.5, 2.5], [0, 1.1, 0], { glass });
     crate(kit, [1.9, 0.85, 0.95], [0, 2.05, 0], { glass });
@@ -477,7 +832,7 @@ const plans = [
       dot(kit, 0.22, [0, 1.6, 1.74]);
     });
   },
-];
+};
 
 // ── Who lives here ───────────────────────────────────────────────────────────────────────────────
 
@@ -498,15 +853,16 @@ function gary(kit) {
     face.ball('skin.0', [0.32, 0.26, 0.32], [0, 0.12, 0.1]);
     face.cone('brow', [0.1, 0.2], [0, 0.32, 0.5], { sides: 4 });
     for (const side of [-1, 1]) {
-      face.cone('skin.0', [0.17, 0.62], [side * 0.46, 0.44, 0], { sides: 5, lean: side * -1.22 });
-      face.ball('ivory', 0.105, [side * 0.2, 0.52, 0.42], { detail: 1 });
-      face.ball('brow', 0.055, [side * 0.19, 0.52, 0.51], { detail: 0 });
-      face.box('brow', [0.28, 0.1, 0.1], [side * 0.2, 0.63, 0.45], { lean: side * 0.3 });
-      face.cone('ivory', [0.055, 0.24], [side * 0.18, 0.08, 0.42], { sides: 5, lean: side * -0.12 });
+      face.cone('skin.0', [0.19, 0.52], [side * 0.45, 0.43, 0], { sides: 5, lean: side * -1.02 });
+      face.ball('ivory', 0.12, [side * 0.2, 0.52, 0.42]);
+      face.ball('brow', 0.062, [side * 0.19, 0.51, 0.52], { detail: 0 });
+      face.ball('ivory', 0.022, [side * 0.19 - 0.02, 0.535, 0.57], { detail: 0, glow: 0.7 });
+      face.box('brow', [0.31, 0.1, 0.1], [side * 0.2, 0.65, 0.43], { lean: side * 0.3 });
+      face.cone('ivory', [0.075, 0.26], [side * 0.18, 0.08, 0.42], { sides: 5, lean: side * -0.2 });
     }
   }, (head, t) => {
     head.rotation.y = Math.sin(t * 0.31) * 0.3;
-    head.rotation.x = Math.sin(t * 0.83) * 0.05;
+    head.rotation.x = -0.15 + Math.sin(t * 0.83) * 0.05;
   });
 }
 
@@ -546,61 +902,62 @@ export const agents = {
 export default {
   around: 'water',
   air: { day: 'dust', night: 'fireflies' },
-  light: { from: [-0.5, 0.66, 0.56] },
+  light: { from: [-0.48, 0.78, 0.55], sky: 1.1 },
   day: {
-    ground: '#7f9d4e', meadow: '#94b45b', soil: '#5c4a38', rock: '#8a9282', sand: '#8c8455', path: '#a99c6d',
-    leaf: ['#5f8f3d', '#427a4d', '#8aa53d', '#b3913f'], trunk: '#634d38', crop: '#cbb871', flower: ['#f4a9c6', '#ffffff', '#f7e27c'],
-    water: '#5b9a87', shallow: '#93bf92', deep: '#3f7c73', foam: '#e4eeda',
-    wall: '#b8986d', beam: '#594331', wood: '#9c774b', stone: '#9da396', door: '#3d736b', glass: '#4b6366', metal: '#4b545b',
-    roof: ['#71983f', '#3d858c', '#c4713a', '#83669f'], cloth: ['#efe6c3', '#dccb9e', '#c9d9b5'],
+    ground: '#79a761', meadow: '#97bb63', soil: '#665044', rock: '#86958a', sand: '#ac9562', path: '#bd9e69',
+    leaf: ['#66a044', '#318264', '#a3bc47', '#d5a23d'], trunk: '#694739', crop: '#e1bc70', flower: ['#ff91b5', '#ffffff', '#ffe687'],
+    water: '#388e89', shallow: '#7fcab0', deep: '#205a68', foam: '#d1f5df',
+    wall: '#d8ab72', beam: '#57382f', wood: '#b37848', stone: '#acb3a7', door: '#31796b', glass: '#457078', metal: '#53606c',
+    roof: ['#548d47', '#287d86', '#c95c34', '#815a95'], cloth: ['#efe6c3', '#dccb9e', '#c9d9b5'],
     skin: ['#7db548', '#6aa142', '#93c15c', '#5e9340'], hat: '#5fa854', helmet: '#e9b54b', vest: '#ff8a35',
-    light: '#ffcf70', smoke: '#e7ede3', sun: '#fff0cd', sky: '#cbe0d4', haze: '#c4d6bf', accent: '#a6e34f',
+    light: '#ffbf61', smoke: '#e7ede3', sun: '#fff1d0', sky: '#c8e7fc', haze: '#b4d8cb', accent: '#a6e34f',
     // Of its own
-    moss: '#9ab84f', lily: '#5dab55', frog: '#7fc24f', belly: '#cdeaa0', snail: '#c2ad84', shell: '#a8623f', shellLine: '#6d3e27',
+    moss: '#accc59', lily: '#72b64c', frog: '#7fc24f', belly: '#cdeaa0', snail: '#c2ad84', shell: '#a8623f', shellLine: '#6d3e27',
     cap: '#e9dcc0', spore: '#8ff0c4', hide: '#6b4c35', hair: '#5a3a29', brow: '#26392d', ivory: '#f4e9cf',
-    pot: '#2b3135', brew: '#a6e34f', rune: '#b98cf0', timber: '#dba64b', witch: '#46608c',
+    pot: '#303745', brew: '#8cdb43', bubble: '#e3ffad', rune: '#b98cf0', timber: '#dba64b', witch: '#46608c',
     // Pale, so that the outline of a plan shows on the mud. And the theme's own colours for Building and In review are both teal. By night too
     planning: '#fff3bf', plan: '#f3c454', working: '#7db6ff',
   },
   night: {
-    ground: '#27482f', meadow: '#2f5537', soil: '#29251f', rock: '#424f4b', sand: '#2f3a2c', path: '#4a4a35',
-    leaf: ['#265530', '#1d4638', '#3a5e2d', '#5c4f2d'], trunk: '#332a22', crop: '#5c5736', flower: ['#a4708a', '#8fa39a', '#8b8250'],
-    water: '#0f2d2c', shallow: '#1c4d43', deep: '#081b1e', foam: '#5a9a86',
-    wall: '#75654e', beam: '#2e251d', wood: '#55432e', stone: '#4c5652', door: '#234540', metal: '#2b3236',
-    roof: ['#40622f', '#285a62', '#82502f', '#524469'], cloth: ['#8f8a72', '#7c7257', '#6f7d66'],
+    ground: '#28544b', meadow: '#366451', soil: '#322837', rock: '#4a6067', sand: '#476053', path: '#5c5045',
+    leaf: ['#317054', '#236060', '#6e913d', '#99703c'], trunk: '#443437', crop: '#98815b', flower: ['#ef90b5', '#8fa39a', '#8b8250'],
+    water: '#103b46', shallow: '#24736a', deep: '#08192b', foam: '#78b9a9',
+    wall: '#826149', beam: '#382631', wood: '#714c38', stone: '#5b6471', door: '#28625c', metal: '#384456',
+    roof: ['#418057', '#206c7b', '#9f5139', '#694d80'], cloth: ['#8f8a72', '#7c7257', '#6f7d66'],
     skin: ['#5a8a3a', '#4c7a35', '#6b9446', '#44702f'], hat: '#3a7a3c',
-    moss: '#4a6a2f', lily: '#2f6a38', frog: '#5c9a3e', belly: '#93b070', snail: '#7a6d54', shell: '#6e4430', shellLine: '#3f281c',
+    moss: '#65964e', lily: '#429654', frog: '#5c9a3e', belly: '#93b070', snail: '#7a6d54', shell: '#6e4430', shellLine: '#3f281c',
     cap: '#7f8a78', hide: '#3f3024', hair: '#38261d', brow: '#141f19', ivory: '#b9b299', pot: '#15191b', timber: '#b58438', witch: '#33466c',
-    haze: '#0a1a18', smoke: '#5d7268', sky: '#6fa8a0', sun: '#bfe0d4', glass: '#17231f', planning: '#fff3bf', working: '#7db6ff',
+    haze: '#0f2634', smoke: '#61778a', sky: '#83b4e0', sun: '#bcdffd', glass: '#142833', planning: '#fff3bf', working: '#7db6ff',
   },
   parts: {
     ground(kit, { wild }) {
-      kit.tile('sand', 0.5, -1.22, { grow: 0.4, round: 0.32 });
-      kit.tile('soil', 0.95, -1.1, { grow: 0.03 });
-      kit.tile('soil', 0.22, -0.5, { grow: 0.08, shade: 0.86 });
-      kit.tile('ground', 0.3, -0.3, { grow: 0.13, round: 0.16 });
-      for (let i = 0; i < 8; i++) {
-        const at = spot(kit.random(0, TAU), kit.random(1, 4.1));
-        dapple(kit, 'meadow', i, kit.random(0.45, 1.2), at, { sides: 8, turn: at[0] });
-      }
-      for (let i = 0; i < 18; i++) kit.cone('leaf.2', [0.055, kit.random(0.18, 0.38)], spot(kit.random(0, TAU), kit.random(2.7, 4.6)), { sides: 3 });
-      // Roots and lily pads along the three sides that can be seen.
-      for (let side = 0; side < 3; side++) {
-        kit.group({ turn: -side * (Math.PI / 3) }, () => {
-          for (let i = 0; i < 3; i++) {
-            const along = kit.random(-2.3, 2.3);
-            kit.bar('trunk', [4.86, -0.12, along], [5.12, -1, along + kit.random(-0.3, 0.3)], kit.random(0.09, 0.17), { sides: 5 });
-          }
-          for (let i = 0; i < 4; i++) pad(kit, [kit.random(5.36, 5.6), WATER, kit.random(-2.5, 2.5)], kit.random(0.13, 0.27), kit.chance(0.3));
+      const grass = kit.pick(['ground', 'ground', 'leaf.0', 'meadow']);
+      const marsh = wild && kit.chance(0.36);
+      kit.tile('sand', 0.3, -1.08, { grow: 0.18, round: 0.09 });
+      kit.tile('soil', 0.64, -0.85, { grow: 0.03 });
+      kit.tile(marsh ? 'shallow' : 'leaf.0', 0.2, -0.36, { grow: 0.1 });
+      kit.tile(grass, 0.21, -0.21, { grow: marsh ? -0.36 : 0.12, round: 0.1, shade: kit.random(0.84, 1.08) });
+      // Streaks of yellow grass and tufts on the outer banks.
+      for (let i = 0; i < (wild ? 6 : 4); i++) {
+        const angle = kit.random(0, TAU);
+        const wide = kit.random(0.74, 1.52);
+        kit.group({ at: spot(angle, kit.random(2.3, 3.95)), turn: -angle, scale: [0.51, 1, 1] }, () => {
+          dapple(kit, i % 3 ? 'meadow' : 'leaf.0', i, wide, [0, 0, 0], { sides: 6, turn: angle });
         });
+        tuft(kit, spot(angle, kit.random(3.44, 4.18)), kit.random(0.29, 0.56), angle);
       }
-      if (wild) return;
-      // Trodden mud, with stepping stones to the front.
-      kit.post('path', [2.75, 0.04], [-0.75, 0, -0.75], { sides: 10 });
-      kit.post('path', [2.1, 0.045], [1.1, 0, 1.1], { sides: 9, shade: 0.97 });
-      for (let i = 0; i < 11; i++) {
-        const [x, , z] = spot(kit.random(0, TAU), kit.random(0.4, 1.9));
-        kit.post('stone', [kit.random(0.13, 0.25), 0.07], [1.2 + x, 0, 1.2 + z], { sides: 6 });
+      // Each bank has a knot of roots, with lilies in the lee, clear of the bridge.
+      for (let side = 0; side < 3; side++) {
+        const along = kit.pick([-1, 1]) * kit.random(1.25, 1.85);
+        const flower = kit.chance(0.55);
+        kit.group({ turn: -side * (Math.PI / 3) }, () => {
+          for (const dz of [-0.4, 0.24]) kit.bar('trunk', [4.88, -0.12, along], [5.25, -0.9, along + dz], 0.17, { sides: 4 });
+          kit.ball('leaf.0', [0.36, 0.22, 0.72], [4.86, -0.06, along], { detail: 0 });
+          kit.ball('moss', [0.29, 0.18, 0.42], [4.99, -0.06, along - 0.34], { detail: 0 });
+          tuft(kit, [4.8, 0.05, along], 0.56, TURN);
+          pad(kit, [5.65, WATER, along], 0.45, flower);
+          pad(kit, [5.48, WATER, along + 0.69], 0.28);
+        });
       }
     },
 
@@ -633,22 +990,36 @@ export default {
     },
 
     landmark(kit) {
-      kit.post('wood', [2.5, 0.18], [0, 0, 0], { sides: 18 });
-      kit.post('beam', [2.56, 0.1], [0, 0, 0], { sides: 18 });
       kit.group({ turn: FRONT }, () => {
-        for (let i = -4; i <= 4; i++) kit.box('beam', [Math.sqrt(2.45 ** 2 - (i * 0.5) ** 2) * 2, 0.012, 0.045], [0, 0.18, i * 0.5]);
+        // Planks over the lily pond, with a lantern hanging off each side.
+        pool(kit, 3.3);
+        kit.post('beam', [2.42, 0.13], [0, 0, 0], { sides: 20 });
+        for (let i = -5; i <= 5; i++) {
+          const z = i * 0.44;
+          kit.box('wood', [Math.sqrt(2.45 ** 2 - z ** 2) * 2, 0.06, 0.41], [0, 0.12, z], { shade: 0.9 + ((i + 5) % 3) * 0.09 });
+        }
+        for (const side of [-1, 1]) {
+          const x = side * 1.82;
+          kit.post('beam', [0.1, 1.88, 0.07], [x, 0, 1.33], { sides: 6 });
+          kit.post('timber', [0.11, 0.1], [x, 1.58, 1.33], { sides: 6 });
+          kit.bar('beam', [x, 1.74, 1.33], [x, 1.8, 1.88], 0.1, { sides: 5 });
+          lantern(kit, [x, 1.6, 1.8]);
+          kit.light('light', 2.5, [x, 1.48, 1.8], { strength: 0.9, halo: 0.85, day: 0 });
+        }
         // The pot, and the fire under it.
         kit.group({ at: [0, 0.18, 0.86] }, () => {
           for (let i = 0; i < 6; i++) kit.bar('trunk', spot(i * 1.05, 0.95, 0.06), spot(i * 1.05 + 2.8, 0.2, 0.3), 0.17, { sides: 5 });
           kit.ball('flame', [0.62, 0.2, 0.62], [0, 0.12, 0], { glow: 0.8, detail: 0 });
           kit.light('flame', 3.4, [0, 0.3, 0.6], { strength: 0.8, day: 0.12, flicker: 0.12 });
           for (const angle of [0.52, 2.62, 4.71]) kit.bar('pot', spot(angle, 1.02, 0), spot(angle, 0.9, 0.7), 0.17, { sides: 6 });
-          kit.spun('pot', [[0.5, 0.28], [1, 0.48], [1.24, 0.86], [1.2, 1.2], [1.04, 1.4], [1.22, 1.54], [1.22, 1.62], [1.06, 1.62], [1, 1.46], [0, 1.46]], [0, 0, 0], { sides: 16 });
-          kit.post('brew', [1.03, 0.04], [0, 1.47, 0], { sides: 16, glow: 0.7 });
-          for (const side of [-1, 1]) kit.ring('metal', [0.24, 0.07], [side * 1.3, 1.12, 0], { lean: TURN, sides: 10 });
-          kit.smoke('brew', [0.42, 1.44, 0.3], { size: 0.17, height: 0.7, count: 5, speed: 0.22, glow: 0.8 });
-          kit.smoke('brew', [-0.5, 1.44, 0.2], { size: 0.13, height: 0.55, count: 4, speed: 0.27, glow: 0.8 });
-          kit.light('brew', 5.2, [0, 1.8, 0.2], { strength: 1, halo: 2.6, day: 0.12 });
+          kit.spun('pot', [[0.5, 0.28], [1, 0.48], [1.24, 0.86], [1.2, 1.2], [1.04, 1.4], [1.22, 1.54], [1.22, 1.62], [1.06, 1.62], [1, 1.46]], [0, 0, 0], { sides: 20 });
+          kit.ring('metal', [1.14, 0.2], [0, 1.61, 0], { sides: 20, turn: Math.PI / 20 });
+          kit.post('timber', [1.245, 0.09, 1.23], [0, 1.05, 0], { sides: 20 });
+          for (const side of [-1, 1]) kit.ring('timber', [0.28, 0.1], [side * 1.36, 1.26, 0], { tilt: 1.1, sides: 10 });
+          kit.post('brew', [1.06, 0.04], [0, 1.5, 0], { sides: 20, glow: 0.7 });
+          kit.smoke('bubble', [0.42, 1.49, 0.3], { size: 0.15, height: 0.85, count: 4, speed: 0.22, glow: 0.7 });
+          kit.smoke('bubble', [-0.5, 1.49, 0.2], { size: 0.1, height: 0.55, count: 3, speed: 0.27, glow: 0.7 });
+          kit.light('brew', 4.2, [0, 1.86, 0.2], { strength: 0.58, halo: 1.65, day: 0.05 });
         });
         // The cook stands on a crate behind it, and stirs.
         kit.box('timber', [1.7, 0.62, 1.1], [0, 0.18, -1.25], { shade: 0.8 });
@@ -662,19 +1033,15 @@ export default {
           ladle.position.z = Math.cos(t * 0.8) * 0.16;
         });
       });
-      for (const [x, z] of [[2.2, 0.35], [0.35, 2.2]]) {
-        kit.bar('beam', [x, 0, z], [x + 0.05, 1.55, z + 0.05], 0.1, { sides: 6 });
-        kit.bar('beam', [x + 0.05, 1.5, z + 0.05], [x + 0.32, 1.5, z + 0.32], 0.06);
-        lantern(kit, [x + 0.3, 1.3, z + 0.3]);
-        kit.light('light', 2.5, [x + 0.3, 1.2, z + 0.3], { strength: 0.9, halo: 0.7, day: 0 });
-      }
     },
 
     keepsake(kit, { index }) {
+      kit.post('rock', [0.48, 0.15, 0.4], [0, 0, 0], { sides: 6, turn: Math.PI / 6 });
       kit.group({ at: [0, 0, 0], lean: kit.random(-0.07, 0.07) }, () => {
         const tall = kit.random(1, 1.35);
         kit.post('stone', [0.36, tall, 0.23], [0, 0, 0], { sides: 6, turn: Math.PI / 6 });
-        kit.ball('moss', [0.24, 0.1, 0.22], [0, tall, 0], { detail: 0 });
+        kit.ball('moss', [0.28, 0.14, 0.25], [-0.05, tall, 0], { detail: 0 });
+        beard(kit, [-0.15, tall, 0.18], 0.24);
         kit.group({ at: [0, tall * 0.34, 0.3], tilt: -0.1 }, () => {
           const mark = (from, to) => kit.bar('rune', [...from, 0], [...to, -0.02], 0.055, { glow: 0.85 });
           mark([0, 0], [0, 0.46]);
@@ -688,6 +1055,8 @@ export default {
     },
 
     site(kit) {
+      kit.post('path', [2.82, 0.04], [0, 0, 0], { sides: 8 });
+      stones(kit, kit.pick([0.31, 1.27]));
       const corners = [[-1.5, 1.35], [1.5, 1.35], [1.5, -1.35], [-1.5, -1.35]];
       kit.box('soil', [2.8, 0.05, 2.5], [0, 0.02, 0], { shade: 1.15 });
       corners.forEach(([x, z], i) => {
@@ -711,10 +1080,15 @@ export default {
     },
 
     hall(kit, { level, busy, state }) {
-      const kind = kit.pick([0, 1, 2]);
-      if (state === 'planning') return solid(kit, plans[kind]);
+      // Townlet seeds the ground by cell, but the hall by run. Keep its landscape,
+      // building and plan on the same lot even as its level and crew change.
+      const family = kit.pick([waterside, woodland, farmland]);
+      const build = kit.pick(family);
+      const offset = kit.random(-0.34, 0.34);
+      const layout = { at: [offset, 0, -offset - 0.15], turn: kit.random(-0.18, 0.23), scale: [1, kit.random(0.92, 1.09), 1] };
+      if (state === 'planning') return solid(kit, () => kit.group(layout, () => build(kit, level, false, true)));
       kit.shade([5.4, 5.2], [0.2, 0.05, 0.2], 0.45);
-      halls[kind](kit, level, busy);
+      kit.group(layout, () => build(kit, level, busy, false));
       if (!busy) return;
       kit.light('light', 4.6, [0.6, 1, 2.6], { strength: 0.85, day: 0 });
       kit.light('light', 4.2, [2.7, 1, 0], { strength: 0.75, day: 0 });
@@ -905,16 +1279,17 @@ export default {
       kit.light('failed', 3.8, [1.8, 0.7, 2], { strength: 0.8, day: 0.08 });
     },
 
-    home(kit, { index, awake }) {
+    home(kit, { awake }) {
       kit.shade([1.7, 1.7], [0, 0.05, 0], 0.34);
       const glow = awake ? 'light' : false;
-      if (index % 3 === 0) {
+      const shelter = kit.pick(['tent', 'barrel', 'leaf']);
+      if (shelter === 'tent') {
         // Hides over crossed poles.
         kit.cone('crew', [0.68, 1.05], [0, 0, 0], { sides: 7 });
         kit.post('cloth.1', [0.69, 0.13, 0.62], [0, 0, 0], { sides: 7 });
         for (const angle of [0.4, 1.9, 3.5]) kit.bar('wood', spot(angle, 0.1, 0.86), spot(angle + Math.PI, 0.14, 1.4), 0.05);
         kit.gable('beam', [0.05, 0.62, 0.44], [0, 0.03, 0.66], { turn: TURN, lean: -0.56, lit: glow });
-      } else if (index % 3 === 1) {
+      } else if (shelter === 'barrel') {
         // A barrel on its side.
         kit.post('crew', [0.46, 1.05], [0, 0.44, -0.55], { tilt: TURN, sides: 10, shade: 0.94 });
         for (const z of [-0.5, 0, 0.42]) kit.post('beam', [0.485, 0.09], [0, 0.44, z - 0.02], { tilt: TURN, sides: 10 });

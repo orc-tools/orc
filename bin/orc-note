@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Send notes and watch runs here or on a linked computer.
 
-`orc-note watch --to RUN|@COMPUTER:RUN` reports milestones and the final
-outcome of a run in the same project, even after this turn ends.
+`orc-note watch [--wake] --to RUN|@COMPUTER:RUN` reports milestones and the
+final outcome in the same project. Add --wake for follow-up work the user
+requested after this run answers. A watch never grants permission to ship.
 `orc-note unwatch --to RUN|@COMPUTER:RUN` stops updates.
-Remote orc-start-run launches are watched automatically. Either participant
+Runs opened with orc-start-run are watched automatically. Either participant
 in an active linked watch can use `orc-note tell --to @COMPUTER:RUN "text"`.
 Use `orc-note list` for the addresses. Ask and answer are local only.
 
@@ -102,7 +103,8 @@ def show(args):
 
 def watch(args):
     run_id, _ = caller(args)
-    result = orc_client.call(TOOL, run_watches.PATH, {"runId": run_id, "action": args.command, "to": args.to})
+    result = orc_client.call(TOOL, run_watches.PATH, {"runId": run_id, "action": args.command, "to": args.to,
+                                                    "wake": getattr(args, "wake", False)})
     print("Watch for %s: %s." % (args.to, result["state"]))
 
 
@@ -178,6 +180,8 @@ def main():
                            ("unwatch", "stop watching a run")):
         sub = commands.add_parser(name, help=helptext)
         sub.add_argument("--to", required=True, help="full run ID here or @computer:run-id")
+        if name == "watch":
+            sub.add_argument("--wake", action="store_true", help="resume this chat for milestones after it answers")
         sub.set_defaults(handler=watch)
     for name, helptext in (("ask", "ask another run and wait for the answer"),
                            ("tell", "send a note that needs no answer")):

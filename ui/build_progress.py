@@ -200,6 +200,14 @@ def project_pushes(root, repo):
     return [row[0] for row in rows]
 
 
+def latest_production_push(root, repo):
+    if not (Path(root) / DB).is_file():
+        return None
+    return _read(root, ("latest-production", repo), lambda db: db.execute(
+        """SELECT run, slug, branch, sha FROM watches WHERE repo=? AND environment='production'
+           ORDER BY started DESC, id DESC LIMIT 1""", (repo,)).fetchone())
+
+
 def production_push(root, run, repo, slug, branch, sha):
     """Proof of this exact push, excluding guesses about CI and unrelated refs."""
     if not (Path(root) / DB).is_file():
@@ -230,7 +238,7 @@ def unbuilt_merges(root, run, work_branch):
     return list(_read(root, ("unbuilt", run, work_branch), read))
 
 
-def tick(root, observe, now=time.time, *, fallback=None):
+def tick(root, observe, now=time.time, *, fallback=None, on_failure=None):
     if not (Path(root) / DB).exists():
         return
     due = _read(root, "due", lambda db: db.execute("SELECT MIN(due) FROM watches").fetchone()[0])
@@ -257,6 +265,7 @@ def tick(root, observe, now=time.time, *, fallback=None):
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         checks = {}
     # Finish all remote reads before taking the SQLite write lock.
+    failures = []
     with connection(root) as db:
         for row, old, update in pending:
             update = update or checks.get(row["id"], {})
@@ -276,6 +285,15 @@ def tick(root, observe, now=time.time, *, fallback=None):
                                      (row["slug"], row["provider"], row["environment"], row["workflow"])).fetchall()
                 if len(history) >= 3:
                     data["estimate"] = statistics.median(r[0] for r in history)
-            db.execute("UPDATE watches SET result=?, due=?, visible=?, duration=? WHERE id=? AND due=? AND visible=?",
-                       (json.dumps(data), None if terminal else now()+15, row["visible"] or bool(update),
-                        duration, row["id"], row["due"], row["visible"]))
+            saved = db.execute("UPDATE watches SET result=?, due=?, visible=?, duration=? WHERE id=? AND due=? AND visible=?",
+                               (json.dumps(data), None if terminal else now()+15, row["visible"] or bool(update),
+                                duration, row["id"], row["due"], row["visible"]))
+            if on_failure and saved.rowcount and state == "failed":
+                failures.append(row)
+        # An older attempt can finish after its replacement. Only the current
+        # watch can wake the run, and only once Chat can read the committed result.
+        latest = [row for row in failures if not db.execute("""SELECT 1 FROM watches
+            WHERE run=:run AND slug=:slug AND branch=:branch AND provider=:provider
+            AND visible AND id>:id LIMIT 1""", row).fetchone()]
+    for row in latest:
+        on_failure(row["run"], row["slug"])

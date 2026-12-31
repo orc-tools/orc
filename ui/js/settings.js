@@ -14,6 +14,7 @@ import { activateInstructions, deactivateInstructions } from './instructions.js'
 import { activateOrchestrate, deactivateOrchestrate } from './orchestrate.js';
 import { ORCHESTRATE_MARK_PATHS } from './agent-marks.js';
 import { activateIntegrations, deactivateIntegrations } from './integrations.js';
+import { configurablePlugins, mountPluginSettingsCards } from './app-plugins.js';
 import { hideSkills, showSkills } from './secondary-screens.js';
 import { forgetSettingsFolds, sectionTop, settingsFoldClosed } from './settings-sections.js';
 import { clearSpotlight, holdInView, releaseHold, showSpotlight, spotlitNode } from './spotlight.js';
@@ -99,8 +100,12 @@ const SETTINGS_TAB_ALIASES = {
   // Only for someone who has no such tab.
   'connect-admin': 'account',
 };
-const settingsTabs = () => connectAdmin
-  ? SETTINGS_TABS.flatMap(tab => tab.id === 'account' ? [tab, CONNECT_ADMIN_TAB] : tab) : SETTINGS_TABS;
+const packageTabs = new Map();
+const settingsTabs = () => SETTINGS_TABS.flatMap(tab => {
+  if (tab.id === 'projects') return [tab, ...packageTabs.values()];
+  if (tab.id === 'account' && connectAdmin) return [tab, CONNECT_ADMIN_TAB];
+  return tab;
+});
 const TAB_ICON_ATTRS = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const settingsTabHash = id => id === 'general' ? '#settings' : `#settings/${id}`;
 // Detail routes must bypass tab-only navigation; unknown tabs fall back to General.
@@ -309,7 +314,7 @@ export function settingsTabsHtml(active) {
 }
 // Draws each tab-view panel (see SETTINGS_TAB_VIEWS) with its host.
 const settingsTabViewPanelHtml = (id, active) => settingsPanelHtml(id, active,
-  `<div data-settings-tab-host="${id}"><p class="settings-note" role="status">Loading…</p></div>`,
+  `<div data-settings-tab-host="${id}"${packageTabs.has(id) ? ` data-plugin-settings="${esc(packageTabs.get(id).plugin)}"` : ''}><p class="settings-note" role="status">Loading…</p></div>`,
   `settings-panel-single settings-panel-wide settings-tab-view settings-${id}-panel`);
 export function settingsTabViewPanelsHtml(active) {
   return settingsTabs().filter(tab => SETTINGS_TAB_VIEWS.has(tab.id)).map(tab => settingsTabViewPanelHtml(tab.id, active)).join('');
@@ -319,14 +324,17 @@ export function setConnectAdmin(on) {
   if (connectAdmin === on) return;
   const before = settingsTabFromHash();
   connectAdmin = on;
+  refreshSettingsTab(CONNECT_ADMIN_TAB.id, on, before);
+}
+function refreshSettingsTab(id, on, before) {
   const rail = $('settings-tabs')?.parentElement;
   if (!rail) return;
   const tab = settingsTabFromHash() || 'general';
   const focused = document.activeElement?.closest('#settings-tabs, #settings-sections') && document.activeElement.id;
   $('settings-sections').remove();
   rail.outerHTML = settingsTabsHtml(tab);
-  if (on) $('settings-body').insertAdjacentHTML('afterend', settingsTabViewPanelHtml(CONNECT_ADMIN_TAB.id, tab));
-  else $(`settings-panel-${CONNECT_ADMIN_TAB.id}`)?.remove();
+  if (on) $('settings-body').insertAdjacentHTML('afterend', settingsTabViewPanelHtml(id, tab));
+  else $(`settings-panel-${id}`)?.remove();
   wireSettingsTabs();
   if (focused) $(focused)?.focus({ preventScroll: true });
   if (tab === before) return;
@@ -338,7 +346,8 @@ export function setConnectAdmin(on) {
 // redraw and tab switch; route() hides the view whenever the hash leaves it.
 export function syncSettingsTabView(hash = location.hash.slice(1)) {
   const tab = settingsTabFromHash(hash);
-  if (!SETTINGS_TAB_VIEWS.has(tab)) return;
+  if (tab) mountPluginSettingsCards($(`settings-panel-${tab}`));
+  if (!SETTINGS_TAB_VIEWS.has(tab) || packageTabs.has(tab)) return;
   if (tab === CONNECT_ADMIN_TAB.id) {
     import('./connect-admin.js').then(mod => {
       const host = document.querySelector(`[data-settings-tab-host="${tab}"]`);
@@ -475,7 +484,7 @@ function projectLastRunHtml(lastRun, now) {
 }
 // Without `busiest`, the largest run count in the list, a row has nothing to
 // compare its own count with and draws no meter.
-export function projectIndexRowHtml(p, now = Date.now(), busiest = 0) {
+export function projectIndexRowHtml(p, now = Date.now(), busiest = 0, hidden = false) {
   const key = p.key || p.path;
   const name = projectName(p);
   const runs = Number(p.runCount) || 0;
@@ -484,7 +493,7 @@ export function projectIndexRowHtml(p, now = Date.now(), busiest = 0) {
   return `<li class="proj-row" data-project-key="${esc(key)}">
     <a class="proj-link" href="${projectSettingsHash(key)}">
       ${projectIconHtml(p.path, name)}
-      <span class="proj-name"><strong>${esc(name)}</strong><code class="proj-path" translate="no">${esc(p.path)}</code></span>
+      <span class="proj-name"><strong>${esc(name)}${hidden ? '<span class="proj-hidden">Hidden</span>' : ''}</strong><code class="proj-path" translate="no">${esc(p.path)}</code></span>
       <span class="proj-meta"><span class="proj-runs">${runCount}</span>${runs ? projectLastRunHtml(p.lastRun, now) : ''}${meter}</span>
       ${PROJECT_CHEVRON}
     </a>
@@ -826,6 +835,30 @@ export function writeProjectBoolean(base, field, checked) {
 export const SETTINGS_TABS_WITHOUT_CONFIG = new Set(['appearance', 'instructions', 'skills', 'orchestrate', 'connect-admin']);
 // Tabs that save each change themselves, so Settings' Save bar stays hidden.
 export const SETTINGS_TABS_SAVING_THEMSELVES = new Set(['instructions', 'orchestrate', 'connect-admin']);
+// A package may start after Settings has drawn, or leave on sign-out.
+function syncPackageTabs() {
+  const next = new Map();
+  for (const { id: plugin, settingsTab } of configurablePlugins()) {
+    const id = settingsTab?.id;
+    if (!id || !/^[a-z][a-z0-9-]*$/.test(id) || SETTINGS_TABS.some(t => t.id === id)
+        || id in SETTINGS_TAB_ALIASES || id === 'project' || id === 'plugin') continue;
+    next.set(id, { ...settingsTab, plugin });
+  }
+  for (const id of new Set([...packageTabs.keys(), ...next.keys()])) {
+    const on = next.has(id);
+    if (on === packageTabs.has(id)) continue;
+    const before = settingsTabFromHash();
+    if (on) packageTabs.set(id, next.get(id));
+    else packageTabs.delete(id);
+    for (const set of [SETTINGS_TAB_VIEWS, SETTINGS_TABS_WITHOUT_CONFIG, SETTINGS_TABS_SAVING_THEMSELVES]) {
+      if (on) set.add(id);
+      else set.delete(id);
+    }
+    refreshSettingsTab(id, on, before);
+  }
+}
+window.addEventListener('orc-plugins-changed', syncPackageTabs);
+syncPackageTabs();
 // A fresh /api/config that landed while such a tab showed. The form keeps the
 // data it was built from until the next tab or detail rebuilds it.
 let settingsInited = false;

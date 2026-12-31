@@ -11,6 +11,9 @@ let owner = false;
 let asked = 0;
 let shown = 0;
 let changed = 0;
+// Failed reads in a row. A restart or a slow answer fails one or two.
+let missed = 0;
+const STALE_AFTER = 3;
 export const cloudAccountStatus = () => snapshot;
 // One failed read says nothing about who is signed in, so it changes nothing here.
 export const connectOwner = () => owner;
@@ -30,7 +33,10 @@ export async function connectApi(path = '', body) {
 }
 
 export function publishCloud(status, read = 0) {
-  if (!read) changed = asked;
+  if (!read) {
+    changed = asked;
+    missed = 0;
+  }
   shown = read || asked;
   snapshot = status;
   if (!status.unavailable || status.hostOnly) owner = Boolean(status.signedIn && status.owner);
@@ -38,6 +44,8 @@ export function publishCloud(status, read = 0) {
   return status;
 }
 
+// A failed read keeps the last answer on every screen, so its cards stay put
+// until the next one. `stale` marks an answer Orc has failed to renew for a while.
 export async function loadCloud() {
   const read = ++asked;
   let status;
@@ -46,6 +54,12 @@ export async function loadCloud() {
   }
   // A change was saved meanwhile, so this may be how things were before it.
   if (read <= changed) return loadCloud();
+  if (!status.unavailable || status.hostOnly) missed = 0;
+  else if (snapshot && !snapshot.unavailable) {
+    missed += 1;
+    if (missed < STALE_AFTER || snapshot.stale || read <= shown) return snapshot;
+    status = { ...snapshot, stale: true };
+  }
   return read > shown ? publishCloud(status, read) : snapshot;
 }
 

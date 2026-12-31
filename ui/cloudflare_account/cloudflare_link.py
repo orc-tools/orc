@@ -40,6 +40,7 @@ READ_SCOPES = ("account-settings.read", "workers-scripts.metadata_read", "worker
 DEPLOY_SCOPES = ("workers-scripts.edit", "workers-ci.write", "workers-routes.write", "zone.read")
 RENEW_SCOPE = "offline_access"
 SCOPES = READ_SCOPES + DEPLOY_SCOPES + (RENEW_SCOPE,)
+VAULT_SCOPE = "d1.write"
 CALLBACK = "/api/cloudflare/callback"
 # Cloudflare matches the redirect exactly, so only Orc's usual port signs in.
 PORT = 4173
@@ -230,7 +231,7 @@ class Link:
                     or RENEW_SCOPE not in login["pending"]["scope"].split()):
                 return None
             del self._pending[login["pending"]["state"]]
-        return self.start(READ_SCOPES + DEPLOY_SCOPES)
+        return self.start(tuple(s for s in login["pending"]["scope"].split() if s != RENEW_SCOPE))
 
     def finish(self, query):
         """Settle the browser's answer: True once signed in, False when it

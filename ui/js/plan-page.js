@@ -21,7 +21,9 @@ import { chatTabAvailable } from './chat-timeline.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { newRequestId } from './request-id.js';
 import { revealInFinder } from './finder.js';
+import { loadingSceneHtml } from './loading-scene.js';
 import { markdownHtml, stripFrontMatter } from './markdown-render.js';
+import { linkedBuildHtml, planComputer, startLinkedPlan } from './plan-computer.js';
 import { mountPlanBuilds } from './plan-builds.js';
 import { designHtml, designRound, showDesignRound, typedDesignChoice } from './design-plan.js';
 import { mountDocumentNotes } from './plan-notes.js';
@@ -40,7 +42,7 @@ import {
 import { EVALS_REPORT } from './evals-state.js';
 import { EVALS_MAX_CANDIDATES, evalsStartBlocker, knownLaunchModel } from './launch-selection.js';
 import { compactAge, groupedPlanBuild, projectMonogramHtml } from './filters.js';
-import { isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, isReadOnlyRun, pairedBuildOf, planOf, planStepWaitLabel, presentRun, stateText } from './run-presentation.js';
+import { isPlanBuiltInRun, isPlanningClosed, isPlanningComplete, isReadOnlyRun, orderWarning, pairedBuildOf, planOf, planStepWaitLabel, presentRun, stateText } from './run-presentation.js';
 
 import { extendPlanTools, onPlanToolsChanged, planToolExtensions } from './app-plugins.js';
 export { extendPlanTools };
@@ -418,6 +420,10 @@ const planStartTiming = view => {
 // in Queue mode, and a plan with no project has no builds to wait for.
 function planStartHtml(view, attrs, { count = 1, each = false, disabled = false } = {}) {
   const size = view.design ? '' : ' size="compact"';
+  if (view.destination) {
+    const label = view.posting !== null ? 'Starting…' : startWorkLabel(1, !!view.destination.options?.queueMode);
+    return `<orc-button variant="primary"${size} ${attrs}${disabled || view.computer.blocked ? ' disabled' : ''}>${label}</orc-button>`;
+  }
   const off = disabled ? ' disabled' : '';
   const plain = queueMode() ? each : !!view.planRun.meta?.noProject;
   const pick = plain ? planStartChoices()[0].value : planStartPick(view);
@@ -455,13 +461,16 @@ const planShipLabel = view => (!view.ship.live && view.startRuns > 1
 
 
 function planShipHtml(view, held = false) {
-  const { ship } = view;
+  const { ship, destination } = view;
+  if (destination) held ||= view.computer.blocked || view.posting !== null;
   if (!ship.view || ship.view.available === false) return '';
   const label = planShipLabel(view);
   const project = planShipProjects(view).map(shipWhenDoneProjectName).filter(Boolean).join(' and ') || 'this project';
   const scope = ship.live ? 'Changes affect only this run. Your saved choice stays the same.'
     : ['Orc saves your choice for every plan in ' + project + '.', shipChoiceChanged(ship.view.projectChoices, ship.on)].filter(Boolean).join(' ');
-  const outcome = formatShipPreviewParts(describeShipPreview(ship.view).compareOn);
+  // The plan owns the saved switch, but the selected checkout decides what ships.
+  const preview = destination ? destination.options?.shipPreview || { loading: true } : ship.view;
+  const outcome = formatShipPreviewParts(describeShipPreview(preview).compareOn);
   const many = !ship.live && view.startRuns > 1;
   const detail = (ship.on ? '' : many ? 'Each run waits at Ship. If enabled: ' : 'Wait at Ship. If enabled: ') + outcome
     + (many ? ` This applies to each of the ${view.startRuns} runs.` : '')
@@ -479,7 +488,7 @@ function planShipAfterHtml(view) {
       : ship.saveFailed
         ? 'Orc could not save this choice for the project’s next plans.'
         : '';
-  const goes = ship.on ? destinationSentence(ship.view.destination) : '';
+  const goes = ship.on && !view.destination ? destinationSentence(ship.view.destination) : '';
   return (goes ? `<p class="plan-ship-goes">${esc(goes)} <button type="button" data-plan-ship-change aria-label="Change where this ships">Change</button></p>` : '')
     + (errorText ? `<p class="plan-ship-error" role="alert">${esc(errorText)}</p>` : '');
 }
@@ -559,7 +568,7 @@ async function planShipAsk(view, change = false) {
 async function planShipFlip(view, on) {
   const ship = view.ship;
   if (!ship.view || ship.saving || on === ship.on) return;
-  if (on && destinationNeeded(ship.view.destination)) {
+  if (on && !view.destination && destinationNeeded(ship.view.destination)) {
     ship.error = '';
     ship.saving = true;
     // The press moved the switch; it waits off until the window is answered.
@@ -695,7 +704,7 @@ function planWorkNow(view, planRun) {
   const buildOnly = !!build && steps.length === 1;
   planShipBind(view, build ? build.id : planRun.id, !!build, planShipMetaSig(planRun, build));
   view.buildsHost.hidden = !chosen || buildOnly;
-  view.buildsHost.inert = launching;
+  view.buildsHost.inert = launching || view.posting !== null;
   // A plan across repositories builds each repository's steps in one run
   // (One per repo) or each step in its own (Split).
   const { units, canGroup } = planRunsByRepo(steps, planProjectPath(meta));
@@ -722,9 +731,11 @@ function planWorkNow(view, planRun) {
   const grouped = canGroup && (choice ? !view.split : startedByRepo);
   // How many runs Start opens, which its label and Ship when done's both say.
   view.startRuns = grouped ? units.length : split ? steps.length : 1;
+  const follows = offered && orderWarning(meta);
+  const order = follows ? `<p class="plan-start-note plan-start-order">${esc(follows)}.</p>` : '';
   const ended = meta.status === 'cancelled' ? '<p class="plan-start-note">This plan was cancelled, so it starts no more work.</p>'
     : opened ? `<p class="plan-start-note">The plan opened one run per ${grouped ? 'repository' : 'step'}. Each opens its own PR.</p>` : '';
-  const toggle = choice
+  const toggle = choice && !view.destination
     ? `<orc-segmented class="plan-start-choice" label="How the plan is built" value="${split ? 'split' : 'one'}"${opening || wholeStarting ? ' inert' : ''}><button type="button" value="one">${canGroup ? `One per repo · ${units.length} PRs` : 'One PR'}</button><button type="button" value="split">Split · ${steps.length} PRs</button></orc-segmented>` : '';
   const size = view.design ? '' : ' size="compact"';
   const starting = attrs => ({ html: planStartingButton(`${attrs}variant="primary"${size}`, view.queueing), held: true });
@@ -749,10 +760,12 @@ function planWorkNow(view, planRun) {
     ? `<div class="plan-loose"><h3>Also started from this plan</h3>${loose.map(entry => planRunLine(entry, entry.id === view.viewerId)).join('')}</div>` : '';
   const canEval = !buildOnly && chosen && view.canStart && !view.revising && !launching && !perRepo && !split
     && !meta.noProject && !view.historyRound && (steps.length === 1 || whole);
-  planOfferEval(view, Boolean(canEval), !buildOnly && launching);
+  view.computer?.offer(!meta.planning?.prototype && !meta.noProject && !perRepo && !split
+    && (steps.length === 1 || whole) && !view.historyRound);
+  planOfferEval(view, Boolean(canEval) && (!view.destination || !view.computer.blocked), !buildOnly && launching);
   return {
     planRun, meta, steps, agent, project, offered, launching, chosen, build, buildOnly, perRepo, grouped, opened,
-    ended, toggle, start, failure, others,
+    order, ended, toggle, start, failure, others,
     building: build ? planBuilding(build) : null,
     progress: planProgress(steps, grouped ? units : null),
     // Keep one shared description beside Start, or by the remaining steps
@@ -775,6 +788,10 @@ function planOfferEval(view, canEval, hold) {
 // A design's panel: the steps, the build settings, then Start, or the build's
 // state in its place.
 function planPanelWork(view, planRun) {
+  if (view.receipt) {
+    view.buildsHost.hidden = true;
+    return { steps: '', go: linkedBuildHtml(view), foot: '' };
+  }
   const work = planWorkNow(view, planRun);
   const { steps, start, building } = work;
   const foot = building ? planBuildingFoot(planRun) : '';
@@ -791,7 +808,7 @@ function planPanelWork(view, planRun) {
   return {
     steps: steps.length < 2 && !steps[0]?.runs?.length ? '' : `${head}${work.toggle}${bySteps ? work.handoff : ''}
     <ol class="plan-steps" data-count="${steps.length}" aria-label="Steps">${steps.map(step => planStepHtml(step, view, work.drawn)).join('')}</ol>`,
-    go: `${building ? planBuildingHtml(building, view) : ''}${bySteps ? '' : work.handoff}${start ? planStartWithPreview(view, start.html, start.held) : ''}${work.failure}${note}${work.others}`,
+    go: `${building ? planBuildingHtml(building, view) : ''}${bySteps ? '' : work.handoff}${work.order}${start ? planStartWithPreview(view, start.html, start.held) : ''}${work.failure}${note}${work.others}`,
     foot,
   };
 }
@@ -799,6 +816,11 @@ function planPanelWork(view, planRun) {
 // The page: what goes on each step and beside the Work heading, in the strip
 // under the intro, and in the text box, with what the box can do (`launch`).
 function planPageWork(view, planRun) {
+  if (view.receipt) {
+    view.buildsHost.hidden = true;
+    return { strip: '', head: '', steps: view.model.steps.map(() => ({ state: 'active', aside: '', lines: '' })),
+      box: { state: '', ship: '', go: linkedBuildHtml(view), note: '' }, launch: { go: true } };
+  }
   const work = planWorkNow(view, planRun);
   const { steps, start, building, build } = work;
   const parts = steps.map(step => planStepParts(step, view, work.drawn));
@@ -815,7 +837,7 @@ function planPageWork(view, planRun) {
   const go = `${building ? (typeof building.go === 'string' ? building.go : building.go(' size="compact"')) : ''}${
     start ? start.html : next}`;
   return {
-    strip: `${written || work.buildOnly ? '' : parts[0]?.lines || ''}${work.ended}${work.others}`,
+    strip: `${written || work.buildOnly ? '' : parts[0]?.lines || ''}${work.order}${work.ended}${work.others}`,
     head: steps.length > 1 ? work.toggle || `<span class="plan-work-progress">${esc(work.progress)}</span>` : '',
     steps: written ? parts.map((part, at) => ({
       state: part.state,
@@ -1098,6 +1120,7 @@ function planFinish(view, planRun) {
   if (view.viewerId === planRun.id) syncStack(root.querySelector('.stack-health'), planRun);
   root.querySelector('[data-plan-notes-slot]').replaceWith(view.notesHost);
   planPlaceBuilds(view);
+  view.computer.paint();
   markMockupLinks(root.querySelectorAll('[data-plan-section="mockup"] a[href]'), 'mockups');
   root.querySelectorAll('.plan-doc, .plan-lede').forEach(node => resolveRelativeUrls(node, planRun.id, PLAN_SOURCE));
   root.querySelectorAll('.plan-doc a[href^="#plan-folder-"], .plan-lede a[href^="#plan-folder-"]').forEach(link => {
@@ -1291,8 +1314,9 @@ function planRepaintWork(view, planRun) {
 }
 
 async function openPlanEval(view, draft = null) {
+  const destination = view.destination;
   const { mountEvalsCandidates, evalsPanelHtml } = await import('./evals-candidates.js');
-  if (!view.alive || view.evalDialog || !view.canEval) return;
+  if (!view.alive || destination !== view.destination || view.evalDialog || !view.canEval) return;
   const selection = draft || view.builds.evalSelection();
   if (!draft) selection.addCandidate();
   const dialog = document.createElement('orc-dialog');
@@ -1312,6 +1336,12 @@ async function openPlanEval(view, draft = null) {
   const hint = panel.querySelector('.nc-evals-hint');
   panel.querySelector('h3').remove();
   view.refreshJudge = () => {
+    if (destination) {
+      const { agent, model } = view.builds.choices();
+      const judge = view.builds.onComputer(() => knownLaunchModel(agent, model)?.[1]) || model || agent;
+      hint.innerHTML = `<strong>${esc(judge)}</strong> will judge the builds on ${esc(destination.computer.name)} against this plan.`;
+      return;
+    }
     const meta = view.planRun.meta;
     const raw = meta.launchModel || meta.orchestratorModel || meta.model;
     const label = raw && (knownLaunchModel(meta.harness, raw)?.[1] || runModelLabel({ launchModel: raw }));
@@ -1333,7 +1363,7 @@ async function openPlanEval(view, draft = null) {
   const focusLast = () => list.lastElementChild?.querySelector('orc-model-picker')?.shadowRoot?.querySelector('summary')?.focus();
   const render = state => {
     if (!state.evals) return dialog.close();
-    rows.render(state);
+    rows.render(view.builds.withCatalogue(state));
     const reason = evalsStartBlocker(state) || selection.blocker;
     start.toggleAttribute('disabled', Boolean(reason));
     start.textContent = `Start ${state.evalsCandidates.length + (state.synthesis ? 1 : 0)} builds`;
@@ -1354,7 +1384,9 @@ async function openPlanEval(view, draft = null) {
     start.setAttribute('disabled', '');
     dialog.close();
     await planStart(view, number, false, '', selection.evalsSetup);
-    if (view.alive && view.canEval && view.failures.has(number)) void openPlanEval(view, selection);
+    if (view.alive && destination === view.destination && !view.receipt && view.canEval && view.failures.has(number)) {
+      void openPlanEval(view, selection);
+    }
   };
   dialog.addEventListener('close', () => {
     dialog.remove();
@@ -1388,7 +1420,13 @@ async function planStart(view, number, each = false, timing = '', evals = null, 
     announce(`Could not start a run for ${name}${planFailure(view.builds.blocker)}`);
     return view.repaint();
   }
-  if (view.checkingGit) return;
+  if (view.checkingGit || view.receipt) return;
+  if (view.destination) {
+    if (!each && !group && (number === 0 || view.model.steps.length === 1)) {
+      return startLinkedPlan(view, number, evals ? { evals } : planShipChoice(view));
+    }
+    return;
+  }
   const sent = evals || number === 0 || step?.implied ? 0 : number;
   const request = {
     ...(sent ? { step: sent, ...(group ? { repoGroup: true } : {}) } : each ? { each: true } : {}),
@@ -1563,30 +1601,48 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       view.repaint();
     },
   };
-  view.buildsHost = document.createElement('div');
-  view.buildsHost.className = 'plan-builds';
-  const buildsKey = planBuildsDraftKey(planRun.id);
-  view.builds = mountPlanBuilds(view.buildsHost, {
-    meta: planRun.meta || {}, labelId: `${view.prefix}-builds`, labelHidden: true,
-    draft: readSessionDraft(buildsKey), onPick: settings => saveSessionDraft(buildsKey, settings),
-    unifiedSwarm: true,
-  });
-  const row = view.buildsHost.querySelector('.plan-builds-row');
-  const header = document.createElement('div');
-  header.className = 'plan-builds-header';
-  header.append(row.querySelector('[data-plan-model-label]'));
-  header.insertAdjacentHTML('beforeend', '<button type="button" data-plan-eval aria-haspopup="dialog"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>Add model to compare</button>');
-  view.buildsHeader = header;
-  view.compareButton = header.querySelector('button');
-  view.compareButton.remove();
-  view.compareFoot = document.createElement('div');
-  view.compareFoot.slot = 'foot';
-  view.compareFoot.className = 'newconv-field plan-eval-foot';
-  view.comparePlace = view.compareFoot;
-  row.prepend(header);
-  view.buildsNote = view.buildsHost.querySelector('.plan-builds-note');
   view.boxNote = document.createElement('div');
-  view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
+  view.computer = planComputer(view, mountBuilds);
+  function mountBuilds(destination) {
+    const previous = view.buildsHost;
+    const restoreComputer = view.computer.holder.contains(document.activeElement);
+    view.builds?.destroy();
+    view.buildsNote?.remove();
+    view.buildsHost = document.createElement('div');
+    view.buildsHost.className = 'plan-builds';
+    const buildsKey = planBuildsDraftKey(planRun.id) + (destination ? ':' + view.destination.computer.id : '');
+    const local = planRun.meta || {};
+    const lead = local.planBuildLead;
+    const meta = destination ? { harness: lead?.agent || local.harness, launchModel: lead?.model || local.launchModel,
+      launchEffort: lead?.effort || local.launchEffort } : local;
+    view.builds = mountPlanBuilds(view.buildsHost, {
+      meta, destination, labelId: `${view.prefix}-builds`, labelHidden: true,
+      draft: readSessionDraft(buildsKey), onPick: settings => saveSessionDraft(buildsKey, settings),
+      unifiedSwarm: true,
+    });
+    const row = view.buildsHost.querySelector('.plan-builds-row');
+    const header = document.createElement('div');
+    header.className = 'plan-builds-header';
+    header.append(row.querySelector('[data-plan-model-label]'));
+    header.insertAdjacentHTML('beforeend', '<button type="button" data-plan-eval aria-haspopup="dialog"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>Add model to compare</button>');
+    view.buildsHeader = header;
+    view.compareButton = header.querySelector('button');
+    view.compareButton.remove();
+    view.compareFoot = document.createElement('div');
+    view.compareFoot.slot = 'foot';
+    view.compareFoot.className = 'newconv-field plan-eval-foot';
+    view.comparePlace = view.compareFoot;
+    row.prepend(header);
+    view.buildsNote = view.buildsHost.querySelector('.plan-builds-note');
+    view.buildsHost.addEventListener('plan-builds-ready', () => { if (view.alive && view.model) view.repaint(); });
+    view.buildsHost.prepend(view.computer.holder);
+    if (previous) {
+      previous.replaceWith(view.buildsHost);
+      planPlaceBuilds(view);
+      if (restoreComputer) view.computer.holder.querySelector('orc-menu').focus({ preventScroll: true });
+    }
+  }
+  mountBuilds();
   view.notesHost = document.createElement('div');
   view.notes = mountDocumentNotes({
     root, dock: view.notesHost, runId: planRun.id, meta: () => view.planRun.meta || {},
@@ -1667,6 +1723,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     if (event.target.matches?.('.plan-start-split')) planStartMenuAlign(event.target);
   }, true);
   root.addEventListener('click', event => {
+    if (event.target.closest?.('[data-linked-build]')) return void startLinkedPlan(view, 0);
     const zoom = event.target.closest?.('[data-design-zoom]');
     if (zoom && event.target.tagName !== 'IMG') {
       (zoom.closest('figure') || zoom).querySelector('img')?.click();
@@ -1759,7 +1816,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       }
     }
     const turn = ++view.loading;
-    if (!view.model) root.innerHTML = '<p class="plan-loading" role="status">Loading plan…</p>';
+    if (!view.model) root.innerHTML = loadingSceneHtml('plan', 'Loading plan…');
     root.setAttribute('aria-busy', 'true');
     if (!force && activePlanPrefetch?.runId === run.id && activePlanPrefetch?.sourceKey === key) {
       const prefetched = await activePlanPrefetch.promise;
@@ -1824,7 +1881,8 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       planRunExtensions(view, run);
     }
     // Nothing starts from a plan its run is rewriting.
-    const open = isPlanningComplete(meta) && meta.status !== 'cancelled' && meta.remote !== true;
+    view.receipt = meta.linkedPlanBuild || (view.receipt?.runId ? view.receipt : null);
+    const open = !view.receipt && isPlanningComplete(meta) && meta.status !== 'cancelled' && meta.remote !== true;
     view.notes.update({
       enabled: view.viewerId === run.id && open && !isPlanningClosed(meta) && !planHasWork(run),
       key: `${planSourceKey(run)}:${meta.status}:${startWorkLabel()}`,
@@ -1860,6 +1918,7 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
       clearRetry();
       planViews.delete(view);
       window.removeEventListener('orc-ship-choice-changed', followShip);
+      view.computer.destroy();
       view.builds.destroy();
       view.notes.destroy();
       sizes.disconnect();

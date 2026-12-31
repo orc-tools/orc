@@ -299,7 +299,7 @@ def spoken(sent):
 def drawn(sent):
     """What a page needs to draw it. What a button would start stays on the server."""
     return {key: sent[key] for key in ("tone", "sound", "stays")} | {"parts": [
-        {key: part[key] for key in ("type", "text", "label", "does", "url")
+        {key: part[key] for key in ("type", "text", "label", "does", "url", "command")
          if key in part and not (key == "text" and part.get("does") in TO_AGENT)} for part in sent["parts"]]}
 
 

@@ -4,6 +4,7 @@
     orc-pr-replies --run-dir <run-dir>                    the user approved the replies
     orc-pr-replies --run-dir <run-dir> --zerohands-only   the user approved only the push
     orc-pr-replies --run-dir <run-dir> --card <id>        the user posted one reply
+    orc-pr-replies --run-dir <run-dir> --finish           the user skipped the last one waiting
 
 Reads `pr-replies.json`, which the round writes beside `pr-comments.mdx`:
 
@@ -17,6 +18,11 @@ All `review` replies, which answer points made in a review body that has no
 thread, go out together as one PR comment. `--card` posts one reply on its own,
 so a `review` reply it names gets a PR comment to itself, and the round stays
 open until its last reply is posted.
+
+A reply marked `"skipped": true` is one the user holds back. It is never posted
+with the others and never keeps the round open, and its thread stays open.
+`--card` still posts it, even after the round finished. `--finish` posts
+nothing: it closes a round whose every reply is posted or skipped.
 
 Posting needs `meta.prFeedback.state == "pushed"`, so no reply cites a commit
 the PR does not have yet. Each post is recorded in `meta.prFeedback.replies`
@@ -61,12 +67,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "ui"))
 
 from run_lifecycle import Snapshot, write_meta
 from state_transitions import RefusedTransition
-from run_pr_threads import REVIEW_KEY, card_id, edit_lock, posted_entry, posting_lock  # noqa: E402
+from run_pr_threads import REVIEW_KEY, can_post, card_id, edit_lock, is_skipped, posted_entry, posting_lock  # noqa: E402
 
 REPLIES_FILE = "pr-replies.json"
 PAGE = "pr-comments.mdx"
@@ -74,6 +81,7 @@ PR_URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?")
 POSTED_HEADING = "## Posted replies"
 SENT_FILE = ".pr-replies-sent.json"
 GH_TIMEOUT_SECONDS = 60
+FINISH_WAIT_SECONDS = 2
 SOURCE_ANCHORS = {"pullrequestreview-": "pulls/%(number)s/reviews/%(id)s",
                   "issuecomment-": "issues/comments/%(id)s",
                   "discussion_r": "pulls/comments/%(id)s"}
@@ -499,7 +507,8 @@ def post_pr_comment(pr, body):
 def posted_section(replies, feedback):
     lines = [POSTED_HEADING, ""]
     for reply in replies:
-        lines.append("- Card %s: %s" % (reply["card"], posted_entry(feedback, reply)["url"]))
+        posted = posted_entry(feedback, reply)
+        lines.append("- Card %s: %s" % (reply["card"], posted["url"] if posted else "skipped, not posted"))
     return "\n".join(lines) + "\n"
 
 
@@ -514,40 +523,52 @@ def update_page(run_dir, replies, feedback):
 
 
 @contextlib.contextmanager
-def post_lock(run_dir, card=None):
+def post_lock(run_dir, card=None, wait=0):
+    deadline = time.monotonic() + wait
     with contextlib.ExitStack() as stack:
-        try:
-            stack.enter_context(posting_lock(run_dir, card))
-        except BlockingIOError as exc:
-            raise ReplyError("replies for this run are already being posted") from exc
+        while True:
+            try:
+                stack.enter_context(posting_lock(run_dir, card))
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise ReplyError("replies for this run are already being posted") from exc
+                time.sleep(0.05)
         yield
 
 
-def post_replies(run_dir, zerohands_only=False, card=None):
+def post_replies(run_dir, zerohands_only=False, card=None, finish=False):
     meta_path = run_dir / "meta.json"
-    with post_lock(run_dir, card):
+    # A post under way finishes the round itself, unless it already looked and is
+    # about to let go of the lock.
+    with post_lock(run_dir, card, wait=FINISH_WAIT_SECONDS if finish else 0):
         meta = Snapshot(read_json(meta_path))
         feedback = meta.get("prFeedback")
-        if isinstance(feedback, dict) and feedback.get("repliesPostedAt"):
+        if isinstance(feedback, dict) and feedback.get("repliesPostedAt") \
+                and not (card and can_post(run_dir, meta, card)):
             with contextlib.suppress(ReplyError):
                 pr, replies, _, statuses = load_plan(run_dir, meta)
                 settle_fixed(meta_path, meta, pr, replies, statuses)
             return [], {}
         pr, replies, links, statuses = load_plan(run_dir, meta)
-        chosen = [reply for reply in replies if card in (None, reply["card"])]
-        if not chosen:
+        named = [reply for reply in replies if card in (None, reply["card"])]
+        if not named:
             raise ReplyError("this round has no reply for card %s" % card)
         started = meta.get("status")
         meta["prFeedback"].setdefault("replies", {})
         sent = Sent(run_dir, feedback.get("round"))
-        new = adopt_landed(meta_path, meta, pr, replies, chosen, sent)
+        # A skipped reply counts here: an earlier try may have left it on the PR.
+        new = adopt_landed(meta_path, meta, pr, replies, named, sent)
+        chosen = [] if finish else named if card else \
+            [reply for reply in named if not is_skipped(meta["prFeedback"], reply)]
         threads = {}
-        settle_fixed(meta_path, meta, pr, replies, statuses, threads=threads)
+        if not finish:
+            settle_fixed(meta_path, meta, pr, replies, statuses, threads=threads)
 
         def posted(reply):
             return posted_entry(meta["prFeedback"], reply)
 
-        held = hold_for_approval(pr, [reply for reply in replies if not posted(reply)], links) \
+        held = hold_for_approval(pr, [reply for reply in chosen if not posted(reply)], links) \
             if zerohands_only else {}
         for reply in chosen:
             if reply["kind"] != "thread" or posted(reply) or reply["card"] in held:
@@ -572,16 +593,21 @@ def post_replies(run_dir, zerohands_only=False, card=None):
                    else {key: dict(entry) for key in cards})
             sent.forget(cards)
             new.append(announce(cards, entry["url"]))
-        if not all(posted(reply) for reply in replies):
-            return new, held
-        refresh(meta_path, meta)
-        meta["prFeedback"]["repliesPostedAt"] = now()
-        # A run that started working while its last reply posted keeps working.
-        if meta.get("phase") == "done" and meta.get("status") in ("awaiting-gate", started) \
-                and meta.get("status") in ("running", "awaiting-gate"):
-            meta["status"] = "complete"
-        write_meta(meta_path, meta, caller="orc-pr-replies")
-        update_page(run_dir, replies, meta["prFeedback"])
+        # The user can skip or unskip a reply while another one posts, so this
+        # reads the marks again and holds off the next change until it is done.
+        with edit_lock(run_dir):
+            replies = read_json(run_dir / REPLIES_FILE)["replies"]
+            refresh(meta_path, meta)
+            if not all(posted(reply) or is_skipped(meta["prFeedback"], reply) for reply in replies):
+                return new, held
+            meta["prFeedback"]["repliesPostedAt"] = now()
+            # A run that started working while its last reply posted keeps working.
+            # Finishing by a skip never ends a turn already under way.
+            if meta.get("phase") == "done" and meta.get("status") in ("awaiting-gate", None if finish else started) \
+                    and meta.get("status") in ("running", "awaiting-gate"):
+                meta["status"] = "complete"
+            write_meta(meta_path, meta, caller="orc-pr-replies")
+            update_page(run_dir, replies, meta["prFeedback"])
         return new, held
 
 
@@ -592,16 +618,18 @@ def main(argv=None):
     which.add_argument(
         "--zerohands-only", action="store_true",
         help="post the replies to Zerohands and hold the replies to people")
-    which.add_argument("--card", help="post only this card's reply")
+    which.add_argument("--card", help="post only this card's reply, even a skipped one")
+    which.add_argument("--finish", action="store_true",
+                       help="post nothing; close the round once each reply is posted or skipped")
     args = parser.parse_args(argv)
     run_dir = args.run_dir.expanduser().resolve()
     try:
-        new, held = post_replies(run_dir, args.zerohands_only, args.card)
+        new, held = post_replies(run_dir, args.zerohands_only, args.card, args.finish)
     except (ReplyError, OSError, RefusedTransition) as exc:
         print("orc-pr-replies: %s" % exc, file=sys.stderr)
         return 1
     if not new and not held:
-        print("replies already posted; nothing sent")
+        print("no reply left to post; nothing sent")
     for card, who in held.items():
         print("held card %s: reply to %s waits for your approval" % (card, who))
     return 0

@@ -1,4 +1,4 @@
-// The vault helpers that both Orc's Vaults screen (frontend.js) and a
+// The vault helpers that both Orc's Vaults screen (page.js) and a
 // vault's standalone app (vault-app.js) use. Nothing here touches Orc.
 
 // TESTABLE: vault helpers
@@ -25,25 +25,11 @@ function vaultSizeLabel(size) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-function vaultPlural(count, word) {
-  const number = Number(count) || 0;
-  return `${number.toLocaleString('en-US')} ${word}${number === 1 ? '' : 's'}`;
-}
 // A vault keeps one colour for life: its slug never changes, its name can.
 function vaultHue(slug) {
   let hash = 0;
   for (const char of String(slug ?? '')) hash = (hash * 31 + char.codePointAt(0)) % 360;
   return hash;
-}
-// The list's order with one vault moved by `by` places, as Alt and an arrow
-// key move it; null when it is already at that end.
-function vaultMoveSlug(slugs, slug, by) {
-  const from = slugs.indexOf(slug);
-  const to = from + by;
-  if (from < 0 || !by || to < 0 || to >= slugs.length) return null;
-  const next = slugs.filter(other => other !== slug);
-  next.splice(to, 0, slug);
-  return next;
 }
 // A tiny note still shows a sliver, so no listed note has an empty bar.
 function vaultMeterPercent(size, largest) {
@@ -139,16 +125,19 @@ function vaultPageState(detail, error = '', { inOrc = false } = {}) {
       attachments: vaultTurnAttachments(build, inOrc) });
   }
   // Orc's own chat lists what waits above its box; a page hears it as the
-  // conversation's last turns.
-  const queued = inOrc ? [] : vaultQueue(detail).map(item => ({ asked: item.prompt, from: '', at: item.at || '', reply: '',
-    failed: false, pending: false, queued: true, attachments: vaultTurnAttachments(item, false) }));
+  // conversation's last turns, each with the id orcVault.unqueue takes. The
+  // reply says it waits, so a page that knows nothing of queues says so too.
+  const held = build.queueError;
+  const queued = inOrc ? [] : vaultQueue(detail).map(item => ({ id: item.id, asked: item.prompt, from: '', at: item.at || '',
+    reply: held ? `Not started: ${held}` : 'Waiting its turn.',
+    failed: Boolean(held), pending: false, queued: true, attachments: vaultTurnAttachments(item, false) }));
   return {
     building, activity: building ? build.activity || 'Working' : '',
     turns: [...turns.slice(-VAULT_PAGE_TURNS), ...queued], error: String(error || ''),
   };
 }
 // What a page's message asks of Orc: {ask: text}, {compose: item's id},
-// {stop: true} or {ready: true}, or null for anything else. An ask is trimmed
+// {unqueue: waiting message's id}, {stop: true} or {ready: true}, or null for anything else. An ask is trimmed
 // and must say something; one too long to build is {tooLong: true}, so the page hears why. An ask
 // carries the id its answer goes back with, when the page gave one.
 // What a page saved about itself: its changes, text under names (null
@@ -172,6 +161,9 @@ function vaultPageRequest(data) {
   }
   if (typeof data.orcVaultCompose === 'string') {
     return { compose: data.orcVaultCompose, ...(Number.isInteger(data.orcVaultAskId) ? { id: data.orcVaultAskId } : {}) };
+  }
+  if (typeof data.orcVaultUnqueue === 'string') {
+    return { unqueue: data.orcVaultUnqueue, ...(Number.isInteger(data.orcVaultAskId) ? { id: data.orcVaultAskId } : {}) };
   }
   if (data.orcVaultStop === true) return { stop: true };
   if (data.orcVaultReady === true) return { ready: true };
@@ -238,57 +230,10 @@ function vaultKeepDraft(slug, text) {
     else localStorage.removeItem(vaultDraftKey(slug));
   } catch {}
 }
-// Where the things that float over a vault's page sit, as fractions of the
-// room each can move in: x 0 is the left edge and 1 the right, y 0 the top
-// and 1 the bottom. The menu button starts top right and the chat at the
-// foot, in the middle; anything unreadable puts them back there.
-const VAULT_PLACE_HOMES = Object.freeze({ dock: Object.freeze({ x: 1, y: 0 }), chat: Object.freeze({ x: 0.5, y: 1 }) });
-const VAULT_PLACE_STEP = 0.05;
-function vaultPlaceAt(value, home) {
-  const x = Number(value?.x);
-  const y = Number(value?.y);
-  if (value == null || !Number.isFinite(x) || !Number.isFinite(y)) return { x: home.x, y: home.y };
-  const clamp = number => Math.round(Math.min(1, Math.max(0, number)) * 1000) / 1000;
-  return { x: clamp(x), y: clamp(y) };
-}
-// A vault's layout on this Mac, from what was stored: where the menu button
-// and the chat sit, whether the chat shows the conversation, and whether it
-// is shrunk to a button.
-function vaultLayout(stored) {
-  let value = stored;
-  if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { value = null; }
-  }
-  return {
-    dock: vaultPlaceAt(value?.dock, VAULT_PLACE_HOMES.dock),
-    chat: vaultPlaceAt(value?.chat, VAULT_PLACE_HOMES.chat),
-    history: value?.history === true,
-    small: value?.small === true,
-  };
-}
-// The place a thing dragged with the pointer at (clientX, clientY) lands,
-// held where it was grabbed (box.grabX, box.grabY from its corner), within
-// `room` ({left, top, width, height}) less a margin on every side. A thing
-// as wide or tall as the room keeps home's place on that side.
-function vaultPlaceFromPoint({ clientX, clientY }, room, box, margin, home) {
-  const spanX = room.width - box.width - 2 * margin;
-  const spanY = room.height - box.height - 2 * margin;
-  return vaultPlaceAt({
-    x: spanX > 0 ? (clientX - box.grabX - room.left - margin) / spanX : home.x,
-    y: spanY > 0 ? (clientY - box.grabY - room.top - margin) / spanY : home.y,
-  }, home);
-}
-function vaultPlaceNudge(at, key, home) {
-  if (key === 'Home') return { x: home.x, y: home.y };
-  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
-  if (!step) return null;
-  const from = vaultPlaceAt(at, home);
-  return vaultPlaceAt({ x: from.x + step[0] * VAULT_PLACE_STEP, y: from.y + step[1] * VAULT_PLACE_STEP }, home);
-}
 // END TESTABLE: vault helpers
 
 export {
-  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPlural, vaultSizeLabel, vaultMoveSlug, vaultToolLabel,
-  VAULT_PLACE_HOMES, vaultBuildEndedLine, vaultLayout, vaultPlaceFromPoint, vaultPlaceNudge, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPermalink, vaultTrustsLink,
+  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultSizeLabel, vaultToolLabel,
+  vaultBuildEndedLine, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPermalink, vaultTrustsLink,
   VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer, VAULT_COMPOSE_PRESS, vaultCompose, vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

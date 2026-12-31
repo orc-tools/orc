@@ -17,7 +17,7 @@ export const agents = {
   underlay: grid,
   ground: stack,
   hall(kit, plot) {
-    hall(kit, plot);
+    hall(kit, plot, true);
     // The pages flank the terminal and light up with its screen.
     for (const side of [-1, 1]) {
       const x = 2.7 * side - .5, z = -.5 - .63 * side;
@@ -32,16 +32,17 @@ export default {
   around: 'space',
   air: { day: 'none', night: 'sparks' },
   travel: { wagon: 'road', roamer: 'air' },
-  light: { from: [-0.5, 0.86, 0.42], sun: 0.7, sky: 1.06 },
-  look: { edges: { color: 'line', width: 1.2, strength: 1 }, haze: 0.4, clouds: 0 },
+  light: { from: [-0.58, 0.88, 0.42], sun: 0.82, sky: 1 },
+  look: { edges: { color: 'line', width: 1.1, strength: 0.88 }, haze: 0.5, clouds: 0 },
   day: {
-    // Paper, and the desk that it lies on
-    ground: '#fbf8ea', band: '#dcebd2', hole: '#a9bd9d', grid: '#a9bf9b', water: '#c8d6b8', shallow: '#c8d6b8', deep: '#bccdab', foam: '#a9bf9b', haze: '#c8d6b8',
-    sun: '#fffdf2', sky: '#fbfff6',
+    // Warm printer paper over the cooler green of the circuit boards and the desk.
+    ground: '#fff9e9', band: '#d6eace', hole: '#789d80', board: '#c2dec9', trace: '#85b599', contact: '#438963',
+    grid: '#74a38f', water: '#9fc4ad', shallow: '#a9ccb6', deep: '#84ad9d', foam: '#ccedd5', haze: '#b0d5bf',
+    sun: '#fff8e4', sky: '#f5fff8',
     // Ink: the bold outline, the hairlines, and what is only hinted at
-    pen: '#0f5b2e', line: '#5d9a74', ember: '#7aa682', leaf: '#d3e8c9', accent: '#116436',
+    pen: '#104e35', line: '#4f896c', ember: '#619b7b', leaf: '#abd7b7', accent: '#116436',
     // Machines and their screens
-    wall: '#fdfcf3', roof: '#dbe6cc', tube: '#12301c', glow: '#1f8248', beam: '#3ddc78', text: '#c4ffd4', gold: '#e8a33a', burnt: '#5a2f0c', light: '#7dffa0', smoke: '#b9c7ae',
+    wall: '#fdfcf3', roof: '#c1dcc4', tube: '#092e20', glow: '#136746', beam: '#3ddc78', text: '#c4ffd4', gold: '#e8a33a', burnt: '#5a2f0c', light: '#7dffa0', smoke: '#b9c7ae',
     // A darker yellow than the theme has, because the lines of a plan get lost on paper. What is ready keeps away from the green of work, and what waits from that yellow. By night too
     planning: '#cf9b00', ready: '#bdee00', waiting: '#f57f22',
     // Whoever lives there. The crew has the colours of a terminal.
@@ -49,10 +50,11 @@ export default {
     crew: ['#d5483d', '#2f74d0', '#d9a514', '#a04fc4', '#12999b', '#e0679f'],
   },
   night: {
-    ground: '#06110a', band: '#0a1e11', hole: '#1b5c33', grid: '#0c2716', water: '#030805', shallow: '#030805', deep: '#020503', foam: '#2fbf5e', haze: '#030805',
-    sun: '#c9ffd8', sky: '#a8ffc0',
-    pen: '#46fa72', line: '#1f7d3f', ember: '#2a7a44', leaf: '#07160c', accent: '#46fa72',
-    wall: '#081a0e', roof: '#0e2a17', tube: '#020a05', glow: '#1c9148', beam: '#46fa72', text: '#d2ffdc', gold: '#ffbd59', burnt: '#3a1c05', light: '#46fa72', smoke: '#1d4a2c',
+    ground: '#0c2a20', band: '#133c29', hole: '#358a60', board: '#0a201b', trace: '#19533e', contact: '#62ec9f',
+    grid: '#144337', water: '#061d19', shallow: '#0b2820', deep: '#020a09', foam: '#38c680', haze: '#061815',
+    sun: '#daffdc', sky: '#a7ffde',
+    pen: '#56f68c', line: '#23785a', ember: '#2f8059', leaf: '#164633', accent: '#46fa72',
+    wall: '#174b35', roof: '#103927', tube: '#020e0a', glow: '#138450', beam: '#46fa72', text: '#d2ffdc', gold: '#ffbd59', burnt: '#3a1c05', light: '#56ff94', smoke: '#1d4a2c',
     face: '#66c486', hood: '#103a20', coat: '#1b5432', hair: '#04120a', ivory: '#e6fff0', vest: '#ff9a3d',
     crew: ['#ff6e67', '#5f9dff', '#ffe066', '#cf7dff', '#4fe3e6', '#ff8fc4'],
     planning: '#ffdd7c', working: '#24f77d', ready: '#ceff00', waiting: '#ff9f45',

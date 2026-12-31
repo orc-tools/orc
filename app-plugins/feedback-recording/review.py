@@ -18,7 +18,9 @@ import threading
 import time
 from pathlib import Path
 
+import harnesses
 import model_defaults
+import orchestrate_rules
 import permission_modes
 
 MODEL_ID = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._:/+\[\]-]{0,199}$')
@@ -1185,8 +1187,9 @@ def _lookup_run_meta(row, context):
 
 
 def _launch(entry, context, prompt=None, *, on_retryable=False, retry_state='waiting'):
-    choice = entry['launch']
     computer = normalize_default_computer(entry.get('computer'))
+    # A profile can change while a queued run waits for a slot or a prerequisite.
+    choice = entry['launch'] = _current_launch(entry['launch'], computer, _launch_rules(context))
     start_mode = normalize_start_mode(entry.get('startMode'), LEGACY_START_MODE)
     mode = 'orc-plan' if start_mode == 'plan' else 'orc'
     payload = {key: choice[key] for key in ('agent', 'model', 'effort', 'fast', 'account', 'claudeAccount')
@@ -1370,6 +1373,42 @@ def _queue_sort_key(row):
 
 def _next_queue_order(review):
     return max((row.get('queueOrder') or 0 for row in review.get('launches', ()) if isinstance(row, dict)), default=0) + 1
+
+
+def _launch_rules(context):
+    read_config = (context or {}).get('read_config')
+    return orchestrate_rules.read(read_config()[0] if callable(read_config) else {})
+
+
+def _current_launch(choice, computer, rules):
+    """Resolve an editable local choice without changing defaults inherited by remote groups."""
+    preset = (choice or {}).get('orchestrationPreset')
+    if computer != SELF_COMPUTER or not preset or preset == 'automatic':
+        return choice
+    selected = orchestrate_rules.select(rules, preset)
+    # select falls back to the first profile when the saved one is gone.
+    if selected['preset']['id'] != preset:
+        return choice
+    lead = orchestrate_rules.lead_route(selected['routes'])
+    if not lead:
+        return choice
+    expected = harnesses.canonical_model({'agent': lead['provider'], 'model': lead['model']})
+    saved = harnesses.canonical_model(choice)
+    if saved == expected:
+        return choice
+    # The picker uses the local model for a cloud harness mode.
+    agent, model = harnesses.local_mode(expected['agent'], expected['model']) or (expected['agent'], expected['model'])
+    if (saved['agent'], saved['model']) == (agent, model):
+        return choice
+    updated = normalize_launch({
+        'agent': agent, 'model': model, 'orchestrationPreset': preset,
+    }, choice)
+    updated.pop('fast', None)
+    if lead.get('effort'):
+        updated['effort'] = lead['effort'][-1]
+    if 'fast' in lead:
+        updated['fast'] = lead['fast']
+    return updated
 
 
 def _prepare_launch_entry(summary, folder, group, items_by_id, all_groups, project, launch_key, context, drafts,
@@ -1770,6 +1809,15 @@ def enrich_launches(review, context):
     )
     queue_positions = {row.get('groupKey'): idx + 1 for idx, row in enumerate(queued_order)}
     out = dict(review)
+    rules = _launch_rules(context)
+    computer = normalize_default_computer(review.get('defaultComputer'))
+    locked = committed(review)
+    out['defaultLaunch'] = _current_launch(review.get('defaultLaunch'), computer, rules)
+    out['groups'] = [
+        group if group['key'] in locked else
+        {**group, 'launch': _current_launch(group['launch'], group.get('computer') or computer, rules)}
+        for group in review.get('groups', [])
+    ]
     enriched = []
     for row in review['launches']:
         if not isinstance(row, dict):
@@ -1778,6 +1826,8 @@ def enrich_launches(review, context):
         if item.get('state') == 'queued' and item.get('groupKey') in queue_positions:
             item['queuePosition'] = queue_positions[item['groupKey']]
         computer = item.get('computer') or SELF_COMPUTER
+        if item.get('state') in ('queued', 'waiting'):
+            item['launch'] = _current_launch(item.get('launch'), computer, rules)
         if computer in computers:
             item['computerName'] = computers[computer]
         if item.get('runId'):

@@ -144,6 +144,7 @@ export function notice(step, rule, index, row) {
     if (part.type !== 'button') return {type: part.type, text: line(part.text), at};
     const {does = 'result'} = part, button = {type: 'button', label: line(part.label), does, at};
     if (does === 'copy') button.text = fill(part.text, known).trim();
+    if (does === 'terminal') button.command = (part.command || '').trim();
     if (does === 'link') button.url = fill(part.url, known).trim();
     return button;
   }).filter(part => part.type !== 'button' ? part.text : part.label && (part.does !== 'link' || safeLink(part.url)));

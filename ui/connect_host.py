@@ -109,6 +109,9 @@ class Host:
         self.devices = self.root / "connect/devices.json"
         self.lock = threading.RLock()
         self.process = self.server = self.webhook = self.share_server = None
+        self.monitor = self.metrics_port = None
+        self.ready = True
+        self.unready_since = None
         self.endpoints = {}
         self.until = 0
         self.live = {}
@@ -146,7 +149,7 @@ class Host:
         proof = self.live.get(identifier)
         return bool(self.feature_on("notifications") and proof and proof["until"] > self.clock() and self.matches(proof))
 
-    def renew(self, lease, registration=None):
+    def renew(self, lease, registration=None, *, monitor=False):
         with self.lock:
             if not self.account.state.get("remote") or self.account.stopped:
                 raise Error("Remote access is off.")
@@ -159,7 +162,10 @@ class Host:
                 self.server.orc_remote_origin = "https://" + self.endpoints["phone"]
                 self.server.connect = self
                 try:
-                    self.process = self.connector.launch(registration["token"])
+                    # Choose the child’s loopback address up front. A later local
+                    # enrollment can then monitor it without interrupting access.
+                    self.metrics_port = self.connector.metrics_port()
+                    self.process = self.connector.launch(registration["token"], metrics=self.metrics_port)
                 except BaseException:
                     self.server.server_close()
                     self.server = None
@@ -167,6 +173,13 @@ class Host:
                 threading.Thread(target=self.server.serve_forever, daemon=True, name="connect-phone").start()
                 threading.Thread(target=self._watchdog, args=(self.server,), daemon=True, name="connect-expiry").start()
             self.until = min(lease["until"], self.clock() + 55)
+            if monitor and self.monitor is None and self.process:
+                self.monitor = threading.Event()
+                if registration:
+                    self.ready = False
+                    self.unready_since = self.clock()
+                threading.Thread(target=self._monitor, args=(self.monitor, self.metrics_port),
+                                 daemon=True, name="connect-readiness").start()
             self.peers = lease.get("peers", [])
             updated = {p["id"]: p for p in lease["devices"] if self.matches(p)}
             for key, old in list(self.live.items()):
@@ -191,6 +204,38 @@ class Host:
             with contextlib.suppress(ValueError, OSError):
                 self.feature("mcp", True)
 
+    def _monitor(self, stop, port):
+        # The lease watchdog must still close live streams during a slow probe.
+        while not stop.wait(5):
+            connected = self.connector.connected(port)
+            with self.lock:
+                if self.monitor is not stop or not self.online():
+                    return
+                if not self.account.health.protects(self.account.state):
+                    self.monitor = self.unready_since = None
+                    self.ready = True
+                    return
+                if not self._sample(connected):
+                    return
+
+    def _sample(self, connected):
+        if connected:
+            self.account.health.tunnel.recovered(repaired=self.unready_since is not None and self.ready)
+            self.ready = True
+            self.unready_since = None
+        elif self.unready_since is None:
+            self.unready_since = self.clock()
+        elif self.clock() - self.unready_since >= 30:
+            self._lost_tunnel()
+            return False
+        return True
+
+    def _lost_tunnel(self):
+        if self.monitor and self.account.health.protects(self.account.state):
+            self.account.health.tunnel.failed("Check your network and Account & devices. Orc will retry.")
+        self.stop()
+        self.account.wake.set()
+
     def _watchdog(self, server):
         while self.server is server:
             time.sleep(.5)
@@ -198,8 +243,7 @@ class Host:
                 if self.server is not server:
                     return
                 if not self.online():
-                    self.stop()
-                    self.account.wake.set()
+                    self._lost_tunnel()
                     return
                 self.expire()
 
@@ -234,6 +278,11 @@ class Host:
 
     def stop(self):
         with self.lock:
+            if self.monitor:
+                self.monitor.set()
+                self.monitor = None
+            self.ready = True
+            self.metrics_port = self.unready_since = None
             self.until = 0
             self.live.clear()
             self.previews.clear()

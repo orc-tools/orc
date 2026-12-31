@@ -71,11 +71,21 @@ export function arm(kit, points, [thick, thin], { steps = 11, under } = {}) {
 /** Its head, one wide to each side, around the spot where the arms meet. A `young` one has a rounder face and fewer faces. */
 export function octopusHead(kit, young = false) {
   const detail = young ? 0 : 1;
-  kit.ball('octopus.0', [1, 1.22, 1.04], [0, 1.5, -0.42], { tilt: -0.42, detail: detail + 1 });
-  kit.ball('octopus.0', [0.84, 0.66, 0.74], [0, 0.52, 0.06], { detail });
+  kit.ball('octopus.0', [1, 1.22, 1.04], [0, 1.5, -0.42], { tilt: -0.42, detail: detail + 1, smooth: !young });
+  kit.ball('octopus.0', [0.84, 0.66, 0.74], [0, 0.52, 0.06], { detail, smooth: !young });
   if (!young) {
-    for (const [x, y, z, size] of [[0.4, 2.3, 0.12, 0.2], [-0.2, 2.52, -0.06, 0.15], [-0.58, 1.98, 0.2, 0.17], [0.66, 1.72, 0.26, 0.14], [0.06, 1.98, 0.46, 0.13]]) {
-      kit.ball('octopus.1', [size, size, size * 0.6], [x, y, z], { shade: 1.28, tilt: -0.6, detail: 0 });
+    // A little of the treasure has gone to its head.
+    kit.group({ at: [0.08, 2.42, -0.68], lean: -0.16, tilt: 0.12 }, () => {
+      kit.spun('brass', [[0.62, 0], [0.58, 0.16], [0.63, 0.25], [0.53, 0.25], [0.5, 0]], [0, 0, 0], { sides: 14 });
+      kit.ring('gold', [0.59, 0.08], [0, 0.06, 0], { sides: 14, glow: 0.38 });
+      for (let i = 0; i < 6; i++) {
+        const angle = TURN + i * TAU / 6;
+        kit.cone('gold', [0.24, 0.41], spot(angle, 0.56, 0.19), { sides: 5, turn: TURN - angle, tilt: 0.32, glow: 0.32 });
+        kit.ball(i ? 'pearl' : 'gleam', i ? 0.075 : 0.12, spot(angle, 0.68, 0.56), { detail: 0, glow: 0.73 });
+      }
+    });
+    for (const [x, y, z, size] of [[0.4, 2.3, 0.12, 0.16], [-0.58, 1.98, 0.2, 0.15], [0.66, 1.72, 0.26, 0.11], [0.06, 1.98, 0.46, 0.1]]) {
+      kit.ball('sucker', [size, size, size * 0.5], [x, y, z], { tilt: -0.6, detail: 0, glow: 0.32 });
     }
   }
   for (const side of [-1, 1]) {
@@ -84,7 +94,7 @@ export function octopusHead(kit, young = false) {
     kit.ball('dark', [0.19, 0.14, 0.12], [side * 0.5, 0.84, 0.84], { detail });
     kit.ball('ivory', 0.055, [side * 0.5 + 0.07, 0.94, 0.94], { detail: 0, glow: 0.7 });
     // Heavy eyelids. It has seen a lot.
-    if (!young) kit.dome('octopus.0', [0.36, 0.28], [side * 0.52, 0.94, 0.54], { tilt: 0.22, sides: 9, shade: 0.88 });
+    if (!young) kit.dome('octopus.0', [0.36, 0.28], [side * 0.52, 1, 0.54], { tilt: 0.12, sides: 9, shade: 0.9, smooth: true });
   }
 }
 
@@ -106,15 +116,40 @@ export function butterflyfish(kit) {
   kit.cone('fish.1', [0.18, 0.4], [0, -0.18, -0.2], { sides: 4, tilt: -2.4 });
 }
 
-/** A jellyfish around the rim of its bell. `glow` is how much it shines. */
+/** A jellyfish around the rim of its bell. Its four petals show through the glass. */
 export function jelly(kit, color, size, { glow = 0, heart = 'amber' } = {}) {
-  kit.dome(color, [size, size * 0.88], [0, 0, 0], { sides: 11, glow });
-  kit.post(color, [size * 0.8, size * 0.18, size * 1.05], [0, -size * 0.14, 0], { sides: 11, shade: 1.16, glow: glow * 0.8 });
-  for (let i = 0; i < 9; i++) {
-    const angle = (i / 9) * TAU;
-    kit.cone(color, [size * 0.1, size * (1.6 + (i % 3) * 0.5)], spot(angle, size * 0.68, -size * 0.1), { sides: 3, turn: TURN - angle, tilt: Math.PI - 0.1, glow, shade: 0.9 });
-  }
-  for (const [angle, long] of [[0.4, 1.7], [2.5, 1.4], [4.6, 1.9]]) kit.cone(heart, [size * 0.24, size * long], spot(angle, size * 0.2, -size * 0.1), { sides: 4, tilt: Math.PI, glow: glow || 0.3 });
+  kit.group({ scale: size }, () => {
+    // Keep the reef colonies and bunting in the opaque batch. Only the big bells need glass.
+    const large = size >= 0.7;
+    const sides = large ? 12 : 9;
+    kit.dome(color, [1, 0.9], [0, 0, 0], { sides, smooth: true, clear: large ? 0.3 : 0, glow: glow * 0.65 });
+    kit.post(color, [0.86, 0.13, 1.04], [0, -0.1, 0], { sides, glow });
+    if (large) {
+      kit.ball('pearl', [0.16, 0.06, 0.09], [-0.53, 0.71, 0.22], { lean: 0.6, detail: 0, glow: 0.8 });
+      for (let i = 0; i < 4; i++) {
+        const angle = i * TURN + 0.3;
+        kit.ball(heart, [0.18, 0.18, 0.29], spot(angle, 0.32, 0.44), { turn: TURN - angle, detail: 0, glow });
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      const angle = i * TAU / 8;
+      const length = 1.6 + (i % 3) * 0.5;
+      const root = spot(angle, 0.74, -0.06);
+      if (!large) {
+        kit.cone(color, [0.1, length], root, { sides: 3, turn: TURN - angle, tilt: Math.PI - 0.1, glow });
+        continue;
+      }
+      kit.ball('pearl', [0.18, 0.115, 0.12], spot(angle, 0.96, -0.04), { turn: TURN - angle, detail: 0, glow: 0.78 });
+      let from = root;
+      for (let j = 1; j <= 6; j++) {
+        const to = spot(angle + 0.07 * j, 0.74 - 0.025 * j, -length * j / 6);
+        to[0] += 0.16 * Math.sin(j + angle * 0.5);
+        limb(kit, color, from, to, [0.09 - j * 0.01, 0.08 - j * 0.01], { sides: 3, glow });
+        from = to;
+      }
+    }
+    for (const [angle, long] of [[0.4, 1.7], [2.5, 1.4], [4.6, 1.9]]) kit.cone(heart, [0.24, long], spot(angle, 0.2, -0.1), { sides: 4, tilt: Math.PI, glow });
+  });
 }
 
 /** A starfish that lies on its back. */

@@ -156,10 +156,19 @@ def revoke(path, device_id):
 
 def revoke_all(path):
     with _lock:
+        ids = [device.get("id") for device in _read(path)]
         _write(path, [])
-        callbacks = set().union(*_sockets.values())
-        _sockets.clear()
+        callbacks = set().union(*(_sockets.pop(key, set()) for key in ids))
     _close(callbacks)
+
+
+def wifi_devices(path):
+    return [device for device in _read(path) if device.get("method") == "wifi"]
+
+
+def approve_wifi(path, device):
+    with _lock:
+        _write(path, [*wifi_devices(path), dict(device, method="wifi")])
 
 
 def connect(path, device, sid, host, account):

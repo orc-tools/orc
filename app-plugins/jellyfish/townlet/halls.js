@@ -1,7 +1,6 @@
-// What the runs live in: a shell that winds up another turn at every level, a
-// stack of table corals, and the helmet of a diver with its bottles of air.
+// What the runs live in, and how each house grows from its plan.
 import { drawPlanLines as draft } from '/js/townlet-draft.js';
-import { chain, FRONT, hose, scallop, spot, starfish, TAU, TURN } from './cast.js';
+import { chain, FRONT, hose, limb, scallop, spot, starfish, TAU, TURN } from './cast.js';
 import { brain, staghorn, table } from './reef.js';
 
 /** What a window looks like. It burns by day as well when someone is at work. */
@@ -11,7 +10,7 @@ const lit = on => (on ? ['light', { glow: 0.92 }] : ['glass', {}]);
 function porthole(kit, at, size, on, turn = 0) {
   const [glass, look] = lit(on);
   kit.group({ at, turn }, () => {
-    kit.post('brass', [size * 1.38, 0.09], [0, 0, -0.03], { tilt: TURN, sides: 9 });
+    kit.post('brass', [size * 1.5, 0.09, size * 1.22], [0, 0, -0.03], { tilt: TURN, sides: 9 });
     kit.post(glass, [size, 0.04], [0, 0, 0.05], { tilt: TURN, sides: 9, ...look });
     kit.bar('brass', [0, -size, 0.09], [0, size, 0.09], size * 0.2);
   });
@@ -21,7 +20,7 @@ function porthole(kit, at, size, on, turn = 0) {
 function hatch(kit, [x, y, z], size, on, turn = 0) {
   const [glass, look] = lit(on);
   kit.group({ at: [x, y + size, z], turn }, () => {
-    kit.post('brass', [size * 1.2, 0.1], [0, 0, -0.04], { tilt: TURN, sides: 11, shade: 0.9 });
+    kit.post('brass', [size * 1.3, 0.1, size * 1.14], [0, 0, -0.04], { tilt: TURN, sides: 11 });
     kit.post('door', [size, 0.08], [0, 0, 0.04], { tilt: TURN, sides: 11 });
     kit.post(glass, [size * 0.44, 0.04], [0, size * 0.34, 0.1], { tilt: TURN, sides: 8, ...look });
     for (const lean of [0, TURN]) kit.box('brass', [size * 0.6, size * 0.12, 0.06], [0, -size * 0.36, 0.13], { lean });
@@ -140,12 +139,12 @@ function helmet(kit, level, busy) {
     });
     kit.spun('copper', [[1.66, 0], [1.72, 0.16], [1.5, 0.42], [1.16, 0.62], [1.1, 0.8]], [0, 0, 0], { sides: 14 });
     for (let i = 0; i < 9; i++) kit.ball('brass', 0.1, spot((i / 8) * Math.PI, 1.6, 0.34), { detail: 0 });
-    kit.ball('copper', [1.26, 1.24, 1.22], [0, 1.72, 0], { detail: 2, shade: 1.05 });
+    kit.ball('copper', [1.26, 1.24, 1.22], [0, 1.72, 0], { detail: 2, smooth: true, shade: 1.05 });
     kit.post('brass', [1.2, 0.14], [0, 0.72, 0], { sides: 16 });
     // One large eye to the front, with bars before it, and a small one on each side.
     const [glass, look] = lit(busy);
     kit.group({ at: [0, 1.72, 1.02], tilt: -0.12 }, () => {
-      kit.post('brass', [0.76, 0.24], [0, 0, 0], { tilt: TURN, sides: 14 });
+      kit.post('brass', [0.84, 0.24, 0.76], [0, 0, 0], { tilt: TURN, sides: 14 });
       kit.post(glass, [0.58, 0.04], [0, 0, 0.23], { tilt: TURN, sides: 14, ...look });
       for (const at of [-0.22, 0.22]) {
         kit.bar('brass', [-0.62, at, 0.32], [0.62, at, 0.32], 0.09);
@@ -173,10 +172,116 @@ function helmet(kit, level, busy) {
   });
 }
 
-/** The kinds of hall. Each gets something new at every level. */
-export const halls = [shell, tables, helmet];
+// ── The bell house ───────────────────────────────────────────────────────────────────────────────
 
-// ── The same three as a plan ─────────────────────────────────────────────────────────────────────
+/** A moon jelly for a roof. Each new storey lifts the bell and trails longer ribbons below it. */
+function bell(kit, level, busy) {
+  const color = kit.pick(['moon', 'bloom', 'lilac']);
+  const rim = 1.44 + level * 0.65;
+  kit.group({ turn: FRONT }, () => {
+    kit.spun('wall', [[1.1, 0], [0.86, 0.6], [0.7, rim - 0.6], [1.24, rim]], [0, 0, 0], { sides: 11 });
+    hatch(kit, [0, 0.06, 0.94], 0.45, busy);
+    for (let i = 0; i < level; i++) {
+      const y = 1.26 + i * 0.65;
+      kit.post('brass', [0.91, 0.08], [0, y - 0.28, 0], { sides: 12 });
+      for (const x of [-0.44, 0.44]) porthole(kit, [x, y, 0.66], 0.16, busy, x);
+    }
+    kit.dome(color, [1.92, 1.44], [0, rim, 0], { sides: 16, detail: 5, smooth: true, glow: 0.35 });
+    kit.post('pearl', [1.98, 0.13, 1.94], [0, rim - 0.08, 0], { sides: 16, glow: 0.55 });
+    // Four petals seen through the top and a scalloped skirt.
+    for (let i = 0; i < 4; i++) {
+      const angle = FRONT + i * TURN;
+      kit.ball('pearl', [0.41, 0.09, 0.24], spot(angle, 0.62, rim + 1.34), { turn: -angle, lean: -0.26, glow: 0.58 });
+    }
+    for (let i = 0; i < 12; i++) {
+      const angle = i * TAU / 12;
+      kit.ball(color, [0.32, 0.29, 0.56], spot(angle, 1.79, rim - 0.1), { turn: -angle, detail: 0, glow: 0.56 });
+      kit.ball('pearl', i % 2 ? 0.09 : 0.15, spot(angle, 1.68, rim + 0.68), { detail: 0, glow: 0.68 });
+      if (i === 3) continue; // Leave the doorway clear.
+      const end = rim * (0.14 + (i % 3) * 0.18);
+      const tip = spot(angle - 0.12, 1.82, end);
+      const knee = spot(angle + 0.12, 1.44, (rim + end) / 2);
+      limb(kit, color, spot(angle, 1.78, rim), knee, [0.14, 0.08], { sides: 4, glow: 0.48 });
+      limb(kit, color, knee, tip, [0.08, 0.04], { sides: 4, glow: 0.48 });
+      kit.ball('pearl', [0.1, 0.16, 0.1], tip, { detail: 0, glow: 0.72 });
+    }
+    if (busy) bubbles(kit, [-1, rim + 1, 0]);
+  });
+}
+
+// ── The nautilus ─────────────────────────────────────────────────────────────────────────────────
+
+// From the mouth to the heart of the spiral. The ribs get closer and narrower together.
+const whorl = Array.from({ length: 29 }, (_, i) => {
+  const angle = i * 0.39 - 0.88;
+  const radius = 1.52 * 0.92 ** i;
+  return { x: radius * Math.cos(angle), y: radius * Math.sin(angle), angle, radius };
+});
+
+function nautilus(kit, level, busy) {
+  const size = 0.78 + level * 0.085;
+  const stripe = kit.pick(['copper', 'pink', 'teal']);
+  kit.group({ turn: FRONT, scale: size }, () => {
+    kit.dome('cream', [1.36, 1.14], [0, 0, -0.12], { sides: 12 });
+    kit.post(stripe, [1.36, 0.2, 1.31], [0, 0.12, -0.12], { sides: 12 });
+    porthole(kit, [-0.52, 0.58, 0.9], 0.2, busy, -0.44);
+    kit.group({ at: [-0.42, 1.98, -0.22], tilt: -0.44 }, () => {
+      whorl.forEach(({ x, y, angle, radius }, i) => {
+        kit.ball(i % 3 === 1 ? stripe : 'wall', [radius * 0.7, radius * 0.44, radius * 0.86], [x, y, 0], { lean: angle, detail: i < 13 ? 1 : 0, smooth: true });
+      });
+      for (let i = 1; i <= level; i++) {
+        const { x, y, radius } = whorl[i * 2];
+        porthole(kit, [x, y, radius * 0.8], radius * 0.2, busy);
+      }
+      kit.ball('pearl', 0.16, [0, 0, 0.12], { glow: 0.62 });
+    });
+    kit.group({ at: [0.56, 0, 1.16], turn: 0.15 }, () => {
+      kit.post('cream', [0.85, 0.3, 0.9], [0, 0.86, 0], { tilt: TURN, sides: 13 });
+      hatch(kit, [0, 0.24, 0.28], 0.6, busy);
+      kit.box('stone', [1.2, 0.23, 0.54], [0, 0, 0.5], { round: 0.06 });
+    });
+    kit.group({ at: [-1.25, 0, 0.88], turn: -0.6 }, () => scallop(kit, stripe, 1.1, { ribs: 5, detail: 0 }));
+    if (busy) bubbles(kit, [0.78, 2.55, 0.16]);
+  });
+}
+
+// ── The submarine ────────────────────────────────────────────────────────────────────────────────
+
+/** A grounded research boat. Its observation decks grow up around the periscope. */
+function submarine(kit, level, busy) {
+  const paint = kit.pick(['fish.0', 'fish.1', 'teal']);
+  kit.group({ turn: FRONT - 0.36 }, () => {
+    for (const x of [-1.12, 0.98]) kit.box('beam', [0.34, 0.54, 1.72], [x, 0, 0], { round: 0.08 });
+    kit.spun(paint, [[0.22, 0], [0.82, 0.7], [1, 1.14], [1, 3.06], [0.88, 3.52], [0.56, 3.9], [0, 4.06]], [-2.04, 1.22, 0], { lean: -TURN, sides: 14 });
+    for (const x of [-0.88, 1]) kit.post('brass', [1.04, 0.14], [x, 1.22, 0], { lean: -TURN, sides: 14 });
+    for (const x of [-0.48, 0.48]) porthole(kit, [x, 1.29, 0.98], 0.27, busy);
+    hatch(kit, [1.43, 0.78, 0.73], 0.41, busy, 0.65);
+    // Tail fin and three blades on a common axle.
+    kit.slab('copper', [[-2.12, 0], [-1.3, 0], [-1.88, 0.86], [-2.12, 0.86]], 0.16, [0, 1.56, 0.08], { tilt: -TURN });
+    kit.post('iron', [0.14, 0.52], [-2.36, 1.22, 0], { lean: -TURN });
+    for (let i = 0; i < 3; i++) {
+      const angle = i * TAU / 3;
+      kit.ball('brass', [0.1, 0.47, 0.19], [-2.28, 1.22 + 0.35 * Math.cos(angle), 0.35 * Math.sin(angle)], { tilt: angle, detail: 0 });
+    }
+    const top = 2.04 + level * 0.56;
+    for (let i = 0; i < level; i++) {
+      const y = 2.04 + i * 0.56;
+      const wide = 0.82 - i * 0.07;
+      kit.post(paint, [wide, 0.58, wide - 0.05], [0.2, y, 0], { sides: 10 });
+      kit.post('iron', [wide + 0.04, 0.09], [0.2, y + 0.48, 0], { sides: 10 });
+      for (const angle of [0.42, 1.38]) porthole(kit, [0.2 + wide * Math.cos(angle), y + 0.26, wide * Math.sin(angle)], 0.14, busy, TURN - angle);
+    }
+    chain(kit, 'brass', [[[0.2, top, 0], 0.16], [[0.2, top + 0.68, 0], 0.16], [[0.4, top + 0.88, 0], 0.16], [[0.8, top + 0.88, 0], 0.16]]);
+    kit.post('iron', [0.22, 0.32, 0.29], [0.7, top + 0.88, 0], { lean: -TURN, sides: 9 });
+    kit.post('moon', [0.21, 0.04], [1.02, top + 0.88, 0], { lean: -TURN, sides: 9, glow: 0.55 });
+    if (busy) bubbles(kit, [-1.95, 1.58, 0.15]);
+  });
+}
+
+/** The kinds of hall. Each gets something new at every level. */
+export const halls = [shell, tables, helmet, bell, nautilus, submarine];
+
+// ── The same houses as plans ─────────────────────────────────────────────────────────────────────
 
 const round = (radius, y, [x, z] = [0, 0], from = 0, to = TAU, steps = 16) => (
   Array.from({ length: steps + 1 }, (_, i) => spot(from + (i / steps) * (to - from), radius, y).map((v, k) => v + [x, 0, z][k])));
@@ -218,4 +323,27 @@ export const plans = [
       }
     });
   },
+  kit => {
+    kit.ghost('planning', () => kit.dome('wall', [1.92, 1.44], [0, 3.4, 0], { sides: 12 }));
+    draft(kit, round(1.94, 3.4), round(1, 0.1));
+    for (let i = 0; i < 8; i++) {
+      const angle = i * TAU / 8;
+      draft(kit, [spot(angle, 1.8, 3.4), spot(angle + 0.1, 1.46, 2.2), spot(angle, 1.72, i % 2 ? 0.44 : 1.2)]);
+    }
+    kit.group({ at: [0, 3.4, 0], turn: FRONT, tilt: TURN, scale: [1, 1, 0.75] }, () => draft(kit, round(1.94, 0, [0, 0], Math.PI, TAU)));
+  },
+  kit => kit.group({ turn: FRONT }, () => {
+    kit.group({ at: [-0.42, 1.98, -0.22], tilt: -0.44 }, () => {
+      kit.ghost('planning', () => kit.ball('wall', [1.6, 1.6, 0.56], [0, 0, 0]));
+      draft(kit, whorl.map(({ x, y }) => [x, y, 0.62]), whorl.slice(0, 15).map(({ x, y }) => [1.7 * x, 1.7 * y, 0]));
+    });
+    kit.group({ at: [0.56, 0.86, 1.45], tilt: TURN }, () => draft(kit, round(0.8, 0)));
+  }),
+  kit => kit.group({ turn: FRONT - 0.36 }, () => {
+    kit.ghost('planning', () => kit.ball('wall', [2.1, 1, 1], [0, 1.22, 0]));
+    kit.group({ at: [0, 1.22, 0], tilt: TURN, scale: [2, 1, 1] }, () => draft(kit, round(1.04, 0)));
+    for (const x of [-0.48, 0.48]) kit.group({ at: [x, 1.29, 1], tilt: TURN }, () => draft(kit, round(0.36, 0, [0, 0], 0, TAU, 10)));
+    draft(kit, round(0.74, 2.1, [0.2, 0]), round(0.64, 3.72, [0.2, 0]), [[0.2, 3.72, 0], [0.2, 4.6, 0], [1, 4.6, 0]]);
+    for (const x of [-0.46, 0.86]) draft(kit, [[x, 2.1, 0], [x, 3.72, 0]]);
+  }),
 ];

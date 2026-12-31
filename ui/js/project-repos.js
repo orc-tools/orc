@@ -49,3 +49,10 @@ export async function readClone(response, progress) {
     }
   }
 }
+
+export function requestClone({ repo, target, dir }, progress = () => {}) {
+  return fetch(target ? '/api/link/clone' : '/api/project-clone', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    body: JSON.stringify({ target, repo, dir }),
+  }).then(response => readClone(response, progress));
+}

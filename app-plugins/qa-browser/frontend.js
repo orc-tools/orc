@@ -1,6 +1,6 @@
 // Open QA browser: lives in the left navigation rail when the rail is shown,
 // and in the sidebar header in Focus mode or on phones. Also registers the ⌘K Open QA browser command.
-import { $ } from '/js/core.js';
+import { $, isOtherComputerWindow } from '/js/core.js';
 import { PHONE_MEDIA } from '/js/layout-media.js';
 import { openQaBrowser } from '/js/qa-launch.js';
 import { onNavPrefsChange } from '/js/sidebar-nav-prefs.js';
@@ -73,7 +73,12 @@ export function activate({ signal, commands, settings }) {
     sub: 'Test a run, a pull request or a project’s main checkout',
     keywords: ['qa', 'test', 'browser', 'pull request', 'review'],
     action: () => openQaBrowser(),
-  }]);
+  }, ...(isOtherComputerWindow() ? [] : [{
+    label: 'Open same page…',
+    sub: 'Try a bug link on a running branch',
+    keywords: ['QA', 'preview', 'worktree', 'server', 'bug link'],
+    action: async () => (await import('/js/qa-same-page.js')).openSamePage(),
+  }])]);
 
   return () => {
     observer.disconnect();

@@ -1,13 +1,12 @@
 // Hotel: rooms with a checkered floor, high in the sky, and red carpets in the air
 // between them. In the middle the orc bellhop stands at the front desk, and whoever
 // merged today has left their luggage there. Guests come and go on flying carpets.
-import { solid } from '/js/townlet-draft.js';
 import {
   bellhop, both, bowler, frill, FRONT, guest, GUESTS, ORC, orcArm, orcBody, orcHead, spot, TURN,
 } from './cast.js';
-import { halls, plans } from './halls.js';
+import { hall } from './halls.js';
 import { balloon, bell, bubble, carpet, desk, flat, key, lamp, luggage, palm, pole, rope, sofa, star, suitcase, trolley, word } from './lobby.js';
-import { large, small } from './wild.js';
+import { large, small, terrace } from './wild.js';
 
 /** The carpets between the rooms lie this far below their floors, and the flying ones pass over them. */
 const CARPET = -0.85;
@@ -15,10 +14,33 @@ const FLIGHT = CARPET + 0.24;
 /** From the middle of one room to the middle of the next, and how wide a room and a tile are. */
 const [PITCH, ROOM, TILE] = [11.5, 9.6, 1.2];
 
-/** The tiles of a room, eight by eight, and those of every second place. */
-const tiles = Array.from({ length: 64 }, (_, i) => [(i % 8 - 3.5) * TILE, ((i >> 3) - 3.5) * TILE, TILE, TILE]);
-const checker = flat(tiles.filter((_, i) => (i + (i >> 3)) % 2));
-const seams = flat(Array.from({ length: 9 }, (_, i) => (i - 4) * TILE).flatMap(at => [[at, 0, 0.05, ROOM], [0, at, ROOM, 0.05]]));
+/** The lights sit in the pale squares, so by day the checker is unbroken. */
+const tiles = Array.from({ length: 64 }, (_, i) => [(i % 8 - 3.5) * TILE, ((i >> 3) - 3.5) * TILE]);
+const pale = tiles.filter((_, i) => (i + (i >> 3)) % 2 === 0);
+const checker = flat(tiles.filter((_, i) => (i + (i >> 3)) % 2).map(([x, z]) => [x, z, TILE, TILE]));
+const danceTile = flat([[0, 0, TILE - 0.08, TILE - 0.08]]);
+const seams = flat(Array.from({ length: 7 }, (_, i) => (i - 3) * TILE).flatMap(at => [[at, 0, 0.05, ROOM], [0, at, ROOM, 0.05]]));
+
+/** Four strips, meeting without crossing at the corners. */
+function border(size, width) {
+  const edge = (size - width) / 2;
+  return [-edge, edge].flatMap(at => [[at, 0, width, size], [0, at, size - 2 * width, width]]);
+}
+
+const corners = (at, size) => [-at, at].flatMap(x => [-at, at].map(z => [x, z, size, size]));
+// Each room supplies half a runner and a quarter of the motif at each crossing.
+const runner = flat(border(PITCH, 0.62));
+const braid = flat([...border(PITCH - 0.84, 0.09), ...corners(PITCH / 2 - 0.11, 0.22)]);
+const velvet = flat(border(PITCH, 0.42));
+const rim = flat([...border(ROOM, 0.3), ...corners(4.38, 0.72)]);
+const fillet = flat([...border(ROOM - 0.2, 0.09), ...corners(4.38, 0.48)]);
+const jewels = flat(corners(4.38, 0.26));
+
+// Turn one row of flat panels upright on each visible face of the floor below.
+const doors = [-3.7, -2.1, 2.1, 3.7];
+const casings = flat(doors.map(x => [x, -0.29, 0.72, 0.58]));
+const door = flat([[0, 0, 0.58, 0.49]]);
+const transoms = flat(doors.map(x => [x, -0.42, 0.42, 0.14]));
 
 /** Where the beds stand: three along each side that faces the viewer. */
 const BEDS = [[3.4, -0.6, TURN], [3.4, 0.6, TURN], [3.4, 1.8, TURN], [1.8, 3.4, 0], [0.6, 3.4, 0], [-0.6, 3.4, 0]];
@@ -41,12 +63,9 @@ function straight(kit, draw, to) {
 const builtTo = [3.5, 4.4, 5.3, 6.2, 7];
 
 function corridors(kit) {
-  // Half of the carpet that runs along each side, in the air between this room and the next.
-  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const strip = (color, wide, high) => kit.mesh(color, flat([[x * (PITCH - wide) / 2, z * (PITCH - wide) / 2, x ? wide : PITCH, z ? wide : PITCH]]), [0, CARPET + high, 0]);
-    strip('brass', 0.5, 0.01);
-    strip('carpet', 0.43, 0.02);
-  }
+  kit.mesh('door', runner, [0, CARPET, 0]);
+  kit.mesh('carpet', velvet, [0, CARPET + 0.01, 0]);
+  kit.mesh('inlay', braid, [0, CARPET + 0.02, 0]);
 }
 
 function roomFloor(kit, { wild }) {
@@ -56,21 +75,65 @@ function roomFloor(kit, { wild }) {
   kit.mesh('tile', checker, [0, 0.006, 0]);
   kit.mesh('seam', seams, [0, 0.012, 0]);
   // By night some of the tiles light up, because then this is a dance floor.
-  for (let i = 0; i < (wild ? 6 : 4); i++) kit.mesh(`disco.${i % 4}`, flat([kit.pick(tiles).map((v, k) => (k > 1 ? v - 0.08 : v))]), [0, 0.018 + i * 0.001, 0]);
+  for (let i = 0; i < (wild ? 6 : 4); i++) {
+    const [x, z] = kit.pick(pale);
+    kit.mesh(`disco.${i % 4}`, danceTile, [x, 0.016 + i * 0.002, z]);
+  }
+  kit.mesh('enamel', rim, [0, 0.03, 0]);
+  kit.mesh('inlay', fillet, [0, 0.034, 0]);
+  kit.mesh('enamel', jewels, [0, 0.038, 0]);
   // The doors along the corridor.
   for (const turn of [0, TURN]) {
-    kit.group({ turn }, () => {
-      for (const x of [-3.7, -2.1, 2.1, 3.7]) {
-        kit.box(kit.pick(['door', 'blue', 'beam']), [0.46, 0.54, 0.06], [x, CARPET + 0.02, ROOM / 2]);
-        kit.box('shade', [0.3, 0.07, 0.07], [x, CARPET + 0.59, ROOM / 2], { lit: !wild && 'light' });
-      }
+    kit.group({ turn, at: [0, CARPET, 0] }, () => {
+      kit.mesh('inlay', casings, [0, 0, ROOM / 2 + 0.01], { tilt: TURN });
+      for (const x of doors) kit.mesh(kit.pick(['door', 'blue', 'beam']), door, [x, 0.245, ROOM / 2 + 0.02], { tilt: TURN });
+      kit.mesh('shade', transoms, [0, 0, ROOM / 2 + 0.03], { tilt: TURN, lit: !wild && 'glim' });
     });
   }
 }
 
+// Each room carries a patch of the same terrace, so zooming in on a
+// distant agent doesn't take the floor away when reception leaves view.
+const paving = PITCH / 8;
+const joints = flat(Array.from({ length: 65 }, (_, i) => (i - 32) * paving)
+  .flatMap(at => [[at, 0, .065, 8 * PITCH], [0, at, 8 * PITCH, .065]]));
+const gleams = [[1.5, 3.5], [5.5, 6.5]].map(([x, z]) => flat(Array.from({ length: 64 }, (_, i) => [
+  (i % 8 - 4) * PITCH + x * paving, ((i >> 3) - 4) * PITCH + z * paving, paving - .1, paving - .1,
+])));
+
 export const agents = {
-  underlay: corridors,
-  ground: roomFloor,
+  day: { water: '#e4d2a3', grout: '#cab786', gleam: ['#f4eacf', '#eedfb8'] },
+  night: { water: '#153951', grout: '#0c2739', gleam: ['#42416b', '#225573'] },
+  backdrop: () => 'linear-gradient(var(--hotel-sky-2), transparent 22%)',
+  underlay(kit) {
+    // Above the water plane and below the red runners.
+    kit.mesh('grout', joints, [0, CARPET + .015, 0]);
+    gleams.forEach((mesh, i) => kit.mesh(`gleam.${i}`, mesh, [0, CARPET + .015, 0]));
+    kit.group({ at: [0, .04, 0] }, () => corridors(kit));
+  },
+  ground(kit, plot) {
+    roomFloor(kit, plot);
+    if (!plot.centre) return;
+    // Two palms frame the marquee. Keep the four landings clear.
+    both(side => {
+      kit.group({ at: [side * 3.54, 0, -side * 3.54] }, () => palm(kit, 1.86));
+      kit.group({ at: [side * 2.32, 0, -side * 2.32] }, () => lamp(kit, 1.82));
+    });
+    kit.group({ at: [3.6, 0, -1.85], turn: -.15 }, () => {
+      trolley(kit);
+      kit.group({ at: [0, .41, -.36] }, () => luggage(kit, 3));
+      kit.group({ at: [0, .41, .34], turn: TURN }, () => suitcase(kit, 1));
+    });
+    kit.group({ at: [-1.98, 0, 3.64] }, () => {
+      sofa(kit, 1.72);
+      kit.group({ at: [.32, .23, .18], turn: .55 }, () => guest(kit, GUESTS[3], 'left'));
+    });
+  },
+  edge(kit) {
+    const draw = kit.pick(terrace);
+    straight(kit, () => kit.group({ at: [0, CARPET + .03, 0], scale: 1.27 }, draw), [0, 0, 0]);
+  },
+  hall: (kit, place) => hall(kit, place, true),
   scale: 1.16,
   monument: 1.05,
   verge(kit) {
@@ -87,7 +150,7 @@ export default {
   travel: 'road',
   look: { pixel: 1, edges: { color: 'outline', width: 1, strength: 0.6 }, haze: 0.5 },
   day: {
-    ground: '#fbf0d2', water: '#e6f1f8', shallow: '#cfe4f0', deep: '#c6dfed', foam: '#f4fafd', haze: '#dcebf4',
+    ground: '#fbf0d2', water: '#e6f1f8', shallow: '#cfe4f0', deep: '#afe4fa', foam: '#f4fafd', haze: '#dcebf4',
     wall: ['#f9f0da', '#f6cccb', '#c6e8da', '#c4e1f3', '#fae5ab'], roof: ['#2478ab', '#c8283c', '#2f8a6a', '#6b46b8'], accent: '#ffcc33',
     path: '#f3e4bd', leaf: ['#3c8c2a', '#4fa83a', '#2f7020'], trunk: '#8a5a2b', crop: '#f2c94c',
     beam: '#7a4a2c', wood: '#a8683a', stone: '#ddd3c0', door: '#8f1c2b', glass: '#7fb0c9', metal: '#9fb2bf',
@@ -97,7 +160,8 @@ export default {
     // orange of a run that needs you. So work is a deeper blue and a plan a clearer yellow, by night too.
     working: '#62a2ff', planning: '#ffcf0a',
     // Of its own
-    outline: '#10202b', tile: '#ecdcae', seam: '#d6c390', carpet: '#b5303f', skirting: '#7fa3b8', brass: '#ffcc33',
+    outline: '#10202b', tile: '#eedfb8', seam: '#d6c390', carpet: '#c8283c', skirting: '#2b4a7a', brass: '#ffcc33',
+    enamel: '#17628f', inlay: '#ffc045',
     paper: '#fffaf0', suit: '#33404d', livery: '#c8283c', orc: '#83c851', blue: '#2478ab', azure: '#3ba6dc', pink: '#e0489e', gold: '#f5b800', violet: '#6b46b8',
     denim: '#2b4a7a', clay: '#c0603a', brown: '#8a4b2a', shade: '#ffe08a', neon: '#ff7fba', sign: '#fff3bf', pool: '#5cc4ea',
     rug: ['#2478ab', '#c8283c', '#6b46b8'], cover: ['#c8283c', '#2478ab', '#2f8a6a'],
@@ -108,8 +172,8 @@ export default {
   },
   night: {
     glim: '#d9ab58',
-    ground: '#24597a', tile: '#1c4b69', seam: '#103248', carpet: '#952445', skirting: '#1d3a50',
-    water: '#12304a', shallow: '#12304a', deep: '#0b1a27', foam: '#ffcc33', haze: '#0c1a26', neon: '#ff5fa8', sign: '#ffe9a8', pool: '#4fd0ff',
+    ground: '#24597a', tile: '#1c4b69', seam: '#103248', carpet: '#ac2547', skirting: '#132b4b', enamel: '#10202b', inlay: '#d9ab58',
+    water: '#222c59', shallow: '#12304a', deep: '#0b1a27', foam: '#ffcc33', haze: '#0c1a26', neon: '#ff5fa8', sign: '#ffe9a8', pool: '#4fd0ff',
     sky: '#a9c4dc', sun: '#c6dcf4', orc: '#74b548', disco: ['#a8508f', '#2f93bb', '#a89038', '#6a5ec4'], working: '#62a2ff', planning: '#ffcf0a',
   },
   parts: {
@@ -141,12 +205,23 @@ export default {
     // The front desk.
     landmark(kit) {
       kit.group({ turn: FRONT }, () => {
-        kit.post('brass', [2.66, 0.08], [0, 0, 0], { sides: 24 });
-        kit.post('carpet', [2.56, 0.14], [0, 0, 0], { sides: 24 });
+        kit.post('brass', [2.82, 0.08], [0, 0, 0], { sides: 24 });
+        kit.post('door', [2.74, 0.04], [0, 0.08, 0], { sides: 24 });
+        kit.post('carpet', [2.46, 0.02], [0, 0.12, 0], { sides: 24 });
+        const stud = flat([[0, 0, 0.14, 0.14]]);
+        for (let i = 0; i < 24; i++) {
+          const angle = i * Math.PI / 12;
+          kit.mesh('brass', stud, spot(angle, 2.6, 0.126), { turn: FRONT - angle });
+        }
         // The rack for the keys. A lit hole has nobody's key in it.
         kit.group({ at: [0, 0.14, -1.5] }, () => {
           kit.box('beam', [4, 3.1, 0.46]);
-          kit.box('brass', [4.16, 0.12, 0.6], [0, 3.1, 0]);
+          kit.box('brass', [4.84, 0.12, 0.68], [0, 3.1, 0]);
+          both(side => {
+            kit.box('enamel', [0.38, 3.1, 0.62], [side * 2.12, 0, 0]);
+            kit.box('brass', [0.12, 3.1, 0.66], [side * 2.12, 0, 0]);
+            kit.box('shade', [0.22, 1.1, 0.18], [side * 2.12, 1.46, 0.4], { lit: 'glim' });
+          });
           for (let i = 0; i < 28; i++) {
             const at = [(i % 7 - 3) * 0.54, 0.86 + (i / 7 | 0) * 0.55, 0.23];
             const here = kit.chance(0.6);
@@ -155,13 +230,26 @@ export default {
             kit.box('brass', [0.09, 0.26, 0.06], [at[0] - 0.06, at[1] + 0.12, at[2] + 0.03]);
             kit.box(`roof.${i % 4}`, [0.13, 0.17, 0.06], [at[0] + 0.07, at[1] + 0.08, at[2] + 0.03]);
           }
-          // Its name in lights.
-          kit.box('suit', [4.16, 1.14, 0.14], [0, 3.22, -0.06]);
-          kit.box('suit', [2.36, 1.06, 0.14], [0, 4.36, -0.06]);
-          kit.group({ at: [0, 3.32, 0.06] }, () => word(kit, 'HOTEL', 'sign', 0.13, { lit: 'sign' }));
-          kit.group({ at: [0, 4.46, 0] }, () => word(kit, 'ORC', 'neon', 0.12, { lit: 'neon' }));
-          both(side => star(kit, 'brass', 0.74, [side * 1.56, 4.5, 0], { lit: 'light' }));
-          kit.light('neon', 4, [0, 4.4, -1.6], { strength: 0.6, halo: 3.4, day: 0 });
+          // A stepped marquee, tipped up so the bellhop's cap clears the lettering.
+          kit.group({ at: [0, 3.22, 0], tilt: -0.2 }, () => {
+            kit.box('brass', [4.84, 1.66, 0.34]);
+            kit.box('outline', [4.62, 1.54, 0.12], [0, 0, 0.18]);
+            kit.box('brass', [2.86, 1.32, 0.34], [0, 1.66, 0]);
+            kit.box('outline', [2.64, 1.2, 0.12], [0, 1.66, 0.18]);
+            const bulbs = Array.from({ length: 15 }, (_, i) => [(i - 7) * 0.3, -0.16, 0.12, 0.12]);
+            kit.mesh('shade', flat(bulbs), [0, 0, 0.25], { tilt: TURN, lit: 'glim' });
+            kit.group({ at: [0, 0.4, 0.3] }, () => word(kit, 'HOTEL', 'sign', 0.14, { lit: 'sign', shade: 1.4 }));
+            kit.group({ at: [0, 1.8, 0.3] }, () => word(kit, 'ORC', 'neon', 0.13, { lit: 'neon', shade: 1.35 }));
+            both(side => {
+              star(kit, 'brass', 0.84, [side * 1.92, 1.74, 0.14], { lit: 'light', lean: 0 });
+              for (let i = 0; i < 3; i++) {
+                const x = side * (2.5 + i * 0.18);
+                kit.box('enamel', [0.18, 1.46 - i * 0.28, 0.28], [x, 0.1, 0]);
+                kit.box('brass', [0.1, 1.5 - i * 0.28, 0.12], [x, 0.1, 0.14]);
+              }
+            });
+          });
+          kit.light('neon', 4, [0, 5.2, -1.2], { strength: 0.48, halo: 2.8, day: 0 });
         });
         // The desk.
         both(side => {
@@ -175,7 +263,8 @@ export default {
         kit.light('light', 6, [0, 1.2, 1.7], { strength: 0.95, day: 0 });
 
         // The bellhop. He looks up at whoever looks down at him, waves, and has a key for everybody.
-        kit.group({ at: [0, 1.06, -0.4], scale: 3.1 / ORC }, () => {
+        kit.box('wood', [1.44, 0.5, 1.2], [0, 0.14, -0.4]);
+        kit.group({ at: [0, 0.64, -0.4], scale: 3.1 / ORC }, () => {
           orcBody(kit);
           kit.group({ at: [7.4, 13.4, 0], tilt: -1.2, lean: 0.25 }, () => {
             orcArm(kit);
@@ -248,15 +337,7 @@ export default {
       kit.light('planning', 3.6, [1.4, 0.8, 1.6], { strength: 0.7, day: 0 });
     },
 
-    hall(kit, { level, busy, state }) {
-      const kind = kit.pick([0, 1, 2]);
-      if (state === 'planning') return solid(kit, plans[kind]);
-      kit.shade([5, 5], [0.2, 0.05, 0.2], 0.4);
-      halls[kind](kit, level, busy);
-      if (!busy) return;
-      kit.light('light', 4.6, [0.5, 1, 2.6], { strength: 0.8, day: 0 });
-      kit.light('light', 4.2, [2.6, 1, 0.2], { strength: 0.7, day: 0 });
-    },
+    hall,
 
     // The furniture comes in through the roof.
     works(kit, { level }) {

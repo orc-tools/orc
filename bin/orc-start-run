@@ -2,15 +2,16 @@
 """Start other runs for the user, linked to this run, or list them.
 
     orc-start-run [--run-dir <run-dir>] "<what to do>" ["<another>" ...]
-                  [--build | --review] [--project <name-or-path>]
+                  [--build | --review] [--project <name-or-path>] [--machine <id>]
                   [--agent <agent>] [--model <model>] [--effort <effort>]
                   [--fast on|off|ultrafast] [--permission-mode <mode>] [--account <account>]
                   [--persistent <minutes>] [--ship-when-done] [--image <path> ...]
-                  [--allow-duplicate]
+                  [--after <run-id> ...] [--allow-duplicate]
                   [--build-agent <agent>] [--build-model <model>] [--build-effort <effort>]
                   [--build-fast on|off|ultrafast] [--build-permission-mode <mode>]
                   [--build-account <account>] [--build-persistent <minutes>]
     orc-start-run --list [--run-dir <run-dir>]
+    orc-start-run --order <run-id> [--after <run-id> ...] [--run-dir <run-dir>]
 
 A run calls this only when the user plainly asks it to start other work
 ("start a plan for X", "spin up a run to fix Y", "get this PR reviewed",
@@ -25,6 +26,11 @@ run as `related`, in this run's project unless `--project` names another:
   user said to skip the plan;
 - `--review` a review of each item, a pull request link.
 
+Only on explicit request, --agent amp sends each item as an independent
+whole run on Amp. Include the complete task in each item. Pass --project,
+--model (including its provider prefix), --effort and --fast on|off as requested.
+These sends return Amp thread links and have no local plan or Ship gate.
+
 On the same agent and model, each run keeps the opener's supported effort
 unless you specify another. Persistent always needs an explicit request.
 `--agent`, `--model`, `--persistent`, `--ship-when-done`, `--image`, ... choose
@@ -33,17 +39,25 @@ with. Before launching, Orc checks active and queued runs in the same project
 for exact duplicate prompts or matching PR URLs (`--allow-duplicate` overrides)
 and warns on fuzzy keyword overlaps.
 The user starts each build and ships each run (unless `--ship-when-done` was
-asked for): this run never does. `--list` shows where each opened run is. A
-remote run appears as @computer:run-id and sends readiness and completion
-notes back automatically. Use orc-note list to see the connection and
-orc-note unwatch --to @computer:run-id to stop watching. A
+asked for): this run never does. `--list` shows where each opened run is and
+whether it is its turn. Each one sends a note back here when it is ready, done
+or failed; orc-note unwatch --to <run-id> stops that. A run on another
+computer appears as @computer:run-id.
+
+When one run needs another's work, open the first, then the second with
+`--after <first-run-id>`. A build waits until that run finishes. A plan is written
+now, and Orc warns the user before they start or ship it early. `--order
+<run-id> --after <run-id>` changes the order later; with no `--after` it clears
+it. A
 finished run, such as a merged one, can still open runs from its Chat; only a
 cancelled run opens none.
 """
 
 import argparse
+import http.client
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -52,21 +66,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
+import opened_runs  # noqa: E402
 import run_dir_args  # noqa: E402
+import run_order  # noqa: E402
 import staged_images  # noqa: E402
 
 TOOL = "orc-start-run"
-STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship",
-          "stopping": "stopping watch", "stopped": "watch stopped", "build-failed": "build failed"}
 MAX_IMAGES = 12
 PERSISTENT_MIN = 1
 PERSISTENT_MAX = 1440
 
 
 class RequestError(ValueError):
-    def __init__(self, message, payload=None):
+    def __init__(self, message, payload=None, *, rejected=False):
         super().__init__(message)
         self.payload = payload if isinstance(payload, dict) else {}
+        self.rejected = rejected
 
 
 def port():
@@ -78,7 +93,9 @@ def post(run_id, payload):
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as response:
+        # Amp checks the account and project again for each sequential send.
+        timeout = 120 * (1 + len(payload["items"])) if payload.get("plan", {}).get("agent") == "amp" else 300
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
         body = {}
@@ -86,12 +103,14 @@ def post(run_id, payload):
             parsed = json.loads(exc.read())
             if isinstance(parsed, dict):
                 body = parsed
-        except (ValueError, AttributeError):
+        except (OSError, http.client.HTTPException, ValueError, AttributeError):
             pass
         detail = body.get("error") or str(exc)
-        raise RequestError(detail, body) from exc
-    except urllib.error.URLError as exc:
-        raise RequestError("Orc could not be reached: %s" % exc.reason) from exc
+        raise RequestError(detail, body, rejected=400 <= exc.code < 500) from exc
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        if payload.get("plan", {}).get("agent") == "amp":
+            raise RequestError("Orc did not confirm the sends. Check Amp before sending again.") from exc
+        raise RequestError("Could not read Orc's reply: %s" % exc) from exc
 
 
 def read_image_file(raw_path):
@@ -206,25 +225,56 @@ def show(run_id, reply):
         print("This run has opened no runs.")
         return
     for run in runs:
-        print("%-7s %-12s %s  %s" % (run.get("kind") or "", STAGES.get(run.get("stage"), run.get("stage")),
+        print("%-7s %-12s %s  %s" % (run.get("kind") or "", opened_runs.STAGES.get(run.get("stage"), run.get("stage")),
                                      run["runId"], run.get("title") or ""))
         for build in run.get("builds") or []:
             print("    build %s  %s  %s" % (build["runId"], build.get("status") or "",
                                             build.get("phase") or ""))
+        if run.get("mergeFirst"):
+            print("    " + run_order.sentence(run["mergeFirst"]))
     print("http://127.0.0.1:%d/#%s" % (port(), run_id))
 
 
+def show_amp(reply, items):
+    reply = reply if isinstance(reply, dict) else {}
+    runs, errors = reply.get("runs"), reply.get("errors")
+    confirmed = set()
+    for run in runs if isinstance(runs, list) else []:
+        thread = run.get("id") if isinstance(run, dict) else None
+        if (isinstance(thread, str) and re.fullmatch(r"T-[0-9a-zA-Z-]{8,64}", thread)
+                and run.get("url") == "https://ampcode.com/threads/" + thread):
+            print(f"{run.get('title') or thread}: {run['url']}")
+            confirmed.add(thread)
+    for error in errors if isinstance(errors, list) else []:
+        print(f"Could not open {error}", file=sys.stderr)
+    if len(confirmed) != len(set(items)) or errors or reply.get("ok") is not True:
+        if not errors:
+            print("Amp did not confirm every task. Check Amp before sending again.", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog=TOOL)
+    parser = argparse.ArgumentParser(prog=TOOL, epilog=(
+        "For explicit Amp requests use --agent amp with one complete task per item. "
+        "Pass --project, --model <provider/name>, --effort and --fast on|off. "
+        "Defaults are the first Amp mode, high effort and Fast off. Identical tasks in "
+        "this chat and project reuse the same Amp thread."))
     run_dir_args.add_arguments(parser)
     parser.add_argument("items", nargs="*", help="what each run does, one per item")
     parser.add_argument("--list", action="store_true", help="show the runs this run opened")
+    parser.add_argument("--after", action="append", metavar="RUN",
+                        help="a run these should follow (repeatable for plans; a build waits for one)")
+    parser.add_argument("--order", metavar="RUN",
+                        help="change which runs an opened run follows, to the ones --after names")
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--build", dest="kind", action="store_const", const="build",
                       help="build straight away, only when the user said to skip the plan")
     kind.add_argument("--review", dest="kind", action="store_const", const="review",
                       help="review each item, a pull request link")
     parser.add_argument("--project", help="the configured project: folder name or path")
+    parser.add_argument("--machine", help="linked computer ID from orc-run machines. "
+                        "Use its account ID. Remote runs cannot take images, build overrides "
+                        "or Ship when done.")
     parser.add_argument("--persistent", type=int, metavar="MINUTES",
                         help="run as a Codex Persistent mission with this time limit in minutes (1-1440)")
     parser.add_argument("--ship-when-done", action="store_true",
@@ -252,6 +302,10 @@ def main(argv=None):
         if args.list:
             return show(run_id, post(run_id, {"list": True}))
         items = [item.strip() for item in args.items if item.strip()]
+        if args.order:
+            if items:
+                raise ValueError("--order changes a run that is already open, so it takes no new work")
+            return show(run_id, post(run_id, {"order": args.order, "after": args.after or []}))
         if not items:
             raise SystemExit("%s: say what to start" % TOOL)
         if status == "cancelled":
@@ -265,18 +319,33 @@ def main(argv=None):
         payload = {"items": items}
         if args.kind:
             payload["kind"] = args.kind
-        if args.project:
-            payload["project"] = args.project
+        if args.project is not None:
+            if not args.project.strip():
+                raise ValueError("--project needs a configured project name or path")
+            payload["project"] = args.project.strip()
         if args.persistent is not None:
             payload["persistentMinutes"] = args.persistent
         if args.ship_when_done:
             payload["shipWhenDone"] = True
         if args.allow_duplicate:
             payload["allowDuplicate"] = True
+        if args.after:
+            payload["after"] = args.after
         for key, prefix in (("plan", ""), ("build", "build_")):
             found = choices(args, prefix)
             if found:
                 payload[key] = found
+        if args.agent == "amp" and (
+                args.machine is not None or args.images or args.kind == "review"
+                or args.ship_when_done or args.allow_duplicate or args.after or "build" in payload
+                or args.persistent is not None or args.account or args.permission_mode
+                or args.fast == "ultrafast"):
+            raise ValueError("Amp whole runs take only a project, tasks, model, effort and --fast on|off")
+        if args.machine is not None:
+            # Older servers reject unknown launch choices instead of quietly starting here.
+            payload.setdefault("plan", {})["machine"] = args.machine
+            if args.images or args.ship_when_done or args.allow_duplicate or args.after or "build" in payload:
+                raise ValueError("--machine cannot transfer images, build overrides, Ship when done, an order or duplicate overrides")
         if args.images:
             seen_paths = []
             for raw in args.images:
@@ -291,6 +360,9 @@ def main(argv=None):
             payload["images"] = [ref for ref, _name in uploaded]
         reply = post(run_id, payload)
     except RequestError as exc:
+        # A child may already reference the staged files even if its reply was lost.
+        if uploaded and not exc.rejected:
+            raise SystemExit(f"{TOOL}: {exc}\nA run may have started. Check `orc-start-run --list` before trying again.")
         for _ref, name in uploaded:
             delete_uploaded_image(name)
         overlaps = exc.payload.get("overlaps")
@@ -303,6 +375,8 @@ def main(argv=None):
         for _ref, name in uploaded:
             delete_uploaded_image(name)
         raise SystemExit("%s: %s" % (TOOL, exc))
+    if args.agent == "amp":
+        return show_amp(reply, items)
     if reply.get("overlaps"):
         header = (
             "Note: opened despite overlap with active/queued runs:"
@@ -315,10 +389,13 @@ def main(argv=None):
         warning = (reply.get("watchErrors") or {}).get(child)
         if warning:
             print(f"The run opened, but Orc could not watch it. {warning}", file=sys.stderr)
-        elif child.startswith("@"):
-            print("Orc will report watch updates here. Check the connection with orc-note list.")
+        warning = (reply.get("orderErrors") or {}).get(child)
+        if warning:
+            print(f"The run opened, but its order was not saved. {warning}", file=sys.stderr)
     for error in reply.get("errors") or []:
         print("Could not open %s" % error, file=sys.stderr)
+    if reply.get("errors"):
+        raise SystemExit(1)
     if args.ship_when_done:
         stop = ("opens Ship and ships automatically when verified" if args.kind == "build"
                 else "stops at its plan, then starts and ships automatically once the plan completes")
@@ -326,7 +403,10 @@ def main(argv=None):
         stop = {"build": "stops at Ship for the user; do not ship it",
                 "review": "reviews its pull request"}.get(
             args.kind, "stops at its plan for the user to press Start work; do not start it")
-    print("Each one %s. Use `%s --list` to check where each one is." % (stop, TOOL))
+    if args.after and args.kind == "build":
+        print("It starts once %s finishes." % args.after[0])
+    print("Each one %s. Orc tells this chat when one is ready, done or failed. "
+          "Use `%s --list` to check where each one is." % (stop, TOOL))
 
 
 if __name__ == "__main__":

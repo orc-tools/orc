@@ -150,7 +150,7 @@ export function tower(kit, { level }) {
     for (const z of [-0.7, 0.26]) camera.bar('jet', [0.08, 0.84, z], [0.08, 1.1, z], 0.09);
     camera.bar('jet', [0.08, 1.1, -0.76], [0.08, 1.1, 0.32], 0.12);
     camera.box('tail', [0.13, 0.13, 0.05], [0.22, 0.84, 0.46], { glow: 1, blink: 0.4 });
-    camera.ray('reviewing', [5.4, 3], [0, 0.46, 1], { tilt: 0.6, strength: 2, day: 0.95 });
+    camera.ray('reviewing', [5.4, 3], [0, 0.46, 1], { tilt: 0.6, strength: 1.1, day: 0.95 });
     camera.light('reviewing', 3.4, [0, 0, 1.6], { strength: 0.6, halo: 1.9, day: 0.3 });
   }, (camera, t) => {
     camera.rotation.y = -0.2 + Math.sin(t * 0.19) * 0.62;

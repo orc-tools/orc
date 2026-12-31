@@ -201,7 +201,8 @@ def link(members: list[dict]) -> list[list[dict]]:
 
 def row(project: str, slot: list[dict]) -> dict:
     """One row for the screen. ``values`` holds header values for Orc's own
-    requests and never leaves this process."""
+    requests, and ``members`` each agent's entry with its own: neither leaves
+    this process."""
     first = slot[0]
     identity = "\0".join([project, first["address"], first["agent"], first["scope"], first["name"]])
     names = sorted({name for member in slot for name in member["headers"]}, key=str.casefold)
@@ -214,6 +215,7 @@ def row(project: str, slot: list[dict]) -> dict:
         "env": sorted({name for member in slot for name in member["env"]}),
         "agents": [{"agent": member["agent"], "label": member["label"], "name": member["name"],
                     "scope": member["scope"]} for member in slot],
+        "members": slot,
         "readOnly": all(member["scope"] == "shared" for member in slot),
     }
 

@@ -3,7 +3,7 @@
 // (app-shell.js) keeps showing one at a time.
 import { reportChunkLoadError } from './chunk-load.js';
 import { downloadFile, isOtherComputerWindow, toast, touchKeyboard } from './core.js';
-import { canCopyImage, copyPng, gifSource, startCopyImage, suggestedImageFilename } from './image-menu.js';
+import { canCopyImage, copyPair, gifSource, openImageMenu, startCopyImage, suggestedImageFilename } from './image-menu.js';
 import { loadStyle } from './lazy-css.js';
 import { canShareFile } from './media-export.js';
 
@@ -69,7 +69,7 @@ export function pairExportMenu(anchor) {
     if (action === 'gif') return downloadFile(gif.href, suggestedImageFilename(gif));
     if (action === 'copy') {
       if (gif) return startCopyImage(gif);
-      copyPng(async () => (await import('./pair-export.js')).pairPng(screen));
+      copyPair(screen);
       return;
     }
     menu.disabled = true;
@@ -96,7 +96,10 @@ export function pairExportMenu(anchor) {
     menu.setAttribute('label', screen?.before ? 'Export comparison' : 'Export GIF');
     if (!menu.hidden) actions();
   }
-  return { menu, show };
+  function openContext(event, image, returnTo) {
+    openImageMenu(event, image, returnTo, current?.before && current.after ? current : null);
+  }
+  return { menu, show, openContext };
 }
 
 // A screen's pictures as the picture viewer takes them.

@@ -1,7 +1,9 @@
 """Greg: the QA window's throwaway chat about the change being tested.
 
 One conversation per QA window, kept under ``~/.orc/qa-chat/<run id>/`` and
-deleted when that window closes. Each message is one read-only Claude Code
+deleted when that window closes. One begun on the first screen of a run's QA
+tab is the Orc window's own: it carries on into the live QA session, that
+session closing leaves it, and it goes a day after its window does. Each message is one read-only Claude Code
 turn in the run's checkout, resuming the window's session: Greg can read the
 code, the change's diff and the QA steps, and cannot change anything.
 
@@ -36,6 +38,8 @@ TEXT_MAX = 8000
 MESSAGES_MAX = 400
 DIFF_MAX_BYTES = 600 * 1024
 DIFF_FILE = "diff.patch"
+# Where a message came from, when not a live QA window: the QA tab's first screen.
+START = "start"
 RECORD_FILE = "chat.json"
 INSTRUCTIONS_FILE = "instructions.md"
 # A window that reloads says it is leaving and is back within a second or two.
@@ -63,6 +67,8 @@ never for a question alone.
 - Each message opens with a <qa-context> block that Orc wrote, not the user: what is being tested, the QA steps \
 (each with its id) with the user's results so far, the step they are on, the page they have open, and what the \
 setup commands they ran printed. When it names a diff file, read it before you answer a question about what changed.
+- When they say what they want to test, offer the card that opens it: a page, a QA step, or a Terminal, API or \
+MCP tab.
 - Answer first. A few short sentences in plain words. You are read in a narrow chat card: no headings, no tables, \
 and a short list only when it helps. Do not repeat what the cards say.
 - Point at code as `path/to/file.ext:line` in backticks, with the path relative to the checkout.
@@ -95,8 +101,8 @@ localhost. `secret` is optional: Orc saves the command's last printed line to th
 name (capitals, digits and _), so print the key alone on the last line. Several setups run one after another, \
 so a later one can read an earlier one's key as an environment variable.
 
-Orc applies step changes and opens pages, steps and tabs as soon as your answer lands; the user can undo step \
-changes. Setups wait. Never offer a setup that reaches beyond the local app, and never print a secret except on \
+Orc applies step changes and opens pages, steps and tabs as soon as your answer lands, unless <qa-context> says \
+they wait for a press; the user can undo step changes. Setups wait. Never offer a setup that reaches beyond the local app, and never print a secret except on \
 that last line.
 """
 
@@ -230,7 +236,7 @@ def context_block(view, where, diff_path):
     """What Greg is told with every message: the change under test, its QA
     steps with the results so far, and where the user is. ``view`` is the QA
     window's own payload (``qa_hub.payload``); ``where`` is the step and page
-    the window had open when the message was sent."""
+    the window had open when the message was sent, or the first screen."""
     run = view.get("run") or {}
     pr = run.get("pr") if isinstance(run.get("pr"), dict) else None
     steps = view.get("steps") or []
@@ -257,6 +263,9 @@ def context_block(view, where, diff_path):
     current = next((step for step in steps if step.get("id") == where.get("step")), None)
     if current:
         lines.append("The user is on step %s." % current.get("number"))
+    if where.get("screen") == START:
+        lines.append("The user is choosing how to test this. No page, step or tab is open yet. Each page, step or tab "
+                     "card you offer waits for their press, so say what it opens and not that it is open.")
     page = where.get("page")
     if isinstance(page, str) and re.match(r"https?://", page) and len(page) <= 2000:
         lines.append("The page they have open: %s" % _one_line(page, 2000))
@@ -401,7 +410,7 @@ def view(record, defaults, *, working=None, rows=None):
     return {"messages": [_message_view(message) for message in record.get("messages") or []],
             "working": working, "running": _setup_running(record), "model": model, "effort": effort,
             "models": model_defaults.claude_choices(model, defaults["model"], rows), "efforts": list(EFFORTS),
-            "knowsDiff": bool(record.get("diff")),
+            "knowsDiff": bool(record.get("diff")), "kept": bool(record.get("kept")),
             "unavailable": None if shutil.which(binary) else
             "Claude Code is not installed on this computer, so Greg cannot answer."}
 
@@ -418,9 +427,10 @@ def _orphaned_setups(run_id, record):
     return changed
 
 
-def state(store, run_id, session, defaults, *, rows=None, host=None):
+def state(store, run_id, session, defaults, *, kept=False, rows=None, host=None):
     """The window's chat, settling a turn that has finished. Another window's
-    chat reads as an empty one: this window has not started its own yet."""
+    chat reads as an empty one: this window has not started its own yet.
+    ``kept`` is the QA tab reading it, which holds on to a chat begun in live QA."""
     session = _session(session)
     with _lock(run_id):
         record = _read(store, run_id)
@@ -428,6 +438,8 @@ def state(store, run_id, session, defaults, *, rows=None, host=None):
             return view(None, defaults, rows=rows)
         changed = _settle(store, run_id, record, host)
         changed = _orphaned_setups(run_id, record) or changed
+        if kept and not record.get("kept"):
+            record["kept"] = changed = True
         # The window is back: a reload said it was leaving just before.
         if record.pop("leftAt", None) is not None:
             changed = True
@@ -511,6 +523,8 @@ def send(store, run_id, session, text, *, qa, where, checkout, defaults, diff=No
             diff_path = folder / DIFF_FILE
             diff_path.write_bytes(_clipped_diff(diff))
         record["diff"] = diff_path is not None
+        if isinstance(where, dict) and where.get("kept"):
+            record["kept"] = True
         report = _setup_report(record)
         prompt = context_block(qa, where, str(diff_path) if diff_path else None) + "\n\n" \
             + (report + "\n\n" if report else "") + text
@@ -723,25 +737,39 @@ def _delete(store, run_id, record, claude_home=None):
         record = _read(store, run_id)
     with contextlib.suppress(Exception):
         headless_session.interrupt(str(folder), wait=1.0)
+    remove_turn_folder(folder)
+    _forget_claude_session((record or {}).get("claudeSession"), claude_home)
+
+
+def remove_turn_folder(folder):
     # The turn can still record its exit after interrupt returns. Remove the
     # name it knows before emptying the directory so it cannot recreate locks.
     retired = folder.with_name(".closed-" + uuid.uuid4().hex)
     with contextlib.suppress(FileNotFoundError):
         folder.rename(retired)
         shutil.rmtree(retired, ignore_errors=True)
-    _forget_claude_session((record or {}).get("claudeSession"), claude_home)
 
 
 def close(store, run_id, session=None, *, claude_home=None):
     """The window closed: its chat is deleted. Orc.app closes a run's one QA
-    window without naming a session; a browser tab names its own, and never
-    deletes a chat another window started since."""
+    window without naming a session, which leaves a chat the QA tab keeps; a
+    browser tab names its own, and never deletes a chat another window started
+    since."""
     with _lock(run_id):
         record = _read(store, run_id)
-        if session is not None and not _mine(record, _session(session)):
+        if session is None:
+            if record is not None and record.get("kept"):
+                return False
+        elif not _mine(record, _session(session)):
             return False
         _delete(store, run_id, record, claude_home)
         return True
+
+
+def _grace(record):
+    """How long a chat waits for its window to come back. A kept one is read only
+    where it shows, so Orc can be open again for hours before anything asks."""
+    return STALE_SECONDS if record.get("kept") else LEAVE_GRACE_SECONDS
 
 
 def leave(store, run_id, session, *, timer=threading.Timer, claude_home=None):
@@ -754,7 +782,7 @@ def leave(store, run_id, session, *, timer=threading.Timer, claude_home=None):
             return
         record["leftAt"] = time.time()
         _write(store, run_id, record)
-    waiting = timer(LEAVE_GRACE_SECONDS, _close_if_left, (store, run_id, session, claude_home))
+    waiting = timer(_grace(record), _close_if_left, (store, run_id, session, claude_home))
     waiting.daemon = True
     waiting.start()
 
@@ -763,7 +791,7 @@ def _close_if_left(store, run_id, session, claude_home=None, now=time.time):
     with _lock(run_id):
         record = _read(store, run_id)
         if _mine(record, session) and isinstance(record.get("leftAt"), (int, float)) \
-                and now() - record["leftAt"] >= LEAVE_GRACE_SECONDS - 1:
+                and now() - record["leftAt"] >= _grace(record) - 1:
             _delete(store, run_id, record, claude_home)
 
 
@@ -780,7 +808,7 @@ def sweep(store, *, now=None, claude_home=None):
     for run_id in names:
         with _lock(run_id):
             record = _read(store, run_id)
-            left = (record or {}).get("leftAt")
+            left = None if (record or {}).get("kept") else (record or {}).get("leftAt")
             seen = (record or {}).get("seenAt")
             if record is None or isinstance(left, (int, float)) \
                     or not isinstance(seen, (int, float)) or now - seen >= STALE_SECONDS:

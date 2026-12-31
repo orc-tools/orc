@@ -102,11 +102,14 @@ function replyLink({ raw, href, text }) {
 // mail links survive. A run id links to its run, unless `refs` is off. An image becomes a link, so nothing
 // loads from a page the text names. Null when marked is missing or cannot parse the text.
 const OUTSIDE_HREF = /^(https?:|mailto:)/i;
+// With `formatting`, bare tags that only style words are kept. One that carries
+// any attribute is still text.
+const FORMATTING_TAG = /^<\/?(?:b|strong|i|em|u|s|del|code|sub|sup|br)\s*\/?>$/i;
 const outsideParsers = new Map();
-export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '', planReply = false, preview = false, refs = !preview } = {}) {
+export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab = false, tableClass = '', planReply = false, preview = false, refs = !preview, formatting = false } = {}) {
   const marked = globalThis.marked;
   if (!marked?.Marked) return null;
-  const options = `${breaks}|${user}|${newTab}|${tableClass}|${planReply}|${preview}|${refs}`;
+  const options = `${breaks}|${user}|${newTab}|${tableClass}|${planReply}|${preview}|${refs}|${formatting}`;
   let parser = outsideParsers.get(options);
   if (!parser) {
     const target = newTab ? ' target="_blank" rel="noopener noreferrer"' : '';
@@ -127,7 +130,10 @@ export function outsideMarkdownHtml(text, { breaks = false, user = false, newTab
       gfm: true, breaks,
       tokenizer: user ? USER_MARKDOWN_TOKENIZER : undefined,
       renderer: {
-        html(token) { return esc(String(token.text ?? token.raw ?? '')); },
+        html(token) {
+          const raw = String(token.text ?? token.raw ?? '');
+          return formatting && FORMATTING_TAG.test(raw) ? raw : esc(raw);
+        },
         link(token) { return anchor(outsideHref(token.href), label(this, token.tokens)); },
         text(token) {
           const html = marked.Renderer.prototype.text.call(this, token);

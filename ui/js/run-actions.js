@@ -130,9 +130,8 @@ export function runActionItems(id) {
     { key: 'rename', label: 'Rename…', paletteLabel: 'Rename run…', disabled: readOnly, sub: readOnly ? 'read-only run' : '' },
     ...(canSetUpDeploys(id) ? [{ key: 'deploy-setup', label: 'Set up deploys…' }] : []),
     ...(!readOnly && canContinueBuild(id, meta) ? [{
-      key: 'continue-build', label: 'Continue on another computer…',
-      disabled: meta.sessionActivity === 'running',
-      sub: meta.sessionActivity === 'running' ? 'Wait for the agent to finish' : '',
+      key: 'continue-build', label: 'Move to another machine…',
+      sub: meta.sessionActivity === 'running' ? 'Pause and review changes first' : '',
     }] : []),
     ...batchActions(run),
     ...(canDetachFromParent(id) ? [{

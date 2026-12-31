@@ -1,5 +1,5 @@
 import { refresh, reflectRunChange } from './panel-navigation.js';
-import { EDIT_ICON, EXTERNAL_ICON, esc, focusControl, runs, setRuns, toast } from './core.js';
+import { EDIT_ICON, EXTERNAL_ICON, esc, focusControl, runs, setRuns, submitChord, toast } from './core.js';
 import { ATTACH_ICON } from './prompt-composer.js';
 import { offerUndo } from './undo-history.js';
 import { emojiReady, emojifyHtml, loadGithubEmoji, wireEmojiSuggest } from './github-emoji.js';
@@ -121,15 +121,16 @@ export function imagesHtml(runId, images, removable) {
 // has Save submit the form itself. `images` (the review card only) gives it
 // the shared image tray (ATTACHMENTS_JS in ui/serve.py lists
 // #prr-edit[data-prr-images]): paste, drop or the paperclip, with the images
-// already saved listed under the box, where they post.
-export function replyEditorHtml(target, label, text, entry, saveLabel, images = null) {
+// already saved listed under the box, where they post. `id` sets apart the
+// boxes of a card that can have several open.
+export function replyEditorHtml(target, label, text, entry, saveLabel, images = null, id = 'prr-edit') {
   const pictures = images ? imagesHtml(entry.runId, images, true) : '';
   const attach = images ? `<orc-icon-button label="Attach images" size="compact" data-prr-attach>${ATTACH_ICON}</orc-icon-button>
       <input type="file" accept="${IMAGE_ACCEPT}" multiple hidden data-prr-file>
       <span class="prr-reply-hint">Paste or drop an image. It uploads to GitHub when you post the review.</span>` : '';
   return `<form class="prr-reply is-editing" data-prr-save="${esc(target)}">
-      <label class="prr-reply-label" for="prr-edit">${label}</label>
-      <textarea id="prr-edit" rows="3" maxlength="65536"${images ? ' data-prr-images' : ''}>${esc(text)}</textarea>
+      <label class="prr-reply-label" for="${esc(id)}">${label}</label>
+      <textarea id="${esc(id)}" rows="3" maxlength="65536"${images ? ' data-prr-images' : ''}>${esc(text)}</textarea>
       ${pictures}
       <p class="prr-save-error" role="alert">${esc(entry.saveError)}</p>
       <span class="prr-reply-actions">${attach}<orc-button variant="secondary" size="compact" data-prr-cancel>Cancel</orc-button><orc-button variant="primary" size="compact" data-prr-submit${entry.saving ? ' disabled' : ''}>${entry.saving ? 'Saving…' : saveLabel}</orc-button></span>
@@ -140,7 +141,9 @@ export function wireReplyEditor(host, save) {
   const form = host.querySelector('[data-prr-save]');
   if (!form) return;
   form.onsubmit = event => { event.preventDefault(); save(form); };
-  form.querySelector('[data-prr-submit]').onclick = () => form.requestSubmit();
+  const submit = form.querySelector('[data-prr-submit]');
+  submit.onclick = () => form.requestSubmit();
+  submitChord(form.querySelector('textarea'), () => submit);
   wireEmojiSuggest(form.querySelector('textarea'));
 }
 

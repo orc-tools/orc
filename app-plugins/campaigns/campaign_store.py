@@ -1,4 +1,9 @@
-"""Standalone file-backed store for Orc Projects (~/.orc/campaigns/<slug>/).
+"""Standalone file-backed store for the work behind each vault (~/.orc/campaigns/<slug>/).
+
+It keeps the vault's board, runs, linked repos, context and decisions. The
+screen it was made for was called Projects, and before that campaigns: the
+folder, the addresses and the commands keep those names, since runs and notes
+use them. vaults/vault_work.py joins a record to its vault.
 
 Uses only the Python standard library so turn_policy.py and orc-campaign can
 import it without server dependencies.
@@ -12,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import uuid
@@ -25,6 +31,17 @@ except ImportError:  # pragma: no cover - standalone fallback
 
 FILE_DOMAIN = "campaigns:file"
 
+
+def read_key() -> bytes | None:
+    """This computer's key, for a command or a hook that runs outside Orc's server."""
+    if os.environ.get("ORC_DISABLE_ENCRYPTION") or orc_crypto is None:
+        return None
+    try:
+        return orc_crypto.read_key()
+    except Exception:
+        return None
+
+
 try:
     from . import features
 except ImportError:  # orc-campaign imports this file on its own
@@ -37,8 +54,13 @@ DECISIONS_MD = "decisions.md"
 DIAGRAMS_DIR = "diagrams"
 AUTOMATIONS_JSON = "automations.json"
 CHAT_JSON = "chat.json"
+TRASH = ".trash"
+# Each project's campaign.json as it was before it became a vault.
+BEFORE_VAULTS = ".before-vaults"
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# The route of a run that is a project's own chat (skills/_shared/project-chat.md).
+CHAT_ROUTE = "project-chat"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 DIAGRAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(?:mmd|html)$")
 MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/+\[\]-]{0,199}$")
@@ -49,7 +71,6 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_AUTOMATION_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "high"
-CHAT_LIMIT = 200
 DRAFTS_LIMIT = 40
 CONTEXT_MAX_BYTES = 256 * 1024
 DIAGRAM_MAX_BYTES = 128 * 1024
@@ -135,7 +156,7 @@ def invalid(message, code="invalid"):
     return CampaignError(400, message, code)
 
 
-def not_found(message="Feature not found.", code="not_found"):
+def not_found(message="Project not found.", code="not_found"):
     return CampaignError(404, message, code)
 
 
@@ -160,9 +181,9 @@ def slugify(name):
 def _clean_name(name) -> str:
     clean = " ".join(str(name or "").split()).strip()
     if not clean:
-        raise invalid("Feature name is required.")
+        raise invalid("Give the project a name.")
     if len(clean) > 80:
-        raise invalid("Feature name must be 80 characters or fewer.")
+        raise invalid("Keep the name to 80 characters.")
     return clean
 
 
@@ -193,19 +214,22 @@ def _write_json(path: Path, value, *, key: bytes | None = None):
     _write_atomic(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
+def _load_json(path, key):
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if orc_crypto is not None and orc_crypto.is_encrypted_bytes(raw):
+        return json.loads(orc_crypto.decrypt_bytes(raw, key, FILE_DOMAIN).decode("utf-8"))
+    parsed = json.loads(raw.decode("utf-8"))
+    if orc_crypto is not None and orc_crypto.is_envelope(parsed):
+        return orc_crypto.decrypt_json(parsed, key, FILE_DOMAIN)
+    return parsed
+
+
 def _read_json(path: Path, default=None, *, key: bytes | None = None):
     try:
         if path.is_symlink() or not path.is_file():
             return default
-        if orc_crypto is not None:
-            raw = path.read_bytes()
-            if orc_crypto.is_encrypted_bytes(raw):
-                return json.loads(orc_crypto.decrypt_bytes(raw, key, FILE_DOMAIN).decode("utf-8"))
-            parsed = json.loads(raw.decode("utf-8"))
-            if orc_crypto.is_envelope(parsed):
-                return orc_crypto.decrypt_json(parsed, key, FILE_DOMAIN)
-            return parsed
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _load_json(path, key)
     except (OSError, ValueError, UnicodeDecodeError):
         return default
 
@@ -377,6 +401,16 @@ def format_decision_block(kind: str, title: str, rationale: str = "", ref: str =
     if rationale and str(rationale).strip():
         lines.append(f"  - Rationale: {' '.join(str(rationale).split())}")
     return "\n".join(lines)
+
+
+@functools.lru_cache(maxsize=16384)
+def _run_summary(path, stamp):
+    """Keep only what the vault list and board display, never the full prompt."""
+    meta = _load_json(path, None)
+    if not isinstance(meta, dict):
+        raise ValueError("Unreadable run")  # Retry on the next scan, even with the same stamp.
+    return {key: meta[key] for key in ("runId", "campaign", "route", "status", "phase", "title",
+                                       "prUrl", "mainRepoPath", "repoPath", "noProject") if key in meta}
 
 
 def _classify_run(meta: dict) -> tuple[str, str]:
@@ -599,7 +633,7 @@ class Store:
     def _require_dir(self, slug: str) -> Path:
         folder = self._dir(slug)
         if not folder.is_dir() or not (folder / CAMPAIGN_JSON).is_file():
-            raise not_found(f"Project '{slug}' not found.")
+            raise not_found(f"There is no vault '{slug}'.")
         return folder
 
     def slugs(self) -> list[str]:
@@ -613,11 +647,21 @@ class Store:
                 out.append(entry.name)
         return out
 
+    def resolve(self, name):
+        """The record `name` means to a command: its own id first, as every
+        run and note from before vaults has it, or its vault's."""
+        if name in self.slugs():
+            return name
+        for slug in self.slugs():
+            if (self._rj(self.root / slug / CAMPAIGN_JSON) or {}).get("vault") == name:
+                return slug
+        return name
+
     def load_meta(self, slug: str) -> dict:
         folder = self._require_dir(slug)
         data = self._rj(folder / CAMPAIGN_JSON)
         if not isinstance(data, dict):
-            raise not_found(f"Feature '{slug}' metadata is unreadable.")
+            raise not_found(f"The record of '{slug}' cannot be read.")
         return features.public(data)
 
     @_one_at_a_time
@@ -670,7 +714,7 @@ class Store:
         """Set or clear the deadline kept by hand. Linear owns a linked feature's deadline."""
         meta = self.load_meta(slug)
         if meta["linearProjects"]:
-            raise invalid("Linear sets this feature's deadline. Change the target date there.")
+            raise invalid("Linear sets this project's deadline. Change the target date there.")
         if due in (None, ""):
             meta.pop("dueDate", None)
         elif not isinstance(due, str) or features.day(due) != due:
@@ -692,14 +736,27 @@ class Store:
         return self.save_meta(slug, meta)
 
     @_one_at_a_time
+    def remove_repo(self, slug: str, repo: str) -> dict:
+        """Unlink a repo. The repo and the project's runs in it stay as they are."""
+        meta, wanted = self.load_meta(slug), features.real(repo)
+        meta["repos"] = [known for known in meta["repos"] if features.real(known) != wanted]
+        meta["repoLabels"] = {known: label for known, label in (meta.get("repoLabels") or {}).items() if known in meta["repos"]}
+        return self.save_meta(slug, meta)
+
+    @_one_at_a_time
     def add_repo(self, slug: str, repo: str) -> dict:
-        """Show the feature under one more project."""
+        """Link a repo, for the project's chat to read and its runs to work in."""
         meta = self.load_meta(slug)
         if features.real(repo) not in {features.real(known) for known in meta["repos"]}:
             meta["repos"].append(repo)
             meta.setdefault("repoLabels", {})[repo] = _repo_label(repo)
             meta = self.save_meta(slug, meta)
         return meta
+
+    @_one_at_a_time
+    def set_links(self, slug: str, links: list[str]) -> dict:
+        """The web pages the user gave a vault to draw on."""
+        return self.save_meta(slug, {**self.load_meta(slug), "links": list(links)})
 
     def find_by_linear(self, project_id: str) -> dict | None:
         """The feature that links Linear project `project_id`, open ones first."""
@@ -721,6 +778,10 @@ class Store:
         enable_presets: bool = False,
         default_model: str = "",
         default_effort: str = DEFAULT_EFFORT,
+        vault: str = "",
+        personal: bool = False,
+        brought_from: str = "",
+        dates: tuple[str, str] | None = None,
     ) -> dict:
         clean_name = _clean_name(name)
         if due_date and features.day(due_date) != due_date:
@@ -749,12 +810,13 @@ class Store:
                 linked[payload["projectId"]] = payload
         norm_linear = features.summary(list(linked.values()))
         stamp = now_iso()
+        made, changed = dates or (stamp, stamp)
         meta = {
             "schemaVersion": SCHEMA_VERSION,
             "slug": candidate,
             "name": clean_name,
-            "createdAt": stamp,
-            "updatedAt": stamp,
+            "createdAt": made,
+            "updatedAt": changed,
             "repos": clean_repos,
             "repoLabels": repo_labels,
             "linear": norm_linear,
@@ -764,11 +826,20 @@ class Store:
             "defaultModel": default_model if MODEL_RE.fullmatch(str(default_model or "")) else self.own_model(DEFAULT_MODEL),
             "defaultEffort": default_effort if default_effort in EFFORTS else DEFAULT_EFFORT,
             "notionUrl": "",
+            **({"vault": vault, "joined": True} if vault else {}),
+            **({"broughtFrom": brought_from} if brought_from else {}),
             "contextUpdatedAt": stamp,
             "diagramSyncedAt": stamp,
         }
         clean_brief = str(brief or "").strip()[:4000]
-        self._wj(folder / CAMPAIGN_JSON, features.stored(meta, stamp))
+        if personal:
+            (folder / '.personal').touch(mode=0o600)
+        self._wj(folder / CAMPAIGN_JSON, features.stored(meta, changed))
+        if vault:
+            # Its vault has the page and the notes: nothing here to begin with.
+            self._wj(folder / AUTOMATIONS_JSON, {"items": [], "drafts": [], "firedEvents": {}})
+            self._wj(folder / CHAT_JSON, {"turns": []})
+            return self.detail(candidate)
         self._wa(folder / CONTEXT_MD, _seed_context(clean_name, clean_repos, norm_linear, seed_context, brief=clean_brief).encode("utf-8"))
         self._wa(folder / DECISIONS_MD, _seed_decisions(clean_name).encode("utf-8"))
         self._wa(folder / DIAGRAMS_DIR / "flow.mmd", _starter_mermaid(clean_name, clean_repos, norm_linear).encode("utf-8"))
@@ -803,9 +874,24 @@ class Store:
             "lastResult": "",
         }
 
+    @_one_at_a_time
     def delete(self, slug: str):
+        """Move a project to the records' own .trash/, where it can be fetched back."""
         folder = self._require_dir(slug)
-        shutil.rmtree(folder)
+        trash = self.root / TRASH
+        trash.mkdir(mode=0o700, exist_ok=True)
+        os.replace(folder, trash / ("%s-%s-%s" % (slug, datetime.now().strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])))
+
+    @_one_at_a_time
+    def set_vault(self, slug: str, vault: str):
+        """Name the vault this project is part of, keeping the record as it was
+        in .before-vaults/ first. The project itself has not changed, so its
+        place in the list stays."""
+        meta, path = self.load_meta(slug), self._require_dir(slug) / CAMPAIGN_JSON
+        kept = self.root / BEFORE_VAULTS / slug / CAMPAIGN_JSON
+        if not kept.exists():
+            _write_atomic(kept, path.read_bytes())
+        self._wj(path, features.stored({**meta, "vault": vault, "joined": True}, meta.get("updatedAt") or now_iso()))
 
     def read_context(self, slug: str) -> str:
         folder = self._require_dir(slug)
@@ -1071,42 +1157,12 @@ class Store:
         self.save_automations(slug, state)
 
     def read_chat(self, slug: str) -> list[dict]:
+        """What was said in the chat a feature had before projects' chats were runs."""
         folder = self._require_dir(slug)
         data = self._rj(folder / CHAT_JSON, {})
         if isinstance(data, dict) and isinstance(data.get("turns"), list):
             return list(data["turns"])
         return []
-
-    @_one_at_a_time
-    def append_chat(self, slug: str, role: str, text: str, *, model: str = "", effort: str = "", cards: list | None = None, pending: bool = False, error: str = "") -> dict:
-        turn = {
-            "id": uuid.uuid4().hex[:12],
-            "role": role,
-            "text": str(text or ""),
-            "at": now_iso(),
-            "model": model,
-            "effort": effort,
-            "cards": list(cards or []),
-            "pending": bool(pending),
-            "error": str(error or ""),
-        }
-        turns = self.read_chat(slug)
-        turns.append(turn)
-        turns = turns[-CHAT_LIMIT:]
-        self._wj(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
-        return turn
-
-    @_one_at_a_time
-    def update_chat_turn(self, slug: str, turn_id: str, **changes) -> dict | None:
-        turns = self.read_chat(slug)
-        target = next((t for t in turns if t.get("id") == turn_id), None)
-        if not target:
-            return None
-        for key in ("text", "cards", "pending", "error", "model", "effort"):
-            if key in changes and changes[key] is not None:
-                target[key] = changes[key]
-        self._wj(self._require_dir(slug) / CHAT_JSON, {"turns": turns})
-        return target
 
     @_one_at_a_time
     def link_run(self, slug: str, run_id: str, *, link: bool = True) -> dict:
@@ -1122,18 +1178,35 @@ class Store:
         meta["linkedRuns"] = linked
         return self.save_meta(slug, meta)
 
-    def _run_metadata(self, runs_dir):
+    def _run_files(self, runs_dir):
         runs_root = Path(runs_dir).expanduser() if runs_dir else (self.orc_dir / "runs")
-        if runs_root.is_dir():
-            for entry in runs_root.iterdir():
-                if entry.is_symlink() or not entry.is_dir():
+        if not runs_root.is_dir():
+            return
+        with os.scandir(runs_root) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    yield entry.name, os.path.join(entry.path, "meta.json")
+
+    def _run_metadata(self, runs_dir):
+        for name, path in self._run_files(runs_dir):
+            mpath = Path(path)
+            meta = _read_json(mpath)
+            if isinstance(meta, dict):
+                yield meta.get("runId") or name, meta, mpath
+
+    def run_summaries(self, runs_dir):
+        """Read-only rows for the vault list and board, with the run's update time."""
+        for name, path in self._run_files(runs_dir):
+            # One check rejects symlinks and catches replacements even when
+            # the new file has the same size and modification time.
+            try:
+                st = os.lstat(path)
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                mpath = entry / "meta.json"
-                rmeta = _read_json(mpath)
-                if not isinstance(rmeta, dict):
-                    continue
-                rid = rmeta.get("runId") or entry.name
-                yield rid, rmeta, mpath
+                meta = _run_summary(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+            except (OSError, ValueError):
+                continue
+            yield meta.get("runId") or name, meta, st.st_mtime
 
     @staticmethod
     def _counts(buckets):
@@ -1149,6 +1222,8 @@ class Store:
         by_id = {}
         available = []
         for rid, rmeta, mpath in self._run_metadata(runs_dir):
+            if rmeta.get("route") == CHAT_ROUTE:
+                continue
             is_linked = rid in explicit or rmeta.get("campaign") == slug
             bucket, label = _classify_run(rmeta)
             try:
@@ -1221,30 +1296,24 @@ class Store:
         # Only the open project needs individual rows and link candidates.
         states = {}
         assigned = {}
-        waiting = set()
-        homes = {}
-        for rid, run, _ in self._run_metadata(runs_dir):
+        waiting, working = set(), set()
+        for rid, run, _ in self.run_summaries(runs_dir):
+            if run.get("route") == CHAT_ROUTE:
+                continue
             states[rid] = _classify_run(run)[0]
-            if run.get("status") == "awaiting-gate":
-                waiting.add(rid)
-            homes[rid] = str(run.get("mainRepoPath") or run.get("repoPath") or "")
+            if run.get("status") in ("awaiting-gate", "running"):
+                (waiting if run["status"] == "awaiting-gate" else working).add(rid)
             slug = run.get("campaign")
             if isinstance(slug, str):
                 assigned.setdefault(slug, set()).add(rid)
         rows = []
         for slug in slugs:
-            meta = self.load_meta(slug)
+            try:
+                meta = self.load_meta(slug)
+            except CampaignError:
+                # One record that cannot be read hides itself, not the rest.
+                continue
             linked = assigned.get(slug, set()).union(meta.get("linkedRuns") or [])
-            if not meta.get("repos"):
-                # A record made before features sat under a project goes under
-                # the projects its runs belong to.
-                found = list(dict.fromkeys(homes[rid] for rid in sorted(linked) if homes.get(rid)))
-                if found:
-                    with self.lock:
-                        meta = self.load_meta(slug)
-                        meta["repos"] = found
-                        meta["repoLabels"] = {repo: _repo_label(repo) for repo in found}
-                        _write_json(self._require_dir(slug) / CAMPAIGN_JSON, features.stored(meta, now_iso()))
             counts = self._counts(states.get(rid, "other") for rid in linked)
             auto_state = self.read_automations(slug)
             ready_drafts = sum(1 for d in auto_state["drafts"] if d.get("status") == "ready")
@@ -1261,6 +1330,7 @@ class Store:
                 **meta,
                 "runCounts": counts,
                 "needsYou": len(linked & waiting),
+                "working": len(linked & working),
                 "readyDrafts": ready_drafts,
                 "automationsCount": sum(1 for i in auto_state["items"] if i.get("enabled", True)),
                 "progressPercent": pct,
@@ -1285,7 +1355,7 @@ class Store:
                           "working": not waiting and _classify_run(run)[0] == "running"})
         return facts
 
-    def detail(self, slug: str, runs_dir: Path | str | None = None, *, chat_state: dict | None = None) -> dict:
+    def detail(self, slug: str, runs_dir: Path | str | None = None) -> dict:
         meta = self.load_meta(slug)
         context_text = self.read_context(slug)
         decisions_text = self.read_decisions_text(slug)
@@ -1332,7 +1402,6 @@ class Store:
             "runs": runs,
             "availableRuns": available,
             "chat": self.read_chat(slug),
-            "chatState": chat_state or {"running": False, "activity": ""},
         }
 
     def campaign_for_run(self, run_id: str, meta: dict | None = None) -> dict | None:

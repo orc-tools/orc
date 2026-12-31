@@ -78,8 +78,9 @@ def fmt_state(run):
         flags.append("queued#%s" % (mq.get("position") or "?") + ("!" if mq.get("conflictsWithMain") else ""))
     if run.get("paused"):
         flags.append("paused")
-    if (run.get("shipWhenDone") or {}).get("enabled"):
-        flags.append("ship-when-done")
+    auto = run.get("shipWhenDone") or {}
+    if auto.get("enabled"):
+        flags.append("ship-when-done:blocked" if auto.get("blocked") else "ship-when-done")
     extra = (" [" + ",".join(flags) + "]") if flags else ""
     return "%s/%s%s" % (phase, status, extra)
 
@@ -168,6 +169,14 @@ def cmd_show(args):
     print("%s — %s" % (reply["runId"], reply.get("title") or ""))
     print("  project: %s  branch: %s  state: %s" % (
         reply.get("project") or "-", reply.get("branch") or "-", fmt_state(reply)))
+    auto = reply.get("shipWhenDone") or {}
+    if reply.get("continuedFrom") and reply.get("atShip"):
+        print("  Ship when done: blocked (linked continuations require manual Ship)")
+    elif auto.get("enabled"):
+        state = "blocked; check the run's Ship details" if auto.get("blocked") else "on"
+        print("  Ship when done: %s (%s)" % (state, auto.get("action") or reply.get("shipAction") or "project action"))
+    if reply.get("machine"):
+        print("  Read-only here. Use Ship on the owning computer.")
     cand = reply.get("mergeCandidate") or {}
     if cand:
         if cand.get("eligible"):

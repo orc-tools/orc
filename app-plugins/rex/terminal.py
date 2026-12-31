@@ -470,10 +470,14 @@ class RexProvider:
         if command:
             def send(text):
                 control.block("write", session_id, block, {"data": text})
+
+            def shell_pid():
+                try:
+                    return (control.block("process", session_id, block).get("child") or {}).get("pid")
+                except rex_api.RexError:
+                    return None
             try:
-                if not command.startswith(run_terminal.PASTE_START):
-                    send(command + ("\r" if enter else ""))
-                elif not run_terminal.paste_in_tab(lambda: self.read_pane(block, 5), send, command):
+                if not run_terminal.send_to_tab(shell_pid, lambda: self.read_pane(block, 5), send, command, enter):
                     raise run_terminal.PasteRefused("the shell does not hold a paste", window, block)
             except (rex_api.RexError, RexProviderError) as error:
                 raise RexCommandUnconfirmed(str(error), window, block) from error

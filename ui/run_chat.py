@@ -953,11 +953,11 @@ class Reader:
                         last_skipped = line
                     continue
             elif self.harness == "codex" and not self.codex_legacy and CODEX_RESPONSE_ITEM.match(line):
-                # Modern rollouts repeat the item events. Only tool images
-                # and the last timestamp matter. An image needs a third
+                # Modern rollouts repeat the item events except for hook
+                # context, tool images and timestamps. An image needs a third
                 # object besides the record and its payload. Extra braces
                 # in tool output just send us through the normal decoder.
-                if self.text_only:
+                if self.text_only and b'"hooks.additional_context"' not in line:
                     continue
                 payload_start = line.find(b"{", 1)
                 if pending_response is None and line.find(b"{", payload_start + 1) < 0:
@@ -1605,6 +1605,27 @@ class Reader:
         # Codex 0.150) only have the raw calls, announced by legacy
         # user_message events, so those are read only after one of them.
         if kind == "response_item":
+            if payload.get("type") == "message" and payload.get("role") == "developer":
+                # Codex records PostToolUse context here, without a UserMessage
+                # event. Never turn a mention in ordinary prompt text into a note.
+                metadata = payload.get("internal_chat_message_metadata_passthrough")
+                kinds = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+                parts = payload.get("content")
+                if not isinstance(kinds, list) or not isinstance(parts, list):
+                    return
+                for index, (source, part) in enumerate(zip(kinds, parts)):
+                    text = part.get("text") if isinstance(part, dict) else None
+                    if (source != "hooks.additional_context" or not isinstance(text, str)
+                            or not text.startswith(run_notes.CODEX_NOTES)):
+                        continue
+                    try:
+                        notes = json.loads(text[len(run_notes.CODEX_NOTES):])
+                    except ValueError:
+                        continue
+                    for number, message in enumerate(notes if isinstance(notes, list) else []):
+                        uid = "cx:%s:%d:%d" % (payload.get("id") or at, index, number)
+                        if note := self._note_item(uid, at, message, steer=True):
+                            self._add(note)
             if not self.waterfall_only and payload.get("type") in ("custom_tool_call_output", "function_call_output") \
                     and not self.text_only:
                 images = self._record_images(record)

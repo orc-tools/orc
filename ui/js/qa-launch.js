@@ -51,7 +51,6 @@ export function qaTabAvailable(run) {
 
 // Reading a guide never judges a step or finishes a live QA session. Keep
 // the bookmark local, and retire it when the author rewrites the steps.
-export const GUIDE_DONE = '@done'; // Step IDs cannot contain @.
 export function guidePosition(id, steps, position) {
   const key = 'orc-qa-tab:' + id;
   const version = steps.map(s => s.hash).join(':');
@@ -62,11 +61,26 @@ export function guidePosition(id, steps, position) {
   } catch {}
 }
 
+// What the run's QA tab shows, kept through a reload of this window: the saved
+// 'guide', the live 'steps' or one of the tools. Empty is the first screen,
+// which asks how to QA the run.
+export function qaTabView(id, view) {
+  const key = 'orc-qa-tab-view:' + id;
+  try {
+    if (view === undefined) return sessionStorage.getItem(key) || '';
+    if (view) sessionStorage.setItem(key, view);
+    else sessionStorage.removeItem(key);
+  } catch {}
+  return view || '';
+}
+
 export function walkthroughKey(run) {
   const { meta } = run;
   if (!qaTabAvailable(run) || !(hasReachedShip(meta) || qaAvailable(run)
       || (meta.status === 'awaiting-gate' && meta.phase === 'ship-review'))) return null;
-  return JSON.stringify((run.files || []).filter(qaSource).map(({ path, size, mtime }) => [path, size, mtime]));
+  // A commit can date a picture without changing the saved files.
+  return JSON.stringify([meta.phase, meta.status, meta.shotsStale,
+    (run.files || []).filter(qaSource).map(({ path, size, mtime }) => [path, size, mtime])]);
 }
 
 export const extraPictures = ({ steps, pictures }) => pictures.filter(p => !steps.some(s => s.shots?.includes(p.label)));
@@ -219,14 +233,14 @@ export function reserveQaWindow() {
 }
 
 // `step` is the QA step to open at, and `tool` (browser, terminal, mcp or api)
-// the tab to open beside the steps.
-export function openQaWindow(runId, reserved = null, step = null, tool = null) {
-  const at = { ...(step && { step }), ...(tool && { tool }) };
+// the tab to open beside the steps, at the app's `path` in the browser.
+export function openQaWindow(runId, reserved = null, step = null, tool = null, path = null) {
+  const at = { ...(step && { step }), ...(tool && { tool }), ...(path && { page: path }) };
   const page = `/qa/${encodeURIComponent(runId)}` + (step || tool ? '?' + new URLSearchParams(at) : '');
   if (reserved) return reserved.location.replace(page);
   const host = qaHost();
   if (host) {
-    return host.open(runId, { step, ...(tool && { tool }) });
+    return host.open(runId, { step, ...(tool && { tool }), ...(path && { page: path }) });
   }
   const bridge = nativeQa();
   if (bridge) {

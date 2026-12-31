@@ -75,9 +75,9 @@ function openRunId() {
 // when one of them is answered elsewhere, and comes back for a new one.
 const closes = ({ key, run, review }) => (review?.comments
   ? review.id.slice('open:'.length).split(',').map(id => `review:${run.id}:open:${id}`) : [key]);
-// Marks a build looked at on Ready to ship, so its pop-up does not come back.
-export const markSeen = run => {
-  const keys = gateOf(run).flatMap(closes);
+// Only dismiss pop-ups for the decisions actually shown on Waiting on you.
+export const markSeen = prompts => {
+  const keys = prompts.flatMap(closes);
   if (keys.some(key => !closed?.has(key))) remember(keys);
 };
 const isClosed = prompt => closes(prompt).every(key => closed.has(key));
@@ -146,6 +146,7 @@ function alertedAsks() {
     const waits = ready && offer.waitsAt === next.head;
     if (waits) Object.assign(entry, { listed: true, next: { ...next, asks: offer.asks } });
     if (closed.has(key) || mergedHere(next.url) || slackPostFor(next.url, meta.slackReviewPosts)
+      || (waits && !offer.asks?.length)
       || (ready && !waits && (entry.listed || offer.readAt > next.at))) {
       alerted.delete(key);
       saveAsks();
@@ -171,8 +172,8 @@ function takeAlert(event) {
 // The ones to show: what people said first, then a run's round, then what it
 // stopped for, then what is next, each until it is dealt with. Fixes wait
 // behind comments, since one push then sends both.
-function stillOpen(run) {
-  const open = prompts => prompts.filter(prompt => !isClosed(prompt));
+// Closing a pop-up silences it, but leaves the decision on Waiting on you.
+export function promptsFor(run, open = prompts => prompts) {
   const comments = open(commentsOf(run));
   const round = comments.length && prPushPending(run.meta || {}) ? [] : open(roundOf(run));
   if (comments.length || round.length) return [...comments, ...round];
@@ -230,16 +231,20 @@ function commentsBox(review) {
   return box;
 }
 
+export function reviewTitle(review) {
+  const did = review.count > 1 ? `left ${review.count} comments` : review.kind === 'changes' ? 'requested changes' : `left a ${review.bot ? 'review' : 'comment'}`;
+  return `${review.who} ${did} on ${prName(review.number)}`;
+}
+
 function reviewPopup(shown) {
   const { review } = shown;
   const pr = prName(review.number);
   if (review.comments) shown.said ??= commentsBox(review);
-  const did = review.count > 1 ? `left ${review.count} comments` : review.kind === 'changes' ? 'requested changes' : `left a ${review.bot ? 'review' : 'comment'}`;
   const fixAll = PR_ADDRESS_CHOICES.find(choice => choice.value === PR_ADDRESS_FIX_ALL);
   const ask = PR_ADDRESS_CHOICES.find(choice => choice !== fixAll);
   const answer = choice => ({ label: choice.label, busy: 'Starting…', send: () => answerReview(shown.run, shown.review, choice, 'Pop-up'),
     done: () => toast(choice === fixAll ? `Orc is fixing the review on ${pr}` : `Orc is planning the answers on ${pr}`, { tone: 'success' }) });
-  return { title: `${review.who} ${did} on ${pr}`, content: shown.said,
+  return { title: reviewTitle(review), content: shown.said,
     actions: [answer(fixAll), answer(ask)] };
 }
 
@@ -276,16 +281,21 @@ function askPopup(shown) {
   shown.message ??= slackMessageBox(next);
   const [only, ...others] = next.asks;
   const place = word => ask => `${asksWith(ask)}${word} #${ask.channel}`;
+  const detail = only.githubLabel
+    ? ['Posts as you and labels the PR on GitHub:', ...next.asks.map(ask => ({
+      tone: 'review-route', text: `${asksWith(ask)}#${ask.channel} · ${ask.githubLabel}`,
+    }))]
+    : others.length ? `Posts as you: ${next.asks.map(place('in')).join(' or ')}.` : `Posts ${place('to')(only)} as you.`;
   return { title: `${run.id ? pr : pullRequestKey(next.url).split('/').pop()} passed Zerohands`, tone: 'success', content: shown.message,
     ...(quote ? { description: quote } : run.id ? {} : { description: pullRequestKey(next.url).split('#')[0] }),
-    detail: others.length ? `Posts as you: ${next.asks.map(place('in')).join(' or ')}.` : `Posts ${place('to')(only)} as you.`,
+    detail,
     actions: [
-      ...next.asks.map(ask => ({ label: ask.label, sends: `${ask.channel} ${ask.message}`, busy: 'Posting…',
+      ...next.asks.map(ask => ({ label: ask.label, sends: `${ask.channel} ${ask.message} ${ask.githubLabel || ''}`, busy: 'Posting…',
         send: async () => {
           const words = slackMarkdown(shown.message);
           if (!words) return { error: 'Write a message to post.' };
           trackUsage('chat.slack-ask-post', 'Pop-up › Post review ask to Slack');
-          return postReviewAsk(next.url, ask.channel, askMessage(ask, words));
+          return postReviewAsk(next.url, ask.channel, words, ask, next.head);
         },
         done: () => toast(`Asked for review of ${pr} in #${ask.channel}`, { tone: 'success' }) })),
       seePr(next),
@@ -456,7 +466,8 @@ function sync() {
     remember(quiet.flatMap(closes));
   }
   // An alert's ask is the newest news. Its run finds the same one a little later.
-  const waiting = on ? [...alertedAsks(), ...runs.flatMap(stillOpen)] : [];
+  const open = prompts => prompts.filter(prompt => !isClosed(prompt));
+  const waiting = on ? [...alertedAsks(), ...runs.flatMap(run => promptsFor(run, open))] : [];
   forgetGates(new Set(waiting.map(prompt => prompt.slot)));
   const now = Date.now();
   const wanted = new Map();
@@ -465,8 +476,8 @@ function sync() {
   for (const prompt of waiting.reverse()) {
     if (isSettledByHand(prompt.run.id) || attentionDeferred(prompt.run.meta)) continue;
     const at = dueAt(prompt, now);
-    // Ready to ship lists these itself. The ones not looked at come back after it.
-    if (prompt.gate === 'ship' && openRunId() === 'ready') continue;
+    // The page lists these itself. An alert may have no run on it yet.
+    if (openRunId() === 'ready' && !alerted.has(prompt.key)) continue;
     if (at > now) next = Math.min(next, at);
     else if (prompt.run.id !== openRunId() || alerted.has(prompt.key)) {
       if (readyToShow(prompt)) wanted.set(prompt.key, prompt);

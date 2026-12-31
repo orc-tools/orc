@@ -1,9 +1,8 @@
 // Chat and Pull request share the same completion bar.
-import { esc } from './core.js';
 import { settleWithScene } from './filters.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 import { loadStyles } from './lazy-css.js';
-import { GUIDE_DONE, guidePosition, QA_KEY, readWalkthroughSummary, walkthroughKey, walkthroughSlides } from './qa-launch.js';
+import { readWalkthroughSummary, slidePicture, walkthroughKey, walkthroughSlides } from './qa-launch.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { prBodyPaths } from './pr-panel-state.js';
 import { readEvidence } from './ship-offer.js';
@@ -124,15 +123,13 @@ export function syncChatOutcome(view, busy, repaint, steps, details, deploy) {
   const pictures = view.resultPictures = loadResult(view.resultPictures, tour && JSON.stringify([gate, tour]),
     signal => readWalkthroughSummary(run.id, signal), repaint, same ? view.resultPictures?.value : null);
   view.resultGate = gate;
-  const slides = pictures?.value ? walkthroughSlides(pictures.value) : [];
-  const card = slides.length ? pictureCard(view, pictures.value, repaint) : null;
+  const hasPictures = pictures?.value && walkthroughSlides(pictures.value).some(slidePicture);
+  const card = hasPictures ? pictureCard(view, pictures.value, repaint) : null;
   if (!card) dropPictures(view);
   // The pictures say what changed, so they stand in for the description's
   // summary. It waits for them, unless they are slow to come back.
   const waiting = pictures && !pictures.value && !pictures.failed;
-  renderResult(host, line, {
-    summary: card || waiting ? '' : evidence?.value?.summary, card,
-    guide: pictures?.value && guideHtml(run.id, pictures.value) });
+  renderResult(host, line, card || waiting ? '' : evidence?.value?.summary, card);
   return !host.hidden;
 }
 
@@ -172,24 +169,8 @@ export function dropPictures(view) {
   view.resultCard = null;
 }
 
-function guideHtml(id, { steps = [], pictures = [] }) {
-  if (!steps.length && !pictures.length) return '';
-  const at = guidePosition(id, steps);
-  const index = steps.findIndex(step => step.id && step.id === at);
-  const done = at === GUIDE_DONE;
-  const label = !steps.length ? 'Review screenshots'
-    : done ? 'Review again' : index >= 0 ? 'Resume walkthrough' : 'Walk me through it';
-  const count = index >= 0 ? `Step ${index + 1} of ${steps.length}` : steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'}` : '';
-  const reviewed = steps.filter(s => s.result?.verdict).length;
-  const feedback = steps.filter(s => s.result?.verdict === 'fail' || s.result?.note);
-  return `${done || feedback.length ? `<div class="guide-report"><strong>${done ? 'Walkthrough complete' : 'Your QA notes'}</strong>
-      <span>${reviewed} of ${steps.length} tested by you</span>
-      ${feedback.map(s => `<p>${s.result.verdict === 'fail' ? '<strong>Failed · </strong>' : ''}${esc(s.title)}${s.result.note ? `: ${esc(s.result.note)}` : ''}</p>`).join('')}</div>` : ''}
-    <a class="walkthrough-start" href="#${encodeURIComponent(id)}/${QA_KEY}">${label}</a> <span class="guide-count">${count}</span>`;
-}
-
-function renderResult(host, line, { summary, card, guide }) {
-  if (!summary && !card && !guide) {
+function renderResult(host, line, summary, card) {
+  if (!summary && !card) {
     if (!host.hidden) { host.hidden = true; host.replaceChildren(); }
     return;
   }
@@ -210,16 +191,6 @@ function renderResult(host, line, { summary, card, guide }) {
     if (paragraph.textContent !== summary) paragraph.textContent = summary;
   }
   if (card && card.node.parentElement !== host) status.after(card.node);
-  let launch = host.querySelector(':scope > .chat-guide');
-  if (!guide) launch?.remove();
-  else {
-    if (!launch) {
-      launch = document.createElement('div');
-      launch.className = 'chat-guide';
-      host.append(launch);
-    }
-    if (launch._html !== guide) launch.innerHTML = launch._html = guide;
-  }
 }
 
 // The card goes on from the picture and mode full screen was left in.

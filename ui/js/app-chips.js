@@ -1,11 +1,11 @@
 // The run header's Servers chip: one chip for the apps a run's worktree
 // serves (rails, or a project's saved Live dev server) and its MCP server,
 // with a dot for each saying whether it is up. Pressing it opens a menu to
-// open each app, start one that is stopped, open the MCP inspector, or read
+// open each app, start or stop an app, open the MCP inspector, or read
 // the run's server logs. The MCP server follows the first app, which serves
 // the run's MCP.
 import { refresh } from './panel-navigation.js';
-import { announce, esc, externalAppHref, isDone } from './core.js';
+import { announce, esc, toast, externalAppHref, isDone } from './core.js';
 import { hasOpenPullRequest } from './run-presentation.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { requestWorktreeApp, worktreeAppHealth } from './control.js';
@@ -17,31 +17,32 @@ const ICON = 'width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="cur
 const OPEN_APP_MARK = `<svg ${ICON}><path d="M7 17 17 7M8 7h9v9"/></svg>`;
 const PLUG_MARK = `<svg ${ICON}><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>`;
 const PLAY_MARK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>';
+const STOP_MARK = `<svg ${ICON}><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>`;
 const LOGS_MARK = `<svg ${ICON}><path d="M4 6h16M4 12h10M4 18h13"/></svg>`;
 const CHEVRON = '<svg class="servers-chip-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const STARTING_ACTIONS = new Set(['start', 'restart', 'recreate']);
 const STATE_WORDS = { online: 'Online', offline: 'Offline', starting: 'Starting…' };
 
-// Runs whose Start was pressed, until the server answers: by then the run's
-// worktree.operation says it is starting.
-const startPressed = new Set();
+const pending = new Map();
 
-// BEGIN TESTABLE: app chip states
-// Each app as { label, state: 'offline'|'starting'|'online', href, play, why }.
-// Only the first app gets play: Start starts the run's own worktree app.
-export function appChipStates(meta, { pressed = false } = {}) {
+export function appChipStates(meta) {
   const wt = meta?.worktree || {};
   const servers = Array.isArray(meta?.appServers) ? meta.appServers : [];
   if (!wt.enabled || !servers.length) return [];
-  const operation = wt.operation || {};
+  const operation = pending.get(meta.runId) || wt.operation || {};
   const busy = ['requested', 'running'].includes(operation.state);
-  const starting = pressed || (busy && STARTING_ACTIONS.has(operation.action));
+  const starting = busy && STARTING_ACTIONS.has(operation.action);
   const failed = operation.state === 'failed' && STARTING_ACTIONS.has(operation.action) && operation.error;
   return servers.map((server, index) => {
     const running = server.running ?? worktreeAppHealth(wt) === 'up';
     const href = running ? externalAppHref(server.url || wt.url, meta.runId) : '';
     const label = server.label || 'app';
-    if (href) return { label, state: 'online', href, play: false, why: '' };
+    if (running) {
+      const target = operation.serverId ? server.id === operation.serverId : index === 0;
+      const why = target && operation.action === 'stop' && operation.state === 'failed'
+        ? `Stop failed: ${operation.error || 'Try again.'}` : '';
+      return { label, state: 'online', href, stop: !busy, serverId: server.id, why };
+    }
     if (starting && index === 0) return { label, state: 'starting', href: '', play: false, why: '' };
     const why = server.problem || (index === 0 && failed ? `Start failed: ${operation.error}` : '');
     return { label, state: 'offline', href: '', play: index === 0 && !busy, why };
@@ -55,7 +56,6 @@ export function serversChipState(chips) {
   if (chips.some(chip => chip.state === 'starting')) return 'starting';
   return chips.every(chip => chip.state === 'online') ? 'online' : 'offline';
 }
-// END TESTABLE: app chip states
 
 // Each server's dot: the apps, then MCP, which follows the first app.
 function dotsHtml(chips, mcp) {
@@ -81,11 +81,12 @@ const latest = new Map();
 // still run its servers, so a run keeps the chip until its PR merges or closes.
 export function appChipsHtml(run) {
   const meta = run?.meta || {};
-  if (meta.status === 'cancelled' || (isDone(meta) && !hasOpenPullRequest(meta))) return [];
-  const chips = appChipStates({ ...meta, runId: run.id }, { pressed: startPressed.has(run.id) });
+  const finished = meta.status === 'cancelled' || (isDone(meta) && !hasOpenPullRequest(meta));
+  const chips = appChipStates({ ...meta, runId: run.id });
   const mcp = mcpTabAvailable(run);
-  if (!chips.length && !mcp) {
+  if (finished || (!chips.length && !mcp)) {
     latest.delete(run.id);
+    if (menuRun === run.id) closeMenu();
     return [];
   }
   latest.set(run.id, { chips, mcp });
@@ -104,25 +105,35 @@ let menuAnchor = null;
 // so the click that follows must not open it again.
 let pressedOpenChip = null;
 
+function menuStatus(state) {
+  if (!state) return { dot: '', word: '' };
+  const dot = state === 'starting' ? '<span class="status-spinner" aria-hidden="true"></span>'
+    : `<span class="app-dot" data-app-state="${state}" aria-hidden="true"></span>`;
+  const word = state === 'online' ? '' : `<span class="servers-menu-state" data-app-state="${state}">${STATE_WORDS[state]}</span>`;
+  return { dot, word };
+}
+
 function menuRows(runId, { chips, mcp }) {
   const rows = chips.map(chip => {
-    const word = `<span class="servers-menu-state" data-app-state="${chip.state}">${STATE_WORDS[chip.state]}</span>`;
-    const dot = chip.state === 'starting' ? '<span class="status-spinner" aria-hidden="true"></span>'
-      : `<span class="app-dot" data-app-state="${chip.state}" aria-hidden="true"></span>`;
-    if (chip.state === 'online') {
-      return `<a role="menuitem" tabindex="-1" href="${esc(chip.href)}" target="_blank" rel="noopener">${dot}<span class="servers-menu-label">Open ${esc(chip.label)}</span>${word}${OPEN_APP_MARK}</a>`;
+    const { dot, word } = menuStatus(chip.state);
+    const label = esc(chip.label);
+    const title = chip.why ? ` title="${esc(chip.why)}"` : '';
+    if (chip.href || chip.stop) {
+      const name = `${dot}<span class="servers-menu-label">${label}</span>`;
+      const open = chip.href ? `<a role="menuitem" tabindex="-1" aria-label="Open ${label}" href="${esc(chip.href)}" target="_blank" rel="noopener">${name}${OPEN_APP_MARK}</a>` : '';
+      const stop = chip.stop ? `<button type="button" role="menuitem" tabindex="-1" aria-label="Stop ${label}" title="Stop ${label}${chip.why ? ` — ${esc(chip.why)}` : ''}" data-app-stop="${esc(runId)}" data-server-id="${esc(chip.serverId || '')}">${open ? '' : name}${STOP_MARK}</button>` : '';
+      return `<div role="none" class="servers-menu-app">${open}${stop}</div>`;
     }
     if (chip.play) {
-      return `<button type="button" role="menuitem" tabindex="-1" data-app-start="${esc(runId)}"${chip.why ? ` title="${esc(chip.why)}"` : ''}>${dot}<span class="servers-menu-label">Start ${esc(chip.label)}</span>${word}${PLAY_MARK}</button>`;
+      return `<button type="button" role="menuitem" tabindex="-1" data-app-start="${esc(runId)}"${title}>${dot}<span class="servers-menu-label">Start ${label}</span>${word}${PLAY_MARK}</button>`;
     }
-    return `<button type="button" role="menuitem" tabindex="-1" aria-disabled="true"${chip.why ? ` title="${esc(chip.why)}"` : ''}>${dot}<span class="servers-menu-label">${esc(chip.label)}</span>${word}</button>`;
+    return `<button type="button" role="menuitem" tabindex="-1" aria-disabled="true"${title}>${dot}<span class="servers-menu-label">${label}</span>${word}</button>`;
   });
   if (mcp) {
     const follows = chips[0]?.state;
-    const dot = !follows ? '' : follows === 'starting' ? '<span class="status-spinner" aria-hidden="true"></span>'
-      : `<span class="app-dot" data-app-state="${follows}" aria-hidden="true"></span>`;
+    const { dot, word } = menuStatus(follows);
     const title = follows === 'offline' ? ` title="MCP is offline until ${esc(chips[0].label)} starts"` : '';
-    rows.push(`<a role="menuitem" tabindex="-1" href="#${encodeURIComponent(runId)}/${encodeURIComponent(MCP_KEY)}"${title}>${dot}<span class="servers-menu-label">MCP inspector</span>${follows ? `<span class="servers-menu-state" data-app-state="${follows}">${STATE_WORDS[follows]}</span>` : ''}${PLUG_MARK}</a>`);
+    rows.push(`<a role="menuitem" tabindex="-1" href="#${encodeURIComponent(runId)}/${encodeURIComponent(MCP_KEY)}"${title}>${dot}<span class="servers-menu-label">MCP inspector</span>${word}${PLUG_MARK}</a>`);
   }
   rows.push('<div role="separator"></div>');
   rows.push(`<a role="menuitem" tabindex="-1" href="${esc(runLogsHref(runId))}">${LOGS_MARK}<span class="servers-menu-label">View server logs</span></a>`);
@@ -146,9 +157,9 @@ function ensureMenu() {
       event.preventDefault();
       return;
     }
-    const start = item.dataset.appStart;
-    closeMenu({ refocus: !!start });
-    if (start) await startApp(start);
+    const { appStart, appStop, serverId } = item.dataset;
+    closeMenu({ refocus: !!(appStart || appStop) });
+    if (appStart || appStop) await changeApp(appStart || appStop, appStop ? 'stop' : 'start', serverId || undefined);
   });
   return menu;
 }
@@ -189,11 +200,15 @@ function redrawMenu() {
   if (!data) return closeMenu();
   const html = menuRows(menuRun, data);
   if (menu.dataset.html === html) return;
-  const focused = [...menu.querySelectorAll('[role="menuitem"]')].indexOf(document.activeElement);
+  const focused = menu.contains(document.activeElement) ? document.activeElement : null;
   menu.innerHTML = html;
   menu.dataset.html = html;
-  const items = menu.querySelectorAll('[role="menuitem"]');
-  if (focused >= 0) items[Math.min(focused, items.length - 1)]?.focus();
+  if (focused) {
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    const same = items.find(item => item.outerHTML === focused.outerHTML);
+    if (!same) return closeMenu({ refocus: true });
+    same.focus();
+  }
   const chip = chipFor(menuRun);
   if (chip && chip !== menuAnchor) {
     menuAnchor = chip;
@@ -201,14 +216,18 @@ function redrawMenu() {
   }
 }
 
-async function startApp(id) {
-  startPressed.add(id);
-  announce('Starting the app…');
-  await refresh({ force: true });
-  const result = await requestWorktreeApp(id, 'start');
-  startPressed.delete(id);
-  if (!result.ok) announce(result.error);
-  await refresh({ force: true });
+async function changeApp(id, action, serverId) {
+  if (pending.has(id)) return;
+  pending.set(id, { action, serverId, state: 'requested' });
+  announce(action === 'stop' ? 'Stopping the app…' : 'Starting the app…');
+  try {
+    await refresh({ force: true });
+    const result = await requestWorktreeApp(id, action, serverId);
+    if (!result.ok) toast(result.error);
+  } finally {
+    pending.delete(id);
+    await refresh({ force: true });
+  }
 }
 
 // Registered before the menu's own outside-press listener, so it sees the

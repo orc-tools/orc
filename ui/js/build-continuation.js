@@ -45,19 +45,21 @@ export function previewContinuation(runId, title) {
   picker.disabled = false;
   cancel.textContent = 'Cancel';
   cancel.onclick = () => dialog.close();
+  let paused = false;
+  const resumeHint = 'Paused here. To keep working on this machine, choose Resume run in the run menu.';
   dialog.addEventListener('close', () => {
     generation++;
     const row = [...document.querySelectorAll('#list .run')].find(item => item.dataset.id === runId);
     row?.querySelector('.run-link')?.focus({ preventScroll: true });
   }, { once: true });
 
-  async function load() {
+  async function load(pauseTurn = null) {
     const current = ++generation;
     preview.hidden = true;
     submit.disabled = true;
-    submit.textContent = 'Continue build';
+    submit.textContent = pauseTurn === null ? 'Move build' : 'Pausing…';
     status.removeAttribute('data-error');
-    status.textContent = 'Checking the project, base commit and local changes…';
+    status.textContent = pauseTurn === null ? 'Checking the project and destination…' : 'Waiting for the agent to stop…';
     // The select rebuilds its options in a mutation observer.
     await Promise.resolve();
     if (current !== generation) return;
@@ -65,12 +67,36 @@ export function previewContinuation(runId, title) {
     const computer = choices.find(item => item.id === target);
     try {
       if (!computer) throw new Error('Choose a linked computer and retry.');
+      if (pauseTurn !== null) {
+        picker.disabled = true;
+        cancel.textContent = 'Close';
+        try {
+          await postLinked('continue/pause', { runId, target, turn: pauseTurn }, computer.name);
+          paused = true;
+        } finally {
+          if (current === generation) picker.disabled = false;
+          refresh({ force: true });
+        }
+        if (current !== generation) return;
+        status.textContent = 'Run paused. Checking local changes…';
+      }
       const data = await postLinked('continue/preview', { runId, target }, computer.name);
       if (current !== generation || target !== picker.value) return;
+      paused = data.paused;
+      if (data.pauseTurn != null) {
+        status.textContent = 'Pause the agent to review its latest changes. Nothing moves until you confirm. If you cancel after pausing, the run stays paused here.';
+        submit.textContent = 'Pause and preview';
+        submit.disabled = false;
+        submit.onclick = () => {
+          if (!submit.disabled && current === generation && target === picker.value) load(data.pauseTurn);
+        };
+        return;
+      }
       preview.innerHTML = previewHtml(data);
       preview.hidden = false;
-      status.textContent = '';
-      submit.textContent = data.name.length > 18 ? 'Continue build' : 'Continue on ' + data.name;
+      status.textContent = paused ? resumeHint : '';
+      cancel.textContent = 'Cancel';
+      submit.textContent = data.name.length > 18 ? 'Move build' : 'Move to ' + data.name;
       submit.disabled = false;
       submit.onclick = async () => {
         if (submit.disabled || current !== generation || target !== picker.value) return;
@@ -91,14 +117,14 @@ export function previewContinuation(runId, title) {
       };
     } catch (error) {
       if (current !== generation) return;
-      status.textContent = error.message;
+      status.textContent = paused ? `${error.message} ${resumeHint}` : error.message;
       status.setAttribute('data-error', '');
       submit.textContent = 'Retry preview';
       submit.disabled = false;
-      submit.onclick = load;
+      submit.onclick = () => load();
     }
   }
-  picker.onchange = load;
+  picker.onchange = () => load();
   dialog.show();
   load();
 }

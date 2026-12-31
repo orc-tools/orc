@@ -38,6 +38,7 @@ function doesWhat({does = 'result', ...row}, data) {
     automation: () => row.automation ? `runs ${data.rules.find(rule => rule.id === row.automation)?.title || 'an automation'}` : 'choose an automation',
     on: () => count ? `turns on ${count} automation${count > 1 ? 's' : ''} until ${row.until || DAY.to}` : 'choose what it turns on',
     header: () => row.channel ? `sets the header of #${row.channel}` : 'choose a channel',
+    terminal: () => row.command?.trim() ? `types ${row.command.trim()} into a terminal` : 'add its command',
     later: () => `reminds me ${lower(WAITS[row.wait || '1h'])}`,
   }[does]?.();
   return said || lower(DOES[does]);
@@ -69,6 +70,8 @@ function part(rule, data, state, index, i, row, known, lost) {
     compose: () => line('text', 'What the prompt says', 'What the prompt says') + pick('Project', at + '.project', projects(data, 'The project I’m in'), its.project),
     link: () => line('url', 'Link', 'https://'),
     copy: () => line('text', 'What it copies', 'What it copies'),
+    terminal: () => words(at + '.command', its.command, [], 'Command', [], 'npm run dev')
+      + '<small>It opens in the run or project you’re looking at. The command waits there until you press Enter.</small>',
     automation: () => pick('Automation', at + '.automation', {'': 'Choose an automation', ...Object.fromEntries(data.rules
       .filter(other => other.id !== rule.id && startable(other)).map(other => [other.id, other.title]))}, its.automation),
     on: () => `<fieldset class="run-events"><legend>Turns on</legend>${data.rules.filter(other => other.id !== rule.id && turnsOn(other)).map(other =>

@@ -3,6 +3,7 @@ import { createAccess } from './qa-access.js';
 import { reproductionView } from './qa-reproduction.js';
 import { createApiClient } from './qa-api-tab.js';
 import { autoQa } from './qa-director.js';
+import { createLive } from './qa-live.js';
 import { ORC_WORDS, orcResult, stepOutcome, testerButton, testerWords, testing, tried } from './qa-tester.js';
 import { createToolTabs } from './qa-tool-tabs.js';
 import { capturePage as captureImage, copyPageImage } from './qa-browser-capture.js';
@@ -15,14 +16,22 @@ import { capturePage as captureImage, copyPageImage } from './qa-browser-capture
 // so polling never loses a draft or the page the tester is on.
 
 import { compactSetupNotice, createServerSetup, openServerSetup, queueAgentDevServerSetup } from './qa-dev-server.js';
+import { watchOverBrowser } from './over-browser.js';
+import './zoom-badge.js';
 import { mountGreg } from './qa-greg.js';
 import { createInspector } from './qa-inspector.js';
 import { buttonsFor, loadPageScripts, qaBrowserPlugins, qaWindowPlugins } from './qa-plugins.js';
 import { createQaFixTerminal, getQaTerminal, resetQaTerminal } from './qa-terminal.js';
 import { installTextStageLinks } from './text-stage.js';
+import { localPreviews, openSamePage } from './qa-same-page.js';
 import { createQaSwitcher } from './qa-switcher.js';
+import { QA_TOOL_KINDS } from './qa-tools.js';
 import { onDownload, showDownloadToast } from './download-notice.js';
 import { fileManagerName, showInFileManagerLabel } from './platform.js';
+import { QA_ROOM_MEDIA } from './layout-media.js';
+
+// What covers the page, or needs all of it, so Orc.app's browser is put away.
+const COVERS = 'dialog[open], orc-dialog[open], #lightbox.open, #pair-viewer:not([hidden]), #assets-video-modal:not([hidden]), #feedback-point .fp-box:not([hidden])';
 
 export function mountQaWindow({
   runId,
@@ -35,6 +44,8 @@ export function mountQaWindow({
   backLabel = 'Back to run',
   initialStep = null,
   initialTool = null,
+  initialPage = null,
+  initialRail = null,
   beside = null,
   onBack = null,
   onClose = null,
@@ -42,6 +53,7 @@ export function mountQaWindow({
   onSwap = null,
   onStateChange = null,
   onTitleChange = null,
+  onStepsInList = null,
 } = {}) {
   const ac = new AbortController();
   const { signal } = ac;
@@ -51,6 +63,11 @@ export function mountQaWindow({
   let statusOpen = false;
   const isActive = () => active && !disposed;
   const inGuide = () => root.parentElement?.hasAttribute('data-in-guide');
+  // In a wide QA tab the session has one row of controls and no header of its
+  // own, and its steps sit in the run list's place. A bug's comparison keeps
+  // its own layout.
+  const roomy = matchMedia(QA_ROOM_MEDIA);
+  const oneRow = () => Boolean(inGuide() && roomy.matches && !state.missing && !state.data?.reproduction);
   const railId = rail.id || `qa-rail-${runId}`;
   if (!rail.id) rail.id = railId;
   // Orc.app tells this window when a video it asked for lands in Downloads.
@@ -67,6 +84,7 @@ export function mountQaWindow({
   const stacked = matchMedia('(max-width: 899px)');
   let choosingStep = false;
   let commandPreview = null;
+  roomy.addEventListener('change', () => { if (isActive()) render(); }, { signal });
   stacked.addEventListener('change', () => {
     choosingStep = false;
     render();
@@ -189,27 +207,28 @@ export function mountQaWindow({
   // The tool the QA page asked for, opened once the session has its data. It
   // leaves the address, or a reload would open it again.
   let requestedTool = initialTool || search.get('tool') || jump?.tool || null;
-  // A recording ID is not a checklist step. A retained tab may have a poll
-  // in flight for its old recording when Changes sends another request.
-  let requestedPair;
-  function requestPair() {
-    if (requestedTool !== 'takeover') return;
-    requestedPair = { id: requestedStep, after: seq };
-    requestedTool = requestedStep = null;
-  }
-  requestPair();
+  // The page of the app that tool opens at. Anyone can write the address, so it
+  // has to stay on the app.
+  let requestedPage = null;
+  const requestPage = path => {
+    requestedPage = null;
+    try { if (path?.startsWith('/') && new URL(path, 'http://app').origin === 'http://app') requestedPage = path; } catch { /* not a path */ }
+  };
+  requestPage(initialPage || search.get('page') || jump?.page);
+  // A step or a tool opened from the run's QA tab goes back to that tab.
+  const fromTab = search.has('step') || search.has('tool');
   if (search.has('tool')) {
     const kept = new URLSearchParams(search);
     kept.delete('tool');
+    kept.delete('page');
     history.replaceState(history.state, '', location.pathname + (kept.size ? `?${kept}` : ''));
   }
   window.addEventListener('storage', event => {
     if (!isActive() || event.key !== jumpKey || !event.newValue) return;
     const next = nativeJump();
-    if (next?.tool) requestedTool = next.tool;
+    if (next?.tool) { requestedTool = next.tool; requestPage(next.page); }
     if (next?.step) requestedStep = next.step;
     if (next) {
-      requestPair();
       lastJson = null;
       load();
     }
@@ -261,12 +280,6 @@ export function mountQaWindow({
       if (mine < applied) return;
       applied = mine;
       apply(data);
-      if (requestedPair && mine > requestedPair.after && isActive() && data.reproduction
-          && !data.reproduction.preparing && !data.reproduction.comparing) {
-        const { id } = requestedPair;
-        requestedPair = null;
-        renderReproduction.launch(id);
-      }
     } catch (error) {
       if (mine < applied) return;
       applied = mine;
@@ -291,14 +304,12 @@ export function mountQaWindow({
     const fast = !data || data.writing || typing() || anyRunning() || testing(data.tester)
       || data.app?.state === 'starting' || data.main?.state === 'starting' || data.linked?.state === 'starting'
       || (data.linkedApps || []).some(app => app.state === 'starting');
-    const reproducing = data?.reproduction?.preparing || data?.reproduction?.comparing;
-    pollTimer = setTimeout(load, reproducing ? 500 : data?.access?.busy ? 750 : fast ? 2000 : 10000);
+    pollTimer = setTimeout(load, data?.access?.busy ? 750 : fast ? 2000 : 10000);
   }
 
   async function qaPost(body) {
     const response = await fetch(`/runs/${encodeURIComponent(runId)}/qa`, {
       method: 'POST',
-      keepalive: body.action === 'takeover' && body.op === 'close',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
@@ -306,7 +317,7 @@ export function mountQaWindow({
     try { payload = await response.json(); } catch {}
     if (!response.ok) {
       // The steps changed under the window: show what they say now.
-      if ((response.status === 409 || response.status === 404) && body.op !== 'close') load();
+      if (response.status === 409 || response.status === 404) load();
       throw new Error(payload?.error || `That did not work (HTTP ${response.status}).`);
     }
     return payload;
@@ -316,7 +327,6 @@ export function mountQaWindow({
   // server refuses one whose step was rewritten since: Run only ever starts the
   // command you read.
   async function act(body, where) {
-    if (where === 'reproduction' && body.action === 'finish') requestedPair = null;
     if (body.step && body.action !== 'stop') body = { ...body, hash: stepById(body.step)?.hash };
     state.busy.add(where);
     delete state.errors[where];
@@ -429,6 +439,7 @@ export function mountQaWindow({
     startLinked(data);
     pickCurrent();
     access.sync(before?.access);
+    followTest();
     render();
   }
 
@@ -1309,7 +1320,7 @@ export function mountQaWindow({
   const backHash = () => {
     const from = search.get('from') || '';
     if (/^qa(\/|$)/.test(from)) return from;
-    return isTemporary() ? '' : encodeURIComponent(runId) + (search.get('step') ? '/__qa__' : '');
+    return isTemporary() ? '' : encodeURIComponent(runId) + (fromTab ? '/__qa__' : '');
   };
   const backHtml = () => (inPlace() ? `<a class="qa-icon-btn qa-home-btn" href="/#${escapeHtml(backHash())}" aria-label="Back to Orc" title="Back to Orc">${BACK_ICON}</a>` : '');
 
@@ -1378,6 +1389,7 @@ export function mountQaWindow({
     const title = compact ? `<button type="button" data-act="toggle-steps" aria-controls="${railId}-list" aria-expanded="${choosingStep}"${editingListNote() ? ' disabled' : ''}>${heading}${CHEVRON_DOWN}</button>` : heading;
     const progressHtml = `<div class="qa-steps-head"><div class="qa-progress"><h2>${title}</h2><span${byOrc ? ' role="status"' : ''}>${escapeHtml(count)}</span></div>
         ${embedded && !current ? switcher.foldButton() : ''}
+        ${testing(data.tester) && tabs.active.id !== 'live-test' ? '<button type="button" class="qa-link" data-act="watch-test">Watch</button>' : ''}
         ${director.progress(current, testButton(data))}
         ${total ? `<span class="qa-bar" role="progressbar" aria-label="Steps checked" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${checked}" aria-valuetext="${results}, ${total - checked} left">
           <i style="width:${100 * passed / total}%"></i><i class="qa-bar-failed" style="width:${100 * failed / total}%"></i></span>` : ''}</div>
@@ -1460,6 +1472,7 @@ export function mountQaWindow({
     if (act_ === 'retest') return retest(step);
     if (act_ === 'send-failures') return sendFailures();
     if (act_ === 'test' || act_ === 'stop-test') return act({ action: act_ }, 'test');
+    if (act_ === 'watch-test') return watchTest();
     if (act_ === 'create-run') return createRun();
     if (act_ === 'session-note') return openNote(sessionNotes());
     if (act_ === 'attach') return rail.querySelector('[data-picture]').click();
@@ -1596,8 +1609,9 @@ export function mountQaWindow({
       <button type="button" class="qa-nav" data-act="forward" aria-label="Forward" title="Forward">${BACK_CHEVRON}</button>
       <button type="button" class="qa-nav" data-act="reload" aria-label="Reload" title="Reload"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6m6 0a8 8 0 1 0-1 5"/></svg></button>
       <button type="button" class="qa-btn qa-return-step" data-act="step-page" aria-label="Go to current step" title="Go to current step">${RETURN_ICON}<span class="qa-wide-label">Go to current step</span></button>
-      <label class="qa-url mono"><span class="qa-host"></span><input class="qa-path" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
-      <button type="button" class="qa-btn" data-act="test-as" aria-haspopup="dialog" hidden>Test as</button>
+      <label class="qa-url mono" for="${railId}-address"><span class="qa-host"></span><input class="qa-path" id="${railId}-address" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <span class="same-page-toggle" title="Open this page on another branch" hidden>${CHEVRON_DOWN}</span></label>
+      <button type="button" class="qa-btn qa-glyph" data-act="test-as" aria-label="Test as another user" aria-haspopup="dialog" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.7"/><path d="M3 20c0-3.7 2.8-6 6.5-6 1.5 0 2.8.4 3.9 1M14 18.5h7m-3-3 3 3-3 3"/></svg></button>
       <span class="qa-plugin-buttons"></span>
       <span class="qa-capture"><button type="button" class="qa-btn qa-glyph" data-act="screenshot" aria-label="Capture screenshot" title="Capture screenshot"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6.5h4l1.7-2.8h6.6L17 6.5h4v13H3z"/><circle cx="12" cy="13" r="3.7"/></svg></button><span class="qa-capture-notice" role="status" data-qa-cutout hidden></span></span>
       <button type="button" class="qa-btn qa-glyph" data-act="devtools" aria-label="Open developer tools" title="Developer tools: console, network and elements, in their own window" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 10l3 2.5L7 15M12.5 15h4"/></svg></button>
@@ -1611,6 +1625,7 @@ export function mountQaWindow({
   const viewport = pageView.querySelector('#qa-browser-viewport');
   const pageEmpty = pageView.querySelector('.qa-page-empty');
   const addressInput = pageView.querySelector('input.qa-path');
+  const previewToggle = pageView.querySelector('.same-page-toggle');
   const pluginButtons = pageView.querySelector('.qa-plugin-buttons');
   let frame = null;
 
@@ -1838,6 +1853,18 @@ export function mountQaWindow({
     const { host, path } = toolbarAddress(step);
     pageView.querySelector('.qa-host').textContent = host;
     if (document.activeElement !== addressInput) addressInput.value = path;
+    const previews = Boolean(localPreviews() && state.data.app?.state === 'running' && state.data.app.url && host);
+    if (previewToggle.hidden === previews) {
+      previewToggle.hidden = !previews;
+      if (previews) {
+        addressInput.setAttribute('role', 'combobox');
+        addressInput.setAttribute('aria-autocomplete', 'list');
+        addressInput.setAttribute('aria-expanded', 'false');
+      } else {
+        addressInput.blur();
+        for (const attr of ['role', 'aria-autocomplete', 'aria-expanded']) addressInput.removeAttribute(attr);
+      }
+    }
     addressInput.placeholder = host || path ? '' : 'Enter a web address';
     const empty = Boolean(pageEmptyState(step));
     addressInput.disabled = false;
@@ -1870,6 +1897,7 @@ export function mountQaWindow({
     const testAs = pageView.querySelector('[data-act="test-as"]');
     testAs.hidden = !state.data.access?.profiles?.length;
     testAs.disabled = empty || !shown || access.busy() || !sameApp(shown, appAddress());
+    testAs.title = !empty && access.busy() ? 'Test as another user, once Orc finishes checking access' : 'Test as another user';
     updatePluginButtons(native && !empty && shown ? buttonsFor(qaPlugins, shown) : []);
     inspector.sync({ available: !empty && Boolean(shown) && !pageView.hidden });
     pageView.querySelector('.qa-url').setAttribute('aria-busy', String(Boolean(native && state.nativeState?.loading)));
@@ -2007,11 +2035,30 @@ export function mountQaWindow({
 
   // The address bar: click to edit the whole address, host included; Enter goes
   // there, Esc puts back the current address.
+  previewToggle.onmousedown = event => event.preventDefault();
+  previewToggle.onclick = event => {
+    event.preventDefault();
+    if (document.activeElement === addressInput) addressInput.blur();
+    else addressInput.focus();
+  };
+  // WebKit would move the caret after focus selects the address. Keep the
+  // selection for paste on the first click and let the next place the caret.
+  addressInput.addEventListener('mousedown', event => {
+    if (event.button !== 0 || document.activeElement === addressInput) return;
+    event.preventDefault();
+    addressInput.focus();
+  });
   addressInput.addEventListener('focus', () => {
     addressInput.closest('.qa-url').classList.add('editing');
     const step = paneStep();
     if (step) addressInput.value = editableAddress(step);
     addressInput.select();
+    if (step && !previewToggle.hidden) {
+      const shown = shownPage(step) || state.data.app.url;
+      const { host, origin } = new URL(shown);
+      openSamePage({ input: addressInput, pane, tabs, runId, shown, host, origin,
+        appOrigin: new URL(state.data.app.url).origin, updateCutouts: () => greg?.syncCutouts() });
+    }
   });
   addressInput.addEventListener('blur', () => {
     addressInput.closest('.qa-url').classList.remove('editing');
@@ -2218,11 +2265,17 @@ export function mountQaWindow({
     }
   });
 
+  const appButton = document.createElement('button');
+  appButton.type = 'button';
+  appButton.className = 'qa-app-button';
+  appButton.dataset.act = 'shell-status';
+  appButton.setAttribute('aria-haspopup', 'true');
+  appButton.setAttribute('aria-expanded', 'false');
   const tabs = createToolTabs({
-    pane, peek, runId, data: () => state.data, updateCutouts: () => greg?.syncCutouts(), isActive,
+    pane, peek, oneRow, appButton, runId, data: () => state.data, updateCutouts: () => greg?.syncCutouts(), isActive,
     onSelect(tab, previous) {
+      addressInput.blur();
       if (state.data?.reproduction) {
-        if (previous.id === 'comparison') requestedPair = null;
         previous.leave?.();
         tabs.place(null);
         return;
@@ -2242,9 +2295,6 @@ export function mountQaWindow({
       if (!pageView.hidden) inspector.enterTab();
     },
     onClose(tab) {
-      if (tab.id === 'comparison' && state.data?.reproduction?.paired && tabs.active === tabs.qa) {
-        (rail.querySelector(`[data-copy="${tab.returnTo}"]`) || rail.querySelector('[data-copy="compare"]'))?.focus();
-      }
       if (tab.kind !== 'Browser') return;
       tab.browser?.frame?.remove();
       visited.delete(tab.id);
@@ -2310,8 +2360,7 @@ export function mountQaWindow({
   // stays while they look at another tab.
   let apiStep = null;
 
-  const TOOL_KINDS = ['Browser', 'Terminal', 'MCP', 'API'];
-  const toolKind = tool => TOOL_KINDS.find(kind => kind.toLowerCase() === tool);
+  const toolKind = tool => QA_TOOL_KINDS.find(kind => kind.toLowerCase() === tool);
   pane.addEventListener('click', event => {
     const kind = event.target.closest?.('[data-open-tool]')?.dataset.openTool;
     if (kind) tabs.open(kind);
@@ -2330,10 +2379,35 @@ export function mountQaWindow({
     tabs.open(kind, { focus: false });
   }
 
+  // Test it for me shows itself as it happens, in a tab that opens with each
+  // test and closes with it. One the person closed stays closed until Watch.
+  let liveTest = null;
+  let followed = false;
+  function watchTest(options) {
+    if (!liveTest) {
+      const mine = liveTest = createLive({ runId, announce, changed: load });
+      mine.close = () => {
+        mine.dispose();
+        if (liveTest === mine) liveTest = null;
+      };
+    }
+    tabs.openCustom({ id: 'live-test', label: 'Live test', element: liveTest.element, dispose: liveTest.close, ...options });
+  }
+  function followTest() {
+    const now = testing(state.data.tester);
+    if (now === followed) return;
+    followed = now;
+    if (now) return watchTest({ takeFocus: false, selectTab: !state.editing && !pane.contains(document.activeElement) });
+    if (liveTest) tabs.close('live-test', { focus: liveTest.element.contains(document.activeElement) });
+  }
+  const syncLiveTest = () => liveTest?.sync(isActive() && tabs.active.id === 'live-test' && document.visibilityState === 'visible', state.data?.tester);
+
   function openRequestedTool() {
     const kind = toolKind(requestedTool);
-    requestedTool = null;
-    if (kind) tabs.reveal(kind);
+    const path = requestedPage;
+    requestedTool = requestedPage = null;
+    if (kind === 'Browser' && path) tabs.open(kind, { path });
+    else if (kind) tabs.reveal(kind);
   }
 
   function renderPane() {
@@ -2352,7 +2426,7 @@ export function mountQaWindow({
       otherView.innerHTML = state.missing
         ? '<div class="qa-pane-empty"><p>This run is not on this computer.</p></div>'
         : noSteps
-          ? `<div class="qa-pane-empty"><p class="qa-empty-text">Open a tab to start testing.</p><div class="qa-empty-tools">${TOOL_KINDS.map(kind => `<button type="button" class="qa-btn" data-open-tool="${kind}">${kind}</button>`).join('')}</div></div>`
+          ? `<div class="qa-pane-empty"><p class="qa-empty-text">Open a tab to start testing.</p><div class="qa-empty-tools">${QA_TOOL_KINDS.map(kind => `<button type="button" class="qa-btn" data-open-tool="${kind}">${kind}</button>`).join('')}</div></div>`
           : `<div class="qa-pane-empty"><p>${state.data?.writing ? 'Writing your QA steps…' : state.data ? 'Pick a step to start.' : ''}</p></div>`;
       if (state.data && !state.missing) {
         const toolbar = document.createElement('div');
@@ -2420,8 +2494,7 @@ export function mountQaWindow({
     const step = paneStep();
     const visible = Boolean(
       step && step.kind === 'page' && !pageView.hidden && !viewport.hidden
-      && !root.querySelector('.qa-setup-dialog[open], .qa-test-as[open], .qa-confirm-dialog[open]')
-      && !document.querySelector('dialog.text-stage[open], dialog.qa-pick[open], orc-dialog[open]')
+      && !document.querySelector(COVERS)
       && document.visibilityState === 'visible'
     );
     let message = { action: 'viewport', visible: false };
@@ -2494,11 +2567,16 @@ export function mountQaWindow({
   const viewportResizeObserver = window.ResizeObserver ? new ResizeObserver(() => { if (isActive()) syncViewport(); }) : null;
   viewportResizeObserver?.observe(viewport);
   viewportResizeObserver?.observe(rail);
-  window.addEventListener('resize', () => { if (isActive()) syncViewport(); }, { signal });
+  for (const type of ['resize', 'orc:feedback-note']) window.addEventListener(type, () => { if (isActive()) syncViewport(); }, { signal });
   window.addEventListener('scroll', () => { if (isActive()) syncViewport(); }, { capture: true, signal });
+  const covers = new MutationObserver(() => { if (isActive()) syncViewport(); });
+  covers.observe(document.body, { subtree: true, attributeFilter: ['open'] });
+  signal.addEventListener('abort', () => covers.disconnect());
+  watchOverBrowser(() => { if (isActive()) { syncViewport(); greg?.syncCutouts(); } }, { signal });
   document.addEventListener('visibilitychange', () => {
     if (!isActive()) return;
     syncViewport();
+    syncLiveTest();
     if (document.visibilityState === 'visible') load();
   }, { signal });
   window.addEventListener('pagehide', () => { lastViewport = null; post({ action: 'viewport', visible: false }); }, { signal });
@@ -2530,10 +2608,7 @@ export function mountQaWindow({
   };
 
   let renderReproduction, director;
-  function leaveReproduction() {
-    requestedPair = null;
-    renderReproduction?.leave();
-  }
+  const leaveReproduction = () => renderReproduction?.leave();
 
   function render() {
     root.dataset.state = state.missing ? 'missing' : state.data ? 'ready' : 'loading';
@@ -2541,19 +2616,13 @@ export function mountQaWindow({
     const nextTitle = run ? `QA · ${run.pr ? `${run.pr.repo}#${run.pr.number}` : run.title || run.id}` : 'QA · Orc';
     if (!embedded) document.title = nextTitle;
     else if (isActive() && onTitleChange) onTitleChange(nextTitle);
+    root.toggleAttribute('data-one-row', oneRow());
     if (embedded) renderShellHead();
     syncStepNote();
     notifyState();
     if (state.data?.reproduction) {
       renderReproduction ??= reproductionView({
         rail, pane, act, announce, esc: escapeHtml, markdown: inlineMarkdown, tag: QA_TAG, tabs, qaPost,
-        onSaved({ savedDemo, savedTest }) {
-          // A poll started before Save must not put the old actions back.
-          applied = ++seq;
-          lastJson = null;
-          state.data.reproduction = { ...state.data.reproduction, savedDemo, savedTest };
-          render();
-        },
       });
       renderReproduction(state.data.reproduction, state.errors.reproduction || state.loadError);
       return;
@@ -2572,7 +2641,13 @@ export function mountQaWindow({
     const focusKey = focused && rail.contains(focused) && !state.editing?.node.contains(focused)
       ? [focused.closest('[data-step]')?.dataset.step, focused.dataset.act, focused.closest('[data-access-id]')?.dataset.accessId] : null;
     // With no steps there is no QA step tab: the tester works in tool tabs.
-    tabs.hideQa(Boolean(state.data) && !state.data.writing && !steps().length);
+    const noSteps = Boolean(state.data) && !state.data.writing && !steps().length;
+    tabs.hideQa(noSteps);
+    // The run list keeps its place from a run that opens with no steps to show.
+    if (openingSteps && state.data) {
+      openingSteps = false;
+      if (oneRow() && noSteps && !state.data.findings) switcher.showRail(false);
+    }
     renderRail();
     switcher.place();
     director?.renderIntegration();
@@ -2583,7 +2658,7 @@ export function mountQaWindow({
     // Mounted after the pane's own views, so he comes after them in tab order.
     if (runId && state.data) {
       greg ??= mountGreg({
-        runId, root, pane, where: gregWhere, native: () => Boolean(nativeBridge()), post, announce, escapeHtml, inlineMarkdown,
+        runId, root, pane, where: gregWhere, native: () => Boolean(nativeBridge()), post, announce,
         perform: gregPerform, stepsChanged: load, isActive, embedded,
       });
       greg.sync();
@@ -2595,6 +2670,7 @@ export function mountQaWindow({
       if (selector.trim()) rail.querySelector(selector)?.focus({ preventScroll: true });
     }
     syncViewport();
+    syncLiveTest();
     for (const fn of qaWindowRenderHooks) {
       try { fn({ runId, root, rail, pane, tabs, data: state.data, step: currentStep() }); } catch {}
     }
@@ -2604,6 +2680,7 @@ export function mountQaWindow({
 
   const switcher = createQaSwitcher({
     root, pane, runId, escapeHtml, post, openRun, native: () => Boolean(nativeBridge()),
+    savesFold: () => !oneRow(),
     onLayout: () => { syncToolbarPeek(); syncViewport(); greg?.syncCutouts(); },
     onSwap, isActive, embedded, railId,
   });
@@ -2611,6 +2688,9 @@ export function mountQaWindow({
     title: state.data.run?.title, project: state.data.run?.project, url: state.data.app?.url || null,
     steps: steps().length || null, fresh: isFresh(),
   } : null));
+
+  let openingSteps = initialRail === 'shown';
+  if (initialRail) switcher.showRail(openingSteps);
 
   if (runId) {
     for (const plugin of qaWindowPlugins()) {
@@ -2668,6 +2748,7 @@ export function mountQaWindow({
     const label = step ? `Step ${step.number} of ${total}` : 'QA steps';
     const title = step?.title || state.data?.run?.title || '';
     peek.hidden = !folded;
+    if (isActive()) onStepsInList?.(oneRow() && !folded);
     peek.setAttribute('aria-expanded', String(!folded));
     peek.setAttribute('aria-label', title ? `Show steps, ${label.toLowerCase()}: ${title}` : 'Show steps');
     peek.querySelector('.qa-peek-count').textContent = label;
@@ -2675,10 +2756,14 @@ export function mountQaWindow({
   }
 
   let statusPop = null;
+  // The app's state is a button in the header, or in the one row of controls.
+  const statusButton = () => (oneRow() ? appButton : head?.querySelector('[data-act="shell-status"]'));
+  const statusHtml = data => `<div class="qa-statuses">${appRows(data)}${testedWithRow(data.testedWith)}${linkedRow(data)}</div>
+    ${oneRow() ? '<div class="qa-shell-status-foot"><button type="button" class="qa-btn" data-act="shell-close">Close QA session</button></div>' : ''}`;
   function closeStatusPopover() {
     statusOpen = false;
     if (statusPop) { statusPop.remove(); statusPop = null; }
-    head?.querySelector('[data-act="shell-status"]')?.setAttribute('aria-expanded', 'false');
+    statusButton()?.setAttribute('aria-expanded', 'false');
     syncViewport();
     greg?.syncCutouts();
   }
@@ -2687,20 +2772,21 @@ export function mountQaWindow({
     if (!head || !state.data) return;
     if (statusOpen) return closeStatusPopover();
     statusOpen = true;
-    const trigger = head.querySelector('[data-act="shell-status"]');
+    const trigger = statusButton();
     trigger?.setAttribute('aria-expanded', 'true');
     statusPop = document.createElement('div');
     statusPop.className = 'qa-shell-status-pop';
     statusPop.dataset.qaCutout = '';
     statusPop.setAttribute('role', 'region');
     statusPop.setAttribute('aria-label', 'App status');
-    statusPop.innerHTML = `<div class="qa-statuses">${appRows(state.data)}${testedWithRow(state.data.testedWith)}${linkedRow(state.data)}</div>`;
+    statusPop.innerHTML = statusHtml(state.data);
     root.append(statusPop);
     if (trigger) {
       const r = trigger.getBoundingClientRect();
       const rootR = root.getBoundingClientRect();
       statusPop.style.top = `${Math.max(8, r.bottom - rootR.top + 6)}px`;
-      statusPop.style.right = `${Math.max(8, rootR.right - r.right)}px`;
+      if (oneRow()) statusPop.style.left = `${Math.max(8, Math.min(r.left - rootR.left, rootR.width - statusPop.offsetWidth - 8))}px`;
+      else statusPop.style.right = `${Math.max(8, rootR.right - r.right)}px`;
     }
     syncViewport();
     greg?.syncCutouts();
@@ -2733,9 +2819,12 @@ export function mountQaWindow({
       <div class="qa-shell-context"><h1 class="qa-shell-title">${escapeHtml(title)}</h1>${prHtml}</div>
       <div class="qa-shell-tools">${reviewHtml}${statusHtml}${switchHtml}</div>
       <button type="button" class="qa-shell-dismiss" data-act="shell-close" aria-label="Close QA session" title="Close QA session">${CLOSE_X}</button>`;
-    if (statusPop && data) {
-      statusPop.innerHTML = `<div class="qa-statuses">${appRows(data)}${testedWithRow(data.testedWith)}${linkedRow(data)}</div>`;
+    appButton.hidden = !appStatus;
+    if (appStatus) {
+      appButton.title = appStatus.text;
+      appButton.innerHTML = `<span class="qa-dot ${appStatus.dot}"></span><span class="qa-app-text">${escapeHtml(appStatus.text)}</span>${CHEVRON_DOWN}`;
     }
+    if (statusPop && data) statusPop.innerHTML = statusHtml(data);
   }
 
   if (head) {
@@ -2748,6 +2837,13 @@ export function mountQaWindow({
       else if (what === 'shell-status') toggleStatusPopover();
       else if (what === 'open-run') openRun(control.dataset.hash);
     }, { signal });
+    appButton.addEventListener('click', toggleStatusPopover, { signal });
+    root.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !statusOpen || event.defaultPrevented) return;
+      event.preventDefault();
+      closeStatusPopover();
+      statusButton()?.focus();
+    }, { signal });
     document.addEventListener('click', event => {
       if (!isActive() || !statusOpen) return;
       if (statusPop && !statusPop.contains(event.target) && !event.target.closest?.('[data-act="shell-status"]')) {
@@ -2759,7 +2855,8 @@ export function mountQaWindow({
       const control = event.target.closest('[data-act]');
       if (!control) return;
       const what = control.dataset.act;
-      if (what === 'app') act({ action: 'app', target: control.dataset.target, do: control.dataset.do }, 'app:' + control.dataset.target);
+      if (what === 'shell-close') onClose?.();
+      else if (what === 'app') act({ action: 'app', target: control.dataset.target, do: control.dataset.do }, 'app:' + control.dataset.target);
       else if (what === 'linked') act({ action: 'linked', do: control.dataset.do }, 'linked');
       else if (what === 'link-open' || what === 'link-cancel') { state.linkPicking = what === 'link-open'; render(); }
       else if (what === 'open-qa') { if (onSwap) onSwap(control.dataset.run); else location.assign('/qa/' + encodeURIComponent(control.dataset.run)); }
@@ -2776,16 +2873,18 @@ export function mountQaWindow({
   }
 
   // `beside` left out keeps what the page sits beside; null takes it away.
-  function show({ step = null, tool = null, backLabel: nextBackLabel, beside: nextBeside } = {}) {
+  function show({ step = null, tool = null, page = null, rail: nextRail = null, backLabel: nextBackLabel, beside: nextBeside } = {}) {
     if (disposed) return;
     active = true;
     if (nextBeside !== undefined && (nextBeside || dock)) setBeside(nextBeside);
-    if (tool) requestedTool = tool;
+    if (tool) { requestedTool = tool; requestPage(page); }
+    if (nextRail) switcher.showRail(openingSteps = nextRail === 'shown');
+    // The steps come with their own tab, not the tool that was left open.
+    if (nextRail === 'shown') tabs.selectQa();
     if (typeof nextBackLabel === 'string' && nextBackLabel) backLabel = nextBackLabel;
     if (step) {
       requestedStep = step;
       lastJson = null;
-      requestPair();
       if (requestedStep && state.data && stepById(step)) pickCurrent();
     }
     lastViewport = null;
@@ -2796,8 +2895,10 @@ export function mountQaWindow({
 
   function hide() {
     if (disposed) return;
+    addressInput.blur();
     leaveReproduction();
     active = false;
+    syncLiveTest();
     closeStatusPopover();
     switcher.closeMenu();
     lastViewport = null;
@@ -2818,6 +2919,7 @@ export function mountQaWindow({
 
   function dispose() {
     if (disposed) return;
+    addressInput.blur();
     disposed = true;
     active = false;
     dock?.ac.abort();
@@ -2847,6 +2949,7 @@ export function mountQaWindow({
     selectStep,
     dispose,
     hasTemporaryWork,
+    hideSteps: () => switcher.showRail(false),
     summary: sessionSummary,
     setBackLabel(label) { backLabel = label; if (embedded) renderShellHead(); },
     syncViewport: () => { lastViewport = null; syncViewport(); },

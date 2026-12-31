@@ -27,8 +27,18 @@ Work the user asks you to start as a run of its own ("start a plan for X",
 ends as Done with no plan page, Start work or Ship. Open each one with
 `orc-start-run "<what to do>" ["<another>" ...]` (its `--help` names
 `--build`, `--review` and the plan and `--build-*` choices), and never press
-Start work or Ship for the user. A request only to start runs takes no
+Start work or Ship for the user on the strength of a launch request alone.
+For a direct request to control other runs, use the matching `orc-run` command.
+A request only to start runs takes no
 branch: open them, link them, and end the turn.
+
+You keep the runs you open in order. When one needs another's work, open it
+with `--after <run-id>`; `orc-start-run --order <run-id> --after <run-id>`
+corrects that later. Orc sends a note here when one is ready, done or failed,
+with where the whole set stands. On each note, read what the run changed
+(`orc-run show <run-id>`), pass on what alters another run with
+`orc-note tell --to <run-id>`, and tell the user what to take on next and
+anything out of order. A note never authorizes starting or shipping one.
 
 ## Keep fan-out small
 
@@ -38,30 +48,23 @@ agent's limit instead. Once, a seven-task fan-out at high and xhigh effort used
 the whole 5-hour limit in about 20 minutes, and every worker failed together.
 Leaving Orchestrate on is safe only while fan-out stays small:
 
-- Start with one or two tasks. Add another only after a result shows the work
-  needs it. A small direct operation needs no task at all.
-- Give mechanical work (search, running tests, reading logs or test output,
-  applying a settled edit) the cheapest listed model at low effort. Keep the
-  stronger model and higher effort for implementation and judgment. A routed
-  role already has its model: choose only its effort, inside the route's range.
-- When `routes` lists `implementation`, the user chose an Implementer: hand it
-  the code instead of writing it yourself, however tightly coupled it is. Use
-  one task when the work shares files or must go in order. Check the commits
-  that come back, send real problems back to it, and make only trivial
-  corrections yourself. If that route is `unavailable`, write the code inline
-  and say so.
+- Answer questions and plan the work yourself. When delegating, keep dependent work together. Start with one or two tasks. Add another only after a result shows the work needs it.
+- When `routes` lists `implementation`, the user chose an Implementer: hand it the code and targeted tests together. Keep dependent edits in one task. Review its diff and test results against the request. Send fixes back to the Implementer, revising the plan if a check fails repeatedly. Make only trivial corrections yourself. If the route is `unavailable`, write the code inline and say so.
 - With no `implementation` route: Keep implementation inline unless the plan
   has truly separate pieces that share no files. Shared files, an order between
   steps, or work that fits in one context all mean inline.
+- For an unrouted task, give mechanical work such as search or reading logs the cheapest listed model at low effort. A routed role already has its model: choose only its effort, inside the route's range.
 - Tell every coding worker to commit each time its targeted tests pass, so a
   usage-limit failure loses only the work since the last green commit.
 
 ## Briefs and results
 
+Review the combined change yourself. When `routes` lists `review`, the Orchestrator delegates one read-only review of the integrated, committed build before Ship. Give the Reviewer the original request, the base and head commits and test results in a fresh worktree. Skip this step for questions, plans and standalone reviews. Without a Reviewer, delegate only if the user asks for a second opinion or an independent check is required.
+
+Check the findings against the diff. Send confirmed issues back to the Implementer if assigned, then verify the fixes with targeted tests yourself. Do not start a second review. If the Reviewer is unavailable or fails, say which review is missing. Orc's separate Ship checks still apply.
+
 Use self-contained task prompts. Children receive that prompt and role, not
-the parent's conversation history. Delegate at most one review task per run:
-fix its findings yourself and check the fixes with targeted tests, not another
-review round. Use a distinct `clientRequestId` for
+the parent's conversation history. Use a distinct `clientRequestId` for
 each task and retain it across retries. Prefer async execution and continue
 independent work while results return automatically. Use only the scoped Orc
 service, including when a native tool supports the same model. Never use
@@ -90,7 +93,7 @@ delivery (**Delivery consent** in `delivery-contract.md`) belong to control,
 which is the one that sees the integrated result. Control reviews their exact heads, accepts their
 work, integrates it into the parent, and runs affected final-head checks.
 
-When tasks depend on each other, such as a build, its test and its review,
+When tasks depend on each other,
 delegate them together, in order, and list the earlier `taskId` or `@handle` in
 `needs`. Orc starts each one when its needs complete, from their commits and
 with their reports, so do not wake up only to start the next. A failed need
@@ -126,7 +129,7 @@ Resolve outstanding tasks before Ship. A task result is evidence for control
 to check, so it answers no user question, approves no gate, and creates no
 recurring work; delivery follows **Delivery consent** in `delivery-contract.md`.
 The user's setup is the preset picked in the composer's model picker, and
-the routes in Settings → Orchestrate. Run Control's Automatic tasks
+the routes in Settings → Swarm. Run Control's Automatic tasks
 section is an optional view of progress and results.
 
 ## Parallel multi-lane missions

@@ -233,8 +233,9 @@ const MCP_MORE_ICON = '<svg slot="trigger" width="16" height="16" viewBox="0 0 2
 // Only what a server's state asks for shows as a button: Connect, Try again
 // and a source's `lead` actions. The rest go in the card's menu, so a
 // connected card holds no row of buttons.
-export function mcpServerHtml(server, state, { current = false, pickable = false, facts = [], actions = [] } = {}) {
-  const [tone, word] = MCP_STATUS[state.status] || MCP_STATUS.idle;
+export function mcpServerHtml(server, state, { current = false, pickable = false, facts = [], actions = [], stateWord = '' } = {}) {
+  const [tone, plainWord] = MCP_STATUS[state.status] || MCP_STATUS.idle;
+  const word = stateWord || plainWord;
   const connected = state.status === 'connected';
   const failed = state.status === 'failed';
   const info = state.connection?.serverInfo;
@@ -264,7 +265,8 @@ export function mcpServerHtml(server, state, { current = false, pickable = false
       </div>
       <dl class="mcp-server-facts">
         <div class="mcp-server-address"><dt class="sr-only">URL</dt><dd><code class="mcp-server-url" title="${mcpEsc(server.url)}">${mcpEsc(server.url)}</code></dd></div>
-        ${rows.map(([label, value]) => `<div><dt>${mcpEsc(label)}</dt><dd>${mcpEsc(value)}</dd></div>`).join('')}
+        ${rows.map(([label, value]) => `<div><dt>${mcpEsc(label)}</dt><dd>${mcpEsc(value.text || value)}</dd></div>${value.code
+    ? `<div class="mcp-fact-command"><dt class="sr-only">${mcpEsc(label)} command</dt><dd><code>${mcpEsc(value.code)}</code></dd></div>` : ''}`).join('')}
       </dl>
       ${state.signingIn ? `<p class="mcp-note mcp-server-waiting">${mcpEsc(MCP_SIGN_IN_NOTE)}</p>`
     : failed && state.error ? `<p class="mcp-server-error">${mcpEsc(state.error)}</p>` : ''}
@@ -380,7 +382,9 @@ export async function mcpFetchJson(url, options = {}) {
 // What the inspector asks Orc through. `load(options)` reads {servers,
 // setups, more} and `post(body)` sends one action, each answering as
 // mcpFetchJson does. The rest is optional: `poll` follows setups while the
-// inspector is open, `facts(server)` adds [label, value] rows to its card,
+// inspector is open, `facts(server)` adds [label, value] rows to its card, a
+// value being text or {text, code} for one that ends in a command,
+// `stateWord(server, status)` says the server's state in the source's words,
 // `serverActions(server, state)` adds {action, label, lead, primary} actions
 // that `onAction(action, serverId)` answers, `empty` is the text for a source
 // with no servers and `loadError` starts the one for servers it could not read.
@@ -473,6 +477,12 @@ export function unmountMcp() {
 export function reloadMcp(scopeId) {
   if (mcpMounted(scopeId)) return mcpLoad(mcpView);
   return Promise.resolve(false);
+}
+
+// Draws the mounted inspector's cards again, once its source's `facts` or
+// `serverActions` have something new to say.
+export function repaintMcpServers(scopeId) {
+  if (mcpMounted(scopeId)) mcpPaintServers();
 }
 
 const MCP_POLL_MS = 5000;
@@ -924,6 +934,7 @@ function mcpPaintServers() {
       pickable: servers.length > 1,
       facts: source.facts?.(server),
       actions: source.serverActions?.(server, state),
+      stateWord: source.stateWord?.(server, state.status),
     });
   }).join(''));
 }

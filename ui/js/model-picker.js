@@ -193,6 +193,7 @@ class OrcModelPicker extends HTMLElement {
         .name > span:first-child { white-space: normal; overflow-wrap: anywhere; }
         .meta { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--muted-strong); font-size: 12px; white-space: nowrap; overflow: hidden; }
         .meta > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        li[data-preset] .meta { white-space: normal; overflow-wrap: anywhere; }
         .meta .mark { width: 12px; height: 12px; }
         .tag { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); font-size: 10.5px; font-weight: 600; line-height: 1.5; }
         .tag.new { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
@@ -828,24 +829,30 @@ class OrcModelPicker extends HTMLElement {
     return this.modelEntryFor(agent, model)?.[1] || model || agentLabel(agent);
   }
 
+  profileWorkers(entry) {
+    return [entry.reviewer?.name && `${entry.reviewer.name} reviews`,
+      entry.workers > 0 && `${entry.workers} ${entry.workers === 1 ? 'worker' : 'workers'}`].filter(Boolean).join(' · ');
+  }
+
   presetCaption(entry) {
     if (entry.caption) return entry.caption;
-    if (!entry.lead) return 'No Coordinator yet';
+    if (!entry.lead) return 'No Orchestrator yet';
     const leadName = this.modelNameFor(entry.lead.agent, entry.lead.model, entry.lead.name);
-    const code = entry.implementer
-      ? ` · ${this.modelNameFor(entry.implementer.agent, entry.implementer.model, entry.implementer.name)} writes code` : '';
+    const tasks = (entry.implementer
+      ? ` · ${this.modelNameFor(entry.implementer.agent, entry.implementer.model, entry.implementer.name)} writes code` : '')
+      + (entry.reviewer?.name ? ` · ${entry.reviewer.name} reviews` : '');
     if (entry.planner) {
       const plannerName = this.modelNameFor(entry.planner.agent, entry.planner.model, entry.planner.name);
       return entry.planner.agent === entry.lead.agent && entry.planner.model === entry.lead.model
-        ? `${plannerName} plans and coordinates${code}`
-        : `${plannerName} plans · ${leadName} coordinates${code}`;
+        ? `${plannerName} plans and coordinates${tasks}`
+        : `${plannerName} plans · ${leadName} coordinates${tasks}`;
     }
     const parts = [
       leadName,
       launchTakesEffort({ agent: entry.lead.agent, model: entry.lead.model }) && effortLabel(entry.lead.effort),
       fastLabel(launchFastChoice(entry.lead)),
     ].filter(Boolean);
-    return parts.length ? parts.join(' · ') + code : 'No Coordinator yet';
+    return parts.length ? parts.join(' · ') + tasks : 'No Orchestrator yet';
   }
 
   renderSummary() {
@@ -901,9 +908,7 @@ class OrcModelPicker extends HTMLElement {
       ...this.setupFlags().map(([about]) => about), setup.account && `Account ${setup.account}`].filter(Boolean) : [];
     const spokenFacts = facts.map(fact => `, ${fact.charAt(0).toLowerCase()}${fact.slice(1)}`).join('');
     const spokenSpeed = !setup && speed ? `, ${fastLabel(speed).toLowerCase()} mode` : '';
-    const profileWorkers = profileCaption && typeof preset.workers === 'number' && preset.workers > 0
-      ? `${preset.workers} ${preset.workers === 1 ? 'worker' : 'workers'}`
-      : '';
+    const profileWorkers = profileCaption ? this.profileWorkers(preset) : '';
     summary.setAttribute('aria-label', !agent ? 'Agent and model: none connected'
       : (evals
         ? `Judge agent and model: ${agentLabel(agent)}, ${label}`
@@ -1075,7 +1080,8 @@ class OrcModelPicker extends HTMLElement {
     let caption = this.presetCaption(entry);
     if (withLead) {
       caption = `Led by ${this.modelNameFor(entry.lead.agent, entry.lead.model, entry.lead.name)}`;
-      if (entry.workers > 0) caption += ` · ${entry.workers} ${entry.workers === 1 ? 'worker' : 'workers'}`;
+      const workers = this.profileWorkers(entry);
+      if (workers) caption += ` · ${workers}`;
     }
     return `${presetIconHtml(icon)}
       <span class="text">

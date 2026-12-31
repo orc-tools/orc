@@ -43,6 +43,27 @@ export function flipCardPreference(storageKey, field) {
   try { localStorage.setItem(storageKey, JSON.stringify(preference)); } catch {}
 }
 
+// A fold that slides open (.chat-pr-slide in chat.css): `data-open` sizes it,
+// `data-settled` lets what it holds spill out (a menu) once it has stopped
+// moving. slide() moves both in place, so only the person's own click
+// animates, never a repaint.
+export const slideAttrs = open => (open ? ' data-open data-settled' : '');
+
+const SLIDE_MS = 360;
+export function slide(fold, open) {
+  if (!fold) return;
+  fold.removeAttribute('data-settled');
+  fold.toggleAttribute('data-open', open);
+  if (!open) return;
+  // Settled once it has stopped moving; a person who asked for less motion
+  // has no transition to wait for, and a timer covers the missed event.
+  const settle = () => { if (fold.hasAttribute('data-open')) fold.setAttribute('data-settled', ''); };
+  const timer = setTimeout(settle, SLIDE_MS);
+  fold.addEventListener('transitionend', event => {
+    if (event.target === fold && event.propertyName === 'grid-template-rows') { clearTimeout(timer); settle(); }
+  }, { once: true });
+}
+
 // What differs between an open card's header and its folded row, so the copy's
 // header can ease from one to the other instead of keeping its open size and
 // jumping when the real card returns.

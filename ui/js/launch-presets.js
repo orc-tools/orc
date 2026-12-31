@@ -6,15 +6,16 @@
 // core never imports a package.
 //
 // A source is:
-//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, workers?, planner?, implementer?, design?, sleeping? }]
+//   list()        -> [{ id, name, caption, icon, lead, orchestrates?, workers?, planner?, implementer?, reviewer?, design?, sleeping? }]
 //                    icon: { image: '<data URL>' } | { agent: '<agent id>' } | null
 //                    lead: { agent, model, effort?, fast? } | null
 //                    orchestrates: boolean (defaults to true when omitted)
-//                    workers: number of routed worker roles, the Implementer aside (0 when none)
+//                    workers: routed roles besides the Implementer and Reviewer (0 when none)
 //                    planner: { agent, model, name }: the model a plan started
 //                    on the preset is written on, when its planner is on offer
 //                    implementer: { agent, model, name }: the model that
 //                    writes the code, when the lead does not and it is on offer
+//                    reviewer: { agent, model, name }: the independent Reviewer, when on offer
 //                    design: { agent, model, name, effort? }: the model a
 //                    Design run started on the preset uses first, when on offer
 //                    sleeping: boolean (true when hidden from the model picker

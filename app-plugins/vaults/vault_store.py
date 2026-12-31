@@ -63,6 +63,10 @@ OWN_BOX_CONTENT = re.compile(r"""\bcontent\s*=\s*["']?page\b""", re.I)
 OWN_BOX_READ = 64 * 1024
 # What the page's builder keeps for itself about how the page is built.
 BRIEF = "PAGE-BRIEF.md"
+# What a build the user asked for leaves when only a plugin of Orc's own can
+# do what they want. Orc moves it out of the folder as that build ends.
+PLUGIN_BRIEF = "PLUGIN-BRIEF.md"
+PLUGIN_BRIEF_MAX = 16 * 1024
 AUTOMATIONS = "automations.json"
 SETTINGS = "settings.json"
 # What the page itself remembers (a ticked box, a section left open): its
@@ -85,7 +89,7 @@ PROPOSAL_ID = re.compile(r"[a-f0-9]{32}\Z")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
 ENTRY_MARK = re.compile(r"<!-- vault entry [^>]*-->\n?")
 NOTE_SUFFIXES = (".md", ".txt")
-NAME_MAX = 60
+NAME_MAX = 80
 PURPOSE_MAX = 500
 SOUL_MAX_BYTES = 8 * 1024
 NOTE_MAX_BYTES = 256 * 1024
@@ -307,6 +311,8 @@ def note_path(value):
         raise invalid("SOUL.md is the vault's soul. Change it on the vault's page.")
     if len(parts) == 1 and parts[0].lower() == BRIEF.lower():
         raise invalid("PAGE-BRIEF.md is the page builder's own record of how the page is built, not a note.")
+    if len(parts) == 1 and parts[0].lower() == PLUGIN_BRIEF.lower():
+        raise invalid("PLUGIN-BRIEF.md is what the page builder asks a plugin for with, not a note.")
     if len(parts) > 1 and parts[0] == PAGE:
         raise invalid("page/ holds the vault's page, not its notes.")
     return "/".join(parts)
@@ -656,6 +662,21 @@ def automation_due(automation, now, meetings=()):
     return None
 
 
+def next_time(automation, now):
+    """When a timed automation next runs, or None for one that waits for a meeting."""
+    when = automation["when"]
+    if "every" in when:
+        since = _moment(automation.get("lastRun")) or _moment(automation.get("createdAt")) or now
+        return max(now, since + timedelta(minutes=when["every"]))
+    if "daily" in when:
+        for ahead in range(8):
+            day = now.astimezone().date() + timedelta(days=ahead)
+            at = datetime.combine(day, clock_time(int(when["daily"][:2]), int(when["daily"][3:]))).astimezone()
+            if at > now and DAYS[day.weekday()] in when.get("days", DAYS):
+                return at
+    return None
+
+
 class Store:
     """``offered`` returns ``[(plugin id, what its vault_templates() answered)]``."""
 
@@ -755,7 +776,7 @@ class Store:
                     if depth < DEPTH_MAX and not (not prefix and entry.name == PAGE):
                         walk(entry.path, prefix + entry.name + "/", depth + 1)
                 elif (entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(NOTE_SUFFIXES)
-                      and not (not prefix and entry.name.lower() in (SOUL.lower(), BRIEF.lower()))):
+                      and not (not prefix and entry.name.lower() in (SOUL.lower(), BRIEF.lower(), PLUGIN_BRIEF.lower()))):
                     stat = entry.stat(follow_symlinks=False)
                     found.append({"path": prefix + entry.name, "size": stat.st_size, "mtime": stat.st_mtime})
 
@@ -779,16 +800,23 @@ class Store:
                          key=lambda item: str(item.get("decidedAt") or ""), reverse=True)
         return pending, decided
 
-    def _summary(self, folder):
+    def _read_vault(self, folder):
+        """Read each input once so the counts and the contents agree."""
         meta = self._meta(folder)
-        soul, _mtime = self._soul(folder)
+        soul, mtime = self._soul(folder)
         notes = self._notes(folder)
-        pending, _decided = self._proposals(folder)
-        return {"slug": folder.name, "name": meta.get("name") or folder.name, "about": about(soul),
-                "notes": len(notes), "pending": len(pending), "path": str(folder),
-                "page": self._page(folder),
-                "automations": sum(1 for item in self._read_settings(folder.name)["automations"] if item["enabled"]),
-                "createdAt": meta.get("createdAt"), "updatedAt": meta.get("updatedAt")}
+        pending, decided = self._proposals(folder)
+        settings = self._read_settings(folder.name)
+        moment = datetime.now().astimezone()
+        automations = [item for item in settings["automations"] if item["enabled"]]
+        following = min(filter(None, (next_time(item, moment) for item in automations)), default=None)
+        vault = {"slug": folder.name, "name": meta.get("name") or folder.name, "about": about(soul),
+                 "notes": len(notes), "pending": len(pending), "path": str(folder),
+                 "page": self._page(folder),
+                 "automations": len(automations), "nextAt": following.isoformat(timespec="minutes") if following else None,
+                 "createdAt": meta.get("createdAt"), "updatedAt": meta.get("updatedAt")}
+        return {"vault": vault, "soul": {"text": soul, "mtime": mtime}, "notes": notes,
+                "proposals": pending, "decided": decided, "settings": settings}
 
     def list(self):
         """Every vault in the order the user put them, and any they have not
@@ -797,7 +825,7 @@ class Store:
         found = []
         for slug in self.slugs():
             with contextlib.suppress(VaultError):
-                found.append(self._summary(self.root / slug))
+                found.append(self._read_vault(self.root / slug)["vault"])
         found.sort(key=lambda item: (str(item.get("createdAt") or ""), item["slug"]))
         placed = {slug: index for index, slug in enumerate(self._order())}
         found.sort(key=lambda item: placed.get(item["slug"], len(placed)))
@@ -824,12 +852,7 @@ class Store:
         return self.list()
 
     def detail(self, slug):
-        folder = self._folder(slug)
-        soul, mtime = self._soul(folder)
-        pending, decided = self._proposals(folder)
-        return {"vault": self._summary(folder), "soul": {"text": soul, "mtime": mtime},
-                "notes": self._notes(folder), "proposals": pending, "decided": decided,
-                "settings": self.settings(slug), "snapshots": len(self._snapshots(slug))}
+        return {**self._read_vault(self._folder(slug)), "snapshots": len(self._snapshots(slug))}
 
     def note_exists(self, slug, path):
         """Whether ``slug`` has the note ``path``, without reading it."""
@@ -1381,17 +1404,48 @@ class Store:
                 path.unlink()
         return [item for item in waiting if isinstance(item, dict)] if isinstance(waiting, list) else []
 
+    # ---------- A plugin the page needs ----------
+
+    def take_plugin_brief(self, slug, keep=True):
+        """Keep the plugin a build asked for where no build can write, until
+        the vault's chat has it. True when there was one. Without ``keep``, as
+        after a build that was stopped, it is only taken off the vault."""
+        found = self._folder(slug) / PLUGIN_BRIEF
+        try:
+            if found.is_symlink() or not found.is_file():
+                return False
+            text = self._rb(found)[:PLUGIN_BRIEF_MAX].decode("utf-8", "ignore").strip()
+            if text and keep:
+                self._w(self.state_dir(slug) / PLUGIN_BRIEF, text + "\n")
+        finally:
+            with contextlib.suppress(OSError):
+                found.unlink()
+        return bool(text and keep)
+
+    def plugin_brief(self, slug):
+        """The plugin that waits to be handed over, or ""."""
+        try:
+            return self._rb(self.state_dir(slug) / PLUGIN_BRIEF).decode("utf-8")
+        except (OSError, ValueError):
+            return ""
+
+    def settle_plugin_brief(self, slug):
+        with contextlib.suppress(OSError):
+            (self.state_dir(slug) / PLUGIN_BRIEF).unlink()
+
     def entries_waiting(self, slug):
         waiting = (_read_json(self._state(slug) / ENTRIES) or {}).get("entries")
         return len(waiting) if isinstance(waiting, list) else 0
 
     # ---------- Writing ----------
 
+    def _name_taken(self, name, besides=None):
+        return any(slug != besides and str((self._rj(self.root / slug / META) or {}).get("name") or "").lower() == name.lower()
+                   for slug in self.slugs())
+
     def _refuse_taken(self, name, renaming=None):
-        for slug in self.slugs():
-            meta = self._rj(self.root / slug / META) or {}
-            if slug != renaming and str(meta.get("name") or "").lower() == name.lower():
-                raise VaultError(409, "You already have a vault called %s." % name)
+        if self._name_taken(name, renaming):
+            raise VaultError(409, "You already have a vault called %s." % name)
 
     def _touch(self, folder):
         meta = self._meta(folder)
@@ -1414,9 +1468,18 @@ class Store:
         elif state.exists():
             os.replace(state, trashed.with_name(trashed.name + STATE))
 
-    def create(self, name, template="blank", purpose=None, settings=None):
+    def personal(self, slug):
+        """New vaults never use the legacy automatic sync. Keep the storage
+        choice outside the folder the page builder can change."""
+        return (self._state(slug) / 'personal').exists()
+
+    def connect_id(self, slug):
+        return (_read_json(self._state(slug) / 'personal') or {}).get('connect')
+
+    def create(self, name, template="blank", purpose=None, settings=None, avoid=(), *, personal=False, connect=None):
         """A new vault. ``settings`` holds the model, effort and login its
-        first build runs with; what it leaves out stays the default."""
+        first build runs with; what it leaves out stays the default. ``avoid``
+        is ids it must not get."""
         name = clean_name(name)
         known = self.templates()
         if template not in known:
@@ -1430,27 +1493,22 @@ class Store:
             if len(slugs) >= VAULTS_MAX:
                 raise VaultError(409, "You have %d vaults, the most Orc keeps." % VAULTS_MAX)
             self._refuse_taken(name)
-            taken = set(slugs) | {entry.name for entry in self.root.iterdir()}
+            taken = {*slugs, *avoid, *(entry.name for entry in self.root.iterdir())}
             slug = slug_for(name, taken)
+            if connect:
+                # Offline creations of the same name must be separate trees.
+                slug = slug_for(slug[:26] + '-' + secrets.token_hex(6), taken)
             # A new vault starts with nothing allowed, whatever an earlier one of its name left.
             trash = self.root / TRASH
             trash.mkdir(exist_ok=True, mode=0o700)
             self._retire_state(slug, trash / ("%s-%s" % (slug, _stamp())))
-            staging = Path(tempfile.mkdtemp(dir=self.root, prefix=".new-"))
-            try:
-                stamp = now()
-                self._w(staging / SOUL, soul_for(seeded, name, purpose))
-                if seeded.ready_page:
-                    self._w(staging / PAGE / PAGE_INDEX, _starter_page(seeded.folder, name))
-                    self._w(staging / BRIEF, (seeded.folder / "brief.md").read_text(encoding="utf-8"))
-                for note, text in seeded.notes.items():
-                    self._w(staging / note, text)
-                self._wj(staging / META, {"schemaVersion": SCHEMA_VERSION, "slug": slug, "name": name,
-                                          "createdAt": stamp, "updatedAt": stamp})
-                os.rename(staging, self.root / slug)
-            except BaseException:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
+            files = {SOUL: soul_for(seeded, name, purpose), **seeded.notes}
+            if seeded.ready_page:
+                files["%s/%s" % (PAGE, PAGE_INDEX)] = _starter_page(seeded.folder, name)
+                files[BRIEF] = (seeded.folder / "brief.md").read_text(encoding="utf-8")
+            if personal or connect:
+                _write_json(self._state(slug) / 'personal', {'connect': connect})
+            stamp = self._place_new(slug, name, files)
             if seeded.automations or seeded.calendar:
                 chosen["calendar"] = seeded.calendar
                 chosen["automations"] = [{**automation_setting(item), "enabled": True, "createdAt": stamp}
@@ -1605,7 +1663,7 @@ class Store:
         except VaultError:
             return None
 
-    def write_synced(self, slug, path, data, expect=None):
+    def write_synced(self, slug, path, data, expect=None, *, decoded=False):
         """Leave one file as another machine has it: ``data`` is its bytes, or
         None when that machine removed it. A removed note goes to the
         vault's .trash/, as one deleted here does. ``expect`` is the sha256 the
@@ -1616,7 +1674,9 @@ class Store:
         with self._locked():
             folder = self._folder(slug)
             target = self._inside(folder, relative)
-            current = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+            current = None
+            if target.is_file():
+                current = hashlib.sha256(self._rb(target) if decoded else target.read_bytes()).hexdigest()
             if current != expect:
                 raise VaultError(409, "%s changed while it synced." % relative, "stale")
             if data is None:
@@ -1629,10 +1689,10 @@ class Store:
                     trashed.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                     os.replace(target, trashed)
             else:
-                _write(target, data)
+                _write(target, data, key=self._key() if decoded else None)
             self._touch(folder)
 
-    def create_synced(self, slug, name):
+    def create_synced(self, slug, name, *, personal=False):
         """A vault another machine made, empty until its files arrive. A name
         a vault here already has gets the slug after it."""
         if not isinstance(slug, str) or not SLUG.fullmatch(slug):
@@ -1647,20 +1707,59 @@ class Store:
                 self._refuse_taken(name)
             except VaultError:
                 name = clean_name("%s (%s)" % (name[:NAME_MAX - len(slug) - 3], slug))
-            staging = Path(tempfile.mkdtemp(dir=self.root, prefix=".new-"))
-            try:
-                stamp = now()
-                _write_json(staging / META, {"schemaVersion": SCHEMA_VERSION, "slug": slug, "name": name,
-                                             "createdAt": stamp, "updatedAt": stamp})
-                os.rename(staging, self.root / slug)
-            except BaseException:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
+            if personal:
+                _write_json(self._state(slug) / 'personal', {})
+            self._place_new(slug, name, {})
         return name
+
+    def create_for(self, record, name, purpose, dates):
+        """The vault a project from the old Projects screen becomes: the
+        project's own id, name and dates where they are free, and no page yet.
+        vault.json says which project it is for from the moment the folder
+        appears, so a conversion cut off here finds it and makes no second."""
+        with self._locked():
+            taken = {entry.name for entry in self.root.iterdir()}
+            slug = record if SLUG.fullmatch(record) and record not in taken else slug_for(record, taken)
+            base = clean_name(name)
+            name, number = base, 2
+            while self._name_taken(name):
+                name, number = clean_name("%s %d" % (base[:NAME_MAX - 4], number)), number + 1
+            self._place_new(slug, name, {SOUL: soul_for(TEMPLATES["blank"], name, purpose)},
+                            {"madeFor": record, **{key: at for key, at in zip(("createdAt", "updatedAt"), dates) if at}})
+        return slug
+
+    def resolve(self, name):
+        """The vault ``name`` means to a command: a vault's id, or the id of
+        the project a vault was made for."""
+        found = self.slugs()
+        return name if name in found else next((slug for slug in found if self.made_for(slug) == name), name)
+
+    def made_for(self, slug):
+        """The project ``slug`` was made for, or None."""
+        return (self._rj(self.root / slug / META) or {}).get("madeFor")
+
+    def _place_new(self, slug, name, files, extra=None):
+        """Put a new vault in place in one step, so it is never seen half made."""
+        staging, stamp = Path(tempfile.mkdtemp(dir=self.root, prefix=".new-")), now()
+        try:
+            for path, text in files.items():
+                self._w(staging / path, text)
+            self._wj(staging / META, {"schemaVersion": SCHEMA_VERSION, "slug": slug, "name": name,
+                                      "createdAt": stamp, "updatedAt": stamp, **(extra or {})})
+            os.rename(staging, self.root / slug)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return stamp
 
     def name(self, slug):
         folder = self._folder(slug)
         return self._meta(folder).get("name") or slug
+
+    def dates(self, slug):
+        """When a vault was made and last changed, or None when it does not say both."""
+        meta = self._meta(self._folder(slug))
+        return (meta["createdAt"], meta["updatedAt"]) if meta.get("createdAt") and meta.get("updatedAt") else None
 
     def _append(self, folder, relative, text, key, origin, place=None):
         """Add ``text`` to the end of a note, making it if need be, once per

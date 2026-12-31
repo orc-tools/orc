@@ -11,7 +11,8 @@ import { beginCancel, focusControl, renderList, sidebarRunTitle, syncSettledRuns
 import { forgetBatchRuns } from './sidebar-batches.js';
 import { evalsCancelOffer, evalsPickOffer, evalsPickOfferHtml, evalsPickWinnerHtml, makeEvalsSite } from './evals-state.js';
 import { playingScene } from './page-scene.js';
-import { githubRepoName, projectRepos, repoSize, readClone } from './project-repos.js';
+import { postGithubCliAction } from './github-cli.js';
+import { githubRepoName, projectRepos, repoSize, requestClone, readClone } from './project-repos.js';
 import { cancelPick, editProjectLocation, folderPicker, pickFolder, projectRequest } from './project-location.js';
 import { ensureGitIdentity } from './git-identity.js';
 import { confirmChange } from './confirm-change.js';
@@ -448,6 +449,7 @@ const projectPathExample = () => window.ORC_INSTANCE?.windows ? '/Projects/my-re
 
 // Only Existing project needs GitHub. A signed-out search still finds local folders.
 let addProjectGithub = null;
+let signingInForClone = false;
 let addProjectPicked = null;
 let addProjectAskDir = false;
 let addProjectOpening = 0;
@@ -578,12 +580,22 @@ function selectComposerComputer() {
   renderAddProjectClone();
 }
 
+// Only an explicit GitHub reference in the local picker can offer sign-in.
+// Folder searches stay local until a GitHub account is available.
+function needsGithubLogin() {
+  return !addProjectGithub && !composerComputer && !linkedClone && !isOtherComputerWindow()
+    && Boolean(githubRepoName(existingInput.value));
+}
+
 function renderAddProjectClone() {
   if (newMode()) return;
   const repo = addProjectRepo();
+  const login = needsGithubLogin();
   const waiting = !cloneTarget && !localCheckout?.matches?.length && addProjectPicked && !addProjectGithub && existingInput.value === addProjectPicked.name;
   const host = cloneHost(repo);
-  if (!addProjectDialog.hasAttribute('data-cloning')) confirmProject.disabled = Boolean(waiting) || !host.ready;
+  if (!addProjectDialog.hasAttribute('data-cloning')) {
+    confirmProject.disabled = login ? !githubReady || signingInForClone : Boolean(waiting) || !host.ready;
+  }
   const cloning = repo && !host.project && !host.matches?.length;
   const { dir, windows } = host;
   const creating = cloning && host.create;
@@ -604,7 +616,8 @@ function renderAddProjectClone() {
   else if (creating) $('add-project-clone-text').textContent = `Orc will create ${dir} in Ubuntu and clone ${repo.name.split('/')[1]} there.`;
   else if (cloning && !askDir) $('add-project-clone-text').textContent = `Clones into ${dir}/${repo.name.split('/')[1]}.${sizeInline ? ` ${size}.` : ''}`;
   if (askDir) $('add-project-dir-label').textContent = `Folder to clone ${repo.name} into`;
-  confirmProject.textContent = waiting && !githubReady ? 'Checking GitHub…'
+  confirmProject.textContent = (login || waiting) && !githubReady ? 'Checking GitHub…'
+    : login ? signingInForClone ? 'Waiting for sign-in…' : 'Sign in to GitHub'
     : host.matches?.length ? 'Choose folder'
     : cloneTarget ? `${host.project ? 'Use' : 'Clone'} ${host.project ? 'on' : 'to'} ${host.name}`
       : host.project && composerComputer ? `Use on ${host.name}`
@@ -838,7 +851,10 @@ nativeInput($('add-project-input'), { autocomplete: 'off', spellcheck: 'false' }
 nativeInput($('add-project-dir'), { autocomplete: 'off', spellcheck: 'false' });
 const addProjectComplete = attachPathComplete($('add-project-input'), {
   after: $('add-project-field'),
-  onPath: () => setAddProjectError(''),
+  onPath: () => {
+    setAddProjectError('');
+    renderAddProjectClone();
+  },
   repos: {
     search: async query => addProjectGithub ? (await projectRepos(query)).repos : [],
     empty(name) {
@@ -908,6 +924,7 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
   addProjectComplete?.close();
   dirComplete?.close();
   githubReady = false;
+  signingInForClone = false;
   browse.hidden = !folderPicker();
   const confirmClone = Boolean(linkedClone?.confirmOn);
   addProjectDialog.setAttribute('heading', projectDialogHeading());
@@ -937,12 +954,7 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
   });
   Promise.all([ready, github || projectRepos()]).then(([, body]) => {
     if (mine !== addProjectOpening) return;
-    addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '', createCloneDir: body.createCloneDir } : null;
-    githubReady = true;
-    if (!confirmClone) $('add-project-label').textContent = addProjectGithub ? 'Find a folder or GitHub repo' : 'Find a folder';
-    $('add-project-hint').textContent = window.ORC_INSTANCE?.windows
-      ? 'Orc copies Windows folders into Ubuntu and keeps the originals.'
-      : 'Type a name to search or paste a folder path' + (addProjectGithub ? ' or GitHub link.' : '.');
+    showProjectSources(body);
     if (newMode()) return;
     renderAddProjectClone();
     if (!cloneTarget && addProjectDialog.open && picked && addProjectPicked === picked && !addProjectGithub && existingInput.value === picked.name) {
@@ -955,6 +967,48 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
     // A name carried in from the palette lists its matches straight away.
     if (!picked && $('add-project-input').value) addProjectComplete?.suggest();
   });
+}
+
+function showProjectSources(body) {
+  addProjectGithub = body?.available ? { cloneDir: body.cloneDir || '', createCloneDir: body.createCloneDir } : null;
+  githubReady = true;
+  const github = addProjectGithub || (!composerComputer && !linkedClone && !isOtherComputerWindow());
+  if (!linkedClone?.confirmOn) $('add-project-label').textContent = github ? 'Find a folder or GitHub repo' : 'Find a folder';
+  $('add-project-hint').textContent = window.ORC_INSTANCE?.windows
+    ? 'Orc copies Windows folders into Ubuntu and keeps the originals.'
+    : github ? 'Search by name, or paste a folder path or GitHub link.' : 'Type a name to search or paste a folder path.';
+}
+
+async function signInForClone() {
+  const opening = addProjectOpening;
+  const current = () => opening === addProjectOpening && addProjectDialog.open;
+  signingInForClone = true;
+  setAddProjectError('');
+  renderAddProjectClone();
+  try {
+    let { github } = await postGithubCliAction('check');
+    if (!current() || newMode() || !needsGithubLogin()) return;
+    if (!github.installed) throw new Error(`Install the GitHub CLI first: ${github.install?.command || 'https://cli.github.com/'}`);
+    if (!github.login && !github.signingIn) ({ github } = await postGithubCliAction('sign-in'));
+    while (current() && github.signingIn) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!current()) return;
+      ({ github } = await postGithubCliAction('check'));
+    }
+    if (!current()) return;
+    if (!github.login) throw new Error('GitHub sign-in didn’t finish. Try again or choose a local folder.');
+    const body = await projectRepos();
+    if (!current()) return;
+    if (!body.available) throw new Error('Orc could not reach GitHub. Check your connection and try again.');
+    showProjectSources(body);
+  } catch (error) {
+    if (current() && !newMode() && needsGithubLogin()) setAddProjectError(error.message);
+  } finally {
+    if (current()) {
+      signingInForClone = false;
+      if (githubRepoName(existingInput.value)) renderAddProjectClone();
+    }
+  }
 }
 window.orcOpenAddProject = openAddProject;
 export function openNewProject(name = '') {
@@ -984,7 +1038,9 @@ async function agreesToFirstVersion(key) {
   }) && ensureGitIdentity({ newProject: true }, () => addProjectDialog.open);
 }
 confirmProject.onclick = async () => {
+  if (confirmProject.disabled) return;
   if (newMode()) return createProject();
+  if (needsGithubLogin()) return signInForClone();
   const path = $('add-project-input').value.trim();
   const repo = addProjectRepo();
   const target = cloneTarget;
@@ -1034,13 +1090,12 @@ confirmProject.onclick = async () => {
   if (cloning) setCloning(repo, askDir ? dir : host.dir);
   setAddProjectError('');
   let body = {};
-  const streams = cloning || target;
-  const post = history => fetch(target ? '/api/link/clone' : cloning ? '/api/project-clone' : '/api/project-add', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: streams ? 'application/x-ndjson' : 'application/json' },
-    body: JSON.stringify(streams ? { ...(target ? { target: target.computer.id } : {}), repo: repo.name,
-      ...(askDir ? { dir } : {}) } : { path: repo?.project || path, history }),
-  }).then(res => readClone(res, showCloneProgress));
+  const post = history => cloning || target
+    ? requestClone({ target: target?.computer.id, repo: repo.name, dir: askDir ? dir : undefined }, showCloneProgress)
+    : fetch('/api/project-add', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ path: repo?.project || path, history }),
+    }).then(res => readClone(res, showCloneProgress));
   try {
     let { status, result } = await post('ask');
     if (result.code === 'no-history') {
@@ -1110,7 +1165,7 @@ function finishRemoteClone(body, onAdded, repo) {
 function finishProject(body, onAdded, clone = null, repo = null) {
   addProjectDialog.close();
   if (onAdded) onAdded(body, repo);
-  else if (location.hash !== '#welcome') ncSwitchProject(body.key, clone?.launchKey);
+  else if (location.hash !== '#welcome') ncSwitchProject(body.key, clone?.launchKey, { manual: true });
   // Notify Welcome and linked clone listeners after selecting the project.
   document.dispatchEvent(new CustomEvent('orc:project-added', { detail: { key: body.key, linkedClone: !!clone, missingAgent: clone?.missingAgent } }));
   announce(body.cloned ? `Cloned and added ${body.key}` : body.added ? `Added ${body.key}` : `${body.key} is already a project`);
@@ -1160,7 +1215,7 @@ export function openQueueDialog(id) {
   queueDialogRun = id;
   $('queue-error').hidden = true;
   setQueueProject('');
-  $('queue-list').innerHTML = '<li class="queue-empty">Loading…</li>';
+  $('queue-list').innerHTML = '<li class="queue-empty is-waiting">Loading…</li>';
   queueDialog.open = true;
   renderQueueDialog();
 }
@@ -1439,24 +1494,34 @@ export async function clearMergeQueue(id) {
   try { await refresh({ force: true }); } catch {}
   reflectRunChange(id);
 }
-// With `typed`, the new tab holds that command at its prompt, unrun.
-export async function postOpenTerminal(id, typed = '') {
+// Opens a new tab in a run's terminal, or in the one at a project's root. With
+// `typed`, it holds that command at its prompt, unrun. Resolves to why it could
+// not open, or to nothing.
+async function openTerminal({ runId = null, project }, typed) {
   announce('Opening terminal…');
-  let res;
-  try {
-    res = await fetch(`/runs/${encodeURIComponent(id)}/open-terminal`, typed
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: typed }) }
-      : { method: 'POST' });
-  } catch { res = null; }
-  if (!res || !res.ok) {
-    const msg = res ? ((await res.json().catch(() => ({}))).error) : null;
-    announce(msg || 'Failed to open terminal.');
-    return;
-  }
-  const data = await res.json();
-  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, typed, pane: data.pane } }));
+  const body = { ...(runId ? {} : { project }), ...(typed ? { type: typed } : {}) };
+  const res = await fetch(runId ? `/runs/${encodeURIComponent(runId)}/open-terminal` : '/open-terminal', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  if (!res?.ok || !data) return data?.error || 'Failed to open terminal.';
+  // Only a run has a Chat to send what the command prints to.
+  document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, typed: runId ? typed : '', pane: data.pane } }));
   // The terminal speaks a warning itself, and it means the command may not be there.
   if (!data.warning) announce(typed ? 'Typed into a new terminal tab. Press Enter there to run it.' : 'Terminal opened.');
+  return '';
+}
+export async function postOpenTerminal(id, typed = '') {
+  const error = await openTerminal({ runId: id }, typed);
+  if (error) announce(error);
+}
+// Types a command into the terminal of the page on screen: its run's, or
+// outside a run the current project's.
+export async function typeInPageTerminal(command) {
+  const run = runById(decodeURIComponent(location.hash.slice(1).split('/')[0]));
+  if (run) return openTerminal({ runId: run.id }, command);
+  const project = window.orcCurrentProject?.();
+  return project ? openTerminal({ project }, command) : 'Pick a project on the home screen first. The terminal opens there.';
 }
 
 export async function postProjectScript(id, script) {

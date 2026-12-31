@@ -4,15 +4,17 @@ A run you ask to start other work opens it as a top-level run of its own, as
 the composer would: a plan run (which also answers a plain question), a build
 run, or a review of a pull request. Each opened run carries `openedByRun` in
 its meta and a `related` link in `relationships.json`. This module reports
-where each opened run has got to for `orc-start-run --list` and checks for
-likely duplicate active or queued runs before launching. The opener never
-presses Start work or Ship for you.
+where each opened run has got to for `orc-start-run --list` and for the news
+the opener gets (`deliver_opened_news` in serve.py), and checks for likely
+duplicate active or queued runs before launching. The opener never presses
+Start work or Ship for you.
 """
 from __future__ import annotations
 
 import os
 import re
 
+import run_order
 import run_relationships
 import staged_images
 
@@ -129,6 +131,23 @@ def progress(run_id, meta, launches, meta_of, *, pending=False, rows=()):
         stage = "planning"
     return {"runId": run_id, "kind": kind, "title": meta.get("title") or run_id,
             "stage": stage, "phase": meta.get("phase"), "status": status, "builds": builds}
+
+
+STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship",
+          "stopping": "stopping watch", "stopped": "watch stopped", "build-failed": "build failed"}
+WAITS_FOR_USER = ("plan-ready", "at-ship")
+
+
+def overview(states):
+    """One line for each opened run: where it is, and whether it is its turn."""
+    lines = []
+    for state in states:
+        first, stage = state.get("mergeFirst"), state["stage"]
+        turn = ("; " + run_order.sentence(first) if first
+                else "; the user can take it on now" if stage in WAITS_FOR_USER else "")
+        name = "“%s” (%s)" % (state["title"], state["runId"]) if state.get("title") else state["runId"]
+        lines.append("- %s: %s%s" % (name, STAGES.get(stage, stage), turn))
+    return "\n".join(lines)
 
 
 PR_REF_RE = re.compile(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.I)

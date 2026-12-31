@@ -8,14 +8,18 @@ import { rowPressed, settleRowAt } from './row-drag.js';
 // pages" trackpad setting is on. Orc.app sets window.orcSwipeFallback when
 // that setting is off, and this module then reads the horizontal wheel
 // events WebKit passes to the page instead. A browser tab never sets it, so
-// the browser's own swipe is left alone.
+// the browser's own swipe is left alone. Orc.app also says when fingers land and
+// lift (app/swipe-web-view.swift), which wheel events alone never do.
 
 // How far the fingers travel, in wheel pixels, before the swipe navigates or
 // settles its run without waiting for them to stop.
 export const SWIPE_DISTANCE = 140;
-// A pause this long between wheel events ends one swipe, so the momentum
-// that follows a navigation can't start a second one.
+// Without word of the fingers, a pause this long between wheel events ends one
+// swipe, so the momentum that follows a navigation can't start a second one.
 const SWIPE_GAP_MS = 220;
+// With it, only a new touch starts a swipe. A pause this long after the fingers
+// lift is some other wheel: momentum is over, even on a page that was busy.
+const COAST_GAP_MS = 1000;
 // Wheel events have no finger-up, so a pause this long lets go of the row. One
 // pulled far enough settles. A shorter pull glides back, and stays with its row
 // until the gesture ends.
@@ -23,9 +27,17 @@ const RELEASE_MS = 90;
 // A trackpad's first events move a pixel or two in any direction. Wait for this
 // much before deciding whose gesture it is.
 const DIRECTION_PX = 8;
+// Momentum never turns round, so this much travel the other way is a new swipe.
+// Less can be the hand relaxing.
+const REVERSAL_PX = 24;
+// Wheel events and touches are timed to the millisecond, each rounded its own way.
+const TOUCH_SLOP_MS = 4;
 const list = $('list');
 let returnTimer;
 let releaseTimer;
+let arrowTimer;
+// The last time fingers landed, as Orc.app told it: when, and whether they are still down.
+let touch = null;
 let swipe = null;
 let indicator = null;
 
@@ -46,6 +58,20 @@ function scrollerTakes(target, deltaX) {
   return false;
 }
 
+function touchOf(event) {
+  return fallbackOn() && touch && event.timeStamp >= touch.start - TOUCH_SLOP_MS ? touch : null;
+}
+
+function startsSwipe(event, inList) {
+  const landed = touchOf(event);
+  // A row keeps its gesture until a pause, so momentum can't reach the next one.
+  const rows = swipe.row || (inList && swipe.drains);
+  if (landed && landed !== swipe.touch && !rows) return true;
+  const byTouch = swipe.touch && !swipe.row && !swipe.drains && (swipe.done || !inList);
+  if (byTouch && swipe.touch.down) return false;
+  return event.timeStamp - swipe.last > (byTouch ? COAST_GAP_MS : SWIPE_GAP_MS);
+}
+
 function showIndicator(back, progress) {
   if (!indicator) {
     indicator = document.createElement('div');
@@ -61,7 +87,23 @@ function showIndicator(back, progress) {
 }
 
 function hideIndicator() {
+  clearTimeout(arrowTimer);
   if (indicator) indicator.hidden = true;
+}
+
+// Takes the arrow away and leaves the rest of the gesture without effect.
+function dropHistorySwipe() {
+  if (!swipe?.decided || swipe.row || swipe.done) return;
+  swipe.done = true;
+  hideIndicator();
+}
+
+// Fingers can rest mid-swipe. Once they have lifted, or when nobody can say, a
+// pause means the swipe was let go early.
+function dropWhenQuiet() {
+  clearTimeout(arrowTimer);
+  if (swipe.touch?.down) return;
+  arrowTimer = setTimeout(dropHistorySwipe, swipe.touch ? RELEASE_MS : SWIPE_GAP_MS);
 }
 
 function endSwipe() {
@@ -79,9 +121,32 @@ function letGo(distance) {
   clearTimeout(releaseTimer);
   finishSettleSwipe(swipe.row, distance, swipe.glide);
   // Drain the same gesture until a pause, including momentum over another row.
-  swipe = { last: swipe.last, ignored: true, drains: true };
+  swipe = { last: swipe.last, touch: swipe.touch, ignored: true, drains: true };
 }
 const cancelSettleSwipe = () => letGo(0);
+function cancelSwipe() {
+  cancelSettleSwipe();
+  dropHistorySwipe();
+}
+
+// Orc.app calls this as fingers land on the trackpad and lift. `at` is that
+// moment on the Mac's clock, since a busy page can hear of it before it gets the
+// wheel events that led up to it.
+window.orcSwipeTouch = (state, at) => {
+  if (state === 'down') {
+    touch = { start: performance.now() - (Date.now() - at), down: true };
+    return;
+  }
+  if (!touch) return;
+  touch.down = false;
+  if (swipe?.touch !== touch) return;
+  if (state === 'cancelled') dropHistorySwipe();
+  else if (swipe.decided && !swipe.row && !swipe.done) dropWhenQuiet();
+};
+
+function newSwipe(event, inList, start) {
+  return { ignored: !inList && !fallbackOn(), touch: touchOf(event), travel: 0, vertical: 0, done: false, row: null, settles: false, ...start };
+}
 
 export function handleSwipeWheel(event) {
   // Ctrl + wheel is a pinch zoom. Shift + wheel is a mouse scrolling sideways,
@@ -92,17 +157,27 @@ export function handleSwipeWheel(event) {
   if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.deltaMode !== 0 || rowPressed()) {
     cancelSettleSwipe();
     hideIndicator();
-    swipe = { last: event.timeStamp, ignored: true };
+    swipe = { last: event.timeStamp, touch: touchOf(event), ignored: true };
     return;
   }
   const now = event.timeStamp;
-  if (swipe && now - swipe.last > SWIPE_GAP_MS) endSwipe();
+  // A run waits for a pause before it can be settled, however the swipe began.
+  const quiet = !swipe || now - swipe.last > SWIPE_GAP_MS;
+  if (swipe && startsSwipe(event, inList)) endSwipe();
   const natural = event.webkitDirectionInvertedFromDevice ?? true;
   const dx = natural ? -event.deltaX : event.deltaX;
 
+  // Without word of the fingers, turning round is the only sign of a new swipe.
+  if (swipe?.done && !swipe.touch) {
+    const back = dx > 0;
+    const turned = back !== swipe.travel > 0 && Math.abs(event.deltaX) > Math.abs(event.deltaY);
+    swipe.reversal = turned ? (swipe.reversal || 0) + dx : 0;
+    if (Math.abs(swipe.reversal) >= REVERSAL_PX) swipe = newSwipe(event, inList, { travel: swipe.reversal - dx });
+  }
+
   // An unrelated scroll can coast onto a row. Remember where it started even
   // when the browser owns history navigation.
-  if (!swipe) swipe = { ignored: !inList && !fallbackOn(), travel: 0, vertical: 0, done: false, row: null };
+  if (!swipe) swipe = newSwipe(event, inList, { settles: quiet });
   swipe.last = now;
   if (swipe.ignored || swipe.done) {
     // WebKit must not turn the rest of a settle swipe into Back or Forward.
@@ -119,13 +194,15 @@ export function handleSwipeWheel(event) {
   const across = Math.abs(swipe.travel);
   const down = Math.abs(swipe.vertical);
   if (!swipe.decided) {
-    const row = inList && swipe.travel < 0 && across > 1.5 * down ? settleRowAt(event.target) : null;
+    const row = inList && swipe.settles && swipe.travel < 0 && across > 1.5 * down ? settleRowAt(event.target) : null;
     if (across + down < DIRECTION_PX) {
       // Chromium lets a page hold back a scroll only from its first event.
       if (row && event.cancelable) event.preventDefault();
       return;
     }
-    if (across <= down || (!row && !fallbackOn()) || scrollerTakes(event.target, event.deltaX)) {
+    // Too soon after the last gesture to settle this run, and never Forward.
+    const early = inList && !swipe.settles && swipe.travel < 0 && settleRowAt(event.target);
+    if (across <= down || early || (!row && !fallbackOn()) || scrollerTakes(event.target, event.deltaX)) {
       swipe.ignored = true;
       return;
     }
@@ -146,11 +223,13 @@ export function handleSwipeWheel(event) {
     }, RELEASE_MS);
     return;
   }
+  // WebKit took the gesture over, because the Mac's setting was switched on.
+  if (!fallbackOn()) return dropHistorySwipe();
   // Fingers moving right go back, as they do in Safari.
   const back = swipe.travel > 0;
   const progress = Math.abs(swipe.travel) / SWIPE_DISTANCE;
   showIndicator(back, progress);
-  if (progress < 1) return;
+  if (progress < 1) return dropWhenQuiet();
 
   swipe.done = true;
   hideIndicator();
@@ -162,7 +241,7 @@ export function handleSwipeWheel(event) {
 list.addEventListener('wheel', handleSwipeWheel, { passive: false });
 window.addEventListener('wheel', handleSwipeWheel, { passive: true });
 
-// Clicking elsewhere or leaving by keyboard cancels a pending wheel release.
-window.addEventListener('pointerdown', cancelSettleSwipe, true);
-window.addEventListener('keydown', cancelSettleSwipe, true);
-window.addEventListener('blur', cancelSettleSwipe);
+// Clicking elsewhere or leaving by keyboard cancels a pending swipe.
+window.addEventListener('pointerdown', cancelSwipe, true);
+window.addEventListener('keydown', cancelSwipe, true);
+window.addEventListener('blur', cancelSwipe);

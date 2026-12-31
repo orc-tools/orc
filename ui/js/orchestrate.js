@@ -68,6 +68,7 @@ function keep(body) {
 const board = {
   get preset() { return presetById(editing)?.id || null; },
   get routes() { return routesOf(presetById(editing)); },
+  routesFor(id) { return saved.presets.find(preset => preset.id === id)?.routes ?? null; },
   get loaded() { return saved.loaded; },
 };
 
@@ -237,7 +238,7 @@ const panelEl = () => document.getElementById('orchestrate-settings');
 // The open tab's presets and board, which a tab switch or redraw takes down.
 let mounted = null;
 
-export const orchestratePanelHtml = () => '<div id="orchestrate-settings"><p class="settings-note" role="status">Loading routes…</p></div>';
+export const orchestratePanelHtml = () => '<div id="orchestrate-settings"><p class="settings-note is-waiting" role="status">Loading routes…</p></div>';
 
 // Settings → Orchestrate: the presets and the board. Drawn only while the tab
 // shows, since the board measures where its cables run. A signed-in paired

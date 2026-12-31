@@ -300,8 +300,11 @@ def cmd_restart(_args):
 def agents(orc):
     """Each agent's sign-in, once Orc has finished checking. While it checks it
     answers what it knew before, such as from before an agent was installed."""
-    for _ in range(20):
-        answer = orc.get("/api/agent-accounts")
+    for attempt in range(20):
+        # A login in this terminal doesn't notify Orc. Ask the local agents
+        # once, then let any checks already in progress finish.
+        refresh = attempt == 0 and orc.target == "self"
+        answer = orc.get("/api/agent-accounts" + ("?refresh=1" if refresh else ""))
         if not answer["refreshing"] and all(account["state"] != "checking" for account in answer["accounts"]):
             break
         time.sleep(0.5)
@@ -321,6 +324,8 @@ def agent_state(account):
         return "not installed"
     if account["state"] == "checking":
         return "still checking"
+    if account["state"] == "error":
+        return "could not check sign-in. %s" % clean(account.get("detail") or "Try orc agents again.")
     return "signed out. Sign in with: %s" % SIGN_IN.get(account["provider"], account["provider"])
 
 
@@ -351,10 +356,15 @@ def cmd_status(args):
     here = [account for account in accounts if account["state"] != "missing" or account.get("outdated")]
     rows += [(clean(account["label"]), agent_state(account)) for account in here]
     if not here:
-        rows.append(("Agents", "none installed. Install Claude Code or Codex, then: orc restart"))
+        rows.append(("Agents", "install one, then sign in with your own account:"))
+        for provider, name in (("claude", "Claude"), ("codex", "ChatGPT")):
+            command = next((a["install"]["command"] for a in accounts if a["provider"] == provider), None)
+            if command:
+                rows.extend([(name, clean(command)), ("", SIGN_IN[provider])])
+        rows.append(("", "After signing in, run: orc status"))
     rows.append(("GitHub", "signed in as %s" % clean(github["login"]) if github["login"] else
-                 "signed out. Sign in with: gh auth login" if github["installed"] else
-                 "needs its gh command, to clone your projects and open pull requests"))
+                 "optional for local projects. Sign in with: gh auth login" if github["installed"] else
+                 "optional for local projects. For GitHub, install gh from https://cli.github.com/"))
     if unnamed:
         rows.append(("Git", "has no %s for your commits. Set it with: %s" % (" or ".join(unnamed), " && ".join(
             'git config --global user.%s "…"' % field for field in unnamed))))
@@ -519,7 +529,20 @@ def cmd_projects(args):
         path = args.source or "."
         if orc.target == "self":
             path = os.path.abspath(os.path.expanduser(path))
-        done = orc.post("/api/project-add", {"path": path})
+        try:
+            done = orc.post("/api/project-add", {"path": path, "history": "ask"})
+        except Refused as exc:
+            if exc.code != "no-history":
+                raise
+            if orc.target != "self" or not sys.stdin.isatty():
+                raise Refused(f"{exc} Run orc projects add in that folder in an interactive terminal, "
+                              "or make a first Git commit and try again.") from exc
+            if orc.post("/api/git-identity", {"newProject": True})["missing"]:
+                raise Refused(f"{exc} Set your Git name and email first. Run orc status for the commands.") from exc
+            print(clean(exc))
+            if ask("Save the folder’s current files in a first local Git commit and add it? [y/N] ").lower() not in ("y", "yes"):
+                raise Refused("Project not added. No files changed.") from exc
+            done = orc.post("/api/project-add", {"path": path, "history": "start"})
         print("%s %s." % ("Added" if done.get("added") else "Orc already has", clean(done["key"])))
     elif args.action == "clone":
         if not args.source:
@@ -529,7 +552,7 @@ def cmd_projects(args):
                             timeout=1800)
         except Refused as exc:
             if exc.code == "clone-dir-needed":
-                raise Refused("Say which folder to clone into, such as: --into ~/projects") from exc
+                raise Refused("Choose an existing folder to clone into, such as: --into ~") from exc
             raise
         print("Cloned %s." % clean(done["key"]))
     elif args.json:
@@ -658,7 +681,12 @@ def run_state(meta):
     lasts moments, or only a page can act on, reads here as the nearest of these."""
     if any(meta.get(field) for field in ("continuation", "continuationImport", "continuationStart")):
         return moving_state(meta)
-    state, news = resting_state(meta), meta.get("prReview") or {}
+    news = meta.get("prReview") or {}
+    reviewing = None
+    if (news.get("reviewing") and since(news.get("reviewingUntil"), 0) and not news.get("attention")
+            and not meta.get("broughtToMainAt") and meta.get("status") not in ("merged", "merged-to-parent")):
+        reviewing = "%s reviewing" % news["reviewing"]
+    state = resting_state(meta, reviewing)
     if (agent_works(meta) and state.kind in ("blocked", "ready", "idle", "started")
             and not meta.get("mergeQueued") and meta.get("route") != "local-review"):
         return working(meta)
@@ -667,9 +695,15 @@ def run_state(meta):
     if news.get("attention"):
         return at("blocked", "PR update")
     approved = news.get("state") == "approved"
-    if since(news.get("reviewingUntil"), 0) and (approved or state.kind == "done") and not meta.get("broughtToMainAt"):
-        return at("paused", label="%s reviewing" % news["reviewing"])
-    return at("ready", "PR approved") if approved else state
+    if reviewing and (approved or state.kind == "done"):
+        return at("paused", label=reviewing)
+    if approved:
+        return at("ready", "PR approved")
+    if (news.get("posted") and news.get("state") != "changes_requested" and state.kind == "done"
+            and state.label != "Merged" and not meta.get("broughtToMainAt")):
+        waiting = news["posted"] == "waiting" and news.get("state") != "picked-up"
+        return at("done", label="Up for review" if waiting else "In review")
+    return state
 
 
 def moving_state(meta):
@@ -684,7 +718,7 @@ def moving_state(meta):
     return at("blocked", label="Ready to continue")
 
 
-def resting_state(meta):
+def resting_state(meta, reviewing=None):
     """Where a run is between its agent's turns."""
     status, phase = meta.get("status"), meta.get("phase")
     works, merged = agent_works(meta), status in ("merged", "merged-to-parent")
@@ -721,7 +755,7 @@ def resting_state(meta):
         if works:
             return at("working")
         if steps:
-            return at("blocked", counted(steps, "step") + " for you" * merged, "Merged" if merged else None)
+            return at("blocked", counted(steps, "step") + " for you" * merged, "Merged" if merged else reviewing)
         return at("done", label="Merged" if merged else None)
     if meta.get("mergeQueued") and status != "escalated":
         if (meta.get("mergeOriginSync") or {}).get("state") == "origin-sync-stopped":

@@ -497,6 +497,7 @@ button.qa-review:hover b { text-decoration: underline; text-underline-offset: 2p
   display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; color: var(--heading); white-space: nowrap; overflow: hidden; }
 label.qa-url { gap: 0; margin-inline: 8px 4px; }
 .qa-page-view .qa-toolbar .qa-btn { background: none; border-color: transparent; color: var(--muted-strong); }
+.qa-page-view .qa-toolbar .qa-btn:disabled { opacity: .45; }
 .qa-page-view .qa-toolbar .qa-btn:hover:enabled { color: var(--heading); background: var(--chip); }
 .qa-page-view [data-act="open-external"] { font-size: 12px; font-weight: 450; padding-inline: 8px; }
 .qa-url > span { flex: none; }
@@ -508,10 +509,52 @@ label.qa-url { cursor: text; }
 .qa-url.editing { border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 25%, transparent); }
 .qa-url.editing input.qa-path { color: var(--heading); }
 .qa-url.editing .qa-host { display: none; }
+.qa-url .qa-host { max-width: 65%; overflow: hidden; text-overflow: ellipsis; }
+.qa-url .same-page-toggle { display: grid; place-items: center; width: 30px; height: 100%; margin-inline-end: -10px;
+  color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer); }
+.qa-url .same-page-toggle:hover { color: var(--orc-accent-text); }
+.qa-url [aria-expanded="true"] + .same-page-toggle svg { transform: rotate(180deg); }
 .qa-page-error { padding: 8px 14px; margin: 0; }
 
 .qa-viewport { flex: 1; min-height: 0; position: relative; background: var(--bg); }
 .qa-viewport iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+/* The page Orc is testing, as it happens (js/qa-live.js). */
+.qa-live .qa-toolbar { gap: 10px; }
+.qa-live-nav { display: flex; gap: 4px; flex: none; }
+.qa-live-state { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; font-size: 12px; color: var(--muted-strong); white-space: nowrap; }
+.qa-live-state b { flex: none; font-weight: 600; color: var(--heading); }
+.qa-live-state span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.qa-live[data-control="yours"] .qa-live-state b { color: var(--orc-accent-text); }
+.qa-live [data-live="control"] { min-width: 112px; justify-content: center; font-weight: 400; }
+.qa-live [data-live="control"]:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--heading)); border-color: transparent; }
+.qa-live-stage { flex: 1; min-height: 0; display: flex; align-items: flex-start; justify-content: center; padding: 16px; overflow: hidden; }
+.qa-live-wait { display: flex; align-items: center; gap: 10px; margin: auto; color: var(--muted-strong); font-size: 14px; }
+.qa-live-page { position: relative; flex: none; border-radius: 6px; outline: 1px solid var(--border); }
+.qa-live-page canvas { display: block; width: 100%; height: 100%; border-radius: inherit; }
+.qa-live[data-control="yours"] .qa-live-page { outline: 2px solid var(--accent); }
+.qa-live[data-control="yours"] canvas { touch-action: none; }
+.qa-live:is([data-control="pausing"], [data-control="returning"]) canvas { opacity: .6; }
+/* It takes the keys and is never seen. At 16px iOS does not zoom to it. */
+.qa-live-keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; pointer-events: none; }
+.qa-live-keyboard { display: none; }
+@media (pointer: coarse) { .qa-live-keyboard { display: grid; } }
+.qa-live-cursor { position: absolute; left: -2px; top: -2px; pointer-events: none; }
+.qa-live-cursor[data-moving] { transition: transform .42s cubic-bezier(.3, 0, .2, 1); }
+.qa-live-cursor svg { position: relative; display: block; fill: var(--accent); stroke: var(--bg); stroke-width: 1.6; stroke-linejoin: round; }
+.qa-live-cursor i { position: absolute; left: -16px; top: -16px; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); opacity: 0;
+  animation: qa-live-press .5s ease-out; }
+@keyframes qa-live-press { from { opacity: .5; transform: scale(.3); } to { opacity: 0; transform: scale(1); } }
+:root[data-animations-off] .qa-live-cursor[data-moving] { transition: none; }
+:root[data-animations-off] .qa-live-cursor i { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .qa-live-cursor[data-moving] { transition: none; }
+  .qa-live-cursor i { animation: none; }
+}
+.qa-live-select { position: absolute; z-index: 2; max-width: 100%; padding: 4px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: var(--float-shadow); }
+.qa-live-select button { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px; background: none; color: inherit; text-align: left; }
+.qa-live-select [aria-selected="true"] { color: var(--orc-accent-text); }
+.qa-live-select button:is(:hover, :focus-visible):enabled { background: var(--accent-soft); outline: 0; }
 /* A page of the app beside something else, such as its Figma design
    (setBeside in qa-window.js): that takes the steps' place, and the strips
    along the page's top and left hold its rulers, outside the native pane. */
@@ -754,36 +797,30 @@ label.qa-url { cursor: text; }
 .qa-chat-efforts button { flex: 1; text-align: center; padding: 5px 0; }
 
 .qa-reproduction .qa-dot { grid-column: 1; }
-.qa-reproduction .qa-btn.primary { font-weight: 400; }
 .qa-reproduction .qa-steps-head { margin: 0; padding-inline: 8px; font-size: 12px; }
 .qa-reproduction .qa-step, .qa-reproduction .qa-step-title { cursor: default; }
-.qa-reproduction .qa-step.done:hover { background: none; }
 .qa-reproduction .qa-label { font-size: 11px; }
-.qa-reproduction .qa-note, .qa-reproduction .qa-progress {
+.qa-reproduction .qa-note {
   margin: 10px 0 0; font-size: 12px; color: var(--muted-strong);
 }
-.qa-reproduction .qa-progress:empty { display: none; }
 .qa-reproduction .qa-untested { margin: 12px 8px 0; font-size: 12px; }
 .qa-untested strong { color: var(--yellow-text); font-weight: 600; }
 .qa-reproduction .qa-btn[aria-disabled="true"] { cursor: wait; opacity: .65; }
-.qa-compare { border-top: 1px solid var(--qa-line); padding: 16px 20px 20px; }
-.qa-compare > div, .qa-playback header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.qa-compare { border-top: 1px solid var(--qa-line); padding: 16px 20px 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .qa-compare h2, .qa-playback h2 { margin: 0; color: var(--heading); font-size: 14px; font-weight: 600; }
-.qa-compare p { margin: 8px 0 0; }
-.qa-compare select { min-width: 0; min-height: 32px; flex: 1; padding: 6px 8px; font: 12px/1.5 var(--orc-font-mono); color: var(--heading);
-  background: var(--code); border: 1px solid var(--border); border-radius: 6px; }
 .qa-playback { min-height: 0; overflow: auto; padding: 0 20px 18px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .qa-playback header { margin: 18px 0; }
 .qa-playback h2 { margin-bottom: 4px; font-size: 16px; line-height: 1.4; }
 .qa-playback p { margin: 0; }
-.qa-playback > div > p:first-child { padding-top: 18px; }
+.qa-playback > p:first-child { padding-top: 18px; }
 .qa-playback .qa-colhead { flex-wrap: wrap; gap: 6px; }
 .qa-playback .qa-colhead span { margin-left: auto; font-weight: 600; }
 .qa-playback .green { color: var(--green-text); }
 .qa-playback .red { color: var(--red-text); }
 .qa-playback .orange { color: var(--orange-text); }
 .qa-playback .qa-col:only-child { grid-column: 1 / -1; }
-.qa-playback img { width: 100%; aspect-ratio: 16/10; border-radius: 8px; }
+.qa-playback img { display: block; width: 100%; border-radius: 8px; }
 .qa-timeline { display: flex; align-items: center; gap: 12px; padding: 16px 0; }
 .qa-timeline button { display: flex; align-items: center; gap: 6px; border: 0; padding: 0; background: none; color: var(--heading); }
 .qa-timeline button:hover, .qa-timeline svg { color: var(--accent-text); }
@@ -791,73 +828,15 @@ label.qa-url { cursor: text; }
 .qa-timeline time { font: 12px/1.5 var(--orc-font-mono); }
 .qa-playback .qa-untested { padding-top: 12px; border-top: 1px solid var(--qa-line); font-size: 12px; }
 
-/* Paired copies share one action. Keep its position as the result comes in. */
-.qa-paired .qa-crumb { margin-bottom: 0; }
-.qa-paired .qa-steps-head { padding-top: 14px; }
-.qa-paired :is(button, select), .qa-playback :is(.qa-btn, .qa-link), .qa-saved button { min-height: 44px; }
 .qa-playback :focus-visible { outline-color: var(--accent); }
-.qa-playback .qa-link, .qa-paired .qa-link { color: var(--accent-text); }
-.qa-saved { margin-top: 12px; padding: 12px 8px 0; overflow-wrap: anywhere; }
-.qa-saved span { color: var(--muted-strong); font-size: 12px; }
-.qa-saved orc-select { min-width: 0; flex: 1; }
-.qa-saved orc-select::part(trigger) { min-height: 44px; }
-.qa-saved .qa-test-result:empty { display: none; }
-.qa-takeover { max-width: 956px; margin-inline: auto; }
-.qa-takeover header { margin: 18px 0 16px; gap: 12px; }
-.qa-takeover .qa-col p { color: var(--text); }
-.qa-pair-controls, .qa-pair-buttons, .qa-keep, .qa-takeover footer, .qa-pair-time {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-}
-.qa-pair-controls { gap: 12px; }
-.qa-pair-buttons .qa-btn { min-width: 90px; justify-content: center; font-weight: 400; }
-.qa-pair-buttons .qa-btn.quiet { padding-inline: 14px; }
-.qa-delay { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
-.qa-delay label { position: relative; }
-.qa-delay input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
-.qa-delay input:enabled { cursor: var(--orc-cursor-pointer, pointer); }
-.qa-delay span { display: grid; min-width: 46px; min-height: 44px; place-items: center; border-radius: 6px; }
-.qa-delay input:checked + span { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-weight: 600; }
-.qa-delay input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-.qa-crop { position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
-.qa-playback .qa-col img { display: block; aspect-ratio: auto; }
-.qa-aim { position: absolute; transform: translate(-50%, -50%); min-width: 44px; min-height: 44px;
-  border: 0; padding: 0; background: transparent; border-radius: 6px; }
-.qa-aim:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.qa-pair-time { margin-block: 14px; min-height: 28px; color: var(--text); flex-wrap: nowrap; }
-.qa-pair-time svg { color: var(--accent-text); }
-.qa-pair-time time { font: 12px/1.5 var(--orc-font-mono); color: var(--muted-strong); }
-.qa-track { flex: 1; margin-inline: 5px; height: 6px; border-radius: 6px; background: var(--border); position: relative; }
-.qa-track::after { content: ''; position: absolute; inset: -3px auto auto -6px; width: 12px; height: 12px;
-  border-radius: 50%; background: var(--accent); }
-.clicked .qa-track { background: var(--accent); }
-.clicked .qa-track::after { left: calc(100% - 6px); }
-.qa-takeover footer { padding-top: 12px; border-top: 1px solid var(--border); justify-content: space-between; }
-.qa-takeover footer p { max-width: 66ch; }
-.qa-keep { gap: 16px; }
-.qa-invariant { flex-basis: 100%; color: var(--text); }
-.qa-invariant b { font-weight: 600; color: var(--heading); }
-@media (max-width: 1238px) {
-  .qa-pair-controls { width: 100%; }
-  .qa-pair-controls .qa-pair-buttons { margin-left: auto; }
-}
-@media (max-width: 506px) {
-  .qa-takeover header { margin: 16px 0 12px; gap: 10px; }
-  .qa-pair-controls { gap: 8px; }
-  .qa-delay span { min-width: 44px; }
-  .qa-pair-buttons { gap: 6px; }
-  .qa-pair-buttons .qa-btn, .qa-pair-buttons .qa-btn.quiet { min-width: 0; padding-inline: 10px; }
-  .qa-takeover .qa-col { gap: 6px; }
-  .qa-pair-time { margin-block: 10px; }
-}
 @media (max-width: 380px) {
   .qa-playback { padding-inline: 12px; }
-  .qa-pair-buttons .qa-btn, .qa-pair-buttons .qa-btn.quiet { padding-inline: 6px; }
 }
 @media (min-width: 900px) and (max-width: 1238px) {
   .qa-playback .qa-cols { grid-template-columns: 1fr; }
 }
 @media (pointer: coarse) {
-  .qa-compare select, .qa-compare button, .qa-timeline button, .qa-timeline input { min-height: 44px; }
+  .qa-compare button, .qa-timeline button, .qa-timeline input { min-height: 44px; }
 }
 @media (max-height: 620px) {
   .qa-reproduction { overflow-y: auto; }
@@ -901,6 +880,16 @@ label.qa-url { cursor: text; }
   background: none; color: var(--heading); text-align: left; }
 .qa-switch-more svg { color: var(--muted-strong); }
 .qa-switch-more span { margin-left: auto; color: var(--muted-strong); font-size: 12px; }
+
+/* Address suggestions share the QA picker's rows and the switcher's native cutout. */
+#same-page.qa-switch-menu { min-width: min(320px, 100vw - 16px); padding: 0; font-size: 13px; }
+#same-page .qa-pick-group { font-size: 12px; letter-spacing: 0; text-transform: none; }
+#same-page.qa-switch-menu .qa-pick-opt { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+#same-page .qa-pick-action { grid-area: 1 / 2 / 3; align-self: center; font-size: 12px; color: var(--muted-strong); }
+#same-page .qa-pick-desc { font-size: 12px; }
+#same-page .qa-pick-note { overflow-wrap: anywhere; }
+#same-page .qa-pick-hints:empty { display: none; }
+#same-page.qa-switch-menu .qa-pick-opt:not(.is-active):hover { background: var(--chip); }
 .qa-empty-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 /* ---------- narrow windows: the rail sits above the pane ---------- */
@@ -925,7 +914,6 @@ label.qa-url { cursor: text; }
   .qa-note-editor textarea { font-size: 16px; }
   .qa-rail-foot { padding-block: 8px; }
   .qa-pane { height: auto; min-height: 640px; }
-  .qa-pane:has(.qa-takeover) { min-height: 100vh; }
   .qa-beside { width: auto; height: 60vh; border-right: 0; border-bottom: 1px solid var(--border); }
   .qa-view { min-height: 640px; }
   .qa-cols { grid-template-columns: 1fr; }
@@ -952,6 +940,8 @@ label.qa-url { cursor: text; }
   .qa-toolbar .qa-url { margin: 0; order: 1; flex-basis: 100%; }
   .qa-toolbar .qa-wide-label { display: none; }
   .qa-toolbar .qa-btn:has(.qa-wide-label) { padding-left: 9px; padding-right: 9px; }
+  .qa-live-state { flex: 1 1 0; }
+  .qa-live[data-control="yours"] .qa-live-state span { display: none; }
 }
 
 .qa-tool-strip { display: flex; align-items: center; gap: 4px; flex: none; height: 37px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -1176,3 +1166,88 @@ label.qa-url { cursor: text; }
   :root[data-qa-open] #run-sidebar { display: none !important; }
   :root[data-qa-open] #qa-shell-host { width: 100%; height: 100dvh; }
 }
+
+/* The run's QA tab in a wide window (js/qa-host.js): the run header folds to
+   one row and the session to another, so the page gets the rest. The title and
+   the tabs stay main's own children, which themes count on. The tabs' row is
+   pulled up beside the title by its measured width (js/artifact.js). */
+:root[data-qa-tab] main {
+  --qa-row: 40px;
+  --qa-title-w: min(var(--run-title-width, 220px) + 38px,
+    max(112px, 100% - var(--run-tab-list-width, 60%) - var(--run-tools-width, 100px) - 36px));
+}
+:root[data-qa-tab] main > :is(#head, #tabbar) { width: 100%; align-self: stretch; }
+:root[data-qa-tab] main > #head:not([hidden]) {
+  --run-tools-top: 6px; --run-tools-right: 12px;
+  display: block; flex: none; height: var(--qa-row); min-height: 0; margin: 0; padding: 0; border: 0;
+  z-index: 5; background: none; box-shadow: none; pointer-events: none;
+}
+:root[data-qa-tab] main > #head > h2 {
+  display: flex; align-items: center; width: var(--qa-title-w); height: 100%; margin: 0; padding: 0 0 0 14px;
+  box-sizing: border-box; font-size: 14px; font-weight: 600; line-height: 20px; pointer-events: auto;
+}
+:root[data-qa-tab] main > #head > h2::before { content: none; }
+:root[data-qa-tab] main > #head > h2::after {
+  content: ""; flex: none; width: 1px; height: 18px; margin: 0 10px 0 12px; background: var(--border);
+}
+:root[data-qa-tab] main > #head > h2 > .run-title-text {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+:root[data-qa-tab] main > #head > #run-state-note,
+:root[data-qa-tab] main > #head > h2 > :not(.run-title-text),
+:root[data-qa-tab] main > #head > #links > :not(.run-tools),
+:root[data-qa-tab] main > #tabbar > #run-times { display: none; }
+:root[data-qa-tab] main > #head > #links { display: contents; }
+:root[data-qa-tab] main > #head :is(.run-tools, #notification-inbox) { pointer-events: auto; }
+:root[data-qa-tab] #head #links .side-panel-chip :is(.side-panel-chip-prefix, .side-panel-chip-label, .side-panel-chip-go) { display: none; }
+:root[data-qa-tab] main > #tabbar {
+  box-sizing: border-box; height: var(--qa-row); min-height: 0; margin-top: calc(-1 * var(--qa-row));
+  padding: 0 calc(var(--run-tools-width, 100px) + 24px) 0 var(--qa-title-w);
+}
+:root[data-qa-tab] main > #tabbar > #tabs { height: 100%; }
+:root[data-qa-tab] main > #tabbar > #tabs button { padding: 0 9px; font-size: 12.5px; }
+
+.qa[data-one-row]:focus { outline: none; }
+.qa[data-one-row] .qa-shell-head { display: none; }
+.qa[data-one-row] .qa-pane :is(.qa-toolbar, .qa-tool-strip) { height: 44px; padding: 0 10px 0 6px; gap: 2px; }
+.qa[data-one-row] .qa-toolbar { container-type: inline-size; z-index: 6; }
+.qa.qa-embedded[data-one-row] .qa-peek {
+  height: 30px; margin: 0 14px 0 0; padding: 0 8px; border: 0; border-radius: 6px; position: relative;
+}
+.qa.qa-embedded[data-one-row] .qa-peek:hover { background: var(--chip); }
+.qa.qa-embedded[data-one-row] .qa-peek::after {
+  content: ""; position: absolute; right: -8px; top: 6px; bottom: 6px; width: 1px; background: var(--border);
+}
+.qa[data-one-row] .qa-peek-title { display: none; }
+.qa[data-one-row] .qa-tool-list { flex: 0 1 auto; margin: 0 2px 0 6px; }
+.qa[data-one-row] .qa-toolbar .qa-tool-list button { background: none; }
+.qa[data-one-row] .qa-tool-picker { flex: none; }
+.qa[data-one-row] .qa-tool-picker > .qa-glyph { width: 28px; height: 30px; border: 0; background: none; color: var(--muted-strong); }
+.qa[data-one-row] .qa-tool-picker > .qa-glyph:hover { background: var(--chip); color: var(--heading); }
+/* The address gives way first, then the browser tabs scroll. */
+.qa[data-one-row] .qa-toolbar > .qa-url { flex: 1 100 0; min-width: 150px; margin-inline: 6px 2px; padding-left: 0; }
+.qa[data-one-row] [data-act="open-external"] { justify-content: center; width: 30px; height: 30px; padding: 0; font-size: 14px; }
+.qa[data-one-row] [data-act="open-external"] .qa-wide-label { display: none; }
+.qa-app-button {
+  display: inline-flex; align-items: center; gap: 7px; flex: none; height: 30px; padding: 0 8px;
+  border: 0; border-radius: 6px; background: none; color: var(--heading); font: 550 12px/18px "Inter", system-ui, sans-serif; white-space: nowrap;
+}
+.qa-app-button:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--heading) 8%, transparent); }
+.qa-app-button:focus-visible { outline-offset: -2px; }
+.qa-url > .qa-app-button { justify-content: center; width: 30px; height: 100%; padding: 0; }
+.qa-url > .qa-app-button > svg { display: none; }
+.qa-url > .qa-app-button > .qa-app-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.qa-tool-strip > .qa-app-button { margin-left: auto; }
+.qa-shell-status-foot { display: flex; justify-content: flex-end; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--qa-line); }
+@container (max-width: 860px) {
+  .qa[data-one-row] .qa-return-step .qa-wide-label { display: none; }
+}
+
+/* The steps lie over the run list's own column. They stay in the session, so
+   its keys and clicks still reach them, and the list keeps its size and scroll
+   position underneath, out of sight and out of reach. */
+:root[data-qa-steps] .qa.qa-embedded[data-one-row] .qa-rail {
+  position: fixed; z-index: 3; top: 0; bottom: 0; left: var(--qa-steps-left); width: var(--qa-steps-width); height: auto; border-right: 0;
+}
+:root[data-qa-steps] #run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions, #rail-about),
+:root[data-qa-steps][data-focus-mode] #run-sidebar > * { visibility: hidden !important; }

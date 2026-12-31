@@ -1,14 +1,23 @@
 {
-  "apiVersion": 1,
+  "apiVersion": 3,
   "id": "vaults",
   "name": "Vaults",
-  "version": "2.1.0",
-  "description": "Start with a page of the good things you did, your next action or a prep card for your next meeting, or describe a page of your own. They can rebuild themselves, and agents read their notes and propose additions.",
+  "version": "3.1.0",
+  "description": "Part of Orc. A page you make by describing it, for anything you want to keep together, with a chat, a board, runs, notes and linked repos.",
+  "required": true,
+  "wideView": true,
+  "requires": [
+    "campaigns"
+  ],
   "icon": "icon.png",
   "contributes": {
     "frontend": "frontend.js",
     "backend": "backend.py",
-    "commands": {"orc-vault": "orc-vault"},
-    "skills": ["skills/vaults"]
+    "commands": {
+      "orc-vault": "orc-vault"
+    },
+    "skills": [
+      "skills/vaults"
+    ]
   }
 }

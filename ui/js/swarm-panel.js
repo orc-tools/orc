@@ -33,6 +33,7 @@ const ATTENTION_LABEL = {
   waiting: 'Waiting',
   review: 'Review',
 };
+const MISSING_PICTURE = '<span class="swarm-reel-placeholder">Picture unavailable</span>';
 const NEAR_BOTTOM_PX = 36;
 const COMPOSE_MAX_PX = 160;
 const MENTION_RE = /(^|[^\w.@])@([a-z][a-z0-9_-]{0,23})/gi;
@@ -266,7 +267,7 @@ export function resolveSwarmOverview(board, members = [], fallbackTitle = '') {
   const done = workers.filter(w => w.state === 'done').length;
   const working = workers.filter(w => w.state === 'working').length;
   const line = !workers.length
-    ? 'Waiting for the coordinator to assign workers.'
+    ? 'Waiting for the Orchestrator to assign work.'
     : done === workers.length
       ? `All ${done} worker${done === 1 ? '' : 's'} finished.`
       : `${done} of ${workers.length} done; ${working} active.`;
@@ -283,7 +284,7 @@ export function resolveSwarmOverview(board, members = [], fallbackTitle = '') {
 
 export function renderOverviewHtml(overview, { selectedFrame = -1 } = {}) {
   const goalTitle = overview?.goal?.title || '';
-  const goalLine = overview?.goal?.line || goalTitle || 'Waiting for the coordinator to assign workers.';
+  const goalLine = overview?.goal?.line || goalTitle || 'Waiting for the Orchestrator to assign work.';
   const threads = overview?.threads || [];
   const attention = overview?.attention || [];
   const frames = overview?.reel?.frames || [];
@@ -373,7 +374,7 @@ export function renderOverviewHtml(overview, { selectedFrame = -1 } = {}) {
           const pressed = index === activeIdx;
           const thumb = frame.url
             ? `<img src="${esc(frame.url)}" alt="${esc(frame.caption || '')}" loading="lazy">`
-            : '<span class="swarm-reel-placeholder" aria-hidden="true"></span>';
+            : MISSING_PICTURE;
           return `<button type="button" class="swarm-reel-shot" data-swarm-reel-frame="${index}" aria-pressed="${pressed}">
             <span class="swarm-reel-thumb">${thumb}</span>
             <span class="swarm-reel-meta">
@@ -521,6 +522,10 @@ export function mountSwarmPanel(host, { runId, title, onSelectMember, onToggleEx
   const blockersEl = host.querySelector('[data-swarm-blockers]');
   const membersEl = host.querySelector('[data-swarm-members]');
   const overviewEl = host.querySelector('[data-swarm-overview]');
+  // Image errors do not bubble, so listen on the way down.
+  overviewEl.addEventListener('error', event => {
+    if (event.target.matches?.('.swarm-reel-thumb img')) event.target.outerHTML = MISSING_PICTURE;
+  }, true);
   const countEl = host.querySelector('[data-swarm-count]');
   const statusEl = host.querySelector('[data-swarm-status]');
   const addBtn = host.querySelector('[data-swarm-add-toggle]');
@@ -761,8 +766,8 @@ export function mountSwarmPanel(host, { runId, title, onSelectMember, onToggleEx
         <button type="button" class="swarm-member-pick" data-swarm-select="${esc(member.handle)}">
           <span class="swarm-bee" aria-hidden="true">${swarmBee(member.handle)}</span>
           <span class="swarm-member-main">
-            <strong>${esc(member.isCoordinator ? 'Coordinator' : `@${member.handle}`)}</strong>
-            <small>${esc([member.role, member.model, member.effort].filter(Boolean).join(' · '))}</small>
+            <strong>${esc(member.isCoordinator ? 'Orchestrator' : `@${member.handle}`)}</strong>
+            <small>${esc([member.isCoordinator ? `@${member.handle}` : member.role, member.model, member.effort].filter(Boolean).join(' · '))}</small>
             ${task ? `<span class="swarm-task">${esc(task)}</span>` : ''}
             ${post ? `<small title="${esc(post.text)}">#${post.seq} · ${esc(post.text)}</small>` : ''}
           </span>
@@ -995,16 +1000,16 @@ export function mountSwarmPanel(host, { runId, title, onSelectMember, onToggleEx
     const nudgeBtn = event.target.closest('[data-swarm-nudge]');
     if (nudgeBtn) {
       nudgeBtn.disabled = true;
-      setStatus('Nudging coordinator…');
+      setStatus('Nudging the Orchestrator…');
       try {
         const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/swarm/nudge`, { method: 'POST' });
         const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || 'Could not nudge coordinator');
-        setStatus('Nudged coordinator.');
+        if (!res.ok) throw new Error(body.error || 'Could not nudge the Orchestrator.');
+        setStatus('Nudged the Orchestrator.');
         await refresh();
       } catch (err) {
         nudgeBtn.disabled = false;
-        setStatus(err.message || 'Could not nudge coordinator.', true);
+        setStatus(err.message || 'Could not nudge the Orchestrator.', true);
       }
       return;
     }

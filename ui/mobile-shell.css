@@ -1,3 +1,4 @@
+#run-panel-find { display: none; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   html, body { overscroll-behavior-x: none; }
   #shell-nav, .newconv-prompt { touch-action: manipulation; }
@@ -113,18 +114,44 @@
   #list { overscroll-behavior: contain; }
   #sidebar-view-slot { min-height: 0; min-width: 0; }
   #shell-nav { position: absolute; top: var(--orc-shell-row-top, 7px); left: 14px; z-index: var(--z-sticky); display: flex; gap: 2px; }
-  #sidebar-toggle, #new-shortcut {
+  #phone-actions:not(:defined) { display: none; }
+  #sidebar-toggle, #new-shortcut, #phone-actions::part(trigger) {
     display: inline-flex; align-items: center; justify-content: center;
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: 8px;
     background: none; color: var(--muted-strong); line-height: 1; text-decoration: none; cursor: var(--orc-cursor-pointer, pointer); touch-action: manipulation;
   }
-  #sidebar-toggle:hover, #new-shortcut:hover { background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading); }
+  #sidebar-toggle:hover, #new-shortcut:hover, #phone-actions::part(trigger):hover, #phone-actions[open]::part(trigger) {
+    background: color-mix(in srgb, var(--heading) 8%, transparent); color: var(--heading);
+  }
+
+  /* Find takes the tools' row, leaving the first match and the match count
+     visible even with the keyboard up. Keep the draft in place underneath. */
+  main:has(#content-find:not([hidden])) :is(#shell-nav, #head, #tabbar, #notification-inbox, .chat-composer, .chat-jump) { display: none; }
+  #content-find {
+    position: fixed; top: calc(var(--phone-top, 0px) + var(--orc-safe-top) + var(--orc-shell-row-top));
+    left: env(safe-area-inset-left); right: env(safe-area-inset-right); width: auto;
+    padding: 0 4px 0 8px; border: 0; border-radius: 0; background: var(--bg);
+  }
+  #content-find-input::part(input), #content-find-input::part(field),
+  #content-find orc-icon-button::part(button), #run-panel-find::part(button) { min-width: 44px; min-height: 44px; box-sizing: border-box; }
+  /* Files already has a name search until you open a file. */
+  #run-panel-find { display: inline-flex; flex: none; }
+  #run-diff:has(#run-panel-files:not([hidden], .showing-file)) #run-panel-find { display: none; }
+  #run-diff:has(#content-find:not([hidden])) #run-panel-head { display: none; }
+  #run-diff #content-find { position: sticky; inset: 0 auto auto; flex: none; grid-column: 1 / -1; background: var(--panel); }
+  [data-phone-keyboard] #run-diff:has(#content-find:not([hidden])) :is(#run-diff-bar, #run-files-bar) { display: none; }
   #sidebar-backdrop {
     position: fixed; inset: 0; z-index: var(--z-sidebar-backdrop); display: block; width: 100%; height: 100%;
     padding: 0; border: 0; background: color-mix(in srgb, var(--heading) 38%, transparent); cursor: var(--orc-cursor-pointer, pointer);
   }
   #run-sidebar { transition: transform .2s cubic-bezier(.22, 1, .36, 1), visibility .2s; }
   body.sidebar-open #run-sidebar { transition-property: transform; }
+}
+/* Seven 44px targets still fit at 320px if we spend the gutters first. */
+@media (max-width: 345px) {
+  #shell-nav { left: 6px; gap: 0; }
+  #head { --run-tool-gap: 0px; }
+  #links .run-tools, #head #notification-inbox .st-menu { right: 6px; }
 }
 /* Keep Close beside the other 44px buttons. Give the computer name the
    wordmark's space, leaving room for the warning on Gary's corner. */
@@ -200,7 +227,7 @@
 }
 /* A phone on its side has the height for one header row, not three. The
    run's title, its links and its tabs join the row of buttons at the top,
-   between Runs and New on the left and the run tools on the right
+   between the navigation on the left and the run tools on the right
    (--run-tools-width and --run-tabs-width are measured in artifact.js), and
    the row and the page keep clear of the notch. */
 @media (min-width: 550px) and (max-height: 500px) and (pointer: coarse) {
@@ -214,7 +241,7 @@
   #shell-nav { left: var(--short-head-left); }
   #head:not([hidden]) {
     position: absolute; top: var(--orc-shell-row-top, 7px); height: 44px; box-sizing: border-box;
-    left: calc(var(--short-head-left) + 98px);
+    left: calc(var(--short-head-left) + 144px);
     right: calc(var(--tools-inset) + var(--run-tabs-width, 0px) + 8px);
     display: flex; align-items: center; padding: 0;
     overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
@@ -234,7 +261,7 @@
   #tabbar {
     position: absolute; top: var(--orc-shell-row-top, 7px); height: 44px;
     right: var(--tools-inset);
-    max-width: max(182px, 100% - var(--short-head-left) - var(--tools-inset) - 218px);
+    max-width: max(182px, 100% - var(--short-head-left) - var(--tools-inset) - 264px);
     padding: 0; border: 0; background: none;
   }
   /* The popover measures from the viewport, not main. */
@@ -300,8 +327,14 @@
   #list-frame .edge-cue-chip { min-height: 44px; }
   #list-frame .edge-cue { padding-block: 0; }
   #list :is(.run-group-head, .search-more, .settled-more, #clear-filters, #settled-head) { min-height: 44px; }
+  .run-options { display: grid; width: 44px; height: 44px; border-radius: 8px; opacity: 1; }
   #list .run:has(.run-actions) :is(.run-project, .name) { padding-right: 0; }
-  #list .sub-tags :is(a, button):not(.tag-dropped), #list .run-plan-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; }
+  /* WebKit can snap a tap on the age or agent to the menu button. Give the
+     whole row to the run link, with its independent actions above it. */
+  .run:has(.run-options) .run-link::after { content: ''; position: absolute; inset: 0; }
+  #list .sub-tags :is(a, button):not(.tag-dropped), #list .run-plan-link {
+    position: relative; z-index: 1; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center;
+  }
   #list .sub-tags button.fork-tag {
     justify-content: center; font-size: 13px; white-space: nowrap;
     border-block: 10px solid transparent; background-clip: padding-box;
@@ -403,12 +436,14 @@
     top: calc(var(--phone-top) + var(--orc-safe-top) + var(--orc-shell-row-top));
   }
   #list .run:has(.run-options) { padding-right: 52px; min-height: 52px; box-sizing: border-box; }
-  #list .run .name { white-space: normal; overflow-wrap: anywhere; }
-  #list .sub-tags { flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+  /* Centre the 14px agent mark under the menu (4px inset, 44px button).
+     Without a project line, the title alone must clear the tap target. */
+  #list .run-actions ~ .sub:has(.harness-mark) { margin-right: -33px; }
+  #list .run:has(.harness-mark) > .run-actions + .run-link { display: grid; align-items: center; min-height: 40px; }
+  #list :is(.run .name, .sub-tags, .run-project-name) { white-space: normal; overflow-wrap: anywhere; }
+  #list .sub-tags { flex-wrap: wrap; }
   #list .sub-tags > * { max-width: 100%; white-space: normal; }
-  #list .run-project-name { white-space: normal; overflow-wrap: anywhere; }
   #list .run-project { height: auto; min-height: 18px; }
-  .run-options { display: grid; width: 44px; height: 44px; border-radius: 8px; opacity: 1; }
   :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) {
     box-sizing: border-box; max-height: var(--phone-space); overflow-y: auto; overscroll-behavior: contain;
   }
@@ -443,9 +478,5 @@
      above the keyboard, within the dialog's safe insets. */
   #cmdk::part(dialog) { margin-top: min(12vh, calc((var(--phone-space) - var(--cmdk-max-height)) / 2)); }
   #notification-inbox #st-inbox { max-height: calc(var(--phone-space) - 56px); overscroll-behavior: contain; }
-  #notification-inbox header { flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-  #notification-inbox :is(header button, .st-bell, .st-tools button) { min-height: 44px; min-width: 44px; }
-  #notification-inbox li .st-tools { position: static; justify-content: flex-end; opacity: 1; pointer-events: auto; }
-  #notification-inbox li.st-has-tools .st-head { padding-right: 0; }
-  #notification-inbox li.st-has-tools:is(:hover, :focus-within) time { visibility: visible; }
+  #notification-inbox .st-bell { min-height: 44px; min-width: 44px; }
 }

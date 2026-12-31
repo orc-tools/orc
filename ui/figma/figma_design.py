@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -67,8 +68,13 @@ NEARBY_MAX = 20  # The most frames around the linked one that are kept.
 TALK = "talk.jsonl"
 SAY_MAX = 1000  # The most characters one thing said about a line can have.
 CHOICES_MAX = 4
+TITLE_MAX = 60
 SAYS_MAX = 200  # The most lines one press can answer; design-tab.js sends no more.
 SETTLED = ("kept", "done")
+RULES = 2  # compare()'s rules; a check judged by older ones is judged again when it is read.
+THIN = 2  # A part this thick or thinner is drawn as a line.
+DIVIDER = re.compile(r"divider|separator|hairline", re.I)
+BLEED = 100  # The most Figma adds round a frame when it exports its picture.
 
 
 class FigmaError(ValueError):
@@ -187,13 +193,13 @@ def resolve_frame(run_dir, value):
     return slug
 
 
-def _strings(value):
+def strings(value):
     """Every string in parsed JSON, so a link in it is read unescaped."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, (dict, list)):
         for item in (value.values() if isinstance(value, dict) else value):
-            yield from _strings(item)
+            yield from strings(item)
 
 
 def run_texts(run_dir):
@@ -206,7 +212,7 @@ def run_texts(run_dir):
                     ".headless/turn-*.prompt", "pr-body.md"):
         for path in sorted(run.glob(pattern)):
             if path.suffix == ".json":
-                texts.extend(text[:200_000] for text in _strings(read_json(path)) if "figma.com" in text)
+                texts.extend(text[:200_000] for text in strings(read_json(path)) if "figma.com" in text)
                 continue
             try:
                 texts.append(path.read_text(encoding="utf-8", errors="replace")[:200_000])
@@ -498,10 +504,54 @@ def _px(value):
     return int(round(float(value)))
 
 
-def _row(label, figma, built, *layers):
+def _near(figma, built):
+    return abs(_px(figma) - _px(built)) <= CLOSE
+
+
+def _row(what, names, label, figma, built, *layers):
     """One size or gap, and the one or two layers it is measured between."""
-    return {"label": label, "figma": _px(figma), "built": _px(built),
-            "match": abs(_px(figma) - _px(built)) <= CLOSE, "layers": list(layers)}
+    return {"label": label, "what": what, "names": names, "figma": _px(figma), "built": _px(built),
+            "match": _near(figma, built), "layers": list(layers)}
+
+
+def is_off(row):
+    """Whether a row is a difference to look at. ``why`` says what makes one
+    that is not: see ``compare``."""
+    return not row["match"] and not row.get("why")
+
+
+def _differs(row):
+    return is_off(row) or row.get("why") == "follows"
+
+
+def _line_box(layer, figma, built):
+    """Where Figma draws the line of a divider that it keeps in a taller box and
+    the page draws as the line alone, or None for any other part."""
+    for edge, size, other in (("y", "height", "width"), ("x", "width", "height")):
+        if not built[size] <= THIN < figma[size] or built[other] <= THIN:
+            continue
+        drawn = next((child for child in layer.get("children") or [] if (child[size] or 0) <= THIN), None)
+        if drawn or DIVIDER.search(layer["name"]):
+            middle = drawn[edge] + (drawn[size] or 0) / 2 if drawn else figma[size] / 2
+            return {**figma, edge: figma[edge] + middle - built[size] / 2, size: built[size]}
+    return None
+
+
+def plain_title(row):
+    """A difference in words that need no knowledge of layers or padding."""
+    what, names, by = row.get("what"), row.get("names") or [], row["built"] - row["figma"]
+    size, more = "%dpx" % abs(by), by > 0
+    if what in ("width", "height"):
+        return "%s is %s too %s" % (names[0], size, {"width": ("narrow", "wide"), "height": ("short", "tall")}[what][more])
+    space = "%s too %s space" % (size, "much" if more else "little")
+    if what == "gap":
+        return "%s between %s and %s" % (space, *names)
+    if what in ("top", "bottom", "left", "right"):
+        return "%s inside %s, %s the %s" % (space, names[0], "at" if what in ("top", "bottom") else "on", what)
+    if what in ("from-left", "from-top"):
+        way = {"from-left": ("left", "right"), "from-top": ("high", "low")}[what][more]
+        return "%s sits %s too %s%s in %s" % (names[0], size, "far " if what == "from-left" else "", way, names[1])
+    return row["label"]
 
 
 def _overlap(a, b, start, size):
@@ -518,7 +568,15 @@ def compare(tree, mapping, measured, skip=()):
     inset from the matched layer it sits in (the padding, for the first one),
     the gap between matched layers stacked in the same one, and the right and
     bottom padding they leave. A layer under a matched
-    one that has no element and is not skipped is listed as missing."""
+    one that has no element and is not skipped is listed as missing.
+
+    Figma and a page can draw the same thing from different boxes, so a row
+    whose numbers differ gets a ``why`` when there is nothing to put right:
+
+    - ``edge``: each edge of the part is within a pixel, as a border leaves it.
+    - ``line``: a divider kept in a taller box in Figma and drawn as a bare line
+      here, with the line itself in the same place.
+    - ``follows``: the number moved only because of another row that is off."""
     skip = set(skip)
     root_id = tree.get("id")
     if root_id not in mapping:
@@ -548,62 +606,123 @@ def compare(tree, mapping, measured, skip=()):
             parent = parents[parent["id"]]
         return None
 
-    rows, missing, groups = [], [], {}
+    rows, missing, groups, sizes = [], [], {}, {}
+    # Figma's box for each part, with a divider's as the line that is drawn.
+    lines_drawn = {}
+    for layer_id in order:
+        if layer_id in mapping and measured.get(layer_id):
+            drawn = _line_box(placed[layer_id][0], figma_box(layer_id), measured[layer_id])
+            if drawn:
+                lines_drawn[layer_id] = drawn
+
+    def seen(layer_id):
+        return lines_drawn.get(layer_id) or figma_box(layer_id)
+
+    def add(what, names, label, distance, built, *layers):
+        """``distance`` gives Figma's number from its boxes. Beside a divider it
+        is the distance to the line that counts."""
+        row = _row(what, names, label, distance(figma_box), built, *layers)
+        if any(layer in lines_drawn for layer in layers):
+            real = _px(distance(seen))
+            drawn = {layer: lines_drawn[layer] for layer in layers if layer in lines_drawn}
+            if not _near(real, built):
+                row.update(figma=real, match=False, drawn=drawn)
+            elif not row["match"]:
+                row.update(why="line", line=real, drawn=drawn)
+        rows.append(row)
+        return row
+
     for layer_id in order:
         if layer_id not in mapping:
             continue
-        layer = placed[layer_id][0]
-        box = measured.get(layer_id)
+        name, box = placed[layer_id][0]["name"], measured.get(layer_id)
         if not box:
-            missing.append({"id": layer_id, "name": layer["name"], "why": NOT_FOUND})
+            missing.append({"id": layer_id, "name": name, "why": NOT_FOUND})
             continue
-        rows.append(_row("%s width" % layer["name"], layer["width"], box["width"], layer_id))
-        rows.append(_row("%s height" % layer["name"], layer["height"], box["height"], layer_id))
         anchor = matched_ancestor(layer_id)
+        for edge, size in (("x", "width"), ("y", "height")):
+            row = sizes[layer_id, size] = add(size, [name], "%s %s" % (name, size),
+                                             lambda of, size=size: of(layer_id)[size], box[size], layer_id)
+            if anchor and is_off(row):
+                start, own, base = seen(anchor)[edge], seen(layer_id), measured[anchor][edge]
+                if _near(own[edge] - start, box[edge] - base) \
+                        and _near(own[edge] + own[size] - start, box[edge] + box[size] - base):
+                    row["why"] = "edge"
         if anchor:
             groups.setdefault(anchor, []).append(layer_id)
 
+    stacks = {}
     for anchor, members in groups.items():
         anchor_name = placed[anchor][0]["name"]
         frames = {member: figma_box(member) for member in members}
-        start = figma_box(anchor)
         vertical = all(not _overlap(frames[a], frames[b], "y", "height")
                        for i, a in enumerate(members) for b in members[i + 1:])
         horizontal = not vertical and all(not _overlap(frames[a], frames[b], "x", "width")
                                           for i, a in enumerate(members) for b in members[i + 1:])
         axis, size = ("y", "height") if vertical else ("x", "width")
         members = sorted(members, key=lambda member: frames[member][axis])
+        stacked = axis if vertical or horizontal else None
+        before_end = {"x": [], "y": []}  # What each far edge comes after, by axis.
         for index, member in enumerate(members):
             name = placed[member][0]["name"]
             built, base = measured[member], measured[anchor]
             for edge, side in (("x", "left"), ("y", "top")):
-                stacked = (vertical or horizontal) and edge == axis
-                if stacked and index:
+                if stacked == edge and index:
                     continue
-                label = ("%s padding %s" % (anchor_name, side) if stacked or len(members) == 1
-                         else "%s %s in %s" % (name, side, anchor_name))
-                rows.append(_row(label, frames[member][edge] - start[edge], built[edge] - base[edge],
-                                 anchor, member))
-            if (vertical or horizontal) and index:
+                inset = stacked == edge or len(members) == 1
+                row = add(side if inset else "from-" + side, [anchor_name] if inset else [name, anchor_name],
+                          "%s padding %s" % (anchor_name, side) if inset else "%s %s in %s" % (name, side, anchor_name),
+                          lambda of, edge=edge: of(member)[edge] - of(anchor)[edge], built[edge] - base[edge], anchor, member)
+                before_end[edge].append((member, row))
+            if stacked and index:
                 before = members[index - 1]
-                figma_gap = frames[member][axis] - (frames[before][axis] + frames[before][size])
-                built_gap = measured[member][axis] - (measured[before][axis] + measured[before][size])
-                rows.append(_row("%s to %s" % (placed[before][0]["name"], name), figma_gap, built_gap,
-                                 before, member))
+                built_gap = built[axis] - (measured[before][axis] + measured[before][size])
+                row = add("gap", [placed[before][0]["name"], name], "%s to %s" % (placed[before][0]["name"], name),
+                          lambda of: of(member)[axis] - of(before)[axis] - of(before)[size], built_gap, before, member)
+                before_end[axis].append((member, row))
         # The far edges: what the matched layers leave inside the one they sit in.
         base = measured[anchor]
         for edge, size_key, side in (("x", "width", "right"), ("y", "height", "bottom")):
-            figma_end = max(frames[member][edge] + frames[member][size_key] for member in members)
-            built_end = max(measured[member][edge] + measured[member][size_key] for member in members)
-            last = max(members, key=lambda member: frames[member][edge] + frames[member][size_key])
-            rows.append(_row("%s padding %s" % (anchor_name, side), start[edge] + start[size_key] - figma_end,
-                             base[edge] + base[size_key] - built_end, anchor, last))
+            def far(box):
+                return box[edge] + box[size_key]
+            built_end = max(far(measured[member]) for member in members)
+            last = max(members, key=lambda member: far(frames[member]))
+            end = add(side, [anchor_name], "%s padding %s" % (anchor_name, side),
+                      lambda of: far(of(anchor)) - max(far(of(member)) for member in members),
+                      far(base) - built_end, anchor, last)
+            # Along a stack every part counts; across it, only the ones that reach furthest.
+            reach = members if stacked == edge else {last, max(members, key=lambda member: far(measured[member]))}
+            stacks.setdefault(anchor, []).append({
+                "size": size_key, "end": end, "along": stacked == edge, "members": members,
+                "parts": [row for member, row in before_end[edge] if member in reach] + [sizes[member, size_key] for member in reach]})
+
+    # What is in a part decides how tall it is, and how wide a row of parts is.
+    for anchor in reversed(order):
+        for stack in stacks.get(anchor, []):
+            total, end = sizes[anchor, stack["size"]], stack["end"]
+            moved = any(_differs(row) for row in stack["parts"])
+            if is_off(total) and (stack["along"] or stack["size"] == "height") and (moved or is_off(end)):
+                total["why"] = "follows"
+            elif not _differs(total) and is_off(end) and moved:
+                end["why"] = "follows"
+    # Otherwise a part is as wide as what it sits in leaves it.
+    for anchor in order:
+        for stack in stacks.get(anchor, []):
+            total = sizes[anchor, stack["size"]]
+            if stack["size"] == "height" or stack["along"] or not _differs(total):
+                continue
+            if is_off(stack["end"]) and _near(stack["end"]["built"] - stack["end"]["figma"], total["built"] - total["figma"]):
+                stack["end"]["why"] = "follows"
+            for member in stack["members"]:
+                row = sizes[member, "width"]
+                if is_off(row) and _near(row["built"] - row["figma"], total["built"] - total["figma"]):
+                    row["why"] = "follows"
 
     # Both ends must be inside the component. The gap between two buttons
     # belongs to their container, not to either button. Names alone are only
     # a hint about other instances, never proof that they share code.
     for row in rows:
-        if row["match"]:
+        if not is_off(row):
             continue
         first, last = row["layers"][0], row["layers"][-1]
         for owner in reversed(components[first]):
@@ -622,7 +741,7 @@ def compare(tree, mapping, measured, skip=()):
                 continue
             if not any(item["id"] in covered for item, _parent, _at in _walk(child)):
                 missing.append({"id": child["id"], "name": child["name"], "why": "no element in the page"})
-    return {"rows": rows, "missing": missing,
+    return {"rules": RULES, "rows": rows, "missing": missing,
             "matched": sum(1 for row in rows if row["match"]), "total": len(rows)}
 
 
@@ -741,16 +860,43 @@ def judged(run_dir, slug):
         if isinstance(notes, list) else []
 
 
-def whats_off(run_dir, slug):
+def check_of(run_dir, slug):
+    """The last measurement. One judged by older rules is judged again from the
+    boxes it kept, so nobody has to measure the page a second time."""
+    base = folder(run_dir, slug)
+    check = read_json(base / "check.json")
+    if not isinstance(check, dict):
+        return {}
+    if check.get("rows") and check.get("rules") != RULES:
+        layers = (read_json(base / "frame.json", {}) or {}).get("layers")
+        mapping, measured = read_json(base / "map.json", {}) or {}, read_json(base / "measured.json")
+        if layers and measured and mapping.get("layers"):
+            try:
+                return {**check, **compare(layers, mapping["layers"], measured, mapping.get("skip") or ())}
+            except (FigmaError, KeyError, TypeError):
+                pass
+    return check
+
+
+def sizes_of(check):
+    """How many of the measurements look as they do in Figma, and what made the
+    ones that differ only in number the same: ``{why: count}``."""
+    rows = check.get("rows") or []
+    ignored = Counter(row["why"] for row in rows if not row["match"] and row.get("why"))
+    total = check.get("total") or 0
+    return {"total": total, "same": total - sum(1 for row in rows if is_off(row)), "ignored": dict(ignored)}
+
+
+def whats_off(run_dir, slug, check=None):
     """What stops the build from matching, worst first: missing parts, then the
     largest difference, then what the agent judged by eye."""
-    check = read_json(folder(run_dir, slug) / "check.json") or {}
+    check = check_of(run_dir, slug) if check is None else check
     off = [{"kind": "missing", "label": str(item.get("name") or "A part"), "layers": [item.get("id")]}
            for item in check.get("missing") or []]
-    rows = [row for row in check.get("rows") or [] if not row["match"]]
+    rows = [row for row in check.get("rows") or [] if is_off(row)]
     rows.sort(key=lambda row: -abs(row["figma"] - row["built"]))
-    off += [{"kind": "size", "label": row["label"], "figma": row["figma"], "built": row["built"],
-             "layers": row.get("layers") or [], **({"component": row["component"]} if row.get("component") else {})} for row in rows]
+    off += [{"kind": "size", "label": row["label"], "what": row.get("what"), "title": plain_title(row), "figma": row["figma"], "built": row["built"],
+             "layers": row.get("layers") or [], **{key: row[key] for key in ("component", "drawn") if row.get(key)}} for row in rows]
     return off + [{"kind": note.get("kind", "eye"), "label": note["note"], "layers": [note["layer"]],
                    **({"reportedAt": note.get("at")} if note.get("kind") == "impact" else {})} for note in judged(run_dir, slug)]
 
@@ -863,14 +1009,15 @@ def _line_state(line, entries, frame):
 def lines(run_dir, slug):
     """Every line of the frame in the Design tab, each with what was said about
     it: what is off, the open comments, and any part either of you asked about.
-    A line that was talked about stays once it is no longer off."""
+    A line that was talked about stays once it is no longer off. The same
+    difference in several places is one line, with its ``places``."""
     base = folder(run_dir, slug)
-    check = read_json(base / "check.json") or {}
+    check = check_of(run_dir, slug)
     frame = {"checked": check.get("checkedAt") if check else None, "skip": (read_json(base / "map.json", {}) or {}).get("skip") or {}}
     said, about = _said_about(talk_of(run_dir, slug))
     answers = answers_of(run_dir, slug)
     found = [{**item, "key": line_key(item["kind"], item["layers"], item["label"]), "off": True}
-             for item in whats_off(run_dir, slug)]
+             for item in whats_off(run_dir, slug, check)]
     found += [{"key": comment.get("lineKey") or line_key("comment", [comment["id"]]), "kind": "comment", "label": comment.get("message") or "",
                "layers": [comment["nodeId"]] if comment.get("nodeId") else [], "off": False, "comment": comment["id"],
                "author": comment.get("author"), "replies": comment.get("replies") or [], "answer": answers.get(comment["id"])}
@@ -895,8 +1042,13 @@ def lines(run_dir, slug):
         if key in listed or line.get("kind") not in ("size", "missing", "eye", "impact", "part"):
             continue
         row = rows.get(key, line)
-        found.append({**line, "off": False, "unmeasured": unmeasured(key, line), **({"figma": row.get("figma"), "built": row.get("built")}
-                                                 if line["kind"] == "size" else {})})
+        # What only looks different now was put right if the page has moved
+        # since it was talked about, and was never a difference if it has not.
+        if row.get("why") and (row["why"] == "follows" or all(_numbers(entry, line)[1] == row.get("built") for entry in said[key])):
+            continue
+        found.append({**line, "off": False, "unmeasured": unmeasured(key, line), **(
+            {"figma": row.get("line", row.get("figma")), "built": row.get("built"),
+             **{name: row[name] for name in ("what", "drawn") if row.get(name)}} if line["kind"] == "size" else {})})
     for line in found:
         entries = said.get(line["key"], [])
         line["state"] = _line_state(line, entries, frame)
@@ -905,7 +1057,36 @@ def lines(run_dir, slug):
         line["talk"] = [{**{key: entry.get(key) for key in ("at", "by", "text", "choices", "picked", "settle")},
                          "stale": line["kind"] == "size" and _numbers(entry, line) != (line["figma"], line["built"])}
                         for entry in entries]
-    return found
+        # The agent has seen the page, so its own name for a difference is better.
+        named = next((entry["title"] for entry, told in zip(reversed(entries), reversed(line["talk"]))
+                      if entry["by"] == "run" and entry.get("title") and not told["stale"]), None)
+        if named:
+            line["title"] = named
+    return _together(found)
+
+
+def _together(found):
+    """The same difference with the same words about it, once."""
+    kept, seen = [], {}
+    for line in found:
+        if line["kind"] != "size":
+            kept.append(line)
+            continue
+        place = {"key": line["key"], "layers": line["layers"]}
+        said = json.dumps([line.get(key) for key in ("label", "figma", "built", "off", "unmeasured", "state", "talk")])
+        if said in seen:
+            seen[said]["places"].append(place)
+            seen[said].setdefault("drawn", {}).update(line.get("drawn") or {})
+        else:
+            line["places"] = [place]
+            seen[said] = line
+            kept.append(line)
+    return kept
+
+
+def by_key(found):
+    """Each line by its key, and by the key of every place it is in."""
+    return {place["key"]: line for line in found for place in line.get("places") or [line]}
 
 
 def part_line(run_dir, slug, layer):
@@ -922,8 +1103,9 @@ def _add_talk(run_dir, slug, by, about, text, **more):
     if not text or len(text) > SAY_MAX:
         raise FigmaError("Say it in 1 to %d characters." % SAY_MAX)
     entry = {"at": now(), "by": by, "text": text,
-             "lines": [{key: line.get(key) for key in ("key", "kind", "label", "layers", "figma", "built")
-                        if line.get(key) is not None} for line in about],
+             "lines": [{key: value for key, value in {**{key: line.get(key) for key in ("key", "kind", "what", "label", "layers", "figma", "built")},
+                                                      **place}.items() if value is not None}
+                       for line in about for place in line.get("places") or [{}]],
              **{key: value for key, value in more.items() if value}}
     path = folder(run_dir, slug) / TALK
     with open(path, "a", encoding="utf-8") as log:
@@ -931,14 +1113,14 @@ def _add_talk(run_dir, slug, by, about, text, **more):
 
 
 def _named_lines(run_dir, slug, keys):
-    known = {line["key"]: line for line in lines(run_dir, slug)}
+    known = by_key(lines(run_dir, slug))
     unknown = [key for key in keys if key not in known]
     if unknown:
         raise FigmaError("This frame has no line %s. `orc-figma status` lists each line's key." % ", ".join(unknown))
-    return [known[key] for key in dict.fromkeys(keys)]
+    return list({known[key]["key"]: known[key] for key in keys}.values())
 
 
-def say(run_dir, slug, text, keys=(), layer=None, choices=(), settle=None):
+def say(run_dir, slug, text, keys=(), layer=None, choices=(), settle=None, title=None):
     """The agent's side: a question about one or more lines with its answers,
     the recommended one first, or how they were settled. What stays as built
     is the user's to decide, so keeping needs their word on every line."""
@@ -949,11 +1131,14 @@ def say(run_dir, slug, text, keys=(), layer=None, choices=(), settle=None):
         raise FigmaError("Ask a question or settle the line, not both.")
     if len(choices) > CHOICES_MAX or any(not choice["text"] or len(choice["text"]) > 60 for choice in choices):
         raise FigmaError("Give at most %d answers of 60 characters or fewer." % CHOICES_MAX)
+    title = " ".join(str(title or "").split())
+    if len(title) > TITLE_MAX:
+        raise FigmaError("Keep the title to %d characters." % TITLE_MAX)
     said = _said_about(talk_of(run_dir, slug))[0]
     if settle == "kept" and not all(any(entry["by"] == "you" for entry in said.get(line["key"], [])) for line in about):
         raise FigmaError("Only the user can keep a line as built. Ask with --choice and --keep, and settle it "
                          "once they have answered on that line.")
-    _add_talk(run_dir, slug, "run", about, text, choices=list(choices), settle=settle)
+    _add_talk(run_dir, slug, "run", about, text, choices=list(choices), settle=settle, title=title)
 
 
 def hear(run_dir, slug, says, press=None):
@@ -969,7 +1154,7 @@ def hear(run_dir, slug, says, press=None):
     if press and any(entry.get("press") == press for entry in talk):
         return
     ready, heard = [], set()
-    known = {line["key"]: line for line in lines(run_dir, slug)}
+    known = by_key(lines(run_dir, slug))
     said = _said_about(talk)[0]
     for item in says:
         choice = item.get("choice")
@@ -985,16 +1170,18 @@ def hear(run_dir, slug, says, press=None):
             if not line:
                 raise FigmaError("This line is no longer in the design. Open the tab again.")
             if line["kind"] == "size" and all(type(item.get(key)) in (int, float) for key in ("figma", "built")):
-                line = known[line["key"]] = {**line, "figma": item["figma"], "built": item["built"]}
+                line = {**line, "figma": item["figma"], "built": item["built"]}
+                known.update({place["key"]: line for place in line["places"]})
         if line["key"] in heard:
             continue
         last = (said.get(line["key"]) or [None])[-1]
-        keys = [line["key"]]
+        keys = {line["key"]: line["key"]}
         if last and last["by"] == "run" and last.get("choices"):
-            keys += [other["key"] for other in last["lines"] if other.get("key") != line["key"]
-                     and other.get("key") in known and said[other["key"]][-1] is last]
+            for other in last["lines"]:
+                if other.get("key") in known and said[other["key"]][-1] is last:
+                    keys.setdefault(known[other["key"]]["key"], other["key"])
         heard.update(keys)
-        ready.append(([known.get(key, line) for key in keys], text, bool(choice), bool(choice and choice.get("keep") is True)))
+        ready.append(([known.get(key, line) for key in keys.values()], text, bool(choice), bool(choice and choice.get("keep") is True)))
     for about, text, picked, keep in ready:
         _add_talk(run_dir, slug, "you", about, text, picked=picked, settle="kept" if keep else None, press=press)
 
@@ -1006,7 +1193,7 @@ def summarize(run_dir, slug):
     same."""
     base = folder(run_dir, slug)
     issue = comments_issue(base, read_json(base / "frame.json") or {})
-    return summary_of(read_json(base / "check.json"), lines(run_dir, slug), issue)
+    return summary_of(check_of(run_dir, slug), lines(run_dir, slug), issue)
 
 
 def summary_of(check, found, issue):
@@ -1017,16 +1204,16 @@ def summary_of(check, found, issue):
     not_met = states.count("not-met")
     needs_you = states.count("needs-you")
     missing = sum(1 for line in left if line["kind"] == "missing" and line["off"])
-    differ = sum(1 for line in left if line["kind"] == "size" and line["off"])
+    differ = sum(len(line["places"]) for line in left if line["kind"] == "size" and line["off"])
     impacts = sum(1 for line in left if line["kind"] == "impact" and line["off"])
     unmeasured = sum(1 for line in left if line.get("unmeasured"))
+    same = sizes_of(check)["same"]
     parts = []
     if check and not check["total"]:
         parts.append("Nothing measured: map a layer inside the frame")
     elif check:
         parts.append("%d of %s %s off" % (differ, plural(check["total"], "measurement"), "is" if differ == 1 else "are")
-                     if differ else "%s match" % plural(check["matched"], "measurement")
-                     if check["matched"] != 1 else "1 measurement matches")
+                     if differ else "%s match" % plural(same, "measurement") if same != 1 else "1 measurement matches")
     else:
         parts.append("Not checked yet")
     if missing:
@@ -1073,7 +1260,7 @@ def details(run_dir, slug):
     """What the Pull request panel shows under the frame's check."""
     base = folder(run_dir, slug)
     frame = read_json(base / "frame.json", {}) or {}
-    check = read_json(base / "check.json") or {}
+    check = check_of(run_dir, slug)
     found = lines(run_dir, slug)
     comments = [{"id": line["comment"], "author": line["author"], "message": line["label"], "answer": line["answer"]}
                 for line in found if line["kind"] == "comment"]
@@ -1082,7 +1269,7 @@ def details(run_dir, slug):
     return {"frame": {key: frame.get(key) for key in ("name", "url", "width", "height")},
             "commentsIssue": comments_issue(base, frame),
             "rows": [line for line in off if line["kind"] == "size"],
-            "matched": check.get("matched"), "total": check.get("total"),
+            "matched": sizes_of(check)["same"] if check else None, "total": check.get("total"),
             "missing": [{"name": line["label"]} for line in off if line["kind"] == "missing"],
             "impacts": [line["label"] for line in off if line["kind"] == "impact"],
             "judged": [line["label"] for line in off if line["kind"] == "eye"],
@@ -1093,28 +1280,50 @@ def details(run_dir, slug):
             "checkedAt": check.get("checkedAt"), "comments": comments}
 
 
-def pins(frame, comments):
-    """Where each comment pinned to a layer sits on the frame's picture: the
-    layer's top right corner, as fractions of the frame's width and height."""
-    layers = frame.get("layers") if isinstance(frame.get("layers"), dict) else None
-    width, height = frame.get("width"), frame.get("height")
-    if not layers or not width or not height:
-        return {}
-    boxes = {layer["id"]: (x, y, layer["width"], layer["height"]) for layer, _parent, (x, y) in _walk(layers)}
-    found = {}
-    for comment in comments:
-        box = boxes.get(comment.get("nodeId"))
-        if box and box[2] is not None:
-            found[comment["id"]] = {"x": round(min(max((box[0] + box[2]) / width, 0.04), 0.96), 4),
-                                    "y": round(min(max(box[1] / height, 0.04), 0.96), 4)}
-    return found
+def picture_size(path):
+    """A PNG's or JPEG's width and height in its own pixels, or None."""
+    try:
+        with open(path, "rb") as picture:
+            data = picture.read(256 * 1024)
+    except OSError:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return struct.unpack(">II", data[16:24])
+    at = 2
+    while data[:2] == b"\xff\xd8" and at + 9 <= len(data) and data[at] == 0xFF:
+        if 0xC0 <= data[at + 1] <= 0xCF and data[at + 1] not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[at + 5:at + 9])
+            return width, height
+        at += 2 + struct.unpack(">H", data[at + 2:at + 4])[0]
+    return None
+
+
+def picture_box(size, width, height):
+    """Where a frame's picture goes, in the frame's own pixels. Figma exports a
+    section with room round it, so its picture is larger than the frame, and
+    drawn at the frame's size everything in it would be small and out of place."""
+    whole = {"x": 0, "y": 0, "width": width, "height": height}
+    if not size or not all(size) or not width or not height:
+        return whole
+    scales = (1, 2, 3, 4)
+    if any(abs(size[0] / scale - width) <= 1 and abs(size[1] / scale - height) <= 1 for scale in scales):
+        return whole
+    # A picture Figma made smaller has a scale of its own, which only the
+    # difference between its sides can tell.
+    own = (size[0] - size[1]) / (width - height) if abs(width / height - 1) > 0.1 else 0
+    squashed = abs(size[0] / width * height / size[1] - 1) > 0.01
+    for scale in (2, 1, 3, 4, *([own] if own > 0 and squashed else [])):
+        across, down = (size[0] / scale - width) / 2, (size[1] / scale - height) / 2
+        if abs(across - down) <= 1 and 1 < across <= BLEED:
+            return {"x": -across, "y": -down, "width": size[0] / scale, "height": size[1] / scale}
+    return whole
 
 
 def card(run_dir, keep=False):
-    """The run's frames and links as Chat's Figma card draws them, and
+    """The run's frames and links, how many comments nobody has settled, and
     whether the run waits for a Figma sign-in. ``keep`` also brings
     ``links.json`` up to date."""
-    frames = []
+    frames, unsettled = [], 0
     for slug in frame_slugs(run_dir):
         base = folder(run_dir, slug)
         frame = read_json(base / "frame.json", {}) or {}
@@ -1122,26 +1331,29 @@ def card(run_dir, keep=False):
             continue
         issue = comments_issue(base, frame)
         found = lines(run_dir, slug)
-        status, detail = summary_of(read_json(base / "check.json"), found, issue)
+        status, detail = summary_of(check_of(run_dir, slug), found, issue)
         answers = {line["comment"]: line["answer"] for line in found if line["kind"] == "comment"}
-        comments = open_comments(run_dir, slug)
-        placed = pins(frame, comments)
+        # The Design tab lists these lines, so its number and its list agree.
+        unsettled += sum(1 for line in found if line["kind"] == "comment" and line["state"] == "open")
         frames.append({
             "slug": slug, "url": (parse_link(frame.get("url")) or {}).get("url"), "name": frame.get("name"), "fileName": frame.get("fileName"),
             "width": frame.get("width"), "height": frame.get("height"), "readAt": frame.get("readAt"),
             "source": frame.get("source"), "commentsIssue": issue,
             "image": "%s/%s/frame.png" % (FOLDER, slug) if (base / "frame.png").is_file() else None,
-            "comments": [{**comment, "answer": answers.get(comment["id"]), "pin": placed.get(comment["id"])}
-                         for comment in comments],
+            "comments": [{**comment, "answer": answers.get(comment["id"])} for comment in open_comments(run_dir, slug)],
             "check": {"id": CHECK_PREFIX + slug, "status": status, "detail": detail}})
     sign_in = read_json(folder(run_dir) / SIGN_IN)
-    return {"frames": frames, "links": unread_links(run_dir, keep_links(run_dir) if keep else run_links(run_dir)),
+    return {"frames": frames, "openComments": unsettled, "links": unread_links(run_dir, keep_links(run_dir) if keep else run_links(run_dir)),
             "signIn": sign_in if isinstance(sign_in, dict) else None}
 
 
 def unread_links(run_dir, links):
     recorded = {frame_key(read_json(folder(run_dir, slug) / "frame.json", {}) or {}) for slug in frame_slugs(run_dir)}
     return [link for link in links if frame_key(link) not in recorded]
+
+
+def _picture_of(path, frame):
+    return picture_box(picture_size(path), frame.get("width"), frame.get("height"))
 
 
 def _pin_spots(frame, comments):
@@ -1174,7 +1386,7 @@ def design_payload(run_dir, links):
         if not isinstance(frame, dict) or not isinstance(frame.get("layers"), dict):
             continue
         rel = "%s/%s/" % (FOLDER, slug)
-        check = read_json(base / "check.json") or {}
+        check = check_of(run_dir, slug)
         mapping = read_json(base / "map.json", {}) or {}
         nearby = [item for item in read_json(base / "nearby.json", []) or [] if isinstance(item, dict)]
         spots = _pin_spots(frame, open_comments(run_dir, slug))
@@ -1188,10 +1400,12 @@ def design_payload(run_dir, links):
             "fileName": frame.get("fileName"), "width": frame.get("width"), "height": frame.get("height"),
             "readAt": frame.get("readAt"), "layersFile": rel + "frame.json",
             "image": rel + "frame.png" if (base / "frame.png").is_file() else None,
-            "status": status, "detail": detail, "commentsIssue": issue,
+            "imageBox": _picture_of(base / "frame.png", frame),
+            "status": status, "detail": detail, "commentsIssue": issue, "sizes": sizes_of(check),
             "lines": [{**line, "spot": spots.get(line["comment"])} if line["kind"] == "comment" else line for line in found],
             "nearby": [{**{key: item.get(key) for key in ("id", "name", "x", "y", "width", "height")},
-                        "image": rel + item["picture"] if item.get("picture") else None} for item in nearby],
+                        **({"image": rel + item["picture"], "imageBox": _picture_of(base / item["picture"], item)}
+                           if item.get("picture") else {"image": None})} for item in nearby],
             "built": {"image": rel + "built.png", "boxesFile": rel + "boxes.json" if (base / "boxes.json").is_file() else None,
                       "checkedAt": check.get("checkedAt"), "page": check.get("page"),
                       "width": _checked_width(check) or frame.get("width"),
@@ -1208,7 +1422,7 @@ def _replies(run_dir, text):
     """The command that answers each line of the Design tab a message names."""
     commands = []
     for slug in frame_slugs(run_dir):
-        known = {line["key"]: line for line in lines(run_dir, slug)}
+        known = by_key(lines(run_dir, slug))
         done = set()
         for name in dict.fromkeys(ASKED_ABOUT.findall(text)):
             if name in done:
@@ -1216,9 +1430,9 @@ def _replies(run_dir, text):
             if name in known:
                 # An answer to one question about several lines is about them all.
                 last = (_said_about(talk_of(run_dir, slug))[0].get(name) or [{"lines": [{"key": name}]}])[-1]
-                keys = [line["key"] for line in last["lines"] if line.get("key") in known]
+                keys = list(dict.fromkeys(known[line["key"]]["key"] for line in last["lines"] if line.get("key") in known))
                 about = " ".join("--line %s" % key for key in keys)
-                done.update(keys)
+                done.update(line["key"] for line in last["lines"] if line.get("key"))
             else:
                 try:
                     about = "--layer '%s'" % part_line(run_dir, slug, name)["layers"][0]

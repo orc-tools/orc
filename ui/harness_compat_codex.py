@@ -34,6 +34,7 @@ import codex_questions
 import codex_rpc
 import harness_context
 import headless_session
+import run_notes
 import skill_commands
 from harness_compat import (COMMAND_SECONDS, DAEMON_PID, SANDBOX_PREFIX, SHORT_HOME_PREFIX,
                             TOOL_OUTPUT, TURN_SECONDS, ModelServer, base_env, flag_failures,
@@ -119,9 +120,9 @@ class Session:
         self.daemon = None
         self.runs = []
 
-    def argv(self, thread=None, extra=()):
+    def argv(self, thread=None, extra=(), run_dir=None):
         return headless_session.turn_argv("codex", session_id=thread, resume=thread is not None, cwd=str(self.work),
-                                          extra_args=[*self.flags, *extra], binary=self.binary)
+                                          extra_args=[*self.flags, *extra], binary=self.binary, run_dir=run_dir)
 
     def run_dir(self):
         folder = self.root / ("run-%d" % len(self.runs))
@@ -130,7 +131,7 @@ class Session:
         return folder
 
     def turn(self, run_dir, prompt, thread=None, extra=()):
-        return run_turn(run_dir, "codex", self.argv(thread, extra), prompt, self.work, self.env)
+        return run_turn(run_dir, "codex", self.argv(thread, extra, run_dir), prompt, self.work, self.env)
 
     def bodies(self, count, timeout=5):
         """Up to ``count`` model requests, waiting at most ``timeout`` in all."""
@@ -331,6 +332,12 @@ def tool_and_resume_failures(s):
     """A shell tool call and a resumed turn through ``codex exec``, read back
     from the rollout and the SQLite index."""
     run_dir = s.run_dir()
+    notes = ["Use the new payload.", "Keep the old export too."]
+    queue = run_dir / "follow-ups.json"
+    queue.write_text(json.dumps({"items": [
+        {"id": str(i), "source": "orc-note", "steer": True, "text": run_notes.marker(
+            {"id": "n-%08d" % i, "fromRunId": "peer", "kind": "tell", "text": text}, "note", "Peer")}
+        for i, text in enumerate(notes)]}))
     s.server.script.put(("tool", "exec_command", {"cmd": "printf " + TOOL_OUTPUT}))
     s.server.script.put(("text", "Tool finished."))
     failed = turn_failure("A Codex turn", s.turn(run_dir, "Run it."))
@@ -341,6 +348,8 @@ def tool_and_resume_failures(s):
     failures = []
     if TOOL_OUTPUT not in json.dumps(second.get("input")):
         failures.append("Codex did not send the command's output back to the model")
+    if queue.exists() or any(_texts(second).count(text) != 1 for text in notes):
+        failures.append("Codex did not pass each queued run note to the model once after the tool call")
     thread = headless_session.codex_thread_id(str(run_dir))
     if thread is None:
         return failures + ["Codex's --json output no longer starts with a thread.started event"]
@@ -350,6 +359,8 @@ def tool_and_resume_failures(s):
         return failures + ["Codex's SQLite index has no rollout_path for the new thread"]
     items, _ = read_items("codex", rollout)
     failures += item_failures("Codex", items, "Tool finished.")
+    if [item["text"] for item in items if item.get("note") and item.get("steer")] != notes:
+        failures.append("Chat did not show each note Codex received mid-turn")
     s.server.script.put(("text", "Resumed."))
     failed = turn_failure("A resumed Codex turn", s.turn(run_dir, "Again.", thread))
     if failed:

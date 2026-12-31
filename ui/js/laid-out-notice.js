@@ -2,6 +2,7 @@
 // its buttons do wherever it shows, which is its pop-up, the bell and the
 // automation's own run history. Nothing here acts until a button is pressed,
 // and what a button starts is read from what the server sent, never from here.
+import { typeInPageTerminal } from './dialogs.js';
 import { loadStyle } from './lazy-css.js';
 import { composeWith } from './panel-navigation.js';
 import { toast } from './toast.js';
@@ -17,12 +18,12 @@ const text = value => value === undefined || typeof value === 'string';
 export const safeLink = url => /^(?:https:\/\/[^\s/]|#[^\s])/.test(url || '');
 
 // What a button does, whatever its label says: a label can hold somebody else's words.
-export const willDo = part => part.does === 'link' ? `Opens ${part.url}` : DOES[part.does];
+export const willDo = part => part.does === 'link' ? `Opens ${part.url}` : part.does === 'terminal' ? `Types this into a terminal, for you to run: ${part.command}` : DOES[part.does];
 
-// It comes back from this tab's storage as well as from the server.
+// Both live alerts and saved history carry these parts.
 export const validDesign = design => Boolean(design) && TONES.includes(design.tone) && [design.rule, design.event, design.sound, design.stays].every(text)
   && Array.isArray(design.parts) && design.parts.every(part => part && ['text', 'quote', 'button'].includes(part.type)
-    && [part.text, part.label, part.does, part.url].every(text) && (part.does !== 'link' || safeLink(part.url)));
+    && [part.text, part.label, part.does, part.url, part.command].every(text) && (part.does !== 'link' || safeLink(part.url)));
 
 export const go = url => {
   if (url.startsWith('#')) location.hash = url;
@@ -41,7 +42,7 @@ export async function askAutomations(action, body) {
 // button, and clears it when called with nothing. True once it is done.
 export async function pressNotice({ design, url }, at, wait = () => {}) {
   const part = design.parts[at];
-  if (design.test && !['link', 'copy'].includes(part.does)) {
+  if (design.test && !['link', 'copy', 'terminal'].includes(part.does)) {
     toast(`${willDo(part)} when this is sent for real`, { tone: 'info' });
     return true;
   }
@@ -51,6 +52,12 @@ export async function pressNotice({ design, url }, at, wait = () => {}) {
     const copied = await navigator.clipboard.writeText(part.text || '').then(() => true, () => false);
     toast(copied ? 'Copied' : 'Could not copy that', { tone: copied ? 'success' : 'error' });
     return copied;
+  } else if (part.does === 'terminal') {
+    wait('Opening…');
+    const error = await typeInPageTerminal(part.command);
+    wait();
+    if (error) toast(error, { tone: 'error' });
+    return !error;
   } else if (part.does === 'header') {
     // Its window belongs to Automations, which opens it. Nothing changes in Slack before somebody presses Set header there.
     if (document.dispatchEvent(new CustomEvent('orc:slack-header', { cancelable: true, detail: { id: design.rule, event: design.event, step: design.step, button: at } }))) {

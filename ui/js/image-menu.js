@@ -197,7 +197,24 @@ async function copyGif(url) {
   return writeImage(formats);
 }
 
-export function copyPng(makePng) {
+export async function copyPair(screen) {
+  const png = import('./pair-export.js').then(module => module.pairPng(screen));
+  const filename = screen.labels ? screen.labels.join('-').toLowerCase() + '.png' : 'before-after.png';
+  try {
+    if (!canCopyImage()) return downloadBlob(await png, filename);
+    const copied = await writeImage({ 'image/png': png }).then(() => true, () => false);
+    if (copied) return toast('Copied image', { tone: 'success' });
+    const blob = await png;
+    // Outside a modal walkthrough the notification button is inert.
+    if (document.querySelector('dialog.qa-tour[open]')) return downloadBlob(blob, filename);
+    toast('Could not copy image', { tone: 'error', description: 'Download the PNG to share it instead.',
+      actions: [{ label: 'Download PNG', onClick: () => downloadBlob(blob, filename) }] });
+  } catch (error) {
+    toast('Could not export comparison', { tone: 'error', description: error.message });
+  }
+}
+
+function copyPng(makePng) {
   if (!canCopyImage()) {
     toast('Could not copy image', { tone: 'error', description: 'Image clipboard copy is not supported in this browser' });
     return;
@@ -301,7 +318,7 @@ async function downloadImage(url, filename) {
   }
 }
 
-function imageMenuRows(url, filename) {
+function imageMenuRows(url, filename, pair) {
   const primary = [
     canOpenOriginal(url) && { key: 'open-original', label: 'Open original', run: () => openOriginal(url) },
     canRevealImageOnDisk(url) && {
@@ -310,9 +327,11 @@ function imageMenuRows(url, filename) {
       run: () => localImageAction('reveal', url.href).then(() => announce(`Opened in ${fileManagerName()}`)),
     },
   ].filter(Boolean);
+  const subject = pair?.labels?.[0] === 'Mockup' ? 'comparison' : 'before and after';
   const secondary = [
-    { key: 'copy-image', label: 'Copy image', copyImage: true },
-    canOpenOriginal(url) && { key: 'copy-address', label: 'Copy image address', copyAddress: true },
+    pair && { key: 'copy-pair', label: `${canCopyImage() ? 'Copy' : 'Download'} ${subject}`, run: () => copyPair(pair) },
+    { key: 'copy-image', label: 'Copy image', run: () => startCopyImage(url, filename) },
+    canOpenOriginal(url) && { key: 'copy-address', label: 'Copy image address', run: () => startCopyAddress(url, filename) },
     { key: 'download', label: 'Save to Downloads', run: () => downloadImage(url, filename) },
     { key: 'save', label: 'Save image as…', run: () => saveImageAs(url, filename) },
   ].filter(Boolean);
@@ -330,6 +349,10 @@ export function wasImageMenuDismissedOverLightbox() {
 export function closeImageMenu({ refocus = false, fromOutside = false } = {}) {
   if (!imageMenu || imageMenu.hidden) return;
   hideContextMenu(imageMenu);
+  if (target?.dialog) {
+    target.dialog.removeEventListener('close', closeImageMenu);
+    document.body.append(imageMenu);
+  }
   if (fromOutside && $('lightbox')?.classList.contains('open')) {
     dismissedOverLightboxAt = Date.now();
   }
@@ -338,7 +361,7 @@ export function closeImageMenu({ refocus = false, fromOutside = false } = {}) {
   if (refocus) previous?.focusable?.focus({ preventScroll: true });
 }
 
-export function openImageMenu(event, img, returnTo) {
+export function openImageMenu(event, img, returnTo, pair) {
   if (event.defaultPrevented) return;
   const url = imageUrl(img);
   if (!url) return;
@@ -347,8 +370,14 @@ export function openImageMenu(event, img, returnTo) {
   const { x, y } = viewportPoint(event, img);
   const focusable = returnTo || (img.tabIndex >= 0 ? img : img.closest('a, button'));
   const filename = suggestedImageFilename(url);
-  const rows = imageMenuRows(url, filename);
-  target = { focusable, url, filename, rows };
+  const rows = imageMenuRows(url, filename, pair);
+  // A modal walkthrough makes the rest of the document inert.
+  const dialog = img.closest('dialog.qa-tour[open]');
+  if (dialog) {
+    dialog.append(imageMenu);
+    dialog.addEventListener('close', closeImageMenu);
+  }
+  target = { focusable, rows, dialog };
   imageMenu.innerHTML = rows.map((row, index) => (row.separator
     ? '<div role="separator"></div>'
     : `<button type="button" role="menuitem" data-row="${index}" data-key="${row.key}" tabindex="-1"><span class="run-menu-label">${esc(row.label)}</span></button>`)).join('');
@@ -375,28 +404,18 @@ let started = false;
 export function startImageMenu() {
   if (started || !imageMenu) return;
   started = true;
-  imageMenu.addEventListener('click', event => {
+  imageMenu.addEventListener('click', async event => {
     const index = event.target.closest('[data-row]')?.dataset.row;
-    if (index === undefined || !target) return;
-    const { url, filename, rows } = target;
-    const row = rows[Number(index)];
+    const row = target?.rows[index];
     if (!row) return;
-    if (row.copyImage) {
-      startCopyImage(url, filename);
-      closeImageMenu({ refocus: true });
-      return;
-    }
-    if (row.copyAddress) {
-      startCopyAddress(url, filename);
-      closeImageMenu({ refocus: true });
-      return;
-    }
     closeImageMenu({ refocus: true });
-    Promise.resolve().then(() => row.run()).catch(error => {
+    try {
+      await row.run();
+    } catch (error) {
       toast(row.key === 'reveal' ? `Could not show it in ${fileManagerName()}` : 'Action failed', {
         tone: 'error', description: error?.message,
       });
-    });
+    }
   });
   bindContextMenu(imageMenu, options => closeImageMenu(options || { fromOutside: true }));
   for (const gesture of ['wheel', 'touchmove']) {

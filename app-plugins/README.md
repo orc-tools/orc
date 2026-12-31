@@ -7,9 +7,10 @@ There is no marketplace or sandbox: plugin code has your permissions.
 ## Installation choices in Settings
 
 Each switch in the Plugin hub uses the local registry to add, enable or disable
-a tool. Turning one off keeps its files. [Settings sync](../docs/orc-connect.md#choose-where-plugins-run)
-can carry explicit choices across computers. Only reviewed public tool IDs
-in the release catalog qualify. Git, linked and private packages stay local.
+a tool. Turning one off keeps its files. With **Settings sync** on, choose
+**Same plugins on all my computers** in **Settings → Plugins** to share choices.
+Only reviewed public tool IDs in the release catalog qualify. Git, linked and
+private packages stay local to this computer under Settings sync.
 A tool cannot opt itself in via its manifest. The only optional shared values
 are the Amp email suggestion and Linear workspace. No package code or general
 plugin configuration travels with the choice.
@@ -43,9 +44,9 @@ are newer and links to the diff on GitHub. Git uses the sign-in this machine
 already has (the GitHub CLI's credential helper, or SSH) and never prompts. A
 failed check or update keeps the working copy and shows why on the plugin's card
 in Settings → Plugins, where Install… → From Git… installs one the same way. A Git
-plugin does not follow Orc's own releases. One accepted from an
-[organization's offer](../docs/orc-connect.md#plugins-your-organization-offers) is
-locked: only the commit Connect approves is installed, whatever is on the branch.
+plugin does not follow Orc's own releases. If you accept an organization's
+offer in **Settings → Plugins**, Orc installs only the commit approved through
+Orc Connect, even if the branch moves.
 
 `new` scaffolds a self-contained no-code theme (`orc-plugin.json`, `theme.css` with
 day/night/auto palettes and component shape tokens, and `favicon.svg`) ready to
@@ -131,9 +132,10 @@ such package without enabling the ones left out.
 An optional package that sets `"onByDefault": true` is included in a fresh
 shell install's automatic default setup.
 The installer's Plugins step does not offer it, and `./install.sh
---plugins=…` installs only the packages it names. Auto merge sets it together
-with `adoptOnUpgrade`, so an install that never had it gets it once and
-turning it off afterwards sticks. A required package is always on and takes no
+--plugins=…` installs only the optional packages it names. For example,
+[QA browser](qa-browser/orc-plugin.json) sets both `onByDefault` and
+`adoptOnUpgrade`, so older installations get it once too. Turning it off
+afterwards sticks. A required package is always on and takes no
 `onByDefault`.
 
 A package that only some machines were using sets `"adoptOnUpgradeIf"` to a
@@ -490,7 +492,7 @@ checkout). Swamp's palette generator remains `bin/orc-theme --write`.
 
 Other supported contributions:
 
-- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, runTab, mainTab, assetsExplorer, feedbackNote, setupMcp, threads})`.
+- `frontend`: ES module exporting `activate({signal, base, commands, status, accounts, settings, view, viewGroup, folder, runTab, mainTab, assetsExplorer, feedbackNote, setupMcp, threads})`.
   Return a disposal function. Own and remove all DOM, timers, audio, observers,
   channels and listeners. Abortable work uses `signal`. `commands(read)` supplies
   palette entries; `status(value)` supplies a sidebar status.
@@ -514,16 +516,22 @@ Other supported contributions:
   shared sidebar footer button with other views under the same group `id`. When
   only one registered tab is visible, the footer button opens it directly with
   no tab bar; when two or more are visible, Orc renders a top tab strip above
-  the active screen and returns `{update({visible, keep, badge, label, project})}`.
-  A package whose screens belong to one of the user's projects also passes
-  `project: {folders, sprint}`, where `folders` lists the full paths that project
-  may have on this computer. Its screens keep their addresses and become that
-  project's home in Projects: the tab strip leads with the project's logo and
-  name and ends with **New run** and its menu, and the user picks its logo,
-  its name and whether its button shows in the sidebar in Project settings.
-  Until they do, it has the group's caption, icon and button. `sprint: true`
-  starts it with a tab for the active Linear sprint of the user's own team. A
-  folder that is no project in Orc leaves the group as it is without `project`.
+  the active screen and returns `{update({visible, keep, badge, label})}`.
+  `folder({hue, chroma, draw(host, {mode, signal})})` gives a package with a
+  screen its own folder on the Vaults page, which lists no plugin without one.
+  `hue` and `chroma` (OKLCH, `.118` by default) colour the clear plastic. `draw`
+  fills `host`, an element 860px wide that Orc shrinks to the folder and nobody
+  can press. It may be async. It runs when the folder comes near the screen and
+  again only when `mode` turns `light` or `dark`; `signal` then aborts, as it
+  does when the package stops. While `host` is empty, or if `draw` throws, the
+  folder shows a line pattern.
+  It returns `{update({status: {tone, text}, count, updatedAt})}` for the tab,
+  the words at the end of the pocket and the ISO time the page sorts by. A
+  `tone` of `gate` means the user is needed and `work` means something is
+  running. `status` may be a function, for words that depend on the time. To
+  change the picture between draws, keep `host` and change it. Call it as
+  `folder?.(…)` in a package that also runs on an older Orc (see Link
+  Arcade).
   `threads(agent, list)` puts conversations the package's agent keeps outside Orc
   in the run list, each on a card that carries the agent's mark and opens its
   `url` in a new window. Pass `{openInView: true}` as the third argument after registering
@@ -534,16 +542,16 @@ Other supported contributions:
   and a thread older than a week rests on the Settled shelf (see Amp). A `source`
   with `waiting` (`{label, all, open, visible, warning}`) also lists threads with
   a `preview` above this computer's runs.
-  `postMessage({id, url})` on `window.webkit.messageHandlers.orcPluginWindow` in
-  Orc.app, or on `window.orcPluginWindow` in Orc on Windows, gives a page that the
-  package's backend serves under `/api/<plugin id>/` a borderless window of its
-  own. The page fills it to the edges. Its top 28 pixels drag the window, and the
-  window's buttons show there while the pointer is over it, so keep controls out
-  of that strip. The window can move to another display, and it is back in its
+  `openPluginWindow({id, page, view})` from `/js/desktop-windows.js` gives a page
+  that the package's backend serves under `/api/<plugin id>/` a borderless window
+  of its own. The page fills it to the edges. Its top 28 pixels drag the window,
+  and the window's buttons show there while the pointer is over it, so keep
+  controls out of that strip. The window can move to another display, and it is back in its
   place after Orc restarts. The page's title names it, its links open in Orc, and
-  once it answers 404 the window closes. A browser has no such message, so fall
-  back to `window.open` there. A page that loads `/theme-prepaint.js`, as `ui/qa.html`
-  does, wears Orc's theme and mode from its first paint.
+  once it answers 404 the window closes. A linked computer's Orc and a Windows app
+  from before plugin windows show the plugin's view (`#<view>`, or `#<id>` when
+  left out) in a normal Orc window instead, and a browser gets a popup. A page
+  that loads `/theme-prepaint.js`, as `ui/qa.html` does, wears Orc's theme and mode from its first paint.
   A package reads the run list as `runs` from `/js/core.js` and redraws on the
   `orc:runs` event, which `document` receives after every change to that list
   (see Calendar's meeting flashcards).
@@ -612,15 +620,21 @@ Other supported contributions:
   `setStatus(text, tone, action)` keeps a line under the prompt until it passes
   `''`, ending in a link for an optional `{label, about, run}` action. A
   package that starts the build once a plan is ready passes
-  `setPlanStart(true)`, so Chat's Planning bar says so instead of asking for
-  Start work, and `false` when it no longer will. `showAutoMerge(enabled)` is
+  `setPlanStart(true)` so Chat's Planning bar says the build will start
+  automatically. Pass `setPlanStart(false, true)` when the user still has to
+  start the build but it will ship automatically. `setPlanStart(false)` clears
+  both notices. `showAutoMerge(enabled)` is
   for Ship when done (`ui/js/ship-when-done.js`): it draws that flip's badge at
   once and returns `{id, takeBack}`. The returned function unregisters.
   `extendChatBanners(render)` from `/js/chat.js` adds cards above a run's Chat
-  composer. `render({runId, agent, meta, data, slot, onSettled})` runs when
-  Chat draws; the package owns its elements in `slot` and may return
-  `{waitingOnYou: true}` while a card waits on the user. The returned function
-  unregisters (see Secrets).
+  composer. `render({runId, agent, meta, data, slot, onSettled, askAgent,
+  agentAsked})` runs when Chat draws; the package owns its elements in `slot`
+  and may return `{waitingOnYou: true}` while a card waits on the user.
+  `askAgent(text, [usageId, usageLabel])` sends the run's agent a message and
+  resolves to `''`, or to why it was not sent; it is `null` when the run cannot
+  take work. `agentAsked(matches)` says whether a message whose text `matches`
+  is on its way, queued or being worked on. The returned function unregisters
+  (see Secrets).
   A package's own `<textarea data-orc-attach>` takes pasted and dropped files
   of any kind, as New conversation does, and with `data-orc-attach="images"` only pictures.
   `data-orc-attach-drop` on the card around it takes a drop anywhere there.
@@ -808,8 +822,8 @@ Other supported contributions:
 - `turnPolicy`: a package-relative Python module. Its `guidance(config_dir, meta)`
   returns instructions for the current run, or an empty string when they
   do not apply. Enabled packages can contribute guidance outside the viewer.
-- `startChoice`: a way to start a run, listed before Evals in the composer's
-  start menu, as `{"name", "line", "verb", "busy"}` with one line of text each.
+- `startChoice`: a way to start a run, listed after **Build & ship** in the
+  composer's Build menu, as `{"name", "line", "verb", "busy"}` with one line of text each.
   `name` is the choice, the Start button and the run's tag in the run list;
   `line` says under it what it does; `verb` ends "press Enter to"; and `busy`
   stands where a plan run says Planning. Orc starts a plan run with the choice
@@ -839,6 +853,19 @@ Other supported contributions:
   optional `requestComment` (one line, such as `/zerohands review`) adds a
   Request review button to the PR comments tab, which posts that line on the
   PR as the person who clicks it.
+- `reviewRoutes`: pairs Slack review channels with existing GitHub labels for
+  specific repositories. For example, `{"acme/web": [{"team":"Oak","channel":"oak-prs","githubLabel":"team: oak","linearPrefixes":["ACR"]},{"team":"All","channel":"reviews","githubLabel":"all"}]}`.
+  The first enabled plugin naming the repository wins. Give each team a unique
+  label and, optionally, unique uppercase Linear prefixes. With Linear enabled,
+  an unambiguous ticket prefix takes priority over the author's team. The PR
+  card's pencil explains the suggestion and lets the author choose another
+  configured label without changing the Slack channel or message. `No label`
+  leaves GitHub alone for this draft, even if the author switches teams.
+  Otherwise, picking a new audience restores that team's label. The Zerohands
+  pop-up offers the recommendation and `All`. Only pressing Post or a pop-up
+  action applies the selected label, then posts to
+  Slack. A GitHub failure stops the post. Retrying after a Slack failure keeps
+  the existing label. These routes do not change PR creation or repository bots.
 - `pullRequestRelay`: a relay that tells Orc the moment a pull request
   changes on GitHub, as `{"url": "wss://<host>/<path>"}` (`ws://` only to
   `127.0.0.1` or `localhost`, for a relay under test). A GitHub webhook feeds
@@ -1262,22 +1289,21 @@ and OpenSSL for SSO, without an agent call.
 > packages. Test a local Git/subdirectory install and unknown-link refusal with
 > disposable fixtures. Never opt in from source presence or legacy environment.
 
-### Projects
-
-The required **Projects** package (`campaigns`) gives each repository a page of
-its own, its features and its team's Linear sprint, and is where a plugin's
-screens for one project live. See [its README](campaigns/README.md). A page is
-drawn in the frame Vaults uses, `ui/page_frame.py`, and Projects answers core's
-`/api/project-icon` with the logo a user picked through its `project_logo` hook.
-
 ### Vaults
 
-The bundled **Vaults** package keeps small pages you build by describing
-them, one purpose each, such as your goals, a wins board or a prep card for
-your next meeting. A model writes a vault's page when you ask and when one of
-its automations runs, and each vault keeps notes and a `SOUL.md` behind its
-page. Agents read those and propose additions that wait for your approval. See
-[its README](vaults/README.md).
+The required **Vaults** package is the Vaults screen: small pages you build by
+describing them, one purpose each, such as your goals, a wins board or a prep
+card for your next meeting. A model writes a vault's page when you ask and when
+one of its automations runs, and each vault keeps notes and a `SOUL.md` behind
+its page. Agents read those and propose additions that wait for your approval.
+A plugin that brings a `folder` sits beside the vaults, and either can be pinned
+to the sidebar. Any other plugin with a screen is pinned from **Settings →
+Appearance → Sidebar navigation**. See [its README](vaults/README.md).
+
+The required **Vault work** package (`campaigns`) has no screen. It keeps what
+each vault links and runs: its board, chats, repos, runs, decisions and Linear
+projects. See [its README](campaigns/README.md). The pages on a board are drawn
+in the frame a vault's own page has, `ui/page_frame.py`.
 
 Its backend starts a build as a headless Claude turn through core's
 `headless_session`, and runs automations from a thread that ticks only where
@@ -1285,8 +1311,8 @@ the context's `run_schedules()` says this server runs schedules. Core hands
 it the day's meetings as `calendar_meetings()`, which asks the Calendar
 package and returns None while that is off. Outside the server's plugin
 runtime, core reads the package's `vault_store.py` through
-`app_plugins.enabled_module`, which returns None while the package is off, so
-a disabled Vaults package adds nothing to any turn.
+`app_plugins.enabled_module`, which returns None while the package cannot
+load.
 
 ### Evals
 
@@ -1318,17 +1344,32 @@ suggests a change only for a clear lead, or for the same quality at clearly
 less money. The page offers to test a model the week it arrives, and
 `window.orcTestModel` opens the same dialog from the model's own notice.
 
+### Hive
+
+The bundled **Hive** package ([worlds](orc-hive/worlds/README.md)) draws every
+run in the list as a district of a town, with a board of what Orc uses. It
+opens from the sidebar or in a window of its own, only on the computer that
+runs Orc. It is on by default, and switching it off sticks.
+
+### Link Arcade
+
+The bundled [Link Arcade](link-arcade/README.md) package keeps links,
+pictures, clips and notes in one library and arranges them on boards. It is
+off until switched on. Its optional sync uses a private Cloudflare R2 bucket
+of the user's own.
+
 ### Figma
 
-[Figma verification](../docs/guide.md#figma-verification) belongs to core.
+Figma verification belongs to core.
 Automations can still read a file's comments through the `figma` provider.
 The run's Design tab and `orc-figma` use the same files under `figma/` in the run.
 
 ### Orc Connect
 
-[Connect](../docs/orc-connect.md) belongs to core. The vault plugin receives
-the private phone URL only for an enabled Mac. MCP supplies a managed server
-with separate credentials. A plugin cannot enable either service by installing.
+Orc Connect belongs to core. Connect the host in **Settings → Account & devices
+→ Computers & phones**. The vault plugin gets its private phone URL only while
+the host is online. [MCP clients](../docs/mcp.md#connect-a-bot-with-orc-connect)
+need their own authorization, separate from phone approval.
 
 ### Datadog
 

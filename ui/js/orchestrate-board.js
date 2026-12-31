@@ -1,20 +1,21 @@
-// Settings → Swarm profile editor: clean dropdown rows for Planner,
-// Coordinator, Implementer, and expandable Worker models. Replaces the cable patchboard
-// while keeping the exact same saved routes shape and effort ranges.
+// Settings → Swarm: the main roles and per-job overrides share one saved profile.
 import { agentMarkHtml } from './agent-marks.js';
 import { cachedConfigData, fetchConfigData } from './config-data.js';
-import { esc } from './core.js';
+import { esc, showToast } from './core.js';
 import { modelRacks } from './orchestrate-catalogue.js';
 import {
   EFFORT_NAMES, EFFORTS, JOBS, landing, leadRoute, PICTURE_MODELS, PICTURE_TOOLS,
-  PLANNER, LEAD, IMPLEMENTER, hasTaskRoutes, routeSpeed, routeTo, spanWithin, WORKER_JOBS,
+  PLANNER, LEAD, IMPLEMENTER, REVIEWER, hasTaskRoutes, routeSpeed, routeTo, spanWithin,
 } from './orchestrate-routes.js';
 import { trackUsage } from './usage-tracking.js';
+import { offerUndo } from './undo-history.js';
 import './model-select.js';
 import './fast-toggle.js';
 
 const CHEVRON = '<svg class="orch-workers-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>';
-const TOP_JOBS = JOBS.filter(job => job.single);
+const RESET_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+const TOP_JOBS = JOBS.filter(job => [LEAD, IMPLEMENTER, REVIEWER].includes(job.id));
+const OVERRIDES = JOBS.filter(job => !TOP_JOBS.includes(job));
 const DEFAULT_LEAD_EFFORT = 'medium';
 const pickKey = (rack, model) => `${rack.agent}:${model.id}`;
 
@@ -65,6 +66,7 @@ function roleRowHtml(job) {
       <div class="orch-role-identity">
         <strong class="orch-role-name">${esc(job.name)}</strong>
         <span class="orch-role-does" data-orch-does="${job.id}">${esc(job.does)}</span>
+        ${OVERRIDES.includes(job) ? `<orc-icon-button class="orch-role-reset" size="compact" data-orch-reset="${job.id}" label="Reset ${esc(job.name)}" hidden>${RESET_ICON}</orc-icon-button>` : ''}
       </div>
       <div class="orch-role-model">
         <span class="orch-field-label" aria-hidden="true">Model</span>
@@ -92,7 +94,7 @@ function boardHtml() {
       <details class="orch-workers" data-orch-workers>
         <summary class="orch-workers-summary">
           <div class="orch-role-identity">
-            <strong class="orch-role-name">Worker models</strong>
+            <strong class="orch-role-name">Model overrides</strong>
             <span class="orch-role-does" data-orch-workers-does></span>
           </div>
           <div class="orch-workers-preview" data-orch-preview></div>
@@ -104,12 +106,17 @@ function boardHtml() {
           <span>Effort</span>
         </div>
         <div class="orch-worker-rows">
-          ${WORKER_JOBS.map(roleRowHtml).join('')}
+          ${OVERRIDES.map(roleRowHtml).join('')}
         </div>
       </details>
       <p class="settings-note orch-board-status" data-orch-status role="status" aria-live="polite" hidden></p>
     </div>`;
 }
+
+// Undo can outlive the Settings tab. Keep writes in order across remounts.
+const pending = new Map();
+let saving = Promise.resolve();
+let activeBoard = null;
 
 export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed }) {
   slot.innerHTML = boardHtml();
@@ -123,10 +130,11 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
   }
   const statusEl = slot.querySelector('[data-orch-status]');
   const previewEl = slot.querySelector('[data-orch-preview]');
-  let working = saved.routes || {};
-  const pending = new Map();
-  let saving = Promise.resolve();
-  let saveSeq = 0;
+  activeBoard = { syncFromSaved, setStatus, shown: id => (saved.preset === id ? working : null) };
+  signal.addEventListener('abort', () => {
+    if (activeBoard?.syncFromSaved === syncFromSaved) activeBoard = null;
+  }, { once: true });
+  let working = pending.get(saved.preset) || saved.routes || {};
 
   const isSaved = (agent, model) => Object.values(working).some(r => r && r.provider === agent && r.model === model);
   const currentRacks = () => modelRacks(cachedConfigData()?.launchEffort, isSaved);
@@ -141,7 +149,13 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
     const control = slot.querySelector(`[data-orch-pick="${job.id}"]`);
     if (!control) return;
     const found = route ? landing(racks, route) : null;
-    const emptyLabel = job.id === PLANNER || job.id === IMPLEMENTER ? 'Same as Coordinator' : job.id === LEAD ? 'Your chosen model' : 'Coordinator’s choice';
+    const emptyLabel = {
+      [LEAD]: working[PLANNER] ? 'Same as Planner' : 'Choose a model',
+      [IMPLEMENTER]: 'Same as Orchestrator',
+      [REVIEWER]: 'Orchestrator reviews',
+      [PLANNER]: 'Same as Orchestrator',
+      test: working[IMPLEMENTER] ? 'Same as Implementer' : 'Automatic',
+    }[job.id] || 'Automatic';
     const currentValue = found && job.draws && Object.hasOwn(PICTURE_TOOLS, found.rack.agent)
       ? `tool:${found.rack.agent}`
       : found
@@ -230,21 +244,28 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
     };
   }
 
-  // An empty Implementer row says who writes the code meanwhile, and a profile
-  // that hands nothing out says that it runs without Swarm.
-  function paintWords() {
+  function paintWords(racks) {
+    const leads = working[PLANNER] && working[LEAD] ? 'Leads the build' : 'Plans the work';
+    const reviewer = landing(racks, working[REVIEWER]);
+    slot.querySelector(`[data-orch-does="${LEAD}"]`).textContent = reviewer
+      ? `${leads} and checks the findings.`
+      : `${leads} and reviews the changes.`;
     slot.querySelector(`[data-orch-does="${IMPLEMENTER}"]`).textContent = working[IMPLEMENTER]
       ? JOBS.find(job => job.id === IMPLEMENTER).does
-      : 'The Coordinator writes the code until you pick a model.';
-    slot.querySelector('[data-orch-workers-does]').textContent = hasTaskRoutes(working)
-      ? 'The coordinator picks models for unassigned roles.'
-      : 'Swarm is off for this profile. Set an Implementer or a worker to turn it on.';
+      : 'The Orchestrator writes and tests the code.';
+    slot.querySelector(`[data-orch-does="${REVIEWER}"]`).textContent = reviewer
+      ? JOBS.find(job => job.id === REVIEWER).does
+      : working[REVIEWER] ? 'Unavailable here. The Orchestrator reviews instead.'
+        : 'Choose a model for one independent review.';
+    slot.querySelector('[data-orch-workers-does]').textContent = !working[LEAD] && !working[PLANNER]
+      ? 'Choose an Orchestrator to use this profile.'
+      : 'Use a different model for a specific job.';
   }
 
   function paintPreview(racks) {
-    const assigned = WORKER_JOBS.filter(job => Boolean(working[job.id]));
+    const assigned = OVERRIDES.filter(job => Boolean(working[job.id]));
     if (!assigned.length) {
-      previewEl.innerHTML = `<span class="orch-workers-empty">${hasTaskRoutes(working) ? 'Automatic' : 'Swarm off'}</span>`;
+      previewEl.innerHTML = `<span class="orch-workers-empty">${hasTaskRoutes(working) ? 'None' : 'Swarm off'}</span>`;
       return;
     }
     previewEl.innerHTML = assigned.map(job => {
@@ -263,33 +284,79 @@ export function mountBoard(slot, { signal, saved, loadRules, saveRules, changed 
       populateEffortControl(job, racks, route);
       populateFastControl(job, racks, route);
     }
-    paintWords();
+    paintWords(racks);
     paintPreview(racks);
+    for (const { id } of OVERRIDES) {
+      const button = slot.querySelector(`[data-orch-reset="${id}"]`);
+      // A reset with nothing left to do goes, and hands on the focus it held.
+      if (!working[id] && button.matches(':focus-within')) slot.querySelector(`[data-orch-pick="${id}"]`).focus({ preventScroll: true });
+      button.hidden = !working[id];
+    }
   }
 
-  function commit(nextRoutes, reason) {
-    working = nextRoutes;
-    paint();
-    saveSeq += 1;
-    const seq = saveSeq;
-    const preset = saved.preset;
+  function commit(nextRoutes, reason, preset = saved.preset, rollback = false) {
     pending.set(preset, nextRoutes);
-    setStatus('Saving…');
+    activeBoard?.syncFromSaved();
+    activeBoard?.setStatus('Saving…');
     trackUsage('orchestrate.route', `Swarm profile › ${reason}`);
-    const run = saving.then(async () => {
+    const run = saving.catch(() => {}).then(async () => {
+      let success = false;
       try {
         await saveRules({ routes: nextRoutes, preset });
-        if (seq === saveSeq) setStatus('');
+        success = true;
+        if (saving === run) activeBoard?.setStatus('');
+        return true;
       } catch (error) {
-        if (seq === saveSeq) setStatus(`${error.message}.`, { error: true });
-        return;
+        if (saving === run) activeBoard?.setStatus(`${error.message}.`, { error: true });
+        return false;
       } finally {
         if (pending.get(preset) === nextRoutes) pending.delete(preset);
+        if ((success || rollback) && saved.preset === preset) activeBoard?.syncFromSaved();
       }
-      if (saved.preset === preset) syncFromSaved();
     });
-    saving = run.catch(() => {});
+    saving = run;
     return run;
+  }
+
+  async function resetJob({ id, name }) {
+    const preset = saved.preset;
+    const { [id]: removed, ...next } = working;
+    if (!removed) return;
+    if (!await commit(next, `Reset ${name}`, preset, true)) {
+      showToast(`Could not reset ${name}. Try again.`);
+      return;
+    }
+
+    function current(restore) {
+      const routes = saved.routesFor(preset);
+      if (!routes) return null;
+      // The board keeps a choice whose save failed, and that counts as newer.
+      const latest = pending.get(preset) || activeBoard?.shown(preset) || routes;
+      const stands = restore ? !latest[id] : JSON.stringify(latest[id]) === JSON.stringify(removed);
+      return stands ? latest : null;
+    }
+
+    async function apply(restore) {
+      const routes = current(restore);
+      if (!routes) return 'gone';
+      const updated = { ...routes, [id]: removed };
+      if (!restore) delete updated[id];
+      const action = restore ? 'Restore' : 'Reset';
+      const ok = await commit(updated, `${action} ${name}`, preset, true);
+      if (!ok) showToast(`Could not ${action.toLowerCase()} ${name}. Try again.`);
+      return ok;
+    }
+
+    offerUndo({
+      key: `swarm-reset:${preset}:${id}`,
+      title: `${name} reset`, back: `${name} restored`,
+      stands: () => Boolean(current(true)), canRedo: () => Boolean(current(false)),
+      undo: () => apply(true), redo: () => apply(false),
+    });
+  }
+
+  for (const job of OVERRIDES) {
+    slot.querySelector(`[data-orch-reset="${job.id}"]`).addEventListener('click', () => resetJob(job), { signal });
   }
 
   slot.addEventListener('change', event => {

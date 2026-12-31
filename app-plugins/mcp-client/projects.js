@@ -250,7 +250,7 @@ export function serversHtml(view, environment = false, check = { at: 0, statusOf
   return `${own ? summaryHtml(view.servers, check) : ''}
     <div class="mcpc-servers" role="table" aria-label="MCP servers"${agents.length ? ` data-agents style="--mcpc-agents: ${agents.length}"` : ''}>
       <div class="mcpc-row mcpc-servers-head" role="row">
-        <div role="columnheader">Server</div><div role="columnheader">Status</div>
+        <div role="columnheader">Server</div><div role="columnheader">${agents.length ? "Orc's connection" : 'Status'}</div>
         ${agents.map(agent => agentHeadingHtml(agent, view.servers, view.canManage)).join('')}
         <div role="columnheader"><span class="sr-only">Actions</span></div>
       </div>
@@ -279,6 +279,26 @@ export function projectEmptyHtml(view) {
     <p class="mcpc-field-error" data-mcpc-error="prompt" hidden></p>
     <orc-button variant="ghost" size="compact" data-mcpc="prompt-add-command">Or add a local command</orc-button>` : ''}
   </div>`;
+}
+
+// How the open server's card names Orc's own connection when agents have the
+// server too: each of those has its own sign-in, which this says nothing about.
+export const ORC_STATES = { idle: 'Orc is not connected', connecting: 'Orc is connecting…', connected: 'Orc is connected',
+  failed: 'Orc could not connect', disconnected: 'Orc is disconnected' };
+
+const SIGN_INS = { connected: 'Connected', 'signed-in': 'Signed in', token: 'Signed in with a token', headers: 'Sends its own headers',
+  open: 'No sign-in needed', 'signed-out': 'Not signed in', failed: 'Not answering' };
+
+// One card row per agent that has the server: whether that agent is signed in,
+// and the command to run when it is not. `agents` is what Orc last answered,
+// and `asking` is set while it checks.
+export function signInFacts(server, { agents, asking }) {
+  return (server.agents || []).map(member => {
+    const its = agents?.find(row => row.agent === member.agent);
+    const said = !its && (asking || !agents) ? 'Checking…' : SIGN_INS[its?.state] || 'Could not check';
+    const text = member.name === server.name ? said : `${said} (as ${member.name})`;
+    return [member.label, its?.command ? { text: `${text}. To sign in, run:`, code: its.command } : text];
+  });
 }
 
 export function membersText(server) {

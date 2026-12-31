@@ -439,6 +439,7 @@ orc-button[data-plan-starting]::part(button) { cursor: progress; }
 .plan-start-notes { text-wrap: pretty; }
 .plan-start-notes strong { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; }
 .plan-start-notes span { display: block; color: var(--text); }
+.plan-start-note.plan-start-order { color: var(--orange-text); text-wrap: pretty; }
 .plan-start-note { margin: 0; color: var(--muted-strong); font-size: 12px; line-height: 1.5; }
 /* The build paired with a design: its state and model ruled off above
    Open Chat, sized to fit its contents with room for long model names. */
@@ -526,6 +527,12 @@ orc-button.plan-chat-call[data-tone="ask"] { --orc-green: var(--orange); }
 [data-plan-box] .plan-ship { margin-left: 0; }
 /* What Start builds on, as one pill: the model and effort. */
 .plan-box-builds .plan-builds { min-width: 0; }
+.plan-computer:not([hidden]), .plan-box-builds .plan-builds:has(.plan-computer:not([hidden])) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+}
+.plan-work .plan-computer:not([hidden]) { margin-bottom: 8px; }
+.plan-computer .run-on-name { max-width: min(40vw, 14ch); }
+.plan-builds .plan-builds-row[hidden] { display: none; }
 .plan-box-builds .plan-builds-row {
   display: flex; align-items: center; gap: 0; height: 30px; box-sizing: border-box;
   border: 1px solid var(--border); border-radius: 8px;

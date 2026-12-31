@@ -24,7 +24,7 @@ import { keepProjectIcons } from '/js/filters.js';
 import { loadStyle } from '/js/lazy-css.js';
 import { toast } from '/js/toast.js';
 import {
-  copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mcpScopeUsed, mountMcpInspector, reloadMcp, unmountMcp,
+  copyMcpScope, forgetMcpScope, mcpFetchJson, mcpMounted, mcpScopeUsed, mountMcpInspector, reloadMcp, repaintMcpServers, unmountMcp,
 } from '/js/mcp-tab.js';
 import { CLOSE_ICON, ICON_ATTRS, MCP_CLIENT_ICON, andList, changeNotice, openAgentEditor, pastedUrl, removeFromAgents, syncServers } from './agent-servers.js';
 import { openSyncPreview } from './sync-preview.js';
@@ -34,7 +34,8 @@ import {
 } from './environment.js';
 import { CHEVRON_ICON, GLOBAL, HASH, NAME_LIMIT, environmentId, isEnvironment, parsePlace, placeHash, projectsHtml, renameHtml } from './places.js';
 import {
-  candidatesHtml, checkStatus, checkable, membersText, projectEmptyHtml, projectName, projectWhere, serversHtml, statusDotHtml, statusKey,
+  ORC_STATES, candidatesHtml, checkStatus, checkable, membersText, projectEmptyHtml, projectName, projectWhere, serversHtml, signInFacts,
+  statusDotHtml, statusKey,
 } from './projects.js';
 import { secretStoreName } from '/js/platform.js';
 
@@ -149,16 +150,33 @@ function sourceFor(item) {
       // A duplicate's own state. Any other server's is its table's.
       status: null,
       loadError: 'Could not read the MCP servers.',
+      // Whether each agent that has the server is signed in to it: what Orc
+      // last answered, when, the check under way, the agents it was for, and
+      // whether to ask again once it ends.
+      signIns: { agents: null, at: 0, asking: null, members: '', owed: false },
+      stateWord: (server, status) => (asksAgents(project, server) ? ORC_STATES[status] : ''),
       pick: () => serverId,
       // The inspector is told of its one server. Once the agents no longer
       // have it that is none, so it does not open another.
       async load(options) {
         const result = await loadView(project, tab, options);
         const servers = (result.data.servers || []).filter(server => server.id === serverId);
+        if (servers.some(server => asksAgents(project, server))) {
+          // An agent given the server since the last check has no answer yet.
+          const members = servers[0].agents.map(member => member.agent).join(' ');
+          const { signIns } = source;
+          const again = members !== signIns.members;
+          signIns.owed ||= again && Boolean(signIns.asking);
+          signIns.members = members;
+          checkSignIns(item, { again });
+        }
         return result.response?.ok ? { ...result, data: { ...result.data, servers } } : result;
       },
       post(body) {
-        if (body.action === 'connect') hear({ state: 'checking' });
+        if (body.action === 'connect') {
+          hear({ state: 'checking' });
+          if (asksAgents(project, viewOf(project).servers.find(server => server.id === serverId))) checkSignIns(item, { again: true });
+        }
         const sent = act(project, tab, body);
         const settled = () => source.pending.delete(sent);
         source.pending.add(sent);
@@ -176,6 +194,11 @@ function sourceFor(item) {
         try { host = sign.signedIn && sign.issuer ? new URL(sign.issuer).host : ''; } catch { host = ''; }
         const headers = [...new Set([...(server.agentHeaders || []), ...(server.headers || [])])];
         const rows = [];
+        if (asksAgents(project, server)) {
+          rows.push(['Orc', sign.signedIn ? (host ? `Signed in at ${host}` : 'Signed in') : 'No sign-in']);
+          if (headers.length) rows.push(['Headers', headers.join(', ')]);
+          return [...rows, ...signInFacts(server, source.signIns)];
+        }
         if (server.agents?.length) rows.push(['On', membersText(server)]);
         if (sign.signedIn) rows.push(['Sign-in', host || 'Signed in']);
         if (headers.length) rows.push(['Headers', headers.join(', ')]);
@@ -188,6 +211,8 @@ function sourceFor(item) {
         return [
           wantsSignIn || !signedIn ? { action: 'sign-in', label: 'Sign in', lead: wantsSignIn, primary: wantsSignIn } : null,
           signedIn ? { action: 'sign-out', label: 'Sign out' } : null,
+          ...signInCommands(server, source).map(({ agent, label }) => (
+            { action: `${COPY_COMMAND}${agent}`, label: `Copy ${label}'s command`, lead: true })),
           { action: 'edit', label: server.source === 'agents' ? 'Sign-in settings…' : 'Edit server…' },
           // A server an environment picked is changed from its project.
           server.source === 'agents' && !server.readOnly && !server.picked ? { action: 'edit-on-agents', label: 'Edit server…' } : null,
@@ -196,7 +221,8 @@ function sourceFor(item) {
         ].filter(Boolean);
       },
       onAction(action) {
-        if (action === 'sign-in') signIn(project, serverId);
+        if (action.startsWith(COPY_COMMAND)) copyCommand(item, action.slice(COPY_COMMAND.length));
+        else if (action === 'sign-in') signIn(project, serverId);
         else if (action === 'sign-out') signOut(project, serverId);
         else if (action === 'edit') openEditor(project, serverId);
         else if (action === 'edit-on-agents') editOnAgents(project, serverId);
@@ -215,6 +241,67 @@ function sourceFor(item) {
     sources.set(scope, source);
   }
   return sources.get(scope);
+}
+
+// ---------- the agents' own sign-ins ----------
+
+const COPY_COMMAND = 'copy-command:';
+// How long an answer stands before opening the server asks again.
+const SIGN_INS_FRESH_MS = 30_000;
+
+// An environment's chat gets Orc's own sign-in, so only a project's server has
+// agents whose sign-ins matter.
+const asksAgents = (project, server) => !isEnvironment(project) && Boolean(server?.agents?.length);
+
+// The agents Orc has a sign-in command for, by the names the card gives them.
+const signInCommands = (server, source) => (server.agents || []).flatMap(({ agent, label }) => {
+  const command = source.signIns.agents?.find(row => row.agent === agent)?.command;
+  return command ? [{ agent, label, command }] : [];
+});
+
+// Asks each agent whether it is signed in to an open server, and keeps what
+// shows until it has answered. `again` asks however fresh the last answer is.
+function checkSignIns(item, { again = false } = {}) {
+  const scope = scopeOf(item);
+  const source = sources.get(scope);
+  if (!source) return;
+  const { signIns } = source;
+  if (signIns.asking || (!again && Date.now() - signIns.at < SIGN_INS_FRESH_MS)) return;
+  signIns.asking = mcpFetchJson(`${API}/servers/${item.server}/agent-sign-ins?project=${encodeURIComponent(item.project)}`)
+    .then(({ response, data }) => {
+      signIns.agents = response?.ok ? rows(data.agents, Boolean) : signIns.agents || [];
+      signIns.at = Date.now();
+    }).finally(() => {
+      signIns.asking = null;
+      if (sources.get(scope) !== source) return;
+      if (signIns.owed) {
+        signIns.owed = false;
+        checkSignIns(item, { again: true });
+      }
+      repaintMcpServers(scope);
+    });
+}
+
+// Coming back from the terminal the command ran in shows what it changed. A
+// check already under way may have asked before that, so another follows it.
+function recheckSignIns() {
+  const item = active ? currentOpen() : null;
+  const signIns = item && sources.get(scopeOf(item))?.signIns;
+  if (!signIns?.agents?.some(row => row.state === 'signed-out')) return;
+  signIns.owed = Boolean(signIns.asking);
+  checkSignIns(item, { again: true });
+}
+
+async function copyCommand(item, agent) {
+  const server = viewOf(item.project).servers.find(row => row.id === item.server);
+  const found = server && signInCommands(server, sourceFor(item)).find(row => row.agent === agent);
+  if (!found) return;
+  try {
+    await navigator.clipboard.writeText(found.command);
+    setNotice(`Copied. Run it in a terminal to sign ${found.label} in.`);
+  } catch {
+    setNotice(`Orc could not copy the command. It is ${found.command}`, true);
+  }
 }
 
 // Reads a project's or an environment's servers. `tab` says whose
@@ -1008,7 +1095,7 @@ async function sync(project, serverId = '', agents = []) {
   const from = document.activeElement?.closest?.('[data-mcpc="sync-to"], [data-mcpc="sync-agent"]');
   const { reply, error } = await syncServers(view.project, serverId, agents);
   if (error) return setNotice(error, true);
-  agentsChanged(project, reply, 'Synced to', '', 'Every agent already has these.');
+  agentsChanged(project, reply, 'Synced to', serverId, 'Every agent already has these.');
   if (from && !from.isConnected) keepFocusAfterSync(serverId, agents[0]);
 }
 
@@ -1424,6 +1511,12 @@ function shareChange() {
   save();
 }
 
+function refreshListingIfNewer(changed) {
+  if (changed <= changedAt) return;
+  changedAt = changed;
+  if (active) loadListing();
+}
+
 // Takes up the servers another Orc window saved since this one last read or
 // wrote them. Each change here pulls first, so its save cannot write back a
 // list that has lost the other window's change. A server this window has that
@@ -1454,10 +1547,7 @@ function pullSaved({ moving = false } = {}) {
   const known = key => !key || opened.some(item => item.id === key) || !was.some(item => item.id === key);
   if (!known(menuFor.key)) closeMenu();
   if (!known(renaming)) renaming = '';
-  if (theirs.changed > changedAt) {
-    changedAt = theirs.changed;
-    if (active) loadListing();
-  }
+  refreshListingIfNewer(theirs.changed);
   const moved = showed && opened.find(item => item.id === showed.id);
   if (moving) repaint();
   else if (moved && !isAt(moved, place)) {
@@ -1752,9 +1842,14 @@ export async function mountMcpClientView({ signal, base }) {
 
   readSaved();
   window.addEventListener('storage', event => {
-    if (event.key === SAVED_KEY) pullSaved();
+    if (event.key !== SAVED_KEY) return;
+    pullSaved();
+    // Saving our place after a close can overwrite a project change before
+    // its event arrives. Use the event's revision, never its stale server list.
+    if (event.newValue !== stored) refreshListingIfNewer(parseSaved(event.newValue).changed);
   }, { signal });
   window.addEventListener('pagehide', keepIfUsed, { signal });
+  window.addEventListener('focus', recheckSignIns, { signal });
   const resizes = new ResizeObserver(onResize);
   resizes.observe(section);
   menu = document.createElement('div');

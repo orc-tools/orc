@@ -6,6 +6,7 @@
 
 import { $, announce, esc, isOtherComputerWindow, labelMenuTrigger, lastActiveRunId, nativeInput, needsAttention, runs, showToast, setSidebarOpen } from './core.js';
 import { attentionDeferred } from './run-presentation.js';
+import { ConnectSurface, PRESS_AFTER_MS, clockText, connectList, connectRow, drawPhoneQr, timeText } from './connect-controls.js';
 import { activeThreadSource, selectThreadSource, threadSources } from './plugin-threads.js';
 import { harnessMark } from './agent-marks.js';
 import { paintedFunMode } from './fun-modes.js';
@@ -173,7 +174,7 @@ export function linkStatusText(status) {
   }
   if (!status.enabled) {
     return status.account?.signedIn ? `Off. Turn this on to link the computers signed in as ${status.account.login}.`
-      : 'Off. Sign in to Orc Connect to link your computers, or turn this on to pair with a code.';
+      : 'Enable this on both computers to pair them with a code.';
   }
   return 'On. Your other laptops can find this Orc. To pair from here, find it below.';
 }
@@ -182,7 +183,7 @@ export function linkAccountText(status) {
   const account = status?.account;
   if (!account || !status.eligible || !status.enabled) return '';
   if (account.state === 'error') return `Couldn’t check this account’s other computers. ${account.error}`;
-  if (!account.signedIn) return 'To link computers, sign in to the same Orc Connect account on each one and choose Connect this computer in Account & devices.';
+  if (!account.signedIn) return 'Choose the other computer, then enter the code it shows.';
   if (account.state === 'unsupported') return account.error;
   if (account.via === 'connect') return `Computers confirmed in Orc Connect as ${account.login} link when they share a network.`;
   return `Computers signed in to GitHub as ${account.login} link on their own when they share a network.`;
@@ -406,7 +407,7 @@ async function linkRefresh() {
   link.checked = true;
   linkRender();
   reportInbox();
-  const pairing = link.status?.enabled && !linkPeers(link.status).length;
+  const pairing = link.status?.wifi?.offer || (link.status?.enabled && !linkPeers(link.status).length);
   const syncing = linkMachinesModel(link.status)?.busy;
   link.timer = setTimeout(linkRefresh, pairing || syncing ? LINK_PAIRING_POLL_MS : LINK_POLL_MS);
 }
@@ -1088,11 +1089,53 @@ async function linkBannerClick(event) {
 
 // ---------- Settings card ----------
 
+const wifi = new ConnectSurface();
+let scan, waitingFor, unlocked;
+function renderWifi(how) {
+  const part = $('wifi-phone');
+  if (!part) return;
+  const state = link.status?.wifi;
+  part.hidden = !state;
+  if (!state) return;
+  const { offer, phones, error } = state;
+  if (scan && scan.id !== offer?.id) scan = null;
+  let action = wifi.button('start', 'Pair a phone', { primary: true, busy: 'Starting…' });
+  let hint = 'Open Orc on your iPhone or Android phone while both devices are on this network. No account needed.';
+  let qr = '';
+  if (offer) {
+    action = wifi.button('cancel', offer.code ? 'Deny' : 'Cancel', { id: offer.id });
+    if (offer.code) {
+      if (waitingFor !== offer.id) {
+        waitingFor = offer.id;
+        setTimeout(() => {
+          if (waitingFor === offer.id) { unlocked = offer.id; wifi.repaint(); }
+        }, PRESS_AFTER_MS);
+      }
+      hint = `Approve only if ${esc(offer.name)} shows the same number. This phone can control Orc on this computer for 30 days.`;
+      qr = `<strong class="connect-number" translate="no">${esc(offer.code)}</strong>`;
+      action += wifi.button('approve', 'Approve', { id: offer.id, primary: true, locked: unlocked !== offer.id });
+    } else if (scan) {
+      hint = `In the Orc app, scan this code before ${clockText(offer.expiresAt)}. You’ll confirm the number here.`;
+      qr = '<img width="180" height="180" alt="Scan with Orc on your phone">';
+    } else {
+      hint = 'A code is open in another window. Cancel to start again here.';
+    }
+  }
+  const rows = phones.map(phone => connectRow({ name: phone.name, facts: [`Paired ${timeText(phone.createdAt)}`],
+    actions: wifi.button('revoke', 'Revoke', { id: phone.id, name: phone.name }) }));
+  wifi.paint(part, `<div class="connect-add-phone"><div class="connect-words">
+    <h3 tabindex="-1">Same Wi-Fi</h3><p class="settings-hint">${hint}</p>
+    <div class="lan-actions">${action}</div>${wifi.note('wifi')}
+    ${error ? `<p class="settings-note error">${esc(error)}</p>` : ''}</div>${qr}</div>
+    ${rows.length ? connectList(rows) : ''}`, how);
+  const image = part.querySelector('img:not([src])');
+  if (image && scan) drawPhoneQr(image, scan.qr);
+}
+
 export function linkSettingsHtml() {
-  return `<div class="settings-card" id="link-card" data-settings-anchor="linked-laptops" data-section-icon="laptop">
-    <fieldset class="settings-fieldset lan-settings" aria-describedby="link-status">
-      <legend class="settings-label">Linked laptops</legend>
-      <p class="settings-hint">Open the Orcs on your other computers while they share a network with this one. The badge at the top switches this window between them.</p>
+  return `<div id="link-card" data-settings-anchor="linked-laptops">
+    <div id="wifi-phone" data-part="wifi" aria-live="polite" hidden></div>
+    <div class="lan-settings" role="group" aria-label="Linked laptops" aria-describedby="link-status">
       <orc-switch class="settings-check cp-power" id="set-link" label="Link with my other computers"></orc-switch>
       <p class="settings-note" id="link-status" role="status" aria-live="polite">Checking the linked laptops…</p>
       <div class="settings-field" id="link-run-list" hidden>
@@ -1137,7 +1180,7 @@ export function linkSettingsHtml() {
         </div>
       </section>
       <p class="settings-note" id="link-action-status" role="status"></p>
-    </fieldset>
+    </div>
   </div>`;
 }
 
@@ -1145,6 +1188,7 @@ function linkRenderSettings() {
   const note = $('link-status');
   if (!note) return;
   const status = link.status;
+  renderWifi();
   const peers = linkPeers(status);
   note.textContent = linkStatusText(status);
   note.className = `settings-note${status?.error && !(status.running && peers.length) ? ' error' : status?.enabled && peers.some(peer => peer.online) ? ' ok' : ''}`;
@@ -1370,6 +1414,19 @@ async function linkSettingsClick(event) {
 export function wireLinkSettings() {
   const card = $('link-card');
   if (!card) return;
+  const phone = $('wifi-phone');
+  wifi.attach(phone, renderWifi);
+  phone.addEventListener('click', event => {
+    const button = event.target.closest('button[data-action]:not([disabled])');
+    if (!button) return;
+    const { action, id } = button.dataset;
+    wifi.run(button, async () => {
+      const { qr, ...state } = await linkCall('/wifi', { action, id });
+      if (qr) scan = { qr, id: state.offer.id };
+      link.status.wifi = state;
+      return { approve: 'Phone paired.', revoke: 'Wi-Fi access revoked.' }[action];
+    }, { at: 'wifi' }).finally(linkRefresh);
+  });
   link.aliasTarget = null;
   // macOS would correct a computer's name, or a code that looks like a word.
   for (const id of ['link-address', 'link-code']) {

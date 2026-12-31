@@ -1,4 +1,4 @@
-import { esc } from './core.js';
+import { EDIT_ICON, esc } from './core.js';
 import { clock } from './pr-status.js';
 import { shortcutKeyLabel } from './shortcuts.js';
 
@@ -67,8 +67,16 @@ export function slackPostFor(url, posts) {
 // Posts `text` to #`channel` as you, for the PR at `url`, and shows the post on
 // its card at once. Only a press of Post or Ask for review comes here. Returns
 // `error`, in words, when nothing was posted.
-export async function postReviewAsk(url, channel, text) {
-  const { status, error = '', post } = await writeSlack('ask-review', { url, channel, text });
+export async function postReviewAsk(url, channel, text, ask, head, override) {
+  const request = { url, channel, text: ask ? askMessage(ask, text) : text };
+  // An empty choice means Slack only. A missing override uses the team's label.
+  const label = override ?? ask?.githubLabel;
+  if (label && ask?.githubLabel) {
+    request.githubLabel = label;
+    request.head = head;
+    if (label !== ask.githubLabel) request.channelLabel = ask.githubLabel;
+  }
+  const { status, error = '', post } = await writeSlack('ask-review', request);
   // A sign-in that turned out unable to post brings the row's sign-in link.
   if (!error || status === 409) forgetSlackOffer(url);
   if (!error) rememberSlackPost(url, post);
@@ -88,7 +96,11 @@ async function writeSlack(action, request) {
 }
 
 export function openSlackAsk(url, offer) {
-  drafts.set(url, { channel: offer?.channel || offer?.channels?.[0] || '', error: '', sending: false, linking: null });
+  // Keep the choice and commit the author saw, even if the offer refreshes.
+  const routes = offer?.routes;
+  const route = routes?.find(item => item.team === offer.team);
+  const channel = routes ? route?.channel || '' : offer?.channel || offer?.channels?.[0] || '';
+  drafts.set(url, { channel, routes, route, head: offer?.head, error: '', sending: false, linking: null });
 }
 
 export function closeSlackAsk(url) {
@@ -151,7 +163,7 @@ export function slackRowHtml(status, { post, offer, open, canAsk }) {
 function startHtml(status, offer) {
   const title = offer.title || (status.repo && status.number ? `${status.repo}#${status.number}` : status.url);
   const link = `<a href="${esc(status.url)}">${esc(title)}</a>`;
-  return offer.team ? `<b>${esc(offer.team)}:</b> ${link}` : link;
+  return offer.team && !offer.routes ? `<b>${esc(offer.team)}:</b> ${link}` : link;
 }
 
 // What a pop-up's button posts: its own message, with what the box holds where
@@ -189,14 +201,36 @@ export function slackAskHtml(status, offer, draft) {
   const key = status.key;
   const channel = channelName(draft.channel);
   const channels = offer.channels || [];
-  const picks = channels.filter(name => name !== channel).map(name => `<button type="button" class="chat-pr-ask-pick" data-chat-action="slack-ask-pick" data-pr-url="${esc(status.url)}" data-channel="${esc(name)}">#${esc(name)}</button>`).join('');
+  const picks = draft.routes ? draft.routes.map(route => `<button type="button" class="chat-pr-ask-pick" data-chat-action="slack-ask-pick" data-pr-url="${esc(status.url)}" data-channel="${esc(route.channel)}" data-team="${esc(route.team)}" aria-pressed="${draft.route === route}" data-focus-key="pr:${esc(key)}:ask:${esc(route.team)}"${draft.sending ? ' disabled' : ''}>${esc(route.team)}</button>`).join('')
+    : channels.filter(name => name !== channel).map(name => `<button type="button" class="chat-pr-ask-pick" data-chat-action="slack-ask-pick" data-pr-url="${esc(status.url)}" data-channel="${esc(name)}">#${esc(name)}</button>`).join('');
+  const hint = draft.route ? `Posts as you with “${esc(draft.route.team)}:”`
+    : draft.routes ? 'Slack only. Pick a team to add a GitHub label.' : 'Posts as you, with your Slack sign-in';
+  const chosen = draft.override ?? draft.route?.githubLabel;
+  let github = '';
+  if (draft.route) {
+    const { githubLabel, team, reason } = draft.route;
+    const why = reason || `You selected ${team} for the Slack request.`;
+    const disabled = draft.sending ? ' disabled' : '';
+    const options = draft.editLabel ? [...draft.routes.map(route => route.githubLabel), ''].map(name =>
+      `<button type="button" class="chat-pr-ask-pick" data-chat-action="slack-ask-label" data-pr-url="${esc(status.url)}" data-label="${esc(name)}" aria-pressed="${chosen === name}" data-focus-key="pr:${esc(key)}:label:${esc(name)}"${disabled}>${esc(name || 'No label')}</button>`).join('') : '';
+    github = `<div class="chat-pr-ask-field">
+      <div class="chat-pr-ask-channels">
+        <span class="chat-pr-ask-label">GitHub label</span>
+        ${chosen ? `<span class="chat-system-badge${chosen === 'all' ? '' : ' is-on'}" aria-live="polite"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 2.5a1 1 0 0 1 1-1H8l6.5 6.6a1 1 0 0 1 0 1.4l-5 5a1 1 0 0 1-1.4 0L1.5 8Z"/><circle cx="5" cy="5" r="1"/></svg>${esc(chosen)}</span>` : '<span aria-live="polite">No label</span>'}
+        <button type="button" class="chat-pr-ask-tool" data-chat-action="slack-ask-edit-label" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:edit-label" aria-label="Edit GitHub label" title="See why and edit the GitHub label" aria-expanded="${!!draft.editLabel}"${disabled}>${EDIT_ICON}</button>
+        <span class="chat-pr-ask-hint">${!chosen ? 'Existing labels stay unchanged' : chosen === githubLabel ? 'Added when you post' : 'Your choice for this PR'}</span>
+      </div>
+      ${options ? `<div class="chat-pr-ask-hint">${esc(why)} Suggested label: ${esc(githubLabel)}.</div>
+        <div class="chat-pr-ask-channels" role="group" aria-label="GitHub labels">${options}<span class="chat-pr-ask-hint">Changes only the GitHub label.</span></div>` : ''}
+    </div>`;
+  }
   const last = channel && offer.lastUsed && channel === offer.channel ? '<span class="chat-pr-ask-hint">last used</span>' : '';
   const unwatched = channel && SLACK_CHANNEL_RE.test(channel) && !channels.includes(channel)
     ? `<p class="chat-pr-ask-note" data-slack-unwatched>Pull requests doesn’t read #${esc(channel)}, so this card can’t show 👀 or ✅ for it.</p>` : '';
   const tools = FORMATS.map(([format, label, keys, mark]) => `<button type="button" class="chat-pr-ask-tool" data-slack-format="${format}" aria-label="${esc(label)}" title="${esc(`${label} ${keys}`)}">${mark}</button>`).join('');
   const linking = draft.linking ? `<div class="chat-pr-ask-linkbar"><input class="chat-pr-ask-url" type="url" placeholder="https://" aria-label="Link address" data-keep-live="ask-url:${esc(key)}" data-slack-link-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:url" value="${esc(draft.linking.url || '')}"><button type="button" class="chat-pr-address" data-chat-action="slack-ask-link" data-pr-url="${esc(status.url)}">Link</button></div>` : '';
   const error = draft.error ? `<p class="chat-pr-error" role="alert">${esc(draft.error)}</p>` : '';
-  const label = draft.sending ? 'Posting…' : channel ? `Post to #${channel}` : 'Post';
+  const label = draft.sending ? 'Posting…' : chosen ? `Label and post to #${channel}` : channel ? `Post to #${channel}` : 'Post';
   return `
     <section class="chat-pr-ask" aria-label="Ask for review in Slack" data-slack-ask="${esc(status.url)}">
       <div class="chat-pr-ask-field">
@@ -204,6 +238,7 @@ export function slackAskHtml(status, offer, draft) {
         <div class="chat-pr-ask-channels"><input id="slack-ask-channel-${esc(key)}" class="chat-pr-ask-channel" value="#${esc(channel)}" autocomplete="off" spellcheck="false" data-keep-live="ask-channel:${esc(key)}" data-slack-channel="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:channel">${last}${picks}</div>
         ${unwatched}
       </div>
+      ${github}
       <div class="chat-pr-ask-field">
         <span class="chat-pr-ask-label" id="slack-ask-label-${esc(key)}">Message</span>
         <div class="chat-pr-ask-box">
@@ -214,7 +249,7 @@ export function slackAskHtml(status, offer, draft) {
         ${linking}
       </div>
       ${error}
-      <div class="chat-pr-ask-foot"><span class="chat-pr-ask-hint">Posts as you, with your Slack sign-in</span><span class="chat-pr-ask-buttons"><orc-button variant="ghost" size="compact" data-chat-action="slack-ask-cancel" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:cancel">Cancel</orc-button><orc-button variant="primary" size="compact" data-chat-action="slack-ask-post" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:post"${draft.sending ? ' disabled' : ''}>${esc(label)}</orc-button></span></div>
+      <div class="chat-pr-ask-foot"><span class="chat-pr-ask-hint" aria-live="polite">${hint}</span><span class="chat-pr-ask-buttons"><orc-button variant="ghost" size="compact" data-chat-action="slack-ask-cancel" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:cancel">Cancel</orc-button><orc-button variant="primary" size="compact" data-chat-action="slack-ask-post" data-pr-url="${esc(status.url)}" data-focus-key="pr:${esc(key)}:ask:post"${draft.sending ? ' disabled' : ''}>${esc(label)}</orc-button></span></div>
     </section>`;
 }
 

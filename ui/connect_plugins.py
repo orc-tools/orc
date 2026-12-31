@@ -6,11 +6,11 @@ import cloud_account
 
 TOOLS = frozenset((
     "calendar datadog elevenlabs feedback-recording linear-conflict-checks "
-    "mcp-client mcp postgres pull-requests qa-browser rex slack stay-awake vaults"
+    "mcp-client mcp postgres pull-requests qa-browser rex slack stay-awake"
 ).split())
 # Keep old scopes in the shared document for older Orc versions. These moved
 # into core (or follow local logins).
-LEGACY_TOOLS = {"amp", "cloudflare", "reminders", "sticky-notes"}
+LEGACY_TOOLS = {"amp", "cloudflare", "reminders", "sticky-notes", "vaults"}
 STORED_TOOLS = TOOLS | LEGACY_TOOLS
 PREFERENCES = {"ampEmail": "amp", "linearWorkspace": "linear-conflict-checks"}
 EMPTY = {"version": 1, "scopes": {}}

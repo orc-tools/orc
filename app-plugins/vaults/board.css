@@ -1,0 +1,224 @@
+/* A project's board: the pieces on it, the tools over them, and the chat that
+   floats at its foot. */
+.pp-stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container: stage / size; background: var(--bg); }
+.pp-stage[hidden] { display: none; }
+.pp-stage > .pj-empty { position: absolute; inset: 0; pointer-events: none; }
+
+/* ---- The board ---- */
+.bd-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+/* board.js sets the size of the dots and where they start. */
+.bd-space {
+  position: relative; min-width: 100%; min-height: 100%; overflow: hidden;
+  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 60%, transparent) 1px, transparent 1.5px);
+}
+.bd-world { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 0; }
+.is-panning .bd-scroll { cursor: grabbing; }
+.is-dropping .bd-scroll { outline: 2px dashed var(--accent); outline-offset: -8px; }
+#vaults-view .bd-hint {
+  position: absolute; top: 26%; left: 0; right: 0; padding-inline: 24px; text-align: center; font-size: 14px;
+  color: var(--muted-strong); pointer-events: none; text-wrap: balance;
+}
+.bd-hint[hidden] { display: none; }
+
+.bd-piece {
+  position: absolute; box-sizing: border-box; display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text);
+  font-size: 13px; line-height: 1.6; cursor: default; -webkit-user-select: none; user-select: none;
+}
+.bd-piece.is-editing { -webkit-user-select: auto; user-select: auto; }
+#vaults-view .bd-piece:is(.is-selected, :focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.bd-piece.is-selected { touch-action: none; }
+.bd-piece.is-lifted { cursor: grabbing; }
+.bd-piece.is-new { animation: bd-arrive .24s ease-out; }
+@keyframes bd-arrive { from { opacity: 0; transform: scale(.97); } }
+/* The corner that sizes a piece. Its target is wider than the square drawn. */
+.bd-size { position: absolute; right: -13px; bottom: -13px; width: 24px; height: 24px; cursor: nwse-resize; opacity: 0; touch-action: none; }
+.bd-size::after {
+  content: ''; position: absolute; top: 5px; left: 5px; box-sizing: border-box; width: 10px; height: 10px;
+  border: 2px solid var(--accent); border-radius: 2px; background: var(--bg);
+}
+.bd-piece:is(.is-selected, :hover) > .bd-size { opacity: 1; }
+/* A page in a frame would take the pointer from the drag passing over it. */
+:is(.is-moving, .is-panning) .bd-piece iframe { pointer-events: none; }
+
+/* ---- What is in a piece ---- */
+.pc-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; border-radius: inherit; }
+#vaults-view .bd-piece h3 { margin: 0 0 6px; font-size: 14px; line-height: 1.4; }
+.pc-text > :first-child { margin-top: 0; }
+.pc-text > :last-child { margin-bottom: 0; }
+#vaults-view .pc-text :is(p, ul, ol, pre) { margin: 0 0 8px; }
+.pc-text :is(ul, ol) { padding-left: 18px; }
+#vaults-view .pc-text a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
+.bd-piece.is-note { --paper: #d5b05c; --ink: #2b230d; --ink-strong: #1d1706; border: 0; border-radius: 4px; background: var(--paper); color: var(--ink); }
+.bd-piece.is-note[data-colour="green"] { --paper: #a9c6b0; --ink: #1b2a20; --ink-strong: #101c14; }
+.bd-piece.is-note[data-colour="blue"] { --paper: #a5c1d6; --ink: #182733; --ink-strong: #0f1b25; }
+.bd-piece.is-note[data-colour="pink"] { --paper: #dcaeb4; --ink: #331b20; --ink-strong: #241114; }
+.bd-piece.is-note[data-colour="plain"] { --paper: var(--panel); --ink: var(--text); --ink-strong: var(--heading); border: 1px solid var(--border); }
+#vaults-view .is-note :is(h1, h2, h3, strong, input, textarea) { color: var(--ink-strong); }
+
+#vaults-view :is(.pc-list, .pc-runs, .pc-repos) { margin: 0; padding: 0; list-style: none; }
+#vaults-view :is(.is-list, .is-repos, .is-table) h3 { margin-bottom: 10px; }
+:is(.pc-list, .pc-repos) > li { border-top: 1px solid var(--border); }
+.pc-list label { display: flex; align-items: flex-start; gap: 14px; padding: 9px 0; color: var(--text); }
+.pc-list input[type=checkbox] {
+  appearance: none; -webkit-appearance: none; flex: none; box-sizing: border-box; width: 14px; height: 14px; margin: 3px 0 0;
+  border: 1px solid var(--muted-strong); border-radius: 4px; background: none; cursor: pointer;
+}
+.pc-list input[type=checkbox]:checked { border-color: var(--green); background: var(--green); }
+.pc-list :checked + span { color: var(--muted-strong); }
+.pc-repos > li { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.pc-repos .project-icon { flex: none; width: 18px; height: 18px; border-radius: 4px; }
+.pc-repos span:not(.project-icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-repos small { flex: none; font-size: 12px; color: var(--muted-strong); }
+
+.pc-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.pc-table :is(th, td) { padding: 8px 12px 8px 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+.pc-table th { font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+
+/* The runs have no box of their own: each is one. */
+.bd-piece.is-runs { border-color: transparent; background: none; }
+.is-runs > .pc-body { padding: 0; }
+#vaults-view .pc-runs { display: grid; gap: 8px; }
+.pc-run {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 0 10px; padding: 9px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); text-decoration: none;
+}
+.pc-run:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.pc-run .project-icon { grid-row: 1 / 3; width: 18px; height: 18px; border-radius: 4px; }
+.pc-run > svg { grid-area: 1 / 3 / 3; width: 14px; height: 14px; color: var(--muted-strong); }
+.pc-run-title { font-weight: 600; color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-run-state { --tone: var(--muted-strong); --tone-text: var(--muted-strong); grid-column: 2; font-size: 12px; color: var(--muted-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-run-state i { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--tone); }
+.pc-run-state b { font-weight: 600; color: var(--tone-text); }
+.pc-run-state.is-needs-you { --tone: var(--orange); --tone-text: var(--gate, var(--orange-text)); }
+.pc-run-state.is-working { --tone: var(--accent); --tone-text: var(--accent-text); }
+.pc-run-state.is-merged { --tone: var(--purple); --tone-text: var(--purple-text, var(--purple)); }
+.pc-run-state:is(.is-ready, .is-done) { --tone: var(--green); --tone-text: var(--green-text); }
+.pc-run-state.is-failed { --tone: var(--red); --tone-text: var(--red-text); }
+
+.bd-piece.is-picture { border: 0; background: none; }
+.is-picture > .pc-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.is-picture img { flex: 1; width: 100%; min-height: 0; object-fit: contain; }
+#vaults-view .pc-caption { flex: none; padding-top: 6px; font-size: 12px; text-align: center; color: var(--muted-strong); }
+
+/* A page's name is also what drags it: inside the frame the pointer is the page's. */
+.is-page > .pc-body { flex: none; padding: 7px 14px; overflow: hidden; }
+#vaults-view .is-page h3 { margin: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-page { position: relative; flex: 1; min-height: 0; overflow: hidden; border-top: 1px solid var(--border); border-radius: 0 0 9px 9px; background: var(--bg); }
+.pc-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.pc-frame.is-loading { visibility: hidden; }
+#vaults-view .pc-empty { color: var(--muted-strong); }
+#vaults-view .pc-page > .pc-empty { padding: 32px 24px; text-align: center; }
+.is-building > .pc-body h3::after { content: 'Building…'; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--accent-text); }
+
+/* ---- Writing in one ---- */
+.pc-editor { display: flex; flex-direction: column; min-height: 100%; }
+#vaults-view .pc-editor :is(input[type=text], textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; line-height: inherit;
+}
+#vaults-view .pc-editor input.pc-title-box { margin-bottom: 6px; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--ink-strong, var(--heading)); }
+.pc-editor textarea { flex: 1; min-height: 60px; resize: none; }
+#vaults-view .pc-editor :is(input, textarea):focus-visible { outline: none; }
+.bd-piece .pc-editor { --placeholder: color-mix(in srgb, currentColor 62%, transparent); } /* on a note's own paper */
+.pc-editor .pc-list li { display: flex; align-items: flex-start; gap: 14px; padding: 9px 0; }
+#vaults-view .pc-editor .pc-table input:focus { outline: 1px solid var(--accent); outline-offset: 3px; }
+.pc-grow { display: flex; gap: 16px; margin-top: 10px; }
+.pc-grow button { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 12px; cursor: pointer; }
+.pc-grow svg { width: 13px; height: 13px; }
+
+/* ---- The tools over the piece in hand, and the zoom ---- */
+.bd-tools, .bd-zoom {
+  position: absolute; z-index: 2; display: flex; align-items: center; height: 34px; box-sizing: border-box; padding: 0 3px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.bd-tools { top: 0; left: 0; }
+.bd-tools:is([hidden], .is-away) { display: none; }
+.bd-zoom { left: 16px; bottom: 16px; }
+:is(.bd-tools, .bd-zoom) button {
+  display: grid; place-items: center; min-width: 28px; height: 28px; padding: 0 5px; border: 0; border-radius: 6px;
+  background: none; color: var(--muted-strong); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+:is(.bd-tools, .bd-zoom) button:hover { color: var(--heading); background: var(--chip); }
+#vaults-view :is(.bd-tools, .bd-zoom) button:focus-visible { outline-offset: -2px; }
+:is(.bd-tools, .bd-zoom) svg { width: 14px; height: 14px; }
+.bd-percent { min-width: 42px !important; }
+.bd-colours { display: flex; margin-right: 4px; padding-right: 4px; border-right: 1px solid var(--border); }
+.bd-colours button { min-width: 24px; padding: 0; }
+.bd-colours button::before { content: ''; box-sizing: border-box; width: 14px; height: 14px; border-radius: 50%; background: #d5b05c; }
+.bd-colours [data-colour="green"]::before { background: #a9c6b0; }
+.bd-colours [data-colour="blue"]::before { background: #a5c1d6; }
+.bd-colours [data-colour="pink"]::before { background: #dcaeb4; }
+.bd-colours [data-colour="plain"]::before { background: var(--panel); border: 1px solid var(--muted-strong); }
+.bd-colours [aria-pressed="true"]::before { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- The chat ---- */
+/* Centred by its margins: a transform would place and clip the menus in it. */
+.dk {
+  position: absolute; z-index: 3; bottom: 16px; left: 0; right: 0; margin-inline: auto; box-sizing: border-box; display: flex; flex-direction: column;
+  width: min(620px, calc(100% - 32px)); max-height: calc(100% - 32px);
+  border: 1px solid var(--border); border-radius: 16px; background: var(--panel); color: var(--text); box-shadow: var(--float-shadow); overflow: hidden;
+}
+.dk[hidden], .dk-open[hidden] { display: none; }
+.dk.has-chat, .dk:has(.dk-body .dk-pending) { height: min(340px, 56%); min-height: min(260px, calc(100% - 32px)); }
+.dk.is-tall { height: calc(100% - 32px); }
+.dk-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 8px 10px 4px 16px; }
+.dk-chats { flex: 1; min-width: 0; display: flex; }
+#vaults-view .dk-chats h2 { font-size: 13px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-chats orc-menu { min-width: 0; margin-left: -8px; }
+.dk-chats orc-menu::part(trigger) { height: 28px; min-height: 0; padding-inline: 8px; font-size: 13px; border-color: transparent; background: none; font-weight: 600; color: var(--heading); }
+.dk-chats orc-menu::part(trigger):hover { background: var(--chip); }
+.dk-chats [slot=trigger] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-chats button svg { width: 13px; height: 13px; margin-right: 8px; }
+.dk-btn { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); cursor: pointer; }
+.dk-btn[hidden] { display: none; }
+.dk-btn:hover { background: var(--chip); color: var(--heading); }
+.dk-btn svg { width: 14px; height: 14px; }
+.dk-asks { flex: none; margin: 4px 16px 6px; font-size: 13px; color: var(--gate, var(--orange-text)); }
+.dk-asks[hidden] { display: none; }
+.dk-body { flex: 1; min-height: 0; display: flex; }
+.dk .chat { --chat-gutter: 16px; --chat-left: 16px; background: none; }
+/* Beside no gutter, the times would lie over the words. */
+.dk .chat-gutter-time { display: none; }
+.dk .chat-scroll { padding: 8px 16px calc(12px + var(--chat-float, 0px)); }
+#vaults-view .dk-body > .pc-empty { margin: auto; padding: 24px; }
+/* The dock is the box here, so the one the prompt brings goes. */
+.dk .chat-composer { padding: 0; border-top: 1px solid var(--border); }
+#vaults-view .dk .newconv-prompt, #vaults-view .dk .newconv-prompt:has(textarea:focus-visible) { border: 0; border-radius: 0; background: none; box-shadow: none; outline: 0; }
+.dk :is(.newconv-prompt::before, .nc-beam) { display: none; }
+.dk-new { flex: 1; min-width: 0; }
+.dk-pending { display: flex; flex-direction: column; height: 100%; }
+.dk-pending .chat-md { white-space: pre-wrap; }
+.dk-pending orc-button { margin-left: auto; }
+#vaults-view .dk-new textarea { box-sizing: border-box; width: 100%; min-height: 48px; max-height: 180px; padding: 6px 16px; border: 0; outline: 0; resize: none; overflow-y: auto; font-size: 14px; }
+#vaults-view .dk-new footer { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px 12px 12px; }
+.dk-model { flex: 1; min-width: 0; min-height: 30px; }
+.dk-model orc-model-picker { max-width: 200px; }
+#vaults-view .dk-new .pp-error { padding: 0 16px 12px; }
+.dk-open {
+  position: absolute; z-index: 3; bottom: 16px; left: 0; right: 0; width: fit-content; margin-inline: auto;
+  display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 1px solid var(--border); border-radius: 20px;
+  background: var(--panel); color: var(--heading); box-shadow: var(--float-shadow); font: inherit; font-size: 13px; cursor: pointer;
+}
+.dk-open:hover { border-color: var(--accent); }
+.dk-open svg { width: 15px; height: 15px; }
+
+/* Where the zoom and the chat no longer fit side by side. */
+@container stage (max-width: 950px) {
+  .dk { left: auto; right: 16px; width: min(620px, calc(100% - 180px)); }
+}
+@container stage (max-width: 680px) {
+  .dk { right: 8px; bottom: 8px; width: calc(100% - 16px); }
+  .bd-zoom { top: 8px; right: 8px; bottom: auto; left: auto; }
+}
+@media (pointer: coarse) {
+  :is(.bd-tools, .bd-zoom) { height: 46px; }
+  :is(.bd-tools, .bd-zoom) button, .dk-btn { min-width: 44px; height: 44px; }
+  .bd-colours button { min-width: 36px; }
+  .dk-open { height: 44px; }
+  .bd-size { right: -22px; bottom: -22px; width: 44px; height: 44px; }
+  .bd-size::after { top: 14px; left: 14px; }
+  #vaults-view .pc-editor :is(input, textarea) { font-size: 16px; }
+}
+@media (hover: none) { .bd-piece:not(.is-selected) > .bd-size { display: none; } }
+@media (prefers-reduced-motion: reduce) { .bd-piece.is-new { animation: none; } }

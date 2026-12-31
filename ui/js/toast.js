@@ -12,6 +12,7 @@
 // beside the box when there is room, otherwise clears it vertically.
 
 import { PHONE_MEDIA } from './layout-media.js';
+import { floatRect, overBrowser } from './over-browser.js';
 
 export const TOAST_MS = 10000;
 const DURATION = { error: TOAST_MS, success: 6000, info: 6000, loading: Infinity };
@@ -33,6 +34,7 @@ const SWIPE_START_PX = 4;
 const FLICK_PX = 10;
 const FLICK_VELOCITY = 0.11;
 const SWIPE_PX = 24;
+const CARD_RADIUS = 10;
 
 const ICONS = {
   success: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.86-9.81a.75.75 0 0 0-1.22-.88l-3.24 4.48-1.6-1.6a.75.75 0 0 0-1.06 1.06l2.22 2.22a.75.75 0 0 0 1.14-.09l3.76-5.19Z" clip-rule="evenodd"/></svg>',
@@ -92,7 +94,7 @@ function regionEl() {
     // The cards tucked behind the front one are inert, so a press on an edge
     // of theirs lands on the list.
     list.addEventListener('click', event => { if (event.target === list) fan(true); });
-    scroller.addEventListener('scroll', showMoreBelow);
+    scroller.addEventListener('scroll', () => { showMoreBelow(); cardsMoved(); });
     el.addEventListener('pointerenter', () => { hovered = true; syncTimers(); });
     el.addEventListener('pointerleave', () => { hovered = false; syncTimers(); });
     el.addEventListener('focusin', syncTimers);
@@ -484,7 +486,16 @@ function layout() {
   scroller.style.height = `${shown}px`;
   showMoreBelow();
   region.style.top = `${top}px`;
+  cardsMoved();
 }
+
+// Every card in view, the ones on their way out included.
+const cardsMoved = overBrowser(() => {
+  if (!region) return [];
+  const clip = region.hasAttribute('data-scrolls') ? scroller.getBoundingClientRect() : null;
+  return [...[...list.querySelectorAll('.toast:not([data-hidden])')].flatMap(card => floatRect(card, CARD_RADIUS, clip)),
+    ...floatRect(stackButton, stackButton.offsetHeight / 2)];
+});
 
 // phone-shell fits the body to the keyboard, including a pan by WebKit. Its
 // padding accounts for the status bar and home indicator, including in Orc.app.
@@ -525,6 +536,8 @@ function place(stacked, button) {
 export function keepToastsClearOf(el, where = 'page', overhang = 0) {
   keepClear[where] = el && { el, overhang };
   layout();
+  // A player that comes or goes also hides or brings back the QA browser.
+  if (where === 'player') cardsMoved();
 }
 
 function swipeable(item) {
@@ -542,6 +555,7 @@ function swipeable(item) {
     if (!start) return;
     finish();
     if (swiped) el.style.setProperty('--swipe', '0px');
+    cardsMoved();
   };
   const cancel = event => {
     if (!start || (event.type !== 'blur' && event.pointerId !== start.id)) return;
@@ -585,6 +599,7 @@ function swipeable(item) {
     }
     // Rightward follows the finger; leftward resists, since nothing is there.
     el.style.setProperty('--swipe', `${dx > 0 ? dx : dx / 6}px`);
+    cardsMoved();
   });
   el.addEventListener('lostpointercapture', event => {
     // On touch the title or picture loses capture when the card takes it.

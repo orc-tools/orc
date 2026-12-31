@@ -11,6 +11,7 @@
 .toast-pair .toast-picture { aspect-ratio: 136 / 118; }
 .toast-add { color: var(--green-text); }
 .toast-cut { color: var(--red-text); }
+.toast-order { color: var(--orange-text); }
 .toast-summary {
   margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;

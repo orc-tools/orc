@@ -65,6 +65,7 @@ const LAZY_CSS = new Set([
   '/settings.css',
   '/control.css',
   '/image-markup.css',
+  '/calipers.css',
   '/pair-viewer.css',
   '/figma.css',
   '/design-tab.css',
@@ -82,6 +83,7 @@ const LAZY_CSS = new Set([
   '/chat-deploy-dialogs.css',
   '/chat-offers.css',
   '/run-banner.css',
+  '/opened-runs.css',
   '/laid-out-notice.css',
   '/connect-pairing.css',
   '/factory.css',
@@ -113,9 +115,11 @@ const LAZY_CSS = new Set([
   '/notification-inbox.css',
   '/run-prompts.css',
   '/feedback-point.css',
+  '/runback.css',
   '/evals-panel.css',
   '/evals-site.css',
   '/rail-about.css',
+  '/loading-scenes.css',
 ]);
 
 const indexHtml = readFileSync(path.join(here, 'index.html'), 'utf8');

@@ -386,6 +386,10 @@ button.skills-where:hover, .skills-where[aria-expanded="true"] { border-color: v
   .skills-dialog .settings-btn-inline { min-height: 44px; }
 }
 
+/* When the keyboard opens before the first reply, the pane is too short
+   to scroll search to the top. Reserve room until the results take it. */
+:root[data-phone-keyboard] .skills-list:has(#skills-r-roster:empty) { min-height: var(--phone-height); }
+
 /* A landscape keyboard can leave only a line below search. Keep the section
    label for screen readers and put the first name or empty message there,
    ahead of the read-only notice. Leave an open Add form in place. */

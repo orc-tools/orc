@@ -26,16 +26,16 @@ export function chain(kit, color, joints, look) {
 /** An eye with a glint in it, on the left (-1) or the right (1) of a face. */
 function eye(kit, side, [x, y, z], size) {
   const detail = size > 0.12 ? 1 : 0;
-  kit.ball('honey', size, [side * x, y, z], { detail });
+  kit.ball('honey', size, [side * x, y, z], { detail, glow: 0.38 });
   kit.ball('soot', [size * 0.66, size * 0.76, size * 0.6], [side * (x + size * 0.26), y + size * 0.1, z + size * 0.56], { detail });
-  kit.ball('ivory', size * 0.26, [side * (x + size * 0.1), y + size * 0.52, z + size * 1.02], { detail: 0, glow: 0.5 });
+  kit.ball('ivory', size * 0.29, [side * (x + size * 0.1), y + size * 0.52, z + size * 1.02], { detail: 0, glow: 0.92 });
 }
 
 /** One of the plates on a rex's back, glowing from within. */
 const plate = (kit, [y, z], size, tilt = 0) => {
-  kit.group({ at: [0, y, z], tilt, scale: [size * 0.5, size, size] }, () => {
-    kit.cone('plate', [0.24, 0.5], [0, -0.06, 0], { sides: 4, turn: FRONT, glow: 0.42 });
-    kit.cone('honey', [0.13, 0.3], [0, 0.17, 0], { sides: 4, turn: FRONT, glow: 0.7 });
+  kit.group({ at: [0, y, z], tilt, scale: [size * 0.65, size, size] }, () => {
+    kit.cone('plate', [0.26, 0.52], [0, -0.06, 0], { sides: 4, turn: FRONT, glow: 0.72 });
+    kit.cone('honey', [0.15, 0.33], [0, 0.17, 0], { sides: 4, turn: FRONT, glow: 0.98 });
   });
 };
 
@@ -52,11 +52,11 @@ export function rexHead(kit, jaw = rexJaw) {
   kit.box('hide', [0.62, 0.2, 0.5], [0, 0.52, 0.58], { round: 0.09, tilt: 0.18, shade: 1.08 });
   kit.box('maw', [0.8, 0.05, 0.8], [0, 0.09, 0.62]);
   for (const side of [-1, 1]) {
-    eye(kit, side, [0.4, 0.55, 0.47], 0.19);
+    eye(kit, side, [0.42, 0.55, 0.48], 0.205);
     kit.ball('hide', [0.24, 0.12, 0.3], [side * 0.38, 0.77, 0.4], { shade: 0.78, lean: side * -0.3, detail: 1 });
     kit.ball('soot', 0.05, [side * 0.2, 0.57, 1.02], { detail: 0 });
-    for (const z of [0.98, 0.72, 0.48]) kit.cone('ivory', [0.055, 0.17], [side * 0.38, 0.17, z], { sides: 5, tilt: Math.PI });
-    for (const [y, z] of [[0.36, 0.28], [0.27, 0.16], [0.42, 0.12]]) kit.ball('plate', 0.035, [side * 0.61, y, z], { detail: 0, glow: 0.5 });
+    for (const z of [0.98, 0.72, 0.48]) kit.cone('ivory', [0.065, z === 0.98 ? 0.22 : 0.17], [side * 0.38, 0.17, z], { sides: 5, tilt: Math.PI });
+    for (const [y, z, size] of [[0.36, 0.28, 0.055], [0.27, 0.16, 0.036], [0.42, 0.12, 0.04]]) kit.ball('honey', size, [side * 0.6, y, z], { detail: 0, glow: 0.66 });
   }
   for (const [y, z, size, tilt] of [[0.86, 0.3, 0.72, 0.1], [0.92, 0, 0.98, -0.18], [0.74, -0.3, 0.9, -0.7], [0.42, -0.46, 0.74, -1.2]]) plate(kit, [y, z], size, tilt);
   jaw(kit);

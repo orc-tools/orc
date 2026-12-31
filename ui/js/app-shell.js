@@ -12,13 +12,14 @@ import { openRunAsset } from './secondary-screens.js';
 import { mediaKind } from './chat-timeline.js';
 import { diffHiddenFindCounts } from './diff-panel-state.js';
 import { renderList, syncSettledRuns } from './filters.js';
+import { openNextForYou } from './next-for-you.js';
 import { liveEventsConnected, onLiveEvent, startLiveEvents } from './live-events.js';
 import { hasUnsavedInstructions, projectOrderFromConfigPayload, settingsDirty, settingsViewActive } from './settings-state.js';
 import { planPictureNotes } from './plan-notes-model.js';
 import { setCustomSounds, setEventSounds } from './sound.js';
 import { setShortcutOverrides } from './shortcuts.js';
 import { receiveNotification } from './workspace-notifications.js';
-import { keepToastsClearOf } from './toast.js';
+import { keepToastsClearOf, toast } from './toast.js';
 import { startShortcutTips } from './shortcut-tips.js';
 
 // The query flag on a URL Orc.app hands to the browser: that tab keeps the
@@ -103,6 +104,11 @@ function hiddenMatchesLabel(total) {
     if (!content.hidden) return content;
     return main.querySelector(':scope > [id$="-view"]:not([hidden])');
   }
+
+  $('phone-actions').addEventListener('open', () => {
+    $('phone-find').disabled = !findScope();
+    $('phone-find').textContent = settingsViewActive ? 'Search settings' : 'Find on page';
+  });
 
   // Every match gets a soft accent tint and the current one a solid accent, as
   // browser find does. The Highlight API paints over the text without touching
@@ -380,6 +386,20 @@ function hiddenMatchesLabel(total) {
   $('content-find-close').addEventListener('click', close);
 })();
 
+// Handle the click on the host, after orc-menu has returned focus to its
+// trigger. The new field needs focus in the tap itself for the iOS keyboard.
+const phoneActions = $('phone-actions');
+orcRegisterOverlayCloser('phone-actions', () => phoneActions.close('programmatic', false));
+phoneActions.addEventListener('click', event => {
+  if (event.target.id === 'phone-commands') {
+    window.orcOpenCommandPalette();
+    $('cmdk-combobox').focus();
+  }
+  if (event.target.id === 'phone-find' && !window.orcOpenSettingsSearch()) window.orcOpenContentFind();
+  if (event.target.id === 'phone-next') openNextForYou(toast);
+});
+$('run-panel-find').addEventListener('click', () => window.orcOpenContentFind());
+
 // A LAN page is the host's own Orc, so it gets no badge and keeps the plain title.
 if (window.ORC_INSTANCE?.browserOnly && !window.ORC_INSTANCE.remote) {
   const badge = $('preview-badge');
@@ -541,6 +561,7 @@ document.addEventListener('visibilitychange', () => {
   const lb = $('lightbox'), lbImg = lb.querySelector('.lb-stage img');
   const closeBtn = $('lightbox-close');
   const pairExport = pairExportMenu(closeBtn);
+  lbImg.addEventListener('contextmenu', event => pairExport.openContext(event, lbImg, lbImg));
   const badgeLabel = lb.querySelector('.lb-label'), badgeHint = lb.querySelector('.lb-hint');
   const which = lb.querySelector('.lb-which'), seg = lb.querySelector('.lb-seg'), badgeCount = lb.querySelector('.lb-count');
   const prevBtn = lb.querySelector('.lb-prev'), nextBtn = lb.querySelector('.lb-next');
@@ -970,7 +991,7 @@ document.addEventListener('visibilitychange', () => {
     show(i ?? 0);
     $('lightbox-title').textContent = $('title').textContent || document.title;
     lb.classList.add('open');
-    keepToastsClearOf(lb.querySelector('.lb-bar'), 'player');
+    keepToastsClearOf(lb.querySelector('.lb-controls'), 'player');
     document.documentElement.style.overflow = 'hidden';
     holdInert('lightbox', document.querySelectorAll('body > :not(#lightbox):not(#image-menu):not(#toast-region)'));
     closeBtn.focus();
@@ -1047,7 +1068,7 @@ document.addEventListener('visibilitychange', () => {
     const action = e.target.closest('.plan-screen [data-plan-picture]');
     const img = action ? action.closest('.plan-screen').querySelector('[data-side="mockup"] img[data-plan-order]')
       : e.target.tagName === 'IMG' ? e.target : e.target.closest('a')?.querySelector('img');
-    if (!img || img.hidden || img.closest('.orc-attachment-preview, .changes-tour')) return;
+    if (!img || img.hidden || img.closest('.orc-attachment-preview, .changes-tour, .chat-run-preview')) return;
     e.preventDefault();
     const g = lbGroup(img);
     const page = !img.closest('.plan-note-form') && img.closest('.plan-doc, .plan-lede') && img.closest('.plan-page');

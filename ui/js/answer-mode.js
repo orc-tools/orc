@@ -1,5 +1,6 @@
 import { reflectRunChange, refresh, showSendingAnswers } from './panel-navigation.js';
 import { $, announce, esc, holdInert, runs, showToast, touchKeyboard } from './core.js';
+import { CARD_CHEVRON, cardPreference, flipCardPreference, slide, slideAttrs, wireCardHead } from './chat-card.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { attachmentKind, attachmentLine, attachmentUrl } from './chat-timeline.js';
@@ -105,7 +106,34 @@ function amInlineSet(set) {
     && question.type !== 'text' && question.options.length > 0 && !(question.clips || []).length;
 }
 
-function amInlineCardHtml(run, set, answers, error, sending) {
+// The card folds to its heading. The fold is kept with the questions it was
+// made on, so a new round opens again.
+const amFoldKey = entry => `orc-answer-card:${entry.key}`;
+const amCardOpen = entry => !cardPreference(amFoldKey(entry)).minimized;
+const amFoldLabel = open => (open ? 'Minimize this card' : 'Show this card');
+
+function amInviteHtml(label, title, badge, body, open) {
+  return `<div class="am-invite${open ? '' : ' is-minimized'}" role="region" aria-label="${label}">
+    <div class="am-invite-head"><span class="am-invite-dot" aria-hidden="true"></span><strong>${title}</strong>${badge}<button type="button" class="chat-card-toggle chat-card-fold" aria-expanded="${open}" aria-label="${amFoldLabel(open)}">${CARD_CHEVRON}</button></div>
+    <div class="chat-pr-slide"${slideAttrs(open)}><div class="chat-pr-slide-in">${body}</div></div>
+  </div>`;
+}
+
+function amWireFold(host, entry) {
+  const toggle = host.querySelector('.am-invite-head .chat-card-fold');
+  if (!toggle) return;
+  toggle.onclick = () => {
+    flipCardPreference(amFoldKey(entry), 'minimized');
+    const open = amCardOpen(entry);
+    host.querySelector('.am-invite').classList.toggle('is-minimized', !open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', amFoldLabel(open));
+    slide(host.querySelector('.chat-pr-slide'), open);
+  };
+  wireCardHead(host.querySelector('.am-invite-head'), toggle);
+}
+
+function amInlineCardHtml(run, set, answers, error, sending, open) {
   const agent = agentName(run.meta);
   const question = set.questions[0];
   const picked = answers[question.id]?.picked || [];
@@ -118,16 +146,14 @@ function amInlineCardHtml(run, set, answers, error, sending) {
   const own = amOwnAnswer(question, answers[question.id]);
   const last = Math.min(question.options.length, 9);
   const keys = last > 1 ? `<span class="am-invite-keys" aria-hidden="true"><kbd>1</kbd> to <kbd>${last}</kbd> pick</span>` : '';
-  return `<div class="am-invite" role="region" aria-label="Question from ${esc(agent)}">
-    <div class="am-invite-head"><span class="am-invite-dot" aria-hidden="true"></span><strong>${esc(agent)} needs an answer</strong><span>1 question</span></div>
+  return amInviteHtml(`Question from ${esc(agent)}`, `${esc(agent)} needs an answer`, '<span>1 question</span>', `
     <div class="am-invite-first">
       <p class="am-invite-q" id="am-card-q">${esc(question.prompt)}?</p>
       <fieldset class="am-invite-opts" data-type="${question.type}" aria-labelledby="am-card-q">${options}</fieldset>
       ${own ? `<p class="am-invite-own">${picked.length ? 'Your own answer goes with it:' : 'Your own answer:'} <q>${esc(own)}</q></p>` : ''}
     </div>
     <p class="am-invite-error" role="alert">${esc(error)}</p>
-    <div class="am-invite-actions"><button type="button" class="am-btn primary" data-am-card-send${sending ? ' disabled' : ''}>${sending ? 'Sending…' : 'Send answer'}</button><button type="button" class="am-btn ghost" data-answer-mode-start>${question.other ? 'Something else' : 'More options'}</button>${keys}</div>
-  </div>`;
+    <div class="am-invite-actions"><button type="button" class="am-btn primary" data-am-card-send${sending ? ' disabled' : ''}>${sending ? 'Sending…' : 'Send answer'}</button><button type="button" class="am-btn ghost" data-answer-mode-start>${question.other ? 'Something else' : 'More options'}</button>${keys}</div>`, open);
 }
 
 // Several steps show as a bar each beside the heading, the first one lit.
@@ -136,7 +162,7 @@ function amStepsHtml(steps) {
   return `<span class="am-invite-steps"><span class="am-invite-bars" aria-hidden="true"><i class="is-now"></i>${'<i></i>'.repeat(Math.min(steps, 6) - 1)}</span>Step 1 of ${steps}</span>`;
 }
 
-function amCardHtml(run, set) {
+function amCardHtml(run, set, open) {
   const agent = agentName(run.meta);
   const count = set.questions.length;
   const steps = set.steps.length;
@@ -154,19 +180,16 @@ function amCardHtml(run, set) {
     : review
     ? `${esc(agent)} looked into ${count === 1 ? 'a review comment' : `${count} review comments`}`
     : `${esc(agent)} needs ${count === 1 ? 'an answer' : `${count} answers`}`;
-  const head = `<div class="am-invite-head"><span class="am-invite-dot" aria-hidden="true"></span><strong>${ask}</strong>${badge}</div>`;
   if (!review) {
     // Questions: the first one sits beside the button that starts on it; the
     // steps after it are the bars in the heading.
-    return `<div class="am-invite" role="region" aria-label="Questions from ${esc(agent)}">${head}
+    return amInviteHtml(`Questions from ${esc(agent)}`, ask, badge, `
     <div class="am-invite-body"><div class="am-invite-first"><div class="am-invite-label">${label}</div><p class="am-invite-q">${esc(amCommentText(first))}</p></div>
-    <button type="button" class="am-btn primary" data-answer-mode-start>Start answering</button></div>
-  </div>`;
+    <button type="button" class="am-btn primary" data-answer-mode-start>Start answering</button></div>`, open);
   }
   const firstHtml = draft ? amDraftFirstHtml(first, label)
     : `<div class="am-invite-title">${label}</div>${who}<blockquote class="am-invite-quote">${commentBodyHtml(amCommentText(first))}</blockquote>`;
-  return `<div class="am-invite" role="region" aria-label="${draft ? 'Drafted review comments' : 'Review comments'} from ${esc(agent)}">
-    ${head}
+  return amInviteHtml(`${draft ? 'Drafted review comments' : 'Review comments'} from ${esc(agent)}`, ask, badge, `
     ${draft ? prAboutHtml(set.review?.purpose) : ''}
     <div class="am-invite-first">${firstHtml}</div>
     ${later ? `<p class="am-invite-later"><i aria-hidden="true"></i><i aria-hidden="true"></i><span>${later === 1 ? '1 more comment' : `${later} more comments`}, hidden until you get there</span></p>` : ''}
@@ -175,8 +198,7 @@ function amCardHtml(run, set) {
     <div class="am-invite-actions">${!draft
       // The PR comments tab lays the same answers out at once, as a plan.
       ? `<a class="am-btn primary" href="#${encodeURIComponent(run.id)}/pr-comments.html">See the plan</a><button type="button" class="am-btn ghost" data-answer-mode-start>One at a time</button>`
-      : `<button type="button" class="am-btn primary" data-answer-mode-start>${count === 1 ? 'Check the comment' : 'Go through the comments'}</button>`}</div>
-  </div>`;
+      : `<button type="button" class="am-btn primary" data-answer-mode-start>${count === 1 ? 'Check the comment' : 'Go through the comments'}</button>`}</div>`, open);
 }
 
 // The run whose Chat shows the card. Another tab, such as Your review, asks
@@ -255,11 +277,13 @@ function amPaintCard(host, run, entry) {
   const scroller = host.closest('.chat-scroll');
   const following = scroller && !scroller._chatFollowEnd && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   host.hidden = !entry.set && !entry.error;
-  host.innerHTML = inline ? amInlineCardHtml(run, entry.set, entry.answers, '', false)
-    : entry.set ? amCardHtml(run, entry.set)
+  const open = amCardOpen(entry);
+  host.innerHTML = inline ? amInlineCardHtml(run, entry.set, entry.answers, '', false, open)
+    : entry.set ? amCardHtml(run, entry.set, open)
     : entry.error ? `<div class="am-invite"><p class="am-invite-error" role="alert">${esc(entry.error)}</p></div>` : '';
   if (scroller?._chatFollowEnd) scroller._chatFollowEnd();
   else if (following) scroller.scrollTop = scroller.scrollHeight;
+  amWireFold(host, entry);
   const start = host.querySelector('[data-answer-mode-start]');
   if (start) start.onclick = () => openAnswerMode(run.id, start, null, { other: inline });
   if (entry.set) fillPrAbout(host, run.id, entry.set.review?.pr);
@@ -283,7 +307,8 @@ function amInlineError(host, message) {
 // The card's own choices: a pick saves to the same draft Answer mode reads;
 // on single-choice, picking here clears Something else.
 // The lone question's keys, live while its card shows: 1 to 9 pick from
-// anywhere on the page that is not a text box, Enter sends from a choice.
+// anywhere on the page that is not a text box, Enter sends from a choice. A
+// minimized card takes none, so nothing is picked out of sight.
 let amCardKeys = null;
 
 function amWireInlineCard(host, run, entry) {
@@ -325,6 +350,7 @@ function amWireInlineCard(host, run, entry) {
     if (event.target.closest?.('[data-am-card-send]')) send();
   };
   amCardKeys = event => {
+    if (!amCardOpen(entry)) return;
     if (event.key === 'Enter' && event.target.matches?.('[data-am-card-pick]')) {
       event.preventDefault();
       if (!event.repeat) send();

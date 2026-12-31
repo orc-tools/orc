@@ -1,5 +1,5 @@
 """Optional sync of vaults between the user's machines, through their own
-Cloudflare Worker and its /v1/vaults routes.
+Cloudflare D1 database or previously configured Worker.
 
 A vault syncs once the user turns it on in its cog. Its soul, page brief,
 notes and page files go to the Worker, and every machine signed in to the
@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 
 import cloud_worker
 
-from . import vault_store
+from . import vault_d1, vault_store
 
 PASS_SECONDS = 60
 PAGE_LIMIT = 100
@@ -111,10 +111,13 @@ def merge(base, ours, theirs):
 
 
 class Sync:
-    def __init__(self, store, config_dir, *, building=lambda slug: False, call=None, keychain=None):
+    def __init__(self, store, config_dir, *, building=lambda slug: False, changed=lambda: None,
+                 allowed=lambda: False, call=None, keychain=None):
         self.store = store
         self.config_dir = config_dir
+        self.d1 = vault_d1.Database(config_dir, store.root, allowed)
         self.building = building
+        self.changed = changed
         self.call = call or cloud_worker.request
         self.keychain = keychain or cloud_worker.keychain_secrets
         self.lock = threading.Lock()
@@ -124,7 +127,8 @@ class Sync:
     # ---------- State, beside each vault's settings where its page's builder cannot write ----------
 
     def _global_path(self):
-        return self.store.root / vault_store.STATE / STATE_FILE
+        # A Worker cursor or stopped list has no meaning in a new database.
+        return self.store.root / vault_store.STATE / ('d1-sync.json' if self.d1.saved() else STATE_FILE)
 
     def _global(self):
         value = vault_store._read_json(self._global_path()) or {}
@@ -165,23 +169,43 @@ class Sync:
             with contextlib.suppress(OSError):
                 target.unlink()
         else:
-            vault_store._write(target, data)
+            vault_store._write(target, data, key=self.store._key() if self.d1.saved() else None)
 
     def _base(self, slug, path):
         try:
-            return self._base_path(slug, path).read_bytes()
+            target = self._base_path(slug, path)
+            return self.store._rb(target) if self.d1.saved() else target.read_bytes()
         except OSError:
             return None
 
     # ---------- What Orc shows and changes ----------
 
     def available(self):
-        """Whether this machine has a Worker to sync with."""
-        return cloud_worker.configured(self.config_dir)
+        db = self.d1.saved()
+        return bool(db.get('ready') and self.d1.allowed()) if db else cloud_worker.configured(self.config_dir)
+
+    def destination(self):
+        if not self.d1.saved() and cloud_worker.configured(self.config_dir):
+            if cloud_worker.read_config(self.config_dir).get(cloud_worker.ACCOUNT_KEY):
+                raise vault_store.VaultError(409, 'This computer already syncs through a legacy Orc account. Disconnect it before setting up personal storage.')
+            return {'configured': True, 'worker': cloud_worker.url(self.config_dir)}
+        return self.d1.status()
+
+    def setup(self, account):
+        with self.lock:
+            if not self.d1.saved() and (cloud_worker.configured(self.config_dir) or self._global()['deletes']
+                                       or any(self._vault(slug)['enabled'] for slug in self.store.slugs())):
+                raise vault_store.VaultError(409, 'Reconnect the personal Worker already used for vaults.')
+            try:
+                self.d1.setup(account)
+            except cloud_worker.WorkerError as error:
+                raise vault_store.VaultError(502, str(error), 'cloudflare') from None
+        self.nudge()
 
     def status(self, slug):
         state, glob = self._vault(slug), self._global()
         return {"available": self.available(), "enabled": state["enabled"], "lastSync": glob["lastSync"],
+                **({'d1': True} if self.d1.saved().get('ready') else {}),
                 "error": state["error"] or glob["error"], "redeploy": glob["redeploy"], "tooLarge": state["tooLarge"],
                 "remote": not state["enabled"] and slug in glob["remote"]}
 
@@ -190,6 +214,23 @@ class Sync:
         if not base:
             raise vault_store.VaultError(409, "Set up your Cloudflare Worker first.", "no_worker")
         return self.call(base, token, method, path, payload)
+
+    def _upload(self, changes):
+        db = self.d1.saved()
+        if db:
+            return self.d1.push(db, changes)
+        return self._send('POST', '/v1/vaults/push', {'machine': self._machine(), 'changes': changes})
+
+    def remote_vaults(self):
+        try:
+            db = self.d1.saved()
+            if db:
+                if not db.get('ready'):
+                    raise cloud_worker.WorkerError('Finish setting up Cloudflare for vaults.')
+                return self.d1.listed(db)
+            return self._send('GET', '/v1/vaults').get('vaults') or []
+        except cloud_worker.WorkerError as error:
+            raise vault_store.VaultError(502, REDEPLOY if error.status == 404 else str(error), 'worker') from None
 
     def set_enabled(self, slug, enabled, join=False):
         """Start or stop syncing one vault. A vault of the same id that already
@@ -204,17 +245,28 @@ class Sync:
                 self._save_global(glob)
             return
         # Asked before the lock, so a pass in flight does not hold the request up.
-        try:
-            listed = self._send("GET", "/v1/vaults").get("vaults") or []
-        except cloud_worker.WorkerError as error:
-            raise vault_store.VaultError(502, REDEPLOY if error.status == 404 else str(error), "worker") from None
-        remote = any(isinstance(item, dict) and item.get("slug") == slug for item in listed)
+        listed = self.remote_vaults()
+        remote = any(isinstance(item, dict) and item.get("slug") == slug and not item.get('deleted') for item in listed)
         if remote and not join:
-            raise vault_store.VaultError(409, "A vault called %s already syncs from another Mac. Join it to "
+            raise vault_store.VaultError(409, "A vault called %s already syncs from another computer. Join it to "
                                          "merge the two." % slug, "remote_exists")
         with self.lock:
             glob = self._global()
             state = {"enabled": True, "revision": 0, "name": None, "localName": None, "files": {}, "tooLarge": []}
+            if self.d1.saved() and not remote:
+                # Claim the id before the first pull. Two machines creating the
+                # same id at once must never silently merge their files.
+                name = self.store.name(slug)
+                change = {'kind': 'vault', 'slug': slug, 'name': name, 'base': 0, 'deleted': False}
+                try:
+                    answer = self._upload([change])['results'][0]
+                except cloud_worker.WorkerError as error:
+                    raise vault_store.VaultError(502, str(error), 'cloudflare') from None
+                if (answer.get('current') or {}).get('deleted'):
+                    raise vault_store.VaultError(409, 'This vault ID was deleted in Cloudflare. Create a new cloud vault to keep the two separate.')
+                if answer['status'] != 'applied':
+                    raise vault_store.VaultError(409, 'This vault already exists in Cloudflare.', 'remote_exists')
+                state.update(revision=answer['revision'], name=name, localName=name)
             self._save_vault(slug, state)
             glob["stopped"] = [item for item in glob["stopped"] if item != slug]
             glob["remote"] = [item for item in glob["remote"] if item != slug]
@@ -246,8 +298,7 @@ class Sync:
             glob = self._global()
             self._snapped = set()
             try:
-                base, _token = cloud_worker.credentials(self.config_dir, keychain=self.keychain)
-                if not base:
+                if not self.available():
                     return glob
                 self._push_deletes(glob)
                 self._pull(glob)
@@ -258,7 +309,7 @@ class Sync:
                 glob.update(error=failed, redeploy=False, lastSync=_now())
             except cloud_worker.WorkerError as error:
                 glob.update(error=REDEPLOY if error.status == 404 else str(error), redeploy=error.status == 404)
-            except (vault_store.VaultError, OSError) as error:
+            except (vault_store.VaultError, OSError, ValueError) as error:
                 glob["error"] = str(error)
             self._save_global(glob)
             return glob
@@ -267,13 +318,15 @@ class Sync:
         for slug, gone in list(glob["deletes"].items()):
             change = {"kind": "vault", "slug": slug, "base": gone.get("revision") or 0,
                       "name": gone.get("name") or slug, "deleted": True}
-            result = self._send("POST", "/v1/vaults/push", {"machine": self._machine(), "changes": [change]})
+            result = self._upload([change])
             answer = (result.get("results") or [{}])[0]
             current = answer.get("current") or {}
             if answer.get("status") == "conflict" and not current.get("deleted"):
                 # Changed elsewhere since: the user still deleted it.
                 change["base"] = current.get("revision", 0)
-                self._send("POST", "/v1/vaults/push", {"machine": self._machine(), "changes": [change]})
+                retry = self._upload([change])['results'][0]
+                if retry.get('status') != 'applied' and not (retry.get('current') or {}).get('deleted'):
+                    raise cloud_worker.WorkerError('The vault changed during deletion. Orc will retry.')
             del glob["deletes"][slug]
             self._save_global(glob)
 
@@ -285,8 +338,10 @@ class Sync:
 
     def _pull(self, glob):
         restarted = again = False
+        db = self.d1.saved()
         while True:
-            page = self._send("GET", "/v1/vaults/changes?after=%d&limit=%d" % (glob["after"], PAGE_LIMIT))
+            page = (self.d1.changes(db, glob['after']) if db else
+                    self._send("GET", "/v1/vaults/changes?after=%d&limit=%d" % (glob["after"], PAGE_LIMIT)))
             for change in page.get("changes") or []:
                 outcome = self._apply(glob, change)
                 if outcome == "wait":
@@ -355,7 +410,7 @@ class Sync:
         if slug in glob["stopped"]:
             return None
         try:
-            name = self.store.create_synced(slug, change.get("name") or slug)
+            name = self.store.create_synced(slug, change.get("name") or slug, personal=bool(self.d1.saved()))
         except vault_store.VaultError:
             # Orc keeps at most VAULTS_MAX vaults, so a full Mac goes without this one.
             return None
@@ -367,7 +422,8 @@ class Sync:
         """Leave ``path`` as the other machine has it, merged with what
         changed here since both last saw it."""
         spelling, found = self._local(slug, path)
-        ours = found.read_bytes() if found is not None else None
+        decoded = bool(self.d1.saved())
+        ours = (self.store._rb(found) if decoded else found.read_bytes()) if found is not None else None
         theirs = _data(change)
         known = state["files"].get(path) or {}
         # Changed here since both machines last saw it. A file this machine
@@ -390,7 +446,7 @@ class Sync:
             if path.startswith(vault_store.PAGE + "/") and slug not in self._snapped and self.store.page(slug)["exists"]:
                 self._snapped.add(slug)
                 self.store.snapshot_page(slug)
-            self.store.write_synced(slug, spelling, result, expect=None if ours is None else _sha(ours))
+            self.store.write_synced(slug, spelling, result, expect=None if ours is None else _sha(ours), decoded=decoded)
         state["files"][path] = {"revision": int(change.get("revision") or 0),
                                 "sha": None if theirs is None else _sha(theirs)}
         self._keep_base(slug, path, theirs)
@@ -440,9 +496,10 @@ class Sync:
         files = self._files(slug, state)
         folder = self.store.root / slug
         large, sizes = [], {}
+        decoded = bool(self.d1.saved())
         for path, found in sorted(files.items()):
             try:
-                data = found.read_bytes()
+                data = self.store._rb(found) if decoded else found.read_bytes()
             except OSError:
                 continue
             if len(data) > vault_store.SYNC_FILE_MAX_BYTES or not _syncable(path):
@@ -464,7 +521,7 @@ class Sync:
                                 "sha": None, "encoding": None, "body": None, "deleted": True})
         state.update(tooLarge=large, error=None)
         for batch in self._batches(changes):
-            result = self._send("POST", "/v1/vaults/push", {"machine": self._machine(), "changes": batch})
+            result = self._upload(batch)
             for change, answer in zip(batch, result.get("results") or []):
                 outcome = self._answered(glob, slug, state, change, answer, sizes, local)
                 if outcome == "gone":
@@ -535,7 +592,9 @@ class Sync:
         while not stop.is_set():
             if may_run() and self.available():
                 with contextlib.suppress(Exception):
-                    self.run()
+                    before = self._global()['after']
+                    if self.run()['after'] != before:
+                        self.changed()
             self._nudged.wait(PASS_SECONDS)
             self._nudged.clear()
             if stop.wait(2):

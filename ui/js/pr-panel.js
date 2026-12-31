@@ -10,10 +10,12 @@ import { deliveryLine, doneBarHtml, resultSteps, settleFromBar, syncDoneBar } fr
 import { uncoverChat, revealDiffPanel, chatWorkingOn, refresh, updatePrBody, prUpdateState } from './panel-navigation.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { detailsTag } from './details-tag.js';
+import { isPrImage, prImageUrl } from './pr-images.js';
 import { formatDuration } from './activity-model.js';
 import { LINEAR_MARK_SVG } from './agent-marks.js';
 import { $, EXTERNAL_ICON, announce, artifactUrl, esc, externalizeLinks, fileUrl, focusControl, mediaSignature, prPushPending, resolveRelativeUrls, runById, runsDirUrl, prBodySlug, showToast } from './core.js';
-import { openRunFile, fileReferenceLines, fileReferencePath } from './files-panel.js';
+import { fileReferenceLines, fileReferencePath } from './files-panel.js';
+import { openFileLink } from './file-links.js';
 import { loadStyle } from './lazy-css.js';
 import { checkFindingsHtml, checksSectionHtml, panelFixes } from './run-checks.js';
 import { readWalkthroughSummary, walkthroughKey, walkthroughSlides } from './qa-launch.js';
@@ -22,6 +24,7 @@ import { foldPictures, foldSections, isSectionHeading, rememberRow, rowKey } fro
 import { agentWorking, chatChecksReady, isLocalReviewRun, isReadOnlyRun, shipMergingButtonHtml, shipMergingLabel } from './run-presentation.js';
 import { askAboutFinding, loadReviewRecap, openYourReview, reviewRecapParts } from './review-recap-panel.js';
 import { loadPrReview, prDraftFile } from './pr-review-card.js';
+import { loadRelatedLinks, placeRelatedLinks, relatedLinkSelector } from './related-links.js';
 import { openRunAsset } from './secondary-screens.js';
 import { hasRunShots, loadRunReadmes, runDiffFiles, runReadmes, runShotManifest } from './assets-state.js';
 import { PR_BODY_LOCKED_STATUSES, PR_DRAFT_OVER_STATUSES, shipActionsAvailable, shipActionsKey, prBodyPaths, prFooterEligible, prPanelAvailable, prPanelSheet, sidePanelCoversChat, currentRound, selectedRound, roundInProgress } from './pr-panel-state.js';
@@ -68,9 +71,6 @@ function bodyBarHtml(title, value, saveStatus = false) {
     (saveStatus ? '<span class="pr-body-save" role="status" aria-live="polite"></span>' : '') +
     `<div class="pr-body-actions">${saveStatus ? '' : '<button type="button" class="changes-edit" data-annotate aria-pressed="false" data-waiting>Annotate</button>'}${value == null ? '' : copyMarkdownButton('pr-copy', value)}</div></div>`;
 }
-// A private repository's attachments only load for a signed-in github.com
-// session, so the server reads them with gh's token instead.
-const GITHUB_ASSET_URL_RE = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-fA-F-]{36}$/;
 const RAW_HTML_IMG_RE = /^<img\b([^>]*)\/?>$/i;
 const HTML_ATTR_RE = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -120,8 +120,7 @@ export function safePrImageSrc(url, { allowRelative = false } = {}) {
 }
 
 function proxyAssetUrl(src, runId, prUrl) {
-  if (!runId || !prUrl || !GITHUB_ASSET_URL_RE.test(src)) return src;
-  return `/api/runs/${encodeURIComponent(runId)}/pull-request/asset?${new URLSearchParams({ url: prUrl, src }).toString()}`;
+  return runId && prUrl ? prImageUrl(src, prUrl, `/api/runs/${encodeURIComponent(runId)}/pull-request/asset`) : src;
 }
 
 function decodeHtmlAttr(value) {
@@ -136,7 +135,7 @@ function decodeHtmlAttr(value) {
 }
 
 // GitHub drag-and-drop uploads insert raw <img> tags into PR bodies. Keep only
-// a clean <img> pointing at a GitHub attachment URL and drop every other tag
+// a clean <img> pointing at one of the PR's own pictures and drop every other tag
 // and attribute so inline scripts and event handlers can never run.
 function safeGithubAttachmentImg(rawHtml, runId, prUrl) {
   const match = RAW_HTML_IMG_RE.exec(String(rawHtml || '').trim());
@@ -149,7 +148,7 @@ function safeGithubAttachmentImg(rawHtml, runId, prUrl) {
     if (name === 'src') src = value.trim();
     else if (name === 'alt') alt = value;
   }
-  if (!GITHUB_ASSET_URL_RE.test(src)) return '';
+  if (!isPrImage(src, prUrl)) return '';
   return `<img src="${esc(proxyAssetUrl(src, runId, prUrl))}" alt="${esc(alt)}">`;
 }
 
@@ -262,8 +261,7 @@ function bindFileReferences(root, runId, { editable = false, signal } = {}) {
     if (!path) return;
     event.preventDefault();
     event.stopPropagation();
-    openRunFile(runId, path, fileReferenceLines(code.textContent));
-    revealDiffPanel('files');
+    openFileLink(runId, path, fileReferenceLines(code.textContent), () => root.isConnected && !signal?.aborted);
   };
   root.addEventListener('click', activate, { capture: true, signal });
   root.addEventListener('keydown', activate, { capture: true, signal });
@@ -1053,11 +1051,23 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     requestAnimationFrame(() => { body.style.overflowAnchor = ''; });
   }
 
+  function placeLinks(run) {
+    // A review has no description bar of its own, so its header holds them.
+    const home = live.querySelector('.pr-body-bar') || live.querySelector('.pr-head');
+    placeRelatedLinks(run, home, keepPlace);
+    const held = home && shownState?.linkFocus;
+    if (!held) return;
+    shownState.linkFocus = null;
+    if (document.activeElement === document.body) home.querySelector(held)?.focus({ preventScroll: true });
+  }
+
+  function loadLinks(run, state, options) {
+    loadRelatedLinks(run, () => { if (shownState === state) placeLinks(shownRun); }, options);
+  }
+
   async function loadWalkthrough(run, state) {
     if (isLocalReviewRun(run.meta)) return;
-    const files = walkthroughKey(run), { phase, status, shotsStale } = run.meta;
-    // New commits can date the pictures while their files stay the same.
-    const key = files && JSON.stringify([files, phase, status, shotsStale]);
+    const key = walkthroughKey(run);
     if (key === state.walkthrough?.key) return;
     // Until the new pictures are read, a redraw puts the last ones back.
     const tour = state.walkthrough = key ? { ...state.walkthrough, key } : { key };
@@ -1074,6 +1084,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
   }
 
   function placeOutcome(run, state) {
+    placeLinks(run);
     const title = live.querySelector('.pr-body-bar');
     if (!title) return;
     const steps = resultSteps(run);
@@ -1648,6 +1659,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       host.removeAttribute('aria-label');
       entry.save = save ??= newPrBodySave(run.id, path, text, size, updateDelivery);
       entry.handle = mountPrBodyEditor(host, run.id, path, save, updateDelivery);
+      placeLinks(shownRun);
       action.textContent = 'Done';
       host.querySelector('.pr-body-actions').append(action);
       action.focus({ preventScroll: true });
@@ -1732,6 +1744,8 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     // A listing refresh or a PR body update can arrive during this read.
     // Retire outdated advice immediately, even while the description loads.
     const changed = switching || previous !== JSON.stringify([state.detail, state.error]);
+    // The server reads a description kept only on GitHub from this same read.
+    if (changed && state.detail) loadLinks(shownRun, state, { fresh: true });
     if (changed && !state.editing) {
       placeOutcome(shownRun, state);
       paint(shownRun, state, prBodyPaths(shownRun), prBodyEditable(shownRun));
@@ -1982,6 +1996,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       const stepsFocused = inPanel && focused.matches('.run-outcome a');
       const annotating = inPanel && focused.matches('[data-annotate]') && (focused.closest('.pr-body-host')?.dataset.body ?? '');
       const toolbar = inPanel && focused.matches('[data-pr-retry], .pr-copy') && focused.closest('.pr-body-host')?.dataset.body;
+      state.linkFocus = inPanel ? relatedLinkSelector(focused) : null;
       state.focusedRow = inPanel && focused.matches('.changes-row') ? rowKey(focused) : null;
       const card = live.querySelector('.changes-tour');
       state.tourRedrawn = Boolean(card);
@@ -2003,6 +2018,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
       }
       keepingFolds(live, () => { live.replaceChildren(template.content); });
       if (focusedPr !== undefined) body.querySelector(`.pr-switch [data-pr-index="${focusedPr}"]`)?.focus({ preventScroll: true });
+      if (recap) placeLinks(run);
       showRound(run, state);
       restoreCheckReplies(state, focused);
       live.querySelectorAll('.pr-content .md').forEach(node => {
@@ -2161,6 +2177,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     state.syncKey = JSON.stringify(run.meta.prBody);
     tickRound();
     updateDelivery(run.id);
+    loadLinks(run, state);
     loadWalkthrough(run, state);
     loadVerification(run, state);
     if (urls.length) await loadDetail(run, state, url);

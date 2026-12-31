@@ -1,17 +1,17 @@
-// Ready to ship (#ready): every build that waits at Ship, a row each, with its
-// summary, its checks and its Before and After pictures. The run after the slash
-// comes first, then the newest. Pop-ups for several builds open it
-// (run-prompts.js), and a picture on it opens the full-screen pair, which
-// carries on from one row's run into the next.
+// Waiting on you (#ready): the run after the slash first, then the longest
+// wait. A build carries its evidence and can be sent back or shipped here.
 import { $, announce, esc, runById, runs, runsLoaded, stampInSentence } from './core.js';
 import { isSettledByHand, projectIconHtml, syncSettledRuns } from './filters.js';
+import { runsWaitingOnYou } from './next-for-you.js';
 import { longPage, openPairs, pairsChanged, sideLabels, WIDE_RATIO } from './picture-pairs.js';
 import { SLIDER_BUTTON, chooseSlider, mountSlide, sliderChosen } from './picture-slide.js';
 import { planPlain, planProjectName, planProjectPath } from './plan-model.js';
-import { markSeen } from './review-prompts.js';
+import { markSeen, promptsFor } from './review-prompts.js';
 import { openRunMenu } from './run-menu.js';
-import { gateOf } from './run-prompts.js';
-import { offerScreens, proofHtml, READ_AGAIN_MS, readOffer, runTitle, SHIP_KEY, shipSays, shipShown, SHIP_SETTLE_MS } from './ship-offer.js';
+import { nextAction, openQuestions } from './run-next-action.js';
+import { agentWorking, attentionDeferred, isMergeQueued, isOrchestrationWorker, prRepliesPending, shownManualSteps } from './run-presentation.js';
+import { carryNote, forgetNote, gateOf, noteBox, noteWords } from './run-prompts.js';
+import { offerScreens, proofHtml, READ_AGAIN_MS, readOffer, requestChanges, runTitle, SHIP_KEY, shipSays, shipShown, shipState, SHIP_SETTLE_MS } from './ship-offer.js';
 
 const READ_AT_ONCE = 4;
 const SEEN_MS = 1000;
@@ -19,27 +19,48 @@ const TALL_RATIO = 1;
 const icon = path => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
 
 // The rows in order: what the full-screen pair takes as its runs, with
-// `digest` for the build each shows, `ready` once it can be drawn, and `row`.
+// `version` for the build each shows, `ready` once it can be drawn, and `row`.
 let entries = [];
 let host = null, list = null, seenBy = null;
-let currentId = '';
+let currentId = '', firstId = '';
 let turnedAt = 0;             // When a press could last have met another run or build than it was meant for.
 let settledKnown = false;
 let reading = 0;
 
-const waits = run => gateOf(run).some(({ gate }) => gate === 'ship') && !isSettledByHand(run.id);
-const readyTime = run => Date.parse(run.meta.shipReadyAt || '') || (run.mtime || 0) * 1000;
-const newEntry = run => ({ id: run.id, title: runTitle(run), screens: [], at: 0, comparing: sliderChosen() });
 const current = () => entries.find(entry => entry.id === currentId);
 const drawn = () => entries.filter(entry => entry.row);
 const left = () => drawn().filter(entry => !entry.done);
+
+// A read PR can still need a reply or a push. Use the pop-ups' choices before
+// the browser removes dismissed ones, alongside the next-run shortcut's list.
+function waitingRows() {
+  const waiting = new Set(runsWaitingOnYou());
+  const rows = new Map();
+  for (const run of runs) {
+    const { id, meta } = run;
+    if (!meta || isSettledByHand(id) || isOrchestrationWorker(meta) || attentionDeferred(meta)) continue;
+    // Inline requests can be answered while the agent keeps working.
+    const questions = openQuestions(meta);
+    if (meta.pendingQuestion?.questions?.length && !questions.length && !meta.secretRequests) continue;
+    const asked = waiting.has(run) || questions?.length || meta.secretRequests;
+    if (!asked && (isMergeQueued(meta) || agentWorking(meta) || !(meta.prReview || meta.prFeedback || meta.manualSteps))) continue;
+    const prompts = promptsFor(run);
+    if (!asked && !prompts.some(prompt => !prompt.gate) && !prRepliesPending(meta)
+      && meta.prFeedback?.state !== 'awaiting-answers' && !shownManualSteps(meta, run.files)) continue;
+    const build = gateOf(run).find(prompt => prompt.gate === 'ship');
+    const action = nextAction(run, prompts, questions);
+    const since = Date.parse(action?.since || (build && meta.shipReadyAt)) || (run.mtime || 0) * 1000;
+    rows.set(id, { id, title: runTitle(run), prompts, action, since, version: build?.version });
+  }
+  return rows;
+}
 
 // ---------- reading ----------
 // Rows come in order, each once all before it have been read, so none is
 // pushed down by a slower one.
 function readNext() {
   while (reading < READ_AT_ONCE) {
-    const entry = entries.find(item => !item.done && item.digest === undefined);
+    const entry = entries.find(item => !item.ready && !item.reading);
     if (!entry) break;
     reading += 1;
     read(entry).finally(() => {
@@ -53,22 +74,14 @@ function readNext() {
 
 async function read(entry) {
   const run = runById(entry.id);
-  entry.digest = run?.meta.gateDigest || '';
-  const { digest } = entry;
-  let offer = null, failed = false;
-  try { offer = await readOffer(run); } catch { failed = true; setTimeout(sync, READ_AGAIN_MS); }
-  if (entry.digest !== digest || !host) return;
-  // With no answer a row stays as it was, and one not drawn yet waits to be asked again.
-  if (failed && entry.row) { entry.digest = null; return; }
-  // The list moved on while this was read, so what came back may be for neither.
-  if ((runById(entry.id)?.meta.gateDigest || '') !== digest) { entry.digest = undefined; return; }
+  entry.reading = true;
+  let offer;
+  try { offer = await readOffer(run); } catch { setTimeout(sync, READ_AGAIN_MS); }
+  if (!entries.includes(entry)) return;
   const screens = offerScreens(entry.id, offer);
-  const at = Math.min(entry.at, Math.max(0, screens.length - 1));
-  await sizes(screens[at]);
-  if (entry.digest !== digest || !host) return;
-  if (entry.row) turnedAt = Date.now();
-  // One that ships itself, or that has a newer build, has no row.
-  Object.assign(entry, { offer, screens, at, pending: undefined, title: runTitle(run), ready: true, unsure: false });
+  await sizes(screens[0]);
+  if (!entries.includes(entry)) return;
+  Object.assign(entry, { offer, shipButton: offer?.button, screens, ready: true });
 }
 
 const measured = new Map();   // Address -> how wide each picture is for its height.
@@ -80,22 +93,33 @@ async function sizes(screen) {
   }));
 }
 
-// Follows the run list: a build that left goes, one that was replaced is read
-// again, and one that became ready joins at the end. Rows never change places.
+// A new build gets its own row and draft, even if the previous build's
+// request has only just finished. Keep folded rows until the page closes.
 function sync() {
   if (!host || !runsLoaded || !settledKnown) return;
-  const ready = runs.filter(waits).sort((a, b) => readyTime(b) - readyTime(a));
+  const waiting = waitingRows();
   for (const entry of [...entries]) {
-    const run = ready.find(({ id }) => id === entry.id);
-    if (entry.done) {
-      // Its merge did not go through, so it is back at Ship.
-      if (!run) entry.left = true;
-      else if (entry.left) Object.assign(entry, { done: false, left: false, digest: undefined, error: '' });
-    } else if (!run && !entry.busy) {
-      drop(entry);
-    } else if (run && entry.ready && !entry.busy && entry.digest !== run.meta.gateDigest) entry.digest = undefined;
+    const row = waiting.get(entry.id);
+    if (entry.busy) waiting.delete(entry.id);
+    else if (entry.done && !row) entry.left = true;
+    else if (!row || entry.left || row.version !== entry.version) drop(entry);
+    else {
+      waiting.delete(entry.id);
+      if (!entry.done) Object.assign(entry, row);
+    }
   }
-  for (const run of ready) if (!entries.some(({ id }) => id === run.id)) entries.push(newEntry(run));
+  for (const row of waiting.values()) {
+    entries.push({ ...row, ready: !row.version, screens: [], at: 0, comparing: sliderChosen() });
+  }
+  entries.sort((a, b) => (b.id === firstId) - (a.id === firstId) || a.since - b.since);
+  let next = list.querySelector('.ready-end');
+  for (const { row } of drawn().reverse()) {
+    if (row.nextElementSibling !== next) {
+      list.insertBefore(row, next);
+      turnedAt = Date.now();
+    }
+    next = row;
+  }
   readNext();
   draw();
 }
@@ -109,27 +133,43 @@ function drop(entry) {
 }
 
 // ---------- drawing ----------
-const shipState = ({ offer: { button: { request, label } } }) => {
-  if (request.action === 'enqueue-merge') return label.startsWith('Merge to ') ? `Merging to ${label.slice('Merge to '.length)}` : 'Merging';
-  return request.action === 'pr' ? 'Opening the pull request' : 'Pushing';
-};
-
 function wordsHtml(entry) {
-  const { id, title, offer, busy, error, unsure } = entry;
+  const { id, title, offer, shipButton, action, since, error } = entry;
   const run = runById(id), path = planProjectPath(run?.meta), name = planProjectName(run?.meta);
-  const project = `<p class="ready-project">${path ? projectIconHtml(path, name) : ''}${esc(name)}</p>`;
-  if (entry.done) return `${project}<h3>${esc(title)}</h3><p class="ready-state">${esc(shipState(entry))}</p>`;
-  const button = !unsure && offer.button;
-  const at = readyTime(run);
-  const why = offer.blocked ? `Can’t ship yet: ${offer.blocked}` : offer.button ? '' : 'This one ships from its own page.';
-  return `${project}<h3>${esc(title)}</h3>
+  const project = name ? `<p class="ready-project">${path ? projectIconHtml(path, name) : ''}${esc(name)}</p>` : '';
+  const heading = `${project}<h3>${esc(title)}</h3>`;
+  if (entry.done) return `${heading}<p class="ready-state">${entry.feedback ? 'Changes requested' : esc(shipState(entry.offer.button))}</p>`;
+  const age = since ? esc(stampInSentence(new Date(since))) : '';
+  const reason = action ? `<p class="ready-reason">${esc(action.why)}${age ? ` · ${age}` : ''}</p>` : '';
+  if (!offer) return heading + reason;
+  const why = offer.blocked ? `Can’t ship yet: ${offer.blocked}` : shipButton ? '' : 'This one ships from its own page.';
+  return `${heading}${reason}
     ${offer.summary ? `<p class="ready-summary">${esc(planPlain(offer.summary))}</p>` : ''}
-    <p class="ready-proof">${[proofHtml(offer), offer.button?.note && esc(offer.button.note), at && `Ready ${esc(stampInSentence(new Date(at)))}`]
+    <p class="ready-proof">${[proofHtml(offer), shipButton?.note && esc(shipButton.note), age && !action && `Ready ${age}`]
     .filter(Boolean).map(line => `<span>${line}</span>`).join('')}</p>
     ${why ? `<p class="ready-why">${esc(why)}</p>` : ''}
-    ${error ? `<p class="ready-error" role="alert">${esc(error)}</p>` : ''}
-    <div class="ready-acts">${button ? `<button type="button" class="ready-button ready-ship"${busy ? ' disabled' : ''}>${esc(busy ? button.busy : button.label)}</button>` : ''}
-      <a class="ready-button" href="#${encodeURIComponent(id)}">Open run</a></div>`;
+    ${error ? `<p class="ready-error" role="alert">${esc(error)}</p>` : ''}`;
+}
+
+function drawActions(entry) {
+  const { id, row, offer, busy, unsure, action } = entry;
+  const acts = row.querySelector('.ready-acts');
+  const href = `#${encodeURIComponent(id)}`;
+  const link = action ? `<a class="ready-button ready-next" href="${href}${action.page ? `/${action.page}` : ''}">${esc(action.label)}</a>` : '';
+  if (!offer) return write(acts, link);
+  // Keep the editor (and its selection) in place across polls, picture changes
+  // and refusals. The full-screen pair shares this offer, so it loses Ship too.
+  if (!entry.note) {
+    entry.slot = `ready:${id}:${offer.digest}`;
+    acts.before(noteBox(entry, drawActions, () => sendNote(entry)));
+  }
+  entry.note.contentEditable = busy || unsure ? 'false' : 'plaintext-only';
+  entry.feedback = Boolean(noteWords(entry));
+  offer.button = entry.feedback ? null : entry.shipButton;
+  const button = entry.feedback ? { label: 'Request changes', busy: 'Sending…' } : offer.button;
+  const lead = button && !unsure ? `<button type="button" class="ready-button ${entry.feedback ? 'ready-send' : 'ready-ship'}"${busy ? ' disabled' : ''}>${esc(busy ? button.busy : button.label)}</button>` : '';
+  write(acts, `${lead}${link}<a class="ready-button" href="${href}">Open run</a>`);
+  if (entry === current()) sayKey();
 }
 
 function pictureHtml(screen, side, label) {
@@ -201,17 +241,23 @@ function drawRow(entry) {
   if (!entry.row) {
     const row = entry.row = document.createElement('article');
     row.className = 'ready-row';
-    row.innerHTML = '<div class="ready-words"></div><div class="ready-pictures"></div>';
+    row.innerHTML = '<div class="ready-words"><div class="ready-info"></div><div class="ready-acts"></div></div><div class="ready-pictures"></div>';
     row.dataset.id = entry.id;
     const next = drawn().find(item => entries.indexOf(item) > entries.indexOf(entry));
+    if (next) turnedAt = Date.now();
     list.insertBefore(row, next?.row || list.querySelector('.ready-end'));
     seenBy.observe(row);
   }
   const { row } = entry;
   row.setAttribute('aria-label', entry.title);
   row.toggleAttribute('data-done', Boolean(entry.done));
+  row.classList.toggle('ready-compact', !entry.offer);
   if (entry.id === currentId && !entry.done) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
-  write(row.firstElementChild, wordsHtml(entry));
+  if (entry.done) write(row.firstElementChild, wordsHtml(entry));
+  else {
+    write(row.querySelector('.ready-info'), wordsHtml(entry));
+    drawActions(entry);
+  }
   const pictures = row.lastElementChild;
   const held = focusedPictureControl(pictures);
   pictures.hidden = entry.done || !entry.screens.length;
@@ -227,7 +273,7 @@ function draw() {
   if (!host) return;
   for (const entry of [...entries]) {
     if (!entry.ready) break;
-    if (entry.offer) drawRow(entry);
+    if (entry.offer || entry.action) drawRow(entry);
     else drop(entry);
   }
   const reads = !settledKnown || !runsLoaded || entries.some(entry => !entry.ready);
@@ -235,7 +281,7 @@ function draw() {
   else if (current().done) setCurrent(after(current()), { scroll: 'nearest', redraw: true });
   host.querySelector('.ready-count').textContent = left().length || '';
   const end = host.querySelector('.ready-end');
-  const says = left().length ? '' : reads ? 'Reading your finished builds…' : drawn().length ? 'Nothing else is waiting to ship.' : 'Nothing is waiting to ship.';
+  const says = left().length ? '' : reads ? 'Checking your runs…' : drawn().length ? 'Nothing else is waiting on you.' : 'Nothing is waiting on you.';
   if (end.textContent !== says) end.textContent = says;
   end.hidden = !says;
   host.querySelector('.ready-keys').hidden = !left().length;
@@ -245,8 +291,11 @@ function draw() {
 
 // ---------- the run the keys act on ----------
 function sayKey() {
-  const { offer, unsure } = current() || {};
-  write(host.querySelector('.ready-ship-key'), offer?.button && !unsure ? ` · <b>${SHIP_KEY}</b> ${shipSays(offer.button)}` : '');
+  const { offer, unsure, screens, feedback, action } = current() || {};
+  const enter = screens?.length ? `${screens.length > 1 ? ' · <b>← →</b> screen' : ''} · <b>Enter</b> full screen`
+    : action ? ` · <b>Enter</b> ${esc(action.label.toLowerCase())}` : '';
+  const press = feedback ? 'requests changes' : offer?.button && shipSays(offer.button);
+  write(host.querySelector('.ready-ship-key'), enter + (press && !unsure ? ` · <b>${SHIP_KEY}</b> ${press}` : ''));
 }
 
 function setCurrent(entry, { scroll = false, redraw = false } = {}) {
@@ -319,14 +368,28 @@ async function moveScreen(entry, by) {
 
 async function press(entry) {
   if (Date.now() - turnedAt < SHIP_SETTLE_MS) return;
-  await shipShown(entry, 'Ready to ship', draw);
-  if (entry.done) onShipped(entry);
+  if (entry.feedback) return sendNote(entry);
+  if (await shipShown(entry, 'Waiting on you', draw)) onDecided(entry);
 }
-function onShipped(entry) {
+
+async function sendNote(entry) {
+  const text = noteWords(entry);
+  if (!text || entry.busy || entry.done || entry.unsure || !entry.row.isConnected) return;
+  Object.assign(entry, { busy: true, error: '' });
+  drawRow(entry);
+  const { error, unsure } = await requestChanges(entry.id, entry.offer.digest, text);
+  Object.assign(entry, { busy: false, error, unsure, done: !error });
+  if (!error) {
+    forgetNote(entry.slot);
+    onDecided(entry);
+    announce(`Changes requested for ${entry.title}`);
+  }
+  draw();
+}
+function onDecided(entry) {
   // Its row has folded, so the ones below it moved up.
   turnedAt = Date.now();
-  const run = runById(entry.id);
-  if (run) markSeen(run);
+  markSeen(entry.prompts);
 }
 
 let viewed = '';               // The run the pair last showed.
@@ -340,25 +403,28 @@ function openEntry(entry, side) {
     },
     onScreen: async (shown, at) => {
       viewed = shown.id;
-      const run = runById(shown.id);
-      if (run) markSeen(run);
+      markSeen(shown.prompts);
       if (!await selectScreen(shown, at)) return;
       if (viewed === shown.id) setCurrent(shown, { scroll: 'nearest' });
       drawRow(shown);
     },
-    onChange: run => { draw(); if (run.done) onShipped(run); } });
+    onChange: run => { draw(); if (run.done) onDecided(run); } });
 }
 
 // ---------- presses ----------
 function onClick(event) {
   const entry = entries.find(({ id }) => id === event.target.closest('.ready-row')?.dataset.id);
-  if (!entry || entry.done || event.target.closest('a')) return;
+  if (!entry || entry.done) return;
+  if (event.target.closest('a')) {
+    entry.prompts.forEach(carryNote);
+    return;
+  }
   // The run menu's own right click ends in a click on a Mac.
   if (event.ctrlKey) return;
-  const ships = event.target.closest('.ready-ship');
   const step = event.target.closest('[data-step]');
-  if (ships) press(entry);
+  if (event.target.closest('.ready-ship, .ready-send')) press(entry);
   if (entry.id !== currentId) setCurrent(entry);
+  if (event.target.closest('.toast-note')) return;
   if (event.target.closest('.slide-compare')) {
     entry.comparing = !entry.comparing;
     chooseSlider(entry.comparing);
@@ -386,7 +452,7 @@ const focusPage = () => $('ready-heading')?.focus({ preventScroll: true });
 
 function onContextMenu(event) {
   const row = event.target.closest('.ready-row');
-  if (!row || event.target.closest('a')) return;
+  if (!row || event.target.closest('a, .toast-note')) return;
   event.preventDefault();
   openRunMenu(row.dataset.id, row, event.clientX, event.clientY, () => $('ready-heading'));
 }
@@ -395,7 +461,7 @@ const STEPS = { ArrowDown: [moveRun, 1], ArrowUp: [moveRun, -1] };
 function onKeydown(event) {
   const focus = document.activeElement;
   // The keys are the page's while nothing else on screen has the focus.
-  if (!host || event.defaultPrevented || event.isComposing || (focus !== document.body && !host.contains(focus)) || host.closest('[inert]')) return;
+  if (!host || event.defaultPrevented || event.isComposing || focus.isContentEditable || (focus !== document.body && !host.contains(focus)) || host.closest('[inert]')) return;
   const entry = current();
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.key === 'Enter' && !event.altKey && !event.shiftKey) {
@@ -411,9 +477,10 @@ function onKeydown(event) {
   } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     event.preventDefault();
     moveScreen(entry, event.key === 'ArrowRight' ? 1 : -1);
-  } else if (event.key === 'Enter' && !focus.closest('button, a') && entry.screens.length) {
+  } else if (event.key === 'Enter' && !event.repeat && !focus.closest('button, a')) {
     event.preventDefault();
-    openEntry(entry);
+    if (entry.screens.length) openEntry(entry);
+    else entry.row?.querySelector('.ready-next')?.click();
   }
 }
 
@@ -427,10 +494,10 @@ function watch(changes) {
     // A row taller than the page counts once it fills half of that.
     const half = isIntersecting && (intersectionRatio >= .5 || intersectionRect.height >= (rootBounds?.height || Infinity) / 2);
     const look = () => {
-      const run = runById(target.dataset.id);
-      if (!host || !target.isConnected || !run) return;
+      const entry = entries.find(item => item.row === target);
+      if (!host || !target.isConnected || !entry) return;
       if (document.hidden || host.closest('[inert]')) timers.set(target, setTimeout(look, SEEN_MS));
-      else markSeen(run);
+      else markSeen(entry.prompts);
     };
     if (half) timers.set(target, setTimeout(look, SEEN_MS));
   }
@@ -439,15 +506,16 @@ function watch(changes) {
 // ---------- the page ----------
 export function mountReadyPage(view, id) {
   if (host) {
+    if (firstId !== id) { firstId = id; sync(); }
     const entry = entries.find(item => item.id === id);
     if (entry?.row) setCurrent(entry, { scroll: 'start' });
     draw();
     return;
   }
   host = view;
-  currentId = id;
-  host.innerHTML = `<header class="ready-head"><h2 id="ready-heading" tabindex="-1">Ready to ship</h2><span class="ready-count"></span>
-      <p class="ready-keys"><b>↑ ↓</b> run · <b>← →</b> screen · <b>Enter</b> full screen<span class="ready-ship-key"></span></p></header>
+  firstId = currentId = id;
+  host.innerHTML = `<header class="ready-head"><h2 id="ready-heading" tabindex="-1">Waiting on you</h2><span class="ready-count"></span>
+      <p class="ready-keys"><b>↑ ↓</b> run<span class="ready-ship-key"></span></p></header>
     <div class="ready-rows"><p class="ready-end" role="status"></p></div>`;
   list = host.querySelector('.ready-rows');
   list.addEventListener('scroll', onScroll, { passive: true });
@@ -455,8 +523,6 @@ export function mountReadyPage(view, id) {
   list.addEventListener('focusin', onFocusIn);
   list.addEventListener('contextmenu', onContextMenu);
   seenBy = new IntersectionObserver(watch, { root: list, threshold: [0, .25, .5, .75, 1] });
-  const first = runById(id);
-  entries = first && waits(first) ? [newEntry(first)] : [];
   focusPage();
   draw();
   if (settledKnown) sync();

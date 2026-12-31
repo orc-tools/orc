@@ -426,11 +426,11 @@ export function createWorld({ home, projectSessions, currentProject, grow, today
   // The run list and the notes can arrive seconds after the page, and a scene
   // needs both to find its places. It can do without the notes sooner.
   async function firstReading(left) {
-    const { appPluginsSettled } = await import('/js/app-plugins.js');
-    // Their board comes with a plugin, and draws them once it has them.
+    const { homePref } = await import('/js/home-prefs.js');
+    // Home mounts the board after its stylesheet loads, independently of plugins.
     const drawn = () => {
       const board = view.querySelector('.nc-notes');
-      return board ? board.dataset.drawn !== undefined : appPluginsSettled();
+      return board ? board.dataset.drawn !== undefined : !homePref('homeStickyNotes') && !homePref('homeReminders');
     };
     for (let tries = 0; tries < 80 && !left(); tries++) {
       const reading = feed.read(place);

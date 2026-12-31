@@ -19,6 +19,7 @@ import harnesses
 import harness_accounts
 import mission_lanes
 import model_defaults
+import orchestrate_rules
 import phase_routing
 import run_relationships
 import run_tasks
@@ -240,8 +241,7 @@ class Service:
         read = getattr(self.h, 'orchestration_rules', None)
         if read is None or meta.get('route') == 'local-review':
             return {}
-        rules = read(meta) or {}
-        return {role: found for role, found in (rules.get('routes') or {}).items() if role in ROLES}
+        return orchestrate_rules.task_routes(read(meta) or {})
 
     def picture_route(self):
         """Where an images task goes when the user asks for Gemini's picture
@@ -445,6 +445,8 @@ class Service:
         if writes and not files:
             raise ValueError('writing tasks require explicit files')
         parent_worker = meta.get('orchestrationWorker') or {}
+        if role == 'review' and parent_worker.get('role') == 'review':
+            raise ValueError('a Reviewer cannot delegate another review; report findings to the Orchestrator')
         if writes and parent_worker:
             if not task_writes(parent_worker.get('role'), parent_worker.get('files')):
                 raise ValueError('read-only workers cannot delegate writing work')
@@ -585,7 +587,7 @@ class Service:
             else (self.h.launch_speed(found['provider'], found) if found
                   else (phase_route['fast'] if phase_route and 'fast' not in options else None))
         )
-        permission_args = self.permissions(meta, selection, options, route_fast=route_fast)
+        permission_args = self.permissions(meta, selection, request, route_fast=route_fast)
         task, created = run_tasks.reserve(self.h.CONFIG_DIR, run_id, request_id, request, selection,
                                           needs=need_ids, replaces=replaced_id,
                                           check_needs=self._check_needs)
@@ -693,7 +695,7 @@ class Service:
             if permission_args is None:
                 if task_writes(role, files):
                     self._check_build_branch(meta, main)
-                permission_args = self.permissions(meta, selection, request['options'], route_fast=task.get('routeFast'))
+                permission_args = self.permissions(meta, selection, request, route_fast=task.get('routeFast'))
             workspace = self.workspace(meta, task, main)
             current = run_tasks.update_task(self.h.CONFIG_DIR, run_id, task_id, workspace=workspace, if_active=True)
             if current['state'] in TERMINAL:
@@ -741,10 +743,11 @@ class Service:
             return self.stop(run_id, {'taskId': task_id})
         return current
 
-    def permissions(self, meta, selection, options, route_fast=None):
+    def permissions(self, meta, selection, request, route_fast=None):
         """The worker's launch arguments. route_fast is a routed role's own
         Fast choice, which outranks the request and the parent's."""
         agent = selection['agent']
+        options = request['options']
         parent = meta.get('launchPermissionMode', 'default')
         desired = options.get('runtimeMode', parent)
         desired = {'bypassPermissions': 'bypass', 'danger-full-access': 'bypass'}.get(desired, desired)
@@ -763,6 +766,14 @@ class Service:
                              % (harnesses.label(agent), parent))
         if desired != parent and desired not in narrow.get(parent, set()):
             raise ValueError('worker runtime mode cannot broaden parent permissions')
+        # Prevent writes up front where the harness can, in addition to checking
+        # the worktree at completion. Gemini has no read-only mode, so use its
+        # normal permission checks rather than inheriting bypass.
+        if request['kind'] == 'review' and request['isolation'] == 'worktree':
+            desired = next((mode for mode in ('readOnly', 'plan', 'default')
+                            if mode in allowed and (mode == desired or mode in narrow.get(desired, ()))), None)
+            if desired is None:
+                raise ValueError('a Reviewer cannot run with permission checks bypassed')
         argv = list(allowed[desired]) + ['--model', selection['model']]
         effort = selection['effort']
         if not self.h.valid_launch_effort(agent, effort, selection['model']):
@@ -974,7 +985,8 @@ class Service:
         try:
             handles = swarm_board.unique_handles(run_tasks.list_tasks(self.h.CONFIG_DIR, parent))
             handle = handles.get(row['taskId']) or swarm_board.worker_handle(row)
-            brief = swarm_board.fit_text(summary)
+            brief = swarm_board.fit_text(swarm_board.keep_text_screenshots(
+                Path(self.h.RUNS) / parent, summary, self._media_roots(run_id, parent), strict=False))
             swarm_board.post_message(
                 Path(self.h.RUNS) / parent, handle,
                 brief or ('Done.' if outcome == 'completed' else 'Failed.'),
@@ -1275,6 +1287,10 @@ class Service:
                 return parent_id
         return run_id
 
+    def _media_roots(self, *run_ids):
+        return [root for run_id in dict.fromkeys(run_ids)
+                for root in swarm_board.media_roots(self.h.RUNS, run_id, self.h.run_meta(run_id))]
+
     def swarm_board_read(self, run_id, args):
         parent_id = self._board_parent_id(run_id)
         meta = self.h.run_meta(parent_id) or {}
@@ -1317,10 +1333,16 @@ class Service:
             task_id = None
             worker_run_id = None
         kind = args.get('kind', 'user' if author == 'user' else 'message')
+        parent_dir = Path(self.h.RUNS) / parent_id
+        roots = self._media_roots(run_id, parent_id)
+        text = swarm_board.keep_text_screenshots(parent_dir, args.get('text', ''), roots)
+        screenshot = args.get('screenshot')
+        if screenshot:
+            screenshot = swarm_board.keep_screenshot(parent_dir, screenshot, roots)
         post = swarm_board.post_message(
-            Path(self.h.RUNS) / parent_id,
+            parent_dir,
             author,
-            args.get('text', ''),
+            text,
             kind=kind,
             role=role,
             agent=meta.get('harness'),
@@ -1331,7 +1353,7 @@ class Service:
             to=args.get('to'),
             handoff_label=args.get('handoffLabel'),
             thread=args.get('thread'),
-            screenshot=args.get('screenshot'),
+            screenshot=screenshot,
             screenshot_caption=args.get('screenshotCaption'),
         )
         deliveries = self._wake_board_mentions(parent_id, parent_meta, tasks, handles, post)

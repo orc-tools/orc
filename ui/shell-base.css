@@ -135,11 +135,12 @@ body {
 .wait-line > div > p { margin: 0; padding: 0; color: var(--text); font-size: 14px; line-height: 20px; }
 .wait-line > div > p + p { margin-top: 2px; color: var(--muted-strong); font-size: 13px; }
 .wait-line strong { color: var(--heading); font-weight: 600; }
-/* A ring with a piece per job (counted-ring.js): green is done, the accent is
-   running, grey waits. */
+/* A ring with a piece per job (counted-ring.js): green is done, orange
+   needs you, the accent is running, grey waits. */
 .counted-ring { display: grid; flex: none; }
 .counted-ring > svg { grid-area: 1 / 1; fill: none; stroke: color-mix(in srgb, var(--muted) 70%, var(--bg)); stroke-width: 3.2; stroke-linecap: round; }
 .counted-ring .is-done { stroke: var(--green); }
+.counted-ring .is-asks { stroke: var(--orange); }
 .counted-ring .is-working { stroke: var(--accent); }
 .counted-ring .is-failed { stroke: var(--red); }
 @media (prefers-reduced-motion: no-preference) { .counted-ring > .is-live { animation: dot-pulse 1.8s ease-in-out infinite; } }

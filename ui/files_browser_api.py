@@ -44,17 +44,22 @@ class Service:
 
     def read_files(self, handler, run_id, suffix):
         meta = self.context['run_meta'](run_id)
-        root = self.context['terminal_cwd'](meta)
-        if not root and suffix != '/file':
+        root = self.context['run_cwd'](run_id, meta)
+        if not root and suffix not in ('/file', '/remote-url'):
             handler.json_error(404, 'this run has no checkout on disk', False)
             return True
         query = parse_qs(handler.path.partition('?')[2])
         path = (query.get('path') or [''])[0]
+
+        def written(full):
+            return self.context['changed_by_session'](meta, full)
+
         try:
             if suffix == '/remote-url':
-                body = run_files.remote_url(root, path)
+                body = run_files.github_page(root, path, self.context['project_paths'](),
+                                             only_missing='missing' in query, outside_ok=written)
             elif suffix == '/file':
-                body = run_files.read_file(root, path, lambda full: self.context['changed_by_session'](meta, full))
+                body = run_files.read_file(root, path, written)
             elif 'q' in query:
                 body = run_files.search(root, query['q'][0])
             else:

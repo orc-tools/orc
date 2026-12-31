@@ -16,7 +16,7 @@ import { offerUndo } from './undo-history.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { newRequestId } from './request-id.js';
 import { confirmChange } from './confirm-change.js';
-import { loadStyles } from './lazy-css.js';
+import { isStyleLoaded, loadStyles } from './lazy-css.js';
 import { observeServerBuild, reportChunkLoadError } from './chunk-load.js';
 import { matchingRunDescription, showRepeatPrompt } from './repeat-prompt.js';
 import { chatMounted, focusChatComposer } from './chat.js';
@@ -34,6 +34,7 @@ import { cloudHarness, cloudProjects, defaultsToFast, enabledHarnesses } from '.
 import { cloudModeForSelection } from './default-machine.js';
 import { bindPrivateReport, hasPendingAttachments, stageReportFiles } from './private-report.js';
 import { ATTACH_LABEL, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { bindLogReview } from './trace-sift.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { bindChatSkills } from './chat-skills-state.js';
 import { noteSent, portablePrompt, prepareReferences, referenceHint } from './portable-runs.js';
@@ -48,7 +49,7 @@ import { parentAgent } from './control.js';
 import { $, CHAT_KEY, PAGE_ROUTES, showMainView, afterFirstPaint, announce, esc, focusRunDestination, gateNoun, isOrcApp, isOtherComputerWindow, isQuestionRun, markFirstPaintReady, mergeWrappingUpUntil, queueBuildsOnly, queueBuildsOnlyOf, queueMode, queueRunsAtOnceOf, runningLabel, reviewsForRun, runById, runCreated, runs, runsLoaded, sessionActivity, setFocusRunDestination, setPowerMode, setQueueBuildsOnly, setQueueRunsAtOnce, setRuns, showsMergedTerminalLabel, carrySoundState, soundKindForStates, soundStateOf, statusActivity, toast, CONTROL_KEY } from './core.js';
 import { activateSidebarRun, captureSidebarSwitchState, focusControl, openSearch, releaseOpenRunRow, renderList, runProjectPath, settledByHand, sidebarRunTitle, syncPriorityRuns, syncSettledRuns } from './filters.js';
 import { noteSidebarEvent, pruneSidebarEvents, showSidebarRow } from './sidebar-edge-cue.js';
-import { agentAccountNamesMap, agentAccountsMap, launchTakesFast, ncAgents, ncLaunchBackend, offersPermissionSwitch, permissionPreference } from './launch-options.js';
+import { agentAccountNamesMap, agentAccountsMap, knownAgentLabel, launchTakesFast, ncAgents, ncLaunchBackend, offersPermissionSwitch, permissionPreference } from './launch-options.js';
 import { quietNow } from './quiet.js';
 import { playSound, setEventSounds } from './sound.js';
 import { holdSentAnswers } from './answer-mode-state.js';
@@ -75,6 +76,7 @@ import { movedSettingsHash, projectName, prPushActionOf, projectSettingsTargetHa
 
 let activityPageMod = null;
 let activityPageGen = 0;
+const activityStyles = ['/activity.css', '/waterfall.css'];
 function showStats(focusHeading) {
   showMainView();
   const gen = ++activityPageGen;
@@ -83,11 +85,11 @@ function showStats(focusHeading) {
     mod.mountActivityPage($('stats-view'));
     if (focusHeading) $('stats-view').querySelector('h2')?.focus();
   };
-  if (activityPageMod) {
+  if (activityPageMod && activityStyles.every(isStyleLoaded)) {
     mount(activityPageMod);
     return;
   }
-  return Promise.all([import('./activity-page.js'), loadStyles(['/activity.css', '/waterfall.css'])]).then(([mod]) => {
+  return Promise.all([import('./activity-page.js'), loadStyles(activityStyles, { retryOnError: true })]).then(([mod]) => {
     activityPageMod = mod;
     if (gen === activityPageGen) mount(mod);
   }).catch(error => reportChunkLoadError(error, { label: 'Activity' }));
@@ -98,7 +100,7 @@ function hideStats() {
   $('stats-view').hidden = true;
 }
 
-// Ready to ship (js/ready-page.js), with the run after the slash first.
+// Waiting on you (js/ready-page.js), with the run after the slash first.
 const onReadyPage = hash => hash === 'ready' || hash.startsWith('ready/');
 let readyPageMod = null;
 let readyPageGen = 0;
@@ -113,10 +115,10 @@ function showReady(hash) {
     mount(readyPageMod);
     return;
   }
-  return Promise.all([import('./ready-page.js'), loadStyles(['/ready-page.css', '/qa-tab.css'])]).then(([mod]) => {
+  return Promise.all([import('./ready-page.js'), loadStyles(['/ready-page.css', '/qa-tab.css', '/run-prompts.css'])]).then(([mod]) => {
     readyPageMod = mod;
     if (gen === readyPageGen) mount(mod);
-  }).catch(error => reportChunkLoadError(error, { label: 'Ready to ship' }));
+  }).catch(error => reportChunkLoadError(error, { label: 'Waiting on you' }));
 }
 function hideReady() {
   readyPageGen++;
@@ -430,21 +432,22 @@ export function prefillNewConversation(text, followUp = null, _unused = null, pr
 }
 // New conversation with a prompt somebody else wrote, ready to read and start.
 // A draft it replaces comes back with Undo.
-export function composeWith({ project, prompt }) {
+export function composeWith({ project, prompt, noProject = false }) {
   const box = $('nc-prompt'), text = box ? box.value : ncSavedDraft(), before = ncCurrentProject();
   const home = box ? ncHome?.material : ncSavedHome(text);
   const show = (words, where, material = null) => {
-    prefillNewConversation(words, null, null, where || null);
+    prefillNewConversation(words, null, null, where);
     ncPrefillHome = material;
     if (location.hash === '#new') route();
     else location.hash = 'new';
   };
-  show(prompt, project);
+  const destination = noProject ? '' : project || null;
+  show(prompt, destination);
   if (!home && (!text.trim() || text === prompt)) return;
   const holds = (words, material = null) => () => ($('nc-prompt')?.value ?? ncSavedDraft()).trim() === words.trim()
     && JSON.stringify(ncHome?.material ?? null) === JSON.stringify(material);
   offerUndo({ key: 'prompt-draft', title: 'This replaced your draft', back: 'Your draft is back',
-    stands: holds(prompt), undo: () => show(text, before || home?.project, home), canRedo: holds(text, home), redo: () => show(prompt, project) });
+    stands: holds(prompt), undo: () => show(text, before || home?.project, home), canRedo: holds(text, home), redo: () => show(prompt, destination) });
 }
 // A linked project follows the last local pick. No project on either
 // computer must neither inherit nor change that pick's Ship choice.
@@ -1054,6 +1057,19 @@ function mountProjectComposer(extension, root) {
     registerPromptLibrary: ncHome?.registerLibrary,
     tray: root.querySelector('.nc-tray'),
     bar: root.querySelector('.nc-startbar-config'),
+    start: root.querySelector('#nc-start'),
+    // One-off actions on the local draft don't select a start mode or send it.
+    // Read at the point of use: the destination and accounts can change.
+    draftLaunch() {
+      if (!ncSelection || ncBusy || ncRemote || ncWholeRun || ncSelection.externalAgent || ncSelection.evals
+          || !homeShowing() || $('nc-prompt').hasAttribute('data-private-report')) return null;
+      return {
+        controls: ncSelection.controlState,
+        models: ncSelection.offeredModels,
+        capabilities: ncLaunchEffort,
+        choose: ncSelection.chooseForDraft,
+      };
+    },
     panels: root.querySelector('.nc-plugin-panels'),
     currentProject: ncCurrentProject,
     projectName: ncProjectName,
@@ -1290,10 +1306,8 @@ function ncCloneRepo(computer, repo, github, search = false) {
       if (body.computer) return ncChooseFolder(target, origin, body.matches);
       return ncChooseLaunchProject({ computer: target, origin, manual: true });
     }
-    rememberLaunchComputer(target);
-    selectSidebarLaptop(target);
     const project = body.computer ? body.project : { ...body.project, path: body.key };
-    ncChooseLaunchProject({ computer: target, project, manual: true });
+    ncChooseLaunchProject({ computer: target, project, manual: true, remember: true });
     ncFocusPrompt();
   });
 }
@@ -1736,11 +1750,10 @@ function ncFolderKey(computer, origin) {
 }
 
 window.orcComposerTarget = () => homeShowing() ? ncRemote?.computer || (ncManualComputer ? ncThisComputer() : null) : null;
-window.orcPickComposerRepo = (repo, github, preferred) => {
+window.orcPickComposerRepo = (repo, github, computer = ncThisComputer(), remember = false) => {
   const slug = githubRepoName(repo.name);
   if (!slug) return;
-  const computer = window.orcComposerTarget() || preferred || ncThisComputer();
-  return ncChooseLaunchProject({ computer, origin: { name: slug.split('/')[1], githubRepo: slug }, github: { data: github, repo }, manual: true });
+  return ncChooseLaunchProject({ computer, origin: { name: slug.split('/')[1], githubRepo: slug }, github: { data: github, repo }, manual: true, remember });
 };
 
 // Restore only what the draft brought along. Speed, accounts and saved defaults
@@ -1789,6 +1802,11 @@ function ncComparableChoices() {
     design: ncSelection.design ? JSON.stringify(ncSelection.designConfig) : null, timeLimitHours: ncSelection.timeLimitHours };
 }
 
+function ncRememberComputer(computer) {
+  rememberLaunchComputer(computer);
+  selectSidebarLaptop(computer);
+}
+
 // The model, effort and other choices this draft should start with. Until its
 // computer answers, the controls still show this computer's own.
 function ncWantedChoices() {
@@ -1796,8 +1814,9 @@ function ncWantedChoices() {
     || { choices: ncComparableChoices(), preset: ncSelection.presetSnapshot, ...ncRemote?.modelPicked && { modelPicked: true } };
 }
 
+// `remember` is for a computer the person named, so later drafts start there too.
 export async function ncChooseLaunchProject({ computer, project, key, cloneRepo, origin: named, github,
-    noProject = false, retrying = false, restored = false, manual = false, switching = false, chooseFolder = false, modelChoice = null }) {
+    noProject = false, retrying = false, restored = false, manual = false, switching = false, chooseFolder = false, remember = false, modelChoice = null }) {
   if (ncBusy) return;
   computer ||= ncThisComputer();
   const origin = named || ncDraftOrigin() || { name: '' };
@@ -1806,6 +1825,7 @@ export async function ncChooseLaunchProject({ computer, project, key, cloneRepo,
   if (noProject) ncChosenFolders.clear();
   const expected = chooseFolder ? undefined : ncChosenFolders.get(ncFolderKey(computer, origin));
   if (computer.current) {
+    if (remember) ncRememberComputer(computer);
     if (cloneRepo) return cloneForComposer(cloneRepo, key);
     if (project || noProject) {
       ncSwitchProject(project?.path || '', key || exact || project?.launchKey, { manual });
@@ -1829,7 +1849,7 @@ export async function ncChooseLaunchProject({ computer, project, key, cloneRepo,
     return;
   }
   if (!newConvInited || !homeShowing()) {
-    ncPendingDestination = { computer, project, key, origin: named, noProject, restored, manual, github };
+    ncPendingDestination = { computer, project, key, origin: named, noProject, restored, manual, chooseFolder, remember, github };
     location.hash = 'new';
     return;
   }
@@ -1838,6 +1858,7 @@ export async function ncChooseLaunchProject({ computer, project, key, cloneRepo,
     showToast('This draft includes context tied to this computer. Remove it before switching.');
     return;
   }
+  if (remember) ncRememberComputer(computer);
   const wanted = modelChoice ? ncWantedFromAmp(modelChoice) : ncRemote && !ncRemote.options ? ncRemote.wanted : null;
   ++ncPickRevision;
   const destination = { computer, project, origin: project || noProject ? null : origin, restored, wanted, expected,
@@ -2167,10 +2188,31 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
     hint: id => referenceHint(id, ncWholeRun?.item.name || ncRemote?.computer.name),
   } });
   bindPromptComposer(prompt);
+  bindLogReview(prompt, () => {
+    const project = ncDraftOrigin();
+    const name = project?.name || 'No project';
+    if (ncWholeRun) return {
+      key: [ncWholeRun.item.id, ncWholeRun.selection, ncWholeRepo()],
+      label: [name, ncWholeRun.item.name, ncWholeMode()?.label],
+    };
+    const computer = ncRemote?.computer || ncThisComputer();
+    const planner = ncSelection.plannerLaunch;
+    const { agent, model } = planner || ncSelection.value;
+    const provider = knownAgentLabel(agent);
+    const modelName = picker.modelNameFor?.(agent, model) || model || provider;
+    return {
+      key: [computer.id, ncLaunchProject(), project?.launchKey, ncComparableChoices(), planner],
+      label: [name, computer.name, ncSelection.evals ? 'Evals (multiple agents)' : ncSelection.orchestration ? 'Orchestrate' : '',
+        !modelName.startsWith(provider) && provider, modelName],
+    };
+  });
   const syncReport = bindPrivateReport(prompt);
   bindDictation(prompt, {
     owner: ncCurrentProject, changed: () => ncSyncComposer?.(), speech: event => ncAssistant?.speech(event),
-    projectName: () => ncDraftOrigin()?.name,
+    project: () => ({
+      key: ncRemote ? ncRemote.launchKey && linkedId(ncRemote.computer.id, ncRemote.launchKey) : normPath(ncCurrentProject()).toLowerCase(),
+      label: ncDraftOrigin()?.name,
+    }),
     // The voice button dictates into the same draft while the editor is folded.
     visible: () => prompt.getClientRects().length || ncAssistant?.active(),
   });
@@ -2332,8 +2374,7 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
     ncSetAmpChoice(null);
     if (ncWholeRun) ncExitWholeRun();
     if (current || item.current || !ncLocalContext(prompt, true)) {
-      rememberLaunchComputer(item);
-      selectSidebarLaptop(item);
+      ncRememberComputer(item);
       selectThreadSource(null);
     }
     if (current) {
@@ -2437,7 +2478,7 @@ function ncAdoptProjects(d) {
   ncLaunchCache = ncLaunchBackend(d);
   ncAvailabilityKnown = true;
   ncProjectsLoadFailed = false;
-  // A project hidden on the Projects screen leaves the switcher. One that is
+  // A project hidden in Settings > Projects leaves the switcher. One that is
   // open or being opened stays, so its home still loads from a run's link.
   const hidden = new Set((d.config?.ui?.hiddenProjects || []).map(path => normPath(path)));
   const open = [newConvPendingProject, $('nc-project')?.value];
@@ -3682,7 +3723,7 @@ function ncClearSubmittedDraft(promptEl) {
   if (promptEl.dataset) delete promptEl.dataset.launchKey;
   clearPromptTickets();
   window.orcClearAttachments?.(promptEl);
-  ncAssistant?.edit(false);
+  ncAssistant?.edit();
   ncSyncComposer?.();
 }
 function ncCloseRepeat(focus = false) {
@@ -4220,7 +4261,7 @@ export function route(event) {
   // `new` alone, or `new/<run-id>` to preselect that run's project + agent.
   if (hash === 'new' || hash.startsWith('new/')) {
     // A lazy screen like Settings may never hide Create before we return.
-    if (cameFrom !== hash) ncAssistant?.edit(false);
+    if (cameFrom !== hash) ncAssistant?.edit();
     if (ncHandoff) {
       orcCloseOverlays();
       if (ncHandoff.prompt !== null) prefillNewConversation(ncHandoff.prompt, null, null, ncHandoff.project);
@@ -4641,8 +4682,19 @@ function showViewerDisconnected(disconnected) {
   $('conn').hidden = !disconnected;
   const root = document.documentElement;
   if (disconnected === ('viewerDisconnected' in root.dataset)) return;
-  if (disconnected) root.dataset.viewerDisconnected = '';
-  else delete root.dataset.viewerDisconnected;
+  if (disconnected) {
+    root.dataset.viewerDisconnected = '';
+    // The computer switcher also needs the lost host. The portal doesn't.
+    if (root.classList.contains('orc-ios-app') && location.port === '4189') {
+      $('conn').replaceChildren('Reconnecting… ', Object.assign(document.createElement('a'), {
+        href: 'orc-connect://choose', textContent: 'Choose another connection',
+      }));
+    } else if (/^https:\/\/mac-[0-9a-f]{32}\.orc\.tools$/.test(location.origin)) {
+      $('conn').replaceChildren('Reconnecting… ', Object.assign(document.createElement('a'), {
+        href: 'https://connect.orc.tools/', rel: 'noreferrer', textContent: 'Choose a machine',
+      }));
+    }
+  } else delete root.dataset.viewerDisconnected;
   document.dispatchEvent(new CustomEvent('orc-viewer-connection', { detail: { disconnected } }));
 }
 let refreshWaiters = [];

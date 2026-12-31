@@ -213,6 +213,7 @@ function frontLayer() {
   }
   const picker = document.querySelector('#settings-view:not([hidden]) :is(#settings-sections, .settings-jump-menu)[open] > summary, .cc-jump[data-open] .cc-jump-button');
   if (picker) return () => { picker.click(); picker.focus({ preventScroll: true }); };
+  if (document.querySelector('#content-find:not([hidden])')) return window.orcCloseContentFind;
   if (document.querySelector('#run-diff:not([hidden], [data-holding])')) {
     return () => document.getElementById('run-diff-close').click();
   }
@@ -232,15 +233,20 @@ let retiringURL;
 let lastURL = location.href;
 function syncBack() {
   if (phone.matches && frontLayer()) {
-    if (!history.state?.orcLayer) history.pushState({ orcLayer: true }, '');
-    guardedURL = location.href;
+    // Back lands on the URL beneath the marker. A late first run list can
+    // add the Chat tab to the marker's URL while a menu is already open.
+    if (!history.state?.orcLayer) {
+      lastURL = location.href;
+      history.pushState({ orcLayer: true }, '');
+    }
+    guardedURL = lastURL;
   } else if (guardedURL) {
     // A drawer link navigates after its click handlers have closed the drawer.
     // Let the browser follow it before deciding whether this entry is unused.
     const previous = guardedURL;
     setTimeout(() => {
-      if (retiringURL === previous || guardedURL || previous !== location.href || !history.state?.orcLayer) return;
-      retiringURL = lastURL = previous;
+      if (retiringURL === previous || guardedURL || previous !== lastURL || !history.state?.orcLayer) return;
+      retiringURL = previous;
       history.back();
     }, 0);
     guardedURL = null;
@@ -248,7 +254,7 @@ function syncBack() {
 }
 const layers = new MutationObserver(records => {
   if (records.some(({ target }) => target.matches(
-    'orc-menu, orc-model-picker, orc-dialog, #st-inbox, #run-diff, #diff-jump-panel, #lightbox, '
+    'orc-menu, orc-model-picker, orc-dialog, #st-inbox, #content-find, #run-diff, #diff-jump-panel, #lightbox, '
     + '#settings-sections, .settings-jump-menu, .cc-jump-button, [role="menu"][popover], #sidebar-toggle, '
     + '#chat-turns-popover, #side-chat, #chat-switcher'
   ))) syncBack();

@@ -28,7 +28,8 @@ RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\Z")
 LINK_TYPES = frozenset({"related", "blocked-by", "superseded-by"})
 PLANNING_ROUTE = "planning-session"
 # Routes whose runs build nothing: no branch, worktree, checks or delivery.
-NON_BUILD_ROUTES = (PLANNING_ROUTE, "local-review", "evals", "meeting-prep", "qa")
+PROJECT_CHAT_ROUTE = "project-chat"
+NON_BUILD_ROUTES = (PLANNING_ROUTE, "local-review", "evals", "meeting-prep", "qa", PROJECT_CHAT_ROUTE)
 QUESTION_META_KEYS = frozenset({
     "runId", "source", "sourceRef", "sourceUrl", "title", "mode", "harness",
     "host", "claudeAccount", "agentAccount",
@@ -241,6 +242,33 @@ def add_link(config_dir, source_id, target_id, link_type, created_at=None):
             "sourceRunId": source_id, "targetRunId": target_id,
             "type": link_type, "createdAt": created_at or utc_now(),
         })
+
+
+def set_blockers(config_dir, run_id, targets):
+    """Make `targets` the runs `run_id` should follow, in place of any before."""
+    targets = list(dict.fromkeys(targets))
+    if not all(valid_run_id(item) for item in (run_id, *targets)):
+        raise ValueError("invalid run id")
+    with locked_store(config_dir) as store:
+        links = [row for row in store["links"] if isinstance(row, dict)]
+        mine = [row for row in links if row.get("sourceRunId") == run_id and row.get("type") == "blocked-by"]
+        after = {}
+        for row in links:
+            if row.get("type") == "blocked-by" and row not in mine:
+                after.setdefault(row.get("sourceRunId"), []).append(row.get("targetRunId"))
+        reached, pending = set(), list(targets)
+        while pending:
+            step = pending.pop()
+            if step == run_id:
+                raise ValueError("that order goes in a circle: %s would come after itself" % run_id)
+            if step not in reached:
+                reached.add(step)
+                pending.extend(after.get(step, ()))
+        kept = {row.get("targetRunId"): row for row in mine}
+        store["links"] = [row for row in links if row not in mine] + [
+            kept.get(target) or {"sourceRunId": run_id, "targetRunId": target,
+                                 "type": "blocked-by", "createdAt": utc_now()}
+            for target in targets]
 
 
 def remove_link(config_dir, source_id, target_id, link_type, legacy_exists=False):
@@ -829,7 +857,7 @@ _REOPEN_ARCHIVE_PATHS = (
     "delivery-authority.json", "diff.patch", "pr-body.md", "ship-input.json",
     "merge-main-transaction.json", "merge-main.log", ".pr-body-published.json",
     "pr-comments.mdx", "pr-comments.html", "pr-replies.json", "pr-updates.json",
-    "checks.json", "checks", "verification-receipt.json", "ship", "recap",
+    "checks.json", "checks", "verification-receipt.json", "review", "ship", "recap",
     "present", "build-summary.md", "build-progress.md", "shots", ".turn-diff/context.json",
 )
 
@@ -1232,6 +1260,10 @@ def _continue_question_locked(config_dir, resolved, canonical, message):
         place = {"mainRepoPath": canonical, "repoPath": canonical}
     meta.update({"phase": "launching", "status": "running", **place,
                  "answerContinuedAt": utc_now()})
+    # Build names the run after its work. The answer's own title is what the
+    # user remembers, so run search still finds the run by it.
+    if isinstance(meta.get("title"), str) and meta["title"].strip():
+        meta["answerTitle"] = meta["title"]
     # A launch stub is gated or quick; anything else reads as retired history.
     if meta.get("mode") not in ("gated", "quick"):
         meta["mode"] = "gated"

@@ -212,7 +212,7 @@ export function showThemeCreator({ cameFrom, openChat }) {
     builds = mountPlanBuilds(q('[data-tc-model]'), {
       meta: { harness: agent, launchModel: model, launchEffort: effort, launchFast: fast, agentAccount: last.account,
         orchestrationPreset: last.orchestration ? last.selectedPreset : null },
-      draft: draft.build, labelId: 'tc-model-row', label: 'Model', bar: true,
+      draft: draft.build, labelId: 'tc-model-row', label: 'Model', bar: true, followProfile: true,
       onPick: choice => { closeRepeat?.(); draft.build = choice; save(); syncButtons(); },
     });
     syncButtons();

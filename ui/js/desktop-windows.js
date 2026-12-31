@@ -18,6 +18,22 @@ export const focusNextWindow = () => ask('next');
 export const joinWindows = () => ask('join');
 export const splitTab = () => ask('split');
 
+// A plugin's page in a borderless window that can move to another screen.
+// `view` is the plugin's own view in Orc. An app without that window for this
+// page shows the view in one of Orc's windows, because it would send a popup to
+// the person's browser. The app only takes pages of this computer's Orc, and a
+// Windows app from before plugin windows takes none.
+export function openPluginWindow({ id, page, view = id }) {
+  const url = new URL(page, location.href).href;
+  const elsewhere = isOtherComputerWindow();
+  // Orc on the Mac has it as a message handler, and Orc on Windows as a global.
+  const app = elsewhere ? null : window.webkit?.messageHandlers?.orcPluginWindow ?? window.orcPluginWindow;
+  if (app) return app.postMessage({ id, url });
+  if (!hasDesktopWindows()) return window.open(url, id, 'popup,width=1440,height=900');
+  openInNewWindow(`#${view}`);
+  if (!elsewhere) toast('Opened in a normal Orc window', { description: 'Run the latest Orc installer on this computer to get the borderless one.' });
+}
+
 // The window belongs to the device in front of you. Only its data follows
 // the run, whether the whole page or just this row is on a linked computer.
 export function watchRun(id) {
@@ -43,7 +59,7 @@ export const canSplitTab = () => open.tabs > 1;
 
 const VIEW_NAMES = {
   settings: 'Settings', changelog: 'Settings', instructions: 'Settings', stats: 'Activity', timings: 'Activity',
-  servers: 'Server logs', campaigns: 'Projects', vaults: 'Vaults', evals: 'Evals', new: 'New conversation',
+  servers: 'Server logs', vaults: 'Vaults', evals: 'Evals', new: 'New conversation',
 };
 function pageName() {
   const view = decodeURIComponent(location.hash.slice(1).split('/')[0]);

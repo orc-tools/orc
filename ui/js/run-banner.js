@@ -1,11 +1,11 @@
-// The banner joined to the top of Chat's reply box: what the run is waiting
-// for, and how its Swarm is getting on. Each part shows only when it applies.
+// The banner joined to the top of Chat's reply box: what the run should follow,
+// what it is waiting for, and how its Swarm is getting on. Each part shows only when it applies.
 import { esc } from './core.js';
 import { countedRing } from './counted-ring.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { formatElapsed } from './chat-timeline.js';
 import { isStyleLoaded, loadStyle } from './lazy-css.js';
-import { isOrchestrationWorker, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
+import { isOrchestrationWorker, orderWarning, tasksRunning, tasksWaitingText, waitingOnBackgroundTasks } from './run-presentation.js';
 import { isSwarmRun, swarmCounts, swarmMemberState } from './swarm-summary.js';
 import { costTokens, costUsd, runTally } from './waterfall-model.js';
 
@@ -166,7 +166,8 @@ function swarmBodyHtml({ workers, groups, hasUsage }, runId) {
 
 // ---------- the banner on the page ----------
 
-const PARTS_HTML = `<section class="run-banner-wait" aria-label="Background work" hidden>
+const PARTS_HTML = `<p class="run-banner-order" role="status" hidden></p>
+  <section class="run-banner-wait" aria-label="Background work" hidden>
     <div class="run-banner-head"><span class="status-spinner" aria-hidden="true"></span><strong role="status"></strong><span class="run-banner-figures"></span></div>
     <div class="run-banner-wait-body"></div>
     <button type="button" class="chat-action" data-chat-action="stop-background" hidden></button>
@@ -239,13 +240,15 @@ function writeText(element, text) {
 // `onDraw` runs after a board arrives, for the ticker of its running times.
 export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
   slot.innerHTML = PARTS_HTML;
-  const [wait, swarm, tasksLine] = slot.children;
+  const [order, wait, swarm, tasksLine] = slot.children;
   const fold = swarm.querySelector('.run-banner-fold');
   const reading = swarm.querySelector('.run-banner-reading');
   const body = swarm.querySelector('#run-banner-swarm-body');
   const { runId } = session;
-  // A finished Swarm always starts folded; opening it lasts for this visit.
-  let openedSettled = false;
+  // Once queued or finished, default to counts without changing the reader's
+  // preference for watching a live Swarm. Opening lasts for this visit.
+  let mergeQueued = false;
+  let openedSummary = false;
   let swarmShown = false;
   let workerCount = 0;
   let pending = 0;
@@ -260,12 +263,13 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
   // Chat can draw the count at once. The board and its stylesheet load in
   // parallel, so keep that count until both are ready to replace it.
   const visibleBoard = () => styled ? session.swarmView : null;
+  const useSummary = () => mergeQueued || visibleBoard()?.settled;
   const drawSwarm = () => {
     const view = visibleBoard();
-    if (!view?.settled) openedSettled = false;
-    const folded = !view || (view.settled ? !openedSettled : readFolded());
+    if (!useSummary()) openedSummary = false;
+    const folded = !view || (useSummary() ? !openedSummary : readFolded());
     // Chat counts finished workers too. Only expect a row with work still out.
-    const readingRow = !view && pending && !readFailed && !readFolded();
+    const readingRow = !view && pending && !readFailed && !mergeQueued && !readFolded();
     swarm.querySelector('.run-banner-chevron').toggleAttribute('hidden', !view);
     if (view) {
       fold.removeAttribute('aria-disabled');
@@ -283,7 +287,9 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
         : '<span class="status-spinner" style="width:20px;height:20px" aria-hidden="true"></span>';
       write(fold, `${ring}<strong>Swarm</strong> <span>${count}${retry}</span>`);
     }
-    write(swarm.querySelector('.run-banner-figures'), view ? swarmFiguresHtml(view) : '');
+    const figures = swarm.querySelector('.run-banner-figures');
+    figures.hidden = mergeQueued && folded;
+    write(figures, view && !figures.hidden ? swarmFiguresHtml(view) : '');
     body.classList.toggle('run-banner-single', !folded && view.workers.length === 1 && !view.count('done'));
     write(body, folded ? '' : swarmBodyHtml(view, runId), fold);
     // Keep the reading row until its replacement is visible, as in write().
@@ -338,8 +344,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
   };
 
   function fitSwarm() {
-    const view = visibleBoard();
-    if (swarmShown && !view?.settled && (view ? body : reading).hidden !== readFolded()) drawSwarm();
+    if (swarmShown && !useSummary() && (visibleBoard() ? body : reading).hidden !== readFolded()) drawSwarm();
   }
   window.visualViewport?.addEventListener('resize', fitSwarm);
   // Blurring a phone draft restores the tabs and can move the pressed
@@ -352,7 +357,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     const view = visibleBoard();
     if (!view) return;
     const folding = fold.getAttribute('aria-expanded') === 'true';
-    if (view.settled) openedSettled = !folding;
+    if (useSummary()) openedSummary = !folding;
     else saveFolded(folding);
     drawSwarm();
     onDraw();
@@ -361,7 +366,8 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
   const show = () => {
     wait.hidden = !styled || !hasBackground;
     tasksLine.hidden = !styled || !tasksLine.textContent;
-    slot.hidden = !swarmShown && wait.hidden && tasksLine.hidden;
+    order.hidden = !order.firstChild;
+    slot.hidden = !swarmShown && order.hidden && wait.hidden && tasksLine.hidden;
     if (swarmShown) drawSwarm();
     // Start the stylesheet alongside Chat when a task is out.
     if (styled || (!swarmShown && !hasBackground && !pending)) return;
@@ -379,6 +385,8 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     update({ meta, swarmWorkers, background, idle }) {
       const stop = wait.querySelector('[data-chat-action]');
       if (!background?.stop && stop.matches(':focus-visible')) document.getElementById('chat-prompt')?.focus({ preventScroll: true });
+      const follows = orderWarning(meta, run => `<a href="#${encodeURIComponent(run.runId)}" data-focus-key="order:${esc(run.runId)}">${esc(run.title)}</a>`);
+      write(order, follows && `${follows}.`);
       hasBackground = !!background;
       if (background) {
         wait.classList.toggle('is-leftover', background.leftover);
@@ -389,6 +397,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
         stop.hidden = !background.stop;
       }
       pending = tasksRunning(meta);
+      mergeQueued = !!meta.mergeQueued;
       const tasksText = idle && pending && meta.status === 'running' && !meta.pendingQuestion ? tasksWaitingText(meta) : '';
       writeText(tasksLine, tasksText);
       // A launched worker places the banner before Ship can paint. A task

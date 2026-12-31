@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -61,6 +62,10 @@ def _private_repo(root, source, base):
     if not objects or "\n" in objects:
         raise Incomplete("Could not locate this project's Git objects.")
     (repo / "objects/info/alternates").write_text(objects + "\n")
+    # Borrowed objects do not say where a shallow repository's history stops.
+    shallow = Path(_git(Path(source), "rev-parse", "--path-format=absolute", "--git-path", "shallow").stdout.strip())
+    if shallow.is_file():
+        shutil.copyfile(shallow, repo / "shallow")
     _git(repo, "update-ref", "refs/heads/" + base["branch"], base["head"])
     return repo
 

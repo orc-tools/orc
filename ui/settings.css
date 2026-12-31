@@ -772,6 +772,7 @@
 @container settings (max-width: 330px) {
   .settings-head-project .project-detail-head { align-items: flex-start; }
   .settings-head-project .project-detail-head h3 { font-size: 15px; }
+  .settings-head-project .project-detail-head { flex-wrap: wrap; }
   .proj-row { grid-template-columns: minmax(0, 1fr); }
   .proj-folding > summary { flex-wrap: wrap; gap: 4px 10px; }
 }
@@ -1267,6 +1268,8 @@ orc-settings-rail.cp-rail { overflow: hidden; }
   overflow-wrap: anywhere;
 }
 .project-detail-head .settings-hint { margin-top: 4px; }
+.project-detail-acts { display: flex; flex: none; gap: 6px; }
+.proj-hidden { margin-left: 8px; color: var(--muted-strong); font-size: 12px; font-weight: 400; }
 .project-control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 14px; }
 /* Hazard tape along the top of a module that destroys things. */
 .cp-danger {
@@ -1650,12 +1653,14 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 #settings-retry-save { flex: none; white-space: nowrap; }
 #settings-status:empty::after { content: "All changes saved"; content: "All changes saved" / ""; }
-.lan-settings { position: relative; gap: 18px; padding: 18px 16px; }
+#link-card { border-bottom: var(--row-rule); }
+#wifi-phone { padding-top: 16px; }
+#wifi-phone .lan-actions { margin-top: 6px; }
+#wifi-phone .connect-add-phone { align-items: center; }
+.lan-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 16px; }
 #proj-live-server-note { overflow-wrap: anywhere; }
 #proj-live-server-note ul { margin: 6px 0 0; padding-left: 18px; }
 .lan-settings .settings-hint { line-height: 1.6; }
-.settings-sections .lan-settings { gap: 14px; padding: 0 20px 18px; }
-.settings-sections .lan-settings > legend + .settings-hint { padding-bottom: 0; }
 .settings-sections .lan-settings > orc-switch.settings-check { padding-bottom: 0; }
 .lan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lan-settings .settings-btn-inline { min-height: 32px; }

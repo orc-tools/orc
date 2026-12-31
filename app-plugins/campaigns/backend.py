@@ -1,4 +1,4 @@
-"""HTTP API routes and background scheduler for Orc Projects."""
+"""What each vault links, runs and decides: its routes and its scheduler."""
 from __future__ import annotations
 
 import contextlib
@@ -18,11 +18,13 @@ import model_upgrades
 import project_settings
 import run_pull_request
 
-from . import campaign_engine, campaign_store, features, linear_client, project_pages, project_routes
+from . import board, campaign_engine, campaign_store, features, linear_client, project_routes
 from .campaign_store import CampaignError
 
 PREFIX = "/api/campaigns"
 BODY_LIMIT = 512 * 1024
+# A picture arrives as base64, which adds a third.
+PICTURE_BODY_LIMIT = board.PICTURE_MAX_BYTES * 4 // 3 + 1024
 HIDDEN_PROJECTS = "hiddenProjects"
 # How often a feature's Linear projects are read again, and how long after it
 # starts a run is still looked up to join a feature.
@@ -43,7 +45,7 @@ def issue_ref(meta: dict) -> str:
     return ticket["ref"] if ticket else ""
 
 SLUG_ACTION_RE = re.compile(
-    r"^/api/campaigns/([a-z0-9-]+)(?:/(repository|delete|sync-linear|linear|done|deadline|rename|context|decisions|diagrams|chat|chat/stop|runs/new|runs/link|automations|drafts))?$"
+    r"^/api/campaigns/([a-z0-9-]+)(?:/(repository|sync-linear|linear|done|deadline|context|decisions|diagrams|runs/new|runs/link|automations|drafts))?$"
 )
 
 
@@ -63,11 +65,6 @@ class Service:
             self.config_dir,
             functools.partial(model_defaults.default, "claude"),
             encryption_key=self._encryption_key,
-        )
-        self.chat = campaign_engine.ChatRunner(
-            self.store,
-            runs_dir=self.runs_dir,
-            allow_network=lambda: bool(self.context.get("allow_network")),
         )
         self.scheduler = campaign_engine.Scheduler(
             self.store,
@@ -132,7 +129,7 @@ class Service:
                 folder = self.store.root / slug
                 for name in (campaign_store.CAMPAIGN_JSON, campaign_store.CONTEXT_MD,
                              campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON,
-                             campaign_store.CHAT_JSON):
+                             campaign_store.CHAT_JSON, board.BOARD):
                     if (folder / name).is_file():
                         out.append(f"{slug}/{name}")
                 diag_dir = folder / campaign_store.DIAGRAMS_DIR
@@ -173,7 +170,8 @@ class Service:
                     return
             elif len(parts) != 2 or parts[1] not in (
                 campaign_store.CAMPAIGN_JSON, campaign_store.CONTEXT_MD,
-                campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON, campaign_store.CHAT_JSON
+                campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON, campaign_store.CHAT_JSON,
+                board.BOARD
             ):
                 return
             target = self.store.root.joinpath(*parts)
@@ -216,6 +214,7 @@ class Service:
             delete_local=delete_local,
             state=state,
             base_dir=base_dir,
+            skip=lambda rel: (self.store.root / rel.partition('/')[0] / '.personal').exists(),
         )
 
     def _notify(self, title: str, message: str, route: str):
@@ -246,9 +245,8 @@ class Service:
         rows = ui.get(HIDDEN_PROJECTS) if isinstance(ui, dict) else None
         return [path for path in rows if isinstance(path, str)] if isinstance(rows, list) else []
 
-    def _project_rows(self) -> list[dict]:
-        """Every project as {path, name}. `path` is the key Settings files it
-        under, which is what a project's page and the switcher go by."""
+    def project_rows(self) -> list[dict]:
+        """Every repo Orc works in as {path, name}. `path` is the key Settings files it under."""
         repos = self._config().get("repos") or {}
         keys = {features.real(key): key for key in repos if isinstance(key, str)}
         rows = []
@@ -258,28 +256,35 @@ class Service:
             rows.append({"path": key, "name": name})
         return rows
 
-    def _overview(self, rows: list[dict]) -> list[dict]:
-        found = features.overview(self._project_rows(), rows, self.store.run_facts(self._runs_path()), self._hidden())
-        return [{**row, "id": project_pages.page_id(row["path"])} for row in found]
-
-    def project_logo(self, path) -> str | None:
-        """The logo picked for a project, for core to show as its icon."""
-        return self.pages.store.logo(path)
+    def rows(self) -> list[dict]:
+        """Every project, with the names Settings gives its repos and how it looks."""
+        names = {features.real(row["path"]): row["name"] for row in self.project_rows()}
+        rows = self.store.list(self._runs_path())
+        for row in rows:
+            row["repoNames"] = [names.get(features.real(repo)) or Path(repo).name for repo in row.get("repos") or []]
+            row.update(self.pages.shown(row["slug"]))
+        return rows
 
     def _listing(self) -> dict:
-        rows = self.store.list(self._runs_path())
-        overview = self._overview(rows)
-        for row in rows:
-            row["realRepos"] = [features.real(repo) for repo in row.get("repos") or []]
-        return {"campaigns": rows, "overview": overview}
+        return {"campaigns": self.rows(),
+                "repos": features.repos(self.project_rows(), self.store.run_facts(self._runs_path()), self._hidden())}
+
+    def works_in(self, path) -> bool:
+        return features.real(path) in {features.real(row["path"]) for row in self.project_rows()}
+
+    def delete(self, slug):
+        """Move a project to the trash. The pages it shows from when every repo
+        was a project have had their place, so they make no new one."""
+        self.pages.retire(slug)
+        self.store.delete(slug)
 
     def set_hidden(self, project, hidden) -> list[str]:
-        """Take a project off the Projects list and the switcher, or bring it
-        back. Its runs stay where they are, and it stays hidden until brought
-        back, even when a new run starts in it."""
-        known = {features.real(row["path"]): row["path"] for row in self._project_rows()}
+        """Take a repo off the switcher where a run starts, or bring it back.
+        Its runs stay where they are, and it stays hidden until brought back,
+        even when a new run starts in it."""
+        known = {features.real(row["path"]): row["path"] for row in self.project_rows()}
         if not isinstance(project, str) or features.real(project) not in known or type(hidden) is not bool:
-            raise campaign_store.invalid("Choose a project to hide or show.")
+            raise campaign_store.invalid("Choose a repo to hide or show.")
         path = known[features.real(project)]
 
         def change(config):
@@ -295,7 +300,7 @@ class Service:
         return self._hidden()
 
     def feature_names(self) -> dict:
-        """Each feature's name, by the runs linked to it and by its own id,
+        """Each project's name, by the runs linked to it and by its own id,
         which a run started inside it carries as `campaign`."""
         names = {"runs": {}, "slugs": {}}
         for slug in self.store.slugs():
@@ -311,10 +316,10 @@ class Service:
         return self._read_secret("LINEAR_API_KEY")
 
     def sync_linear(self, slug: str, timeout: int = 25) -> dict:
-        """Read a feature's Linear projects again: issues, target dates and completion."""
+        """Read a project's Linear projects again: issues, target dates and completion."""
         meta = self.store.load_meta(slug)
         if not meta["linearProjects"]:
-            raise campaign_store.invalid("This feature is not linked to a Linear project.")
+            raise campaign_store.invalid("This project is not linked to a Linear project.")
         token = self._linear_token()
         return self.store.set_linear_projects(slug, [
             linear_client.fetch_project(token, project["projectId"], timeout=timeout)
@@ -342,13 +347,15 @@ class Service:
         return [row for row in rows if isinstance(row, str)] if isinstance(rows, list) else []
 
     def join_linear_runs(self, limit: int = 3):
-        """Put a run started from a Linear issue in the feature for that issue's
-        Linear project, making the feature when there is none. Each run is
-        looked up once, soon after it starts."""
+        """Put a run started from a Linear issue in the project that links that
+        issue's Linear project, when there is one. Each run is looked up once,
+        soon after it starts."""
         if not self.context.get("allow_network"):
             return
         token = self._read_secret("LINEAR_API_KEY")
         if not token:
+            return
+        if not any(self.store.load_meta(slug)["linearProjects"] for slug in self.store.slugs()):
             return
         seen = self._joined()
         claimed = {run for slug in self.store.slugs() for run in self.store.load_meta(slug).get("linkedRuns") or []}
@@ -363,10 +370,10 @@ class Service:
                 continue
             ref = issue_ref(run)
             if ref:
-                pending.append((run_id, ref, str(repo)))
+                pending.append((run_id, ref))
         # A run whose lookup failed waits behind the ones not tried yet.
         pending.sort(key=lambda row: self._join_tries.get(row[0], 0))
-        for run_id, ref, repo in pending[:limit]:
+        for run_id, ref in pending[:limit]:
             try:
                 project = linear_client.project_for_issue(token, ref, timeout=BACKGROUND_TIMEOUT)
             except CampaignError as error:
@@ -382,13 +389,12 @@ class Service:
             if not project:
                 continue
             feature = self.store.find_by_linear(project["projectId"])
-            slug = feature["slug"] if feature else self.store.create(
-                project["projectName"], repos=[repo], linear_projects=[project],
-                brief=project.get("description") or "")["campaign"]["slug"]
-            if feature and feature["done"]:
-                # New work on a finished feature brings it back to the list.
+            if feature is None:
+                continue
+            slug = feature["slug"]
+            if feature["done"]:
+                # New work on a finished project brings it back to the list.
                 self.store.set_done(slug, False)
-            self.store.add_repo(slug, repo)
             self.store.link_run(slug, run_id, link=True)
         if pending:
             self.store._ensure_root()
@@ -405,21 +411,13 @@ class Service:
                                      ("claude", model_defaults.HAIKU), ("codex", model_defaults.ASTRA))]
 
     def model_places(self, _config):
-        """Each feature's chat and automation models, and the model that builds
-        each project's page, for a model upgrade to move."""
+        """The models each project's automations run on, for a model upgrade to move."""
         found = []
-        names = {features.real(row["path"]): row["name"] for row in self._project_rows()}
-        for project in self.pages.store.projects():
-            model = self.pages.store.record(project)["model"]
-            agent = model_defaults.agent_of(model)
-            if agent and project in names:
-                found.append(model_upgrades.stored_place("project-pages", "Project pages", agent, model, functools.partial(
-                    self.pages.store.move_model, project), items=[names[project]]))
         for slug in self.store.slugs():
             with contextlib.suppress(CampaignError):
                 name, models = self.store.load_meta(slug).get("name") or slug, self.store.saved_models(slug)
                 found += [model_upgrades.stored_place(
-                              "features", "Features", agent, model, functools.partial(self.store.move_model, slug), items=[name])
+                              "features", "Vault reminders", agent, model, functools.partial(self.store.move_model, slug), items=[name])
                           for model in sorted(models) for agent in [model_defaults.agent_of(model)] if agent]
         return found
 
@@ -427,11 +425,10 @@ class Service:
         return Path(self.runs_dir() if callable(self.runs_dir) else self.runs_dir)
 
     def _detail(self, slug: str) -> dict:
-        detail = self.store.detail(slug, self._runs_path(), chat_state=self.chat.status(slug))
+        detail = self.store.detail(slug, self._runs_path())
         detail["projects"] = self._projects()
-        # The feature's projects as Settings files them, for the way back to their page.
-        known = {features.real(row["path"]): row for row in self._project_rows()}
-        detail["homes"] = [known[features.real(repo)] for repo in detail["campaign"]["repos"] if features.real(repo) in known]
+        # A repo goes by the name Settings gives it.
+        known = {features.real(row["path"]): row for row in self.project_rows()}
         campaign = detail["campaign"]
         campaign["repoLabels"] = {repo: known.get(features.real(repo), {}).get("name")
                                   or campaign.get("repoLabels", {}).get(repo) or repo for repo in campaign["repos"]}
@@ -534,7 +531,7 @@ class Service:
         if method not in ("GET", "POST"):
             return False
         if not self.context["is_enabled"]():
-            handler.json_error(404, "Projects is disabled.", False)
+            handler.json_error(404, "Vault work is off.", False)
             return True
         try:
             if method == "GET":
@@ -543,7 +540,7 @@ class Service:
                     return True
                 status, payload = self._get(path, query)
             else:
-                data = handler.read_json_object(BODY_LIMIT)
+                data = handler.read_json_object(PICTURE_BODY_LIMIT if path.endswith("/pictures") else BODY_LIMIT)
                 if data is None:
                     raise campaign_store.invalid("Send a JSON object.")
                 status, payload = self._post(path, data)
@@ -552,7 +549,7 @@ class Service:
         except CampaignError as err:
             status, payload = err.status, err.payload()
         except OSError as err:
-            status, payload = 503, {"error": f"Projects storage unavailable: {err.strerror}", "code": "unavailable"}
+            status, payload = 503, {"error": f"Could not read or save the vault: {err.strerror}", "code": "unavailable"}
 
         if status is None:
             status, payload = 404, {"error": "Not found.", "code": "not_found"}
@@ -563,7 +560,6 @@ class Service:
         if path == PREFIX:
             return 200, {
                 **self._listing(),
-                "projects": self._projects(),
                 "models": self._models(),
                 "presets": campaign_store.PRESETS,
                 "linearConfigured": bool(self._read_secret("LINEAR_API_KEY")),
@@ -624,18 +620,13 @@ class Service:
         if action == "done":
             _only(data, "done")
             if type(data.get("done")) is not bool:
-                raise campaign_store.invalid("Say whether the feature is done.")
+                raise campaign_store.invalid("Say whether the project is done.")
             self.store.set_done(slug, data["done"])
             return 200, self._detail(slug)
 
         if action == "deadline":
             _only(data, "date")
             self.store.set_due(slug, data.get("date"))
-            return 200, self._detail(slug)
-
-        if action == "rename":
-            _only(data, "name")
-            self.store.rename(slug, data.get("name"))
             return 200, self._detail(slug)
 
         if action == "linear":
@@ -653,17 +644,17 @@ class Service:
             return 200, self._detail(slug)
 
         if action == "repository":
-            _only(data, "repo")
-            repo = data.get("repo")
-            if not isinstance(repo, str) or repo not in self._projects():
-                raise campaign_store.invalid("Choose a configured repository.")
-            self.store.add_repo(slug, repo)
+            _only(data, "repo", "linked")
+            repo, linked = data.get("repo"), data.get("linked", True)
+            if type(linked) is not bool or not isinstance(repo, str):
+                raise campaign_store.invalid("Choose a repo to link or unlink.")
+            if linked:
+                if features.real(repo) not in {features.real(path) for path in self._projects()}:
+                    raise campaign_store.invalid("Choose a repo Orc works in.")
+                self.store.add_repo(slug, repo)
+            else:
+                self.store.remove_repo(slug, repo)
             return 200, self._detail(slug)
-
-        if action == "delete":
-            _only(data)
-            self.store.delete(slug)
-            return 200, {"deleted": slug, **self._listing()}
 
         if action == "sync-linear":
             _only(data, "linear")
@@ -717,22 +708,12 @@ class Service:
                 raise campaign_store.invalid("Unsupported diagrams op.")
             return 200, self._detail(slug)
 
-        if action == "chat":
-            _only(data, "prompt", "model", "effort")
-            res = self.chat.ask(slug, data.get("prompt", ""), model=data.get("model", ""), effort=data.get("effort", ""))
-            return 200, {"turn": res["turn"], "intent": res["intent"], **self._detail(slug)}
-
-        if action == "chat/stop":
-            _only(data)
-            self.chat.stop(slug)
-            return 200, self._detail(slug)
-
         if action == "runs/new":
             _only(data, "repo", "prompt", "mode", "model", "effort", "linearRef")
             meta = self.store.load_meta(slug)
             repo = data.get("repo") or (meta.get("repos") or [None])[0]
             if not repo:
-                raise campaign_store.invalid("Put this feature under a project before launching a run.")
+                raise campaign_store.invalid("Link a repo before starting a run in one.")
             prompt = str(data.get("prompt") or "").strip()
             if not prompt:
                 raise campaign_store.invalid("Enter a prompt for the new run.")

@@ -69,7 +69,8 @@
 .mcp-server-facts dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
 /* The address needs no label to read as one, and takes the card's width so
    most fit on its one line. A longer one is whole in its title. */
-.mcp-server-address dd { grid-column: 1 / -1; }
+.mcp-server-address dd, .mcp-fact-command dd { grid-column: 1 / -1; }
+.mcp-fact-command code { font-family: var(--orc-font-mono); font-size: 11.5px; -webkit-user-select: all; user-select: all; }
 .mcp-server-url {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--orc-font-mono); font-size: 11.5px;

@@ -23,6 +23,8 @@ const NAMES = { slack: 'Slack', notion: 'Notion', figma: 'Figma' };
 const MARKS = { slack: SLACK_MARK_SVG, notion: NOTION_MARK_SVG, figma: FIGMA_MARK_SVG };
 
 let mounted = null;
+// The last answer, drawn at once when a page opens again so its cards keep their size.
+let known = null;
 
 // A service is on unless Settings saved it off.
 export function integrationOn(config, id) {
@@ -328,7 +330,7 @@ async function load() {
     if (mounted !== current) return;
     if (current.data && (current.data.github?.login !== data.github?.login ||
         current.data.github?.enabled !== data.github?.enabled)) current.refreshAlerts?.();
-    current.data = data;
+    current.data = known = data;
     showStatus(current.slot, '');
     paint(data);
   } catch (error) {
@@ -353,7 +355,7 @@ async function githubAction(button) {
     button.blur();
     if (mounted) {
       mounted.refreshAlerts?.();
-      mounted.data = data;
+      mounted.data = known = data;
       paint(data);
       scheduleIntegrationsPoll();
       if (held && action === 'check') {
@@ -381,7 +383,7 @@ async function figmaAction(button) {
     showStatus(card, '');
     if (action === 'connect') announce('Approve Figma in the browser window that opened.');
     button.blur();
-    current.data = { ...current.data, figma };
+    current.data = known = { ...current.data, figma };
     paint(current.data);
     scheduleIntegrationsPoll();
   } catch (error) {
@@ -403,12 +405,16 @@ export function activateIntegrations(tab) {
   deactivateIntegrations();
   const controller = new AbortController();
   const grid = slot.querySelector('.integrations-grid');
-  mounted = { slot, grid, controller, timer: null };
+  mounted = { slot, grid, controller, timer: null, data: known };
   const cloudflare = slot.querySelector('#cloudflare-card');
   if (cloudflare) mountCloudflare(cloudflare, controller.signal);
   const alerts = slot.querySelector('[data-github-alerts]');
   if (alerts) mounted.refreshAlerts = mountAlerts(alerts, controller.signal);
-  if (grid?.hidden) showStatus(slot, 'Checking integrations…');
+  if (known) {
+    showStatus(slot, '');
+    paint(known);
+    if (grid) grid.hidden = false;
+  } else if (grid?.hidden) showStatus(slot, 'Checking integrations…');
   slot.addEventListener('click', event => {
     const ghButton = event.target.closest('[data-gh-action]');
     if (ghButton && !ghButton.disabled) githubAction(ghButton);

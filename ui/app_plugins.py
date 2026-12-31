@@ -1,6 +1,5 @@
 """Trusted application packages, distinct from Claude/Codex harness plugins."""
 
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import date
 import fcntl
@@ -36,8 +35,9 @@ RELATIVE_CSS_URL = re.compile(r'''url\((['"]?)(?![/#'"]|%23|[a-zA-Z][a-zA-Z0-9+.
 GITHUB_REPOSITORY = re.compile(r'[a-z0-9-]+/[a-z0-9_.-]+\Z')
 # worktreeServers is still accepted so a package an older Orc installed keeps
 # loading, but core runs its own dev servers and never loads one from a package.
+# qaReproduction is accepted for the same reason. Orc no longer runs one.
 KINDS = {'theme', 'frontend', 'backend', 'commands', 'railsHelpers', 'skills', 'externalService', 'harness', 'worktreeServers', 'sendOffs', 'repositoryRules',
-         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'projectChecks', 'reviewProvider',
+         'githubDeploymentWorkflows', 'buildGuides', 'verificationGuides', 'projectChecks', 'reviewProvider', 'reviewRoutes',
          'qaGregGuides', 'qaReproduction', 'qaAccess', 'qaBrowser', 'qaWindow', 'qaSetupFixes', 'pullRequestReviewer', 'pullRequestRelay', 'terminal', 'turnPolicy', 'startChoice'}
 # The one-line texts a start choice gives the composer and its runs, and how
 # long each may be.
@@ -90,11 +90,15 @@ RENAMED_BUNDLED = {
 }
 
 
+def retired_theme_ids():
+    return {*RETIRED_THEMES, *getattr(catalog_policy(), 'RETIRED_THEMES', ())}
+
+
 def saved_theme(theme):
     """Resolve a theme saved by an earlier release, preserving its colour scheme."""
     name = theme["funMode"]
     resolved = RENAMED_BUNDLED.get(name, name)
-    return {**theme, "funMode": "swamp" if resolved in RETIRED_THEMES else resolved}
+    return {**theme, "funMode": "swamp" if resolved in retired_theme_ids() else resolved}
 
 
 # Packages whose core support was removed: a pinned or linked copy could no
@@ -128,6 +132,10 @@ REMOVED_PACKAGES = {
     # a pinned or linked copy would duplicate file-action settings under Plugins.
     'files-browser': 'Files browser',
     'qa-director': 'QA Director',
+    # Built into core (ui/js/runback.js, ui/runback.py and ui/js/calipers.js): a pinned or
+    # linked copy would show a second hint and Measure button.
+    'runback': 'Runback',
+    'calipers': 'Calipers',
 }
 # Optional packages an older Orc switched on only for being new to the
 # catalog. Each is switched off once where that is how it came on (it is in
@@ -450,15 +458,6 @@ _SHARED_MANIFEST_CACHE = {}
 _SHARED_SCAN_CACHE = {}
 _SHARED_DIGEST_CACHE = {}
 _UNSET = object()
-_REAL_THREAD = threading.Thread
-
-
-def _map_io(fn, items):
-    """Run read-only package I/O in parallel unless threading.Thread is patched."""
-    if len(items) <= 1 or threading.Thread is not _REAL_THREAD:
-        return [fn(item) for item in items]
-    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
-        return list(pool.map(fn, items))
 
 
 def _find_catalog_policy(base):
@@ -689,7 +688,7 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
             raise PluginError('Invalid GitHub owner for repository rules: ' + owner)
         package_file(root, target, _regular_files=regular_files)
     for key, label in (('buildGuides', 'build guide'), ('verificationGuides', 'verification guide'),
-                       ('qaGregGuides', 'QA setup guide'), ('qaReproduction', 'QA reproduction provider'),
+                       ('qaGregGuides', 'QA setup guide'),
                        ('qaAccess', 'QA access module')):
         guides = contributions.get(key, {})
         if not isinstance(guides, dict):
@@ -698,8 +697,6 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
             if not isinstance(slug, str) or not GITHUB_REPOSITORY.fullmatch(slug):
                 raise PluginError('Invalid GitHub owner/repo for a %s: %s' % (label, slug))
             entry = package_file(root, target, _regular_files=regular_files)
-            if key == 'qaReproduction' and not target.endswith('.py'):
-                raise PluginError('A QA reproduction provider must be a Python module')
             if key == 'qaAccess' and entry.suffix != '.mjs':
                 raise PluginError('QA access modules must be .mjs files')
     if 'projectChecks' in contributions:
@@ -708,6 +705,8 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
         _validate_deployment_workflows(contributions['githubDeploymentWorkflows'])
     if 'pullRequestReviewer' in contributions:
         _validate_pull_request_reviewer(contributions['pullRequestReviewer'])
+    if 'reviewRoutes' in contributions:
+        _validate_review_routes(contributions['reviewRoutes'])
     if 'pullRequestRelay' in contributions:
         _validate_pull_request_relay(contributions['pullRequestRelay'])
     skills = contributions.get('skills', [])
@@ -862,6 +861,36 @@ def _validate_project_checks(value, commands):
             if type(minutes) is not int or not 1 <= minutes <= PROJECT_CHECK_TIMEOUT_MAX:
                 raise PluginError('Project check %s timeoutMinutes must be a whole number from 1 to %d'
                                   % (identifier, PROJECT_CHECK_TIMEOUT_MAX))
+
+
+def _validate_review_routes(value):
+    if not isinstance(value, dict):
+        raise PluginError('Review routes must map GitHub repositories to teams')
+    for repo, routes in value.items():
+        if not GITHUB_REPOSITORY.fullmatch(repo) or not isinstance(routes, list) or not routes:
+            raise PluginError('Each review repository needs an owner/repo and a list of teams')
+        teams, labels, prefixes = set(), set(), set()
+        for route in routes:
+            fields = {'team', 'channel', 'githubLabel'}
+            if (not isinstance(route, dict) or not fields <= route.keys() <= fields | {'linearPrefixes'}
+                    or not all(isinstance(route[k], str) and route[k] and route[k].strip() == route[k]
+                               and route[k].isprintable() for k in fields)
+                    or not re.fullmatch(r"[A-Za-z][\w &'-]{0,29}", route['team'])
+                    or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,79}', route['channel'])
+                    or len(route['githubLabel']) > 50):
+                raise PluginError('Each review route needs a team, Slack channel and GitHub label')
+            team, label = route['team'].casefold(), route['githubLabel'].casefold()
+            if team in teams or label in labels:
+                raise PluginError('Review teams and GitHub labels must be unique per repository')
+            teams.add(team)
+            labels.add(label)
+            keys = route.get('linearPrefixes', [])
+            if not isinstance(keys, list) or (team == 'all' and keys):
+                raise PluginError('Give Linear prefixes only to specific review teams')
+            for key in keys:
+                if not isinstance(key, str) or not re.fullmatch('[A-Z]{2,10}', key) or key in prefixes:
+                    raise PluginError('Review routes need distinct uppercase Linear prefixes')
+                prefixes.add(key)
 
 
 def _validate_pull_request_reviewer(value):
@@ -1079,8 +1108,6 @@ def zip_adds(data):
         rows.append({'text': 'Reviews local changes, pull requests and builds across projects', 'code': []})
     if contributes.get('qaGregGuides'):
         rows.append({'text': 'QA setup guides for Greg in:', 'code': sorted(contributes['qaGregGuides'])})
-    if contributes.get('qaReproduction'):
-        rows.append({'text': 'Prepares disposable reproductions for:', 'code': sorted(contributes['qaReproduction'])})
     if contributes.get('qaAccess'):
         rows.append({'text': 'Automatic local access checks and test sign-in for:', 'code': sorted(contributes['qaAccess'])})
     if contributes.get('qaBrowser'):
@@ -1091,6 +1118,8 @@ def zip_adds(data):
         rows.append({'text': 'Fixes for app setup failures in QA:', 'code': [fix['id'] for fix in contributes['qaSetupFixes']]})
     if contributes.get('pullRequestReviewer'):
         rows.append({'text': 'Pull request reviews from:', 'code': [contributes['pullRequestReviewer']['repository']]})
+    if contributes.get('reviewRoutes'):
+        rows.append({'text': 'Pair GitHub labels with Slack review requests for:', 'code': sorted(contributes['reviewRoutes'])})
     if contributes.get('pullRequestRelay'):
         rows.append({'text': 'Live pull request updates through:',
                      'code': [urlsplit(contributes['pullRequestRelay']['url']).hostname]})
@@ -1224,8 +1253,7 @@ class Registry:
 
     @staticmethod
     def _unvalidated_manifest(path):
-        """The manifest of a package that failed validation, when it still
-        names a valid id; None otherwise."""
+        """Read a catalog entry with a valid id, without validating its package."""
         try:
             value = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -1289,24 +1317,13 @@ class Registry:
             if cached is not None and cached[0] == stamp:
                 self._scans[folder] = dict(cached[1])
                 return self._scans[folder]
-            def _load_one(name):
-                pkg_dir = folder_path / name
-                path = pkg_dir / 'orc-plugin.json'
-                try:
-                    value = self._manifest(pkg_dir)
-                except PluginError:
-                    # A package that fails validation (a stray __pycache__
-                    # from running its tests, say) stays in the catalog:
-                    # list() validates it again and reports the error on its
-                    # own row, instead of one bad package taking down every
-                    # caller of the registry.
-                    value = self._unvalidated_manifest(path)
-                return pkg_dir, value
-
-            names = [name for name, _, _, _ in stamp]
-            loaded = _map_io(_load_one, names)
+            # A contribution lookup needs only the manifests to find candidates.
+            # _enabled_package validates each provider before use; _row validates
+            # even broken packages so the listing can report their errors.
             found = {}
-            for pkg_dir, value in loaded:
+            for name, _, _, _ in stamp:
+                pkg_dir = folder_path / name
+                value = self._unvalidated_manifest(pkg_dir / 'orc-plugin.json')
                 if value is None:
                     continue
                 if value['id'] in found:
@@ -1362,16 +1379,10 @@ class Registry:
         self._catalog_cache = (key, catalog)
         return catalog
 
-    def _manifest(self, root, *, _reuse_cached=False):
+    def _manifest(self, root):
         """manifest(root), validated again only when an entry under it
         changed: every listing and plugin asset request reads it again."""
         root_str = str(root)
-        if _reuse_cached:
-            cached = self._manifests.get(root_str)
-            if cached is not None:
-                if isinstance(cached[1], PluginError):
-                    raise PluginError(str(cached[1]))
-                return cached[1]
         key = tree_key(root)
         shared_key = (root_str, id(self._policy))
         cached = self._manifests.get(root_str)
@@ -1487,21 +1498,10 @@ class Registry:
 
     def list(self):
         state = self._state_readonly()
-        cached_roots = set(self._manifests)
         catalog = self.catalog()
-        # A shared catalog scan need not have read this registry's manifests.
-        # Prefetch digests only for trees just read by _scan. For older entries,
-        # _row checks the metadata inline, cheaper than starting a thread pool.
-        fresh_roots = self._manifests.keys() - cached_roots
         installed = state['installed']
-        if fresh_roots:
-            missing_digests = [root for identifier, (root, _) in catalog.items()
-                               if str(root) in fresh_roots and str(root) not in self._digests
-                               and not (installed.get(identifier) or {}).get('linked')]
-            if len(missing_digests) > 1:
-                _map_io(self._bundled_digest, missing_digests)
         rows = [row for identifier in sorted(catalog.keys() | installed.keys())
-                if (row := self._row(identifier, state, catalog, _fresh_roots=fresh_roots))]
+                if (row := self._row(identifier, state, catalog))]
         by_id = {row['id']: row for row in rows}
         for identifier in state.get('retired', {}):
             row = self._retired_row(identifier, state)
@@ -1520,7 +1520,7 @@ class Registry:
             return self._policy.row_extras(self, identifier, data, always_on)
         return {'private': False, 'hidden': False}
 
-    def _row(self, identifier, state, catalog, *, _fresh_roots=()):
+    def _row(self, identifier, state, catalog):
         """list()'s row for a catalog or installed package, reading only that
         package's files. None when ``identifier`` is neither."""
         record = state['installed'].get(identifier)
@@ -1551,7 +1551,7 @@ class Registry:
             if linked:
                 data, revision = self._linked_package(root)
             else:
-                data = self._manifest(root, _reuse_cached=str(root) in _fresh_roots)
+                data = self._manifest(root)
         except PluginError as exc:
             error = str(exc)
             data = record['manifest'] if record else bundled[1]
@@ -1873,18 +1873,6 @@ class Registry:
         names one."""
         providers = self.contributions('pullRequestRelay')
         return dict(providers[0][1]) if providers else None
-
-    def qa_reproduction(self, repo):
-        """A project can have just one enabled provider. Never import from its checkout."""
-        slug = github_origin(repo)
-        providers = [(root, mapping[slug]) for root, mapping in self.contributions('qaReproduction')
-                     if slug in mapping]
-        if len(providers) != 1:
-            return None
-        root, entry = providers[0]
-        package_file(root, entry)
-        prefix = 'orc_reproduce_' + hashlib.sha256(entry.encode()).hexdigest()[:16] + '_'
-        return cached_module(prefix, root, entry)
 
     def qa_setup_fixes(self):
         """Every enabled package's known setup failures, in package order, as
@@ -2689,16 +2677,18 @@ class Registry:
     def _retired_bundled(self, state, catalog):
         """Installed records of RETIRED_BUNDLED packages that came from an old
         release. A pinned or linked copy still has its files and stays,
-        except for REMOVED_PACKAGES, which nothing could run any more."""
+        except for REMOVED_PACKAGES, which nothing could run any more.
+        A package that was renamed under one id lists every name it had."""
         retired = []
         extra_retired = (self._policy.retired_bundled()
                          if self._policy and hasattr(self._policy, 'retired_bundled') else {})
         extra_removed = (self._policy.removed_packages()
                          if self._policy and hasattr(self._policy, 'removed_packages') else {})
         removed = {**REMOVED_PACKAGES, **extra_removed}
-        for identifier, name in {**RETIRED_BUNDLED, **extra_retired, **removed}.items():
+        for identifier, names in {**RETIRED_BUNDLED, **extra_retired, **removed}.items():
             record = state['installed'].get(identifier)
-            if not record or identifier in catalog or record['manifest'].get('name') != name:
+            names = (names,) if isinstance(names, str) else names
+            if not record or identifier in catalog or record['manifest'].get('name') not in names:
                 continue
             if identifier in removed or (
                     not record.get('linked') and not self._root(record, pinned=True).exists()):

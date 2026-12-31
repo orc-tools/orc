@@ -217,10 +217,10 @@ export function effortControlState(value = NC_DEFAULT_EFFORT, ultraAvailable = f
 // Why a launch on a preset must wait, or '' when it can go. `who` names an
 // Evals candidate.
 function presetBlocker(preset, route, usable, who = '') {
-  const instead = 'or pick a model to launch without Orchestrate.';
-  if (!preset) return `${who}Orchestrate’s presets have not loaded. Wait for them, ${instead}`;
-  if (!route) return `${who}The ${preset.name} preset has no lead. Give it one in Orchestrate’s settings, ${instead}`;
-  if (!usable) return `${who}The ${preset.name} preset’s lead cannot run here. Pick another in Orchestrate’s settings, ${instead}`;
+  const instead = 'or pick a model to launch without Swarm.';
+  if (!preset) return `${who}Swarm profiles have not loaded. Wait for them, ${instead}`;
+  if (!route) return `${who}The ${preset.name} profile has no Orchestrator. Choose one in Swarm settings, ${instead}`;
+  if (!usable) return `${who}The ${preset.name} profile’s Orchestrator cannot run here. Choose another in Swarm settings, ${instead}`;
   return '';
 }
 
@@ -238,12 +238,14 @@ export async function createStandaloneSelection(choice) {
 
 // `ownPreset` gives the selection a preset of its own: picking one there
 // leaves the composer's alone. The plan page's Builds with row asks for it.
-export function createLaunchSelection({ storage = browserLaunchStorage, capabilities = {}, presetAgent, accounts = [], externalRuns = false, ownPreset = false, presets = null } = {}) {
+export function createLaunchSelection({ storage = browserLaunchStorage, capabilities = {}, presetAgent, accounts = [], externalRuns = false, ownPreset = false, followProfile = false, presets = null } = {}) {
   const availablePresets = () => presets ?? launchPresets();
   const resolvePreset = id => launchPreset(id, availablePresets());
+  const profileById = id => availablePresets().find(profile => profile.id === id);
   // The preset picked in this selection, when it keeps its own.
   let pickedHere = null;
   let restoredPreset = null;
+  let pendingProfile = null;
   let followsDefault = false;
   // Leave the speed unset until this launch overrides the computer or browser preference.
   let agent, model, fast, orchestration = false;
@@ -494,6 +496,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   const presetCheck = (preset, who) => presetBlocker(preset, preset?.lead, Boolean(preset?.lead && leadSetup(preset.lead)), who);
   const blocker = () => {
     if (!evals) {
+      if (pendingProfile && !availablePresets().length) return presetCheck(null);
       if (!orchestration || !takesOrchestration()) return '';
       if (composerPreset()?.sleeping) return '';
       if (restoredPreset && availablePresets().length) return '';
@@ -598,6 +601,21 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
   };
   const syncLead = () => {
     if (restoredPreset) return;
+    if (pendingProfile && availablePresets().length) {
+      const profile = profileById(pendingProfile.preset);
+      if (profile && !profile.sleeping) return selection.restore(pendingProfile);
+      if (!profile) pendingProfile = null;
+    }
+    if (followProfile && orchestration && pickedHere) {
+      const profile = profileById(pickedHere);
+      if (!profile || profile.sleeping) {
+        if (profile || !availablePresets().length) {
+          pendingProfile = { ...setup(), fast: selectedFast(), account: accountFor(), preset: pickedHere };
+        }
+        led = null;
+        orchestration = false;
+      }
+    }
     const active = composerPreset();
     const route = active && !active.sleeping ? active.lead || null : null;
     const want = orchestration ? leadSetup(route) : null;
@@ -617,7 +635,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       fast = undefined;
     }
     model = want.model;
-    const defaultFast = route.fast === undefined ? fast ?? savedFast() : want.routeFast;
+    const defaultFast = !followProfile && route.fast === undefined ? fast ?? savedFast() : want.routeFast;
     if (defaultsToFast(agent)) {
       delete ownLeadOverrides.fast;
       delete leadOverrides.fast;
@@ -786,7 +804,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
     reset() {
       selectedAccounts = {};
       frontOverrides.clear();
-      led = restoredPreset = null;
+      led = restoredPreset = pendingProfile = null;
       leadOverrides = ownLeadOverrides;
       orchestration = ownOrchestration;
       restoreAgent(null);
@@ -961,6 +979,23 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       const shownMode = planMode;
       planMode = '';
       if (options.agent) options = { ...options, ...localLaunch(options) };
+      let pending = null;
+      if (followProfile && options.preset) {
+        // A new run must launch on the current lead. Never substitute the
+        // first available profile for a missing one.
+        const profile = profileById(options.preset);
+        if (profile && !profile.sleeping) {
+          selection.choose({ preset: profile.id }, { remember: false });
+          const savedAccount = agent === 'claude' ? options.claudeAccount || options.account : options.account;
+          const account = options.agent === agent ? savedAccount : null;
+          options = sameModel(options, setup()) ? {
+            ...options.effort && { effort: options.effort }, fast: options.fast, account,
+          } : { account };
+        } else {
+          if (profile || !availablePresets().length) pending = options;
+          options = { ...options, preset: undefined, orchestration: false };
+        }
+      }
       // Restore the preset before applying the attempt's effort and speed so
       // recovering a launch preserves the underlying hand-picked settings.
       const onPreset = (options.orchestration === true || (!ownPreset && typeof options.preset === 'string'))
@@ -991,6 +1026,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
         const picks = picksFromVariants(options.design.variants);
         savedPicks = [...picks, ...savedPicks.filter(entry => !drawable(entry) && !picks.some(pick => sameModel(pick, entry)))];
       }
+      pendingProfile = pending;
       planMode = shownMode;
       return snapshot();
     },
@@ -1001,6 +1037,10 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       return snapshot();
     },
     choose(choice, { remember = true, kept = false } = {}) {
+      if (pendingProfile) {
+        if (choice.agent || choice.model || choice.preset || 'orchestration' in choice) pendingProfile = null;
+        else pendingProfile = { ...pendingProfile, ...choice, ...choice.account && { claudeAccount: undefined } };
+      }
       // A preset from the model picker: Orchestrate on, on that preset's lead.
       // The lead's own agent is the one that orchestrates, so the model the
       // composer had does not decide whether it can.
@@ -1189,6 +1229,7 @@ export function createLaunchSelection({ storage = browserLaunchStorage, capabili
       };
     },
     get orchestration() { return orchestrates(); },
+    get pendingPreset() { return pendingProfile?.preset; },
     get selectedPreset() { return presetActive() ? composerPreset()?.id || null : null; },
     // The preset a launch names, or null for the package's first. Only a
     // choice of presets is named, as a launch naming none gets the first.
@@ -1670,7 +1711,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
       else unsupported.push(job);
     }
     const implementerChoice = toChoice(honoredRoutes.implementation);
-    const workers = DESTINATION_TASK_JOBS.filter(job => job !== 'implementation' && Boolean(honoredRoutes[job])).length;
+    const reviewerChoice = toChoice(honoredRoutes.review);
+    const workers = DESTINATION_TASK_JOBS.filter(job => job !== 'implementation' && job !== 'review' && honoredRoutes[job]).length;
     return {
       leadOffered,
       unsupported,
@@ -1682,7 +1724,8 @@ export function mountLaunchSelection(root, { capabilities = {}, presetAgent, acc
         ...(plannerChoice ? { planner: plannerChoice } : {}),
         ...(designChoice ? { design: designChoice } : {}),
         ...(implementerChoice ? { implementer: implementerChoice } : {}),
-        orchestrates: workers > 0 || Boolean(implementerChoice),
+        ...(reviewerChoice ? { reviewer: reviewerChoice } : {}),
+        orchestrates: workers > 0 || Boolean(implementerChoice || reviewerChoice),
         workers,
         routes: honoredRoutes,
         carried: true,
